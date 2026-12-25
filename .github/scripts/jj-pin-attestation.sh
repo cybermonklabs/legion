@@ -178,8 +178,22 @@ import hashlib
 import posixpath
 import sys
 import tarfile
+import zlib
 
 row, archive, asset, archive_sha256, member, digest = sys.argv[1:]
+KINDS = {
+    b"1": "a hard link",
+    b"2": "a symbolic link",
+    b"3": "a character device",
+    b"4": "a block device",
+    b"6": "a FIFO",
+    b"7": "a contiguous file",
+    b"g": "a PAX global header",
+    b"x": "a PAX header",
+    b"K": "a GNU long-link record",
+    b"L": "a GNU long-name record",
+    b"S": "a GNU sparse member",
+}
 
 
 def refuse(why):
@@ -192,6 +206,46 @@ def bazel_path(name):
     return None if path == ".." or path.startswith("../") else path
 
 
+def octal(field):
+    digits = field.split(b"\0", 1)[0].strip(b" ")
+    return int(digits, 8) if digits and not digits.strip(b"01234567") else None
+
+
+def headers(stream):
+    read = []
+    at = 0
+    while True:
+        block = stream.read(tarfile.BLOCKSIZE)
+        if len(block) < tarfile.BLOCKSIZE:
+            refuse(f"{asset}, the archive the attestation verifies, ends at byte {at + len(block)} of its tar stream, before an end-of-archive block")
+        if not block.strip(b"\0"):
+            break
+        written = block[:100].split(b"\0", 1)[0]
+        shown = written.decode("utf-8", "replace")
+        if octal(block[148:156]) != 256 + sum(block[:148]) + sum(block[156:]):
+            refuse(f"the header of {shown} at byte {at} of {asset}'s tar stream, the archive the attestation verifies, has a bad checksum, where Python's tar reader stops its listing")
+        kind = block[156:157]
+        if kind not in (tarfile.REGTYPE, tarfile.DIRTYPE):
+            refuse(f"the entry {shown} of {asset}, the archive the attestation verifies, is {KINDS.get(kind, f'of the tar type {kind!r}')}, and this check reads only regular files and directories")
+        magic = block[257:265]
+        if magic != tarfile.GNU_MAGIC:
+            written_magic = magic.decode("latin-1").replace("\0", "\\0")
+            refuse(f"the entry {shown} of {asset}, the archive the attestation verifies, has the header magic '{written_magic}', not the old-GNU 'ustar  \\0' the publisher writes")
+        for field, value in (("atime", block[345:357]), ("ctime", block[357:369])):
+            if value.strip(b"\0"):
+                refuse(f"the entry {shown} of {asset}, the archive the attestation verifies, has an old-GNU header whose {field} field is set: Python's tar reader reads those bytes as a path prefix, Bazel's as a time, and the publisher leaves them empty")
+        size = octal(block[124:136])
+        if size is None:
+            refuse(f"the entry {shown} of {asset}, the archive the attestation verifies, has a size field that is no octal number")
+        read.append((written, kind))
+        blocks = -(-size // tarfile.BLOCKSIZE)
+        stream.seek(blocks * tarfile.BLOCKSIZE, 1)
+        at += tarfile.BLOCKSIZE * (1 + blocks)
+    if any(chunk.strip(b"\0") for chunk in iter(lambda: stream.read(1 << 20), b"")):
+        refuse(f"{asset}, the archive the attestation verifies, holds data after its end-of-archive block at byte {at} of its tar stream, which Python's tar reader does not list")
+    return read
+
+
 if not asset.endswith((".tar.gz", ".tgz")):
     refuse(f"{asset}, the archive the attestation verifies, is no .tar.gz, the one archive this check takes {member} out of")
 name = bazel_path(member)
@@ -199,37 +253,34 @@ if name is None:
     refuse(f"the row's primary_member {member} names a path outside the directory {asset} is extracted into")
 found = hashlib.sha256()
 try:
-    with tarfile.open(archive, "r:gz") as tar:
-        listed = tar.getmembers()
-        with gzip.open(archive) as stream:
+    with gzip.open(archive) as stream:
+        walked = headers(stream)
+        stream.seek(0)
+        with tarfile.open(fileobj=stream, mode="r:") as tar:
+            listed = tar.getmembers()
+            python_reads = [(entry.name, entry.type) for entry in listed]
+            header_reads = []
+            for written, kind in walked:
+                text = written.decode(tar.encoding, tar.errors)
+                header_reads.append((text.rstrip("/") if kind == tarfile.DIRTYPE else text, kind))
+            if python_reads != header_reads:
+                refuse(f"Python's tar reader lists {', '.join(entry for entry, _ in python_reads) or 'nothing'} in {asset}, the archive the attestation verifies, and its headers, walked block by block with the sizes they give, hold {', '.join(entry for entry, _ in header_reads) or 'nothing'}")
+            entries = []
             for entry in listed:
-                stream.seek(entry.offset_data - tarfile.BLOCKSIZE)
-                header = stream.read(tarfile.BLOCKSIZE)
-                if header[257:265] == tarfile.GNU_MAGIC and header[345:357].strip(b"\0"):
-                    written = header[:100].split(b"\0", 1)[0].decode("utf-8", "replace")
-                    refuse(f"the entry {written} of {asset}, the archive the attestation verifies, has an old-GNU header whose atime field is set, which Python's tar reader reads as a path prefix, naming the entry {entry.name}, and Bazel's reads as a time")
-            stream.seek(tar.offset)
-            if any(chunk.strip(b"\0") for chunk in iter(lambda: stream.read(1 << 20), b"")):
-                refuse(f"{asset}, the archive the attestation verifies, holds data after byte {tar.offset} of its tar stream, where Python's tar reader ends its listing at a header it cannot read and Bazel's reads on")
-        entries = []
-        for entry in listed:
-            path = bazel_path(entry.name)
-            if path is None:
-                refuse(f"the entry {entry.name} of {asset}, the archive the attestation verifies, names a path outside the directory it is extracted into")
-            if entry.islnk():
-                refuse(f"the entry {entry.name} of {asset}, the archive the attestation verifies, is a hard link to {entry.linkname}, through which Bazel's extraction can rewrite {entry.linkname}, and this check takes no member out of an archive that holds a hard link")
-            if path == name:
-                entries.append(entry)
-        if len(entries) != 1:
-            refuse(f"{asset}, the archive the attestation verifies, holds {len(entries)} entries that Bazel extracts to {member}, and the row's binary is exactly one regular file there")
-        (entry,) = entries
-        if not entry.isreg():
-            kind = "a symbolic link" if entry.issym() else "a directory" if entry.isdir() else "a special file"
-            refuse(f"the entry {member} of {asset}, the archive the attestation verifies, is {kind}, not a regular file")
-        with tar.extractfile(entry) as handle:
-            for chunk in iter(lambda: handle.read(1 << 20), b""):
-                found.update(chunk)
-except (OSError, EOFError, tarfile.TarError) as error:
+                path = bazel_path(entry.name)
+                if path is None:
+                    refuse(f"the entry {entry.name} of {asset}, the archive the attestation verifies, names a path outside the directory it is extracted into")
+                if path == name:
+                    entries.append(entry)
+            if len(entries) != 1:
+                refuse(f"{asset}, the archive the attestation verifies, holds {len(entries)} entries that Bazel extracts to {member}, and the row's binary is exactly one regular file there")
+            (entry,) = entries
+            if not entry.isreg():
+                refuse(f"the entry {member} of {asset}, the archive the attestation verifies, is a directory, not a regular file")
+            with tar.extractfile(entry) as handle:
+                for chunk in iter(lambda: handle.read(1 << 20), b""):
+                    found.update(chunk)
+except (OSError, EOFError, zlib.error, tarfile.TarError) as error:
     refuse(f"this run cannot read {asset}, the archive the attestation verifies, as a .tar.gz ({error})")
 if found.hexdigest() != digest:
     refuse(f"the member {member} of {asset}, the archive the attestation verifies, has sha256 {found.hexdigest()}, and the row's digest is {digest}, so the jj CI runs would be no member of an attested archive")

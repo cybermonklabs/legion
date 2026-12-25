@@ -101,20 +101,30 @@ path, shape, binary = sys.argv[1:]
 data = binary.encode()
 
 
-def add(tar, name, content=None, kind=tarfile.REGTYPE, link=""):
+def add(tar, name, content=None, kind=tarfile.REGTYPE, link="", pax=None):
     entry = tarfile.TarInfo(name)
     entry.type, entry.mode, entry.linkname = kind, 0o755, link
     entry.size = 0 if content is None else len(content)
+    if pax:
+        entry.pax_headers = pax
     header = tar.offset
     tar.addfile(entry, None if content is None else io.BytesIO(content))
     return header
 
 
-def reseal(header):
-    stream[header + 148:header + 156] = b" " * 8
-    stream[header + 148:header + 155] = b"%06o\0" % sum(stream[header:header + tarfile.BLOCKSIZE])
+def one_entry_tar(name, content):
+    written = io.BytesIO()
+    with tarfile.open(fileobj=written, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        add(tar, name, content)
+    return written.getvalue()
 
 
+patches = {
+    "old-gnu-atime": {345: b"%011o\0" % 1},
+    "old-gnu-ctime": {357: b"%011o\0" % 1},
+    "ustar-0": {257: b"ustar 0\0", 345: b"%011o\0" % 1},
+    "sparse": {156: b"S"},
+}
 written = io.BytesIO()
 with tarfile.open(fileobj=written, mode="w", format=tarfile.GNU_FORMAT) as tar:
     if shape == "symlink":
@@ -136,21 +146,40 @@ with tarfile.open(fileobj=written, mode="w", format=tarfile.GNU_FORMAT) as tar:
     elif shape == "climbing":
         add(tar, "./jj", data)
         add(tar, "../jj", b"another binary\n")
-    elif shape in ("bad-checksum", "old-gnu-atime"):
+    elif shape in ("bad-checksum", "old-gnu-atime", "old-gnu-ctime", "ustar-0"):
         add(tar, "./jj", data)
         second = add(tar, "./jj", b"another binary\n")
+    elif shape == "sparse":
+        add(tar, "./jj", data)
+        second = add(tar, "./sparse", b"another binary\n")
+    elif shape == "pax-link":
+        add(tar, "./jj", data)
+        tar.format = tarfile.PAX_FORMAT
+        add(tar, "./jj-link", kind=tarfile.LNKTYPE, link="./jj", pax={"path": "./jj/"})
+    elif shape == "pax":
+        tar.format = tarfile.PAX_FORMAT
+        add(tar, "./jj", data, pax={"comment": "the publisher writes no PAX header"})
+    elif shape == "directory-data":
+        add(tar, "./jj", data)
+        add(tar, "./d", one_entry_tar("./jj", b"another binary\n")[:2 * tarfile.BLOCKSIZE], kind=tarfile.DIRTYPE)
+    elif shape == "directory":
+        add(tar, "./jj", kind=tarfile.DIRTYPE)
     elif shape == "no-member":
         add(tar, "./jj-real", data)
     else:
         add(tar, "./jj", data)
-        if shape != "released":
+        if shape not in ("released", "after-end"):
             add(tar, "./NOTICE", f"the {shape} archive\n".encode())
 stream = bytearray(written.getvalue())
 if shape == "bad-checksum":
     stream[second + 148:second + 156] = b"000000\0 "
-elif shape == "old-gnu-atime":
-    stream[second + 345:second + 357] = b"%011o\0" % 1
-    reseal(second)
+elif shape in patches:
+    for at, value in patches[shape].items():
+        stream[second + at:second + at + len(value)] = value
+    stream[second + 148:second + 156] = b" " * 8
+    stream[second + 148:second + 155] = b"%06o\0" % sum(stream[second:second + tarfile.BLOCKSIZE])
+elif shape == "after-end":
+    stream += one_entry_tar("./jj", b"another binary\n")
 with open(path, "wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as packed:
     packed.write(stream)
 PY
@@ -443,16 +472,10 @@ base_edit=$second_source edit="$second_source; $jj_digest" \
 member_refused "only the digest moved, to the binary the row's second source serves" \
   "the member ./jj of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, has sha256 $x86_binary, and the row's digest is $moved_digest, so the jj CI runs would be no member of an attested archive"
 
-echo "case: a verified archive with no regular ./jj, with two entries Bazel extracts to it, with an entry outside it, or that Python's tar reader lists otherwise than Bazel's, is refused by name, after the archive verifies"
+echo "case: a verified archive with no regular ./jj, with two entries Bazel extracts to it, with an entry outside it, or whose ./jj is a directory, is refused by name, after the archive verifies"
 run_case member-missing genuine "${old[@]}" cli/cli 2.98.0 no-member "${cli_from[@]}"
 member_refused "no ./jj" \
   "jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, holds 0 entries that Bazel extracts to ./jj, and the row's binary is exactly one regular file there"
-run_case member-symlink genuine "${old[@]}" cli/cli 2.98.0 symlink "${cli_from[@]}"
-member_refused "./jj a symbolic link" \
-  "the entry ./jj of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, is a symbolic link, not a regular file"
-run_case member-hardlink genuine "${old[@]}" cli/cli 2.98.0 hardlink "${cli_from[@]}"
-member_refused "./jj a hard link" \
-  "the entry ./jj of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, is a hard link to ./jj-real, through which Bazel's extraction can rewrite ./jj-real, and this check takes no member out of an archive that holds a hard link"
 run_case member-duplicate genuine "${old[@]}" cli/cli 2.98.0 duplicate "${cli_from[@]}"
 member_refused "./jj written twice" \
   "jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, holds 2 entries that Bazel extracts to ./jj, and the row's binary is exactly one regular file there"
@@ -465,15 +488,36 @@ member_refused "an entry ../jj" \
 edit='s|^    primary_member: ./jj$|    primary_member: ../jj|' run_case member-row-climbing genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
 member_refused "a primary_member ../jj" \
   "the row's primary_member ../jj names a path outside the directory jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz is extracted into"
-run_case member-hardlink-elsewhere genuine "${old[@]}" cli/cli 2.98.0 hardlink-elsewhere "${cli_from[@]}"
-member_refused "a hard link beside a regular ./jj" \
-  "the entry ./link of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, is a hard link to ./jj, through which Bazel's extraction can rewrite ./jj, and this check takes no member out of an archive that holds a hard link"
-run_case member-bad-checksum genuine "${old[@]}" cli/cli 2.98.0 bad-checksum "${cli_from[@]}"
-member_refused "a second ./jj behind a header with a bad checksum" \
-  "jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, holds data after byte 1024 of its tar stream, where Python's tar reader ends its listing at a header it cannot read and Bazel's reads on"
-run_case member-old-gnu-atime genuine "${old[@]}" cli/cli 2.98.0 old-gnu-atime "${cli_from[@]}"
-member_refused "a second ./jj whose old-GNU header sets its atime field" \
-  "the entry ./jj of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, has an old-GNU header whose atime field is set, which Python's tar reader reads as a path prefix, naming the entry 00000000001/./jj, and Bazel's reads as a time"
+run_case member-directory genuine "${old[@]}" cli/cli 2.98.0 directory "${cli_from[@]}"
+member_refused "./jj a directory" \
+  "the entry ./jj of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, is a directory, not a regular file"
+
+echo "case: a verified archive that holds anything but the old-GNU headers of regular files and directories the publisher writes, or whose headers Python's tar reader lists otherwise, is refused by name, after the archive verifies"
+shape_refused() {
+  run_case "member-$1" genuine "${old[@]}" cli/cli 2.98.0 "$1" "${cli_from[@]}"
+  member_refused "$2" "$3"
+}
+kind_refused() {
+  shape_refused "$1" "$2" "the entry $3 of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, is $4, and this check reads only regular files and directories"
+}
+kind_refused symlink "./jj a symbolic link" ./jj "a symbolic link"
+kind_refused hardlink "./jj a hard link" ./jj "a hard link"
+kind_refused hardlink-elsewhere "a hard link beside a regular ./jj" ./link "a hard link"
+kind_refused sparse "a GNU sparse member beside ./jj" ./sparse "a GNU sparse member"
+kind_refused pax-link "a PAX path with a trailing slash before a hard link" ././@PaxHeader "a PAX header"
+kind_refused pax "a PAX header before ./jj" ././@PaxHeader "a PAX header"
+shape_refused ustar-0 "a second ./jj whose header magic is 'ustar 0'" \
+  "the entry ./jj of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, has the header magic 'ustar 0\\\\0', not the old-GNU 'ustar  \\\\0' the publisher writes"
+for field in atime ctime; do
+  shape_refused "old-gnu-$field" "a second ./jj whose old-GNU header sets its $field field" \
+    "the entry ./jj of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, has an old-GNU header whose $field field is set: Python's tar reader reads those bytes as a path prefix, Bazel's as a time, and the publisher leaves them empty"
+done
+shape_refused bad-checksum "a second ./jj behind a header with a bad checksum" \
+  "the header of ./jj at byte 1024 of jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz's tar stream, the archive the attestation verifies, has a bad checksum, where Python's tar reader stops its listing"
+shape_refused after-end "a second ./jj after the end-of-archive blocks" \
+  "jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, holds data after its end-of-archive block at byte 1024 of its tar stream, which Python's tar reader does not list"
+shape_refused directory-data "a directory whose data holds the header of a second ./jj" \
+  "Python's tar reader lists ./jj, ./d, ./jj in jj-v2.98.0-x86_64-unknown-linux-musl.tar.gz, the archive the attestation verifies, and its headers, walked block by block with the sizes they give, hold ./jj, ./d"
 
 echo "case: a pull request that moves the jj pin and the manifest's entry for a tool the check runs refuses before any read, and a merged range that moves both is verified"
 tools=(gh=2.98.0 gh-aarch64=2.98.0 jq=1.7.1 jq-aarch64=1.7.1 pyyaml=6.0.2)
@@ -707,4 +751,4 @@ check "and asked gh twice, each time with the base's root" "$(is "$(grep -c -- '
 check "and refuses nothing" "$(is "$(contains "$out" '::error::\|^unexpected')" false)"
 check "and the stand-in gh was asked no call it refuses" "$(is "$(grep -c '^unexpected:' <<<"$gh_calls" || true)" 0)"
 
-summary "jj-pin-attestation.sh passes an attestation its release workflow made on its ref and verifies a replaced archive of the same release, holds the row's binary to exactly one regular ./jj of the archive it verified, with names read as Bazel extracts them, and refuses a moved digest, a missing, linked or doubled ./jj, a name outside the archive's directory, a hard link anywhere, data after the end of Python's listing and an old-GNU header with its atime set, and fails apart on a bundle that does not verify, on an archive its bundle does not attest and on another workflow or ref, quoting gh's words on its own line; it decides with the line reader alone, before any PyYAML is imported and stripping only what Bazel strips, whether any field the jj rows' fetch reads, the rows of the tools it runs or the registry moved, reads nothing for an unchanged jj pin, refuses a run with no change base staged, unset or the no-base fact, a base with no base_kind or one neither pull-request nor merged-range, and a base with no manifest, refuses a pull request that moves the jj pin with a tool's entry and verifies a merged range that does, holds every attestation to the base's trusted root and not a root the change commits, fails before any read on a row that names no signer workflow or source ref, on a field name that is no lower-case word, on a control character in the registry or a field's value, on a manifest whose lines or registry PyYAML reads otherwise than a line reader and on one whose rows Bazel's line reader reads otherwise than YAML, and fails before gh is asked on an archive with no bundle committed and on a base with no trusted root"
+summary "jj-pin-attestation.sh passes an attestation its release workflow made on its ref and verifies a replaced archive of the same release, holds the row's binary to exactly one regular ./jj of the archive it verified, with names read as Bazel extracts them, and refuses a moved digest, a missing, doubled or directory ./jj, a name outside the archive's directory, any header but the old-GNU headers of regular files and directories the publisher writes, a bad checksum, data after the end-of-archive block and a listing Python's tar reader reads otherwise than the headers, and fails apart on a bundle that does not verify, on an archive its bundle does not attest and on another workflow or ref, quoting gh's words on its own line; it decides with the line reader alone, before any PyYAML is imported and stripping only what Bazel strips, whether any field the jj rows' fetch reads, the rows of the tools it runs or the registry moved, reads nothing for an unchanged jj pin, refuses a run with no change base staged, unset or the no-base fact, a base with no base_kind or one neither pull-request nor merged-range, and a base with no manifest, refuses a pull request that moves the jj pin with a tool's entry and verifies a merged range that does, holds every attestation to the base's trusted root and not a root the change commits, fails before any read on a row that names no signer workflow or source ref, on a field name that is no lower-case word, on a control character in the registry or a field's value, on a manifest whose lines or registry PyYAML reads otherwise than a line reader and on one whose rows Bazel's line reader reads otherwise than YAML, and fails before gh is asked on an archive with no bundle committed and on a base with no trusted root"
