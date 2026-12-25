@@ -54,6 +54,10 @@ type Readiness struct {
 // The first fact that does not hold is the answer's code:
 //
 //   - The repository's default branch was read (LeftOutFactDefaultBranch).
+//   - Its head branch is in the repository, not in a fork (LeftOutFromFork): the bot stages a
+//     fork's code under no tester. GitHub's isCrossRepository says so; a pull request whose fork
+//     fact no read or event has given counts as in the repository, and it cannot be ready: an
+//     approval counts only where a reconcile read returned it, and that read records the fact.
 //   - Its tree has not turned it back into a draft (LeftOutDraft), and the window frees it at this
 //     pass (admission.Kind is mergewindow.Free): those two are the explicit holds, and the bot
 //     keeps no store of holds of its own. A head the window holds is
@@ -121,6 +125,9 @@ func readiness(pr mergewindow.PullRequest, admission *mergewindow.Admission, res
 	}
 	approvalRules := required
 	headChecks := mergewindow.RequiredHeadChecks(required)
+	if pr.CrossRepository {
+		return Readiness{Reason: LeftOutFromFork}
+	}
 	if pr.Draft {
 		return Readiness{Reason: LeftOutDraft}
 	}

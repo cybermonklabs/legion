@@ -136,6 +136,15 @@ window keep the newest run of each name per App, so a newer run from another App
 When no rule pins the check, every producer must succeed: the newest run from each App and each
 commit status.
 
+The bot takes only a pull request whose head branch is in the repository. A pull request from a
+fork stays out of every group, in every mode and under either tester, as `from_fork`: the bot
+stages no code from a fork. In land mode it stays `from_fork` for a layer of a stack, in place of
+`stack_not_proven`. The fact is GitHub's `isCrossRepository`, from the window's reconcile read or
+a `pull_request` event's head repository. A staging in flight that holds such a pull request ends
+as `not_ready` before it builds or pushes again. In stage and land mode the bot records one
+`from_fork` departure for each head of such a pull request, naming the group that left it out,
+and tells its issue, where it has one.
+
 The window's approval rule, which the bot shares, holds the pull_request rules of main's ruleset:
 no writer's request for changes standing, as many standing approvals as
 `required_approving_review_count` requires, by distinct reviewers, and, under
