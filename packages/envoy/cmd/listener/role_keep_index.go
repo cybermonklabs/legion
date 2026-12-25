@@ -29,9 +29,7 @@ type keptLaneIndex struct {
 	// found is what drains read by subject in an open stretch since the last publish: per lane,
 	// the copies they found and where the stretch now starts, for the next pass to take
 	// (takeFound), so it does not read that part of the stretch again.
-	found map[keptLane]keptFound
-	// floors serves the read floor of the passes' and the drains' reads by subject
-	// (keptReadFloor), each for streamfloor.Reuse.
+	found  map[keptLane]keptFound
 	floors streamfloor.Cache
 }
 
@@ -200,8 +198,6 @@ func (x *keptLaneIndex) clear() {
 	x.floors.Clear()
 }
 
-// readFloor is the read floor within bounds of stream: one this index read within
-// streamfloor.Reuse, or one read now.
 func (x *keptLaneIndex) readFloor(ctx context.Context, client *bus.Client, bounds streamfloor.Bounds, stream string) (streamfloor.Floor, error) {
 	if x == nil {
 		return client.ReadFloorNow(ctx, bounds)
@@ -213,7 +209,6 @@ func (x *keptLaneIndex) readFloor(ctx context.Context, client *bus.Client, bound
 	return x.freshFloor(ctx, client, bounds)
 }
 
-// freshFloor reads the read floor within bounds now, and keeps it for readFloor.
 func (x *keptLaneIndex) freshFloor(ctx context.Context, client *bus.Client, bounds streamfloor.Bounds) (streamfloor.Floor, error) {
 	if x == nil {
 		return client.ReadFloorNow(ctx, bounds)

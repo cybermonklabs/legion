@@ -120,9 +120,6 @@ func storedCopy(ctx context.Context, reader storedReader, subject string, item c
 	return held, stored, nil
 }
 
-// readStoredAt reads the message at seq by that sequence alone and checks it is on subject: a read
-// by subject of a message the stream no longer holds walks every block to the subject's next
-// message under the stream's read lock.
 func readStoredAt(ctx context.Context, reader storedReader, subject string, seq uint64) (bus.StoredMessage, error) {
 	if seq == 0 {
 		return bus.StoredMessage{}, fmt.Errorf("the stream's duplicate verdict on %s named no sequence", subject)

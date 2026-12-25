@@ -585,11 +585,6 @@ const (
 	passRefused
 )
 
-// takeoverStart is where a record with no next start begins: past the replaced session's consumer
-// ack floor when the stream holds it, else, once a pass recorded the floor missed, at the first
-// message the stream stored since since, read by start_time with no subject, or at sequence 1 for
-// a handover, whose read by subject from there the pass gives up to the read floor
-// (giveUpTakeoverStretch).
 func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord, since time.Time, handover bool) (uint64, bool, error) {
 	if refuse := cfg.takeoverFaults.faults().floorRead; refuse != nil {
 		if err := refuse(record.Previous); err != nil {
@@ -619,8 +614,6 @@ func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, recor
 	return first, false, nil
 }
 
-// nextStoredThrough is subject's first message at or after next and at or before last (0: no
-// bound), through the floored reader.
 func nextStoredThrough(ctx context.Context, client *bus.Client, floor streamfloor.Floor, subject string, next, last uint64) (bus.StoredMessage, error) {
 	stored, err := client.NextStoredMessageAbove(ctx, floor, subject, next)
 	if err == nil && last != 0 && stored.Sequence > last {
@@ -629,11 +622,6 @@ func nextStoredThrough(ctx context.Context, client *bus.Client, floor streamfloo
 	return stored, err
 }
 
-// giveUpTakeoverStretch gives up the replaced session's messages from next to below floor, where a
-// read by subject would walk every block up to the next message under the stream's read lock: it
-// writes record with the stretch named and its next start at the floor, in one write (write),
-// and only once that write stored counts and logs it. A stretch that follows the one the record
-// names extends it.
 func giveUpTakeoverStretch(cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord, next uint64, floor streamfloor.Floor, write func(bus.TakeoverRecord) (takeoverPassResult, error)) (takeoverPassResult, error) {
 	if record.GivenUpThrough == 0 || record.GivenUpThrough+1 != next {
 		record.GivenUpFrom = next

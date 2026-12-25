@@ -141,15 +141,11 @@ type SessionConsumers struct {
 
 	fresh *freshSessions
 
-	// readFloorBounds are the bounds of the read floor of firstOwnMessage, streamfloor.Default
-	// when zero.
 	readFloorBounds streamfloor.Bounds
 	belowFloor      *metrics.Counter
 	floors          streamfloor.Cache
 }
 
-// sessionStartBelowFloorLine is logged when a session consumer starts at the read floor while every
-// message on the session's own agent subject lies below it.
 const sessionStartBelowFloorLine = "session consumer starts at the read floor, and the session's messages below it are not delivered"
 
 // SetBelowFloorCounter counts the messages on a session's own agent subject that its new consumer
@@ -1330,16 +1326,6 @@ func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart,
 	return start, nil
 }
 
-// firstOwnMessage is the first sequence at or above the read floor the stream holds on sessionID's
-// own agent subject in either form, past the stream's end in state when it holds none there. The
-// read goes through the floored reader from the floor: a read from the subject's first message
-// would have the server find it through its per-subject index, whose first block it moves up only
-// lazily, so for a subject whose early messages aged out it loads every block from there, and a
-// resumed session reuses its subject. The floor is read from state, the create's own stream read,
-// so a burst of creates shares one stream info. The session's messages below the floor are not
-// delivered. When the subject holds messages and none at or above the floor, the start logs how
-// many it leaves below and counts them (SetBelowFloorCounter); when some lie above the floor,
-// those below are not counted.
 func (s *SessionConsumers) firstOwnMessage(ctx context.Context, sessionID string, state sessionStreamState) (uint64, error) {
 	floor, err := s.floors.Floor(ctx, sessionFloorReads{client: s.client, state: state}, s.readFloorBounds, time.Now())
 	if err != nil {
@@ -1374,8 +1360,6 @@ func (s *SessionConsumers) firstOwnMessage(ctx context.Context, sessionID string
 	return first, nil
 }
 
-// sessionFloorReads reads the read floor for a session consumer's start with the stream state the
-// create already read (state), and the floor's other reads through client.
 type sessionFloorReads struct {
 	client *Client
 	state  sessionStreamState
@@ -1394,8 +1378,6 @@ func (r sessionFloorReads) TimeAt(ctx context.Context, seq uint64) (time.Time, b
 	return floorReads{r.client}.TimeAt(ctx, seq)
 }
 
-// subjectMessages is how many messages the stream holds on subjects, from its per-subject index
-// alone (filtered STREAM.INFO), so the read loads no message block.
 func (c *Client) subjectMessages(ctx context.Context, subjects []string) (uint64, error) {
 	var held uint64
 	for _, subject := range subjects {

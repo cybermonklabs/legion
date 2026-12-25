@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// fixedFloorLanes reads the kept lanes through the outbox's client and answers one floor, read by
-// the test, for every read of the floor.
 type fixedFloorLanes struct {
 	*bus.Client
 	floor streamfloor.Floor
@@ -130,8 +128,6 @@ func TestAHandoverReadsNoLaneFromACursorBelowTheReadFloor(t *testing.T) {
 	}
 }
 
-// laneReads records the stored-message reads of the stream that name one subject, as the server
-// receives them.
 type laneReads struct {
 	t       *testing.T
 	msgs    chan *natsgo.Msg
@@ -155,8 +151,6 @@ func watchLaneReads(t *testing.T, url, subject string) *laneReads {
 	return w
 }
 
-// since is the starts of the reads of the subject by subject the server received since the last
-// call, of those client sent before it.
 func (w *laneReads) since(client *bus.Client) []uint64 {
 	w.t.Helper()
 	if err := client.Connection().Publish(w.mark, nil); err != nil {

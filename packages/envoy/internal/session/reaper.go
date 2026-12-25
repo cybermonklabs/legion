@@ -27,9 +27,7 @@ type SessionReaper struct {
 	Known               *KnownSessions
 	KnownWrites         bus.Sent
 	DeleteConsumer      func(ctx context.Context, sessionID string)
-	// FloorBounds are the bounds of the read floor of the count of messages stored after a
-	// session's last registration, streamfloor.Default when zero.
-	FloorBounds streamfloor.Bounds
+	FloorBounds         streamfloor.Bounds
 }
 
 type goneCandidate struct {
@@ -210,13 +208,6 @@ func (reaper SessionReaper) streamState(ctx context.Context) nats.StreamState {
 	return info.State
 }
 
-// storedAfterLastSeen counts the messages the stream stored on sessionID's own agent subject, in
-// either form, after lastSeen, the session's last registration. It starts at the first message
-// stored after lastSeen, found by a start_time read that names no subject (bus.Client.SequenceAt),
-// and reads the subject through the floored reader from there: a read by subject from below the
-// read floor walks every block up to the subject's next message under the stream's read lock. A
-// start below the floor counts from the floor, and the count is partial (bounded), as it is when
-// the reads run out of reapStoredMessageCap or the deadline.
 func (reaper SessionReaper) storedAfterLastSeen(ctx context.Context, sessionID string, lastSeen int64, stream nats.StreamState, deadline time.Time) (count int, bounded bool) {
 	if reaper.Client == nil || stream.LastSeq == 0 || lastSeen <= 0 {
 		return 0, false

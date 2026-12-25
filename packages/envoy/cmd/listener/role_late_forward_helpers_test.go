@@ -245,8 +245,6 @@ type sendCost struct {
 	bySequence                           []uint64
 }
 
-// watchSendCost counts the reads of the holder's frames: one by the holder's subject, or one by
-// sequence alone of a message the stream holds on that subject, which counts resolves.
 func watchSendCost(t *testing.T, rig *crashRig, role, holder string) *sendCost {
 	t.Helper()
 	cost := &sendCost{holder: contracts.LegacyAgentSubject(holder)}

@@ -153,8 +153,6 @@ func TestAReadBySubjectBelowTheFloorIsRefusedUnsent(t *testing.T) {
 	}
 }
 
-// readBySubjectRaw sends a stored-message read of subject by subject from start and answers the
-// sequence it found, or the server's error.
 func readBySubjectRaw(t *testing.T, client *Client, subject string, start uint64) (uint64, error) {
 	t.Helper()
 	body, err := json.Marshal(struct {
@@ -186,8 +184,6 @@ func readBySubjectRaw(t *testing.T, client *Client, subject string, start uint64
 	return answer.Message.Sequence, nil
 }
 
-// readsBySubject records the stored-message reads of the stream that name a subject, as the server
-// receives them.
 type readsBySubject struct {
 	t    *testing.T
 	msgs chan *nats.Msg
@@ -216,8 +212,6 @@ func watchReadsBySubject(t *testing.T, uri string) *readsBySubject {
 	return w
 }
 
-// of is the starts of the reads of subject by subject the server received since the last call,
-// of those client sent before it.
 func (w *readsBySubject) of(client *Client, subject string) []uint64 {
 	w.t.Helper()
 	if err := client.Connection().Publish(w.mark, nil); err != nil {

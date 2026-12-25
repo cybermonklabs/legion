@@ -343,8 +343,8 @@ func (c *roleKeepLaneCursor) end(ctx context.Context, kept uint64) error {
 	return c.endWith(ctx, bus.KeptRoleCursor{Kept: kept, EndID: id.New()})
 }
 
-// endWith writes cursor, which carries an EndID, and settles a write whose answer was lost
-// (settleEnd).
+// endWith writes cursor, which carries an EndID, and settles a write whose answer was lost by
+// reading the lane's last cursor message.
 func (c *roleKeepLaneCursor) endWith(ctx context.Context, cursor bus.KeptRoleCursor) error {
 	expected := c.seq
 	err := c.write(ctx, cursor)
@@ -357,12 +357,6 @@ func (c *roleKeepLaneCursor) endWith(ctx context.Context, cursor bus.KeptRoleCur
 	return c.settleEnd(ctx, cursor, expected, err)
 }
 
-// settleEnd settles the end write of cursor, sent after the cursor message at expected, whose
-// answer was lost with err, by reading the lane's last cursor message (last_by_subj, which loads
-// one block, where a read by subject from expected walks every block since that write). The write
-// names expected as the subject's last sequence, so it landed right after expected or not at all:
-// the last message is this write, or one at expected when nothing landed and err stands, or
-// another walk's, which moved the cursor whether or not this write landed before it.
 func (c *roleKeepLaneCursor) settleEnd(ctx context.Context, cursor bus.KeptRoleCursor, expected uint64, err error) error {
 	kept := cursor.Kept
 	last, readErr := c.cfg.client.ReadKeptRoleCursorAt(ctx, c.role, c.subject)
