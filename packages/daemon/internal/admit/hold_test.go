@@ -120,7 +120,7 @@ func TestAHeldRootWhoseOwnEventsCaughtUpIsAdmittedBelowTheStreamPosition(t *test
 	}
 
 	proof := caughtUpProof(t, pool, admission)
-	if _, named := proof.Stamps["LEGION-BACK"]; !named || proof.Target != 100 {
+	if proof.Keys["LEGION-BACK"].AppliedSeq != 3 || proof.Target != 100 {
 		t.Fatalf("the caught-up keys = %+v, want LEGION-BACK named against the target 100: its record and applied events reached 3", proof)
 	}
 	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-below-target", intake.DispatchConsumerPosition{AckFloorStream: 50, HoldProof: &proof}, handlers...); err != nil {
@@ -497,7 +497,7 @@ func caughtUpProof(t *testing.T, pool *pgxpool.Pool, admission *Admission) intak
 	var proof intake.DispatchHoldProof
 	inTx(t, pool, func(tx pgx.Tx) {
 		var err error
-		if proof, err = admission.CaughtUpKeys(context.Background(), tx); err != nil {
+		if proof.Target, proof.Keys, err = admission.HoldCandidates(t.Context(), tx); err != nil {
 			t.Fatalf("read the held keys whose events applied: %v", err)
 		}
 	})
@@ -536,7 +536,7 @@ func TestAStaleRedeliveryAfterAHeldRootsReleaseMovesNothing(t *testing.T) {
 	applyHeld(t, pool, handlers, "back-3", third)
 	applyHeld(t, pool, handlers, "back-4", fourth)
 	proof := caughtUpProof(t, pool, admission)
-	if _, named := proof.Stamps["LEGION-BACK"]; !named {
+	if proof.Keys["LEGION-BACK"].AppliedSeq != 4 {
 		t.Fatalf("the caught-up keys = %+v, want LEGION-BACK named: its record and applied events reached 4", proof)
 	}
 	applyHeld(t, pool, handlers, "position-below-target", intake.DispatchConsumerPosition{AckFloorStream: 50, HoldProof: &proof})
@@ -578,8 +578,12 @@ func TestALevelListingReleasesNothingBeforeTheRootsOwnEventsApply(t *testing.T) 
 	}
 
 	early := caughtUpProof(t, pool, admission)
-	if _, named := early.Stamps["LEGION-LEVEL"]; named {
+	if _, named := early.Keys["LEGION-LEVEL"]; named {
 		t.Fatalf("the caught-up keys = %+v name LEGION-LEVEL, want it left out: its record reached 3 from the listing alone, with no issue fact applied", early)
+	}
+	_, pending := admission.holdSnapshot()
+	early.Keys = map[string]intake.DispatchHold{
+		"LEGION-LEVEL": {Stamp: pending["LEGION-LEVEL"].stamp, AppliedSeq: 3, ListedSeq: 3},
 	}
 	applyHeld(t, pool, handlers, "position-before-events", intake.DispatchConsumerPosition{AckFloorStream: 20, HoldProof: &early})
 	assertSlots(t, pool, nil)
@@ -596,7 +600,7 @@ func TestALevelListingReleasesNothingBeforeTheRootsOwnEventsApply(t *testing.T) 
 	}
 
 	proof := caughtUpProof(t, pool, admission)
-	if _, named := proof.Stamps["LEGION-LEVEL"]; !named {
+	if proof.Keys["LEGION-LEVEL"].AppliedSeq != 3 {
 		t.Fatalf("the caught-up keys = %+v, want LEGION-LEVEL named: its record and applied events reached 3", proof)
 	}
 	applyHeld(t, pool, handlers, "position-after-events", intake.DispatchConsumerPosition{AckFloorStream: 50, HoldProof: &proof})
@@ -629,10 +633,14 @@ func TestACaughtUpChildStaysHeldWhileItsHeldParentHasAnUnappliedEvent(t *testing
 		t.Fatalf("LEGION-KID = %#v (applied %d) and LEGION-HOME applied %d, want the child caught up to 3 and its parent at 2", kid, kidApplied, homeApplied)
 	}
 
-	if behind := caughtUpProof(t, pool, admission); len(behind.Stamps) != 0 {
-		t.Fatalf("the caught-up keys = %+v, want none: LEGION-HOME has not applied its event at 3, and LEGION-KID waits for its held parent", behind)
+	behind := caughtUpProof(t, pool, admission)
+	if behind.Keys[home].AppliedSeq != 2 || behind.Keys["LEGION-KID"].AppliedSeq != 3 {
+		t.Fatalf("the hold candidates = %+v, want the parent at 2 and child at 3", behind)
 	}
-	applyHeld(t, pool, handlers, "position-parent-behind", intake.DispatchConsumerPosition{AckFloorStream: 50})
+	parentHold := behind.Keys[home]
+	parentHold.AppliedSeq = 3
+	behind.Keys[home] = parentHold
+	applyHeld(t, pool, handlers, "position-parent-behind", intake.DispatchConsumerPosition{AckFloorStream: 50, HoldProof: &behind})
 	if !admission.HoldsIssue(home) || !admission.HoldsIssue("LEGION-KID") {
 		t.Fatalf("held after the parent's event at 3 stayed unapplied: LEGION-HOME %t, LEGION-KID %t, want both held", admission.HoldsIssue(home), admission.HoldsIssue("LEGION-KID"))
 	}
@@ -641,12 +649,11 @@ func TestACaughtUpChildStaysHeldWhileItsHeldParentHasAnUnappliedEvent(t *testing
 	parent.Seq = 3
 	applyHeld(t, pool, handlers, "home-3", parent)
 	proof := caughtUpProof(t, pool, admission)
-	_, homeNamed := proof.Stamps[home]
-	kidStamp, kidNamed := proof.Stamps["LEGION-KID"]
-	if !homeNamed || !kidNamed {
+	kidHold := proof.Keys["LEGION-KID"]
+	if proof.Keys[home].AppliedSeq != 3 || kidHold.AppliedSeq != 3 {
 		t.Fatalf("the caught-up keys = %+v, want LEGION-HOME and LEGION-KID named: both records and their applied events reached 3", proof)
 	}
-	childOnly := intake.DispatchHoldProof{Target: proof.Target, Stamps: map[string]uint64{"LEGION-KID": kidStamp}}
+	childOnly := intake.DispatchHoldProof{Target: proof.Target, Keys: map[string]intake.DispatchHold{"LEGION-KID": kidHold}}
 	applyHeld(t, pool, handlers, "position-child-confirmed", intake.DispatchConsumerPosition{AckFloorStream: 55, HoldProof: &childOnly})
 	if !admission.HoldsIssue(home) || !admission.HoldsIssue("LEGION-KID") {
 		t.Fatalf("held after a proof that confirmed LEGION-KID alone: LEGION-HOME %t, LEGION-KID %t, want both held: the transport left its parent unconfirmed", admission.HoldsIssue(home), admission.HoldsIssue("LEGION-KID"))
@@ -687,7 +694,7 @@ func TestAHeldRootTakesAnEarlierParentChangeBeforeItsListedParent(t *testing.T) 
 	cut("its move back to the top at 3", "", 3)
 
 	proof := caughtUpProof(t, pool, admission)
-	if _, named := proof.Stamps["LEGION-MOVED"]; !named {
+	if proof.Keys["LEGION-MOVED"].AppliedSeq != 3 {
 		t.Fatalf("the caught-up keys = %+v, want LEGION-MOVED named: its record and applied events reached 3", proof)
 	}
 	applyHeld(t, pool, handlers, "position-below-target", intake.DispatchConsumerPosition{AckFloorStream: 50, HoldProof: &proof})

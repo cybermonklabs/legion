@@ -602,7 +602,8 @@ Neither the `daemon: true` set of `gcp:NatsHub` and `gcp:ClusteredNatsHub` nor t
 A release that renames one of the daemon's consumers adds the old name to those deletes (`previousConsumerNames` in `internal/intake/consume.go`), so the grant names its delete before that release reaches the daemon.
 These subjects were verified live, before the daemon sent that delete: a server granting exactly them logged no refusal across a boot creating both durables, a restart onto the existing ones, Dispatch and GitHub events acknowledged and a poison message terminated, and its trace showed no other API subject (no `$JS.API.INFO`, no `CONSUMER.DURABLE.CREATE`, which the TypeScript daemon uses instead);
 the daemon's permission test (`internal/daemon/nats_permissions_test.go`) creates all three durables and reads their lag under the same grant and expects no refusal but the delete's, which that grant does not hold.
-The same get lets admission check whether a caught-up issue still has events waiting through the reconcile's stream position before it releases that issue.
+Admission uses the same get to find events that could still change a held issue's admission through the reconcile's stream position.
+If the issue's listing is newer than its last applied issue update, the daemon reads the issue's Dispatch history to account for the intervening events.
 When the Dispatch consumer reports it is idle, the daemon uses the get to confirm that before releasing the remaining holds.
 NATS can acknowledge a publish before it counts the message as pending, so the daemon reads the stream for the first message after the consumer's delivered sequence.
 If NATS does not answer that read, a reconcile holds the issues whose records are behind its listing.

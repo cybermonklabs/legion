@@ -96,25 +96,26 @@ func (w *workflowRuntime) pollHoldReleaseWith(ctx context.Context, reader positi
 }
 
 func (w *workflowRuntime) releaseCaughtUpKeys(ctx context.Context, position intake.DispatchConsumerPosition) error {
-	if w.consumers == nil {
+	if w.consumers == nil || w.dispatch == nil {
 		return nil
 	}
-	var candidates intake.DispatchHoldProof
+	var target int64
+	var candidates map[string]intake.DispatchHold
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		candidates, err = w.admission.CaughtUpKeys(ctx, tx)
+		target, candidates, err = w.admission.HoldCandidates(ctx, tx)
 		return err
 	}); err != nil {
 		return err
 	}
-	if len(candidates.Stamps) == 0 {
+	if len(candidates) == 0 {
 		return nil
 	}
-	confirmed, err := w.consumers.CheckDispatchHolds(ctx, position.AckFloorStream, candidates)
+	confirmed, err := w.consumers.CheckDispatchHolds(ctx, position.AckFloorStream, target, candidates, w.dispatch.EventsPage)
 	if err != nil {
-		w.log.Debug("could not confirm every held issue's pending Dispatch messages", "error", err)
+		w.log.Debug("could not read every held issue's Dispatch history", "error", err)
 	}
-	if len(confirmed.Stamps) == 0 {
+	if len(confirmed.Keys) == 0 {
 		return nil
 	}
 	position.HoldProof = &confirmed
