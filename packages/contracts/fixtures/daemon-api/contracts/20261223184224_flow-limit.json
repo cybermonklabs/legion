@@ -1,14 +1,6 @@
 {
   "answers": [
     {
-      "answer": "issue-record",
-      "addValues": {
-        "waitingLine.kind": [
-          "member_restart"
-        ]
-      }
-    },
-    {
       "answer": "state",
       "addKeyPaths": [
         "admission.flow.entries",
@@ -43,9 +35,6 @@
         "admission.flowEntries.*.kind": [
           "hold",
           "start"
-        ],
-        "issues.*.waitingLine.kind": [
-          "member_restart"
         ]
       }
     }
@@ -53,20 +42,6 @@
   "routes": [],
   "answerRows": [],
   "enumeratedRows": [
-    {
-      "answer": "state",
-      "keyPath": "issues.*.waitingLine.kind",
-      "values": [
-        "member_restart"
-      ]
-    },
-    {
-      "answer": "issue-record",
-      "keyPath": "waitingLine.kind",
-      "values": [
-        "member_restart"
-      ]
-    },
     {
       "answer": "state",
       "keyPath": "admission.flow.entries.*.kind",

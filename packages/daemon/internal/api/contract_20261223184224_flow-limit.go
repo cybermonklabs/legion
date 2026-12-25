@@ -12,8 +12,7 @@ package api
 // strings, or null when unset), holding, and since (the first hold's time, or null). The entries
 // record the reading at the decision, including its exact target and limit, and resume, true only
 // on the start entry of the workflow's direct resume of a verification-parked issue, which no
-// flow limit holds. Incremental admission events carry those entries in flowEntries. The waiting
-// line can identify a member_restart.
+// flow limit holds. Incremental admission events carry those entries in flowEntries.
 // The older-contract band keeps the flow runs and repository counts while omitting the new flow
 // fields, so a caller that only knows the flow-runs entry receives the shape it already reads.
 const flowLimitContract = 20261223184224
@@ -26,10 +25,6 @@ func init() {
 			{Answer: AnswerState, KeyPath: "admission.flow.entries.*.kind", Values: valuesFrom(flowLimitContract, "start", "hold")},
 			{Answer: AnswerState, KeyPath: "admission.flowEntries.*.kind", Values: valuesFrom(flowLimitContract, "start", "hold")},
 		},
-		enumeratedValues: []enumeratedValues{{
-			answer: AnswerState, keyPath: issueKeyPath + "waitingLine.kind",
-			values: valuesFrom(flowLimitContract, "member_restart"),
-		}},
 	})
 }
 

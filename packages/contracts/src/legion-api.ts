@@ -350,14 +350,7 @@ const legionWaitingLineView = z.object({
   length: z.number().int().positive().optional(),
   part: z.enum(["returned", "starting"]).optional(),
   kind: z
-    .enum([
-      "returning",
-      "answered",
-      "queued_root",
-      "first_phase",
-      "waiting_on_issue",
-      "member_restart",
-    ])
+    .enum(["returning", "answered", "queued_root", "first_phase", "waiting_on_issue"])
     .optional(),
   partPlace: z.number().int().positive().optional(),
   partLength: z.number().int().positive().optional(),
