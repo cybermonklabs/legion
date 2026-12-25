@@ -4,7 +4,7 @@ after a repair of envoy_session_marks from a backup holding none, the role servi
 held session's record as absent while the session is held.
 It must fail TestAnUnreadableSessionKeyHoldsOnlyItsSession, its row "held under envoy_fanout, kept
 unreadable through a repair of envoy_session_marks":
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAnUnreadableSessionKeyHoldsOnlyItsSession$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAnUnreadableSessionKeyHoldsOnlyItsSession' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_restore.go
 +++ b/packages/envoy/internal/fanout/scan/marks_restore.go

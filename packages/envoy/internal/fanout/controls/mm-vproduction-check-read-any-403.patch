@@ -1,0 +1,15 @@
+Control mm-vproduction-check-read-any-403 of marks-v-production (5): a check mode that passes other_refused on any 403.
+It must fail TestTheCheckReadModeExitsByItsSteps:
+  GOWORK=off go -C packages/envoy/infra test -count=1 -parallel 1 -run '^TestTheCheckReadModeExitsByItsSteps$' ./fanoutcmd/
+
+--- a/packages/envoy/infra/fanoutcmd/check_read_report.go
++++ b/packages/envoy/infra/fanoutcmd/check_read_report.go
+@@ -71,7 +71,7 @@
+ 
+ func refusalPasses(o stepOutcome) bool {
+ 	a, ok := o.(answered)
+-	return ok && a.status == http.StatusForbidden && a.probeForbidden
++	return ok && a.status == http.StatusForbidden
+ }
+ 
+ func checkReadRefused(target string, reason refusal) checkReadReport {

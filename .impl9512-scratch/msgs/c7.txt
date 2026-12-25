@@ -1,0 +1,6 @@
+test(envoy): each alert rule test target reserves two CPUs (INFRA-9512)
+
+Beside 27 other targets on one 7-CPU runner, test_rules and the lag parts
+timed out at a small target's 60 s, though each took 11 to 23 s alone:
+promtool evaluates every 30-second step of a group's span in one process. A
+cpu:2 reservation keeps Bazel from running more of them than the runner holds.

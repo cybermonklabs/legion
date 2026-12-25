@@ -277,6 +277,10 @@ type Users struct {
 	partitions uint32
 	// placement is the case's starting state of the stores (RigConfig.Placement).
 	placement nativeaccounts.Placement
+	// clientsDirectGet gives CLIENTS the direct gets of nativeaccounts.ClientsHeldStream, and
+	// clientsLiteral its imports by name (RigConfig.ClientsDirectGet, RigConfig.ClientsLiteral).
+	clientsDirectGet bool
+	clientsLiteral   []string
 }
 
 // newUsers are fresh users of a layout of config.
@@ -287,16 +291,18 @@ func newUsers(t testing.TB, config RigConfig) Users {
 		return testnats.CatchupUser{Seed: seed, Public: public, InboxPrefix: inboxPrefix}
 	}
 	u := Users{
-		Fanout:      user(nativeaccounts.FanoutInboxPrefix),
-		RoleService: user(""),
-		Writer:      user(""),
-		Owner:       user(""),
-		EndTool:     user(""),
-		callout:     testnats.NewCalloutKeys(t),
-		operators:   map[string]testnats.CatchupUser{},
-		durables:    config.Durables,
-		partitions:  config.Partitions,
-		placement:   config.Placement,
+		Fanout:           user(nativeaccounts.FanoutInboxPrefix),
+		RoleService:      user(""),
+		Writer:           user(""),
+		Owner:            user(""),
+		EndTool:          user(""),
+		callout:          testnats.NewCalloutKeys(t),
+		operators:        map[string]testnats.CatchupUser{},
+		durables:         config.Durables,
+		partitions:       config.Partitions,
+		placement:        config.Placement,
+		clientsDirectGet: config.ClientsDirectGet,
+		clientsLiteral:   config.ClientsLiteral,
 	}
 	for _, account := range nativeaccounts.StoreAccounts {
 		u.operators[account] = user("")
@@ -342,20 +348,22 @@ func (u Users) authorization(t testing.TB) string {
 		owners = append(owners, nativeaccounts.Owner{Token: owner, NKey: u.Owners[owner].Public})
 	}
 	accounts, err := nativeaccounts.Accounts(nativeaccounts.Layout{
-		FanoutAccount: nativeaccounts.FanoutAccount,
-		Durables:      u.durables,
-		Partitions:    u.partitions,
-		Fanout:        []string{u.Fanout.Public},
-		RoleService:   u.RoleService.Public,
-		Writer:        u.Writer.Public,
-		Operators:     operators,
-		Ready:         u.ready,
-		Sessions:      sessions,
-		Owner:         u.Owner.Public,
-		Owners:        owners,
-		EndTool:       u.EndTool.Public,
-		Callout:       &nativeaccounts.Callout{Issuer: u.callout.IssuerPublic, XKey: u.callout.XKeyPublic, Service: u.callout.ServicePublic},
-		Placement:     u.placement,
+		FanoutAccount:    nativeaccounts.FanoutAccount,
+		Durables:         u.durables,
+		Partitions:       u.partitions,
+		Fanout:           []string{u.Fanout.Public},
+		RoleService:      u.RoleService.Public,
+		Writer:           u.Writer.Public,
+		Operators:        operators,
+		Ready:            u.ready,
+		Sessions:         sessions,
+		Owner:            u.Owner.Public,
+		Owners:           owners,
+		EndTool:          u.EndTool.Public,
+		Callout:          &nativeaccounts.Callout{Issuer: u.callout.IssuerPublic, XKey: u.callout.XKeyPublic, Service: u.callout.ServicePublic},
+		Placement:        u.placement,
+		ClientsDirectGet: u.clientsDirectGet,
+		ClientsLiteral:   u.clientsLiteral,
 	})
 	if err != nil {
 		t.Fatalf("the rig refuses to start: %v", err)
@@ -453,6 +461,12 @@ type RigConfig struct {
 	// Owners are the owner tokens of the rig's owners beyond nativeaccounts.RigOwner, each with a
 	// stand-in user of its own (Users.Owners) in an account of its own.
 	Owners []string
+	// ClientsDirectGet, which only a case of a forged direct-get answer sets, gives every CLIENTS
+	// client the direct gets of nativeaccounts.ClientsHeldStream, a stream of the case's own in
+	// nativeaccounts.StoreAccount, and CLIENTS an import by name of each of ClientsLiteral, a mark
+	// subject or an end key a forged answer is aimed at (nativeaccounts.Layout.ClientsDirectGet).
+	ClientsDirectGet bool
+	ClientsLiteral   []string
 }
 
 // StartRig starts a rig of config and returns once it is ready.

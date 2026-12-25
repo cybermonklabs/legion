@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,7 +40,16 @@ func TestTheGenerationIsWrittenInItsOrder(t *testing.T) {
 		kw := &keyWatch{}
 		w.watchKeys(t, kw, native.MarksBucket, ">")
 		w.watchKeys(t, kw, native.FanoutBucket, native.MarksReconciledKey, native.MarksIdentityKey, native.EndsIdentityKey)
-		w.start(t, 0, w.marksConfig("replica-0", w.marks(t, false)), 0, nil)
+		var create *testnats.Withheld
+		w.start(t, 0, w.marksConfig("replica-0", w.marks(t, false)), 0, func(p *testnats.Proxy) {
+			create = p.Withhold("$KV."+native.MarksBucket+"."+native.ReconcileGenKey, "")
+		})
+		requireHeldWithin(t, create, "partition 0's create of reconcile-gen")
+		requireNever(t, 3*time.Second, "with reconcile-gen's create held, a write landed in envoy_session_marks", func() (string, bool) {
+			seen := kw.keys()
+			return fmt.Sprint(seen), slices.ContainsFunc(seen, func(k string) bool { return strings.HasPrefix(k, native.MarksBucket+"/") })
+		})
+		create.Release()
 		marksID, fanoutID := w.streamIdentity(t, "KV_"+native.MarksBucket), w.streamIdentity(t, "KV_"+native.FanoutBucket)
 		w.awaitReconciled(t, "marks-reconciled naming both identities and generation 0", native.MarksReconciled{MarksStreamID: marksID, FanoutStreamID: fanoutID})
 		if g, _, ok := w.generation(t); !ok || g != (native.ReconcileGen{Ended: true}) {

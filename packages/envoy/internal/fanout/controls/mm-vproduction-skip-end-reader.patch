@@ -1,0 +1,15 @@
+Control mm-vproduction-skip-end-reader of marks-v-production (2): a read that skips the partitions' end-reader durables.
+It must fail TestJudgeFailsEachFault, then TestMarksVProduction2:
+  go -C packages/envoy test -count=1 -parallel 1 -run '^TestJudgeFailsEachFault$' ./internal/fanout/turnon/
+
+--- a/packages/envoy/internal/fanout/turnon/judge.go
++++ b/packages/envoy/internal/fanout/turnon/judge.go
+@@ -179,6 +179,8 @@
+ // endReaders checks each partition's end-reader durable against scan.EndReaderConsumerConfig.
+ func (j *judge) endReaders(partitions uint32, partitionsErr error) {
+ 	const name = "end_readers"
++	j.check(name, nil)
++	return
+ 	if partitionsErr != nil {
+ 		j.check(name, []string{partitionsErr.Error()})
+ 		return

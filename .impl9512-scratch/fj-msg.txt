@@ -1,0 +1,27 @@
+test(envoy): the fan-out rig renders catch-up's accounts and admits its two kinds (INFRA-9512)
+
+INFRA-8633's f-joined block places catch-up's identities and grants in the
+fan-out rig's layout; INFRA-9512's joined rig (markcheck) needs them before
+f-joined lands, so this commit holds only f-joined's rows, its two named tests
+and their controls, for f-joined to take byte for byte (INFRA-8633's architect,
+Envoy 3cfbcb4b and 0292a5b3).
+
+- nativeaccounts: CatchupAccount places catch-up-answer in SERVING and
+  catch-up-store in STORE. SESSION imports catch-up's session verbs
+  (envoy.catchup.v1.*.session.>) from SERVING as a Served crossing with
+  response threshold R, catch-up's default of 30 minutes (INFRA-7057 v43
+  line 441), and catch-up-answer's live frames (envoy.live.session.>,
+  v24 line 231) as a Served stream. Each session user also publishes its
+  own catch-up session verbs. cross() accepts Served stream crossings,
+  renders response_threshold, and reports every refused crossing with
+  errors.Join, so a refusal names each bad crossing.
+- fanouttest: the rig's auth callout admits catch-up's kinds with the rig's
+  catch-up token (Rig.CatchupTokenFile) into their CatchupAccount, held to
+  the grant testnats' catch-up callout gives each kind, beside CLIENTS: one
+  catch-up process, one token, one connection per kind, as production does.
+- testnats: CatchupKindGrant exports catch-up's callout's grant by kind, and
+  catch-up's own callout uses it.
+- Tests: TestCrossRefusesACrossingFromAServingAccountIntoAStoreAccount and
+  TestTheCatchupAccountsImportsAreExactlyTheLayoutsRows, with the controls
+  cross-accepts-any, catchup-threshold-dropped and
+  catchup-crossing-extra-subject, each failing its test.

@@ -80,9 +80,13 @@ func (p *Partition) dispatchAbsence(ctx context.Context, now time.Time, owed, ag
 
 // readReleased answers w, a release read of a held context of a session with a standing mark: off
 // the partition's goroutine it reads the context's authority parts at envoy_context_records' leader
-// (marksLoop.leaderAuthority) and posts the result beside the record it read under; the hand-off
-// weighs it (marks.ReleasedBy) and releases the context only while that record still stands, so a
-// read that answers after a new view grants nothing. A read that fails leaves the context held.
+// (marksLoop.leaderAuthority) and, where the record keeps an end (b) of the owner and binding those
+// parts name, that end's end keys at envoy_session_ends' leader (marksLoop.keyNamedEnds), and posts
+// the result beside the record it read under, which keeps such an end only while one of its keys
+// still names it; the hand-off weighs it (marks.ReleasedBy) and releases the context only while that
+// record still stands, so a read that answers after a new view grants nothing. A read that fails
+// leaves the context held, since an unread key is no evidence of an end, and the core's next release
+// read reads again.
 func (p *Partition) readReleased(w protocol.Write) {
 	l := p.marks
 	key := protocol.ContextKey{Session: w.Session, Context: w.Context}
@@ -96,25 +100,79 @@ func (p *Partition) readReleased(w protocol.Write) {
 	}
 	p.runs.Go(func() {
 		auth := l.leaderAuthority(p.running, key, st.Parts, st.Revision)
-		l.post(viewChange{key: key, released: &releaseRead{record: standing.Record, auth: auth}})
+		record, read := l.keyNamedEnds(p.running, w.Session, standing.Record, auth)
+		if !read {
+			return
+		}
+		l.post(viewChange{key: key, released: &releaseRead{record: record, auth: auth}})
 	})
 }
 
+func (l *marksLoop) keyNamedEnds(ctx context.Context, sid string, rec native.MarkRecord, auth marks.Authority) (native.MarkRecord, bool) {
+	d, ok := auth.(marks.Decoded)
+	if !ok {
+		return rec, true
+	}
+	var s MarkStore
+	kept := make([]native.MarkPriorEnd, 0, len(rec.PriorEnds))
+	for _, e := range rec.PriorEnds {
+		if e.Case != native.MarkEndCaseB || e.Owner != d.Owner() || e.BindingGeneration != d.BindingGeneration() {
+			kept = append(kept, e)
+			continue
+		}
+		if s == nil {
+			var err error
+			if s, err = l.markStore(ctx); err != nil {
+				return rec, false
+			}
+		}
+		named, decided := endKeyStillNames(ctx, s, sid, e)
+		if !decided {
+			return rec, false
+		}
+		if named {
+			kept = append(kept, e)
+		}
+	}
+	rec.PriorEnds = kept
+	return rec, true
+}
+
+func endKeyStillNames(ctx context.Context, s MarkStore, sid string, e native.MarkPriorEnd) (named, decided bool) {
+	for _, operator := range []bool{false, true} {
+		key, err := native.MarkEndKey(e.Owner, sid, operator)
+		if err != nil {
+			continue
+		}
+		switch r := s.ReadEndKey(ctx, key).(type) {
+		case store.EndKeyUnknown:
+			return false, false
+		case store.EndKey:
+			if r.End.Kind == e.Case && r.End.BindingGeneration == e.BindingGeneration && r.End.N == e.N {
+				return true, true
+			}
+		}
+	}
+	return false, true
+}
+
 // releaseRead is a release read's result: the authority it read and the standing record of the
-// session's view it read under.
+// session's view it read under, without each end (b) of that authority's owner and binding that no
+// end key still names.
 type releaseRead struct {
 	record native.MarkRecord
 	auth   marks.Authority
 }
 
 // grantRelease grants c's release where its session's view still stands on the record the read was
-// made under and marks.ReleasedBy answers released; l.mu is held.
+// made under and marks.ReleasedBy answers released over that record as the read found its end keys;
+// l.mu is held.
 func (p *Partition) grantRelease(c viewChange) {
 	standing, ok := p.marks.views[c.key.Session].(protocol.Standing)
 	if !ok || standing.Record.Version != c.released.record.Version || standing.Record.N != c.released.record.N {
 		return
 	}
-	if from, released := marks.ReleasedBy(standing.Record, c.released.auth); released {
+	if from, released := marks.ReleasedBy(c.released.record, c.released.auth); released {
 		p.core.Release(c.key, from)
 	}
 }

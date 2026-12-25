@@ -1,0 +1,1 @@
+| the creates at expectation 0, C7 and C12 to C25 | `TestLastSeqFaultC7` and `TestLastSeqFaultC12` to `TestLastSeqFaultC25` (`mm-faults`), each through its own part `//packages/envoy/scripts:lastseqfault_marks_c<row>_test` | the same | each row's planted control in the harness, under its fault, in the harness this issue's branch carries |

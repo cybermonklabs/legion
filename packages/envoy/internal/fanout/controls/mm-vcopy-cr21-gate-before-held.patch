@@ -3,7 +3,7 @@ held session has no held.<sid>: it creates markheld.<sid> and no held.<sid>, so 
 would read the held session's record as absent while the generation is ended.
 It must fail TestAnUnreadableSessionKeyHoldsOnlyItsSession, its row "a record unreadable under a new
 identity of envoy_session_marks":
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAnUnreadableSessionKeyHoldsOnlyItsSession$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAnUnreadableSessionKeyHoldsOnlyItsSession' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_restore.go
 +++ b/packages/envoy/internal/fanout/scan/marks_restore.go

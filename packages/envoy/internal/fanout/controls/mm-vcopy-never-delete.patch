@@ -1,7 +1,7 @@
 Control mm-vcopy-never-delete of marks-v-copy (5): an ended record is never deleted, at its own
 clock or its end key's delete.
 It must fail TestAnEndedRecordGoesAtTheLaterOfItsClockAndItsKey and TestACOrMRecordGoesAStreamsAgeAfterItsEnd:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -timeout 120s -run '^(TestAnEndedRecordGoesAtTheLaterOfItsClockAndItsKey|TestACOrMRecordGoesAStreamsAgeAfterItsEnd)$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -timeout 120s -run '^(TestAnEndedRecordGoesAtTheLaterOfItsClockAndItsKey.*|TestACOrMRecordGoesAStreamsAgeAfterItsEnd)$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_removals.go
 +++ b/packages/envoy/internal/fanout/scan/marks_removals.go

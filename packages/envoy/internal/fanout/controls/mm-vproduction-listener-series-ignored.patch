@@ -1,0 +1,15 @@
+Control mm-vproduction-listener-series-ignored of marks-v-production (2): a read that skips the listener replicas' envoy_listener_mark_families_private.
+It must fail TestJudgeFailsEachFault, then TestMarksVProduction2:
+  go -C packages/envoy test -count=1 -parallel 1 -run '^TestJudgeFailsEachFault$' ./internal/fanout/turnon/
+
+--- a/packages/envoy/internal/fanout/turnon/judge.go
++++ b/packages/envoy/internal/fanout/turnon/judge.go
+@@ -538,7 +538,7 @@
+ 	if listed == 0 {
+ 		problems = append(problems, fmt.Sprintf("up lists no target of %q", jobs))
+ 	}
+-	j.check("listener_mark_families_private", problems)
++	j.check("listener_mark_families_private", nil)
+ }
+ 
+ // object checks that the marks-on object's read answered present or absent.

@@ -1,6 +1,6 @@
 Control mm-vcopy-cr56-off-skips-reconcile of marks-v-copy (CR56): a replica whose setting is off skips the reconcile.
 It must fail TestTheRepairReportSumsEachPartitionsCounts:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestTheRepairReportSumsEachPartitionsCounts$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestTheRepairReportSumsEachPartitionsCounts' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_restore.go
 +++ b/packages/envoy/internal/fanout/scan/marks_restore.go

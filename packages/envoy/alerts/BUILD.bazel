@@ -12,7 +12,10 @@ exports_files(
         "delivery.rules.rendered.yaml",
         "delivery.rules.test.yaml",
     ],
-    visibility = ["//packages/envoy/alertrules:__pkg__"],
+    visibility = [
+        "//packages/envoy/alertrules:__pkg__",
+        "//packages/envoy/internal/fanout/turnon:__pkg__",
+    ],
 )
 
 # The parts of the rule tests that targets of their own run, one each, beside test_rules' part

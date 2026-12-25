@@ -3,7 +3,7 @@ holds the record an end (b) ended, so the record of an .op key a restore lost st
 after the write that ended it.
 It must fail TestAnEndedRecordGoesAtTheLaterOfItsClockAndItsKey's row "an .op key a restore lost",
 then TestMarksVCopy9:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -timeout 150s -run '^TestAnEndedRecordGoesAtTheLaterOfItsClockAndItsKey$/an_.op_key_a_restore_lost$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -timeout 150s -run '^TestAnEndedRecordGoesAtTheLaterOfItsClockAndItsKey/an_.op_key_a_restore_lost$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_removals.go
 +++ b/packages/envoy/internal/fanout/scan/marks_removals.go

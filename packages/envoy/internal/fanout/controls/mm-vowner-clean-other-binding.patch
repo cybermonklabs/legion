@@ -1,0 +1,17 @@
+Control mm-vowner-clean-other-binding of marks-v-owner (4): an end (b) requests the retirement of
+every registered context of its owner, the other binding's among them.
+It must fail TestApplyEndTouchesOnlyItsBinding, then TestMarksVOwner4:
+  go -C packages/envoy test -parallel 1 -count=1 -run '^TestApplyEndTouchesOnlyItsBinding$' ./internal/fanout/marks/
+  packages/envoy/internal/fanout/markcheck/remote-case.sh Owner4   (on the remote route at a control commit)
+
+--- a/packages/envoy/internal/fanout/marks/end.go
++++ b/packages/envoy/internal/fanout/marks/end.go
+@@ -326,7 +326,7 @@
+ 		}
+ 		switch a := h.Authority.(type) {
+ 		case Decoded:
+-			if a.Owner() == e.owner && a.BindingGeneration() == e.binding {
++			if a.Owner() == e.owner {
+ 				requests = append(requests, Retirement{Context: h.Context, Revision: h.Revision})
+ 			}
+ 		case Unanswered:

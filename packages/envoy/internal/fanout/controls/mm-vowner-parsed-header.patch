@@ -1,0 +1,16 @@
+Control mm-vowner-parsed-header of marks-v-owner (7) and (8): a CheckMoveBackSender that reads only the headers nats.go parsed and compares no raw length, so a forged Nats-Request-Info before a planted empty line passes.
+It must fail TestCheckMoveBackSenderVectors:
+  go -C packages/envoy test -parallel 1 -count=1 -run '^TestCheckMoveBackSenderVectors$' ./listenerwire/
+
+--- a/packages/envoy/listenerwire/moveback_sender.go
++++ b/packages/envoy/listenerwire/moveback_sender.go
+@@ -32,9 +32,6 @@
+ // other than that name tag or a service import's account, or does not decode: nats-server writes
+ // the name in the auth callout's answer as both the user and the name tag.
+ func CheckMoveBackSender(h map[string][]string, rawHeaderLen int) error {
+-	if canonical := canonicalHeaderLen(h); canonical != rawHeaderLen {
+-		return fmt.Errorf("listenerwire: the raw header block holds %d bytes, and its decoded headers encode in %d", rawHeaderLen, canonical)
+-	}
+ 	for key := range h {
+ 		if key != moveBackRequestInfo {
+ 			return fmt.Errorf("listenerwire: a move-back request carries the header %q", key)

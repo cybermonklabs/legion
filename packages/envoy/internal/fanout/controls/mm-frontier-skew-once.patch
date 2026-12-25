@@ -1,7 +1,7 @@
 Control mm-frontier-skew-once of mm-frontier: a hold whose owed read fails after a nothing-owed
 read takes that read's server time less contracts.ClockSkewBound once, not twice.
 It must fail TestAFailedOwedReadTakesTheLastAnsweredRead, its first row:
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -run '^TestAFailedOwedReadTakesTheLastAnsweredRead$/^an_owed_read,_a_nothing-owed_read' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -run '^TestAFailedOwedReadTakesTheLastAnsweredRead/^an_owed_read,_a_nothing-owed_read' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_frontier.go
 +++ b/packages/envoy/internal/fanout/scan/marks_frontier.go

@@ -2,7 +2,7 @@ Control mm-vmail-fence-create-only of marks-v-mail (8): the retried mark with no
 create alone, not a written-back retake of a kept ended record, which it answers not_owner with no ended (m)
 write, so the deposed retake lands.
 It must fail TestATakeoverDuringAMoveBackFencesTheDeposedWrite, then TestMarksVMail8:
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 150s -run '^TestATakeoverDuringAMoveBackFencesTheDeposedWrite$/^a_deposed_retake_of_a_kept_ended_record$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 150s -run '^TestATakeoverDuringAMoveBackFencesTheDeposedWrite/^a_deposed_retake_of_a_kept_ended_record$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/marks/mark.go
 +++ b/packages/envoy/internal/fanout/marks/mark.go

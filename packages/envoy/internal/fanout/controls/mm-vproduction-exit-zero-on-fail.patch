@@ -1,0 +1,19 @@
+Control mm-vproduction-exit-zero-on-fail of marks-v-production (1) and (2): a read that exits 0 with a failed check in its report: Report.Passed holds whatever its checks say.
+It must fail TestJudgeFailsEachFault and TestTheTurnOnReadCommandPrintsOneReportAndExits:
+  go -C packages/envoy test -count=1 -parallel 1 -run '^TestJudgeFailsEachFault$' ./internal/fanout/turnon/
+  GOWORK=off go -C packages/envoy/infra test -count=1 -parallel 1 -run '^TestTheTurnOnReadCommandPrintsOneReportAndExits$' ./fanoutcmd/
+
+--- a/packages/envoy/internal/fanout/turnon/judge.go
++++ b/packages/envoy/internal/fanout/turnon/judge.go
+@@ -19,11 +19,6 @@
+ 
+ // Passed reports whether every check of the report passed.
+ func (r Report) Passed() bool {
+-	for _, c := range r.Checks {
+-		if c.Result != Pass {
+-			return false
+-		}
+-	}
+ 	return true
+ }
+ 

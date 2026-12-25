@@ -1,7 +1,7 @@
 Control mm-vlongstop-sources-before-set of marks-v-long-stop (ninth): an activation takes sources
 before it sets the frontier: its first commit carries none, and a later drain sets it.
 It must fail TestTheEndsFrontierSurvivesARestartAndATakeover, then TestMarksVLongStop9:
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -run '^TestTheEndsFrontierSurvivesARestartAndATakeover$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -run '^TestTheEndsFrontierSurvivesARestartAndATakeover' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_frontier.go
 +++ b/packages/envoy/internal/fanout/scan/marks_frontier.go

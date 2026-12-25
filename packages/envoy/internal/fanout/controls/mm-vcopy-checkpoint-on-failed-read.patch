@@ -1,6 +1,6 @@
 Control mm-vcopy-checkpoint-on-failed-read of marks-v-copy (12): checkpoints stopped while the marks-on read fails and wake-key does not read.
 It must fail TestAFailedMarksOnReadHoldsOnlyMarkActs:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestAFailedMarksOnReadHoldsOnlyMarkActs$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestAFailedMarksOnReadHoldsOnlyMarkActs' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go

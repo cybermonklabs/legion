@@ -5,7 +5,7 @@ session's settle checks none, so a session whose contexts all retired while it w
 mark once it settles.
 It must fail TestAHeldSessionsSettlingDerivesEndCAgain, its row "a session held in markheld", then
 TestMarksVLongStop3:
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 240s -run '^TestAHeldSessionsSettlingDerivesEndCAgain$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 240s -run '^TestAHeldSessionsSettlingDerivesEndCAgain' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_ends.go
 +++ b/packages/envoy/internal/fanout/scan/marks_ends.go

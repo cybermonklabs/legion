@@ -3,7 +3,7 @@ counts a session whose record does not decode settled, with no act and no hold, 
 acts no longer wait and no markheld.<sid> or held.<sid> stands for it.
 It must fail TestAnUndecodableKeyAppliesNothing, its rows of an undecodable record under a new
 identity:
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAnUndecodableKeyAppliesNothing$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAnUndecodableKeyAppliesNothing' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_restore.go
 +++ b/packages/envoy/internal/fanout/scan/marks_restore.go

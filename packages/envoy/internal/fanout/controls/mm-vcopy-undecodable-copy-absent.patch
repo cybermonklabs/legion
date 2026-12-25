@@ -1,7 +1,7 @@
 Control mm-vcopy-undecodable-copy-absent of marks-v-copy: a copy that does not decode is read as no
 copy, so a session whose copy cannot be decoded settles as one with no mark state.
 It must fail TestAnUndecodableKeyAppliesNothing, its row "an undecodable copy with no record":
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 200s -run '^TestAnUndecodableKeyAppliesNothing$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 200s -run '^TestAnUndecodableKeyAppliesNothing' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_restore.go
 +++ b/packages/envoy/internal/fanout/scan/marks_restore.go

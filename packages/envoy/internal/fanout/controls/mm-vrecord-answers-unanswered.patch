@@ -1,6 +1,6 @@
 Control mm-vrecord-answers-unanswered of marks-v-record (2): the owner check refuses a live context whose authority no read answered, so the unanswered first mark is answered before its read is released.
 It must fail TestTheOwnerCheckReadsEachContextsAuthority, then TestMarksVRecord2 or TestMarksVOwner (remote):
-go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestTheOwnerCheckReadsEachContextsAuthority$' ./internal/fanout/scan/
+go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestTheOwnerCheckReadsEachContextsAuthority' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/marks/mark.go
 +++ b/packages/envoy/internal/fanout/marks/mark.go

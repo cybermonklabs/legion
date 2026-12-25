@@ -1,6 +1,6 @@
 Control mm-vrecord-apply-without-decode of marks-v-record (2): the owner check passes a live context whose authority no read answered, so a first mark applies with no verified decode.
 It must fail TestTheOwnerCheckReadsEachContextsAuthority, then TestMarksVRecord2 or TestMarksVOwner (remote):
-go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestTheOwnerCheckReadsEachContextsAuthority$' ./internal/fanout/scan/
+go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestTheOwnerCheckReadsEachContextsAuthority' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/marks/mark.go
 +++ b/packages/envoy/internal/fanout/marks/mark.go

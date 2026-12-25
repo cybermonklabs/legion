@@ -88,61 +88,71 @@ func (w *marksWorld) awaitEndAnswerWithin(t *testing.T, sid, key string, d time.
 // session's contexts are kept past the absence bound.
 func TestTheGateOpeningReadsTheEndsAgain(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name string
-		// lost takes the backup before the mark, so the repair loses its record.
-		lost bool
-	}{
-		{name: "an end put while a repair's gate is shut"},
-		{name: "an end before marks-reconciled against a record the repair lost", lost: true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			w := startMarksWorld(t, fanouttest.Options{})
-			sid := w.sessionIn(t, "ses_gate_end", 0)
-			w.owned(t, sid, ctxN(1), 1)
-			var snap fanouttest.BucketSnapshot
-			if row.lost {
-				snap = fanouttest.SnapshotBucket(t, w.ops, native.MarksBucket)
-			}
-			var armed atomic.Bool
-			hold := newSeamHold(t)
-			cfg := w.marksConfig("fanout-a", marksOn())
-			cfg.MarksHooks.BeforeReconcileSession = func(s string) {
-				if s == sid && armed.Load() {
-					hold.wait()
-				}
-			}
-			a := w.activate(t, 0, cfg, 0)
-			awaitGate(t, a.Partition)
-			if answer := w.markAnswered(t, sid, 1, 1); answer.Applied == nil {
-				t.Fatalf("the mark is answered %+v, want applied", answer)
-			}
-			if !row.lost {
-				snap = fanouttest.SnapshotBucket(t, w.ops, native.MarksBucket)
-			}
+	gateOpeningReadsTheEndsAgain(t, gateRow{name: "an end put while a repair's gate is shut"})
+}
 
-			armed.Store(true)
-			fanouttest.RestoreMarks(t, w.ops, snap, fanouttest.RestoreMarksOptions{Proxies: []*testnats.Proxy{a.proxy}, MarksAlone: true}).Lift()
-			marks := w.streamIdentity(t, "KV_"+native.MarksBucket)
-			hold.await(t, "the reconcile under the new identity to reach the session")
-			awaitGateHeld(t, a.Partition, func() {})
-			endsStepSeesTheGate()
-			w.putOwnerEnd(t, sid, native.MarkEndCaseA, 1, 1)
-			w.requireNoEndAnswer(t, "while the gate is shut", sid, ownerEndKey(t, sid), 1500*time.Millisecond)
-			if m, ok := w.reconciled(t); ok && m.MarksStreamID == marks {
-				t.Fatalf("marks-reconciled names the new identity before the reconcile settled the session: %+v", m)
-			}
+func TestTheGateOpeningReadsTheEndsAgainAgainstARecordTheRepairLost(t *testing.T) {
+	t.Parallel()
+	gateOpeningReadsTheEndsAgain(t, gateRow{name: "an end before marks-reconciled against a record the repair lost", lost: true})
+}
 
-			hold.Release()
-			w.awaitReconciled(t, a.Partition, marks)
-			answer := w.awaitEndAnswerWithin(t, sid, ownerEndKey(t, sid), 15*time.Second)
-			if !endedBy(answer, native.MarkEndCaseA, 1) {
-				t.Errorf("once the gate opened the end is answered %+v, want ended (a) at N 1", answer)
-			}
-			w.awaitEnded(t, sid, native.MarkEndCaseA, 1)
-		})
-	}
+// gateRow is an end put while a repair's gate is shut; lost takes the backup before the mark, so
+// the repair loses its record.
+type gateRow struct {
+	name string
+	lost bool
+}
 
+func gateOpeningReadsTheEndsAgain(t *testing.T, row gateRow) {
+	t.Run(row.name, func(t *testing.T) {
+		w := startMarksWorld(t, fanouttest.Options{})
+		sid := w.sessionIn(t, "ses_gate_end", 0)
+		w.owned(t, sid, ctxN(1), 1)
+		var snap fanouttest.BucketSnapshot
+		if row.lost {
+			snap = fanouttest.SnapshotBucket(t, w.ops, native.MarksBucket)
+		}
+		var armed atomic.Bool
+		hold := newSeamHold(t)
+		cfg := w.marksConfig("fanout-a", marksOn())
+		cfg.MarksHooks.BeforeReconcileSession = func(s string) {
+			if s == sid && armed.Load() {
+				hold.wait()
+			}
+		}
+		a := w.activate(t, 0, cfg, 0)
+		awaitGate(t, a.Partition)
+		if answer := w.markAnswered(t, sid, 1, 1); answer.Applied == nil {
+			t.Fatalf("the mark is answered %+v, want applied", answer)
+		}
+		if !row.lost {
+			snap = fanouttest.SnapshotBucket(t, w.ops, native.MarksBucket)
+		}
+
+		armed.Store(true)
+		fanouttest.RestoreMarks(t, w.ops, snap, fanouttest.RestoreMarksOptions{Proxies: []*testnats.Proxy{a.proxy}, MarksAlone: true}).Lift()
+		marks := w.streamIdentity(t, "KV_"+native.MarksBucket)
+		hold.await(t, "the reconcile under the new identity to reach the session")
+		awaitGateHeld(t, a.Partition, func() {})
+		endsStepSeesTheGate()
+		w.putOwnerEnd(t, sid, native.MarkEndCaseA, 1, 1)
+		w.requireNoEndAnswer(t, "while the gate is shut", sid, ownerEndKey(t, sid), 1500*time.Millisecond)
+		if m, ok := w.reconciled(t); ok && m.MarksStreamID == marks {
+			t.Fatalf("marks-reconciled names the new identity before the reconcile settled the session: %+v", m)
+		}
+
+		hold.Release()
+		w.awaitReconciled(t, a.Partition, marks)
+		answer := w.awaitEndAnswerWithin(t, sid, ownerEndKey(t, sid), 15*time.Second)
+		if !endedBy(answer, native.MarkEndCaseA, 1) {
+			t.Errorf("once the gate opened the end is answered %+v, want ended (a) at N 1", answer)
+		}
+		w.awaitEnded(t, sid, native.MarkEndCaseA, 1)
+	})
+}
+
+func TestTheGateOpeningReadsTheEndsAgainOnceAnIdentityRecordReads(t *testing.T) {
+	t.Parallel()
 	t.Run("an end put while an identity record cannot be read", func(t *testing.T) {
 		w := startMarksWorld(t, fanouttest.Options{})
 		sid := w.sessionIn(t, "ses_gate_identity", 0)
@@ -185,7 +195,10 @@ func TestTheGateOpeningReadsTheEndsAgain(t *testing.T) {
 			t.Errorf("once marks-identity read the end is answered %+v, want ended (a) at N 1", answer)
 		}
 	})
+}
 
+func TestTheGateOpeningReadsTheEndsAgainOnceAHeldSessionSettles(t *testing.T) {
+	t.Parallel()
 	t.Run("an end put while its session is held in markheld", func(t *testing.T) {
 		w := startMarksWorld(t, fanouttest.Options{})
 		sid := w.sessionIn(t, "ses_gate_held", 0)
@@ -221,7 +234,10 @@ func TestTheGateOpeningReadsTheEndsAgain(t *testing.T) {
 			t.Errorf("markheld.%s stands after its end applied", sid)
 		}
 	})
+}
 
+func TestTheGateOpeningReadsTheEndsAgainWithTheViewsRefilled(t *testing.T) {
+	t.Parallel()
 	t.Run("the views refilled when the gate opens", func(t *testing.T) {
 		w := startMarksWorld(t, fanouttest.Options{})
 		sid := w.sessionIn(t, "ses_gate_refill", 0)

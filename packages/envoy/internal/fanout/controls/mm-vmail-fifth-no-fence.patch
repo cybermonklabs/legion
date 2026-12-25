@@ -1,7 +1,7 @@
 Control mm-vmail-fifth-no-fence of marks-v-mail (8): a retried mark that finds a standing record and no live head
 is answered not_owner without first writing the record ended (m) at the revision read.
 It must fail TestATakeoverDuringAMoveBackFencesTheDeposedWrite, then TestMarksVMail8:
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 150s -run '^TestATakeoverDuringAMoveBackFencesTheDeposedWrite$/^a_standing_record$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 150s -run '^TestATakeoverDuringAMoveBackFencesTheDeposedWrite/^a_standing_record$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/marks/mark.go
 +++ b/packages/envoy/internal/fanout/marks/mark.go
