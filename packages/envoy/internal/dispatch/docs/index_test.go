@@ -382,8 +382,12 @@ type editIndexSnapshot struct {
 // first part that differs and the first row of it.
 func editIndexSame(t *testing.T, database *store.Store, byTheWrite, byTheWholePass string) {
 	t.Helper()
-	write := editIndexRead(t, database, byTheWrite)
-	whole := editIndexRead(t, database, byTheWholePass)
+	editIndexSnapshotsSame(t, editIndexRead(t, database, byTheWrite), editIndexRead(t, database, byTheWholePass))
+}
+
+// editIndexSnapshotsSame is editIndexSame of two indexes already read.
+func editIndexSnapshotsSame(t *testing.T, write, whole editIndexSnapshot) {
+	t.Helper()
 	for _, part := range []struct {
 		name         string
 		write, whole []string
@@ -403,7 +407,7 @@ func editIndexSame(t *testing.T, database *store.Store, byTheWrite, byTheWholePa
 			if got == want {
 				continue
 			}
-			t.Fatalf("%s row %d of the edited document reads\n  %s\nand the whole pass's reads\n  %s\n(%d rows against %d)",
+			t.Fatalf("%s row %d of the edited document reads\n  %s\nand the whole index's reads\n  %s\n(%d rows against %d)",
 				part.name, at+1, got, want, len(part.write), len(part.whole))
 		}
 	}
@@ -937,23 +941,40 @@ func testOwedIndexEdit(t *testing.T, deferred bool) {
 			t.Fatalf("the edit recorded %d owed-index whole-path entries, want one: %+v", count, work.Whole)
 		}
 	}
-	var owed bool
-	if err := f.database.Pool.QueryRow(ctx, `
-		select version is null or store_owed_at is not null
-		from document_block_versions where artifact_id = $1
-	`, edited).Scan(&owed); err != nil {
-		t.Fatal(err)
+	owedOf := func(artifactID string) bool {
+		t.Helper()
+		var owed bool
+		if err := f.database.Pool.QueryRow(ctx, `
+			select version is null or store_owed_at is not null
+			from document_block_versions where artifact_id = $1
+		`, artifactID).Scan(&owed); err != nil {
+			t.Fatal(err)
+		}
+		return owed
 	}
-	if owed != deferred {
+	if owed := owedOf(edited); owed != deferred {
 		t.Fatalf("before any settlement or reconciliation: owed = %t, want %t", owed, deferred)
 	}
 	// Capture the in-transaction answer before any reconciliation can repair it.
 	beforePass := editIndexRead(t, f.database, edited)
+	// The in-transaction answer is held to the whole index the pass makes of the same edit of the
+	// same document; the pass's answer to the index that edit pays in its own request, which the
+	// pass never reads, so a fault of the pass cannot make both.
 	f.service.blockIndexBound = 0
+	if deferred {
+		f.service.blockIndexBound = len(blocks)
+	}
 	if _, err := editCostApply(f.service, whole, []model.EditOp{
 		{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds"},
 	}, nil); err != nil {
 		t.Fatal(err)
+	}
+	var paid editIndexSnapshot
+	if deferred {
+		paid = editIndexRead(t, f.database, whole)
+		if owedOf(whole) {
+			t.Fatal("the edit of the whole index's document left its index owed, so the reconciliation, and not that edit, would index it")
+		}
 	}
 	for range 4 {
 		if tick := reconcileBlockIndex(t, f.service, ""); tick.Documents == 0 {
@@ -961,7 +982,7 @@ func testOwedIndexEdit(t *testing.T, deferred bool) {
 		}
 	}
 	if deferred {
-		editIndexSame(t, f.database, edited, whole)
+		editIndexSnapshotsSame(t, editIndexRead(t, f.database, edited), paid)
 	} else if want := editIndexRead(t, f.database, whole); !reflect.DeepEqual(beforePass, want) {
 		t.Fatalf("before reconciliation the paid index differs from a whole index:\npaid: %#v\nwhole: %#v", beforePass, want)
 	}

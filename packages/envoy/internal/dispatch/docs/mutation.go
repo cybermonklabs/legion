@@ -2013,7 +2013,14 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, arti
 			return snapshots, nil
 		}
 	}
-	doc, err := s.operationDocument(ctx, write)
+	// A write that has not read the document takes no read point from this read: its operation's
+	// speculation takes it, and checks these anchors again there (verifyTableAnchors), as the base
+	// reads the room here and forks it after.
+	read := s.operationDocument
+	if !write.opened {
+		read = s.writeStateAt
+	}
+	doc, err := read(ctx, write)
 	if err != nil {
 		return nil, err
 	}
@@ -2189,9 +2196,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 	if err != nil {
 		return EditOutcome{}, err
 	}
-	// The precondition is judged against the state the write reads, so the write keeps the read
-	// point it takes for it (liveWrite.conditional).
-	write.conditional = true
+	write.conditionalEdit = true
 	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
 		return EditOutcome{}, err
 	}

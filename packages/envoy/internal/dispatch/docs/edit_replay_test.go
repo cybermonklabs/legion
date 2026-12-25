@@ -104,8 +104,10 @@ type replayShape struct {
 	tree     func() *pmdoc.Node
 	// craft puts content in the text of the shape's first paragraph that no write of this
 	// package writes - a string embed, binary content, a format that is not an object - as a
-	// crafted browser client can (editCostCraftedRoom).
-	craft func(txn *crdt.Transaction, text *crdt.YXmlText)
+	// crafted browser client can (editCostCraftedRoom); craftDoc does it where the content is a
+	// remote update applied to the document, a move among them (editCostCraftedDocRoom).
+	craft    func(txn *crdt.Transaction, text *crdt.YXmlText)
+	craftDoc func(t *testing.T, doc *crdt.Doc, text *crdt.YXmlText)
 	// inject writes an element this build reads and cannot create into the stored document
 	// (InjectUnknownElementForTest), as a newer build's write leaves one.
 	inject bool
@@ -392,8 +394,8 @@ func (r *replayRun) document(t *testing.T, shapeOf replayShape, seed *pmdoc.Node
 	if err != nil {
 		t.Fatalf("encode the seeded document of %s: %v", shape, err)
 	}
-	if shapeOf.craft != nil {
-		update = replayCrafted(t, shape, update, shapeOf.craft)
+	if shapeOf.craft != nil || shapeOf.craftDoc != nil {
+		update = replayCrafted(t, shapeOf, update)
 	}
 	var artifactID string
 	if shapeOf.primary {
@@ -997,19 +999,24 @@ func replayNamedShapes() []replayShape {
 	}
 }
 
-// replayCrafted is update with craft run on the text of the document's first paragraph, inside
-// one transaction: content a crafted browser client can write and no write of this package
-// writes (editCostCraftedRoom does the same for a room of its own).
-func replayCrafted(t *testing.T, shape string, update []byte, craft func(txn *crdt.Transaction, text *crdt.YXmlText)) []byte {
+// replayCrafted is update with the shape's craft run on the text of the document's first
+// paragraph, inside one transaction, or its craftDoc applied to the document: content a crafted
+// browser client can write and no write of this package writes (editCostCraftedRoom and
+// editCostCraftedDocRoom do the same for a room of their own).
+func replayCrafted(t *testing.T, shapeOf replayShape, update []byte) []byte {
 	t.Helper()
 	doc := newDocumentCopy()
 	if err := crdt.ApplyUpdateV1(doc, update, nil); err != nil {
-		t.Fatalf("decode the seeded document of %s to craft it: %v", shape, err)
+		t.Fatalf("decode the seeded document of %s to craft it: %v", shapeOf.name, err)
 	}
 	text := openingText(doc, "Alpha paragraph")
 	if text == nil {
-		t.Fatalf("the seeded document of %s holds no paragraph opening with Alpha paragraph", shape)
+		t.Fatalf("the seeded document of %s holds no paragraph opening with Alpha paragraph", shapeOf.name)
 	}
-	doc.Transact(func(txn *crdt.Transaction) { craft(txn, text) }, nil)
+	if shapeOf.craft != nil {
+		doc.Transact(func(txn *crdt.Transaction) { shapeOf.craft(txn, text) }, nil)
+	} else {
+		shapeOf.craftDoc(t, doc, text)
+	}
 	return crdt.EncodeStateAsUpdateV1(doc, nil)
 }

@@ -966,7 +966,9 @@ func readPointClockSum(vector crdt.StateVector) uint64 {
 // at once. The write's second operation, a joined token read between the two, and the version the
 // write commits hold none of the parked change, each against the test's replay of the read point
 // with the write's updates; once the held-back dependency arrives after the commit, the room
-// holds both writers' edits.
+// holds both writers' edits. A third row's browser edit parks on the items the write's first
+// update carries, which the write's own state holds and the room takes only from its publish, so
+// a state that took the room's later updates would hold that edit.
 //
 // Every assertion on the recorder, on a counted or logged cause and on the log line that this
 // test's text names is checked by TestAgentEditsTouchOnlyTheirBlocks on the same fixture.
@@ -1081,6 +1083,58 @@ func TestAParkedBrowserEditBetweenTwoOperationsStaysOutOfTheVersion(t *testing.T
 			}
 		})
 	}
+	t.Run("a commit that parks on the write's first update", func(t *testing.T) {
+		t.Parallel()
+		const parkedText = "[the browser's parked words] "
+		service, artifactID := readPointWarmService(t, readPointProse)
+		state := readPointRoomState(t, service, artifactID)
+		var version int
+		var updates [][]byte
+		if err := joinedWrite(service, func(ctx context.Context) error {
+			if err := readPointApply(ctx, service, artifactID,
+				readPointReplaceOp("Alpha paragraph holds", "Alpha paragraph "+readPointPredictedInsert+"holds")...); err != nil {
+				return fmt.Errorf("the first operation: %w", err)
+			}
+			readPointParkedOnTheWrite(t, service, artifactID, "Alpha paragraph holds", joinedLiveWrite(ctx, artifactID),
+				func(txn *crdt.Transaction, run *crdt.YXmlText) { run.Insert(txn, 1, parkedText, nil) })
+			token, err := service.currentToken(ctx, artifactID)
+			if err != nil {
+				return fmt.Errorf("the joined token read: %w", err)
+			}
+			_, wantToken := readPointRendering(t, readPointReplayOf(t, state, readPointWriteUpdates(t, ctx, artifactID)))
+			if token != wantToken {
+				t.Errorf("the joined read between the operations answered the token %q, want the read point's with the write's update, %q", token, wantToken)
+			}
+			if err := readPointApply(ctx, service, artifactID,
+				readPointReplaceOp("Bravo paragraph holds", "Bravo paragraph now holds")...); err != nil {
+				return fmt.Errorf("the second operation: %w", err)
+			}
+			updates = readPointWriteUpdates(t, ctx, artifactID)
+			result, err := service.SnapshotVersion(ctx, artifactID, readPointAgent)
+			if err != nil {
+				return fmt.Errorf("the version: %w", err)
+			}
+			version = result.Version.Number
+			return nil
+		}); err != nil {
+			t.Fatalf("the write beside the commit parked on its first update: %v", err)
+		}
+
+		markdown, token := readPointRendering(t, readPointReplayOf(t, state, updates))
+		readPointHoldsVersion(t, service, artifactID, version, markdown, token)
+		if strings.Contains(markdown, parkedText) {
+			t.Errorf("the write's version renders\n%s\nwant nothing of the parked edit in it", markdown)
+		}
+		if pending := service.srv.GetDoc(artifactID).PendingStats(); pending.Items != 0 {
+			t.Fatalf("the room still parks %+v once the write published the update its parked edit waits on", pending)
+		}
+		live := documentText(t, service, artifactID)
+		for _, want := range []string{parkedText, "Bravo paragraph now holds"} {
+			if !strings.Contains(live, want) {
+				t.Errorf("the room renders\n%s\nwant %q in it: both writers' edits land", live, want)
+			}
+		}
+	})
 }
 
 // readPointTypeInto inserts text at the start of the selected block's text run in document,

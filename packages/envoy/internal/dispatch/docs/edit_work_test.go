@@ -221,10 +221,8 @@ func editWorkGuardedRows() []editWorkRow {
 				service, artifactID, _ := guarded.room(t)
 				return service, artifactID
 			},
-			ops: func(*testing.T, *Service, string) []model.EditOp { return guarded.ops },
-			// A guarded document is one some of these cases refuse outright; the row holds the
-			// recorder either way, which is what it is here for.
-			eitherAnswer: true,
+			ops:          func(*testing.T, *Service, string) []model.EditOp { return guarded.ops },
+			eitherAnswer: !guarded.splices,
 			check: func(t *testing.T, _ *Service, _ string, work blockWork) {
 				t.Helper()
 				if guarded.splices {

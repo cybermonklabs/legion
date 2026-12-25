@@ -44,21 +44,24 @@ func replayMoreShapes() []replayShape {
 		ids := replayTopLevelIDs(seed)
 		return []replayEdit{{name: "delete-the-crafted-paragraph", ops: []model.EditOp{{Op: "delete", Block: ids[0]}}}}
 	}
-	craftedRows := func(craft func(txn *crdt.Transaction, text *crdt.YXmlText), name string) []replayShape {
+	craftedRows := func(content editCostContentRow) []replayShape {
+		name := strings.ReplaceAll(content.name, " ", "-")
 		return []replayShape{
 			{
 				// An unconditional edit of the untouched paragraph beside the crafted one: the
 				// base's refusal, its text a replay column, and no new version.
 				name:     "crafted/" + name + "-edit-the-neighbour",
 				markdown: editCostMoreBody,
-				craft:    craft,
+				craft:    content.craft,
+				craftDoc: content.craftDoc,
 				edits:    func(*pmdoc.Node) []replayEdit { return []replayEdit{{name: "edit-the-neighbour", ops: editBravo}} },
 			},
 			{
 				// Deleting the crafted paragraph must store the same bytes in both checkouts.
 				name:     "crafted/" + name + "-delete-the-crafted-paragraph",
 				markdown: editCostMoreBody,
-				craft:    craft,
+				craft:    content.craft,
+				craftDoc: content.craftDoc,
 				edits:    deleteAlpha,
 			},
 		}
@@ -72,7 +75,7 @@ func replayMoreShapes() []replayShape {
 		if content.refused {
 			continue
 		}
-		shapes = append(shapes, craftedRows(content.craft, strings.ReplaceAll(content.name, " ", "-"))...)
+		shapes = append(shapes, craftedRows(content)...)
 	}
 	shapes = append(shapes,
 		replayShape{
@@ -229,6 +232,25 @@ func replayMoreShapes() []replayShape {
 				return []replayEdit{{name: "edit-the-paragraph", ops: editCostMoreEditAlpha(first)}}
 			},
 		},
+		replayShape{
+			name:     "named/an-edit-whose-bytes-differ-on-another-renderers-version",
+			markdown: editCostMoreBody,
+			prepare: func(t *testing.T, service *Service, artifactID string) {
+				t.Helper()
+				stampVersionRenderer(t, service, artifactID, 1, pmdoc.RendererVersion-1)
+			},
+			edits: func(*pmdoc.Node) []replayEdit {
+				return []replayEdit{{name: "edit-the-paragraph", ops: editCostMoreEditAlpha(first), mustApply: true}}
+			},
+		},
+		replayShape{
+			name:     "named/an-unchanging-edit-on-this-renderers-respelled-version",
+			markdown: editCostMoreBody,
+			prepare:  editCostMoreRespelledByThisRenderer,
+			edits: func(*pmdoc.Node) []replayEdit {
+				return []replayEdit{{name: "the-anchor-only-edit", ops: []model.EditOp{{Op: "replace", Find: editCostMoreAlpha, With: editCostMoreAlpha}}, mustApply: true}}
+			},
+		},
 	)
 	return shapes
 }
@@ -342,6 +364,25 @@ func editCostMoreAnchor(t *testing.T, service *Service, artifactID string) {
 	mark := MarkSpec{Kind: MarkComment, ID: "22222222-2222-4222-8222-222222222222", By: editCostBrowser}
 	if _, err := joinedMarkQuote(service, artifactID, mark, "holds the words", nil); err != nil {
 		t.Fatalf("anchor a comment on %s: %v", artifactID, err)
+	}
+}
+
+func editCostMoreRespelledByThisRenderer(t *testing.T, service *Service, artifactID string) {
+	t.Helper()
+	editCostMoreAnchor(t, service, artifactID)
+	number := latestVersionNumber(t, service, artifactID)
+	stored := versionMarkdown(t, service.store, artifactID, number)
+	respelled := strings.Replace(stored, "rewrites.", `rewrites\.`, 1)
+	if again, _, err := pmdoc.RenderingOf(respelled); err != nil || again != stored || respelled == stored {
+		t.Fatalf("the respelled version %d %q renders %q (%v), want another spelling of %q", number, respelled, again, err, stored)
+	}
+	if _, err := service.store.Pool.Exec(context.Background(), `
+		update artifact_versions
+		set markdown = $3, renderer_version = $4,
+			doc_update_version = (select coalesce(max(version), 0) from doc_updates where artifact_id = $1)
+		where artifact_id = $1 and number = $2
+	`, artifactID, number, respelled, pmdoc.RendererVersion); err != nil {
+		t.Fatalf("store version %d in another spelling of this renderer's, at the document's head: %v", number, err)
 	}
 }
 
@@ -588,7 +629,7 @@ func editIndexAnchor(t *testing.T, f *editIndexFixture, artifactID, id, quote st
 // loss-check loads, stamp bookkeeping and the version re-read cache.
 func editWorkMoreRows() []editWorkRow {
 	const body = "Alpha paragraph holds the words the edit rewrites.\n\nBravo paragraph stands untouched beside it.\n"
-	return []editWorkRow{
+	rows := []editWorkRow{
 		{
 			name: "TestAParkedBrowserEditBetweenTwoOperationsStaysOutOfTheVersion/a browser commit between the operations",
 			room: func(t *testing.T) (*Service, string) {
@@ -736,9 +777,13 @@ func editWorkMoreRows() []editWorkRow {
 			ops: func(*testing.T, *Service, string) []model.EditOp {
 				return []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds"}}
 			},
-			check: func(t *testing.T, _ *Service, _ string, work blockWork) {
+			check: func(t *testing.T, service *Service, artifactID string, work blockWork) {
 				t.Helper()
-				editWorkCausedRenders(t, "the edit on an older-stamped latest version", work, "other renderer", 1)
+				const what = "the edit on an older-stamped latest version"
+				editWorkCausedRenders(t, what, work, "other renderer", 1)
+				if number := latestVersionNumber(t, service, artifactID); number != 2 {
+					t.Errorf("%s left version %d, want version 2, the version its changed bytes write", what, number)
+				}
 			},
 		},
 		{
@@ -771,7 +816,9 @@ func editWorkMoreRows() []editWorkRow {
 			rereads: true,
 			check: func(t *testing.T, _ *Service, _ string, work blockWork) {
 				t.Helper()
-				editWorkCausedRenders(t, "the two edits under an approved version another renderer stored", work, "approved version", 0)
+				const what = "the two edits under an approved version another renderer stored"
+				editWorkCausedRenders(t, what, work, "other renderer", 1)
+				editWorkCausedRenders(t, what, work, "approved version", 0)
 			},
 		},
 		{
@@ -797,6 +844,67 @@ func editWorkMoreRows() []editWorkRow {
 			},
 		},
 	}
+	rows = append(rows, editWorkRow{
+		name:    "the re-read cache/an anchor-only edit on this renderer's respelled latest version",
+		rereads: true,
+		room: func(t *testing.T) (*Service, string) {
+			t.Helper()
+			service, artifactID := editCostRoom(t, body)
+			settleNow(service, artifactID)
+			editCostMoreRespelledByThisRenderer(t, service, artifactID)
+			return service, artifactID
+		},
+		ops: editWorkReplace(editCostMoreAlpha, editCostMoreAlpha),
+		check: func(t *testing.T, service *Service, artifactID string, work blockWork) {
+			t.Helper()
+			const what = "the anchor-only edit on this renderer's respelled latest version"
+			editWorkCausedRenders(t, what, work, "respelled version", 1)
+			if latest := versionMarkdown(t, service.store, artifactID, latestVersionNumber(t, service, artifactID)); !strings.Contains(latest, `rewrites\.`) {
+				t.Errorf("%s left a latest version holding %q, want the respelled version and no version of its own", what, latest)
+			}
+		},
+	})
+	carries := map[string]editCostCarryCase{}
+	for _, carry := range editCostCarryCases() {
+		carries[carry.name] = carry
+	}
+	for _, count := range []struct {
+		name                    string
+		otherRenderer, approved int
+	}{
+		{"a warm room under an approval another renderer stamped, two edits", 1, 0},
+		{"an approval this renderer stamped and stored in another spelling, the spelling restored", 0, 0},
+		{"a room opened after a newer version, a check the browser marked", 0, 1},
+		{"a room opened after a newer version, the check's words changed beside the mark", 0, 1},
+		{"a room opened after a newer version, answered asks and no check mark", 0, 1},
+	} {
+		carry := carries[count.name]
+		row := editWorkRow{
+			name:    "the re-read cache/" + count.name,
+			rereads: true,
+			room: func(t *testing.T) (*Service, string) {
+				t.Helper()
+				if len(carry.edits) == 0 {
+					t.Fatalf("TestAnApprovalCarriesOverAnUntouchedMarkedCheck holds no carry case named %q", count.name)
+				}
+				service, artifactID, _ := editCostCarryRoom(t, carry)
+				return service, artifactID
+			},
+			ops: func(*testing.T, *Service, string) []model.EditOp { return carry.edits[len(carry.edits)-1].ops },
+			check: func(t *testing.T, _ *Service, _ string, work blockWork) {
+				t.Helper()
+				what := "the edits under " + count.name
+				editWorkCausedRenders(t, what, work, "other renderer", count.otherRenderer)
+				editWorkCausedRenders(t, what, work, "approved version", count.approved)
+				editWorkCausedRenders(t, what, work, "respelled version", 0)
+			},
+		}
+		if len(carry.edits) > 1 {
+			row.before, row.across = carry.edits[0].ops, true
+		}
+		rows = append(rows, row)
+	}
+	return rows
 }
 
 // editWorkCausedRenders requires want whole renders for cause. Other whole-work causes are

@@ -357,6 +357,12 @@ func editCostGuardedRows() []editCostGuardedRow {
 	calling := func(call string) *pmdoc.Node {
 		return &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Alpha paragraph holds " + call + " the words the edit rewrites."}}}
 	}
+	html := func(value string) *pmdoc.Node {
+		return &pmdoc.Node{Type: "html", Attrs: pmdoc.Attrs{Core: pmdoc.HTMLAttrs{Value: pmdoc.Some(value)}}}
+	}
+	midLine := func(inline *pmdoc.Node) *pmdoc.Node {
+		return &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Opening "}, inline, {Type: "text", Text: " paragraph."}}}
+	}
 	for _, verbatim := range []struct {
 		name   string
 		blocks []*pmdoc.Node
@@ -376,6 +382,7 @@ func editCostGuardedRows() []editCostGuardedRow {
 			opening("Opening paragraph."), front("---\n- one\n---"), list(), alpha(), bravo(),
 		}},
 		{"a first front-matter node holding a list item", []*pmdoc.Node{front("---\n- one\n---"), list(), alpha(), bravo()}},
+		{"a first front-matter node with no opener", []*pmdoc.Node{front("- one"), alpha(), bravo()}},
 		{"a first front-matter node with text after its closing fence", []*pmdoc.Node{front("---\ntitle: a spec\n---\ntrailing text"), alpha(), bravo()}},
 		{"a footnote definition in a front-matter node, with a call after it", []*pmdoc.Node{
 			opening("Opening paragraph."), front("---\n[^n]: note\n---"), calling("[^n]"), bravo(),
@@ -385,6 +392,13 @@ func editCostGuardedRows() []editCostGuardedRow {
 		{"a code span whose text holds a fence opener", []*pmdoc.Node{
 			{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "a\n~~~\nb", Marks: []pmdoc.Mark{{Type: "inlineCode"}}}}},
 			alpha(), bravo(),
+		}},
+		{"a code span whose second line is a bullet", []*pmdoc.Node{
+			midLine(&pmdoc.Node{Type: "text", Text: "a\n- one", Marks: []pmdoc.Mark{{Type: "inlineCode"}}}), alpha(), bravo(),
+		}},
+		{"a paragraph whose inline html holds a blank line", []*pmdoc.Node{midLine(html("<span\n\ntitle>")), alpha(), bravo()}},
+		{"a paragraph whose only content is one complete tag", []*pmdoc.Node{
+			opening("Opening paragraph."), {Type: "paragraph", Children: []*pmdoc.Node{html("<span>")}}, alpha(), bravo(),
 		}},
 	} {
 		rows = append(rows, editCostGuardedRow{
@@ -420,12 +434,6 @@ func editCostGuardedRows() []editCostGuardedRow {
 	// the edit of the paragraph beside it splices; and each start of a block of HTML that
 	// outlives a blank line, at the start of a paragraph's line, which the reader refuses, keeps
 	// the whole render with the cause `verbatim text`, a row of its own for each start.
-	html := func(value string) *pmdoc.Node {
-		return &pmdoc.Node{Type: "html", Attrs: pmdoc.Attrs{Core: pmdoc.HTMLAttrs{Value: pmdoc.Some(value)}}}
-	}
-	midLine := func(inline *pmdoc.Node) *pmdoc.Node {
-		return &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Opening "}, inline, {Type: "text", Text: " paragraph."}}}
-	}
 	image := &pmdoc.Node{Type: "image", Attrs: pmdoc.Attrs{Core: pmdoc.ImageAttrs{Src: pmdoc.Some("https://example.com/i.png"), Alt: pmdoc.Some("alt"), Title: pmdoc.Some("~note")}}}
 	for _, readsBack := range []struct {
 		name  string
@@ -441,6 +449,14 @@ func editCostGuardedRows() []editCostGuardedRow {
 		{"an image whose title opens with a fence character", midLine(image)},
 		{"a code block whose language opens with a tilde", code("~x", "code")},
 		{"a code block whose later language line is fenced", code("`\n~~~", "code")},
+		{"every tag and the closed comment mixed with text in one paragraph", &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{
+			{Type: "text", Text: "Before "}, html("<span>"), {Type: "text", Text: " one "}, html("</span>"),
+			{Type: "text", Text: " two "}, html("<br/>"), {Type: "text", Text: " three "}, html("<!-- c -->"), {Type: "text", Text: " after."},
+		}}},
+		{"a block-level tag opening a line after a hard break", &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{
+			{Type: "text", Text: "Before"}, {Type: "hardbreak", Attrs: pmdoc.Attrs{Core: pmdoc.HardbreakAttrs{IsInline: pmdoc.Some(false)}}},
+			html("<div>"), {Type: "text", Text: " after."},
+		}}},
 	} {
 		rows = append(rows, editCostGuardedRow{
 			name:    "narrowed: " + readsBack.name,
@@ -459,6 +475,32 @@ func editCostGuardedRows() []editCostGuardedRow {
 			tree:  &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{opener, alpha(), bravo()}},
 			ops:   replaceAlpha,
 			cause: "verbatim text",
+		})
+	}
+	folded := func(longSFirst bool) *pmdoc.Node {
+		definition := func(label, note string) *pmdoc.Node {
+			return &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{
+				{Type: "text", Text: "[^"}, {Type: "text", Text: label, Marks: []pmdoc.Mark{{Type: "inlineCode"}}}, {Type: "text", Text: "]: " + note},
+			}}
+		}
+		lines := []*pmdoc.Node{definition("&sect;", "outside"), definition("&ſect;", "second")}
+		if longSFirst {
+			lines[0], lines[1] = lines[1], lines[0]
+		}
+		return &pmdoc.Node{Type: "blockquote", Children: lines}
+	}
+	for _, labels := range []struct {
+		name       string
+		longSFirst bool
+	}{
+		{"folded labels: two definitions of one key before plain paragraphs", false},
+		{"folded labels: the same definitions with the long s first", true},
+	} {
+		rows = append(rows, editCostGuardedRow{
+			name:  labels.name,
+			tree:  &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{folded(labels.longSFirst), alpha(), bravo()}},
+			ops:   replaceAlpha,
+			cause: "a footnote label added or removed",
 		})
 	}
 	// A block replacement reaches the write's read-back verdict before the growth weigh.
@@ -520,6 +562,9 @@ func editCostGuardedRows() []editCostGuardedRow {
 	}
 	for index := range rows {
 		rows[index].splices = rows[index].splices || splicing[rows[index].name]
+		if rows[index].name == "a code block whose language opens a longer fence" {
+			rows[index].cause = "verbatim text"
+		}
 	}
 	return rows
 }
@@ -822,6 +867,9 @@ func TestARefusedOrRolledBackEditLeavesTheLiveRoomUnchanged(t *testing.T) {
 			service, artifactID, peer := editCostPeerRoom(t, row.document, row.tree)
 			before := editCostCapture(t, service, artifactID, peer)
 			row.run(t, service, artifactID, peer, before)
+			if t.Failed() {
+				return
+			}
 			if row.commits {
 				// The row ended with an edit that committed on the state before, which it
 				// compared itself; the room holds that edit now.
@@ -888,7 +936,8 @@ type editCostGrowthRow struct {
 	uncounted bool
 	// tooHeavy says the measure reads the row's document as one past what a document may hold,
 	// which the row checks before it edits.
-	tooHeavy bool
+	tooHeavy        bool
+	refusedTooLarge bool
 }
 
 // editCostNestedQuote is a paragraph under depth blockquotes, the shape a browser can write and
@@ -902,7 +951,7 @@ func editCostNestedQuote(depth int) *pmdoc.Node {
 }
 
 // The growth weigh answers what pmdoc.MeasureDocument answers of the markdown before the edit and
-// the markdown after it, computed independently with weigh, for every edit a row
+// the markdown after it, which each row names as its verdict, for every edit a row
 // sends through ApplyOps. The rows cover each arm of that
 // rule: a counted document that grows, an uncounted one that lengthens, a document already past
 // the limit, an edit that crosses it, and the measure's own answers where it counts nothing.
@@ -968,8 +1017,9 @@ func TestTheGrowthWeighAnswersFromTheLayout(t *testing.T) {
 				{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Alpha paragraph holds the words the edit rewrites."}}},
 				editCostNestedQuote(101),
 			}},
-			ops:       []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds rather more words than it held"}},
-			uncounted: true,
+			ops:             []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds rather more words than it held"}},
+			uncounted:       true,
+			refusedTooLarge: true,
 		},
 		{
 			name: "a lengthening of one heading, adding no element, in a counted document past the limit",
@@ -982,9 +1032,10 @@ func TestTheGrowthWeighAnswersFromTheLayout(t *testing.T) {
 			ops:  []model.EditOp{{Op: "replace", Find: "Heading 100 of the document", With: "Heading 999 of the document"}},
 		},
 		{
-			name: "an edit crossing the limit",
-			tree: editCostHeadingTree(13_000),
-			ops:  []model.EditOp{{Op: "insert", After: "end", Markdown: editCostHeadings(400)}},
+			name:            "an edit crossing the limit",
+			tree:            editCostHeadingTree(13_000),
+			ops:             []model.EditOp{{Op: "insert", After: "end", Markdown: editCostHeadings(400)}},
+			refusedTooLarge: true,
 		},
 		{
 			name: "a write of two operations that deletes a heading and then adds one",
@@ -1049,17 +1100,20 @@ func TestTheGrowthWeighAnswersFromTheLayout(t *testing.T) {
 				t.Fatalf("the document the row edits measures %+v, want a weight past what one document may hold", size)
 			}
 			_, want, wantErr := editCostAnswerOf(t, met, ops...)
-			weighed := wantErr
-			if wantErr == nil {
-				weighed = weighRendering(before, want)
+			if wantErr != nil {
+				t.Fatalf("this tree's own operations refused the row's edit: %v", wantErr)
+			}
+			verdict := "taken"
+			if row.refusedTooLarge {
+				verdict = "a document too large"
 			}
 			versions := latestVersionNumber(t, service, artifactID)
 
 			_, err = editCostApply(service, artifactID, ops, nil)
-			if got, want := editCostRefusalClass(err), editCostRefusalClass(weighed); got != want {
-				t.Fatalf("the edit answered %s (%v), want %s: what weigh answers of the markdown before it and after it", got, err, want)
+			if got := editCostRefusalClass(err); got != verdict {
+				t.Fatalf("the edit answered %s (%v), want %s: what weigh answers of the markdown before it and after it", got, err, verdict)
 			}
-			if weighed != nil {
+			if row.refusedTooLarge {
 				if now := latestVersionNumber(t, service, artifactID); now != versions {
 					t.Fatalf("the refused edit left version %d, want the document at version %d", now, versions)
 				}
@@ -1514,9 +1568,11 @@ func TestAStoredAskAttributeIsStrippedBySplice(t *testing.T) {
 	for _, row := range []struct {
 		name      string
 		twoBuilds bool
+		unindexed bool
 	}{
 		{name: "a fleet of one build"},
 		{name: "another build serving", twoBuilds: true},
+		{name: "another build serving, an unindexed ask holding a forged state", twoBuilds: true, unindexed: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1534,6 +1590,10 @@ func TestAStoredAskAttributeIsStrippedBySplice(t *testing.T) {
 				return rows, rows == 2
 			})
 			answerBlockAs(t, service, artifactID, "region", "alice", []string{"East"})
+			forged, err := pmdoc.Parse(":::ask{#forged urgency=\"low\" multiple=\"false\"}\nWhich queue drains first?\n\n- Fast: The short one.\n- Slow: The long one.\n:::\n")
+			if err != nil {
+				t.Fatalf("parse the unindexed ask block: %v", err)
+			}
 			// A browser forges stored attributes onto both blocks: an answerer the ask's node
 			// does not hold, and a state on a block whose ask is open.
 			editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
@@ -1543,6 +1603,11 @@ func TestAStoredAskAttributeIsStrippedBySplice(t *testing.T) {
 				}
 				loose.Attrs.Block["state"], loose.Attrs.Block["answered_by"] = "answered", "mallory"
 				indexed.Attrs.Block["answered_by"] = "mallory"
+				if row.unindexed {
+					block := forged.Children[0]
+					block.Attrs.Block["state"], block.Attrs.Block["answered_by"] = "answered", "mallory"
+					tree.Children = append(tree.Children, block)
+				}
 				return tree
 			})
 			if row.twoBuilds {
@@ -1630,8 +1695,10 @@ func editCostChecksDocument(paragraph, marks, words string) string {
 }
 
 // Approval carries over an untouched check gaining marks, but not over changed check words
-// or unrelated changed text. Each row approves version 1, applies a browser change, restores
-// the approved paragraph through ApplyOps, and inspects that edit's carried approval.
+// or unrelated changed text, and each agent edit makes the carry decision the base makes under an
+// approved version another renderer stamped, one this renderer stored in another spelling, and one
+// in a room opened after a newer version was stored. Each row approves a version, applies a
+// browser change, and inspects the carried approval of each agent edit after it.
 func TestAnApprovalCarriesOverAnUntouchedMarkedCheck(t *testing.T) {
 	t.Parallel()
 	const approvedParagraph = "Intro paragraph stands as the approval found it."
@@ -1699,6 +1766,166 @@ func TestAnApprovalCarriesOverAnUntouchedMarkedCheck(t *testing.T) {
 			}
 		})
 	}
+	for _, row := range editCostCarryCases() {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID, approved := editCostCarryRoom(t, row)
+			database := service.store
+			reviews, approvals := 1, 0
+			for index, edit := range row.edits {
+				before := latestVersionNumber(t, service, artifactID)
+				if _, err := editCostApply(service, artifactID, edit.ops, nil); err != nil {
+					t.Fatalf("the agent's edit %d answered %v, want it taken", index+1, err)
+				}
+				number := latestVersionNumber(t, service, artifactID)
+				if number <= before {
+					t.Fatalf("the agent's edit %d left version %d, want the version it wrote past %d", index+1, number, before)
+				}
+				t.Logf("version %d:\n%s", number, versionMarkdown(t, database, artifactID, number))
+				if edit.carries {
+					reviews, approvals = reviews+1, approvals+1
+				}
+				if got, events := carriedReviews(t, database, artifactID); got != reviews || events != approvals {
+					t.Fatalf("after the agent's edit %d, reviews = %d and artifact.approved events = %d; want %d and %d, the base's carry decision (carried %t)", index+1, got, events, reviews, approvals, edit.carries)
+				}
+				if edit.carries {
+					requireCarriesVersion(t, database, artifactID, number, approved)
+				}
+			}
+		})
+	}
+}
+
+type editCostCarryCase struct {
+	name     string
+	approved string
+	stamp    int
+	respell  func(stored string) string
+	answer   string
+	browse   func(t *testing.T, tree *pmdoc.Node) *pmdoc.Node
+	reopened bool
+	edits    []editCostCarryEdit
+}
+
+type editCostCarryEdit struct {
+	ops     []model.EditOp
+	carries bool
+}
+
+func editCostCarryCases() []editCostCarryCase {
+	const approvedParagraph = "Intro paragraph stands as the approval found it."
+	const browserParagraph = "Intro paragraph stands as the browser left it."
+	const reworded = "The first check passes twice."
+	restore := []model.EditOp{{Op: "replace", Find: browserParagraph, With: approvedParagraph}}
+	approved := editCostChecksDocument(approvedParagraph, "", firstWords)
+	browser := func(marks, words string) func(t *testing.T, tree *pmdoc.Node) *pmdoc.Node {
+		return func(t *testing.T, _ *pmdoc.Node) *pmdoc.Node {
+			t.Helper()
+			tree, err := pmdoc.Parse(editCostChecksDocument(browserParagraph, marks, words))
+			if err != nil {
+				t.Fatalf("parse the browser's text: %v", err)
+			}
+			return tree
+		}
+	}
+	return []editCostCarryCase{
+		{
+			name:     "a warm room under an approval another renderer stamped, two edits",
+			approved: approved,
+			stamp:    pmdoc.RendererVersion - 1,
+			browse:   browser(gainedMarks, reworded),
+			edits: []editCostCarryEdit{
+				{ops: restore, carries: false},
+				{ops: []model.EditOp{{Op: "replace", Find: reworded, With: firstWords}}, carries: true},
+			},
+		},
+		{
+			name:     "an approval this renderer stamped and stored in another spelling, the spelling restored",
+			approved: approved,
+			stamp:    pmdoc.RendererVersion,
+			respell:  func(stored string) string { return strings.Replace(stored, "found it.", `found it\.`, 1) },
+			browse:   browser("", firstWords),
+			edits:    []editCostCarryEdit{{ops: restore, carries: false}},
+		},
+		{
+			name:     "a room opened after a newer version, a check the browser marked",
+			approved: approved,
+			stamp:    pmdoc.RendererVersion,
+			browse:   browser(gainedMarks, firstWords),
+			reopened: true,
+			edits:    []editCostCarryEdit{{ops: restore, carries: true}},
+		},
+		{
+			name:     "a room opened after a newer version, the check's words changed beside the mark",
+			approved: approved,
+			stamp:    pmdoc.RendererVersion,
+			browse:   browser(gainedMarks, reworded),
+			reopened: true,
+			edits:    []editCostCarryEdit{{ops: restore, carries: false}},
+		},
+		{
+			name: "a room opened after a newer version, answered asks and no check mark",
+			approved: approvedParagraph + "\n\n" +
+				":::ask{#ship urgency=\"low\" multiple=\"false\"}\nShip it on Friday?\n\n- Yes: On Friday.\n- No: Later.\n:::\n\n" +
+				":::check{#c-first " + firstCheck + "}\n" + firstWords + "\n:::\n",
+			stamp:  pmdoc.RendererVersion,
+			answer: "ship",
+			browse: func(t *testing.T, tree *pmdoc.Node) *pmdoc.Node {
+				t.Helper()
+				tree.Children[0].Children = []*pmdoc.Node{{Type: "text", Text: browserParagraph}}
+				return tree
+			},
+			reopened: true,
+			edits:    []editCostCarryEdit{{ops: restore, carries: true}},
+		},
+	}
+}
+
+func editCostCarryRoom(t *testing.T, row editCostCarryCase) (*Service, string, int) {
+	t.Helper()
+	database, service, artifactID := seededChecksDocument(t, row.approved)
+	if row.answer != "" {
+		service.SettleNow(artifactID)
+		testwait.Until(t, "settlement to index the ask block", func() (int, bool) {
+			var rows int
+			if err := database.Pool.QueryRow(context.Background(), `
+				select count(*) from asks where block_artifact_id = $1 and block_id = $2
+			`, artifactID, row.answer).Scan(&rows); err != nil {
+				t.Fatal(err)
+			}
+			return rows, rows == 1
+		})
+	}
+	approved := latestVersionNumber(t, service, artifactID)
+	if row.respell != nil {
+		stored := versionMarkdown(t, database, artifactID, approved)
+		respelled := row.respell(stored)
+		if again, _, err := pmdoc.RenderingOf(respelled); err != nil || again != stored || respelled == stored {
+			t.Fatalf("the respelled approved version %q renders %q (%v), want another spelling of %q", respelled, again, err, stored)
+		}
+		if _, err := database.Pool.Exec(context.Background(), `
+			update artifact_versions set markdown = $3 where artifact_id = $1 and number = $2
+		`, artifactID, approved, respelled); err != nil {
+			t.Fatalf("store the approved version %d in another spelling: %v", approved, err)
+		}
+	}
+	stampVersionRenderer(t, service, artifactID, approved, row.stamp)
+	approveStoredVersion(t, database, artifactID, approved, "alice")
+	if row.answer != "" {
+		answerBlockAs(t, service, artifactID, row.answer, "alice", []string{"Yes"})
+	}
+	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node { return row.browse(t, tree) })
+	if row.reopened {
+		settleNow(service, artifactID)
+		if latest := latestVersionNumber(t, service, artifactID); latest <= approved {
+			t.Fatalf("the document's latest version is %d, want one past the approved version %d", latest, approved)
+		}
+		closeDocumentRoom(t, service, artifactID)
+		if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+			t.Fatalf("open the document's room again: %v", err)
+		}
+	}
+	return service, artifactID, approved
 }
 
 // editCostCraftedRoom is a service whose document holds the two paragraphs of editCostBody, with
@@ -2364,6 +2591,10 @@ func TestARepeatedPhraseReadsOnlyTheChosenOccurrence(t *testing.T) {
 		if _, err := editCostApply(service, artifactID, chosen, nil); err != nil {
 			t.Fatalf("the edit of the second heading answered %v, want it taken", err)
 		}
+		number := latestVersionNumber(t, service, artifactID)
+		if stored := versionMarkdown(t, service.store, artifactID, number); stored != want {
+			t.Fatalf("version %d holds %q, want %q, the edit of the chosen heading", number, stored, want)
+		}
 		editCostStoredTextIs(t, service, artifactID, want)
 	})
 	t.Run("a replace at one occurrence where every paragraph holds the phrase", func(t *testing.T) {
@@ -2378,6 +2609,10 @@ func TestARepeatedPhraseReadsOnlyTheChosenOccurrence(t *testing.T) {
 		}
 		if _, err := editCostApply(service, artifactID, chosen, nil); err != nil {
 			t.Fatalf("the edit at occurrence 2 answered %v, want it taken", err)
+		}
+		number := latestVersionNumber(t, service, artifactID)
+		if stored := versionMarkdown(t, service.store, artifactID, number); stored != want {
+			t.Fatalf("version %d holds %q, want %q, the edit of the chosen occurrence", number, stored, want)
 		}
 		editCostStoredTextIs(t, service, artifactID, want)
 	})
@@ -2435,6 +2670,10 @@ func TestARepeatedPhraseReadsOnlyTheChosenOccurrence(t *testing.T) {
 		}
 		if _, err := editCostApply(service, artifactID, batch, nil); err != nil {
 			t.Fatalf("the batch answered %v, want it taken", err)
+		}
+		number := latestVersionNumber(t, service, artifactID)
+		if stored := versionMarkdown(t, service.store, artifactID, number); stored != want {
+			t.Fatalf("version %d holds %q, want %q, the two replaces in order", number, stored, want)
 		}
 		editCostStoredTextIs(t, service, artifactID, want)
 	})

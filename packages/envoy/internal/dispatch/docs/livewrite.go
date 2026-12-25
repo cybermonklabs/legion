@@ -28,6 +28,7 @@ type liveWrite struct {
 	pointInside        bool
 	pointRead          bool
 	conditional        bool
+	conditionalEdit    bool
 	point              roomPoint
 	forkSeq            uint64
 	forkHold           *roomHold
@@ -264,7 +265,11 @@ func (s *Service) writeDocument(ctx context.Context, write *liveWrite) (*crdt.Do
 	if err != nil {
 		return nil, err
 	}
-	if s.afterForkRead == nil && s.checkRendering == nil {
+	forkRead := s.afterForkRead
+	if write.forkReadInSpeculation() {
+		forkRead = nil
+	}
+	if forkRead == nil && s.checkRendering == nil {
 		return doc, nil
 	}
 	// The service's own test seams run on the read: one reads the state this write stands on
@@ -272,8 +277,8 @@ func (s *Service) writeDocument(ctx context.Context, write *liveWrite) (*crdt.Do
 	// (storedorder_test.go's edits after the fork read). A commit landed there is one this
 	// operation must meet, so the document is answered again once they have run - the same
 	// answer where they changed nothing, since the write keeps the state it has taken.
-	if s.afterForkRead != nil {
-		s.afterForkRead(write.artifactID)
+	if forkRead != nil {
+		forkRead(write.artifactID)
 	}
 	if s.checkRendering != nil {
 		s.checkRendering("fork", write)

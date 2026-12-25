@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // TestACommitThatOnlyParksIsCountedAsParked holds the stored-state path's counters to the kind
@@ -200,9 +202,9 @@ func TestAColdConditionalTableEditLoadsOnce(t *testing.T) {
 // room between a write's read of the document and its first operation. An unconditional write,
 // which has recorded nothing and whose state nothing has read, takes its read point again at the
 // room's present (retakeReadPoint): it decodes no stored state, and the document then holds both
-// the browser's words and the agent's edit. A conditional write keeps the point its precondition
-// names, so its precondition still holds against the state the caller read and the write runs on
-// its stored state as before.
+// the browser's words and the agent's edit. A conditional edit takes its read point in its first
+// speculation, so no commit lands between the two: its row lands the commit after that first
+// operation, before a second one, which runs on the write's stored state.
 func TestAFirstOperationAfterABrowserCommitTakesItsReadPointAgain(t *testing.T) {
 	t.Parallel()
 	for _, conditional := range []bool{false, true} {
@@ -231,11 +233,18 @@ func TestAFirstOperationAfterABrowserCommitTakesItsReadPointAgain(t *testing.T) 
 			synced := browser.StateVector()
 			readPointTypeInto(t, browser, service, artifactID, "Charlie paragraph holds", "Typed by the browser, ")
 			typed := crdt.EncodeStateAsUpdateV1(browser, synced)
-			service.afterForkRead = onFirst(artifactID, func() {
+			land := func() {
 				if err := crdt.ApplyUpdateV1(room, typed, "peer"); err != nil {
 					t.Errorf("send the room the browser's update: %v", err)
 				}
-			})
+			}
+			if conditional {
+				var once sync.Once
+				service.SetAfterFirstSpeculationForTest(func() { once.Do(land) })
+				testcleanup.Add(t, func() { service.SetAfterFirstSpeculationForTest(nil) })
+			} else {
+				service.afterForkRead = onFirst(artifactID, land)
+			}
 
 			before, retaken := liveWritePathCounts(service), service.liveWrites.readPointsRetaken.Load()
 			loads := counter.loads.Load() + counter.loadDocs.Load()
@@ -244,6 +253,12 @@ func TestAFirstOperationAfterABrowserCommitTakesItsReadPointAgain(t *testing.T) 
 					readPointAgent, precondition)
 				if err != nil {
 					return err
+				}
+				if conditional {
+					if _, err := service.ApplyOps(ctx, artifactID, readPointReplaceOp("Bravo paragraph holds", "Bravo paragraph now holds"),
+						readPointAgent, nil); err != nil {
+						return fmt.Errorf("the second operation: %w", err)
+					}
 				}
 				want := int64(0)
 				if conditional {
@@ -270,7 +285,11 @@ func TestAFirstOperationAfterABrowserCommitTakesItsReadPointAgain(t *testing.T) 
 			if err != nil {
 				t.Fatalf("read the document: %v", err)
 			}
-			for _, want := range []string{"Alpha paragraph now holds", "Typed by the browser, Charlie paragraph holds"} {
+			wants := []string{"Alpha paragraph now holds", "Typed by the browser, Charlie paragraph holds"}
+			if conditional {
+				wants = append(wants, "Bravo paragraph now holds")
+			}
+			for _, want := range wants {
 				if !strings.Contains(text, want) {
 					t.Errorf("the document holds no %q:\n%s", want, text)
 				}

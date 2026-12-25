@@ -27,8 +27,9 @@ import (
 //
 // Once a read or operation has used the read point, later room commits cannot enter the write's
 // state: they may change its fragment or drain parked work. Such a write uses writeStoredState,
-// the read point plus its own updates. Before anything has used the point, an unconditional
-// first operation can take the room's present state instead, under the speculation's lock.
+// the read point plus its own updates. Before anything has used the point, a first operation takes
+// the room's present state instead, under the speculation's lock: a conditional edit's
+// precondition is judged there, so no commit lands between the state it judges and its operation.
 
 // maxClientDraws is how many clients one operation draws before it gives up: a client the
 // document already holds is no author for a speculation, since its items would collide with the
@@ -219,11 +220,20 @@ func (s *Service) writeStateAt(ctx context.Context, write *liveWrite) (*crdt.Doc
 	return doc, nil
 }
 
-// A successful or refused read fixes the point even when it appends nothing. A conditional write
-// must also retain its original state, since moving it could change the precondition's verdict.
+// A successful or refused read fixes the point even when it appends nothing, and a replacement with
+// a content precondition (ReplaceText, liveWrite.conditional) keeps the point it took.
 func (w *liveWrite) mayRetakeReadPoint() bool {
 	return !w.cold && w.opened && w.storedState == nil && w.replayed == 0 && !w.rebuilt &&
 		len(w.updates) == 0 && !w.pointRead && !w.conditional
+}
+
+// forkReadInSpeculation says the seam that lands a commit just after write's read point
+// (afterForkRead) runs inside write's first speculation: an agent edit with a content precondition
+// (ApplyOps, liveWrite.conditionalEdit) that nothing has read takes its point there, so the commit
+// waits for the operation, as one after the base's fork never reaches it. Every other write runs
+// the seam before its operation (writeDocument).
+func (w *liveWrite) forkReadInSpeculation() bool {
+	return w.conditionalEdit && w.mayRetakeReadPoint()
 }
 
 // retakeReadPoint runs under the room document's write lock before the first operation reads
@@ -618,6 +628,7 @@ func (s *Service) speculateOperation(write *liveWrite, doc *crdt.Doc, change fun
 	// and the write has one, so this speculation reads it.
 	unread := len(priors) == 0 && !write.pointInside
 	first := unread && write.opened
+	forkReadSeam := first && write.forkReadInSpeculation() && s.afterForkRead != nil
 	for draw := 0; ; draw++ {
 		var read speculation
 		collided, retaken := false, false
@@ -637,6 +648,9 @@ func (s *Service) speculateOperation(write *liveWrite, doc *crdt.Doc, change fun
 				write.forkRead.noPendingDeletes = txn.PendingDeleteRanges() == 0
 				write.parked = txn.EncodePendingAsUpdateV1()
 				write.pointInside = true
+			}
+			if forkReadSeam {
+				s.afterForkRead(write.artifactID)
 			}
 			if write.opened {
 				write.pointRead = true

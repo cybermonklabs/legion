@@ -110,13 +110,12 @@ type preparedHeapFixture struct {
 }
 
 // heapFixture is one document the room heap test measures: its name in the figures, its markdown
-// built from the prose (heapFixtureMarkdown), the asks its reads answer, whether it measures the
-// decoded document alone (arm 1), and the number its trials' issues count up from.
+// built from the prose (heapFixtureMarkdown), the asks its reads answer, and the number its
+// trials' issues count up from.
 type heapFixture struct {
 	name     string
 	markdown func(t *testing.T, prose string) string
 	asks     int
-	decoded  bool
 	issues   int
 }
 
@@ -132,7 +131,7 @@ func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
 	}
 	ran := 0
 	for _, fixture := range []heapFixture{
-		{name: "prose", markdown: func(_ *testing.T, prose string) string { return prose }, decoded: true, issues: 1},
+		{name: "prose", markdown: func(_ *testing.T, prose string) string { return prose }, issues: 1},
 		{name: "ask", markdown: heapAskFixtureMarkdown, asks: 1, issues: 100},
 		{name: "task", markdown: func(_ *testing.T, prose string) string { return heapTaskFixtureMarkdown(prose) }, issues: 200},
 		{name: "asks-checks", markdown: func(_ *testing.T, prose string) string { return heapAsksChecksFixtureMarkdown(prose) }, asks: heapAsksChecksBlocks(), issues: 300},
@@ -159,10 +158,7 @@ func measureHeapFixture(t *testing.T, treeCommit string, fixture heapFixture) {
 	allDocs := []string{templateID}
 	lastDoc = warmHeapService(t, service, httpServer.URL, "DOC-1", templateID, prepared.sha256, allDocs, lastDoc)
 
-	arms := []int{2, 3, 4}
-	if fixture.decoded {
-		arms = []int{1, 2, 3, 4}
-	}
+	arms := []int{1, 2, 3, 4}
 	deltas := map[int][]int64{}
 	record := func(arm, trial int, delta int64) {
 		logHeapDelta(t, treeCommit, fixture.name, arm, trial, delta)
@@ -174,12 +170,9 @@ func measureHeapFixture(t *testing.T, treeCommit string, fixture heapFixture) {
 		docID := seedHeapTrialDocument(t, service, issueNum, prepared.canonical, prepared.state)
 		allDocs = append(allDocs, docID)
 
-		if fixture.decoded {
-			var decoded int64
-			decoded, lastDoc = measureDecodedDocumentArm(t, service, allDocs, lastDoc, prepared.state)
-			record(1, trial, decoded)
-		}
-		var read, blocks, edited int64
+		var decoded, read, blocks, edited int64
+		decoded, lastDoc = measureDecodedDocumentArm(t, service, allDocs, lastDoc, prepared.state)
+		record(1, trial, decoded)
 		read, blocks, lastDoc = measureReadAndBlocksArms(t, service, httpServer.URL, issueKey, docID, prepared.sha256, fixture.asks, allDocs, lastDoc)
 		record(2, trial, read)
 		record(3, trial, blocks)
@@ -195,9 +188,7 @@ func measureHeapFixture(t *testing.T, treeCommit string, fixture heapFixture) {
 	for _, arm := range arms {
 		t.Logf("room-heap: spread tree=%s fixture=%s arm=%d min=%d max=%d", treeCommit, fixture.name, arm, slices.Min(deltas[arm]), slices.Max(deltas[arm]))
 	}
-	if fixture.decoded {
-		assertHeapRatio(t, treeCommit, fixture.name, 2, figures[2], 1, figures[1])
-	}
+	assertHeapRatio(t, treeCommit, fixture.name, 2, figures[2], 1, figures[1])
 	assertHeapRatio(t, treeCommit, fixture.name, 3, figures[3], 2, figures[2])
 	assertHeapRatio(t, treeCommit, fixture.name, 4, figures[4], 2, figures[2])
 }

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -510,20 +511,58 @@ func TestStoredOrderEditAfterTheForkReadIsNotInTheWritesVersion(t *testing.T) {
 		t.Fatalf("read the document token: %v", err)
 	}
 	service.addConnection(artifactID, 1, storedOrderBob)
-	service.afterForkRead = onFirst(artifactID, func() {
-		editAsPeer(t, service, artifactID, replaceRun("Second.", "Second, bob."))
-	})
+	room := service.srv.GetDoc(artifactID)
+	if room == nil {
+		t.Fatal("document room is not resident")
+	}
+	_, bob := peerEdit(t, room, replaceRun("Second.", "Second, bob."))
+	landed := commitAtTheForkRead(t, service, artifactID, room, bob)
+	var named int
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		if _, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: "First.", With: "First, agent."}}, storedOrderAgent, &model.EditPrecondition{Document: token}); err != nil {
 			return err
 		}
-		_, err := service.NamedVersion(ctx, artifactID, "agent's version", storedOrderAgent)
+		if err := testwait.Receive(t, "bob's commit", landed); err != nil {
+			return fmt.Errorf("bob's commit: %w", err)
+		}
+		result, err := service.NamedVersion(ctx, artifactID, "agent's version", storedOrderAgent)
+		named = result.Version.Number
 		return err
 	}); err != nil {
 		t.Fatalf("agent's edit and version: %v", err)
 	}
 	service.afterForkRead = nil
+	if markdown, _ := readPointVersion(t, service, artifactID, named); strings.Contains(markdown, "Second, bob.") {
+		t.Errorf("the agent's version renders\n%s\nwant none of bob's commit, which came after the write's read point", markdown)
+	}
 	assertStoredOrder(t, service, artifactID)
+}
+
+// commitAtTheForkRead sends live the update from a goroutine the first time a write of room reads
+// it (afterForkRead), as commitWhenCalled does. The channel answers the commit's error once it
+// lands.
+func commitAtTheForkRead(t *testing.T, service *Service, room string, live *crdt.Doc, update []byte) <-chan error {
+	t.Helper()
+	commit, landed := commitWhenCalled(t, live, update)
+	service.afterForkRead = onFirst(room, commit)
+	return landed
+}
+
+// commitWhenCalled answers a function that sends live the update from a goroutine and waits until
+// that commit has landed or stands parked on the document's write lock - a read point taken inside
+// a hold of that lock holds the commit off until the hold ends - and the channel the commit's
+// error arrives on once it lands.
+func commitWhenCalled(t *testing.T, live *crdt.Doc, update []byte) (func(), <-chan error) {
+	t.Helper()
+	landed := make(chan error, 1)
+	return func() {
+		writer := make(chan uint64, 1)
+		go commitAsWaitingWriter(live, update, writer, landed)
+		id := <-writer
+		testwait.Eventually(t, "the peer commit to land or wait on the document's write lock", func() bool {
+			return len(landed) > 0 || parkedInDocumentWrite(id)
+		})
+	}, landed
 }
 
 func removeSecondUnderBob(t *testing.T, service *Service, artifactID string, hook *func(string)) {
