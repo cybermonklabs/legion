@@ -30,8 +30,6 @@ type Store interface {
 	ProjectIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
 	LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
 
-	PublicationIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
-
 	IssuesOf(ctx context.Context, tx pgx.Tx, project string, keys []string) ([]Issue, error)
 
 	IssuesByKey(ctx context.Context, tx pgx.Tx, keys []string) ([]Issue, error)
