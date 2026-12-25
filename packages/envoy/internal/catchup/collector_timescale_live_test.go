@@ -92,7 +92,7 @@ func heldStagedPart(t *testing.T, s *scaledCollection, a *replica, c *contextCli
 		})
 		done <- err
 	}()
-	testwait.Receive(t, "the staged part sent before the head's collection", hold.Held())
+	awaitHeld(t, "the staged part sent before the head's collection", hold, done)
 	cancel()
 	if err := testwait.Receive(t, "the interrupted part request", done); err == nil {
 		t.Fatal("the part request whose send is held was acknowledged")
@@ -268,6 +268,7 @@ func TestAKeyWithNoHeadGoesWithin74HoursOfItsWriteWhileItsHeadMarkerStands(t *te
 		if err := p.Collect(testnats.Context(t)); err != nil {
 			t.Fatal(err)
 		}
+		landedHead(t, r, c)
 		head, _ := native.ContextHeadKeySubject(c.sid, c.ctx)
 		hold := a.pinned.Withhold(head, "KV-Operation: DEL\r\n")
 		defer hold.Release()
@@ -275,7 +276,7 @@ func TestAKeyWithNoHeadGoesWithin74HoursOfItsWriteWhileItsHeadMarkerStands(t *te
 		ctx, cancel := context.WithCancel(held.step(testnats.Context(t)))
 		done := make(chan error, 1)
 		go func() { done <- p.DeleteHeads(ctx) }()
-		testwait.Receive(t, "the head delete after its live-key reads", hold.Held())
+		awaitHeld(t, "the head delete after its live-key reads", hold, done)
 		cancel()
 		if err := testwait.Receive(t, "the head-delete attempt whose send is held", done); err == nil {
 			t.Fatal("the held head delete was acknowledged before it reached the server")

@@ -336,7 +336,7 @@ func committedBeforeReplicaLoss(t *testing.T, r *rig, c *contextClient) (listene
 		_, err := c.conn.RequestWithContext(ctx, subject, body)
 		done <- err
 	}()
-	testwait.Receive(t, "the first replica's confirmation before its publish reaches NATS", held.Held())
+	awaitHeld(t, "the first replica's confirmation before its publish reaches NATS", held, done)
 	h := r.writer.Head(c.sid, c.ctx)
 	if h.Value == nil || h.Value.Registration.ContextRetirementPair != nil || h.Value.Change.ID != request.Change {
 		t.Fatalf("the first replica did not leave its committed, unconfirmed registration: %+v", h)
@@ -946,7 +946,7 @@ func TestLandingRequiresReadableValidBucketRecoveryMetadata(t *testing.T) {
 		_, _, err := catchup.AwaitHeadLandingForTest(ctx, a.service, c.sid, c.ctx)
 		done <- err
 	}()
-	testwait.Receive(t, "the bucket recovery metadata read", held.Held())
+	awaitHeld(t, "the bucket recovery metadata read", held, done)
 	cancel()
 	if err := testwait.Receive(t, "the failed metadata read's landing error", done); err == nil {
 		t.Fatal("an unread recovery state authorized landing")

@@ -40,7 +40,7 @@ func TestTheFourthStepDecidesNothingAfterANotificationsRestore(t *testing.T) {
 	defer held.Release()
 	collected := make(chan error, 1)
 	go func() { collected <- p.Collect(ctx) }()
-	testwait.Receive(t, "the fourth step's first read", held.Held())
+	awaitHeld(t, "the fourth step's first read", held, collected)
 	r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{
 		RecoveryID: "fourth-step-restore", PreviousStreamID: r.writer.NotificationsIdentity(),
 		StreamID: "notifications-restored-in-the-fourth-step", RestoredThrough: r.streamInfo(bus.Stream).State.LastSeq,
