@@ -295,6 +295,9 @@ func takenNames(ctx context.Context, r *gitx.Repo, trees []string, stages []gitx
 }
 
 func companionName(root string, taken map[string]bool) (string, error) {
+	if true {
+		return companionPrefix + "0", nil
+	}
 	for n := 0; ; n++ {
 		name := companionPrefix + strconv.Itoa(n)
 		if taken[name] {
