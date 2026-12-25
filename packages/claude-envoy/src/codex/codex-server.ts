@@ -710,7 +710,7 @@ async function serveCodex(): Promise<void> {
       return { content: [{ type: "text" as const, text: CODEX_REFUSAL }], isError: true }
     }
     if (request.params.name === "dispatch") {
-      const answer = await runDispatchTool(request.params.arguments, thread, signal)
+      const answer = await runDispatchTool(toolContext, request.params.arguments, thread, signal)
       return {
         content: [{ text: answer.text, type: "text" as const }],
         ...(answer.isError ? { isError: true } : {}),
@@ -730,62 +730,15 @@ async function serveCodex(): Promise<void> {
     return mcpResult(await legacy.call(name, args))
   })
 
-  const runDispatchTool = async (
-    raw: unknown,
-    thread: string | undefined,
-    signal: AbortSignal,
-  ): Promise<{ readonly text: string; readonly isError?: boolean }> => {
-    const parsed = DispatchToolArguments.safeParse(raw)
-    if (!parsed.success)
-      return {
-        isError: true,
-        text: `dispatch: the tool takes args (a list of strings) and an optional stdin\n[exit 2]`,
-      }
-    const refusal = dispatchToolRefusal(parsed.data.args)
-    if (refusal !== undefined) return { isError: true, text: `${refusal}\n[exit 2]` }
-    if (thread === undefined) {
-      return {
-        isError: true,
-        text: "dispatch: this call names no Codex thread in _meta.threadId, so the dispatch tool ran nothing: it acts only as the thread Codex names there, never as a session a record or an argument names\n[exit 2]",
-      }
-    }
-    const factsBy = performance.now() + DISPATCH_TOOL_TIMEOUT_MS
-    const shared = (await within(sharedness, signal, factsBy)) ?? true
-    const read = shared
-      ? await readCodexSessionRecord(sharedCodexRecordFile(stateDirectory, codexPid, thread))
-      : await readCodexSessionRecord(recordFile)
-    const current =
-      read !== undefined && recordOfProcess(read, await within(observedCodexStart, signal, factsBy))
-        ? read
-        : undefined
-    if (signal.aborted) {
-      return {
-        isError: true,
-        text: "dispatch: the call was cancelled before its command ran\n[exit 2]",
-      }
-    }
-    const sessionId = thread
-    const own = current?.session_id === sessionId ? current : undefined
-    const home = own?.codex_home ?? codexHome(process.env)
-    const env = dispatchCommandEnv(process.env, {
-      configFilePath: configFile.path,
-      home,
-      sessionId,
-    })
-    const pinned = await pinOwnDispatchServer(env, configFile, build.directory)
-    const turnCwd = pinned
-      ? ((await latestTurnCwd(own?.transcript_path ?? (await findTranscript(home, sessionId)))) ??
-        own?.cwd ??
-        current?.cwd ??
-        homedir())
-      : build.directory
-    const { code, output } = await runDispatchCommand(
-      join(build.directory, "dist", "dispatch.js"),
-      parsed.data.args,
-      parsed.data.stdin ?? "",
-      { cwd: turnCwd, env },
-    )
-    return { text: `${output}${output.endsWith("\n") || output === "" ? "" : "\n"}[exit ${code}]` }
+  const toolContext: DispatchToolContext = {
+    build,
+    codexPid,
+    configFile,
+    observedCodexStart,
+    recordFile,
+    sharedness,
+    stateDirectory,
+    within,
   }
 
   const stop = (): void => void beginStop()
@@ -854,6 +807,90 @@ async function serveCodex(): Promise<void> {
     if (self !== undefined) await unregisterServer(serversDirectory, self).catch(() => undefined)
     await server.close().catch(() => undefined)
   }
+}
+
+async function runDispatchTool(
+  context: DispatchToolContext,
+  raw: unknown,
+  thread: string | undefined,
+  signal: AbortSignal,
+): Promise<{ readonly text: string; readonly isError?: boolean }> {
+  const {
+    build,
+    codexPid,
+    configFile,
+    observedCodexStart,
+    recordFile,
+    sharedness,
+    stateDirectory,
+    within,
+  } = context
+  const parsed = DispatchToolArguments.safeParse(raw)
+  if (!parsed.success)
+    return {
+      isError: true,
+      text: `dispatch: the tool takes args (a list of strings) and an optional stdin\n[exit 2]`,
+    }
+  const refusal = dispatchToolRefusal(parsed.data.args)
+  if (refusal !== undefined) return { isError: true, text: `${refusal}\n[exit 2]` }
+  if (thread === undefined) {
+    return {
+      isError: true,
+      text: "dispatch: this call names no Codex thread in _meta.threadId, so the dispatch tool ran nothing: it acts only as the thread Codex names there, never as a session a record or an argument names\n[exit 2]",
+    }
+  }
+  const factsBy = performance.now() + DISPATCH_TOOL_TIMEOUT_MS
+  const shared = (await within(sharedness, signal, factsBy)) ?? true
+  const read = shared
+    ? await readCodexSessionRecord(sharedCodexRecordFile(stateDirectory, codexPid, thread))
+    : await readCodexSessionRecord(recordFile)
+  const current =
+    read !== undefined && recordOfProcess(read, await within(observedCodexStart, signal, factsBy))
+      ? read
+      : undefined
+  if (signal.aborted) {
+    return {
+      isError: true,
+      text: "dispatch: the call was cancelled before its command ran\n[exit 2]",
+    }
+  }
+  const sessionId = thread
+  const own = current?.session_id === sessionId ? current : undefined
+  const home = own?.codex_home ?? codexHome(process.env)
+  const env = dispatchCommandEnv(process.env, {
+    configFilePath: configFile.path,
+    home,
+    sessionId,
+  })
+  const pinned = await pinOwnDispatchServer(env, configFile, build.directory)
+  const turnCwd = pinned
+    ? ((await latestTurnCwd(own?.transcript_path ?? (await findTranscript(home, sessionId)))) ??
+      own?.cwd ??
+      current?.cwd ??
+      homedir())
+    : build.directory
+  const { code, output } = await runDispatchCommand(
+    join(build.directory, "dist", "dispatch.js"),
+    parsed.data.args,
+    parsed.data.stdin ?? "",
+    { cwd: turnCwd, env },
+  )
+  return { text: `${output}${output.endsWith("\n") || output === "" ? "" : "\n"}[exit ${code}]` }
+}
+
+interface DispatchToolContext {
+  readonly build: CodexBuild
+  readonly codexPid: number
+  readonly configFile: SessionConfigFile
+  readonly observedCodexStart: Observed<string | undefined>
+  readonly recordFile: string
+  readonly sharedness: Observed<boolean>
+  readonly stateDirectory: string
+  readonly within: <T>(
+    fact: Observed<T>,
+    signal?: AbortSignal,
+    by?: number,
+  ) => Promise<T | undefined>
 }
 
 export async function runCodexEnvoyStandby(
