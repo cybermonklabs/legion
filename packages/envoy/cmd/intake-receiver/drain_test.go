@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -93,7 +95,7 @@ func TestAReceiverWhoseLogTakesNothingExitsBeforeCloudRunsKill(t *testing.T) {
 			}
 			if row.silent {
 				require.NotZero(t, process.Cmd.ProcessState.ExitCode(), process.Output.String())
-				require.Contains(t, process.Output.String(), "receiver stop failed")
+				require.Regexp(t, `"msg":"receiver stop failed"[^\n]*"error":"`+regexp.QuoteMeta(context.DeadlineExceeded.Error())+`"`, process.Output.String())
 			} else {
 				require.Zero(t, process.Cmd.ProcessState.ExitCode(), process.Output.String())
 				require.Contains(t, process.Output.String(), receiver.StoppedLine)
