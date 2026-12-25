@@ -157,11 +157,11 @@ func TestAFirstWriteThatFindsARecordTakesTheStartsActivation(t *testing.T) {
 // A context with no record has its registration commit under streamB, the identity a restore
 // made, and its connect tail check names restored_through 10 and that registration's triple. Its
 // first write then meets a record of the same pair under streamB at (0, 0), which it takes in place
-// of its own (PositionFound). The registration's capture under streamB still holds for the found
-// record's pair, so the rebuild_complete marker at 12 activates nothing. Catches: a found record
-// that drops the identity its registration was captured under, so the rebuild_complete marker at
-// 12 activates and the sibling's copy at 13 is dropped as not in the view.
-func TestAFirstWriteThatFindsARecordOfTheSamePairKeepsItsCapture(t *testing.T) {
+// of its own (PositionFound). The restore kept no marker of that pair, so the rebuild_complete
+// marker at 12 activates nothing and the pair's marker at 14 does. Catches: a found record after
+// which any rebuild_complete above the boundary activates, so the sibling's copy at 13 is dropped
+// as not in the view.
+func TestAFirstWriteThatFindsARecordOfTheSamePairLeavesItsMarkerTheActivationPoint(t *testing.T) {
 	t.Parallel()
 	r, tail, w := startedWithNoRecord(t, false)
 	through := uint64(10)

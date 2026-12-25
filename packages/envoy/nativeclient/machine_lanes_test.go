@@ -1022,10 +1022,8 @@ func TestAKeptRebuildCompleteLeavesAFreshRegistrationsMarkerTheActivationPoint(t
 // triple, captured under streamB, so Q committed after the restore and fan-out stored Q's marker
 // above restored_through: that marker is the activation point. In the read from 0, the old
 // rebuild_complete marker at 12 activates nothing, the sibling's copy at 13 reaches the host, and
-// Q's marker at 14 activates the context. Catches: an activation that learns where a fresh
-// registration's marker is only from a commit answer of this run, so after the restart the
-// rebuild_complete marker at 12 activates and the sibling's copy at 13 is dropped as not in the
-// view.
+// Q's marker at 14 activates the context. Catches: a restart after which any rebuild_complete above
+// the boundary activates, so the sibling's copy at 13 is dropped as not in the view.
 func TestARestartBeforeTheRereadLeavesAFreshRegistrationsMarkerTheActivationPoint(t *testing.T) {
 	t.Parallel()
 	q := native.ContextRetirementPair{Seq: 9, Stream: registrationStream}

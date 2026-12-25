@@ -33,8 +33,10 @@ type restoredView struct {
 	// inForce, when set, is the registration in force each tail answer names; otherwise the one the
 	// rig holds for the context.
 	inForce *listenerwire.CatchupTailRegistration
-	// shown is the mailbox sequence of each copy the host was given, in order; log is each copy and
-	// gap the host was given, in order; written is each position the context wrote.
+	// reads is the cursor of each catch-up read, in order; shown is the mailbox sequence of each copy
+	// the host was given, in order; log is each copy and gap the host was given, in order; written is
+	// each position the context wrote.
+	reads   []uint64
 	shown   []uint64
 	log     []string
 	written []native.NativePosition
@@ -136,6 +138,7 @@ func (v *restoredView) serve(req listenerwire.CatchupCatchupRequest) []nativecli
 	r := v.r
 	r.t.Helper()
 	from := cursorOf(req)
+	v.reads = append(v.reads, from)
 	last := from
 	var effects []nativeclient.Effect
 	for _, f := range v.frames {
@@ -273,6 +276,46 @@ func TestAContextAboveRestoredThroughWithNoKnownPointReadsTheKeptPrefixAgain(t *
 				if p.ReadSeq < readSeq {
 					t.Fatalf("the context wrote %+v, read_seq below the %d it held", p, readSeq)
 				}
+			}
+		})
+	}
+}
+
+// A context whose point is not known restarts, or meets a found record of its own pair, at read_seq
+// 11 under streamB, and its registration was captured under streamB, so it committed after the
+// restore and fan-out stores its marker above restored_through 10. The kept prefix can hold no marker
+// of it, so its one read goes on from read_seq 11, and X's point is the marker at 14. Catches: a tail
+// answer whose triple the restarted context does not take, and a found record that drops the capture
+// the context's commit gave, each of which reads the whole view again from 0.
+func TestAContextCapturedUnderTheRestoredStreamReadsOnFromItsCursor(t *testing.T) {
+	t.Parallel()
+	const mailboxSeq, readSeq = 5, 11
+	for _, found := range []bool{false, true} {
+		t.Run(fmt.Sprintf("found=%t", found), func(t *testing.T) {
+			t.Parallel()
+			var r *rig
+			var v *restoredView
+			if found {
+				var tail string
+				var w nativeclient.WritePosition
+				r, tail, w = startedWithNoRecord(t, false)
+				v = r.restoredView(10, r.historyX()...)
+				none[nativeclient.SendCatchup](t, v.tail(tail))
+				record := *positionAt(r.ctx, mailboxSeq, readSeq)
+				record.MailboxStreamID = streamB
+				v.run(r.step(nativeclient.PositionFound{Now: r.now, Context: r.ctx, Write: w.Write, Position: record}))
+			} else {
+				r = newRig(t, func(cc *nativeclient.ContextConfig) {
+					withPosition(mailboxSeq, readSeq)(cc)
+					cc.Position.MailboxStreamID = streamB
+				})
+				r.registrations[r.ctx] = tailRegistrationOf(native.ContextRetirementPair{Seq: registrationSeq, Stream: registrationStream}, streamB, r.now)
+				v = r.restoredView(10, r.historyX()...)
+				v.run(r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx}))
+			}
+			v.want(14, 13)
+			if want := []uint64{readSeq}; !slices.Equal(v.reads, want) {
+				t.Fatalf("the context's reads started from %v; want %v", v.reads, want)
 			}
 		})
 	}
