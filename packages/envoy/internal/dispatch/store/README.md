@@ -655,6 +655,18 @@ It is the HNSW graph of the vectors of every kind in `embeddings`, which migrati
 No statement of this release reads it: the issue, ask and message meaning arms walk their kind's own graph (`embeddings_cosine_issue`, `embeddings_cosine_ask_part`, `embeddings_cosine_message_block`), and no meaning statement holds a comment or document arm, since a search at a past time finds those kinds by their words alone ([Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md)).
 Once it is dropped, those three per-kind graphs are the only HNSW indexes of `embeddings`.
 
+Use this scope for steps 2 and 3 below and step 1 of [Retire the narrow Inbox indexes](#retire-the-narrow-inbox-indexes).
+Count only containers that run a build before the applicable release and whose pods can reach this database.
+Count controller templates only if they can start such a container.
+Check the pod spec for any of these:
+
+- A database proxy container.
+- A data source name (DSN) or database variable supplied through `env` or `envFrom`.
+- A mounted database secret or credential file.
+
+If the pod spec shows none of these, the container cannot read the index and does not count.
+Use the complete pod spec in the controller template or the audit log's create entry as the record.
+
 The release that drops it deploys in this order:
 
 1. The release before it, in which a search at a past time stops reading the graph and which keeps the graph, is the build of every serving process.
