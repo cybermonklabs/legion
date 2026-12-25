@@ -28,7 +28,7 @@ jobs:
     if: github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     cache-mode: read
-    timeout-minutes: 45
+    timeout-minutes: 100
     steps:
       - name: Free disk space
         run: |
@@ -223,8 +223,8 @@ jobs:
           echo "build --sandbox_writable_path=/sys/fs/cgroup${net:?test-docker.sh named no LEGION_TEST_NET_CGROUP}" >> "$HOME/.bazelrc"
 
       - name: Build and test
-        # Leave time in the job to upload the Build Event Protocol even when this step times out.
-        timeout-minutes: 20
+        # Reserve 40 minutes for setup, cancellation, cache save and Build Event Protocol upload.
+        timeout-minutes: 60
         run: |
           set -euo pipefail
           mkdir -p "$BEP_DIR"

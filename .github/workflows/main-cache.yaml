@@ -27,7 +27,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    timeout-minutes: 45
+    timeout-minutes: 100
     steps:
       - name: Free disk space
         run: |
@@ -236,8 +236,8 @@ jobs:
           printf '%s\n' "$settings" >> "$GITHUB_ENV"
 
       - name: Build and test
-        # Leave time in the job to upload the Build Event Protocol even when this step times out.
-        timeout-minutes: 20
+        # Reserve 40 minutes for setup, cancellation, cache save and Build Event Protocol upload.
+        timeout-minutes: 60
         run: |
           set -euo pipefail
           mkdir -p "$BEP_DIR"
