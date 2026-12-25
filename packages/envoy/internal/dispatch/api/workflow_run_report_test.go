@@ -371,14 +371,15 @@ func TestAProjectedReplacementRefusesTheOlderLaunchBeforeBinding(t *testing.T) {
 		name        string
 		first       time.Time
 		replacement time.Time
-		ordinal     bool
+		ordinal     int
 		bind        bool
 	}{
-		{"ordinary start times", stepStart, stepEnd, false, false},
-		{"starts within one microsecond", stepStart.Add(100 * time.Nanosecond), stepStart.Add(200 * time.Nanosecond), false, false},
-		{"year zero starts", time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(0, 1, 2, 0, 0, 0, 0, time.UTC), false, false},
-		{"equal times refuse the lower ordinal report", stepStart, stepStart, true, false},
-		{"equal times bind the later ordinal", stepStart, stepStart, true, true},
+		{"ordinary start times", stepStart, stepEnd, 0, false},
+		{"starts within one microsecond", stepStart.Add(100 * time.Nanosecond), stepStart.Add(200 * time.Nanosecond), 0, false},
+		{"year zero starts", time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(0, 1, 2, 0, 0, 0, 0, time.UTC), 0, false},
+		{"equal times refuse the lower ordinal report", stepStart, stepStart, 2, false},
+		{"equal times bind the later ordinal", stepStart, stepStart, 2, true},
+		{"a duplicate projected ordinal is unresolved", stepStart, stepStart, 1, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			rig := newLegionStatusRig(t)
@@ -395,8 +396,8 @@ func TestAProjectedReplacementRefusesTheOlderLaunchBeforeBinding(t *testing.T) {
 			started := implementerStart(daemonSessionOf(brokerTestProject))
 			first := withFields(started, map[string]any{"started_at": test.first})
 			replacement := withFields(started, map[string]any{"started_at": test.replacement})
-			if test.ordinal {
-				first["start_ordinal"], replacement["start_ordinal"] = 1, 2
+			if test.ordinal > 0 {
+				first["start_ordinal"], replacement["start_ordinal"] = 1, test.ordinal
 			}
 
 			wantStatus(t, "project the first run",

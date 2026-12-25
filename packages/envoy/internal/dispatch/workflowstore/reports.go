@@ -35,7 +35,7 @@ func ReadReportRun(ctx context.Context, q store.Queryer, issue, run string) (Rep
 }
 
 // SupersededOrUnresolved refuses new bindings and reports when the issue has moved
-// to a later generation or a later start, or when any competing start has no ordinal.
+// to a later generation or start, or when a competing start is missing or reuses the ordinal.
 func (run ReportRun) SupersededOrUnresolved(ctx context.Context, q store.Queryer, startOrdinal int64) (bool, error) {
 	var blocked bool
 	err := q.QueryRow(ctx, `
@@ -52,7 +52,7 @@ func (run ReportRun) SupersededOrUnresolved(ctx context.Context, q store.Queryer
 				    and (n.attributes->>'step')::integer = $6 and n.id <> $7
 				    and n.attributes->>'started_at' is not null
 				    and (n.attributes->>'start_ordinal' is null
-				         or (n.attributes->>'start_ordinal')::bigint > $8))
+				         or (n.attributes->>'start_ordinal')::bigint >= $8))
 			  )
 		)
 	`, run.Issue, run.Generation, run.Writer, run.Task, run.Kind, run.Place, run.ID, startOrdinal).Scan(&blocked)
