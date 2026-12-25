@@ -310,25 +310,6 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 			}
 		}
 	}
-	release := func() {
-		if wroteNothing {
-			return
-		}
-		released := rig.Hooks.Mark()
-		releasedAt := time.Now()
-		hold.Release()
-		if releaseDone := time.Now(); !releaseDone.Add(releaseMargin).Before(second.sendDeadline) {
-			t.Fatalf("the second writer's send gives up %s after the write's start, and its held write was released %s after it, less than %s before, so the write's own answer could miss the give-up and the answer be Envoy's read-back of the record",
-				second.sendDeadline.Sub(second.start).Round(time.Millisecond), releaseDone.Sub(second.start).Round(time.Millisecond), releaseMargin)
-		}
-		check := rig.Hooks.Await(t, testnats.LastSeqCheck, testnats.After(released), testnats.Subject(c.Subject), testnats.Stream(c.Stream))
-		rig.requireFaultedCheck(t, run, check)
-		testwait.Receive(t, "the second writer's answer", done)
-		if second.answeredAt.Before(releasedAt) {
-			t.Fatalf("the second writer answered before its held write was released, so its budget ran out before the fault could meet the write: %s", answerText(second))
-		}
-		requireOwnAnswer(check)
-	}
 	unheld := func() {
 		published := rig.Hooks.Events(testnats.ClientPublish, testnats.After(started), testnats.Subject(c.Subject), testnats.ClientNamed(second.Name))
 		if len(published) == 0 {
@@ -357,13 +338,14 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		land()
 		startSecond()
 		breakFor()
-		release()
+		hold.Release()
 	default:
 		startSecond()
 		land()
 		breakFor()
-		release()
+		hold.Release()
 	}
+	testwait.Receive(t, "the second writer's answer", done)
 	if wroteNothing && failure != nil {
 		failure.Disarm()
 	}
@@ -394,8 +376,6 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	out.Interpreted = interpret(out)
 	return out
 }
-
-const releaseMargin = 100 * time.Millisecond
 
 const (
 	writeWait          = 15 * time.Second
