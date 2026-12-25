@@ -1,6 +1,11 @@
 import { expect, spyOn, test } from "bun:test";
 
-import { createSources, revisionPartSessions, TranscriptObservationError } from "./index";
+import {
+  createSources,
+  droppedMembershipLimit,
+  revisionPartSessions,
+  TranscriptObservationError,
+} from "./index";
 import { queries } from "./queries";
 import { type StoreReader, StoreResponseError, UnreadSessionsError } from "./store";
 import type { Sources } from "./types";
@@ -325,31 +330,17 @@ async function fixture(
                   endedAt: null,
                   evidence: ["title", "folder", "parent", "claim"],
                 },
-                // Rows the schema refuses: no evidence word at all, and a word of the wrong shape.
-                ...(brokenMembershipRows > 0
-                  ? [
-                      {
-                        issueKey: "DEMO-1",
-                        host,
-                        sessionId: "no-evidence",
-                        title: null,
-                        role: null,
-                        startedAt: cut.from,
-                        endedAt: null,
-                        evidence: [],
-                      },
-                      {
-                        issueKey: "DEMO-1",
-                        host,
-                        sessionId: "bad-start",
-                        title: null,
-                        role: null,
-                        startedAt: "soon",
-                        endedAt: null,
-                        evidence: ["title"],
-                      },
-                    ].slice(0, brokenMembershipRows)
-                  : []),
+                // Rows the schema refuses: no evidence word at all, and a start of the wrong shape.
+                ...Array.from({ length: brokenMembershipRows }, (_, index) => ({
+                  issueKey: "DEMO-1",
+                  host,
+                  sessionId: `refused-${index}`,
+                  title: null,
+                  role: null,
+                  startedAt: index % 2 === 0 ? cut.from : "soon",
+                  endedAt: null,
+                  evidence: index % 2 === 0 ? [] : ["title"],
+                })),
               ]
             : null;
       return rows === null
@@ -451,7 +442,9 @@ test("drops the membership rows it cannot read, counts them, and keeps the other
     log.mockRestore();
     brokenMembershipRows = 0;
   }
-  expect(said).toEqual(["Activity dropped 2 membership rows it could not read."]);
+  expect(said).toEqual([
+    "Activity dropped 2 membership rows it could not read; the first failed at evidence.",
+  ]);
 });
 
 test("says nothing when every membership row reads", async () => {
@@ -469,6 +462,38 @@ test("says nothing when every membership row reads", async () => {
     log.mockRestore();
   }
   expect(said).toEqual([]);
+});
+
+test("a read that refuses more rows than the cap fails, and publishes none of them", async () => {
+  brokenMembershipRows = droppedMembershipLimit + 1;
+  const log = spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    await fixture(async (source) => {
+      await expect(collect(source.memberships(cut, new AbortController().signal))).rejects.toThrow(
+        "invalid membership row"
+      );
+    });
+  } finally {
+    log.mockRestore();
+    brokenMembershipRows = 0;
+  }
+});
+
+test("the issue-link coverage names the membership rows this version could not read", async () => {
+  brokenMembershipRows = 2;
+  const log = spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    await fixture(async (source) => {
+      await collect(source.memberships(cut, new AbortController().signal));
+      const links = (await source.coverage(cut, new AbortController().signal)).find(
+        (row) => row.source === "issue links"
+      );
+      expect(links?.detail).toContain("Membership rows this version could not read: 2.");
+    });
+  } finally {
+    log.mockRestore();
+    brokenMembershipRows = 0;
+  }
 });
 
 test("reads each claim period of a root claim row once the store has the column", async () => {
@@ -1107,7 +1132,7 @@ test("issue link coverage reports rejected memberships without certifying claims
       through: null,
       state: "unknown",
       detail:
-        "Rejected membership rows with invalid issue keys: 5. Rejected membership rows without a transcript host: 0. Claim-linked session coverage depends on the store (Dispatch INFRA-979, row 32).",
+        "Rejected membership rows with invalid issue keys: 5. Rejected membership rows without a transcript host: 0. Membership rows this version could not read: 0. Claim-linked session coverage depends on the store (Dispatch INFRA-979, row 32).",
     });
   });
 });

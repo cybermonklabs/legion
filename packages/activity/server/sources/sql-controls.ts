@@ -473,12 +473,12 @@ if (import.meta.main) {
             { from: at + 60, to: null },
           ],
         },
-        // A kind this version does not name keeps the link and says "other"; a row with claims and
-        // no kind at all is a claim and an unnamed kind together, so it keeps its whole span.
+        // A kind this version does not name keeps the link and says "other"; a row whose claims
+        // name it is a claim row even with no kind, so it belongs during its claim periods.
         { sessionId: "handoff-5", evidence: ["other"], claimPeriods: [] },
         {
           sessionId: "periods-5",
-          evidence: ["claim", "other"],
+          evidence: ["claim"],
           claimPeriods: [{ from: at + 80, to: null }],
         },
         { sessionId: "titled-5", evidence: ["title"], claimPeriods: [] },

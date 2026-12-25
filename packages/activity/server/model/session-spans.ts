@@ -99,6 +99,9 @@ export function mergeClaimPeriods(periods: readonly ClaimPeriod[]): ClaimPeriod[
   return merged;
 }
 
+// A claim is the link's only evidence when no word of its own says the session belongs for its
+// whole span. `other`, a kind this version does not name, is such a word, so a row that holds it
+// keeps the whole span.
 const claimOnly = `m.evidence = '["claim"]'`;
 
 /**
