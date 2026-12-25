@@ -93,6 +93,9 @@ func (l *landing) captureLandingGuard(ctx context.Context, seen *evaluated, rest
 		if input != seen.evaluation.InputFingerprint {
 			return errLandingWaits
 		}
+		if err := observed(ctx); err != nil {
+			return err
+		}
 		if len(issues) != 0 {
 			got, err := l.store.IssueRevisions(ctx, repo, issues)
 			if err != nil {
@@ -111,7 +114,7 @@ func (l *landing) captureLandingGuard(ctx context.Context, seen *evaluated, rest
 				return errLandingWaits
 			}
 		}
-		return observed(ctx)
+		return ctx.Err()
 	}, nil
 }
 

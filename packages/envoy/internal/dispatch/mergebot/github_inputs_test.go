@@ -588,45 +588,21 @@ func replaceRequiredRun(t *testing.T, o *mergewindow.GitHubReadiness, name strin
 // waits for the window's next pass, and GitHub requires no such check, so only a fence of the
 // record itself stops the write.
 func TestLandingWaitsWhenTheIssuesCIResultFailsAtSend(t *testing.T) {
-	const check = "issue-before-merge"
 	for _, tc := range []struct {
-		name  string
-		after bool
-		other bool
+		name        string
+		after       bool
+		repo        string
+		otherCommit bool
 	}{
-		{name: "before_success"},
-		{name: "after_success", after: true},
-		{name: "other_head", other: true},
+		{name: "before_success", repo: stagingRepo},
+		{name: "after_success", after: true, repo: stagingRepo},
+		{name: "other_repository", repo: mirrorRepo},
+		{name: "other_head", repo: stagingRepo, otherCommit: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			unstarted := newStagingRig(t)
-			head := strings.Repeat("a", 40)
-			unstarted.group.Members[0].Head = head
-			r, g := finishLandingRig(t, unstarted, 1)
-			linkGateToPullRequest(t, r, gateCase{"open", true, true, new(true)}, 1, 0)
-			record := cieventstest.New(t, r.p)
-			record.Head(cieventstest.Run{Repo: stagingRepo, SHA: head, Name: check, ID: 101, SuiteID: 11, Conclusion: "success"})
-			reads := 0
-			r.b.Results = func(ctx context.Context, _, requested, repo, _ string, _ int) (mergebot.IssueResults, error) {
-				reads++
-				read, err := cievents.Read(ctx, r.p, repo, requested)
-				if err != nil {
-					return mergebot.IssueResults{}, err
-				}
-				newest := int64(0)
-				conclusion := ""
-				for _, run := range read.Runs {
-					if run.Name == check && run.ID > newest {
-						newest, conclusion = run.ID, string(run.Conclusion)
-					}
-				}
-				if conclusion != "success" {
-					return acceptedIssueResults(check), nil
-				}
-				return acceptedIssueResults(), nil
-			}
-			failed := cieventstest.Run{Repo: stagingRepo, SHA: head, Name: check, ID: 102, SuiteID: 12, Conclusion: "failure"}
-			if tc.other {
+			r, g, record, head := issueCILanding(t)
+			failed := cieventstest.Run{Repo: tc.repo, SHA: head, Name: issueCICheck, ID: 102, SuiteID: 12, Conclusion: "failure"}
+			if tc.otherCommit {
 				failed.SHA = strings.Repeat("b", 40)
 				r.b.Writes = &gateChangePublisher{landingGitHub: g, change: func() { record.Head(failed) }}
 				r.step(t)
@@ -636,12 +612,90 @@ func TestLandingWaitsWhenTheIssuesCIResultFailsAtSend(t *testing.T) {
 				return
 			}
 			assertLandingWaitsAtPublisher(t, r, g, tc.after, func() { record.Head(failed) })
-			if reads == 0 {
-				t.Fatal("control: the landing never read the issue's results")
-			}
 			r.step(t)
 			if failure := landingFailure(t, r); len(g.merges()) != 0 || !strings.Contains(failure, string(mergebot.LeftOutIssueResultsNotPassed)) {
 				t.Fatalf("the next read did not refuse the failed result: failure=%q calls=%v", failure, g.calls)
+			}
+		})
+	}
+}
+
+const (
+	issueCICheck = "issue-before-merge"
+	mirrorRepo   = "acme/mirror"
+)
+
+func issueCILanding(t *testing.T) (*stagingRig, *landingGitHub, *cieventstest.Writer, string) {
+	t.Helper()
+	unstarted := newStagingRig(t)
+	head := strings.Repeat("a", 40)
+	unstarted.group.Members[0].Head = head
+	r, g := finishLandingRig(t, unstarted, 1)
+	linkGateToPullRequest(t, r, gateCase{"open", true, true, new(true)}, 1, 0)
+	if _, err := r.p.Exec(t.Context(), `insert into pull_request_heads (repo,number,head_sha,head_ref,base_ref,state,url,checked_at,issue_key)
+		values ($1,5,$2,'mirror-5','main','open','https://github.com/acme/mirror/pull/5',now(),'GATE-1')`, mirrorRepo, head); err != nil {
+		t.Fatalf("store the issue's pull request in %s at #1's head: %v", mirrorRepo, err)
+	}
+	record := cieventstest.New(t, r.p)
+	record.Head(cieventstest.Run{Repo: stagingRepo, SHA: head, Name: issueCICheck, ID: 101, SuiteID: 11, Conclusion: "success"})
+	r.b.Results = func(ctx context.Context, _, requested, repo, _ string, _ int) (mergebot.IssueResults, error) {
+		newest := int64(0)
+		conclusion := ""
+		for _, at := range []string{repo, mirrorRepo} {
+			read, err := cievents.Read(ctx, r.p, at, requested)
+			if err != nil {
+				return mergebot.IssueResults{}, err
+			}
+			for _, run := range read.Runs {
+				if run.Name == issueCICheck && run.ID > newest {
+					newest, conclusion = run.ID, string(run.Conclusion)
+				}
+			}
+		}
+		if conclusion != "success" {
+			return acceptedIssueResults(issueCICheck), nil
+		}
+		return acceptedIssueResults(), nil
+	}
+	return r, g, record, head
+}
+
+type observationHook struct {
+	landingStore
+	reads, at int
+	hook      func()
+}
+
+func (s *observationHook) LandingObservations(ctx context.Context, repo string, numbers []int) (map[int]mergebot.LandingObservation, error) {
+	s.reads++
+	if s.reads == s.at {
+		s.hook()
+	}
+	return s.landingStore.LandingObservations(ctx, repo, numbers)
+}
+
+// The guard's reads are not one snapshot: a CI failure recorded while it reads GitHub's
+// observations must still stop the write that follows. Its first read is before the direct
+// gates, the second before the journal, the third at the success post and the fourth at the merge.
+func TestLandingWaitsWhenTheIssuesCIResultFailsDuringTheGuardsObservationRead(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		at     int
+		posted bool
+	}{
+		{name: "at_success_post", at: 3},
+		{name: "at_merge", at: 4, posted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, g, record, head := issueCILanding(t)
+			hook := &observationHook{landingStore: r.b.Stagings.(landingStore), at: tc.at, hook: func() {
+				record.Head(cieventstest.Run{Repo: stagingRepo, SHA: head, Name: issueCICheck, ID: 102, SuiteID: 12, Conclusion: "failure"})
+			}}
+			r.b.Stagings = hook
+			r.step(t)
+			posted := slices.Contains(g.posts(), "post #1 "+head+" success")
+			if hook.reads < tc.at || len(g.merges()) != 0 || g.check(head) == "success" || posted != tc.posted {
+				t.Fatalf("a failure recorded during observation read %d did not stop the write: reads=%d calls=%v", tc.at, hook.reads, g.calls)
 			}
 		})
 	}

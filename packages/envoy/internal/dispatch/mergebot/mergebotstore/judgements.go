@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
@@ -51,30 +53,41 @@ func (s *Store) LandingObservations(ctx context.Context, repo string, numbers []
 	return out, rows.Err()
 }
 
-// CIRecordRevisions is, by head, a digest of what the issue gate reads of Dispatch's CI record of
-// repo at that head (mergebot.LandStore): the record as the check selection reads it
+// CIRecordRevisions is, by head, a digest of what the issue gate can read of Dispatch's CI record
+// at that head (mergebot.LandStore). The gate reads the record of each repository where a pull
+// request the issue holds is at the head, so the digest takes repo and every repository a stored
+// pull request head is at it: for each, the record as the check selection reads it
 // (cievents.Head.Checks), less its stream position, which a commit status alone also moves, and
-// the version of repo's CI checks map that names the checks of its runs.
+// the version of the repository's CI checks map that names the checks of its runs.
 func (s *Store) CIRecordRevisions(ctx context.Context, repo string, heads []string) (map[string]string, error) {
+	type repositoryRecord struct {
+		Repo, Map string
+		Record    cievents.Head
+	}
 	revisions := make(map[string]string, len(heads))
-	if len(heads) == 0 {
-		return revisions, nil
-	}
-	var checksMap string
-	if err := s.pool.QueryRow(ctx, `select coalesce((select coalesce(map_id::text,'retired') from ci_check_map_heads where repo=lower($1)),'')`, repo).Scan(&checksMap); err != nil {
-		return nil, err
-	}
 	for _, head := range heads {
-		record, err := cievents.Read(ctx, s.pool, repo, head)
+		rows, err := s.pool.Query(ctx, `select r.repo, coalesce((select coalesce(m.map_id::text,'retired') from ci_check_map_heads m where m.repo=r.repo),'')
+			from (select lower($1) as repo union select lower(h.repo) from pull_request_heads h where h.head_sha=$2) r order by r.repo`, repo, head)
 		if err != nil {
 			return nil, err
 		}
-		read := record.Checks()
-		read.Generation, read.StreamEpoch = 0, 0
-		encoded, err := json.Marshal(struct {
-			Map    string
-			Record cievents.Head
-		}{checksMap, read})
+		records, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (repositoryRecord, error) {
+			var r repositoryRecord
+			err := row.Scan(&r.Repo, &r.Map)
+			return r, err
+		})
+		if err != nil {
+			return nil, err
+		}
+		for i := range records {
+			record, err := cievents.Read(ctx, s.pool, records[i].Repo, head)
+			if err != nil {
+				return nil, err
+			}
+			records[i].Record = record.Checks()
+			records[i].Record.Generation, records[i].Record.StreamEpoch = 0, 0
+		}
+		encoded, err := json.Marshal(records)
 		if err != nil {
 			return nil, err
 		}
