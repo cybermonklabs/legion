@@ -135,7 +135,7 @@ type Hooks struct {
 	RequestTimeout time.Duration
 	RequestEnded   func(ctx context.Context, took time.Duration, timedOut bool)
 	// PinnedRenewBefore is the lead before its token's expiry at which the replica ends its pinned
-	// connection, zero for natscred.ServiceRenewBefore.
+	// connection, zero for pinnedRenewLead, 8 minutes.
 	PinnedRenewBefore time.Duration
 	// SendingLife is L and ConfirmMargin M of R9's sending lease, zero for the program's own.
 	SendingLife   time.Duration
@@ -158,8 +158,10 @@ type Hooks struct {
 	// RecordStored is told of each publish of a confirmation record: when its try started, when the
 	// publish went and was answered, its acknowledged sequence, the record and the publish's error.
 	RecordStored func(started, published, acked time.Time, seq uint64, record listenerwire.CatchupVisibilityConfirmation, err error)
-	// PinnedEnded is told the cause of each end of the pinned connection and of each refused
-	// connect of its dial: planned, connection, unreadable_token or authorization_refused.
+	// PinnedEnded is told the cause of each end of the pinned connection, of each refused connect
+	// of its dial and of a storage connection's event between a planned end and the replacement's
+	// install: planned, connection, unreadable_token, authorization_refused or
+	// storage_connection_changed.
 	PinnedEnded func(cause string)
 	// SocketDialed is told when the replica dials each sending connection.
 	SocketDialed func(connection string, at time.Time)

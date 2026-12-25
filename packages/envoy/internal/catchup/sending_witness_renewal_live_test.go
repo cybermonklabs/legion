@@ -4,6 +4,7 @@ package catchup_test
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,27 +20,49 @@ import (
 // Case (k), once for each row of closingPaths. The sendHeld hook holds one of N's sends of P under
 // the public pass record across a renewal of the sending lease. The pass record of r, which closes
 // P, is stored while the new connection's witness waits at its store, so that witness lands only
-// after the replica read r. Once the new connection is current, the held send is released: it is
-// decided again under r and withheld, and N receives no copy of P on either connection.
+// after the replica read r. Once the new connection is current, the held send is released: it
+// comes to the send hold again, on the renewed connection, where it is decided again under r and
+// withheld. N receives no copy of P on either connection, and its read is answered as a read under
+// r is, never unavailable: the own-mailbox read with the held copy as a bodyless withheld item, the
+// merged and inherited reads with their result, and the stored read refused subject_not_visible.
 func renewalDecidesTheHeldSendAgain(t *testing.T, path closingPath) {
 	const life = 6 * time.Second
 	held, release := make(chan struct{}, 1), make(chan struct{})
 	witnessing, witnessGo := make(chan struct{}, 1), make(chan struct{})
-	var armed, renewing atomic.Bool
+	var armed, renewing, released, again atomic.Bool
+	var heldMu sync.Mutex
+	var heldCtx context.Context
+	var heldMsg bus.SubjectWrite
 	var releaseOnce, witnessOnce sync.Once
+	let := func() {
+		releaseOnce.Do(func() {
+			released.Store(true)
+			close(release)
+		})
+	}
 	t.Cleanup(func() {
-		releaseOnce.Do(func() { close(release) })
+		let()
 		witnessOnce.Do(func() { close(witnessGo) })
 	})
 	hooks := catchup.Hooks{
 		SendingLife: life,
-		SendHeld: func(ctx context.Context, _ bus.SubjectWrite) {
+		SendHeld: func(ctx context.Context, msg bus.SubjectWrite) {
 			if armed.CompareAndSwap(true, false) {
+				heldMu.Lock()
+				heldCtx, heldMsg = ctx, msg
+				heldMu.Unlock()
 				held <- struct{}{}
 				select {
 				case <-release:
 				case <-ctx.Done():
 				}
+				return
+			}
+			heldMu.Lock()
+			same := released.Load() && ctx == heldCtx && reflect.DeepEqual(msg, heldMsg)
+			heldMu.Unlock()
+			if same {
+				again.Store(true)
 			}
 		},
 		ClientDialed: func(client *bus.Client) {
@@ -55,8 +78,10 @@ func renewalDecidesTheHeldSendAgain(t *testing.T, path closingPath) {
 			})
 		},
 	}
-	// The held send waits under its read's bound, which must outlast the renewal at L/2.
-	c := newClosingSendCaseWith(t, path, hooks, catchup.ReadBoundSetting+"=20s")
+	// The held send waits under its read's bound, which must outlast the renewal at L/2 and the
+	// renewed connection's held witness; the own-mailbox read's first frame then holds its page
+	// to that bound.
+	c := newClosingSendCaseWith(t, path, hooks, catchup.ReadBoundSetting+"=12s")
 	renewals := counter(t, c.a.service, catchup.LeaseEventsSeries+`{event="renewal"}`)
 	armed.Store(true)
 	result := make(chan closingResult, 1)
@@ -70,10 +95,24 @@ func renewalDecidesTheHeldSendAgain(t *testing.T, path closingPath) {
 		n := counter(t, c.a.service, catchup.LeaseEventsSeries+`{event="renewal"}`)
 		return n, n > renewals
 	})
-	releaseOnce.Do(func() { close(release) })
+	let()
 	got := testwait.Receive(t, "the read whose send was held across the renewal", result)
-	if sent := c.content(got); len(sent) != 0 {
-		t.Fatalf("%s sent N the copies %v of P, closed before the renewed connection's witness", path.name, sent)
+	if !again.Load() {
+		t.Errorf("%s: the send held across the renewal never came to the send hold again on the renewed connection, where it would be decided again", path.name)
+	}
+	c.requireClosed(got)
+	switch {
+	case got.answer != nil:
+		if got.answer.Refusal != nil || got.answer.Result == nil {
+			t.Fatalf("%s was answered %+v, want the result of a read under r", path.name, *got.answer)
+		}
+		if path.name == "own_mailbox" {
+			requireWithheld(t, got.frames, c.copies[0])
+		}
+	case got.inherited != nil:
+		if got.inherited.Refusal != nil || got.inherited.Result == nil {
+			t.Fatalf("%s was answered %+v, want the result of a read under r", path.name, *got.inherited)
+		}
 	}
 }
 
