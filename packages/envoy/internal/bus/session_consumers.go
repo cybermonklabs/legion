@@ -860,23 +860,28 @@ func sessionConsumerTarget(sessionID string, subjects []string) (string, []strin
 	if err != nil {
 		return "", nil, err
 	}
-	filters := SessionConsumerFilters(subjects)
+	filters := SessionConsumerFilters(SessionOwnSubjects(sessionID), subjects)
 	if len(filters) == 0 {
 		return "", nil, fmt.Errorf("bus: no filter subject for the consumer of session %q", sessionID)
 	}
 	return name, filters, nil
 }
 
-// SessionConsumerFilters is the filter subjects of a consumer of subjects: the forms of each subject
-// (contracts.TopicForms), reduced to filters that do not overlap (ReduceFilterSubjects). A form whose
-// family token under DispatchTopicPrefix is a wildcard, and which overlaps the lane of Dispatch's
-// per-session forms without containing it, becomes one filter for each other Dispatch family, since
-// the reduction would merge the whole form with a session's own Dispatch form into a filter over all
-// of Dispatch's lane. The split is of each form of a subject, and a filter it makes takes no other
-// form, so the filters of a subject cover only what its forms cover.
-func SessionConsumerFilters(subjects []string) []string {
-	forms, _ := sessionConsumerForms(subjects, false)
-	return ReduceFilterSubjects(forms)
+// SessionConsumerFilters is the filter subjects of the consumer of a session whose own subjects are
+// own (SessionOwnSubjects) and that follows follows. The follows, with each own subject that lies in
+// no per-session form's lane (sessionFormLanes), which is the session's agent subject, are each taken
+// in every form (contracts.TopicForms) and reduced to filters that do not overlap
+// (ReduceFilterSubjects). The own subjects in a form's lane join only after that reduction, and only
+// inside their lanes (joinOwnForms). So outside the four lanes the filters match what the reduction
+// of the follows matches, but for the subjects a split leaves out (splitAroundFormLanes); inside a
+// lane they may match more, since the relay withholds another session's form there.
+func SessionConsumerFilters(own, follows []string) []string {
+	reduced, _, _ := sessionConsumerFilterSubjects(own, follows, false)
+	filters := make([]string, len(reduced))
+	for index, filter := range reduced {
+		filters[index] = filter.subject
+	}
+	return filters
 }
 
 type ReducedSessionFilter struct {
@@ -884,23 +889,43 @@ type ReducedSessionFilter struct {
 	Fed     []string
 }
 
-func SessionConsumerReduction(subjects []string) []ReducedSessionFilter {
-	forms, fedBy := sessionConsumerForms(subjects, true)
-	if len(forms) == 0 {
+// SessionConsumerReduction is SessionConsumerFilters, each filter with the follows whose forms it
+// holds, or holds merged.
+func SessionConsumerReduction(own, follows []string) []ReducedSessionFilter {
+	reduced, listed, owned := sessionConsumerFilterSubjects(own, follows, true)
+	if len(reduced) == 0 {
 		return nil
 	}
-	reduced := reduceFilters(forms, fedBy)
 	filters := make([]ReducedSessionFilter, len(reduced))
 	for index, filter := range reduced {
 		slices.Sort(filter.fed)
 		fed := slices.Compact(filter.fed)
-		names := make([]string, len(fed))
-		for at, subject := range fed {
-			names[at] = subjects[subject]
+		names := make([]string, 0, len(fed))
+		for _, subject := range fed {
+			if subject >= owned {
+				names = append(names, listed[subject])
+			}
 		}
 		filters[index] = ReducedSessionFilter{Subject: filter.subject, Fed: names}
 	}
 	return filters
+}
+
+func sessionConsumerFilterSubjects(own, follows []string, track bool) ([]filterSubject, []string, int) {
+	listed := make([]string, 0, len(own)+len(follows))
+	var laned [len(sessionFormLanes)][]filterSubject
+	for _, subject := range own {
+		tokens := strings.Split(subject, ".")
+		if lane, _ := formLaneOf(tokens); lane >= 0 {
+			laned[lane] = append(laned[lane], filterSubject{subject: subject, tokens: tokens})
+			continue
+		}
+		listed = append(listed, subject)
+	}
+	owned := len(listed)
+	listed = append(listed, follows...)
+	forms, fedBy := sessionConsumerForms(listed, track)
+	return joinOwnForms(reduceFilters(forms, fedBy), laned), listed, owned
 }
 
 func sessionConsumerForms(subjects []string, track bool) ([]string, []int) {
@@ -927,38 +952,153 @@ func sessionConsumerForms(subjects []string, track bool) ([]string, []int) {
 			continue
 		}
 		for _, form := range contracts.TopicForms(subject) {
-			forms = appendFollowForms(forms, form)
-		}
-		for track && len(fedBy) < len(forms) {
-			fedBy = append(fedBy, index)
+			forms = append(forms, form)
+			if track {
+				fedBy = append(fedBy, index)
+			}
 		}
 	}
 	return forms, fedBy
 }
 
-const dispatchFormLane = native.DispatchAgentPrefix + ">"
+var sessionFormLanes = [...][]string{
+	strings.Split(native.DispatchAgentPrefix+">", "."),
+	strings.Split(native.GithubMergeStatePrefix+">", "."),
+	strings.Split(native.BrokerWakePrefix+">", "."),
+	strings.Split(native.NoticePrefix+">", "."),
+}
+
+// formLaneOf is the per-session form's lane (sessionFormLanes) that tokens lie inside or partly in,
+// and whether only partly; -1 where they contain or miss every lane.
+func formLaneOf(tokens []string) (int, bool) {
+	for lane, laneTokens := range sessionFormLanes {
+		switch {
+		case !tokensOverlap(tokens, laneTokens) || tokensContain(tokens, laneTokens):
+		case tokensContain(laneTokens, tokens):
+			return lane, false
+		default:
+			return lane, true
+		}
+	}
+	return -1, false
+}
+
+// joinOwnForms joins laned, the own subjects in each form's lane, to reduced, the reduction of the
+// follows. A filter that lies partly in a lane is split around it first (splitAroundFormLanes). A
+// lane a filter contains takes none of its own subjects, which the filter holds. The filters inside
+// a lane merge with its own subjects there alone (reduceFilterPairs), and every merge of two filters
+// that begin with the lane's literal tokens stays inside the lane. A part that still lies partly in
+// a lane after its split merges there too, since nothing but a merge keeps it from overlapping the
+// lane's own subjects.
+func joinOwnForms(reduced []filterSubject, laned [len(sessionFormLanes)][]filterSubject) []filterSubject {
+	joined := make([]filterSubject, 0, len(reduced))
+	var contained [len(sessionFormLanes)]bool
+	place := func(filter filterSubject) {
+		if lane, _ := formLaneOf(filter.tokens); lane >= 0 {
+			laned[lane] = append(laned[lane], filter)
+			return
+		}
+		for lane, laneTokens := range sessionFormLanes {
+			contained[lane] = contained[lane] || tokensContain(filter.tokens, laneTokens)
+		}
+		joined = append(joined, filter)
+	}
+	for _, filter := range reduced {
+		if _, partly := formLaneOf(filter.tokens); !partly {
+			place(filter)
+			continue
+		}
+		for _, part := range splitAroundFormLanes(filter) {
+			place(part)
+		}
+	}
+	for lane, filters := range laned {
+		if !contained[lane] {
+			joined = append(joined, reduceFilterSet(filters)...)
+		}
+	}
+	slices.SortFunc(joined, func(a, b filterSubject) int { return strings.Compare(a.subject, b.subject) })
+	return joined
+}
+
+func reduceFilterSet(filters []filterSubject) []filterSubject {
+	for merged := true; merged; {
+		slices.SortFunc(filters, func(a, b filterSubject) int { return strings.Compare(a.subject, b.subject) })
+		filters = compactFilters(filters)
+		filters, merged, _ = reduceFilterPairs(filters)
+	}
+	return filters
+}
+
+var streamSubjectTokens = func() [][]string {
+	subjects := StreamSubjects()
+	tokens := make([][]string, len(subjects))
+	for index, subject := range subjects {
+		tokens[index] = strings.Split(subject, ".")
+	}
+	return tokens
+}()
+
+var dispatchPrefixTokens = strings.Split(strings.TrimSuffix(DispatchTopicPrefix, "."), ".")
 
 var dispatchFamilies = func() []string {
 	var families []string
 	for _, family := range contracts.SubjectProjectFamilies() {
 		token, under := strings.CutPrefix(family, DispatchTopicPrefix)
 		token, wildcard := strings.CutSuffix(token, ".>")
-		if under && wildcard && family != dispatchFormLane && !strings.Contains(token, ".") {
+		if under && wildcard && !strings.Contains(token, ".") {
 			families = append(families, token)
 		}
 	}
 	return families
 }()
 
-func appendFollowForms(forms []string, form string) []string {
-	rest, wildcardFamily := strings.CutPrefix(form, DispatchTopicPrefix+"*.")
-	if !wildcardFamily || !SubjectsOverlap(form, dispatchFormLane) || SubjectContains(form, dispatchFormLane) {
-		return append(forms, form)
+// splitAroundFormLanes splits filter, which lies partly in a per-session form's lane, into one part
+// for each subject the stream captures that it overlaps (StreamSubjects), and a part whose Dispatch
+// family token is a wildcard into one for each Dispatch family the contracts rows declare
+// (dispatchFamilies). Both sets are read from where they are declared, so a capture or a family
+// added later splits the filter too. A subject in neither set, which no consumer can be given or no
+// publisher writes, is in no part.
+func splitAroundFormLanes(filter filterSubject) []filterSubject {
+	var parts []filterSubject
+	family := len(dispatchPrefixTokens)
+	for _, captured := range streamSubjectTokens {
+		tokens, overlap := intersectTokens(filter.tokens, captured)
+		switch {
+		case !overlap:
+		case len(tokens) > family && tokens[family] == "*" && slices.Equal(tokens[:family], dispatchPrefixTokens):
+			for _, declared := range dispatchFamilies {
+				split := slices.Clone(tokens)
+				split[family] = declared
+				parts = append(parts, filterSubject{subject: strings.Join(split, "."), tokens: split, fed: slices.Clone(filter.fed)})
+			}
+		default:
+			parts = append(parts, filterSubject{subject: strings.Join(tokens, "."), tokens: tokens, fed: slices.Clone(filter.fed)})
+		}
 	}
-	for _, family := range dispatchFamilies {
-		forms = append(forms, DispatchTopicPrefix+family+"."+rest)
+	return parts
+}
+
+// intersectTokens is the pattern that matches the subjects both a and b match, and whether any
+// subject matches both.
+func intersectTokens(a, b []string) ([]string, bool) {
+	tokens := make([]string, 0, max(len(a), len(b)))
+	for index := 0; ; index++ {
+		switch {
+		case index < len(a) && a[index] == ">":
+			return append(tokens, b[index:]...), index < len(b)
+		case index < len(b) && b[index] == ">":
+			return append(tokens, a[index:]...), index < len(a)
+		case index == len(a) || index == len(b):
+			return tokens, len(a) == len(b)
+		case a[index] == "*":
+			tokens = append(tokens, b[index])
+		case b[index] == "*" || a[index] == b[index]:
+			tokens = append(tokens, a[index])
+		default:
+			return nil, false
+		}
 	}
-	return forms
 }
 
 func (s *SessionConsumers) applySettings(config *jetstream.ConsumerConfig, filters []string) {

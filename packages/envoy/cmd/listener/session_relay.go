@@ -2072,7 +2072,7 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	if err != nil {
 		return relayPaused, relayCancelUnknown
 	}
-	if !slices.Equal(filter, run.filter) || !slices.ContainsFunc(filter, matches) {
+	if !slices.Equal(filter, run.filter) || !slices.ContainsFunc(filter, matches) && !slices.ContainsFunc(bus.SessionOwnSubjects(run.sessionID), matches) {
 		return rewind(filterChanged)
 	}
 	msg := bus.SessionMessage{Subject: stored.Subject, Header: stored.Header, Data: stored.Data,

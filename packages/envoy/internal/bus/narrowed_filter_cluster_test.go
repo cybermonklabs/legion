@@ -67,7 +67,7 @@ func TestASessionConsumerKeepsANarrowedFilterSubjectOnAThreeCopyStream(t *testin
 	consumers.ackWait = pastTheDeadline(t)
 	requireFilters := func(step string, subjects []string) {
 		t.Helper()
-		want := slices.Sorted(slices.Values(SessionConsumerFilters(subjects)))
+		want := slices.Sorted(slices.Values(SessionConsumerFilters(SessionOwnSubjects(session), subjects)))
 		read := testwait.Until(t, step+": the server to hold the filter "+strings.Join(want, " "), func() ([]string, bool) {
 			info, err := consumers.Info(ctx, session)
 			if err != nil {

@@ -188,7 +188,7 @@ func freshTarget(sessionID string, subjects []string) ([]string, error) {
 		}
 		return nil, err
 	}
-	filters := SessionConsumerFilters(subjects)
+	filters := SessionConsumerFilters(SessionOwnSubjects(sessionID), subjects)
 	if len(filters) == 0 {
 		return nil, fmt.Errorf("bus: no filter subject for the consumer of session %q", sessionID)
 	}

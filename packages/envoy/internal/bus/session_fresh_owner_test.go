@@ -24,9 +24,12 @@ func TestARecordNamingAnotherSessionsConsumerNeverHandsItToItsKey(t *testing.T) 
 	const victim, forger = "ses_a_owner", "ses_v_forger"
 	publishStored(t, owner, contracts.LegacyAgentSubject(victim), "for the victim")
 	victimSubjects := []string{contracts.LegacyAgentSubject(victim)}
+	// A consumer filters on its session's own subjects too, so the victim follows the forger's own
+	// subjects and the forger's KeepListed names the victim's: the filters it weighs then match, and
+	// only the record's owner check stands between the forger and the victim's consumer.
 	var start SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
-		start, err = consumers.Ensure(ctx, victim, victimSubjects, 0)
+		start, err = consumers.Ensure(ctx, victim, slices.Concat(victimSubjects, SessionOwnSubjects(forger)), 0)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -60,7 +63,7 @@ func TestARecordNamingAnotherSessionsConsumerNeverHandsItToItsKey(t *testing.T) 
 			if err != nil {
 				return err
 			}
-			_, _, err = consumers.KeepListed(ctx, forger, victimSubjects, info)
+			_, _, err = consumers.KeepListed(ctx, forger, slices.Concat(victimSubjects, SessionOwnSubjects(victim)), info)
 			return err
 		},
 		"Delete": func() error { _, err := consumers.Delete(ctx, forger, nil); return err },
@@ -85,7 +88,7 @@ func TestARecordNamingAnotherSessionsConsumerNeverHandsItToItsKey(t *testing.T) 
 		t.Fatal(err)
 	}
 	if err := madeAgainOnceBack(ctx, func() error {
-		_, err := consumers.update(ctx, forger, record.Current, info, SessionConsumerFilters(forgerSubjects))
+		_, err := consumers.update(ctx, forger, record.Current, info, SessionConsumerFilters(SessionOwnSubjects(forger), forgerSubjects))
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -164,7 +167,7 @@ func TestAPrecreatedCandidateIsAdoptedOnlyAsTheFamilyCreatesIt(t *testing.T) {
 			if err != nil || start.Name != candidate {
 				t.Fatalf("Ensure = %+v, %v; want %s adopted", start, err, candidate)
 			}
-			if want := SessionConsumerFilters([]string{contracts.LegacyAgentSubject(session)}); !slices.Equal(after.Config.FilterSubjects, want) {
+			if want := SessionConsumerFilters(SessionOwnSubjects(session), []string{contracts.LegacyAgentSubject(session)}); !slices.Equal(after.Config.FilterSubjects, want) {
 				t.Fatalf("the adopted candidate filters %v after Ensure, want the session's own %v", after.Config.FilterSubjects, want)
 			}
 		})
@@ -189,7 +192,7 @@ func TestAPrecreatedCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.
 			ctx := testwait.Context(t)
 			const session = "ses_precreated_updatable"
 			subjects := []string{contracts.LegacyAgentSubject(session)}
-			filters := SessionConsumerFilters(subjects)
+			filters := SessionConsumerFilters(SessionOwnSubjects(session), subjects)
 			stored := publishStored(t, owner, subjects[0], "the payload")
 			const candidate = SessionConsumerNamePrefix + "~PRECREATEDUPDATABLE"
 			made := jetstream.ConsumerConfig{

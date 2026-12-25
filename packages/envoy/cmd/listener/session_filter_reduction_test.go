@@ -4,9 +4,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/store"
 )
 
@@ -34,7 +37,7 @@ func TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut(t *testi
 				t.Errorf("planned interests = %v, want only %q", row, spelling)
 			}
 			for _, topics := range [][]string{row, requested} {
-				got := bus.SessionConsumerFilters(sessionConsumerFilter(parent, topics))
+				got := bus.SessionConsumerFilters(bus.SessionOwnSubjects(parent), sessionConsumerFilter(parent, topics))
 				want := append(bus.SessionOwnSubjects(parent), legacy)
 				slices.Sort(got)
 				slices.Sort(want)
@@ -98,7 +101,7 @@ func TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut(t *testi
 			kept:   []string{"notifications.team.deploy"},
 			left:   []string{chainA, chainB, chainC},
 			premise: func(t *testing.T) {
-				if got := bus.SessionConsumerFilters([]string{chainA, chainB}); !slices.Equal(got, []string{github}) || bus.ReachesPrivateStreamSubject(session, github, nil) {
+				if got := bus.SessionConsumerFilters(nil, []string{chainA, chainB}); !slices.Equal(got, []string{github}) || bus.ReachesPrivateStreamSubject(session, github, nil) {
 					t.Fatalf("%s and %s reduce to %v, want %s alone, which reaches no private subject", chainA, chainB, got, github)
 				}
 				for _, other := range []string{chainA, chainB} {
@@ -106,7 +109,7 @@ func TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut(t *testi
 						t.Fatalf("%s overlaps %s, so it would merge with it as the row spells them", chainC, other)
 					}
 				}
-				if got := bus.SessionConsumerFilters([]string{chainA, chainB, chainC}); !slices.Equal(got, []string{every}) || !bus.ReachesPrivateStreamSubject(session, every, nil) {
+				if got := bus.SessionConsumerFilters(nil, []string{chainA, chainB, chainC}); !slices.Equal(got, []string{every}) || !bus.ReachesPrivateStreamSubject(session, every, nil) {
 					t.Fatalf("the chain reduces to %v, want %s, which reaches another session's failed deliveries", got, every)
 				}
 			},
@@ -128,7 +131,7 @@ func TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut(t *testi
 						t.Fatalf("%s overlaps %s, so it would feed a merge", github, other)
 					}
 				}
-				if got := bus.SessionConsumerFilters([]string{issueOld, formMate, github}); !slices.Equal(got, []string{every}) {
+				if got := bus.SessionConsumerFilters(nil, []string{issueOld, formMate, github}); !slices.Equal(got, []string{every}) {
 					t.Fatalf("the row reduces to %v, want %s, which contains %s", got, every, github)
 				}
 			},
@@ -150,7 +153,8 @@ func TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut(t *testi
 					literalForms = append(literalForms, contracts.TopicForms(topic)...)
 				}
 			}
-			for _, reduced := range bus.SessionConsumerFilters(filter) {
+			filters := bus.SessionConsumerFilters(bus.SessionOwnSubjects(session), filter)
+			for _, reduced := range filters {
 				if strings.ContainsAny(reduced, "*>") && !slices.Contains(literalForms, reduced) && bus.ReachesPrivateStreamSubject(session, reduced, nil) {
 					t.Errorf("the filter %v reduces to %s, which reaches another session's private subjects", filter, reduced)
 				}
@@ -165,8 +169,8 @@ func TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut(t *testi
 					t.Errorf("the filter %v holds %s", filter, topic)
 				}
 			}
-			if !slices.Contains(filter, contracts.LegacyAgentSubject(session)) {
-				t.Errorf("the filter %v lacks the session's own agent subject", filter)
+			if !slices.Contains(filters, contracts.LegacyAgentSubject(session)) {
+				t.Errorf("the consumer filters %v lack the session's own agent subject", filters)
 			}
 		})
 	}
@@ -244,7 +248,8 @@ func TestASessionsReducedFilterTakesItsOwnFormsAndKeepsEveryFollowExact(t *testi
 				"notifications.dispatch.record.INFRA.>",
 				"notifications.dispatch.server.INFRA.>",
 			},
-			want: ownWith(
+			want: ownWithoutDispatchWith(
+				"notifications.dispatch.agent.>",
 				"notifications.dispatch.document.INFRA.>",
 				"notifications.dispatch.issue.INFRA.>",
 				"notifications.dispatch.project.INFRA.>",
@@ -282,6 +287,7 @@ func TestASessionsReducedFilterTakesItsOwnFormsAndKeepsEveryFollowExact(t *testi
 				"notifications.dispatch.issue.INFRA.*.comment.>",
 			},
 			want: ownWith(
+				"notifications.dispatch.agent.INFRA-1.*.>",
 				"notifications.dispatch.document.INFRA-1.*.>",
 				"notifications.dispatch.issue.INFRA-1.*.>",
 				"notifications.dispatch.issue.INFRA.*.comment.>",
@@ -295,6 +301,7 @@ func TestASessionsReducedFilterTakesItsOwnFormsAndKeepsEveryFollowExact(t *testi
 			topics:   []string{"notifications.dispatch.*.INFRA-1.*.>"},
 			followed: []string{"notifications.dispatch.*.INFRA-1.*.>"},
 			want: ownWith(
+				"notifications.dispatch.agent.INFRA-1.*.>",
 				"notifications.dispatch.document.INFRA-1.*.>",
 				"notifications.dispatch.issue.INFRA-1.*.>",
 				"notifications.dispatch.project.INFRA-1.*.>",
@@ -310,7 +317,7 @@ func TestASessionsReducedFilterTakesItsOwnFormsAndKeepsEveryFollowExact(t *testi
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := bus.SessionConsumerFilters(sessionConsumerFilter(session, tc.topics))
+			got := bus.SessionConsumerFilters(bus.SessionOwnSubjects(session), sessionConsumerFilter(session, tc.topics))
 			want := slices.Clone(tc.want)
 			slices.Sort(want)
 			if !slices.Equal(got, want) {
@@ -391,9 +398,28 @@ func TestDisjointDispatchFollowsDeliverNoUnrelatedOwnerEvent(t *testing.T) {
 				"notifications.dispatch.issue.INFRA-1.updated",
 			},
 		},
+		{
+			name:    "round three's K triple",
+			session: "ses_k_triple_follows",
+			follows: []string{
+				"notifications.dispatch.*.INFRA.*.comment.>",
+				"notifications.dispatch.issue.INFRA.!.comment.>",
+				"notifications.dispatch.issue.INFRA.*.comment.*",
+			},
+			delivered: []string{
+				"notifications.dispatch.issue.INFRA.INFRA-1.comment.created",
+				"notifications.dispatch.issue.INFRA.!.comment.created",
+				"notifications.dispatch.document.INFRA.spec.comment.added",
+			},
+			withheld: []string{
+				"notifications.dispatch.issue.INFRA.INFRA-2.issue.updated",
+				"notifications.dispatch.issue.INFRA.INFRA-1",
+				"notifications.dispatch.issue.OTHER.OTHER-1.comment.created",
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			filters := bus.SessionConsumerFilters(sessionConsumerFilter(tc.session, tc.follows))
+			filters := bus.SessionConsumerFilters(bus.SessionOwnSubjects(tc.session), sessionConsumerFilter(tc.session, tc.follows))
 			for _, subject := range slices.Concat(tc.delivered, tc.withheld) {
 				want := slices.Contains(tc.delivered, subject)
 				got := slices.ContainsFunc(filters, func(filter string) bool { return bus.SubjectContains(filter, subject) })
@@ -412,6 +438,44 @@ func TestDisjointDispatchFollowsDeliverNoUnrelatedOwnerEvent(t *testing.T) {
 				rig.storeEvent(t, subject)
 			}
 			rig.noneThroughMarker(t, standIn, tc.session)
+		})
+	}
+}
+
+// The relay's pause probe resends a frame only while the session's stored filter still takes its
+// subject (probeNATS); a frame on one of the session's own subjects is taken by its consumer's own
+// filters, which the stored row's filter does not list.
+func TestAPauseProbeOfAFrameOnTheSessionsOwnSubjectResendsIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		subject func(t *testing.T, sessionID string) string
+	}{
+		{name: "the legacy agent subject", subject: func(_ *testing.T, sessionID string) string { return contracts.LegacyAgentSubject(sessionID) }},
+		{name: "Dispatch's form", subject: func(t *testing.T, sessionID string) string { return formSubject(t, "INFRA", sessionID) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+			fake := clocktest.New(time.Unix(0, 0))
+			rig.relays.clock = fake
+			sessionID := "ses_probe_own_" + id.New()
+			standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+			stored, _ := rig.storeEvent(t, tc.subject(t, sessionID))
+			rig.relays.setOwned(true)
+			frame := standIn.receive(t, 1)[0]
+			requireFrames(t, []relayedFrame{frame}, stored)
+			expireReceiptWait(t, fake)
+			backoff := fake.Now().Add(relayPauseFirst)
+			fake.AwaitArmedAt(t, "the pause on the unanswered frame", backoff)
+			awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+			fake.Set(backoff)
+			resend := standIn.receive(t, 1)[0]
+			requireRewinds(t, rig, sessionID)
+			if resend.seq != frame.seq || resend.msg.Reply != frame.msg.Reply {
+				t.Fatalf("after the backoff the session got %d on reply subject %s, want the probe's resend of %d on %s", resend.seq, resend.msg.Reply, frame.seq, frame.msg.Reply)
+			}
 		})
 	}
 }

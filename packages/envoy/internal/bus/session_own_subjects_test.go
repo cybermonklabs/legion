@@ -30,7 +30,7 @@ func TestSessionOwnSubjectsNamesTheAgentSubjectAndEachForm(t *testing.T) {
 	}
 	reduced := slices.Clone(want)
 	slices.Sort(reduced)
-	if filters := SessionConsumerFilters(got); !slices.Equal(filters, reduced) {
+	if filters := SessionConsumerFilters(got, nil); !slices.Equal(filters, reduced) {
 		t.Errorf("the consumer filters of ses_a's own subjects = %q, want each as it is: %q", filters, reduced)
 	}
 	for _, subject := range got {
