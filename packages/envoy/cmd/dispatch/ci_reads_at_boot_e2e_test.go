@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -122,6 +124,428 @@ func bootReadsMainStep(t *testing.T, approvalCheck bool, files []string) {
 	s.assert(approvalCheck)
 }
 
+const bootReadsExternalSuiteApp = 93217
+
+type missingSuiteScenario struct {
+	name             string
+	pull             bootReadsPull
+	suite, workflow  int64
+	runs             []int64
+	suiteApp         int
+	omitRunApp       bool
+	finishesLater    bool
+	overlapsWorkflow bool
+}
+
+func TestMissingActionsSuiteSettlesFromDispatchRepair(t *testing.T) {
+	if os.Getenv(storetest.DatabaseURLEnv) == "" {
+		t.Fatalf("%s names no Postgres server", storetest.DatabaseURLEnv)
+	}
+	for _, tc := range []missingSuiteScenario{
+		{
+			name: "suite-already-completed", pull: bootReadsPulls[0], suite: 74101, workflow: 74201,
+			runs: []int64{74301, 74302, 74303, 74304}, suiteApp: bootReadsActionsApp,
+		},
+		{
+			name: "workflow-completes-after-first-read", pull: bootReadsPulls[1], suite: 74102, workflow: 74202,
+			runs: []int64{74401, 74402, 74403, 74404}, suiteApp: bootReadsActionsApp, finishesLater: true,
+		},
+		{
+			name: "omitted-run-app-is-non-actions", pull: bootReadsPulls[0], suite: 74103,
+			runs: []int64{74501, 74502, 74503, 74504}, suiteApp: bootReadsExternalSuiteApp, omitRunApp: true,
+		},
+		{
+			name: "omitted-run-app-is-actions", pull: bootReadsPulls[1], suite: 74104, workflow: 74204,
+			runs: []int64{74601, 74602, 74603, 74604}, suiteApp: bootReadsActionsApp, omitRunApp: true,
+			finishesLater: true, overlapsWorkflow: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			missingActionsSuite(t, tc)
+		})
+	}
+}
+
+func missingActionsSuite(t *testing.T, tc missingSuiteScenario) {
+	const bound = 15 * time.Second
+	pull := tc.pull
+	suiteID, workflowID, runIDs := tc.suite, tc.workflow, tc.runs
+	s := newBootReadsHub(t)
+	pull.eventAgo = time.Minute
+	s.seed(pull)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	runsApplied := make(chan struct{})
+	completedReply := make(chan struct{})
+	var suiteRequests atomic.Int32
+	target := fmt.Sprintf("%s/check-suites/%d", bootReadsRepoPath, suiteID)
+	s.github = newBootReadsGitHub(t, func(r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == target {
+			release := runsApplied
+			if tc.overlapsWorkflow && suiteRequests.Add(1) > 1 {
+				release = completedReply
+			}
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			case <-ctx.Done():
+			}
+		}
+	})
+	started := s.base
+	completed := started.Add(2 * time.Minute)
+	branch, pulls := rulesPullRequests(bootReadsRepo, pull.head, pull.number)
+	suite := bootReadsSuiteObject(pull.head, pull.number, suiteID, len(runIDs), "success", started, completed)
+	suite["head_branch"], suite["pull_requests"] = branch, pulls
+	wantSuiteStatus := "completed"
+	if tc.suiteApp != bootReadsActionsApp {
+		wantSuiteStatus = "in_progress"
+		suite["status"], suite["conclusion"] = wantSuiteStatus, nil
+		suite["app"] = map[string]any{"id": tc.suiteApp, "slug": "external-checks", "name": "External Checks"}
+	}
+	if tc.finishesLater {
+		first := maps.Clone(suite)
+		first["status"], first["conclusion"], first["updated_at"] = "in_progress", nil, bootReadsGitHubTime(started.Add(time.Minute))
+		s.github.set(target, first)
+	} else {
+		s.github.set(target, suite)
+	}
+	_, pem := githubtest.Key(t)
+	s.env = map[string]string{
+		"DISPATCH_APP_ID":          strconv.Itoa(bootReadsAppID),
+		"DISPATCH_APP_CLIENT_ID":   "Iv1.missing-suite",
+		"DISPATCH_APP_PEM_B64":     pem,
+		"DISPATCH_GITHUB_API_BASE": s.github.counter.URL(),
+	}
+	if tc.finishesLater && !tc.overlapsWorkflow {
+		s.env["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = "2s"
+	}
+	s.binary = cmdtest.Build(t, "envoy-dispatch", serverTag)
+	s.start(t.Name())
+	bootReadsAwaitBound(t, s.lane.js, s.database.Pool)
+	bootReadsLaneControl(t, s.binary, s.database.Pool, s.databaseURL, s.natsURL, contracts.LaneActivate, 1, "missing-suite")
+	if tc.finishesLater {
+		cieventstest.ServeForTest(t, s.database.Pool)
+	}
+	s.listener = startRulesListenerFrom(t, s.natsURL, "", "missing-suite")
+	// The repair consumer starts at the next message when created. It must already exist when the first answer arrives.
+	bootReadsAwaitFor(t, bound, "the listener to create its repair consumer before the first check", func() (string, bool) {
+		info, err := s.lane.js.ConsumerInfo(bus.Stream, bus.ListenerCIRepairsDurable, nats.MaxWait(time.Second))
+		if err != nil {
+			return err.Error(), false
+		}
+		return info.Name, info.Name == bus.ListenerCIRepairsDurable
+	})
+	bucket := ciStateBucket(t, s.natsURL)
+	number := strconv.Itoa(pull.number)
+	key := cistore.Key(bootReadsOwner, bootReadsName, number, pull.head)
+	subject := contracts.GithubSubject(bootReadsOwner, bootReadsName, "pr."+number+".checks")
+	receiptPrefix := cievidence.ReceiptsSubjectPrefix + bootReadsOwner + "." + bootReadsName + "."
+	readCounts := func() (targeted, fromRepair int) {
+		for _, r := range s.github.counter.Requests() {
+			if r.Method == http.MethodGet && r.Path == target && r.Query == "" {
+				targeted++
+				if r.UserAgent == ciRepairUserAgent {
+					fromRepair++
+				}
+			}
+		}
+		return targeted, fromRepair
+	}
+	state := func() cistore.State {
+		t.Helper()
+		entry, err := bucket.Get(key)
+		if err != nil {
+			t.Fatalf("read the listener record %s: %v", key, err)
+		}
+		var result cistore.State
+		if err := json.Unmarshal(entry.Value(), &result); err != nil {
+			t.Fatalf("decode the listener record %s: %v", key, err)
+		}
+		return result
+	}
+	noSettlement := func(stage string) {
+		t.Helper()
+		current := state()
+		if count := missingSuiteSubjectCount(t, s.lane.js, bus.Stream, subject); count != 0 ||
+			current.EmittedCount != 0 || cistore.SettlementReady(current) {
+			t.Errorf("%s: %s has %d notifications, %d recorded emissions, ready=%t, suites=%+v",
+				stage, key, count, current.EmittedCount, cistore.SettlementReady(current), current.Suites)
+		}
+	}
+	var open bool
+	if err := s.database.Pool.QueryRow(ctx, `select exists (
+		select 1 from pull_request_heads where repo = $1 and number = $2 and head_sha = $3 and state = 'open'
+	)`, bootReadsRepo, pull.number, pull.head).Scan(&open); err != nil || !open {
+		t.Fatalf("read the open pull request %s#%d at %s: open=%t, err=%v", bootReadsRepo, pull.number, pull.head, open, err)
+	}
+	names := []string{"build", "lint", "test", "vet"}
+	runApp := bootReadsActionsApp
+	if tc.omitRunApp {
+		runApp = 0
+	}
+	var admitted []int64
+	awaitRuns := func(want []int64) {
+		t.Helper()
+		bootReadsAwaitFor(t, bound, "Postgres to hold the completed copies with their delivered App IDs", func() (string, bool) {
+			err := s.database.Pool.QueryRow(ctx, `select array_agg(check_run_id order by check_run_id)
+				from ci_check_runs where repo = $1 and head_sha = $2 and check_suite_id = $3 and coalesce(app_id, 0) = $4
+				and status = 'completed' and conclusion = 'success' and last_delivery_at is not null and not stub`,
+				bootReadsRepo, pull.head, suiteID, runApp).Scan(&admitted)
+			return fmt.Sprintf("run IDs %v under App %d, want %v, err=%v", admitted, runApp, want, err), err == nil && slices.Equal(admitted, want)
+		})
+	}
+	for i, id := range runIDs {
+		if !tc.finishesLater && i == len(runIDs)-1 {
+			// Establish the earlier checks before the check that triggers the one-read case.
+			// A check admitted during a GET is separate repair evidence.
+			awaitRuns(runIDs[:i])
+			if gets, _ := readCounts(); gets != 0 {
+				t.Fatalf("suite %d already had %d targeted reads before the triggering check", suiteID, gets)
+			}
+			cieventstest.ServeForTest(t, s.database.Pool)
+		}
+		run := bootReadsRunObject(pull.head, id, suiteID, workflowID, names[i], started, started.Add(time.Minute), "success")
+		run["pull_requests"] = pulls
+		if tc.omitRunApp {
+			delete(run, "app")
+		}
+		if tc.suiteApp != bootReadsActionsApp {
+			run["html_url"] = fmt.Sprintf("https://checks.example/runs/%d", id)
+		}
+		s.sendRun(run)
+	}
+	awaitRuns(runIDs)
+	listenerRecord := state()
+	for i, id := range runIDs {
+		check := listenerRecord.Checks[names[i]]
+		if uint64(check.CheckRunID) != uint64(id) || check.SuiteID != strconv.FormatInt(suiteID, 10) || check.Status != "completed" ||
+			(tc.omitRunApp && check.AppID != "") {
+			t.Fatalf("listener record %s has %+v for %q, want completed run %d of suite %d under App %d (0 means absent)", key, check, names[i], id, suiteID, runApp)
+		}
+	}
+	runReceipts := missingSuiteSubjectCount(t, s.lane.js, cievidence.ReceiptsStream, receiptPrefix+"check_run.*")
+	suiteReceipts := missingSuiteSubjectCount(t, s.lane.js, cievidence.ReceiptsStream, receiptPrefix+"check_suite.*")
+	if len(listenerRecord.Suites) != 0 || runReceipts != uint64(len(runIDs)) || suiteReceipts != 0 {
+		t.Fatalf("setup for suite %d: listener suites=%+v, check run receipts=%d, suite receipts=%d, want 0 suites and %d/0 receipts",
+			suiteID, listenerRecord.Suites, runReceipts, suiteReceipts, len(runIDs))
+	}
+	noSettlement("after the four completed check runs")
+	t.Logf("PR %s#%d at %s, suite %d: admitted check runs=%d %v, listener runs=%d, check run receipts=%d, suite receipts=0",
+		bootReadsRepo, pull.number, pull.head, suiteID, len(admitted), admitted, len(listenerRecord.Checks), runReceipts)
+
+	wantReads, admittedWorkflows := 1, 0
+	var workflowSeq int64
+	sendWorkflow := func() {
+		run := bootReadsWorkflowRunObject(pull.head, workflowID, suiteID, 1, "success", started, completed)
+		run["head_branch"], run["pull_requests"] = branch, pulls
+		s.listener.sendGitHubWebhook(t, contracts.GithubWorkflowRun, map[string]any{
+			"action": "completed", "workflow_run": run, "repository": bootReadsRepository(),
+		})
+		bootReadsAwaitFor(t, bound, "Postgres to admit the completed workflow delivery", func() (string, bool) {
+			err := s.database.Pool.QueryRow(ctx, `select count(*), coalesce(min(stream_seq), 0) from ci_workflow_runs
+				where repo = $1 and head_sha = $2 and check_suite_id = $3 and run_id = $4 and run_attempt = 1
+				and status = 'completed' and conclusion = 'success' and last_delivery_at is not null and not stub`,
+				bootReadsRepo, pull.head, suiteID, workflowID).Scan(&admittedWorkflows, &workflowSeq)
+			return fmt.Sprintf("workflow %d, admitted=%d, sequence=%d, err=%v", workflowID, admittedWorkflows, workflowSeq, err), err == nil && admittedWorkflows == 1 && workflowSeq > 0
+		})
+		t.Logf("suite %d: admitted workflow_run.completed=%d, attempt 1 of workflow %d", suiteID, admittedWorkflows, workflowID)
+	}
+	if tc.overlapsWorkflow {
+		bootReadsAwaitFor(t, bound, "the first suite GET to reach GitHub before workflow completion", func() (string, bool) {
+			gets, repairGETs := readCounts()
+			return fmt.Sprintf("targeted GETs=%d, repair GETs=%d", gets, repairGETs), gets == 1 && repairGETs == 1
+		})
+		sendWorkflow()
+	}
+	close(runsApplied)
+	if tc.finishesLater {
+		wantReads = 2
+		first := testwait.Holds(bound, testwait.Poll, func() bool {
+			for _, answer := range s.lane.repairs(0) {
+				if answer.read.Kind != contracts.GithubCheckSuite || answer.read.ObjectID != suiteID ||
+					answer.read.Repo != bootReadsRepo || answer.read.HeadSHA != pull.head || answer.read.Status != http.StatusOK {
+					continue
+				}
+				var body struct {
+					Status string `json:"status"`
+				}
+				if err := json.Unmarshal(answer.read.Body, &body); err != nil || body.Status != "in_progress" {
+					t.Fatalf("first repair for suite %d returned %s, want in_progress: %v", suiteID, answer.read.Body, err)
+				}
+				info, err := s.lane.js.ConsumerInfo(bus.Stream, bus.ListenerCIRepairsDurable)
+				return err == nil && info.AckFloor.Stream >= answer.seq
+			}
+			return false
+		})
+		gets, repairGETs := readCounts()
+		if !first {
+			t.Errorf("suite %d: the listener did not acknowledge the first in-progress answer", suiteID)
+		}
+		if !tc.overlapsWorkflow && (gets != 1 || repairGETs != 1) {
+			t.Errorf("suite %d before workflow completion: targeted GETs=%d and repair GETs=%d, want 1 of each", suiteID, gets, repairGETs)
+		}
+		noSettlement("after the in-progress suite reply")
+		if first {
+			s.github.set(target, suite)
+		}
+		close(completedReply)
+		if !tc.overlapsWorkflow {
+			var lastRunSeq uint64
+			if err := s.database.Pool.QueryRow(ctx, `select max(stream_seq) from ci_check_runs
+				where repo = $1 and head_sha = $2 and check_suite_id = $3`, bootReadsRepo, pull.head, suiteID).Scan(&lastRunSeq); err != nil || lastRunSeq == 0 {
+				t.Fatalf("read the last check copy for the no-event control: sequence %d, error %v", lastRunSeq, err)
+			}
+			bootReadsAwaitFor(t, bound, "Dispatch to acknowledge the last check copy and drain its held reads", func() (string, bool) {
+				info, err := s.lane.js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
+				if err != nil {
+					return err.Error(), false
+				}
+				var held int
+				err = s.database.Pool.QueryRow(ctx, `select count(*) from ci_event_held
+					where effect = 'ci_read_check_suite'`).Scan(&held)
+				return fmt.Sprintf("acknowledged through %d, last check %d, held reads %d, error %v", info.AckFloor.Stream, lastRunSeq, held, err),
+					err == nil && info.AckFloor.Stream >= lastRunSeq && held == 0
+			})
+			s.awaitDeliveryPass()
+			if checks := missingSuiteSubjectCount(t, s.lane.js, cievidence.ReceiptsStream, receiptPrefix+"check_run.*"); checks != runReceipts {
+				t.Fatalf("the no-event control admitted %d check receipts, want the original %d", checks, runReceipts)
+			}
+			if workflows := missingSuiteSubjectCount(t, s.lane.js, cievidence.ReceiptsStream, receiptPrefix+"workflow_run.*"); workflows != 0 {
+				t.Fatalf("the no-event control admitted %d workflow receipts before any was sent", workflows)
+			}
+			gets, repairGETs := readCounts()
+			if gets != 1 || repairGETs != 1 {
+				t.Fatalf("Dispatch made %d targeted suite GETs (%d repairs) without further evidence, want only the initial GET", gets, repairGETs)
+			}
+			noSettlement("through delivery reconciliation with no new check or workflow evidence")
+			t.Logf("suite %d: GitHub now offers completion, but after delivery reconciliation there are no new receipts, reads, or settlements", suiteID)
+			sendWorkflow()
+		}
+	}
+	settled := testwait.Holds(bound, testwait.Poll, func() bool {
+		return missingSuiteSubjectCount(t, s.lane.js, bus.Stream, subject) > 0 && state().SettledEmitted
+	})
+	gets, repairGETs := readCounts()
+	count := missingSuiteSubjectCount(t, s.lane.js, bus.Stream, subject)
+	suiteReceipts = missingSuiteSubjectCount(t, s.lane.js, cievidence.ReceiptsStream, receiptPrefix+"check_suite.*")
+	t.Logf("suite %d: admitted runs=%d, admitted workflows=%d, suite receipts=%d, targeted GETs=%d, repair GETs=%d, settlements=%d; fake requests: %s",
+		suiteID, len(admitted), admittedWorkflows, suiteReceipts, gets, repairGETs, count, s.github.counter.Summary())
+	if !settled || count != 1 || gets != wantReads || repairGETs != wantReads || suiteReceipts != 0 {
+		t.Fatalf("suite %d: %s recorded %d settlements (marked=%t), %d suite receipts, and %d/%d targeted/repair GETs to %s, want 1/true, 0, and %d/%d",
+			suiteID, subject, count, settled, suiteReceipts, gets, repairGETs, target, wantReads, wantReads)
+	}
+	if tc.omitRunApp {
+		for _, r := range s.github.counter.Requests() {
+			if r.UserAgent == ciRepairUserAgent && (bootReadsCIKind(r.Kind) || r.Kind == githubtest.WorkflowRuns || r.Kind == githubtest.GraphQLCheckSuites) &&
+				(r.Method != http.MethodGet || r.Path != target || r.Query != "") {
+				t.Errorf("suite %d: repair read %s, want only GET %s", suiteID, bootReadsTarget(r), target)
+			}
+		}
+		wantStatuses := []string{wantSuiteStatus}
+		if tc.finishesLater {
+			wantStatuses = []string{"in_progress", wantSuiteStatus}
+		}
+		requireMissingSuiteAppAnswers(t, s.lane, pull.head, suiteID, tc.suiteApp, wantStatuses)
+	}
+	if tc.suiteApp == bootReadsActionsApp {
+		bootReadsAwaitFor(t, bound, "Postgres to store the completed suite from the GitHub read", func() (string, bool) {
+			var stored int
+			err := s.database.Pool.QueryRow(ctx, `select count(*) from ci_check_suites
+				where repo = $1 and head_sha = $2 and check_suite_id = $3 and app_id = $4 and latest_check_runs_count = $5
+				and status = 'completed' and conclusion = 'success' and read_status = 200 and last_delivery_at is null and not stub`,
+				bootReadsRepo, pull.head, suiteID, bootReadsActionsApp, len(runIDs)).Scan(&stored)
+			return fmt.Sprintf("suite %d, repaired rows=%d, err=%v", suiteID, stored, err), err == nil && stored == 1
+		})
+	}
+	if tc.finishesLater {
+		var found bool
+		for _, answer := range s.lane.repairs(0) {
+			read := answer.read
+			if read.Kind == contracts.GithubCheckSuite && read.ObjectID == suiteID && read.Repo == bootReadsRepo &&
+				read.HeadSHA == pull.head && read.Status == http.StatusOK && read.Boundary >= uint64(workflowSeq) {
+				var body struct {
+					Status string `json:"status"`
+				}
+				if err := json.Unmarshal(read.Body, &body); err != nil {
+					t.Fatalf("decode the repair of suite %d at boundary %d: %v", suiteID, read.Boundary, err)
+				}
+				found = found || body.Status == "completed"
+			}
+		}
+		if !found {
+			t.Fatalf("suite %d has no completed repair answer read after workflow copy sequence %d", suiteID, workflowSeq)
+		}
+	}
+	msg, err := s.lane.js.GetLastMsg(bus.Stream, subject)
+	if err != nil {
+		t.Fatalf("read the settlement on %s: %v", subject, err)
+	}
+	var env contracts.Envelope
+	if err := json.Unmarshal(msg.Data, &env); err != nil {
+		t.Fatalf("decode the settlement envelope: %v", err)
+	}
+	var summary cistore.Summary
+	if err := json.Unmarshal([]byte(env.Payload), &summary); err != nil {
+		t.Fatalf("decode the settlement payload: %v", err)
+	}
+	if env.Source != "github" || env.Topic != subject || summary.Kind != "checks" ||
+		summary.Repo != bootReadsRepo || summary.Number != number || summary.SHA != pull.head {
+		t.Fatalf("unexpected settlement on %s for %s at %s: %+v", subject, env.Source, pull.head, summary)
+	}
+	if len(summary.CheckRuns) != len(runIDs) {
+		t.Fatalf("%s settled at %s with runs %+v, want exactly %v", subject, summary.SHA, summary.CheckRuns, runIDs)
+	}
+	for i, run := range summary.CheckRuns {
+		if run.ID != uint64(runIDs[i]) || run.Name != names[i] || run.Conclusion != "success" {
+			t.Errorf("%s settled with run %+v, want %d %q successful", subject, run, runIDs[i], names[i])
+		}
+	}
+}
+
+func requireMissingSuiteAppAnswers(t *testing.T, lane *bootReadsLane, head string, suiteID int64, appID int, wantStatuses []string) {
+	t.Helper()
+	var statuses []string
+	for _, answer := range lane.repairs(0) {
+		read := answer.read
+		if read.Kind != contracts.GithubCheckSuite || read.ObjectID != suiteID || read.Repo != bootReadsRepo || read.HeadSHA != head {
+			continue
+		}
+		var body struct {
+			ID      int64  `json:"id"`
+			HeadSHA string `json:"head_sha"`
+			Status  string `json:"status"`
+			App     struct {
+				ID int `json:"id"`
+			} `json:"app"`
+		}
+		if err := json.Unmarshal(read.Body, &body); err != nil {
+			t.Fatalf("decode the suite %d repair: %v", suiteID, err)
+		}
+		if read.Status != http.StatusOK || body.ID != suiteID || body.HeadSHA != head || body.App.ID != appID {
+			t.Errorf("suite %d repair returned HTTP %d and %+v, want HTTP 200, head %s and App %d",
+				suiteID, read.Status, body, head, appID)
+		}
+		statuses = append(statuses, body.Status)
+	}
+	if !slices.Equal(statuses, wantStatuses) {
+		t.Errorf("suite %d at %s has stored repair statuses %v, want %v", suiteID, head, statuses, wantStatuses)
+	}
+}
+
+func missingSuiteSubjectCount(t *testing.T, js nats.JetStreamContext, stream, filter string) uint64 {
+	t.Helper()
+	info, err := js.StreamInfo(stream, &nats.StreamInfoRequest{SubjectsFilter: filter})
+	if err != nil {
+		t.Fatalf("read %s for %s: %v", stream, filter, err)
+	}
+	var count uint64
+	for _, n := range info.State.Subjects {
+		count += n
+	}
+	return count
+}
+
 type bootReadsServer struct {
 	t                                    *testing.T
 	database                             *store.Store
@@ -148,6 +572,20 @@ type bootReadsServer struct {
 
 func newBootReadsServer(t *testing.T, files []string) *bootReadsServer {
 	t.Helper()
+	s := newBootReadsHub(t)
+	s.preBindSeq = s.lane.checkRun("completed", bootReadsRunObject(bootReadsH1, bootReadsRunR0, bootReadsSuiteZ, bootReadsWorkflowZ, "pre-bind",
+		s.base, s.base.Add(time.Minute), "success"))
+	s.github = newBootReadsGitHub(t, nil)
+	s.buildReruns()
+	s.owe()
+	s.seed(bootReadsPulls...)
+	s.env = bootReadsSettings(t, s.github.counter.URL(), bootReadsWorker(t), files)
+	s.binary = cmdtest.Build(t, "envoy-dispatch", serverTag)
+	return s
+}
+
+func newBootReadsHub(t *testing.T) *bootReadsServer {
+	t.Helper()
 	database := storetest.Open(t)
 	s := &bootReadsServer{t: t, database: database, databaseURL: databaseURLOf(t, database), base: time.Now().UTC().Add(bootReadsBaseAhead).Truncate(time.Second)}
 	cluster := testnats.LargeFileStoreLimit.StartCluster(t, 3)
@@ -171,14 +609,6 @@ func newBootReadsServer(t *testing.T, files []string) *bootReadsServer {
 		t.Fatalf("dispatch-ci must already exist on the copy stream before startup: %v", err)
 	}
 	s.lane = &bootReadsLane{t: t, js: js, stream: cievidence.CopiesStream}
-	s.preBindSeq = s.lane.checkRun("completed", bootReadsRunObject(bootReadsH1, bootReadsRunR0, bootReadsSuiteZ, bootReadsWorkflowZ, "pre-bind",
-		s.base, s.base.Add(time.Minute), "success"))
-	s.github = newBootReadsGitHub(t)
-	s.buildReruns()
-	s.owe()
-	s.seed()
-	s.env = bootReadsSettings(t, s.github.counter.URL(), bootReadsWorker(t), files)
-	s.binary = cmdtest.Build(t, "envoy-dispatch", serverTag)
 	return s
 }
 
@@ -196,14 +626,14 @@ func bootReadsSettings(t *testing.T, apiBase, workerURL string, files []string) 
 	return env
 }
 
-func (s *bootReadsServer) seed() {
+func (s *bootReadsServer) seed(pulls ...bootReadsPull) {
 	s.t.Helper()
 	ctx := testwait.Context(s.t)
 	if _, err := s.database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee, default_repo) values ($1, 'Legion', 'alice', $2)`,
 		bootReadsProject, bootReadsRepo); err != nil {
 		s.t.Fatalf("seed the project: %v", err)
 	}
-	for i, pull := range bootReadsPulls {
+	for i, pull := range pulls {
 		if _, err := s.database.Pool.Exec(ctx, `insert into issues (key, project_key, number, title, created_by, rank)
 			values ($1, $2, $3, $4, '{"kind":"user","id":"alice"}', $5)`, pull.issue, bootReadsProject, i+1, pull.title, string(rune('U'+i))); err != nil {
 			s.t.Fatalf("seed the issue %s: %v", pull.issue, err)
