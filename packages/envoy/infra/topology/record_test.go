@@ -200,6 +200,8 @@ func TestTheRecordHoldsTheAgreedForm(t *testing.T) {
 		&reconcile.Refusal{Difference: reconcile.Difference{Stream: topology.Stream, Consumer: topology.ClickHouseNotificationsDurable}, Reason: "held"},
 		&reconcile.RoomRefusal{Stream: topology.CIEventsStream, Changes: []reconcile.Change{{Stream: topology.CIEventsStream, Field: "max_bytes", From: "1", To: "2"}},
 			Err: &reconcile.APIError{Code: 500, ErrCode: 10047, Description: "insufficient storage resources available"}},
+		&reconcile.RoomRefusal{Stream: topology.ControlStream, Create: true,
+			Err: &reconcile.APIError{Code: 400, ErrCode: 10005, Description: "no suitable peers for placement, insufficient storage"}},
 		&reconcile.MissingBucket{Stream: "KV_" + topology.InterestBucket, Bucket: topology.InterestBucket},
 	)
 	generations := map[string]int64{"envoy/envoy-broker": 7, "legion/cipherd": 3}
@@ -212,6 +214,7 @@ func TestTheRecordHoldsTheAgreedForm(t *testing.T) {
 		{"store": "ENVOY_MEASURE", "consumer": "", "field": "max_bytes", "hub": "2097152", "row": "1048576"},
 		{"store": "ENVOY_NOTIFICATIONS", "consumer": "clickhouse-notifications", "field": "", "hub": "absent", "row": "declared"},
 		{"store": "ENVOY_CI_EVENTS", "consumer": "", "field": "room", "hub": "insufficient storage resources available (status 500, error code 10047)", "row": "max_bytes 2"},
+		{"store": "ENVOY_CONTROL", "consumer": "", "field": "room", "hub": "no suitable peers for placement, insufficient storage (status 400, error code 10005)", "row": "declared"},
 		{"missingBucket": "envoy_interests"},
 	}, refused.refused)
 	require.Equal(t, []map[string]string{

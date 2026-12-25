@@ -1,9 +1,11 @@
 package topology_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -284,6 +286,83 @@ func TestApplyReportsAnUpdateTheHubHasNoRoomForAndGoesOn(t *testing.T) {
 			}
 			if keys := changeKeys(changes); !slices.Equal(keys, []changeKey{{"ROOMY", "reader", ""}, {"NEXT", "", ""}}) {
 				t.Fatalf("apply returned the changes %v, want ROOMY's reader and NEXT made", keys)
+			}
+		})
+	}
+}
+
+type refusedCreate struct {
+	reconcile.Requester
+	stream, description string
+}
+
+func (r *refusedCreate) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	if subject != "$JS.API.STREAM.CREATE."+r.stream {
+		return r.Requester.RequestWithContext(ctx, subject, data)
+	}
+	return &nats.Msg{Data: fmt.Appendf(nil, `{"type":"io.nats.jetstream.api.v1.stream_create_response","error":{"code":400,"err_code":10005,"description":%q}}`, r.description)}, nil
+}
+
+// A stream the hub refuses to make for want of file-store room (nats-server's checkAllLimits,
+// error code 10047, or 10005 naming insufficient storage) is reported as a RoomRefusal that says
+// it was not made; none of its consumers is made, and Apply goes on to the next store. The first
+// creation of a reserved row does the same. The break it catches is an apply that ends at the
+// refusal and leaves the later stores unmade. Any other refusal of a create, a 10005 that names
+// no insufficient storage among them, still ends it.
+func TestApplyReportsACreateTheHubHasNoRoomForAndGoesOn(t *testing.T) {
+	t.Parallel()
+	roomy := plainRow("ROOMY", 256<<20)
+	roomy.Consumers = []topology.Consumer{{Config: nats.ConsumerConfig{Durable: "reader", AckPolicy: nats.AckExplicitPolicy, AckWait: 30 * time.Second}}}
+	small := roomy
+	small.Stream = plainRow("ROOMY", 1<<20).Stream
+	reserved := reservedRow()
+	reserved.Stream.MaxBytes = 256 << 20
+	for _, row := range []struct {
+		name        string
+		store       topology.Store
+		description string
+		options     reconcile.Options
+		ends        bool
+	}{
+		{name: "10047", store: roomy},
+		{name: "10047 under the hold", store: roomy, options: reconcile.Options{Hold: true}},
+		{name: "10005 naming insufficient storage", store: small, description: "no suitable peers for placement, insufficient storage"},
+		{name: "10047 at a first creation", store: reserved, options: reconcile.Options{Hold: true, BeforeCut: true}},
+		{name: "10005 naming insufficient storage at a first creation", store: reservedRow(),
+			description: "no suitable peers for placement, insufficient storage", options: reconcile.Options{Hold: true, BeforeCut: true}},
+		{name: "10005 naming no storage", store: small, description: "no suitable peers for placement, peer offline", ends: true},
+		{name: "10005 naming no storage at a first creation", store: reservedRow(),
+			description: "no suitable peers for placement, peer offline", options: reconcile.Options{Hold: true, BeforeCut: true}, ends: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := startServer(t, 64<<20)
+			name := row.store.Name()
+			var hub reconcile.Requester = s.api
+			if row.description != "" {
+				hub = &refusedCreate{Requester: s.api, stream: name, description: row.description}
+			}
+			changes, err := reconcile.Apply(testwait.Context(t), hub, []topology.Store{row.store, plainRow("NEXT", 1<<20)}, row.options)
+			got := findingsOf(err)
+			if _, there := s.streamConfig(t, name); there {
+				t.Fatalf("the hub holds %s after it refused its create", name)
+			}
+			_, next := s.streamConfig(t, "NEXT")
+			if row.ends {
+				if len(got.other) != 1 || len(got.rooms)+len(got.refused)+len(got.missing) > 0 || next || len(changes) > 0 {
+					t.Fatalf("apply returned the changes %v and %v and made NEXT %t, want the create's refusal alone and nothing made", changes, err, next)
+				}
+				return
+			}
+			if !slices.Equal(got.rooms, []string{name}) || len(got.refused)+len(got.missing)+len(got.other) > 0 {
+				t.Fatalf("apply returned %v, want %s's create refused for want of room alone", err, name)
+			}
+			var room *reconcile.RoomRefusal
+			if !errors.As(err, &room) || !room.Create || !strings.HasPrefix(room.Error(), "make stream "+name+": ") {
+				t.Fatalf("the refusal reads %q, want it to say that %s was not made", err, name)
+			}
+			if keys := changeKeys(changes); !slices.Equal(keys, []changeKey{{"NEXT", "", ""}}) || !next {
+				t.Fatalf("apply returned the changes %v and made NEXT %t, want NEXT made alone", keys, next)
 			}
 		})
 	}

@@ -106,6 +106,7 @@ type Options struct {
 // with the changes that update carried. None of them applied.
 type RoomRefusal struct {
 	Stream  string
+	Create  bool
 	Changes []Change
 	Err     error
 }
