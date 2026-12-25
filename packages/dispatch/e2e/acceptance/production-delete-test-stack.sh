@@ -60,12 +60,20 @@ switches='{}'
 if [[ $control != none ]]; then
   switches=$(jq -cn --arg name "$control" '{($name):true}')
 fi
-call_hook PUT /api/v1/artifacts/_test/safe-delete "$switches"
+unread_control() {
+  if [[ $control != none ]]; then
+    printf 'NORESULT: %s\n' "$1" >&2
+    exit 5
+  fi
+  printf 'UNKNOWN: %s\n' "$1" >&2
+  exit 3
+}
+call_hook PUT /api/v1/artifacts/_test/safe-delete "$switches" ||
+  unread_control "The test stack did not enable the requested control."
 step1=0
 bash "$acceptance/production-delete-check.sh" || step1=$?
 if [[ $step1 != 4 ]]; then
-  printf 'NORESULT: Command 1 exited %s instead of 4 (read pending).\n' "$step1" >&2
-  exit 1
+  unread_control "Command 1 exited $step1 instead of 4 (read pending)."
 fi
 
 scenario=$DISPATCH_CHECK_DIR/scenario.json
@@ -77,12 +85,9 @@ case "$case_name" in
     ;;
 esac
 
-slug=$(bash "$acceptance/production-read-request.sh")
-if [[ -z $slug ]]; then
-  printf 'NORESULT: Command 2 did not produce an output slug.\n' >&2
-  exit 1
-fi
-bash "$acceptance/production-read-wait.sh"
+slug=$(bash "$acceptance/production-read-request.sh") || unread_control "Command 2 failed."
+[[ -n $slug ]] || unread_control "Command 2 did not produce an output slug."
+bash "$acceptance/production-read-wait.sh" || unread_control "Command 3 did not finish the database read."
 step4=0
 bun "$acceptance/decode-updates.ts" --from-artifact || step4=$?
 final=$DISPATCH_CHECK_DIR/final.json

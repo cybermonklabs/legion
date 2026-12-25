@@ -111,32 +111,8 @@ ${fenceQuery(scenario, "after")}SAFE_DELETE_AFTER
 export LC_ALL=C
 psql_status=0
 PGPASSFILE="$d/pgpass" psql ${flags} -d "$connection" \\
-  < "$d/export.sql" > "$d/framed" 2> "$d/stderr" || psql_status=$?
-
-split_export() {
-  local before_label before_json before_footer after_label after_json after_footer skip count total
-  {
-    IFS= read -r before_label &&
-    IFS= read -r before_json &&
-    IFS= read -r before_footer
-  } < "$d/framed" || return 1
-  {
-    IFS= read -r after_label &&
-    IFS= read -r after_json &&
-    IFS= read -r after_footer
-  } < <(tail -n 3 -- "$d/framed") || return 1
-  [ "$before_label" = '${fenceColumn.before}' ] && [ "$after_label" = '${fenceColumn.after}' ] &&
-    [ "$before_footer" = '(1 row)' ] && [ "$after_footer" = '(1 row)' ] || return 1
-  skip=$((\${#before_label} + \${#before_json} + \${#before_footer} + 3))
-  total=$(wc -c < "$d/framed") || return 1
-  count=$((total - skip - \${#after_label} - \${#after_json} - \${#after_footer} - 3))
-  [ "$count" -gt 0 ] || return 1
-  jq -cn --argjson before "$before_json" --argjson after "$after_json" \\
-    '{before: $before, after: $after}' > "$d/fence.json" || return 1
-  dd if="$d/framed" of="$d/stdout" iflag=skip_bytes,count_bytes \\
-    skip="$skip" count="$count" status=none
-}
-if [ "$psql_status" -ne 0 ] || ! split_export; then
-  : > "$d/stdout" && printf '%s\\n' null > "$d/fence.json" || exit 1
+  < "$d/export.sql" > "$d/stdout" 2> "$d/stderr" || psql_status=$?
+if [ "$psql_status" -ne 0 ]; then
+  : > "$d/stdout" || exit 1
 fi`;
 }

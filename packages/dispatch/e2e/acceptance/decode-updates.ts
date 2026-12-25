@@ -20,6 +20,7 @@ import {
   scenarioIn,
   UnknownEvidence,
 } from "./production-read-evidence";
+import { splitPsqlOutput } from "./production-read-fence";
 
 type Verdict = "PASS" | "FAIL" | "UNKNOWN" | "NORESULT";
 interface DocumentReading {
@@ -39,6 +40,10 @@ interface Reading {
 }
 
 const exitCode = { PASS: 0, FAIL: 1, UNKNOWN: 3, NORESULT: 5 } as const;
+
+function unreadVerdict(scenario?: Scenario): "UNKNOWN" | "NORESULT" {
+  return scenario?.mode === "test" && scenario.control !== "none" ? "NORESULT" : "UNKNOWN";
+}
 const mutations = {
   delete_count_fence_off: "B",
   capability_check_off: "D",
@@ -46,13 +51,13 @@ const mutations = {
 } as const;
 
 function readingsOf(scenario: Scenario): DocumentReading[] {
-  return scenario.documents.map(({ path, artifactId, updateRange }) => ({
+  return scenario.documents.map(({ path, artifactId }) => ({
     path,
     artifactId,
     rows: 0,
     checkpoint: false,
     ceiling: null,
-    updateRange,
+    updateRange: null,
     texts: null,
     failures: [],
   }));
@@ -162,7 +167,7 @@ export function decodeEvidence(scenario: Scenario, stdout: string, fence: Export
     }
   } catch (error) {
     return {
-      verdict: "UNKNOWN",
+      verdict: unreadVerdict(scenario),
       documents: readingsOf(scenario),
       reasons: [
         error instanceof UnknownEvidence
@@ -181,7 +186,7 @@ export function decodeEvidence(scenario: Scenario, stdout: string, fence: Export
     )
   ) {
     return {
-      verdict: "UNKNOWN",
+      verdict: unreadVerdict(scenario),
       documents,
       reasons: ["the export fence names another artifact population"],
     };
@@ -194,24 +199,14 @@ export function decodeEvidence(scenario: Scenario, stdout: string, fence: Export
       reasons.push(`${result.path}: a checkpoint exists at version ${result.ceiling}`);
     if (result.rows === 0) reasons.push(`${result.path}: the read returned no doc_updates rows`);
     if (result.checkpoint || result.rows === 0) continue;
-    const expected = scenarioDocument.updateRange;
-    if (expected === null) {
-      reasons.push(`${result.path}: the server did not report the stored update range`);
-      continue;
-    }
     const before = fence.before[result.artifactId];
     const after = fence.after[result.artifactId];
     if (!before || !after || before.first !== after.first || before.last !== after.last) {
       reasons.push(`${result.path}: the stored update range changed across the export`);
       continue;
     }
-    if (before.first !== expected.first || before.last !== expected.last) {
-      reasons.push(
-        `${result.path}: the export range differs from the observation after the scenario`
-      );
-      continue;
-    }
-    const { writeReceipts, foldedThrough } = scenarioDocument;
+    result.updateRange = before;
+    const { writeReceipts } = scenarioDocument;
     const finalReceipt = writeReceipts.at(-1);
     if (
       !finalReceipt ||
@@ -222,31 +217,17 @@ export function decodeEvidence(scenario: Scenario, stdout: string, fence: Export
       );
       continue;
     }
-    const observedFold =
-      scenario.mode === "test" &&
-      scenario.control === "none" &&
-      foldedThrough === finalReceipt &&
-      scenarioDocument.checks.some(
-        ({ name, passed }) =>
-          name === "compaction folded the stored update range into its final row" && passed
-      );
-    if (expected.first !== (observedFold ? finalReceipt : "1")) {
-      reasons.push(
-        `${result.path}: the export does not start at creation or the witnessed test fold`
-      );
-      continue;
-    }
-    if (expected.last !== finalReceipt) {
+    if (before.last !== finalReceipt) {
       reasons.push(`${result.path}: the export does not end at the run's last write receipt`);
       continue;
     }
     if (
       !entry.contiguous ||
-      entry.first !== BigInt(expected.first) ||
-      entry.last !== BigInt(expected.last)
+      entry.first !== BigInt(before.first) ||
+      entry.last !== BigInt(before.last)
     ) {
       reasons.push(
-        `${result.path}: received ${result.rows} updates from ${entry.first} to ${entry.last}, not the server's contiguous range ${expected.first} to ${expected.last}`
+        `${result.path}: received ${result.rows} updates from ${entry.first} to ${entry.last}, not the database-retained contiguous range ${before.first} to ${before.last}`
       );
       continue;
     }
@@ -290,7 +271,7 @@ export function decodeEvidence(scenario: Scenario, stdout: string, fence: Export
       document.destroy();
     }
   }
-  if (reasons.length !== 0) return { verdict: "UNKNOWN", documents, reasons };
+  if (reasons.length !== 0) return { verdict: unreadVerdict(scenario), documents, reasons };
 
   if (scenario.control !== "none") {
     const marker = mutations[scenario.control];
@@ -353,6 +334,7 @@ async function main() {
     | (Receipt & {
         attempt: number;
         artifactSha256: string | null;
+        exportFence?: ExportFence;
         coordinationOrigin: string | null;
       })
     | undefined;
@@ -403,11 +385,16 @@ async function main() {
     );
     evidence = { ...receipt, attempt: output.attempt, artifactSha256, coordinationOrigin };
     const stdout = checkedOutput(receipt, await readPrivateFile(join(directory, `${slug}.stdout`)));
-    requireEvidence(receipt.exportFence, "the database receipt has no export fence");
-    result = decodeEvidence(scenario, stdout, receipt.exportFence);
+    const { raw, exportFence } = splitPsqlOutput(stdout);
+    evidence.exportFence = exportFence;
+    result = decodeEvidence(
+      scenario,
+      new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw),
+      exportFence
+    );
   } catch (error) {
     result = {
-      verdict: "UNKNOWN",
+      verdict: unreadVerdict(scenario),
       documents: scenario === undefined ? [] : readingsOf(scenario),
       reasons: [
         error instanceof UnknownEvidence

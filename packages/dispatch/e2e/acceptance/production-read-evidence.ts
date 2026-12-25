@@ -38,7 +38,6 @@ export interface ScenarioDocument {
   bReplay?: SocketEvidence;
   updateRange: UpdateRange | null;
   writeReceipts: string[];
-  foldedThrough?: string;
   storage: "PENDING" | "NOT_RUN";
 }
 export interface Scenario {
@@ -168,12 +167,11 @@ function readDocument(
     value.updateRange === null || updateRange !== null,
     `the ${path} document has no valid update-range observation`
   );
-  const { writeReceipts, foldedThrough } = value;
+  const { writeReceipts } = value;
   requireEvidence(
     Array.isArray(writeReceipts) &&
       writeReceipts.length <= 4096 &&
-      writeReceipts.every(isUpdateVersion) &&
-      (foldedThrough === undefined || isUpdateVersion(foldedThrough)),
+      writeReceipts.every(isUpdateVersion),
     `the ${path} document has invalid write receipts`
   );
   const named = new Set(observations.map(({ name }) => name));
@@ -193,7 +191,6 @@ function readDocument(
       : { bReplay: readSocket(value.bReplay, `the ${path} B replay observation is invalid`) }),
     updateRange,
     writeReceipts,
-    ...(foldedThrough === undefined ? {} : { foldedThrough }),
     storage,
   };
 }
@@ -596,7 +593,6 @@ export interface Receipt {
   psqlStatus: number;
   stdoutBytes: number;
   stdoutSha256: string;
-  exportFence: ExportFence | null;
   retry: "connection_limit" | "statement_timeout" | null;
 }
 
@@ -627,8 +623,6 @@ export function readReceipt(value: unknown, request: Request, attempt: number): 
         (psqlStatus !== 0 && (retry === "connection_limit" || retry === "statement_timeout"))),
     "the database output has invalid status, length or digest metadata"
   );
-  const exportFence =
-    psqlStatus !== 0 && value.exportFence === null ? null : readExportFence(value.exportFence);
   return {
     schema,
     runId: request.runId,
@@ -639,18 +633,17 @@ export function readReceipt(value: unknown, request: Request, attempt: number): 
     psqlStatus,
     stdoutBytes,
     stdoutSha256,
-    exportFence,
     retry,
   };
 }
 
-export function checkedOutput(receipt: Receipt, bytes: Uint8Array) {
+export function checkedOutput(receipt: Receipt, bytes: Buffer) {
   requireEvidence(
     receipt.stdoutBytes === bytes.length && receipt.stdoutSha256 === digest(bytes),
     "the saved PostgreSQL stdout does not match its length and digest"
   );
   requireEvidence(receipt.psqlStatus === 0, `psql did not succeed (exit ${receipt.psqlStatus})`);
-  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  return bytes;
 }
 
 export async function privateDirectory() {

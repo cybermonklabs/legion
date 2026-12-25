@@ -55,7 +55,6 @@ async function witnessUpdates(
     before !== null && after !== null && after.first === before.last && after.last === before.last;
   return {
     updateRange: passed ? after : null,
-    foldedThrough: passed ? after?.last : undefined,
     compaction: {
       name: "compaction folded the stored update range into its final row",
       passed,
@@ -99,7 +98,7 @@ test("records the page and CLI delete scenarios for the storage read", async ({ 
     const documents = await runSafeDeleteScenario(browser, context, async (document) => {
       if (mode === "staging")
         return { ...document, updateRange: null, storage: "NOT_RUN" as const };
-      const { updateRange, compaction, foldedThrough } = await witnessUpdates(
+      const { updateRange, compaction } = await witnessUpdates(
         context.origin,
         context.bearer,
         document.artifactId,
@@ -107,7 +106,7 @@ test("records the page and CLI delete scenarios for the storage read", async ({ 
         document.writeReceipts.at(-1)
       );
       if (compaction) document.checks.push(compaction);
-      return { ...document, updateRange, ...(foldedThrough ? { foldedThrough } : {}) };
+      return { ...document, updateRange };
     }).finally(async () => {
       revoked = await revoke?.();
     });
@@ -120,6 +119,11 @@ test("records the page and CLI delete scenarios for the storage read", async ({ 
         });
       }
     }
+    const { health } = deployment;
+    const smokeProject =
+      mode === "staging"
+        ? await probeStagingSmokeProject(context, record(health) && health.document_delete === "on")
+        : undefined;
     const scenario = {
       runId,
       startedAt,
@@ -131,15 +135,10 @@ test("records the page and CLI delete scenarios for the storage read", async ({ 
       deployment,
       documents,
     };
-    let result: unknown = readScenario(scenario);
-    if (mode === "staging") {
-      const { health } = deployment;
-      const smokeProject = await probeStagingSmokeProject(
-        context,
-        record(health) && health.document_delete === "on"
-      );
-      result = stagingSmokeRecord(scenario, smokeProject);
-    }
+    const result =
+      smokeProject === undefined
+        ? readScenario(scenario)
+        : stagingSmokeRecord(scenario, smokeProject);
     await writeFile(recordPath, `${JSON.stringify(result, null, 2)}\n`, {
       flag: "wx",
       mode: 0o600,

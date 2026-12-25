@@ -26,6 +26,7 @@ import {
   sqlFor,
   stagingSmokeRecord,
 } from "./production-read-evidence";
+import { splitPsqlOutput } from "./production-read-fence";
 
 const page = "a0000000-0000-4000-8000-000000000001";
 const cli = "b0000000-0000-4000-8000-000000000002";
@@ -112,7 +113,6 @@ function rows(doc: ScenarioDocument, markers: Marker[] = ["A", "C"], compact = f
   doc.updateRange = { first: compact ? latest : "1", last: latest };
   doc.writeReceipts = markers.map((_, index) => String(index + 1));
   if (compact) {
-    doc.foldedThrough = latest;
     if (
       !doc.checks.some(
         ({ name }) => name === "compaction folded the stored update range into its final row"
@@ -124,8 +124,6 @@ function rows(doc: ScenarioDocument, markers: Marker[] = ["A", "C"], compact = f
         observed: "HTTP 204",
       });
     }
-  } else {
-    delete doc.foldedThrough;
   }
   const state = new Y.Doc();
   const updates: string[] = [];
@@ -155,6 +153,10 @@ function fixtureFence(scenario: Scenario): ExportFence {
     scenario.documents.map(({ artifactId, updateRange }) => [artifactId, updateRange])
   );
   return { before, after: structuredClone(before) };
+}
+
+function framedExport(raw: string, fence: ExportFence) {
+  return `safe_delete_before\n${JSON.stringify(fence.before)}\n(1 row)\n${raw}safe_delete_after\n${JSON.stringify(fence.after)}\n(1 row)\n`;
 }
 
 function verdict(scenario: Scenario, raw: string, fence = fixtureFence(scenario)) {
@@ -200,7 +202,7 @@ for (const [edge, missing] of [
   });
 }
 
-test("refuses a missing initial B row when the reported and exported ranges both say 2..6", () => {
+test("rejects a forged 2..6 scenario and export when the database brackets witness 1..6", () => {
   const scenario = run();
   const [first, second] = scenario.documents;
   const markers = ["B", "A", "C", "A", "C", "A"] as const;
@@ -217,18 +219,21 @@ test("refuses a missing initial B row when the reported and exported ranges both
     updateRange: { first: "1", last: "6" },
   });
   expect(verdict(scenario, output(...complete, ...unchanged)).verdict).toBe("FAIL");
+  const database = fixtureFence(scenario);
   first.updateRange = { first: "2", last: "6" };
-  const truncated = verdict(scenario, output(...complete.slice(1), ...unchanged));
+  const truncated = verdict(scenario, output(...complete.slice(1), ...unchanged), database);
   expect(truncated.verdict).toBe("UNKNOWN");
+  expect(truncated.reasons).toEqual([expect.stringContaining("not the database-retained")]);
   expect(truncated.documents[1]?.texts?.C).toBe(true);
 });
 
-test("refuses a fold made between the run's observation and the range read", () => {
+test("accepts a retained fold already present when the export begins", () => {
   const scenario = run();
   const [first, second] = scenario.documents;
-  const folded = rows(first, ["A", "C"], true);
-  delete first.foldedThrough;
-  expect(verdict(scenario, output(...folded, ...rows(second))).verdict).toBe("UNKNOWN");
+  const folded = output(...rows(first, ["A", "C"], true), ...rows(second));
+  const fence = fixtureFence(scenario);
+  first.updateRange = { first: "1", last: "2" };
+  expect(verdict(scenario, folded, fence).verdict).toBe("PASS");
 });
 
 test("refuses an unowned append before the range read even when clean text remains", () => {
@@ -311,15 +316,13 @@ test("refuses B stored at an intermediate version even when later text looks cle
   state.destroy();
 });
 
-test("cannot infer the missing server observation from the update rows", () => {
+test("a missing scenario range does not override a complete database observation", () => {
   const scenario = run();
   const [first, second] = scenario.documents;
-  const firstRows = rows(first);
+  const raw = output(...rows(first), ...rows(second));
+  const fence = fixtureFence(scenario);
   first.updateRange = null;
-  const result = verdict(scenario, output(...firstRows, ...rows(second)));
-  expect(result.verdict).toBe("UNKNOWN");
-  expect(result.documents[0]?.texts).toBeNull();
-  expect(result.documents[1]?.texts?.C).toBe(true);
+  expect(verdict(scenario, raw, fence).verdict).toBe("PASS");
 });
 
 const expected = { A: true, B: false, C: true, D: false, E: false };
@@ -343,8 +346,9 @@ for (const compact of [false, true]) {
       if (compact) {
         const [first, second] = scenario.documents;
         const folded = output(...rows(first, ["A", "C"], true), ...rows(second, ["A", "C"], true));
-        first.updateRange = { first: "1", last: "2" };
-        const interveningFold = verdict(scenario, folded);
+        const earlierFence = fixtureFence(scenario);
+        earlierFence.before[first.artifactId] = { first: "1", last: "2" };
+        const interveningFold = verdict(scenario, folded, earlierFence);
         expect(interveningFold.verdict).toBe("UNKNOWN");
         expect(interveningFold.documents[0]?.texts).toBeNull();
         expect(interveningFold.documents[1]?.texts).toEqual(expected);
@@ -472,6 +476,13 @@ test("earlier-page control without a writable socket and sent update is NORESULT
   );
   expect(result.verdict).toBe("NORESULT");
   expect(result.documents[0]?.texts?.D).toBe(true);
+});
+
+test("an unrun refusal control with no exported updates gives NORESULT, not UNKNOWN", () => {
+  const scenario = run("capability_check_off");
+  const raw = output();
+  expect(verdict(scenario, raw).verdict).toBe("NORESULT");
+  expect(verdict(run(), raw).verdict).toBe("UNKNOWN");
 });
 
 test("ordinary run does not pass when a required browser observation fails", () => {
@@ -656,7 +667,8 @@ const stagingFleet = {
 } satisfies Scenario;
 
 function decodeStagingFleet(scenario: Scenario, decoderMode = "deployment") {
-  const raw = Buffer.from(output(...scenario.documents.flatMap((doc) => rows(doc))));
+  const raw = output(...scenario.documents.flatMap((doc) => rows(doc)));
+  const framed = Buffer.from(framedExport(raw, fixtureFence(scenario)));
   const saved = JSON.stringify(scenario);
   const request = requestFor(scenario, digest(saved), "TEST-3");
   const { outputSlug, requestRef, outputRef } = namesFor(request, 1);
@@ -668,7 +680,7 @@ function decodeStagingFleet(scenario: Scenario, decoderMode = "deployment") {
     save("scenario.json", saved);
     save("read-request.json", JSON.stringify({ ...request, coordinationOrigin: scenario.origin }));
     save("doc-updates-read.sql", sql);
-    save(`${outputSlug}.stdout`, raw);
+    save(`${outputSlug}.stdout`, framed);
     save(
       `${outputSlug}.receipt.json`,
       JSON.stringify({
@@ -682,9 +694,8 @@ function decodeStagingFleet(scenario: Scenario, decoderMode = "deployment") {
           requestRef,
           outputRef,
           psqlStatus: 0,
-          stdoutBytes: raw.length,
-          stdoutSha256: digest(raw),
-          exportFence: fixtureFence(scenario),
+          stdoutBytes: framed.length,
+          stdoutSha256: digest(framed),
           retry: null,
         },
       })
@@ -986,7 +997,8 @@ for (const [name, change, reason] of badFleetCases) {
 test("reads authentic stdout but refuses a different query, origin, output or psql result", () => {
   const scenario = run();
   const request = requestFor(scenario, digest(JSON.stringify(scenario)), null);
-  const raw = Buffer.from(output(...scenario.documents.flatMap((doc) => rows(doc))));
+  const raw = output(...scenario.documents.flatMap((doc) => rows(doc)));
+  const framed = Buffer.from(framedExport(raw, fixtureFence(scenario)));
   const names = namesFor(request, 1);
   const metadata = {
     schema: 1,
@@ -996,30 +1008,44 @@ test("reads authentic stdout but refuses a different query, origin, output or ps
     requestRef: names.requestRef,
     outputRef: names.outputRef,
     psqlStatus: 0,
-    stdoutBytes: raw.length,
-    stdoutSha256: digest(raw),
-    exportFence: fixtureFence(scenario),
+    stdoutBytes: framed.length,
+    stdoutSha256: digest(framed),
     retry: null,
   };
   const complete = readReceipt(metadata, request, 1);
-  expect(verdict(scenario, checkedOutput(complete, raw)).verdict).toBe("PASS");
+  const captured = splitPsqlOutput(checkedOutput(complete, framed));
+  expect(captured.raw.toString("utf8")).toBe(raw);
+  expect(verdict(scenario, captured.raw.toString("utf8"), captured.exportFence).verdict).toBe(
+    "PASS"
+  );
   for (const wrong of [
     { ...metadata, readOrigin: "https://wrong.example" },
     { ...metadata, sqlSha256: digest("a different query") },
     { ...metadata, outputRef: `${names.outputRef}-another` },
     { ...metadata, requestRef: `${names.requestRef}-another` },
     { ...metadata, psqlStatus: undefined },
-    { ...metadata, exportFence: undefined },
-    { ...metadata, exportFence: null },
   ]) {
     expect(() => readReceipt(wrong, request, 1)).toThrow();
   }
   const failed = readReceipt({ ...metadata, psqlStatus: 3 }, request, 1);
-  expect(() => checkedOutput(failed, raw)).toThrow();
-  const changed = Buffer.from(raw);
+  expect(() => checkedOutput(failed, framed)).toThrow();
+  const changed = Buffer.from(framed);
   changed[0] = 120;
   expect(() => checkedOutput(complete, changed)).toThrow();
-  expect(() => checkedOutput(complete, raw.subarray(0, raw.length - 1))).toThrow();
+  expect(() => checkedOutput(complete, framed.subarray(0, framed.length - 1))).toThrow();
+  for (const text of [
+    raw,
+    framed.toString("utf8").slice(0, framed.indexOf("safe_delete_after")),
+    framed.toString("utf8").slice(framed.indexOf("kind\tartifact_id")),
+  ]) {
+    const incomplete = Buffer.from(text);
+    const received = readReceipt(
+      { ...metadata, stdoutBytes: incomplete.length, stdoutSha256: digest(incomplete) },
+      request,
+      1
+    );
+    expect(() => splitPsqlOutput(checkedOutput(received, incomplete))).toThrow();
+  }
 });
 
 test("wait and decode use the saved request without a slug and refuse invalid handoffs", () => {
@@ -1032,7 +1058,7 @@ test("wait and decode use the saved request without a slug and refuse invalid ha
   const scenario = run();
   const raw = output(...scenario.documents.flatMap((doc) => rows(doc)));
   const fence = fixtureFence(scenario);
-  const framed = `safe_delete_before\n${JSON.stringify(fence.before)}\n(1 row)\n${raw}safe_delete_after\n${JSON.stringify(fence.after)}\n(1 row)\n`;
+  const framed = framedExport(raw, fence);
   const env = {
     ...process.env,
     DISPATCH_CHECK_DIR: directory,
@@ -1126,14 +1152,14 @@ order by artifact_id, kind, version;\n`
     expect(submitted.lastIndexOf(expectedSql)).toBe(exportAt);
     expect(afterAt).toBeGreaterThanOrEqual(exportAt + expectedSql.length);
     const stdoutPath = join(directory, `${slug}.stdout`);
-    expect(readFileSync(stdoutPath, "utf8")).toBe(raw);
+    expect(readFileSync(stdoutPath, "utf8")).toBe(framed);
     refuseDecode("the output slug does not belong", `${slug}-wrong`);
     writeFileSync(requestPath, alteredRequest);
     refuseDecode("the read request does not match this scenario");
     writeFileSync(requestPath, savedRequest);
-    writeFileSync(stdoutPath, raw.replace("artifact_id", "artifact_ix"));
+    writeFileSync(stdoutPath, framed.replace("artifact_id", "artifact_ix"));
     refuseDecode("the saved PostgreSQL stdout does not match its length and digest");
-    writeFileSync(stdoutPath, raw);
+    writeFileSync(stdoutPath, framed);
 
     const decoded = decode();
     expect(decoded.status, decoded.stderr).toBe(0);

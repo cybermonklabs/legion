@@ -24,12 +24,7 @@ import {
   sqlFor,
   UnknownEvidence,
 } from "./production-read-evidence";
-import {
-  controllerReadRecipe,
-  exportPsqlArgs,
-  psqlEnvelope,
-  splitPsqlOutput,
-} from "./production-read-fence";
+import { controllerReadRecipe, exportPsqlArgs, psqlEnvelope } from "./production-read-fence";
 
 const waitMs = 15 * 60_000;
 const callMs = 25_000;
@@ -115,7 +110,7 @@ async function send(
 
 The query is ${requestRef} (${requestName}, slug ${requestSlug}), stored on ${config.origin}. Extract the exact SQL file bytes from version 1 into a private file and set read_sql to its absolute path. Use the read-only wrapper in agent-infra legion/references/reads.md, “Dispatch's database”. Use only the approved connection serving ${request.readOrigin}; if no read route serves that origin, do not run the query. Set connection to the verified connection string.
 
-Keep the guide's credential setup and cleanup. Inside its Bash wrapper, replace only the final psql invocation and query here-document with the block below. It checks the SQL file's SHA-256, executes its SELECT unchanged between two reads of the same documents' update bounds, and separates the raw SELECT output from the bounds. Run the whole block once for this request. Never copy output or bounds from another attempt.
+Keep the guide's credential setup and cleanup. Inside its Bash wrapper, replace only the final psql invocation and query here-document with the block below. It checks the SQL file's SHA-256 and runs three queries in one read-only psql invocation: the before bound, the unchanged export SELECT, and the after bound. Run the whole block once for this request. Save all three results as one stdout file; never reconstruct the bounds or reuse another invocation's results.
 
 \`\`\`bash
 ${controllerReadRecipe(scenario, request.sqlSha256)}
@@ -125,7 +120,7 @@ Upload ${outputName} as a new file on ${config.issue} on ${config.origin} using 
 
 ${JSON.stringify({ schema, runId: request.runId, readOrigin: request.readOrigin, requestRef, outputRef, sqlSha256: request.sqlSha256 }, null, 2)}
 
-Add psqlStatus from psql_status. Use $d/stdout for stdoutBytes (wc -c), stdoutSha256 (sha256sum), and stdoutBase64 (base64 -w0 into a separate file). Put $d/fence.json into exportFence as JSON (use jq --slurpfile fence "$d/fence.json" and $fence[0]). Use jq --rawfile to load the base64 file, not a command-line argument. If psql fails or the output cannot be separated, the block leaves stdout empty and exportFence null without changing psqlStatus. Set retry to null unless a nonzero psql exit explicitly names the connection limit (connection_limit) or statement timeout (statement_timeout) in $d/stderr. Upload before the wrapper removes its private directory. Never attach credentials, the combined psql output, or stderr. The output reference must be ${outputRef}.`;
+Add psqlStatus from psql_status. Use the complete $d/stdout for stdoutBytes (wc -c), stdoutSha256 (sha256sum), and stdoutBase64 (base64 -w0 into a separate file). Use jq --rawfile to load the base64 file, not a command-line argument. The decoder uses the same stdout parser as the test stack and reads all three results itself. Set retry to null unless a nonzero psql exit explicitly names the connection limit (connection_limit) or statement timeout (statement_timeout) in $d/stderr. Upload before the wrapper removes its private directory. Never attach credentials or stderr. The output reference must be ${outputRef}.`;
   const path = join(directory, `controller-request-${attempt}.txt`);
   const held = await readPrivateFile(path).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "ENOENT") throw error;
@@ -235,8 +230,7 @@ async function readLocal(request: Request, scenario: Scenario, sql: string): Pro
     maxBuffer: maxEvidenceBytes + 4096,
   });
   requireEvidence(!run.error && run.status !== null, "the local PostgreSQL read did not complete");
-  const { raw, exportFence } =
-    run.status === 0 ? splitPsqlOutput(run.stdout) : { raw: Buffer.alloc(0), exportFence: null };
+  const raw = run.status === 0 ? run.stdout : Buffer.alloc(0);
   const { requestRef, outputRef } = namesFor(request, 1);
   return {
     raw,
@@ -251,7 +245,6 @@ async function readLocal(request: Request, scenario: Scenario, sql: string): Pro
       psqlStatus: run.status,
       stdoutBytes: raw.length,
       stdoutSha256: digest(raw),
-      exportFence,
       retry: null,
     },
   };

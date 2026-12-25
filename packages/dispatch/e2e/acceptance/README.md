@@ -7,15 +7,15 @@ In this file, a path is from `packages/dispatch` where that directory holds it a
 `e2e/acceptance/production-delete-check.sh` types in two new documents of a scratch project.
 It deletes and restores the first through Chromium and the second using the `dispatch` command line.
 The first command records the stored update versions acknowledged on the run's own requests.
-After checking each document, it reads that document's stored update range.
-The database reader checks the range just before and just after the export in one read-only session.
+The database reader reads the range just before and just after the export in one read-only invocation.
+It saves all three results together. Deployment and test-stack output use the same parser.
 Only the decoded PostgreSQL read can finish the check.
 
 Run the test stack with `bazel test //packages/dispatch:e2e_production_safe_delete`.
 Pass one of `delete_count_fence_off`, `capability_check_off`, `generation_check_off`, `compaction`, `checkpoint`, or `empty` as `--test_arg` to run that case instead.
 Each invocation starts its own test stack with `with-harness.sh` and runs the same four commands as the deployed check.
 The row passes when each refusal control fails on the corresponding stored text, the compaction run finds one row per document with the right text, or the checkpoint and empty runs leave the result unknown.
-The earlier-page control is inconclusive if its socket does not open writable and send the update.
+A skipped or unrun negative control is `NORESULT`, not `UNKNOWN`. This includes an earlier-page socket that did not open writable and send the update.
 
 For a deployment, use a new private directory as `DISPATCH_CHECK_DIR`.
 Set `DISPATCH_URL` to the deployment and `DISPATCH_CHECK_PROJECT` to the scratch project for which the flag is enabled.
@@ -45,11 +45,11 @@ Exit 4 means the scenario finished and the PostgreSQL read is pending.
 Exit 2 means setup or the scenario failed; do not run the other commands.
 The request sends the controller the export query for only those two documents, plus the range queries that bracket it.
 The export reads a checkpoint's position, never its contents.
-The decoder requires every version between document creation and the run's last acknowledged write, with no extra versions.
-It checks B, D and E after each stored update and A and C at the end.
-It reports unknown if any range disagrees, a history is empty, or a checkpoint exists.
-Only the test-stack compaction case accepts a folded first row: the run calls the test hook and records the result before the export.
-If Dispatch folds the history during a deployment check, start a new check with fresh scratch documents and a new evidence directory.
+The decoder requires the complete, consecutive range retained by PostgreSQL between the two bound reads. That range may include a compacted first row.
+It must end at the run's last acknowledged write, with no extra versions.
+It checks B, D and E after each decoded update and A and C at the end.
+It reports unknown if a bound is missing or changes, a row in the retained range is absent from the export, a history is empty, or a checkpoint exists.
+The check proves what the database holds in one consistent read. A row missing from PostgreSQL itself, which looks the same as a legitimate fold, is outside what it can see.
 
 For a staging smoke, set `DISPATCH_CHECK_MODE=staging`, `DISPATCH_CHECK_PROJECT=SDCHECK`, and `DISPATCH_URL` to staging.
 Use a staging personal bearer. Set `DISPATCH_CHECK_KUBE_CONTEXT=none` to skip the Kubernetes read; evidence then records that it was skipped.
