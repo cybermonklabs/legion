@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A block changed and then restored to its original text in two versions of one transaction
+  keeps the restoring version as its last change, including when the original version has no
+  renderer stamp. Its recorded text history keeps both changes.
+
+  A document edit repairs missing or conflicting graph parents even when the stored block
+  index is current, without reading or rendering untouched block text.
+time: 2026-12-26T00:20:00Z
+custom:
+  Issue: pr8985

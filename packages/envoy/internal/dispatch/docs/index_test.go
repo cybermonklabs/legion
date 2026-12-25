@@ -18,6 +18,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -33,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // An agent edit's index writes what the whole index writes: each row seeds two documents alike,
@@ -66,17 +68,9 @@ func TestAnUntouchedParagraphHoldsTheAskAndTheIssueItNamesOnceBothExist(t *testi
 		f := newEditIndexFixture(t)
 		artifactID := f.document(t, markdown)
 		editIndexCreateIssue(t, f, "CORE-120")
-		f.indexing(t, whole, func() {
-			if _, err := editCostApply(f.service, artifactID, []model.EditOp{{Op: "retype", Block: "q-rollout", Type: "ask"}}, nil); err != nil {
-				t.Fatalf("version 2's edit of %s: %v", artifactID, err)
-			}
-		})
-		f.indexing(t, whole, func() { settleCurrentGeneration(t, f.service, artifactID) })
-		f.indexing(t, whole, func() {
-			if _, err := editCostApply(f.service, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha paragraph stands first.", With: "Alpha paragraph stands first again."}}, nil); err != nil {
-				t.Fatalf("version 3's edit of %s: %v", artifactID, err)
-			}
-		})
+		f.indexing(t, artifactID, whole, []model.EditOp{{Op: "retype", Block: "q-rollout", Type: "ask"}})
+		f.settling(t, artifactID, whole, func() { settleCurrentGeneration(t, f.service, artifactID) })
+		f.indexing(t, artifactID, whole, []model.EditOp{{Op: "replace", Find: "Alpha paragraph stands first.", With: "Alpha paragraph stands first again."}})
 		editIndexRequireMentions(t, f, artifactID, "See #q-rollout and CORE-120.", "ask", "issue CORE-120")
 		pairs[copy], edges[copy] = editIndexPairsAndEdges(t, f.database, artifactID)
 	}
@@ -133,18 +127,12 @@ type editIndexRow struct {
 	name     string
 	markdown string
 	setup    func(t *testing.T, f *editIndexFixture)
-	// before runs on each copy after its version 1 and before its edit: a browser commit,
-	// another process's version, an index left standing behind.
-	before func(t *testing.T, f *editIndexFixture, artifactID string)
-	// ops is the edit each copy takes.
-	ops func(t *testing.T, f *editIndexFixture, artifactID string) []model.EditOp
-	// cold runs the edit with no room of the document resident.
-	cold bool
-	// after runs on each copy after its edit, before the rows are read.
-	after func(t *testing.T, f *editIndexFixture, artifactID string)
-	// custom replaces the row's one edit: a row whose subject is two versions in one
-	// transaction drives the writes itself, and names no ops.
-	custom func(t *testing.T, f *editIndexFixture, artifactID string)
+	before   func(t *testing.T, f *editIndexFixture, artifactID string)
+	ops      func(t *testing.T, f *editIndexFixture, artifactID string) []model.EditOp
+	cold     bool
+	after    func(t *testing.T, f *editIndexFixture, artifactID string)
+	custom   func(t *testing.T, f *editIndexFixture, artifactID string)
+	unread   string
 }
 
 // editIndexFixture is the one database and service two copies of a row's document live on.
@@ -152,7 +140,9 @@ type editIndexFixture struct {
 	database *store.Store
 	service  *Service
 	// documents numbers the copies, so each takes a slug of its own.
-	documents int
+	documents      int
+	wholeSnapshots bool
+	snapshots      int
 }
 
 // run seeds the row's two copies, puts each through the row's steps and compares what their
@@ -165,12 +155,13 @@ func (row editIndexRow) run(t *testing.T) {
 	}
 	byTheWrite := f.document(t, row.markdown)
 	byTheWholePass := f.document(t, row.markdown)
+	var written editIndexSnapshot
 	for _, copy := range []struct {
 		artifactID string
 		whole      bool
 	}{{byTheWrite, false}, {byTheWholePass, true}} {
 		if row.before != nil {
-			f.indexing(t, copy.whole, func() { row.before(t, f, copy.artifactID) })
+			row.before(t, f, copy.artifactID)
 		}
 		if row.cold {
 			closeDocumentRoom(t, f.service, copy.artifactID)
@@ -179,19 +170,64 @@ func (row editIndexRow) run(t *testing.T) {
 		if row.ops != nil {
 			ops = row.ops(t, f, copy.artifactID)
 		}
-		f.indexing(t, copy.whole, func() {
-			if row.custom != nil {
+		if row.custom != nil {
+			before, _ := editIndexLatestVersion(t, f, copy.artifactID)
+			bound := f.service.blockIndexBound
+			wholeSnapshots, previousSnapshots := f.wholeSnapshots, f.snapshots
+			snapshots := 0
+			f.wholeSnapshots, f.snapshots = copy.whole, 0
+			func() {
+				defer func() {
+					f.service.blockIndexBound = bound
+					snapshots = f.snapshots
+					f.wholeSnapshots, f.snapshots = wholeSnapshots, previousSnapshots
+				}()
+				if copy.whole {
+					f.service.blockIndexBound = 0
+				}
 				row.custom(t, f, copy.artifactID)
-				return
+			}()
+			after, _ := editIndexLatestVersion(t, f, copy.artifactID)
+			if snapshots > 0 || after != before+1 {
+				if snapshots != 2 || after != before+2 {
+					t.Fatalf("the custom transaction wrote %d snapshots through version %d, want two through %d", snapshots, after, before+2)
+				}
+				for version := before + 1; version <= after; version++ {
+					if !f.indexState(t, copy.artifactID, version).indexed {
+						t.Errorf("the custom transaction omitted indexed version %d of %s", version, copy.artifactID)
+					}
+				}
+				f.requireIndexed(t, copy.artifactID, after)
+				first, err := versions.Text(context.Background(), f.database.Pool, copy.artifactID, before)
+				if err != nil {
+					t.Fatal(err)
+				}
+				final, err := versions.Text(context.Background(), f.database.Pool, copy.artifactID, after)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if final.Text != first.Text {
+					t.Errorf("the custom transaction's reversing edits left %q, want %q", final.Text, first.Text)
+				}
 			}
-			if _, err := editCostApply(f.service, copy.artifactID, ops, nil); err != nil {
-				t.Fatalf("the edit of %s: %v", copy.artifactID, err)
+		} else {
+			f.indexing(t, copy.artifactID, copy.whole, ops)
+			if !copy.whole && row.unread != "" {
+				if work, held := readBlockWork(t, f.service); held {
+					if work.Read[row.unread] != 0 {
+						t.Errorf("the edited copy read its untouched holder %s: %+v", row.unread, work.Read)
+					}
+				}
 			}
-		})
+		}
 		if row.after != nil {
-			f.indexing(t, copy.whole, func() { row.after(t, f, copy.artifactID) })
+			row.after(t, f, copy.artifactID)
+		}
+		if !copy.whole {
+			written = editIndexRead(t, f.database, byTheWrite)
 		}
 	}
+	editIndexSnapshotsSame(t, written, editIndexRead(t, f.database, byTheWholePass))
 	editIndexSame(t, f.database, byTheWrite, byTheWholePass)
 }
 
@@ -287,30 +323,157 @@ func (f *editIndexFixture) document(t *testing.T, markdown string) string {
 	`, artifactID, stored); err != nil {
 		t.Fatalf("write version 1 of the row's document: %v", err)
 	}
-	f.indexing(t, true, func() {})
+	// Allocation fixtures share this seed's document-only maintenance schedule.
+	f.reconcileIndexes(t, false)
 	return artifactID
 }
 
-// indexing runs write and, for the copy the whole pass indexes, has the write defer its blocks to
-// the block-index reconciliation and then runs that reconciliation, which indexes the document's
-// latest version from a whole render of it (block_index.go's indexOwedDocument, which calls
-// indexRenderedVersion). For the other copy it runs write as it stands, so that copy's rows are
-// the ones its own writes wrote.
-func (f *editIndexFixture) indexing(t *testing.T, whole bool, write func()) {
+func (f *editIndexFixture) indexing(t *testing.T, artifactID string, whole bool, ops []model.EditOp) {
 	t.Helper()
-	if !whole {
-		write()
+	before, _ := editIndexLatestVersion(t, f, artifactID)
+	wrote := false
+	bound := f.service.blockIndexBound
+	defer func() { f.service.blockIndexBound = bound }()
+	if err := joinedWrite(f.service, func(ctx context.Context) error {
+		outcome, err := f.service.ApplyOps(ctx, artifactID, ops, editCostActor, nil)
+		if err != nil || !outcome.Changed {
+			return err
+		}
+		if whole {
+			tx, _ := txFromContext(ctx)
+			if err := oweDocumentIndex(ctx, tx, artifactID, refs.BlockIndexMarkingRule); err != nil {
+				return err
+			}
+			f.service.blockIndexBound = 0
+		}
+		version, err := f.service.SnapshotVersion(ctx, artifactID, editCostActor)
+		if err != nil {
+			return err
+		}
+		wrote = version.Wrote
+		return f.publishIndexVersion(ctx, artifactID, editCostActor, version)
+	}); err != nil {
+		t.Fatalf("the edit of %s: %v", artifactID, err)
+	}
+	after, _ := editIndexLatestVersion(t, f, artifactID)
+	want := before
+	if wrote {
+		want++
+	}
+	if after != want {
+		t.Fatalf("the edit of %s left version %d, want %d", artifactID, after, want)
+	}
+	if !whole || !wrote {
 		return
 	}
-	bound := f.service.blockIndexBound
-	f.service.blockIndexBound = 0
-	write()
-	f.service.blockIndexBound = bound
-	for range 4 {
-		tick := reconcileBlockIndex(t, f.service, "")
-		if tick.Documents == 0 {
-			break
+	state := f.indexState(t, artifactID, after)
+	switch any(f.service.indexRenderedVersion).(type) {
+	case func(context.Context, pgx.Tx, string, int, time.Time, string, []pmdoc.BlockOffset, *pmdoc.Node, *askBlockSources, *int64) (model.ReferenceChanges, graphstore.Uncaused, error):
+		if !state.owed || state.indexed {
+			t.Fatalf("the reference write of %s version %d indexed inline: owed %t, indexed %t", artifactID, after, state.owed, state.indexed)
 		}
+	case func(context.Context, pgx.Tx, string, int, time.Time, string, []model.ArtifactBlock, *pmdoc.Node, *askBlockSources, *int64) (model.ReferenceChanges, graphstore.Uncaused, error):
+		// This comparison build's inline index is already whole and cannot defer a snapshot.
+		f.requireIndexed(t, artifactID, after)
+		return
+	default:
+		t.Fatalf("the tree's indexRenderedVersion is a %T, which the reference does not know", f.service.indexRenderedVersion)
+	}
+	if !f.indexState(t, artifactID, after).owed {
+		t.Fatalf("the reference copy of %s version %d owes no index before reconciliation", artifactID, after)
+	}
+	if documents := f.reconcileIndexes(t, true); documents == 0 {
+		t.Fatalf("the reference copy of %s version %d reconciled no document", artifactID, after)
+	}
+	f.requireIndexed(t, artifactID, after)
+}
+
+func (f *editIndexFixture) settling(t *testing.T, artifactID string, whole bool, settle func()) {
+	t.Helper()
+	if !whole {
+		settle()
+		return
+	}
+	before, _ := editIndexLatestVersion(t, f, artifactID)
+	bound := f.service.blockIndexBound
+	func() {
+		f.service.blockIndexBound = 0
+		defer func() { f.service.blockIndexBound = bound }()
+		settle()
+	}()
+	after, _ := editIndexLatestVersion(t, f, artifactID)
+	if after < before || after > before+1 {
+		t.Fatalf("the settlement of %s left version %d after %d", artifactID, after, before)
+	}
+	if after != before && !f.indexState(t, artifactID, after).owed {
+		t.Fatalf("the reference settlement of %s version %d left no index owed", artifactID, after)
+	}
+	documents := f.reconcileIndexes(t, true)
+	if after != before && documents == 0 {
+		t.Fatalf("the reference settlement of %s version %d reconciled no document", artifactID, after)
+	}
+	f.requireIndexed(t, artifactID, after)
+}
+
+func (f *editIndexFixture) reconcileIndexes(t *testing.T, drainTexts bool) int {
+	t.Helper()
+	documents := 0
+	var tick BlockIndexTick
+	for range 4 {
+		tick = reconcileBlockIndex(t, f.service, "")
+		documents += tick.Documents
+		if tick.Documents == 0 && (!drainTexts || tick.Texts == 0 && tick.OwedDocuments == 0 && tick.OwedTexts == 0) {
+			return documents
+		}
+	}
+	if tick.OwedDocuments != 0 || drainTexts && tick.OwedTexts != 0 {
+		t.Fatalf("the block index still owes work after four ticks: %+v", tick)
+	}
+	return documents
+}
+
+func (f *editIndexFixture) publishIndexVersion(ctx context.Context, artifactID string, actor model.Actor, version VersionResult) error {
+	if !version.Wrote {
+		return nil
+	}
+	issue := "CORE-1"
+	return ledgerFrom(ctx).Queue(func(b *store.WriteBatch) error {
+		if err := f.service.events.QueueAppend(b, model.Event{
+			IssueKey: &issue, Type: "artifact.version", Actor: actor,
+			Payload: ArtifactVersionEventPayload(artifactID, "index.md", version.Version, nil, version.Changes),
+		}, func(model.Event) {}); err != nil {
+			return err
+		}
+		refs.QueueStamp(b, "artifact", artifactID)
+		graphstore.QueueCaused(b, version.Blocks, graphstore.LatestEvent)
+		return nil
+	})
+}
+
+type editIndexState struct {
+	version *int
+	owed    bool
+	indexed bool
+}
+
+func (f *editIndexFixture) indexState(t *testing.T, artifactID string, version int) editIndexState {
+	t.Helper()
+	var state editIndexState
+	if err := f.database.Pool.QueryRow(context.Background(), `
+		select b.version, b.version is null or b.store_owed_at is not null,
+		       exists (select 1 from document_indexed_versions v where v.artifact_id = b.artifact_id and v.version = $2)
+		from document_block_versions b where b.artifact_id = $1
+	`, artifactID, version).Scan(&state.version, &state.owed, &state.indexed); err != nil {
+		t.Fatalf("read the index state of %s version %d: %v", artifactID, version, err)
+	}
+	return state
+}
+
+func (f *editIndexFixture) requireIndexed(t *testing.T, artifactID string, version int) {
+	t.Helper()
+	state := f.indexState(t, artifactID, version)
+	if state.version == nil || *state.version != version || state.owed || !state.indexed {
+		t.Fatalf("the index of %s version %d stands at %v, owed %t, indexed %t", artifactID, version, state.version, state.owed, state.indexed)
 	}
 }
 
@@ -574,10 +737,13 @@ func editIndexRows() []editIndexRow {
 			markdown: "Alpha paragraph holds the words the edit rewrites.\n\n" +
 				":::::callout{#holder kind=\"note\" title=\"\"}\n" +
 				"::::decision{#d1 uncertainty=\"low\" uncertainty_reason=\"The check passed.\" replaced=\"true\"}\nShip on Friday.\n\n" +
-				":::reading{#r1}\nFriday morning.\n:::\n::::\n\n" +
-				"::::ask{#q1 urgency=\"low\" state=\"answered\"}\nWhich day?\n\n- Friday\n- Monday\n\n" +
-				":::reading{#r2}\nUse Friday.\n:::\n::::\n:::::\n",
-			ops: editIndexReplace("Alpha paragraph holds", "Alpha paragraph now holds"),
+				":::reading{#r1}\nFriday morning.\n:::\n\n" +
+				":::reading{#r2}\nUse Friday.\n:::\n::::\n\n" +
+				"::::ask{#q1 urgency=\"low\"}\nWhich day?\n\n- Friday\n- Monday\n::::\n:::::\n",
+			before: editIndexTieNestedDecision,
+			ops:    editIndexReplace("Alpha paragraph holds", "Alpha paragraph now holds"),
+			after:  editIndexRequireNestedFacts,
+			unread: "holder",
 		},
 		{
 			// A changed list item inside a top-level block, beside an untouched paragraph.
@@ -744,8 +910,11 @@ func editIndexRows() []editIndexRow {
 					return tree
 				})
 				if err := joinedWrite(f.service, func(ctx context.Context) error {
-					_, err := f.service.SnapshotVersion(ctx, artifactID, editCostBrowser)
-					return err
+					version, err := f.service.SnapshotVersion(ctx, artifactID, editCostBrowser)
+					if err != nil {
+						return err
+					}
+					return f.publishIndexVersion(ctx, artifactID, editCostBrowser, version)
 				}); err != nil {
 					t.Fatalf("write the other process's version of %s: %v", artifactID, err)
 				}
@@ -811,6 +980,141 @@ func editIndexRows() []editIndexRow {
 		},
 	}
 	return append(rows, editIndexMoreRows()...)
+}
+
+func (f *editIndexFixture) snapshotIndexVersion(ctx context.Context, artifactID string, actor model.Actor) (VersionResult, error) {
+	bound := f.service.blockIndexBound
+	defer func() { f.service.blockIndexBound = bound }()
+	if f.wholeSnapshots {
+		// A latest-only reconciliation would erase the first version's index history.
+		live := joinedLiveWrite(ctx, artifactID)
+		tree := live.tree
+		live.tree = nil
+		defer func() { live.tree = tree }()
+		f.service.blockIndexBound = len(live.offsets)
+		tx, _ := txFromContext(ctx)
+		if err := oweDocumentIndex(ctx, tx, artifactID, refs.BlockIndexMarkingRule); err != nil {
+			return VersionResult{}, err
+		}
+	}
+	result, err := f.service.SnapshotVersion(ctx, artifactID, actor)
+	if err != nil {
+		return VersionResult{}, err
+	}
+	if !result.Wrote {
+		return VersionResult{}, errors.New("the custom transaction's changed operation wrote no version")
+	}
+	f.snapshots++
+	if err := f.publishIndexVersion(ctx, artifactID, actor, result); err != nil {
+		return VersionResult{}, err
+	}
+	return result, nil
+}
+
+func editIndexNestedSourceAsk(t *testing.T, f *editIndexFixture) string {
+	t.Helper()
+	var id string
+	err := f.database.Pool.QueryRow(context.Background(), `
+		select id::text from asks where block_id = 'q-index-source'
+	`).Scan(&id)
+	if err == nil {
+		return id
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("read the nested decision's source ask: %v", err)
+	}
+	source := f.document(t, ":::callout{#q-index-source kind=\"note\" title=\"\"}\nWhich release day is the source?\n\n- Friday\n- Monday\n:::\n")
+	f.indexing(t, source, false, []model.EditOp{{Op: "retype", Block: "q-index-source", Type: "ask"}})
+	settleCurrentGeneration(t, f.service, source)
+	return blockAskOn(t, f.service, source, "q-index-source").ID
+}
+
+func editIndexTieNestedDecision(t *testing.T, f *editIndexFixture, artifactID string) {
+	t.Helper()
+	source := editIndexNestedSourceAsk(t, f)
+	editIndexBrowserEdit(t, f, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+		blockByID(tree, "d1").Attrs.Block[refs.TupleFromAsk] = "dispatch://CORE-1/ask/" + source
+		return tree
+	})
+	bound := f.service.blockIndexBound
+	f.service.blockIndexBound = 0
+	defer func() { f.service.blockIndexBound = bound }()
+	if err := joinedWrite(f.service, func(ctx context.Context) error {
+		tx, _ := txFromContext(ctx)
+		if err := oweDocumentIndex(ctx, tx, artifactID, refs.BlockIndexMarkingRule); err != nil {
+			return err
+		}
+		version, err := f.service.SnapshotVersion(ctx, artifactID, editCostBrowser)
+		if err != nil {
+			return err
+		}
+		if !version.Wrote {
+			return errors.New("the nested decision's source tie wrote no version")
+		}
+		return f.publishIndexVersion(ctx, artifactID, editCostBrowser, version)
+	}); err != nil {
+		t.Fatalf("version the nested decision's source tie: %v", err)
+	}
+	f.reconcileIndexes(t, true)
+	editIndexRequireNestedFacts(t, f, artifactID)
+}
+
+func editIndexRequireNestedFacts(t *testing.T, f *editIndexFixture, artifactID string) {
+	t.Helper()
+	ctx := context.Background()
+	var source string
+	if err := f.database.Pool.QueryRow(ctx, `select id::text from asks where block_id = 'q-index-source'`).Scan(&source); err != nil {
+		t.Fatalf("read the nested decision's source ask: %v", err)
+	}
+	var refKey string
+	if err := f.database.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1`, artifactID).Scan(&refKey); err != nil {
+		t.Fatal(err)
+	}
+	var ties []string
+	for _, row := range pointerRowsOf(t, f.database, artifactID) {
+		if row.Kind == refs.TupleFromAsk {
+			ties = append(ties, row.BlockID+" "+row.ToKind+" "+row.ToID)
+		}
+	}
+	if want := []string{"d1 ask " + source}; !slices.Equal(ties, want) {
+		t.Errorf("the nested decision's retained from_ask rows = %v, want %v", ties, want)
+	}
+	current, err := graphstore.CurrentOut(ctx, f.database.Pool, refs.BlockNodeKind, refKey+"#d1", []string{refs.TupleFromAsk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(current) != 1 || !current[0].Asserted || current[0].ToKind != graphstore.KindAsk || current[0].ToID != source {
+		t.Errorf("the nested decision's retained from_ask tuples = %+v, want its source ask %s", current, source)
+	}
+	for _, value := range []struct{ kind, want string }{
+		{refs.ValueUncertainty, "low"},
+		{refs.ValueUncertaintyReason, "The check passed."},
+		{refs.ValueReplaced, "true"},
+	} {
+		got, held, err := graphstore.CurrentValue(ctx, f.database.Pool, refs.BlockNodeKind, refKey+"#d1", value.kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !held || got != value.want {
+			t.Errorf("the nested decision's %s = %q, held %t, want %q", value.kind, got, held, value.want)
+		}
+	}
+	for _, typed := range []struct{ id, tag string }{{"d1", "decision"}, {"r1", "reading"}, {"r2", "reading"}} {
+		node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, f.database.Pool, refs.BlockNodeKind, refKey+"#"+typed.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !held || node.State != graphstore.StateLive || node.Supertag != typed.tag {
+			t.Errorf("the nested %s node = %+v, held %t, want live %s", typed.id, node, held, typed.tag)
+		}
+	}
+	var asks int
+	if err := f.database.Pool.QueryRow(ctx, `select count(*) from asks where block_artifact_id = $1 and block_id = 'q1'`, artifactID).Scan(&asks); err != nil {
+		t.Fatal(err)
+	}
+	if asks != 0 {
+		t.Errorf("the untouched nested q1 has %d ask rows before settlement, want none", asks)
+	}
 }
 
 func editIndexRequireUntouchedPointers(t *testing.T, f *editIndexFixture, artifactID string) {
@@ -976,10 +1280,10 @@ func testOwedIndexEdit(t *testing.T, deferred bool) {
 			t.Fatal("the edit of the whole index's document left its index owed, so the reconciliation, and not that edit, would index it")
 		}
 	}
-	for range 4 {
-		if tick := reconcileBlockIndex(t, f.service, ""); tick.Documents == 0 {
-			break
-		}
+	f.reconcileIndexes(t, true)
+	for _, artifactID := range []string{edited, whole} {
+		version, _ := editIndexLatestVersion(t, f, artifactID)
+		f.requireIndexed(t, artifactID, version)
 	}
 	if deferred {
 		editIndexSnapshotsSame(t, editIndexRead(t, f.database, edited), paid)
@@ -1061,29 +1365,14 @@ func TestASettledVersionPastTheBoundStatesOnlyItsRemovedDecisionAndReadingGone(t
 	}
 }
 
-// editIndexOwedIndexEdit is the owed-index row's own writes: the document left owing its block
-// index to a pass after the commit, the agent edit after that, and the pass that owes the
-// index, which indexes the document's latest version - the edited one - whole.
-//
-// What leaves it owed is this build's own mark on the document_block_versions row
-// (oweDocumentIndex), which is the state a version past the write's bound leaves (docs.Deps'
-// DeferBlockIndexBlocks, IndexDocumentReferences), and a re-index and the backfill leave too.
-// The row makes the state rather than the size: the bound is that route's alone, and
-// writeVersionTx indexes an edit's version at any block count, so no edit of a document of a
-// few blocks reaches the bound however low a test sets it.
-//
-// When available, readBlockWork also verifies why the edit deferred its blocks. Stored-row
-// parity remains the assertion shared by every comparison checkout.
 func editIndexOwedIndexEdit(t *testing.T, f *editIndexFixture, artifactID string) {
 	t.Helper()
 	if err := oweDocumentIndex(context.Background(), f.database.Pool, artifactID, refs.BlockIndexMarkingRule); err != nil {
 		t.Fatalf("leave the index of %s owed: %v", artifactID, err)
 	}
-	if _, err := editCostApply(f.service, artifactID, []model.EditOp{
+	f.indexing(t, artifactID, false, []model.EditOp{
 		{Op: "replace", Find: "Bravo paragraph cites", With: "Bravo paragraph now cites"},
-	}, nil); err != nil {
-		t.Fatalf("the edit of %s: %v", artifactID, err)
-	}
+	})
 	if work, held := readBlockWork(t, f.service); held {
 		owed := false
 		for _, whole := range work.Whole {
@@ -1095,23 +1384,11 @@ func editIndexOwedIndexEdit(t *testing.T, f *editIndexFixture, artifactID string
 			t.Errorf("the edit of %s counted the whole work %+v, want a row with the cause %q", artifactID, work.Whole, "owed index")
 		}
 	}
-	for range 4 {
-		if tick := reconcileBlockIndex(t, f.service, ""); tick.Documents == 0 {
-			break
-		}
-	}
+	f.reconcileIndexes(t, true)
+	version, _ := editIndexLatestVersion(t, f, artifactID)
+	f.requireIndexed(t, artifactID, version)
 }
 
-// editIndexOwedWithinBoundEdit is the within-the-bound owed-index row's own writes: the document
-// left owing its block index, the agent edit after it, and the pass that owes the index, which
-// has nothing left to do for the copy whose own request indexed its version.
-//
-// Where the write's bound admits the document, that request indexes the version whole
-// (indexDocument), and this reads the version back from document_indexed_versions to say so. The
-// copy the fixture gives a bound of zero (editIndexFixture.indexing, the whole pass's copy)
-// hands its blocks on instead, and the pass that owes the index indexes the same version whole,
-// which is why the two copies hold one index. When available the recorder also checks that
-// each path counted the cause associated with the document's state.
 func editIndexOwedWithinBoundEdit(t *testing.T, f *editIndexFixture, artifactID string) {
 	t.Helper()
 	ctx := context.Background()
@@ -1119,11 +1396,9 @@ func editIndexOwedWithinBoundEdit(t *testing.T, f *editIndexFixture, artifactID 
 		t.Fatalf("leave the index of %s owed: %v", artifactID, err)
 	}
 	bound := f.service.blockIndexBound
-	if _, err := editCostApply(f.service, artifactID, []model.EditOp{
+	f.indexing(t, artifactID, false, []model.EditOp{
 		{Op: "replace", Find: "Bravo paragraph cites", With: "Bravo paragraph now cites"},
-	}, nil); err != nil {
-		t.Fatalf("the edit of %s: %v", artifactID, err)
-	}
+	})
 	if work, held := readBlockWork(t, f.service); held {
 		owed := false
 		for _, whole := range work.Whole {
@@ -1148,11 +1423,9 @@ func editIndexOwedWithinBoundEdit(t *testing.T, f *editIndexFixture, artifactID 
 				artifactID, version, bound)
 		}
 	}
-	for range 4 {
-		if tick := reconcileBlockIndex(t, f.service, ""); tick.Documents == 0 {
-			break
-		}
-	}
+	f.reconcileIndexes(t, true)
+	version, _ := editIndexLatestVersion(t, f, artifactID)
+	f.requireIndexed(t, artifactID, version)
 }
 
 // editIndexLatestVersion is the document's latest version and the time it was written at. It

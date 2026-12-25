@@ -562,7 +562,9 @@ func editCostGuardedRows() []editCostGuardedRow {
 	}
 	for index := range rows {
 		rows[index].splices = rows[index].splices || splicing[rows[index].name]
-		if rows[index].name == "a code block whose language opens a longer fence" {
+		switch rows[index].name {
+		case "a code block whose language opens a longer fence",
+			"a paragraph whose only content is one complete tag":
 			rows[index].cause = "verbatim text"
 		}
 	}

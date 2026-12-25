@@ -57,6 +57,9 @@ func ReadBlockIndexOver(ctx context.Context, q store.Queryer, artifactID string,
 		index.blocks = map[string]storedBlock{}
 	}
 	maps.Copy(index.blocks, queued.blocks)
+	for id := range queued.blocks {
+		delete(index.respellable, id)
+	}
 	if len(queued.respellable) > 0 {
 		if index.respellable == nil {
 			index.respellable = map[string]int{}
@@ -161,11 +164,8 @@ func (i BlockIndex) holdsRows() bool {
 
 // deriveBlocks streams the stored rows of the document, compares each of the version's blocks
 // with the row the index holds for it and records on the index the ids the pass must read, the
-// ids it must place and the ids the version no longer holds. The stream reads each
-// row's id, state and parent without decoding it. While an owed or stale stand
-// remains, it also compares every projected parent against the graph and retains
-// mismatches for the parent planner. Other passes join nothing to the block rows.
-// Rows whose text or node differs are read whole afterwards (storedBlocksOf).
+// ids it must place and the ids the version no longer holds. Graph-only parent writes do not
+// change the index stand, so even a current stand cannot prove its projected parents.
 //
 // The buffer it takes is the passes' shared one (blockPositions): the permutation of the
 // version's blocks by id, which the plan after it reads for the ids more than one block holds
@@ -185,12 +185,8 @@ func (i *BlockIndex) deriveBlocks(ctx context.Context, q store.Queryer, artifact
 	// The blocks of the version a stored row named, a bit a block: what is left are the blocks
 	// the index holds no row for, which the version writes afresh.
 	matched := make([]uint64, (len(blocks)+63)/64)
-	query := derivedBlocksQuery
-	if i.stand.owed || i.stand.stale() {
-		query = derivedBlocksWithParentsQuery
-		i.derived.parentsCompared = true
-	}
-	rows, err := q.Query(ctx, query, artifactID)
+	i.derived.parentsCompared = true
+	rows, err := q.Query(ctx, derivedBlocksWithParentsQuery, artifactID)
 	if err != nil {
 		return fmt.Errorf("stream the blocks of %s: %w", artifactID, err)
 	}
@@ -202,10 +198,7 @@ func (i *BlockIndex) deriveBlocks(ctx context.Context, q store.Queryer, artifact
 		position, held := blockPositionOf(nodes, order, id)
 		if held {
 			matched[position/64] |= 1 << (position % 64)
-			if !holdsBlockID(nodes, holders[position], parent) ||
-				i.derived.parentsCompared && string(raw[3]) != "1" {
-				// A projected move or an unproved graph parent needs the full
-				// parent comparison, even when the block's text did not change.
+			if !holdsBlockID(nodes, holders[position], parent) || string(raw[3]) != "1" {
 				i.derived.places(blocks[position].ID)
 			}
 		}
@@ -411,16 +404,6 @@ const derivedBlockColumns = `
 	       b.text_sha256 || case when b.node_kind is not null and b.node_address is not null then '1' else '0' end,
 	       b.parent_block_id`
 
-const derivedBlocksQuery = derivedBlockColumns + `
-	from document_blocks b
-	where b.artifact_id = $1
-`
-
-// derivedBlocksWithParentsQuery verifies every stored projection against the
-// graph during a drain or stale-index pass. The extra byte costs no per-row
-// decoding or retained record. A missing parent or an extra asserted parent
-// selects the block for planBlockParents, which uses the version's own parent,
-// including an answered reading's ask rather than its projected block.
 var derivedBlocksWithParentsQuery = derivedBlockColumns + `,
 	       (select case when coalesce(bool_or(current.wanted), false)
 	                              and count(*) filter (where not current.wanted) = 0

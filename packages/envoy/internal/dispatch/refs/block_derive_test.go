@@ -162,6 +162,81 @@ func TestADerivedIndexTakesAQueuedWholeIndex(t *testing.T) {
 	}
 	writeDerivedPlans(t, tx, []BlockIndexing{whole, later}, []versionRecord{second, third})
 	d.requireParentsProjected(t, "after a queued whole index")
+
+	{
+		first := deriveDocument(part{"kept", "paragraph", "Before."}, part{"untouched", "paragraph", "Untouched."})
+		next := deriveDocument(part{"kept", "paragraph", "After."}, part{"untouched", "paragraph", "Untouched."})
+		d := deriveFixture(t, first)
+		var stamp *int
+		if err := d.database.Pool.QueryRow(ctx, `
+			select renderer_version from artifact_versions where artifact_id = $1 and number = 1
+		`, d.artifact).Scan(&stamp); err != nil || stamp != nil {
+			t.Fatalf("the legacy seed's renderer stamp = %v, %v; want none", stamp, err)
+		}
+		second := d.writeVersion(t, 2, next.markdown, model.Actor{Kind: "user", ID: "alice"})
+		third := d.writeVersion(t, 3, first.markdown, model.Actor{Kind: "user", ID: "alice"})
+		tx, err := d.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		index, err := ReadBlockIndex(ctx, tx, d.artifact)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if index.respellable["kept"] != 1 || index.respellable["untouched"] != 1 {
+			t.Fatalf("the legacy seed's respellable versions = %v, want both at version 1", index.respellable)
+		}
+		changed := derivePlan(t, d, tx, index, 2, next, second)
+		if err := changed.KeepRespelled(ctx, tx); err != nil {
+			t.Fatal(err)
+		}
+		overlaid, err := ReadBlockIndexOver(ctx, tx, d.artifact, changed.Held())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, held := overlaid.respellable["kept"]; held {
+			t.Error("the queued changed block retained the seed's respelling eligibility")
+		}
+		if overlaid.respellable["untouched"] != 1 {
+			t.Errorf("the untouched block's respellable version = %d, want 1", overlaid.respellable["untouched"])
+		}
+		reversed := deriveComparedPlan(t, d, tx, 3, first, third, changed.Held())
+		whole := derivePlan(t, d, tx, overlaid, 3, first, third)
+		if err := reversed.KeepRespelled(ctx, tx); err != nil {
+			t.Fatal(err)
+		}
+		if err := whole.KeepRespelled(ctx, tx); err != nil {
+			t.Fatal(err)
+		}
+		for _, plan := range []BlockIndexing{reversed, whole} {
+			if !slices.Equal(plan.ids, []string{"kept"}) || !slices.Equal(plan.textVersions, []int32{3}) {
+				t.Errorf("the reversing plan writes %v at versions %v, want kept at version 3", plan.ids, plan.textVersions)
+			}
+			if len(plan.texts) != 1 || plan.texts[0] == nil || *plan.texts[0] != "Before." {
+				t.Errorf("the reversing plan's texts = %v, want Before.", plan.texts)
+			}
+		}
+		writeDerivedPlans(t, tx, []BlockIndexing{changed, whole}, []versionRecord{second, third})
+		if version := d.changes(t)["kept"].version; version != 3 {
+			t.Errorf("the reversing edit's changed version = %d, want 3", version)
+		}
+		rows, err := d.database.Pool.Query(ctx, `
+			select version::text || ' ' || text from document_block_texts
+			where artifact_id = $1 and block_id = 'kept' order by version
+		`, d.artifact)
+		if err != nil {
+			t.Fatal(err)
+		}
+		history, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []string{"1 Before.", "2 After.", "3 Before."}; !slices.Equal(history, want) {
+			t.Errorf("the reversing edit's text history = %q, want %q", history, want)
+		}
+		d.requireParentsProjected(t, "after reversing a queued whole index")
+	}
 }
 
 func TestADerivedIndexAnswersHasNodeForUntouchedBlocks(t *testing.T) {
@@ -193,7 +268,7 @@ type deriveScanCounter struct {
 }
 
 func (q *deriveScanCounter) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	if sql == derivedBlocksQuery {
+	if sql == derivedBlocksWithParentsQuery {
 		q.scans++
 	}
 	return q.Queryer.Query(ctx, sql, args...)

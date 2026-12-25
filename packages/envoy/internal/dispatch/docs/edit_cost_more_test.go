@@ -565,7 +565,7 @@ func editIndexMoreRows() []editIndexRow {
 						if !outcome.Changed {
 							continue
 						}
-						if _, err := f.service.SnapshotVersion(ctx, artifactID, editCostActor); err != nil {
+						if _, err := f.snapshotIndexVersion(ctx, artifactID, editCostActor); err != nil {
 							return err
 						}
 					}
@@ -594,7 +594,7 @@ func editIndexMoreRows() []editIndexRow {
 						if !outcome.Changed {
 							continue
 						}
-						if _, err := f.service.SnapshotVersion(ctx, artifactID, editCostActor); err != nil {
+						if _, err := f.snapshotIndexVersion(ctx, artifactID, editCostActor); err != nil {
 							return err
 						}
 					}
