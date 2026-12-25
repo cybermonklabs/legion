@@ -1,23 +1,33 @@
 package main
 
 import (
-	"strings"
+	"context"
+	"errors"
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestDispatchBootMovesTheChangesACrashLeftPendingBeforeItServes: two change rows a Legion facts
-// write and a Legion filings write recorded in the change log's outbox, their process killed
-// between its commit and its drain while no other process was alive, are moved into
-// delivery_changes by the next server's boot before it serves: the boot logs that it moved both
-// before it logs that it listens, and the log holds each stamped at the drain's own time
-// (migration 20261127133240), nothing left pending. Its drain's notification wakes every hub
-// (TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains holds a hub to the wake).
 func TestDispatchBootMovesTheChangesACrashLeftPendingBeforeItServes(t *testing.T) {
 	t.Parallel()
+	for _, mode := range []string{"off", "on"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			checkChangeOutboxBootDrain(t, mode)
+		})
+	}
+}
+
+func checkChangeOutboxBootDrain(t *testing.T, mode string) {
+	t.Helper()
 	database := storetest.Open(t)
+	env := stepEnvironment(t, database)
+	env["DISPATCH_MIGRATE_STEP"] = mode
+	if mode == "on" {
+		releaseResult(t, env, 0, "", "migrate")
+	}
 	ctx := t.Context()
 	recorded := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
 	if _, err := database.Pool.Exec(ctx, `
@@ -31,16 +41,44 @@ func TestDispatchBootMovesTheChangesACrashLeftPendingBeforeItServes(t *testing.T
 	if err := database.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&beforeBoot); err != nil {
 		t.Fatal(err)
 	}
-	started := time.Now()
-	process := startDispatchProcess(t, database.Pool.Config().ConnString())
-	process.waitHealthy(t)
-	served := time.Since(started)
-	output := process.Output.String()
-	drained := strings.Index(output, `msg="dispatch: moved the delivery changes left pending into the change log" moved=2`)
-	listening := strings.Index(output, process.listeningLine())
-	if drained < 0 || listening < 0 || drained > listening {
-		t.Errorf("the boot's output holds its drain of both pending changes at %d and its listening line at %d, want the drain first:\n%s", drained, listening, output)
+	lock, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer func() { _ = lock.Rollback(context.Background()) }()
+	if _, err := lock.Exec(ctx, `select pg_advisory_xact_lock(6900, 0)`); err != nil {
+		t.Fatalf("hold the delivery change log: %v", err)
+	}
+	process := stepProcess(t, database, env)
+	storetest.WaitForLockWaiters(t, lock, 1)
+	const applicationPath = "/api/v1/projects"
+	if mode == "on" {
+		answer := process.send(t, http.MethodGet, applicationPath, "", asUser(dispatchTestLogin))
+		if answer.status != http.StatusServiceUnavailable || answer.code() != "NOT_READY" {
+			t.Fatalf("application response while the drain is held = %s, want NOT_READY", answer)
+		}
+	} else {
+		probe, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(probe, http.MethodGet, process.url(applicationPath), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header = asUser(dispatchTestLogin)
+		response, err := dispatchTestClient.Do(req)
+		if err == nil {
+			response.Body.Close()
+			t.Fatalf("application replied %s while the drain is held; want no HTTP response", response.Status)
+		}
+		if !errors.Is(err, context.DeadlineExceeded) || probe.Err() != context.DeadlineExceeded {
+			t.Fatalf("request while the drain is held: %v; want it to wait on the inherited socket until the probe ends", err)
+		}
+	}
+	if err := lock.Commit(ctx); err != nil {
+		t.Fatalf("release the change-log lock: %v", err)
+	}
+	waitReadyz(t, process)
+	process.call(t, http.MethodGet, applicationPath, "", http.StatusOK)
 	var moved int
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*) from delivery_changes
@@ -58,5 +96,4 @@ func TestDispatchBootMovesTheChangesACrashLeftPendingBeforeItServes(t *testing.T
 	if left != 0 {
 		t.Errorf("%d of the crash's changes are still pending after the boot", left)
 	}
-	t.Logf("the boot moved both pending changes before it served; it served %s after it started", served.Round(time.Millisecond))
 }

@@ -1,0 +1,5 @@
+kind: Fixed
+body: Instruct Legion subagents to read continuous integration checks once and let their callers wait on Envoy events.
+time: 2026-12-21T16:22:25Z
+custom:
+  Issue: INFRA-3663

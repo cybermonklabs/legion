@@ -1,48 +1,34 @@
-import { expect, type Frame, type Page, type Request } from "@playwright/test";
+import {
+  type BrowserContext,
+  expect,
+  type Frame,
+  type Page,
+  type Request,
+  test,
+} from "@playwright/test";
 
-/** What one page sends: its GETs under `/api/` since the last `reset`, every read of one issue's
- *  detail since the page opened, and whether any request is still in flight. The event feed rides
- *  the page's live socket (`/ws/live`). Playwright can report the socket's upgrade as a request
- *  that stays in flight for as long as the socket is open, so a request whose path starts with
- *  `/ws/` is left out of the requests in flight (`isLiveSocket`), and no count here holds it. */
+import type { QueryActivity } from "../web/src/api/query-activity";
+
 export interface Traffic {
-  /** Path and query of each GET under `/api/` since the last `reset`. */
   readonly gets: string[];
-  /** How many times `GET /api/v1/issues/<key>` (the full issue, not its summary) was sent. */
   issueReads(key: string): number;
-  /** Whether no request has been in flight for `ms`, as `watchInFlight` counts one. */
   quietFor(ms: number): boolean;
   reset(): void;
 }
 
-/** Whether a request is the page's live socket: its path starts with `/ws/`. The socket stays open
- *  for the page's whole life and is no read of the page, so no watcher of a page's requests holds
- *  it in flight. In a CI trace the upgrade of a load's `GET /ws/live` (status 101) was reported as
- *  a request that stayed open 29,998.5 ms, though every read had answered within 0.5 s. */
 export function isLiveSocket(url: URL): boolean {
   return url.pathname.startsWith("/ws/");
 }
 
-/** Whether `request` loads a new document into the page's main frame. Such a load ends every
- *  request of the document it replaces, and Playwright reports no end for some of them: three
- *  reads Settings still had open stayed in flight after a load of an issue, so a watch started on
- *  Settings never went quiet. So `refetch-budget.e2e.ts`'s own watcher drops what is in flight
- *  when such a load starts; the two watchers here drop a request of the old document only once
- *  its frame commits the new one (`watchInFlight`). */
 export function loadsDocument(page: Page, request: Request): boolean {
   return request.isNavigationRequest() && request.frame() === page.mainFrame();
 }
 
-/** A URL as a navigation commits it: the fragment is never sent, so a frame's URL is compared with
- *  its navigation request's without one. */
 function withoutFragment(url: string): string {
   const at = url.indexOf("#");
   return at === -1 ? url : url.slice(0, at);
 }
 
-/** The frame that sent `request`, or null where Playwright has none: `request.frame()` throws for
- *  a navigation request whose frame does not exist yet, and for a service worker's request. A
- *  request under no frame stops counting only at its own `requestfinished` or `requestfailed`. */
 function frameOf(request: Request): Frame | null {
   try {
     return request.frame();
@@ -51,42 +37,25 @@ function frameOf(request: Request): Frame | null {
   }
 }
 
-/**
- * Whether nothing has been in flight on `page` for `ms`. A request counts from its `request`
- * event until its `requestfinished` or `requestfailed`, or until the frame that sent it commits a
- * new document. A small `PUT` or `DELETE` outlives the document that sent it: `send` in
- * `web/src/api/client.ts` lets a write with no body, or a JSON body under
- * `maxKeepaliveBodyBytes`, finish as the page goes (`keepalive`), and Chromium reports no end to
- * it once that document is gone, since its answer reaches no page. A request of the document a
- * `page.goto` tears down may never end either. So when a frame commits a new document
- * (a `framenavigated` at the URL of the navigation request
- * that frame sent last), what the old document sent and still waits on stops counting, and the
- * navigation's own request and what the new document sends count as before. A navigation inside
- * one document (`history.pushState`, a fragment) sends no navigation request, and a navigation
- * request that ends without a commit (it fails, or is answered 204 or 205) stops being its
- * frame's, so such a change of URL ends no count. The live socket's upgrade (`isLiveSocket`)
- * never counts at all: Playwright can report it as a request in flight for as long as the socket
- * is open.
- */
-function watchInFlight(page: Page): (ms: number) => boolean {
-  /** Each request in flight, by the frame whose next commit of a new document ends its count.
-   *  The navigation's own request is under none: it belongs to the document it loads, so that
-   *  document's commit must not end it. */
+function watchInFlight(page: Page): {
+  count(): number;
+  quietFor(ms: number): boolean;
+  started(): number;
+} {
   const inFlight = new Map<Request, Frame | null>();
-  /** Each frame's newest navigation request, until the frame commits it or it ends without a
-   *  commit. */
   const navigating = new Map<Frame, Request>();
   let lastSettledAt = Date.now();
+  let started = 0;
   const settle = (request: Request) => {
     if (inFlight.delete(request)) lastSettledAt = Date.now();
   };
-  /** Stops `request` being its frame's navigation, where it still is. */
   const noCommit = (request: Request) => {
     const frame = frameOf(request);
     if (frame !== null && navigating.get(frame) === request) navigating.delete(frame);
   };
   page.on("request", (request) => {
     if (isLiveSocket(new URL(request.url()))) return;
+    started += 1;
     const navigation = request.isNavigationRequest();
     const frame = frameOf(request);
     if (navigation && frame !== null) navigating.set(frame, request);
@@ -95,7 +64,6 @@ function watchInFlight(page: Page): (ms: number) => boolean {
   page.on("response", (response) => {
     const request = response.request();
     if (!request.isNavigationRequest()) return;
-    // An answer of 204 or 205 leaves the frame on the document it had: no commit follows it.
     const status = response.status();
     if (status === 204 || status === 205) noCommit(request);
   });
@@ -117,13 +85,17 @@ function watchInFlight(page: Page): (ms: number) => boolean {
       if (sentBy === frame) settle(request);
     }
   });
-  return (ms) => inFlight.size === 0 && Date.now() - lastSettledAt >= ms;
+  return {
+    count: () => inFlight.size,
+    quietFor: (ms) => inFlight.size === 0 && Date.now() - lastSettledAt >= ms,
+    started: () => started,
+  };
 }
 
 export function watchTraffic(page: Page): Traffic {
   const gets: string[] = [];
   const issueReads = new Map<string, number>();
-  const quietFor = watchInFlight(page);
+  const { quietFor } = watchInFlight(page);
   page.on("request", (request) => {
     const url = new URL(request.url());
     if (request.method() !== "GET" || !url.pathname.startsWith("/api/")) return;
@@ -144,54 +116,27 @@ export function watchTraffic(page: Page): Traffic {
   };
 }
 
-/** One request under `/api/`, as `watchApiRequests` counts it. */
 export interface ApiRequest {
   readonly method: string;
-  /** Path and query, as sent. */
   readonly path: string;
-  /** The path with its ids replaced, which is what `byRoute` groups by. */
   readonly route: string;
 }
 
-/** How many requests one route took, for the per-route breakdown. */
 export interface RouteCount {
   readonly count: number;
   readonly route: string;
 }
 
-/** Every request the page sends under `/api/`, whatever its method: the total and the count per
- *  route, which is what a request budget is read against. A caller measures one load by calling
- *  `reset()` at the navigation and reading the counts once the page is quiet (`quietFor`). */
 export interface ApiRequests {
-  /** The count per route, most sent first and then by route, so two runs print one order. */
   byRoute(): readonly RouteCount[];
-  /** Whether nothing has been in flight for `ms` - every request the page makes but the live
-   *  socket's upgrade (`isLiveSocket`), not only the ones counted here, as `watchInFlight` counts
-   *  one. This is how the recorded baseline measures one load
-   *  ("between navigation and network idle
-   *  (nothing in flight for 1500 ms)"), and why a caller polls it rather than Playwright's own
-   *  `networkidle`, which calls a page idle after 500 ms and so stops counting before a read
-   *  that waits on another read's answer has been sent. */
+  inFlight(): number;
   quietFor(ms: number): boolean;
-  /** Every request since the last `reset`, in the order the page sent them. */
   readonly requests: readonly ApiRequest[];
   reset(): void;
-  /** How many requests under `/api/` were sent since the last `reset`. */
+  started(): number;
   total(): number;
 }
 
-/**
- * The route one `/api/` path belongs to: the path with every id replaced by `:id`, and the query
- * dropped, so `GET /api/v1/issues/LAY-3/references?to=…` is the one route
- * `/api/v1/issues/:id/references` whatever its query. A segment is read as an id by its shape,
- * because the path alone says nothing about which collection addresses by id: a route's own words
- * are lowercase letters and hyphens (`references`, `architecture-sources`), the API version is
- * `v<digits>`, and anything else - an issue key (`LAY-3`), a numeric id, a UUID, a session id -
- * is an id, as is a hex token of seven characters or more, which is a commit (no route word is
- * hex throughout). A name made of lowercase words - a document slug, a repository owner - is
- * therefore its own route rather than an id, which is why this is read as a grouping and never as
- * a route table.
- */
 export function apiRoute(pathname: string): string {
   return pathname
     .split("/")
@@ -207,7 +152,7 @@ export function apiRoute(pathname: string): string {
 
 export function watchApiRequests(page: Page): ApiRequests {
   const requests: ApiRequest[] = [];
-  const quietFor = watchInFlight(page);
+  const inFlight = watchInFlight(page);
   page.on("request", (request) => {
     const url = new URL(request.url());
     if (!url.pathname.startsWith("/api/")) return;
@@ -227,33 +172,120 @@ export function watchApiRequests(page: Page): ApiRequests {
         .map(([route, count]) => ({ count, route }))
         .sort((a, b) => b.count - a.count || a.route.localeCompare(b.route));
     },
-    quietFor,
+    inFlight: inFlight.count,
+    quietFor: inFlight.quietFor,
     requests,
     reset: () => {
       requests.length = 0;
     },
+    started: inFlight.started,
     total: () => requests.length,
   };
 }
 
-/** How long nothing may be in flight before a load is counted finished. It is the recorded
- *  baseline's own window ("between
- *  navigation and network idle (nothing in flight for 1500 ms)"). */
+const clocked = new WeakSet<BrowserContext>();
+
+const LOAD_ON_CLOCK = "__dispatchLoadOnPageClock";
+
+export async function watchLoad(page: Page): Promise<ApiRequests> {
+  const context = page.context();
+  if (!clocked.has(context)) {
+    clocked.add(context);
+    await context.clock.install();
+    await context.addInitScript((property) => {
+      Reflect.set(window, property, true);
+    }, LOAD_ON_CLOCK);
+  }
+  return watchApiRequests(page);
+}
+
 export const LOAD_QUIET_MS = 1_500;
 
-/** Fails unless the page has gone quiet, which is the moment a load's cost is read at. Measured
- *  on this pod, the same unchanged page counted 39, 35 and 38 requests when the count was taken
- *  at Playwright's `networkidle` instead: that window closes after 500 ms of quiet, which is
- *  less than a read waiting on another read's answer takes under load, so what it yields is
- *  whatever had arrived by then rather than what the load costs. */
-export async function expectLoadSettled(traffic: ApiRequests): Promise<void> {
+interface LoadActivity extends QueryActivity {
+  inFlight: number;
+}
+
+const SETTLED: LoadActivity = { fetching: 0, inFlight: 0, mutating: 0, owed: 0, scheduled: 0 };
+
+export function activityAfterFrames(page: Page): Promise<QueryActivity | null> {
+  return page.evaluate(() => {
+    const read = Promise.withResolvers<QueryActivity | null>();
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => read.resolve(window.__dispatchQueryActivity?.() ?? null))
+    );
+    return read.promise;
+  });
+}
+
+export async function expectQueriesSettled(
+  page: Page,
+  traffic: ApiRequests,
+  loaded: () => Promise<unknown>
+): Promise<void> {
+  await loaded();
+  if ((await activityAfterFrames(page)) === null) {
+    await quietWindow(traffic);
+    return;
+  }
+  await untilSettled(page, traffic);
+}
+
+async function quietWindow(traffic: ApiRequests): Promise<void> {
+  await test.step(`no query activity on this build: wait for ${LOAD_QUIET_MS} ms with nothing in flight`, async () => {
+    await expect
+      .poll(() => traffic.quietFor(LOAD_QUIET_MS), {
+        message: "the page never went quiet, so its load has no settled cost",
+        intervals: [100],
+        timeout: 30_000,
+      })
+      .toBe(true);
+  });
+}
+
+async function untilSettled(page: Page, traffic: ApiRequests): Promise<void> {
   await expect
-    .poll(() => traffic.quietFor(LOAD_QUIET_MS), {
-      message: "the page never went quiet, so its first load has no settled cost",
-      // The predicate reads only local state. Avoid the default one-second
-      // polling backoff after the required quiet window has elapsed.
-      intervals: [100],
-      timeout: 30_000,
-    })
-    .toBe(true);
+    .poll(
+      async (): Promise<LoadActivity | null> => {
+        const activity = await activityAfterFrames(page);
+        return activity === null ? null : { ...activity, inFlight: traffic.inFlight() };
+      },
+      {
+        message:
+          "the page's reads, writes, owed refreshes, queued notifications or requests in flight never all ended, so its load has no settled cost",
+        intervals: [0],
+        timeout: 30_000,
+      }
+    )
+    .toEqual(SETTLED);
+}
+
+export async function expectNothingLater(
+  page: Page,
+  traffic: ApiRequests,
+  loaded: () => Promise<unknown>
+): Promise<void> {
+  await loaded();
+  if ((await activityAfterFrames(page)) === null) {
+    await quietWindow(traffic);
+    return;
+  }
+  await untilSettled(page, traffic);
+  expect(
+    await page.evaluate((property) => Reflect.get(window, property) === true, LOAD_ON_CLOCK),
+    "the page loaded before its clock was installed, so its timers cannot be run forward: watch the load with watchLoad"
+  ).toBe(true);
+  await test.step(`run the page's clock ${LOAD_QUIET_MS} ms at a time until a run starts no request`, async () => {
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      const before = traffic.started();
+      await page.clock.runFor(LOAD_QUIET_MS);
+      await untilSettled(page, traffic);
+      if (traffic.started() === before) return;
+      if (Date.now() > deadline) {
+        throw new Error(
+          "the page's timers kept starting requests for 30 s, so its load has no settled cost"
+        );
+      }
+    }
+  });
 }

@@ -26,9 +26,27 @@ index 1353a68..4aee329 100644
  			}
  			o.ackMsgs.recycle(&acks)
 diff --git a/server/filestore.go b/server/filestore.go
-index c563581..f940703 100644
+index c563581..774239f 100644
 --- a/server/filestore.go
 +++ b/server/filestore.go
+@@ -9784,7 +9784,7 @@ func (fs *fileStore) loadLast(subj string, sm *StoreMsg) (lsm *StoreMsg, err err
+ 
+ // Lock should be held.
+ func (fs *fileStore) loadLastLocked(subj string, sm *StoreMsg) (lsm *StoreMsg, err error) {
+-	mb, l, err := fs.lastSeqLocked(subj)
++	mb, l, err := fs.measureLastSeqLocked(subj, measureLastSeqRead)
+ 	if err != nil || l == 0 {
+ 		return nil, err
+ 	}
+@@ -9956,7 +9956,7 @@ func (fs *fileStore) LoadLastSeq(subject string) (uint64, error) {
+ 	}
+ 
+ 	fs.mu.RLock()
+-	_, seq, _ := fs.lastSeqLocked(subject)
++	_, seq, _ := fs.measureLastSeqLocked(subject, measureLastSeqCheck)
+ 	fs.mu.RUnlock()
+ 	if seq == 0 {
+ 		return 0, ErrStoreMsgNotFound
 @@ -13858,6 +13858,7 @@ type consumerFileStore struct {
  	writing bool
  	dirty   bool
@@ -192,6 +210,18 @@ index 25ceed6..03b7e27 100644
  	// Process the actual message here.
  	err = mset.processJetStreamMsg(subject, reply, hdr, msg, lseq, ts, mt, sourced, needIsolation)
  
+diff --git a/server/raft.go b/server/raft.go
+index 07813a7..2581241 100644
+--- a/server/raft.go
++++ b/server/raft.go
+@@ -6330,6 +6330,7 @@ func (n *raft) processVoteRequest(vr *voteRequest) error {
+ 	if vr == nil {
+ 		return nil
+ 	}
++	measureVote(n, "vote.request")
+ 	n.debug("Received a voteRequest %+v", vr)
+ 
+ 	n.Lock()
 diff --git a/server/server.go b/server/server.go
 index 4f08e7e..e12f68b 100644
 --- a/server/server.go

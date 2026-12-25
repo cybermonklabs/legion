@@ -43,7 +43,7 @@ body: |-
 
   `dispatch` can run step 1 because Cloud SQL puts it in `cloudsqlsuperuser`, and step 2 because it
   owns `schema_migrations`, which its runner creates (`prepareVersionTable` in
-  `internal/dispatch/store/migrate.go`). Another member of `cloudsqlsuperuser`, such as `postgres`,
+  `internal/dispatch/store/store.go`). Another member of `cloudsqlsuperuser`, such as `postgres`,
   can run step 1 but not step 2: it does not get the privileges of `dispatch`, so its insert fails
   with `permission denied for table`. The census skips a version that `schema_migrations` records
   (`Census` in `internal/pgmigrate/census.go`). The next boot fills the row's `name` and `checksum`

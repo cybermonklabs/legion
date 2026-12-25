@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -18,8 +18,6 @@ type wallStepTick struct {
 
 const wallStepInterval = time.Minute
 
-// stepLeasedLoops runs one process across a wall-clock step and starts another after the step.
-// Their ticks are offset by half an interval so only one tries the lease at a time.
 func stepLeasedLoops(t *testing.T, step time.Duration, firesAfterStep int) []wallStepTick {
 	t.Helper()
 	const name = "wall-step-loop"
@@ -38,8 +36,6 @@ func stepLeasedLoops(t *testing.T, step time.Duration, firesAfterStep int) []wal
 		}
 		at := fake.AwaitArmed(t, "each wall-step process's next tick", loops)[0]
 		fake.Set(at)
-		// The fired loop re-arms only after logging and giving the lease back. With only one
-		// tick due, only its log can grow; there is no need to assume which process fired.
 		fake.AwaitArmed(t, "the wall-step process to re-arm after its gate returns", loops)
 		logs := first
 		if second != nil && second.Len() > secondBefore {
@@ -75,8 +71,6 @@ func requireWallPeriods(t *testing.T, ticks []wallStepTick) {
 	}
 }
 
-// After a step forward, both processes use the stepped wall clock, as they did with time.Ticker.
-// No fire takes the period that the wall skipped; using the old grid would make one take it.
 func TestRunLeasedBucketsOnTheWallClockAcrossAStepForward(t *testing.T) {
 	t.Parallel()
 	ticks := stepLeasedLoops(t, wallStepInterval, 4)
@@ -89,10 +83,6 @@ func TestRunLeasedBucketsOnTheWallClockAcrossAStepForward(t *testing.T) {
 	}
 }
 
-// After a step back, the first fire is refused because it falls in a period already served.
-// Later fires still bucket by the stepped wall clock for both processes. The fake has no
-// monotonic clock reading, so the step can move a deadline computed after it; the test checks
-// the wall reading each fire delivers, not the cadence across the step.
 func TestRunLeasedBucketsOnTheWallClockAcrossAStepBack(t *testing.T) {
 	t.Parallel()
 	ticks := stepLeasedLoops(t, -wallStepInterval, 5)

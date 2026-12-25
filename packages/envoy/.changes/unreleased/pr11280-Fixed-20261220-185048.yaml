@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The CI record and merge window keep the newest run of each check name per App. A newer run
+  from another App no longer hides a run required by the base branch's rules. The record keeps
+  same-name foreign runs beside the window's and bot's own checks. Re-reading an older run of the
+  marked own App does not invalidate a settlement claim. The journal records a required run's
+  completion even when a higher-numbered run from another App exists.
+  A GitHub observation without an App keeps the publisher already known for that same run ID.
+  The settlement's `check_runs_by_app` carries the runs. `check_runs` still lists each name
+  once, preserving older readers. For an unpinned check, every producer's result still counts.
+time: 2026-12-20T18:50:48Z
+custom:
+    Issue: pr11280

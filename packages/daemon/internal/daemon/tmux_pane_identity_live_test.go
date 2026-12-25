@@ -1,0 +1,353 @@
+//go:build e2e
+
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+const tmuxPaneProject = "tmuxpane"
+
+const tmuxPaneProof = "pane-proof"
+
+type tmuxPaneNoConns struct{}
+
+func (tmuxPaneNoConns) Conn(claim.Token) (runtime.Conn, bool) { return nil, false }
+
+type tmuxPane struct {
+	t     *testing.T
+	token claim.Token
+	dir   string
+}
+
+func (p tmuxPane) file(name string) string {
+	p.t.Helper()
+	var data []byte
+	if !testwait.Holds(2*time.Minute, 100*time.Millisecond, func() bool {
+		var err error
+		data, err = os.ReadFile(filepath.Join(p.dir, name))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			p.t.Fatalf("read the pane %s's %s: %v", p.token, name, err)
+		}
+		return err == nil
+	}) {
+		p.t.Fatalf("the pane %s wrote no %s within two minutes; it wrote: %v", p.token, name, tmuxPaneListing(p.dir))
+	}
+	return string(data)
+}
+
+func (p tmuxPane) environment() []string {
+	p.t.Helper()
+	var env []string
+	for _, entry := range strings.Split(p.file("env"), "\x00") {
+		if entry != "" {
+			env = append(env, entry)
+		}
+	}
+	return env
+}
+
+func tmuxPaneListing(dir string) []string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return []string{err.Error()}
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	return names
+}
+
+func tmuxPaneVar(env []string, name string) (string, bool) {
+	for _, entry := range env {
+		if key, value, ok := strings.Cut(entry, "="); ok && key == name {
+			return value, true
+		}
+	}
+	return "", false
+}
+
+func tmuxPaneEnv(env []string, drop func(name string) bool, set ...string) []string {
+	var out []string
+	for _, entry := range env {
+		name, _, _ := strings.Cut(entry, "=")
+		replaced := slices.ContainsFunc(set, func(pair string) bool { return strings.HasPrefix(pair, name+"=") })
+		if !replaced && !drop(name) {
+			out = append(out, entry)
+		}
+	}
+	return append(out, set...)
+}
+
+func tmuxPaneQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func tmuxPaneScripts(t *testing.T, dir, bun, dispatchCLI string) (string, string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	shim := filepath.Join(dir, "legion")
+	shimText := `#!/bin/sh
+dir=
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    --dir) dir=$2; shift 2 ;;
+    --) shift; break ;;
+    *) shift ;;
+  esac
+done
+cd "$dir" || exit 1
+exec "$@"
+`
+	omp := filepath.Join(dir, "omp")
+	ompText := `#!/bin/sh
+session=
+previous=
+for argument in "$@"; do
+  if [ "$previous" = --session-id ]; then session=$argument; fi
+  previous=$argument
+done
+out=$PWD/` + tmuxPaneProof + `
+mkdir -p "$out"
+printf '%s\n' "$@" > "$out/argv"
+env -0 > "$out/env.tmp" && mv "$out/env.tmp" "$out/env"
+if [ -z "$session" ]; then session=tmux-pane-$$; fi
+printf '%s' "$session" > "$out/session.tmp" && mv "$out/session.tmp" "$out/session"
+while [ ! -s "$out/go" ]; do sleep 0.1; done
+issue=$(cat "$out/go")
+DISPATCH_HOST=omp DISPATCH_SESSION_ID=$session ` + tmuxPaneQuote(bun) + ` ` + tmuxPaneQuote(dispatchCLI) + ` issue-update --issue "$issue" --status todo > "$out/stdout" 2> "$out/stderr"
+printf '%s' "$?" > "$out/exit.tmp" && mv "$out/exit.tmp" "$out/exit"
+exec sleep 3600
+`
+	for path, text := range map[string]string{shim: shimText, omp: ompText} {
+		if err := os.WriteFile(path, []byte(text), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return shim, omp
+}
+
+func TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession(t *testing.T) {
+	t.Parallel()
+	tmuxPath, err := exec.LookPath("tmux")
+	if err != nil {
+		t.Fatalf("the proof opens its panes on a tmux server of its own: %v", err)
+	}
+	if tmuxPath, err = filepath.Abs(tmuxPath); err != nil {
+		t.Fatal(err)
+	}
+	r := newDispatchBrokerRig(t, 15*time.Minute)
+	ctx := context.Background()
+
+	r.dispatch.stop()
+	r.dispatch.env = append(r.dispatch.env, "DISPATCH_PARENT_STATUS_RULE_PROJECTS="+rigP)
+	r.dispatch.start()
+
+	root := r.createIssue(rigP, "The tmux pane proof's Legion root", "")
+	r.call(http.MethodPatch, "/api/v1/issues/"+root, true, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, nil)
+	var child struct {
+		Key    string `json:"key"`
+		Status string `json:"status"`
+	}
+	r.call(http.MethodPost, "/api/v1/issues", false, map[string]any{
+		"project": rigP, "title": "The child the architect releases", "parent": root, "actor": rigSetupActor,
+	}, http.StatusCreated, &child)
+	if child.Status != "triage" {
+		r.call(http.MethodPatch, "/api/v1/issues/"+child.Key, true, map[string]any{"status": "triage"}, http.StatusOK, nil)
+	}
+	other := r.createIssue(rigP, "The tmux pane proof's second pane's issue", "")
+	childStatus := func() string {
+		t.Helper()
+		return scratchIssueOf(t, r.dispatch.base, child.Key).Status
+	}
+	if got := childStatus(); got != "triage" {
+		t.Fatalf("the child %s is %s before the writes, want triage", child.Key, got)
+	}
+
+	subject, _ := r.daemonSubject()
+	stateDir := filepath.Join(r.dir, "state")
+	home := filepath.Join(r.dir, "pane-home")
+	for _, dir := range []string{stateDir, home} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shared, err := runtime.WriteDispatchTokenFile(stateDir, r.dispatch.token, paneuser.Modes{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmuxDir := testtmp.Dir(t, filepath.Join("tmux-"+strconv.Itoa(os.Getuid()), "legion-"+tmuxPaneProject))
+	t.Cleanup(func() {
+		kill := exec.Command(tmuxPath, "-L", "legion-"+tmuxPaneProject, "kill-server")
+		kill.Env = []string{"TMUX_TMPDIR=" + tmuxDir, "PATH=" + os.Getenv("PATH")}
+		_ = kill.Run()
+	})
+	shim, omp := tmuxPaneScripts(t, filepath.Join(r.dir, "stand-ins"), r.bun, r.dispatchCLI)
+	environ := []string{
+		"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMUX_TMPDIR=" + tmuxDir, "TERM=xterm-256color",
+		cipherclient.BrokerURLVar + "=" + r.broker.URL,
+		cipherclient.IdentityVar + "=" + cipherclient.IdentityKubernetes,
+		cipherclient.MachineTokenFileVar + "=" + subject,
+	}
+	cfg := config.Config{
+		StateDir: stateDir, DaemonURL: "http://127.0.0.1:9", EnvoyURL: "http://127.0.0.1:9", DispatchURL: r.url,
+		DispatchTokenBroker: true, WorkerStopTimeout: 5 * time.Second, ProbeInterval: time.Minute,
+	}
+	launchers := map[runtime.Backend]tmux.Launcher{runtime.BackendOmp: tmux.NewOmpLauncher(nil, omp)}
+	opts := tmuxOptions(cfg, tmuxPaneProject, launchers, "", shared, tmuxReads{environ: environ, tmuxPath: tmuxPath}, quietLogger(), shim)
+	opts.StreamAddress = "unix://" + filepath.Join(r.dir, "no-stream.sock")
+	opts.Conns = tmuxPaneNoConns{}
+	rt, err := tmux.New(opts)
+	if err != nil {
+		t.Fatalf("build the tmux runtime as boot builds it: %v", err)
+	}
+	prompt := filepath.Join(r.dir, "architect.md")
+	if err := os.WriteFile(prompt, []byte("You are the stand-in architect.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spawn := func(issue string) tmuxPane {
+		t.Helper()
+		token, err := claim.NewToken(tmuxPaneProject, issue, claim.RoleArchitect)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rt.Spawn(ctx, runtime.SpawnSpec{
+			Claim: token, Project: tmuxPaneProject, Tree: issue, Issue: issue, Role: claim.RoleArchitect,
+			Generation: 1, BootToken: "boot-" + strings.ToLower(issue),
+			Prompt: runtime.PromptParts{RolePromptPaths: []string{prompt}},
+		}); err != nil {
+			t.Fatalf("open the architect pane of %s: %v", issue, err)
+		}
+		workspace, err := tmux.WorkspaceDir(stateDir, ghrepo.Repository{}, issue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tmuxPane{t: t, token: token, dir: filepath.Join(workspace, tmuxPaneProof)}
+	}
+	paneA, paneB := spawn(root), spawn(other)
+	envA, envB := paneA.environment(), paneB.environment()
+	sessionA := paneA.file("session")
+	t.Logf("pane A %s runs session %s with %v; pane B %s", paneA.token, sessionA, dispatchNames(envA), paneB.token)
+
+	for name, want := range map[string]string{
+		"DISPATCH_TOKEN_BROKER": "1", cipherclient.IdentityVar: "pane", cipherclient.BrokerURLVar: r.broker.URL, "DISPATCH_URL": r.url,
+	} {
+		if got, _ := tmuxPaneVar(envA, name); got != want {
+			t.Errorf("pane A is told %s=%q, want %q", name, got, want)
+		}
+	}
+	for _, name := range []string{"DISPATCH_TOKEN_FILE", "DISPATCH_TOKEN", cipherclient.MachineTokenFileVar} {
+		if got, ok := tmuxPaneVar(envA, name); ok {
+			t.Errorf("pane A is told %s=%s, want no shared bearer and no machine token", name, got)
+		}
+	}
+
+	client, _ := r.daemonClient(subject)
+	if err := client.PutRoleHolders(ctx, root, []dispatch.RoleHolder{{Role: string(claim.RoleArchitect), Session: sessionA, Claim: string(paneA.token)}}); err != nil {
+		t.Fatalf("publish pane A's session %s as the architect of %s: %v", sessionA, root, err)
+	}
+	host := []string{"DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=" + sessionA, "HOME=" + home}
+	caller := &rigRole{home: home}
+	brokerVariable := func(name string) bool {
+		return name == "DISPATCH_TOKEN_BROKER" || strings.HasPrefix(name, "AGENT_SECRETS_")
+	}
+	none := func(string) bool { return false }
+	writes := func(records []proxyRecord) []proxyRecord {
+		var out []proxyRecord
+		for _, record := range records {
+			if record.Method != http.MethodGet && strings.Contains(record.Route, child.Key) {
+				out = append(out, record)
+			}
+		}
+		return out
+	}
+
+	keyA, okA := tmuxPaneVar(envA, cipherclient.KeyDirVar)
+	keyB, okB := tmuxPaneVar(envB, cipherclient.KeyDirVar)
+	if !okA || !okB || keyA == keyB {
+		t.Errorf("pane A's key directory %q (told: %v) and pane B's %q (told: %v) are not two of their own", keyA, okA, keyB, okB)
+	} else {
+		var run rigRun
+		records := r.during(func() {
+			run = r.command(caller, tmuxPaneEnv(envA, none, append(host, cipherclient.KeyDirVar+"="+keyB)...), "issue-update", "--issue", child.Key, "--status", "todo")
+		})
+		t.Logf("pane A's session with pane B's key: %s; writes to %s: %+v", run.outcome(), child.Key, writes(records))
+		if run.code == 0 || len(writes(records)) != 0 {
+			t.Errorf("pane A's session proved with pane B's key: %s, writes %+v; want the broker's refusal and no write", run.outcome(), writes(records))
+		}
+	}
+	if got := childStatus(); got != "triage" {
+		t.Fatalf("the child is %s after the write with another pane's key, want triage", got)
+	}
+
+	var sharedRun rigRun
+	sharedRecords := r.during(func() {
+		sharedRun = r.command(caller, tmuxPaneEnv(envA, brokerVariable, append(host, "DISPATCH_TOKEN_FILE="+shared)...), "issue-update", "--issue", child.Key, "--status", "todo")
+	})
+	t.Logf("the shared bearer: %s; writes to %s: %+v", sharedRun.outcome(), child.Key, writes(sharedRecords))
+	refused := slices.ContainsFunc(writes(sharedRecords), func(record proxyRecord) bool {
+		return record.Scheme == "Bearer" && record.Status == http.StatusForbidden && record.Code == "STATUS_WRITE_NOT_PERMITTED"
+	})
+	if sharedRun.code == 0 || !refused {
+		t.Errorf("the shared bearer's move: %s, writes %+v; want 403 STATUS_WRITE_NOT_PERMITTED", sharedRun.outcome(), writes(sharedRecords))
+	}
+	if got := childStatus(); got != "triage" {
+		t.Fatalf("the child is %s after the shared bearer's write, want triage", got)
+	}
+
+	var stdout, stderr, exit string
+	paneRecords := r.during(func() {
+		if err := os.WriteFile(filepath.Join(paneA.dir, "go"), []byte(child.Key), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		exit = paneA.file("exit")
+		stdout, stderr = paneA.file("stdout"), paneA.file("stderr")
+	})
+	t.Logf("pane A's own move: exit %s; stdout %q; stderr %q; writes to %s: %+v", exit, stdout, stderr, child.Key, writes(paneRecords))
+	if exit != "0" {
+		t.Errorf("pane A's `dispatch issue-update --issue %s --status todo` exited %s: %s %s", child.Key, exit, strings.TrimSpace(stdout), strings.TrimSpace(stderr))
+	}
+	if got := childStatus(); got != "todo" {
+		t.Errorf("the child is %s after pane A's move, want todo", got)
+	}
+	var proven []string
+	for _, record := range writes(paneRecords) {
+		if record.Status != http.StatusOK || record.Token == "" {
+			continue
+		}
+		token := r.introspect(record.Token)
+		proven = append(proven, fmt.Sprintf("%s %s %s session %q", record.Method, record.Route, record.Scheme, token.Session))
+		if record.Scheme != "DPoP" || token.Session != sessionA {
+			t.Errorf("pane A's move reached Dispatch as %s with a token of session %q, want DPoP and pane A's session %s", record.Scheme, token.Session, sessionA)
+		}
+	}
+	if len(proven) == 0 {
+		t.Errorf("no write of pane A's move was answered 200: %+v", writes(paneRecords))
+	}
+	t.Logf("pane A's accepted writes: %v", proven)
+}

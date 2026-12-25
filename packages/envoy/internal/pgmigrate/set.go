@@ -9,52 +9,23 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/migrationid"
 )
 
-// Migration is one forward migration, identified by the version its file name carries, with its
-// rollback script where the set holds one.
 type Migration struct {
-	Version int
-	Name    string
-	SQL     string
-	// Checksum is the sha256 of the file's whole text in lower-case hex. With Name it is the
-	// identity a runner records of the file (Identity), and judges what its version table records
-	// of the version against (Reconcile).
-	Checksum string
-	// Replaces is each identity the file declares, in a -- replaces: <name> sha256:<hex> line, as
-	// one an earlier text or name of this version had: a database that records one of them is
-	// accepted, and its row left as it is, so the release that recorded it still boots (Reconcile).
-	Replaces []Identity
-	// Supersedes is the identity the file names in its -- pgmigrate:supersedes <name> sha256:<hex>
-	// line, nil where it holds none: that of a landed migration of the set with a lower version,
-	// whose text a runner runs none of on a database that has not applied it (SupersededBy). This
-	// file's text makes the new schema on a database of either kind, and moves that migration's
-	// data into it where a database applied it. The superseded file stays as it landed, since a
-	// database that applied it records its text.
-	Supersedes *Identity
-	// supersedesLine is the line of the file that its supersedes line stands on, for Load's
-	// refusals of what the line names; 0 where Supersedes is nil.
-	supersedesLine int
-	// NonTransactional says the file's first line is -- pgmigrate:non-transactional, which selects
-	// execution outside a transaction. Load checks that the statement is a single idempotent
-	// concurrent index statement, a CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS or a DROP
-	// INDEX CONCURRENTLY IF EXISTS of one index (concurrentIndex); ExecNonTransactional reads it
-	// with scanConcurrentIndex, and LoadBuilt
-	// reads the marker alone. Runners without that execution mode must refuse it before applying
-	// anything.
+	Version          int
+	Name             string
+	SQL              string
+	Checksum         string
+	Replaces         []Identity
+	AppliedAs        string
 	NonTransactional bool
-	// Down is the text of <version>_<name>.down.sql when the set holds one: the rollback script an
-	// operator runs by hand to take the migration back. Empty when the set holds none. No runner
-	// applies it; the store's down-file test applies it right after its migration and compares the
-	// schema with the one before the migration.
-	Down string
-	// DownName is the rollback script's file name, for messages; empty when the set holds none. A
-	// script whose text is empty still carries its name here, so this, not Down, says whether the
-	// migration has one. The store's down-file test holds the scripts it ran to the directory's
-	// *.down.sql files, not to these names, so a script this loader drops fails that test.
-	DownName string
+	StatementTimeout time.Duration
+	Baseline         *Baseline
+	Down             string
+	DownName         string
 }
 
 // Load reads every entry of dir in fsys and returns the forward migrations in version order.
@@ -75,19 +46,26 @@ type Migration struct {
 //     a CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS or a DROP INDEX CONCURRENTLY IF EXISTS
 //     of one index with RESTRICT (concurrentIndex), or the marker stands, as a comment of its
 //     own, on any other line (misplacedMarker);
-//   - a rollback script has no forward migration of its name;
+//   - a -- pgmigrate:statement-timeout declaration before the first statement is not written
+//     alone on its line with one Go duration, its duration is not a positive whole number of
+//     milliseconds Postgres takes as a statement_timeout, or the file declares two
+//     (statementTimeoutDeclaration), or a baseline declares one, which ExecBaseline does not apply;
+//   - a rollback script has no forward migration of its name, or its forward migration is a
+//     baseline, which no rollback script takes back;
 //   - an entry is a .census.sql file: the pre-deploy migration census was removed;
 //   - a -- replaces: line is not written as `-- replaces: <version>_<name>.up.sql sha256:<hex>`,
 //     alone on its line with 64 lower-case hex digits, names a file of another version, or stands
 //     where Postgres reads it as part of a literal rather than as a comment (readReplaces);
-//   - a -- pgmigrate:supersedes line is not written as
-//     `-- pgmigrate:supersedes <version>_<name>.up.sql sha256:<hex>`, alone on its line with 64
-//     lower-case hex digits, is a file's second, or stands where Postgres reads it as part of a
-//     literal rather than as a comment, or a -- supersedes: comment lacks the directive prefix and
-//     would read as prose that a landed file may change (readSupersedes);
-//   - a supersedes line names no file of the set, a file of the same or a higher version, or a text
-//     other than its file's; two files supersede one migration; or a superseded migration
-//     supersedes another (checkSupersedes);
+//   - a baseline's header is not its first line's marker, then `-- pgmigrate:from <commit>` and
+//     `-- pgmigrate:release <commit>`, each 40 lower-case hex digits, then one or more
+//     `-- pgmigrate:covers <version>_<name>.up.sql sha256:<hex> applied sha256:<hex>` lines in
+//     version order, or any of those directives stands on another line of any file (readBaseline,
+//     misplacedMarker);
+//   - a baseline covers a version the set holds no ordinary file of, pins an identity the file
+//     neither is nor names in a replaces line or an applied text the file does not accept, covers a
+//     version at or above its own, or, where an older baseline stands, does not cover each file that
+//     one covers with the same pinned record (checkBaselines). A file merged later with a version
+//     below a baseline's stays an ordinary file the baseline does not cover;
 //   - a forward migration or a rollback script cannot be read.
 //
 // It reports every problem it finds and returns no migration when it finds one, so a runner that
@@ -106,29 +84,10 @@ func Load(fsys fs.FS, dir string) ([]Migration, error) {
 	return load(fsys, dir, true)
 }
 
-// LoadBuilt is Load for the set a runner's binary embeds, which is fixed when the binary is built
-// and which a test of the runner's package holds to Load at every change. It makes every check
-// Load makes but one: it does not parse each non-transactional migration's statement with
-// libpg_query (concurrentIndex), which runs as WebAssembly in this process and compiles that
-// module on its first parse, about 1.7 s of CPU and 220 MiB of heap at a boot, and about ten
-// times that time under -race, which Load would pay at every start of the runner, whether or not
-// the database owes a migration. Nor does the runner parse the statement when it applies it:
-// ExecNonTransactional reads it then with this package's own scanner (scanConcurrentIndex), which
-// compiles nothing and reads a build's head or a concurrent drop of one index. Before the
-// statement runs, the scanner refuses a text that holds no statement, a statement whose head is
-// neither CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS <name> ON [ONLY] <table> nor DROP INDEX
-// CONCURRENTLY IF EXISTS <one index> [RESTRICT], and every second statement; Postgres refuses the
-// rest of what Load refuses when it runs the statement, after a build's leftover check.
-// TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes holds the scanner's reading of each
-// marked migration of Dispatch's set to libpg_query's. What a runner gives up is Load's refusal of
-// the whole set before it applies anything: a bad marked migration is refused at its turn, after
-// the pending migrations before it have been applied. The runner's package test makes the whole
-// check of the embedded set instead, so such a set does not ship.
 func LoadBuilt(fsys fs.FS, dir string) ([]Migration, error) {
 	return load(fsys, dir, false)
 }
 
-// load is Load, and LoadBuilt where parse is false.
 func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 	entries, err := fs.ReadDir(fsys, dir)
 	if err != nil {
@@ -140,8 +99,6 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 	}
 	var problems []error
 	migrations := make([]Migration, 0, len(entries))
-	// A rollback script can be listed before its migration, so its text is kept by stem and
-	// attached once every migration is read.
 	downs := make(map[string]string)
 	for _, entry := range entries {
 		name := entry.Name()
@@ -187,17 +144,35 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 			problems = append(problems, err)
 			continue
 		}
-		if migration.Supersedes, migration.supersedesLine, err = readSupersedes(name, migration.SQL); err != nil {
-			problems = append(problems, err)
-			continue
+		header := 0
+		if IsBaselineText(migration.SQL) {
+			if migration.Baseline, header, err = readBaseline(name, migration.SQL); err != nil {
+				problems = append(problems, err)
+				continue
+			}
 		}
-		if err := misplacedMarker(name, migration.SQL); err != nil {
+		if err := misplacedMarker(name, migration.SQL, header); err != nil {
 			problems = append(problems, err)
 			continue
 		}
 		migration.NonTransactional = nonTransactionalHeader(migration.SQL)
+		var declaredLine int
+		if migration.StatementTimeout, declaredLine, err = statementTimeoutDeclaration(name, migration.SQL); err != nil {
+			problems = append(problems, err)
+			continue
+		}
+		if migration.Baseline != nil && migration.StatementTimeout > 0 {
+			problems = append(problems, fmt.Errorf(
+				"baseline %s line %d declares a statement timeout, which ExecBaseline does not apply: a baseline's statements run under MigrationStatementTimeout, so remove the declaration",
+				name, declaredLine))
+			continue
+		}
 		if migration.NonTransactional && parse {
-			if _, err := concurrentIndex(migration.SQL); err != nil {
+			statement, err := concurrentIndex(migration.SQL)
+			if err == nil {
+				err = statement.declarationRefusal(migration.StatementTimeout)
+			}
+			if err != nil {
 				problems = append(problems, fmt.Errorf("migration %s: %w", name, err))
 				continue
 			}
@@ -207,11 +182,14 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 	for i := range migrations {
 		stem := strings.TrimSuffix(migrations[i].Name, ".up.sql")
 		if text, ok := downs[stem]; ok {
+			if migrations[i].Baseline != nil {
+				problems = append(problems, fmt.Errorf("rollback script %s.down.sql belongs to a baseline, which no runner applies to a database that records a version, so no rollback script takes it back", stem))
+				continue
+			}
 			migrations[i].Down = text
 			migrations[i].DownName = stem + ".down.sql"
 		}
 	}
-	// Stable, so files that share a version stay in name order for the refusal that names them.
 	slices.SortStableFunc(migrations, func(a, b Migration) int { return cmp.Compare(a.Version, b.Version) })
 	var remedy string
 	for start := 0; start < len(migrations); {
@@ -229,24 +207,15 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 		}
 		start = end
 	}
-	problems = append(problems, checkSupersedes(migrations, present)...)
+	problems = append(problems, checkBaselines(migrations)...)
 	if len(problems) > 0 {
 		return nil, errors.Join(problems...)
 	}
 	return migrations, nil
 }
 
-// collisionRemedy reads the naming rule from the sorted set rather than a caller's directory or
-// a second list of runners. A recorded closing file is authoritative even before that set has a
-// timestamp; check each file alone so another name for its version cannot hide it. Otherwise a
-// timestamp identifies a mixed set, and consecutive numbers from 1 identify a numbered set. A gap
-// with neither kind of evidence leaves the rule uncertain, so name both guards instead of giving
-// advice that one of them refuses. This changes no caller and enforces neither guard in Load.
-// It runs only for a collision, once for the whole set.
 func collisionRemedy(migrations []Migration) string {
 	const timestamp = "the UTC moment it was created, 14 digits YYYYMMDDHHMMSS (date -u +%Y%m%d%H%M%S)"
-	// A timestamp has 14 digits, as migrationid's identifier rule requires
-	// (migrationid.NarrowerThanATimestamp is where that rule writes the threshold).
 	if migrations[len(migrations)-1].Version >= migrationid.NarrowerThanATimestamp {
 		return timestamp
 	}
@@ -272,9 +241,6 @@ func collisionRemedy(migrations []Migration) string {
 	return "a version under this set's naming guard: pgmigratetest.CheckNumberedOneToN requires the next free number on main, keeping 1 to N with no gap; migrationid.Check requires " + timestamp
 }
 
-// parseVersion reads the version a forward migration's stem begins with: a number, or a 14-digit
-// UTC timestamp in a set whose numbered series closed, which is why it reads 64 bits and the
-// version columns are bigint.
 func parseVersion(stem string) (int, error) {
 	digits, _, ok := strings.Cut(stem, "_")
 	if !ok || digits == "" || strings.Trim(digits, "0123456789") != "" {
@@ -287,22 +253,15 @@ func parseVersion(stem string) (int, error) {
 	return int(version), nil
 }
 
-// joinNames lists the migrations' file names for a sentence: a and b, or a, b and c.
 func joinNames(migrations []Migration) string {
 	names := make([]string, len(migrations))
 	for i, migration := range migrations {
 		names[i] = migration.Name
 	}
-	return joinList(names)
+	last := len(names) - 1
+	return strings.Join(names[:last], ", ") + " and " + names[last]
 }
 
-// joinList lists items for a sentence: a and b, or a, b and c.
-func joinList(items []string) string {
-	last := len(items) - 1
-	return strings.Join(items[:last], ", ") + " and " + items[last]
-}
-
-// Thousands writes n with , separators for counts in reports.
 func Thousands(n int64) string {
 	s := strconv.FormatInt(n, 10)
 	for i := len(s) - 3; i > 0; i -= 3 {

@@ -14,24 +14,26 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
 const recipientPreference = `return=representation; include="dispatch-recipients"`
 const canonicalWriteValueHeader = "Dispatch-Canonical-Write-Value"
 
-// The space-bearing prefix is stripped by deployed readers before they copy stored headers.
 const storedWriteRecipients = storedSuccessorValue + "write recipients"
 
 const writeRecipientAnswerDescription = "The optional write_recipients member names receiving people, sessions and addressed roles. " +
-	"It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. " +
+	"It is a write-time routing snapshot, not a delivery receipt. For a limited member the snapshot names only people visible on items in the event's project. An inbox subscription alone does not make a person visible. " +
+	"An event-bearing write by a limited member never claims the audience is complete. A known empty audience means nobody. " +
 	"Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. " +
 	"For an array or bodiless success, Prefer: " + recipientPreference + " requests an object with value holding the original answer and optional write_recipients beside it. " +
 	"A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. " +
 	"Preference changes neither the write's idempotency identity nor its canonical recovery answer."
 
-// Broadcast responses already use recipients for their delivery-copy array.
 type writeRecipientFields struct {
 	Recipients *model.WriteRecipients `json:"write_recipients,omitempty"`
 }
@@ -41,8 +43,6 @@ type writeEmptyResponse struct {
 	writeRecipientFields
 }
 
-// writeValueResponse is negotiated only for writes whose original answer is not an object.
-// Keeping the canonical form independent of Prefer lets one key serve either client version.
 type writeValueResponse struct {
 	Value any `json:"value"`
 	writeRecipientFields
@@ -73,34 +73,20 @@ func (capture *writeEventCapture) finish() []int64 {
 	return capture.ids
 }
 
-// writeCaptureKey is the context key under which nameWriteRecipients keeps its request's capture,
-// so the write it wraps can say the capture misses events (partialWriteRecipients).
 type writeCaptureKey struct{}
 
-// partialWriteRecipients marks the audience the write of ctx's request names as unknown: the events
-// this request observes name only some of the people and sessions the write reaches, since an
-// earlier attempt committed some of them (a resumed status change), a step that runs after the
-// answer appends them (a new deploy's fan-out, a Rewrite's run), or the write reaches a session
-// with no event at all (a Define's side question, a stop of a session's turn). A context that
-// carries no capture (nameWriteRecipients) is left as it is.
 func partialWriteRecipients(ctx context.Context) {
 	if capture, ok := ctx.Value(writeCaptureKey{}).(*writeEventCapture); ok {
 		capture.markPartial()
 	}
 }
 
-// markPartial marks the audience the capture names as unknown (partialWriteRecipients), under the
-// capture's lock.
 func (capture *writeEventCapture) markPartial() {
 	capture.mu.Lock()
 	defer capture.mu.Unlock()
 	capture.complete = false
 }
 
-// reportsWriteRecipients is whether route's answer names who its write reaches: every route but a
-// GET, a test hook and a computation that stores nothing (apiRoute.storesNothing). The handler
-// chain (routeHandler) and its OpenAPI answer (openAPIEmitter.responses) each ask it, so the
-// answers and the documents agree.
 func reportsWriteRecipients(route apiRoute) bool {
 	return route.Method != http.MethodGet && !route.storesNothing && !strings.Contains(route.Pattern, "/_test")
 }
@@ -109,9 +95,6 @@ func (s *server) nameWriteRecipients(next http.HandlerFunc, previous ...*model.W
 	return func(w http.ResponseWriter, r *http.Request) {
 		capture := &writeEventCapture{complete: w.Header().Get(contracts.IdempotencyReplayedHeader) != "?1"}
 		if len(previous) > 0 && previous[0] != nil {
-			// A replay names the audience from the events its first answer named, and an audience
-			// that answer called unknown stays unknown: those events are not all the write reached
-			// its audience through (partialWriteRecipients).
 			capture.ids, capture.complete = previous[0].EventIDs, previous[0].Known
 		}
 		r = r.WithContext(context.WithValue(events.WithCommittedObserver(r.Context(), capture.observe), writeCaptureKey{}, capture))
@@ -244,7 +227,8 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 		return answer
 	}
 	selected, err := s.deps.ResolveWriteDestinations(ctx, ids)
-	answer.Known = err == nil
+	viewer, limited := restrictedPersonViewer(ctx)
+	answer.Known = err == nil && !limited
 	seen := map[string]int{}
 	add := func(item model.WriteRecipient) {
 		for _, attempt := range item.Attempts {
@@ -260,9 +244,21 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 		seen[key] = len(answer.Items)
 		answer.Items = append(answer.Items, item)
 	}
+	filter := namedPeopleFilter{ctx: ctx, q: s.deps.Store.Pool, viewer: viewer}
+	var pendingPeople []model.WriteRecipient
 	for _, event := range selected {
+		addRecipient := add
+		if limited {
+			addRecipient = func(item model.WriteRecipient) {
+				if item.Kind == "person" {
+					pendingPeople = append(pendingPeople, item)
+					return
+				}
+				add(item)
+			}
+		}
 		for _, item := range event.Items {
-			add(item)
+			addRecipient(item)
 		}
 		for _, subject := range event.Subjects {
 			if s.deps.Envoy == nil {
@@ -285,12 +281,24 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 				}
 			}
 		}
-		if err := s.addRecordedWriteRecipients(ctx, event.Event, add); err != nil {
+		if err := s.addRecordedWriteRecipients(ctx, event.Event, addRecipient); err != nil {
 			answer.Known = false
 		}
+		if len(pendingPeople) != 0 {
+			names, err := filter.names(event.Event.Project)
+			if err != nil {
+				answer.Known = false
+			} else {
+				for _, item := range pendingPeople {
+					if _, seen := slices.BinarySearch(names, item.ID); seen {
+						add(item)
+					}
+				}
+			}
+			clear(pendingPeople)
+			pendingPeople = pendingPeople[:0]
+		}
 	}
-	// A session reached both through a role and its own subscription is named once. The
-	// addressed role keeps its holder information, so it does not need a second session row.
 	holders := map[string]int{}
 	for index, item := range answer.Items {
 		if item.Kind != "role" {
@@ -323,6 +331,12 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 	})
 	return answer
 }
+
+var inboxRecipientPersonQuery = `select ` + inboxsql.AskedOfPersonExpression + ` from asks a` + inboxsql.AskedOfPersonJoins + `
+	where a.id = $1 and ` + inboxsql.InboxOpenAsk
+
+var inboxRecipientVisibleQuery = `select exists (select 1 from asks a` + inboxsql.AskedOfPersonJoins + `
+	where a.id = $2 and ` + inboxsql.InboxListedAsks("$1", "$3") + ` and ` + inboxsql.AskedOfPersonExpression + ` = $4)`
 
 func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Event, add func(model.WriteRecipient)) error {
 	payload, _ := event.Payload.(map[string]any)
@@ -412,15 +426,28 @@ func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Eve
 	if askID == "" {
 		return nil
 	}
+	pool := s.deps.Store.Pool
 	var person *string
-	err := s.deps.Store.Pool.QueryRow(ctx, `select `+askedOfPersonExpression+` `+askReadFrom+` where a.id = $1 and `+strings.ReplaceAll(inboxListedAsks, "$1", "$2"), askID, "").Scan(&person)
+	err := pool.QueryRow(ctx, inboxRecipientPersonQuery, askID).Scan(&person)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if person != nil {
+	if person == nil {
+		return nil
+	}
+	viewer, err := access.RecordedViewer(ctx, pool, model.Actor{Kind: "user", ID: *person})
+	if err != nil {
+		return err
+	}
+	var visible bool
+	if err := pool.QueryRow(ctx, inboxRecipientVisibleQuery,
+		"", askID, access.VisibilityArgument(viewer), *person).Scan(&visible); err != nil {
+		return err
+	}
+	if visible {
 		add(model.WriteRecipient{Kind: "person", ID: *person, State: "inbox"})
 	}
 	return nil
@@ -497,11 +524,6 @@ func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, head
 	return err
 }
 
-// refreshWriteRecipients is body, a kept answer, with the value of its write_recipients member read
-// again (replayedWriteRecipients), and every other byte as the key kept it, its members' order and
-// its last newline among them: a replay whose audience has not moved since is its first answer
-// byte for byte. A body whose top level holds no such member, or holds null there, is answered as
-// it is.
 func (s *server) refreshWriteRecipients(ctx context.Context, body []byte) []byte {
 	start, end, found := topLevelMember(body, "write_recipients")
 	if !found {
@@ -518,13 +540,6 @@ func (s *server) refreshWriteRecipients(ctx context.Context, body []byte) []byte
 	return slices.Concat(body[:start], fresh, body[end:])
 }
 
-// replayedWriteRecipients is the audience a replay of an answer answers, where that answer stored
-// the audience stored: read again from the event ids stored names against the routing as it stands
-// now (writeRecipients), and unknown where stored called it unknown, since those ids need not name
-// every event the write reaches its audience through (partialWriteRecipients). Every replay that
-// reads a stored audience again reads it here: a kept answer's (refreshWriteRecipients) and a
-// recovered create's (writeRefreshed). A replay that runs the write again seeds its capture with
-// the stored audience instead, since it can observe more events (nameWriteRecipients).
 func (s *server) replayedWriteRecipients(ctx context.Context, stored *model.WriteRecipients) *model.WriteRecipients {
 	recipients := s.writeRecipients(ctx, stored.EventIDs)
 	if !stored.Known {
@@ -533,9 +548,6 @@ func (s *server) replayedWriteRecipients(ctx context.Context, stored *model.Writ
 	return recipients
 }
 
-// topLevelMember is where the value of the member name of body, one JSON object, lies:
-// body[start:end], and found false where body is no object or holds no such member at its top
-// level.
 func topLevelMember(body []byte, name string) (start, end int, found bool) {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	if open, err := decoder.Token(); err != nil || open != json.Delim('{') {
@@ -612,13 +624,15 @@ func (s *server) addHumanWriteRecipients(ctx context.Context, event model.Event,
 		if message {
 			prefix, threadID, thread = messageThreadCTE, "(select id from thread where in_reply_to is null)", id
 		}
-		// The Inbox retains a thread until dismissal. Its latest reply can change before this
-		// snapshot, so matching only this event's timestamp would lose a receiving person.
 		rows, err := s.deps.Store.Pool.Query(ctx, prefix+`
-			select login from user_threads
-			where thread_id = `+threadID+` and replied_at is not null
-			  and login <> $2 and dismissed_at is null
-			order by login
+			select u.login
+			from user_threads u
+			join projects project on project.key = u.project_key
+			left join people person on person.email = u.login
+			where u.thread_id = `+threadID+` and u.replied_at is not null
+			  and u.login <> $2 and u.dismissed_at is null
+			  and `+accessrule.PersonSeesProjectSQL("u.login", "person.member_kind", "project")+`
+			order by u.login
 		`, thread, writer)
 		if err != nil {
 			return err
@@ -638,11 +652,11 @@ func (s *server) addHumanWriteRecipients(ctx context.Context, event model.Event,
 		}
 	}
 	if event.IssueKey == nil && event.Actor.Kind == "session" && message {
-		rootFilter := strings.NewReplacer("$1", "lower(root.author->>'id')", "$3", "null").Replace(myAgentRootFilter("root"))
+		rootFilter := strings.NewReplacer("$1", "lower(root.author->>'id')", "$3", "null").Replace(inboxsql.MyAgentRootFilter("root"))
 		rows, err := s.deps.Store.Pool.Query(ctx, messageThreadCTE+`
 			select lower(root.author->>'id') from messages root join thread on thread.id = root.id
-			where `+rootFilter+` and root.target = 'session:' || $2
-		`, id, event.Actor.ID)
+			where `+rootFilter+`
+		`, id)
 		if err != nil {
 			return err
 		}

@@ -2,15 +2,12 @@ package projectowners
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -21,10 +18,6 @@ func TestMain(m *testing.M) {
 	os.Exit(storetest.Main(m))
 }
 
-// openBeforeProjectAccess is a store this tree's runner migrated through the newest embedded
-// migration below projectAccessVersion and no further (store.Migrations, store.Store.MigrateThrough), so
-// a test can write rows the access migration then fills, as a deployment holds them before that
-// release, and then apply the rest with database.Migrate.
 func openBeforeProjectAccess(t *testing.T) *store.Store {
 	t.Helper()
 	entries, err := fs.ReadDir(store.Migrations(), "migrations")
@@ -54,9 +47,4 @@ func openBeforeProjectAccess(t *testing.T) *store.Store {
 		defer database.Pool.Close()
 		return database.MigrateThrough(ctx, before)
 	})
-}
-
-func isSQLState(err error, code string) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == code
 }

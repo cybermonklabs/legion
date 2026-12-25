@@ -9,24 +9,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// storeFormsRisk is the id of a risk the texts of these tests cite by its store address,
-// `dispatch://risk/<uuid>`, which the release before reads as no reference.
 const storeFormsRisk = "6f1d2c3b-4a5e-4f60-8172-93a4b5c6d7e8"
 
-// storeFormsOwedRows is every row of the store forms queue as "kind id", with the enqueued_at each
-// holds (owedRowsOf).
 func storeFormsOwedRows(t *testing.T, database *store.Store) map[string]time.Time {
 	t.Helper()
 	return owedRowsOf(t, database, "refs_store_forms_owed")
 }
 
-// The release before this one reads `dispatch://risk/<uuid>` as no reference. Having indexed a
-// comment and a document that hold one without its edge, it settles their rows of the forms queue
-// and clears the rows that settle relayed into the decisions forms queue, so neither queue owes
-// them; the relay into the store forms queue (migration 20261206140100) does. One tick of the forms
-// duty, with the drains the duty runs, indexes both from that queue with this build's grammar: the
-// risk's edge is written to the comment, to the document and to the document's block that holds
-// the address, and no queue is left owing either.
 func TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheStoreFormsQueue(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -47,7 +36,7 @@ func TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheStoreFormsQue
 		t.Fatalf("the store forms queue holds %v after the release before's settle, want the comment and the document", owed)
 	}
 
-	wait := service.refsFormsTick(ctx, newFormsDrains())
+	wait := service.refsFormsTick(ctx, newFormsDuty())
 
 	if wait != BlockIndexReconcileInterval {
 		t.Fatalf("the tick asks to wait %v, want the interval %v: no queue was full", wait, BlockIndexReconcileInterval)
@@ -64,6 +53,7 @@ func TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheStoreFormsQue
 		"refs_forms_owed":           formsOwedRows(t, database),
 		"refs_store_forms_owed":     storeFormsOwedRows(t, database),
 		"refs_result_forms_owed":    resultFormsOwedRows(t, database),
+		"refs_one_source_owed":      oneSourceOwedRows(t, database),
 		"refs_decisions_forms_owed": decisionsFormsOwedRows(t, database),
 	} {
 		if len(owed) != 0 {

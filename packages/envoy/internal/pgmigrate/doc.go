@@ -1,8 +1,9 @@
 // Package pgmigrate holds what Envoy's two PostgreSQL migration runners share:
 // Dispatch's (internal/dispatch/store) and the secrets broker's (internal/cipher/store).
 // Both record applied migrations by version and file identity, apply every pending version
-// in numeric order but one that a later migration supersedes, which they record as skipped
-// (see Superseding a migration), and bound the waits for locks that can hold up reads and writes.
+// in numeric order, and bound the waits for locks that can hold up reads and writes. Dispatch's
+// starts a database that records no version from its set's baseline instead, as Baselines below
+// says.
 //
 // # Loading a migration set
 //
@@ -19,9 +20,8 @@
 //   - A version is not decimal digits of a positive number that fits in a bigint.
 //   - A forward file or a rollback script cannot be read. The loader reads each down file onto
 //     its forward migration (Migration.Down) and applies none.
-//   - A replaces line, a supersedes line or the non-transactional marker breaks the rules
-//     below, or the marked statement is neither an admitted concurrent index build nor an
-//     admitted concurrent drop.
+//   - A replaces line or non-transactional marker breaks the rules below, or the marked
+//     statement is neither an admitted concurrent index build nor an admitted concurrent drop.
 //
 // [LoadBuilt] omits only the parse of each marked statement with libpg_query's WebAssembly,
 // which costs about 1.7 s of CPU and 220 MiB of heap to compile in a process, ten times that
@@ -36,24 +36,66 @@
 // rebuilt. Symlinks, .git and names that Go's embed rules exclude never reach the loader;
 // the stores check those separately with pgmigratetest.CheckEmbedsEveryFile.
 //
+// # Baselines
+//
+// A baseline is a file of a set whose first line is -- pgmigrate:baseline: it holds the schema and
+// rows a prefix of the set builds, for a database whose version table records no version. Its
+// next two lines name the commit of main whose files it was cut from (-- pgmigrate:from) and the
+// release its proof migrates first (-- pgmigrate:release), and each -- pgmigrate:covers line after
+// them names one file it covers, in version order, with the identity and applied text a runner
+// records of that file ([CoveredRecord]). The files it covers stay in the set, unchanged: it names
+// them, never a range of versions, so a file merged later with a lower version stays an ordinary
+// file it does not cover. [Load] refuses a header out of that form, any of its directives on
+// another line of any file, a covered file the set lacks or whose file refuses its pinned identity
+// or applied text, a covered version at or above the baseline's own, and a newer baseline that does
+// not cover each file an older one covers with the same pinned record. All are directive lines, so
+// the statement rule (below) holds them byte for byte once the baseline lands.
+//
+// [PlanRun] decides a run over the versions it selects: those through a target, exactly the
+// versions a caller lists, or every version but those a serving start defers (dispatch's
+// Store.MigrateForServing). Where the version table records no version, the newest baseline the run
+// selects with every version it records runs: its statements, the record of each file it covers,
+// each older baseline and its own, in one transaction ([Locking.ExecBaseline], [RecordBaseline]),
+// then each selected file it does not cover in version order. Every other table never runs a
+// baseline's statements: it applies each selected file it lacks, as before, and records each
+// selected baseline once every file the baseline covers is recorded. The version table decides,
+// never a look at the schema, so a table that records only a version a later release wrote runs no
+// baseline. Dispatch's runner reads the table again under its advisory lock before it runs a
+// baseline, and, once the baseline's transaction commits, vacuums each table it rewrote under that
+// lock ([Locking.RetryTableLockTimeouts], dispatch's store.applyPending). [Exec] refuses a
+// baseline, so the broker's runner, which plans none, applies none.
+//
 // # Recording versions and identities
 //
-// Dispatch records each applied or skipped version in schema_migrations; the broker uses
-// broker_schema_migrations. Each row records when it was recorded (applied_at), a file
-// identity (name and checksum), the checksum of the text that ran (applied_checksum), and,
-// on the row of a skipped migration, the version that supersedes it (superseded_by).
+// Dispatch records each applied version in schema_migrations; the broker uses
+// broker_schema_migrations. Each row records when it was applied (applied_at), a file
+// identity (name and checksum), and the checksum of the text that ran (applied_checksum).
 // An [Identity] consists of the file name without its directory and the SHA-256 of its
 // whole text in lower-case hex. [Migration.RecordedIdentity] uses the file's own identity
 // if it has no replaces lines; otherwise it uses the first line's identity, the version's
-// first file. The applied checksum is still that of the file that actually ran; a skipped
-// row, like a filled one below, records none.
+// first file. The applied checksum is that of the file that ran ([Migration.AppliedChecksum]),
+// but where its store names an earlier text of the version whose statements the file's are. A
+// baseline's covered rows hold the values it pins, which mean what an ordinary run's rows mean.
+//
+// A comment edit of a shipped file changes no statement, so a database that applied the edit
+// holds what one that applied the earlier text holds. A release before the edit cannot name the
+// edit's text, so it would refuse a database the edit's runner created from empty, as a rolling
+// update, a rollback and the two-build checks need it to boot on, if that runner recorded the
+// edit's own text. So each store's runner records, for its embedded set, the earlier text its
+// [EarlierTexts] names ([RecordEarlierTexts], [Migration.AppliedAs]), a text the file's replaces
+// lines name, and every release whose file is that text, or names it, accepts the row. A runner
+// holds only the checksums its replaces lines name, not those texts, so the store says which text
+// has the file's statements. Dispatch's pre-merge check refuses an edit of a landed migration that
+// changes a statement (StatementRule, below), so its runner records each edited file's first text,
+// but for the few files edited in a statement before that rule, which it lists with the earliest
+// text of their chain whose statements they hold. The broker's check keeps the replaces rule
+// alone, so its runner records a file's own text but where it lists an earlier one.
 //
 // Under the runner's advisory lock, the runner creates the version table if missing.
 // [EnsureIdentityColumns] reads the existing columns before adding any missing ones in
-// one ALTER TABLE. The columns are nullable with no default, text but superseded_by, which is
-// a bigint as the version is, so adding them changes only the catalog. Older runners name
-// their columns and can still insert rows without the new ones. The ALTER TABLE needs
-// ACCESS EXCLUSIVE; [LockTimeout] bounds each wait
+// one ALTER TABLE. The columns are nullable text with no default, so adding them changes
+// only the catalog. Older runners name their columns and can still insert rows without
+// the new ones. The ALTER TABLE needs ACCESS EXCLUSIVE; [LockTimeout] bounds each wait
 // for it. [RetryVersionTableLockTimeouts] rolls back and retries preparation on lock
 // timeout (for example, behind pg_dump); exhaustion is a lock error, not an
 // identity refusal. Dispatch does this in prepareVersionTable. The broker first tries to
@@ -122,12 +164,13 @@
 // # Checking edits before merge
 //
 // The Bazel test //packages/envoy:edited_migrations runs the Bazel-built
-// ./internal/pgmigrate/cmd/edited-migrations with --base <commit>. [CheckEdits] compares the base
-// and head files of each version in both stores. It refuses a removed version or a changed file
-// whose replaces lines do not begin with the base's lines in order followed by the base file's own
-// name and checksum. This includes a comment edit or its revert: a database may already have
-// applied the edited text. The built command exits 2 if it could not check; go run reports that
-// as exit 1.
+// ./internal/pgmigrate/cmd/edited-migrations with --base-state, the change-base repository that
+// holds each store's files at the base commit (bazel/change_base.bzl). [CheckEdits] compares the
+// base and head files of each version in each store. It refuses a removed version or a changed
+// file whose replaces lines do not begin with the base's lines in order followed by the base
+// file's own name and checksum. This includes a comment edit or its revert: a database may already
+// have applied the edited text. The built command exits 2 if it could not check; go run reports
+// that as exit 1.
 //
 // Dispatch's store is held to the statement rule there ([StatementRule]): a head file that
 // changes a statement of the base's file, token for token as Postgres reads it (a string, a quoted
@@ -138,31 +181,19 @@
 // offers no replaces line. So a marker line that changes from a line feed to CRLF is refused,
 // although the runner reads both as marked: it reads line 1 up to its line feed less one carriage
 // return (nonTransactionalHeader), so a second carriage return, or another byte after one on that
-// line, makes it read the file as unmarked. The broker's store keeps the replaces rule
-// ([ReplacesRule]), so an edit there passes with its replaces lines, but for its supersedes
-// lines, which must stay byte for byte and in order, though their line numbers may change.
-// Under both rules, an added, removed or changed supersedes line in a landed file is refused
-// whatever replaces lines it holds, and a new file whose supersedes line names a landed one
-// passes. The statement rule's refusal of a changed statement gives the supersedes line that a
-// new migration takes to replace the landed one, or says why no supersedes line can name it
-// (see Superseding a migration). Edits of Dispatch migrations that changed a statement and
-// took replaces lines, such as 20261204090404_message_send_request_key, landed before
-// Dispatch's store took the statement rule.
+// line, makes it read the file as unmarked. The broker's store keeps the replaces rule alone
+// ([ReplacesRule]), so an edit there passes with its replaces lines. Edits of Dispatch migrations
+// that changed a statement and took replaces lines, such as
+// 20261204090404_message_send_request_key, landed before Dispatch's store took the statement rule.
 //
-// .github/scripts/edited-migrations-base.sh selects the base. On a pull request it is the first
-// parent of the commit the run tests. In the merge queue it is the merge base of the group's head
-// with main, not the head of the entry ahead, so the comparison covers every entry included
-// between that base and the group's head. On the bypass check's run at main's tip
-// (main-bypass-check.yaml, whose push can carry several commits) it is the commit main pointed at
-// before that push, passed as ci.yaml's migration-base input. A dispatch on main that names no base
-// fails the check; on a dispatch of another branch that names none, the base is the branch's merge
-// base with main.
+// Bazel reads the comparison commit from LEGION_BASE_SHA. The Actions job uses the pull
+// request's merge base or the previous main tip on a push.
 //
-// CI also runs .github/scripts/squawk-migrations.sh against that base. It selects only
+// CI also runs packages/envoy/scripts/squawk-migrations.sh against that base. It selects only
 // added .up.sql files under packages/envoy migrations directories, outside testdata,
-// not existing edits or .down.sql files. It selects the transaction mode from the
-// first-line marker and refuses control characters in added file names before invoking
-// Squawk. The repository's .squawk.toml owns the rules and disabled-rule reasons.
+// not existing edits or .down.sql files. The first line selects the transaction mode
+// or marks a baseline dump to skip. The script refuses control characters in added
+// file names before invoking Squawk. The repository's .squawk.toml owns the lint rules.
 //
 // # Limits of identity checking and the versions command
 //
@@ -182,10 +213,7 @@
 // any recorded version has no file, any row is refused, or the table has no rows or does not
 // exist on the connection's search_path (NOTHING CHECKED). A search_path that names no existing
 // schema is an error, exit 2. A recorded version with no file is reported here even though boot
-// leaves it alone. Each recorded skip is printed with the version that supersedes it, and the
-// files the next boot would skip are listed apart from the pending ones that it applies:
-//
-//	versions: skipped at the next boot, superseded: <file> by <file>, …
+// leaves it alone.
 //
 // # Non-transactional migrations
 //
@@ -206,17 +234,15 @@
 // on every marked migration of Dispatch's set and on unique builds, and
 // TestTheScannerRefusesEachShapeConcurrentIndexRefuses holds the scanner to refusing each shape
 // libpg_query's reading refuses that it lists.
-// Dispatch commits an applied unmarked migration and its version together. For a marked
-// migration that no file supersedes, it holds the migration key's session advisory lock on an
-// owned connection through the statement and separate version insert, then closes it. Both
-// admitted statements are idempotent, so a successful statement whose version record failed
-// can safely run again. A superseded marked migration runs no statement (see Superseding a
-// migration).
+// Dispatch commits an unmarked migration and its version together. For a marked migration,
+// it holds the migration key's session advisory lock on an owned connection through the
+// statement and separate version insert, then closes it. Both admitted statements are idempotent,
+// so a successful statement whose version record failed can safely run again.
 // The broker also applies marked statements outside a transaction. It commits each contiguous
 // transactional batch before the next concurrent statement, then records that statement's version
 // in a separate transaction. A set with no marked file keeps one all-or-nothing transaction.
 //
-// Dispatch's lockMigrations (internal/dispatch/store/migrate.go) and the auto-deployer's
+// Dispatch's lockMigrations (internal/dispatch/store/store.go) and the auto-deployer's
 // schema_applied poll pg_try_advisory_lock in separate statements, with no transaction open
 // between tries. A blocking statement holds its snapshot while it waits, so a concurrent
 // index build holding the key can deadlock while waiting for that older snapshot. Dispatch
@@ -246,69 +272,6 @@
 // A marked concurrent drop needs no leftover-index check: IF EXISTS skips an index already
 // gone, and another attempt finishes a drop that failed after marking the index INVALID.
 //
-// # Superseding a migration
-//
-// A new migration N supersedes a landed migration L when a database must not run L's text,
-// for example when L, still pending where production lags main, takes a lock that conflicts
-// with the reads or writes of the release before it while that release rolls. A later
-// migration alone cannot prevent that lock, because the runner reaches L first. L stays as it
-// landed, also where no deployed database has applied it. N holds one directive line
-// ([Migration.Supersedes]), alone at the start of a line, outside every literal and block
-// comment:
-//
-//	-- pgmigrate:supersedes <version>_<name>.up.sql sha256:<hex>
-//
-// It names L's file and the SHA-256 of L's whole text in lower-case hex. [Load] and
-// [LoadBuilt] refuse the whole set, naming the file and the line, for a malformed or second
-// supersedes line, one inside a string literal, a dollar-quoted body, a continued string or a
-// block comment, a -- supersedes: comment without the directive prefix, which would read as
-// prose that a landed file may change, a line that names no file of the set, a checksum other
-// than that file's, or a file of the same or a higher version, two files that supersede one
-// migration, and a superseded migration that supersedes another.
-//
-// When the version table does not record L, the runner records L as skipped in place of
-// applying it ([SkipSuperseded]): L's version, its [Migration.RecordedIdentity], no applied
-// checksum and N's version in superseded_by. It runs none of L's text and takes none of the
-// locks that text would take. Dispatch rechecks the recorded rows and records the skip in one
-// transaction under its migration advisory lock, a superseded marked migration included, whose
-// concurrent statement never runs. The broker records the skip in the transaction of the
-// migration's batch, a superseded marked migration included. After the commit, [LogSkips]
-// logs one INFO line that names both files and versions. Where the table records L, the
-// runner leaves L's row as it is. N runs at its own place in version order in either case.
-// A pending migration whose version is above L's and below N's runs after L's skip and
-// before N, so without L's effects: where it depends on them, it must be superseded too, or L
-// cannot be superseded. The loader does not check that dependency.
-//
-// N's text must hold on each kind of database. On one that applied L, it moves L's data into
-// the new schema rather than replace it with an empty table; on one that skipped L, it makes
-// that schema from the schema before L, keeping the rows that schema holds. Both must end with
-// the schema and seeded rows of a database migrated from empty with the head's set, which
-// TestASupersedingMigrationAgreesOnEveryDatabase (internal/dispatch/store) compares for its
-// synthetic pair. N keeps every object of L that the release holding L reads, until a later
-// contract step no longer needs that release's reads, so that release serves on the schema N
-// leaves. The expand-then-contract rule for every migration still applies.
-//
-// A rollback reads the skip's row through [Reconcile]. A release whose set holds L and not N
-// accepts the row as recorded, since it records the identity L's file accepts and no applied
-// text, and runs none of L's text; it reads no superseded_by. A release that holds neither
-// file leaves both rows as they are. A later head boot finds both versions recorded and
-// applies neither twice. In Dispatch, L's skip and N commit in separate transactions, while
-// the broker commits both in one batch unless a marked migration between them, or N itself,
-// ends L's batch. So in Dispatch a release holding L and not N can boot between the two
-// commits, or after a head boot that recorded the skip and failed before N applied, and then
-// serves without L's effects; no later boot of such a release applies L's text over the skip.
-// To recover, roll back to the release that last ran on that database before that head, which
-// holds neither file, or deploy a fixed head whose N still supersedes L. Never delete L's skip
-// row: a release holding L and not N would then run L's text, with the locks the supersede
-// exists to avoid.
-//
-// What the pull request that adds a real Dispatch superseding migration must hold, its case
-// data, its old-code consumer probes and its fixture runs, is in
-// internal/dispatch/store/README.md, "Migration guardrails". The fixture proof, and the ban on
-// merging a real superseding migration while it stands, cover Dispatch's migrations alone:
-// the broker's runner skips a superseded migration by the same rules, and no fixture proves a
-// broker pair.
-//
 // # Lock waits and retries
 //
 // Once the advisory lock is held, [Exec] sets [LockTimeout] for each transactional statement's
@@ -320,11 +283,18 @@
 // transactions or attempts. The concurrent operations do not block plain reads or writes on
 // the table, but can make vacuum, ANALYZE, other builds and DDL wait.
 //
+// [Locking.ExecNonTransactionalWaiting] keeps this bound for leftover drops, but runs the
+// optional CREATE without lock_timeout and reports its holders while it waits.
+// It is for a build that does not gate serving: keeping it alive avoids starting over with
+// a different set of older snapshots.
+//
 // Before the transactional statements, [Exec] first takes SHARE UPDATE EXCLUSIVE on each
-// eligible existing table that the migration may lock against autovacuum. The runner orders
-// the tables, including partitions, and takes each lock under [FirstLockTimeout], then restores
-// [LockTimeout]. [FirstLockTables] covers DDL targets (including REFERENCES), the tables of
-// dropped or altered indexes, and the tables referenced by foreign keys of a dropped table.
+// eligible existing table that the migration may lock against autovacuum. It locks the tables
+// in sorted name order and normally includes their descendants. A table touched only by
+// standalone ALTER TABLE ONLY … ENABLE ROW LEVEL SECURITY gets a parent-only first lock.
+// The runner takes each lock under [FirstLockTimeout], then restores [LockTimeout].
+// [FirstLockTables] covers DDL targets (including REFERENCES), the tables of dropped or altered
+// indexes, and the tables referenced by foreign keys of a dropped table.
 // It skips new tables, tables for which the login lacks all of UPDATE, DELETE and TRUNCATE,
 // and tables that a CASCADE reaches only through an inbound foreign key. DML alone takes no
 // first lock. ALTER INDEX can wait on a vacuum of its table, so all its forms get the first lock.
@@ -373,11 +343,16 @@
 //
 // [Pin] sets transaction-local statement_timeout to [MigrationStatementTimeout],
 // bounding each statement, not the whole migration or boot. A migration can override
-// it with SET LOCAL statement_timeout. [PinSession] leaves the session's statement_timeout
-// unchanged, and so does [ExecNonTransactional] for a concurrent drop. For a concurrent build,
-// [ExecNonTransactional] sets the session's statement_timeout to 0 and, on a server that has it,
-// transaction_timeout to 0 (indexBuildSettings in lock.go), restoring the earlier values on return.
-// transaction_timeout alone is optional because PostgreSQL 16 has no such setting.
+// it with SET LOCAL statement_timeout, or declare its own bound on a line of its own before its
+// first statement (-- pgmigrate:statement-timeout <Go duration>, [Migration.StatementTimeout]),
+// which [Locking.Exec] sets for the migration's statements alone. [PinSession] leaves the
+// session's statement_timeout unchanged. For a concurrent drop, [ExecNonTransactional] sets the
+// session's statement_timeout to the migration's declared bound, or [IndexBuildStatementTimeout]
+// where it declares none. For a concurrent build, it sets the session's statement_timeout to 0
+// and, on a server that has it, transaction_timeout to 0 (indexBuildSettings in lock.go), and
+// [Load] and [ExecNonTransactional] refuse a build that declares a bound. Either restores the
+// earlier values on return. transaction_timeout alone is optional because PostgreSQL 16 has no
+// such setting.
 // Registered operating limits are at
 // https://cybermonklabs.github.io/legion/dispatch/reference/limits/;
 // lock.go owns the other bounds, including [MigrationStatementTimeout].
@@ -420,6 +395,7 @@
 // pgx's DeallocateAll then clears the local statement
 // cache to avoid SQLSTATE 26000 on the next query. This prevents a migration's session SET, such
 // as a statement_timeout override, from affecting later pool callers. A connection whose reset
-// fails is closed instead of reused. Dispatch's non-transactional path closes its owned
-// connection without returning it to the pool, so that path needs no session reset.
+// fails is closed instead of reused. Dispatch's path that applies a non-transactional migration
+// closes its owned connection without returning it to the pool, so that path needs no session
+// reset; Dispatch's vacuum after a baseline gives its connection back through this reset.
 package pgmigrate
