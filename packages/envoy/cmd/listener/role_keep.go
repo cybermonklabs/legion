@@ -347,7 +347,7 @@ func (c *roleKeepLaneCursor) end(ctx context.Context, kept uint64) error {
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, bus.ErrCursorMoved) {
+	if errors.Is(err, bus.ErrCursorMoved) || errors.Is(err, bus.ErrUnreadableSubject) {
 		return err
 	}
 	stored, readErr := c.cfg.client.NextStoredMessage(ctx, c.subject, expected+1)
