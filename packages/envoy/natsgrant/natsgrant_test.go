@@ -839,6 +839,19 @@ func TestServiceMachineIDIsAnIDAnEntryCanName(t *testing.T) {
 	}
 }
 
+func TestDispatchMachineIDIsAnIDWhoseOutboxInboxTheServerNamesAsItIs(t *testing.T) {
+	for _, id := range []string{"dispatch-local", "host.example", `host\1`, "host/1", "hôte"} {
+		require.True(t, natsgrant.DispatchMachineID(id), "DispatchMachineID(%q)", id)
+	}
+	for _, id := range []string{`host"1`, "host\u200b1", "host\xff1"} {
+		require.True(t, natsgrant.MachineIDToken(id), "MachineIDToken(%q)", id)
+		require.False(t, natsgrant.DispatchMachineID(id), "DispatchMachineID(%q)", id)
+	}
+	for _, id := range []string{"", "a b", "a*", "a>", "a\tb", "a\x00b"} {
+		require.False(t, natsgrant.DispatchMachineID(id), "DispatchMachineID(%q)", id)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestNamesSystemSubject(t *testing.T) {
 	for _, entry := range []string{

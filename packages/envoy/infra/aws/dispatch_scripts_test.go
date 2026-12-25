@@ -160,7 +160,7 @@ func TestDispatchRefusesANameNoMachineIDTakes(t *testing.T) {
 	t.Parallel()
 	args := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
 	require.NoError(t, envoyaws.ResolveDispatch("dispatch", args), "control: the oracle's name is taken")
-	for _, name := range []string{"", "dispatch one", "dispatch*", "dispatch>", "dispatch\tone", "dispatch\x00"} {
+	for _, name := range []string{"", "dispatch one", "dispatch*", "dispatch>", "dispatch\tone", "dispatch\x00", `dispatch"1`, "dispatch\u200b1"} {
 		requireInputError(t, envoyaws.ResolveDispatch(name, args), "name")
 	}
 }

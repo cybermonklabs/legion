@@ -158,7 +158,9 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("%s: MachineID = %q, want the trimmed id", machineIDSetting, boot.MachineID)
 		}
 		refusedWith(t, map[string]string{machineIDSetting: " "}, machineIDSetting+" is required while NATS is on")
-		refusedWith(t, map[string]string{machineIDSetting: "dispatch.*"}, machineIDSetting+" holds a wildcard")
+		for _, id := range []string{"dispatch.*", `host"1`, "host\u200b1"} {
+			refusedWith(t, map[string]string{machineIDSetting: id}, machineIDSetting+" holds a wildcard")
+		}
 		if boot := resolveWith(t, map[string]string{machineIDSetting: "", "DISPATCH_NATS_DISABLED": "1"}); boot.MachineID != "" {
 			t.Errorf("%s unset with NATS off: MachineID = %q, want none", machineIDSetting, boot.MachineID)
 		}

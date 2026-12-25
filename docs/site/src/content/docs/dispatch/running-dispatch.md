@@ -46,7 +46,7 @@ When neither `NATS_URLS` nor `DISPATCH_NATS_DISABLED=1` is set, Dispatch reads t
 from `envoy.natsUrls` in `${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json`, the file agents use,
 whatever that file's `envoy.enabled` says, so set one of them explicitly.
 With NATS on, Dispatch also needs `ENVOY_MACHINE_ID`, the machine id its NATS grant is built for: the hub's `dispatchMachineId` user or the broker's `dispatch/<machine id>` entry, which is its listener's machine id, and envoy-infra's `gcp:Dispatch` renders it from `hostname`.
-Against a NATS server that grants nothing, any id without a wildcard, a space or a control character serves.
+Against a NATS server that grants nothing, any id serves that holds no wildcard, space, double quote or character that does not print, such as a control character or U+200B, and no byte that is not UTF-8; Dispatch refuses any other id at startup, and `envoy-dispatch config check` and `migrate` refuse it too.
 A Dispatch that reaches NATS only through a SOCKS5 proxy, such as a tailnet sidecar's, sets
 `ENVOY_NATS_SOCKS5_PROXY` to the proxy's `host:port` (for example `127.0.0.1:1055`) with
 `ENVOY_ALLOW_REMOTE_NATS=1`, and every NATS connection then goes through the proxy, which is
@@ -538,12 +538,13 @@ A server with the step off serves before it builds six optional indexes
 ([Migrations](#migrations)), so until one read finds nothing missing its `/readyz` reads the
 release prerequisites on the server's shared pool, within one second, and answers `503` naming
 what is missing as the list above does (`migration <version>_<name>` for each optional index not
-yet built), or naming only `database` when that read fails.
-After the gate opens, or after that first `200` of a server with the step off, `/readyz` answers
-`200` with `{"ready":true,"missing":[]}` when Postgres answers a ping on a dedicated health
-connection within one second and the outbox's reply path is ready, and `503` otherwise, with
-`missing` naming each part that is not: `database`, `outbox_inbox` or both. It does not
-check the release prerequisites again, and the file store does not decide readiness.
+yet built), or `database` when that read fails, with `outbox_inbox` beside either while the
+outbox's reply path is not ready.
+After the gate opens, or once that read of a server with the step off finds nothing missing,
+`/readyz` answers `200` with `{"ready":true,"missing":[]}` when Postgres answers a ping on a
+dedicated health connection within one second and the outbox's reply path is ready, and `503`
+otherwise, with `missing` naming each part that is not: `database`, `outbox_inbox` or both. It
+does not check the release prerequisites again, and the file store does not decide readiness.
 NATS decides it only through the outbox's reply path: the outbox's own connection, its inbox and
 the subscription under that inbox that hears the stream's answers, which Dispatch's grant for
 `ENVOY_MACHINE_ID` admits. `/readyz` reads the reply path's last settled outcome directly, with

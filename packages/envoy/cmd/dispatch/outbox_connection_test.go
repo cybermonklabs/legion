@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -269,7 +270,14 @@ func requireOutboxReady(t *testing.T, database *store.Store, path *bus.ReplyPath
 	return health
 }
 
-const replyPathHandshakeTimeout = 5 * time.Second
+type outboxConnection chan *natsgo.Conn
+
+func (c outboxConnection) Keep(_ context.Context, nc *natsgo.Conn) {
+	select {
+	case c <- nc:
+	default:
+	}
+}
 
 // Dispatch fails closed when the server refuses its outbox's inbox. On a server that enforces a
 // Dispatch grant without its reply prefix, the reply path's subscription on the inbox is refused:
@@ -298,7 +306,13 @@ func TestTheOutboxSendsNothingWhileItsInboxIsRefused(t *testing.T) {
 		t.Parallel()
 		server, seed, _ := outboxInboxServer(t, machine, false)
 		hold := testnats.StartHandshakeHold(t, server.URL())
-		path := dialOutboxAs(t, hold.URL(), seed, machine)
+		credential, _, err := natscred.FromEnvironment(testnats.SeedOnly(seed))
+		if err != nil {
+			t.Fatal(err)
+		}
+		connections := make(outboxConnection, 1)
+		path := dialOutboxAs(t, hold.URL(), seed, machine, bus.WithCredential(credential, connections))
+		handshake := testwait.Receive(t, "the outbox's connection", connections).Opts.Timeout
 		t.Cleanup(hold.Release)
 		inbox, database := natsgrant.DispatchOutboxInbox(machine), storetest.Open(t)
 		requireOutboxRefused(t, database, path, inbox)
@@ -308,7 +322,7 @@ func TestTheOutboxSendsNothingWhileItsInboxIsRefused(t *testing.T) {
 			attempts := hold.Attempts()
 			return attempts, attempts > before
 		})
-		within := replyPathHandshakeTimeout - time.Since(holding)
+		within := handshake - time.Since(holding)
 		for _, err := range testnats.AnswersWithin(t, within, "a probe of the outbox's refused inbox", outboxRefusalProbes(t, database, path, inbox)...) {
 			if err != nil {
 				t.Error(err)
@@ -415,8 +429,8 @@ func TestALostOutboxConnectionLeavesDispatchReady(t *testing.T) {
 // /healthz answer 503 from then on and a window send is refused by the fence, nothing sent. The
 // reply path keeps probing while the callbacks are held, and once they are delivered it still reads
 // refused. A machine id holding a quote, which nats.go cannot match to the server's refusal of its
-// inbox, is refused before any dial: dialOutbox answers an error, and Dispatch exits at that dial
-// with status 1 before it listens.
+// inbox, is refused before any dial: dialOutbox answers an error, and Dispatch's boot config refuses
+// the id, naming ENVOY_MACHINE_ID, so Dispatch exits with status 1 before it dials or listens.
 func TestAStartingDispatchWhoseInboxIsRefusedNeverAnswersReady(t *testing.T) {
 	t.Parallel()
 	const machine = "outbox-refused-start"
@@ -434,8 +448,10 @@ func TestAStartingDispatchWhoseInboxIsRefusedNeverAnswersReady(t *testing.T) {
 			Env: map[string]string{machineIDSetting: quoted, bus.NkeySeedEnvVar: seed},
 		})
 		process.WaitExit(t, "its boot under a machine id holding a quote")
-		if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.logged(`msg="dispatch: connect the outbox's reply path"`) || process.logged(process.listeningLine()) {
-			t.Fatalf("Dispatch under the machine id %q exited %d; want 1 at the outbox's dial, before it listens:\n%s", quoted, code, process.Output.String())
+		if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.logged(`msg="dispatch: resolve boot config"`, machineIDSetting) ||
+			process.logged(`msg="dispatch: connect the outbox's reply path"`) || process.logged(process.listeningLine()) {
+			t.Fatalf("Dispatch under the machine id %q exited %d; want 1 at its boot config, naming %s, before it dials the outbox or listens:\n%s",
+				quoted, code, machineIDSetting, process.Output.String())
 		}
 	})
 

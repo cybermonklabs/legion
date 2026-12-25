@@ -27,7 +27,10 @@ body: |-
   grant publishes to, so no session can answer a send in the stream's place. Dispatch now requires
   `ENVOY_MACHINE_ID` while NATS is on: the machine id of Dispatch's NATS grant, which
   `gcp:Dispatch` renders from the machine id it gives Dispatch's listener. Unset, or holding a
-  wildcard, a space or a control character, it refuses startup.
+  wildcard, a space, a double quote, a character that does not print, such as a control character
+  or U+200B, or a byte that is not UTF-8, it refuses startup, and `envoy-dispatch config check` and
+  `migrate` refuse it too. `aws:Dispatch` refuses a name that holds any of these, since it runs
+  Dispatch as the machine id of its name.
 
   One type of the bus, the reply path, holds that connection, its inbox and the subscription that
   hears the stream's answers. For each life of the connection, from a connect to the next
@@ -66,10 +69,15 @@ body: |-
   its earlier task first, so either is down until the component's version that renders
   `ENVOY_MACHINE_ID` is deployed.
 
-  An answer that reaches a send of the outbox after the outbox's pass stopped no longer settles
-  that send: the send settles lost and goes again in the next scan under the same message id, with
-  no attempt counted, where the pass used to settle it by the answer's value and back off a send
-  whose wait timed out after the stop. Each event is still stored once and in order.
+  When the outbox's pass stops, a send that went to NATS and had no answer before the stop settles
+  lost and goes again in the next scan, with no attempt counted: an answer that reaches it after
+  the stop no longer settles it, where the pass used to settle it by the answer's value and back
+  off a send whose wait timed out after the stop. A send of a fast batch that the bus never handed
+  to NATS stays unsent, and the `sent` count and the `first_id` to `last_id` range of the pass's
+  log line count only what went to NATS. The next scan sends under the same message id, so the
+  stream drops the repeat within its 72-hour duplicate window, except a role forward whose role has
+  a new holder by then: it goes to the new holder's subject under a new message id, and the earlier
+  holder's copy, if the stream stored it, stays. Each event is still stored in order.
 
   A bus send whose protocol line, with the reply it carries and the sizes of its own message,
   would pass the server's 4,096-byte control line is refused before it is sent, where the server
@@ -78,14 +86,20 @@ body: |-
   alone, by a single publish.
 
   Each topic send of an outbox event, and the stand-in of a refused one, goes under a
-  `Nats-Msg-Id` whose form is recorded on the event's row at its first topic send. Rows appended
-  after every process of an earlier build has deregistered or been pruned from the registry of
-  processes go under a private id, a SHA-256 of a random value stored on the row and the subject,
-  which no envelope, header or API read of events carries; every other row keeps the id the bus
-  derives. A process of an earlier build whose heartbeat has lapsed still counts until the prune
-  deletes its row, which it does once the row's last heartbeat is 10 minutes old, in a pass that
-  runs every minute, so the private id waits up to about 11 minutes after such a process's last
-  heartbeat when it exits without deregistering. No step a person runs changes the form: a
+  `Nats-Msg-Id` whose form is recorded on the event's row at its first topic send. A row goes
+  under a private id, a SHA-256 of a random value stored on the row and the subject, which no
+  envelope, header or API read of events carries, where its id is above the recorded cutoff and,
+  at its first topic send, every process of an earlier build has deregistered or been pruned from
+  the registry of processes; every other row keeps the id the bus derives. The cutoff is the last
+  event id when it is recorded: the pass that finds every live process serving the new build
+  records it where none stands, while the publisher hold names that build and no process of an
+  earlier build is registered, and the revert after a take-over of the publisher hold records it,
+  or clears it while a process of an earlier build is registered. A process of an earlier build
+  whose heartbeat has lapsed still counts until the prune deletes its row, which it does once the
+  row's last heartbeat is 10 minutes old, in a pass that runs every minute, so the private id waits
+  up to about 11 minutes after such a process's last heartbeat when it exits without deregistering.
+  Within the 72-hour duplicate window a resend under the recorded form is a repeat the stream
+  drops, and after it the stream stores it again. No step a person runs changes the form: a
   take-over of the publisher hold from an earlier build restores the derived form on every
   unpublished row before it sends, and a rollback sends again, under the derived form, a row the
   newer build sent under the private id and had not marked published, which arises only where the

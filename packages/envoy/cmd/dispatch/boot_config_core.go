@@ -113,8 +113,9 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	case boot.NATSDisabled:
 	case boot.MachineID == "":
 		problems.add(machineIDSetting, "required", errors.New(machineIDSetting+" is required while NATS is on: it is the machine id that keys Dispatch's NATS grant, under which the outbox's connection takes its inbox"))
-	case !natsgrant.MachineIDToken(boot.MachineID):
-		problems.invalid(machineIDSetting, errors.New(machineIDSetting+" holds a wildcard, a space or a control character, so it names no machine a NATS grant is built for"))
+	case !natsgrant.DispatchMachineID(boot.MachineID):
+		problems.invalid(machineIDSetting, errors.New(machineIDSetting+" holds a wildcard, a space, a double quote, a character that does not print or a byte that is not UTF-8, "+
+			"so it names no machine a NATS grant is built for, or spells an outbox inbox whose refusal by the server the outbox could not read"))
 	}
 	if problems.stop() {
 		return boot
