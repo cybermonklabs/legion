@@ -26,6 +26,8 @@ func ReleaseBound(c Config) time.Duration { return c.releaseBound() }
 
 const RollbackTimeout = rollbackTimeout
 
+const BatchSize = batchSize
+
 func (w *TestWorker) Batch(ctx context.Context) (bool, error)          { return w.batch(ctx) }
 func (w *TestWorker) Activate(ctx context.Context) error               { return w.activate(ctx) }
 func (w *TestWorker) GateOff(ctx context.Context) error                { return w.gateOff(ctx) }
