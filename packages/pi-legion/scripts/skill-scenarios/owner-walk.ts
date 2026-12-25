@@ -5,7 +5,7 @@ import { type PlanStep, parseSteps, STEP_WORD } from "./plan-refusal";
 import type { PlanTask } from "./plan-tasks";
 import { readRecordedPlans } from "./recorded-plans";
 import { WORLD_PROJECT } from "./rig-world";
-import { runFields } from "./run-names";
+import { runFields } from "./run-names/run-names";
 import {
   type DispatchProxyLine,
   FAMILIES,

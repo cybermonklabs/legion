@@ -473,7 +473,7 @@ func (l *listenerSender) requireDaemonRoute(t *testing.T, store *telemetrytest.S
 	if !reflect.DeepEqual(stored.envelope.Sender, first.stamped) {
 		t.Errorf("the stored envelope %s carries sender %+v, want the sender the first send's route stamped, %+v", stored.envelope.EventID, stored.envelope.Sender, first.stamped)
 	}
-	if want := bus.ForwardMsgID(bus.MsgIDKey(stored.envelope).String(), subject); stored.msgID != want || !strings.HasPrefix(stored.msgID, key+"#") {
+	if want := bus.KeyedMsgID(stored.envelope, subject); stored.msgID != want || !strings.HasPrefix(stored.msgID, key+"#") {
 		t.Errorf("the stored envelope %s is under Nats-Msg-Id %q, want %q: its key, a hash of its content and its subject", stored.envelope.EventID, stored.msgID, want)
 	}
 	t.Logf("the stream holds envelope %s under %s, Nats-Msg-Id %s: source %q, which the route gave it, and sender %+v, the one the route stamped", stored.envelope.EventID, key, stored.msgID, stored.envelope.Source, stored.envelope.Sender)
