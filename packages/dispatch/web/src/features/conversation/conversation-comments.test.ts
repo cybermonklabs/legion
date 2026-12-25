@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 
 import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { correction, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
-import { newQueryClient, stubLists, tab } from "../../__tests__/draft-matrix-fixture";
+import { mountedTurn, newQueryClient, stubLists, tab } from "../../__tests__/draft-matrix-fixture";
 import { ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
 import type { Comment } from "../../api/types";
@@ -158,7 +158,10 @@ for (const ending of ["all pages read", "a page passes its position"] as const) 
       expect(view.result.current.comments).toEqual([newest, newer, oldest, reply]);
       expect(view.result.current.comments.at(-2)).toBe(oldest);
       expect(view.result.current.comments.at(-1)).toBe(reply);
-      expect(view.result.current.frontier).toBe(newer.created_at);
+      expect(view.result.current.frontier).toEqual({
+        at: newer.created_at,
+        id: `comment:${newer.id}`,
+      });
 
       view.rerender({ nextPageFailed: true, pages: heldPages(first) });
       expect(view.result.current.frontier).toBeUndefined();
@@ -184,8 +187,8 @@ for (const ending of ["all pages read", "a page passes its position"] as const) 
       ]);
       expect(view.result.current.comments.at(-2)).toBe(oldest);
       expect(view.result.current.comments.at(-1)).toBe(reply);
-      expect(view.result.current.frontier).toBe(
-        ending === "all pages read" ? undefined : past.created_at
+      expect(view.result.current.frontier).toEqual(
+        ending === "all pages read" ? undefined : { at: past.created_at, id: `comment:${past.id}` }
       );
 
       const returned = { ...oldest, body: "Read again" };
@@ -223,7 +226,7 @@ test("a returned thread replaces an equal carried row across pages and restores 
     const cachedFirst = view.result.current.pages.pages[0];
     const carried = cachedFirst?.threads?.find((row) => row.comment.id === root.id);
     expect(carried?.carried).toBe(true);
-    expect(view.result.current.frontier).toBe(newer.created_at);
+    expect(view.result.current.frontier?.at).toBe(newer.created_at);
 
     if (cachedFirst === undefined) throw new Error("expected the first cached page");
     view.rerender({
@@ -241,7 +244,7 @@ test("a returned thread replaces an equal carried row across pages and restores 
     const returned = view.result.current.pages.pages[1]?.threads?.[0];
     expect(returned).not.toBe(carried);
     expect(returned?.carried).toBeUndefined();
-    expect(view.result.current.frontier).toBe(reply.created_at);
+    expect(view.result.current.frontier?.at).toBe(reply.created_at);
   } finally {
     view.unmount();
   }
@@ -259,7 +262,7 @@ test("omitted threads newer than a cursor also survive in their former order", (
       pages: heldPages({ ...commentThreadPage([boundary]), before: "older", remaining: 1 }),
     });
     expect(view.result.current.comments).toEqual([boundary, root, equal, older]);
-    expect(view.result.current.frontier).toBe(boundary.created_at);
+    expect(view.result.current.frontier?.at).toBe(boundary.created_at);
   } finally {
     view.unmount();
   }
@@ -327,9 +330,8 @@ test("an open thread keeps its reply field across a page boundary and a failed n
   );
 
   try {
-    const body = await screen.findByText(oldest.body);
-    const card = body.closest<HTMLElement>("[data-turn]");
-    if (card === null) throw new Error("expected the oldest thread's card");
+    await screen.findByText(oldest.body);
+    const card = await mountedTurn(`comment:${oldest.id}`);
     await user.click(within(card).getByRole("button", { name: "Expand thread" }));
     const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
     await user.clear(field);
@@ -340,6 +342,10 @@ test("an open thread keeps its reply field across a page boundary and a failed n
     await act(async () => {
       await client.invalidateQueries({ queryKey: ["comments", "CORE-1"] });
     });
+    const older = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "Load older conversations",
+    });
+    act(() => older.click());
     await waitFor(() =>
       expect(read.mock.calls.some(([, options]) => options?.before === "older")).toBe(true)
     );
@@ -395,9 +401,8 @@ test("a carried-only thread receives corrections and loses deleted words even wh
     tab({ "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 } }, true, client)
   );
   try {
-    const body = await screen.findByText(root.body);
-    const card = body.closest<HTMLElement>("[data-turn]");
-    if (card === null) throw new Error("expected the retained thread");
+    await screen.findByText(root.body);
+    const card = await mountedTurn(`comment:${root.id}`);
     await user.click(within(card).getByRole("button", { name: "Expand thread" }));
     const field = await within(card).findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
     await user.clear(field);

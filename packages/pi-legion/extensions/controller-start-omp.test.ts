@@ -16,7 +16,7 @@ import {
   sendRelayFrame,
 } from "@legion/pi-shared/test/omp-harness";
 import { restartRowGuard, useRowGuard } from "@legion/test-fixtures/deadline";
-import { hostGate } from "@legion/test-fixtures/host-tools";
+import { hostGate } from "@legion/test-fixtures/host-gate";
 import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { settled, span } from "@legion/test-fixtures/wait";
 import {
@@ -281,8 +281,7 @@ jetStream.test(
     const left: string[] = [];
     for await (const name of manager.streams.names(stream.subjects[0])) left.push(name);
     expect(left).toEqual([]);
-  },
-  OWN_STREAM_ROW_GUARD_MS
+  }
 );
 
 jetStream.test(
@@ -325,8 +324,7 @@ jetStream.test(
         );
       }
     }
-  },
-  OWN_STREAM_ROW_GUARD_MS
+  }
 );
 
 test.skipIf(skip)(

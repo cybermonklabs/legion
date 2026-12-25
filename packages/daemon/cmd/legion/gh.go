@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
 
-const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's or pod's PATH: runs LEGION_GH_PATH through a private relay with the token of the owner the command names, under LEGION_GH_OWNERS_DIR; run watch polls at intervals of at least 60 seconds)"
+const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's or pod's PATH: runs LEGION_GH_PATH through a private relay with the token of the owner the command names, under LEGION_GH_OWNERS_DIR; refuses gh run watch and gh pr checks --watch, whose end Envoy's GitHub topics announce)"
 
 func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status int) {
 	started := time.Now()
@@ -118,6 +118,8 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 			})
 		if err == nil && !slices.Equal(args, expanded) && !target.PrivateNames && !target.PrivateNamesGraphQL {
 			err = errors.New("the command is a gh alias that does not expand to a guarded write. Run the command it names instead")
+		} else if err == nil && target.Watches {
+			err = ghroute.WatchRefusal(target.Command)
 		}
 		args = expanded
 		if target.RewrittenArgs != nil {
@@ -174,6 +176,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		}
 		answer, err := guard.GhCall(guardCtx, leakguard.GhRequest{
 			Args:                args,
+			FileArguments:       target.FileArguments,
 			Stdin:               os.Stdin,
 			Repo:                call.repository,
 			Sent:                target.Sent,
@@ -183,6 +186,7 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 			QueryPrivateNodes:   privateNodes,
 			ProvenCheck:         ghProvenCheckSHA256,
 		})
+		defer answer.Close()
 		call.readGuardFile()
 		call.guardRan(answer.Read, err)
 		if status, ok := signalled(beforeGh); ok {
@@ -193,14 +197,10 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 			return 2
 		}
 		buffered, read = answer.Stdin, answer.Read
-		if len(target.FileArguments) != 0 {
-			args, checkedFiles, err = keepGhFiles(args, target.FileArguments, answer.Files)
-			if err != nil {
-				ghroute.PrintRefusal(stderr, &leakguard.SetupFailure{What: leakguard.WhatGhCall, Why: "could not keep the checked file for gh", Err: err})
-				return 2
-			}
-			defer closeGhFiles(checkedFiles)
+		if answer.Args != nil {
+			args = answer.Args
 		}
+		checkedFiles = answer.Files
 	}
 	var childEnv []string
 	if mode == ghVisibilityCall {
@@ -237,12 +237,6 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	stopHangup()
 	if status, ok := signalled(beforeGh); ok {
 		return status
-	}
-	if call.command == "run watch" && !target.PrintsOnly {
-		var raised bool
-		if args, raised = ghRunWatchArgs(args); raised {
-			fmt.Fprintln(stderr, ghRunWatchNotice)
-		}
 	}
 	steps.write(ghStepGh)
 	status = runGhChild(ctx, gh, args, childEnv, buffered, checkedFiles, stderr, call)
