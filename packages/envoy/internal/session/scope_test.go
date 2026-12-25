@@ -313,7 +313,7 @@ func TestARefusedRegistrationNarrowsOnlyTheCredentialItRead(t *testing.T) {
 			}
 			t.Run(row.name+", "+clockName, func(t *testing.T) {
 				t.Parallel()
-				client := setupNATS(t)
+				client := givenUpClient(t)
 				now := clocktest.New(time.Date(2026, 12, 23, 6, 0, 0, 0, time.UTC))
 				r := openBindingRegistry(t, client, WithSessionClock(now.Now))
 				other := openBindingRegistry(t, client, WithSessionClock(now.Now))
@@ -362,7 +362,7 @@ func TestARefusedRegistrationNarrowsOnlyTheCredentialItRead(t *testing.T) {
 // and the relay hands every frame. Control: the same narrowing of a broker token's entry writes.
 func TestARefusedRegistrationNarrowsNoServiceEntry(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	client := givenUpClient(t)
 	r := openBindingRegistry(t, client)
 	ctx := testwait.Context(t)
 	for _, row := range []struct {
