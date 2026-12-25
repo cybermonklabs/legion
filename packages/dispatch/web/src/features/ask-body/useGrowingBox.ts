@@ -84,10 +84,10 @@ export function useGrowingBox(
       free();
       return undefined;
     }
-    const child = box.firstElementChild;
     box.style.removeProperty("overflow");
     let eased = 0;
     const naturalHeight = (): number => {
+      const child = box.firstElementChild;
       if (child === null) return 0;
       const inside = window.getComputedStyle(child);
       const around = window.getComputedStyle(box);
@@ -104,7 +104,6 @@ export function useGrowingBox(
         child.getBoundingClientRect().height
       );
     };
-
     const ease = (): void => {
       const to = naturalHeight();
       const from = box.getBoundingClientRect().height;
@@ -116,11 +115,19 @@ export function useGrowingBox(
       easeTo(box, to, reduced);
       eased = window.setTimeout(free, easeMs(from, to) + 40);
     };
-    ease();
     const watch = new ResizeObserver(ease);
-    if (child !== null) watch.observe(child);
+    const follow = (): void => {
+      watch.disconnect();
+      const child = box.firstElementChild;
+      if (child !== null) watch.observe(child);
+      ease();
+    };
+    const drawn = new MutationObserver(follow);
+    drawn.observe(box, { childList: true, subtree: true });
+    follow();
     return () => {
       window.clearTimeout(eased);
+      drawn.disconnect();
       watch.disconnect();
     };
   }, [box, floorSource, growing, filled]);
