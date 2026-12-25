@@ -52,6 +52,7 @@ type tourCaller struct {
 	Login  string
 	Token  string
 	Broker *brokerCaller
+	Cookie *http.Cookie
 }
 
 func tourPerson(login string) tourCaller { return tourCaller{Login: login} }

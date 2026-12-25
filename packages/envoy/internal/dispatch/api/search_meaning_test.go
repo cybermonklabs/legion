@@ -376,7 +376,7 @@ func TestSearchSkipsTheEmbedderForAStopWordOnlyQuery(t *testing.T) {
 // TestSearchFusesAnItemFoundByBothListsAboveOneFoundOnlyByMeaning exercises the score
 // search.go's "fused" CTE sums (grouped by (kind, id), the invariant Round 3's review of PR #1764
 // flagged a second per-kind list must preserve): reciprocal rank fusion of the lists that hold a
-// hit (searchBM25FusedSQL), each contributing 1/(searchFusionK + place). An
+// hit (searchBM25Fused), each contributing 1/(searchFusionK + place). An
 // issue the query both keyword-matches and whose embedding cosine-matches at 0.9 is first on every
 // list: the body list (its title and spec hold both words), the title list (its name holds every
 // word) and the meaning list, so it scores 3/61. An issue the query shares no word with (so it never
@@ -1040,16 +1040,20 @@ func TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep(t *testing.T) {
 }
 
 func crowdOneItemsWindows(
-	t *testing.T, database *store.Store, embedder embed.Embedder, kind, owner, project string, rows int, vector []float32,
+	t *testing.T, database *store.Store, embedder embed.Embedder, kind, owner, project string, rows int, vector []float32, blocks ...string,
 ) {
 	t.Helper()
+	if len(blocks) == 0 {
+		blocks = []string{"b1"}
+	}
 	if err := storetest.WithoutStatementTimeout(context.Background(), database.Pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(context.Background(), `
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
 		select $6, $5 || '#c' || n, 'another window of one item',
-		       md5(n::text), md5(n::text), $1, $2::vector, now(), array['b1'], $3
+		       md5(n::text), md5(n::text), $1, $2::vector, now(),
+		       array[($7::text[])[1 + n % cardinality($7::text[])]], $3
 		from generate_series(1, $4) n
-	`, embedder.Identity(), embed.Literal(vector), project, rows, owner, searchMeaningArmKinds[kind])
+	`, embedder.Identity(), embed.Literal(vector), project, rows, owner, searchMeaningArmKinds[kind], blocks)
 		return err
 	}); err != nil {
 		t.Fatalf("write %d windows of %s %s: %v", rows, kind, owner, err)

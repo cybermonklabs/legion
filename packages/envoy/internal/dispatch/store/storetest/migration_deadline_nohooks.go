@@ -10,4 +10,6 @@ import (
 
 func withTestDeadline(_ testing.TB, database *store.Store) *store.Store { return database }
 
-func withBuildDeadline(database *store.Store) *store.Store { return database }
+func WithTestDeadline(_ testing.TB, database *store.Store) *store.Store { return database }
+
+func WithBuildDeadline(database *store.Store) *store.Store { return database }
