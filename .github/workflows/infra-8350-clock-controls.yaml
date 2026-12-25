@@ -1,0 +1,404 @@
+name: INFRA-8350 remaining native clock controls
+'on':
+  push:
+    branches:
+    - scratch/INFRA-8350-clock-controls-384a787b77aa
+permissions:
+  contents: read
+env:
+  T1: //tools/moves/cmd/legion-carry:native_clock_test
+  T2: //tools/moves/cmd/legion-carry:native_clock_build_test
+jobs:
+  plants:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 330
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+        filter: blob:none
+    - uses: ./.github/actions/setup-bazel
+      with:
+        export-go-env: 'true'
+        host-go: 'true'
+    - name: Bind unchanged repair source
+      run: "set -euo pipefail\n[ \"$(git rev-parse HEAD^)\" = 384a787b77aa22c32061a83478634507fa23fa8a\
+        \ ]\n[ \"$(git diff --name-status HEAD^ HEAD)\" = $'A\t.github/workflows/infra-8350-clock-controls.yaml'\
+        \ ]\ngit rev-parse HEAD HEAD^ | tee \"$RUNNER_TEMP/clock-controls-source.txt\"\n"
+    - name: Write the checks
+      run: "mkdir -p \"$RUNNER_TEMP/clock\"\nprintf '%s\\n' \"$(nproc) CPUs; $(free -m | awk '/^Mem:/{print\
+        \ $2}') MiB\" | tee \"$RUNNER_TEMP/clock/runner.txt\"\ncp tools/moves/cmd/legion-carry/native_clock{,_carried,_targets}.bzl\
+        \ \"$RUNNER_TEMP/clock/\"\ncat > \"$RUNNER_TEMP/clock-observer.py\" <<'PYOBSERVER'\nimport bisect\n\
+        import json\nimport os\nfrom pathlib import Path\nimport signal\nimport sys\nimport threading\n\
+        import time\n\n\ndef identity(row):\n    return row[\"pid\"], row[\"startticks\"]\n\n\ndef is_action_test(argv):\n\
+        \    if not argv or os.path.basename(argv[0]) in {\"linux-sandbox\", \"process-wrapper\"}:\n \
+        \       return False\n    return any(arg == \"-test.run=^TestNativeClockCarry$\" or\n        \
+        \       (arg == \"-test.run\" and argv[i + 1:i + 2] == [\"^TestNativeClockCarry$\"])\n       \
+        \        for i, arg in enumerate(argv))\n\n\ndef read_stat(pid):\n    text = Path(\"/proc/%d/stat\"\
+        \ % pid).read_text()\n    fields = text[text.rindex(\")\") + 2:].split()\n    return dict(pid=pid,\
+        \ comm=text[text.index(\"(\") + 1:text.rindex(\")\")],\n                state=fields[0], ppid=int(fields[1]),\
+        \ startticks=int(fields[19]),\n                utime_ticks=int(fields[11]), stime_ticks=int(fields[12]),\n\
+        \                cutime_ticks=int(fields[13]), cstime_ticks=int(fields[14]))\n\n\ndef read_memory(row,\
+        \ errors):\n    pid = row[\"pid\"]\n    row.update(rss_bytes=None, pss_bytes=None, memory_read_start_monotonic_ns=time.monotonic_ns())\n\
+        \    for file, key, dest in ((\"status\", \"VmRSS:\", \"rss_bytes\"), (\"smaps_rollup\", \"Pss:\"\
+        , \"pss_bytes\")):\n        try:\n            text = Path(\"/proc/%d/%s\" % (pid, file)).read_text()\n\
+        \            value = next((int(line.split()[1]) * 1024 for line in text.splitlines() if line.startswith(key)),\
+        \ None)\n            row[dest] = value\n            if value is None:\n                errors.append(dict(pid=pid,\
+        \ startticks=row[\"startticks\"], file=file, error=\"field missing\"))\n        except (OSError,\
+        \ ValueError) as exc:\n            errors.append(dict(pid=pid, startticks=row[\"startticks\"],\
+        \ file=file, error=str(exc)))\n    try:\n        if identity(read_stat(pid)) != identity(row):\n\
+        \            raise ValueError(\"PID reused during memory read\")\n    except (OSError, ValueError)\
+        \ as exc:\n        row.update(rss_bytes=None, pss_bytes=None)\n        errors.append(dict(pid=pid,\
+        \ startticks=row[\"startticks\"], file=\"stat-recheck\", error=str(exc)))\n    row[\"memory_read_end_monotonic_ns\"\
+        ] = time.monotonic_ns()\n\n\nclass Membership:\n    def __init__(self, host_namespace, observer):\n\
+        \        self.host_namespace, self.observer = host_namespace, observer\n        self.known, self.seed_ids,\
+        \ self.namespaces = set(), set(), set()\n\n    def select(self, rows):\n        selected, namespaces\
+        \ = {}, self.namespaces\n        def include(pid, reason):\n            row = rows[pid]\n    \
+        \        if identity(row) != self.observer and not (\n                    row.get(\"outer_bazel\"\
+        ) and row.get(\"pid_namespace\") == self.host_namespace\n                    and identity(row)\
+        \ not in self.known):\n                selected.setdefault(pid, set()).add(reason)\n        for\
+        \ pid, row in rows.items():\n            if identity(row) in self.known:\n                include(pid,\
+        \ \"retained-identity\")\n            if not row.get(\"test_match\") or row[\"startticks\"] <\
+        \ self.observer[1]:\n                continue\n            root, parent, seen = pid, row[\"ppid\"\
+        ], {pid}\n            while parent in rows and parent not in seen and rows[parent][\"comm\"] in\
+        \ {\"linux-sandbox\", \"process-wrapper\"}:\n                seen.add(parent)\n              \
+        \  root, parent = parent, rows[parent][\"ppid\"]\n            ns = row.get(\"pid_namespace\")\n\
+        \            if root == pid and (not ns or ns == self.host_namespace):\n                continue\n\
+        \            self.seed_ids.add(identity(row))\n            include(root, \"matched-test-sandbox-root\"\
+        )\n            include(pid, \"matched-test\")\n        for pid in selected:\n            ns =\
+        \ rows[pid].get(\"pid_namespace\")\n            if ns and ns != self.host_namespace:\n       \
+        \         namespaces.add(ns)\n        changed = True\n        while changed:\n            before\
+        \ = len(selected)\n            for pid, row in rows.items():\n                if row[\"ppid\"\
+        ] in selected and row[\"startticks\"] >= rows[row[\"ppid\"]][\"startticks\"]:\n              \
+        \      include(pid, \"descendant\")\n                if row.get(\"pid_namespace\") in namespaces:\n\
+        \                    include(pid, \"action-pid-namespace\")\n            changed = before != len(selected)\n\
+        \        self.known.update(identity(rows[pid]) for pid in selected)\n        return {pid: sorted(reasons)\
+        \ for pid, reasons in selected.items()}\n\n\nclass Accounting:\n    def __init__(self, tick):\n\
+        \        self.tick, self.own, self.inclusive, self.roots = tick, {}, {}, {}\n        self.samples\
+        \ = []\n        self.memory = {kind: dict(sampled_peak_bytes=None, complete_samples=0, partial_samples=0)\n\
+        \                       for kind in (\"rss\", \"pss\")}\n\n    def add(self, rows, selected, seeds,\
+        \ timestamp):\n        for pid in selected:\n            row, key = rows[pid], identity(rows[pid])\n\
+        \            own = row[\"utime_ticks\"] + row[\"stime_ticks\"]\n            inclusive = own +\
+        \ row[\"cutime_ticks\"] + row[\"cstime_ticks\"]\n            self.own[key] = max(self.own.get(key,\
+        \ 0), own)\n            self.inclusive[key] = max(self.inclusive.get(key, 0), inclusive)\n   \
+        \         if key in seeds:\n                self.roots[key] = max(self.roots.get(key, 0), inclusive)\n\
+        \        sample = dict(monotonic_ns=timestamp, members=len(selected),\n                      own_highwater_ticks=sum(self.own.values()),\n\
+        \                      inclusive_overlapping_highwater_ticks=sum(self.inclusive.values()),\n \
+        \                     test_root_inclusive_highwater_ticks=sum(self.roots.values()))\n        for\
+        \ kind, summary in self.memory.items():\n            values = [rows[pid].get(kind + \"_bytes\"\
+        ) for pid in selected]\n            present = [value for value in values if value is not None]\n\
+        \            total = sum(present) if present else None\n            sample[kind + \"_observed_bytes\"\
+        ] = total\n            sample[kind + \"_missing_members\"] = len(values) - len(present)\n    \
+        \        if values:\n                summary[\"complete_samples\" if len(values) == len(present)\
+        \ else \"partial_samples\"] += 1\n            if total is not None:\n                peak = summary[\"\
+        sampled_peak_bytes\"]\n                summary[\"sampled_peak_bytes\"] = max(peak if peak is not\
+        \ None else total, total)\n        self.samples.append(sample)\n        return sample\n\n    def\
+        \ summary(self, seeds):\n        windows = []\n        active = [row for row in self.samples if\
+        \ row[\"members\"]]\n        times = [row[\"monotonic_ns\"] for row in active]\n        for end,\
+        \ row in enumerate(active):\n            start_ns = row[\"monotonic_ns\"] - 8_000_000_000\n  \
+        \          left = bisect.bisect_right(times, start_ns) - 1\n            if left < 0 or left >=\
+        \ end:\n                continue\n            right = left if times[left] == start_ns else left\
+        \ + 1\n            fraction = 0 if left == right else (start_ns - times[left]) / (times[right]\
+        \ - times[left])\n            estimates = {}\n            for key in (\"own_highwater_ticks\"\
+        , \"inclusive_overlapping_highwater_ticks\", \"test_root_inclusive_highwater_ticks\"):\n     \
+        \           baseline = active[left][key] + fraction * (active[right][key] - active[left][key])\n\
+        \                estimates[key.removesuffix(\"_ticks\") + \"_cpus_estimate\"] = (row[key] - baseline)\
+        \ / self.tick / 8\n            windows.append(dict(start_monotonic_ns=start_ns, end_monotonic_ns=times[end],\n\
+        \                                start_bracket_ns=[times[left], times[right]], **estimates))\n\
+        \        failures = []\n        if len(seeds) != 1:\n            failures.append(\"expected one\
+        \ fresh NativeClockCarry test with sandbox or distinct PID namespace; observed %d\" % len(seeds))\n\
+        \        if not self.memory[\"rss\"][\"sampled_peak_bytes\"]:\n            failures.append(\"\
+        no positive action RSS observation\")\n        return dict(status=\"failed\" if failures else\
+        \ \"scope-qualified-sampled-observation\", failures=failures,\n                    seed_identities=sorted(seeds),\
+        \ sampled_identities=len(self.own), active_samples=len(active),\n                    memory=self.memory,\
+        \ cpu=dict(own_highwater_seconds_lower_bound=sum(self.own.values()) / self.tick,\n           \
+        \             inclusive_overlapping_highwater_seconds_estimate=sum(self.inclusive.values()) /\
+        \ self.tick,\n                        test_root_inclusive_highwater_seconds_estimate=sum(self.roots.values())\
+        \ / self.tick,\n                        final_accounted_seconds=None,\n                      \
+        \  eight_second_windows=dict(duration_seconds=8, count=len(windows),\n                       \
+        \     peak_by_metric={key: max(windows, key=lambda row: row[key]) for key in windows[0] if key.endswith(\"\
+        _cpus_estimate\")} if windows else {})),\n                    qualifications=[\n             \
+        \           \"Own CPU is the sum of per-(pid,startticks) observed own-time highwaters, a sampled\
+        \ lifetime lower bound, not final accounting.\",\n                        \"Inclusive highwaters\
+        \ add waited-child CPU and can overlap across selected identities; the test-root inclusive estimate\
+        \ is separate and is not added to own CPU.\",\n                        \"Short-lived or final-exit\
+        \ CPU, children never sampled, and work not waited before a root exits can be missing; no sampled\
+        \ CPU value is a qualified final total or hard bound.\",\n                        \"Eight-second\
+        \ windows are optional estimates ending at scan midpoints, with linear interpolation at the starting\
+        \ sample boundary; scan duration, cadence gaps and membership changes limit them.\",\n       \
+        \                 \"RSS/PSS peaks sum readable live members during non-atomic scans; missing members\
+        \ remain explicit, MiB means 1048576 bytes, reservation MB means 1000000 bytes.\",\n         \
+        \               \"Memory peaks are observed sampled maxima, not complete-run upper bounds; reservation\
+        \ is unchanged at 2 CPUs/2400 MB.\",\n                        \"Scope follows the matching test,\
+        \ contiguous sandbox parents, descendants, distinct action PID namespaces and retained identities\
+        \ after reparenting; host outer Bazel and observer are excluded.\"])\n\n\ndef observe(destination):\n\
+        \    destination = Path(destination)\n    stop = threading.Event()\n    for sig in (signal.SIGTERM,\
+        \ signal.SIGINT):\n        signal.signal(sig, lambda *_: stop.set())\n    me = read_stat(os.getpid())\n\
+        \    host_namespace = os.readlink(\"/proc/self/ns/pid\")\n    scope, account = Membership(host_namespace,\
+        \ identity(me)), Accounting(os.sysconf(\"SC_CLK_TCK\"))\n    method = dict(type=\"method\", nominal_interval_seconds=0.5,\
+        \ clock_ticks_per_second=account.tick,\n                  observer_identity=identity(me), host_pid_namespace=host_namespace,\n\
+        \                  runner_cpu_count=os.cpu_count(), runner_cpu_affinity=sorted(os.sched_getaffinity(0)),\n\
+        \                  reservation=dict(cpu=2, memory_MB=2400, memory_bytes=2_400_000_000),\n    \
+        \              execution_commit=os.environ.get(\"GITHUB_SHA\"), github_run_id=os.environ.get(\"\
+        GITHUB_RUN_ID\"),\n                  github_run_attempt=os.environ.get(\"GITHUB_RUN_ATTEMPT\"\
+        ))\n    raw_path = destination / \"carry-resources.raw.jsonl\"\n    with raw_path.open(\"x\",\
+        \ buffering=1) as raw:\n        raw.write(json.dumps(method) + \"\\n\")\n        while True:\n\
+        \            begin, wall = time.monotonic_ns(), time.time_ns()\n            rows, errors = {},\
+        \ []\n            for entry in Path(\"/proc\").iterdir():\n                if not entry.name.isdigit():\n\
+        \                    continue\n                pid = int(entry.name)\n                try:\n \
+        \                   row = read_stat(pid)\n                    row[\"stat_read_monotonic_ns\"]\
+        \ = time.monotonic_ns()\n                    rows[pid] = row\n                except (OSError,\
+        \ ValueError, IndexError) as exc:\n                    errors.append(dict(pid=pid, file=\"stat\"\
+        , error=str(exc)))\n                    continue\n                for file in (\"cmdline\", \"\
+        ns/pid\"):\n                    try:\n                        if file == \"cmdline\":\n      \
+        \                      argv = (entry / file).read_bytes().decode(errors=\"replace\").rstrip(\"\
+        \\0\").split(\"\\0\")\n                            row[\"test_match\"] = is_action_test(argv)\n\
+        \                            row[\"outer_bazel\"] = row[\"comm\"].startswith(\"bazel\") or any(arg.startswith(\"\
+        bazel(\") for arg in argv[:1])\n                            row[\"argv0\"] = argv[0]\n       \
+        \                     if row[\"test_match\"]:\n                                row[\"argv\"] =\
+        \ argv\n                        else:\n                            row[\"pid_namespace\"] = os.readlink(entry\
+        \ / file)\n                    except OSError as exc:\n                        errors.append(dict(pid=pid,\
+        \ startticks=row[\"startticks\"], file=file, error=str(exc)))\n                row[\"outer_bazel\"\
+        ] = row.get(\"outer_bazel\", False) and row.get(\"pid_namespace\") == host_namespace\n       \
+        \     selected = scope.select(rows)\n            for pid, row in rows.items():\n             \
+        \   row[\"role\"] = (\"action\" if pid in selected else \"observer\" if identity(row) == identity(me)\n\
+        \                               else \"host-outer-bazel\" if row.get(\"outer_bazel\") else \"\
+        runner-other\")\n                if pid in selected:\n                    row[\"membership_reasons\"\
+        ] = selected[pid]\n                if row[\"role\"] != \"runner-other\":\n                   \
+        \ read_memory(row, errors)\n                parent = rows.get(row[\"ppid\"])\n               \
+        \ row[\"parent_identity\"] = identity(parent) if parent else None\n            runner = {}\n \
+        \           for file in (\"stat\", \"loadavg\", \"pressure/cpu\", \"meminfo\"):\n            \
+        \    try:\n                    text = Path(\"/proc\", file).read_text()\n                    runner[file]\
+        \ = text.splitlines()[0] if file == \"stat\" else text\n                except OSError as exc:\n\
+        \                    errors.append(dict(file=\"/proc/\" + file, error=str(exc)))\n           \
+        \ end = time.monotonic_ns()\n            aggregate = account.add(rows, selected, scope.seed_ids,\
+        \ (begin + end) // 2)\n            raw.write(json.dumps(dict(type=\"sample\", wall_time_ns=wall,\
+        \ scan_start_monotonic_ns=begin,\n                scan_end_monotonic_ns=end, scan_duration_ns=end-begin,\
+        \ aggregate=aggregate,\n                missing_tracked_identities=sorted(scope.known - {identity(row)\
+        \ for row in rows.values()}),\n                errors=errors, runner=runner, processes=list(rows.values())))\
+        \ + \"\\n\")\n            if stop.is_set():\n                break\n            stop.wait(max(0,\
+        \ 0.5 - (time.monotonic_ns() - begin) / 1e9))\n    summary = account.summary(scope.seed_ids)\n\
+        \    summary[\"method\"] = method\n    summary[\"raw_jsonl\"] = raw_path.name\n    summary[\"\
+        scan_count\"] = len(account.samples)\n    summary[\"maximum_sample_gap_seconds\"] = max(\n   \
+        \     ((b[\"monotonic_ns\"] - a[\"monotonic_ns\"]) / 1e9 for a, b in zip(account.samples, account.samples[1:])),\
+        \ default=None)\n    for kind in (\"rss\", \"pss\"):\n        peak = summary[\"memory\"][kind][\"\
+        sampled_peak_bytes\"]\n        summary[\"memory\"][kind][\"sampled_peak_MiB\"] = None if peak\
+        \ is None else peak / 1048576\n        summary[\"memory\"][kind][\"sampled_peak_MB\"] = None if\
+        \ peak is None else peak / 1000000\n    (destination / \"carry-resources.summary.json\").write_text(json.dumps(summary,\
+        \ indent=2) + \"\\n\")\n    print(json.dumps(summary, indent=2), flush=True)\n    return 1 if\
+        \ summary[\"status\"] == \"failed\" else 0\n\n\nif __name__ == \"__main__\":\n    sys.exit(observe(sys.argv[1]))\n\
+        PYOBSERVER\ncat > \"$RUNNER_TEMP/clock-lib.sh\" <<'LIB'\nset -o pipefail\nout=$RUNNER_TEMP/clock\n\
+        note() { echo \"$*\" | tee -a \"$out/summary.txt\" || exit 91; }\nrun_logged() {\n  local log=$1;\
+        \ shift\n  local -a pipeline_status\n  \"$@\" 2>&1 | tee \"$log\" && pipeline_status=(\"${PIPESTATUS[@]}\"\
+        ) || pipeline_status=(\"${PIPESTATUS[@]}\")\n  printf 'producer_status=%s sink_status=%s log=%s\\\
+        n' \"${pipeline_status[0]}\" \"${pipeline_status[1]}\" \"$log\"\n  if [ \"${pipeline_status[1]}\"\
+        \ != 0 ]; then\n    printf 'HARNESS_ERROR: log sink failed for %s\\n' \"$log\" >&2\n    exit 91\n\
+        \  fi\n  return \"${pipeline_status[0]}\"\n}\n\ncheck_declarations() {\n  bazel query --output=build\
+        \ \"$T1 + $T2\" > \"$out/$1-query-build.txt\" 2> \"$out/$1-query-build.err\" || { note \"$1: query\
+        \ --output=build failed\"; return 1; }\n  python3 - \"$out/$1-query-build.txt\" <<'PY' | tee -a\
+        \ \"$out/summary.txt\"\nimport re, sys\nforbidden = {\"external\", \"no-cache\", \"no-remote-cache\"\
+        , \"no-remote-cache-upload\", \"no-sandbox\", \"local\", \"requires-network\", \"manual\",\n \
+        \            \"merge-group-excluded\", \"ci-excluded\", \"ci-step\", \"graph-audit\", \"ci-shared-image\"\
+        , \"ci-inner\", \"ci-service-inner\"}\nbad, found = 0, set()\nfor rule in re.split(r\"\\n(?=#\
+        \ )\", open(sys.argv[1]).read()):\n    name = re.search(r'\\bname = \"([^\"]+)\"', rule)\n   \
+        \ if not name:\n        continue\n    found.add(name.group(1))\n    size = re.search(r'\\bsize\
+        \ = \"([^\"]+)\"', rule)\n    timeout = re.search(r'\\btimeout = \"([^\"]+)\"', rule)\n    shards\
+        \ = re.search(r\"\\bshard_count = (\\d+)\", rule)\n    tags = re.search(r\"\\btags = \\[([^\\\
+        ]]*)\\]\", rule)\n    tags = re.findall(r'\"([^\"]+)\"', tags.group(1)) if tags else []\n    deadlines\
+        \ = [int(t.split(\":\", 1)[1]) for t in tags if t.startswith(\"deadline:\")]\n    problems = []\n\
+        \    if not size or size.group(1) != \"small\":\n        problems.append(\"size %s\" % (size.group(1)\
+        \ if size else \"unset\"))\n    if timeout and timeout.group(1) != \"short\":\n        problems.append(\"\
+        timeout \" + timeout.group(1))\n    if not deadlines or max(deadlines) > 60:\n        problems.append(\"\
+        deadline tags %s\" % deadlines)\n    if shards and int(shards.group(1)) > 1:\n        problems.append(\"\
+        shard_count \" + shards.group(1))\n    problems += [\"tag \" + t for t in tags if t in forbidden]\n\
+        \    print(\"%s: size %s, timeout %s, deadline %s, shards %s, tags %s%s\" % (name.group(1), size.group(1)\
+        \ if size else \"-\", timeout.group(1) if timeout else \"short (size small)\",\n          deadlines,\
+        \ shards.group(1) if shards else 1, tags, \"; REFUSED: \" + \", \".join(problems) if problems\
+        \ else \"\"))\n    bad |= bool(problems)\nif found != {\"native_clock_test\", \"native_clock_build_test\"\
+        }:\n    print(\"REFUSED: exact target declarations missing or unexpected: %s\" % sorted(found))\n\
+        \    bad = 1\nsys.exit(bad)\nPY\n}\ncheck_deps() {\n  local rc=0 t\n  for t in \"$T1\" \"$T2\"\
+        ; do\n    bazel query \"kind(source, deps($t)) + buildfiles(deps($t))\" > \"$out/$1-deps-${t##*:}.txt\"\
+        \ 2> \"$out/$1-deps-${t##*:}.err\" || { note \"$1: deps query of $t failed\"; return 1; }\n  \
+        \  local hits\n    hits=$(grep -cE '^(@@?)?//tools/(bazelci|models|quality)[/:]' \"$out/$1-deps-${t##*:}.txt\"\
+        \ || true)\n    note \"$1: $t: $(wc -l < \"$out/$1-deps-${t##*:}.txt\") sources and BUILD files,\
+        \ $hits under tools/bazelci, tools/models or tools/quality\"\n    grep -E '^(@@?)?//tools/(bazelci|models|quality)[/:]'\
+        \ \"$out/$1-deps-${t##*:}.txt\" | tee -a \"$out/summary.txt\" || true\n    [ \"$hits\" = 0 ] ||\
+        \ rc=1\n  done\n  return $rc\n}\ncheck_actions() {\n  bazel aquery --config=ci --output=jsonproto\
+        \ --include_commandline=false \"deps($T1) + deps($T2)\" > \"$out/$1-aquery.json\" 2> \"$out/$1-aquery.err\"\
+        \ || { note \"$1: aquery failed\"; cat \"$out/$1-aquery.err\"; return 1; }\n  python3 - \"$out/$1-aquery.json\"\
+        \ \"$1\" <<'PY' | tee -a \"$out/summary.txt\"\nimport json, sys\ndata = json.load(open(sys.argv[1]))\n\
+        labels = {str(t[\"id\"]): t[\"label\"] for t in data.get(\"targets\", [])}\nflagged, added = [],\
+        \ []\nfor action in data.get(\"actions\", []):\n    keys = {e[\"key\"] for e in action.get(\"\
+        executionInfo\", [])} & {\"requires-network\", \"no-sandbox\", \"local\", \"no-cache\"}\n    if\
+        \ keys:\n        label = labels.get(str(action.get(\"targetId\")), \"?\")\n        flagged.append((label,\
+        \ action.get(\"mnemonic\"), sorted(keys)))\n        if \"native_clock\" in label:\n          \
+        \  added.append(flagged[-1])\nprint(\"%s: aquery over the deps of both tests: %d actions, %d with\
+        \ requires-network, no-sandbox, local or no-cache, %d of a target this change adds\"\n      %\
+        \ (sys.argv[2], len(data.get(\"actions\", [])), len(flagged), len(added)))\nfor label, mnemonic,\
+        \ keys in sorted(set((l, m, tuple(k)) for l, m, k in flagged)):\n    print(\"  %s %s %s%s\" %\
+        \ (label, mnemonic, \",\".join(keys), \"  <- this change's\" if \"native_clock\" in label else\
+        \ \"\"))\nsys.exit(1 if added else 0)\nPY\n  [ \"${PIPESTATUS[0]}\" = 0 ] || return 1\n  if [\
+        \ \"$1\" = proof ]; then\n    python3 - \"$out/native_clock_targets.bzl\" <<'PY' > \"$out/compile-groups.query\"\
+        \ || return 1\nimport ast, re, sys\ntext = open(sys.argv[1]).read()\ndef listed(name):\n    return\
+        \ set(ast.literal_eval(re.search(r\"(?m)^\" + name + r\" = (\\[[\\s\\S]*?\\n\\])\", text)[1]))\n\
+        groups = {t.partition(\":\")[0] + \":native_clock_build\" for t in listed(\"NATIVE_CLOCK_TARGETS\"\
+        ) - listed(\"NATIVE_CLOCK_LEFT_OUT\")}\nprint(\"set(\" + \" \".join(sorted(groups)) + \")\")\n\
+        PY\n    bazel cquery --config=ci --output=files \"$(cat \"$out/compile-groups.query\")\" > \"\
+        $out/compile-archives.txt\" 2> \"$out/compile-archives.err\" || return 1\n    bazel mod dump_repo_mapping\
+        \ \"\" > \"$out/repo-mapping.json\" 2> \"$out/repo-mapping.err\" || return 1\n    python3 - \"\
+        $out/proof-aquery.json\" \"$out\" <<'PY' | tee -a \"$out/summary.txt\" || return 1\nimport ast,\
+        \ collections, json, pathlib, re, sys\nout = pathlib.Path(sys.argv[2])\nmapping = json.load(open(out\
+        \ / \"repo-mapping.json\"))\ncarried_repo = mapping[\"native_clock_carried\"].lstrip(\"@\")\n\
+        assert carried_repo\ndef label(value):\n    for prefix in (\"@@//\", \"@//\"):\n        if value.startswith(prefix):\n\
+        \            return value[len(prefix)-2:]\n    if value.startswith(\"@@\" + carried_repo + \"\
+        //\"):\n        return \"@native_clock_carried//\" + value.split(\"//\", 1)[1]\n    return value\n\
+        text = (out / \"native_clock_targets.bzl\").read_text()\ndef listed(name):\n    return set(ast.literal_eval(re.search(r\"\
+        (?m)^\" + name + r\" = (\\[[\\s\\S]*?\\n\\])\", text)[1]))\ntargets, left = listed(\"NATIVE_CLOCK_TARGETS\"\
+        ), listed(\"NATIVE_CLOCK_LEFT_OUT\")\nassert targets and left < targets\ngraph = json.load(open(sys.argv[1]))\n\
+        labels = {str(t[\"id\"]): label(t[\"label\"]) for t in graph[\"targets\"]}\nfragments = {str(p[\"\
+        id\"]): p for p in graph.get(\"pathFragments\", [])}\ndef fragment(key):\n    part = fragments[str(key)]\n\
+        \    parent = part.get(\"parentId\")\n    return (fragment(parent) + \"/\" if parent else \"\"\
+        ) + part[\"label\"]\nartifacts = {str(a[\"id\"]): a.get(\"execPath\") or fragment(a[\"pathFragmentId\"\
+        ]) for a in graph[\"artifacts\"]}\nby_path = {path: key for key, path in artifacts.items()}\n\
+        producers = {str(key): i for i, a in enumerate(graph[\"actions\"]) for key in a.get(\"outputIds\"\
+        , [])}\ndepsets = {str(d[\"id\"]): d for d in graph.get(\"depSetOfFiles\", [])}\nvisited_sets\
+        \ = set()\ndef inputs(key):\n    pending = [str(key)]\n    while pending:\n        current = pending.pop()\n\
+        \        if current in visited_sets:\n            continue\n        visited_sets.add(current)\n\
+        \        dep = depsets[current]\n        yield from map(str, dep.get(\"directArtifactIds\", []))\n\
+        \        pending.extend(map(str, dep.get(\"transitiveDepSetIds\", [])))\nroots = (out / \"compile-archives.txt\"\
+        ).read_text().splitlines()\nassert roots and all(path in by_path for path in roots), \"compiled\
+        \ archive not in action graph\"\npending, reached = [by_path[path] for path in roots], set()\n\
+        while pending:\n    index = producers.get(pending.pop())\n    if index is None or index in reached:\n\
+        \        continue\n    reached.add(index)\n    for key in graph[\"actions\"][index].get(\"inputDepSetIds\"\
+        , []):\n        pending.extend(inputs(key))\ncompiles = collections.Counter((labels[str(a[\"targetId\"\
+        ])], a[\"mnemonic\"])\n    for index in reached for a in [graph[\"actions\"][index]]\n    if a[\"\
+        mnemonic\"] in {\"GoCompilePkg\", \"GoCompilePkgExternal\"} and labels[str(a[\"targetId\"])].startswith(\"\
+        @native_clock_carried//\"))\nassert compiles, \"no carried compile actions in the analyzed graph\"\
+        \nassert not left & {t for t, _ in compiles}, \"a left-out part has its own compile action\"\n\
+        noinline = \"@native_clock_carried//packages/envoy/internal/dispatch/pmdoc:pmdoc_tables_noinline_test\"\
+        \nassert noinline in targets - left and any(t == noinline for t, _ in compiles), \"noinline part's\
+        \ compile is absent\"\n(out / \"expected-compiles.json\").write_text(json.dumps([{\"label\": t,\
+        \ \"mnemonic\": m, \"count\": n} for (t, m), n in sorted(compiles.items())], indent=2) + \"\\\
+        n\")\nprint(\"analyzed carried graph: %d derived targets, %d redundant parts excluded, %d expected\
+        \ compile actions; noinline included\" % (len(targets), len(left), compiles.total()))\nPY\n  fi\n\
+        }\ncheck_exec_log() {\n  python3 - \"$1\" \"${2:-linux-sandbox}\" <<'PY' | tee -a \"$out/summary.txt\"\
+        \nimport json, sys\nraw, want = open(sys.argv[1]).read(), sys.argv[2]\ndec, i, entries = json.JSONDecoder(),\
+        \ 0, []\nwhile i < len(raw):\n    while i < len(raw) and raw[i].isspace():\n        i += 1\n \
+        \   if i >= len(raw):\n        break\n    e, i = dec.raw_decode(raw, i)\n    if e.get(\"mnemonic\"\
+        ) == \"NativeClockCarry\":\n        entries.append(e)\nfor e in entries:\n    m = e.get(\"metrics\"\
+        , {})\n    if want == \"linux-sandbox\":\n        with open(sys.argv[1] + \".carry.json\", \"\
+        w\") as dest:\n            json.dump(e, dest, indent=2)\n            dest.write(\"\\n\")\n   \
+        \ print(\"NativeClockCarry in %s: runner %s, cacheHit %s, totalTime %s, executionWallTime %s,\
+        \ exitCode %s\"\n          % (sys.argv[1].rsplit(\"/\", 1)[-1], e.get(\"runner\"), e.get(\"cacheHit\"\
+        ), m.get(\"totalTime\"), m.get(\"executionWallTime\"), e.get(\"exitCode\")))\nif want == \"none\"\
+        :\n    ok = not entries\nelse:\n    ok = len(entries) == 1 and entries[0].get(\"runner\") == want\
+        \ and not entries[0].get(\"cacheHit\")\nprint(\"%s: %s\" % (sys.argv[1].rsplit(\"/\", 1)[-1],\
+        \ \"as expected (%s)\" % want if ok else \"NOT %s: %d NativeClockCarry entries\" % (want, len(entries))))\n\
+        sys.exit(0 if ok else 1)\nPY\n}\nrun_tests() {\n  local name=$1 rc=0 evidence=0 start logs observer=\
+        \ observer_rc=0; shift\n  start=$(date +%s)\n  if [ \"$name\" = cold ]; then\n    python3 \"$RUNNER_TEMP/clock-observer.py\"\
+        \ \"$out\" > \"$out/carry-resources.txt\" 2>&1 &\n    observer=$!\n    trap 'kill -TERM \"$observer\"\
+        \ 2>/dev/null || true; wait \"$observer\" || true' EXIT\n    trap 'exit 130' INT\n    trap 'exit\
+        \ 143' TERM\n  fi\n  run_logged \"$out/$name.log\" bazel test --config=ci --test_output=all --build_event_json_file=\"\
+        $out/$name.bep.json\" \"$@\" ${TARGETS:-$T1 $T2} || rc=$?\n  if [ -n \"$observer\" ]; then\n \
+        \   kill -TERM \"$observer\" 2>/dev/null || true\n    wait \"$observer\" || observer_rc=$?\n \
+        \   trap - EXIT INT TERM\n    cat \"$out/carry-resources.txt\" | tee -a \"$out/summary.txt\" ||\
+        \ evidence=1\n    [ \"$observer_rc\" = 0 ] || evidence=1\n    [ -f \"$out/carry-resources.summary.json\"\
+        \ ] || evidence=1\n  fi\n  note \"$name: bazel test exit $rc, $(( $(date +%s) - start )) s wall\"\
+        \n  python3 - \"$out/$name.bep.json\" \"$name\" ${TARGETS:-$T1 $T2} <<'PY' | tee -a \"$out/summary.txt\"\
+        \ || evidence=1\nimport collections, json, sys\npath, name, *want = sys.argv[1:]\ndef main_label(value):\n\
+        \    return value[2:] if value.startswith(\"@@//\") else value[1:] if value.startswith(\"@//\"\
+        ) else value\nresults, summaries, completed = collections.defaultdict(list), {}, {}\nfor line\
+        \ in open(path):\n    e = json.loads(line)\n    for kind, dest in ((\"testResult\", results),\
+        \ (\"testSummary\", summaries), (\"targetCompleted\", completed)):\n        if kind not in e.get(\"\
+        id\", {}):\n            continue\n        target = main_label(e[\"id\"][kind][\"label\"])\n  \
+        \      if kind == \"testResult\":\n            dest[target].append(e[kind])\n        else:\n \
+        \           dest[target] = e[\"completed\" if kind == \"targetCompleted\" else kind]\nstrict =\
+        \ name in {\"cold\", \"warm\", \"cached\"}\nbad = False\nfor target in want:\n    rows = results[target]\n\
+        \    summary = summaries.get(target, {})\n    cached = [bool(r.get(\"cachedLocally\") or r.get(\"\
+        executionInfo\", {}).get(\"cachedRemotely\")) for r in rows]\n    print(\"%s: %s: completed %s,\
+        \ summary %s, attempts %s\" % (name, target, completed.get(target), summary, rows))\n    if strict:\n\
+        \        bad |= (len(rows) != 1 or summary.get(\"overallStatus\") != \"PASSED\" or not completed.get(target,\
+        \ {}).get(\"success\")\n                or any(r.get(\"status\") != \"PASSED\" for r in rows)\n\
+        \                or cached != [name == \"cached\"])\n        if name in {\"cold\", \"warm\"}:\n\
+        \            bad |= any(int(r.get(\"testAttemptDurationMillis\", 60001)) > 60000 for r in rows)\n\
+        sys.exit(1 if bad else 0)\nPY\n  mkdir -p \"$out/$name-testlogs\"\n  logs=$(bazel info --config=ci\
+        \ bazel-testlogs) || return 1\n  for t in native_clock_test native_clock_build_test; do\n    for\
+        \ file in test.log test.xml; do\n      if [ -f \"$logs/tools/moves/cmd/legion-carry/$t/$file\"\
+        \ ]; then\n        cp \"$logs/tools/moves/cmd/legion-carry/$t/$file\" \"$out/$name-testlogs/$t.$file\"\
+        \n      fi\n    done\n  done\n  if [[ \"$name\" = cold || \"$name\" = warm || \"$name\" = cached\
+        \ ]]; then\n    python3 - \"$out/$name-testlogs/native_clock_test.test.log\" <<'PY' | tee -a \"\
+        $out/summary.txt\" || evidence=1\nimport re, sys\ntext = open(sys.argv[1]).read()\nwant = {\"\
+        TestNativeClockCarriedIsPinned\", \"TestNativeClockResults\", \"TestNativeClockBuildIsSandboxed\"\
+        , \"TestNativeClockCompatibilityPatch\", \"TestNativeClockLeftOutParts\"}\npassed = set(re.findall(r\"\
+        --- PASS: (Test\\w+)\\b\", text))\nassert want <= passed, \"missing PASS lines: %s\" % sorted(want\
+        \ - passed)\nassert not re.search(r\"--- (FAIL|SKIP):\", text), \"failed or skipped native-clock\
+        \ case\"\nprint(\"%s: all five required PASS lines, no FAIL or SKIP\" % sys.argv[1])\nPY\n  fi\n\
+        \  [ \"$evidence\" = 0 ] || { note \"$name: HARNESS_ERROR collecting evidence\"; exit 91; }\n\
+        \  [[ $rc = 0 ]] || return \"$rc\"\n  return 0\n}\nrequire_log() {\n  python3 - \"$1\" \"$2\"\
+        \ <<'PY' | tee -a \"$out/summary.txt\"\nimport re, sys\ntext = open(sys.argv[1]).read()\nassert\
+        \ re.search(sys.argv[2], text, re.S), \"expected refusal absent from %s: %s\" % tuple(sys.argv[1:])\n\
+        print(\"%s: required refusal matched\" % sys.argv[1])\nPY\n}\nLIB\n"
+    - name: Planted controls
+      run: "set -uo pipefail\n. \"$RUNNER_TEMP/clock-lib.sh\"\nstatus=0\nrefused() { if [ \"$2\" = 0 ];\
+        \ then note \"plant $1: PASSED, which a planted control must not\"; status=1; else note \"plant\
+        \ $1: failed, as planted\"; fi; }\nedit() {\n  python3 - \"$1\" \"$2\" \"$3\" <<'PY' || exit 1\n\
+        import sys\np, old, new = sys.argv[1:4]\ns = open(p).read()\nassert s.count(old) == 1, (p, old)\n\
+        open(p, \"w\").write(s.replace(old, new))\nPY\n}\nhere=tools/moves/cmd/legion-carry\nbazel build\
+        \ --config=ci @native_clock_carried//.native-clock-pin:pin.txt > \"$out/fetch-carried.log\" 2>&1\n\
+        carried=$(ls -d \"$(bazel info --config=ci output_base)\"/external/*native_clock_carried | grep\
+        \ -v '\\.marker$' | head -1)\n# Under $RUNNER_TEMP, not /tmp: the sandbox gives each action a\
+        \ /tmp of its own, where an\n# override directory under the runner's /tmp does not exist.\nname=$(basename\
+        \ \"$carried\"); copies=$(mktemp -d -p \"$RUNNER_TEMP\"); plants=0; mkdir \"$copies/pristine\"\
+        ; cp -a \"$carried/.\" \"$copies/pristine/\"; chmod -R u+w \"$copies/pristine\"\noverride() {\
+        \ copy=$copies/copy-$((++plants)); cp -a \"$copies/pristine\" \"$copy\"; edit \"$copy/$1\" \"\
+        $2\" \"$3\"; }\noverride internal/clock/clocktest/BUILD.bazel '    deps = [\n        \"//internal/clock\"\
+        ,\n        \"//internal/testkit/testwait\",\n    ],\n)\n\ngo_test(' '    deps = [\n        \"\
+        //internal/testkit/testwait\",\n    ],\n)\n\ngo_test('\nrc=0\nrun_logged \"$out/plant-dropped.log\"\
+        \ bazel build --config=ci --override_repository=\"$name=$copy\" @native_clock_carried//internal/clock/clocktest:native_clock_build\
+        \ || rc=$?\nrequire_log \"$out/plant-dropped.log\" 'missing strict dependencies' || status=1\n\
+        refused dropped \"$rc\"\nedit \"$here/native_clock_targets.bzl\" '    \"@native_clock_carried//packages/envoy/infra/gcp:gcp\"\
+        ,\n' ''\nrc=0; TARGETS=$T1 run_tests plant-stale --nocache_test_results || rc=$?; refused stale\
+        \ $rc; git checkout -q -- .\nrequire_log \"$out/plant-stale-testlogs/native_clock_test.test.log\"\
+        \ 'gcp:gcp' || status=1\n(set -e; fx=$(mktemp -d); git -C \"$fx\" init -q; git -C \"$fx\" fetch\
+        \ -q --depth=1 \"$(git remote get-url origin)\" e1d913cca477f8dc94e99aa99fec09691b0d4e78; git\
+        \ -C \"$fx\" checkout -q FETCH_HEAD; git -C \"$fx\" apply \"$PWD/$here/native_clock_compatibility.diff\"\
+        \n  python3 - \"$fx/MODULE.bazel\" <<'PY'\nimport sys\np = sys.argv[1]; s = open(p).read(); old\
+        \ = '\"com_github_anthropics_anthropic_sdk_go\", '\ni = s.index(\"use_repo(go_deps,\"); j = s.index(\"\
+        \\n\", i)\nassert s[i:j].count(old) == 1\nopen(p, \"w\").write(s[:i] + s[i:j].replace(old, \"\"\
+        ) + s[j:])\nPY\n  git -C \"$fx\" diff > \"$PWD/$here/native_clock_compatibility.diff\")\nrc=0;\
+        \ TARGETS=$T1 run_tests plant-use-repo --nocache_test_results || rc=$?; refused use-repo $rc;\
+        \ git checkout -q -- .\nrequire_log \"$out/plant-use-repo-testlogs/native_clock_test.test.log\"\
+        \ 'bazel mod tidy.*MODULE\\.bazel|MODULE\\.bazel.*bazel mod tidy' || status=1\nedit \"$here/nativeclock_test.go\"\
+        \ '\thead := testrepo.Commit(t, c.dir, nil, nil, \"clock closure output\")\n' '\thead := testrepo.Commit(t,\
+        \ c.dir, nil, nil, \"clock closure output\")\n\tc.tool(t, \"buildozer\", \"remove deps //internal/clock\"\
+        , \"//internal/clock/clocktest:clocktest\")\n\thead = testrepo.Commit(t, c.dir, nil, nil, \"planted:\
+        \ clocktest drops its clock dependency\")\n'\nrc=0; TARGETS=$T1 run_tests plant-dropped-dep --nocache_test_results\
+        \ || rc=$?; refused dropped-dep $rc; git checkout -q -- .\nrequire_log \"$out/plant-dropped-dep-testlogs/native_clock_test.test.log\"\
+        \ '--- FAIL: TestNativeClockResults' || status=1\nrequire_log \"$out/plant-dropped-dep-testlogs/native_clock_test.test.log\"\
+        \ '--- FAIL: TestNativeClockCarriedIsPinned' || status=1\nrequire_log \"$out/plant-dropped-dep-testlogs/native_clock_test.test.log\"\
+        \ 'clock-move' || status=1\ninputs=$(ls -d \"$(bazel info --config=ci output_base)\"/external/*native_clock_inputs\
+        \ | grep -v '\\.marker$' | head -1)\nmkdir \"$copies/inputs\"; cp -a \"$inputs/.\" \"$copies/inputs/\"\
+        ; chmod -R u+w \"$copies/inputs\"\nfx=$(mktemp -d); tar -xf \"$copies/inputs/fixture.tar\" -C\
+        \ \"$fx\"\ndrop=content_addressable/sha256/$(git --git-dir=\"$fx/fixture.git\" show e1d913cca477f8dc94e99aa99fec09691b0d4e78:MODULE.bazel.lock\
+        \ | python3 -c 'import json, sys; print([v for k, v in json.load(sys.stdin)[\"registryFileHashes\"\
+        ].items() if \"/modules/rules_go/\" in k and k.endswith(\"/MODULE.bazel\")][-1])')/file\nrm \"\
+        $copies/inputs/repository-cache/$drop\"; grep -vxF \"$drop\" \"$copies/inputs/repository-cache.txt\"\
+        \ > \"$copies/listing\" && mv \"$copies/listing\" \"$copies/inputs/repository-cache.txt\"\nnote\
+        \ \"plant cache: dropped $drop, the registry file of rules_go's MODULE.bazel that the fixture's\
+        \ lock names\"\nrc=0; TARGETS=$T1 run_tests plant-cache --nocache_test_results --override_repository=\"\
+        $(basename \"$inputs\")=$copies/inputs\" || rc=$?; refused cache $rc\nrequire_log \"$out/plant-cache.log\"\
+        \ 'download is disabled|download.*disabled|nested Bazel.*download|repository.*download' || status=1\n\
+        edit \"$here/nativeclock_test.go\" 'setsOnly(part, nativeClockPartRun)' 'setsOnly(part, append(slices.Clone(nativeClockPartRun),\
+        \ \"gc_goopts\"))'\nrc=0; TARGETS=$T1 run_tests plant-left-out --nocache_test_results || rc=$?;\
+        \ refused left-out \"$rc\"\nrequire_log \"$out/plant-left-out-testlogs/native_clock_test.test.log\"\
+        \ '--- FAIL: TestNativeClockLeftOutParts' || status=1\nrequire_log \"$out/plant-left-out-testlogs/native_clock_test.test.log\"\
+        \ '--- FAIL: TestNativeClockResults' || status=1\nrequire_log \"$out/plant-left-out-testlogs/native_clock_test.test.log\"\
+        \ 'pmdoc_tables_noinline_test' || status=1\ngit checkout -q -- .\nexit $status\n"
+    - if: always()
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      with:
+        name: clock-${{ github.job }}
+        path: ${{ runner.temp }}/clock
+        if-no-files-found: error
