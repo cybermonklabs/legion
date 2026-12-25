@@ -120,6 +120,16 @@ const W3R = scoped(NEW_PAIR, BRAVO);
 const OTHER_PAIR = "sess-activated-other-pair";
 const P = scoped(OTHER_PAIR, ALPHA, BRAVO);
 const WP = scoped(OTHER_PAIR, BRAVO);
+const COPY_FIRST = "sess-activated-copy-first";
+const PB = scoped(COPY_FIRST, ALPHA, BRAVO);
+const WPB = scoped(COPY_FIRST, BRAVO);
+const NO_OTHER = "sess-activated-no-other-marker";
+const PW = scoped(NO_OTHER, ALPHA, BRAVO);
+const WPW = scoped(NO_OTHER, BRAVO);
+const OLDER_THEN_OWN = "sess-activated-older-then-own";
+const PO = scoped(OLDER_THEN_OWN, ALPHA);
+const OLDER_ONLY = "sess-activated-older-only";
+const PS = scoped(OLDER_ONLY, ALPHA);
 /** An ENVOY_NOTIFICATIONS identity no registration of the rows' contexts resolved under. */
 const OTHER_NOTIFICATIONS = "q4Vm8sTn2LwXcPeR";
 /** Another session, whose copies no merged view of the rows' sessions holds. */
@@ -165,6 +175,12 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
       W3R,
       P,
       WP,
+      PB,
+      WPB,
+      PW,
+      WPW,
+      PO,
+      PS,
       X,
     ].map((each) => each.user),
   });
@@ -862,34 +878,109 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
     await siblingThenLive(R3, again, from, first, b2);
   });
 
-  test("(pair) an activated context meets a registration marker of another pair above its read_seq, then an owed sibling copy and the marker of its own pair again, and the tail check answers its own pair: the context reads its merged view again, gets the sibling copy and activates again at its pair's next marker", async () => {
-    const { started, first } = await activatedPast(P);
-    const { sid, ctx } = P.user;
-    const own = (await readPosition(harness, P.user))?.position;
-    const watch = await watchPosition(harness, P.user);
+  /** Stores in `context`'s mailbox the registration marker of another pair, (OTHER_NOTIFICATIONS,
+   *  40), as fan-out does while a context of its session resolves to that pair. */
+  function otherPairMarker(context: Scoped): Promise<number> {
+    return storeFanoutMarker(harness, {
+      kind: "registration",
+      mailboxSubject: sessionMailboxSubject(context.user.sid, context.user.ctx),
+      ...registrationMarkerSource(OTHER_NOTIFICATIONS, 40n),
+    });
+  }
+
+  /**
+   * Case (i) for `context`, activated at its own pair and past A1: the pair moves away and back.
+   * The copy B2 of `sibling`, which `context`'s view owes, is stored after a marker of another
+   * pair, before it, or with no such marker (`order`), whose tail check answers the own pair; then
+   * the marker of `context`'s own pair comes again. The host gets B2, `context` writes the
+   * start of its view again, `registered` with its own pair, `read_seq` 0 and `mailbox_seq` kept,
+   * reads its merged view, and activates at the own marker.
+   */
+  async function pairMovesBack(
+    context: Scoped,
+    sibling: Scoped,
+    order: "after" | "before" | "without"
+  ) {
+    const { started, first } = await activatedPast(context);
+    const { sid } = context.user;
+    const own = (await readPosition(harness, context.user))?.position;
+    const watch = await watchPosition(harness, context.user);
     try {
-      const reads = catchup.requestsOf("catchup", P.user).length;
+      const reads = catchup.requestsOf("catchup", context.user).length;
       const from = started.host.events().length;
-      const other = await storeFanoutMarker(harness, {
-        kind: "registration",
-        mailboxSubject: sessionMailboxSubject(sid, ctx),
-        ...registrationMarkerSource(OTHER_NOTIFICATIONS, 40n),
-      });
-      const b2 = await storeCopy(cluster, harness, WP.user, {
-        ...direct(sid, BRAVO, "B2"),
-        sourceStreamId: OTHER_NOTIFICATIONS,
-        sourceSeq: 37n,
-      });
-      await storeMarker(P, true);
+      const storeB2 = () =>
+        storeCopy(cluster, harness, sibling.user, {
+          ...direct(sid, BRAVO, "B2"),
+          sourceStreamId: OTHER_NOTIFICATIONS,
+          sourceSeq: 37n,
+        });
+      let kept = first.seq;
+      let b2: StoredCopy;
+      if (order === "before") {
+        b2 = await storeB2();
+        kept = await otherPairMarker(context);
+      } else if (order === "after") {
+        kept = await otherPairMarker(context);
+        b2 = await storeB2();
+      } else {
+        b2 = await storeB2();
+      }
+      await storeMarker(context, true);
       await until("B2 handled", () => called(started.host, sid, from).includes(b2.digest));
-      expect(readForms(P).slice(reads)).toContain(true);
+      expect(readForms(context).slice(reads)).toContain(true);
       expect(watch.writes.find((write) => write.outcome === "registered")).toMatchObject({
         registration_seq: own?.registration_seq,
         registration_stream: own?.registration_stream,
         read_seq: 0,
+        mailbox_seq: kept,
       });
-      expect(other).toBeGreaterThan(first.seq);
-      await takenLive(P, started, direct(sid, ALPHA, "A3"));
+      await takenLive(context, started, direct(sid, ALPHA, "A3"));
+    } finally {
+      watch.stop();
+    }
+  }
+
+  test("(pair i) first run: an activated context meets a registration marker of another pair above its read_seq, then an owed sibling copy and the marker of its own pair again, and the tail check answers its own pair: the context starts its view again before it handles its own marker, gets the sibling copy and activates at that marker", async () => {
+    await pairMovesBack(P, WP, "after");
+  });
+
+  test("(pair i) second run: the owed sibling copy is stored before the marker of another pair: the context starts its view again at its own marker, gets the sibling copy and activates there", async () => {
+    await pairMovesBack(PB, WPB, "before");
+  });
+
+  test("(pair i) third run: an owed sibling copy and then the marker of the context's own pair again, with no marker of another pair: the context starts its view again, gets the sibling copy and activates at its own marker", async () => {
+    await pairMovesBack(PW, WPW, "without");
+  });
+
+  test("(pair ii) an activated context meets an older pair's marker, whose tail check answers its own pair, and then its own pair's marker again: it starts its view again and activates at its own marker", async () => {
+    const { started } = await activatedPast(PO);
+    const watch = await watchPosition(harness, PO.user);
+    try {
+      await otherPairMarker(PO);
+      const again = await storeMarker(PO, true);
+      await positionWhen(harness, PO.user, "the own marker passed", (p) => p.mailbox_seq >= again);
+      expect(watch.writes.find((write) => write.outcome === "registered")).toMatchObject({
+        read_seq: 0,
+      });
+      await takenLive(PO, started, direct(OLDER_THEN_OWN, ALPHA, "A2"));
+    } finally {
+      watch.stop();
+    }
+  });
+
+  test("(pair iii) an activated context meets an older pair's marker, whose tail check answers its own pair, and no marker of its own pair comes again: it stays live and takes its next copy from the live frame", async () => {
+    const { started } = await activatedPast(PS);
+    const watch = await watchPosition(harness, PS.user);
+    try {
+      const older = await otherPairMarker(PS);
+      await positionWhen(
+        harness,
+        PS.user,
+        "the older marker passed",
+        (p) => p.mailbox_seq >= older
+      );
+      expect(watch.writes.map((write) => write.outcome)).not.toContain("registered");
+      await takenLive(PS, started, direct(OLDER_ONLY, ALPHA, "A2"));
     } finally {
       watch.stop();
     }

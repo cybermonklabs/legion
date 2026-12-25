@@ -93,7 +93,12 @@ import { checkSequence } from "./sequence";
  * in force: until the session tells which pair catch-up holds, no later frame of that mailbox, of
  * the catch-up chain that brought the marker, or of a gap read is released. A new registration in
  * force (`registered`) reads the merged view again, and the registration's own pair
- * (`pairChecked`) lets the frames go on.
+ * (`pairChecked`) lets the frames go on. Another marker of the registration in force's own pair
+ * that an activated context reads above its activation point is held the same way, with
+ * `viewAgain`, while the session starts the context's view again (`viewAgainStarted`): the
+ * context then reads its merged view from 0 and activates at that marker, which the read brings
+ * again, so a copy of another mailbox of the session stored while the pair moved away and back
+ * reaches it.
  *
  * An inherited read's frames are catch-up frames of its request that name a predecessor's mailbox.
  * Only its answer names the predecessors it covered, so they wait in the live buffer, their
@@ -192,12 +197,16 @@ export type FrameDecision =
    *  context had passed its activation point by the frame: true for the activation point's own
    *  item, and false for every item of the merged view before it. `pairCheck` for a registration
    *  marker of the context's own mailbox that names another pair than the registration in force,
-   *  which waits for the session's tail check (`pairChecked`). */
+   *  which waits for the session's tail check (`pairChecked`). `viewAgain` for another marker of
+   *  the registration in force's own pair that an activated context reads above its activation
+   *  point: the session starts the context's view again before the marker is handled
+   *  (`viewAgainStarted`), and a read brings the marker again as the new activation point. */
   | {
       readonly type: "deliver";
       readonly frame: AcceptedFrame;
       readonly activated: boolean;
       readonly pairCheck?: true;
+      readonly viewAgain?: true;
     }
   /** A repeat of a copy a later read brought again with its gap: the gap reaches the host again
    *  before the read goes on, and the copy does not. */
@@ -409,13 +418,15 @@ export class FrameAcceptance {
   private merged = true;
   /** The registration in force, once its answer came. */
   private registration: RegistrationPair | undefined;
-  /** The `mailbox_seq` the registration in force's write kept, at or below which no marker is the
-   *  activation point. */
+  /** The `mailbox_seq` the last write that set `read_seq` to 0 kept, at or below which no marker
+   *  is the activation point. */
   private floor = 0n;
   /** The `stream_replaced` path the context took while it reads its merged view. */
   private restore: StreamRestore | undefined;
-  /** The sequence of the registration marker naming another pair whose tail check is out: no later
-   *  frame of the context's own mailbox or of a catch-up chain is released until it is answered. */
+  /** The sequence of the own mailbox's registration marker the session decides on: one naming
+   *  another pair whose tail check is out, or one of the context's own pair that starts its view
+   *  again. No later frame of the context's own mailbox or of a catch-up chain is released until
+   *  the session has decided. */
   private pairCheck: bigint | undefined;
   /** A marker of the registration in force at or below `floor` that the merged view met with no
    *  marker of another pair after it: the context passed it under that registration before, so a
@@ -493,6 +504,29 @@ export class FrameAcceptance {
   /** The tail check a registration marker of another pair asked for named the registration in
    *  force: the marker changes nothing, and the frames behind it go on. */
   pairChecked(): FrameDecision[] {
+    this.pairCheck = undefined;
+    const out: FrameDecision[] = [];
+    this.drain(out);
+    return out;
+  }
+
+  /**
+   * The session wrote the start of the context's view again for the marker of its own pair it
+   * held (`viewAgain`): the context reads its merged view from `read_seq` 0 again, as from a new
+   * registration in force, up to a marker of its pair stored above its own mailbox's release
+   * position, which is below that held marker, so the read brings the held marker again as its
+   * activation point. The read that brought the held marker ends, and the copies of the session's
+   * other mailboxes are released again from their first.
+   */
+  viewAgainStarted(): FrameDecision[] {
+    for (const mailbox of [...this.released.keys()]) {
+      if (mailbox !== this.ownMailbox) this.released.delete(mailbox);
+    }
+    this.gapAsked.clear();
+    this.attempt = undefined;
+    this.merged = true;
+    this.floor = this.released.get(this.ownMailbox) ?? 0n;
+    this.passed = undefined;
     this.pairCheck = undefined;
     const out: FrameDecision[] = [];
     this.drain(out);
@@ -810,14 +844,22 @@ export class FrameAcceptance {
       frame: this.accepted(buffered),
       activated: !this.merged,
     } as const;
-    if (buffered.replay || !this.namesAnotherPair(buffered.frame)) return decision;
+    if (buffered.replay || this.markerPair(buffered.frame) !== "other") return decision;
     this.pairCheck = buffered.frame.sequence;
     return { ...decision, pairCheck: true };
   }
 
-  /** Whether `frame` is a registration marker of the context's own mailbox naming another pair
-   *  than the registration in force. */
-  private namesAnotherPair(frame: NativeFrame): boolean {
+  /** The delivery of another marker of the registration in force's own pair, which an activated
+   *  context read above its activation point: unreleased, it holds back every frame behind it
+   *  until the session started the view again (`viewAgainStarted`). */
+  private viewAgain(buffered: Buffered): FrameDecision {
+    this.pairCheck = buffered.frame.sequence;
+    return { type: "deliver", frame: this.accepted(buffered), activated: true, viewAgain: true };
+  }
+
+  /** Of a registration marker of the context's own mailbox, whether it names the registration in
+   *  force's own pair or another; undefined for any other frame. */
+  private markerPair(frame: NativeFrame): "own" | "other" | undefined {
     const { item } = frame;
     const registration = this.registration;
     if (
@@ -826,12 +868,12 @@ export class FrameAcceptance {
       item.type !== "marker" ||
       item.marker !== "registration"
     ) {
-      return false;
+      return undefined;
     }
-    return (
-      item.marker_source.seq !== BigInt(registration.registration_seq) ||
-      !markerStreamIsRegistrations(item.marker_source.stream_id, registration.registration_stream)
-    );
+    return item.marker_source.seq === BigInt(registration.registration_seq) &&
+      markerStreamIsRegistrations(item.marker_source.stream_id, registration.registration_stream)
+      ? "own"
+      : "other";
   }
 
   private isAttemptFrame(buffered: Buffered): boolean {
@@ -995,7 +1037,7 @@ export class FrameAcceptance {
           return true;
         }
         this.passed = frame.sequence;
-      } else if (this.merged && this.namesAnotherPair(frame)) {
+      } else if (this.merged && this.markerPair(frame) === "other") {
         this.passed = undefined;
       }
     } else if (attempt.merged && !this.merged) {
@@ -1006,6 +1048,10 @@ export class FrameAcceptance {
       if (frame.gap_before !== undefined)
         out.push({ type: "gap_again", frame: this.accepted(buffered) });
       out.push(this.drop("repeat", undefined, frame.subject));
+      return true;
+    }
+    if (!this.merged && this.markerPair(frame) === "own") {
+      out.push(this.viewAgain(buffered));
       return true;
     }
     this.released.set(frame.subject, frame.sequence);
@@ -1027,6 +1073,10 @@ export class FrameAcceptance {
       return true;
     }
     if (!predecessorPassed) return false;
+    if (this.markerPair(frame) === "own") {
+      out.push(this.viewAgain(buffered));
+      return true;
+    }
     this.released.set(frame.subject, frame.sequence);
     out.push(this.deliver(buffered));
     return true;

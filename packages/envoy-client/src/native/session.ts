@@ -441,12 +441,13 @@ export interface NativeSession {
 type Work =
   /** A frame, `activated` when the context had passed its activation point by it, `pairCheck` for
    *  a registration marker of its own mailbox that names another pair than the registration in
-   *  force. */
+   *  force, `viewAgain` for another marker of its own pair read above its activation point. */
   | {
       readonly kind: "frame";
       readonly accepted: AcceptedFrame;
       readonly activated: boolean;
       readonly pairCheck: boolean;
+      readonly viewAgain: boolean;
     }
   /** A held role's copy, whose receipt goes under `hold` once the host has answered. */
   | { readonly kind: "role_copy"; readonly accepted: AcceptedCopy; readonly hold: RoleHold }
@@ -1715,6 +1716,7 @@ class Session implements NativeSession {
             accepted: decision.frame,
             activated: decision.activated,
             pairCheck: decision.pairCheck === true,
+            viewAgain: decision.viewAgain === true,
           });
           break;
         case "gap_again":
@@ -2528,7 +2530,7 @@ class Session implements NativeSession {
       case "gap":
         return { alone: () => this.reportGap(work.report) };
       case "frame":
-        return this.frameStep(work.accepted, work.activated, work.pairCheck);
+        return this.frameStep(work.accepted, work.activated, work.pairCheck, work.viewAgain);
       case "role_copy":
         return { alone: () => this.handleRoleCopy(work.accepted, work.hold) };
     }
@@ -2540,14 +2542,21 @@ class Session implements NativeSession {
    * letter, and its receipt `refused` once the dead letter is durable, or none where a refusal no
    * retry changes ended it; a replay of one is refused again and moves nothing. A withheld gap item
    * and any marker make no call. A predecessor's frame, a registration marker that names another
-   * pair (`checkPair`), a gap marker, a `context_unknown` one among them (`reportLoss`), and a copy
+   * pair (`checkPair`), another marker of the context's own pair read while it is activated
+   * (`startViewAgain`), a gap marker, a `context_unknown` one among them (`reportLoss`), and a copy
    * that waits for a newer reader go alone.
    */
-  private frameStep(accepted: AcceptedFrame, activated: boolean, pairCheck: boolean): Step {
+  private frameStep(
+    accepted: AcceptedFrame,
+    activated: boolean,
+    pairCheck: boolean,
+    viewAgain: boolean
+  ): Step {
     const predecessor = this.predecessorOf(accepted);
     if (predecessor !== undefined) {
       return { alone: () => this.handleInherited(accepted, predecessor) };
     }
+    if (viewAgain) return { alone: () => this.startViewAgain() };
     if (pairCheck) return { alone: () => this.checkPair(accepted, activated) };
     if (isAcceptedGap(accepted)) {
       const { kind } = accepted.frame.item.gap;
@@ -2651,6 +2660,26 @@ class Session implements NativeSession {
       await this.recovery;
     }
     this.act(acceptance.pairChecked());
+    return "done";
+  }
+
+  /**
+   * Another registration marker of the context's own pair, read above its activation point while
+   * it is activated, once every item before it is handled: the context starts its view again. It
+   * writes `registered` with its own pair, `read_seq` 0 and the `mailbox_seq` it holds, durable
+   * before the marker is handled, and reads its merged view from 0, which brings the marker again
+   * as its activation point, so a copy of another mailbox of the session that the pair's move away
+   * and back left unread reaches the host first. It asks catch-up nothing: the marker names the
+   * registration in force.
+   */
+  private async startViewAgain(): Promise<Handled> {
+    const keeper = this.keeper as PositionKeeper;
+    const identity = keeper.current().mailbox_stream_id as string;
+    await keeper.commit({ type: "view_again", mailboxStreamId: identity });
+    this.accountedThrough = undefined;
+    this.attempt = undefined;
+    this.act((this.acceptance as FrameAcceptance).viewAgainStarted());
+    this.requestCatchup();
     return "done";
   }
 

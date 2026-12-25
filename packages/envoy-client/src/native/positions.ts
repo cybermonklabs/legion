@@ -197,7 +197,11 @@ export type PositionEvent =
       readonly mailboxStreamId: string;
       readonly seq: number;
       readonly activated: boolean;
-    };
+    }
+  /** The context starts its view of the registration in force again (another marker of its own
+   *  pair read while it is activated): `read_seq` goes back to 0, and `mailbox_seq` and the
+   *  watermark stay. */
+  | { readonly type: "view_again"; readonly mailboxStreamId: string };
 
 function voided(position: PositionDraft, mailboxStreamId: string): PositionDraft {
   return {
@@ -228,7 +232,8 @@ function passed(position: PositionDraft, place: CopyPlace): PositionDraft {
 }
 
 /**
- * The outcome a write holding `event`, applied to `position`, carries: the event's own; `kept`
+ * The outcome a write holding `event`, applied to `position`, carries: the event's own;
+ * `registered` for a view's start again under the identity the position counts in; `kept`
  * for a duplicate, written for the `repeats` it raises under the outcome the position holds;
  * `accounted` for a read, a marker or a watermark that moves a field of the position; or
  * undefined for an event that names no outcome, which the keeper does not write alone but holds
@@ -252,6 +257,8 @@ function outcomeOf(
   switch (event.type) {
     case "registration":
       return "registered";
+    case "view_again":
+      return event.mailboxStreamId === position.mailbox_stream_id ? "registered" : undefined;
     case "copy":
       return event.place.mailboxStreamId === position.mailbox_stream_id ? event.outcome : undefined;
     case "duplicate":
@@ -366,6 +373,10 @@ function movedBy(position: PositionDraft, event: PositionEvent): PositionDraft {
         mailbox_seq: mailboxSeq,
       };
     }
+    case "view_again":
+      return event.mailboxStreamId === position.mailbox_stream_id
+        ? { ...position, read_seq: 0 }
+        : position;
   }
 }
 

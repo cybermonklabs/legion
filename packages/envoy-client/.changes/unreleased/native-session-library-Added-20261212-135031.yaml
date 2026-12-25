@@ -38,7 +38,12 @@ body: |-
   limit, with nothing retried, so the same send is stored under its id once the stream has room;
   `follow` and `unfollow` change a context's follow set, each one change under a change id every
   retry keeps, applied when its commit answer comes and one at a time in call order, and a change
-  refused `retired` or `unknown` runs the tail check before any registration again;
+  refused `retired` or `unknown` runs the tail check before any registration again; a context
+  takes no live copy of its own subject before its activation point, the first registration
+  marker of its pair in force above the `mailbox_seq` its last `read_seq`-0 write kept and, after
+  a mailbox restore, above `restored_through`, never a `rebuild_complete`, and reads every
+  mailbox of its session through catch-up's merged view until then; an activated context that
+  reads its own pair's marker again starts that view again before it handles the marker;
   `endNativeSession` retires every context of an ending session; and `changeNativeScope` and
   `returnToLegacy` move a session to a new context or back to the legacy relay. A challenge over
   the creation record that a context's own acknowledged registration wrote, after its host answered
