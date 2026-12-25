@@ -26,7 +26,8 @@ func Parse(raw []byte) ([]Case, error) {
 	})
 	var cases []Case
 	var parents []string
-	root := false
+	var root bool
+	var reportNamespace string
 	for {
 		token, err := nextToken(decoder)
 		if err == io.EOF && root && len(parents) == 0 {
@@ -43,6 +44,9 @@ func Parse(raw []byte) ([]Case, error) {
 					return nil, errors.New("the report must contain one JUnit suite or suite list")
 				}
 				root = true
+				reportNamespace = element.Name.Space
+			} else if element.Name.Space != reportNamespace {
+				return nil, fmt.Errorf("unrecognised JUnit report element <%s> in namespace %q", element.Name.Local, element.Name.Space)
 			}
 			switch name {
 			case "testsuite", "testsuites":
@@ -208,8 +212,13 @@ func readCase(decoder *xml.Decoder, start xml.StartElement) (Case, error) {
 					failed = true
 				case "skipped", "disabled":
 					skipped = true
-				case "properties", "system-out", "system-err":
-					// These carry metadata or output, not a testcase outcome.
+				case "properties", "system-out", "system-err", "flakyfailure", "flakyerror", "rerunfailure", "rerunerror":
+					if element.Name.Space != start.Name.Space {
+						return Case{}, fmt.Errorf("unrecognised JUnit testcase child <%s> in namespace %q", element.Name.Local, element.Name.Space)
+					}
+					// Surefire writes rerun failures only when all attempts fail.
+					// Flaky history records failed attempts before a successful retry.
+					failed = failed || name == "rerunfailure" || name == "rerunerror"
 				default:
 					return Case{}, fmt.Errorf("unrecognised JUnit testcase child <%s>", element.Name.Local)
 				}

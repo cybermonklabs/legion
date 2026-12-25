@@ -907,6 +907,7 @@ func TestReadJUnitRecognisesResolvedCaseOutcomes(t *testing.T) {
 		{"qualified mixed case failure", "", "<x:Failure/>", "FAILED", ""},
 		{"mixed case error", "", "<Error/>", "FAILED", ""},
 		{"uppercase error", "", "<ERROR/>", "FAILED", ""},
+		{"failed rerun cannot default to a pass", "", "<rerunError/>", "FAILED", ""},
 		{"qualified failure takes precedence", `disabled="true"`, "<x:Skipped/><x:FAILURE/>", "FAILED", ""},
 		{"qualified mixed case error", "", "<x:Error/>", "FAILED", ""},
 		{"unrecognised testcase child", "", "<x:Deferred/>", "", "Deferred"},
@@ -998,6 +999,7 @@ func TestReadJUnitDiscoversCasesOnlyInReportStructure(t *testing.T) {
 		{"captured testcases inside the real case are not outcomes", `<testsuite><testcase name="real"><system-out><TestCase name="fake"><failure/></TestCase></system-out></testcase></testsuite>`, "real"},
 		{"a suite in the report list supplies its cases", `<testsuites><TestSuite><TestCase name="real"/></TestSuite></testsuites>`, "real"},
 		{"a nested suite supplies its direct cases", `<testsuite><testsuite><testcase name="real"/></testsuite></testsuite>`, "real"},
+		{"a prefix bound to the report namespace keeps report metadata opaque", `<testsuite xmlns="urn:junit" xmlns:p="urn:junit"><p:system-out><testcase name="fake"><failure/></testcase></p:system-out><p:testcase name="real"><p:system-err><failure/></p:system-err></p:testcase></testsuite>`, "real"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var want []junitCase
@@ -1023,6 +1025,10 @@ func TestReadJUnitUnexpectedReportStructureLeavesPositionUnreadable(t *testing.T
 		{"a wrapper conceals a failed case beside a passing case", `<testsuite><testcases><testcase name="bad"><failure/></testcase></testcases><testcase name="good"/></testsuite>`, "testcases"},
 		{"a wrapper conceals a failed suite", `<testsuites><testcases><testsuite><testcase name="bad"><failure/></testcase></testsuite></testcases></testsuites>`, "testcases"},
 		{"a suite list is not a nested suite", `<testsuite><testsuites><testsuite><testcase name="case"/></testsuite></testsuites></testsuite>`, "testsuites"},
+		{"foreign suite output conceals a failed case", `<testsuite xmlns:p="urn:extension"><p:system-out><testcase name="bad"><failure/></testcase></p:system-out><testcase name="good"/></testsuite>`, "system-out"},
+		{"foreign testcase output conceals a failure", `<testsuite xmlns:p="urn:extension"><testcase name="case"><p:system-err><failure/></p:system-err></testcase></testsuite>`, "system-err"},
+		{"foreign suite under a report list", `<testsuites xmlns:p="urn:extension"><p:testsuite><testcase name="case"/></p:testsuite></testsuites>`, "testsuite"},
+		{"foreign retry history cannot conceal an outcome", `<testsuite xmlns:p="urn:extension"><testcase name="case"><p:flakyFailure><failure/></p:flakyFailure></testcase></testsuite>`, "flakyFailure"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			read, gaps := readJUnitPositions("the report", target, []testPosition{position}, func(testPosition) bool { return true }, func(testPosition) ([]byte, error) {
