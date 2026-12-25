@@ -1333,6 +1333,11 @@ func connectAs(t testing.TB, uri, seed string, opts ...natsgo.Option) *natsgo.Co
 	t.Helper()
 	end := boundOf(t)
 	options := slices.Concat([]natsgo.Option{natsgo.NoReconnect(), endDial(end)}, seedOptions(t, seed), opts)
+	var forced *forcedK15Dialer
+	if t.Name() == "TestARelaySocketForwardsNoFrameWhoseReceiptNamesAnotherSession" {
+		forced = &forcedK15Dialer{inner: endDialer{end: end}}
+		options = append(options, natsgo.SetCustomDialer(forced))
+	}
 	dial := until(t, end, fmt.Sprintf("a connection to the NATS server at %s", uri), func() (dialAttempt, bool) {
 		conn, err := natsgo.Connect(uri, options...)
 		return dialAttempt{conn: conn, err: err}, err == nil
@@ -1346,7 +1351,40 @@ func connectAs(t testing.TB, uri, seed string, opts ...natsgo.Option) *natsgo.Co
 	}()
 	AwaitJetStream(t, conn)
 	returned = true
+	if forced != nil {
+		forced.armed.Store(true)
+	}
 	return conn
+}
+
+// forcedK15Dialer holds the first read of its connection that returns after it is armed, once
+// connectAs has awaited JetStream, for 12 s: the PONG of the test's first flush comes late.
+type forcedK15Dialer struct {
+	inner endDialer
+	armed atomic.Bool
+	held  atomic.Bool
+}
+
+func (d *forcedK15Dialer) Dial(network, address string) (net.Conn, error) {
+	conn, err := d.inner.Dial(network, address)
+	if err != nil {
+		return conn, err
+	}
+	return &forcedK15Conn{Conn: conn, dialer: d}, nil
+}
+
+type forcedK15Conn struct {
+	net.Conn
+	dialer *forcedK15Dialer
+}
+
+func (c *forcedK15Conn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if c.dialer.armed.Load() && c.dialer.held.CompareAndSwap(false, true) {
+		fmt.Println("FORCED K15: the publisher's first read after its connect waits 12 s")
+		time.Sleep(12 * time.Second)
+	}
+	return n, err
 }
 
 func AwaitJetStream(t testing.TB, conn *natsgo.Conn) {
