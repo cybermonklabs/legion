@@ -24,3 +24,8 @@ ygo fires a transaction's update observers once the transaction has released the
 A test that sends a browser's edit and needs it stored first waits for the room to count it: `editAsBrowser` and `typeOverRecorded` do, on an observer of their own that runs after the room's for the same commit (`observeBrowserUpdate`), which needs an edit that inserts, since a deletion moves no clock.
 For any other update on a browser's socket, a deletion among them, the wait is the room's answer to that browser's next message (`requireRoomAnswers`): the room takes a connection's messages one at a time, and runs each one's observers before it reads the next.
 A test that must not ask the room, or has no socket to ask on, delivers the room's update log itself (`observeRoomDoc`), which counts every update committed by then.
+
+A test of the close margin sets the issue's `closed_at` from the times the room observed its keystrokes, never from the wall clock around them.
+`queueAKeystrokeEachSideOfTheClose` (`issue_open_test.go`) and `past-the-close-cut` (`dropped_update_answer_test.go`) hold the room's appends until the flush, type the second keystroke only once the room has counted the first, and close the issue a close margin before the moment between the two observed times.
+The append gate admits an update while its age on Go's clock plus the margin is at least the time since the close on the database's clock (`observedBeforeClose`, `append_gate.go`), and it reads those two clocks a moment apart.
+A keystroke typed after the close is refused only while that moment is shorter than half the time between the two keystrokes, so the test types the second one half a close margin after the first.

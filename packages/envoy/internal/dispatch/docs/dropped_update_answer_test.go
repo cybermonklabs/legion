@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -53,27 +54,34 @@ func TestADroppedUpdateGetsNoReceiptAndItsSocketIsClosedWith4412(t *testing.T) {
 		}},
 		{name: "past-the-close-cut", drop: func(t *testing.T, r *droppedAnswerRoom) {
 			const inTime, afterTheClose = "typed in time", "typed after the close"
-			if err := r.service.HoldRoomPersistence(r.artifactID, 3*closeMargin); err != nil {
+			if err := r.service.HoldRoomPersistenceUntilFlush(r.artifactID, time.Hour); err != nil {
 				t.Fatalf("hold the room's appends: %v", err)
 			}
-			writeIssueClosed(t, r.database, "DOC-1", true)
+			testcleanup.Add(t, func() { r.service.hooks.releaseFlushHold(r.artifactID) })
+			queuedOnRoom := func(want int) []*queuedClass {
+				var queued []*queuedClass
+				waitFor(t, roomWait(t), fmt.Sprintf("%d keystroke(s) to be queued on the room", want), func() bool {
+					if state := r.service.lockExistingState(r.artifactID); state != nil {
+						queued = slices.Clone(state.updateClasses)
+						r.service.unlockState(r.artifactID, state)
+					}
+					return len(queued) == want
+				})
+				return queued
+			}
 			sendUpdate(t, r.page, r.artifactID, typedParagraph(t, inTime))
-			waitPastCloseMargin(t, r.database, "DOC-1")
+			queuedOnRoom(1)
 			time.Sleep(closeMargin / 2)
 			sendUpdate(t, r.page, r.artifactID, typedParagraph(t, afterTheClose))
-			var queued []*queuedClass
-			waitFor(t, roomWait(t), "both keystrokes to be queued on the room", func() bool {
-				state := r.service.lockExistingState(r.artifactID)
-				if state == nil {
-					return false
-				}
-				defer r.service.unlockState(r.artifactID, state)
-				queued = slices.Clone(state.updateClasses)
-				return len(queued) == 2
-			})
+			queued := queuedOnRoom(2)
+			between := queued[0].observed.Add(queued[1].observed.Sub(queued[0].observed) / 2)
+			if _, err := r.database.Pool.Exec(context.Background(), `update issues set closed_at = $2 where key = $1`, "DOC-1", between.Add(-closeMargin)); err != nil {
+				t.Fatalf("close issue DOC-1 a close margin before the moment between its two keystrokes: %v", err)
+			}
 			if through, _, _ := r.service.roomBatchThrough(r.artifactID, queued[0], false); through != queued[1].seq {
 				t.Fatalf("the batch of the first keystroke runs through position %d, not the second keystroke's %d: the two are not one run the close cuts", through, queued[1].seq)
 			}
+			r.service.hooks.releaseFlushHold(r.artifactID)
 			testwait.Receive(t, "the close for the room's closed issue to start", r.refusing)
 			if !historyCarries(storedHistory(t, r.service.store, r.artifactID), inTime) {
 				t.Fatal("no stored update carries the keystroke the room took in time")
