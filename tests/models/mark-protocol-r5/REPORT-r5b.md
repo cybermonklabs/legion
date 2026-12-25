@@ -24,18 +24,20 @@ simulation or a scripted run; nothing is exhaustive. One quint process ran at a 
 
 ## Result
 
-No counterexample against contract v3's rows. Two open questions against INFRA-9512's spec v19 and copy rules v7, each
-with a scripted run: Q1, a create's `prior` over a deposed process's live copy, which loses an older binding's
-tombstone early; and Q2, a repair of `envoy_fanout` from a backup older than a repair of `envoy_session_marks`, which
-brings a deleted record back, ended, against CR10. Every invariant held in every scripted run, in random simulation and
-in the final focused simulation; the first focused runs found seven faults of the model, each fixed and listed below.
+No counterexample against contract v3's rows. Two findings against INFRA-9512's spec v19 and copy rules v7, both
+confirmed and decided by INFRA-9512's architect (dispatch://INFRA-8633/comment/1d565e7a-688c-48a8-b022-c1942ff69dea):
+Q1, a create's `prior` over a deposed process's live copy, which lost an older binding's tombstone early; and Q2, a
+repair of `envoy_fanout` from a backup older than a reconciled repair of `envoy_session_marks`, which brought a deleted
+record back, against CR10, and in its inferred cases deleted a later standing record or wrote a refused raise forward.
+The model now follows the decision, with each old rule as a fault patch. INFRA-9512's reverse order acts the same under
+today's rule and the symmetric one. The earlier focused runs found eight faults of the model, each fixed and listed below.
 Every planted fault fails its run with its target property. Round 5b's earlier finding F2 (`taken.<sid>` names N
 alone) was found against contract v88; contract v3 has no `taken.<sid>`, so F2 is withdrawn, and its history stands as
 contract v3's case `otherBindingReturnTest`, with the control `claims-end-by-n-alone` failing it.
 
 ## What the model checks
 
-Actors, state, the thirteen properties and the witnesses are in README.md. In short: two sessions of one partition, their
+Actors, state, the fourteen properties and the witnesses are in README.md. In short: two sessions of one partition, their
 owners with one last intent each, an operator, a move back, the heads view; the two buckets and `envoy_session_ends`;
 fan-out's partition owner with its restarts and takeovers, and the deposed or old process whose record puts and copy
 batches can still land; the reconcile beside the core and its gate; the pending view and its fenced decision; the three
@@ -44,7 +46,8 @@ and restores.
 
 ## Scripted runs
 
-`quint test mark_copy_test.qnt --main mark_copy_test --max-samples 1 --seed 0x51a7`: @@TESTS@@. The
+`quint test mark_copy_test.qnt --main mark_copy_test --max-samples 1 --seed 0x51a7`, all 43 runs together at the final
+model (`mark_copy.qnt` as of 06233b2d): 43 passing, exit 0. The
 deposed-owner cases: `deposedCreateAppliedTest`, `deposedCreateAfterEndTest`, `fencedEndBeatsDeposedRaiseTest`,
 `noLiveHeadCaseMTest`, `notOwnerThenDeposedCreateTest`, `plainStartEndWaitsTest`, `crashRaiseBeforeRecordTest`. The
 refusals and retries: `refusedRaiseRewritesCopyTest`, `crashRefusedRaiseTakeoverTest`, `endRefusedRetriedTest`,
@@ -52,12 +55,30 @@ refusals and retries: `refusedRaiseRewritesCopyTest`, `crashRefusedRaiseTakeover
 `marksRepairDeletesRestoredTest`, `restoreEndsRepublishTest`, `forcedBothKeepsEndTest`,
 `fanoutRepairRewritesCopiesTest`, `tombstoneFanoutAloneTest`, `lateMarkAtTombstoneTest`. The rules that round 5b
 changed: `activationTermCopyTest`, `notOwnerTest`, `mEndNoHeadTest`, `moveBackCaseMTest`, `sessionEndsCaseCTest`,
-`endBOverATest`, `refusedFullUnderGateTest`. One run for each fault, `otherBindingReturnTest`, and the open questions'
-runs: `replayOverLiveCopyTest` and `replayOverLiveCopyTwinTest` (Q1), `fanoutRepairAfterMarksRepairTest` (Q2).
+`endBOverATest`, `refusedFullUnderGateTest`. One run for each fault, `otherBindingReturnTest`, and the runs of Q1 and
+Q2 as decided, the reverse order, the end clock and CR3: `replayOverLiveCopyTest`, `replayOverLiveCopyTwinTest`,
+`fanoutRepairAfterMarksRepairTest`, `fanoutRepairTombDeletesLaterTest`, `fanoutRepairRefusedRaiseForwardTest`,
+`reverseOrderRepairsTest`, `forwardEndClockTest`, `deposedCopyAcrossRestoreTest`, `deposedCopyAcrossRepairTest`.
 
 ## Faults
 
-@@FAULTS@@
+`tools/runcopyfaults.sh` applies each patch of `faults/` to a copy of the model directory and runs its scripted run
+(`quint test --match ^<run>$ --max-samples 1 --seed 0x51a7 --verbosity 3`); "caught" means the run exits 1 at an
+`expect` of its target property. All 11 caught, at the final model (evidence/r5b/faults/):
+
+| Fault (the old or control rule) | Run | Property violated |
+| --- | --- | --- |
+| `copy-batch-without-owner-key` | `deposedCopyRefusedTest` | `noDeposedCopy` |
+| `record-put-without-cas` | `deposedRecordRefusedTest` | `versionRises` |
+| `fence-ends-with-live-head` | `fencedApplyWithHeadTest` | `caseMOnlyWithoutHead` |
+| `fence-applies-without-head` | `fencedCaseMWithoutHeadTest` | `appliedOnlyLive` |
+| `fanout-alone-writes-raise-forward` | `fanoutRepairRaiseBackTest` | `refusedNotForward` |
+| `missing-record-forward-whatever-changed` | `fanoutRepairKeepsDeletedTest` | `tombstoneHolds` |
+| `writeback-tombstone-of-refused-create` | `refusedRetryAnsweredRefusedTest` | `endedIsTrue` |
+| `fanout-alone-tombstone-deletes` | `tombstoneFanoutAloneTest` | `believedMarkStands` |
+| `claims-end-by-n-alone` | `otherBindingReturnTest` | `claimsKeptWhileStanding` |
+| `prior-of-live-copy-absent` (Q1's old rule) | `replayOverLiveCopyTest` | `priorKeepsTombstone` |
+| `marks-change-by-marks-identity-alone` (Q2's old rule) | `fanoutRepairAfterMarksRepairTest` | `tombstoneHolds` |
 
 ## Simulation
 
@@ -67,7 +88,7 @@ runs: `replayOverLiveCopyTest` and `replayOverLiveCopyTwinTest` (Q1), `fanoutRep
 
 @@FOCUS@@
 
-The first focused runs found seven violations, each a fault of the model, not of the sources; each is fixed, and the
+The earlier focused runs found eight violations, each a fault of the model, not of the sources; each is fixed, and the
 runs named here pass:
 
 1. `settledAgree` (start `initDeposedCreateInFlight`, seed 41): the deposed create lands before the new process's own
