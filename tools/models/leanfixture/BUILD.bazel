@@ -1,6 +1,7 @@
 # gazelle:ignore
 
 load("//bazel/go:defs.bzl", "go_fault_binaries", "go_library", "go_tagged_inner", "go_test")
+load("//bazel/tools:defs.bzl", "with_tools_test")
 load("//bazel/lean:defs.bzl", "lake_fault", "lake_fault_control", "lake_library", "lean_model_tests")
 
 lake_library(
@@ -84,13 +85,6 @@ filegroup(
 
 lean_model_tests(
     name = "formal_model_lean_fixture",
-    controls = {
-        "proofs_uncaught_control": {
-            "expect": "planted fault comment-only was not caught",
-            "lean_faults": [":comment-only"],
-            "leg": "proofs",
-        },
-    },
     data = [
         ":manifest_paths",
         "//tests/models:model_reads",
@@ -102,11 +96,36 @@ lean_model_tests(
     },
     import_path = "github.com/sjawhar/legion/tools/models/leanfixture",
     lean_faults = [":answer-off-by-one"],
-    legs = [
-        "compare",
-        "proofs",
-        "seeds",
-    ],
+    legs = [],
     library = ":lean",
     model = "lean-fixture",
+)
+
+with_tools_test(
+    name = "formal_model_lean_fixture",
+    size = "small",
+    timeout = "moderate",
+    args = [
+        "--",
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "lean-fixture",
+    ],
+    data = [
+        ":manifest_paths",
+        "//:MODULE.bazel",
+        "//tests/models:model_reads",
+        "//tools/models/cmd/models",
+    ],
+    tags = ["block-network"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "git",
+        "go",
+        "jq",
+        "lean",
+        "source_tree",
+    ],
 )
