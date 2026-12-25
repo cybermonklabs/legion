@@ -1281,7 +1281,7 @@ func TestConfigCheckPassesAValidEnvironment(t *testing.T) {
 func TestConfigCheckWorkerListener(t *testing.T) {
 	t.Parallel()
 	env := workerListenerEnv()
-	requireConfigCheck(t, env, 0, "OK") // The credential paths need not exist.
+	requireConfigCheck(t, env, 0, "OK")
 
 	env["DISPATCH_OIDC_ISSUER"] = "https://public-issuer.example"
 	env["DISPATCH_OIDC_AUDIENCE"] = env[workerOIDCAudience]

@@ -362,7 +362,6 @@ func resolveModelGroup(env settingValues, prefix, whose, soleKind string, standI
 	before := len(problems.found)
 	commandBar := prefix == commandBarModelSpec.prefix
 	value := func(field string) string {
-		// The command bar uses Anthropic cache marks and has no Azure-only settings.
 		if commandBar && (field == "API_VERSION" || field == "SCOPE") {
 			return ""
 		}
@@ -390,7 +389,6 @@ func resolveModelGroup(env settingValues, prefix, whose, soleKind string, standI
 		if problems.stop() {
 			return refusedGroup()
 		}
-		// The only fix is the supported kind, so name the problems that it would refuse.
 		group.Kind = soleKind
 	}
 	kind, known := modelKinds[group.Kind]
