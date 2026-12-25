@@ -96,7 +96,7 @@ lean_model_tests(
         ":manifest_paths",
         "//tests/models:model_reads",
     ],
-    go_faults = _GO_FAULTS,
+    go_faults = {fault: {"binary": entry["binary"]} for fault, entry in _GO_FAULTS.items()},
     go_tests = {
         "comparison": ":leanfixture_leanlink",
         "seeds": ":leanfixture_leanlink",
