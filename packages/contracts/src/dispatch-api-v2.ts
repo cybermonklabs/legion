@@ -46,6 +46,8 @@ export const WorkflowRunReportReceiptSchema = z.object({
   status: z.enum(["accepted", "applied", "returned"]),
   verdict: z.string().optional(),
   commit: z.string().optional(),
+  rating: z.number().int().nullish(),
+  rating_reason: z.string().nullish(),
   return_to: z.number().int().positive().optional(),
   failed_tasks: z.array(z.string()).optional(),
   reason: z.string().optional(),

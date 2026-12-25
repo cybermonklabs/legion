@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -18,24 +19,38 @@ const (
 )
 
 type Facts struct {
-	Summary     string   `json:"summary" required:"true"`
-	Verdict     string   `json:"verdict,omitempty"`
-	Commit      string   `json:"commit,omitempty"`
-	Body        string   `json:"body"`
-	ReturnTo    *int     `json:"return_to,omitempty"`
-	FailedTasks []string `json:"failed_tasks,omitempty"`
+	Summary      string   `json:"summary" required:"true"`
+	Verdict      string   `json:"verdict,omitempty"`
+	Commit       string   `json:"commit,omitempty"`
+	Body         string   `json:"body"`
+	Rating       *int     `json:"rating,omitempty" nullable:"true" minimum:"1" maximum:"5"`
+	RatingReason *string  `json:"rating_reason,omitempty" nullable:"true" minLength:"1" maxLength:"2000"`
+	ReturnTo     *int     `json:"return_to,omitempty"`
+	FailedTasks  []string `json:"failed_tasks,omitempty"`
 }
 
 func (f Facts) SameAs(other Facts) bool {
 	return f.Summary == other.Summary && f.Verdict == other.Verdict && f.Commit == other.Commit &&
 		f.Body == other.Body && slices.Equal(f.FailedTasks, other.FailedTasks) &&
-		(f.ReturnTo == other.ReturnTo || f.ReturnTo != nil && other.ReturnTo != nil && *f.ReturnTo == *other.ReturnTo)
+		sameOptional(f.ReturnTo, other.ReturnTo) && sameOptional(f.Rating, other.Rating) &&
+		sameOptional(f.RatingReason, other.RatingReason)
+}
+
+func sameOptional[T comparable](left, right *T) bool {
+	return left == right || left != nil && right != nil && *left == *right
 }
 
 type Binding struct {
 	Session   string `json:"session" required:"true"`
 	Start     int64  `json:"start" required:"true" minimum:"1"`
 	BindingID string `json:"binding_id" required:"true"`
+}
+
+type LaunchExecution struct {
+	BindingID      string     `json:"binding_id" required:"true"`
+	TeamRun        string     `json:"team_run" required:"true"`
+	ExecutionModel *string    `json:"execution_model,omitempty"`
+	EndedAt        *time.Time `json:"ended_at,omitempty"`
 }
 
 type Submission struct {
@@ -128,6 +143,26 @@ func ValidateFields(role string, planRole bool, facts Facts) *Refusal {
 	default:
 		return nil
 	}
+}
+
+func ValidateRating(retro bool, facts Facts) *Refusal {
+	switch {
+	case facts.Rating == nil && facts.RatingReason == nil:
+		return nil
+	case !retro:
+		return &Refusal{"PLAN_RATING_ROLE_FORBIDDEN", "only a retro report carries rating and rating_reason"}
+	case facts.Rating == nil || facts.RatingReason == nil:
+		return &Refusal{"PLAN_RATING_INPUT", "rating and rating_reason must come together"}
+	}
+	switch contracts.CheckPlanRating(*facts.Rating, *facts.RatingReason) {
+	case contracts.PlanRatingOffScale:
+		return &Refusal{"PLAN_RATING_INPUT", fmt.Sprintf("rating must be a whole number from %d to %d", contracts.PlanRatingLeast, contracts.PlanRatingMost)}
+	case contracts.PlanReasonBlank:
+		return &Refusal{"PLAN_RATING_INPUT", "rating_reason must not be blank"}
+	case contracts.PlanReasonLong:
+		return &Refusal{"PLAN_RATING_INPUT", fmt.Sprintf("rating_reason must hold at most %d Unicode code points", contracts.PlanReasonMax)}
+	}
+	return nil
 }
 
 func ValidateReturnTo(place *int, fail bool, what string) *Refusal {

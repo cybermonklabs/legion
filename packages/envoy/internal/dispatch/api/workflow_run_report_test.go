@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -704,4 +705,164 @@ func TestReportDowngradeReturnsStrandedAcceptedReceipts(t *testing.T) {
 			wantStatus(t, "replay the original exact binding", daemon.send(t, http.MethodPut, launchPath, binding), http.StatusOK)
 		})
 	}
+}
+
+func TestSignedRetroReportRating(t *testing.T) {
+	t.Parallel()
+	rig := newLegionStatusRig(t)
+	daemon := rig.credential(t, legionDaemonToken)
+	const session = "ses-retro-rating-worker"
+	worker := newBrokerCaller(t)
+	token := liveNamedToken(worker.jkt)
+	token.Session = session
+	rig.broker.Says("retro-rating-worker", token)
+
+	setup := func(t *testing.T, kind, role string) (issue, path, binding string) {
+		t.Helper()
+		issue = rig.issue(t, nil, "", "")
+		run := uuid.NewString()
+		prefix := "/api/v2/issues/" + issue
+		path = prefix + "/runs/" + run
+		projection := withFields(implementerStart(daemonSessionOf(brokerTestProject)), map[string]any{
+			"kind": kind, "role": role, "step": 0, "type": "", "agent": "legion-leg-leg-1-" + role,
+		})
+		wantStatus(t, "project the "+kind+" run", daemon.send(t, http.MethodPut, prefix+"/steps/"+run, projection), http.StatusOK)
+		binding = uuid.NewString()
+		wantStatus(t, "bind the report launch", daemon.send(t, http.MethodPut, path+"/launches/1", map[string]any{
+			"session": session, "start": 1, "binding_id": binding,
+		}), http.StatusOK)
+		return issue, path, binding
+	}
+	send := func(t *testing.T, method, path string, body map[string]any, key string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := worker.presenting(t, method, path, "retro-rating-worker", body)
+		if key != "" {
+			request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		}
+		return rig.serve(request)
+	}
+
+	t.Run("stores and replays the authored pair", func(t *testing.T) {
+		issue, path, binding := setup(t, "retro", "architect")
+		const reason = "  The plan put the tests first.\r\nThe review confirmed it.  "
+		body := map[string]any{"launch": 1, "binding_id": binding, "summary": "Retro complete", "rating": 4, "rating_reason": reason}
+		key := uuid.NewString()
+		type ratedReceipt struct {
+			ID     string          `json:"id"`
+			Rating json.RawMessage `json:"rating"`
+			Reason string          `json:"rating_reason"`
+		}
+		first := wantStatus(t, "accept a signed retro rating", send(t, http.MethodPut, path+"/report", body, key), http.StatusOK)
+		id := decodeBody[ratedReceipt](t, first).ID
+		if id == "" {
+			t.Fatal("report returned no receipt ID")
+		}
+		check := func(name string, response *httptest.ResponseRecorder) {
+			t.Helper()
+			got := decodeBody[ratedReceipt](t, wantStatus(t, name, response, http.StatusOK))
+			if got.ID != id || string(got.Rating) != "4" || got.Reason != reason {
+				t.Errorf("%s returned %+v, want receipt %s with integer rating 4 and the exact authored reason", name, got, id)
+			}
+		}
+		check("submission", first)
+		check("standing read", send(t, http.MethodGet, path+"/report", nil, ""))
+		check("exact read", send(t, http.MethodGet, path+"/reports/"+id, nil, ""))
+		for _, changed := range []map[string]any{
+			{"rating": 5},
+			{"rating_reason": "I revised the rating reason."},
+			{"rating": nil, "rating_reason": nil},
+		} {
+			got := send(t, http.MethodPut, path+"/report", withFields(body, changed), "")
+			if got.Code != http.StatusConflict {
+				t.Errorf("replay with %v returned %d %s, want 409", changed, got.Code, got.Body.String())
+			}
+		}
+		lost, err := rig.database.Pool.Exec(t.Context(), `
+			update request_keys set status = null, headers = null, response = null, leased_at = now() - interval '1 hour'
+			where idempotency_key = $1 and committed_at is not null
+		`, key)
+		if err != nil || lost.RowsAffected() != 1 {
+			t.Fatalf("discard the committed HTTP answer: %v (%d rows)", err, lost.RowsAffected())
+		}
+		recovered := send(t, http.MethodPut, path+"/report", body, key)
+		check("recovery from a lost response", recovered)
+		if !replayed(recovered) {
+			t.Error("the recovered response is not marked as replayed")
+		}
+		check("durable replay without the HTTP key", send(t, http.MethodPut, path+"/report", body, ""))
+		check("exact reread after changed replays", send(t, http.MethodGet, path+"/reports/"+id, nil, ""))
+		var storedRating int
+		var storedReason string
+		if err := rig.database.Pool.QueryRow(t.Context(),
+			`select rating, rating_reason from workflow_run_reports where issue_key = $1 and id = $2`, issue, id,
+		).Scan(&storedRating, &storedReason); err != nil || storedRating != 4 || storedReason != reason {
+			t.Errorf("stored rating = %d, reason = %q, error = %v", storedRating, storedReason, err)
+		}
+	})
+
+	t.Run("implementer reports a retro without an implementation handoff", func(t *testing.T) {
+		_, path, binding := setup(t, "retro", "implementer")
+		reason := strings.Repeat("é", 2000)
+		body := map[string]any{"launch": 1, "binding_id": binding, "summary": "Retro complete",
+			"commit": "0123456789abcdef0123456789abcdef01234567", "rating": 1, "rating_reason": reason}
+		response := wantStatus(t, "accept the implementation worker's retro", send(t, http.MethodPut, path+"/report", body, ""), http.StatusOK)
+		got := decodeBody[map[string]json.RawMessage](t, response)
+		if string(got["rating"]) != "1" || string(got["rating_reason"]) != fmt.Sprintf("%q", reason) || got["handoff_id"] != nil {
+			t.Error("the retro receipt must contain the authored rating and reason and no handoff ID")
+		}
+	})
+
+	for _, tc := range []struct {
+		name, kind string
+		facts      map[string]any
+	}{
+		{"missing rating", "retro", map[string]any{"rating_reason": "It fit the work."}},
+		{"missing reason", "retro", map[string]any{"rating": 4}},
+		{"below scale", "retro", map[string]any{"rating": 0, "rating_reason": "It fit the work."}},
+		{"above scale", "retro", map[string]any{"rating": 6, "rating_reason": "It fit the work."}},
+		{"blank Unicode reason", "retro", map[string]any{"rating": 4, "rating_reason": " \t\u0085"}},
+		{"too many code points", "retro", map[string]any{"rating": 4, "rating_reason": strings.Repeat("é", 2001)}},
+		{"fractional rating", "retro", map[string]any{"rating": 4.5, "rating_reason": "It fit the work."}},
+		{"string rating", "retro", map[string]any{"rating": "4", "rating_reason": "It fit the work."}},
+		{"non-retro", "merge", map[string]any{"rating": 4, "rating_reason": "It fit the work."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			role := "architect"
+			if tc.kind == "merge" {
+				role = "merger"
+			}
+			issue, path, binding := setup(t, tc.kind, role)
+			body := withFields(map[string]any{"launch": 1, "binding_id": binding, "summary": "Complete", "commit": "0123456789abcdef0123456789abcdef01234567"}, tc.facts)
+			response := send(t, http.MethodPut, path+"/report", body, "")
+			if response.Code != http.StatusBadRequest {
+				t.Errorf("report returned %d, want 400", response.Code)
+			}
+			if count := countRows(t, rig.database, `select count(*) from workflow_run_reports where issue_key = $1`, issue); count != 0 {
+				t.Errorf("the refused input wrote %d report receipts", count)
+			}
+		})
+	}
+
+	t.Run("keeps the original unrated receipt shape", func(t *testing.T) {
+		_, path, binding := setup(t, "retro", "architect")
+		body := map[string]any{"launch": 1, "binding_id": binding, "summary": "Unrated retro"}
+		first := wantStatus(t, "accept an old submission", send(t, http.MethodPut, path+"/report", body, ""), http.StatusOK)
+		fields := decodeBody[map[string]json.RawMessage](t, first)
+		id := decodeBody[report.Receipt](t, first).ID
+		if id == "" || fields["rating"] != nil || fields["rating_reason"] != nil {
+			t.Fatalf("unexpected fields in the unrated receipt: %s", first.Body.String())
+		}
+		delete(fields, "write_recipients")
+		for _, got := range []*httptest.ResponseRecorder{
+			send(t, http.MethodGet, path+"/reports/"+id, nil, ""),
+			send(t, http.MethodPut, path+"/report", withFields(body, map[string]any{"rating": nil, "rating_reason": nil}), ""),
+		} {
+			wantStatus(t, "read or replay the original receipt", got, http.StatusOK)
+			read := decodeBody[map[string]json.RawMessage](t, got)
+			delete(read, "write_recipients")
+			if !reflect.DeepEqual(read, fields) {
+				t.Errorf("receipt shape changed from %s to %s", first.Body.String(), got.Body.String())
+			}
+		}
+	})
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -434,7 +435,15 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 			return nil, errorf(apicode.RunReportConflict, "a correction must identify the latest returned receipt for this launch")
 		}
 	}
-	if refused := report.Validate(run.Role, !slices.Contains(legionclaim.Roles, run.Role), input.Facts); refused != nil {
+	retro := run.Kind == contracts.StepKindRetro
+	if refused := report.ValidateRating(retro, input.Facts); refused != nil {
+		return nil, errorf(apicode.RunReportInput, "%s", refused.Message)
+	}
+	role, planRole := run.Role, !slices.Contains(legionclaim.Roles, run.Role)
+	if retro {
+		role, planRole = contracts.StepKindRetro, false
+	}
+	if refused := report.Validate(role, planRole, input.Facts); refused != nil {
 		return nil, errorf(apicode.RunReportInput, "%s", refused.Message)
 	}
 	if _, err := workflowstore.StandingRunReportState(ctx, write.tx, write.issue, write.run); err == nil {
@@ -446,7 +455,7 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	var eventBuffer [2]model.Event
 	events := eventBuffer[:0]
 	if input.Body != "" {
-		handoff, err := insertHandoff(ctx, write.tx, write.issue, report.HandoffPhase(run.Role), input.Body, author, &launch.Session)
+		handoff, err := insertHandoff(ctx, write.tx, write.issue, report.HandoffPhase(role), input.Body, author, &launch.Session)
 		if err != nil {
 			return nil, err
 		}
