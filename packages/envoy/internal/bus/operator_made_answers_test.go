@@ -164,6 +164,55 @@ func TestAnOperatorMadeHandleOpenNamesAMissingBucketsMaker(t *testing.T) {
 	}
 }
 
+func TestAnOperatorMadeReadOfALostBucketNamesItsMaker(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	admin := testnats.Connect(t, uri)
+	t.Cleanup(admin.Close)
+	js, err := admin.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name, bucket string
+		options      []ConnectOption
+		repair       Repair
+	}{
+		{"a bucket of a row", MergeStateBucket, []ConnectOption{WithEnvironment(operatorMadeEnvironment)}, RepairTopologyJob},
+		{"a copied bucket", SessionBucket, []ConnectOption{WithEnvironment(operatorMadeEnvironment)}, 0},
+		{"a bucket of a row, with the variable unset", MergeStateBucket, nil, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			client, err := Connect([]string{uri}, row.options...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
+			if _, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: row.bucket, Storage: nats.MemoryStorage}); err != nil {
+				t.Fatal(err)
+			}
+			kv, err := OpenKeyValue(testwait.Context(t), client.Conn, client.JS(), row.bucket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := js.DeleteKeyValue(row.bucket); err != nil {
+				t.Fatal(err)
+			}
+			_, err = kv.ReadStreamState(testwait.Context(t))
+			if !errors.Is(err, nats.ErrStreamNotFound) || !errors.Is(err, jetstream.ErrStreamNotFound) {
+				t.Fatalf("the read of a lost bucket = %v, want both clients' stream not found", err)
+			}
+			var missing *StoreNotMadeError
+			if named := errors.As(err, &missing); named != (row.repair != 0) || named && (missing.Stream != "KV_"+row.bucket || missing.Repair() != row.repair) {
+				t.Fatalf("the read of a lost bucket = %v, want an error that names its maker: %t", err, row.repair != 0)
+			}
+			if errors.Is(err, ErrBucketMissing) {
+				t.Fatalf("the read of a lost bucket = %v, which reads as an open's ErrBucketMissing", err)
+			}
+		})
+	}
+}
+
 // A client with StreamsOperatorMadeEnvVar set whose stream is deleted while it runs makes no
 // stream when it reconnects: its reconnect hook reads the stream and fails naming it, its maker,
 // the session listener, and the variable's removal, since the client owns the stream, followed by

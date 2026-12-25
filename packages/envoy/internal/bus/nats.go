@@ -1638,9 +1638,12 @@ func (c *Client) Close() {
 // exits after a failure does. The store audit's recorder first fences the requests still waiting
 // on it (siterecord.Closing).
 func (c *Client) CloseConnection() {
-	conn := c.Conn
-	siterecord.Closing(conn)
-	conn.Close()
+	current := c.severable.Load()
+	if current == nil {
+		return
+	}
+	siterecord.Closing(current.conn)
+	current.conn.Close()
 }
 
 func (c *Client) Drain(timeout time.Duration) error {

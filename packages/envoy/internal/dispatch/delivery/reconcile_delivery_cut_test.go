@@ -595,17 +595,19 @@ func TestAShorterTickLeavesAnOwedDeliverysWaitsAtProductionsInterval(t *testing.
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	r := NewReconcile(pool, nil, events.NewBroker(), NewAttributor()).TickEvery(3 * time.Second)
-	r.PassTimeout = ReconcileInterval
 	now := time.Now().Truncate(time.Second)
 	r.clock = clocktest.New(now)
 	for _, row := range []struct {
-		name string
-		err  error
-		want time.Duration
+		name        string
+		err         error
+		passTimeout time.Duration
+		want        time.Duration
 	}{
-		{"a GitHub rate limit", &githubapp.RateLimitError{}, 2 * ReconcileInterval},
-		{"a second failure", ErrHeadNotStored, 4 * ReconcileInterval},
+		{"a GitHub rate limit", &githubapp.RateLimitError{}, ReconcileInterval, 2 * ReconcileInterval},
+		{"a GitHub rate limit at an interval over half the backoff's end", &githubapp.RateLimitError{}, 45 * time.Minute, 90 * time.Minute},
+		{"a second failure", ErrHeadNotStored, ReconcileInterval, 4 * ReconcileInterval},
 	} {
+		r.PassTimeout = row.passTimeout
 		guid := testID(t)
 		oweEnvelope(t, ctx, pool, guid, deployRun900Subject, deployRun900Payload, "")
 		if err := r.oweAgain(ctx, owedFailure{delivery: owedDelivery{GUID: guid, Attempts: 1}, err: row.err}); err != nil {

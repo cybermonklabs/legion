@@ -5,6 +5,8 @@ body: |-
   admission wait and the grant wait together, then exits 1 naming the last refused subject, even
   when a later admission refusal exhausts the bound.
   Both lookups of a bucket open name its maker when the bucket disappears between them.
+  With `ENVOY_STREAMS_OPERATOR_MADE=1`, a bucket that is lost after its open is named with its
+  maker too, where a pass reads the bucket's stream, unless it is a copied bucket.
   Dispatch's refused start and its line for a notification stream gone missing name the stream,
   the restart of the hub's session listener that makes it, and the server's answer.
   A missing `ENVOY_CI_COPIES` or `ENVOY_CI_RECEIPTS` stream, at Dispatch's CI lanes and at a
