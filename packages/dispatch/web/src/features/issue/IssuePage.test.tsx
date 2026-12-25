@@ -1685,11 +1685,7 @@ test("IssuePage opens the Spec tab and leaves open asks out of the main column",
 
 test.each([
   { tab: "Dashboard", pass: "1/1", unread: "0/1" },
-  {
-    tab: "Verification",
-    pass: "A pass stands",
-    unread: "Dispatch cannot say whether a pass stands",
-  },
+  { tab: "Verification", pass: "yes", unread: "unknown" },
 ] as const)("legacy $tab rereads issue results when reopened without a check event", async ({
   tab,
   pass,
@@ -1768,14 +1764,14 @@ test.each([
     const contents = within(panel);
     return tab === "Dashboard"
       ? contents.getByRole("meter", { name: "Checks passed" })
-      : contents.getByTestId("verification-check-pass-stands");
+      : contents.getByTestId("verification-check");
   }
 
   function statusOf(panel: HTMLElement) {
     const status = statusElement(panel);
     return tab === "Dashboard"
       ? `${status.getAttribute("aria-valuenow")}/${status.getAttribute("aria-valuemax")}`
-      : status.textContent;
+      : status.getAttribute("data-pass-stands");
   }
 
   async function reopen(panel: HTMLElement, canRead: boolean) {

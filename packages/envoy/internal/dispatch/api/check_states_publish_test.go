@@ -566,7 +566,7 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 	})
 }
 
-func TestOneEventForEachChangeOfAStateAndNoneWhenAResultChangesNoState(t *testing.T) {
+func TestOneEventForEachChangeOfAStateOrResultReference(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)

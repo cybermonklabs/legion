@@ -608,7 +608,8 @@ func TestMergeBotRereadsCIForTheNextLandingUnit(t *testing.T) {
 		t.Run(scenario.name, func(t *testing.T) {
 			r, evidence := ciGateStagingWithMembers(t, true, nil, 2)
 			_, g := passedLanding(t, r)
-			if units := mergebot.StagingUnits(r.first(t).Members); len(units) != 2 || len(units[0]) != 1 || len(units[1]) != 1 ||
+			staging := r.first(t)
+			if units := mergebot.StagingUnits(staging.Members); len(units) != 2 || len(units[0]) != 1 || len(units[1]) != 1 ||
 				units[0][0].Number != 1 || units[1][0].Number != 2 || units[1][0].Head != ciGateHead {
 				t.Fatalf("the passed staging contains units %v; want #1 then #2 at %s", units, ciGateHead)
 			}
@@ -634,10 +635,10 @@ func TestMergeBotRereadsCIForTheNextLandingUnit(t *testing.T) {
 				t.Fatalf("after the first successful squash made #2's CI unreadable: writes=%v merged=%v #2 check=%q failed reads=%d; want only #1 merged",
 					got, g.applied, g.check(ciGateHead), evidence.failures.Load())
 			}
-			if failure := landingFailure(t, r); evidence.failures.Load() == 0 ||
-				!strings.Contains(failure, "member #2") || !strings.Contains(failure, mergebot.LeftOutFactIssueResults) {
-				t.Fatalf("the final gate did not block on #2's failed CI read: failed reads=%d landing failure=%q logs=%s",
-					evidence.failures.Load(), failure, r.logs.String())
+			left := departures(t, r, staging.ID)
+			if evidence.failures.Load() == 0 || len(left) != 1 || left[2].reason != mergebot.LeftNotReady {
+				t.Fatalf("after #2's CI read became unavailable: failed reads=%d departures=%+v logs=%s",
+					evidence.failures.Load(), left, r.logs.String())
 			}
 		})
 	}

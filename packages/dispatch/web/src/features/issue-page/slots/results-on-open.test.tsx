@@ -97,7 +97,7 @@ function resultClient(): DispatchQueryClient {
 
 const VIEWS = [
   { name: "Dashboard", passedState: "1/1", preset: "dashboard", unreadState: "0/1" },
-  { name: "Verification", passedState: "Passed", preset: "verification", unreadState: "No result" },
+  { name: "Verification", passedState: PASS.id, preset: "verification", unreadState: null },
 ] as const;
 
 async function statusOf(view: RenderResult, preset: (typeof VIEWS)[number]["preset"]) {
@@ -107,7 +107,9 @@ async function statusOf(view: RenderResult, preset: (typeof VIEWS)[number]["pres
   }
   await view.findByText(CHECK_WORDS);
   return () =>
-    view.container.querySelector("[data-verification-check] span[data-node-state]")?.textContent;
+    view.container
+      .querySelector("[data-verification-check] [data-verification-result][data-result-stands]")
+      ?.getAttribute("data-node-id") ?? null;
 }
 
 test.each(VIEWS)("$name rereads issue results on every opening without a check event", async ({
