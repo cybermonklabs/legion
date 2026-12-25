@@ -671,6 +671,41 @@ func TestARelaySocketUpgradeIsRefusedAsTheWireSays(t *testing.T) {
 	}
 }
 
+// TestARelayUpgradeAsksTheBrokerOnce moves the verifier's clock past the deadline of the answer
+// the middleware admitted the upgrade on before the upgrade runs: the upgrade takes the token's
+// expiry from that answer, so the broker is asked once. The watch's check is an hour apart, so
+// only the upgrade could ask again.
+func TestARelayUpgradeAsksTheBrokerOnce(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		dated bool
+	}{
+		{name: "an answer that names its exp", dated: true},
+		{name: "an answer that names no exp"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withClockMovedAfterAdmission(oauthwire.MaxValidFor+time.Second))
+			const session = "ses_edge_upgrade_asks_once"
+			token := "access-token-of-the-session-asking-once"
+			answer := relaySocketAnswer(session, rig.caller.JKT(), time.Hour, relaySocketProject)
+			want := time.Unix(answer.ExpiresAt, 0)
+			if !row.dated {
+				answer.ExpiresAt = 0
+				want = time.Time{}
+			}
+			rig.broker.Says(token, answer)
+			rig.openWith(t, session, token)
+			if got := rig.broker.Count(); got != 1 {
+				t.Fatalf("the upgrade asked the broker about its token %d times, want once: the answer the middleware admitted it on decides it\n%s", got, rig.logs.String())
+			}
+			if got := rig.openSocket(t, session).expires; !got.Equal(want) {
+				t.Fatalf("the socket's expiry is %v, want %v, the exp of the answer the upgrade was admitted on", got, want)
+			}
+		})
+	}
+}
+
 func TestARelaySocketRefusesASessionThatIsNotOneSubjectToken(t *testing.T) {
 	t.Parallel()
 	rig := newRelaySocketRig(t)

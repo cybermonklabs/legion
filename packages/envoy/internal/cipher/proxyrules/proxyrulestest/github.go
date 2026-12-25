@@ -111,6 +111,8 @@ type GitHubCall struct {
 	// EventSubscription is the id of the Event Streams subscription the call made or named
 	// (github_events.go), and "" for every other call.
 	EventSubscription string `json:"event_subscription,omitempty"`
+	// BodySHA256 is the hex SHA-256 of the body the stand received, and "" for a call with none.
+	BodySHA256 string `json:"body_sha256,omitempty"`
 }
 
 // GitHubAnswer is what a GitHubStand answers each token request with: the mode, and the one
@@ -374,6 +376,10 @@ func (g *GitHubStand) Answer(w http.ResponseWriter, r *http.Request, seen Reques
 	call := GitHubCall{
 		Host: seen.Host, Method: seen.Method, Path: seen.Path,
 		IfNoneMatch: seen.Header.Get("If-None-Match"), IfModifiedSince: seen.Header.Get("If-Modified-Since"),
+	}
+	if seen.Body != "" {
+		sum := sha256.Sum256([]byte(seen.Body))
+		call.BodySHA256 = hex.EncodeToString(sum[:])
 	}
 	if credential != "" {
 		sum := sha256.Sum256([]byte(credential))

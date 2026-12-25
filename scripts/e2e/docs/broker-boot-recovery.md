@@ -147,7 +147,7 @@ These are preflight results, not live K9 verdicts.
 
 - The live rows a reconnecting boot finds, written before timeline zero through the broker's own registration route with known keys and generations; no row is written into the database by hand.
 
-- The real Dispatch, introspecting each broker token at the broker, read at 29 a second through 180 live role tokens, so each token comes round past Dispatch's 5 s cache of a live answer, and token exchanges at 15 a second through the real broker client.
+- The real Dispatch, introspecting each broker token at the broker, read at 29 a second through 261 live role tokens, so each token comes round every 9 s, past the 8 s for which Dispatch keeps a live answer (the introspection's send plus the broker's `valid_for`), and token exchanges at 15 a second through the real broker client.
 
 ### Caller paths
 

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
 func TestRevocationPhaseRejectsLateSend(t *testing.T) {
@@ -133,6 +134,35 @@ func TestBaselineRefusalRequiresActiveAnswerWithoutValidity(t *testing.T) {
 	}
 	if !baselineRefused(directAnswer{status: 200, active: true}, "broker_unreachable") {
 		t.Fatal("active answer without validity did not establish refusal")
+	}
+}
+
+func TestTheExhaustedRowPassesOnlyOnARanOutAnswerThatCarriedValidity(t *testing.T) {
+	t.Parallel()
+	ranOut := fmt.Errorf("%w: %s", ciphertoken.ErrBrokerUnreachable, ranOutText)
+	otherCause := fmt.Errorf("%w: the introspection's context ended", ciphertoken.ErrBrokerUnreachable)
+	unwrapped := errors.New(ranOutText)
+	carried := flight{active: true, validFor: 8 * time.Second, hasValid: true}
+	bare := flight{active: true}
+	inactive := flight{validFor: 8 * time.Second, hasValid: true}
+	for _, row := range []struct {
+		name    string
+		flights []flight
+		errs    []error
+		passed  bool
+	}{
+		{"a ran-out refusal of each request after an answer that carried valid_for", []flight{carried}, []error{ranOut, ranOut, ranOut, ranOut}, true},
+		{"an answer with no valid_for, refused for another cause", []flight{bare}, []error{otherCause, otherCause, otherCause, otherCause}, false},
+		{"an answer with no valid_for, each request refused as run out", []flight{bare}, []error{ranOut, ranOut, ranOut, ranOut}, false},
+		{"an answer that carried valid_for, refused for another cause", []flight{carried}, []error{otherCause, otherCause, otherCause, otherCause}, false},
+		{"three ran-out refusals of four", []flight{carried}, []error{ranOut, ranOut, ranOut, nil}, false},
+		{"two introspections, each request refused as run out", []flight{carried, carried}, []error{ranOut, ranOut, ranOut, ranOut}, false},
+		{"an inactive answer, each request refused as run out", []flight{inactive}, []error{ranOut, ranOut, ranOut, ranOut}, false},
+		{"ran-out text on refusals that are not the broker unreachable", []flight{carried}, []error{unwrapped, unwrapped, unwrapped, unwrapped}, false},
+	} {
+		if got := exhaustedOf(row.flights, row.errs).passed(len(row.errs)); got != row.passed {
+			t.Errorf("%s: the exhausted row passed = %t, want %t", row.name, got, row.passed)
+		}
 	}
 }
 
