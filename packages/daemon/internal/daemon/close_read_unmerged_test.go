@@ -52,6 +52,18 @@ func capturedUnmergedHeads(t *testing.T, handler *outboxFactHandler) []unmergedH
 	return answer.Unmerged
 }
 
+type closeSnapshotCapture struct {
+	*outboxFactHandler
+	engine *workflow.Engine
+}
+
+func (c closeSnapshotCapture) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	if snapshot, ok := fact.(intake.MergeSnapshotRead); ok {
+		return c.engine.Apply(ctx, tx, snapshot)
+	}
+	return c.outboxFactHandler.Apply(ctx, tx, fact)
+}
+
 func TestTheCloseReadNamesEachPassedHeadNoMergedHeadHolds(t *testing.T) {
 	t.Parallel()
 	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
@@ -165,7 +177,7 @@ func TestTheCloseReadCountsSquashCommitsOnlyOnTheDefaultBranch(t *testing.T) {
 	mainPasses := []unmergedHeadEvidence{authoredPass, protectedPass, unmergedPass}
 	for _, tc := range []struct {
 		name, branch, base, head, merge string
-		snapshot                        bool
+		snapshot, sharedSnapshot        bool
 		linkedNumber                    int
 		failure                         string
 		passed, want                    []unmergedHeadEvidence
@@ -182,6 +194,8 @@ func TestTheCloseReadCountsSquashCommitsOnlyOnTheDefaultBranch(t *testing.T) {
 			passed: []unmergedHeadEvidence{authoredPass}, failure: "compare"},
 		{name: "GitHub supplies the missing secondary merge commit", branch: "work", base: "main", head: unmerged,
 			linkedNumber: 13, passed: mainPasses, want: []unmergedHeadEvidence{unmergedPass}},
+		{name: "GitHub confirms the merge shared by two stale records", branch: "work", base: "main", head: unmerged,
+			linkedNumber: 13, sharedSnapshot: true, passed: mainPasses, want: []unmergedHeadEvidence{unmergedPass}},
 		{name: "GitHub still lacks the secondary merge commit", branch: "work", base: "main", head: authored,
 			linkedNumber: 14, passed: mainPasses, failure: "merge commit"},
 	} {
@@ -214,8 +228,11 @@ func TestTheCloseReadCountsSquashCommitsOnlyOnTheDefaultBranch(t *testing.T) {
 					return err
 				}
 				if tc.linkedNumber != 0 {
-					if _, err := records.PutMergeSnapshot(ctx, tx, issue.Key, record.Merge{Repo: issue.Repo, Number: 11,
-						Base: "main", Head: primaryMerge, SHA: primaryMerge, MergedAt: since}); err != nil {
+					snapshot := record.Merge{Repo: issue.Repo, Number: 11, Base: "main", Head: primaryMerge, SHA: primaryMerge, MergedAt: since}
+					if tc.sharedSnapshot {
+						snapshot.Number, snapshot.Head, snapshot.SHA = number, tc.head, ""
+					}
+					if _, err := records.PutMergeSnapshot(ctx, tx, issue.Key, snapshot); err != nil {
 						return err
 					}
 				}
@@ -229,9 +246,14 @@ func TestTheCloseReadCountsSquashCommitsOnlyOnTheDefaultBranch(t *testing.T) {
 				t.Fatal(err)
 			}
 			handler := &outboxFactHandler{}
+			var capture intake.Handler = handler
+			if tc.sharedSnapshot {
+				engine := workflow.New(records, workflow.Config{Project: issue.Project, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+				capture = closeSnapshotCapture{outboxFactHandler: handler, engine: engine}
+			}
 			runner := &outbox{log: quietLogger(), pool: pool, records: records, tokens: roleTokens{}, githubAPI: server,
 				dispatch: &closeReadBoard{outboxDispatch: &outboxDispatch{}, results: dispatch.IssueResults{Issue: issue.Key}},
-				handlers: []intake.Handler{handler}, now: func() time.Time { return since.Add(time.Hour) }}
+				handlers: []intake.Handler{capture}, now: func() time.Time { return since.Add(time.Hour) }}
 			row := mustOutboxRow(t, issue.Key, record.CloseRead{Generation: issue.Generation}, since)
 			row.ID = 91
 			err := runner.execute(t.Context(), row)
@@ -258,6 +280,12 @@ func TestTheCloseReadCountsSquashCommitsOnlyOnTheDefaultBranch(t *testing.T) {
 					issue.Key, number).Scan(&mergeSHA, &headSHA); err != nil || mergeSHA != protectedMerge || headSHA != authored {
 					t.Fatalf("the linked pull request's recorded merge commit/head = %q/%q, %v, want %s/%s",
 						mergeSHA, headSHA, err, protectedMerge, authored)
+				}
+			}
+			if tc.sharedSnapshot {
+				snapshot := storedIssueOf(t, t.Context(), pool, records, issue.Key).Merge
+				if snapshot.Head != authored || snapshot.SHA != protectedMerge {
+					t.Errorf("the issue's recorded merge commit/head = %s/%s, want %s/%s", snapshot.SHA, snapshot.Head, protectedMerge, authored)
 				}
 			}
 		})

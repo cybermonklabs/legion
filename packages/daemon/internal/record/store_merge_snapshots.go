@@ -84,6 +84,14 @@ func (s *Postgres) FillNextChangeStartHead(ctx context.Context, tx pgx.Tx, issue
 }
 
 func (s *Postgres) CompleteMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string, merge Merge) (Merge, bool, error) {
+	return s.completeMergeSnapshot(ctx, tx, issue, merge, false)
+}
+
+func (s *Postgres) CompleteMergeSnapshotFromGitHub(ctx context.Context, tx pgx.Tx, issue string, merge Merge) (Merge, bool, error) {
+	return s.completeMergeSnapshot(ctx, tx, issue, merge, true)
+}
+
+func (s *Postgres) completeMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string, merge Merge, confirmedHead bool) (Merge, bool, error) {
 	if merge.Number < 1 {
 		return Merge{}, false, fmt.Errorf("complete the merge snapshot of %s: a merge names the pull request that merged", issue)
 	}
@@ -96,16 +104,18 @@ func (s *Postgres) CompleteMergeSnapshot(ctx context.Context, tx pgx.Tx, issue s
 		storedAt *time.Time
 	)
 	err := tx.QueryRow(ctx, `update issues set merge_number = coalesce(merge_number, $2),
-		merge_head = coalesce(merge_head, nullif($3::text, '')), merge_sha = coalesce(merge_sha, nullif($4::text, '')),
+		merge_head = case when $8::boolean and nullif(merge_sha, '') is null and $4::text <> ''
+			then nullif($3::text, '') else coalesce(merge_head, nullif($3::text, '')) end,
+		merge_sha = coalesce(nullif(merge_sha, ''), nullif($4::text, '')),
 		merge_base = coalesce(merge_base, nullif($5::text, '')), merge_repo = coalesce(merge_repo, nullif($6::text, '')),
 		merged_at = coalesce(merged_at, $7::timestamptz)
 		where key = $1 and (merge_number is null or merge_number = $2)
-			and (merge_number is null or (merge_head is null and $3::text <> '') or (merge_sha is null and $4::text <> '')
+			and (merge_number is null or (merge_head is null and $3::text <> '') or (nullif(merge_sha, '') is null and $4::text <> '')
 				or (merge_base is null and $5::text <> '') or (merge_repo is null and $6::text <> '')
 				or (merged_at is null and $7::timestamptz is not null))
 		returning coalesce(merge_number, 0), coalesce(merge_head, ''), coalesce(merge_sha, ''), coalesce(merge_base, ''),
 			coalesce(merge_repo, ''), merged_at`,
-		issue, merge.Number, merge.Head, merge.SHA, merge.Base, merge.Repo, mergedAt).
+		issue, merge.Number, merge.Head, merge.SHA, merge.Base, merge.Repo, mergedAt, confirmedHead).
 		Scan(&stored.Number, &stored.Head, &stored.SHA, &stored.Base, &stored.Repo, &storedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Merge{}, false, nil

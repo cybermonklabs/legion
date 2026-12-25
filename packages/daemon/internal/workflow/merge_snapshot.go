@@ -61,7 +61,7 @@ func (e *Engine) mergeSnapshotRead(ctx context.Context, tx pgx.Tx, fact intake.M
 			return intake.Result{}, nil
 		}
 	}
-	merge, written, err := e.store.CompleteMergeSnapshot(ctx, tx, issue.Key, fact.Merge)
+	merge, written, err := e.store.CompleteMergeSnapshotFromGitHub(ctx, tx, issue.Key, fact.Merge)
 	if err != nil || !written {
 		return intake.Result{}, err
 	}

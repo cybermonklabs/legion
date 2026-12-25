@@ -215,6 +215,7 @@ var silentRefusals = []string{
 	"record Postgres.ClearTreeGeneration",
 	"record Postgres.CloseIntakeGiveUp",
 	"record Postgres.CompleteMergeSnapshot",
+	"record Postgres.CompleteMergeSnapshotFromGitHub",
 	"record Postgres.CompletePullRequestMerge",
 	"record Postgres.ControllerSession",
 	"record Postgres.CorrectIssueRepository",
