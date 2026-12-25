@@ -217,11 +217,12 @@ func timelineRefreshRetryProof(t *testing.T, beforeStart bool) {
 		return events, false
 	})
 	t.Logf("NATIVE_FAILURE want=%s events=%v", wantType, failed)
-	failedState := store.Query(t, telemetrytest.Admin, "SELECT status, exception, retry FROM system.view_refreshes WHERE database = 'events' AND view = '"+timelineRefresh+"'")
+	failedState := testwait.Until(t, "the failed attempt to be reconciled into the view state", func() (string, bool) {
+		answer := store.Query(t, telemetrytest.Admin, "SELECT status, exception, retry FROM system.view_refreshes WHERE database = 'events' AND view = '"+timelineRefresh+"'")
+		parts := strings.Split(answer, "\t")
+		return answer, len(parts) == 3 && parts[0] == "Scheduled" && parts[1] != "" && parts[2] == "1"
+	})
 	t.Logf("NATIVE_FAILED_STATE %s", failedState)
-	if parts := strings.Split(failedState, "\t"); len(parts) != 3 || parts[1] == "" || parts[2] != "1" {
-		t.Fatalf("expected first failed scheduled attempt before recovery, got %q", failedState)
-	}
 	if beforeStart {
 		exec("CREATE TABLE events.timeline_retry_guard (fail UInt8) ENGINE = Memory")
 	} else {
