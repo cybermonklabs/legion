@@ -3619,7 +3619,12 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	pair := newPair(t)
 	listener := startFakeListener(t, resumeSession)
 	held := listener.hold(listenerSend)
+	type listenerArrival struct {
+		key string
+		at  time.Time
+	}
 	var arrivalsMu sync.Mutex
+	var arrivals []listenerArrival
 	firstArrival := make(map[string]time.Time)
 	frames := make(map[string]int)
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -3642,6 +3647,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 				firstArrival[send.Key] = at
 			}
 			frames[send.Key]++
+			arrivals = append(arrivals, listenerArrival{key: send.Key, at: at})
 			arrivalsMu.Unlock()
 			r.Body = io.NopCloser(bytes.NewReader(body))
 		}
@@ -3888,31 +3894,52 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	if !lapsedCleared() {
 		t.Fatal("the first pass started its side-question sends before it cleared the side question whose wait had ended")
 	}
+	var firstClaim *time.Time
+	if err := pair.database.Pool.QueryRow(ctx, `
+		select min(side_question_claimed_at) from definitions where id = any($1::uuid[])
+	`, questions).Scan(&firstClaim); err != nil || firstClaim == nil {
+		t.Fatalf("read when the first pass claimed its first side question: %v, %v", firstClaim, err)
+	}
+	cutoff := firstClaim.Add(interval)
+	sampledStatements := sampleRoleStatements(t, ctx, pair.database, tagC, tagD)
 	tag, periodRead := roleSweepLeaseHolder(t, ctx, pair.database, api.DeliveryResumeLease)
-	refillUntil := periodRead.Add(3 * interval)
-	refillEnd <- refillUntil
-	t.Logf("the first delivery-resume pass began at %s; the backlog is refilled until %s",
-		periodRead.Format("15:04:05.000"), refillUntil.Format("15:04:05.000"))
-	holder, other, otherTag := c, d, tagD
+	var holder, other *dispatchProcess
+	var holderTag, otherTag string
 	switch tag {
 	case tagC + "/dispatch-leases":
+		holder, holderTag, other, otherTag = c, tagC, d, tagD
 	case tagD + "/dispatch-leases":
-		holder, other, otherTag = d, c, tagC
-	default:
+		holder, holderTag, other, otherTag = d, tagD, c, tagC
+	}
+	stopProbing, probeVerdicts := proveRoleSweepEachInterval(t, ctx, pair.database, interval, []roleSweeper{{tagC, c}, {tagD, d}})
+	var refillUntil time.Time
+	if holder != nil {
+		refillUntil = periodRead.Add(3 * interval)
+		refillEnd <- refillUntil
+		t.Logf("the first delivery-resume pass began at %s; the backlog is refilled until %s",
+			periodRead.Format("15:04:05.000"), refillUntil.Format("15:04:05.000"))
+	}
+	waitUntil(t, interval, tag+" to settle mention attempts while its side-question sends are held", func() bool {
+		return settledBacklog() > 0
+	})
+	firstVerdict := testwait.Receive(t, "the verdict on the first expired key and spent proof", probeVerdicts)
+	if firstVerdict.by == "" {
+		t.Fatalf("no logged suggestion-outcomes pass deleted the expired key and spent proof %s, planted at %s while the side-question sends were held, within two intervals: %v",
+			firstVerdict.key, firstVerdict.planted.Format("15:04:05.000"), firstVerdict.err)
+	}
+	if holder == nil {
 		t.Fatalf("delivery-resume lease belongs to %q, want C or D", tag)
 	}
 	waitUntil(t, 2*time.Second, tag+" to log the start of its side-question sends", func() bool {
 		return holder.logged(sendsLog)
 	})
 	dispatching := workerLogTime(holder.logLines(sendsLog)[0])
-	waitUntil(t, interval, tag+" to settle mention attempts while its side-question sends are held", func() bool {
-		return settledBacklog() > 0
-	})
 	var ended time.Time
 	testwait.WithinPolling(t, time.Until(periodRead.Add(passBound)), 20*time.Millisecond, tag+" to end its first delivery-resume pass within its bound", func() bool {
 		ended = roleResumePassEnd(holder, dispatching)
 		return !ended.IsZero()
 	})
+	statements := sampledStatements()
 	if ended.Sub(periodRead) > passBound {
 		t.Errorf("%s: first pass ended at %v, want by %v", tag, ended, periodRead.Add(passBound))
 	}
@@ -3920,13 +3947,94 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	if firstPassSettled == 0 || firstPassSettled >= plantedByFirstPass {
 		t.Errorf("%s's first pass settled %d of the %d attempts planted, want part of them", tag, firstPassSettled, plantedByFirstPass)
 	}
+	var lapsedRead struct {
+		Agent struct {
+			State string `json:"state"`
+		} `json:"agent"`
+	}
+	if err := json.Unmarshal(a.call(t, http.MethodGet, "/api/v2/definitions/"+lapsed, "", http.StatusOK), &lapsedRead); err != nil {
+		t.Fatalf("read the definition of the side question whose wait had ended: %v", err)
+	}
+	if lapsedRead.Agent.State != "none" {
+		t.Errorf("once %s's first pass ended, the definition of the side question whose wait had ended reads %q, want none", tag, lapsedRead.Agent.State)
+	}
 	arrivalsMu.Lock()
 	for key, at := range firstArrival {
-		if isQuestion(key) && at.After(periodRead.Add(interval)) && at.Before(ended) {
-			t.Errorf("%s started side-question send %s %v into its first pass, want none after %v", tag, key, at.Sub(periodRead), interval)
+		if isQuestion(key) && at.After(cutoff) && at.Before(ended) {
+			t.Errorf("%s started side-question send %s %v into its first pass, want none after its cutoff at %v", tag, key, at.Sub(periodRead), cutoff.Sub(periodRead))
+		}
+	}
+	var deliveries []listenerArrival
+	for _, arrival := range arrivals {
+		if !isQuestion(arrival.key) && !arrival.at.Before(periodRead) && arrival.at.Before(ended) {
+			deliveries = append(deliveries, arrival)
 		}
 	}
 	arrivalsMu.Unlock()
+	var passStatements int
+	var late []roleStatement
+	for _, statement := range statements {
+		if statement.application != holderTag || !roleResumeStatement.MatchString(statement.query) || strings.Contains(statement.query, roleSideQuestionRecord) {
+			continue
+		}
+		switch {
+		case statement.started.After(cutoff) && statement.started.Before(ended):
+			late = append(late, statement)
+		case !statement.started.Before(periodRead) && !statement.started.After(cutoff):
+			passStatements++
+		}
+	}
+	t.Logf("%s's first pass: its sampled connections show %d of its statements on the backlog and the side questions before its cutoff at %v, and %d after it",
+		tag, passStatements, cutoff.Sub(periodRead).Round(time.Millisecond), len(late))
+	if len(late) > 0 {
+		slices.SortFunc(late, func(x, y roleStatement) int { return x.started.Compare(y.started) })
+		t.Errorf("%s's first pass started %d statements on the backlog or the side questions after its cutoff at %v, other than the record of a send that had started; the first, %v into the pass: %s",
+			tag, len(late), cutoff.Sub(periodRead), late[0].started.Sub(periodRead), strings.Join(strings.Fields(late[0].query), " "))
+	}
+	var lateSettles int
+	var firstLateSettle *time.Time
+	if err := pair.database.Pool.QueryRow(ctx, `
+		select count(*), min(d.claimed_at) from comment_deliveries d join comments c on c.id = d.comment_id
+		where c.issue_key = $1 and c.body like 'A mention no longer held %' and d.state = 'failed'
+		  and d.claimed_at > $2 and d.claimed_at < $3
+	`, issue, cutoff, ended).Scan(&lateSettles, &firstLateSettle); err != nil {
+		t.Fatalf("read the backlog's settles after the first pass's cutoff: %v", err)
+	}
+	if lateSettles > 0 {
+		t.Errorf("%s's first pass began %d settles of the backlog after its cutoff at %v, the first %v into the pass",
+			tag, lateSettles, cutoff.Sub(periodRead), firstLateSettle.Sub(periodRead))
+	}
+	keys := make([]string, 0, len(deliveries))
+	for _, arrival := range deliveries {
+		keys = append(keys, arrival.key)
+	}
+	rows, err = pair.database.Pool.Query(ctx, `
+		select dedupe_id, min(first_tried_at) from delivery_intents
+		where dedupe_id = any($1) and first_tried_at is not null group by dedupe_id
+	`, keys)
+	if err != nil {
+		t.Fatalf("read when the outbox relay first tried the deliveries sent during the first pass: %v", err)
+	}
+	triedAt := make(map[string]time.Time)
+	var triedKey string
+	var tried time.Time
+	if _, err := pgx.ForEachRow(rows, []any{&triedKey, &tried}, func() error {
+		triedAt[triedKey] = tried
+		return nil
+	}); err != nil {
+		t.Fatalf("read when the outbox relay first tried the deliveries sent during the first pass: %v", err)
+	}
+	relayTried := 0
+	for _, arrival := range deliveries {
+		if at, ok := triedAt[arrival.key]; !ok || at.After(arrival.at) {
+			t.Errorf("%s's first pass sent delivery attempt %s %v into the pass, before the outbox relay first tried it", tag, arrival.key, arrival.at.Sub(periodRead))
+			continue
+		}
+		relayTried++
+	}
+	t.Logf("%s's first pass: the listener took %d sends of delivery attempts during it, %d of them under a key the outbox relay had already tried",
+		tag, len(deliveries), relayTried)
+	stopProbing()
 
 	var frozen *dispatchProcess
 	testwait.WithinPolling(t, 4*interval, 20*time.Millisecond, "a worker to hold delivery-resume without suggestion-outcomes, the backlog not yet settled", func() bool {
@@ -3958,22 +4066,41 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		t.Fatalf("the backlog was settled before a later pass could hold delivery-resume (%d of %d)", settled, planted)
 	}
 	defer func() { _ = frozen.Cmd.Process.Signal(syscall.SIGCONT) }()
-	planted := time.Now()
+	plantFrozenProbe := func(key string) (string, time.Time) {
+		t.Helper()
+		planted := time.Now()
+		if err := plantRoleSweepProbe(ctx, pair.database, key); err != nil {
+			t.Fatalf("plant the expired key and spent proof %s: %v", key, err)
+		}
+		return key, planted
+	}
 	prove := time.NewTimer(interval)
 	defer prove.Stop()
-	firstProbe := plantRoleSweepProbe(t, ctx, pair.database, 1)
-	secondAt := <-prove.C
-	secondProbe := plantRoleSweepProbe(t, ctx, pair.database, 2)
+	firstFrozen, firstFrozenAt := plantFrozenProbe("maintenance-expired-frozen-1")
+	<-prove.C
+	secondFrozen, secondFrozenAt := plantFrozenProbe("maintenance-expired-frozen-2")
 	for _, probe := range []struct {
 		key      string
 		planted  time.Time
 		deadline time.Time
 	}{
-		{firstProbe, planted, planted.Add(2 * interval)},
-		{secondProbe, secondAt, secondAt.Add(2 * interval)},
+		{firstFrozen, firstFrozenAt, firstFrozenAt.Add(2 * interval)},
+		{secondFrozen, secondFrozenAt, secondFrozenAt.Add(2 * interval)},
 	} {
 		waitRoleSweepProbe(t, ctx, pair.database, other, otherTag, probe.key, probe.planted, probe.deadline)
 	}
+	probed := []string{firstVerdict.key + " by " + firstVerdict.by}
+	for verdict := range probeVerdicts {
+		if verdict.by == "" {
+			t.Errorf("no logged suggestion-outcomes pass deleted the expired key and spent proof %s, planted at %s, within two intervals: %v",
+				verdict.key, verdict.planted.Format("15:04:05.000"), verdict.err)
+			probed = append(probed, verdict.key+" by none")
+			continue
+		}
+		probed = append(probed, verdict.key+" by "+verdict.by)
+	}
+	t.Logf("from the first pass's start until a later pass was frozen, the test planted an expired key and a spent proof each interval, deleted by: %s",
+		strings.Join(probed, ", "))
 	frozen.signal(t, syscall.SIGCONT)
 	held.Release()
 	settledAtRelease := settledBacklog()
@@ -3987,6 +4114,39 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		}
 		return sent == attempts
 	})
+	rows, err = pair.database.Pool.Query(ctx, `
+		select i.post_id::text, i.state, coalesce(i.receipt_event_id::text, 'none'),
+		       coalesce(e.type = 'message.delivery' and e.payload->>'message_id' = i.post_id::text
+		                and (e.payload->>'attempt')::int = 1, false)
+		from delivery_intents i left join events e on e.id = i.receipt_event_id
+		where i.post_kind = $2 and i.post_id = any($1::uuid[]) and i.attempt = 1
+	`, ids, model.IntentPostMessage)
+	if err != nil {
+		t.Fatalf("read the owed deliveries' intents: %v", err)
+	}
+	type settledIntent struct {
+		state, receipt string
+		attemptReceipt bool
+	}
+	intents := make(map[string]settledIntent, attempts)
+	var intentPost string
+	var intent settledIntent
+	if _, err := pgx.ForEachRow(rows, []any{&intentPost, &intent.state, &intent.receipt, &intent.attemptReceipt}, func() error {
+		intents[intentPost] = intent
+		return nil
+	}); err != nil {
+		t.Fatalf("read the owed deliveries' intents: %v", err)
+	}
+	var unrelayed []string
+	for _, id := range ids {
+		if intent, ok := intents[id]; !ok || intent.state != model.IntentSent || !intent.attemptReceipt {
+			unrelayed = append(unrelayed, fmt.Sprintf("%s (intent %q, receipt event %s)", id, intent.state, intent.receipt))
+		}
+	}
+	if len(unrelayed) > 0 {
+		t.Errorf("%d of the %d owed deliveries have a sent attempt the outbox relay did not make: the relay's settle marks the intent sent under the attempt's receipt; the first: %s",
+			len(unrelayed), attempts, strings.Join(unrelayed[:min(len(unrelayed), 3)], ", "))
+	}
 	repeats := 0
 	for _, id := range ids {
 		delivery := messageDelivery("owed message "+id, id+":steer")
@@ -4075,40 +4235,211 @@ func roleSweepLeaseHolder(t *testing.T, ctx context.Context, database *store.Sto
 	return tag, periodRead
 }
 
-func plantRoleSweepProbe(t *testing.T, ctx context.Context, database *store.Store, round int) string {
-	t.Helper()
-	key := fmt.Sprintf("maintenance-expired-%d", round)
-	if _, err := database.Pool.Exec(ctx, `
+func plantRoleSweepProbe(ctx context.Context, database *store.Store, key string) error {
+	_, err := database.Pool.Exec(ctx, `
 		with expired as (
 			insert into request_keys (login, idempotency_key, request_digest, method, path, created_at)
 			values ($1, $2, 'digest', 'POST', '/api/v1/issues', now() - interval '2 days')
 		)
 		insert into dpop_proofs (jti, htu, expires_at) values ($2, 'https://dispatch.test/', now() - interval '1 hour')
-	`, dispatchTestLogin, key); err != nil {
-		t.Fatalf("plant the expired key and spent proof %s: %v", key, err)
+	`, dispatchTestLogin, key)
+	return err
+}
+
+func roleSweepProbesGone(ctx context.Context, database *store.Store, keys []string) (map[string]bool, error) {
+	rows, err := database.Pool.Query(ctx, `
+		select k from unnest($2::text[]) as k
+		where not exists (select from request_keys where login = $1 and idempotency_key = k)
+		  and not exists (select from dpop_proofs where jti = k)
+	`, dispatchTestLogin, keys)
+	if err != nil {
+		return nil, err
 	}
-	return key
+	gone, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	set := make(map[string]bool, len(gone))
+	for _, key := range gone {
+		set[key] = true
+	}
+	return set, nil
+}
+
+func roleSweepPassLogged(p *dispatchProcess, planted, deadline time.Time) bool {
+	return slices.ContainsFunc(p.logLines(leaseRan, "lease=suggestion-outcomes"), func(line string) bool {
+		at := workerLogTime(line)
+		return !at.Before(planted.Truncate(time.Millisecond)) && !at.After(deadline)
+	})
 }
 
 func waitRoleSweepProbe(t *testing.T, ctx context.Context, database *store.Store, p *dispatchProcess, name, key string, planted, deadline time.Time) {
 	t.Helper()
 	testwait.WithinPolling(t, time.Until(deadline), 20*time.Millisecond,
 		name+" to delete the expired key and proof "+key+" in a logged pass within two intervals", func() bool {
-			var gone bool
-			if err := database.Pool.QueryRow(ctx, `
-				select not exists (select from request_keys where login = $1 and idempotency_key = $2)
-				   and not exists (select from dpop_proofs where jti = $2)
-			`, dispatchTestLogin, key).Scan(&gone); err != nil {
+			gone, err := roleSweepProbesGone(ctx, database, []string{key})
+			if err != nil {
 				t.Fatalf("read expired key and spent proof %s: %v", key, err)
 			}
-			if !gone {
-				return false
-			}
-			return slices.ContainsFunc(p.logLines(leaseRan, "lease=suggestion-outcomes"), func(line string) bool {
-				at := workerLogTime(line)
-				return !at.Before(planted.Truncate(time.Millisecond)) && !at.After(deadline)
-			})
+			return gone[key] && roleSweepPassLogged(p, planted, deadline)
 		})
+}
+
+type roleSweeper struct {
+	tag  string
+	proc *dispatchProcess
+}
+
+type roleSweepProbe struct {
+	key               string
+	planted, deadline time.Time
+	by                string
+	err               error
+}
+
+func roleSweepDeleter(sweepers []roleSweeper, planted, deadline time.Time) string {
+	for _, sweeper := range sweepers {
+		if roleSweepPassLogged(sweeper.proc, planted, deadline) {
+			return sweeper.tag
+		}
+	}
+	return ""
+}
+
+func proveRoleSweepEachInterval(t *testing.T, ctx context.Context, database *store.Store, interval time.Duration, sweepers []roleSweeper) (stopPlanting func(), verdicts <-chan roleSweepProbe) {
+	t.Helper()
+	stop := make(chan struct{})
+	decided := make(chan roleSweepProbe, 64)
+	go func() {
+		defer close(decided)
+		sow := time.NewTicker(interval)
+		defer sow.Stop()
+		poll := time.NewTicker(50 * time.Millisecond)
+		defer poll.Stop()
+		var open []roleSweepProbe
+		round := 0
+		plant := func() {
+			round++
+			probe := roleSweepProbe{key: fmt.Sprintf("maintenance-expired-%d", round), planted: time.Now()}
+			probe.deadline = probe.planted.Add(2 * interval)
+			if probe.err = plantRoleSweepProbe(ctx, database, probe.key); probe.err != nil {
+				decided <- probe
+				return
+			}
+			open = append(open, probe)
+		}
+		plant()
+		planting := stop
+		for planting != nil || len(open) > 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-planting:
+				planting = nil
+			case <-sow.C:
+				if planting != nil {
+					plant()
+				}
+			case <-poll.C:
+			}
+			if len(open) == 0 {
+				continue
+			}
+			keys := make([]string, 0, len(open))
+			for _, probe := range open {
+				keys = append(keys, probe.key)
+			}
+			gone, err := roleSweepProbesGone(ctx, database, keys)
+			now := time.Now()
+			kept := open[:0]
+			for _, probe := range open {
+				if gone[probe.key] {
+					probe.by = roleSweepDeleter(sweepers, probe.planted, probe.deadline)
+				}
+				switch {
+				case err != nil:
+					probe.err = err
+					decided <- probe
+				case probe.by != "" || now.After(probe.deadline):
+					decided <- probe
+				default:
+					kept = append(kept, probe)
+				}
+			}
+			open = kept
+		}
+	}()
+	var once sync.Once
+	stopPlanting = func() { once.Do(func() { close(stop) }) }
+	t.Cleanup(func() {
+		stopPlanting()
+		for range decided {
+		}
+	})
+	return stopPlanting, decided
+}
+
+type roleStatement struct {
+	application, query string
+	started            time.Time
+}
+
+var roleResumeStatement = regexp.MustCompile(`\b(comment_deliveries|definitions)\b`)
+
+const roleSideQuestionRecord = "side_question_claimed_at = $2"
+
+func sampleRoleStatements(t *testing.T, ctx context.Context, database *store.Store, applications ...string) (stop func() []roleStatement) {
+	t.Helper()
+	halt := make(chan struct{})
+	sampled := make(chan []roleStatement, 1)
+	go func() {
+		type statementKey struct {
+			pid     int32
+			started int64
+		}
+		seen := make(map[statementKey]roleStatement)
+		defer func() { sampled <- slices.Collect(maps.Values(seen)) }()
+		tick := time.NewTicker(10 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-halt:
+				return
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+			rows, err := database.Pool.Query(ctx, `
+				select pid, application_name, query, query_start from pg_stat_activity
+				where datname = current_database() and application_name = any($1) and query_start is not null
+			`, applications)
+			if err == nil {
+				var pid int32
+				var statement roleStatement
+				_, err = pgx.ForEachRow(rows, []any{&pid, &statement.application, &statement.query, &statement.started}, func() error {
+					seen[statementKey{pid, statement.started.UnixNano()}] = statement
+					return nil
+				})
+			}
+			if err != nil {
+				if ctx.Err() == nil {
+					t.Errorf("sample the statements of %v: %v", applications, err)
+				}
+				return
+			}
+		}
+	}()
+	var once sync.Once
+	var statements []roleStatement
+	stop = func() []roleStatement {
+		once.Do(func() {
+			close(halt)
+			statements = <-sampled
+		})
+		return statements
+	}
+	t.Cleanup(func() { stop() })
+	return stop
 }
 
 const (
