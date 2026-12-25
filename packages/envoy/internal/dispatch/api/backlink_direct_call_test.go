@@ -34,15 +34,15 @@ const countMigrationFiles = "*_issue_backlink_*.up.sql"
 // database migrated with every migration but the count's: functions (kind f or p, outside
 // pg_catalog) compared by signature and pg_get_functiondef that can write (VOLATILE, or calling
 // such a function at any depth), and relations (pg_class, outside pg_catalog) compared by name.
-// Five saves go through the server's handlers, which run no worker of the count and no claim hook:
+// Six saves go through the server's handlers, which run no worker of the count and no claim hook:
 // a comment that names an issue, a document version with links into issues, a change of a citing
-// node's visibility, two comments that name one issue at the same time, and a status move. Each
-// statement a save sends (storetest.SentStatements) fails the test where it names such a function,
-// or where its plan (EXPLAIN GENERIC_PLAN, since the statement's parameters are not bound) writes
-// such a relation, in its own target or a writing CTE, or locks its rows; COPY, TRUNCATE and LOCK,
-// which EXPLAIN does not plan, are read from their text. A statement EXPLAIN refuses fails it too,
-// other than transaction control, set, listen and the pool's ping, so the check cannot pass on a
-// statement it did not read.
+// node's visibility, two comments that name one issue at the same time, and a status move by each
+// of the two routes that make one. Each statement a save sends (storetest.SentStatements) fails the
+// test where it names such a function, or where its plan (EXPLAIN GENERIC_PLAN, since the
+// statement's parameters are not bound) writes such a relation, in its own target or a writing CTE,
+// or locks its rows; COPY, TRUNCATE and LOCK, which EXPLAIN does not plan, are read from their text.
+// A statement EXPLAIN refuses fails it too, other than transaction control, set, listen and the
+// pool's ping, so the check cannot pass on a statement it did not read.
 func TestNoSaveCallsAWritingFunctionOfTheCount(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -68,6 +68,7 @@ func TestNoSaveCallsAWritingFunctionOfTheCount(t *testing.T) {
 	elsewhere := issue("Elsewhere", "")
 	host := issue("Discussion", "")
 	neighbour := issue("Neighbourhood", "")
+	routed := issue("Moving child of the other route", cited)
 	child := issue("Moving child", cited)
 	upload := func(content string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -134,6 +135,15 @@ func TestNoSaveCallsAWritingFunctionOfTheCount(t *testing.T) {
 			moved := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "in_progress"}, "alice")
 			if moved.Code != http.StatusOK {
 				t.Fatalf("move %s to in_progress: status=%d body=%s", child, moved.Code, moved.Body.String())
+			}
+		}},
+		{"a status move by POST /api/v1/issues/{key}/status-change", func(t *testing.T) {
+			moved := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+routed+"/status-change", map[string]any{"status": "in_progress"}, "alice")
+			if moved.Code != http.StatusOK {
+				t.Fatalf("move %s to in_progress by its status route: status=%d body=%s", routed, moved.Code, moved.Body.String())
+			}
+			if issue := decodeBody[statusChangeAnswer](t, moved).Issue; issue.Key != routed || issue.Status != "in_progress" {
+				t.Fatalf("the status route answers %s at %s, want %s moved to in_progress", issue.Key, issue.Status, routed)
 			}
 		}},
 	}

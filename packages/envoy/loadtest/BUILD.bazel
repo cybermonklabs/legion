@@ -577,7 +577,16 @@ go_test(
 # keep
 exports_files(
     ["cluster/cluster.sh"],
-    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/refs:__pkg__",
+        "//packages/envoy/internal/dispatch/store:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    ["replay.sh"],
+    visibility = ["//packages/envoy/internal/dispatch/refs:__pkg__"],
 )
 
 # gazelle:exclude cgroup_test.go

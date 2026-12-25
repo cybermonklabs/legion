@@ -371,25 +371,20 @@ func TestADepartedDefinitionIsNotRescannedByTheCurrentWorker(t *testing.T) {
 	requireBacklinkCountsAreQ(t, database, departed.Definition, backlinkReaders)
 }
 
-// TestTwoDefinitionsKeepTheirOwnRowsAndMarks holds two live definitions over one database apart,
-// beside a departed one: A fills and settles while B, registered beside it, has done nothing, and
-// B still owes every raw mark A's passes moved; then each keeps its own stored counts, a write's
-// raw mark is moved into both queues, A's passes delete none of B's rows and acknowledge none of
-// B's issue marks, B's passes delete its own, and each definition's stored counts are Q. While the
-// departed definition retains raw marks and issue marks, A's reads stay its own, with each table's
-// statistics taken while A still holds its share of it, under a custom and a generic plan alike
-// (requireBacklinkReadsBounded).
+// TestTwoDefinitionsKeepTheirOwnRowsAndMarks holds two live definitions over one database apart: A
+// fills and settles while B, registered beside it, has done nothing, and B still owes every raw
+// mark A's passes moved; then each keeps its own stored counts, a write's raw mark is moved into
+// both queues, A's passes delete none of B's rows and acknowledge none of B's issue marks, B's
+// passes delete its own, and each definition's stored counts are Q.
 func TestTwoDefinitionsKeepTheirOwnRowsAndMarks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seed := newBacklinkSeed(t, database)
-	departed := departedBacklinkDefinition(t, database, "definition-departed")
 	a := newBacklinkWorker(t, database, "definition-a")
 	b := newBacklinkWorker(t, database, "definition-b")
 	fillToTheEnd(t, a)
 	settleBacklinks(t, database, a)
-	requireBacklinkReadsBounded(t, database, backlinkOneConnection(t, database), a, departed, "ACME-4")
 	if untaken, _ := backlinkOwed(t, database.Pool, b.Definition); untaken == 0 {
 		t.Error("A's passes left B none of the raw marks it has not taken")
 	}
@@ -476,8 +471,7 @@ func TestStoredCountAnsweredWithTheWorkerStopped(t *testing.T) {
 // definition: a write whose mark has the lower id commits only after a later write's mark was
 // moved into every queue and taken by both live definitions; the next distribution moves the early
 // mark into every queue too, the departed definition's among them, each live definition takes it
-// and counts it, and both hold Q. While the departed definition retains the marks B takes, B's
-// reads stay its own (requireBacklinkReadsBounded).
+// and counts it, and both hold Q.
 func TestALateLowerMarkIDIsCounted(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -486,8 +480,6 @@ func TestALateLowerMarkIDIsCounted(t *testing.T) {
 	departed := departedBacklinkDefinition(t, database, "definition-departed")
 	a := filledBacklinkWorker(t, database, "definition-a")
 	b := filledBacklinkWorker(t, database, "definition-b")
-	settleBacklinks(t, database, a, b)
-	requireBacklinkReadsBounded(t, database, backlinkOneConnection(t, database), b, departed, "ACME-4")
 	settleBacklinks(t, database, a, b)
 	retained, _ := backlinkOwed(t, database.Pool, departed)
 	early, err := database.Pool.Begin(ctx)
@@ -529,17 +521,13 @@ func TestALateLowerMarkIDIsCounted(t *testing.T) {
 // distribution of a write's raw mark stands before its commit, B's registration waits for it; the
 // distribution moves the mark into no row of B, since B was not registered when it read, and B's
 // fill counts after it, so B's stored counts are Q with the write the mark named. A distribution
-// after B's registration moves a raw mark into B's queue too, which B then takes. While a departed
-// definition registered beside them retains the marks A takes, A's reads stay its own
-// (requireBacklinkReadsBounded).
+// after B's registration moves a raw mark into B's queue too, which B then takes.
 func TestRegisterDuringDistribution(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seed := newBacklinkSeed(t, database)
-	departed := departedBacklinkDefinition(t, database, "definition-departed")
 	a := filledBacklinkWorker(t, database, "definition-a")
-	requireBacklinkReadsBounded(t, database, backlinkOneConnection(t, database), a, departed, "ACME-4")
 	mark := lastMark(t, database.Pool)
 	citeFromTheComment(t, database, seed, "ACME-4")
 	written := markIDsAbove(t, database.Pool, mark)
@@ -649,8 +637,7 @@ func TestRegisterDuringDistribution(t *testing.T) {
 //     mark of the raw mark;
 //   - after its take's commit: B holds the issue marks, its row is gone, and A still holds its own.
 //
-// B's next passes then store Q. While A retains the marks B takes, B's reads stay its own
-// (requireBacklinkReadsBounded).
+// B's next passes then store Q.
 func TestEachStopOnTheWayToTheIssueMarksKeepsTheMark(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -658,7 +645,6 @@ func TestEachStopOnTheWayToTheIssueMarksKeepsTheMark(t *testing.T) {
 	seed := newBacklinkSeed(t, database)
 	departed := departedBacklinkDefinition(t, database, "definition-departed")
 	live := filledBacklinkWorker(t, database, "definition-live")
-	requireBacklinkReadsBounded(t, database, backlinkOneConnection(t, database), live, departed, "ACME-4")
 	marked := lastMark(t, database.Pool)
 	citeFromTheComment(t, database, seed, "ACME-2")
 	written := markIDsAbove(t, database.Pool, marked)

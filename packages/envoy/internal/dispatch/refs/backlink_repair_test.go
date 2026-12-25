@@ -1,6 +1,10 @@
 package refs
 
-//ci:reads packages/envoy/scripts/corpus-copy.sh TestTheCorpusCopyEndsByMarkingEveryIssue runs the statement of its stage mark_every_issue, the path built under ../../../scripts
+//ci:reads packages/envoy/infra/aws/dispatch_scripts.go restoreScripts names it, and TestEveryRestoreScriptMarksEveryIssue and TestEveryRestoreScriptRunsOnASchemaWithoutTheMark run its mark of every issue
+//ci:reads packages/envoy/loadtest/cluster/cluster.sh the same
+//ci:reads packages/envoy/loadtest/replay.sh the same
+//ci:reads packages/envoy/scripts/corpus-copy.sh the same, and TestTheCorpusCopyEndsByMarkingEveryIssue reads its stages
+//ci:reads packages/envoy/scripts/dev-postgres.sh the same
 
 import (
 	"context"
@@ -8,6 +12,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -109,9 +114,10 @@ func TestRestoreWithTriggersOffThenMarkEveryIssue(t *testing.T) {
 // mark-backlink-counts` calls: over the correctness seed, with two definitions registered and
 // settled and a stored part planted for ACME-9, a key no issue holds, it writes one raw mark whose
 // issues are exactly the union of the keys of issues and the keys with a stored part, ACME-5,
-// which no row names, among them; each definition takes it into an issue mark of every one of
-// those keys; and each definition counts every one of them again, after which every stored count
-// is Q(a) and ACME-9 holds none.
+// which no row names, among them, and sends one notice on BacklinkMarksChannel, which wakes a mark
+// loop that no write would; each definition takes it into an issue mark of every one of those keys;
+// and each definition counts every one of them again, after which every stored count is Q(a) and
+// ACME-9 holds none.
 func TestMarkEveryIssueMarksEveryIssue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -130,9 +136,13 @@ func TestMarkEveryIssueMarksEveryIssue(t *testing.T) {
 		t.Fatalf("the seed's issues and stored keys are %q, want %q", every, want)
 	}
 
+	noticesBefore := backlinkNotices(t, database)
 	before := lastMark(t, database.Pool)
 	if err := MarkEveryIssue(ctx, database.Pool, "check"); err != nil {
 		t.Fatalf("mark every issue: %v", err)
+	}
+	if notices := noticesBefore("after the mark"); !maps.Equal(notices, map[string]int{BacklinkMarksChannel: 1}) {
+		t.Errorf("the mark of every issue sent the notices %v, want one on %s", notices, BacklinkMarksChannel)
 	}
 	requireMarks(t, readMarks(t, database.Pool, before), []backlinkMark{newBacklinkMark("", "check", want)})
 	mark := markIDsAbove(t, database.Pool, before)[0]
@@ -251,8 +261,8 @@ func replaceIssueLinks(t *testing.T, q store.Queryer, keep string) string {
 func TestAReplacedRelationMarksOldAndNewTargets(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	// Subtests run in turn, since CI's cap on a test's time counts a parallel subtest's wait for a slot.
 	t.Run("issue-links-replaced", func(t *testing.T) {
-		t.Parallel()
 		database := storetest.Open(t)
 		newBacklinkSeed(t, database)
 		commitBacklinkWrite(t, database, func(tx pgx.Tx) {
@@ -275,7 +285,6 @@ func TestAReplacedRelationMarksOldAndNewTargets(t *testing.T) {
 		requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
 	})
 	t.Run("issues-rewrite-removes-a-stored-issue", func(t *testing.T) {
-		t.Parallel()
 		database, _, worker := backlinkSettledSeed(t, "definition")
 		if parts := storedBacklinkParts(t, database.Pool, "ACME-4", worker.Definition); len(parts) == 0 {
 			t.Fatal("ACME-4 holds no stored part before the rewrite: the check would remove no stored issue")
@@ -300,7 +309,6 @@ func TestAReplacedRelationMarksOldAndNewTargets(t *testing.T) {
 		requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
 	})
 	t.Run("issues-rewrite-removes-an-unfilled-issue", func(t *testing.T) {
-		t.Parallel()
 		database, _, worker := backlinkSettledSeed(t, "definition")
 		commitBacklinkWrite(t, database, func(tx pgx.Tx) {
 			execFixture(t, tx, "create ACME-7", `
@@ -361,98 +369,146 @@ func TestAReplacedRelationMarksOldAndNewTargets(t *testing.T) {
 	})
 }
 
-var corpusCopyPath = filepath.Join("..", "..", "..", "scripts", "corpus-copy.sh")
-
-func corpusCopyMark(t *testing.T) string {
-	t.Helper()
-	text, err := os.ReadFile(corpusCopyPath)
-	if err != nil {
-		t.Fatalf("read the copy run's restore script: %v", err)
-	}
-	_, stage, found := strings.Cut(string(text), "\nmark_every_issue() {\n  psql_copy >/dev/null <<'SQL'\n")
-	if !found {
-		t.Fatalf("%s holds no stage mark_every_issue whose psql_copy reads a heredoc", corpusCopyPath)
-	}
-	statement, _, found := strings.Cut(stage, "\nSQL\n}\n")
-	if !found {
-		t.Fatalf("%s's stage mark_every_issue ends its heredoc nowhere", corpusCopyPath)
-	}
-	return statement
+type restoreScript struct {
+	path string
+	mark *regexp.Regexp
 }
 
-// TestTheCorpusCopyEndsByMarkingEveryIssue holds the restore's repair through the statement the
-// copy run's restore runs, packages/envoy/scripts/corpus-copy.sh, never calling MarkEveryIssue
-// itself. The script loads and prunes each table's rows under session_replication_role = replica,
-// so no trigger of the count fires for them, and then runs its stage mark_every_issue:
-//
-//   - marks-every-issue: the correctness seed with every count stored, and ACME-4's first part
-//     planted one off Q (a stored count no mark names, as rows loaded with the triggers off leave
-//     one). After the stage's statement the database holds one restore mark, which names every
-//     issue and every key with a stored part; once the worker settles, every stored count is Q(a),
-//     ACME-4's too.
-//   - export-before-the-migration: a database migrated only to the base's newest migration, which
-//     holds no issue_backlink_mark_every_issue; the statement succeeds and leaves no table of the
-//     count.
-//   - control-without-the-stage: the same seed and plant with no statement run: no restore mark,
-//     and ACME-4's planted count stays off Q once the worker settles, so a script without the stage
-//     fails marks-every-issue.
-func TestTheCorpusCopyEndsByMarkingEveryIssue(t *testing.T) {
+var quotedRestoreMark = regexp.MustCompile(`"([Dd][Oo] [^"]*issue_backlink_mark_every_issue[^"]*)"`)
+
+var corpusCopy = restoreScript{"scripts/corpus-copy.sh",
+	regexp.MustCompile(`(?s)\nmark_every_issue\(\) \{\n  psql_copy >/dev/null <<'SQL'\n(.*?)\nSQL\n\}\n`)}
+
+var restoreScripts = []restoreScript{
+	corpusCopy,
+	{"scripts/dev-postgres.sh", quotedRestoreMark},
+	{"loadtest/replay.sh", quotedRestoreMark},
+	{"loadtest/cluster/cluster.sh", quotedRestoreMark},
+	{"infra/aws/dispatch_scripts.go", quotedRestoreMark},
+}
+
+func (script restoreScript) read(t *testing.T) string {
+	t.Helper()
+	text, err := os.ReadFile(filepath.Join("..", "..", "..", filepath.FromSlash(script.path)))
+	if err != nil {
+		t.Fatalf("read a script that marks after its restore: %v", err)
+	}
+	return string(text)
+}
+
+func (script restoreScript) statement(t *testing.T) string {
+	t.Helper()
+	found := script.mark.FindAllStringSubmatch(script.read(t), -1)
+	if len(found) != 1 {
+		t.Fatalf("%s holds %d statements that mark every issue, want one", script.path, len(found))
+	}
+	// The shell reads \$ in a double-quoted string as $.
+	return strings.ReplaceAll(found[0][1], `\$`, `$`)
+}
+
+func plantedOffQ(t *testing.T) (*store.Store, *BacklinkWorker) {
+	t.Helper()
+	database, _, worker := backlinkSettledSeed(t, "definition")
+	if _, err := database.Pool.Exec(context.Background(), `
+		update issue_backlink_counts set count = count + 1 where issue_key = 'ACME-4' and definition_id = $1 and part = ''
+	`, worker.Definition); err != nil {
+		t.Fatalf("plant a stored count of ACME-4 off Q: %v", err)
+	}
+	requireStoredOffQ(t, database.Pool, "ACME-4", worker.Definition, "with the planted count,")
+	return database, worker
+}
+
+// TestEveryRestoreScriptMarksEveryIssue runs the statement each script that restores rows marks
+// every issue with, taken from the script's own source, never calling MarkEveryIssue itself. A
+// restore writes rows that no trigger of the count sees, so each case plants what one can leave,
+// over the correctness seed with every count stored: ACME-4's first part one off Q, with no mark
+// naming it. After the statement the database holds one restore mark, which names every issue and
+// every key with a stored part; once the worker settles, every stored count is Q(a), ACME-4's too.
+// Control: with no statement run there is no restore mark, and ACME-4's planted count stays off Q
+// once the worker settles.
+func TestEveryRestoreScriptMarksEveryIssue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	mark := corpusCopyMark(t)
-	plantedSeed := func(t *testing.T) (*store.Store, *BacklinkWorker) {
-		t.Helper()
-		database, _, worker := backlinkSettledSeed(t, "definition")
-		if _, err := database.Pool.Exec(ctx, `
-			update issue_backlink_counts set count = count + 1 where issue_key = 'ACME-4' and definition_id = $1 and part = ''
-		`, worker.Definition); err != nil {
-			t.Fatalf("plant a stored count of ACME-4 off Q: %v", err)
-		}
-		requireStoredOffQ(t, database.Pool, "ACME-4", worker.Definition, "with the planted count,")
-		return database, worker
+	for _, script := range restoreScripts {
+		// Subtests run in turn, since CI's cap on a test's time counts a parallel subtest's wait for a slot.
+		t.Run(filepath.Base(script.path), func(t *testing.T) {
+			mark := script.statement(t)
+			database, worker := plantedOffQ(t)
+			if _, err := database.Pool.Exec(ctx, mark); err != nil {
+				t.Fatalf("run the script's mark of every issue: %v\n%s", err, mark)
+			}
+			requireMarks(t, restoreMarks(t, database.Pool), []backlinkMark{newBacklinkMark("", "restore", everyIssueAndStoredKey(t, database.Pool))})
+			requireStoredOffQ(t, database.Pool, "ACME-4", worker.Definition, "after the script's mark, before its worker settles,")
+			settleBacklinks(t, database, worker)
+			requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
+		})
 	}
-
-	t.Run("marks-every-issue", func(t *testing.T) {
-		t.Parallel()
-		database, worker := plantedSeed(t)
-		if _, err := database.Pool.Exec(ctx, mark); err != nil {
-			t.Fatalf("run the copy's mark of every issue: %v", err)
-		}
-		requireMarks(t, restoreMarks(t, database.Pool), []backlinkMark{newBacklinkMark("", "restore", everyIssueAndStoredKey(t, database.Pool))})
-		requireStoredOffQ(t, database.Pool, "ACME-4", worker.Definition, "after the copy's mark, before its worker settles,")
-		settleBacklinks(t, database, worker)
-		requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
-	})
-	t.Run("export-before-the-migration", func(t *testing.T) {
-		t.Parallel()
-		migrated, err := store.Open(ctx, storetest.Empty(t))
-		if err != nil {
-			t.Fatalf("open the empty database: %v", err)
-		}
-		defer migrated.Pool.Close()
-		if err := migrated.MigrateThrough(ctx, backlinkBaseNewestMigration); err != nil {
-			t.Fatalf("migrate a database through the base's newest migration, %d: %v", backlinkBaseNewestMigration, err)
-		}
-		if _, err := migrated.Pool.Exec(ctx, mark); err != nil {
-			t.Fatalf("the copy's mark of every issue over a schema before the count: %v", err)
-		}
-		var marks *string
-		if err := migrated.Pool.QueryRow(ctx, `select pg_catalog.to_regclass('public.issue_backlink_marks')::text`).Scan(&marks); err != nil {
-			t.Fatalf("read the database: %v", err)
-		}
-		if marks != nil {
-			t.Errorf("the database migrated through %d holds the table %s, want no issue_backlink_marks", backlinkBaseNewestMigration, *marks)
-		}
-	})
-	t.Run("control-without-the-stage", func(t *testing.T) {
-		t.Parallel()
-		database, worker := plantedSeed(t)
+	t.Run("control", func(t *testing.T) {
+		database, worker := plantedOffQ(t)
 		if marks := restoreMarks(t, database.Pool); len(marks) != 0 {
 			t.Errorf("the control's database holds\n%s\nwant no restore mark, since nothing marked it", marksText(marks))
 		}
 		settleBacklinks(t, database, worker)
 		requireStoredOffQ(t, database.Pool, "ACME-4", worker.Definition, "in the control's database, once its worker settled,")
 	})
+}
+
+// TestEveryRestoreScriptRunsOnASchemaWithoutTheMark runs the same statements over a dump older than
+// the count: a database migrated only to the base's newest migration, which holds no
+// issue_backlink_mark_every_issue. Each statement succeeds and leaves no table of the count, so the
+// one database serves them all.
+func TestEveryRestoreScriptRunsOnASchemaWithoutTheMark(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	migrated, err := store.Open(ctx, storetest.Empty(t))
+	if err != nil {
+		t.Fatalf("open the empty database: %v", err)
+	}
+	defer migrated.Pool.Close()
+	if err := migrated.MigrateThrough(ctx, backlinkBaseNewestMigration); err != nil {
+		t.Fatalf("migrate a database through the base's newest migration, %d: %v", backlinkBaseNewestMigration, err)
+	}
+	for _, script := range restoreScripts {
+		// Subtests run in turn, since CI's cap on a test's time counts a parallel subtest's wait for a slot.
+		t.Run(filepath.Base(script.path), func(t *testing.T) {
+			mark := script.statement(t)
+			if _, err := migrated.Pool.Exec(ctx, mark); err != nil {
+				t.Fatalf("the script's mark of every issue over a schema before the count: %v\n%s", err, mark)
+			}
+			var marks *string
+			if err := migrated.Pool.QueryRow(ctx, `select pg_catalog.to_regclass('public.issue_backlink_marks')::text`).Scan(&marks); err != nil {
+				t.Fatalf("read the database: %v", err)
+			}
+			if marks != nil {
+				t.Errorf("the database migrated through %d holds the table %s, want no issue_backlink_marks", backlinkBaseNewestMigration, *marks)
+			}
+		})
+	}
+}
+
+var corpusCopyStage = regexp.MustCompile(`(?m)^run_stage \S+ (\S+)`)
+
+// TestTheCorpusCopyEndsByMarkingEveryIssue holds the order of the copy run's restore,
+// packages/envoy/scripts/corpus-copy.sh, which loads and prunes each table's rows under
+// session_replication_role = replica, so no trigger of the count fires for them: the script's
+// stages, in the order it runs them, hold mark_every_issue, after the two that write those rows,
+// load_rows and prune_and_validate. It reads the script's run_stage lines, and does not run the
+// script.
+func TestTheCorpusCopyEndsByMarkingEveryIssue(t *testing.T) {
+	t.Parallel()
+	var stages []string
+	for _, stage := range corpusCopyStage.FindAllStringSubmatch(corpusCopy.read(t), -1) {
+		stages = append(stages, stage[1])
+	}
+	marked := slices.Index(stages, "mark_every_issue")
+	if marked < 0 {
+		t.Fatalf("%s runs the stages %q, want mark_every_issue among them", corpusCopy.path, stages)
+	}
+	for _, writes := range []string{"load_rows", "prune_and_validate"} {
+		if at := slices.Index(stages, writes); at < 0 || at > marked {
+			t.Errorf("%s runs the stages %q, want %s, whose writes leave no mark, before mark_every_issue", corpusCopy.path, stages, writes)
+		}
+	}
 }
 
 func restoreMarks(t *testing.T, q store.Queryer) []backlinkMark {
