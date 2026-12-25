@@ -1,0 +1,9 @@
+[Unit]
+Description=Count approved pull requests from forks every day
+
+[Timer]
+OnCalendar=*-*-* 06:45:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target
