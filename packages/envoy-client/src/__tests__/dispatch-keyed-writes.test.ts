@@ -2759,3 +2759,47 @@ describe("DispatchClient's uploads on a real connection", () => {
     expect(landed.key).toBe(first.key as string);
   });
 });
+
+describe("DispatchClient's upload silence on a clock whose reading has a fraction", () => {
+  test.each([25344.94959094047, 25206.478327955305])(
+    "an upload's progress at clock reading %p, which plus the bound is no exact sum, re-arms the whole bound",
+    async (reading) => {
+      const stop = new AbortController();
+      const silence = heldSilenceCuts();
+      const took = Promise.withResolvers<void>();
+      const fetchImpl = (async (_input: RequestInfo | URL, init: RequestInit) => {
+        const reader = (init.body as ReadableStream<Uint8Array>).getReader();
+        for (let chunk = 0; chunk < 4; chunk++) await reader.read();
+        took.resolve();
+        return hang(init.signal);
+      }) as typeof fetch;
+      const sending = new DispatchClient(
+        "http://dispatch.test",
+        bearerCredential("secret"),
+        fetchImpl,
+        {
+          signal: stop.signal,
+          writeRetry: {
+            ...DISPATCH_WRITE_RETRY,
+            armSilence: silence.armSilence,
+            now: () => reading,
+          },
+        }
+      )
+        .artifact("DSP-1", { name: "build.tar", file: new Blob([new Uint8Array(2 << 20)]), actor })
+        .then(
+          () => undefined,
+          () => undefined
+        );
+      await settled("the stand-in to read the upload's first chunks", took.promise);
+
+      const standing = silence.cuts.filter((cut) => !cut.disarmed);
+      expect({
+        standing: standing.map((cut) => cut.ms),
+        renewed: standing[0] !== silence.cuts[0],
+      }).toEqual({ standing: [DISPATCH_WRITE_RETRY.silenceMs], renewed: true });
+      stop.abort();
+      await settled("the upload to end once stopped", sending);
+    }
+  );
+});
