@@ -51,11 +51,11 @@ list_tests() (
   } 3>&1 1>&2
   if (( pipeline[0] != 0 )); then
     verdict="FAIL $import_prefix/$path (discovery exited ${pipeline[0]})"
-    log_line "" "$verdict" "$import_prefix/$path discovery: $verdict" >&2 || exit 1
+    log_line "" "$verdict" "$import_prefix/$path discovery: $verdict" >&2 || true
   fi
   if (( pipeline[1] != 0 )); then
     verdict="FAIL $import_prefix/$path (forced-order-output exited ${pipeline[1]} while writing discovery diagnostics)"
-    log_line "$import_prefix/$path discovery: " "$verdict" "$import_prefix/$path discovery: $verdict" >&2 || exit 1
+    log_line "$import_prefix/$path discovery: " "$verdict" "$import_prefix/$path discovery: $verdict" >&2 || true
   fi
   (( pipeline[0] == 0 && pipeline[1] == 0 ))
 )

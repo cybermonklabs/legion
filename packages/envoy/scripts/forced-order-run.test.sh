@@ -347,21 +347,25 @@ check "failed diagnostics schedule no later-package case" \
   "$([[ ! -e "$work/fake/started-later-TestForcedOrderA" && ! -e "$work/fake/finished-later-TestForcedOrderA" ]] && echo true || echo false)"
 
 for matrix in - TestForcedOrderA; do
-  for fault in process diagnostics; do
+  for fault in process diagnostics composed; do
     echo "case: $matrix preserves discovery $fault status when its failure report is refused"
     fault_env=(FAKE_TESTS=TestForcedOrderA REAL_OUTPUT="$output" REFUSE_LATER_VERDICT=1)
-    if [[ $fault == process ]]; then
+    causes=()
+    if [[ $fault != diagnostics ]]; then
       fault_env+=(FAKE_DISCOVERY_STATUS=7)
-      cause='discovery exited 7'
-    else
+      causes+=('discovery exited 7')
+    fi
+    if [[ $fault != process ]]; then
       fault_env+=(DISCOVERY_WRITER_STATUS=19)
-      cause='forced-order-output exited 19 while writing discovery diagnostics'
+      causes+=('forced-order-output exited 19 while writing discovery diagnostics')
     fi
     start "$matrix" "$(in_a_minute)" "${fault_env[@]}"
     finish
     check "$matrix $fault: discovery failure fails the run" "$(is "$status" 1)"
-    check "$matrix $fault: the original discovery failure and reporting writer 17 stay distinct" \
-      "$(contains "$out" "FAIL example.com/mod/later ($cause).*forced-order-output exited 17 while writing a log line")"
+    for cause in "${causes[@]}"; do
+      check "$matrix $fault: the original discovery failure ($cause) and reporting writer 17 stay distinct" \
+        "$(contains "$out" "FAIL example.com/mod/later ($cause).*forced-order-output exited 17 while writing a log line")"
+    done
     check "$matrix $fault: the earlier package's case executed and finished" \
       "$([[ -e "$work/fake/started-pkg-TestForcedOrderA" && -e "$work/fake/finished-pkg-TestForcedOrderA" ]] && echo true || echo false)"
     prefix=
