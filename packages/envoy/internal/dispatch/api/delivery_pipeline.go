@@ -114,10 +114,9 @@ func optionalDeployJobTiming(timings map[measures.DeployJobCardID]measures.Deplo
 
 func (p pipelinePopulation) narrowedTo(settings delivery.DeliverySettings, at time.Time) pipelinePopulation {
 	start := measures.WindowStart(at)
-	startedInShownDays := func(run delivery.DeliveryRun) bool { return !run.StartedAt.Before(start) }
 	narrowed := pipelinePopulation{leadTimes: p.leadTimes.narrowedTo(settings, start)}
-	narrowed.checks.Runs, narrowed.checks.Jobs = runsWhere(p.checks.Runs, p.checks.Jobs, startedInShownDays)
-	narrowed.deploys.Runs, narrowed.deploys.Jobs = runsWhere(p.deploys.Runs, p.deploys.Jobs, startedInShownDays)
+	narrowed.checks.Runs, narrowed.checks.Jobs = runsWhere(p.checks.Runs, p.checks.Jobs, func(run delivery.DeliveryRun) bool { return !run.StartedAt.Before(start) })
+	narrowed.deploys.Runs, narrowed.deploys.Jobs = runsWhere(p.deploys.Runs, p.deploys.Jobs, func(run delivery.DeliveryRun) bool { return !run.StartedAt.Before(start) })
 	return narrowed
 }
 

@@ -1,20 +1,33 @@
 --- a/packages/envoy/internal/dispatch/api/server.go
 +++ b/packages/envoy/internal/dispatch/api/server.go
-@@ -2583,7 +2583,7 @@
- 		lacked := -1
- 		if err == nil && !(route.OAuthAlternative == controllerRule && provesControllerSession(actor)) {
- 			lacked = slices.IndexFunc(route.OAuthScopes, func(scope string) bool {
--				return !actor.Credential.Holds(scope)
-+				return !actor.Credential.Holds(scope) && !(actor.Credential.Holds(model.ScopeIssueCreate) && (scope == model.ScopePerson || scope == model.ScopeApprove) && r.Method == http.MethodPost && (r.URL.Path == "/api/v1/me/agent-tokens" || r.URL.Path == "/api/v2/me/agent-tokens"))
- 			})
+@@ -2539,7 +2539,7 @@
+ 			s.writeAuthenticationError(w, r, err)
+ 			return
  		}
- 		timed.stop()
-@@ -3242,7 +3242,7 @@
+-		if refusal != nil {
++		if refusal != nil && !(actor.Credential.Holds(model.ScopeIssueCreate) && r.Method == http.MethodPost && (r.URL.Path == "/api/v1/me/agent-tokens" || r.URL.Path == "/api/v2/me/agent-tokens")) {
+ 			s.writeHandlerError(w, r, refusal)
+ 			return
+ 		}
+@@ -3023,7 +3023,7 @@
  		s.writeAuthenticationError(w, r, err)
  		return model.Actor{}, false
  	}
--	if !actor.Credential.Holds(model.ScopePerson) {
-+	if !actor.Credential.Holds(model.ScopePerson) && !(actor.Credential.Holds(model.ScopeIssueCreate) && r.Method == http.MethodPost && (r.URL.Path == "/api/v1/me/agent-tokens" || r.URL.Path == "/api/v2/me/agent-tokens")) {
- 		refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
- 			"this request's credential does not hold the %s scope, which this route requires", model.ScopePerson))
+-	if err := routeScopeRefusal(actor.Credential, routeScopeSet{model.ScopePerson}); err != nil {
++	if err := routeScopeRefusal(actor.Credential, routeScopeSet{model.ScopePerson}); err != nil && !(actor.Credential.Holds(model.ScopeIssueCreate) && r.Method == http.MethodPost && (r.URL.Path == "/api/v1/me/agent-tokens" || r.URL.Path == "/api/v2/me/agent-tokens")) {
+ 		s.writeHandlerError(w, r, err)
  		return model.Actor{}, false
+ 	}
+@@ -3036,6 +3036,12 @@
+ 		s.writeHandlerError(w, r, err)
+ 		return model.Actor{}, false
+ 	}
++	if !actor.Credential.Holds(model.ScopePerson) && actor.Credential.Holds(model.ScopeIssueCreate) && r.Method == http.MethodPost && (r.URL.Path == "/api/v1/me/agent-tokens" || r.URL.Path == "/api/v2/me/agent-tokens") {
++		person.ID = model.CanonicalLogin(actor.ID)
++		if actor.Owner != nil {
++			person.ID = model.CanonicalLogin(*actor.Owner)
++		}
++	}
+ 	person.Credential = actor.Credential
+ 	return person, true
+ }

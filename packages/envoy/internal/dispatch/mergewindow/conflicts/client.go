@@ -35,8 +35,12 @@ type workerRequestError struct {
 }
 
 func (e workerRequestError) Error() string { return e.message }
+
+// Is matches the context sentinel the error keeps. It names each sentinel ctx.Err() answers, so the
+// capability census can read which errors it matches (program.Matches).
 func (e workerRequestError) Is(target error) bool {
-	return e.contextErr != nil && target == e.contextErr
+	return target == context.Canceled && e.contextErr == context.Canceled ||
+		target == context.DeadlineExceeded && e.contextErr == context.DeadlineExceeded
 }
 
 func (c *Client) post(ctx context.Context, path string, request workerRequest, response any) error {

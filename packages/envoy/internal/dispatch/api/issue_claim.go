@@ -78,20 +78,6 @@ type issueClaimedError struct {
 	Error string            `json:"error"`
 }
 
-func (s *server) writeClaimError(w http.ResponseWriter, r *http.Request, err error) {
-	var conflict *claimConflict
-	if errors.As(err, &conflict) {
-		code, status := refusalPair(r, apicode.IssueClaimed)
-		WriteJSON(w, status, issueClaimedError{
-			Claim: &conflict.claim,
-			Code:  code,
-			Error: conflict.Error(),
-		})
-		return
-	}
-	s.writeHandlerError(w, r, err)
-}
-
 type holderLiveness struct {
 	fetched bool
 	holder  *envoy.Session
@@ -120,6 +106,14 @@ func (s *server) fetchHolderLiveness(ctx context.Context, holder model.IssueClai
 type personRule struct {
 	override bool
 	forcible bool
+}
+
+func takeRule(force bool) personRule {
+	return personRule{override: force, forcible: true}
+}
+
+func releaseRule(holdsPerson bool) personRule {
+	return personRule{override: holdsPerson}
 }
 
 type judgement struct {
@@ -416,7 +410,7 @@ func (s *server) claimCycle(
 		return
 	}
 	if err != nil {
-		s.writeClaimError(w, r, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if applied.event.ID != 0 {
@@ -449,13 +443,10 @@ func (s *server) claimIssueAs(w http.ResponseWriter, r *http.Request, input clai
 		return
 	}
 	key := r.PathValue("key")
-	rule := personRule{override: input.Force, forcible: true}
+	rule := takeRule(input.Force)
 	s.claimCycle(w, r, key, actor, rule, func(before model.Issue, judged judgement) (claimChange, error) {
-		if before.ClosedAt != nil {
-			return claimChange{}, errorf(apicode.IssueClosed, "issue is closed")
-		}
-		if blocked := claimBlockedBy(before.Claim, actor, rule, judged, time.Now()); blocked != nil {
-			return claimChange{}, blocked
+		if err := claimTakeRefusal(before, actor, rule, judged, time.Now()); err != nil {
+			return claimChange{}, err
 		}
 		if before.Claim != nil && before.Claim.Actor.SameAs(actor) {
 			return claimChange{}, nil
@@ -476,6 +467,13 @@ func (s *server) claimIssueAs(w http.ResponseWriter, r *http.Request, input clai
 			changed:   true,
 		}, nil
 	})
+}
+
+func claimTakeRefusal(before model.Issue, actor model.Actor, rule personRule, judged judgement, now time.Time) error {
+	if before.ClosedAt != nil {
+		return errorf(apicode.IssueClosed, "issue is closed")
+	}
+	return claimBlockedBy(before.Claim, actor, rule, judged, now)
 }
 
 func (s *server) answerContendedClaim(w http.ResponseWriter, r *http.Request, key string) {
@@ -520,7 +518,7 @@ func (s *server) releaseIssueClaim(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) releaseIssueClaimAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
 	key := r.PathValue("key")
-	rule := personRule{override: s.callerHoldsScope(r, model.ScopePerson)}
+	rule := releaseRule(s.callerHoldsScope(r, model.ScopePerson))
 	s.claimCycle(w, r, key, actor, rule, func(before model.Issue, judged judgement) (claimChange, error) {
 		if before.Claim == nil {
 			return claimChange{}, nil

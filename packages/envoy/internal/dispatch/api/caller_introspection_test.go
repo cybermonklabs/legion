@@ -10,11 +10,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -22,23 +20,25 @@ import (
 const (
 	introspectionDocument = "GET /api/v2/openapi"
 	introspectionCheck    = "POST /api/v2/me/capability-checks"
+	introspectionRead     = "GET /api/v2/me/invocations/{id}"
 )
 
 func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	t.Parallel()
 	table := readOnlyTable()
-	future := futureIntrospectionRoutes()
+	read := futureIntrospectionRead()
+	check := introspectionRoute(t, table, introspectionCheck)
 
 	t.Run("fourth-route", func(t *testing.T) {
 		getIssues := introspectionRoute(t, table, "GET /api/v2/issues")
 		postIssues := introspectionRoute(t, table, "POST /api/v2/issues")
 		deletion := mountRow(routeRow{Method: http.MethodDelete, Pattern: "/openapi", Versions: onlyV2})[0]
-		bothVersions := future[1].routeRow
+		bothVersions := read.routeRow
 		bothVersions.Versions = 0
 		bothVersions.Pattern = strings.TrimPrefix(bothVersions.Pattern, "/api/v2")
-		credentialRoute := future[0]
+		credentialRoute := check
 		credentialRoute.CreatesCredential = true
-		credentialStates := future[0]
+		credentialStates := check
 		credentialStates.CreatesCredentialStates = []string{"approved"}
 		for _, route := range []apiRoute{getIssues, postIssues, deletion, mountRow(bothVersions)[0], credentialRoute, credentialStates} {
 			route.CallerIntrospection = true
@@ -51,10 +51,10 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	})
 
 	t.Run("future-routes", func(t *testing.T) {
-		if faults := readClassRefusals(future); len(faults) != 0 {
-			t.Fatalf("the two future introspection routes were refused: %v", faults)
+		if faults := readClassRefusals([]apiRoute{read}); len(faults) != 0 {
+			t.Fatalf("the future invocation read was refused: %v", faults)
 		}
-		post := future[0]
+		post := check
 		post.Read = readNoHistory
 		if faults := readClassRefusals([]apiRoute{post}); len(faults) != 1 || !strings.HasPrefix(faults[0], introspectionCheck+":") {
 			t.Errorf("a marked POST stating a read class must be refused by name, got %v", faults)
@@ -62,7 +62,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	})
 
 	t.Run("admission", func(t *testing.T) {
-		driveCallerIntrospectionAdmission(t, append([]apiRoute{introspectionRoute(t, table, introspectionDocument)}, future...))
+		driveCallerIntrospectionAdmission(t, []apiRoute{introspectionRoute(t, table, introspectionDocument), check, read})
 	})
 
 	t.Run("mark-removed", func(t *testing.T) {
@@ -118,7 +118,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 			return row
 		}
 		limited := []string{"APPROVE_ONLY_TOKEN", "RESULTS_ONLY_TOKEN", "READ_ONLY_TOKEN", "AS_OF_TOKEN_NOT_SERVED"}
-		check := func(name string, codes map[string]any, public bool) {
+		holds := func(name string, codes map[string]any, public bool) {
 			for _, code := range limited {
 				if _, exists := codes[code]; exists {
 					t.Errorf("%s lists %s, which the route does not answer", name, code)
@@ -130,9 +130,14 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 				}
 			}
 		}
-		check(introspectionDocument, operation("/api/v2/openapi").RefusalCodes, true)
-		for _, route := range future {
-			check(route.Method+" "+route.Pattern, openAPIOperationCodes(route), false)
+		holds(introspectionDocument, operation("/api/v2/openapi").RefusalCodes, true)
+		holds(introspectionRead, openAPIOperationCodes(read), false)
+		checked := openAPIOperationCodes(check)
+		holds(introspectionCheck, checked, false)
+		for _, code := range []apicode.Code{apicode.SignInRequired, apicode.KeyReused, apicode.KeyInFlight, apicode.KeyInvalid, apicode.KeyCommitted, apicode.AnswerNotKept} {
+			if _, exists := checked[code.Name()]; exists {
+				t.Errorf("%s lists %s, which no credential and no Idempotency-Key gets of it", introspectionCheck, code.Name())
+			}
 		}
 		me := operation("/api/v2/me")
 		for _, code := range limited[:2] {
@@ -168,10 +173,10 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 						t.Errorf("GET %s refusal message %q differs from GET /api/v2/me's %q", path, got, message)
 					}
 				}
-				if !strings.HasSuffix(message, " and the caller-introspection routes (GET /api/v2/openapi): nothing ran") {
-					t.Errorf("the shared %s refusal does not name GET /api/v2/openapi as caller introspection: %q", row.code, message)
+				if !strings.HasSuffix(message, " and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/openapi): nothing ran") {
+					t.Errorf("the shared %s refusal does not name the mounted caller-introspection routes: %q", row.code, message)
 				}
-				for _, route := range table {
+				for _, route := range (&server{}).routes() {
 					name := route.Method + " " + route.Pattern
 					if row.listed(route) && !strings.Contains(message, name) {
 						t.Errorf("the shared %s refusal does not name listed route %s", row.code, name)
@@ -193,81 +198,52 @@ func introspectionRoute(t *testing.T, table []apiRoute, name string) apiRoute {
 	return apiRoute{}
 }
 
-func futureIntrospectionRoutes() []apiRoute {
-	check := mountRow(routeRow{
-		Method: http.MethodPost, Pattern: "/me/capability-checks", Auth: authAny, Versions: onlyV2,
-		Resource: "capability-checks", Kind: kindComputation, CallerIntrospection: true,
-	})[0]
-	read := mountRow(routeRow{
+func futureIntrospectionRead() apiRoute {
+	return mountRow(routeRow{
 		Method: http.MethodGet, Pattern: "/me/invocations/{id}", Auth: authAny, Versions: onlyV2,
 		Resource: "invocations", Kind: kindItem, Key: "{id}", Read: readNoHistory, CallerIntrospection: true,
 	})[0]
-	return []apiRoute{check, read}
 }
 
 func driveCallerIntrospectionAdmission(t *testing.T, routes []apiRoute) {
 	t.Helper()
 	database := storetest.Open(t)
-	sessions := peoplestore.NewPgSessionStore(database.Pool)
+	if err := writeCredentialClassRows(t.Context(), database); err != nil {
+		t.Fatalf("write the credential classes' rows: %v", err)
+	}
 	issuer := newServiceTokenIssuer(t)
 	rig := newBrokerTokenRigOn(t, testServerOptions{
-		store: database, oidc: issuer.verifier(t), identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
-	})
-	generation, err := sessions.EnsureSession(t.Context(), brokerTestPerson)
-	if err != nil {
-		t.Fatalf("establish browser session: %v", err)
-	}
-	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(brokerTestPerson, generation, testSigningKey, true))
-	if err != nil {
-		t.Fatalf("parse browser session cookie: %v", err)
-	}
-	browser := func(method, path string) *http.Request {
-		request := brokerRequest(t, method, path, nil, "", "")
-		request.AddCookie(cookie)
-		return request
-	}
-	bearer := func(token string) func(string, string) *http.Request {
-		return func(method, path string) *http.Request {
-			return brokerRequest(t, method, path, nil, "Bearer "+token, "")
-		}
-	}
-	caller := newBrokerCaller(t)
-	broker := func(name string, answer ciphertoken.Introspection) func(string, string) *http.Request {
-		rig.broker.Says(name, answer)
-		return func(method, path string) *http.Request {
-			return caller.presenting(t, method, path, name, nil)
-		}
-	}
-	readOnlyMint := brokerRequest(t, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{
-		"name": "introspection reader", "scopes": []string{model.ScopeRead},
-	}, "", "")
-	readOnlyMint.AddCookie(cookie)
-	minted := rig.serve(readOnlyMint)
-	if minted.Code != http.StatusCreated {
-		t.Fatalf("mint a read-only personal token: %d %s", minted.Code, minted.Body)
-	}
-	readOnlyPersonal := decodeBody[agentTokenResponse](t, minted).Token
+		store: database, oidc: issuer.verifier(t),
+		identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: peoplestore.NewPgSessionStore(database.Pool)},
+	}, serveDelegationForTest)
 	cut := asof.CutAt(databaseClock(t, database).Add(-time.Hour))
-	for _, credential := range []struct {
-		name, refusal string
-		request       func(string, string) *http.Request
-		want          meV2
+	expected := map[string]struct {
+		refusal string
+		want    meV2
 	}{
-		{name: "browser", request: browser, want: meV2{Kind: "user", Person: new(brokerTestPerson)}},
-		{name: "person-broker", request: broker("person", personScopedTokenAnswer(caller.jkt)), want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession)}},
-		{name: "service-broker", request: broker("service", serviceOnlyToken(caller.jkt)), want: meV2{Kind: "agent", Service: new(brokerTestService), Session: new(brokerTestSession), SignInRequired: true}},
-		{name: "box-sign-in", request: broker("box", signInApproveAnswer(caller.jkt)), want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession), Scopes: []string{"person", "approve"}}},
-		{name: "results-only", request: broker("results", resultsOnlyToken(caller.jkt, resultsTokenProject)), refusal: "RESULTS_ONLY_TOKEN"},
-		{name: "approve-only", request: broker("approve", approveOnlyAnswer(caller.jkt)), refusal: "APPROVE_ONLY_TOKEN"},
-		{name: "read-only-broker", request: broker("reader", readOnlyToken(caller.jkt)), want: meV2{Kind: "agent", Service: new(brokerTestReader), Session: new(brokerTestSession), Scopes: []string{"read"}}},
-		{name: "cut", request: broker("cut", cutTokenAnswer(t, caller.jkt, cut)), want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession), Cut: new(cutText(cut.Time())), Scopes: []string{"person", "read"}}},
-		{name: "read-only-personal", request: bearer(readOnlyPersonal), want: meV2{Kind: "agent", Person: new(brokerTestPerson), Scopes: []string{"read"}}},
-		{name: "writing-personal", request: bearer(personalTokenHolding(t, database, model.ScopePerson)), want: meV2{Kind: "agent", Person: new(brokerTestPerson), Scopes: []string{"person"}}},
-		{name: "shared-agent", request: bearer("agent-token"), want: meV2{Kind: "agent"}},
-		{name: "service-token", request: bearer(issuer.mint(t, serviceTokenAudience)), want: meV2{Kind: "agent", Service: new(serviceTokenSubject)}},
-	} {
-		t.Run(credential.name, func(t *testing.T) {
-			me := rig.serve(credential.request(http.MethodGet, "/api/v2/me"))
+		"browser":            {want: meV2{Kind: "user", Person: new(brokerTestPerson)}},
+		"person-broker":      {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession)}},
+		"person-pod":         {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession)}},
+		"project-scoped":     {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession)}},
+		"service-broker":     {want: meV2{Kind: "agent", Service: new(brokerTestService), Session: new(brokerTestSession), SignInRequired: true}},
+		"box-sign-in":        {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession), Scopes: []string{"person", "approve"}}},
+		"results-only":       {refusal: "RESULTS_ONLY_TOKEN"},
+		"approve-only":       {refusal: "APPROVE_ONLY_TOKEN"},
+		"delegated":          {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession)}},
+		"read-only-broker":   {want: meV2{Kind: "agent", Service: new(brokerTestReader), Session: new(brokerTestSession), Scopes: []string{"read"}}},
+		"cut":                {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Session: new(brokerTestSession), Cut: new(cutText(cut.Time())), Scopes: []string{"person", "read"}}},
+		"read-only-personal": {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Scopes: []string{"read"}}},
+		"writing-personal":   {want: meV2{Kind: "agent", Person: new(brokerTestPerson), Scopes: []string{"person"}}},
+		"shared-agent":       {want: meV2{Kind: "agent"}},
+		"service-token":      {want: meV2{Kind: "agent", Service: new(serviceTokenSubject)}},
+	}
+	for _, class := range credentialClasses(t, issuer, cut, rig) {
+		credential, named := expected[class.name]
+		if !named {
+			t.Fatalf("no answer of GET /api/v2/me is named for the class %s", class.name)
+		}
+		t.Run(class.name, func(t *testing.T) {
+			me := rig.serve(class.request(t, http.MethodGet, "/api/v2/me", nil))
 			if credential.refusal != "" {
 				if why := notTheGatesRefusal(me, credential.refusal, ""); why != "" {
 					t.Fatalf("GET /api/v2/me %s, want 403 %s", why, credential.refusal)
@@ -287,20 +263,20 @@ func driveCallerIntrospectionAdmission(t *testing.T, routes []apiRoute) {
 						me.Body, want.Kind, ptrText(want.Person), ptrText(want.Service), ptrText(want.Session), ptrText(want.Cut), want.Scopes, want.SignInRequired, want.Admin)
 				}
 			}
-			switch credential.name {
+			switch class.name {
 			case "cut":
-				response := rig.serve(credential.request(http.MethodGet, "/api/v2/block-schema"))
+				response := rig.serve(class.request(t, http.MethodGet, "/api/v2/block-schema", nil))
 				if why := notTheGatesRefusal(response, "AS_OF_TOKEN_NOT_SERVED", cutText(cut.Time())); why != "" {
 					t.Fatalf("GET /api/v2/block-schema %s, want 403 AS_OF_TOKEN_NOT_SERVED", why)
 				}
 			case "service-broker":
-				response := rig.serve(credential.request(http.MethodPost, "/api/v2/issues"))
+				response := rig.serve(class.request(t, http.MethodPost, "/api/v2/issues", nil))
 				if response.Code != http.StatusForbidden || gateRefusalOf(response).Code != "SIGN_IN_REQUIRED" {
 					t.Fatalf("POST /api/v2/issues = %d %s, want 403 SIGN_IN_REQUIRED", response.Code, response.Body)
 				}
 			}
 			for _, route := range routes {
-				assertIntrospectionAdmits(t, rig.served, route, credential.request(route.Method, readOnlyProbePath(route.Pattern)))
+				assertIntrospectionAdmits(t, rig.served, route, class.request(t, route.Method, readOnlyProbePath(route.Pattern), routeProbeBodyValue(route)))
 			}
 		})
 	}
@@ -315,16 +291,8 @@ func assertIntrospectionAdmits(t *testing.T, served *server, route apiRoute, req
 	name := route.Method + " " + route.Pattern
 	recorder := &cutRecorder{}
 	route.Handler = recorder.handler
-	var handler http.HandlerFunc
-	if route.Method == http.MethodPost {
-		admitted := served.refuseLimitedToken(name, route, route.Handler)
-		outer := served.decideBrokerToken(routeContext(served.drainBeforeAnswer(route, varyOnDisplayTrees(admitted))))
-		handler = withMountedRoute(route, loneCRWarner{callers: &served.loneCRCallers, clock: served.clock()}, accesslog.HandlerFuncOn(route.Pattern, compressAnswers(outer), served.clock(), served.deps.Logger, served.deps.Shares))
-	} else {
-		handler = served.routeHandler(route)
-	}
 	mux := http.NewServeMux()
-	mux.Handle(name, handler)
+	mux.Handle(name, served.routeHandler(route))
 	response := httptest.NewRecorder()
 	mux.ServeHTTP(response, request)
 	if response.Code != http.StatusNoContent || !slices.Equal(recorder.runs, []string{""}) || response.Header().Get(contracts.DispatchAsOfHeader) != "" {

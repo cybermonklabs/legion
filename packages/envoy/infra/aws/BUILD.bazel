@@ -184,3 +184,9 @@ go_tagged_test(
     tag = "natslive",
     tags = ["requires-docker"],
 )
+
+# keep
+exports_files(
+    ["aurora.go"],
+    visibility = ["//packages/envoy/internal/lint/capabilitycensus:__pkg__"],
+)

@@ -1,4 +1,3 @@
-// list alone (withinProjectScope), and a request to one read of what its caller reads
 package api
 
 import (
@@ -12,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -57,7 +57,6 @@ func (rig *privateProjectRig) namingTokenOf(person string) string {
 	return token
 }
 
-// (withinProjectScope), 403 PROJECT_SCOPE, byte for byte as the same write to a document that does
 func TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})
@@ -186,7 +185,8 @@ func throughChain(t *testing.T, served *server, reads *projectReads, name string
 
 func TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed(t *testing.T) {
 	t.Parallel()
-	rig := newPrivateProjectRig(t, testServerOptions{})
+	reads := &projectReads{}
+	rig := newPrivateProjectRig(t, testServerOptions{tracer: reads})
 	seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
 	hidden := projectFixture{key: privateTestProject, issue: rig.issue(t, privateTestProject, "Written by no token of the unlisted person",
 		map[string]any{"spec": "# Spec\n\nA passage."})}
@@ -205,21 +205,32 @@ func TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed(t *t
 		route, path string
 		body        any
 		status      int
+		held        bool
 	}{
-		{"PATCH /api/v1/issues/{key}", "/api/v1/issues/" + hidden.issue, map[string]any{"title": "Retitled by a token whose person does not read it"}, http.StatusOK},
+		{"PATCH /api/v1/issues/{key}", "/api/v1/issues/" + hidden.issue, map[string]any{"title": "Retitled by a token whose person does not read it"}, http.StatusOK, false},
 		{"POST /api/v1/issues/{key}/messages", "/api/v1/issues/" + hidden.issue + "/messages", map[string]any{"body": "Posted by a token whose person does not read it."},
-			http.StatusCreated},
-		{"PATCH /api/v1/messages/{id}", "/api/v1/messages/" + hidden.message, map[string]any{"body": "Edited by a token whose person does not read it."}, http.StatusOK},
-		{"POST /api/v1/comments/{id}/resolve", "/api/v1/comments/" + hidden.comment + "/resolve", map[string]any{}, http.StatusOK},
+			http.StatusCreated, false},
+		{"PATCH /api/v1/messages/{id}", "/api/v1/messages/" + hidden.message, map[string]any{"body": "Edited by a token whose person does not read it."},
+			http.StatusForbidden, true},
+		{"POST /api/v1/asks/{id}/resolve", "/api/v1/asks/" + hidden.ask + "/resolve", map[string]any{"kind": "resolved", "reason": "Answered elsewhere."},
+			http.StatusForbidden, true},
+		{"POST /api/v1/comments/{id}/resolve", "/api/v1/comments/" + hidden.comment + "/resolve", map[string]any{}, http.StatusForbidden, true},
 		{"POST /api/v1/results/{id}/retract", "/api/v1/results/" + hidden.result + "/retract", map[string]any{"reason": "The run was against the wrong commit."},
-			http.StatusCreated},
+			http.StatusForbidden, true},
 		{"POST /api/v2/projects/{key}/delivery-rank", "/api/v2" + project + "/delivery-rank", map[string]any{"returned": []string{}, "starting": []string{hidden.issue}},
-			http.StatusOK},
+			http.StatusOK, false},
 		{"POST /api/v2/projects/{key}/related-searches", "/api/v2" + project + "/related-searches", map[string]any{"title": "A passage"},
-			http.StatusNotFound},
-		{"PUT /api/v1/projects/{key}/gated-steps", "/api/v1" + project + "/gated-steps", map[string]any{"steps": []string{"spec"}}, http.StatusOK},
+			http.StatusNotFound, false},
+		{"PUT /api/v1/projects/{key}/gated-steps", "/api/v1" + project + "/gated-steps", map[string]any{"steps": []string{"spec"}}, http.StatusOK, false},
 	} {
 		method, _, _ := strings.Cut(write.route, " ")
+		if write.held {
+			chained, ran, _ := throughChain(t, rig.served, reads, write.route, rig.caller.presenting(t, method, write.path, unlisted, write.body))
+			if code, _ := refusalOf(t, chained); chained.Code != http.StatusForbidden || code != apicode.ProjectScope.V1Name() || ran != 0 {
+				t.Errorf("%s %s by the unlisted person's token naming the private project: its chain answered %d %s and ran the handler %d times, want 403 %s and no handler",
+					method, write.path, chained.Code, strings.TrimSpace(chained.Body.String()), ran, apicode.ProjectScope.V1Name())
+			}
+		}
 		if taken := rig.send(t, unlisted, method, write.path, write.body); taken.Code != write.status {
 			t.Errorf("%s %s by the unlisted person's token naming the private project: %d %s, want %d",
 				method, write.path, taken.Code, strings.TrimSpace(taken.Body.String()), write.status)

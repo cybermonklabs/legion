@@ -137,7 +137,7 @@ func (s *server) pathDocument(w http.ResponseWriter, r *http.Request) (model.Art
 
 // its refusal (refuseNoProjectDocument).
 func (s *server) requireProjectDocument(w http.ResponseWriter, r *http.Request, artifact model.Artifact) bool {
-	if err := refuseNoProjectDocument(r, artifact); err != nil {
+	if err := refuseNoProjectDocument(requestAPIVersion(r), artifact); err != nil {
 		s.writeHandlerError(w, r, err)
 		return false
 	}
@@ -308,7 +308,7 @@ func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 		if !ok {
 			return model.Actor{}, false
 		}
-		return actSessionFromBody(w, r, acting, named)
+		return s.actSessionFromBody(w, r, acting, named)
 	case sessionErr != nil:
 		s.writeHandlerError(w, r, sessionErr)
 		return model.Actor{}, false

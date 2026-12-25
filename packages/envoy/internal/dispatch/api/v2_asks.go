@@ -322,9 +322,9 @@ func askV2Pointers(rows []askV2) []*model.Ask {
 
 func (s *server) anchorAsksV2(ctx context.Context, rows []askV2) error {
 	for index := range rows {
-		position, err := s.anchorBlock(ctx, rows[index].Anchor)
-		if err != nil {
-			return err
+		position, ended := s.anchorBlock(ctx, rows[index].Anchor)
+		if ended {
+			return ctx.Err()
 		}
 		rows[index].AnchorPosition = position
 	}
@@ -453,22 +453,37 @@ func (written *writtenAskV2) writeUnchanged(w http.ResponseWriter, r *http.Reque
 	written.write(w, r, status)
 }
 
+const askHeldRead = `select exists (select 1 from asks where id = $1)`
+
 func (s *server) requireAskV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "ask", `select exists (select 1 from asks where id = $1)`, askNotFoundV2(id))
+	return s.requireHeldV2(w, r, id, "ask", askHeldRead, askNotFoundV2(id))
+}
+
+func (s *server) requireReadAskV2(w http.ResponseWriter, r *http.Request, id string) bool {
+	return s.requireCallerReads(w, r, askNotFoundV2(id), projectPathAsk)
 }
 
 func (s *server) requireIssueV2(w http.ResponseWriter, r *http.Request, key string) bool {
-	var held bool
-	if !hidesIssue(r.Context(), key) {
-		if err := s.deps.Store.Pool.QueryRow(r.Context(), `select exists (select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("read whether the issue exists: %w", err))
-			return false
-		}
+	held, err := issueHeld(r.Context(), s.deps.Store.Pool, key)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
 	}
 	if !held {
 		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
 	}
 	return held
+}
+
+func issueHeld(ctx context.Context, q queryer, key string) (bool, error) {
+	if hidesIssue(ctx, key) {
+		return false, nil
+	}
+	var held bool
+	if err := q.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
+		return false, fmt.Errorf("read whether the issue exists: %w", err)
+	}
+	return held, nil
 }
 
 func askListOrder(sort querySort) string {
@@ -554,7 +569,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		}
 		read.where(inboxsql.AskedOfPersonExpression + " = " + read.argument(person.ID))
 	default:
-		login, err := s.allowedLogin(r.Context(), waitingOn.Value)
+		login, err := allowedLogin(r.Context(), s.deps.Store.Pool, waitingOn.Value)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -689,16 +704,16 @@ func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if !s.requireAskV2(w, r, id) {
+	if !s.requireReadAskV2(w, r, id) {
 		return
 	}
 	input := v2Body[editAskV2Input](r)
 	written := s.newWrittenAskV2(r)
-	reword := input.Question != nil || input.Options != nil || input.Multiple != nil || input.Urgency != nil
-	switch {
-	case input.AskedOf != nil && reword:
-		writeError(w, r, apicode.InvalidAsk, "a PATCH of an ask rewords it or hands it on (asked_of), not both; send them as two requests")
+	if err := askEditShapeRefusal(input); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
+	}
+	switch {
 	case input.AskedOf != nil:
 		actor, ok := s.actingPerson(w, r)
 		if !ok {
@@ -715,12 +730,20 @@ func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
 	written.write(w, r, http.StatusOK)
 }
 
+func askEditShapeRefusal(input editAskV2Input) error {
+	reword := input.Question != nil || input.Options != nil || input.Multiple != nil || input.Urgency != nil
+	if input.AskedOf != nil && reword {
+		return errorf(apicode.InvalidAsk, "a PATCH of an ask rewords it or hands it on (asked_of), not both; send them as two requests")
+	}
+	return nil
+}
+
 func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	id := r.PathValue("id")
-	if !s.requireAskV2(w, r, id) {
+	if !s.requireReadAskV2(w, r, id) {
 		return
 	}
 	ask, err := s.loadAsk(r.Context(), s.deps.Store.Pool, id)
@@ -737,8 +760,8 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 		}
 		if ask.State == "answered" && ask.Answer != nil {
 			warnLoneCRActSession(r, actor, body.Actor)
-			// person's own answer is no 200 (refusePersonPodDecision).
-			if refusePersonPodDecision(w, r, "an answer") {
+			if err := personPodDecisionRefusal(personPodRequest(r), "an answer"); err != nil {
+				s.writeHandlerError(w, r, err)
 				return
 			}
 			if err := approveOnlyAnswerRefusal(approveOnlyRequest(r), ask.Kind); err != nil {
@@ -749,13 +772,7 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			sent, current := body, body
-			if sent.Text != nil {
-				lined := pmdoc.LineFeeds(*sent.Text)
-				sent.Text = &lined
-			}
-			current.Selected, current.Text = ask.Answer.Selected, ask.Answer.Text
-			if putChangesNothing(sent, current, setBy(model.CanonicalLogin(ask.Answer.User)), actor.ID) {
+			if answerChangesNothing(ask, body, actor) {
 				written.writeUnchanged(w, r, http.StatusOK, id)
 				return
 			}
@@ -771,13 +788,9 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 		if actor, ok = s.askCloser(w, r, actor, body.Actor, func() (model.Actor, error) { return ask.Author, nil }); !ok {
 			return
 		}
-		if resolution := ask.Resolution; ask.State == "resolved" && resolution != nil && resolution.Kind == body.State {
-			sent, current := body, body
-			sent.Reason, current.Reason = strings.TrimSpace(pmdoc.LineFeeds(sent.Reason)), pmdoc.LineFeeds(resolution.Reason)
-			if putChangesNothing(sent, current, setBy(actorIdentity(resolution.Actor)), actorIdentity(actor)) {
-				written.writeUnchanged(w, r, http.StatusOK, id)
-				return
-			}
+		if resolveChangesNothing(ask, body, actor) {
+			written.writeUnchanged(w, r, http.StatusOK, id)
+			return
 		}
 		if _, ok := s.recordResolution(w, r, actor, body.State, body.Reason, written.readBack); !ok {
 			return
@@ -789,18 +802,11 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 		}
 		if resolution := ask.Resolution; ask.State == "resolved" && resolution != nil && resolution.Kind == model.AskResolutionDeclined {
 			warnLoneCRActSession(r, actor, body.Actor)
-			// repeat of the person's own decline is no 200 (refusePersonPodDecision).
-			if refusePersonPodDecision(w, r, "a decline") {
+			if err := personPodDecisionRefusal(personPodRequest(r), "a decline"); err != nil {
+				s.writeHandlerError(w, r, err)
 				return
 			}
-			note := ""
-			if body.Reason != nil {
-				note = strings.TrimSpace(pmdoc.LineFeeds(*body.Reason))
-			}
-			stored := pmdoc.LineFeeds(resolution.Reason)
-			sent, current := body, body
-			sent.Reason, current.Reason = &note, &stored
-			if putChangesNothing(sent, current, setBy(actorIdentity(resolution.Actor)), actorIdentity(actor)) {
+			if declineChangesNothing(ask, body, actor) {
 				written.writeUnchanged(w, r, http.StatusOK, id)
 				return
 			}
@@ -813,6 +819,41 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	written.write(w, r, http.StatusOK)
+}
+
+func answerChangesNothing(ask model.Ask, body answerAskStateInput, actor model.Actor) bool {
+	sent, current := body, body
+	if sent.Text != nil {
+		lined := pmdoc.LineFeeds(*sent.Text)
+		sent.Text = &lined
+	}
+	current.Selected, current.Text = ask.Answer.Selected, ask.Answer.Text
+	return putChangesNothing(sent, current, setBy(model.CanonicalLogin(ask.Answer.User)), actor.ID)
+}
+
+func resolveChangesNothing(ask model.Ask, body resolveAskStateInput, actor model.Actor) bool {
+	resolution := ask.Resolution
+	if ask.State != "resolved" || resolution == nil || resolution.Kind != body.State {
+		return false
+	}
+	sent, current := body, body
+	sent.Reason, current.Reason = strings.TrimSpace(pmdoc.LineFeeds(sent.Reason)), pmdoc.LineFeeds(resolution.Reason)
+	return putChangesNothing(sent, current, setBy(actorIdentity(resolution.Actor)), actorIdentity(actor))
+}
+
+func declineChangesNothing(ask model.Ask, body declineAskStateInput, actor model.Actor) bool {
+	resolution := ask.Resolution
+	if ask.State != "resolved" || resolution == nil || resolution.Kind != model.AskResolutionDeclined {
+		return false
+	}
+	note := ""
+	if body.Reason != nil {
+		note = strings.TrimSpace(pmdoc.LineFeeds(*body.Reason))
+	}
+	stored := pmdoc.LineFeeds(resolution.Reason)
+	sent, current := body, body
+	sent.Reason, current.Reason = &note, &stored
+	return putChangesNothing(sent, current, setBy(actorIdentity(resolution.Actor)), actorIdentity(actor))
 }
 
 func actorIdentity(actor model.Actor) string {
@@ -834,7 +875,7 @@ func (s *server) changeAskFollowerV2(
 	if !s.requireAskV2(w, r, askID) {
 		return false
 	}
-	sessionID, ok := followerPathSession(w, r, follow)
+	sessionID, ok := s.followerPathSession(w, r, follow)
 	if !ok {
 		return false
 	}
@@ -844,11 +885,12 @@ func (s *server) changeAskFollowerV2(
 			return false
 		}
 	}
-	var back func(ctx context.Context, q queryer) error
-	if readBack != nil {
-		back = func(ctx context.Context, q queryer) error { return readBack(ctx, q, askID, sessionID) }
+	if readBack == nil {
+		return s.writeAskFollower(w, r, actor, askID, sessionID, follow, nil)
 	}
-	return s.writeAskFollower(w, r, actor, askID, sessionID, follow, back)
+	return s.writeAskFollower(w, r, actor, askID, sessionID, follow, func(ctx context.Context, q queryer) error {
+		return readBack(ctx, q, askID, sessionID)
+	})
 }
 
 func (s *server) followAskV2(w http.ResponseWriter, r *http.Request) {

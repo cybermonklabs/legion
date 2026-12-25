@@ -69,7 +69,100 @@ func (r *Result) In(node ast.Node) []Statement {
 var whitespace = regexp.MustCompile(`\s+`)
 
 func Collapse(text string) string {
-	return whitespace.ReplaceAllString(strings.ToLower(text), " ")
+	return whitespace.ReplaceAllString(caseKept(text), " ")
+}
+
+func caseKept(text string) string {
+	var out strings.Builder
+	lowered := 0
+	keep := func(from, to int) {
+		out.WriteString(strings.ToLower(text[lowered:from]))
+		out.WriteString(text[from:to])
+		lowered = to
+	}
+	for at := 0; at < len(text); {
+		switch rest := text[at:]; {
+		case strings.HasPrefix(rest, "--"):
+			end := strings.IndexByte(rest, '\n')
+			if end < 0 {
+				end = len(rest)
+			}
+			at += end
+		case strings.HasPrefix(rest, "/*"):
+			at += blockCommentLength(rest)
+		case rest[0] == '\'':
+			escaped := at > 0 && (text[at-1] == 'e' || text[at-1] == 'E') && (at == 1 || !identifierByte(text[at-2]))
+			at += literalLength(rest, '\'', escaped)
+		case rest[0] == '"':
+			end := at + literalLength(rest, '"', false)
+			keep(at, end)
+			at = end
+		case rest[0] == '$' && (at == 0 || !identifierByte(text[at-1])) && dollarTag(rest) != "":
+			tag := dollarTag(rest)
+			keep(at, at+len(tag))
+			at += len(tag)
+			if closing := strings.Index(text[at:], tag); closing >= 0 {
+				at += closing
+				keep(at, at+len(tag))
+				at += len(tag)
+			} else {
+				at = len(text)
+			}
+		default:
+			at++
+		}
+	}
+	out.WriteString(strings.ToLower(text[lowered:]))
+	return out.String()
+}
+
+func blockCommentLength(text string) int {
+	depth := 0
+	for at := 0; at+1 < len(text); at++ {
+		switch text[at : at+2] {
+		case "/*":
+			depth++
+			at++
+		case "*/":
+			depth--
+			at++
+			if depth == 0 {
+				return at + 1
+			}
+		}
+	}
+	return len(text)
+}
+
+func literalLength(text string, quote byte, escaped bool) int {
+	for at := 1; at < len(text); at++ {
+		switch {
+		case escaped && text[at] == '\\':
+			at++
+		case text[at] == quote && at+1 < len(text) && text[at+1] == quote:
+			at++
+		case text[at] == quote:
+			return at + 1
+		}
+	}
+	return len(text)
+}
+
+func dollarTag(text string) string {
+	for at := 1; at < len(text); at++ {
+		switch b := text[at]; {
+		case b == '$':
+			return text[:at+1]
+		case b == '_' || b >= 0x80 || 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' || at > 1 && '0' <= b && b <= '9':
+		default:
+			return ""
+		}
+	}
+	return ""
+}
+
+func identifierByte(b byte) bool {
+	return b == '_' || b == '$' || b >= 0x80 || 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' || '0' <= b && b <= '9'
 }
 
 func TablePattern(table string) string {

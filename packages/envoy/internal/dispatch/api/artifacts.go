@@ -46,7 +46,7 @@ import (
 
 const (
 	maxArtifactBlobSize      = files.MaxObjectSize
-	maxDocumentMarkdownBytes = pmdoc.MaxDocumentBytes // A Markdown document, and what a write may grow one to (docs' refuseGrowth); maxJSONRequestBytes bounds an issue's spec and every edit the same way (LEGION-465).
+	maxDocumentMarkdownBytes = pmdoc.MaxDocumentBytes
 	maxNewArtifactKeyBytes   = 2692
 )
 
@@ -193,17 +193,25 @@ func (body jsonAgentArtifactUpload) upload() jsonArtifactUpload {
 	}
 }
 
+func uploadBodyOf(arm any) jsonArtifactUpload {
+	switch body := arm.(type) {
+	case jsonAgentArtifactUpload:
+		return body.upload()
+	case jsonArtifactUpload:
+		return body
+	}
+	panic("an upload's body was decoded as a type no upload route declares")
+}
+
 func (s *server) uploadArtifact(w http.ResponseWriter, r *http.Request) {
 	issueKey := r.PathValue("key")
 	s.uploadArtifactFor(w, r, artifactTarget{IssueKey: &issueKey})
 }
 
-// issueUploadRoute is the upload to an issue, which refuseUploadToAClosedIssue guards.
 const issueUploadRoute = http.MethodPost + " /api/v1/issues/{key}/artifacts"
 
-// refuseUploadToAClosedIssue answers an upload to an issue that is closed, or missing, with the
-// answers. A request whose run withinGoingRun refused and left to its key (goingRunRefused) goes on
-func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.HandlerFunc {
+func (s *server) refuseUploadToAClosedIssue(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, refused := r.Context().Value(goingRunRefusedKey{}).(goingRunRefused); refused {
 			handler(w, r)
@@ -220,13 +228,9 @@ func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.Handl
 			return
 		}
 		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
-		reads, err := s.callerReadsIssue(r.Context(), actor, r.PathValue("key"))
-		refusal := err
-		switch {
-		case err == nil && !reads:
+		readable, refusal := s.closedOwnerRefusal(r.Context(), s.deps.Store.Pool, func(ctx context.Context) (model.Viewer, error) { return s.viewerAt(ctx, actor) }, &mounted, r)
+		if refusal == nil && !readable {
 			refusal = pgx.ErrNoRows
-		case err == nil:
-			refusal = s.refuseOwnerBeforeResolving(r.Context(), issueOwner(r.PathValue("key")), refusedWhenClosed)
 		}
 		if refusal == nil {
 			handler(w, r)
@@ -248,6 +252,34 @@ func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.Handl
 		}
 		s.writeHandlerError(w, r, refusal)
 	}
+}
+
+func (s *server) closedOwnerRefusal(ctx context.Context, q queryer, viewer func(context.Context) (model.Viewer, error), route *apiRoute, path pathValues) (readable bool, err error) {
+	if !route.RefusesClosedOwner {
+		return true, nil
+	}
+	key := path.PathValue("key")
+	project, _, err := issueProject(asof.WithoutCut(ctx), q, key)
+	if err != nil {
+		return false, err
+	}
+	if project != "" {
+		reads, err := viewer(ctx)
+		if err != nil {
+			return false, err
+		}
+		if !viewerReads(reads, project) {
+			return false, nil
+		}
+	}
+	_, open, err := ownerStatus(ctx, issueOwner(key), pooledOwnerRead(q), refusesDeleted)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return true, refuseClosed(open, refusedWhenClosed)
 }
 
 type artifactUploadResponse struct {
@@ -347,44 +379,46 @@ func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artif
 		return
 	}
 	input.summary = pmdoc.LineFeeds(input.summary)
-	if input.name == "" {
-		writeError(w, r, apicode.InvalidArtifact, "artifact name is required")
+	kind, storedType, err := uploadKind(input, target)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
+	input.contentType = storedType
+	s.storeArtifact(w, r, input, actor, kind, target, answer)
+}
+
+func uploadKind(input artifactUploadInput, target artifactTarget) (kind, storedType string, err error) {
+	if input.name == "" {
+		return "", "", errorf(apicode.InvalidArtifact, "artifact name is required")
+	}
 	if len(input.content) > maxArtifactBlobSize {
-		s.writeHandlerError(w, r, errUploadTooLarge)
-		return
+		return "", "", errUploadTooLarge
 	}
 	mediaType, _, err := mime.ParseMediaType(input.contentType)
 	if err != nil {
-		writeError(w, r, apicode.InvalidArtifact, "invalid artifact content type")
-		return
+		return "", "", errorf(apicode.InvalidArtifact, "invalid artifact content type")
 	}
-	kind, storedType := artifactKind(mediaType, input.contentType, input.content)
+	kind, storedType = artifactKind(mediaType, input.contentType, input.content)
 	if kind == "doc" && target.Session != "" {
-		writeError(w, r, apicode.ArtifactInput, agentOwnsFilesOnly)
-		return
+		return "", "", errorf(apicode.ArtifactInput, "%s", agentOwnsFilesOnly)
 	}
 	if kind == "doc" {
 		if refusal := documentTextRefusal(input.content, input.file); refusal != nil {
-			s.writeHandlerError(w, r, refusal)
-			return
+			return "", "", refusal
 		}
 	}
 	if kind != "doc" {
 		if refusal := unstorableText("file Content-Type", input.contentType); refusal != nil {
-			s.writeHandlerError(w, r, refusal)
-			return
+			return "", "", refusal
 		}
 	}
 	if input.precondition != nil {
 		if refusal := docs.ValidateUploadPrecondition(*input.precondition); refusal != nil {
-			s.writeHandlerError(w, r, refusal)
-			return
+			return "", "", refusal
 		}
 	}
-	input.contentType = storedType
-	s.storeArtifact(w, r, input, actor, kind, target, answer)
+	return kind, storedType, nil
 }
 
 func (s *server) jsonArtifactUpload(w http.ResponseWriter, r *http.Request) (artifactUploadInput, bool) {
@@ -552,15 +586,10 @@ func uploadAdvice(what string) string {
 		"precondition, `{\"document\":\"sha256:…\"}`"
 }
 
-func (s *server) writeUploadDocumentError(w http.ResponseWriter, r *http.Request, tx pgx.Tx, err error, name, artifactID string) {
+func (s *server) writeUploadDocumentError(w http.ResponseWriter, r *http.Request, err error, name string, settled int) {
 	var stale *docs.ErrPreconditionFailed
 	if errors.As(err, &stale) {
-		version, readErr := settledVersionNumber(r.Context(), tx, artifactID)
-		if readErr != nil {
-			s.writeHandlerError(w, r, readErr)
-			return
-		}
-		body, status := uploadPreconditionBody(r, stale, version)
+		body, status := uploadPreconditionBody(r, stale, settled)
 		WriteJSON(w, status, body)
 		return
 	}
@@ -569,6 +598,14 @@ func (s *server) writeUploadDocumentError(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.writeHandlerError(w, r, err)
+}
+
+func staleUploadVersion(ctx context.Context, q queryer, err error, artifactID string) (int, error) {
+	var stale *docs.ErrPreconditionFailed
+	if !errors.As(err, &stale) {
+		return 0, nil
+	}
+	return settledVersionNumber(ctx, q, artifactID)
 }
 
 func uploadPreconditionBody(r *http.Request, stale *docs.ErrPreconditionFailed, version int) (editPreconditionError, int) {
@@ -591,22 +628,25 @@ func fileUploadPreconditionBody(r *http.Request, kind, name, named string, stand
 	return body, status
 }
 
-// refuseFileBase answers an upload of a file or an image of the given kind that names base, the
-// by storeArtifact and, before its object, by refuseUploadBeforeItsObject, so a first upload
-func (s *server) refuseFileBase(w http.ResponseWriter, r *http.Request, kind, name string, base *model.EditPrecondition, standing model.Version) bool {
-	if base == nil {
-		return false
+func fileBaseRefusal(kind, name string, base *model.EditPrecondition, standing model.Version) error {
+	switch {
+	case base == nil:
+		return nil
+	case standing.Token == nil:
+		return uploadNoTokenRefusal(name)
+	case base.Document == *standing.Token:
+		return nil
 	}
-	if standing.Token == nil {
-		s.writeUploadNoTokenError(w, r, name)
-		return true
-	}
-	if base.Document == *standing.Token {
-		return false
-	}
-	body, status := fileUploadPreconditionBody(r, kind, name, base.Document, standing)
-	WriteJSON(w, status, body)
-	return true
+	return &fileBaseMismatch{kind: kind, name: name, named: base.Document, standing: standing}
+}
+
+type fileBaseMismatch struct {
+	kind, name, named string
+	standing          model.Version
+}
+
+func (mismatch *fileBaseMismatch) Error() string {
+	return fmt.Sprintf("%q stands at version %d, whose token is not the one this upload names", mismatch.name, mismatch.standing.Number)
 }
 
 func uploadNoTokenRefusal(name string) error {
@@ -722,7 +762,7 @@ func (s *server) storeArtifact(
 	}
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer ledger.Discard()
+	defer discardLedger(ledger)
 	if personScoped {
 		documentCtx = docs.WithPersonScope(documentCtx)
 	}
@@ -757,79 +797,39 @@ func (s *server) storeArtifact(
 			return
 		}
 	}
-	var artifact model.Artifact
-	var created, converted bool
+	destination, err := s.uploadDestinationOf(r.Context(), tx, target, input.name, kind)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if input.blank {
+		if refusal := blankUploadRefusal(destination, input.name, kind); refusal != nil {
+			s.writeHandlerError(w, r, refusal)
+			return
+		}
+	}
+	artifact, created, converted := destination.artifact, destination.created, destination.converted
 	var documentNode graphstore.Uncaused
-	artifact, err = s.findArtifactByNameOrSlug(r.Context(), tx, target, input.name)
-	if errors.Is(err, pgx.ErrNoRows) {
-		created = true
-		if refusal := newArtifactNameRefusal(input.name); refusal != nil {
-			s.writeHandlerError(w, r, refusal)
-			return
-		}
-		if refusal := decisionsAreNodes(target, input.name); refusal != nil {
-			s.writeHandlerError(w, r, refusal)
-			return
-		}
-		slug, err := s.nextArtifactSlug(r.Context(), tx, target, input.name)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if refusal := fileUnderRoleNameRefusal(target, kind, input.name, nil, slug); refusal != nil {
-			s.writeHandlerError(w, r, refusal)
-			return
-		}
-		if refusal := newArtifactKeyRefusal(target, slug); refusal != nil {
-			s.writeHandlerError(w, r, refusal)
-			return
-		}
-		role := documentRole(target, kind, slug)
-		if input.blank && role != nil {
-			s.writeHandlerError(w, r, createRoleNameRefusal(input.name, slug, *role))
-			return
-		}
+	switch {
+	case created:
 		artifact, documentNode, err = docs.QueueNewArtifact(r.Context(), ledger, docs.NewArtifact{
 			IssueKey: target.IssueKey, Project: project, Session: session, RefPrefix: target.refPrefix(),
-			Slug: slug, Name: input.name, Kind: kind, Role: role, CreatedBy: actor,
+			Slug: destination.slug, Name: input.name, Kind: kind, Role: destination.role, CreatedBy: actor,
 		})
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-	} else if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	} else if refusal := artifactDeletedError(artifact); refusal != nil {
-		s.writeHandlerError(w, r, refusal)
-		return
-	} else if refusal := fileUnderRoleNameRefusal(target, kind, input.name, &artifact, ""); refusal != nil {
-		s.writeHandlerError(w, r, refusal)
-		return
-	} else if artifact.Retired {
-		s.writeHandlerError(w, r, readRetiredDocumentRefusal(r.Context(), tx, artifact, input.name))
-		return
-	} else if artifact.Kind != kind {
-		role := documentRole(target, kind, artifact.Slug)
-		if role == nil || input.blank {
-			s.writeHandlerError(w, r, artifactKindMismatch(input.name, artifact, kind))
-			return
-		}
-		if err := queueExec(ledger, `update artifacts set kind = 'doc', role = $2 where id = $1 and kind <> 'doc'`, artifact.ID, *role); err != nil {
+	case converted:
+		if err := queueExec(ledger, `update artifacts set kind = 'doc', role = $2 where id = $1 and kind <> 'doc'`, artifact.ID, *destination.role); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		// A file that becomes a document has no file text: search reads its Markdown from here
-		// (file_text holds a row for each artifact of kind file alone).
 		if err := queueExec(ledger, `delete from file_text where artifact_id = $1`, artifact.ID); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		artifact.Kind, artifact.Role = kind, *role
-		converted = true
-	} else if input.blank {
-		s.writeHandlerError(w, r, blankWriteToADocumentThatExists(input.name, artifact))
-		return
+		artifact.Kind, artifact.Role = kind, *destination.role
 	}
 	if !created && artifact.Role == "" {
 		if role := documentRole(target, artifact.Kind, artifact.Slug); role != nil {
@@ -863,26 +863,26 @@ func (s *server) storeArtifact(
 	var documentChanges model.ReferenceChanges
 	var indexedBlocks graphstore.Uncaused
 	var repaired bool
-	// held to it before its object is written too (refuseUploadBeforeItsObject).
-	if (created || converted) && input.precondition != nil {
-		s.writeUploadNoTokenError(w, r, input.name)
+	if err := firstUploadTokenRefusal(destination, input.name, input.precondition); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if kind == "doc" {
 		written, err := docs.WriteDocumentText(documentCtx, s.deps.Docs, artifact.ID, string(input.content), actor, documentSummary, created || converted, documentPrecondition(input.precondition, input.deleteCount))
 		if err != nil {
-			s.writeUploadDocumentError(w, r, tx, err, input.name, artifact.ID)
+			settled, readErr := staleUploadVersion(r.Context(), tx, err, artifact.ID)
+			if readErr != nil {
+				s.writeHandlerError(w, r, readErr)
+				return
+			}
+			s.writeUploadDocumentError(w, r, err, input.name, settled)
 			return
 		}
 		documentMarkdown, version, documentReadBack, documentChanges, indexedBlocks = written.Markdown, written.Version, written.ReadBack, written.Changes, written.Blocks
 		repaired = written.Repaired
 	} else {
-		// since one naming a token was refused above, so refuseFileBase passes it.
-		var standing model.Version
-		if count := len(artifact.Versions); count > 0 {
-			standing = artifact.Versions[count-1]
-		}
-		if s.refuseFileBase(w, r, kind, input.name, input.precondition, standing) {
+		if err := fileBaseRefusal(kind, input.name, input.precondition, destination.standing()); err != nil {
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		version, err = s.queueFileVersion(r.Context(), tx, ledger, artifact.ID, input, sha, documentSummary, actor)
@@ -890,12 +890,6 @@ func (s *server) storeArtifact(
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		// A file's text is written here, from the bytes the upload holds, after the insert whose
-		// trigger owes it (migration 20261224024627) and in the same transaction, so a reader of
-		// file_text never waits on the extractor (store.ExtractFileTexts) for this build's uploads;
-		// the extractor reads the versions the release before this one inserts. An image has none,
-		// and so has a file an agent's conversation owns, whose version the trigger owes nothing:
-		// search reads the files of issues and projects alone.
 		if kind == "file" && target.Session == "" {
 			state, text := store.FileTextColumns(input.content)
 			if err := queueExec(ledger, store.WriteFileText, artifact.ID, version.Number, state, text); err != nil {
@@ -1005,7 +999,7 @@ func (s *server) storeArtifact(
 		}
 	}
 	if kind == "doc" {
-		s.deps.Docs.ScheduleSettlement(artifact.ID)
+		s.scheduleSettlement(artifact.ID)
 	}
 	s.publish(r.Context(), appendedEvents(published...)...)
 	var blocks *documentBlocks
@@ -1026,6 +1020,83 @@ func (s *server) storeArtifact(
 	} else {
 		WriteJSON(w, http.StatusCreated, responsePayload)
 	}
+}
+
+type uploadDestination struct {
+	artifact  model.Artifact
+	created   bool
+	converted bool
+	slug      string
+	role      *string
+}
+
+func (destination uploadDestination) standing() model.Version {
+	if count := len(destination.artifact.Versions); count > 0 {
+		return destination.artifact.Versions[count-1]
+	}
+	return model.Version{}
+}
+
+func (s *server) uploadDestinationOf(ctx context.Context, q queryer, target artifactTarget, name, kind string) (uploadDestination, error) {
+	artifact, err := s.findArtifactByNameOrSlug(ctx, q, target, name)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		if refusal := newArtifactNameRefusal(name); refusal != nil {
+			return uploadDestination{}, refusal
+		}
+		if refusal := decisionsAreNodes(target, name); refusal != nil {
+			return uploadDestination{}, refusal
+		}
+		slug, err := s.nextArtifactSlug(ctx, q, target, name)
+		if err != nil {
+			return uploadDestination{}, err
+		}
+		if refusal := fileUnderRoleNameRefusal(target, kind, name, nil, slug); refusal != nil {
+			return uploadDestination{}, refusal
+		}
+		if refusal := newArtifactKeyRefusal(target, slug); refusal != nil {
+			return uploadDestination{}, refusal
+		}
+		return uploadDestination{created: true, slug: slug, role: documentRole(target, kind, slug)}, nil
+	case err != nil:
+		return uploadDestination{}, err
+	}
+	if refusal := artifactDeletedError(artifact); refusal != nil {
+		return uploadDestination{}, refusal
+	}
+	if refusal := fileUnderRoleNameRefusal(target, kind, name, &artifact, ""); refusal != nil {
+		return uploadDestination{}, refusal
+	}
+	if artifact.Retired {
+		return uploadDestination{}, readRetiredDocumentRefusal(ctx, q, artifact, name)
+	}
+	if artifact.Kind == kind {
+		return uploadDestination{artifact: artifact}, nil
+	}
+	role := documentRole(target, kind, artifact.Slug)
+	if role == nil {
+		return uploadDestination{}, artifactKindMismatch(name, artifact, kind)
+	}
+	return uploadDestination{artifact: artifact, converted: true, role: role}, nil
+}
+
+func blankUploadRefusal(destination uploadDestination, name, kind string) error {
+	switch {
+	case destination.created && destination.role != nil:
+		return createRoleNameRefusal(name, destination.slug, *destination.role)
+	case destination.created:
+		return nil
+	case destination.converted:
+		return artifactKindMismatch(name, destination.artifact, kind)
+	}
+	return blankWriteToADocumentThatExists(name, destination.artifact)
+}
+
+func firstUploadTokenRefusal(destination uploadDestination, name string, precondition *model.EditPrecondition) error {
+	if (destination.created || destination.converted) && precondition != nil {
+		return uploadNoTokenRefusal(name)
+	}
+	return nil
 }
 
 func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
@@ -1170,13 +1241,13 @@ func (s *server) documentText(ctx context.Context, artifactID string, withBlocks
 			return artifactText{}, err
 		}
 	} else {
-		read := s.deps.Docs.TextWithAsks
-		// kept for one release: stored-ask-state
-		if kept {
-			read = s.deps.Docs.KeptText
-		}
 		var err error
-		if text, err = read(ctx, artifactID, withBlocks); err != nil {
+		if kept {
+			text, err = s.deps.Docs.KeptText(ctx, artifactID, withBlocks)
+		} else {
+			text, err = s.deps.Docs.TextWithAsks(ctx, artifactID, withBlocks)
+		}
+		if err != nil {
 			return artifactText{}, err
 		}
 		if withBlocks {
@@ -1186,7 +1257,6 @@ func (s *server) documentText(ctx context.Context, artifactID string, withBlocks
 			blocks = textBlocks(text.Blocks)
 		}
 	}
-	// kept for one release: stored-ask-state
 	version, unsettled, err := versionOfText(ctx, s.deps.Store.Pool, artifactID, text.Kept)
 	if err != nil {
 		return artifactText{}, err
@@ -1220,12 +1290,13 @@ func (s *server) documentTexts(ctx context.Context, artifactIDs []string, withBl
 		}
 		return texts, nil
 	}
-	read := s.deps.Docs.TextsWithAsks
-	// kept for one release: stored-ask-state
+	var asked []docs.AskedText
+	var askErr error
 	if kept {
-		read = s.deps.Docs.KeptTexts
+		asked, askErr = s.deps.Docs.KeptTexts(ctx, artifactIDs, withBlocks)
+	} else {
+		asked, askErr = s.deps.Docs.TextsWithAsks(ctx, artifactIDs, withBlocks)
 	}
-	asked, askErr := read(ctx, artifactIDs, withBlocks)
 	texts, err := s.describedTexts(ctx, artifactIDs[:len(asked)], asked, withBlocks)
 	if err != nil {
 		return nil, err
@@ -1257,7 +1328,6 @@ func (s *server) describedTexts(ctx context.Context, artifactIDs []string, texts
 			})
 			refs.QueueBlockEmbeddingStates(batch, refs.DocumentWindowKind, artifactID, &reads[index].embedding)
 		}
-		// kept for one release: stored-ask-state
 		batch.Queue(versionOfTextStatement, artifactID, texts[index].Kept).QueryRow(func(row pgx.Row) error {
 			var err error
 			reads[index].version, reads[index].unsettled, err = scanVersionOfText(row)
@@ -1672,7 +1742,7 @@ func (s *server) nameVersion(w http.ResponseWriter, r *http.Request, input creat
 		return
 	}
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer ledger.Discard()
+	defer discardLedger(ledger)
 	named, err := s.deps.Docs.NamedVersion(documentCtx, artifact.ID, summary, actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1804,12 +1874,8 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		return
 	}
 	successorValue(r, "id", artifact.ID)
-	if artifact.Kind != "doc" {
-		writeError(w, r, apicode.NotDocument, "artifact is not a document")
-		return
-	}
-	if artifact.Retired {
-		s.writeHandlerError(w, r, readRetiredDocumentRefusal(r.Context(), s.deps.Store.Pool, artifact, artifact.Name))
+	if err := editedDocumentRefusal(r.Context(), s.deps.Store.Pool, artifact); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.pauseContentWrite(r.Context(), artifact.ID)
@@ -1844,12 +1910,12 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		return
 	}
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer ledger.Discard()
+	defer discardLedger(ledger)
 	if personScoped {
 		documentCtx = docs.WithPersonScope(documentCtx)
 	}
-	if input.Precondition != nil && input.Precondition.Document == "" && len(input.Precondition.Blocks) == 0 {
-		s.writeHandlerError(w, r, &docs.ErrInvalidPrecondition{Reason: "provide exactly one of document or blocks"})
+	if err := tokenlessPreconditionRefusal(input.Precondition); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	edit, err := s.deps.Docs.ApplyOps(documentCtx, artifact.ID, input.Ops, actor, documentPrecondition(input.Precondition, input.DeleteCount))
@@ -1921,7 +1987,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		version = &written.Version
 	}
 	if edit.Applied > 0 {
-		s.deps.Docs.ScheduleSettlement(artifact.ID)
+		s.scheduleSettlement(artifact.ID)
 	}
 	s.publish(r.Context(), appendedEvents(published...)...)
 	unchanged := edit.Unchanged
@@ -1953,6 +2019,13 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	advice.SupersededApproval = superseded
 	advice.MovedApprovalRequest = moved
 	WriteJSON(w, http.StatusOK, withAdvice(responsePayload, advice))
+}
+
+func tokenlessPreconditionRefusal(precondition *model.EditPrecondition) error {
+	if precondition != nil && precondition.Document == "" && len(precondition.Blocks) == 0 {
+		return &docs.ErrInvalidPrecondition{Reason: "provide exactly one of document or blocks"}
+	}
+	return nil
 }
 
 func artifactIssueKey(artifact model.Artifact) string {
@@ -2074,8 +2147,6 @@ func queueArtifactDetails(ctx context.Context, b *pgx.Batch, artifacts []*model.
 	}
 }
 
-// The version count is kept separately from the bounded set of version rows.
-// Probe the primary key for the latest and most recently reviewed versions.
 var latestArtifactVersionsStatement = `
 	select ` + versionColumns + `, artifacts.id::text, ` + model.KeptVersionCount + `
 	from artifacts
@@ -2225,7 +2296,6 @@ func parseArtifactID(id string) (string, error) {
 	return parsed.String(), nil
 }
 
-// of a document hidden from its request's caller (withinSeenDocument).
 func artifactNotFound() error {
 	return errorf(apicode.ArtifactNotFound, "artifact not found")
 }
@@ -2259,13 +2329,31 @@ func (s *server) artifactForRequest(
 	if r.PathValue("session_id") != "" {
 		return s.loadAgentArtifact(ctx, q, r, bySlug)
 	}
-	key := r.PathValue("key")
-	if key == "" {
-		return byID(ctx, q, r.PathValue("id"))
-	}
 	var owner documentOwnerKind
 	if route, mounted := mountedRoute(r.Context()); mounted {
 		owner = route.DocumentOwner
+	}
+	return s.documentOfPath(ctx, q, r, owner, r.Pattern, bySlug, byID, onMatch)
+}
+
+func (s *server) loadDocumentOfPath(ctx context.Context, q queryer, path pathValues, owner documentOwnerKind, pattern string) (model.Artifact, error) {
+	return s.documentOfPath(ctx, q, path, owner, pattern, s.loadArtifactAtSlug, s.loadArtifact,
+		func(matched model.Artifact) (model.Artifact, error) { return s.loadArtifact(ctx, q, matched.ID) })
+}
+
+func (s *server) documentOfPath(
+	ctx context.Context,
+	q queryer,
+	path pathValues,
+	owner documentOwnerKind,
+	pattern string,
+	bySlug artifactSlugLookup,
+	byID artifactLookup,
+	onMatch func(matched model.Artifact) (model.Artifact, error),
+) (model.Artifact, error) {
+	key := path.PathValue("key")
+	if key == "" {
+		return byID(ctx, q, path.PathValue("id"))
 	}
 	var target artifactTarget
 	switch owner {
@@ -2274,12 +2362,14 @@ func (s *server) artifactForRequest(
 	case documentOwnerProject:
 		target = artifactTarget{Project: key}
 	default:
-		return model.Artifact{}, fmt.Errorf("%s reads a document by its path's {key} and the row names no owner of its documents (routeRow.DocumentOwner)", r.Pattern)
+		return model.Artifact{}, fmt.Errorf("%s reads a document by its path's {key} and the row names no owner of its documents (routeRow.DocumentOwner)", pattern)
 	}
-	return resolveDocumentReferenceMatch(ctx, s, q, target, r.PathValue("slug"),
-		func(slug string) (model.Artifact, error) { return bySlug(ctx, q, target, slug) },
-		onMatch,
-	)
+	slug := path.PathValue("slug")
+	found, err := bySlug(ctx, q, target, slug)
+	if err == nil || !isArtifactNotFound(err) {
+		return found, err
+	}
+	return resolveDocumentReferenceMatch(ctx, s, q, target, slug, onMatch)
 }
 
 const documentHintLimit = 8
@@ -2293,7 +2383,11 @@ func resolveDocumentReference[T any](
 	bySlug func(slug string) (T, error),
 	byID func(id string) (T, error),
 ) (T, error) {
-	return resolveDocumentReferenceMatch(ctx, s, q, target, reference, bySlug, func(matched model.Artifact) (T, error) {
+	found, err := bySlug(reference)
+	if err == nil || !isArtifactNotFound(err) {
+		return found, err
+	}
+	return resolveDocumentReferenceMatch(ctx, s, q, target, reference, func(matched model.Artifact) (T, error) {
 		return byID(matched.ID)
 	})
 }
@@ -2304,13 +2398,8 @@ func resolveDocumentReferenceMatch[T any](
 	q queryer,
 	target artifactTarget,
 	reference string,
-	bySlug func(slug string) (T, error),
 	onMatch func(matched model.Artifact) (T, error),
 ) (T, error) {
-	found, err := bySlug(reference)
-	if err == nil || !isArtifactNotFound(err) {
-		return found, err
-	}
 	var none T
 	documents, listErr := s.loadDocumentReferences(ctx, q, target)
 	if listErr != nil {
@@ -2554,7 +2643,6 @@ func scanArtifactOrNotFound(row pgx.Row, extra ...any) (model.Artifact, error) {
 	return artifact, nil
 }
 
-// answers (withinSeenDocument).
 func loadArtifactRowByID(ctx context.Context, q queryer, id string) (model.Artifact, error) {
 	return loadArtifactRowByIDWith(ctx, q, id, "")
 }
@@ -2798,7 +2886,16 @@ func readRetiredDocumentRefusal(ctx context.Context, q queryer, artifact model.A
 	})
 }
 
-// refuseRetiredUnderOwnerLock is retiredDocumentRefusal's answer for artifact, named name by a
+func editedDocumentRefusal(ctx context.Context, q queryer, artifact model.Artifact) error {
+	if artifact.Kind != "doc" {
+		return errorf(apicode.NotDocument, "artifact is not a document")
+	}
+	if artifact.Retired {
+		return readRetiredDocumentRefusal(ctx, q, artifact, artifact.Name)
+	}
+	return nil
+}
+
 func refuseRetiredUnderOwnerLock(ctx context.Context, tx pgx.Tx, artifact model.Artifact, name string) error {
 	var retired bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from artifact_retirements r where r.artifact_id = $1)`, artifact.ID).Scan(&retired); err != nil {
@@ -2840,7 +2937,6 @@ func createRoleNameRefusal(name, slug, role string) error {
 		name, slug, role)
 }
 
-// The places that refuse an upload ask it before they compare kinds (refuseUploadBeforeItsObject,
 func fileUnderRoleNameRefusal(target artifactTarget, kind, name string, found *model.Artifact, minted string) error {
 	if target.IssueKey == nil || kind == "doc" {
 		return nil
@@ -2906,11 +3002,7 @@ func (s *server) openArtifactWrite(w http.ResponseWriter, r *http.Request, markW
 	switch {
 	case artifact.IssueKey != nil:
 		target = artifactTarget{IssueKey: artifact.IssueKey}
-		_, open, err = ownerStatus(ctx, issueOwner(*artifact.IssueKey), lockedOwnerRead(tx), readsDeleted)
-		if err == nil && !markWrite {
-			err = refuseClosed(open, refusedWhenClosed)
-		}
-		if err != nil {
+		if open, err = issueArtifactWriteOpen(ctx, *artifact.IssueKey, lockedOwnerRead(tx), markWrite); err != nil {
 			return refused(err)
 		}
 	case artifact.Project != "":
@@ -2922,14 +3014,27 @@ func (s *server) openArtifactWrite(w http.ResponseWriter, r *http.Request, markW
 			return refused(err)
 		}
 	}
-	locked, err := loadArtifactRowByID(ctx, tx, artifact.ID)
-	if err == nil && !markWrite {
-		err = artifactDeletedError(locked)
-	}
+	locked, err := artifactWriteRow(ctx, tx, artifact.ID, markWrite)
 	if err != nil {
 		return refused(err)
 	}
 	return tx, locked, target, open, true
+}
+
+func issueArtifactWriteOpen(ctx context.Context, issueKey string, read ownerRead, markWrite bool) (bool, error) {
+	_, open, err := ownerStatus(ctx, issueOwner(issueKey), read, readsDeleted)
+	if err != nil || markWrite {
+		return open, err
+	}
+	return open, refuseClosed(open, refusedWhenClosed)
+}
+
+func artifactWriteRow(ctx context.Context, q queryer, id string, markWrite bool) (model.Artifact, error) {
+	locked, err := loadArtifactRowByID(ctx, q, id)
+	if err != nil || markWrite {
+		return locked, err
+	}
+	return locked, artifactDeletedError(locked)
 }
 
 func (s *server) nextArtifactSlug(ctx context.Context, q queryer, target artifactTarget, name string) (string, error) {

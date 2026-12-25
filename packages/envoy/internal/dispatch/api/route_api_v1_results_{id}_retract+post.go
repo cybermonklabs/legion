@@ -16,6 +16,7 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodPut, "/results/{id}/state"),
 	WriteClass:  scopeProject,
 	ID:          &idRoute{Reason: "a check result id"},
+	HidesRow:    func(string) error { return retractedResultMissing() },
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: model.CheckResultRetraction{},
 		Request: checkResultRetractionInput{},

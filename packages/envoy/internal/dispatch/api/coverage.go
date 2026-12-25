@@ -309,10 +309,18 @@ func (s *server) approvalCoverage(ctx context.Context, q queryer, who model.Acto
 	if !isSpecDocument(artifact) {
 		return []string{}, false, nil
 	}
-	coverage, err := s.issueCoverage(ctx, q, who, *artifact.IssueKey, nil)
-	if err != nil {
-		slog.Warn("dispatch: read the coverage an approval request reports", "artifact", artifact.ID, "error", docs.LoggedError(err))
+	coverage, read := s.approvalIssueCoverage(ctx, q, who, artifact.ID, *artifact.IssueKey)
+	if !read {
 		return []string{}, true, nil
 	}
 	return missingCheckGaps(coverage), false, nil
+}
+
+func (s *server) approvalIssueCoverage(ctx context.Context, q queryer, who model.Actor, artifactID, issueKey string) (coverage displaymodel.IssueCoverage, read bool) {
+	coverage, err := s.issueCoverage(ctx, q, who, issueKey, nil)
+	if err != nil {
+		slog.Warn("dispatch: read the coverage an approval request reports", "artifact", artifactID, "error", docs.LoggedError(err))
+		return displaymodel.IssueCoverage{}, false
+	}
+	return coverage, true
 }

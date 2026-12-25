@@ -27,7 +27,6 @@ func keyedSessionRequest(t *testing.T, handler http.Handler, method, target stri
 	return response
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAKeyedRepeatAfterADeleteGivesThePostAsItStandsNow(t *testing.T) {
 	t.Parallel()
 	_, handler, database := browserDocumentService(t)

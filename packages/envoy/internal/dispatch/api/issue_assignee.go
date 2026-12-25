@@ -14,14 +14,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (s *server) parseIssueAssignee(ctx context.Context, raw json.RawMessage, issueKey string) (assignee *string, provided bool, err error) {
+func parseIssueAssignee(ctx context.Context, q queryer, raw json.RawMessage, issueKey string) (assignee *string, provided bool, err error) {
 	return decodeTriState(raw, nil, func(raw json.RawMessage) (*string, error) {
 		var login string
 		if err := json.Unmarshal(raw, &login); err != nil {
 			return nil, errorf(apicode.InvalidIssue, "assignee must be a person's email or null")
 		}
-		canonical, err := s.allowedProjectLogin(ctx, login, func() (string, error) {
-			project, _, err := issueProject(ctx, s.deps.Store.Pool, issueKey)
+		canonical, err := allowedProjectLogin(ctx, q, login, func() (string, error) {
+			project, _, err := issueProject(ctx, q, issueKey)
 			return project, err
 		})
 		if err != nil {
@@ -31,9 +31,9 @@ func (s *server) parseIssueAssignee(ctx context.Context, raw json.RawMessage, is
 	})
 }
 
-func (s *server) allowedLogin(ctx context.Context, login string) (string, error) {
+func allowedLogin(ctx context.Context, q queryer, login string) (string, error) {
 	canonical := model.CanonicalLogin(login)
-	known, err := s.signedIn(ctx, canonical)
+	known, err := signedIn(ctx, q, canonical)
 	if err != nil {
 		return "", err
 	}
@@ -43,10 +43,10 @@ func (s *server) allowedLogin(ctx context.Context, login string) (string, error)
 	return canonical, nil
 }
 
-func (s *server) allowedProjectLogin(ctx context.Context, login string, targetProject func() (string, error)) (string, error) {
+func allowedProjectLogin(ctx context.Context, q queryer, login string, targetProject func() (string, error)) (string, error) {
 	viewer, restricted := restrictedPersonViewer(ctx)
 	if !restricted {
-		return s.allowedLogin(ctx, login)
+		return allowedLogin(ctx, q, login)
 	}
 	canonical := model.CanonicalLogin(login)
 	if canonical != "" {
@@ -54,7 +54,7 @@ func (s *server) allowedProjectLogin(ctx context.Context, login string, targetPr
 		if err != nil {
 			return "", err
 		}
-		people, err := projectNamedPeople(ctx, s.deps.Store.Pool, viewer, project, []string{canonical})
+		people, err := projectNamedPeople(ctx, q, viewer, project, []string{canonical})
 		if err != nil {
 			return "", err
 		}
@@ -65,12 +65,12 @@ func (s *server) allowedProjectLogin(ctx context.Context, login string, targetPr
 	return "", errorf(apicode.AssigneeNotAllowed, "%q is not an available assignee on this project", strings.TrimSpace(login))
 }
 
-func (s *server) signedIn(ctx context.Context, canonical string) (bool, error) {
+func signedIn(ctx context.Context, q queryer, canonical string) (bool, error) {
 	if canonical == "" {
 		return false, nil
 	}
 	var known bool
-	if err := s.deps.Store.Pool.QueryRow(ctx, `select exists(select 1 from people where email = $1)`, canonical).Scan(&known); err != nil {
+	if err := q.QueryRow(ctx, `select exists(select 1 from people where email = $1)`, canonical).Scan(&known); err != nil {
 		return false, fmt.Errorf("read whether a person has signed in: %w", err)
 	}
 	return known, nil
@@ -217,7 +217,7 @@ func (s *server) whoami(w http.ResponseWriter, r *http.Request) {
 	if credential := actor.Credential; credential != nil && !credential.Cut.IsZero() {
 		cut = new(cutText(credential.Cut))
 	}
-	_, signInRequired := s.signInRequired(r)
+	signInRequired := s.signInRequired(r)
 	WriteJSON(w, http.StatusOK, whoamiAgent{
 		Cut:            cut,
 		Kind:           "agent",

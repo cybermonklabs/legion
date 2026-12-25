@@ -383,7 +383,7 @@ func copiedQuestions(ctx context.Context, q store.Queryer, who *model.Actor, met
 	askVisible := args.visible(who, "ask", `k.id::text`)
 	docVisible := args.visible(who, "artifact", `a.ref_key`)
 	sourceIDs := args.param(sources)
-	copied, copyDocs, found, unbacked, err := scanCopiedQuestions(q.Query(ctx, `
+	rows, err := q.Query(ctx, `
 		select k.id::text,
 		       k.issue_key,
 		       a.id::text,
@@ -394,7 +394,11 @@ func copiedQuestions(ctx context.Context, q store.Queryer, who *model.Actor, met
 		       `+docVisible+`
 		from asks k
 		left join artifacts a on a.id = `+copySourceDocument+`
-		where k.id = any(`+sourceIDs+`::uuid[])`, args.values...))
+		where k.id = any(`+sourceIDs+`::uuid[])`, args.values...)
+	if err != nil {
+		return QuestionMapMeta{}, fmt.Errorf("read the copied questions of document %s: %w", meta.document, err)
+	}
+	copied, copyDocs, found, unbacked, err := scanCopiedQuestions(rows, nil)
 	if err != nil {
 		return QuestionMapMeta{}, fmt.Errorf("read the copied questions of document %s: %w", meta.document, err)
 	}

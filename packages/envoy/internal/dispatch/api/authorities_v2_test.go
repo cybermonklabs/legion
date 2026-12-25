@@ -30,8 +30,8 @@ type widgetAgentMark struct {
 	Pinned *bool `json:"pinned"`
 }
 
-func (widgetAgentMark) sessionsAddressed(r *http.Request) []string {
-	return []string{r.PathValue("id")}
+func (widgetAgentMark) sessionsAddressed(path pathValues) []string {
+	return []string{path.PathValue("id")}
 }
 
 type widgetIssueMark struct {
@@ -188,7 +188,7 @@ func TestTheV2AuthorityGateHoldsEachDeclaredValue(t *testing.T) {
 }
 
 // A body that names the sessions its write goes into (sessionAddressing) is held to the session
-// the caller's credential proved (refusesSessionOtherThanProved): a credential that proved one
+// the caller's credential proved (otherSessionRefusal): a credential that proved one
 // session writes into no other session's rows, and an arm whose id is no session is not held to
 // it. The made-up row, which declares no OAuth scopes, stands for the agent marks of PATCH
 // /api/v2/me/marks/{kind}/{id} and PATCH /api/v2/me/marks, which declare the person scope and

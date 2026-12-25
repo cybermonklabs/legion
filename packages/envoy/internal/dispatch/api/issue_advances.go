@@ -32,7 +32,6 @@ func ownAdvances(entries []model.IssueAdvance) []string {
 	return ids
 }
 
-// refuseAdvancesRevision is the revision rule of a PATCH carrying `advances`, decided against
 func refuseAdvancesRevision(held []string, revision int64, carried *int64, ids []string) error {
 	if carried != nil {
 		if *carried != revision {
@@ -89,17 +88,17 @@ func writeIssueAdvances(
 	return nil
 }
 
-func requireIssueForAdvances(ctx context.Context, tx pgx.Tx, issue string) error {
+func requireIssueForAdvances(ctx context.Context, q queryer, issue string) error {
 	var exists bool
-	err := tx.QueryRow(ctx, `select true from issues where key = $1`, issue).Scan(&exists)
+	err := q.QueryRow(ctx, `select true from issues where key = $1`, issue).Scan(&exists)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errorf(apicode.AdvancesInput, "advances issue %s not found", issue)
 	}
 	return err
 }
 
-func requireLivePriority(ctx context.Context, tx pgx.Tx, id string) error {
-	node, held, err := prioritystore.Read(ctx, tx, id)
+func requireLivePriority(ctx context.Context, q queryer, id string) error {
+	node, held, err := prioritystore.Read(ctx, q, id)
 	if err != nil {
 		return err
 	}

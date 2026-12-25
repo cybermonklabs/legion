@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -27,6 +28,9 @@ const (
 	goingActionsPath   = "/api/v2/going-actions"
 )
 
+var goingCLIOnly = struct{ action, argument, command string }{
+	action: "dispatch_issue_update", argument: "remove_external_link", command: "dispatch issue-update --remove-external-link",
+}
 var goingToolsLeftOut = []struct{ Tool, Reason string }{
 	{"dispatch_review", "a review records an approval or a changes request in a person's name"},
 	{"dispatch_parent_approve", "a parent approval records the parent architect's own decision"},
@@ -93,6 +97,7 @@ var goingToolRoutes = map[string][]goingtools.Route{
 			Method: http.MethodPatch, Pattern: "/api/v1/issues/{key}",
 			Path:      map[string]string{"key": "issue"},
 			Relations: []string{"child_of", "affects"},
+			Members:   map[string]goingtools.Member{"before": {To: "rank.before"}, "after": {To: "rank.after"}},
 		},
 	},
 	"dispatch_claim": {
@@ -314,6 +319,7 @@ type GoingRoute struct {
 	whenArgument string
 	whenValue    any
 	body         map[string]any
+	members      map[string]goingtools.Member
 }
 
 // GoingAction is one action an agent may propose: a dispatch tool that writes, with the
@@ -457,6 +463,15 @@ func buildGoingCatalogueFrom(routes []apiRoute, version apiVersion, table map[st
 			if row.WhenArgument != "" && !takes[row.WhenArgument] {
 				refusals = append(refusals, fmt.Sprintf("%s: %s is picked by %q, which is no argument of the tool", tool.Name, name, row.WhenArgument))
 			}
+			for argument, member := range row.Members {
+				if !takes[argument] {
+					refusals = append(refusals, fmt.Sprintf("%s: %s maps %q to a body member, which is no argument of the tool", tool.Name, name, argument))
+				}
+				if (member.To == "") == (member.Unsent == "") || (member.Joins && !strings.Contains(member.To, ".")) || (member.List && member.To == "") {
+					refusals = append(refusals, fmt.Sprintf("%s: %s says of %q neither or both of a member it is sent as and why it is unsent, "+
+						"joins it to no object's member, or sends it as a list at no member", tool.Name, name, argument))
+				}
+			}
 			for member := range row.Body {
 				if takes[member] {
 					refusals = append(refusals, fmt.Sprintf("%s: %s fixes the body member %q, which is an argument of the tool", tool.Name, name, member))
@@ -478,6 +493,7 @@ func buildGoingCatalogueFrom(routes []apiRoute, version apiVersion, table map[st
 				whenArgument: row.WhenArgument,
 				whenValue:    row.WhenValue,
 				body:         row.Body,
+				members:      row.Members,
 			})
 		}
 		catalogue.byAction[tool.Name] = len(catalogue.actions)
@@ -603,17 +619,17 @@ func (e GoingArgumentError) Error() string {
 // argument said. The /api/v1 rows are sent every argument their
 // path does not take, as they always were.
 //
-// remove_external_link is CLI-only: that command reads, filters and fences the remaining set.
-// The catalogue refuses it with 400 before any request instead of forwarding an ignored field.
+// An argument only the dispatch command performs (goingCLIOnly) is refused 400 GOING_INPUT before
+// any request instead of being forwarded as a field the route ignores.
 func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string]any) (*http.Response, error) {
 	entry, held := c.Catalogue.Lookup(action)
 	if !held {
 		return nil, GoingUnknownActionError{Action: action, List: c.Catalogue.list()}
 	}
-	if _, named := arguments["remove_external_link"]; action == "dispatch_issue_update" && named {
+	if _, named := arguments[goingCLIOnly.argument]; action == goingCLIOnly.action && named {
 		response := httptest.NewRecorder()
 		writeVersionedError(response, c.Catalogue.version, apicode.GoingInput, 0,
-			"remove_external_link is CLI-only. Use dispatch issue-update --remove-external-link.")
+			goingCLIOnly.argument+" is CLI-only. Use "+goingCLIOnly.command+".")
 		return response.Result(), nil
 	}
 	if reason := checkGoingArguments(entry.Request, arguments); reason != "" {
@@ -626,28 +642,7 @@ func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string
 	if !chosen {
 		return nil, GoingArgumentError{Action: action, Reason: goingNoRouteReason(entry)}
 	}
-	unsent := make(map[string]bool, len(route.path))
-	for _, argument := range route.path {
-		unsent[argument] = true
-	}
-	if c.Catalogue.version == apiV2 {
-		for _, row := range entry.Routes {
-			if row.whenArgument != "" {
-				unsent[row.whenArgument] = true
-			}
-		}
-	}
-	body := map[string]any{}
-	for name, value := range arguments {
-		if unsent[name] {
-			continue
-		}
-		body[name] = value
-	}
-	for member, value := range route.body {
-		body[member] = value
-	}
-	encoded, err := json.Marshal(body)
+	encoded, err := json.Marshal(goingRequestBody(entry, route, arguments, c.Catalogue.version))
 	if err != nil {
 		return nil, fmt.Errorf("encode %s: %w", action, err)
 	}
@@ -660,6 +655,72 @@ func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string
 		request.Header.Set(contracts.GoingRunHeader, c.Run)
 	}
 	return c.Doer.Do(request)
+}
+
+func goingRequestBody(entry GoingAction, route GoingRoute, arguments map[string]any, version apiVersion) map[string]any {
+	unsent := make(map[string]bool, len(route.path))
+	for _, argument := range route.path {
+		unsent[argument] = true
+	}
+	if version == apiV2 {
+		for _, row := range entry.Routes {
+			if row.whenArgument != "" {
+				unsent[row.whenArgument] = true
+			}
+		}
+	}
+	body := map[string]any{}
+	var joining []string
+	for name, value := range arguments {
+		member, mapped := route.members[name]
+		switch {
+		case mapped && member.Joins:
+			joining = append(joining, name)
+		case mapped && member.To != "":
+			setGoingMember(body, member.To, member.Sent(value))
+		case !mapped && !unsent[name]:
+			body[name] = value
+		}
+	}
+	for _, name := range joining {
+		member := route.members[name]
+		if !goingJoinStarted(body, member.To) {
+			continue
+		}
+		parent, rest, _ := strings.Cut(member.To, ".")
+		object := body[parent].(map[string]any)
+		if _, given := arguments[parent]; given {
+			object = maps.Clone(object)
+			body[parent] = object
+		}
+		setGoingMember(object, rest, member.Sent(arguments[name]))
+	}
+	for member, value := range route.body {
+		body[member] = value
+	}
+	return body
+}
+
+func goingJoinStarted(body map[string]any, to string) bool {
+	parent, _, _ := strings.Cut(to, ".")
+	_, started := body[parent].(map[string]any)
+	return started
+}
+
+func setGoingMember(body map[string]any, path string, value any) {
+	for {
+		name, rest, nested := strings.Cut(path, ".")
+		if !nested {
+			body[name] = value
+			return
+		}
+		object, held := body[name].(map[string]any)
+		if !held {
+			object = map[string]any{}
+			body[name] = object
+		}
+		body, path = object, rest
+	}
 }
 
 var goingOneOfArguments = map[string][]string{

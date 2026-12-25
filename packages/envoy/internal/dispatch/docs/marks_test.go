@@ -284,9 +284,20 @@ func TestSuggestionKindReadsBrowserMark(t *testing.T) {
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 	browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", "quick", testInsertMarkAttrs("insert-1", "user:alice"))
-	kind, err := service.SuggestionKind(context.Background(), artifactID, "insert-1")
-	if err != nil || kind != "insert" {
-		t.Fatalf("SuggestionKind = %q, %v, want insert", kind, err)
+	kind, found, err := service.SuggestionKind(context.Background(), artifactID, "insert-1")
+	if err != nil || !found || kind != "insert" {
+		t.Fatalf("SuggestionKind = %q, found %t, %v, want insert", kind, found, err)
+	}
+}
+
+func TestSuggestionKindOfAMarkTheDocumentDoesNotHoldIsNotFound(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	seedServiceText(t, service, artifactID, "The quick brown fox")
+	browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", "quick", testInsertMarkAttrs("insert-1", "user:alice"))
+	kind, found, err := service.SuggestionKind(context.Background(), artifactID, "absent")
+	if err != nil || found || kind != "" {
+		t.Fatalf("SuggestionKind of a mark the document does not hold = %q, found %t, %v, want not found and no error", kind, found, err)
 	}
 }
 

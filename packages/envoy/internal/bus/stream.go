@@ -901,18 +901,18 @@ const (
 )
 
 func (c *Client) connectedDefaultsAnUnsetCap(ctx context.Context, conn *nats.Conn) (bool, error) {
-	version, err := c.versionRead()(ctx, conn)
+	version, err := c.connectedServerVersion(ctx, conn)
 	if err != nil {
 		return false, err
 	}
 	return serverDefaultsAnUnsetCap(version), nil
 }
 
-func (c *Client) versionRead() func(context.Context, *nats.Conn) (string, error) {
-	if c.connectedVersion == nil {
-		return natsversion.ConnectedVersion
+func (c *Client) connectedServerVersion(ctx context.Context, conn *nats.Conn) (string, error) {
+	if c.connectedVersion != nil {
+		return c.connectedVersion(ctx, conn)
 	}
-	return c.connectedVersion
+	return natsversion.ConnectedVersion(ctx, conn)
 }
 
 func withConnectedVersion(read func(context.Context, *nats.Conn) (string, error)) ConnectOption {
@@ -997,14 +997,6 @@ func consumerFilterSubjects(subjects []string) []string {
 	})
 }
 
-// migrateLegacyConsumerFilters rewrites the filter of each consumer of the stream whose one filter
-// is notifications.>, which took the role lanes, to subjects without the listener's own lanes
-// (consumerFilterSubjects). It lists the stream's consumers first, every page through pages within
-// ctx (listConsumerNames), and a page that fails fails the migration with that page's error before
-// any consumer is read or rewritten. Each listed consumer is then read and, when its filter is the
-// legacy one, updated through js, and the first read or update that fails, a refusal of a consumer
-// the grant does not reach among them (Dispatch's grant reads no consumer but its own durables'),
-// fails the migration with its error.
 func migrateLegacyConsumerFilters(ctx context.Context, js nats.JetStreamContext, pages consumerNamesPages, subjects []string) error {
 	names, err := listConsumerNames(ctx, pages)
 	if err != nil {
@@ -1028,9 +1020,6 @@ func migrateLegacyConsumerFilters(ctx context.Context, js nats.JetStreamContext,
 	return nil
 }
 
-// migrateRoleLanesOffStream moves the role lanes off a stream whose old subjects capture them and
-// whose new ones do not: the legacy filters of its consumers first (migrateLegacyConsumerFilters,
-// which lists them through pages within ctx), then the purge of the role lanes' messages.
 func migrateRoleLanesOffStream(ctx context.Context, js nats.JetStreamContext, pages consumerNamesPages, oldConfig, newConfig *nats.StreamConfig) error {
 	if !streamCapturesRoleLanes(oldConfig.Subjects) || streamCapturesRoleLanes(newConfig.Subjects) {
 		return nil

@@ -80,9 +80,7 @@ func keysAt(issuer, jwksURI string, arm WaitArm) (*Keys, error) {
 	if jwksURI == "" {
 		return nil, fmt.Errorf("oidc: issuer %s names no jwks_uri in its discovery document", redact.URL(issuer))
 	}
-	keys := NewKeysAt(jwksURI)
-	keys.arm = arm
-	return keys, nil
+	return keysWithArm(jwksURI, arm), nil
 }
 
 func issuerError(issuer string, err error) error {
@@ -93,6 +91,10 @@ func issuerError(issuer string, err error) error {
 }
 
 func NewKeysAt(jwksURI string, options ...LazyOption) *Keys {
+	return keysWithArm(jwksURI, lazyOptionsOf(options).arm)
+}
+
+func keysWithArm(jwksURI string, arm WaitArm) *Keys {
 	return &Keys{
 		Lifetime:       DefaultKeysLifetime,
 		MinRefresh:     DefaultKeysMinRefresh,
@@ -100,7 +102,7 @@ func NewKeysAt(jwksURI string, options ...LazyOption) *Keys {
 		FailureSpacing: DefaultKeysFailureSpacing,
 		HTTPClient:     &http.Client{},
 		jwksURI:        jwksURI,
-		arm:            lazyOptionsOf(options).arm,
+		arm:            arm,
 	}
 }
 

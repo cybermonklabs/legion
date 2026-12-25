@@ -21,14 +21,18 @@ var _ = declareRow(func(s *server) routeRow {
 			"being written is 409 DELETE_CONTENDED with Retry-After: 1 and nothing written: send the delete again " +
 			"under a new Idempotency-Key, since the key keeps this 409. A message of a closed issue is deleted too. A " +
 			"message of a conversation with no issue is 409 NOT_AN_ISSUE_MESSAGE, and a second delete is 409 " +
-			"POST_DELETED. Answers the message as the delete leaves it and appends message.deleted. 404 MESSAGE_NOT_FOUND.",
+			"POST_DELETED. Answers the message as the delete leaves it and appends message.deleted. 404 " +
+			"MESSAGE_NOT_FOUND for an id no message has and, before every rule above, for a message the caller may not " +
+			"read: one of a project it does not read, or a message of a conversation with no issue that the " +
+			"conversation's rule does not let it read.",
 		Handler:  s.deleteMessageV2,
 		Resource: "messages", Kind: kindItem, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
 		Shape: routeShape{Status: http.StatusOK, Response: model.Message{}},
 		Scope: scopeProject, ProjectOf: projectPathMessage,
-		IDs:    v2MessageIDs(),
-		Reread: (*server).rereadMessage,
+		IDs:      v2MessageIDs(),
+		HidesRow: missingMessageV2,
+		Reread:   (*server).rereadMessage,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, messageMissingRefusal, notAuthorRefusal, correctionOfDirectRefusal, postDeletedRefusal,
 			deleteRacedSendRefusal,

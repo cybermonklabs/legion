@@ -49,7 +49,7 @@ type checkBlockRef struct {
 type indexedCheck struct {
 	Version                 int
 	SHA256                  string
-	approvalCandidate       int // Tracks approval changes even when the block came from the live index.
+	approvalCandidate       int
 	approvedDocumentVersion int
 }
 
@@ -92,7 +92,6 @@ type checkResultDryRun struct {
 	Line string `json:"line"`
 }
 
-// taken to be of (refuseUnknownCommit, nil where it is taken to be repo's), and the rule the
 type resultRequest struct {
 	issueKey         string
 	input            checkResultInput
@@ -264,23 +263,13 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	if err != nil {
 		return refused(err)
 	}
-	// such a check here, before anything is written (refuseUncoveredCheck).
 	if err := refuseUncoveredCheck(r.Context(), pool, callerProject, check.IssueKey, input.Check); err != nil {
 		return refused(err)
 	}
-	// A check CI proves takes no result from a role, refused here, before refuseUnknownCommit,
 	if err := refuseCheckProvedByCI(r.Context(), pool, check); err != nil {
 		return refused(err)
 	}
-
-	// record with 500 and stores nothing (refuseUnknownCommit, results_linked.go).
-	// It is the check's issue's repository, not the recording issue's, and refuseUnknownCommit
-	var checkRepo *string
-	if s.deps.resultsGitHub() != nil {
-		checkRepo = checkIssueRepository(r.Context(), pool, check.IssueKey).repo
-	}
-
-	// (refuseUnknownCommit, results_linked.go).
+	checkRepo := s.resultCheckRepository(r.Context(), pool, check.IssueKey)
 	linkedCommitRepo, err := s.refuseUnknownCommit(r.Context(), pool, check.IssueKey, checkRepo, input.Commit)
 	if err != nil {
 		if accessErr := refuseHiddenResultCheck(r.Context(), pool, callerProject, check.IssueKey, input.Check); accessErr != nil {
@@ -300,7 +289,13 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	}, true
 }
 
-// refuseUncoveredCheck asks, for a result on a check of the issue checkIssue, whether the
+func (s *server) resultCheckRepository(ctx context.Context, q queryer, checkIssue string) *string {
+	if s.deps.resultsGitHub() == nil {
+		return nil
+	}
+	return checkIssueRepository(ctx, q, checkIssue).repo
+}
+
 func refuseUncoveredCheck(ctx context.Context, q queryer, caller, checkIssue, check string) error {
 	if caller == "" {
 		return nil
@@ -497,9 +492,8 @@ func (s *server) recordResultUnderOwnerLocks(
 	if err := refuseCheckProvedByCI(ctx, tx, resolvedCheck{checkBlockRef: check, checkResolution: resolved}); err != nil {
 		return recordedCheckResult{}, err
 	}
-	if (!recordingOpen || !checkOpen) && resolved.Attributes.When != checkWhenAfterMerge && resolved.Attributes.When != checkWhenDefaultBranch {
-		return recordedCheckResult{}, errorf(apicode.IssueClosed,
-			"issue is closed: only a result for a check whose when is after_merge or default_branch is recorded there, and %s is %s", check.BlockID, resolved.Attributes.When)
+	if err := refuseResultOnClosedIssue(recordingOpen, checkOpen, check.BlockID, resolved.Attributes.When); err != nil {
+		return recordedCheckResult{}, err
 	}
 	if err := refuseMissingNegativeControl(check.BlockID, resolved.Attributes.When, input); err != nil {
 		return recordedCheckResult{}, err
@@ -698,9 +692,17 @@ func (input checkResultInput) refusal() error {
 	return nil
 }
 
-func issuesOpenForResult(ctx context.Context, tx pgx.Tx, issueKey, checkIssueKey string) (bool, bool, error) {
+func refuseResultOnClosedIssue(recordingOpen, checkOpen bool, blockID, when string) error {
+	if (!recordingOpen || !checkOpen) && when != checkWhenAfterMerge && when != checkWhenDefaultBranch {
+		return errorf(apicode.IssueClosed,
+			"issue is closed: only a result for a check whose when is after_merge or default_branch is recorded there, and %s is %s", blockID, when)
+	}
+	return nil
+}
+
+func issuesOpenForResult(ctx context.Context, q queryer, issueKey, checkIssueKey string) (bool, bool, error) {
 	open := map[string]bool{}
-	rows, err := tx.Query(ctx, `select key, closed_at is null from issues where key = any($1)`,
+	rows, err := q.Query(ctx, `select key, closed_at is null from issues where key = any($1)`,
 		[]string{issueKey, checkIssueKey})
 	if err != nil {
 		return false, false, fmt.Errorf("read whether %s and %s are open: %w", issueKey, checkIssueKey, err)
@@ -813,8 +815,6 @@ func lockedCheckBasis(ctx context.Context, q queryer, check checkBlockRef, prior
 		return live, nil
 	}
 	if prior.approvedDocumentVersion != 0 {
-		// This immutable version already supplied the block's words. If its
-		// index is still absent, the stamp made from the stored text still stands.
 		indexed := prior
 		var blockID string
 		err := q.QueryRow(ctx, approvedCheckIndexSQL, check.ArtifactID, prior.approvedDocumentVersion, []string{check.BlockID}).
@@ -848,7 +848,6 @@ func validCICheck(check displaymodel.CheckBlock, holdsRecordedResult bool) bool 
 	return docs.CarriesCICheck(attributes) && docs.CICheckRule(attributes) == "" && !holdsRecordedResult
 }
 
-// refuseCheckProvedByCI refuses a result against a check CI proves (docs.CICheckRuleIn): 409
 func refuseCheckProvedByCI(ctx context.Context, q queryer, check resolvedCheck) error {
 	if !docs.CarriesCICheck(check.Attributes) {
 		return nil
@@ -1071,7 +1070,6 @@ func nonNilStrings(values []string) []string {
 	return values
 }
 
-// refuseResultScreenshots holds a result's screenshots to image documents of the recording
 func (s *server) refuseResultScreenshots(ctx context.Context, q queryer, issueKey, checkIssueKey string, screenshots []string) error {
 	for _, screenshot := range screenshots {
 		ref, ok := text.ParseRef(screenshot, text.Origins{})
@@ -1095,7 +1093,6 @@ func (s *server) refuseResultScreenshots(ctx context.Context, q queryer, issueKe
 	return nil
 }
 
-// commit is taken to be of: the linked repository refuseUnknownCommit answered before the write
 func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha string, repo *string) {
 	if repo == nil || s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return

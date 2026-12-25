@@ -2152,32 +2152,14 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 			result.Artifact = &model.SearchArtifact{Slug: *slug, Name: *name}
 		}
 		headlineText := deref(headline)
-		mode := texttrees.ModeOfKind(result.Kind)
-		setBackInto := deref(source)
-		if !pairFree {
-			setBackInto = ""
-		}
 		if headlineParts != nil && textParts != nil && pairFree && strings.Contains(*headlineParts, start) {
-			if parts, ok := pmdoc.PartsHeadline(*headlineParts, *textParts, setBackInto, start, stop); ok {
+			if parts, ok := pmdoc.PartsHeadline(*headlineParts, *textParts, deref(source), start, stop); ok {
 				headlineText = parts
 			}
 		}
-		snippet := pmdoc.SearchSnippet(headlineText, setBackInto, start, stop, mode)
+		snippet, tree, eligible := searchHitSnippet(result.Kind, result.ID, headlineText, deref(source), pairFree, start, stop, trees, originText, windowStart, originPieces)
 		result.Snippet = markSnippet(snippet.Markdown, start, stop)
 		if trees {
-			var tree json.RawMessage
-			var eligible []int
-			var err error
-			if result.Kind == "ask" && originText != nil && originPieces == nil {
-				err = errors.New("search snippet origin: ask source has no authored pieces")
-			} else {
-				tree, eligible, err = pmdoc.DisplaySearchSnippetJSON(snippet, deref(source), start, stop, mode,
-					pmdoc.SearchSource{Text: deref(originText), WindowStart: windowStart, Pieces: originPieces})
-			}
-			if err != nil {
-				slog.Warn(searchSnippetOriginMissEvent, "kind", result.Kind, "id", result.ID, "error", err)
-				tree, eligible = pmdoc.DisplaySnippetJSON(snippet.Markdown, start, stop, mode), nil
-			}
 			result.SnippetTree = displaymodel.DisplayTree(tree)
 			result.SnippetTreeTaskComments = eligible
 		}
@@ -2188,6 +2170,31 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 		return displaymodel.SearchResponse{}, err
 	}
 	return response, nil
+}
+
+func searchHitSnippet(kind, id, headline, source string, pairFree bool, start, stop string, trees bool, originText *string, windowStart int,
+	originPieces []string) (snippet pmdoc.SearchCut, tree json.RawMessage, eligible []int) {
+	mode := texttrees.ModeOfKind(kind)
+	setBackInto := source
+	if !pairFree {
+		setBackInto = ""
+	}
+	snippet = pmdoc.SearchSnippet(headline, setBackInto, start, stop, mode)
+	if !trees {
+		return snippet, nil, nil
+	}
+	var err error
+	if kind == "ask" && originText != nil && originPieces == nil {
+		err = errors.New("search snippet origin: ask source has no authored pieces")
+	} else {
+		tree, eligible, err = pmdoc.DisplaySearchSnippetJSON(snippet, source, start, stop, mode,
+			pmdoc.SearchSource{Text: deref(originText), WindowStart: windowStart, Pieces: originPieces})
+	}
+	if err != nil {
+		slog.Warn(searchSnippetOriginMissEvent, "kind", kind, "id", id, "error", err)
+		return snippet, pmdoc.DisplaySnippetJSON(snippet.Markdown, start, stop, mode), nil
+	}
+	return snippet, tree, eligible
 }
 
 const searchEmbeddingUnavailableLine = "dispatch search: query embedding unavailable, answering keyword-only"

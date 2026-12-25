@@ -26,18 +26,18 @@ func OpenApprovalAsk(ctx context.Context, tx pgx.Tx, artifactID string) (*model.
 	return OpenApprovalAskForDocuments(ctx, tx, []string{artifactID})
 }
 
-func OpenApprovalAskForDocuments(ctx context.Context, tx pgx.Tx, artifactIDs []string) (*model.Ask, error) {
-	return openApprovalAskAmong(ctx, tx, artifactIDs, nil)
+func OpenApprovalAskForDocuments(ctx context.Context, q store.Queryer, artifactIDs []string) (*model.Ask, error) {
+	return openApprovalAskAmong(ctx, q, artifactIDs, nil)
 }
 
-func openApprovalAskAmong(ctx context.Context, tx pgx.Tx, artifactIDs, restored []string) (*model.Ask, error) {
+func openApprovalAskAmong(ctx context.Context, q store.Queryer, artifactIDs, restored []string) (*model.Ask, error) {
 	state := `a.state = 'open'`
 	args := []any{artifactIDs}
 	if len(restored) > 0 {
 		state = `(a.state = 'open' or a.id = any($2::uuid[]))`
 		args = append(args, restored)
 	}
-	row := tx.QueryRow(ctx, `
+	row := q.QueryRow(ctx, `
 		select `+AskColumns+`
 		from asks a
 		where a.kind = 'approval' and `+state+` and `+ApprovalDocumentsJSONPath+` ?| $1::text[]
@@ -159,8 +159,6 @@ func rewriteApprovalAsk(
 		return err
 	}
 	reader := refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, origins)
-	// A request is on no block, so no document block holds it and its own refs rows index its
-	// whole question (refs.AskIndexedText).
 	indexed := refs.AskIndexedText(*ask, false)
 	changes, index, err := planEditedAskReferences(ctx, tx, reader, *ask, indexed, previous.Question)
 	if err != nil {

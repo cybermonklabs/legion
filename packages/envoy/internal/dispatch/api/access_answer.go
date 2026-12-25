@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type projectAccessAnswerQuery struct {
@@ -25,7 +26,11 @@ var accessAnswerRoutes = []string{
 
 func (s *server) isAccessAccount(r *http.Request) bool {
 	caller, _, err := s.optionalActor(r)
-	return err == nil && listsServiceAccount(caller, s.deps.AccessAccounts)
+	return err == nil && s.accessAccountActor(caller)
+}
+
+func (s *server) accessAccountActor(caller model.Actor) bool {
+	return listsServiceAccount(caller, s.deps.AccessAccounts)
 }
 
 func (s *server) accessAccount(w http.ResponseWriter, r *http.Request) bool {

@@ -71,6 +71,11 @@ var fieldWrites = map[string]fieldWrite{
 		routes: []Route{{
 			Method: http.MethodPatch, Pattern: Issue, Path: map[string]string{"key": "issue"},
 			Relations: []string{"child_of", "affects"}, UndoRoutes: []string{issuePatch},
+			Members: map[string]Member{
+				"before": {To: "rank.before"},
+				"after":  {To: "rank.after"},
+				"reason": {Unsent: "the route's body declares no reason"},
+			},
 		}},
 	},
 	"dispatch_issue_blocker_add": {
@@ -103,7 +108,6 @@ var fieldWrites = map[string]fieldWrite{
 			},
 		},
 	},
-	// Following records a choice by the calling session. Comment-thread rows have no v2 successor.
 	"dispatch_follow": {
 		class: Link, undo: NotUndone, event: "ask.follower_added",
 		routes: []Route{{

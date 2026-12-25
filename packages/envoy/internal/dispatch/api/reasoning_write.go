@@ -27,7 +27,6 @@ type reasoningNode struct {
 	tuples               []graphstore.Tuple
 }
 
-// again under the issue's owner lock (refuseGoneFarEnds): the lens a lens is triggered by.
 type reasoningWrite struct {
 	reasoningCaller
 	issue   string
@@ -73,10 +72,6 @@ func lockReasoningOwners(ctx context.Context, tx pgx.Tx, issue string, checks []
 	return events.LockOwnerRows(ctx, tx, owners)
 }
 
-// each node's parent again and refuses one the store holds gone (refuseGoneParents), 409
-// NODE_GONE, and one that stands on a document its delete marked (refuseDeletedDocumentParents),
-// 410 ARTIFACT_DELETED, and each far end the route found under the issue (refuseGoneFarEnds), 404
-// waits for that lock (refuseGoneFarEnds). A caller whose write asserts a prevented_by first takes
 func writeReasoningNodes(ctx context.Context, tx pgx.Tx, write reasoningWrite) ([]graphstore.Node, error) {
 	written := make([]graphstore.Node, len(write.nodes))
 	for index, node := range write.nodes {
@@ -101,13 +96,7 @@ func writeReasoningNodes(ctx context.Context, tx pgx.Tx, write reasoningWrite) (
 	if err != nil {
 		return nil, err
 	}
-	if err := refuseGoneParents(ctx, tx, write.nodes); err != nil {
-		return nil, err
-	}
-	if err := refuseDeletedDocumentParents(ctx, tx, write.nodes); err != nil {
-		return nil, err
-	}
-	if err := refuseGoneFarEnds(ctx, tx, write.issue, write.farEnds); err != nil {
+	if err := reasoningWriteRefusal(ctx, tx, write); err != nil {
 		return nil, err
 	}
 
@@ -154,7 +143,6 @@ func writeReasoningNodes(ctx context.Context, tx pgx.Tx, write reasoningWrite) (
 			}
 		}
 	}
-	// refuseGoneNode names a gone parent (goneEndError): a document by its ref_key, a block by its
 	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
 		if noRow := (*graphstore.NoDocumentRowError)(nil); errors.As(err, &noRow) {
 			return nil, goneEndError(storedEnd{kind: noRow.ToKind, id: noRow.ToID})
@@ -164,9 +152,17 @@ func writeReasoningNodes(ctx context.Context, tx pgx.Tx, write reasoningWrite) (
 	return written, nil
 }
 
-// refuseGoneParents is the 409 NODE_GONE of a write of nodes one of whose parents the store holds
-// (refuseGoneNode). The route found each parent present before it took that lock, and a write that
-func refuseGoneParents(ctx context.Context, tx pgx.Tx, nodes []reasoningNode) error {
+func reasoningWriteRefusal(ctx context.Context, q queryer, write reasoningWrite) error {
+	if err := refuseGoneParents(ctx, q, write.nodes); err != nil {
+		return err
+	}
+	if err := refuseDeletedDocumentParents(ctx, q, write.nodes); err != nil {
+		return err
+	}
+	return refuseGoneFarEnds(ctx, q, write.issue, write.farEnds)
+}
+
+func refuseGoneParents(ctx context.Context, q queryer, nodes []reasoningNode) error {
 	read := make(map[storedEnd]bool, len(nodes)*2)
 	for _, node := range nodes {
 		read[storedEnd{kind: node.kind, id: node.id}] = true
@@ -177,7 +173,7 @@ func refuseGoneParents(ctx context.Context, tx pgx.Tx, nodes []reasoningNode) er
 			continue
 		}
 		read[parent] = true
-		if err := refuseGoneNode(ctx, tx, parent); err != nil {
+		if err := refuseGoneNode(ctx, q, parent); err != nil {
 			return err
 		}
 	}
@@ -189,8 +185,7 @@ var deletedStandingDocumentQuery = `select stood.slug, stood.name, mark.deleted_
 	join artifact_deletions mark on mark.artifact_id = stood.id
 	where stood.ref_key = ` + refs.StandingDocumentSQL(`$1`, `$2`) + ` and mark.deleted_at is not null`
 
-// refuseDeletedDocumentParents is the 410 ARTIFACT_DELETED (artifactDeletedError) of a write of
-func refuseDeletedDocumentParents(ctx context.Context, tx pgx.Tx, nodes []reasoningNode) error {
+func refuseDeletedDocumentParents(ctx context.Context, q queryer, nodes []reasoningNode) error {
 	read := make(map[storedEnd]bool, len(nodes)*2)
 	for _, node := range nodes {
 		read[storedEnd{kind: node.kind, id: node.id}] = true
@@ -201,19 +196,18 @@ func refuseDeletedDocumentParents(ctx context.Context, tx pgx.Tx, nodes []reason
 			continue
 		}
 		read[parent] = true
-		if err := refuseDeletedStandingDocument(ctx, tx, parent); err != nil {
+		if err := refuseDeletedStandingDocument(ctx, q, parent); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// refuseDeletedStandingDocument is the 410 ARTIFACT_DELETED (artifactDeletedError) of a write on
-func refuseDeletedStandingDocument(ctx context.Context, tx pgx.Tx, end storedEnd) error {
+func refuseDeletedStandingDocument(ctx context.Context, q queryer, end storedEnd) error {
 	var document model.Artifact
 	var deletedAt *time.Time
 	var deletedBy []byte
-	err := tx.QueryRow(ctx, deletedStandingDocumentQuery, end.kind, end.id).
+	err := q.QueryRow(ctx, deletedStandingDocumentQuery, end.kind, end.id).
 		Scan(&document.Slug, &document.Name, &deletedAt, &deletedBy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -227,9 +221,8 @@ func refuseDeletedStandingDocument(ctx context.Context, tx pgx.Tx, end storedEnd
 	return artifactDeletedError(document)
 }
 
-// refuseGoneNode is the 409 NODE_GONE of a write on the node the store keys as end, where its row
-func refuseGoneNode(ctx context.Context, tx pgx.Tx, end storedEnd) error {
-	gone, err := storedGone(ctx, tx, end)
+func refuseGoneNode(ctx context.Context, q queryer, end storedEnd) error {
+	gone, err := storedGone(ctx, q, end)
 	if err != nil || !gone {
 		return err
 	}
@@ -244,10 +237,9 @@ func goneEndError(end storedEnd) error {
 	return nodeGone(kind, address)
 }
 
-// refuseGoneFarEnds is the 404 NOT_FOUND of a write one of whose tuples points at a far end the
-func refuseGoneFarEnds(ctx context.Context, tx pgx.Tx, issue string, ends []namedEnd) error {
+func refuseGoneFarEnds(ctx context.Context, q queryer, issue string, ends []namedEnd) error {
 	for _, end := range ends {
-		gone, err := storedGone(ctx, tx, end.stored())
+		gone, err := storedGone(ctx, q, end.stored())
 		if err != nil {
 			return err
 		}
@@ -261,9 +253,9 @@ func refuseGoneFarEnds(ctx context.Context, tx pgx.Tx, issue string, ends []name
 var storedGoneQuery = `select ` + refs.GoneOrStaleRow(`held`) + `
 	from graph_nodes held where held.kind = $1 and held.id = $2`
 
-func storedGone(ctx context.Context, tx pgx.Tx, end storedEnd) (bool, error) {
+func storedGone(ctx context.Context, q queryer, end storedEnd) (bool, error) {
 	var gone bool
-	err := tx.QueryRow(ctx, storedGoneQuery, end.kind, end.id).Scan(&gone)
+	err := q.QueryRow(ctx, storedGoneQuery, end.kind, end.id).Scan(&gone)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -279,7 +271,6 @@ const (
 	pointerRetarget = "retarget"
 )
 
-// gave, which the write reads again under the issue's owner lock (refuseGoneFarEnds): the lens of a
 type reasoningPointer struct {
 	issue        string
 	action       string
@@ -288,9 +279,6 @@ type reasoningPointer struct {
 	farEnds      []namedEnd
 }
 
-// (refuseGoneNode), as a gone parent is for writeReasoningNodes; one that stands on a document its
-// (refuseDeletedStandingDocument), as such a parent is; and a far end of farEnds a write took gone
-// is the route's 404 (refuseGoneFarEnds), while one that stands on a deleted document is no node
 func writeReasoningPointer(ctx context.Context, tx pgx.Tx, write reasoningPointer) error {
 	if _, err := lockIssueOwner(ctx, tx, write.issue); err != nil {
 		return err
@@ -353,7 +341,6 @@ type nodeStateWrite struct {
 
 var errNodeNotHeld = errors.New("the store holds no row of the node")
 
-// ARTIFACT_DELETED (refuseDeletedStandingDocument), read under the issue's owner lock once the
 func writeNodeState(ctx context.Context, tx pgx.Tx, write nodeStateWrite) (graphstore.Node, string, error) {
 	if _, err := lockIssueOwner(ctx, tx, write.issue); err != nil {
 		return graphstore.Node{}, "", err

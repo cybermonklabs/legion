@@ -3,9 +3,6 @@ package pmdoc
 import "slices"
 
 func SettleDerived(before, doc *Node, readBack func(*Node) BlockReadBack) *Node {
-	if readBack == nil {
-		readBack = ReadBackBlock
-	}
 	tops := blocksByID(before.Children)
 	var held *heldDerived
 	heldBefore := func() *heldDerived {

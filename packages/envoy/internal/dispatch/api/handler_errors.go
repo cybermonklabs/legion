@@ -137,8 +137,7 @@ func deletedPostError(kind refs.ItemKind) *apiError {
 
 func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
 	err = s.uploadRefusal(err)
-	closed := accesslog.ClosedByClient(w, err)
-	// with. refuseSpecForm held it to what r's caller sees (specFormRefusal.heldTo) on the
+	unlogged := accesslog.ClosedByClient(w, err) || callerLogsFailure(w)
 	var formRefusal *specFormRefusal
 	if errors.As(err, &formRefusal) {
 		code, status := refusalPair(r, apicode.SpecForm)
@@ -158,7 +157,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 			return
 		}
 		writeError(w, r, apiErr.code, apiErr.message)
-		if name, status, _ := codePair(requestAPIVersion(r), apiErr.code); status == http.StatusInternalServerError && !closed {
+		if name, status, _ := codePair(requestAPIVersion(r), apiErr.code); status == http.StatusInternalServerError && !unlogged {
 			s.logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err, "code", name)
 		}
 		return
@@ -169,6 +168,24 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteJSON(w, status, conflict.body(code))
 		return
 	}
+	var claimed *claimConflict
+	if errors.As(err, &claimed) {
+		code, status := refusalPair(r, apicode.IssueClaimed)
+		WriteJSON(w, status, issueClaimedError{Claim: &claimed.claim, Code: code, Error: claimed.Error()})
+		return
+	}
+	var duplicate *possibleDuplicateError
+	if errors.As(err, &duplicate) {
+		code, status := refusalPair(r, apicode.PossibleDuplicate)
+		WriteJSON(w, status, duplicate.body(code))
+		return
+	}
+	var fileBase *fileBaseMismatch
+	if errors.As(err, &fileBase) {
+		body, status := fileUploadPreconditionBody(r, fileBase.kind, fileBase.name, fileBase.named, fileBase.standing)
+		WriteJSON(w, status, body)
+		return
+	}
 	var deleted *artifactDeletedRefusal
 	if errors.As(err, &deleted) {
 		code, status := refusalPair(r, apicode.ArtifactDeleted)
@@ -176,11 +193,15 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteJSON(w, status, deleted.body(code))
 		return
 	}
-	// (refuseOpenForeignChildren in issue_parent.go).
 	var open openForeignChildrenError
 	if errors.As(err, &open) {
 		code, status := refusalPair(r, apicode.ForeignChildOpen)
 		WriteJSON(w, status, open.body(code))
+		return
+	}
+	var ambiguousID *refs.ErrPrefixAmbiguous
+	if errors.As(err, &ambiguousID) {
+		writeAmbiguousID(w, r, ambiguousID)
 		return
 	}
 	documentCode, documentError := documentErrorCode(err)
@@ -386,7 +407,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	writeError(w, r, apicode.InternalError, "internal server error")
-	if !closed {
+	if !unlogged {
 		s.logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err)
 	}
 }
@@ -410,9 +431,7 @@ func init() {
 	for _, writer := range []any{
 		(*server).writeHandlerError,
 		(*server).writeAuthenticationError,
-		(*server).writeClaimError,
 		(*server).writeEnvoyError,
-		(*server).writeIDPrefixError,
 		(*server).writeSessionGroupError,
 		(*server).writeUploadDocumentError,
 		(*server).writeTextRefusal,
@@ -460,10 +479,16 @@ func refusalWords[T error](err, sentinel error) (string, bool) {
 }
 
 type errorAnswer struct {
-	outer  http.ResponseWriter
-	header http.Header
-	status int
-	body   bytes.Buffer
+	outer      http.ResponseWriter
+	header     http.Header
+	status     int
+	body       bytes.Buffer
+	callerLogs bool
+}
+
+func callerLogsFailure(w http.ResponseWriter) bool {
+	answer, ok := w.(*errorAnswer)
+	return ok && answer.callerLogs
 }
 
 func (a *errorAnswer) Header() http.Header         { return a.header }

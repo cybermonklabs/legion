@@ -13,26 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestV2DeclaredAuthority is c-authority of dispatch://INFRA-4071: the authority the states, fields
-// and query values of the /api/v2 routes need holds at run time, declared on the routes' rows and
-// held by their wrapper (gateV2Authorities) before the handler runs. A session token that holds no
-// person scope - alice's personal token holding no scope, acting for tourSession - resolves,
-// reopens, accepts and rejects a comment as that session, which no state of a comment declares
-// an authority for, resolves an ask, and changes a project's gated steps, but is refused 403
-// OAUTH_SCOPE_REQUIRED naming person for an ask's answer, an ask's asked_of, waiting_on=me,
-// pinned=true, a claim's force and a project's default assignee; a person's token without approve
-// is refused an approval naming approve; a broker token scoped to one project is refused an agent
-// mark naming person, whichever session it marks, and one held to no project, which holds person,
-// marks its own session's agent conversation and is refused 403 SESSION_SCOPE for another
-// session's, on PATCH /api/v2/me/marks/{kind}/{id} and in an agent item of PATCH
-// /api/v2/me/marks alike. A case whose route /api/v2 does not serve fails (requireMounted).
-//
-// Each refusal of a declared value must be the wrapper's own, whose text names the rule
-// (assertGateRefused): the ask's answer is refused by its handler too, so a code alone would pass
-// a wrapper that skipped it. Its negative control: a scratch build whose gateV2Authorities skips
-// the state rules answers it with the handler's own refusal, which names no rule, and this test
-// fails on it.
-// If this test fails because it is brittle, delete it.
 func TestV2DeclaredAuthority(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)

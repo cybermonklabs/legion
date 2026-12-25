@@ -264,7 +264,7 @@ func (s *server) takeParentApproval(ctx context.Context, key, project string, ac
 	for i, document := range documents {
 		named[i] = document.named()
 	}
-	if _, err := s.deps.SpecForm.refuseSpecForm(ctx, tx, named, specform.ActParentApproval); err != nil {
+	if _, err := s.deps.SpecForm.lockedRefuseSpecForm(ctx, tx, named, specform.ActParentApproval); err != nil {
 		return response, "", err
 	}
 	response.Reviews = make([]model.ArtifactReview, len(documents))
@@ -341,7 +341,6 @@ func (s *server) judgeParentDocument(ctx context.Context, q queryer, parent, kin
 	if err != nil {
 		return parentDocumentVerdict{}, err
 	}
-	// A withdrawal ends the basis for scope. It does not authorize weakening its checks.
 	prior, err := readParentApprovalBasis(ctx, q, childDoc.ID, kind == "check")
 	if err != nil {
 		return parentDocumentVerdict{}, err

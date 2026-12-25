@@ -182,8 +182,12 @@ func takes(p *program.Program, copyLock string) map[*program.Func]Effect {
 				if call.Call.Flags&program.InGo != 0 {
 					continue
 				}
+				taken := ^Effect(0)
+				if call.Call.Flags&program.InExit != 0 {
+					taken = CopyLock
+				}
 				for callee := range Callees(call) {
-					effect |= reach[callee]
+					effect |= reach[callee] & taken
 				}
 			}
 			if effect != reach[fn] {
@@ -197,6 +201,9 @@ func takes(p *program.Program, copyLock string) map[*program.Func]Effect {
 func reportOffences(pass *analysis.Pass, fn *program.Func, reach map[*program.Func]Effect, own map[*program.Func]bool) {
 	held := make([]Effect, len(fn.Calls))
 	for index, call := range fn.Calls {
+		if call.Call.Flags&program.InExit != 0 {
+			continue
+		}
 		for callee := range Callees(call) {
 			if !own[callee] {
 				held[index] |= reach[callee]

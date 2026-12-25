@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
-// If this test fails because it is brittle, delete it.
 func TestEachRootReportsTheCopyLockTakenAfterAPendingRowOrAnEvent(t *testing.T) {
 	t.Parallel()
 	plant := "copylockorder: docs.copiedAskSources calls docs.lockProjectCopies, which takes the copy lock, after docs.clearSettlementPending, which takes a pending row (internal/dispatch/docs/docs.go:78:12)."

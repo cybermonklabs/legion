@@ -100,7 +100,11 @@ func render(doc *Node, spanCells int) (*renderer, error) {
 }
 
 func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *renderer, err error) {
-	defer recoverPanic(&r, &err, "rendering a document")
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = panicked(&r, "rendering a document", recovered)
+		}
+	}()
 	if doc == nil || doc.Type != "doc" {
 		if doc == nil {
 			return nil, fmt.Errorf("%w: Render wants a doc, got nil", ErrSchema)

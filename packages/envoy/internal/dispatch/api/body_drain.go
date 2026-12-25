@@ -39,7 +39,6 @@ func uploadTooLarge(storage string) *apiError {
 	return errorf(apicode.CapExceededTooLarge, "artifact blob exceeds 25 MB; put a larger file in %s, and link it from the issue", storage)
 }
 
-// writeHandlerError passes every error through it, so the handlers, the keyed layer (refuseKeyed)
 func (s *server) uploadRefusal(err error) error {
 	if errors.Is(err, errUploadTooLarge) {
 		return uploadTooLarge(s.deps.LargeFileStorage)
@@ -50,10 +49,8 @@ func (s *server) uploadRefusal(err error) error {
 var versionHeaders = [...]string{"Deprecation", "Link", "Sunset"}
 
 func (s *server) drainBeforeAnswer(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	version, limit, tooLarge := route.Version, route.BodyLimit.Bytes, route.BodyLimit.TooLarge
-	if tooLarge == errUploadTooLarge {
-		tooLarge = uploadTooLarge(s.deps.LargeFileStorage)
-	}
+	version := route.Version
+	limit, tooLarge := s.bodyBoundOf(&route)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Body == nil || r.Body == http.NoBody {
 			handler(w, r)
@@ -68,9 +65,17 @@ func (s *server) drainBeforeAnswer(route apiRoute, handler http.HandlerFunc) htt
 			limit:          limit,
 			tooLarge:       tooLarge,
 			askedContinue:  expectsContinue(r),
-			readFor:        s.readFor,
+			server:         s,
 		}, r)
 	}
+}
+
+func (s *server) bodyBoundOf(route *apiRoute) (limit int64, tooLarge *apiError) {
+	tooLarge = route.BodyLimit.TooLarge
+	if tooLarge == errUploadTooLarge {
+		tooLarge = uploadTooLarge(s.deps.LargeFileStorage)
+	}
+	return route.BodyLimit.Bytes, tooLarge
 }
 
 type drainedBody struct {
@@ -97,7 +102,7 @@ type drainingWriter struct {
 	limit         int64
 	tooLarge      *apiError
 	askedContinue bool
-	readFor       func(http.ResponseWriter) (lift func())
+	server        *server
 	begun         bool
 	replaced      bool
 }
@@ -111,7 +116,7 @@ func (w *drainingWriter) begin(status int) {
 	if body.ended || body.read > w.limit || (w.askedContinue && !body.touched) {
 		return
 	}
-	lift := w.readFor(w.ResponseWriter)
+	lift := w.server.readFor(w.ResponseWriter)
 	_, err := io.CopyN(io.Discard, body, w.limit-body.read+1)
 	switch {
 	case errors.Is(err, io.EOF):

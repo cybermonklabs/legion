@@ -99,7 +99,6 @@ func claimCycleRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	}, more...)
 }
 
-// record writes (readResultRequest, checkResultInput.refusal, refuseMissingNegativeControl), with
 func checkResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(documentRefusals([]apicode.Refusal{
 		undeclaredKeyRefusal, issueMissingRefusal, gitHubReadFailedRefusal, resultInputInvalidRefusal,
@@ -466,7 +465,7 @@ func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var keys []string
 	if query.Ref != nil {
-		named, err := s.issueRefKeys(r.Context(), *query.Ref)
+		named, err := issueRefKeys(r.Context(), s.deps.Store.Pool, *query.Ref)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -1054,9 +1053,14 @@ func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Reques
 	s.unsubscribeSession(w, r, actor, issueOwner(key), issueSubscriberBases(project, key)...)
 }
 
-func (s *server) requireResultV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "check result", `select exists (select 1 from check_results where id = $1)`,
-		errorf(apicode.ResultNotFound, "no check result has the id %s", id))
+const resultHeldRead = `select exists (select 1 from check_results where id = $1)`
+
+func missingResultV2(id string) error {
+	return errorf(apicode.ResultNotFound, "no check result has the id %s", id)
+}
+
+func (s *server) requireReadResultV2(w http.ResponseWriter, r *http.Request, id string) bool {
+	return s.requireCallerReads(w, r, missingResultV2(id), projectPathResult)
 }
 
 func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
@@ -1064,7 +1068,7 @@ func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if !s.requireResultV2(w, r, id) {
+	if !s.requireReadResultV2(w, r, id) {
 		return
 	}
 	body := v2Body[retractResultStateInput](r)
@@ -1072,18 +1076,12 @@ func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	body.Reason = strings.TrimSpace(pmdoc.LineFeeds(body.Reason))
-	if body.Reason == "" {
-		writeError(w, r, apicode.RetractionInput,
-			"reason says why the result is wrong, and the retraction keeps it for every later reader")
+	body.Reason = retractionReason(body.Reason)
+	if err := retractionReasonRefusal(body.Reason); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	unchanged := func(standing model.CheckResultRetracted) bool {
-		present := body
-		present.Reason = pmdoc.LineFeeds(standing.Reason)
-		return putChangesNothing(body, present, setBy(actorIdentity(standing.Actor)), actorIdentity(actor))
-	}
-	if _, ok := s.retractCheckResultAs(w, r, actor, id, body.Reason, unchanged); !ok {
+	if _, ok := s.retractCheckResultAs(w, r, actor, id, body.Reason, retractionUnchangedBy(body, actor)); !ok {
 		return
 	}
 	result, err := scanCheckResult(s.deps.Store.Pool.QueryRow(r.Context(),

@@ -2,10 +2,11 @@ package program
 
 import (
 	"fmt"
+	"go/types"
 	"iter"
+	"maps"
 	"path"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
@@ -20,8 +21,19 @@ type Program struct {
 	byName          map[string][]*Func
 	nodes           map[*Package][]*Func
 	stored          map[string][]*Func
+	storedParams    map[string][]StoredParamOf
+	storedResults   map[string][]StoredResultOf
+	storedOpen      map[string]bool
+	storedMap       map[string]bool
+	storedInert     map[string]bool
+	storedRefs      map[string][]Ref
+	storedCopies    map[string][]string
+	storedPassed    map[string][]StoredPassedOf
+	openElements    map[string]bool
 	types           []*concrete
+	generics        []*concrete
 	implementations map[string][]*Func
+	implementers    map[string]map[*Func][]string
 }
 
 type Func struct {
@@ -29,20 +41,30 @@ type Func struct {
 	Function  *Function
 	Name      string
 	Declaring *Func
+	Within    *Func
 	Calls     []*CallSite
 }
 
 type CallSite struct {
-	Func      *Func
-	Call      *Call
-	Callee    Ref
-	Name      string
-	Named     []*Func
-	Stored    []*Func
-	Passed    []*Func
-	Handed    []*Func
-	Arguments []Argument
-	Field     string
+	Func         *Func
+	Call         *Call
+	Callee       Ref
+	Name         string
+	Named        []*Func
+	Stored       []*Func
+	Passed       []*Func
+	Handed       []*Func
+	Arguments    []Argument
+	Field        string
+	Implementers map[*Func][]string
+	Hooks        []HookSite
+}
+
+// HookSite is one hook of a call (CallSite.Hooks).
+type HookSite struct {
+	Funcs  []*Func
+	Result int
+	Open   bool
 }
 
 type Argument struct {
@@ -102,6 +124,7 @@ func (p *Package) Site(at Pos) report.Site {
 
 type concrete struct {
 	pkg     *Package
+	key     string
 	methods map[string]concreteMethod
 }
 
@@ -117,7 +140,17 @@ func newProgram(packages []*Package) *Program {
 		byName:          map[string][]*Func{},
 		nodes:           map[*Package][]*Func{},
 		stored:          map[string][]*Func{},
+		storedParams:    map[string][]StoredParamOf{},
+		storedResults:   map[string][]StoredResultOf{},
+		storedOpen:      map[string]bool{},
+		storedMap:       map[string]bool{},
+		storedInert:     map[string]bool{},
+		storedRefs:      map[string][]Ref{},
+		storedCopies:    map[string][]string{},
+		storedPassed:    map[string][]StoredPassedOf{},
+		openElements:    map[string]bool{},
 		implementations: map[string][]*Func{},
+		implementers:    map[string]map[*Func][]string{},
 	}
 	for _, pkg := range packages {
 		nodes := make([]*Func, len(pkg.Functions))
@@ -130,6 +163,9 @@ func newProgram(packages []*Package) *Program {
 			if declaring := fn.Function.Declaring; declaring > 0 && declaring <= len(nodes) {
 				fn.Declaring = nodes[declaring-1]
 			}
+			if within := fn.Function.Within; within > 0 && within <= len(nodes) {
+				fn.Within = nodes[within-1]
+			}
 			if fn.Function.Name != "" {
 				ref := Ref{Path: pkg.Path, Name: fn.Function.Name}
 				if _, held := p.byRef[ref]; !held {
@@ -140,19 +176,56 @@ func newProgram(packages []*Package) *Program {
 			p.Functions = append(p.Functions, nodes[index])
 		}
 		for _, t := range pkg.Types {
-			c := &concrete{pkg: pkg, methods: make(map[string]concreteMethod, len(t.Methods))}
-			for _, method := range t.Methods {
-				c.methods[method.ID] = concreteMethod{sig: pkg.Strings[method.Sig], fn: method.Func}
-			}
-			p.types = append(p.types, c)
+			p.types = append(p.types, newConcrete(pkg, t))
+		}
+		for _, t := range pkg.Generics {
+			p.generics = append(p.generics, newConcrete(pkg, t))
+		}
+	}
+	for _, pkg := range packages {
+		for _, element := range pkg.OpenElements {
+			p.openElements[pkg.Strings[element]] = true
 		}
 	}
 	for _, pkg := range packages {
 		for _, store := range pkg.Stores {
 			key := pkg.Strings[store.Var]
-			for _, value := range store.Values {
-				p.stored[key] = appendNew(p.stored[key], p.resolve(pkg, value)...)
+			p.storedInert[key] = p.storedInert[key] || store.Inert
+			for _, copied := range store.Copies {
+				if !slices.Contains(p.storedCopies[key], pkg.Strings[copied]) {
+					p.storedCopies[key] = append(p.storedCopies[key], pkg.Strings[copied])
+				}
 			}
+			for _, value := range store.Values {
+				funcs := p.resolve(pkg, value)
+				p.stored[key] = appendNew(p.stored[key], funcs...)
+				p.storedInert[key] = p.storedInert[key] || len(funcs) == 0 && value.Func != 0
+				if len(funcs) == 0 && value.Func < 0 && -value.Func <= len(pkg.Refs) {
+					if ref := pkg.Refs[-value.Func-1]; !slices.Contains(p.storedRefs[key], ref) {
+						p.storedRefs[key] = append(p.storedRefs[key], ref)
+					}
+				}
+			}
+			for _, param := range store.Params {
+				if fn := p.function(pkg, param.Func); fn != nil {
+					p.storedParams[key] = append(p.storedParams[key], StoredParamOf{Func: fn, Param: param.Param})
+				} else {
+					p.storedOpen[key] = true
+				}
+			}
+			for _, result := range store.Results {
+				fn := p.function(pkg, result.Func)
+				if fn == nil || result.Call < 1 || result.Call > len(fn.Function.Calls) {
+					p.storedOpen[key] = true
+					continue
+				}
+				p.storedResults[key] = append(p.storedResults[key], StoredResultOf{Func: fn, Call: result.Call - 1, Result: result.Result})
+			}
+			for _, read := range store.Passed {
+				p.storedPassed[key] = append(p.storedPassed[key], StoredPassedOf{Package: pkg, Read: read})
+			}
+			p.storedOpen[key] = p.storedOpen[key] || store.Open || store.Elem > 0 && p.openElements[pkg.Strings[store.Elem-1]]
+			p.storedMap[key] = p.storedMap[key] || store.Map
 		}
 	}
 	for _, fn := range p.Functions {
@@ -163,6 +236,11 @@ func newProgram(packages []*Package) *Program {
 			site := &CallSite{Func: fn, Call: c}
 			site.Callee, site.Name = p.callee(pkg, c.Names)
 			site.Named = p.resolve(pkg, c.Names)
+			if value := c.Names; value.Func == 0 && value.Interface > 0 && value.Interface <= len(pkg.Interfaces) {
+				if iface := pkg.Interfaces[value.Interface-1]; value.Method >= 0 && value.Method < len(iface.Methods) {
+					site.Implementers = p.implementers[implementersKey(iface, iface.Methods[value.Method].ID)]
+				}
+			}
 			if c.Var > 0 {
 				site.Stored = p.stored[pkg.Strings[c.Var-1]]
 			}
@@ -179,10 +257,101 @@ func newProgram(packages []*Package) *Program {
 			if c.Field > 0 {
 				site.Field = pkg.Strings[c.Field-1]
 			}
+			for _, hook := range c.Hooks {
+				held := HookSite{Result: hook.Result, Funcs: p.resolve(pkg, hook.Names), Open: hook.Unread}
+				if hook.Var > 0 {
+					key := pkg.Strings[hook.Var-1]
+					held.Funcs = p.stored[key]
+					held.Open = p.storedOpen[key] || len(p.storedParams[key]) > 0 || len(p.storedResults[key]) > 0 || len(p.storedCopies[key]) > 0
+				}
+				site.Hooks = append(site.Hooks, held)
+			}
 			fn.Calls[index] = site
 		}
 	}
 	return p
+}
+
+func newConcrete(pkg *Package, t Type) *concrete {
+	c := &concrete{pkg: pkg, key: pkg.Path + "." + t.Name, methods: make(map[string]concreteMethod, len(t.Methods))}
+	for _, method := range t.Methods {
+		c.methods[method.ID] = concreteMethod{sig: pkg.Strings[method.Sig], fn: method.Func}
+	}
+	return c
+}
+
+// StoredParamOf is a parameter of Func that a write stores in a variable or a field (Store).
+type StoredParamOf struct {
+	Func  *Func
+	Param int
+}
+
+// StoredIn is what the closure writes in the variable or field key (Store): the functions its
+// writes name that the closure keeps, the parameters they store, and whether a write stores
+// anything else, takes its address, or writes an element of its func type through another slice
+// or map. written is false where no package of the closure writes it.
+func (p *Program) StoredIn(key string) (funcs []*Func, params []StoredParamOf, open, written bool) {
+	open, written = p.storedOpen[key]
+	return p.stored[key], p.storedParams[key], open, written
+}
+
+// StoredInert reports whether a write of the closure stores in the variable or field key a value
+// that runs nothing a rule reads (Store.Inert), or names a function the closure keeps none of: one
+// of the module the summary keeps none of, or one outside the module, as ReadInert says.
+func (p *Program) StoredInert(key string) bool {
+	return p.storedInert[key]
+}
+
+// StoredMap reports whether the variable or field key is a map of func values (Store.Map).
+func (p *Program) StoredMap(key string) bool {
+	return p.storedMap[key]
+}
+
+// StoredRefs is each function a write of the closure stores in the variable or field key that the
+// closure keeps none of, by its Ref: a literal no summary keeps (Package.Unkept or Package.Idle
+// lists it), a function of the module none keeps, a function outside the module, and one outside
+// the module whose call answers what the write stores (a value that runs that module's code).
+func (p *Program) StoredRefs(key string) []Ref {
+	return p.storedRefs[key]
+}
+
+// StoredCopies is each variable or field whose value the closure copies into the variable or
+// field key (Store.Copies), by its key: key holds what each of them holds.
+func (p *Program) StoredCopies(key string) []string {
+	return p.storedCopies[key]
+}
+
+// StoredResultOf is result Result of the call Func.Calls[Call], which a write stores in a variable
+// or a field (Store).
+type StoredResultOf struct {
+	Func         *Func
+	Call, Result int
+}
+
+// StoredResults is each result of a call that the closure writes in the variable or field key
+// (Store): its value is what the call runs returns there.
+func (p *Program) StoredResults(key string) []StoredResultOf {
+	return p.storedResults[key]
+}
+
+// StoredPassedOf is an argument of a call outside the module whose result a write of Package
+// stores in a variable or a field (Store.Passed), read in Package's tables.
+type StoredPassedOf struct {
+	Package *Package
+	Read    Read
+}
+
+// StoredPassed is each argument of an interface type or of a named type of the module with
+// methods that a call outside the module is given where the closure writes its result in the
+// variable or field key (Store.Passed): that code can run their methods.
+func (p *Program) StoredPassed(key string) []StoredPassedOf {
+	return p.storedPassed[key]
+}
+
+// Function is the function a Read's or a StoredParam's Func names in pkg (a Value's Func), or nil
+// where the closure keeps none.
+func (p *Program) Function(pkg *Package, index int) *Func {
+	return p.function(pkg, index)
 }
 
 func (p *Program) name(fn *Func, nodes []*Func) string {
@@ -203,14 +372,29 @@ func (p *Program) Func(path, name string) *Func {
 }
 
 func (p *Program) Handler(declaration *routes.Declaration) *Func {
-	full := declaration.Handler
-	recv, method, ok := strings.Cut(strings.TrimPrefix(full, "("), ").")
-	if !ok || !strings.HasPrefix(full, "(") {
+	if !strings.HasPrefix(declaration.Handler, "(") {
 		return nil
 	}
-	recv = strings.TrimPrefix(recv, "*")
-	dot := strings.LastIndex(recv, ".")
-	return p.Func(recv[:max(dot, 0)], recv[dot+1:]+"."+method)
+	return p.FullFunc(declaration.Handler)
+}
+
+// FullFunc is the function the closure keeps by its full name (types.Func.FullName:
+// "<path>.<name>", or "(*<path>.<type>).<name>" for a method); nil where it keeps none.
+func (p *Program) FullFunc(full string) *Func {
+	if strings.HasPrefix(full, "(") {
+		recv, method, ok := strings.Cut(strings.TrimPrefix(full, "("), ").")
+		if !ok {
+			return nil
+		}
+		recv = strings.TrimPrefix(recv, "*")
+		dot := strings.LastIndex(recv, ".")
+		return p.Func(recv[:max(dot, 0)], recv[dot+1:]+"."+method)
+	}
+	dot := strings.LastIndex(full, ".")
+	if dot < 0 {
+		return nil
+	}
+	return p.Func(full[:dot], full[dot+1:])
 }
 
 func (p *Program) Declaration(file, name string) (fn *Func, pkg *Package) {
@@ -314,28 +498,118 @@ func (p *Program) implementing(pkg *Package, iface Interface, index int) []*Func
 	if index < 0 || index >= len(iface.Methods) {
 		return nil
 	}
-	id := iface.Methods[index].ID
-	key := iface.Key + "\x00" + id
+	found, _ := p.implementingSigs(implementersKey(iface, iface.Methods[index].ID), interfaceSigs(pkg, iface), iface.Methods[index].ID)
+	return found
+}
+
+type methodSig struct {
+	id, sig string
+}
+
+func interfaceSigs(pkg *Package, iface Interface) []methodSig {
+	methods := make([]methodSig, len(iface.Methods))
+	for at, m := range iface.Methods {
+		methods[at] = methodSig{id: m.ID, sig: pkg.Strings[m.Sig]}
+	}
+	return methods
+}
+
+func (p *Program) implementingSigs(key string, methods []methodSig, id string) ([]*Func, map[*Func][]string) {
 	if found, ok := p.implementations[key]; ok {
-		return found
+		return found, p.implementers[key]
 	}
 	var found []*Func
-	for _, candidate := range p.types {
+	implementers := map[*Func][]string{}
+	for _, candidate := range slices.Concat(p.types, p.generics) {
 		method, ok := candidate.methods[id]
 		if !ok || method.fn == 0 {
 			continue
 		}
-		if !slices.ContainsFunc(iface.Methods, func(m Method) bool {
-			held, ok := candidate.methods[m.ID]
-			return !ok || held.sig != pkg.Strings[m.Sig]
+		open := slices.Contains(p.generics, candidate)
+		if !slices.ContainsFunc(methods, func(m methodSig) bool {
+			held, ok := candidate.methods[m.id]
+			return !ok || held.sig != m.sig && !(open && held.sig == "")
 		}) {
 			if fn := p.function(candidate.pkg, method.fn); fn != nil {
 				found = appendNew(found, fn)
+				implementers[fn] = append(implementers[fn], candidate.key)
 			}
 		}
 	}
 	p.implementations[key] = found
-	return found
+	p.implementers[key] = implementers
+	return found, implementers
+}
+
+// Implementers is each function of the closure that implements a method of pkg's interface
+// Interfaces[iface-1] (the method at index alone where index >= 0) on a type of the closure, with
+// each such type ("<package path>.<type name>"), the declaring type and each that promotes it, as
+// a call of the method resolves it (implementing). A method no summary keeps is none.
+func (p *Program) Implementers(pkg *Package, iface, index int) map[*Func][]string {
+	if iface < 1 || iface > len(pkg.Interfaces) {
+		return nil
+	}
+	held := pkg.Interfaces[iface-1]
+	all := map[*Func][]string{}
+	for at, m := range held.Methods {
+		if index >= 0 && at != index {
+			continue
+		}
+		_, implementers := p.implementingSigs(implementersKey(held, m.ID), interfaceSigs(pkg, held), m.ID)
+		maps.Copy(all, implementers)
+	}
+	return all
+}
+
+// TypeImplementers is Implementers for t, an interface type, by its method's Id (every method
+// for "").
+func (p *Program) TypeImplementers(t types.Type, id string) map[*Func][]string {
+	iface, ok := t.Underlying().(*types.Interface)
+	if !ok {
+		return nil
+	}
+	named, _ := types.Unalias(t).(*types.Named)
+	all := map[*Func][]string{}
+	for method := range iface.Methods() {
+		if id != "" && method.Id() != id {
+			continue
+		}
+		recv := method.Signature().Recv().Type()
+		held, set := Interface{Key: types.TypeString(recv, nil)}, recv.Underlying()
+		if named != nil && !types.Identical(recv, named) {
+			held.Within, set = types.TypeString(named, nil), named.Underlying()
+		}
+		var methods []methodSig
+		for each := range set.(*types.Interface).Methods() {
+			methods = append(methods, methodSig{id: each.Id(), sig: signature(each.Signature())})
+		}
+		_, implementers := p.implementingSigs(implementersKey(held, method.Id()), methods, method.Id())
+		maps.Copy(all, implementers)
+	}
+	return all
+}
+
+// Methods is each method of the named type key ("<package path>.<type name>", a type with type
+// parameters by its origin) of the closure that a summary keeps, by name: each one that can run
+// something a rule reads.
+func (p *Program) Methods(key string) []*Func {
+	var fns []*Func
+	for _, c := range slices.Concat(p.types, p.generics) {
+		if c.key != key {
+			continue
+		}
+		for _, method := range c.methods {
+			if fn := p.function(c.pkg, method.fn); method.fn != 0 && fn != nil {
+				fns = appendNew(fns, fn)
+			}
+		}
+	}
+	slices.SortFunc(fns, func(x, y *Func) int { return strings.Compare(x.Name, y.Name) })
+	return fns
+}
+
+func implementersKey(iface Interface, id string) string {
+	return iface.Key + "\x00" + iface.Within + "\x00" + id
 }
 
 func appendNew(list []*Func, more ...*Func) []*Func {
@@ -345,205 +619,4 @@ func appendNew(list []*Func, more ...*Func) []*Func {
 		}
 	}
 	return list
-}
-
-func (p *Program) String() string {
-	parts := make([]string, 0, len(p.Packages))
-	for _, pkg := range p.Packages {
-		var functions []string
-		for _, fn := range p.nodes[pkg] {
-			functions = append(functions, p.render(fn))
-		}
-		for _, t := range pkg.Types {
-			var methods []string
-			for _, method := range t.Methods {
-				if method.Func != 0 {
-					methods = append(methods, method.ID[strings.LastIndex(method.ID, ".")+1:])
-				}
-			}
-			functions = append(functions, "type "+pkg.Name+"."+t.Name+" {"+strings.Join(methods, " ")+"}")
-		}
-		for _, store := range pkg.Stores {
-			var values []string
-			for _, value := range store.Values {
-				for _, fn := range p.resolve(pkg, value) {
-					values = append(values, short(fn))
-				}
-			}
-			functions = append(functions, "store "+strings.TrimPrefix(pkg.Strings[store.Var], report.ModulePath+"/")+" {"+strings.Join(values, " ")+"}")
-		}
-		header := fmt.Sprintf("%s (declares %d", strings.TrimPrefix(strings.TrimPrefix(pkg.Path, report.ModulePath), "/"), pkg.Declared)
-		if len(pkg.Imports) > 0 {
-			var imports []string
-			for _, imported := range pkg.Imports {
-				imports = append(imports, strings.TrimPrefix(imported.Path, report.ModulePath+"/"))
-			}
-			header += ", imports " + strings.Join(imports, " ")
-		}
-		if pkg.CopyLock != "" {
-			header += ", copy lock " + strconv.Quote(pkg.CopyLock)
-		}
-		if len(pkg.Bodies) > 0 {
-			header += ", bodies " + strings.ReplaceAll(strings.Join(pkg.Bodies, " "), report.ModulePath+"/", "")
-		}
-		header += ")"
-		if len(functions) > 0 {
-			header += ": " + strings.Join(functions, "; ")
-		}
-		parts = append(parts, header)
-	}
-	return strings.Join(parts, " | ")
-}
-
-func short(fn *Func) string {
-	if fn.Function.Name != "" {
-		return fn.Name
-	}
-	where := fn.Package.Name
-	if fn.Declaring != nil {
-		where = fn.Declaring.Name
-	}
-	return fmt.Sprintf("%s.func@%d", where, fn.Function.At.Line)
-}
-
-func (p *Program) render(fn *Func) string {
-	f := fn.Function
-	var items []string
-	for _, statement := range f.Statements {
-		for _, kind := range []struct {
-			kind StatementKind
-			name string
-		}{{AdvisoryLock, "lock"}, {PendingRow, "pending"}, {EventInsert, "event"}} {
-			if statement.Kinds&kind.kind != 0 {
-				items = append(items, kind.name)
-			}
-		}
-	}
-	sql := func(statement SQL) string {
-		switch {
-		case statement.Param >= 0:
-			return fmt.Sprintf(" param %d", statement.Param)
-		case statement.Known:
-			return " " + strconv.Quote(statement.Text)
-		}
-		return " unread"
-	}
-	for _, pool := range f.Pools {
-		item := "pool " + pool.Receiver[strings.LastIndex(pool.Receiver, "/")+1:] + "." + pool.Method
-		if pool.ReadOnly {
-			item += " readonly"
-		}
-		if pool.SQL != nil {
-			item += sql(*pool.SQL)
-		}
-		items = append(items, item)
-	}
-	for _, statement := range f.Interfaces {
-		method := fn.Package.Strings[statement.Method]
-		item := "iface " + method[strings.LastIndex(method, "/")+1:]
-		if statement.Receiver >= 0 {
-			item += fmt.Sprintf(" recv %d", statement.Receiver)
-		}
-		items = append(items, item+sql(statement.SQL))
-	}
-	if len(f.Assigned) > 0 {
-		items = append(items, "assigns "+strings.Trim(fmt.Sprint(f.Assigned), "[]"))
-	}
-	for _, use := range f.Uses {
-		item := fmt.Sprintf("uses %d", use.Param)
-		if len(use.Calls) > 0 {
-			item += " calls " + strings.Trim(fmt.Sprint(use.Calls), "[]")
-		}
-		for _, hand := range use.Hands {
-			item += fmt.Sprintf(" hands %d:%d", hand.Call, hand.Arg)
-		}
-		if !use.Followed {
-			item += " unfollowed"
-		}
-		items = append(items, item)
-	}
-	for _, read := range f.RawQueries {
-		items = append(items, "rawquery "+read.Name)
-	}
-	for _, build := range f.Builds {
-		items = append(items, "builds "+build.Name)
-	}
-	for range f.Projections {
-		items = append(items, "projection")
-	}
-	for _, write := range f.RuntimeWrites {
-		items = append(items, "runtime "+write.Verb+" "+write.Table)
-	}
-	for _, write := range f.StoreWrites {
-		items = append(items, "storewrite "+write.Name)
-	}
-	for range f.DecisionChecks {
-		items = append(items, "decisioncheck")
-	}
-	for index, site := range fn.Calls {
-		name := site.Name
-		switch {
-		case name != "":
-		case site.Call.Names.Func > 0 && len(site.Named) == 1:
-			name = short(site.Named[0])
-		default:
-			name = site.Call.Expr
-		}
-		item := fmt.Sprintf("%d %s", index, name)
-		if site.Call.Names.Interface > 0 || site.Call.Var > 0 {
-			runs := []string{}
-			for target := range site.Runs() {
-				runs = append(runs, short(target))
-			}
-			if len(runs) == 0 {
-				runs = append(runs, "nothing")
-			}
-			item += " -> " + strings.Join(runs, " ")
-		}
-		if len(site.Call.After) > 0 {
-			var before []string
-			for _, earlier := range site.Before() {
-				before = append(before, fmt.Sprint(slices.Index(fn.Calls, earlier)))
-			}
-			item += " after " + strings.Join(before, " ")
-		}
-		if len(site.Passed) > 0 {
-			var passed []string
-			for _, target := range site.Passed {
-				passed = append(passed, short(target))
-			}
-			item += " passes " + strings.Join(passed, " ")
-		}
-		if len(site.Handed) > 0 {
-			var handed []string
-			for _, target := range site.Handed {
-				handed = append(handed, short(target))
-			}
-			item += " hands " + strings.Join(handed, " ")
-		}
-		if site.Field != "" {
-			item += " field " + strings.TrimPrefix(site.Field, report.ModulePath+"/")
-		}
-		if site.Call.Flags&InGo != 0 {
-			item += " go"
-		}
-		if site.Call.Flags&InDefer != 0 {
-			item += " defer"
-		}
-		for _, argument := range site.Call.Args {
-			text := "unread"
-			if argument.Known {
-				text = strconv.Quote(argument.Text)
-			}
-			item += fmt.Sprintf(" arg %d %s", argument.Index, text)
-		}
-		for _, inside := range site.Call.Inside {
-			item += fmt.Sprintf(" inside %d", inside)
-		}
-		for _, held := range site.Call.Holds {
-			item += fmt.Sprintf(" holds %d as %d", held.Arg, held.Param)
-		}
-		items = append(items, item)
-	}
-	return short(fn) + " {" + strings.Join(items, ", ") + "}"
 }

@@ -48,7 +48,11 @@ type exchangeEnvelopeHeader struct {
 }
 
 func RenderExchange(doc *Node, header ExchangeHeader, revision func(blockID string) string) (exchange string, err error) {
-	defer recoverPanic(&exchange, &err, "rendering an exchange")
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = panicked(&exchange, "rendering an exchange", recovered)
+		}
+	}()
 	if revision == nil {
 		return "", errors.New("pmdoc: RenderExchange needs a revision for each block")
 	}
@@ -188,7 +192,11 @@ func (w *exchangeWriter) write(out *strings.Builder, block *Node, colons string,
 }
 
 func ParseExchange(markdown, document string, budget *WriteBudget) (exchange Exchange, err error) {
-	defer recoverPanic(&exchange, &err, "reading an exchange")
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = panicked(&exchange, "reading an exchange", recovered)
+		}
+	}()
 	if budget == nil {
 		return Exchange{}, errors.New("pmdoc: ParseExchange needs the write's budget")
 	}

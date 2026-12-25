@@ -1,0 +1,368 @@
+load("//bazel/go:defs.bzl", "anchored", "go_analysis_test", "go_library", "go_test_part")
+
+_HEAVY = [
+    "TestALiteralIsNamedByItsPlaceInItsFunction",
+    "TestDecoderStateDoesNotReadButDecoderReadsRunTheModuleReader",
+    "TestViewCallsAreTheMigrations",
+]
+
+_SHARED = [
+    "TestAFunctionValueARunnerCanShareTakesTheRequestsStepsOffEachContextItCaptures",
+    "TestAGoStatementTakesTheRequestsStepsOffTheContextItsFunctionGets",
+    "TestARequestStripAnswersNilUnderItsKeyAndHandsItsContextNowhereElse",
+    "TestASharedRunnerOutsideTheDispatchPackagesTakesTheRequestsStepsOff",
+    "TestARunnerIsReadByTheTypesOfEveryArgumentTupleResultAndReceiverItIsHanded",
+    "TestAFuncValueOfPackageContextRunsContextsCodeAndAModuleFuncValueStillFaults",
+]
+
+_JUDGES = [
+    "TestWhileNoJudgeReachesARuleEachIsReported",
+    "TestEachHiddenRowRouteReadsItsRowAfterItsReadCheck",
+    "TestOnceEachJudgeReachesWhatAJudgeMayOnlyTheWrongOnesAreReported",
+    "TestAnAtCallNamesTheRulesOfItsEntry",
+    "TestAStaleStopIsReported",
+    "TestEachStopHoldsOnlyWhatItPins",
+    "TestEachRuleWithNoStateInTheVerdictMatrixIsReported",
+    "TestEachStoppedInsertNamesItsTableAndAnUpsertItsUpdates",
+    "TestACallThatRunsNothingARuleReadsCallsNothing",
+    "TestAnInterfaceTheTableNamesRunsTheTypesItLists",
+    "TestAnAdmissionEntryFaultsOnChangedCodeNoFunctionOrAnUnpinnedGate",
+    "TestEveryRouteNamesTheControllerRuleWherePackageAPIDeclaresNoConstantOfIt",
+    "TestAControllerRuleOfItsTypesZeroValueFaultsAndEveryRouteNamesIt",
+    "TestOriginsAreReadThroughTheirForms",
+    "TestAMappingTheCensusCannotReadOrNameIsReported",
+]
+
+_FORWARDS = [
+    "TestAReadsNotFoundIsARuleOnlyWhereAWriterAnswersIt",
+    "TestEachFactAStopLeansOnIsHeld",
+    "TestADeleterNamedByItsPathHoldsOnlyInItsPackage",
+    "TestTheServedProgramIsCheckedWhole",
+    "TestEachInterfaceTheTableNamesListsTheServersWholeProgram",
+    "TestTheReadsBeneathAFieldMainWiresInArePinned",
+    "TestMainsStoresOfAFieldItWiresInArePinned",
+    "TestMainWiredDepsInputAliasesKeepCanonicalChecks",
+]
+
+_CORPUS_ROWS = [
+    "mapping",
+    "nostop",
+    "writerreads",
+    "builtsql",
+    "layers",
+    "unread",
+]
+
+_WRITES_TREES = [
+    "tee-writer-under-readall",
+    "context-method-module-writes",
+    "request-body-module-reader",
+    "slice-of-module-writers",
+    "pool-new-unread",
+    "method-expression-module-reader",
+    "admitted-method-expression-receiver",
+    "admitted-param-sent-pinned",
+    "param-sent-planted-session-setting",
+    "param-sent-pin-changed",
+    "param-sent-unpinned",
+    "admitted-built-read-case-end-piece",
+    "built-read-case-end-piece-beside-a-leaf",
+]
+
+_SINK_TREES = [
+    "wrapper-status-from-row",
+    "writer-maps-by-message",
+    "writer-fallback-refuses",
+    "ctx-err-with-module-context",
+    "default-transport-assigned",
+    "admitted-default-client-nil",
+]
+
+go_library(
+    name = "capabilitycensus",
+    srcs = [
+        "admission.go",
+        "atcalls.go",
+        "binding_stops.go",
+        "bindings.go",
+        "built.go",
+        "capabilitycensus.go",
+        "carry.go",
+        "carry_entries.go",
+        "carry_holds.go",
+        "carry_tables.go",
+        "carry_whole.go",
+        "drops.go",
+        "edges.go",
+        "facts.go",
+        "fields.go",
+        "funcs.go",
+        "funcs_runs.go",
+        "funcs_walk.go",
+        "held.go",
+        "layers.go",
+        "layers_arguments.go",
+        "layers_loops.go",
+        "layers_uses.go",
+        "leaves.go",
+        "mappings.go",
+        "matrix.go",
+        "read.go",
+        "read_calls.go",
+        "read_mappings.go",
+        "read_refusals.go",
+        "readfirst.go",
+        "rendering_work.go",
+        "rowreads.go",
+        "sameread.go",
+        "served.go",
+        "shared_work.go",
+        "shared_work_scope.go",
+        "shared_work_strips.go",
+        "sink.go",
+        "sink_follow.go",
+        "sink_status.go",
+        "sink_unmapped.go",
+        "stops.go",
+        "stops_outside.go",
+        "stops_routes.go",
+        "stops_sites.go",
+        "stops_walks.go",
+        "unread.go",
+        "unread_callees.go",
+        "walk.go",
+        "walk_rules.go",
+        "writer_reads.go",
+        "writes.go",
+        "writes_built.go",
+        "writes_calls.go",
+        "writes_handed.go",
+        "writes_runs.go",
+        "writes_runs_resolve.go",
+        "writes_sql.go",
+        "writes_sql_scan.go",
+        "writes_walk.go",
+    ],
+    embedsrcs = ["stops_held.txt"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/capabilitycensus",
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
+    deps = [
+        "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
+        "//packages/envoy/internal/lint/internal/astread",
+        "//packages/envoy/internal/lint/internal/program",
+        "//packages/envoy/internal/lint/internal/report",
+        "//packages/envoy/internal/lint/internal/routes",
+        "//packages/envoy/internal/lint/internal/sqltext",
+        "//packages/envoy/internal/lint/keyedwrite",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgtype",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
+        "@org_golang_google_protobuf//reflect/protoreflect",
+        "@org_golang_x_tools//go/analysis",
+    ],
+)
+
+go_analysis_test(
+    name = "capabilitycensus_test",
+    size = "small",
+    srcs = [
+        "capabilitycensus_corpus_adapter_test.go",
+        "capabilitycensus_corpus_tables_test.go",
+        "capabilitycensus_corpus_test.go",
+        "capabilitycensus_forwards_test.go",
+        "capabilitycensus_test.go",
+        "layers_test.go",
+        "mapping_reader_test.go",
+        "mappings_test.go",
+        "origins_test.go",
+        "shared_work_test.go",
+        "writes_built_test.go",
+        "writes_migrations_dynamic_test.go",
+        "writes_migrations_test.go",
+        "writes_migrations_triggers_test.go",
+        "writes_sql_test.go",
+        "writes_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored([
+            "TestCorpus",
+            "TestCorpusWrites",
+            "TestCorpusSink",
+        ] + _HEAVY + _SHARED + _JUDGES + _FORWARDS),
+    ],  # keep
+    data = glob(["testdata/**"]) + [
+        "//bazel/postgres:extensions.bzl",
+        "//packages/envoy:go.mod",
+        "//packages/envoy/infra/aws:aurora.go",
+        "//packages/envoy/infra/gcp:dispatch.go",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+    ],
+    embed = [":capabilitycensus"],
+    shared_inner = True,  # keep
+    deps = [
+        "//packages/envoy/internal/lint/internal/linttest",
+        "//packages/envoy/internal/lint/internal/program",
+        "//packages/envoy/internal/lint/internal/report",
+        "//packages/envoy/internal/lint/internal/routes",
+        "//packages/envoy/internal/lint/internal/sqltext",
+        "//packages/envoy/testcheckout",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
+        "@org_golang_x_tools//go/analysis",
+        "@org_golang_x_tools//go/analysis/analysistest",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "capabilitycensus_heavy_test",
+    of = "capabilitycensus_test",
+    args = [
+        "-test.run",
+        anchored(_HEAVY),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["go"],
+)
+
+# keep
+go_test_part(
+    name = "capabilitycensus_corpus_writes_test",
+    of = "capabilitycensus_test",
+    args = [
+        "-test.run",
+        anchored(["TestCorpusWrites"]),
+        "-test.skip",
+        "^TestCorpusWrites$$/^writes$$/^(" + "|".join(_WRITES_TREES) + ")$$",
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["go"],
+)
+
+# keep
+go_test_part(
+    name = "capabilitycensus_corpus_writes_trees_test",
+    of = "capabilitycensus_test",
+    args = [
+        "-test.run",
+        "^TestCorpusWrites$$/^writes$$/^(" + "|".join(_WRITES_TREES) + ")$$",
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["go"],
+)
+
+# keep
+go_test_part(
+    name = "capabilitycensus_corpus_sink_test",
+    of = "capabilitycensus_test",
+    args = [
+        "-test.run",
+        anchored(["TestCorpusSink"]),
+        "-test.skip",
+        "^TestCorpusSink$$/^sink$$/^(" + "|".join(_SINK_TREES) + ")$$",
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["go"],
+)
+
+# keep
+go_test_part(
+    name = "capabilitycensus_corpus_sink_trees_test",
+    of = "capabilitycensus_test",
+    args = [
+        "-test.run",
+        "^TestCorpusSink$$/^sink$$/^(" + "|".join(_SINK_TREES) + ")$$",
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["go"],
+)
+
+# keep
+go_test_part(
+    name = "capabilitycensus_corpus_test",
+    of = "capabilitycensus_test",
+    args = [
+        "-test.run",
+        "^TestCorpus$$/^judgecarry$$",
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["go"],
+)
+
+# keep
+go_test_part(
+    name = "capabilitycensus_corpus_rest_test",
+    of = "capabilitycensus_test",
+    args = [
+        "-test.run",
+        anchored(["TestCorpus"]),
+        "-test.skip",
+        "^TestCorpus$$/^(" + "|".join(["judgecarry"] + _CORPUS_ROWS) + ")$$",
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["go"],
+)
+
+# keep
+go_test_part(
+    name = "capabilitycensus_corpus_rows_test",
+    of = "capabilitycensus_test",
+    args = [
+        "-test.run",
+        "^TestCorpus$$/^(" + "|".join(_CORPUS_ROWS) + ")$$",
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["go"],
+)
+
+# keep
+go_test_part(
+    name = "capabilitycensus_shared_test",
+    of = "capabilitycensus_test",
+    args = [
+        "-test.run",
+        anchored(_SHARED),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["go"],
+)
+
+# keep
+go_test_part(
+    name = "capabilitycensus_judges_test",
+    of = "capabilitycensus_test",
+    args = [
+        "-test.run",
+        anchored(_JUDGES),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["go"],
+)
+
+# keep
+go_test_part(
+    name = "capabilitycensus_forwards_test",
+    of = "capabilitycensus_test",
+    args = [
+        "-test.run",
+        anchored(_FORWARDS),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["go"],
+)

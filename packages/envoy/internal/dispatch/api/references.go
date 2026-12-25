@@ -374,9 +374,9 @@ func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text
 		return ref, false
 	}
 	viewer := refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects}
-	whole, err := s.wholeID(r.Context(), kind, scope, written, who, viewer)
+	whole, err := s.wholeID(r.Context(), s.deps.Store.Pool, kind, scope, written, who, viewer)
 	if err != nil {
-		s.writeIDPrefixError(w, r, err)
+		s.writeHandlerError(w, r, err)
 		return ref, false
 	}
 	if whole == "" {
@@ -501,9 +501,9 @@ func (s *server) questionSourceID(w http.ResponseWriter, r *http.Request, caller
 		s.writeHandlerError(w, r, err)
 		return "", false
 	}
-	whole, err := s.wholeID(r.Context(), kind, refs.Scope{}, id, caller.Recorded(), refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects})
+	whole, err := s.wholeID(r.Context(), s.deps.Store.Pool, kind, refs.Scope{}, id, caller.Recorded(), refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects})
 	if err != nil {
-		s.writeIDPrefixError(w, r, err)
+		s.writeHandlerError(w, r, err)
 		return "", false
 	}
 	if whole == "" {

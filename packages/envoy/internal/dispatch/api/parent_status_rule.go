@@ -40,15 +40,21 @@ func statusGroup(status string) group {
 }
 
 type ParentStatusRule struct {
-	projects []string
+	projects     []string
+	everyProject bool
 }
 
-func (rule ParentStatusRule) On() bool { return len(rule.projects) != 0 }
+func (rule ParentStatusRule) On() bool { return rule.everyProject || len(rule.projects) != 0 }
 
 func (rule ParentStatusRule) holds(project string) bool {
+	if rule.everyProject {
+		return true
+	}
 	_, listed := slices.BinarySearch(rule.projects, project)
 	return listed
 }
+
+func inEveryProject() ParentStatusRule { return ParentStatusRule{everyProject: true} }
 
 func NewParentStatusRule(ctx context.Context, q store.Queryer, projects []string) (ParentStatusRule, error) {
 	if len(projects) == 0 {
@@ -124,7 +130,17 @@ func (step issueWriteStep) changesParent() bool {
 	return step.reparent && !stringPointersEqual(step.parentBefore, step.parentAfter)
 }
 
-func issueWritePlanOfPatch(before model.Issue, status *string, parentProvided bool, parent *string) issueWritePlan {
+func (rule ParentStatusRule) reach(step issueWriteStep) (closes, moves bool) {
+	closes = step.changesStatus() && *step.statusAfter == "done" && rule.holds(step.project)
+	moves = rule.On() && step.changesParent() && step.parentAfter != nil
+	return closes, moves
+}
+
+func issueWritePlanOfPatch(call issueWriteCall, read issueWriteRead, before model.Issue) issueWritePlan {
+	var status *string
+	if call.fields.Status != nil {
+		status = &read.status
+	}
 	return issueWritePlan{steps: []issueWriteStep{{
 		key:          before.Key,
 		title:        before.Title,
@@ -132,8 +148,8 @@ func issueWritePlanOfPatch(before model.Issue, status *string, parentProvided bo
 		statusBefore: before.Status,
 		statusAfter:  status,
 		parentBefore: before.Parent,
-		reparent:     parentProvided,
-		parentAfter:  parent,
+		reparent:     read.parentProvided,
+		parentAfter:  read.parent,
 	}}}
 }
 
@@ -144,7 +160,7 @@ func (step issueWriteStep) issueWrite() issueWriteStep { return step }
 func issueWriteLocks[Step plannedWrite](steps []Step) []string {
 	var keys []string
 	for _, planned := range steps {
-		step := planned.issueWrite()
+		step := plannedWrite(planned).issueWrite()
 		keys = append(keys, step.key)
 		if step.parentBefore != nil {
 			keys = append(keys, *step.parentBefore)
@@ -213,7 +229,7 @@ func readIssueWriteRows(ctx context.Context, q queryer, keys []string) (map[stri
 
 func (call *issueWriteCall) unlinkFrom(parent string) {
 	call.fields.Parent = json.RawMessage("null")
-	call.step.leaves = func(_ context.Context, _ pgx.Tx, before model.Issue) (bool, error) {
+	call.step.leaves = func(_ context.Context, _ queryer, before model.Issue) (bool, error) {
 		return before.Status == "done" || before.Parent == nil || *before.Parent != parent, nil
 	}
 }
@@ -322,16 +338,17 @@ func openBelow(key string, children map[string][]*plannedIssue) []parentStatusCo
 	return found
 }
 
-func parentStatusConflictOf(ctx context.Context, q pgx.Tx, plan issueWritePlan, holds func(string) bool, caller string) (*parentStatusConflict, error) {
-	if holds == nil {
+func parentStatusConflictOf(ctx context.Context, q queryer, plan issueWritePlan, rule ParentStatusRule, caller string) (*parentStatusConflict, error) {
+	if !rule.On() {
 		return nil, nil
 	}
 	var closes, moves []issueWriteStep
 	for _, step := range plan.steps {
-		if step.changesStatus() && *step.statusAfter == "done" && holds(step.project) {
+		closing, moving := rule.reach(step)
+		if closing {
 			closes = append(closes, step)
 		}
-		if step.changesParent() && step.parentAfter != nil {
+		if moving {
 			moves = append(moves, step)
 		}
 	}
@@ -385,7 +402,7 @@ func parentStatusConflictOf(ctx context.Context, q pgx.Tx, plan issueWritePlan, 
 				chain[i].status = planned.status
 			}
 		}
-		if !closedUnderTheRule(chain, holds) {
+		if !closedUnderTheRule(chain, rule.holds) {
 			continue
 		}
 		parent := chain[0]
@@ -402,8 +419,19 @@ func parentStatusConflictOf(ctx context.Context, q pgx.Tx, plan issueWritePlan, 
 }
 
 func seenConflictIssues(ctx context.Context, issues []parentStatusConflictIssue, caller string) []parentStatusConflictIssue {
-	projectOf := func(issue parentStatusConflictIssue) (string, bool) { return issue.project, issue.private }
-	return seenByViewer(ctx, seenBy(ctx, caller, issues, projectOf), projectOf)
+	return seenByViewer(ctx, seenBy(ctx, caller, issues, conflictIssueProject), conflictIssueProject)
+}
+
+func conflictIssueProject(issue parentStatusConflictIssue) (string, bool) {
+	return issue.project, issue.private
+}
+
+func seesAnswerProject(ctx context.Context, caller, project string, private bool) bool {
+	if caller != "" && !access.CredentialCovers(listedCredential(ctx, caller), project, private) {
+		return false
+	}
+	viewer, held := viewerFrom(ctx)
+	return !held || viewerSeesEveryRow(viewer) || slices.Contains(viewer.Sees, project)
 }
 
 func seenByViewer[T any](ctx context.Context, items []T, projectOf func(T) (string, bool)) []T {
@@ -415,14 +443,6 @@ func seenByViewer[T any](ctx context.Context, items []T, projectOf func(T) (stri
 		project, _ := projectOf(item)
 		return !slices.Contains(viewer.Sees, project)
 	})
-}
-
-func seesAnswerProject(ctx context.Context, caller, project string, private bool) bool {
-	if caller != "" && !access.CredentialCovers(listedCredential(ctx, caller), project, private) {
-		return false
-	}
-	viewer, held := viewerFrom(ctx)
-	return !held || viewerSeesEveryRow(viewer) || slices.Contains(viewer.Sees, project)
 }
 
 func seenBy[T any](ctx context.Context, caller string, items []T, projectOf func(T) (string, bool)) []T {
@@ -529,9 +549,9 @@ type reopenedIssue struct {
 type reopenedIssues []reopenedIssue
 
 func (moved reopenedIssues) appendEntries(ctx context.Context, entries []statusChangeEntry, caller string, seqOf func(string) int) []statusChangeEntry {
-	for _, move := range moved {
+	for _, move := range seenBy(ctx, caller, moved, func(move reopenedIssue) (string, bool) { return move.issue.Project, move.private }) {
 		issue := move.issue
-		if !seesAnswerProject(ctx, caller, issue.Project, move.private) {
+		if viewer, held := viewerFrom(ctx); held && !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, issue.Project) {
 			continue
 		}
 		if seqOf != nil {
@@ -552,19 +572,20 @@ func (rule ParentStatusRule) ancestorsToReopen(chain []string, rows map[string]i
 	}
 }
 
-func previewReopenAbove(ctx context.Context, tx pgx.Tx, writer issueWriter, rule ParentStatusRule, above []string) ([]statusChangeEntry, error) {
-	rows, err := readIssueWriteRows(ctx, tx, above)
+func previewReopenAbove(ctx context.Context, q queryer, writer issueWriter, rule ParentStatusRule, above []string) ([]statusChangeEntry, error) {
+	rows, err := readIssueWriteRows(ctx, q, above)
 	if err != nil {
 		return nil, err
 	}
+	reopened := slices.Collect(rule.ancestorsToReopen(above, rows))
 	var entries []statusChangeEntry
-	for row := range rule.ancestorsToReopen(above, rows) {
-		if seesAnswerProject(ctx, writer.callerProject, row.project, row.private) {
-			entries = append(entries, statusChangeEntry{Key: row.key, Status: "in_progress", Parent: row.parent, PreviousLastSeq: row.lastSeq})
-		}
+	for _, row := range seenByViewer(ctx, seenBy(ctx, writer.callerProject, reopened, writeRowProject), writeRowProject) {
+		entries = append(entries, statusChangeEntry{Key: row.key, Status: "in_progress", Parent: row.parent, PreviousLastSeq: row.lastSeq})
 	}
 	return entries, nil
 }
+
+func writeRowProject(row issueWriteRow) (string, bool) { return row.project, row.private }
 
 func (s *server) planReopenAbove(
 	documentCtx context.Context, tx pgx.Tx, ledger *docs.Ledger, rule ParentStatusRule, cause string, chain []string,

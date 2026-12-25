@@ -11,8 +11,6 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -61,7 +59,6 @@ func answeredStatusChangeEntry(issue model.Issue, previousLastSeq int) statusCha
 	return statusChangeEntry{Key: issue.Key, Status: issue.Status, Parent: issue.Parent, PreviousLastSeq: previousLastSeq, Issue: &issue}
 }
 
-// and its request key's (refuseStatusChangeKey): its code and its message, and the entries of the
 type statusChangeRefusal struct {
 	Code    string              `json:"code"`
 	Error   string              `json:"error"`
@@ -313,12 +310,17 @@ func (s *server) planStatusChangeUnderLocks(
 	if err := lockIssueWriteOwners(ctx, tx, held); err != nil {
 		return statusChangePlan{}, nil, err
 	}
-	// The route's pre-handler check (withinProjectScope) read the project of the issue the path
+	return s.planStatusChangeOn(ctx, tx, key, change, writer, held, resumed)
+}
+
+func (s *server) planStatusChangeOn(
+	ctx context.Context, q queryer, key string, change statusChange, writer issueWriter, held []string, resumed *statusChangeRecovery,
+) (statusChangePlan, *statusChangeRead, error) {
 	callerProject := writer.callerProject
 	var credential access.Credential
 	if callerProject != "" {
 		credential = listedCredential(ctx, callerProject)
-		project, private, err := issueProject(ctx, tx, key)
+		project, private, err := issueProject(ctx, q, key)
 		if err != nil {
 			return statusChangePlan{}, nil, err
 		}
@@ -326,13 +328,13 @@ func (s *server) planStatusChangeUnderLocks(
 			return statusChangePlan{}, nil, outsideProjectScopeError(callerProject)
 		}
 	}
-	named, err := s.loadIssue(ctx, tx, key)
+	named, err := s.loadIssue(ctx, q, key)
 	if err != nil {
 		return statusChangePlan{}, nil, err
 	}
 	if change.expectedSeq != nil {
 		if resumed != nil {
-			if err := resumed.fence(*change.expectedSeq).refuseForeignEvents(ctx, tx, key); err != nil {
+			if err := resumed.fence(*change.expectedSeq).refuseForeignEvents(ctx, q, key); err != nil {
 				return statusChangePlan{}, nil, err
 			}
 		} else if *change.expectedSeq != int64(named.LastSeq) {
@@ -342,7 +344,7 @@ func (s *server) planStatusChangeUnderLocks(
 	if named.ClosedAt != nil && change.status == "done" && !resumed.holds(key) {
 		return statusChangePlan{}, nil, errorf(apicode.IssueClosed, "issue is closed")
 	}
-	again, err := readStatusChange(ctx, tx, key, change)
+	again, err := readStatusChange(ctx, q, key, change)
 	if err != nil {
 		return statusChangePlan{}, nil, err
 	}
@@ -361,7 +363,7 @@ func (s *server) planStatusChangeUnderLocks(
 			keys = append(keys, step.key)
 		}
 	}
-	rows, err := readIssueWriteRows(ctx, tx, keys)
+	rows, err := readIssueWriteRows(ctx, q, keys)
 	if err != nil {
 		return statusChangePlan{}, nil, err
 	}
@@ -386,31 +388,29 @@ func (s *server) planStatusChangeUnderLocks(
 	}
 	steps = planned
 	for _, write := range writes.steps {
-		if _, err := s.authorizeChildStatus(ctx, tx, writer, write, nil, false); err != nil {
+		if _, err := s.authorizeChildStatus(ctx, q, writer, write, nil, false); err != nil {
 			return statusChangePlan{}, nil, err
 		}
 	}
-	var holds func(string) bool
+	judged := s.deps.ParentStatusRule
 	if change.dryRun {
-		holds = func(string) bool { return true }
-	} else if rule := s.deps.ParentStatusRule; rule.On() {
-		holds = rule.holds
+		judged = inEveryProject()
 	}
-	conflict, err := parentStatusConflictOf(ctx, tx, writes, holds, writer.callerProject)
+	conflict, err := parentStatusConflictOf(ctx, q, writes, judged, writer.callerProject)
 	if err != nil {
 		return statusChangePlan{}, nil, err
 	}
 	var reopens []statusChangeEntry
 	if rule := s.deps.ParentStatusRule; named.ClosedAt != nil && change.status != "done" && rule.On() && !resumed.holds(key) {
 		var above []string
-		if above, err = refs.IssueAncestors(ctx, tx, named.Key); err != nil {
+		if above, err = refs.IssueAncestors(ctx, q, named.Key); err != nil {
 			return statusChangePlan{}, nil, err
 		}
-		if err = rule.requireChildReopenAuthority(ctx, tx, writer, named, above); err != nil {
+		if err = rule.requireChildReopenAuthority(ctx, q, writer, named, above); err != nil {
 			return statusChangePlan{}, nil, err
 		}
 		if change.dryRun {
-			if reopens, err = previewReopenAbove(ctx, tx, writer, rule, above); err != nil {
+			if reopens, err = previewReopenAbove(ctx, q, writer, rule, above); err != nil {
 				return statusChangePlan{}, nil, err
 			}
 		}
@@ -607,7 +607,7 @@ func (run *statusChangeRun) finish(issue model.Issue) error {
 		return tx.Commit(ctx)
 	}
 	_, ledger := s.deps.Docs.Join(ctx, tx)
-	defer ledger.Discard()
+	defer discardLedger(ledger)
 	if err := lockPatchOwners(ctx, tx, run.key); err != nil {
 		return err
 	}
@@ -661,7 +661,7 @@ func (run *statusChangeRun) call(step statusChangeStep, fence *issueWriteFence, 
 	}
 	switch step.option {
 	case optionIncludeChildren:
-		call.step.leaves = func(_ context.Context, _ pgx.Tx, before model.Issue) (bool, error) {
+		call.step.leaves = func(_ context.Context, _ queryer, before model.Issue) (bool, error) {
 			return statusGroup(before.Status) == groupDone || statusGroup(before.Status) == statusGroup(status), nil
 		}
 		call.comment.words = func(before model.Issue) string {

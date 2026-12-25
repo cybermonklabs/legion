@@ -98,8 +98,8 @@ func TestAPanickedWriteLeavesNoForkForTheTransactionsLaterWrites(t *testing.T) {
 					t.Errorf("docTree after the panic holds the panicked text = %t and the edit = %t, want only the edit", strings.Contains(markdown, marker), strings.Contains(markdown, first+" firmly"))
 				}
 				base = readForkReads(service)
-				if kind, err := service.SuggestionKind(ctx, artifactID, suggestion); err != nil || kind != "replace" {
-					t.Errorf("SuggestionKind after the panic = %q, %v; want replace", kind, err)
+				if kind, found, err := service.SuggestionKind(ctx, artifactID, suggestion); err != nil || !found || kind != "replace" {
+					t.Errorf("SuggestionKind after the panic = %q, found %t, %v; want replace", kind, found, err)
 				}
 				requireForkReads(t, "SuggestionKind after the panic", readForkReads(service).minus(base), forkReads{read: 1})
 				if block, err := service.BlockForQuote(ctx, artifactID, marker); !errors.Is(err, pmdoc.ErrTargetNotFound) {

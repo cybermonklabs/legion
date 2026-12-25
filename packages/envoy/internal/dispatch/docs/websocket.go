@@ -110,7 +110,7 @@ type servicePersistenceAdapter struct {
 }
 
 func (a *servicePersistenceAdapter) LoadDoc(room string) (_ []byte, err error) {
-	defer a.service.logLoadFailure(room, "load_doc", &err)
+	defer func() { a.service.logLoadFailure(room, "load_doc", err) }()
 	load := a.service.beginRoomLoad(room)
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -269,9 +269,9 @@ func (s *Service) failRoomLoad(room string, load *roomLoad, cause error) {
 
 var errLoadPanic = errors.New("panic")
 
-func (s *Service) logLoadFailure(room, stage string, err *error) {
-	if *err != nil {
-		s.log().Warn("dispatch: a document room's load failed", "room", room, "stage", stage, "error", roomFailureClass(*err), roomFailureSQLState(*err))
+func (s *Service) logLoadFailure(room, stage string, err error) {
+	if err != nil {
+		s.log().Warn("dispatch: a document room's load failed", "room", room, "stage", stage, "error", roomFailureClass(err), roomFailureSQLState(err))
 	}
 }
 
@@ -355,7 +355,7 @@ func (s *Service) allowInjectOf(ctx context.Context, info websocket.InjectInfo, 
 }
 
 func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc) (err error) {
-	defer s.logLoadFailure(room, "on_load_document", &err)
+	defer func() { s.logLoadFailure(room, "on_load_document", err) }()
 	load, held := s.roomLoads.Load(room)
 	defer func() {
 		if err != nil && held {

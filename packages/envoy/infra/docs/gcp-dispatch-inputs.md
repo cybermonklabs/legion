@@ -392,15 +392,17 @@ and the upgrade cannot be reversed in place. Cloud SQL makes a pre-upgrade backu
 before it starts, and the way back to the earlier version is restoring that backup to a new
 instance running it ([Upgrade the database major version
 in-place](https://cloud.google.com/sql/docs/postgres/upgrade-major-db-version-inplace)).
-Dispatch needs `POSTGRES_17` or later:
+Dispatch needs `POSTGRES_17` or `POSTGRES_18`:
 Cloud SQL offers no `cloudsql.enable_pg_textsearch` on `POSTGRES_16`,
 so an instance on it cannot take the flag the component declares,
 and without that flag Dispatch's migrations cannot create `pg_textsearch`
 ([A cluster and a database instance the component does not make](gcp-dispatch.md#a-cluster-and-a-database-instance-the-component-does-not-make)).
-The component refuses a `databaseVersion` that is not `POSTGRES_17` or later by name before it
-registers a resource.
-A stack that sets `databaseVersion: POSTGRES_16` moves it to `POSTGRES_17`
-or later, a major-version upgrade as above, before it moves the pin.
+Dispatch's capability check calls Postgres built-ins that were read against those two majors alone,
+so the component takes no later major until each built-in is read against it
+(`TestEachBuiltinIsReadForThePostgresDispatchRuns` in `packages/envoy/internal/lint/capabilitycensus` reads the component's list).
+The component refuses any other `databaseVersion` by name before it registers a resource.
+A stack that sets `databaseVersion: POSTGRES_16` moves it to `POSTGRES_17` or `POSTGRES_18`,
+a major-version upgrade as above, before it moves the pin.
 
 The component declares the Tailscale Service itself, so no input names it and a consumer has one
 thing to apply: `svc:<hostname>`, the name the certificate and the URL carry, with its one port
@@ -1142,7 +1144,7 @@ other than `fixed` or `fresh`, a `priorityClassName` that is empty, not a DNS su
 `system-` class, an
 `appPdbMinAvailable`, `frontDoorPdbMinAvailable` or `listenerPdbMinAvailable` outside 1 to its
 Deployment's replica count, a `databaseAvailabilityType` other than `ZONAL` or `REGIONAL`, a
-`databaseVersion` that is not `POSTGRES_17` or later, a negative `signingKeyGenerations` entry,
+`databaseVersion` other than `POSTGRES_17` or `POSTGRES_18`, a negative `signingKeyGenerations` entry,
 which names no resource, or a repeated one, which would render the same key twice and which the
 server refuses at its boot, missing inputs, and nkey seeds in its own name and in plain inputs
 before it registers a resource; it refuses the two NATS

@@ -571,7 +571,7 @@ and its token keeps the person, the session and the project `EXAMPLE`, carries t
 `read-named` and holds `read`. It may add a cut, `as_of=<an RFC 3339 time>`, no later than the
 trade. Such a token writes nothing.
 
-Dispatch serves a read-only token on the GET routes it classes as reads and on caller-introspection routes, currently `GET /api/v2/openapi`.
+Dispatch serves a read-only token on the GET routes it classes as reads and on caller-introspection routes, currently `POST /api/v2/me/capability-checks` and `GET /api/v2/openapi`.
 Other routes and `GET /ws/live` refuse it with `403 READ_ONLY_TOKEN`.
 A read-only token that carries a cut reads as of its cut on each `/api/v1` route that answers `as_of`.
 `GET /api/v1/whoami` and `GET /api/v2/me` name the cut, and caller-introspection routes answer with no cut.

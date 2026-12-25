@@ -41,5 +41,6 @@ var _ = declareRoute(routeDecl{
 	WriteClass:    scopeProject,
 	WritesContent: true,
 	ID:            &idRoute{Kind: "ask", NotFound: apicode.NotFound},
+	HidesRow:      missingRowV1,
 	Shape:         routeShape{Status: http.StatusOK, Response: shapedAsk{}, Request: editAskInput{}},
 })

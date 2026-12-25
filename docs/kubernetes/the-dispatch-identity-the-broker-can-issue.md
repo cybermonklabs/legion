@@ -225,7 +225,7 @@ Such a write writes nothing, and the token gets the answer of a target that does
 Dispatch still refuses such a token a write to a target that resolves to no project or to nothing (`packages/envoy/internal/dispatch/api/project_scope.go`, `docs/site/src/content/docs/dispatch/server/credentials-and-scopes.md`, "Project scope").
 A `person` token's list of projects limits no Dispatch write at this release, and neither do the private projects of a job's `public` token.
 Dispatch refuses every write of a token that names a service and no person `403 SIGN_IN_REQUIRED`, unless its project scope is `named` or `public`: a job's token writes under its session, for its service and under no person, and a machine's `person` token, which no person signed in for, writes nothing.
-Dispatch serves a read-only token, one that holds `read`, on the routes classed as reads and on caller-introspection routes, currently `GET /api/v2/openapi`.
+Dispatch serves a read-only token, one that holds `read`, on the routes classed as reads and on caller-introspection routes, currently `POST /api/v2/me/capability-checks` and `GET /api/v2/openapi`.
 The read class is each route file's `Read`, in its file under `packages/envoy/internal/dispatch/api`, which a test hook keeps at its `/api/v2/_test` path too, and each `routeRow`'s `Read`, in the row's own file there, for every route a `routeRow` mounts: each other `/api/v2` route, and the `GET` rows of the INFRA-979 tree at their `/api/v1` paths too.
 Other routes and `GET /ws/live` refuse it with `403 READ_ONLY_TOKEN`.
 A read-only token that carries a cut reads as of the cut on `/api/v1` routes that answer `as_of`.

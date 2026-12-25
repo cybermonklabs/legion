@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "dispatch-modules_lib",
@@ -45,13 +45,34 @@ go_test(
         "patterns_test.go",
         "policy_test.go",
         "prove_golangci_test.go",
+        "served_links_test.go",
         "write_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(["TestServedTestFileListsTheServedPackages"]),
+    ],  # keep
     data = glob(["testdata/**"]),
     embed = [":dispatch-modules_lib"],
     tools = ["go"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/tables",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "dispatch-modules_served_test",
+    of = "dispatch-modules_test",
+    args = [
+        "-test.run",
+        anchored(["TestServedTestFileListsTheServedPackages"]),
+    ],
+    data = ["//packages/envoy:tree"],
+    tools = [
+        "go",
+        "source_tree",
     ],
 )

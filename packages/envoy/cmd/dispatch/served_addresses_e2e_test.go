@@ -214,8 +214,12 @@ type e2eServer struct {
 
 func (r *e2eRig) start(t *testing.T, binary string, settings map[string]string) *e2eServer {
 	t.Helper()
-	database := storetest.Open(t)
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
+	return r.startOn(t, binary, storetest.Open(t).Pool.Config().ConnString(), settings)
+}
+
+func (r *e2eRig) startOn(t *testing.T, binary, databaseURL string, settings map[string]string) *e2eServer {
+	t.Helper()
+	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{
 		Binary: binary, Env: settings, Without: []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
 	})
 	process.waitHealthy(t)

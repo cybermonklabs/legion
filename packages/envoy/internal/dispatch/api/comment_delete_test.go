@@ -352,16 +352,14 @@ func TestDeleteCommentRejectsItsPendingSuggestion(t *testing.T) {
 				t.Fatalf("the comment reads back as %#v, want an empty body with the mark", stored)
 			}
 
-			var markErr error
 			if test.closed {
-				_, markErr = documentService.SuggestionKind(docs.WithCommentMarks(context.Background()),
-					issue.PrimaryArtifactID, comment.Anchor.MarkID)
-			} else {
-				_, markErr = documentService.VerifyMark(context.Background(),
-					issue.PrimaryArtifactID, docs.MarkSuggestion, comment.Anchor.MarkID)
-			}
-			if !errors.Is(markErr, docs.ErrAnchorMissing) {
-				t.Fatalf("the suggestion's mark after the delete = %v, want it gone from the document", markErr)
+				if kind, found, err := documentService.SuggestionKind(docs.WithCommentMarks(context.Background()),
+					issue.PrimaryArtifactID, comment.Anchor.MarkID); err != nil || found {
+					t.Fatalf("the suggestion's mark after the delete = %q, found %t, %v, want it gone from the document", kind, found, err)
+				}
+			} else if _, err := documentService.VerifyMark(context.Background(),
+				issue.PrimaryArtifactID, docs.MarkSuggestion, comment.Anchor.MarkID); !errors.Is(err, docs.ErrAnchorMissing) {
+				t.Fatalf("the suggestion's mark after the delete = %v, want it gone from the document", err)
 			}
 			markdown, err := documentService.Text(context.Background(), issue.PrimaryArtifactID)
 			if err != nil || markdown != test.want {

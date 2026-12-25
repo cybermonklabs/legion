@@ -185,10 +185,7 @@ type AppContextOptions struct {
 	Telemetry                    *telemetry.Reader
 	TrustedProxyRanges           []netip.Prefix
 	ConversationFrameOrigins     []string
-	// GitHubFacts is what the GitHub proxy answers from instead of GitHub: the pull requests and
-	// CI that Dispatch stores from GitHub's events (githubfacts.Store). Nil reads GitHub for every
-	// answer.
-	GitHubFacts githubapi.Facts
+	GitHubFacts                  githubapi.Facts
 }
 
 // BuildAppContext bundles the shared HTTP-handler state.
@@ -860,7 +857,7 @@ func (r *router) readRetainedAsset(ctx context.Context, list string, keys []stri
 		if answered, asset, ok := r.assets.lookup(list, keys); ok {
 			return retainedAnswer{key: answered, asset: asset}, nil
 		}
-		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), retainedAssetFetchTimeout)
+		readCtx, cancel := context.WithTimeout(context.WithoutCancel(store.WithoutRequestWriteCommit(ctx)), retainedAssetFetchTimeout)
 		defer cancel()
 		answered, asset, err := r.ctx.AssetStore.GetAsset(readCtx, keys)
 		if err != nil {

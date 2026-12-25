@@ -31,9 +31,7 @@ const (
 type writeScope string
 
 const (
-	scopeProject writeScope = "project"
-	//     `PUT /api/v1/me/agents/{session_id}/state` — are held to it by withinSessionScope,
-	//     credential past the session check (withinSessionScope).
+	scopeProject    writeScope = "project"
 	scopeSession    writeScope = "session"
 	scopeDeployment writeScope = "deployment"
 	// withinProjectScope passes the row through by this class rather than by a name it compares.
@@ -139,6 +137,8 @@ type routeDecl struct {
 
 	ID *idRoute
 
+	HidesRow func(id string) error
+	Reread   keyedReread
 	// priority of 0 on an issue whose own priority is not 0 (refuseP0WithoutScope or decidePatchP0),
 	// (refuseNewChildP0WithoutScope). Their personal tokens hold the set each token's row
 	// (CreatesCredential, refuseLimitedToken); and a Dispatch sign-in's token, which holds the ones
@@ -368,25 +368,24 @@ func threadPageDescription(entries, filters string) string {
 
 func (s *server) routes() []apiRoute {
 	replays := s.keyedReplays()
-	declared := slices.SortedFunc(slices.Values(routeRegistry), byPatternThenMethod)
+	declared := slices.DeleteFunc(slices.SortedFunc(slices.Values(routeRegistry), byPatternThenMethod), func(declaration routeDecl) bool {
+		return declaration.TestHook && !s.deps.TestHooksEnabled
+	})
 	rows := s.routeRows()
 	size := 2 * len(rows)
 	for index := range declared {
-		switch {
-		case !declared[index].TestHook:
+		size++
+		if declared[index].TestHook {
 			size++
-		case s.deps.TestHooksEnabled:
-			size += 2
 		}
 	}
 	routes := make([]apiRoute, 0, size)
 	for _, declaration := range declared {
-		switch {
-		case !declaration.TestHook:
-			routes = append(routes, v1Route(s, declaration, replays))
-		case s.deps.TestHooksEnabled:
+		if declaration.TestHook {
 			routes = append(routes, testHookRoutes(s, declaration)...)
+			continue
 		}
+		routes = append(routes, v1Route(s, declaration, replays))
 	}
 	computations := map[string]bool{}
 	for _, row := range rows {

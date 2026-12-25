@@ -134,12 +134,16 @@ func requestSession(r *http.Request) string {
 
 func requestSessionSent(r *http.Request) string {
 	if request, decoded := decodedV2(r); decoded {
-		if values := request.values["session"]; len(values) > 0 {
-			return values[0]
-		}
-		return ""
+		return request.sessionSent()
 	}
 	return r.URL.Query().Get("session")
+}
+
+func (request *v2Request) sessionSent() string {
+	if values := request.values["session"]; len(values) > 0 {
+		return values[0]
+	}
+	return ""
 }
 
 func (route apiRoute) v2Bound() bool {
@@ -747,11 +751,7 @@ func checkV2Body(body requestBody) error {
 }
 
 func (d *v2Decoder) readBody(r *http.Request) (*http.Request, error) {
-	decoded := &v2Request{}
-	if read, ok := decodedV2(r); ok {
-		copied := *read
-		decoded = &copied
-	}
+	decoded := heldV2Request(r)
 	body := d.route.Body
 	if body.Sensitive {
 		return r, nil
@@ -772,61 +772,107 @@ func (d *v2Decoder) readBody(r *http.Request) (*http.Request, error) {
 	return withDecodedV2(r, decoded), nil
 }
 
+func heldV2Request(r *http.Request) *v2Request {
+	if read, ok := decodedV2(r); ok {
+		copied := *read
+		return &copied
+	}
+	return &v2Request{}
+}
+
 func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
-	body := d.route.Body
-	if body.Optional && r.ContentLength == 0 {
-		decoded.body = reflect.Zero(reflect.TypeOf(body.Type)).Interface()
-		return nil
-	}
-	if refusal := jsonContentTypeRefusal(r); refusal != nil {
-		if d.route.Delegation != "" && delegatedRequest(r) {
-			return delegationRefusal("this operation accepts JSON text, not an upload or form")
-		}
-		return refusal
-	}
-	data, err := readBounded(r, d.route.BodyLimit)
+	data, err := d.readJSONBytes(r)
 	if err != nil {
 		return err
 	}
-	if body.Optional && len(data) == 0 {
-		decoded.body = reflect.Zero(reflect.TypeOf(body.Type)).Interface()
-		return nil
-	}
-	if d.route.Delegation != "" && delegatedRequest(r) {
-		if json.Unmarshal(data, &decoded.members) == nil {
-			if err := delegationBodyRefusal(d.route, decoded.members, data); err != nil {
-				return err
-			}
-		}
-	}
-	typ, err := d.armOf(r, data)
+	read, err := decodeV2Body(&d.route, r, data)
 	if err != nil {
 		return err
 	}
-	value := reflect.New(typ)
-	r.Body = io.NopCloser(bytes.NewReader(data))
-	read := readJSONBody
-	if body.TextChecked {
-		read = readJSONBodyAllowingNUL
-	}
-	if _, err := read(r, value.Interface(), d.route.BodyLimit.Bytes, d.route.BodyLimit.TooLarge); err != nil {
-		return err
-	}
-	logUndeclaredMembers(r, value.Interface(), data)
-	r.Body = io.NopCloser(bytes.NewReader(data))
-	if decoded.members == nil {
-		var members map[string]json.RawMessage
-		if json.Unmarshal(data, &members) == nil {
-			decoded.members = members
-		}
-	}
-	decoded.raw = data
-	decoded.body = value.Elem().Interface()
+	keepJSONBody(r, decoded, read, data)
 	return nil
 }
 
-func (d *v2Decoder) armOf(r *http.Request, data []byte) (reflect.Type, error) {
-	body := d.route.Body
+func (d *v2Decoder) readJSONBytes(r *http.Request) ([]byte, error) {
+	if d.route.Body.Optional && r.ContentLength == 0 {
+		return nil, nil
+	}
+	if refusal := jsonContentTypeRefusal(r); refusal != nil {
+		if d.route.Delegation != "" && delegatedRequest(r) {
+			return nil, delegationRefusal("this operation accepts JSON text, not an upload or form")
+		}
+		return nil, refusal
+	}
+	return readBounded(r, d.route.BodyLimit)
+}
+
+func keepJSONBody(r *http.Request, decoded, read *v2Request, data []byte) {
+	if read.raw != nil {
+		logUndeclaredMembers(r, read.body, data)
+		r.Body = io.NopCloser(bytes.NewReader(data))
+	}
+	decoded.body, decoded.members, decoded.raw = read.body, read.members, read.raw
+}
+
+func withJSONBody(r *http.Request, read *v2Request, data []byte) *http.Request {
+	decoded := heldV2Request(r)
+	keepJSONBody(r, decoded, read, data)
+	decoded.bodyRead = true
+	return withDecodedV2(r, decoded)
+}
+
+func decodeV2Body(route *apiRoute, path pathValues, data []byte) (*v2Request, error) {
+	body := route.Body
+	decoded := &v2Request{bodyRead: true}
+	if body.Optional && len(data) == 0 {
+		decoded.body = reflect.Zero(reflect.TypeOf(body.Type)).Interface()
+		return decoded, nil
+	}
+	limit := route.BodyLimit
+	if limit.TooLarge == nil {
+		limit = route.bodyLimit()
+	}
+	if int64(len(data)) > limit.Bytes {
+		return nil, limit.TooLarge
+	}
+	typ, err := armOf(route, path, data)
+	if err != nil {
+		return nil, err
+	}
+	value := reflect.New(typ)
+	read, err := decodeJSONValue(bytes.NewReader(data), value.Interface(), limit.TooLarge)
+	if err == nil && !body.TextChecked {
+		if refusal := unstorableJSON("", read); refusal != nil {
+			err = refusal
+		}
+	}
+	if err != nil {
+		var mistyped *json.UnmarshalTypeError
+		if errors.As(json.Unmarshal(data, reflect.New(typ).Interface()), &mistyped) && mistyped.Field != "" {
+			member, _, _ := strings.Cut(mistyped.Field, ".")
+			return nil, &bodyInputRefusal{input: member, refusal: err}
+		}
+		return nil, err
+	}
+	var members map[string]json.RawMessage
+	if json.Unmarshal(data, &members) == nil {
+		decoded.members = members
+	}
+	decoded.raw = data
+	decoded.body = value.Elem().Interface()
+	return decoded, nil
+}
+
+type bodyInputRefusal struct {
+	input   string
+	refusal error
+}
+
+func (e *bodyInputRefusal) Error() string { return e.refusal.Error() }
+func (e *bodyInputRefusal) Unwrap() error { return e.refusal }
+
+func armOf(route *apiRoute, path pathValues, data []byte) (reflect.Type, error) {
+	body := route.Body
 	if body.Kind != bodyStateUnion && body.Kind != bodyKindUnion {
 		return reflect.TypeOf(body.Type), nil
 	}
@@ -839,11 +885,11 @@ func (d *v2Decoder) armOf(r *http.Request, data []byte) (reflect.Type, error) {
 			State *string `json:"state"`
 		}
 		if json.Unmarshal(data, &head) != nil || head.State == nil || body.Arms[*head.State] == nil {
-			return nil, errorf(apicode.StateInvalid, "state must be one of %s", strings.Join(arms, ", "))
+			return nil, &bodyInputRefusal{input: "state", refusal: errorf(apicode.StateInvalid, "state must be one of %s", strings.Join(arms, ", "))}
 		}
 		return reflect.TypeOf(body.Arms[*head.State]), nil
 	}
-	kind, named := r.PathValue("kind"), patternNames(d.route.Pattern, "kind")
+	kind, named := path.PathValue("kind"), patternNames(route.Pattern, "kind")
 	if !named {
 		var head struct {
 			Kind *string `json:"kind"`
@@ -853,7 +899,7 @@ func (d *v2Decoder) armOf(r *http.Request, data []byte) (reflect.Type, error) {
 		}
 	}
 	if body.Arms[kind] == nil {
-		return nil, errorf(apicode.InvalidKind, "kind must be one of %s", strings.Join(arms, ", "))
+		return nil, &bodyInputRefusal{input: "kind", refusal: errorf(apicode.InvalidKind, "kind must be one of %s", strings.Join(arms, ", "))}
 	}
 	return reflect.TypeOf(body.Arms[kind]), nil
 }

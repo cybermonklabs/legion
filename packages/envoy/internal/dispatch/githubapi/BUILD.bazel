@@ -15,6 +15,7 @@ go_library(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/ratelimit",
     ],
 )

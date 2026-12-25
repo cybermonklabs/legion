@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -136,11 +137,11 @@ func delegationRefusal(reason string) *apiError {
 		"this credential is a delegation-only token: it may read as its session and write only text answers and thread resolutions in its own project, or reply to its own delivered conversation; %s", reason)
 }
 
-func projectScopeRefusal(r *http.Request, route apiRoute, covers string) *apiError {
-	if delegatedRequest(r) && !route.DelegationRead {
+func outsideScopeRefusal(callerProject string, delegatedWrite bool) *apiError {
+	if delegatedWrite {
 		return delegationRefusal("this write does not resolve within the delegated project")
 	}
-	return outsideProjectScopeError(covers)
+	return outsideProjectScopeError(callerProject)
 }
 
 var (
@@ -171,6 +172,20 @@ func bodyNamesDeliveredParty(body []text.Located) bool {
 	var parties commentParties
 	_, unroutable := readBodyParties(&parties, map[string]struct{}{}, body)
 	return unroutable || len(parties.targets) > 0
+}
+
+func (s *server) delegatedWriteRefusal(ctx context.Context, q queryer, covers, subject string, route *apiRoute, path pathValues, data []byte) (decoded *v2Request, delivery *delegatedDelivery, decodeErr, refusal error) {
+	var members map[string]json.RawMessage
+	if json.Unmarshal(data, &members) == nil {
+		if err := delegationBodyRefusal(*route, members, data); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	if decoded, decodeErr = decodeV2Body(route, path, data); decodeErr != nil {
+		return nil, nil, decodeErr, nil
+	}
+	delivery, refusal = s.delegatedTargetRefusal(ctx, q, covers, subject, route, path, decoded.body)
+	return decoded, delivery, nil, refusal
 }
 
 func delegationBodyRefusal(route apiRoute, members map[string]json.RawMessage, data []byte) error {
@@ -223,170 +238,218 @@ func (s *server) gateDelegatedWrite(route apiRoute, decoder *v2Decoder, next htt
 			next(w, r)
 			return
 		}
-		var data []byte
+		covers, _ := s.callerProject(r)
+		actor, _ := s.brokerCredentialActor(r)
+		var delivery *delegatedDelivery
 		if decoder != nil {
-			decoded, err := decoder.readBody(r)
+			data, err := decoder.readJSONBytes(r)
 			if err != nil {
 				s.writeV2DecodeError(w, r, err)
 				return
 			}
-			r = decoded
-		} else {
-			if r.Header.Get("Content-Type") != "" && jsonContentTypeRefusal(r) != nil {
-				s.writeHandlerError(w, r, delegationRefusal("this operation accepts JSON text, not an upload or form"))
+			decoded, found, decodeErr, err := s.delegatedWriteRefusal(r.Context(), s.deps.Store.Pool, covers, actor.ID, &route, r, data)
+			if decodeErr != nil {
+				s.writeV2DecodeError(w, r, decodeErr)
 				return
 			}
-			var err error
-			data, err = readBounded(r, route.BodyLimit)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			r.Body = io.NopCloser(bytes.NewReader(data))
-			var members map[string]json.RawMessage
-			if len(data) != 0 || route.Delegation != delegationResolve {
-				if err := json.Unmarshal(data, &members); err != nil {
-					s.writeHandlerError(w, r, errorf(apicode.InvalidJSON, "invalid JSON body"))
-					return
-				}
+			r, delivery = withJSONBody(r, decoded, data), found
+		} else {
+			body, err := readDelegatedV1Body(r, route)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
 			}
-			if err := delegationBodyRefusal(route, members, data); err != nil {
+			if delivery, err = s.delegatedTargetRefusal(r.Context(), s.deps.Store.Pool, covers, actor.ID, &route, r, body); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
 		}
-		if err := s.delegationTargets(r, route, data); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+		if delivery != nil {
+			if err := s.listenedReplierRefusal(r, actor, *delivery); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
 		}
 		next(w, r)
 	}
 }
 
-func (s *server) delegationTargets(r *http.Request, route apiRoute, data []byte) error {
+func readDelegatedV1Body(r *http.Request, route apiRoute) (any, error) {
+	if r.Header.Get("Content-Type") != "" && jsonContentTypeRefusal(r) != nil {
+		return nil, delegationRefusal("this operation accepts JSON text, not an upload or form")
+	}
+	data, err := readBounded(r, route.BodyLimit)
+	if err != nil {
+		return nil, err
+	}
+	r.Body = io.NopCloser(bytes.NewReader(data))
+	var members map[string]json.RawMessage
+	if len(data) != 0 || route.Delegation != delegationResolve {
+		if err := json.Unmarshal(data, &members); err != nil {
+			return nil, errorf(apicode.InvalidJSON, "invalid JSON body")
+		}
+	}
+	if err := delegationBodyRefusal(route, members, data); err != nil {
+		return nil, err
+	}
+	return delegationV1Body(route.Delegation, data)
+}
+
+func (s *server) listenedReplierRefusal(r *http.Request, actor model.Actor, delivery delegatedDelivery) error {
+	target := messageTarget(delivery.message.Target)
+	roleReply, err := s.lookUpRoleHolderReply(r.Context(), target, delivery.session, actor, s.callerPrincipal(r))
+	if err != nil {
+		return err
+	}
+	var kept keptRoleReplier
+	if !roleReply.allows(target) {
+		if kept, err = s.keptMessageReplier(r.Context(), delivery.message.ID, delivery.attempt); err != nil {
+			return err
+		}
+	}
+	return delegatedReplierRefusal(roleReply, kept, delivery, actor.ID)
+}
+
+func delegationV1Body(operation delegationWrite, data []byte) (any, error) {
+	switch operation {
+	case delegationIssueComment, delegationDocumentComment:
+		return delegationInputOf[commentInput](data)
+	case delegationIssueMessage:
+		return delegationInputOf[createMessageInput](data)
+	case delegationMessageReply:
+		return delegationInputOf[messageReplyInput](data)
+	}
+	return nil, nil
+}
+
+func delegationInputOf[T any](data []byte) (any, error) {
+	var input T
+	if err := json.Unmarshal(data, &input); err != nil {
+		return nil, errorf(apicode.InvalidJSON, "invalid JSON body")
+	}
+	return input, nil
+}
+
+type delegatedDelivery struct {
+	message model.Message
+	attempt int
+	session *string
+	state   string
+}
+
+func (s *server) delegatedTargetRefusal(ctx context.Context, q queryer, covers, subject string, route *apiRoute, path pathValues, body any) (*delegatedDelivery, error) {
 	switch route.Delegation {
 	case delegationIssueComment, delegationDocumentComment:
-		var input commentInput
-		if route.decoded() {
-			input = v2Body[commentInput](r)
-		} else if err := json.Unmarshal(data, &input); err != nil {
-			return errorf(apicode.InvalidJSON, "invalid JSON body")
-		}
-		if bodyNamesDeliveredParty(text.ExtractAt(pmdoc.LineFeeds(input.Body), s.deps.Origins)) {
-			return delegationRefusal("its body names a session or role outside code, and a delegated write delivers to no party")
-		}
-		if input.ReplyTo != nil {
-			if err := s.delegationTarget(r, commentProject, strings.TrimSpace(*input.ReplyTo)); err != nil {
-				return err
-			}
-		}
-		if input.AskID != nil {
-			if err := s.delegationTarget(r, askProject, strings.TrimSpace(*input.AskID)); err != nil {
-				return err
-			}
-		}
-		if input.Anchor != nil {
-			var owner owner
-			if route.Delegation == delegationIssueComment {
-				owner.IssueKey = new(r.PathValue("key"))
-			} else {
-				owner.ArtifactID = new(r.PathValue("id"))
-			}
-			artifact, err := s.readAnchorArtifact(r.Context(), s.deps.Store.Pool, owner, strings.TrimSpace(input.Anchor.Artifact))
-			if unaddressed(err) {
-				return delegationRefusal("the anchor does not resolve within this write's project")
-			}
-			var refusal *apiError
-			if errors.As(err, &refusal) && refusal.code == apicode.InvalidAnchor {
-				return delegationRefusal("the anchor does not resolve within this write's project")
-			}
-			if err != nil {
-				return err
-			}
-			covers, _ := s.callerProject(r)
-			if artifact.Project == "" || artifact.Project != covers {
-				return delegationRefusal("the anchor does not resolve within this write's project")
-			}
-		}
+		return nil, s.delegatedCommentRefusal(ctx, q, covers, route.Delegation, path, body.(commentInput))
 	case delegationIssueMessage:
-		var input createMessageInput
-		if route.decoded() {
-			input = v2Body[createMessageInput](r)
-		} else if err := json.Unmarshal(data, &input); err != nil {
-			return errorf(apicode.InvalidJSON, "invalid JSON body")
-		}
-		if input.InReplyTo != nil {
-			return s.delegationTarget(r, messageProject, strings.TrimSpace(*input.InReplyTo))
+		if input := body.(createMessageInput); input.InReplyTo != nil {
+			return nil, delegatedTargetOutside(ctx, q, messageProject, covers, strings.TrimSpace(*input.InReplyTo))
 		}
 	case delegationMessageReply:
-		var input messageReplyInput
-		if route.decoded() {
-			input = v2Body[messageReplyInput](r)
-		} else if err := json.Unmarshal(data, &input); err != nil {
-			return errorf(apicode.InvalidJSON, "invalid JSON body")
+		return s.delegatedReplyRefusal(ctx, q, covers, subject, path.PathValue("id"), body.(messageReplyInput).Attempt)
+	}
+	return nil, nil
+}
+
+func (s *server) delegatedCommentRefusal(ctx context.Context, q queryer, covers string, operation delegationWrite, path pathValues, input commentInput) error {
+	if bodyNamesDeliveredParty(text.ExtractAt(pmdoc.LineFeeds(input.Body), s.deps.Origins)) {
+		return delegationRefusal("its body names a session or role outside code, and a delegated write delivers to no party")
+	}
+	if input.ReplyTo != nil {
+		if err := delegatedTargetOutside(ctx, q, commentProject, covers, strings.TrimSpace(*input.ReplyTo)); err != nil {
+			return err
 		}
-		return s.delegationMessageDelivery(r, input.Attempt)
+	}
+	if input.AskID != nil {
+		if err := delegatedTargetOutside(ctx, q, askProject, covers, strings.TrimSpace(*input.AskID)); err != nil {
+			return err
+		}
+	}
+	if input.Anchor == nil {
+		return nil
+	}
+	var owner owner
+	if operation == delegationIssueComment {
+		owner.IssueKey = new(path.PathValue("key"))
+	} else {
+		owner.ArtifactID = new(path.PathValue("id"))
+	}
+	artifact, err := s.readAnchorArtifact(ctx, q, owner, strings.TrimSpace(input.Anchor.Artifact))
+	if unaddressed(err) {
+		return delegationRefusal("the anchor does not resolve within this write's project")
+	}
+	var refusal *apiError
+	if errors.As(err, &refusal) && refusal.code == apicode.InvalidAnchor {
+		return delegationRefusal("the anchor does not resolve within this write's project")
+	}
+	if err != nil {
+		return err
+	}
+	if artifact.Project == "" || artifact.Project != covers {
+		return delegationRefusal("the anchor does not resolve within this write's project")
 	}
 	return nil
 }
 
-func (s *server) delegationTarget(r *http.Request, lookup func(context.Context, queryer, string) (string, bool, error), id string) error {
-	project, _, err := lookup(r.Context(), s.deps.Store.Pool, id)
+func delegatedTargetOutside(ctx context.Context, q queryer, lookup func(context.Context, queryer, string) (string, bool, error), covers, id string) error {
+	project, _, err := lookup(ctx, q, id)
 	if err != nil {
 		return err
 	}
-	covers, scoped := s.callerProject(r)
-	if !scoped || project == "" || project != covers {
+	if covers == "" || project == "" || project != covers {
 		return delegationRefusal("a referenced target does not resolve within the delegated project")
 	}
 	return nil
 }
 
-func (s *server) delegationMessageDelivery(r *http.Request, attempt int) error {
-	message, err := s.loadMessage(r.Context(), s.deps.Store.Pool, "", r.PathValue("id"))
+func (s *server) delegatedReplyRefusal(ctx context.Context, q queryer, covers, subject, messageID string, attempt int) (*delegatedDelivery, error) {
+	id, ok := postgresUUID(messageID)
+	if !ok {
+		return nil, delegationRefusal("the message does not resolve to a project or an authorized conversation delivery")
+	}
+	message, err := s.loadMessage(ctx, q, "", id)
 	if unaddressed(err) {
-		return delegationRefusal("the message does not resolve to a project or an authorized conversation delivery")
+		return nil, delegationRefusal("the message does not resolve to a project or an authorized conversation delivery")
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if message.IssueKey != nil {
-		return s.delegationTarget(r, issueProject, *message.IssueKey)
+		return nil, delegatedTargetOutside(ctx, q, issueProject, covers, *message.IssueKey)
 	}
 	if !fitsIntegerColumn(attempt) {
-		return delegationRefusal("the conversation reply names no delivery for this subject")
+		return nil, delegationRefusal("the conversation reply names no delivery for this subject")
 	}
-	var session *string
-	var state string
-	err = s.deps.Store.Pool.QueryRow(r.Context(), `
+	delivery := delegatedDelivery{message: message, attempt: attempt}
+	err = q.QueryRow(ctx, `
 		select session_id, state from message_deliveries where message_id = $1 and attempt = $2
-	`, message.ID, attempt).Scan(&session, &state)
+	`, message.ID, attempt).Scan(&delivery.session, &delivery.state)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return delegationRefusal("the conversation reply names no delivery for this subject")
+		return nil, delegationRefusal("the conversation reply names no delivery for this subject")
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
-	actor, _ := s.brokerCredentialActor(r)
-	if session != nil && *session == actor.ID {
+	if delivery.session != nil && *delivery.session == subject {
+		return nil, nil
+	}
+	return &delivery, nil
+}
+
+func delegatedReplierRefusal(roleReply roleHolderReply, kept keptRoleReplier, delivery delegatedDelivery, subject string) error {
+	target := messageTarget(delivery.message.Target)
+	if roleReply.allows(target) {
 		return nil
 	}
-	roleReply, err := s.lookUpRoleHolderReply(r.Context(), messageTarget(message.Target), session, actor, s.callerPrincipal(r))
-	if err != nil {
-		return err
+	session := ""
+	if delivery.session != nil {
+		session = *delivery.session
 	}
-	if roleReply.allows(messageTarget(message.Target)) {
-		return nil
-	}
-	sessionID := ""
-	if session != nil {
-		sessionID = *session
-	}
-	kept, err := s.keptMessageReplier(r.Context(), message.ID, attempt)
-	if err != nil {
-		return err
-	}
-	if kept.takes(messageTarget(message.Target), sessionID, state, actor.ID) {
+	if kept.takes(target, session, delivery.state, subject) {
 		return nil
 	}
 	return delegationRefusal("the conversation delivery is not authorized for this subject")

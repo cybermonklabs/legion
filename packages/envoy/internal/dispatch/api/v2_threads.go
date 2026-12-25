@@ -204,12 +204,10 @@ type createHandoffV2Input struct {
 }
 
 func (s *server) requireHeldV2(w http.ResponseWriter, r *http.Request, id, what, exists string, missing error, more ...any) bool {
-	held := false
-	if _, err := uuid.Parse(id); err == nil && !hidesID(r.Context(), id) {
-		if err := s.deps.Store.Pool.QueryRow(r.Context(), exists, append([]any{id}, more...)...).Scan(&held); err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("read whether the %s exists: %w", what, err))
-			return false
-		}
+	held, err := heldV2(r.Context(), s.deps.Store.Pool, id, what, exists, more...)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
 	}
 	if !held {
 		s.writeHandlerError(w, r, missing)
@@ -217,22 +215,58 @@ func (s *server) requireHeldV2(w http.ResponseWriter, r *http.Request, id, what,
 	return held
 }
 
+func heldV2(ctx context.Context, q queryer, id, what, exists string, more ...any) (bool, error) {
+	held := false
+	if _, err := uuid.Parse(id); err == nil && !hidesID(ctx, id) {
+		if err := q.QueryRow(ctx, exists, append([]any{id}, more...)...).Scan(&held); err != nil {
+			return false, fmt.Errorf("read whether the %s exists: %w", what, err)
+		}
+	}
+	return held, nil
+}
+
+const (
+	commentHeldRead = `select exists (select 1 from comments where id = $1)`
+	messageHeldRead = `select exists (select 1 from messages where id = $1)`
+)
+
 func (s *server) requireCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "comment", `select exists (select 1 from comments where id = $1)`,
-		errorf(apicode.CommentNotFound, "no comment has the id %s", id))
+	return s.requireHeldV2(w, r, id, "comment", commentHeldRead, missingCommentV2(id))
 }
 
 func (s *server) requireMessageV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "message", `select exists (select 1 from messages where id = $1)`,
-		errorf(apicode.MessageNotFound, "no message has the id %s", id))
+	return s.requireHeldV2(w, r, id, "message", messageHeldRead, missingMessageV2(id))
 }
 
-func requireBearerCaller(w http.ResponseWriter, r *http.Request, refusal apicode.Code, message string) bool {
-	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
-		writeError(w, r, refusal, message)
+func missingCommentV2(id string) error {
+	return errorf(apicode.CommentNotFound, "no comment has the id %s", id)
+}
+
+func missingMessageV2(id string) error {
+	return errorf(apicode.MessageNotFound, "no message has the id %s", id)
+}
+
+func (s *server) requireReadMessageV2(w http.ResponseWriter, r *http.Request, id string) bool {
+	return s.requireCallerReads(w, r, missingMessageV2(id), projectPathMessage)
+}
+
+func (s *server) requireReadCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
+	return s.requireCallerReads(w, r, missingCommentV2(id), projectPathComment)
+}
+
+func (s *server) requireBearerCaller(w http.ResponseWriter, r *http.Request, refusal apicode.Code, message string) bool {
+	if err := bearerCallerRefusal(strings.TrimSpace(r.Header.Get("Authorization")) != "", refusal, message); err != nil {
+		s.writeHandlerError(w, r, err)
 		return false
 	}
 	return true
+}
+
+func bearerCallerRefusal(bearer bool, refusal apicode.Code, message string) error {
+	if bearer {
+		return nil
+	}
+	return errorf(refusal, "%s", message)
 }
 
 func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
@@ -263,7 +297,7 @@ func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) editCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireCommentV2(w, r, r.PathValue("id")) {
+	if !s.requireAuthenticated(w, r) || !s.requireReadCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
 	input := v2Body[editCommentInput](r)
@@ -275,7 +309,7 @@ func (s *server) editCommentV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) deleteCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireCommentV2(w, r, r.PathValue("id")) {
+	if !s.requireAuthenticated(w, r) || !s.requireReadCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
 	actor, ok := s.correctionActor(w, r, v2Body[actorInput](r).Actor)
@@ -373,7 +407,7 @@ func (s *server) createCommentDeliveryV2(w http.ResponseWriter, r *http.Request)
 
 func (s *server) replyCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) ||
-		!requireBearerCaller(w, r, apicode.ReplyForbidden, "reply requires an agent bearer token") ||
+		!s.requireBearerCaller(w, r, apicode.ReplyForbidden, "reply requires an agent bearer token") ||
 		!s.requireCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
@@ -407,30 +441,19 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if !s.requireCommentV2(w, r, id) {
+	if !s.requireReadCommentV2(w, r, id) {
 		return
 	}
 	var actor model.Actor
 	var ok bool
-	var unchanged func(current string, setter putSetter) bool
-	var state string
+	var sent commentStateInput
 	switch body := v2BodyArm(r).(type) {
 	case resolveCommentStateInput:
-		state = body.State
+		sent = commentStateInput(body)
 		actor, ok = s.requireActor(w, r, body.Actor)
-		unchanged = func(current string, setter putSetter) bool {
-			present := body
-			present.State = current
-			return putChangesNothing(body, present, setter, actorIdentity(actor))
-		}
 	case commentStateInput:
-		state = body.State
+		sent = body
 		actor, ok = s.correctionActor(w, r, body.Actor)
-		unchanged = func(current string, setter putSetter) bool {
-			present := body
-			present.State = current
-			return putChangesNothing(body, present, setter, actorIdentity(actor))
-		}
 	default:
 		s.writeHandlerError(w, r, fmt.Errorf("PUT %s: the state body was decoded as %T, which no state of a comment is", r.URL.Path, body))
 		return
@@ -443,36 +466,58 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	current := commentStateOf(comment)
-	decided := current == "accepted" || current == "rejected"
-	if state == "resolved" && decided {
-		current = "resolved"
+	unchanged, err := commentStateChange(comment, sent, actor)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
-	if unchanged(current, commentStateSetter(comment)) {
+	if unchanged {
 		shaped := newShapedComment(comment, wantsDisplayTrees(r))
-		if state == "accepted" {
+		if sent.State == "accepted" {
 			WriteJSON(w, http.StatusOK, acceptedComment{shapedComment: shaped})
 			return
 		}
 		WriteJSON(w, http.StatusOK, shaped)
 		return
 	}
-	if state == "resolved" && decided {
-		writeError(w, r, apicode.AlreadyActioned, "suggestion has already been actioned")
-		return
-	}
-	switch state {
-	case "open":
+	action, acts := commentStateAction(sent.State)
+	switch {
+	case sent.State == "open":
 		s.reopenCommentAs(w, r, actor)
-	case "resolved":
-		s.commentActionAs(w, r, actor, "resolve")
-	case "accepted":
-		s.commentActionAs(w, r, actor, "accept")
-	case "rejected":
-		s.commentActionAs(w, r, actor, "reject")
+	case acts:
+		s.commentActionAs(w, r, actor, action)
 	default:
-		s.writeHandlerError(w, r, fmt.Errorf("PUT %s: the decoder took the state %q, which no arm of a comment's state is", r.URL.Path, state))
+		s.writeHandlerError(w, r, fmt.Errorf("PUT %s: the decoder took the state %q, which no arm of a comment's state is", r.URL.Path, sent.State))
 	}
+}
+
+func commentStateAction(state string) (string, bool) {
+	switch state {
+	case "resolved":
+		return "resolve", true
+	case "accepted":
+		return "accept", true
+	case "rejected":
+		return "reject", true
+	}
+	return "", false
+}
+
+func commentStateChange(comment model.Comment, sent commentStateInput, actor model.Actor) (unchanged bool, err error) {
+	current := commentStateOf(comment)
+	decided := current == "accepted" || current == "rejected"
+	if sent.State == "resolved" && decided {
+		current = "resolved"
+	}
+	present := sent
+	present.State = current
+	if putChangesNothing(sent, present, commentStateSetter(comment), actorIdentity(actor)) {
+		return true, nil
+	}
+	if sent.State == "resolved" && decided {
+		return false, errorf(apicode.AlreadyActioned, "suggestion has already been actioned")
+	}
+	return false, nil
 }
 
 func (s *server) issueCommentsV2ETag(key, artifactFilter string, basis commentListBasis, query pageQuery, trees bool) string {
@@ -576,7 +621,7 @@ func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) editMessageV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireMessageV2(w, r, r.PathValue("id")) {
+	if !s.requireAuthenticated(w, r) || !s.requireReadMessageV2(w, r, r.PathValue("id")) {
 		return
 	}
 	input := v2Body[editMessageInput](r)
@@ -588,7 +633,7 @@ func (s *server) editMessageV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) deleteMessageV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireMessageV2(w, r, r.PathValue("id")) {
+	if !s.requireAuthenticated(w, r) || !s.requireReadMessageV2(w, r, r.PathValue("id")) {
 		return
 	}
 	actor, ok := s.correctionActor(w, r, v2Body[actorInput](r).Actor)
@@ -633,7 +678,7 @@ func (s *server) createMessageDeliveryV2(w http.ResponseWriter, r *http.Request)
 
 func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) ||
-		!requireBearerCaller(w, r, apicode.AcceptForbidden, "accept requires an agent bearer token") {
+		!s.requireBearerCaller(w, r, apicode.AcceptForbidden, "accept requires an agent bearer token") {
 		return
 	}
 	id := r.PathValue("id")
@@ -692,7 +737,7 @@ func (s *server) deliveryAttemptV2(w http.ResponseWriter, r *http.Request, messa
 
 func (s *server) replyMessageV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) ||
-		!requireBearerCaller(w, r, apicode.ReplyForbidden, "reply requires an agent bearer token") ||
+		!s.requireBearerCaller(w, r, apicode.ReplyForbidden, "reply requires an agent bearer token") ||
 		!s.requireMessageV2(w, r, r.PathValue("id")) {
 		return
 	}
@@ -891,16 +936,16 @@ func (s *server) createIssueHandoffV2(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	if human {
-		writeError(w, r, apicode.HandoffForbidden, "a handoff is written by an agent session under a bearer token, naming itself in actor")
+	if err := handoffCallerRefusal(human); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	input := v2Body[createHandoffV2Input](r)
-	if !handoffPhasePattern.MatchString(input.Phase) {
-		writeHandoffPhaseError(w, r, input.Phase)
+	if err := handoffPhaseRefusal(input.Phase); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.recordHandoffInput(w, r, actor, input.Phase, createHandoffInput{Actor: input.Actor, Body: input.Body, StepSession: input.StepSession})

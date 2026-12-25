@@ -66,7 +66,7 @@ const queuedPublishExitWarning = "dispatch: stopped waiting for message publish 
 
 func (s *server) publishQueuedMessage(ctx context.Context, envelope contracts.Envelope) (bool, error) {
 	exit := s.natsExit.ctx
-	publish := s.deps.AgentPublisher.PublishReportingDuplicateWithin
+	publisher := s.deps.AgentPublisher
 	if exit.Err() != nil {
 		return false, errQueuedPublishNotStartedAtExit
 	}
@@ -76,7 +76,7 @@ func (s *server) publishQueuedMessage(ctx context.Context, envelope contracts.En
 		if exit.Err() != nil || !admitted.CompareAndSwap(false, true) || exit.Err() != nil {
 			return false, errQueuedPublishNotStartedAtExit
 		}
-		return publish(publishing, envelope)
+		return publisher.PublishReportingDuplicateWithin(publishing, envelope)
 	})
 	cancel()
 	if answered {

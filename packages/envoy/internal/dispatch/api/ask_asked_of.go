@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"time"
 
@@ -35,27 +36,33 @@ func (s *server) putAskAskedOf(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, newShapedAsk(answer, wantsDisplayTrees(r)))
 }
 
-func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.Actor, askID, named string, readBack askReadBack) (model.Ask, bool) {
-	// (refusePersonPodDecision), on both routes that hand one on.
-	if refusePersonPodDecision(w, r, "handing the ask to another person") {
-		return model.Ask{}, false
-	}
-	if named == "" {
-		writeError(w, r, apicode.InvalidAsk, "asked_of must be a person's email")
-		return model.Ask{}, false
-	}
-	askedOf, err := s.allowedProjectLogin(r.Context(), named, func() (string, error) {
-		if hidesID(r.Context(), askID) {
+func askProjectUnlessHidden(ctx context.Context, q queryer, id string) func() (string, error) {
+	return func() (string, error) {
+		if hidesID(ctx, id) {
 			return "", nil
 		}
-		project, _, err := askProject(r.Context(), s.deps.Store.Pool, askID)
+		project, _, err := askProject(ctx, q, id)
 		return project, err
-	})
+	}
+}
+
+func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.Actor, askID, named string, readBack askReadBack) (model.Ask, bool) {
+	if err := personPodDecisionRefusal(personPodRequest(r), "handing the ask to another person"); err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, false
+	}
+	if err := askedOfRefusal(named); err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, false
+	}
+	askedOf, err := allowedProjectLogin(r.Context(), s.deps.Store.Pool, named, askProjectUnlessHidden(r.Context(), s.deps.Store.Pool, askID))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-
+	if !s.requireAskReads(w, r) {
+		return model.Ask{}, false
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -76,8 +83,8 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	if ask.State != "open" {
-		writeError(w, r, apicode.AskNotOpen, "only open asks may be handed to another person")
+	if err := handOnRefusal(ask); err != nil {
+		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
 	var waitedOn string
@@ -135,4 +142,18 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 	}
 	s.publish(r.Context(), event)
 	return answer, true
+}
+
+func askedOfRefusal(named string) error {
+	if named == "" {
+		return errorf(apicode.InvalidAsk, "asked_of must be a person's email")
+	}
+	return nil
+}
+
+func handOnRefusal(ask model.Ask) error {
+	if ask.State != "open" {
+		return errorf(apicode.AskNotOpen, "only open asks may be handed to another person")
+	}
+	return nil
 }

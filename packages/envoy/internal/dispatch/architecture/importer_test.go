@@ -897,6 +897,70 @@ func TestTwoConcurrentImportsOfOneSourceShareOneGitHubSync(t *testing.T) {
 	}
 }
 
+func TestAJoinedSyncCommitsAfterTheStartingRequestsControllerWasReplacedAndThatRequestsOwnWriteIsRefused(t *testing.T) {
+	t.Parallel()
+	fake := &fakeSource{t: t, files: validFiles(), holdInstallations: true}
+	importer, database := newImporterFixture(t, fake)
+	taken := countFlightsTaken(importer)
+	errReplaced := errors.New("the controller this request was admitted under was replaced")
+	var replaced atomic.Bool
+	admitted := store.WithBeforeRequestWriteCommit(context.Background(), func(context.Context, pgx.Tx) error {
+		if replaced.Load() {
+			return errReplaced
+		}
+		return nil
+	})
+	started := make(chan syncAnswer, 1)
+	go func() {
+		source, err := importer.Sync(admitted, "CORE", archRepo)
+		started <- syncAnswer{source: source, err: err}
+	}()
+	fake.installations.waitHeld(t)
+	joined := joinInBackground(t, importer, taken, archRepo)
+	replaced.Store(true)
+	fake.installations.releaseHeld(t)
+
+	for _, caller := range []struct {
+		who      string
+		answered <-chan syncAnswer
+	}{
+		{"the caller that joined the admitted request's sync", joined},
+		{"the admitted request that started the sync", started},
+	} {
+		answer := waitForSync(t, caller.answered, caller.who)
+		if answer.err != nil || answer.source.LastCommit == nil || *answer.source.LastCommit != commitOne {
+			t.Fatalf("%s answered %+v (err %v); want the row at %s with no error: the shared sync is no write of the request that started it, "+
+				"so that request's recheck must not refuse it", caller.who, answer.source, answer.err, commitOne)
+		}
+	}
+	var lastCommit *string
+	if err := database.Pool.QueryRow(context.Background(), `select last_commit from architecture_sources where project_key = 'CORE'`).Scan(&lastCommit); err != nil {
+		t.Fatalf("read the source row: %v", err)
+	}
+	if lastCommit == nil || *lastCommit != commitOne {
+		t.Fatalf("the source row records commit %v after the shared sync; want %s", lastCommit, commitOne)
+	}
+
+	tx, err := database.Pool.Begin(admitted)
+	if err != nil {
+		t.Fatalf("begin the admitted request's own write: %v", err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(admitted, `update architecture_sources set enabled = false where project_key = 'CORE'`); err != nil {
+		t.Fatalf("the admitted request's own write: %v", err)
+	}
+	if err := tx.Commit(admitted); !errors.Is(err, errReplaced) {
+		t.Fatalf("the admitted request's own write committed with error %v; want its recheck's refusal, %v", err, errReplaced)
+	}
+	var enabled bool
+	if err := database.Pool.QueryRow(context.Background(), `select enabled from architecture_sources where project_key = 'CORE'`).Scan(&enabled); err != nil {
+		t.Fatalf("read the source row: %v", err)
+	}
+	if !enabled {
+		t.Fatal("the admitted request's refused write disabled the source; want nothing of it stored")
+	}
+}
+
 func TestASlowSourceDoesNotBlockAnotherSourceOfItsProject(t *testing.T) {
 	t.Parallel()
 	fake := &fakeSource{t: t, files: validFiles(), holdArchBlobs: true}

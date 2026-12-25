@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -346,6 +346,10 @@ func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 	}
 	repos := v2Body[architectureSyncV2Input](r).Repos
 	if len(repos) == 0 {
+		if err := projectSourcesRefusal(r.Context(), s.deps.Store.Pool, key); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		sources, ok := s.syncProjectSources(w, r)
 		if !ok {
 			return
@@ -353,42 +357,65 @@ func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusOK, pageOf(sources, pageQuery{}))
 		return
 	}
-	named := make([]string, 0, len(repos))
-	for _, raw := range repos {
-		owner, name, err := parseSourceRepo(raw)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if repo := owner + "/" + name; !slices.Contains(named, repo) {
-			named = append(named, repo)
-		}
-	}
-	held, err := querySources(r.Context(), s.deps.Store.Pool, `where project_key = $1 and repo = any($2) order by id`, key, named)
+	held, err := namedArchitectureSources(r.Context(), s.deps.Store.Pool, key, repos)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	for _, repo := range named {
-		if !slices.ContainsFunc(held, func(source model.ArchitectureSource) bool { return source.Repo == repo }) {
-			writeSourceNotFound(w, r, key, repo)
-			return
-		}
-	}
 	sources := make([]model.ArchitectureSource, 0, len(held))
 	for _, source := range held {
-		synced, err := s.deps.Architecture.Sync(r.Context(), key, source.Repo)
-		switch {
-		case errors.Is(err, architecture.ErrNoSource):
-			writeSourceNotFound(w, r, key, source.Repo)
-			return
-		case err != nil && synced.Project == "":
+		synced, ended := s.importArchitectureSource(r.Context(), key, source.Repo)
+		if err := sourceHeldRefusal(key, source.Repo, ended != importNoSource); err != nil {
 			s.writeHandlerError(w, r, err)
+			return
+		}
+		if s.writeUnrecordedImport(w, r, ended) {
 			return
 		}
 		sources = append(sources, synced)
 	}
 	WriteJSON(w, http.StatusOK, pageOf(sources, pageQuery{}))
+}
+
+func projectSourcesRefusal(ctx context.Context, q queryer, key string) error {
+	var held bool
+	if err := q.QueryRow(ctx, `select exists (select 1 from architecture_sources where project_key = $1)`, key).Scan(&held); err != nil {
+		return fmt.Errorf("read whether %s holds an architecture source: %w", key, err)
+	}
+	if !held {
+		return errorf(apicode.SourceNotFound, "no architecture source configured for %s", key)
+	}
+	return nil
+}
+
+func sourceHeldRefusal(key, repo string, held bool) error {
+	if !held {
+		return sourceNotFoundError(key, repo)
+	}
+	return nil
+}
+
+func namedArchitectureSources(ctx context.Context, q queryer, key string, repos []string) ([]model.ArchitectureSource, error) {
+	named := make([]string, 0, len(repos))
+	for _, raw := range repos {
+		owner, name, err := parseSourceRepo(raw)
+		if err != nil {
+			return nil, err
+		}
+		if repo := owner + "/" + name; !slices.Contains(named, repo) {
+			named = append(named, repo)
+		}
+	}
+	held, err := querySources(ctx, q, `where project_key = $1 and repo = any($2) order by id`, key, named)
+	if err != nil {
+		return nil, err
+	}
+	for _, repo := range named {
+		if err := sourceHeldRefusal(key, repo, slices.ContainsFunc(held, func(source model.ArchitectureSource) bool { return source.Repo == repo })); err != nil {
+			return nil, err
+		}
+	}
+	return held, nil
 }
 
 type relatedSearchV2Query struct {
@@ -569,7 +596,6 @@ func (s *server) createPriorityV2(w http.ResponseWriter, r *http.Request) {
 	s.createPriorityFrom(w, r, v2Body[createPriorityInput](r))
 }
 
-// refused with the same code by the store itself (refusePriorityWrite).
 func (s *server) requirePriorityV2(w http.ResponseWriter, r *http.Request, id string) bool {
 	_, held, err := prioritystore.Read(r.Context(), s.deps.Store.Pool, id)
 	if err != nil {

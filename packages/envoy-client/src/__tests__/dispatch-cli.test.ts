@@ -3522,7 +3522,7 @@ describe("the dispatch CLI", () => {
     const projected = join(stateDir, "projected-token");
     writeFileSync(projected, `${fixtureSecret("proj")}\n`);
     const refusal =
-      "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads: nothing ran";
+      "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads (all but GET /api/v1/agents/{session_id}/stream/history, GET /api/v2/agents/{session_id}/stream/history) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/openapi): nothing ran";
     const sent: { method: string; path: string; authorization: string }[] = [];
     const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
       const request = new Request(input, init);

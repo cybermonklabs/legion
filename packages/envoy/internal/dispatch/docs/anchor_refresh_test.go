@@ -239,3 +239,123 @@ func TestAVersionWritesChangedAnchorsInRoundTripsThatDoNotGrowWithTheirCount(t *
 			anchorRefreshMarks, all, two)
 	}
 }
+
+func TestARefreshHandsBackOnlyARowWhoseCallerGivesItsEvent(t *testing.T) {
+	t.Parallel()
+	const storedID, registeredID = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
+	quotes := map[string]string{storedID: "storedq", registeredID: "registeredq"}
+	for _, given := range []bool{true, false} {
+		t.Run(fmt.Sprintf("given %t", given), func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "# First")
+			service, _ := newTestServiceInstance(t, database)
+			alice := model.Actor{Kind: "user", ID: "alice"}
+			seedServiceText(t, service, artifactID, "Paragraph storedq here.\n\nParagraph registeredq here.\n")
+			for _, id := range []string{storedID, registeredID} {
+				if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkComment, ID: id, By: alice}, quotes[id], nil); err != nil {
+					t.Fatalf("mark %q: %v", quotes[id], err)
+				}
+			}
+			stale := map[string]model.Anchor{}
+			for _, id := range []string{storedID, registeredID} {
+				stale[id] = model.Anchor{ArtifactID: artifactID, MarkID: id, Version: 1, Quote: "stale " + quotes[id]}
+				anchor, err := json.Marshal(stale[id])
+				if err != nil {
+					t.Fatalf("encode the anchor of %s: %v", id, err)
+				}
+				if _, err := database.Pool.Exec(ctx, `
+					insert into comments (id, issue_key, author, body, anchor)
+					values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Anchored comment', $2)
+				`, id, anchor); err != nil {
+					t.Fatalf("create the anchored comment %s: %v", id, err)
+				}
+			}
+			waitForLandedAppends(t, service, artifactID)
+			var lastEvent int64
+			if err := database.Pool.QueryRow(ctx, `select coalesce(max(id), 0) from events where issue_key = 'DOC-1'`).Scan(&lastEvent); err != nil {
+				t.Fatalf("read the issue's last event: %v", err)
+			}
+
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the version: %v", err)
+			}
+			defer tx.Rollback(ctx)
+			joined, ledger := service.Join(ctx, tx)
+			defer ledger.Discard()
+			ledger.RegisterPendingAnchor(PendingAnchor{ID: registeredID, Kind: MarkComment, Anchor: stale[registeredID], Open: true, OwnEvent: true})
+			if _, err := service.NamedVersion(joined, artifactID, "Anchors", alice); err != nil {
+				t.Fatalf("write the named version: %v", err)
+			}
+			if owed := ledger.AnchorRefreshes(storedID); len(owed) != 0 {
+				t.Fatalf("the refresh handed the stored row back %d times, want none: the refresh builds its event itself", len(owed))
+			}
+			owed := ledger.AnchorRefreshes(registeredID)
+			if len(owed) != 1 || owed[0].Anchor.Quote != quotes[registeredID] || owed[0].Anchor.Orphaned {
+				t.Fatalf("the refresh handed the registered row back as %+v, want once, at its mark's quote %q", owed, quotes[registeredID])
+			}
+
+			if !given {
+				if err := ledger.Commit(ctx); err == nil || !strings.Contains(err.Error(), "given no event") {
+					t.Fatalf("the commit of a refresh no caller gave its event answered %v, want its fault", err)
+				}
+				var refreshes int
+				if err := database.Pool.QueryRow(ctx, `
+					select count(*) from events where issue_key = 'DOC-1' and id > $1 and type like '%.anchor_refreshed'
+				`, lastEvent).Scan(&refreshes); err != nil {
+					t.Fatalf("count the refresh events: %v", err)
+				}
+				var quote string
+				if err := database.Pool.QueryRow(ctx, `select anchor->>'quote' from comments where id = $1`, registeredID).Scan(&quote); err != nil {
+					t.Fatalf("read the registered row's anchor: %v", err)
+				}
+				if refreshes != 0 || quote != stale[registeredID].Quote {
+					t.Fatalf("the failed commit left %d refresh events and the registered row quoting %q, want none and %q", refreshes, quote, stale[registeredID].Quote)
+				}
+				return
+			}
+
+			const callers = "the caller's own"
+			owed[0].Give(model.Event{
+				IssueKey: new("DOC-1"), Type: "comment.anchor_refreshed", Actor: alice,
+				Payload: model.CommentEventPayload{
+					Comment:      model.Comment{ID: registeredID, IssueKey: new("DOC-1"), Author: alice, Body: "Anchored comment", Anchor: &owed[0].Anchor},
+					ArtifactName: callers,
+				},
+			})
+			if again := ledger.AnchorRefreshes(registeredID); len(again) != 0 {
+				t.Fatalf("the registered row's refresh is still owed %d times once its event was given, want none", len(again))
+			}
+			if err := ledger.Commit(ctx); err != nil {
+				t.Fatalf("commit the version: %v", err)
+			}
+			rows, err := database.Pool.Query(ctx, `
+				select payload->>'id', payload->>'artifact_name', payload->'anchor'->>'quote'
+				from events where issue_key = 'DOC-1' and id > $1 and type = 'comment.anchor_refreshed' order by seq
+			`, lastEvent)
+			if err != nil {
+				t.Fatalf("read the refresh events: %v", err)
+			}
+			defer rows.Close()
+			type refresh struct{ id, artifactName, quote string }
+			var appended []refresh
+			for rows.Next() {
+				var each refresh
+				if err := rows.Scan(&each.id, &each.artifactName, &each.quote); err != nil {
+					t.Fatalf("scan a refresh event: %v", err)
+				}
+				appended = append(appended, each)
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatalf("read the refresh events: %v", err)
+			}
+			if len(appended) != 2 ||
+				appended[0].id != storedID || appended[0].quote != quotes[storedID] || appended[0].artifactName == callers ||
+				appended[1].id != registeredID || appended[1].quote != quotes[registeredID] || appended[1].artifactName != callers {
+				t.Fatalf("the version appended the refresh events %+v, want the stored row's own, then the registered row's as its caller gave it", appended)
+			}
+		})
+	}
+}

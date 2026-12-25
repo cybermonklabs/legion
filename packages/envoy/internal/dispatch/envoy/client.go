@@ -87,8 +87,13 @@ type roleRefusalError struct {
 	answering bool
 }
 
-func (e roleRefusalError) Error() string        { return e.reason }
-func (e roleRefusalError) Is(target error) bool { return target == e.kind }
+func (e roleRefusalError) Error() string { return e.reason }
+
+// Is matches kind. It names each sentinel a refusal is built with, so the capability census can
+// read which errors it matches (program.Matches).
+func (e roleRefusalError) Is(target error) bool {
+	return target == ErrNoRoleHolder && e.kind == ErrNoRoleHolder || target == ErrRoleNotKept && e.kind == ErrRoleNotKept
+}
 
 // RoleAnswers reports whether err is Role's ErrNoRoleHolder whose refusal said that the role
 // token's project last stated its Legion daemon answers for its stopped agents

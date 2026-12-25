@@ -1,15 +1,5 @@
 package legion
 
-// issue.go holds the one per-issue rule of what the Legion intake recorded (dispatch://INFRA-4869): how
-// an issue's newest observations read as its phase, its slot, what it waits on and the claims of
-// its roles (IssueState), and where the project's admission block puts it (AdmissionOf, and
-// Admission's Place, Blockers and BlockersOf). Two readers take an issue through it: the Legion
-// board, whose cards are every issue of the project (api/legion_board.go), and one issue's read,
-// GET /api/v1/issues/{key}/legion, which reads that issue alone (ReadIssue). One rule stated twice
-// is two rules, and a card that put an issue in one phase, or a role in a turn, while the issue's
-// own answer said another would be two answers about the same issue a page draws side by side (the
-// spec's R1: "the card and the answer agree on the phase, the roles in a turn and the slot").
-
 import (
 	"bytes"
 	"context"
@@ -19,12 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
-// claimWorking is the claim state of a role in a turn (the daemon's supervise.ClaimState), the one
-// state the board's cards show a role for.
 const claimWorking = "working"
 
 // Label is the label that hands an issue's status to the Legion daemon. The daemon holds its own
@@ -44,22 +32,11 @@ const LabelSQL = `lower(label collate "C") = '` + Label + `'`
 // the issue entered it, its slot, what it waits on, and every claim of its roles. The zero value is
 // an issue nothing was observed of.
 type IssueState struct {
-	// Phase and PhaseSince are the newest phase observation and when the issue entered that phase,
-	// as far as Dispatch saw: the moment the intake saw the phase take its value, or first saw it
-	// (Newest.ChangedAt). Whether Dispatch saw the phase begin is IssueCurrent.PhaseStartSeen.
-	// Phase is "" for a value that is not a string.
 	Phase      string
 	PhaseSince time.Time
-	// Slot is the index of the admission slot the issue holds, nil while it holds none.
-	Slot *int
-	// WaitingOn is what a root in `awaiting_person` waits on, the daemon's object exactly as the
-	// intake stored it, nil where the issue waits on nothing. It stays bytes: Dispatch records
-	// the wait and does not model it, so a field a later daemon adds reaches every reader, and each
-	// reader takes from it what it shows (the board's card takes three fields).
-	WaitingOn json.RawMessage
-	// claims is the state of each role's claim, by role: every role the daemon names a claim of,
-	// whatever its state, a `retired` claim and a role Dispatch does not know included.
-	claims map[string]string
+	Slot       *int
+	WaitingOn  json.RawMessage
+	claims     map[string]string
 }
 
 // RoleClaim is one role with a claim on an issue, and where that claim is in its life (the
@@ -183,11 +160,7 @@ func (a *Admission) HoldReasonOf(key string) string {
 	return ""
 }
 
-// ChildStartHistory distinguishes an issue filed in Triage from an issue moved back there after starting or pausing.
-func ChildStartHistory(ctx context.Context, q interface {
-	QueryRow(context.Context, string, ...any) pgx.Row
-}, project, key string, inFlight []string) (started, paused bool, err error) {
-	err = q.QueryRow(ctx, `select exists (
+const childStartHistoryStatement = `select exists (
 		select from events where issue_key = $1 and type in ('issue.created', 'issue.updated', 'issue.closed')
 		and (payload->>'status' = any($3) or payload->>'status' = 'done')
 	) or exists (
@@ -196,7 +169,14 @@ func ChildStartHistory(ctx context.Context, q interface {
 	), exists (
 		select from events where issue_key = $1 and type = 'issue.updated'
 		and payload->'changed' @> '"status"'::jsonb and payload->>'status' in ('triage', 'backlog', 'icebox')
-	)`, key, project, inFlight, FieldPhase, []string{PhaseAdmitted, PhaseHeld, PhaseUnrecorded}).Scan(&started, &paused)
+	)`
+
+// ChildStartHistory distinguishes an issue filed in Triage from an issue moved back there after starting or pausing:
+// it answers whether the issue started and whether it was paused.
+func ChildStartHistory(ctx context.Context, q store.Queryer, project, key string, inFlight []string) (bool, bool, error) {
+	var started, paused bool
+	err := q.QueryRow(ctx, childStartHistoryStatement, key, project, inFlight, FieldPhase, []string{PhaseAdmitted, PhaseHeld, PhaseUnrecorded}).
+		Scan(&started, &paused)
 	return started, paused, err
 }
 
@@ -234,30 +214,10 @@ func (a *Admission) BlockersOf(key string) []string {
 // records the issue, its newest observations, whether Dispatch saw its phase start, and the
 // project's admission block, which places it in the waiting line and names what holds it.
 type IssueCurrent struct {
-	// Recorded is whether the daemon records the issue: its newest `phase` row holds a value. An
-	// issue with no `phase` row was never in a state Dispatch recorded, which covers every issue of
-	// a project whose daemon no read has answered, and one whose newest `phase` row is `null` left
-	// the daemon's state (recordObservations writes every field of an issue gone from the state
-	// `null`). A reader shows no state of an issue that is not recorded, whatever its other rows
-	// hold.
-	Recorded bool
-	// State is the issue's newest observations, each taken through IssueState.Observe.
-	State IssueState
-	// PhaseStartSeen is whether Dispatch saw the issue enter the phase it is in: legion_observations
-	// holds a `phase` row of the issue older than the newest one whose value is distinct from the
-	// newest one's, a `null` counting as a value. Where it is false, the phase is the first value
-	// Dispatch stored for the issue, so PhaseSince is when Dispatch first saw it there, not when it
-	// started; after planning, `null`, planning, the current planning is not the first value
-	// stored, so it is seen, and PhaseSince is when the issue came back (dispatch://INFRA-4869's
-	// plan, decision 5). The intake never writes two equal rows in a row (recordObservations and
-	// recordEvents), so "distinct" changes nothing for its rows; it keeps the answer right for rows
-	// another writer left that break that rule. legion_current.changed_at cannot answer it: a
-	// field's first row sets it as a change does, the moment Dispatch first saw the value.
+	Recorded       bool
+	State          IssueState
 	PhaseStartSeen bool
-	// Admission is the project's admission block as the newest read recorded it, nil while no read
-	// has recorded one: before the first read of a daemon, for a daemon that sends none, and for a
-	// value of another shape, which the board reads as none too (AdmissionOf).
-	Admission *Admission
+	Admission      *Admission
 }
 
 // ReadIssue reads one issue's Legion state in one statement over legion_current: the issue's

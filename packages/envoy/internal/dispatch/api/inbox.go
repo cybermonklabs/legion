@@ -65,7 +65,7 @@ func (s *server) inboxAssigneeFilter(ctx context.Context, raw string, caller mod
 	case "me":
 		return "login", model.CanonicalLogin(caller.ID), nil
 	default:
-		login, err := s.allowedLogin(ctx, value)
+		login, err := allowedLogin(ctx, s.deps.Store.Pool, value)
 		if err != nil {
 			return "", "", err
 		}

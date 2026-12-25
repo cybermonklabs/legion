@@ -167,7 +167,8 @@ type Config struct {
 	// system:serviceaccount:example-ns:example-reader=example-reader=example-reader-session=first,second.
 	// The token minted for a pod of the account holds only the OAuth scope read, the project scope
 	// none, the service and the session, and names no person and no project: Dispatch serves it
-	// on every GET route it classes as a read and refuses it everywhere else, and every other
+	// on each GET route it classes as a read that takes one and on its caller-introspection routes,
+	// such as POST /api/v2/me/capability-checks, and refuses it everywhere else, and every other
 	// service that reads the broker's tokens, the Envoy listener among them, refuses it. So that
 	// token reads everything a read route answers, across every project: issues, documents, asks,
 	// comments and the rest, closed and iceboxed ones included. No setting holds a read entry to

@@ -121,6 +121,10 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 	if kind == "comment" {
 		table, column = "comments", "body"
 	}
+	artifact := "item.artifact_id"
+	if kind == "ask" {
+		artifact = "coalesce(item.artifact_id, item.block_artifact_id)"
+	}
 	var args queryArgs
 	low, high := args.param(lower), args.param(upper)
 	scoped := ""
@@ -137,7 +141,7 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 		       `+ItemKind(kind).postMarkColumns("item")+`
 		from `+table+` item
 		left join issues issue on issue.key = item.issue_key
-		left join artifacts doc on doc.id = item.artifact_id
+		left join artifacts doc on doc.id = `+artifact+`
 		where item.id >= `+low+`::uuid and item.id <= `+high+`::uuid`+scoped+visible+` order by item.id limit `+prefixLimit,
 		args.values...)
 	if err != nil {

@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -53,10 +54,14 @@ func (s *server) privacyStoreOf(r *http.Request) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return s.privacyStoreOfActor(caller), nil
+}
+
+func (s *server) privacyStoreOfActor(caller model.Actor) string {
 	if caller.Service == nil || caller.Owner != nil || caller.Credential == nil || !caller.Credential.ServiceAccount {
-		return "", nil
+		return ""
 	}
-	return s.deps.PrivacyStores[ServiceSubject{Issuer: caller.Credential.ServiceAccountIssuer, Subject: *caller.Service}], nil
+	return s.deps.PrivacyStores[ServiceSubject{Issuer: caller.Credential.ServiceAccountIssuer, Subject: *caller.Service}]
 }
 
 func (s *server) requirePrivacyStore(w http.ResponseWriter, r *http.Request, storeName string) bool {

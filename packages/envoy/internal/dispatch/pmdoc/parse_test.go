@@ -328,7 +328,11 @@ func TestParseReadsAFootnoteDefinitionEndingInABlock(t *testing.T) {
 func TestAPanicWhileReadingIsAnInternalErrorNotARefusal(t *testing.T) {
 	t.Parallel()
 	read := func() (doc *Node, err error) {
-		defer recoverPanic(&doc, &err, "reading markdown")
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				err = panicked(&doc, "reading markdown", recovered)
+			}
+		}()
 		panic("can not call with inline nodes.")
 	}
 	doc, err := read()

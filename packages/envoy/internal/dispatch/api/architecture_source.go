@@ -8,8 +8,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -312,28 +314,96 @@ func (s *server) syncSingularArchitectureSource(w http.ResponseWriter, r *http.R
 
 func (s *server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]model.ArchitectureSource, bool) {
 	key := r.PathValue("key")
-	results, err := s.deps.Architecture.SyncProject(r.Context(), key)
-	if errors.Is(err, architecture.ErrNoSource) || (err == nil && len(results) == 0) {
+	sources, ended := s.importProjectSources(r.Context(), key)
+	if ended == importNoSource {
 		writeError(w, r, apicode.SourceNotFound, "no architecture source configured for "+key)
 		return nil, false
 	}
-	if err != nil {
-		s.writeHandlerError(w, r, err)
+	if s.writeUnrecordedImport(w, r, ended) {
 		return nil, false
-	}
-	sources := make([]model.ArchitectureSource, 0, len(results))
-	for _, result := range results {
-		if result.Err != nil && result.Source.Project == "" {
-			s.writeHandlerError(w, r, result.Err)
-			return nil, false
-		}
-		sources = append(sources, result.Source)
 	}
 	return sources, true
 }
 
+type architectureImport int
+
+const (
+	importRecorded architectureImport = iota
+	importNoSource
+	importCanceled
+	importFailed
+)
+
+func (s *server) importArchitectureSource(ctx context.Context, key, repo string) (model.ArchitectureSource, architectureImport) {
+	source, err := s.deps.Architecture.Sync(ctx, key, repo)
+	return source, s.importEnded(ctx, key, source, err)
+}
+
+func (s *server) importProjectSources(ctx context.Context, key string) ([]model.ArchitectureSource, architectureImport) {
+	results, err := s.deps.Architecture.SyncProject(ctx, key)
+	switch {
+	case errors.Is(err, architecture.ErrNoSource) || (err == nil && len(results) == 0):
+		return nil, importNoSource
+	case err != nil:
+		return nil, s.unrecordedImport(ctx, key, err)
+	}
+	sources := make([]model.ArchitectureSource, 0, len(results))
+	for _, result := range results {
+		if result.Err != nil && result.Source.Project == "" {
+			return nil, s.unrecordedImport(ctx, key, result.Err)
+		}
+		sources = append(sources, result.Source)
+	}
+	return sources, importRecorded
+}
+
+func (s *server) importEnded(ctx context.Context, key string, source model.ArchitectureSource, err error) architectureImport {
+	switch {
+	case err == nil:
+		return importRecorded
+	case errors.Is(err, architecture.ErrNoSource):
+		return importNoSource
+	case source.Project == "":
+		return s.unrecordedImport(ctx, key, err)
+	}
+	return importRecorded
+}
+
+func (s *server) unrecordedImport(ctx context.Context, key string, err error) architectureImport {
+	if errors.Is(err, context.Canceled) {
+		return importCanceled
+	}
+	s.logUnrecordedImport(ctx, key, err)
+	return importFailed
+}
+
+func (s *server) logUnrecordedImport(ctx context.Context, key string, err error) {
+	args := []any{"project", key, "error", docs.LoggedFault(err)}
+	if route := accesslog.RouteOf(ctx); route != "" {
+		args = append(args, "route", route)
+	}
+	s.log().Error("dispatch: API handler failed", args...)
+}
+
+func (s *server) writeUnrecordedImport(w http.ResponseWriter, r *http.Request, ended architectureImport) bool {
+	switch ended {
+	case importCanceled:
+		s.writeHandlerError(w, r, context.Canceled)
+	case importFailed:
+		writeError(w, r, apicode.InternalError, "internal server error")
+	default:
+		return false
+	}
+	return true
+}
+
 func writeSourceNotFound(w http.ResponseWriter, r *http.Request, key, repo string) {
-	writeError(w, r, apicode.SourceNotFound, "no architecture source from "+repo+" configured for "+key)
+	err := sourceNotFoundError(key, repo)
+	writeError(w, r, err.code, err.message)
+}
+
+func sourceNotFoundError(key, repo string) *apiError {
+	return errorf(apicode.SourceNotFound, "no architecture source from %s configured for %s", repo, key)
 }
 
 func sourcePathRepo(r *http.Request) (owner, name string, err error) {

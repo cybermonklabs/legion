@@ -174,7 +174,7 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 	}
 	defer tx.Rollback(ctx)
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
-	defer ledger.Discard()
+	defer discardLedger(ledger)
 	var closed, owesSettlement bool
 	var open, withdrawn int
 	if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issueKey), `

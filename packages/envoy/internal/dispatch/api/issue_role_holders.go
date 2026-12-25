@@ -133,13 +133,7 @@ func (s *server) isIssueDaemon(r *http.Request, actor model.Actor, key string) b
 	}
 	if actor.ID == legionDaemonSessionOf(key) {
 		caller, _, err := s.optionalActor(r)
-		switch {
-		case err != nil || caller.Credential.Holds(model.ScopePerson):
-			return false
-		case credentialProvesSession(caller):
-			return caller.ID == actor.ID && caller.Credential.Holds(model.ScopeLegionStatus)
-		}
-		return caller.Owner == nil
+		return err == nil && ownDaemonCaller(caller, actor.ID)
 	}
 	project, daemon := strings.CutPrefix(actor.ID, legionDaemonSessionPrefix)
 	if !daemon {
@@ -148,6 +142,16 @@ func (s *server) isIssueDaemon(r *http.Request, actor model.Actor, key string) b
 	session, proved := s.callerSession(r)
 	named, ok := s.callerProject(r)
 	return proved && session == actor.ID && ok && named == project && s.callerHoldsScope(r, model.ScopeLegionStatus)
+}
+
+func ownDaemonCaller(caller model.Actor, daemon string) bool {
+	switch {
+	case caller.Credential.Holds(model.ScopePerson):
+		return false
+	case credentialProvesSession(caller):
+		return caller.ID == daemon && caller.Credential.Holds(model.ScopeLegionStatus)
+	}
+	return caller.Owner == nil
 }
 
 func provesIssueDaemon(credential *model.Credential, key string) bool {

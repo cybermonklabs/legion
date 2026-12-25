@@ -26,7 +26,6 @@ import (
 // rooms pool - and a caller that only needs to read does it through its transaction.
 func TestPoolRefusesASecondConnectionInsideATransaction(t *testing.T) {
 	t.Parallel()
-	// The health probe reads the applied schema version, which openTestStore's copy carries.
 	database := openTestStore(t)
 	ctx := poolguard.WithTransactionTracking(context.Background())
 
@@ -55,8 +54,9 @@ func TestPoolRefusesASecondConnectionInsideATransaction(t *testing.T) {
 	if _, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly}); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("second transaction with options: %v, want ErrNestedAcquire", err)
 	}
-	// Healthy is the deliberate exception: it probes its own pool, so it cannot close the
-	// cycle the guard prevents and must answer even for a caller holding a connection.
+	if _, err := database.Pool.BeginCurrent(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly}); !errors.Is(err, poolguard.ErrNestedAcquire) {
+		t.Fatalf("second transaction on current state: %v, want ErrNestedAcquire", err)
+	}
 	if _, err := database.Pool.Healthy(ctx); err != nil {
 		t.Fatalf("health probe inside a transaction: %v, want success", err)
 	}
@@ -103,8 +103,6 @@ func TestPoolRefusesASecondConnectionInsideAnOpenCursor(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the cursor: %v", err)
 	}
-	// A cursor a failed assertion left open holds its connection, and t.Cleanup's pool close
-	// waits for it: without this the test would hang the package instead of naming itself.
 	defer rows.Close()
 	if !rows.Next() {
 		t.Fatalf("read the first row: %v", rows.Err())
@@ -136,9 +134,6 @@ func TestPoolRefusesASecondConnectionInsideAnOpenCursor(t *testing.T) {
 		t.Fatalf("pool read after the cursor ran out: %v", err)
 	}
 
-	// pgx treats a scan failure as fatal: it closes the rows and hands the connection back,
-	// so the mark has to go back with it. A null array element is a value the destination
-	// cannot take.
 	failing, err := database.Pool.Query(ctx, "select array['a', null]::text[]")
 	if err != nil {
 		t.Fatalf("open the third cursor: %v", err)
@@ -501,7 +496,6 @@ func TestRoomAppendsIsAPoolOfItsOwnThatUseCounts(t *testing.T) {
 // the health probe's pool has closed too.
 func TestHealthyAnswersWhileCloseWaitsForAConnectionInUse(t *testing.T) {
 	t.Parallel()
-	// The health probe reads the applied schema version, which openTestStore's copy carries.
 	database := openTestStore(t)
 	ctx := context.Background()
 	held, err := database.Pool.Acquire(ctx)
@@ -520,7 +514,6 @@ func TestHealthyAnswersWhileCloseWaitsForAConnectionInUse(t *testing.T) {
 		defer close(closed)
 		database.Pool.Close()
 	}()
-	// Close refuses the other separate pools from the moment it begins.
 	testwait.Until(t, "Close to begin, which Rooms shows by answering ErrPoolClosed", func() (error, bool) {
 		_, err := database.Pool.Rooms()
 		return err, errors.Is(err, ErrPoolClosed)
@@ -628,7 +621,6 @@ func TestHorizonIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 //nolint:paralleltest // it clears and reads the process's loggedSites and swaps the default logger (logtest.SetDefault) to count the refusal lines, both of which every refusal in the process writes.
 func TestEachBeginRefusalIsKeyedToItsCaller(t *testing.T) {
 	database := openTestStore(t)
-	// The guard logs each call site once per process, so a repeat run has nothing left to log.
 	loggedSites.Clear()
 	ctx, release := poolguard.HoldsConnection(context.Background())
 	defer release()
@@ -659,7 +651,6 @@ func TestEachBeginRefusalIsKeyedToItsCaller(t *testing.T) {
 	}
 }
 
-// refusalSites names the function of every call site the guard has logged a refusal for.
 func refusalSites() []string {
 	var sites []string
 	loggedSites.Range(func(key, _ any) bool {

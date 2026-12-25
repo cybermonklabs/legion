@@ -194,7 +194,7 @@ func (s *server) requestViewer(ctx context.Context) (model.Viewer, error) {
 		return model.Viewer{}, errNoRequestViewer
 	}
 	lazy.once.Do(func() {
-		lazy.viewer, lazy.err = s.viewerOf(ctx, lazy.caller)
+		lazy.viewer, lazy.err = s.viewerOf(store.WithoutRequestWriteCommit(ctx), lazy.caller)
 		lazy.read.Store(true)
 	})
 	return lazy.viewer, lazy.err

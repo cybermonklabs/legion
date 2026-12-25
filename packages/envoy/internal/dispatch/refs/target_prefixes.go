@@ -87,6 +87,10 @@ func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 	if kind == "comment" {
 		table, column = "comments", "body"
 	}
+	artifact := "item.artifact_id"
+	if kind == "ask" {
+		artifact = "coalesce(item.artifact_id, item.block_artifact_id)"
+	}
 	lows, highs, issues := shortIDRanges(ids)
 	documents := make([]string, len(ids))
 	for index, id := range ids {
@@ -103,7 +107,7 @@ func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 			  and (p.issue_key = '' or item.issue_key = p.issue_key)
 			  and (p.document = '' or item.artifact_id = (select id from artifacts where ref_key = p.document))`+
 		args.andVisible(who, kind, `item.id::text`)+args.andReads(reads, func(bound string) string {
-		return access.ItemOwnerClause(`item.issue_key`, `item.artifact_id`, bound)
+		return access.ItemOwnerClause(`item.issue_key`, artifact, bound)
 	})+`
 			order by item.id limit `+prefixLimit+`
 		) item (id, issue_key, artifact_id, `+column+`, edited_at, deleted_at, deleted_by)

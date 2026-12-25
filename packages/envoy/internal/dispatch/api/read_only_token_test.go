@@ -1,4 +1,3 @@
-// 403 AS_OF_TOKEN_NOT_SERVED (refuseLimitedToken, as_of_token_test.go). GET /ws/doc/{room}
 package api
 
 import (
@@ -51,6 +50,8 @@ func (token readOnlyWalkToken) probe(t *testing.T, caller *brokerCaller, route a
 	request.Header.Set(contracts.IdempotencyKeyHeader, readOnlyProbeKey)
 	return request
 }
+
+const theReadOnlyRefusal = "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads (all but GET /api/v1/agents/{session_id}/stream/history, GET /api/v2/agents/{session_id}/stream/history) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/openapi): nothing ran"
 
 var readWalkScopeCode = apicode.OAuthScopeRequired.Name()
 var browserSignInCode = apicode.BrowserSignInRequired.Name()

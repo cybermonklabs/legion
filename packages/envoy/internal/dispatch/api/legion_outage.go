@@ -194,7 +194,7 @@ func (s *server) joinExistingOutage(w http.ResponseWriter, r *http.Request, proj
 		return
 	}
 	_, ledger := s.deps.Docs.Join(ctx, tx)
-	defer ledger.Discard()
+	defer discardLedger(ledger)
 	var event *model.Event
 	if !ended {
 		if err := store.LockOwner(ctx, tx, store.IssueOwner(issue)); err != nil {

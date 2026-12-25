@@ -9,11 +9,9 @@ import (
 
 var ErrPanic = errors.New("panic")
 
-func recoverPanic[T any](result *T, err *error, reading string) {
-	if recovered := recover(); recovered != nil {
-		var zero T
-		*result = zero
-		*err = fmt.Errorf("%w: %s: %v", ErrPanic, reading, recovered)
-		slog.Error("pmdoc: "+reading+" panicked", "panic", recovered, "stack", string(debug.Stack()))
-	}
+func panicked[T any](result *T, reading string, recovered any) error {
+	var zero T
+	*result = zero
+	slog.Error("pmdoc: "+reading+" panicked", "panic", recovered, "stack", string(debug.Stack()))
+	return fmt.Errorf("%w: %s: %v", ErrPanic, reading, recovered)
 }

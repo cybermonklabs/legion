@@ -26,17 +26,27 @@ func (j *specFormJudge) approvedUnder(ctx context.Context, root string) (approve
 	if approved, read := j.approved[root]; read {
 		return approved, nil
 	}
-	if j.lock {
-		if err := lockSpecTerms(ctx, j.q, root); err != nil {
-			return approvedSpec{}, err
-		}
-	}
 	approved, err := j.form.approvedSpecTexts(ctx, j.q, root)
 	if err != nil {
 		return approvedSpec{}, err
 	}
 	j.approved[root] = approved
 	return approved, nil
+}
+
+func lockSpecTermsOf(ctx context.Context, q queryer, documents []specFormDocument, read []*specform.Extracted) error {
+	locked := map[string]bool{}
+	for index, extracted := range read {
+		root := documents[index].root
+		if extracted == nil || root == nil || locked[*root] {
+			continue
+		}
+		if err := lockSpecTerms(ctx, q, *root); err != nil {
+			return err
+		}
+		locked[*root] = true
+	}
+	return nil
 }
 
 func lockSpecTerms(ctx context.Context, q queryer, root string) error {
@@ -115,7 +125,6 @@ var approvedSpecTextsQuery = `
 		order by covered.issue_key, covered.id
 	`
 
-// A parent approval covers the child's work, not shared definitions.
 func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string) (approvedSpec, error) {
 	issues, err := refs.IssueDescendants(ctx, q, everyReader, root)
 	if err != nil {
@@ -357,36 +366,41 @@ func definitionJoins(ctx context.Context, q queryer, root string, roots []string
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the approved versions of %d covered documents: %w", len(ids), err)
 	}
-	var (
-		id         string
-		one        approval
-		event      int64
-		approvedAt time.Time
-		markdown   *string
-		declared   int
-	)
-	if _, err := pgx.ForEachRow(rows, []any{&id, &one.version, &event, &approvedAt, &markdown, &declared}, func() error {
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			id         string
+			one        approval
+			event      int64
+			approvedAt time.Time
+			markdown   *string
+			declared   int
+		)
+		if err := rows.Scan(&id, &one.version, &event, &approvedAt, &markdown, &declared); err != nil {
+			return nil, nil, fmt.Errorf("read the approved versions of %d covered documents: %w", len(ids), err)
+		}
 		one.at = moment{event: event}
 		if event == 0 {
 			one.at = moment{at: approvedAt}
 		}
 		approvals[id] = append(approvals[id], one)
-		if markdown != nil {
-			extracted, err := specform.ExtractStoredDocument(byID[id].name, one.version, *markdown, declared)
-			if unreadable := (*specform.UnreadableError)(nil); errors.As(err, &unreadable) {
-				unread = append(unread, unreadApproved(byID[id], one.version, err, true))
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			if held[id] == nil {
-				held[id] = map[int]map[string]bool{}
-			}
-			held[id][one.version] = termKeys(extracted.Terms)
+		if markdown == nil {
+			continue
 		}
-		return nil
-	}); err != nil {
+		extracted, err := specform.ExtractStoredDocument(byID[id].name, one.version, *markdown, declared)
+		if unreadable := (*specform.UnreadableError)(nil); errors.As(err, &unreadable) {
+			unread = append(unread, unreadApproved(byID[id], one.version, err, true))
+			continue
+		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("read the approved versions of %d covered documents: %w", len(ids), err)
+		}
+		if held[id] == nil {
+			held[id] = map[int]map[string]bool{}
+		}
+		held[id][one.version] = termKeys(extracted.Terms)
+	}
+	if err := rows.Err(); err != nil {
 		return nil, nil, fmt.Errorf("read the approved versions of %d covered documents: %w", len(ids), err)
 	}
 	history, err := readParentHistory(ctx, q, moved)

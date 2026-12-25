@@ -27,7 +27,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"accept's answer with lost null), and {state: resolved} from the writer who accepted or rejected a suggestion " +
 			"is such a body; an open thread records no setter, so a body of open on an open thread writes nothing whoever " +
 			"sends it. Answers the comment; 400 STATE_INVALID for any other state, 409 ISSUE_CLOSED on a closed issue " +
-			"for every body but one that writes nothing and a resolve of a decided suggestion, 404 COMMENT_NOT_FOUND.",
+			"for every body but one that writes nothing and a resolve of a decided suggestion. 404 COMMENT_NOT_FOUND " +
+			"for an id no comment has and, before every rule over what the comment holds, for a comment the caller may " +
+			"not read, which changes nothing: one of a project it does not read, or of an agent's conversation that " +
+			"the conversation's rule does not let it read.",
 		Handler:  s.putCommentStateV2,
 		Resource: "state", Kind: kindState,
 		Body: requestBody{Kind: bodyStateUnion, Arms: map[string]any{
@@ -42,8 +45,9 @@ var _ = declareRow(func(s *server) routeRow {
 			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: editLostError{}}},
 		},
 		Scope: scopeProject, ProjectOf: projectPathComment,
-		IDs:    v2CommentIDs(),
-		Reread: (*server).rereadComment,
+		IDs:      v2CommentIDs(),
+		HidesRow: missingCommentV2,
+		Reread:   (*server).rereadComment,
 		Refusals: documentContentRefusals(
 			undeclaredKeyRefusal, commentMissingRefusal, commentInvalidRefusal, issueClosedRefusal, postDeletedRefusal, documentDeletedRefusal,
 			editLostRefusal,

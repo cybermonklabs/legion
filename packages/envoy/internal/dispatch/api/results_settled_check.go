@@ -22,6 +22,20 @@ import (
 )
 
 func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, value string) (resolvedCheck, error) {
+	check, err := s.resolveCheckRows(ctx, q, issueKey, caller, value)
+	if err != nil {
+		return resolvedCheck{}, err
+	}
+	if check.pin != 0 || check.approvedDocumentVersion != 0 {
+		return check, nil
+	}
+	if check.Attributes, err = s.checkBlockAttributes(ctx, check.ArtifactID, check.BlockID); err != nil {
+		return resolvedCheck{}, err
+	}
+	return check, nil
+}
+
+func (s *server) resolveCheckRows(ctx context.Context, q queryer, issueKey, caller, value string) (resolvedCheck, error) {
 	ancestors, err := refs.IssueAncestors(ctx, q, issueKey)
 	if err != nil {
 		return resolvedCheck{}, err
@@ -105,8 +119,6 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 		if version := match.check.approvalCandidate; version != 0 {
 			approved, held, err := approvedCheckResolution(ctx, q, match.check.checkBlockRef, version)
 			if err != nil {
-				// An unreadable snapshot is not evidence of a second match. Do not
-				// let it stop a write naming a check in a different document.
 				var unreadable *unreadableCheckVersion
 				if artifactFilter == "" && match.check.Version == 0 && errors.As(err, &unreadable) {
 					continue
@@ -141,13 +153,7 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 			"check %s is a check of the Verification document of %s: name one with its reference, %s",
 			blockID, strings.Join(issues, " and "), strings.Join(references, " or "))
 	}
-	check := found[0].check
-	if check.approvedDocumentVersion == 0 {
-		if check.Attributes, err = s.checkBlockAttributes(ctx, check.ArtifactID, check.BlockID); err != nil {
-			return resolvedCheck{}, err
-		}
-	}
-	return check, nil
+	return found[0].check, nil
 }
 
 const resultIndexWait = time.Second
@@ -258,7 +264,6 @@ func approvedCheckResolution(ctx context.Context, q queryer, ref checkBlockRef, 
 	}, true, nil
 }
 
-// Every nonempty stored list gates a step, including the legacy list [decisions].
 const projectRequiresDesignApproval = `cardinality(p.gated_steps) > 0`
 
 const verificationApprovalApplies = "(not " + inboxsql.IssueGateRoot + " or " + projectRequiresDesignApproval + ")"
@@ -267,8 +272,6 @@ var latestVerificationApprovalSQL = docs.StandingDesignVersionSQL(
 	"(case when " + verificationApprovalApplies + " then a.id end)",
 )
 
-// An indexed version can rule out a block without reading its Markdown. An
-// unindexed version still needs a read: its block history can be incomplete.
 var approvedCheckCandidateSQL = `
 	select approved.version from (` + latestVerificationApprovalSQL + `) approved
 	where not exists (
@@ -371,8 +374,6 @@ func approvedCheckBlocks(ctx context.Context, q queryer, artifactID string, vers
 		if err := stampChecksFromStoredVersion(tree, checks, version); err != nil {
 			return nil, &unreadableCheckVersion{fmt.Errorf("stamp the checks of Verification %s version %d: %w", artifactID, version, err)}
 		}
-		// A later pass may have dated a text back to an older version; use that
-		// version only when the text agrees with the approved snapshot.
 	}
 	ids := make([]string, len(checks))
 	for i := range checks {

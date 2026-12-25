@@ -224,12 +224,9 @@ func (s *server) writeAccessError(w http.ResponseWriter, r *http.Request, err er
 }
 
 func (s *server) adminReaches(r *http.Request, viewer model.Viewer, key string) bool {
-	if viewer.Restricted || viewer.Person == "" || !slices.Contains(s.deps.Admins, viewer.Person) {
-		return false
-	}
 	caller, ownSignIn, err := s.optionalActor(r)
 	if err != nil {
 		return false
 	}
-	return ownSignIn || key != "" && caller.Credential != nil && slices.Contains(caller.Credential.Projects, key)
+	return adminReachesCaller(viewer, caller, ownSignIn, key, s.deps.Admins)
 }

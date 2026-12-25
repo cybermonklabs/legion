@@ -12,38 +12,10 @@ import (
 )
 
 const (
-	// rateLimitFloor is the fastest RateLimitedEmbedder ever paces calls: the steady-state ceiling
-	// it climbs back to after a run of successful batches, and the interval it starts at. Chosen to
-	// leave headroom below the sustainable rate of the model service for a live search's own query
-	// embedding, which never goes through this limiter at all (cmd/dispatch wires the unwrapped
-	// client there). The slowest this limiter ever paces calls to, reached only after several
-	// consecutive throttled batches in a row, is retry.MaxDelay (not a duplicate constant of its
-	// own): the same ceiling embedqueue's own batchBackoff already uses, so the two mechanisms agree
-	// on how bad "sustained throttling" gets before both are maxed out. It is also the base of
-	// rateLimitBackoff.
-	rateLimitFloor = 750 * time.Millisecond
-	// rateLimitRecoveryStep is how much one untroubled call (neither a throttle nor an outage) adds
-	// to the pace, in calls per second - additive increase on the rate, the slow half of AIMD. The
-	// floor's rate is 1/0.75 s = 4/3 calls per second and the ceiling's (retry.MaxDelay, 300 s) is
-	// 1/300, so at 1/24 per call the limiter climbs from the ceiling back to the floor in
-	// ceil((4/3 - 1/300) x 24) = ceil(31.92) = 32 untroubled calls, which wait 300 s (the
-	// ceiling's interval, before the first of them) plus the sum over k = 1..31 of
-	// 1/(1/300 + k/24) s, 93.7 s: 393.7 s in all. From one throttle at the floor (1.5 s, 2/3 calls
-	// per second) it is back in (4/3 - 2/3) x 24 = 16 calls. Stepping the interval down by a fixed
-	// 50 ms instead took (300 - 0.75) / 0.05 = 5,985 calls from the ceiling, about 10 days of
-	// waits, so one short incident slowed every background embedding for days.
+	rateLimitFloor        = 750 * time.Millisecond
 	rateLimitRecoveryStep = 1.0 / 24
 )
 
-// rateLimitBackoff is how one throttled call, or BackOff, lengthens the interval: Next doubles it,
-// halving the pace, never past retry.MaxDelay - multiplicative decrease, the fast half of AIMD:
-// back off hard and immediately on the first sign the model service's shared quota is exceeded,
-// the same shape TCP congestion control uses for the same reason (a shared resource signalled "too
-// much", not a per-caller limit). A sustained run of throttles halves the pace on each until the
-// interval reaches retry.MaxDelay, and holds it there: nine throttles from rateLimitFloor reach it
-// (0.75 s x 2^9 > 300 s). Its base, rateLimitFloor, is what Next answers for an interval of zero
-// or less, which the limiter never holds; the cap bounds how long one background call waits on the
-// pace.
 var rateLimitBackoff = retry.Backoff{Base: rateLimitFloor, Cap: retry.MaxDelay}
 
 // RateLimitedEmbedder paces calls to an inner Embedder so Dispatch's background embedding work -
@@ -76,8 +48,6 @@ var rateLimitBackoff = retry.Backoff{Base: rateLimitFloor, Cap: retry.MaxDelay}
 // clock's Sleep, so the token bucket, a change of rate and the wait move on one clock.
 type RateLimitedEmbedder struct {
 	inner Embedder
-	// clock is what the limiter reads and the pace's wait runs on: clock.Real() in a deployment,
-	// the queue's own clock (embedqueue's Deps.Clock) as embedqueue.Deps.Paced passes it.
 	clock clock.Clock
 
 	mu       sync.Mutex
@@ -113,7 +83,7 @@ func NewRateLimitedEmbedder(inner Embedder, c clock.Clock) *RateLimitedEmbedder 
 // other failure. ReserveN, by contrast, hands back a delay to wait out ourselves, on the
 // embedder's clock (its Sleep), which gives up only once ctx has genuinely ended.
 func (r *RateLimitedEmbedder) Embed(ctx context.Context, texts []string, inputType InputType) ([][]float32, error) {
-	return r.EmbedAfter(ctx, texts, inputType, r.clock.Sleep)
+	return r.EmbedAfter(ctx, texts, inputType, func(ctx context.Context, d time.Duration) error { return r.clock.Sleep(ctx, d) })
 }
 
 // EmbedAfter is Embed with the pace's wait before the call made by wait, which waits d and answers
@@ -151,15 +121,6 @@ func (r *RateLimitedEmbedder) BackOff() {
 	r.backOff()
 }
 
-// adjust moves interval (multiplicative backoff and additive recovery of the rate, as
-// RateLimitedEmbedder's own doc comment describes) and pushes a changed value onto the
-// rate.Limiter that Embed actually waits on; interval itself stays the authoritative, exact state
-// (Interval and the tests read it directly) rather than being derived back out of the limiter's
-// floating-point Limit, and each recovery step derives the rate from it, adds the step and takes
-// the interval back, to the nanosecond. SetLimitAt takes the limiter's own internal mutex and
-// re-derives its token-bucket state even when the value is identical, so adjust skips it at the
-// floor and ceiling - the two steady states a run of consecutive successes or throttles settles
-// into and stays at call after call.
 func (r *RateLimitedEmbedder) adjust(err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -167,20 +128,16 @@ func (r *RateLimitedEmbedder) adjust(err error) {
 	case IsThrottled(err):
 		r.backOff()
 	case IsOutage(err):
-		// Unchanged: only BackOff, on embedqueue's canary, reads an outage as the service failing.
 	default:
 		perSecond := float64(time.Second)/float64(r.interval) + rateLimitRecoveryStep
 		r.setLimit(max(time.Duration(float64(time.Second)/perSecond), rateLimitFloor))
 	}
 }
 
-// backOff doubles interval, capped at retry.MaxDelay (rateLimitBackoff); the caller holds mu.
 func (r *RateLimitedEmbedder) backOff() {
 	r.setLimit(rateLimitBackoff.Next(r.interval))
 }
 
-// setLimit makes interval d and pushes a changed one onto the rate.Limiter, at the moment the
-// embedder's clock reads; the caller holds mu.
 func (r *RateLimitedEmbedder) setLimit(d time.Duration) {
 	if d != r.interval {
 		r.interval = d
@@ -195,9 +152,6 @@ func (r *RateLimitedEmbedder) Interval() time.Duration {
 	return r.interval
 }
 
-// setInterval forces the limiter's interval (and the rate.Limiter that actually paces Embed) to
-// d, bypassing the floor/ceiling and AIMD step adjust applies - test-only, for scaling the floor
-// down to something a test can wait out in milliseconds rather than rateLimitFloor's 750ms.
 func (r *RateLimitedEmbedder) setInterval(d time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

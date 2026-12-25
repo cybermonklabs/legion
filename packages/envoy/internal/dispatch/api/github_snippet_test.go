@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
@@ -51,6 +54,7 @@ type snippetGitHub struct {
 	failing  bool
 	requests []string
 	hold     chan struct{}
+	arrived  chan struct{}
 }
 
 func (g *snippetGitHub) sent() int {
@@ -112,8 +116,11 @@ func (g *snippetGitHub) serve(t *testing.T) http.Handler {
 			return
 		}
 		g.mu.Lock()
-		hold := g.hold
+		hold, arrived := g.hold, g.arrived
 		g.mu.Unlock()
+		if arrived != nil {
+			arrived <- struct{}{}
+		}
 		if hold != nil {
 			<-hold
 		}
@@ -611,5 +618,78 @@ func TestTwentySnippetsOfTwoFilesReadEachFileOnce(t *testing.T) {
 			}
 			requireQueries(t, rig.github, sent, 2, "the twenty requests")
 		})
+	}
+}
+
+func TestAJoinedSnippetReadAnswersAfterTheStartingRequestsControllerWasReplacedAndThatRequestsOwnWriteIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetRig(t)
+	rig.privateProjectNaming(t, "VAULT", snippetRepository)
+	rig.github.mu.Lock()
+	rig.github.files[snippetRepository+"@"+snippetTagHead+":warm.go"] = snippetLines(1)
+	rig.github.mu.Unlock()
+	answer, _ := rig.snippet(t, "alice", snippetRepository, snippetTagHead, "warm.go", 1, 0)
+	requireLines(t, answer, snippetTagHead, 1, 1)
+
+	errReplaced := errors.New("the controller this request was admitted under was replaced")
+	var replaced atomic.Bool
+	step := func(context.Context, pgx.Tx) error {
+		if replaced.Load() {
+			return errReplaced
+		}
+		return nil
+	}
+	joined := make(chan string, 1)
+	rig.served.githubSnippets.joined = func(key string) { joined <- key }
+	arrived := make(chan struct{}, 1)
+	hold := make(chan struct{})
+	rig.github.mu.Lock()
+	rig.github.hold, rig.github.arrived = hold, arrived
+	rig.github.mu.Unlock()
+	read := func(admitted bool) <-chan *httptest.ResponseRecorder {
+		r := newDispatchRequest(t, http.MethodGet, snippetTarget(snippetRepository, snippetCommit, "main.go", 1, 6), nil, "alice")
+		if admitted {
+			r = r.WithContext(store.WithBeforeRequestWriteCommit(r.Context(), step))
+		}
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			response := httptest.NewRecorder()
+			rig.handler.ServeHTTP(response, r)
+			answered <- response
+		}()
+		return answered
+	}
+	started := read(true)
+	testwait.Receive(t, "the admitted request's read of main.go to reach GitHub", arrived)
+	joining := read(false)
+	testwait.Receive(t, "a second request to join the admitted request's read", joined)
+	replaced.Store(true)
+	close(hold)
+
+	answer, body := snippetAnswer(t, testwait.Receive(t, "the joined request's answer", joining))
+	if answer.Snippet == nil || answer.Snippet.Commit != snippetCommit || len(answer.Snippet.Lines) != 6 {
+		t.Fatalf("the request that joined the admitted request's read answered %s; want six lines of main.go at %s: the shared read is no write "+
+			"of the request that started it, so that request's recheck must not refuse it", body, snippetCommit)
+	}
+	testwait.Receive(t, "the admitted request's answer", started)
+
+	admitted := store.WithBeforeRequestWriteCommit(context.Background(), step)
+	tx, err := rig.database.Pool.Begin(admitted)
+	if err != nil {
+		t.Fatalf("begin the admitted request's own write: %v", err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(admitted, `update projects set name = 'renamed' where key = 'VAULT'`); err != nil {
+		t.Fatalf("the admitted request's own write: %v", err)
+	}
+	if err := tx.Commit(admitted); !errors.Is(err, errReplaced) {
+		t.Fatalf("the admitted request's own write committed with error %v; want its recheck's refusal, %v", err, errReplaced)
+	}
+	var name string
+	if err := rig.database.Pool.QueryRow(context.Background(), `select name from projects where key = 'VAULT'`).Scan(&name); err != nil {
+		t.Fatalf("read the project row: %v", err)
+	}
+	if name != "VAULT" {
+		t.Fatalf("the admitted request's refused write renamed the project to %q; want nothing of it stored", name)
 	}
 }

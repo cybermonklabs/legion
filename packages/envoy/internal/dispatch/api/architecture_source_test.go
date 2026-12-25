@@ -8,20 +8,27 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -1087,5 +1094,147 @@ func TestArchitectureSourceRePutReprojectsAnIdenticalTree(t *testing.T) {
 		join architecture_snapshots s on s.id = c.snapshot_id where c.project_key = 'CORE'
 	`).Scan(&owned); err != nil || owned != shaRelease {
 		t.Fatalf("components owned by snapshot %q err %v, want %s", owned, err, shaRelease)
+	}
+}
+
+type logHook struct {
+	slog.Handler
+	hook func(slog.Record)
+}
+
+func (h logHook) Handle(ctx context.Context, record slog.Record) error {
+	err := h.Handler.Handle(ctx, record)
+	h.hook(record)
+	return err
+}
+
+func (h logHook) WithAttrs(attrs []slog.Attr) slog.Handler {
+	h.Handler = h.Handler.WithAttrs(attrs)
+	return h
+}
+
+func (h logHook) WithGroup(name string) slog.Handler {
+	h.Handler = h.Handler.WithGroup(name)
+	return h
+}
+
+func TestArchitectureSyncThatRecordsNothingAnswersAsItsImportEnded(t *testing.T) {
+	const (
+		project, repo = "UNREC", "legion/arch"
+		route         = "/api/v2/projects/{key}/architecture-syncs"
+		refusedState  = "P0001"
+	)
+	newSync := func(t *testing.T, body map[string]any) (http.Handler, *store.Store, *http.Request, context.CancelFunc) {
+		t.Helper()
+		handler, database := newArchitectureSourceServer(t, &fakeGitHubApp{
+			installations: map[string]string{repo: "read"},
+			repos:         map[string]*fakeArchitectureRepo{repo: {commit: shaArch, files: archFiles()}},
+		})
+		createTestProject(t, handler, project)
+		putSource(t, handler, project, repo, "main")
+		ctx, closeClient := context.WithCancel(context.Background())
+		testcleanup.Add(t, closeClient)
+		request := newDispatchRequest(t, http.MethodPost, "/api/v2/projects/"+project+"/architecture-syncs", body, "alice")
+		return handler, database, request.WithContext(ctx), closeClient
+	}
+	internal := apicode.InternalError.Name()
+	for _, form := range []struct {
+		name string
+		body map[string]any
+	}{
+		{"naming the source", map[string]any{"repos": []string{repo}}},
+		{"of every source", map[string]any{}},
+	} {
+		t.Run(form.name+", a failure its client leaves after", func(t *testing.T) {
+			handler, database, request, closeClient := newSync(t, form.body)
+			if _, err := database.Pool.Exec(t.Context(), `create function refuse_source_update() returns trigger language plpgsql as $$
+				begin raise exception 'the test refuses the write' using errcode = '`+refusedState+`'; end $$;
+				create trigger refuse_source_update before update on architecture_sources
+				for each row execute function refuse_source_update()`); err != nil {
+				t.Fatal(err)
+			}
+			logged := &logBuffer{}
+			var left atomic.Bool
+			logtest.SetDefault(t, logHook{Handler: slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}), hook: func(record slog.Record) {
+				if record.Level < slog.LevelWarn {
+					return
+				}
+				record.Attrs(func(attr slog.Attr) bool {
+					if attr.Key == "project" && attr.Value.String() == project {
+						left.Store(true)
+						closeClient()
+						return false
+					}
+					return true
+				})
+			}})
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+
+			if !left.Load() {
+				t.Fatalf("no line at WARN or above named %s, so the client never left:\n%s", project, logged.String())
+			}
+			if code, _ := refusalOf(t, response); response.Code != http.StatusInternalServerError || code != internal {
+				t.Errorf("answered %d %s, want 500 %s", response.Code, response.Body.String(), internal)
+			}
+			if line := oneRouteLine(t, logged, http.MethodPost, route); !strings.Contains(line, " status=500 ") {
+				t.Errorf("the request's line %s, want status=500: the import's failure, not the client's leaving after it, ended it", line)
+			}
+			if closed, _ := handlerErrorLines(logged); len(closed) != 0 {
+				t.Errorf("logged %q, want no line of a request closed by its client", closed)
+			}
+			faults := errorLines(logged)
+			if len(faults) != 1 {
+				t.Fatalf("level=ERROR lines %q, want the one that names the import's failure", faults)
+			}
+			for _, want := range []string{`msg="dispatch: API handler failed"`, " project=" + project + " ", " error.sqlstate=" + refusedState + " ", " route=" + route} {
+				if !strings.Contains(faults[0], want) {
+					t.Errorf("the ERROR line %s holds no %q", faults[0], want)
+				}
+			}
+		})
+		t.Run(form.name+", ended by its client's close", func(t *testing.T) {
+			handler, database, request, closeClient := newSync(t, form.body)
+			logged := captureDebugLog(t)
+			holder, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			release := func() { _ = holder.Rollback(context.Background()) }
+			testcleanup.Add(t, release)
+			if _, err := holder.Exec(t.Context(), `select 1 from architecture_sources where project_key = $1 for update`, project); err != nil {
+				t.Fatal(err)
+			}
+			response := httptest.NewRecorder()
+			served := make(chan struct{})
+			go func() {
+				defer close(served)
+				handler.ServeHTTP(response, request)
+			}()
+			waitForDatabaseLocks(t, holder, 1)
+			closeClient()
+			testwait.Receive(t, "the closed sync's handler to return", served)
+			release()
+			testwait.Until(t, "the import its client left to record the source", func() (bool, bool) {
+				var recorded bool
+				if err := database.Pool.QueryRow(t.Context(), `select last_sync_at is not null from architecture_sources where project_key = $1`, project).Scan(&recorded); err != nil {
+					t.Fatal(err)
+				}
+				return recorded, recorded
+			})
+
+			if code, _ := refusalOf(t, response); response.Code != http.StatusInternalServerError || code != internal {
+				t.Errorf("answered %d %s, want 500 %s", response.Code, response.Body.String(), internal)
+			}
+			if line := oneRouteLine(t, logged, http.MethodPost, route); !strings.Contains(line, fmt.Sprintf(" status=%d ", accesslog.StatusClientClosed)) {
+				t.Errorf("the request's line %s, want status=%d", line, accesslog.StatusClientClosed)
+			}
+			if faults := errorLines(logged); len(faults) != 0 {
+				t.Errorf("a sync its client closed wrote level=ERROR lines:\n%s", strings.Join(faults, "\n"))
+			}
+			if closed, _ := handlerErrorLines(logged); len(closed) != 1 {
+				t.Errorf("logged %q, want one debug line for a request its client closed", closed)
+			}
+		})
 	}
 }

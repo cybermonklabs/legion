@@ -1,0 +1,13 @@
+atcall plantstore.Store.Archive	plantstore.Store.Archive 409 PRECONDITION_FAILED	1
+atcall plantstore.Store.Close	plantstore.Store.Close 409 PRECONDITION_FAILED	1
+atcall plantstore.Store.Hold	plantstore.Store.Hold 409 PRECONDITION_FAILED	1
+atcall plantstore.Store.Lock	plantstore.Store.Lock 409 PRECONDITION_FAILED	1
+atcall plantstore.Store.Mark	plantstore.Store.Mark 409 PRECONDITION_FAILED	1
+atcall plantstore.Store.Note	plantstore.Store.Note 409 PRECONDITION_FAILED	1
+atcall plantstore.Store.Reopen	plantstore.Store.Reopen 409 PRECONDITION_FAILED	1
+atcall plantstore.Store.Seal	plantstore.Store.Seal 409 PRECONDITION_FAILED	1
+atcall plantstore.Store.Stamp	plantstore.Store.Stamp 409 PRECONDITION_FAILED	1
+writer api.refuseMissingScope	api.refuseMissingScope 403 OAUTH_SCOPE_REQUIRED	1
+writer api.server.writeHandlerError	api.server.writeHandlerError 403 PROJECT_SCOPE	1
+writer api.server.writeHandlerError	api.server.writeHandlerError 409 PRECONDITION_FAILED	1
+writer api.server.writeHandlerError	api.server.writeHandlerError a code it cannot read	1

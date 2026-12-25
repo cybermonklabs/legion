@@ -215,3 +215,11 @@ func appendedEvents(events ...*model.Event) []model.Event {
 	}
 	return appended
 }
+
+func discardLedger(ledger *docs.Ledger) {
+	ledger.Discard()
+}
+
+func (s *server) scheduleSettlement(artifactID string) {
+	s.deps.Docs.ScheduleSettlement(artifactID)
+}

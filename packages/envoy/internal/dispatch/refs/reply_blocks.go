@@ -65,7 +65,6 @@ func PlanItemIfOwed(ctx context.Context, q store.Queryer, kind ItemKind, itemID 
 	var query string
 	switch kind {
 	case ItemAsk:
-		// An ask has no body of its own: its blocks are its parts, read from its row.
 		return planAskIfOwed(ctx, q, itemID, origins)
 	case ItemComment:
 		query = `
@@ -178,11 +177,12 @@ func (r ItemRepair) BlockText(blockID string) (text string, found bool) {
 // of a node of the block's own kind: a block's text is its item's text, and the store holds a
 // node for the item (graphstore.KindComment), where no writer makes a `comment_block`,
 // `message_block` or `ask_block` node, so a test over one of those always passed.
-func CurrentItemBlock(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, itemID, blockID string) (nodeID, excerpt string, found bool, err error) {
+func CurrentItemBlock(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, itemID, blockID string) (string, string, bool, error) {
 	tables, err := kind.tables()
 	if err != nil {
 		return "", "", false, err
 	}
+	var nodeID, excerpt string
 	err = q.QueryRow(ctx, `
 		select b.node_id, b.excerpt from `+tables.blocks+` b
 		where b.`+tables.item+` = $1::uuid and b.block_id = $2 and b.position is not null

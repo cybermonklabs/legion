@@ -38,8 +38,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-//     for every other (refuseStatusChangeKey).
-
 const (
 	keyedAnswerKept   = 1 << 20
 	keyedBodyInMemory = 1 << 20
@@ -65,8 +63,9 @@ type keyedRoute struct {
 	replay  keyedReplay
 	resumes bool
 	// as every route does (refuseKeyed).
-	refuse func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
-	reread keyedReread
+	refuse   func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
+	reread   keyedReread
+	readsRow func(w http.ResponseWriter, r *http.Request) bool
 }
 
 func (s *server) keyedReplays() map[string]keyedRoute {
@@ -98,17 +97,6 @@ func (s *server) refuseKeyed(w http.ResponseWriter, r *http.Request, route keyed
 }
 
 type keyedReread func(s *server, w http.ResponseWriter, r *http.Request, id string, status int, stored []byte)
-
-var keyedRereads = map[string]keyedReread{
-	http.MethodPatch + " /api/v1/comments/{id}":        (*server).rereadComment,
-	http.MethodPost + " /api/v1/comments/{id}/resolve": (*server).rereadComment,
-	http.MethodPost + " /api/v1/comments/{id}/reopen":  (*server).rereadComment,
-	http.MethodPost + " /api/v1/comments/{id}/accept":  (*server).rereadComment,
-	http.MethodPost + " /api/v1/comments/{id}/reject":  (*server).rereadComment,
-	http.MethodPost + " /api/v1/comments/{id}/reply":   (*server).rereadCommentReply,
-	http.MethodPatch + " /api/v1/messages/{id}":        (*server).rereadMessage,
-	http.MethodPost + " /api/v1/messages/{id}/reply":   (*server).rereadMessageReply,
-}
 
 func keyedAnswerPost(stored []byte) string {
 	var post struct {
@@ -194,6 +182,23 @@ func keepKeyedFailure(ctx context.Context) {
 	}
 }
 
+type readCheckPassedKey struct{}
+
+func markReadCheckPassed(ctx context.Context) {
+	if passed, ok := ctx.Value(readCheckPassedKey{}).(*atomic.Bool); ok {
+		passed.Store(true)
+	}
+}
+
+type replayedRefusal struct{ http.ResponseWriter }
+
+func (w replayedRefusal) WriteHeader(status int) {
+	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w replayedRefusal) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 type resolvedCallerKey struct{}
 
 type resolvedCaller struct {
@@ -202,13 +207,16 @@ type resolvedCaller struct {
 	err   error
 }
 
-// one read of the caller the limited-token gate's three checks share (refuseLimitedToken):
-func resolvedCredential(ctx context.Context) *model.Credential {
+func resolvedActor(ctx context.Context) model.Actor {
 	caller, _ := ctx.Value(resolvedCallerKey{}).(resolvedCaller)
 	if caller.err != nil {
-		return nil
+		return model.Actor{}
 	}
-	return caller.actor.Credential
+	return caller.actor
+}
+
+func resolvedCredential(ctx context.Context) *model.Credential {
+	return resolvedActor(ctx).Credential
 }
 
 // The read-only gate (refuseLimitedToken) and a results read (newComparisonReader) both read the
@@ -229,6 +237,11 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		run = s.slowedByTestHook(handler)
 	}
 	base := keyedRoute{replay: mounted.Replay, reread: mounted.Reread, resumes: mounted.Resumes, refuse: mounted.RefuseKey}
+	if missing := mounted.HidesRow; missing != nil {
+		base.readsRow = func(w http.ResponseWriter, r *http.Request) bool {
+			return s.requireCallerReads(replayedRefusal{w}, r, missing(r.PathValue("id")), mounted.ProjectOf)
+		}
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		route := base
 		if mounted.KeyedFor != nil {
@@ -326,14 +339,16 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 				s.releaseRequestKey(detached, claim)
 			}
 		}()
-		var keepsFailure atomic.Bool
+		var keepsFailure, readChecked atomic.Bool
 		runs := context.WithValue(detached, requestKeyClaimKey{}, claim)
 		runs = context.WithValue(runs, keepKeyedFailureKey{}, &keepsFailure)
+		runs = context.WithValue(runs, readCheckPassedKey{}, &readChecked)
 		runs = store.WithBeforeCommit(runs, markRequestKeyCommitted(claim, &running))
 		run(answer, r.WithContext(runs))
 		stopRenewing()
 		running.Store(false)
-		s.settleRequestKey(detached, r, claim, answer, keepsAnswer, keepsFailure.Load())
+		answeredBeforeReadCheck := route.readsRow != nil && !readChecked.Load()
+		s.settleRequestKey(detached, r, claim, answer, keepsAnswer, keepsFailure.Load(), answeredBeforeReadCheck)
 		settled = true
 		answer.deliver()
 	}
@@ -569,7 +584,7 @@ func bodyDigest(digest io.Writer, contentType string) (target io.Writer, flush f
 	if mediaType, parameters, err := mime.ParseMediaType(contentType); err == nil &&
 		strings.HasPrefix(mediaType, "multipart/") && parameters["boundary"] != "" {
 		mask := &boundaryMask{w: digest, boundary: []byte(parameters["boundary"])}
-		return mask, mask.flush
+		return mask, func() { mask.flush() }
 	}
 	return digest, func() {}
 }
@@ -646,22 +661,23 @@ func takeFilePickerUpload(headers http.Header) filePickerUpload {
 }
 
 type heldRequestKey struct {
-	digest           string
-	method           string
-	path             string
-	attempt          int
-	status           *int
-	headers          http.Header
-	linkValues       map[string][]string
-	filePickerUpload filePickerUpload
-	recipients       *model.WriteRecipients
-	response         []byte
-	kept             bool
-	recovery         json.RawMessage
-	finished         bool
-	committed        bool
-	lapsed           bool
-	expired          bool
+	digest                  string
+	method                  string
+	path                    string
+	attempt                 int
+	status                  *int
+	headers                 http.Header
+	linkValues              map[string][]string
+	filePickerUpload        filePickerUpload
+	recipients              *model.WriteRecipients
+	response                []byte
+	kept                    bool
+	recovery                json.RawMessage
+	finished                bool
+	committed               bool
+	lapsed                  bool
+	expired                 bool
+	answeredBeforeReadCheck bool
 }
 
 type keyState int
@@ -774,8 +790,8 @@ func (s *server) claimRequestKey(
 		claim = requestKeyClaim{login: login, key: key}
 		recovery = nil
 		err := pool.QueryRow(ctx, `
-			insert into request_keys (login, idempotency_key, request_digest, method, path)
-			values ($1, $2, $3, $4, $5)
+			insert into request_keys (login, idempotency_key, request_digest, method, path, answered_before_read_check)
+			values ($1, $2, $3, $4, $5, false)
 			on conflict do nothing
 			returning attempt
 		`, login, key, digest, r.Method, r.URL.Path).Scan(&claim.attempt)
@@ -842,11 +858,13 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 		       response is not null, `+recoveryPointRead+`, coalesce((recovery->>'`+pointFinished+`')::boolean, false),
 		       committed_at is not null,
 		       leased_at is null or leased_at < now() - make_interval(secs => $3),
-		       created_at < now() - make_interval(secs => $4)
+		       created_at < now() - make_interval(secs => $4),
+		       answered_before_read_check
 		from request_keys where login = $1 and idempotency_key = $2
 	`, login, key, s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()).Scan(
 		&held.digest, &held.method, &held.path, &held.attempt, &held.status, &held.headers,
 		&held.response, &held.kept, &held.recovery, &held.finished, &held.committed, &held.lapsed, &held.expired,
+		&held.answeredBeforeReadCheck,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return held, false, nil
@@ -877,11 +895,25 @@ func filterKeyedHeaders(headers http.Header) {
 func (s *server) answerHeldKey(
 	w http.ResponseWriter, r *http.Request, key string, held heldRequestKey, state keyState, route keyedRoute,
 ) bool {
-	switch state {
-	case keyReused:
+	switch {
+	case state == keyReused:
 		s.refuseKeyed(w, r, route, errorf(apicode.KeyReused,
 			"%s %q was already used for %s %s with different content; this request was not run: a changed request needs a new key",
 			contracts.IdempotencyKeyHeader, key, held.method, held.path), nil)
+		return true
+	case state == keyInFlight:
+		s.writeKeyInFlight(w, r, route, key, held.recovery)
+		return true
+	case state == keyAnswered && held.answeredBeforeReadCheck:
+		s.replayAnswer(w, r, route, held)
+		return true
+	case state == keyExpired, state == keyAbandoned:
+		return false
+	}
+	if route.readsRow != nil && !route.readsRow(w, r) {
+		return true
+	}
+	switch state {
 	case keyRecovered:
 		stored := held.storedSuccess()
 		if stored != nil && !route.resumes {
@@ -898,12 +930,8 @@ func (s *server) answerHeldKey(
 		route.replay(w, r, held, stored)
 	case keyAnswered:
 		s.replayAnswer(w, r, route, held)
-	case keyInFlight:
-		s.writeKeyInFlight(w, r, route, key, held.recovery)
 	case keyCommitted:
 		s.writeKeyCommitted(w, r, route, key, held)
-	default:
-		return false
 	}
 	return true
 }
@@ -1198,7 +1226,7 @@ func keptRefusalCode(body []byte) string {
 }
 
 func (s *server) settleRequestKey(
-	ctx context.Context, r *http.Request, claim requestKeyClaim, answer *keyedAnswer, keepsAnswer, keepsFailure bool,
+	ctx context.Context, r *http.Request, claim requestKeyClaim, answer *keyedAnswer, keepsAnswer, keepsFailure, answeredBeforeReadCheck bool,
 ) {
 	status := answer.finalStatus()
 	if !storedAnswer(status, answer.body.Bytes(), keepsFailure) || !keepsAnswer {
@@ -1211,8 +1239,6 @@ func (s *server) settleRequestKey(
 	}
 	bookkeeping, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), keyedBookkeeping)
 	defer cancel()
-	// A copy: the answer's own headers are the live answer deliver writes next, its connection's
-	// among them.
 	headers := maps.Clone(answer.Header())
 	filterKeyedHeaders(headers)
 	headers = withSuccessorValues(r, headers)
@@ -1230,9 +1256,9 @@ func (s *server) settleRequestKey(
 		}
 	}
 	if _, err := s.deps.Store.Pool.Exec(bookkeeping, `
-		update request_keys set status = $4, headers = $5, response = $6, leased_at = null
+		update request_keys set status = $4, headers = $5, response = $6, leased_at = null, answered_before_read_check = $7
 		where login = $1 and idempotency_key = $2 and attempt = $3 and status is null
-	`, claim.login, claim.key, claim.attempt, status, headers, response); err != nil {
+	`, claim.login, claim.key, claim.attempt, status, headers, response, answeredBeforeReadCheck); err != nil {
 		slog.Error("dispatch: store a keyed request's answer", "status", status, "error", err)
 	}
 }

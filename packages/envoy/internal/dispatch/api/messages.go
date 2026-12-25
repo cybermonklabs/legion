@@ -115,6 +115,14 @@ type createAgentMessageInput struct {
 	ConnectedOnly  bool    `json:"connected_only"`
 }
 
+func (input createAgentMessageInput) messageTo(sessionID string) createMessageInput {
+	target := "session:" + sessionID
+	return createMessageInput{
+		Body: input.Body, InReplyTo: input.InReplyTo, InReplyToBlock: input.InReplyToBlock,
+		Quote: input.Quote, Occurrence: input.Occurrence, Target: &target, Delivery: &input.Delivery,
+	}
+}
+
 func (s *server) createAgentMessage(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
@@ -133,12 +141,8 @@ func hasLiveViewMessageSource(r *http.Request) bool {
 }
 
 func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentMessageInput) {
-	target := "session:" + r.PathValue("session_id")
-	messageInput := createMessageInput{
-		Body: input.Body, InReplyTo: input.InReplyTo, InReplyToBlock: input.InReplyToBlock,
-		Quote: input.Quote, Occurrence: input.Occurrence, Target: &target, Delivery: &input.Delivery,
-		liveView: hasLiveViewMessageSource(r),
-	}
+	messageInput := input.messageTo(r.PathValue("session_id"))
+	messageInput.liveView = hasLiveViewMessageSource(r)
 	delivery, err := validateCreateMessage(&messageInput)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -316,8 +320,8 @@ func (s *server) createStoredMessage(
 	if err != nil {
 		return model.Message{}, nil, err
 	}
-	if parent.Deleted {
-		return model.Message{}, nil, deletedPostError(refs.ItemMessage)
+	if err := withdrawnMessageRefusal(parent.Deleted); err != nil {
+		return model.Message{}, nil, err
 	}
 	var block *namedBlock
 	var parentRepair refs.ItemRepair
@@ -551,13 +555,26 @@ func messageEvent(message model.Message, eventType string, actor model.Actor, pa
 }
 
 func validateCreateMessage(input *createMessageInput) (string, error) {
-	input.Body = pmdoc.LineFeeds(input.Body)
-	if strings.TrimSpace(input.Body) == "" {
-		return "", errorf(apicode.InvalidMessage, "message body is required")
-	}
-	if err := blockBoundError(itemblocks.Check("body", input.Body)); err != nil {
+	body, err := messageBody(input.Body, apicode.InvalidMessage)
+	if err != nil {
 		return "", err
 	}
+	input.Body = body
+	return validateMessageRouting(input)
+}
+
+func messageBody(body string, blank apicode.Code) (string, error) {
+	body = pmdoc.LineFeeds(body)
+	if strings.TrimSpace(body) == "" {
+		return "", errorf(blank, "message body is required")
+	}
+	if err := blockBoundError(itemblocks.Check("body", body)); err != nil {
+		return "", err
+	}
+	return body, nil
+}
+
+func validateMessageRouting(input *createMessageInput) (string, error) {
 	target, delivery, err := validateMessageDelivery(input.Target, input.Delivery)
 	if err != nil {
 		return "", errorf(apicode.MessageInput, "%s", err)
@@ -647,8 +664,15 @@ func messageReplyParentOf(message model.Message) messageReplyParent {
 	}
 }
 
+func withdrawnMessageRefusal(deleted bool) error {
+	if deleted {
+		return deletedPostError(refs.ItemMessage)
+	}
+	return nil
+}
+
 func loadMessageReplyParent(
-	ctx context.Context, tx pgx.Tx, issueKey, target, inReplyTo *string,
+	ctx context.Context, q queryer, issueKey, target, inReplyTo *string,
 ) (messageReplyParent, error) {
 	if inReplyTo == nil {
 		return messageReplyParent{}, nil
@@ -667,14 +691,14 @@ func loadMessageReplyParent(
 	var parentBody string
 	var err error
 	if issueKey != nil {
-		err = tx.QueryRow(ctx, `
+		err = q.QueryRow(ctx, `
 			select body, target, in_reply_to::text, deleted_at is not null from messages where id = $1 and issue_key = $2
 		`, *inReplyTo, *issueKey).Scan(&parentBody, &parent.Target, &parent.InReplyTo, &parent.Deleted)
 	} else {
 		if target == nil {
 			return messageReplyParent{}, invalid
 		}
-		err = tx.QueryRow(ctx, `
+		err = q.QueryRow(ctx, `
 			with recursive thread as (
 				select id, body, issue_key, target, in_reply_to, deleted_at, 0 as depth from messages where id = $1
 				union all
@@ -743,10 +767,10 @@ const messageThreadCTE = `
 			select m.id, m.target, m.in_reply_to from messages m join thread t on m.id = t.in_reply_to
 		)`
 
-func threadRootDelivery(ctx context.Context, tx pgx.Tx, inReplyTo string) (*string, string, error) {
+func threadRootDelivery(ctx context.Context, q queryer, inReplyTo string) (*string, string, error) {
 	var target *string
 	var delivery *string
-	err := tx.QueryRow(ctx, messageThreadCTE+`
+	err := q.QueryRow(ctx, messageThreadCTE+`
 		select
 			(select target from thread where in_reply_to is null),
 			(select d.delivery from message_deliveries d join thread t on d.message_id = t.id
@@ -954,7 +978,6 @@ var listIssueRootMessagesQuery = `
 		order by created_at, id
 	`
 
-// answers no page (refuseThreadPageAtCut), and its threads leave out what messagesAtTheCut names.
 func (s *server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok || refuseThreadPageAtCut(w, r) {
@@ -1026,10 +1049,7 @@ var agentConversationRootsCTE = `
 			select m.* from targeted m
 			where m.issue_key is null or ` + access.IssueProjectClause("m.issue_key", "$4") + `
 		),
-		-- One walk down every candidate's replies, not one per candidate. A lateral per root
-		-- estimates at the recursive walk's cost times the number of roots, which put the plan
-		-- a million units over jit_above_cost: on production's own data the read spent 780 ms
-		-- compiling and 3 ms running (LEGION-301).
+		-- A lateral walk per root overestimates the recursive scan and can trigger JIT.
 		descendants as (
 			select candidates.id as root_id, reply.id, reply.created_at
 			from messages reply join candidates on reply.in_reply_to = candidates.id

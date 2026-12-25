@@ -120,7 +120,9 @@ func NewCodeFlowOn(issuer, clientID, clientSecret, hostedDomain string, c clock.
 	}
 }
 
-func (f *CodeFlow) SpaceFailuresOn(c clock.Clock) { f.discovery.now = c.Now }
+func (f *CodeFlow) SpaceFailuresOn(c clock.Clock) {
+	f.discovery.now = func() time.Time { return c.Now() }
+}
 
 func discoverCodeFlow(ctx context.Context, issuer, clientID, clientSecret string, arm WaitArm) (*codeFlowIssuer, error) {
 	provider, err := gooidc.NewProvider(ctx, issuer)

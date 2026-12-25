@@ -54,6 +54,7 @@ type Ledger struct {
 	latest       map[string]latestVersionRow
 	now          *time.Time
 	anchors      map[string][]*PendingAnchor
+	refreshes    []*AnchorRefresh
 	approvals    map[string]*model.Ask
 	reviews      map[string]model.ArtifactReview
 	referenced   map[refs.Target][]refs.Target
@@ -337,11 +338,11 @@ func pendingRoomOf(ctx context.Context, tx pgx.Tx, room string) *pendingRoom {
 }
 
 type PendingAnchor struct {
-	ID     string
-	Kind   MarkKind
-	Anchor model.Anchor
-	Open   bool
-	Event  func(ctx context.Context, tx pgx.Tx) (func(refreshed model.Anchor) (model.Event, error), error)
+	ID       string
+	Kind     MarkKind
+	Anchor   model.Anchor
+	Open     bool
+	OwnEvent bool
 }
 
 func (l *Ledger) RegisterPendingAnchor(row PendingAnchor) {
@@ -364,6 +365,44 @@ func pendingAnchorsOf(ctx context.Context, artifactID string) []*PendingAnchor {
 		return nil
 	}
 	return ledger.anchors[artifactID]
+}
+
+// AnchorRefresh is a refresh of this transaction that moved the anchor of a row registered with
+// OwnEvent: the row's id and the anchor the refresh writes. The refresh's step appends the row's
+// event in its own place among the refresh's events, the one its caller gives (Give) before
+// Commit; a step whose event no caller gave fails the write phase.
+type AnchorRefresh struct {
+	ID     string
+	Anchor model.Anchor
+	event  *model.Event
+}
+
+// Give is the event the refresh's step appends for the row.
+func (r *AnchorRefresh) Give(event model.Event) {
+	r.event = &event
+}
+
+// AnchorRefreshes are the refreshes of this transaction so far that moved the anchor of id, a row
+// registered with OwnEvent, and whose event no caller has given, in the order they ran.
+func (l *Ledger) AnchorRefreshes(id string) []*AnchorRefresh {
+	var owed []*AnchorRefresh
+	for _, refresh := range l.refreshes {
+		if refresh.ID == id && refresh.event == nil {
+			owed = append(owed, refresh)
+		}
+	}
+	return owed
+}
+
+func (l *Ledger) handBack(id string, anchor model.Anchor) func() (model.Event, error) {
+	refresh := &AnchorRefresh{ID: id, Anchor: anchor}
+	l.refreshes = append(l.refreshes, refresh)
+	return func() (model.Event, error) {
+		if refresh.event == nil {
+			return model.Event{}, fmt.Errorf("the refresh that moved the anchor of %s was given no event (AnchorRefresh.Give)", id)
+		}
+		return *refresh.event, nil
+	}
 }
 
 func (l *Ledger) RegisterPendingArtifact(artifactID string, address refs.DocumentAddress) {
@@ -925,6 +964,7 @@ func (l *Ledger) Discard() {
 	l.owedAuthors = nil
 	l.askAuthors = nil
 	l.anchors = nil
+	l.refreshes = nil
 	l.approvals = nil
 	l.reviews = nil
 	l.settledAsks = nil

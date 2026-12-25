@@ -1,0 +1,518 @@
+package program
+
+import (
+	"go/ast"
+	"go/token"
+	"go/types"
+	"maps"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/lint/internal/report"
+)
+
+// OutsideKind is what an OutsideCall runs.
+type OutsideKind uint8
+
+const (
+	// OutsideFunc is a function another module declares.
+	OutsideFunc OutsideKind = iota + 1
+	// OutsideMethod and OutsidePointerMethod are a method of a type another module declares, of
+	// a value receiver and of a pointer receiver.
+	OutsideMethod
+	OutsidePointerMethod
+	// OutsideInterface is a method of an interface another module declares.
+	OutsideInterface
+	// OutsideValue is a call through a value of a func type another module declares, by the type.
+	OutsideValue
+)
+
+// OutsideCall is one call that runs code outside the module (Function.Outside): Refs[Callee], what
+// it runs (a type, "<Type>", for an OutsideValue), and how. Via is Refs[Via-1], the function of the
+// module no summary keeps that a call of the body runs and that makes this call itself or further
+// down, 0 for a call of the body's own. For a statement method's call of the body's own (an Exec, a
+// Query or a QueryRow that takes a context.Context and a string, or the Queue of a pgx.Batch) SQL
+// is its statement, and Receiver the function's own parameter it is sent on, which it never
+// assigns, or -1; nil and -1 for any other. For a call of the body's own, Within is Refs[Within-1],
+// the method as the named interface of the call's operand holds it where that embeds the method's
+// own (a hash.Hash's Write, which io.Writer declares), and Arg is Strings[Arg-1], the call's first
+// argument where that is a constant, as go/constant's ExactString writes it; each is 0 otherwise.
+// HandedTypes and HandedInterfaces are what the call hands that the code it runs can run the
+// methods of (handedOf): HandedTypes each type of the module, Strings[h] ("<package path>.<type
+// name>"), of a value it hands or that a value it hands holds, and HandedInterfaces, Strings[h],
+// the method names of each interface of a value it hands or holds as one ("{Read Write}", "{}"
+// for any or a type parameter), whose dynamic type is one a conversion gives it.
+type OutsideCall struct {
+	At               Pos
+	Callee           int
+	Kind             OutsideKind
+	Via              int
+	Receiver         int
+	SQL              *SQL
+	Within           int
+	Arg              int
+	HandedTypes      []int
+	HandedInterfaces []int
+}
+
+// UnkeptFunc is a function the summary does not keep (Package.Unkept), by its Function.Name or a
+// literal's literalName, and each call outside the module it runs, by Callee, Kind, HandedTypes and
+// HandedInterfaces alone.
+type UnkeptFunc struct {
+	Name  string
+	Calls []OutsideCall
+}
+
+var pgxBatchQueue = Ref{Path: pgxPath, Name: "Batch.Queue"}
+
+type outsideRef struct {
+	ref    Ref
+	kind   OutsideKind
+	handed handedValues
+}
+
+func (o outsideRef) equal(other outsideRef) bool {
+	return o.ref == other.ref && o.kind == other.kind && slices.Equal(o.handed.types, other.handed.types) &&
+		slices.Equal(o.handed.ifaces, other.handed.ifaces)
+}
+
+type handedValues struct {
+	types, ifaces []string
+}
+
+func unkeptIn(closure map[string]*Package) map[Ref][]outsideRef {
+	unkept := map[Ref][]outsideRef{}
+	for _, pkg := range closure {
+		for _, fn := range pkg.Unkept {
+			var calls []outsideRef
+			for _, call := range fn.Calls {
+				calls = append(calls, outsideRef{ref: pkg.Refs[call.Callee], kind: call.Kind,
+					handed: handedValues{types: pkg.StringsOf(call.HandedTypes), ifaces: pkg.StringsOf(call.HandedInterfaces)}})
+			}
+			unkept[Ref{Path: pkg.Path, Name: fn.Name}] = calls
+		}
+	}
+	return unkept
+}
+
+// StringsOf is Strings[h] for each h of indexes, as OutsideCall's HandedTypes and HandedInterfaces
+// index them.
+func (pkg *Package) StringsOf(indexes []int) []string {
+	held := make([]string, 0, len(indexes))
+	for _, index := range indexes {
+		held = append(held, pkg.Strings[index])
+	}
+	return held
+}
+
+func (b *builder) recordHanded(call *OutsideCall, handed handedValues) {
+	indexes := func(held []string) []int {
+		var indexes []int
+		for _, each := range held {
+			indexes = append(indexes, b.str(each))
+		}
+		return indexes
+	}
+	call.HandedTypes, call.HandedInterfaces = indexes(handed.types), indexes(handed.ifaces)
+}
+
+func (b *builder) handedOf(c *call, sig *types.Signature) handedValues {
+	if c.ranges != nil {
+		return handedValues{}
+	}
+	held, ifaces := Handed(b.pass.TypesInfo, c.expr, sig, nil)
+	return handedValues{types: held, ifaces: ifaces}
+}
+
+// Handed is what call, of a function, a method or a func value of the signature sig, as its
+// declaration writes it, hands that can hold a value of a type of the module (holdsValue): each
+// argument it gives a parameter whose type can, and the receiver of a method of a type that is no
+// interface, where that type can, which a value of another module's type built over a value of the
+// module carries to each call of its methods. keep, where it is not nil, leaves out each value it
+// answers false for, asked with the index of the value's argument among call's arguments (0 for
+// each of one call's results spread over the parameters) and the index of the parameter it is
+// given, and with (-1, -1) for the receiver. Each is sorted: held, each type of the module a value
+// it hands is or holds (handedIn), and ifaces the method names of each interface a value it hands
+// is or holds ("{Read Write}"), "{}" for any or a type parameter of the caller's.
+func Handed(info *types.Info, call *ast.CallExpr, sig *types.Signature, keep func(argument, param int) bool) (held, ifaces []string) {
+	if sig == nil {
+		return nil, nil
+	}
+	kept := func(argument, param int) bool { return keep == nil || keep(argument, param) }
+	var arguments []types.Type
+	spread := false
+	if len(call.Args) == 1 {
+		if tuple, ok := info.TypeOf(call.Args[0]).(*types.Tuple); ok {
+			spread = true
+			for each := range tuple.Variables() {
+				arguments = append(arguments, each.Type())
+			}
+		}
+	}
+	if !spread {
+		for _, argument := range call.Args {
+			arguments = append(arguments, info.TypeOf(argument))
+		}
+	}
+	keys, interfaces := map[string]bool{}, map[string]bool{}
+	receiver := 0
+	if selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+		if selection := info.Selections[selector]; selection != nil && selection.Kind() != types.FieldVal {
+			if selection.Kind() == types.MethodExpr && len(arguments) > 0 {
+				arguments, receiver = arguments[1:], 1
+			}
+			if recv := selection.Obj().(*types.Func).Signature().Recv().Type(); !types.IsInterface(recv) && kept(-1, -1) {
+				handedIn(recv, keys, interfaces)
+			}
+		}
+	}
+	params := sig.Params()
+	for at, argument := range arguments {
+		var param types.Type
+		index := at
+		switch {
+		case sig.Variadic() && at >= params.Len()-1:
+			index = params.Len() - 1
+			param = params.At(index).Type()
+			if slice, ok := param.Underlying().(*types.Slice); ok && !call.Ellipsis.IsValid() {
+				param = slice.Elem()
+			}
+		case at < params.Len():
+			param = params.At(at).Type()
+		}
+		position := 0
+		if !spread {
+			position = at + receiver
+		}
+		if param != nil && argument != nil && holdsValue(param) && kept(position, index) {
+			handedIn(argument, keys, interfaces)
+		}
+	}
+	return slices.Sorted(maps.Keys(keys)), slices.Sorted(maps.Keys(interfaces))
+}
+
+func holdsValue(t types.Type) bool {
+	return !eachHeld(t, namedSeen{}, func(types.Type) bool { return false })
+}
+
+func handedIn(t types.Type, held, ifaces map[string]bool) {
+	eachHeld(t, namedSeen{}, func(each types.Type) bool {
+		if key := moduleTypeKey(each); key != "" {
+			held[key] = true
+			return true
+		}
+		if _, param := each.(*types.TypeParam); param {
+			ifaces["{}"] = true
+			return true
+		}
+		set := each.Underlying().(*types.Interface)
+		names := make([]string, 0, set.NumMethods())
+		for method := range set.Methods() {
+			names = append(names, method.Name())
+		}
+		slices.Sort(names)
+		ifaces["{"+strings.Join(names, " ")+"}"] = true
+		return true
+	})
+}
+
+func eachHeld(t types.Type, seen namedSeen, visit func(types.Type) bool) bool {
+	if moduleTypeKey(t) != "" {
+		return visit(t)
+	}
+	switch t := types.Unalias(t).(type) {
+	case *types.TypeParam, *types.Interface:
+		return visit(t)
+	case *types.Named:
+		if types.IsInterface(t) {
+			return visit(t)
+		}
+		if !seen.add(t) {
+			return true
+		}
+		return eachHeld(t.Underlying(), seen, visit)
+	case *types.Pointer:
+		return eachHeld(t.Elem(), seen, visit)
+	case *types.Slice:
+		return eachHeld(t.Elem(), seen, visit)
+	case *types.Array:
+		return eachHeld(t.Elem(), seen, visit)
+	case *types.Chan:
+		return eachHeld(t.Elem(), seen, visit)
+	case *types.Map:
+		return eachHeld(t.Key(), seen, visit) && eachHeld(t.Elem(), seen, visit)
+	case *types.Struct:
+		for field := range t.Fields() {
+			if !eachHeld(field.Type(), seen, visit) {
+				return false
+			}
+		}
+	case *types.Signature:
+		for _, tuple := range []*types.Tuple{t.Params(), t.Results()} {
+			for each := range tuple.Variables() {
+				if !eachHeld(each.Type(), seen, visit) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+type namedSeen map[*types.Named][]*types.Named
+
+func (seen namedSeen) add(t *types.Named) bool {
+	if slices.ContainsFunc(seen[t.Origin()], func(each *types.Named) bool { return types.Identical(each, t) }) {
+		return false
+	}
+	seen[t.Origin()] = append(seen[t.Origin()], t)
+	return true
+}
+
+func targetSignature(t target) *types.Signature {
+	switch {
+	case t.iface != nil:
+		return t.iface.Signature()
+	case t.fn != nil:
+		return t.fn.Origin().Signature()
+	}
+	return nil
+}
+
+func outsideOf(t target) (outsideRef, bool) {
+	var fn *types.Func
+	kind := OutsideFunc
+	switch {
+	case t.iface != nil:
+		fn, kind = t.iface, OutsideInterface
+	case t.fn != nil:
+		fn = t.fn
+		if recv := fn.Signature().Recv(); recv != nil {
+			kind = OutsideMethod
+			if _, pointer := recv.Type().(*types.Pointer); pointer {
+				kind = OutsidePointerMethod
+			}
+		}
+	default:
+		return outsideRef{}, false
+	}
+	if fn.Pkg() == nil || report.InModule(fn.Pkg().Path()) {
+		return outsideRef{}, false
+	}
+	return outsideRef{ref: Ref{Path: fn.Pkg().Path(), Name: functionName(fn)}, kind: kind}, true
+}
+
+func (b *builder) valueOutside(c *call) (outsideRef, bool) {
+	if c.variable == nil || c.ranges != nil {
+		return outsideRef{}, false
+	}
+	named, ok := types.Unalias(c.variable.Type()).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil || report.InModule(named.Obj().Pkg().Path()) {
+		return outsideRef{}, false
+	}
+	sig, _ := named.Origin().Underlying().(*types.Signature)
+	return outsideRef{ref: Ref{Path: named.Obj().Pkg().Path(), Name: named.Obj().Name()}, kind: OutsideValue, handed: b.handedOf(c, sig)}, true
+}
+
+func (b *builder) unkeptCallee(t target) (Ref, *node, bool) {
+	switch {
+	case t.node != nil && !t.node.recorded:
+		return b.nodeRef(t.node), t.node, true
+	case t.fn != nil && t.fn.Pkg() != nil && report.InModule(t.fn.Pkg().Path()) && t.fn.Pkg() != b.pass.Pkg:
+		ref := Ref{Path: t.fn.Pkg().Path(), Name: functionName(t.fn)}
+		return ref, nil, !b.live[ref]
+	}
+	return Ref{}, nil, false
+}
+
+func (b *builder) nodeRef(n *node) Ref {
+	for n.name == "" && n.declaring != nil {
+		n = n.declaring
+	}
+	return Ref{Path: b.pkg.Path, Name: n.name}
+}
+
+func (c *call) targets() []target {
+	return append([]target{c.names}, c.passed...)
+}
+
+func (b *builder) reaches(n *node) []outsideRef {
+	if b.reached != nil {
+		return b.reached[n]
+	}
+	b.reached = map[*node][]outsideRef{}
+	for changed := true; changed; {
+		changed = false
+		for _, each := range b.nodes {
+			calls := b.reached[each]
+			add := func(more ...outsideRef) {
+				for _, held := range more {
+					if !slices.ContainsFunc(calls, held.equal) {
+						calls, changed = append(calls, held), true
+					}
+				}
+			}
+			for _, c := range each.calls {
+				if held, ok := b.valueOutside(c); ok {
+					add(held)
+				}
+				for index, t := range c.targets() {
+					if held, ok := outsideOf(t); ok {
+						if index == 0 {
+							held.handed = b.handedOf(c, targetSignature(t))
+						}
+						add(held)
+						continue
+					}
+					if ref, callee, ok := b.unkeptCallee(t); ok {
+						if callee != nil {
+							add(b.reached[callee]...)
+						} else {
+							add(b.unkept[ref]...)
+						}
+					}
+				}
+			}
+			b.reached[each] = calls
+		}
+	}
+	return b.reached[n]
+}
+
+func (b *builder) recordOutside(n *node) []OutsideCall {
+	var calls []OutsideCall
+	for _, c := range n.calls {
+		at := b.pos(c.expr.Pos())
+		if held, ok := b.valueOutside(c); ok {
+			call := OutsideCall{At: at, Callee: b.ref(held.ref), Kind: held.kind, Receiver: -1}
+			b.recordHanded(&call, held.handed)
+			calls = append(calls, call)
+		}
+		for index, t := range c.targets() {
+			if held, ok := outsideOf(t); ok {
+				call := OutsideCall{At: at, Callee: b.ref(held.ref), Kind: held.kind, Receiver: -1}
+				if index == 0 {
+					call.Receiver, call.SQL = b.statementOf(n, c, held)
+					b.recordHanded(&call, b.handedOf(c, targetSignature(t)))
+				}
+				if index == 0 && t.within != nil && t.within.Obj().Pkg() != nil {
+					call.Within = b.ref(Ref{Path: t.within.Obj().Pkg().Path(), Name: t.within.Obj().Name() + "." + t.iface.Name()}) + 1
+				}
+				if index == 0 && len(c.expr.Args) > 0 {
+					if value := b.pass.TypesInfo.Types[c.expr.Args[0]].Value; value != nil {
+						call.Arg = b.str(value.ExactString()) + 1
+					}
+				}
+				calls = append(calls, call)
+				continue
+			}
+			ref, callee, ok := b.unkeptCallee(t)
+			if !ok {
+				continue
+			}
+			reached := b.unkept[ref]
+			if callee != nil {
+				reached = b.reaches(callee)
+			}
+			for _, each := range reached {
+				call := OutsideCall{At: at, Callee: b.ref(each.ref), Kind: each.kind, Via: b.ref(ref) + 1, Receiver: -1}
+				b.recordHanded(&call, each.handed)
+				calls = append(calls, call)
+			}
+		}
+	}
+	return calls
+}
+
+func (b *builder) statementOf(n *node, c *call, held outsideRef) (int, *SQL) {
+	sql := -1
+	if held.ref == pgxBatchQueue {
+		sql = 0
+	} else if signature, ok := callSignature(b.pass.TypesInfo, c.expr); ok && signature.Params().Len() >= 2 &&
+		slices.Contains(statementMethods, held.ref.Name[strings.LastIndex(held.ref.Name, ".")+1:]) &&
+		types.TypeString(signature.Params().At(0).Type(), nil) == "context.Context" && isString(signature.Params().At(1).Type()) {
+		sql = 1
+	}
+	if sql < 0 || sql >= len(c.expr.Args) {
+		return -1, nil
+	}
+	receiver := -1
+	if selector, ok := ast.Unparen(c.expr.Fun).(*ast.SelectorExpr); ok {
+		if index, ok := b.parameter(n, selector.X); ok && !n.assigned[index] {
+			receiver = index
+		}
+	}
+	return receiver, b.sql(n, c.expr.Args[sql])
+}
+
+func (b *builder) recordUnkept() {
+	for _, n := range b.unkeptListed() {
+		reached := b.reaches(n)
+		if len(reached) == 0 {
+			b.pkg.Idle = append(b.pkg.Idle, b.unkeptName(n))
+			continue
+		}
+		fn := UnkeptFunc{Name: b.unkeptName(n)}
+		for _, each := range reached {
+			call := OutsideCall{Callee: b.ref(each.ref), Kind: each.kind, Receiver: -1}
+			b.recordHanded(&call, each.handed)
+			fn.Calls = append(fn.Calls, call)
+		}
+		b.pkg.Unkept = append(b.pkg.Unkept, fn)
+	}
+}
+
+func (b *builder) unkeptListed() []*node {
+	inPlace := map[*node]bool{}
+	for _, n := range b.nodes {
+		for _, c := range n.calls {
+			if _, ok := ast.Unparen(c.expr.Fun).(*ast.FuncLit); ok && c.names.node != nil {
+				inPlace[c.names.node] = true
+			}
+		}
+	}
+	taken := map[*types.Func]bool{}
+	for _, file := range b.sources {
+		for _, fn := range takenIn(b.pass.TypesInfo, file) {
+			taken[fn] = true
+		}
+	}
+	var listed []*node
+	for _, n := range b.nodes {
+		switch {
+		case n.recorded, n == b.initial:
+		case n.object == nil && !inPlace[n],
+			n.object != nil && (token.IsExported(n.object.Name()) || n.object.Signature().Recv() != nil || taken[n.object]):
+			listed = append(listed, n)
+		}
+	}
+	return listed
+}
+
+func (b *builder) unkeptName(n *node) string {
+	if n.object == nil {
+		return b.literalName(n)
+	}
+	return n.name
+}
+
+func (b *builder) literalName(n *node) string {
+	position := b.pass.Fset.Position(n.at)
+	return "function literal at " + filepath.Base(position.Filename) + ":" + strconv.Itoa(position.Line) + ":" + strconv.Itoa(position.Column)
+}
+
+func (b *builder) literalRef(t target) (Ref, bool) {
+	if t.node == nil || t.node.object != nil || t.node.recorded {
+		return Ref{}, false
+	}
+	return Ref{Path: b.pkg.Path, Name: b.literalName(t.node)}, true
+}
+
+func (b *builder) inertName(t target) string {
+	if ref, ok := b.literalRef(t); ok {
+		return ref.Path + "." + ref.Name
+	}
+	return ""
+}

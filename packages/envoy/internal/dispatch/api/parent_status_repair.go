@@ -106,11 +106,11 @@ func (repair parentStatusRepair) call(ctx context.Context) issueWriteCall {
 			return fmt.Sprintf("Dispatch moved this issue from `%s` to `in_progress` when it started, because %s below it is open. %s",
 				before.Status, issueBelowForComment(before.Project, open), statusChangeRuleSentence)
 		}},
-		step: &issueWriteCallStep{leaves: func(ctx context.Context, tx pgx.Tx, before model.Issue) (bool, error) {
+		step: &issueWriteCallStep{leaves: func(ctx context.Context, q queryer, before model.Issue) (bool, error) {
 			if before.ClosedAt == nil {
 				return true, nil
 			}
-			below, err := readRuleSubtrees(ctx, tx, []string{before.Key})
+			below, err := readRuleSubtrees(ctx, q, []string{before.Key})
 			if err != nil {
 				return false, err
 			}

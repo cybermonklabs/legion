@@ -198,5 +198,5 @@ func (held skillScenariosHeldDocument) BlockPath(_ context.Context, _, blockID s
 }
 
 func SkillScenariosAnchorPosition(live *pmdoc.Node, anchor *model.Anchor) (model.AnchorPosition, error) {
-	return (&server{deps: Deps{Docs: skillScenariosHeldDocument{tree: live}}}).anchorBlock(context.Background(), anchor)
+	return skillScenariosAnchorBlock(context.Background(), &server{deps: Deps{Docs: skillScenariosHeldDocument{tree: live}}}, anchor)
 }

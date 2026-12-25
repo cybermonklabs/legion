@@ -6,24 +6,20 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // parseIssuePriority decodes the tri-state `priority` field of an issue write. Absent →
@@ -76,6 +72,13 @@ type createIssueInput struct {
 	Actor      *model.Actor    `json:"actor"`
 }
 
+func (input createIssueInput) seededSpec() string {
+	if input.Spec == nil || strings.TrimSpace(*input.Spec) == "" {
+		return ""
+	}
+	return *input.Spec
+}
+
 func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -121,213 +124,25 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	actor := caller.actor
-	waits, err := resolveIssueWaits(input.waits)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	blockers := waits.targets
-	advances, err := normalizeIssueAdvances(input.Advances)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	var assignee *string
-	if input.Unassigned {
-		// Validate before an existing external reference can return its issue.
-		assignee, _, err = s.parseIssueAssignee(r.Context(), input.Assignee, "")
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if assignee != nil {
-			writeError(w, r, apicode.InvalidIssue, "unassigned cannot be combined with a non-null assignee")
-			return
-		}
-	}
-	// The title is stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores
-	// is, read so before it is trimmed, so the duplicate check and the near-copy row read the title
-	// the issue stores.
-	input.Title = strings.TrimSpace(pmdoc.LineFeeds(input.Title))
-	parentKey := ""
-	if input.Parent != nil {
-		parentKey = strings.TrimSpace(*input.Parent)
-	}
-
-	var externalRepo, externalNumber string
-	if input.External != "" {
-		// An import names its project in the body, as every other create does: Dispatch finds
-		// no project from a repository. The refusal comes before the scope check and before the
-		// ref is resolved, so a create that names no project reads nothing and writes nothing.
-		if input.Project == "" {
-			writeError(w, r, apicode.InvalidIssue, "project is required when external is set")
-			return
-		}
-		var err error
-		externalRepo, externalNumber, err = externalRef(input.External)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	// The one write whose project its address does not name, so withinProjectScope leaves it
-	// here by its class (scopeProjectInBody). It runs once the body's project is read, and so
-	// before the external ref is resolved to an issue already imported. Nothing is written before
-	// this point. A credential that names one project cannot create in a private project it does
-	// not name, whose visibility one statement reads here (projectVisibility), and a restricted
-	// member's cannot create in any project it does not name (access.Credential.Restricted, from
-	// the request's one read of what its caller sees). On the create routes the sight gate refuses
-	// every restricted member before the handler runs (sightOpenOnly), so that hold decides once
-	// restricted members may create. A Legion outage's join creates through here too, on a route
-	// whose path names the project (scopeProject), where the project check took the write by the
-	// token's list (R-35): the viewer this reads is the one the gate made for the request
-	// (viewerFrom), which on that write sees the project the token lists as well, and is the
-	// person's own viewer on the create routes. Such a caller gets here the
-	// 404 NOT_FOUND of a project that does not exist (pgx.ErrNoRows) for that project and for a
-	// project that no row holds. The checks before this one read no project, so the two get one
-	// answer whatever else the body holds, and the caller cannot tell them apart. It is refused
-	// here, so it is never answered with that project's issue, which
-	// respondWithExistingExternalIssue would also record a related-check outcome on. A key that is
-	// empty or not a project key is left to its 400 below. callerProject is empty for a credential
-	// that names none, which is answered as before. The dependency lock step, the parent's read
-	// and writeBlockedBy below read it again, because neither a blocked_by target's project nor
-	// the parent's is part of this address.
-	callerProject := caller.callerProject
-	if projectKeyPattern.MatchString(input.Project) {
-		viewer, carried := viewerFrom(r.Context())
-		if !carried {
-			var err error
-			if viewer, err = s.callerViewer(r); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-		}
-		if callerProject != "" {
-			private, found, err := projectVisibility(r.Context(), s.deps.Store.Pool, input.Project)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			credential := access.Credential{Listed: []string{callerProject}, Restricted: viewer.Restricted}
-			if !found || !access.CredentialCovers(credential, input.Project, private) {
-				s.writeHandlerError(w, r, pgx.ErrNoRows)
-				return
-			}
-		}
-		if !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, input.Project) {
-			s.writeHandlerError(w, r, pgx.ErrNoRows)
-			return
-		}
-	}
-	// A scoped caller is asked here too about a parent or a blocked_by target
-	// (foreignDependencyTargets), with no lock held, before the near-copy gate and every other
-	// write before the transaction, so a create it may not make records no near-copy check. A
-	// parent or a target that no issue holds, or of a private project that the credential does
-	// not name, gets here the 400 of a parent or a target that does not exist. The lock step and
-	// the reads under the locks ask again, the final check.
-	if (callerProject != "" || viewerHidesRows(r.Context())) && (parentKey != "" || len(blockers) > 0) {
-		if _, err := foreignDependencyTargets(r.Context(), s.deps.Store.Pool, input.Project, callerProject, waits, parentKey); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	if input.External != "" {
-		existingKey, err := s.resolveIssueRef(r.Context(), input.External)
-		if err == nil {
-			var existingProject string
-			if err := s.deps.Store.Pool.QueryRow(r.Context(), `
-				select project_key from issues where key = $1
-			`, existingKey).Scan(&existingProject); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			if existingProject != input.Project {
-				linked := fmt.Sprintf("%s of project %s", existingKey, existingProject)
-				if viewer, held := viewerFrom(r.Context()); held && !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, existingProject) {
-					linked = "an issue of another project"
-				}
-				writeError(w, r, apicode.ExternalProjectMismatch, fmt.Sprintf(
-					"%s is already linked to %s, so it cannot be imported into project %s", input.External, linked, input.Project))
-				return
-			}
-			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor)
-			return
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if input.Title == "" {
-			input.Title = input.External
-		}
-	}
-	if !projectKeyPattern.MatchString(input.Project) {
-		writeError(w, r, apicode.InvalidIssue, projectKeyProblem("project", input.Project))
-		return
-	}
-	if input.Title == "" {
-		writeError(w, r, apicode.InvalidIssue, "title is required")
-		return
-	}
-	// Before the duplicate check, which reads the new title against every title in the project.
-	if length := text.Units16(input.Title); length > contracts.IssueTitleMax {
-		capExceeded(w, r, "title", length, contracts.IssueTitleMax)
-		return
-	}
 	warnOfALoneCR(r, "labels", input.Labels...)
-	labels, err := normalizeIssueLabels(input.Labels)
+	var pool queryer
+	if s.deps.Store != nil {
+		pool = s.deps.Store.Pool
+	}
+	create, err := s.readIssueCreate(r.Context(), pool, caller, input, outage != nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	priority, _, err := parseIssuePriority(input.Priority)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
+	if create.existing != "" {
+		s.respondWithExistingExternalIssue(w, r, create.existing, input.Project, actor)
 		return
 	}
-	// A create that names priority 0 makes its new issue's own priority P0. It needs
-	// the p0 scope or the written project's controller authority (p0_scope.go).
-	// Check after answering an external ref Dispatch already imported, which makes
-	// no new issue and changes no priority, and before the near-copy gate, which writes a
-	// near_copy_checks row at its 409, and before everything else the create writes.
-	if outage == nil {
-		if _, err := refuseP0WithoutScope(r.Context(), s.deps.Store.Pool, caller, input.Project, priority, nil); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	// A create that inherits P0 also permits the parent's architect. Ask first on the
-	// pool, before the near-copy gate; only the check in the transaction grants authority.
-	if parentKey != "" && priority == nil {
-		if _, err := refuseNewChildP0WithoutScope(r.Context(), s.deps.Store.Pool, caller, input.Project, parentKey); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	// A create that did not request unassignment retains the existing assignee parsing order,
-	// including an already-imported external issue's early return.
-	if !input.Unassigned {
-		assignee, _, err = s.parseIssueAssignee(r.Context(), input.Assignee, "")
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	components, componentsProvided, err := parseIssueComponents(input.Components)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	repo, _, err := parseIssueRepo(input.Repo, "repo", apicode.InvalidIssue)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	dueDate, _, err := parseIssueDueDate(input.DueDate)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
+	input.Title = create.title
+	waits, blockers, advances, assignee := create.waits, create.waits.targets, create.advances, create.assignee
+	parentKey, labels, priority := create.parentKey, create.labels, create.priority
+	components, componentsProvided, repo, dueDate := create.components, create.componentsProvided, create.repo, create.dueDate
+	callerProject := caller.callerProject
 	// The near-copy gate, run once for every create it covers whatever `force` says: a forced
 	// create's record of what it went past must be the refusal an unforced create would have met,
 	// and two reads would drift. The gate bounds and logs its own read (duplicateGate), and a read
@@ -372,14 +187,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		}
 		outcome = s.runNearCopyGate(r.Context(), input.Project, input.Title, spec, ancestors, input.Force)
 		nearCopyRecord = newNearCopyCheckRow(s.newNearCopyRowID(), input.Project, actor, input.Title, spec, parentKey, outcome.Check)
-		if len(outcome.Refuse) > 0 {
+		if refusal := nearCopyRefusal(outcome); refusal != nil {
 			if s.recordNearCopyRefusal(r.Context(), nearCopyRecord, outcome.Check) {
-				code, status := refusalPair(r, apicode.PossibleDuplicate)
-				WriteJSON(w, status, issueDuplicateError{
-					Candidates: outcome.Refuse,
-					Code:       code,
-					Error:      fmt.Sprintf("possible duplicate of %s: %s", outcome.Refuse[0].Key, outcome.Refuse[0].Title),
-				})
+				s.writeHandlerError(w, r, refusal)
 				return
 			}
 			// A refusal is answered only once its row is known to be written, so a count of the
@@ -418,16 +228,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if rule := s.deps.ParentStatusRule; rule.On() {
-			chain, err := readRuleChain(r.Context(), tx, parentKey)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			if conflict := createParentConflict(chain, rule); conflict != nil {
-				s.writeHandlerError(w, r, conflict)
-				return
-			}
+		if err := createParentStatusConflict(r.Context(), tx, s.deps.ParentStatusRule, parentKey); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
 		}
 	}
 	// Take the project owner lock before authorizing against its controller row. A
@@ -511,12 +314,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	var markdown string
-	if input.Spec != nil && strings.TrimSpace(*input.Spec) != "" {
-		markdown = *input.Spec
-	}
+	markdown := input.seededSpec()
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer ledger.Discard()
+	defer discardLedger(ledger)
 	// The issue's row and its spec's artifacts row are both written below, after the document
 	// work, so what they will hold is recorded for the reads of this transaction that need it.
 	// The address is the key the spec's insert names - the issue's key and the 'spec' slug -
@@ -642,7 +442,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if input.External != "" {
 		if _, err := tx.Exec(r.Context(), `
 			insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')
-		`, key, externalURL(externalRepo, externalNumber)); err != nil {
+		`, key, externalURL(create.externalRepo, create.externalNumber)); err != nil {
 			if !isUniqueViolation(err) {
 				s.writeHandlerError(w, r, err)
 				return
@@ -651,7 +451,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			existingKey, err := s.resolveIssueRef(r.Context(), input.External)
+			existingKey, err := resolveIssueRef(r.Context(), s.deps.Store.Pool, input.External)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -750,7 +550,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// A seeded spec never passed through a live edit, so nothing has queued the document
 	// closer that indexes its ask blocks and repairs block ids; queue it now that the
 	// transaction is durable.
-	s.deps.Docs.ScheduleSettlement(artifactID)
+	s.scheduleSettlement(artifactID)
 	s.publish(r.Context(), *event)
 	if outageComment != nil {
 		s.publish(r.Context(), *outageComment)
@@ -762,7 +562,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if !recordInTx {
 		s.recordNearCopyCheck(r.Context(), nearCopyRecord, outcome.Check)
 	}
-	if advice != nil && input.Spec != nil && strings.TrimSpace(*input.Spec) != "" {
+	if advice != nil && input.seededSpec() != "" {
 		advice.documentBlocks = documentBlocksFor(documentReadBack, markdown)
 	}
 	// The check runs after the write commits, for the caller's own access (relatedCheckOf). Its
@@ -781,18 +581,30 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	WriteJSON(w, http.StatusCreated, withSuggestions(issue, advice, suggestions))
 }
 
-// readCreateParent reads, under a create's locks, the parent that the create names: the project
-// of that issue and its assignee. A parent may be an issue of any project. caller is the one
-// project the request's credential names, empty for a credential that names none. A parent that
-// no issue holds answers parentNotFound. A credential that names one project is asked about the
-// parent again here, under the locks, as the lock step asked before them
-// (lockIssueDependencyWrite), and this read is the final check. A parent of a private project
-// that the credential does not name answers parentNotFound too, as a parent that does not exist.
-func readCreateParent(ctx context.Context, tx pgx.Tx, caller, parent string) (string, *string, error) {
+type possibleDuplicateError struct {
+	candidates []model.DuplicateCandidate
+}
+
+func (e *possibleDuplicateError) Error() string {
+	return fmt.Sprintf("possible duplicate of %s: %s", e.candidates[0].Key, e.candidates[0].Title)
+}
+
+func (e *possibleDuplicateError) body(code string) issueDuplicateError {
+	return issueDuplicateError{Candidates: e.candidates, Code: code, Error: e.Error()}
+}
+
+func nearCopyRefusal(outcome nearCopyOutcome) error {
+	if len(outcome.Refuse) == 0 {
+		return nil
+	}
+	return &possibleDuplicateError{candidates: outcome.Refuse}
+}
+
+func readCreateParent(ctx context.Context, q queryer, caller, parent string) (string, *string, error) {
 	var project string
 	var assignee *string
 	var private bool
-	err := tx.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		select i.project_key, i.assignee, p.visibility = 'private'
 		from issues i
 		join projects p on p.key = i.project_key
@@ -808,6 +620,20 @@ func readCreateParent(ctx context.Context, tx pgx.Tx, caller, parent string) (st
 		return "", nil, parentNotFound(parent)
 	}
 	return project, assignee, nil
+}
+
+func createParentStatusConflict(ctx context.Context, q queryer, rule ParentStatusRule, parentKey string) error {
+	if !rule.On() {
+		return nil
+	}
+	chain, err := readRuleChain(ctx, q, parentKey)
+	if err != nil {
+		return err
+	}
+	if conflict := createParentConflict(chain, rule); conflict != nil {
+		return conflict
+	}
+	return nil
 }
 
 // duplicateGateTimeout bounds the near-copy gate's whole read, on the context and as the read

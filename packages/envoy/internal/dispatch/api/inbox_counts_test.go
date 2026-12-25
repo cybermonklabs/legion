@@ -385,12 +385,10 @@ func TestTheInboxKeepsConversationAsksWithoutASessionOwner(t *testing.T) {
 		from opened returning payload->>'id'`, session, "bob").Scan(&askID); err != nil {
 		t.Fatalf("store the conversation ask: %v", err)
 	}
-	var recipients []model.WriteRecipient
-	if err := server.addRecordedWriteRecipients(t.Context(), model.Event{
+	recipients, err := server.recordedWriteRecipients(t.Context(), model.Event{
 		Type: "ask.opened", Payload: map[string]any{"id": askID},
-	}, func(recipient model.WriteRecipient) {
-		recipients = append(recipients, recipient)
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 	if len(recipients) != 1 || recipients[0].Kind != "person" ||

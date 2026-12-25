@@ -77,7 +77,11 @@ func PlanReplace(ctx context.Context, q store.Queryer, fromKind, fromID string, 
 }
 
 func HeldTargets(ctx context.Context, q store.Queryer, fromKind, fromID string) ([]Target, error) {
-	held, err := scanTargets(q.Query(ctx, heldTargetsStatement, fromKind, fromID, nodeKinds))
+	rows, err := q.Query(ctx, heldTargetsStatement, fromKind, fromID, nodeKinds)
+	if err != nil {
+		return nil, fmt.Errorf("read references: %w", err)
+	}
+	held, err := scanTargets(rows, nil)
 	if err != nil {
 		return nil, fmt.Errorf("read references: %w", err)
 	}

@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// inTx runs write in one transaction of database, committed when it answers no error.
 func inTx(t *testing.T, database *store.Store, write func(tx pgx.Tx) error) error {
 	t.Helper()
 	ctx := context.Background()
@@ -147,9 +146,6 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 	}
 }
 
-// withoutRankRevision is payload with its delivery-rank revision taken out, after it checks that
-// the payload carries the revision the project holds: a number, so no reader learns an email, a
-// group or a channel from it.
 func withoutRankRevision(t *testing.T, database *store.Store, payload model.ProjectAccessEventPayload) model.ProjectAccessEventPayload {
 	t.Helper()
 	var stored int64
@@ -216,9 +212,6 @@ func TestAccessWritesRefuseWhatTheRuleCannotHold(t *testing.T) {
 			_, _, err := AddPrincipal(ctx, tx, broker, "PUB", PrincipalPerson, "alice\x07@example.com", by)
 			return err
 		}, ErrPrincipalInput, "control"},
-		// fold.ASCII lowers A-Z alone, and the people table holds only lower(email), so a capital
-		// beyond A-Z names nobody who could sign in: it is refused as input, not left to the
-		// column's check, which would answer 500.
 		{"an email with a capital letter beyond A-Z", func(tx pgx.Tx) error {
 			_, _, err := AddPrincipal(ctx, tx, broker, "PUB", PrincipalPerson, "\u00c4@example.com", by)
 			return err
@@ -246,7 +239,6 @@ func TestAccessWritesRefuseWhatTheRuleCannotHold(t *testing.T) {
 			if !errors.Is(err, refused.want) || !strings.Contains(err.Error(), refused.names) {
 				t.Fatalf("write = %v, want %v naming %q", err, refused.want, refused.names)
 			}
-			// An owner refusal reaches the caller, who named the person: it names nobody.
 			if errors.Is(err, ErrOwnerNotAllowed) && (strings.Contains(err.Error(), bob) || strings.Contains(err.Error(), newbie)) {
 				t.Fatalf("the owner refusal %q names the person", err)
 			}
@@ -307,12 +299,38 @@ func TestTheMembershipAnswerReadsTheRule(t *testing.T) {
 			t.Errorf("Answer(PRIV, %s) = %+v, want %+v", test.person, answer, want)
 		}
 	}
-	// A person with no people row reads as the broker reads them, a full member, so a public
-	// project is visible to them.
 	if answer, err := Answer(ctx, database.Pool, "PUB", newbie); err != nil || !answer.Visible || answer.MemberKind != model.MemberAnswerNone {
 		t.Errorf("Answer(PUB, %s) = %+v, %v, want visible with member_kind none", newbie, answer, err)
 	}
 	if _, err := Answer(ctx, database.Pool, "NOPE", alice); !errors.Is(err, ErrProjectNotFound) {
 		t.Errorf("Answer(NOPE) = %v, want ErrProjectNotFound", err)
+	}
+}
+
+func TestOwnerAllowedReadRunsInAReadOnlyTransaction(t *testing.T) {
+	ctx := context.Background()
+	database := seedAccess(t)
+	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+
+	for _, test := range []struct {
+		owner string
+		login string
+	}{
+		{"Carol@Example.com", carol},
+		{bob, ""},
+		{newbie, ""},
+	} {
+		login, err := OwnerAllowedRead(ctx, tx, test.owner)
+		if test.login == "" {
+			if login != "" || !errors.Is(err, ErrOwnerNotAllowed) {
+				t.Errorf("OwnerAllowedRead(%q) = %q, %v, want ErrOwnerNotAllowed", test.owner, login, err)
+			}
+		} else if err != nil || login != test.login {
+			t.Errorf("OwnerAllowedRead(%q) = %q, %v, want %q", test.owner, login, err, test.login)
+		}
 	}
 }

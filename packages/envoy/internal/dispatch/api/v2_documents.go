@@ -799,7 +799,7 @@ func (s *server) createArtifactReviewV2(w http.ResponseWriter, r *http.Request) 
 	if !ok || !s.requireArtifactV2(w, r, r.PathValue("id")) {
 		return
 	}
-	actor, ok = actSessionFromBody(w, r, actor, input.Actor)
+	actor, ok = s.actSessionFromBody(w, r, actor, input.Actor)
 	if !ok {
 		return
 	}
@@ -947,7 +947,6 @@ func (s *server) getArtifactChangesV2(w http.ResponseWriter, r *http.Request) {
 	s.writeArtifactChanges(w, r, artifact.ID, *query.VersionFrom, *query.VersionTo)
 }
 
-// body was read (refuseUploadToAClosedIssue, the row's RefusesClosedOwner).
 func (s *server) uploadIssueArtifactV2(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	s.uploadArtifactV2(w, r, artifactTarget{IssueKey: &key})
@@ -978,12 +977,7 @@ func (s *server) uploadAgentArtifactV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) uploadArtifactV2(w http.ResponseWriter, r *http.Request, target artifactTarget) {
-	var body jsonArtifactUpload
-	if agent, ok := v2BodyArm(r).(jsonAgentArtifactUpload); ok {
-		body = agent.upload()
-	} else {
-		body = v2Body[jsonArtifactUpload](r)
-	}
+	body := uploadBodyOf(v2BodyArm(r))
 	warnOfALoneCR(r, "name", body.Name)
 	var input artifactUploadInput
 	var err error

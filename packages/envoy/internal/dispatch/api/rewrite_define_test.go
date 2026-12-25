@@ -1750,7 +1750,7 @@ func TestARewriteRefusalIsDecidedAsItsRouteWouldAnswerIt(t *testing.T) {
 		"a server fault":               {errors.New("connection reset by peer"), "", ""},
 	} {
 		if test.code != "" {
-			if refusal := s.handlerRefusalOf(test.err); refusal.code != test.code {
+			if refusal := s.handlerRefusalOf(nil, test.err); refusal.code != test.code {
 				t.Errorf("%s: the edit route answers %s, want %s", name, refusal.code, test.code)
 			}
 		}

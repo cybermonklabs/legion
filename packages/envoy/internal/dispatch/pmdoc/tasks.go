@@ -17,7 +17,11 @@ type TaskProgress struct {
 }
 
 func CountTasksMarkdown(markdown string) (progress TaskProgress, err error) {
-	defer recoverPanic(&progress, &err, "counting task items")
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = panicked(&progress, "counting task items", recovered)
+		}
+	}()
 	unmarked, _ := text.WithoutLeadingMark(markdown)
 	source := []byte(LineFeeds(unmarked))
 	_, rest, unclosed := parseFrontmatterBlock(source)

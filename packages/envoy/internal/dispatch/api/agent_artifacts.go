@@ -30,8 +30,8 @@ func agentOwnerKey(session string) string {
 	return "agent/" + session
 }
 
-func requestSessionID(r *http.Request) (string, error) {
-	session := r.PathValue("session_id")
+func requestSessionID(path pathValues) (string, error) {
+	session := path.PathValue("session_id")
 	if !text.IsSessionID(session) {
 		return "", errorf(apicode.InvalidSessionID,
 			"session_id %q is not a session id: it must be non-empty and hold no /, ?, #, whitespace, control character or <>\"'`[]|", session)
@@ -58,7 +58,6 @@ func (s *server) loadAgentArtifact(ctx context.Context, q queryer, r *http.Reque
 	return bySlug(ctx, q, artifactTarget{Session: session}, r.PathValue("slug"))
 }
 
-// withinSessionScope refuses another session's path before the handler runs, so what is left
 func (s *server) uploadAgentArtifact(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

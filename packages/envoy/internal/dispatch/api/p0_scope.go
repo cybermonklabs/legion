@@ -306,13 +306,11 @@ func decidePatchP0(ctx context.Context, q queryer, writer issueWriter, project, 
 	return decision, nil
 }
 
-// recheckPatchP0 waits for any concurrent publication or clear. READ COMMITTED rechecks the
-// session after the wait, and a match holds the binding until the patch commits.
-func recheckPatchP0(ctx context.Context, tx pgx.Tx, decision patchP0Decision, project, key, session string, write p0Write, move priorityMove) (string, error) {
+func recheckPatchP0(ctx context.Context, q queryer, matches func(context.Context, queryer, string, string) (bool, error), decision patchP0Decision, project, key, session string, write p0Write, move priorityMove) (string, error) {
 	if decision == patchP0NoController {
 		return "", nil
 	}
-	matched, err := lockProjectP0ControllerMatch(ctx, tx, project, session)
+	matched, err := matches(ctx, q, project, session)
 	if err != nil {
 		return "", err
 	}
@@ -338,26 +336,22 @@ func patchP0Refusal(key string, write p0Write, move priorityMove, decision patch
 // refuseP0BeforeSettlement is the p0 checks of a PATCH that closes the issue key, asked before the
 // close settles the issue's documents (settleIssueBeforeClose), which writes document versions and
 // asks. decidePatchP0 checks the issue's own priority and what it inherits. Where the
-// credential does not hold p0, it reads what the close does to what key passes down on the pool,
-// with no lock held (readPriorityMove): key's own priority, its parent and the priority it
-// resolves to, and, for a close after which key resolves through a parent, that parent's. It
-// answers the 403 itself where either rule refuses, so such a close settles nothing. The checks
-// under the owner lock decide each write this read lets through: a close whose priorities move
-// between the two reads can settle the documents and is then refused there. An issue that is not
-// there is left to the lock step's own answer.
-func (s *server) refuseP0BeforeSettlement(ctx context.Context, writer issueWriter, key string, write p0Write) error {
+// credential does not hold p0, it reads what the close does to what key passes down on q, with no
+// lock held (readPriorityMove): key's own priority, its parent and the priority it resolves to,
+// and, for a close after which key resolves through a parent, that parent's. It answers the 403
+// itself where either rule refuses, so such a close settles nothing. The checks under the owner
+// lock decide each write this read lets through: a close whose priorities move between the two
+// reads can settle the documents and is then refused there. An issue that is not there is left to
+// the lock step's own answer.
+func refuseP0BeforeSettlement(ctx context.Context, q queryer, writer issueWriter, key string, write p0Write) error {
 	if writer.credential.Holds(model.ScopeP0) || (!isPriorityZero(write.priority) && !write.movesOrClears()) {
 		return nil
 	}
-	pool, err := s.readyPool()
-	if err != nil {
-		return err
-	}
-	move, err := readPriorityMove(ctx, pool, key, write)
+	move, err := readPriorityMove(ctx, q, key, write)
 	if err != nil || !move.found {
 		return err
 	}
-	_, err = decidePatchP0(ctx, pool, writer, move.project, key, write, move.own, move)
+	_, err = decidePatchP0(ctx, q, writer, move.project, key, write, move.own, move)
 	return err
 }
 

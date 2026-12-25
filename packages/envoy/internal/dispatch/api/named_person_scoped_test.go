@@ -25,8 +25,7 @@ func TestAWriteScopedTokenCannotNamePeopleOfAnUnreadProject(t *testing.T) {
 				t.Fatal("test did not exercise a project-scoped write allowed to reach the handler")
 			}
 			target := func() (string, error) { return namedPersonProject, nil }
-			s := &server{deps: f.deps}
-			got, err := s.allowedProjectLogin(ctx, accessOwner, target)
+			got, err := allowedProjectLogin(ctx, f.deps.Store.Pool, accessOwner, target)
 			if row.want && (err != nil || got != accessOwner) {
 				t.Errorf("visible project owner: %q, %v; want accepted", got, err)
 			}

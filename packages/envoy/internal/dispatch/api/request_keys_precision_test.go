@@ -104,9 +104,6 @@ func TestACommitThatFailsAfterTheMarkLeavesNoMark(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-// If this test fails because it is brittle, delete it.
-//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestTheMaintenanceLoopKeepsAKeyForItsWholeWindow(t *testing.T) {
 	rig := newKeyedRig(t, answerRun)
@@ -165,7 +162,6 @@ func TestAReplayCarriesTheFirstAnswersHeaders(t *testing.T) {
 		w.Header().Set("Location", "/test/a/writes/1")
 		answerRun(run, w, r)
 	})
-	// The connection age limit (maxConnAgeHandler) on a connection past its age.
 	aged := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Connection", "close")
 		rig.handler.ServeHTTP(w, r)
@@ -272,7 +268,6 @@ func TestAKeyedWriteOmitsMixedCaseConnectionFieldsFromStorage(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestARecoveredReplayKeepsNothingOfARefusal(t *testing.T) {
 	t.Parallel()
 	stored := []byte(`{"code":"MESSAGE_TARGET_CHANGED","error":"the target moved","advice":{"kept":true}}`)
@@ -297,7 +292,6 @@ func TestARecoveredReplayKeepsNothingOfARefusal(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestARecoveredReplayKeepsAnUnknownAudience(t *testing.T) {
 	t.Parallel()
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -321,7 +315,6 @@ func TestARecoveredReplayKeepsAnUnknownAudience(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestARequestKeysRowIsOneOfItsStates(t *testing.T) {
 	t.Parallel()
 	rig := newKeyedRig(t, answerRun)

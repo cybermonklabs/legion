@@ -184,13 +184,13 @@ func (s *server) openRestoredRequests(ctx context.Context, tx pgx.Tx, restore re
 		if err != nil {
 			return restoration{}, err
 		}
-		if refusal := form.refusal(specform.ActRestore); refusal != nil {
-			told, err := refusal.heldToAskReaders(ctx, tx, ask.ID)
-			if err != nil {
-				return restoration{}, err
-			}
+		reason, breaks, err := specFormRestoreReason(ctx, tx, ask.ID, form)
+		if err != nil {
+			return restoration{}, err
+		}
+		if breaks {
 			var held graphstore.Uncaused
-			resolved, err := docs.WriteAskResolution(ctx, tx, ask, specFormRestoreResolution, told.Error(), actor, &held)
+			resolved, err := docs.WriteAskResolution(ctx, tx, ask, specFormRestoreResolution, reason, actor, &held)
 			if err != nil {
 				return restoration{}, err
 			}
@@ -221,6 +221,18 @@ func (s *server) openRestoredRequests(ctx context.Context, tx pgx.Tx, restore re
 		}
 	}
 	return restore, nil
+}
+
+func specFormRestoreReason(ctx context.Context, q queryer, askID string, form specFormResult) (reason string, breaks bool, err error) {
+	refusal := form.refusal(specform.ActRestore)
+	if refusal == nil {
+		return "", false, nil
+	}
+	told, err := refusal.heldToAskReaders(ctx, q, askID)
+	if err != nil {
+		return "", false, err
+	}
+	return told.Error(), true, nil
 }
 
 const specFormRestoreResolution = "resolved"
@@ -296,7 +308,7 @@ func (s *server) sweepClosedIssueAsksTx(ctx context.Context, issueKey string, wi
 	}
 	defer tx.Rollback(ctx)
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
-	defer ledger.Discard()
+	defer discardLedger(ledger)
 	var closed bool
 	if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issueKey), `
 		select closed_at is not null from issues where key = $1

@@ -841,11 +841,11 @@ export const DISPATCH_DELEGATION_ONLY_TOKEN = "DELEGATION_ONLY_TOKEN";
  * read that holds no past answer, except `GET /api/v1/whoami`, `GET /api/v2/me` and the
  * caller-introspection routes. A route that answers `as_of` answers such a token as of its cut,
  * whatever `as_of` the request sends. `GET /api/v1/whoami` and `GET /api/v2/me` name the cut;
- * caller-introspection routes, currently `GET /api/v2/openapi`, answer with no cut. No `/api/v2`
- * route answers `as_of`. Dispatch refuses the request before the handler runs and names the cut
- * rather than answering with the present. Outside the read class and the caller-introspection
- * routes, it refuses the same token with `DISPATCH_READ_ONLY_TOKEN`, except on `GET /ws/live` and
- * `GET /ws/doc/{room}` as above.
+ * caller-introspection routes, currently `POST /api/v2/me/capability-checks` and
+ * `GET /api/v2/openapi`, answer with no cut. No `/api/v2` route answers `as_of`. Dispatch refuses
+ * the request before the handler runs and names the cut rather than answering with the present.
+ * Outside the read class and the caller-introspection routes, it refuses the same token with
+ * `DISPATCH_READ_ONLY_TOKEN`, except on `GET /ws/live` and `GET /ws/doc/{room}` as above.
  */
 export const DISPATCH_AS_OF_TOKEN_NOT_SERVED = "AS_OF_TOKEN_NOT_SERVED";
 

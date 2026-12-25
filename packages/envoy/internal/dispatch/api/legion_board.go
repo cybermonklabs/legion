@@ -422,19 +422,18 @@ func (p *legionBoardPopulation) describe(ctx context.Context, pool *store.Pool) 
 func (p *legionBoardPopulation) readPhaseWork(ctx context.Context, pool *store.Pool) error {
 	var climbed []string
 	taken := map[string]bool{}
-	climb := func(key string) (legion.TreeNode, bool) {
-		node, known := p.treeNode(key)
-		if known && !node.Legion {
-			if !taken[key] {
-				taken[key] = true
-				climbed = append(climbed, key)
-			}
-			node.Legion = true
-		}
-		return node, known
-	}
 	for key := range p.issues {
-		legion.TreeChain(key, climb)
+		legion.TreeChain(key, func(key string) (legion.TreeNode, bool) {
+			node, known := p.treeNode(key)
+			if known && !node.Legion {
+				if !taken[key] {
+					taken[key] = true
+					climbed = append(climbed, key)
+				}
+				node.Legion = true
+			}
+			return node, known
+		})
 	}
 	if len(climbed) == 0 {
 		return nil

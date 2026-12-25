@@ -170,7 +170,7 @@ func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID stri
 		into.ids = append(into.ids, anchor.mark.id)
 		into.quotes = append(into.quotes, anchor.refreshed.Quote)
 		into.orphaned = append(into.orphaned, anchor.refreshed.Orphaned)
-		if anchor.mark.pending == nil || anchor.mark.pending.Event == nil {
+		if anchor.mark.pending == nil || !anchor.mark.pending.OwnEvent {
 			*stored = append(*stored, anchor.mark.id)
 		}
 	}
@@ -185,17 +185,19 @@ func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID stri
 	ledger := queueFor(ctx, tx)
 	for index := range changed {
 		anchor := &changed[index]
-		if anchor.event, err = s.anchorRefreshEvent(ctx, tx, *anchor, asks, scopes, comments, actor); err != nil {
-			return err
+		owned := anchor.mark.pending != nil && anchor.mark.pending.OwnEvent
+		switch {
+		case owned && ledger == nil:
+			return fmt.Errorf("refresh the anchor of %s, whose caller gives its event, outside its ledger's write queue", anchor.mark.id)
+		case owned:
+			anchor.event = ledger.handBack(anchor.mark.id, anchor.refreshed)
+		default:
+			anchor.event = anchorRefreshEvent(*anchor, asks, scopes, comments, actor)
 		}
 		if ledger != nil {
-			row := PendingAnchor{
-				ID: anchor.mark.id, Kind: MarkKind(anchor.mark.markType), Anchor: anchor.refreshed, Open: true,
-			}
-			if anchor.mark.pending != nil {
-				row.Event = anchor.mark.pending.Event
-			}
-			ledger.RegisterPendingAnchor(row)
+			ledger.RegisterPendingAnchor(PendingAnchor{
+				ID: anchor.mark.id, Kind: MarkKind(anchor.mark.markType), Anchor: anchor.refreshed, Open: true, OwnEvent: owned,
+			})
 		}
 	}
 	sink := eventSink(ctx)
@@ -226,23 +228,13 @@ func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID stri
 	})
 }
 
-func (s *Service) anchorRefreshEvent(
-	ctx context.Context,
-	tx pgx.Tx,
+func anchorRefreshEvent(
 	anchor changedAnchor,
 	asks map[string]model.Ask,
 	scopes map[string]string,
 	comments map[string]model.CommentEventPayload,
 	actor model.Actor,
-) (func() (model.Event, error), error) {
-	if anchor.mark.pending != nil && anchor.mark.pending.Event != nil {
-		build, err := anchor.mark.pending.Event(ctx, tx)
-		if err != nil {
-			return nil, err
-		}
-		refreshed := anchor.refreshed
-		return func() (model.Event, error) { return build(refreshed) }, nil
-	}
+) func() (model.Event, error) {
 	var event model.Event
 	if !anchor.comment {
 		ask := asks[anchor.mark.id]
@@ -265,7 +257,7 @@ func (s *Service) anchorRefreshEvent(
 			Type: "comment.anchor_refreshed", Actor: actor, Payload: payload,
 		}
 	}
-	return func() (model.Event, error) { return event, nil }, nil
+	return func() (model.Event, error) { return event, nil }
 }
 
 func loadAnchorRefreshedAsks(ctx context.Context, tx pgx.Tx, ids []string) (map[string]model.Ask, map[string]string, error) {

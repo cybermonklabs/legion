@@ -191,13 +191,28 @@ func (readBack askReadBack) commit(ctx context.Context, ledger *docs.Ledger, id 
 	})
 }
 
+func askLineFed(options []model.AskOption) []model.AskOption {
+	lined := make([]model.AskOption, len(options))
+	for index, option := range options {
+		lined[index] = model.AskOption{Label: pmdoc.LineFeeds(option.Label), Description: pmdoc.LineFeeds(option.Description)}
+	}
+	return lined
+}
+
+func askOwnerProject(ctx context.Context, q queryer, path pathValues, owner owner) func() (string, error) {
+	return func() (string, error) {
+		if hidesPathTarget(ctx, path) {
+			return "", nil
+		}
+		project, _, err := graphstore.ScopeOf(ctx, q, owner.IssueKey, owner.ArtifactID)
+		return project, err
+	}
+}
+
 func (s *server) openAsk(
 	w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack, people *[]string,
 ) (model.Ask, *writeAdvice, *displaymodel.Suggestions, bool) {
-	for index := range input.Options {
-		input.Options[index].Label = pmdoc.LineFeeds(input.Options[index].Label)
-		input.Options[index].Description = pmdoc.LineFeeds(input.Options[index].Description)
-	}
+	input.Options = askLineFed(input.Options)
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return model.Ask{}, nil, nil, false
@@ -215,9 +230,6 @@ func (s *server) openAsk(
 	if err := validateAskQuestion(input.Question); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
-	}
-	if input.Options == nil {
-		input.Options = []model.AskOption{}
 	}
 	if err := validateAskOptions(input.Options); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -238,13 +250,7 @@ func (s *server) openAsk(
 	}
 	var askedOf *string
 	if input.AskedOf != nil {
-		canonical, err := s.allowedProjectLogin(r.Context(), *input.AskedOf, func() (string, error) {
-			if hidesPathTarget(r) {
-				return "", nil
-			}
-			project, _, err := graphstore.ScopeOf(r.Context(), s.deps.Store.Pool, owner.IssueKey, owner.ArtifactID)
-			return project, err
-		})
+		canonical, err := allowedProjectLogin(r.Context(), s.deps.Store.Pool, *input.AskedOf, askOwnerProject(r.Context(), s.deps.Store.Pool, r, owner))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return model.Ask{}, nil, nil, false
@@ -259,7 +265,7 @@ func (s *server) openAsk(
 	}
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer ledger.Discard()
+	defer discardLedger(ledger)
 	status, err := s.requireOpenOwnerStatus(r.Context(), tx, owner)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -437,6 +443,26 @@ type editAskInput struct {
 	DeleteCount *int64             `json:"delete_count" minimum:"0" description:"For an ask held in a document's block, the document's count of deletes (the delete_count its text read answers) the reword was made at; absent is 0. A reword made at another count is refused 409 and stores nothing."`
 }
 
+func (input editAskInput) lineFed() editAskInput {
+	if input.Question != nil {
+		question := pmdoc.LineFeeds(*input.Question)
+		input.Question = &question
+	}
+	if input.Options != nil {
+		options := askLineFed(*input.Options)
+		input.Options = &options
+	}
+	return input
+}
+
+func (input editAskInput) wording(urgency string) askWording {
+	wording := askWording{Question: input.Question, Options: input.Options, Multiple: input.Multiple}
+	if input.Urgency != nil {
+		wording.Urgency = &urgency
+	}
+	return wording
+}
+
 func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -454,21 +480,11 @@ func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAskInput, readBack askReadBack) (model.Ask, bool) {
-	if input.Question == nil && input.Options == nil && input.Multiple == nil && input.Urgency == nil {
-		writeError(w, r, apicode.InvalidAsk, "ask edit requires at least one field")
+	if err := rewordInputRefusal(input); err != nil {
+		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	if input.Question != nil {
-		question := pmdoc.LineFeeds(*input.Question)
-		input.Question = &question
-	}
-	if input.Options != nil {
-		options := make([]model.AskOption, len(*input.Options))
-		for index, option := range *input.Options {
-			options[index] = model.AskOption{Label: pmdoc.LineFeeds(option.Label), Description: pmdoc.LineFeeds(option.Description)}
-		}
-		input.Options = &options
-	}
+	input = input.lineFed()
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return model.Ask{}, false
@@ -506,7 +522,9 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		}
 		asThePerson = &person
 	}
-
+	if !s.requireAskReads(w, r) {
+		return model.Ask{}, false
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -514,7 +532,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	}
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer ledger.Discard()
+	defer discardLedger(ledger)
 	unlockedAsk, err := s.loadAsk(r.Context(), tx, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -538,29 +556,12 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	if ask.State != "open" {
-		writeError(w, r, apicode.AskNotOpen, "only open asks may be edited")
+	if actor, err = rewordRefusal(ask, actor, holdsPerson, asThePerson); err != nil {
+		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
-	}
-	if ask.Kind == "approval" {
-		writeError(w, r, apicode.AskKindFixed, "an approval ask's question and options are fixed; revise its document, then, once the human has agreed to every point in it, hand the request back with `dispatch request-approval`")
-		return model.Ask{}, false
-	}
-	if actor.Kind == "session" && !ask.Author.SameAs(actor) {
-		if !holdsPerson {
-			writeError(w, r, apicode.NotAuthor,
-				"only the asking session, or a credential holding the person scope, may edit an ask")
-			return model.Ask{}, false
-		}
-		if asThePerson != nil {
-			actor = *asThePerson
-		}
 	}
 
-	wording := askWording{Question: input.Question, Options: input.Options, Multiple: input.Multiple}
-	if input.Urgency != nil {
-		wording.Urgency = &requestedUrgency
-	}
+	wording := input.wording(requestedUrgency)
 	edited := wording.applyTo(ask)
 	if err := validateAskWording(edited.Question, edited.Options); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -581,7 +582,36 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	return ask, true
 }
 
-// session's, as refusePersonPodDecision refuses it the person's own decisions. A reword of another
+func (s *server) requireAskReads(w http.ResponseWriter, r *http.Request) bool {
+	return s.requireCallerReads(w, r, pgx.ErrNoRows, projectPathAsk)
+}
+
+func rewordInputRefusal(input editAskInput) error {
+	if input.Question == nil && input.Options == nil && input.Multiple == nil && input.Urgency == nil {
+		return errorf(apicode.InvalidAsk, "ask edit requires at least one field")
+	}
+	return nil
+}
+
+func rewordRefusal(ask model.Ask, actor model.Actor, holdsPerson bool, asThePerson *model.Actor) (model.Actor, error) {
+	if ask.State != "open" {
+		return model.Actor{}, errorf(apicode.AskNotOpen, "only open asks may be edited")
+	}
+	if ask.Kind == "approval" {
+		return model.Actor{}, errorf(apicode.AskKindFixed, "an approval ask's question and options are fixed; revise its document, then, once the human has agreed to every point in it, hand the request back with `dispatch request-approval`")
+	}
+	if actor.Kind == "session" && !ask.Author.SameAs(actor) {
+		if !holdsPerson {
+			return model.Actor{}, errorf(apicode.NotAuthor,
+				"only the asking session, or a credential holding the person scope, may edit an ask")
+		}
+		if asThePerson != nil {
+			return *asThePerson, nil
+		}
+	}
+	return actor, nil
+}
+
 func actsAsPerson(r *http.Request, holdsPerson bool) bool {
 	return holdsPerson && !personPodRequest(r)
 }
@@ -591,7 +621,7 @@ func (s *server) personWithAgent(w http.ResponseWriter, r *http.Request, supplie
 	if !ok {
 		return model.Actor{}, false
 	}
-	return actSessionFromBody(w, r, person, supplied)
+	return s.actSessionFromBody(w, r, person, supplied)
 }
 
 type askWording struct {
@@ -659,11 +689,6 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 		return model.Ask{}, previous, nil, err
 	}
 	ask.EditedAt = timestampPtr(&editedAt)
-	// The ask's own references are read from the text its refs rows hold, before the edit and
-	// after it (refs.AskIndexedText): the question for an ask no document block holds, and
-	// nothing for one a block holds, whose text this edit wrote into the document itself
-	// (docs.SetAskBlockText) and whose index is the document's. Whether the block still stands is
-	// read from the document's block index (refs.AskBlockHeld).
 	held, err := refs.AskBlockHeld(ctx, tx, ask)
 	if err != nil {
 		return model.Ask{}, previous, nil, err
@@ -678,7 +703,6 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 	if err != nil {
 		return model.Ask{}, previous, nil, err
 	}
-	// An edit of an ask's words made for a run (store.WithRun, which withinGoingRun puts on a
 	var askNode graphstore.Uncaused
 	if askWordsChanged(previous, ask) {
 		askNode, err = graphstore.PlanChangedForRun(ctx, editedAt, actor, func() (graphstore.Node, error) {
@@ -853,9 +877,6 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 				and (($1 <> '' and a.author->>'kind' = 'session' and a.author->>'id' = $1)
 				or ($3 <> '' and `+inboxsql.AskOwnerProject+` = $3))
 		), subjects as (
-			-- The issues of the scope's asks that are open as the listing below tests it, by their
-			-- row and their node (askOpenOf), which the priority walk climbs from once for the
-			-- whole answer.
 			select distinct a.issue_key as key from mine a
 			where `+inboxsql.AskOpenOf("a")+` and a.issue_key is not null
 		), `+refs.IssuePriorityTerms+`, active as (
@@ -870,9 +891,6 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 				i.priority,
 				`+refs.IssuePriorityResolved+` as resolved_priority,
 				`+refs.IssuePrioritySource+` as priority_from,
-				-- The issue's assignee is not necessarily the person the question reaches.
-				-- An unassigned issue carries null here; waiting_on_person resolves the explicit
-				-- recipient or project default. Inbox rows carry the pair the same way.
 				case
 					when i.key is not null then jsonb_build_object('issue', jsonb_build_object('key', i.key, 'title', i.title, 'assignee', i.assignee))
 					else jsonb_build_object('document', jsonb_build_object('project', ar.project_key, 'slug', ar.slug, 'name', ar.name))
@@ -939,7 +957,6 @@ type issueAskRow struct {
 	Thread    *askThread          `json:"thread,omitempty"`
 }
 
-// no page (refuseThreadPageAtCut), and its rows leave out what issueAsksAtTheCut names.
 func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || refuseThreadPageAtCut(w, r) {
 		return
@@ -1101,9 +1118,10 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !anchorAtTheCut(r.Context(), ask.Anchor, "/ask", undatedBlocks[ask.ID]) {
-		ask.AnchorPosition, err = s.anchorBlock(r.Context(), ask.Anchor)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
+		var ended bool
+		ask.AnchorPosition, ended = s.anchorBlock(r.Context(), ask.Anchor)
+		if ended {
+			s.writeHandlerError(w, r, r.Context().Err())
 			return
 		}
 	}
@@ -1353,15 +1371,15 @@ var (
 	askScopeJoin   = "\n\t" + refs.AskScopeJoin("a", "sp")
 )
 
-func (s *server) readAskForTransition(ctx context.Context, tx pgx.Tx, id string) (model.Ask, *askDocument, string, error) {
+func (s *server) readAskForTransition(ctx context.Context, q queryer, id string) (model.Ask, *askDocument, string, error) {
 	var block, approval askDocument
 	var scope *string
-	ask, err := scanAskRow(tx.QueryRow(ctx, askForTransitionSelect+askForTransitionFrom, id),
-		append(askDocumentTargets(&block, &approval), &scope)...)
+	ask, err := scanAskRow(q.QueryRow(ctx, askForTransitionSelect+askForTransitionFrom, id),
+		append(append(block.targets(), approval.targets()...), &scope)...)
 	if err != nil {
 		return model.Ask{}, nil, "", err
 	}
-	if err := s.attachOpenedEventIDs(ctx, tx, []*model.Ask{&ask}); err != nil {
+	if err := s.attachOpenedEventIDs(ctx, q, []*model.Ask{&ask}); err != nil {
 		return model.Ask{}, nil, "", err
 	}
 	return ask, documentOfAsk(ask, &block, &approval), deref(scope), nil
@@ -1380,10 +1398,6 @@ var (
 		where a.id = $1
 	`
 )
-
-func askDocumentTargets(block, approval *askDocument) []any {
-	return append(block.targets(), approval.targets()...)
-}
 
 func documentOfAsk(ask model.Ask, block, approval *askDocument) *askDocument {
 	switch {

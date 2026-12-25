@@ -75,7 +75,6 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id, in
 	if err != nil {
 		return askRewriteStart{}, "", false, err
 	}
-	// is read. The record's document check is shared with Define (refuseDeletedAskDocument).
 	if _, _, err := ownerStatus(ctx, ownerOf(unlocked.IssueKey, unlocked.ArtifactID), lockedOwnerRead(tx), refusesDeleted); err != nil {
 		return askRewriteStart{}, project, true, err
 	}
@@ -591,7 +590,7 @@ func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite
 	}
 	defer tx.Rollback(ctx)
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
-	defer ledger.Discard()
+	defer discardLedger(ledger)
 	unlocked, err := s.loadAsk(ctx, tx, run.askID)
 	if err != nil {
 		return askRewriteWrite{}, "", err
@@ -708,12 +707,13 @@ type handlerRefusal struct {
 	code, message string
 }
 
-func (s *server) handlerRefusalOf(err error) handlerRefusal {
-	answer := &errorAnswer{header: http.Header{}, status: http.StatusOK}
-	s.writeHandlerError(answer, nil, err)
+func (s *server) handlerRefusalOf(r *http.Request, err error) handlerRefusal {
+	answer := &errorAnswer{header: http.Header{}, status: http.StatusOK, callerLogs: r != nil}
+	s.writeHandlerError(answer, r, err)
 	var body errorBody
 	if decodeErr := json.Unmarshal(answer.body.Bytes(), &body); decodeErr != nil {
-		return handlerRefusal{status: http.StatusInternalServerError, code: apicode.InternalError.V1Name(), message: err.Error()}
+		code, _ := refusalPair(r, apicode.InternalError)
+		return handlerRefusal{status: http.StatusInternalServerError, code: code, message: err.Error()}
 	}
 	return handlerRefusal{status: answer.status, code: body.Code, message: body.Error}
 }
@@ -732,7 +732,7 @@ func (s *server) askRewriteRefusal(err error) string {
 	case errors.As(err, &invalid):
 		return "the decision block cannot hold the rewrite: " + invalid.Error()
 	}
-	if refusal := s.handlerRefusalOf(err); refusal.status < http.StatusInternalServerError {
+	if refusal := s.handlerRefusalOf(nil, err); refusal.status < http.StatusInternalServerError {
 		return refusal.message
 	}
 	return ""

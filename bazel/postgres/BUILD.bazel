@@ -128,6 +128,11 @@ postgres_server(
     visibility = ["//visibility:public"],
 )
 
+exports_files(
+    ["extensions.bzl"],
+    visibility = ["//packages/envoy/internal/lint/capabilitycensus:__pkg__"],
+)
+
 postgres_server(
     name = "server_commit_ts",
     args = [

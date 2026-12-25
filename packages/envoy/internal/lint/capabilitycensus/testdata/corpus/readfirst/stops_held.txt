@@ -1,0 +1,8 @@
+readfirst PATCH /api/v2/readfirst/argument	api.server.editNoteArgument api.server.requireCallerReads	1
+readfirst PATCH /api/v2/readfirst/rendered	api.server.editNoteRendered api.server.requireCallerReads	1
+readfirst PATCH /api/v2/readfirst/rendered-directly	api.server.editNoteRenderedDirectly api.server.requireCallerReads	1
+readfirst PATCH /api/v2/readfirst/statement	api.server.editNoteStatement api.server.requireCallerReads	1
+readfirst api.server.answerHeldKey	api.server.answerHeldKey api.server.requireCallerReads	1
+writer api.refuseMissingScope	api.refuseMissingScope 403 OAUTH_SCOPE_REQUIRED	1
+writer api.server.writeHandlerError	api.server.writeHandlerError 404 NOT_FOUND	1
+writer api.server.writeHandlerError	api.server.writeHandlerError a code it cannot read	1

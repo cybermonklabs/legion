@@ -37,7 +37,6 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 	)
 }
 
-// (refuseThreadPageAtCut).
 func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner owner, artifactFilter, name string) {
 	var page *threadPage
 	if owner.IssueKey != nil {
@@ -402,9 +401,10 @@ func (s *server) shapeCommentThread(ctx context.Context, comment model.Comment, 
 		}
 	}
 	if !anchorAtTheCut(ctx, comment.Anchor, "/comment", undatedBlocks[comment.ID]) {
-		comment.AnchorPosition, err = s.anchorBlock(ctx, comment.Anchor)
-		if err != nil {
-			return commentRead{}, err
+		var ended bool
+		comment.AnchorPosition, ended = s.anchorBlock(ctx, comment.Anchor)
+		if ended {
+			return commentRead{}, ctx.Err()
 		}
 	}
 	reader := s.readDisplayTrees(ctx, trees)
@@ -481,9 +481,9 @@ func (s *server) loadComment(ctx context.Context, q queryer, id string) (model.C
 }
 
 func (s *server) loadOwnedComment(
-	ctx context.Context, tx pgx.Tx, owner owner, id string,
+	ctx context.Context, q queryer, owner owner, id string,
 ) (model.Comment, error) {
-	comment, err := s.loadComment(ctx, tx, id)
+	comment, err := s.loadComment(ctx, q, id)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !commentHasOwner(comment, owner)) {
 		return model.Comment{}, errorf(apicode.InvalidComment, "reply_to must identify a comment on this owner")
 	}

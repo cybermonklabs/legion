@@ -24,13 +24,20 @@ func (s *server) gateBrowserSignIn(handler http.HandlerFunc) http.HandlerFunc {
 			s.writeAuthenticationError(w, r, err)
 			return
 		}
-		if !human {
-			writeError(w, r, apicode.BrowserSignInRequired, "sign in to Dispatch in a browser to use this route")
+		if err := browserSignInRefusal(human); err != nil {
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		ctx := context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: true})
 		handler(w, r.WithContext(ctx))
 	}
+}
+
+func browserSignInRefusal(human bool) error {
+	if !human {
+		return errorf(apicode.BrowserSignInRequired, "sign in to Dispatch in a browser to use this route")
+	}
+	return nil
 }
 
 type pushPublicKeyAnswer struct {

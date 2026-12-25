@@ -211,12 +211,14 @@ func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter boo
 	if err := RepeatedBlockID(live, doc, doc); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrSchema, err)
 	}
-	refuse := refuseUncreatable
+	var refused error
 	if live != held {
-		refuse = refuseUncreatableFragment
+		refused = refuseUncreatableFragment([]*Node{doc}, func() *Node { return held })
+	} else {
+		refused = refuseUncreatable([]*Node{doc}, func() *Node { return held })
 	}
-	if err := refuse([]*Node{doc}, func() *Node { return held }); err != nil {
-		return nil, err
+	if refused != nil {
+		return nil, refused
 	}
 	carryBlockIDs(doc, live)
 	EnsureBlockIDs(doc)
@@ -327,7 +329,11 @@ func parseMarkdownSource(
 	reader markdownReader, source []byte, at origin, readFrontmatter bool, within string, budget *WriteBudget,
 	offsets markdownOffsets, read func(doc *Node, root ast.Node, source []byte, rest int, offsets markdownOffsets),
 ) (doc *Node, err error) {
-	defer recoverPanic(&doc, &err, "reading markdown")
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = panicked(&doc, "reading markdown", recovered)
+		}
+	}()
 	var front *Node
 	unclosedFrontmatter := false
 	rest := 0
@@ -593,7 +599,11 @@ func ParseInline(markdown string, budget *WriteBudget) (nodes []*Node, err error
 }
 
 func readInline(markdown string, inline parser.Parser, context parser.Context, budget *WriteBudget) (nodes []*Node, err error) {
-	defer recoverPanic(&nodes, &err, "reading inline markdown")
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = panicked(&nodes, "reading inline markdown", recovered)
+		}
+	}()
 	source := []byte(nulAsReplacement(LineFeeds(markdown)))
 	var count *parseCount
 	if budget != nil {
@@ -1118,7 +1128,9 @@ func parseInline(parent ast.Node, source []byte, initial []Mark, footnotes map[i
 	return children, err
 }
 
-func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes map[int]string) (children []*Node, ended []Mark, err error) {
+func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes map[int]string) ([]*Node, []Mark, error) {
+	var children []*Node
+	var ended []Mark
 	trimLineSuffixes(parent, source)
 	active := append([]Mark(nil), initial...)
 	within := func(node ast.Node, marks ...Mark) ([]*Node, error) {

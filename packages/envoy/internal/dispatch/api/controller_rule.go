@@ -1,7 +1,5 @@
 package api
 
-// place of the p0 scope (refuseP0WithoutScope, decidePatchP0, refuseNewChildP0WithoutScope), which
-
 import (
 	"context"
 	"fmt"
@@ -10,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -56,67 +55,79 @@ const controllerRuleText = " Where the project's daemon runs under dispatch_toke
 	"broker credential that proves the controller's session, for its own project alone; a controller replaced " +
 	"or cleared before the write commits is refused 403 OAUTH_SCOPE_REQUIRED and nothing is written."
 
-func (s *server) admitController(r *http.Request, route apiRoute, caller model.Actor) (*http.Request, bool, error) {
-	if _, admitted := r.Context().Value(controllerAdmissionKey{}).(controllerAdmission); admitted {
-		return r, true, nil
-	}
+func (s *server) controllerAdmissionFor(ctx context.Context, q queryer, route *apiRoute, caller model.Actor, path pathValues) (controllerAdmission, bool, error) {
 	resolve, addressed := s.resolverOf(route.ProjectOf)
 	if !addressed || !provesControllerSession(caller) {
-		return r, false, nil
+		return controllerAdmission{}, false, nil
 	}
-	pool, err := s.readyPool()
-	if err != nil {
-		return r, false, err
+	if q == nil {
+		return controllerAdmission{}, false, errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
-	project, _, err := resolve(r.Context(), pool, r)
+	project, _, err := resolve(ctx, q, path)
 	if err != nil || project == "" {
-		return r, false, err
+		return controllerAdmission{}, false, err
 	}
-	callerProject, _ := s.callerProject(r)
-	role, err := controllerRole(r.Context(), pool, issueWriter{actor: caller, credential: caller.Credential, callerProject: callerProject}, project)
+	listed := ""
+	if caller.Project != nil {
+		listed = *caller.Project
+	}
+	role, err := controllerRole(ctx, q, issueWriter{actor: caller, credential: caller.Credential, callerProject: listed}, project)
 	if err != nil || role == "" {
-		return r, false, err
+		return controllerAdmission{}, false, err
 	}
-	admission := controllerAdmission{project: project, session: caller.ID}
-	ctx := store.WithBeforeRequestWriteCommit(context.WithValue(r.Context(), controllerAdmissionKey{}, admission), recheckAdmittedController(admission))
-	if s.afterControllerAdmitted != nil {
-		s.afterControllerAdmitted(ctx)
-	}
-	return r.WithContext(ctx), true, nil
+	return controllerAdmission{project: project, session: caller.ID}, true, nil
 }
 
 func (s *server) gateControllerRule(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	if route.OAuthAlternative != controllerRule {
 		return handler
 	}
+	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, _, err := s.optionalActor(r)
 		if err != nil {
 			s.writeAuthenticationError(w, r, err)
 			return
 		}
-		missing := ""
-		for _, scope := range route.OAuthScopes {
-			if !caller.Credential.Holds(scope) {
-				missing = scope
-				break
-			}
+		var q queryer
+		if s.deps.Store != nil {
+			q = s.deps.Store.Pool
 		}
-		if missing == "" {
-			handler(w, r)
-			return
-		}
-		admitted, ok, err := s.admitController(r, route, caller)
+		admission, err := s.controllerScopeRefusal(r.Context(), q, caller, &mounted, r)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if !ok {
-			refuseMissingScope(w, r, missing, controllerRuleRefusal(missing, "this route"))
-			return
-		}
-		handler(w, admitted)
+		handler(w, s.withControllerAdmission(r, admission))
 	}
+}
+
+func (s *server) controllerScopeRefusal(ctx context.Context, q queryer, caller model.Actor, route *apiRoute, path pathValues) (*controllerAdmission, error) {
+	for _, scope := range route.OAuthScopes {
+		if caller.Credential.Holds(scope) {
+			continue
+		}
+		admission, ok, err := s.controllerAdmissionFor(ctx, q, route, caller, path)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, missingScopeError(scope, controllerRuleRefusal(scope, "this route"))
+		}
+		return &admission, nil
+	}
+	return nil, nil
+}
+
+func (s *server) withControllerAdmission(r *http.Request, admission *controllerAdmission) *http.Request {
+	if admission == nil {
+		return r
+	}
+	ctx := store.WithBeforeRequestWriteCommit(context.WithValue(r.Context(), controllerAdmissionKey{}, *admission), recheckAdmittedController(*admission))
+	if s.afterControllerAdmitted != nil {
+		s.afterControllerAdmitted(ctx)
+	}
+	return r.WithContext(ctx)
 }
 
 func recheckAdmittedController(admitted controllerAdmission) store.BeforeCommit {

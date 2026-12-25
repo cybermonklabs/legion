@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -11,9 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -44,20 +41,25 @@ func (s *server) lockedMessageForCorrection(
 			return model.Message{}, time.Time{}, false
 		}
 	}
-	if !message.Author.SameAs(actor) {
-		refuseNotTheAuthor(w, r, "message", verb, message.Author, actor)
-		return model.Message{}, time.Time{}, false
-	}
-	if message.IssueKey == nil {
-		writeError(w, r, apicode.NotAnIssueMessage,
-			"only a message on an issue is "+past+": this one belongs to a conversation")
-		return model.Message{}, time.Time{}, false
-	}
-	if message.DeletedAt != nil {
-		s.writeHandlerError(w, r, deletedPostError(refs.ItemMessage))
+	if err := messageCorrectionRefusal(message, actor, verb, past); err != nil {
+		s.writeHandlerError(w, r, err)
 		return model.Message{}, time.Time{}, false
 	}
 	return message, now.UTC(), true
+}
+
+func (s *server) requireMessageReads(w http.ResponseWriter, r *http.Request) bool {
+	return s.requireCallerReads(w, r, pgx.ErrNoRows, projectPathMessage)
+}
+
+func messageCorrectionRefusal(message model.Message, actor model.Actor, verb, past string) error {
+	if err := notTheAuthorRefusal("message", verb, message.Author, actor); err != nil {
+		return err
+	}
+	if message.IssueKey == nil {
+		return errorf(apicode.NotAnIssueMessage, "only a message on an issue is %s: this one belongs to a conversation", past)
+	}
+	return withdrawnMessageRefusal(message.DeletedAt != nil)
 }
 
 func (s *server) editMessage(w http.ResponseWriter, r *http.Request) {
@@ -77,13 +79,13 @@ func (s *server) editMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) editMessageAs(w http.ResponseWriter, r *http.Request, actor model.Actor, input editMessageInput) {
-	input.Body = pmdoc.LineFeeds(input.Body)
-	if strings.TrimSpace(input.Body) == "" {
-		writeError(w, r, apicode.InvalidMessage, "message body is required")
+	body, err := messageBody(input.Body, apicode.InvalidMessage)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := blockBoundError(itemblocks.Check("body", input.Body)); err != nil {
-		s.writeHandlerError(w, r, err)
+	input.Body = body
+	if !s.requireMessageReads(w, r) {
 		return
 	}
 	tx, err := s.begin(r.Context())
@@ -115,7 +117,6 @@ func (s *server) editMessageAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// An edit of a message's words made for a run (store.WithRun, which withinGoingRun puts on a
 	var messageNode graphstore.Uncaused
 	if previousBody != message.Body {
 		if messageNode, err = planMessageChangedForRun(r.Context(), tx, message, editedAt, actor); err != nil {
@@ -174,6 +175,9 @@ func (s *server) deleteMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
+	if !s.requireMessageReads(w, r) {
+		return
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -190,7 +194,6 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// A delete made for a run (store.WithRun, which withinGoingRun puts on a request naming its
 	messageNode, err := planMessageChangedForRun(r.Context(), tx, message, deletedAt, actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -276,7 +279,6 @@ func (s *server) messageCorrectionEvent(
 	return messageEvent(*message, eventType, actor, payload), events.ThreadLoginsOf(root), nil
 }
 
-// (deleteMessage), each made for a run (store.WithRun, which withinGoingRun puts on a request
 func planMessageChangedForRun(ctx context.Context, tx pgx.Tx, message model.Message, at time.Time, by model.Actor) (graphstore.Uncaused, error) {
 	return graphstore.PlanChangedForRun(ctx, at, by, func() (graphstore.Node, error) {
 		project, _, err := graphstore.ScopeOf(ctx, tx, message.IssueKey, nil)

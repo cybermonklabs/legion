@@ -543,11 +543,14 @@ func TestForkReadsEveryReuseOfAWritesRenderingDescribesItsFork(t *testing.T) {
 			step.reads, step.sites = forkReads{read: 1}, map[string]int{"fork": 1}
 		}
 		step.run = func(ctx context.Context) error {
-			kind, err := service.SuggestionKind(ctx, artifactID, id)
-			if err == nil && kind != "replace" {
-				return fmt.Errorf("the suggestion's kind is %q, want replace", kind)
+			kind, found, err := service.SuggestionKind(ctx, artifactID, id)
+			if err != nil {
+				return err
 			}
-			return err
+			if !found || kind != "replace" {
+				return fmt.Errorf("the suggestion's kind is %q (found %t), want replace", kind, found)
+			}
+			return nil
 		}
 		return step
 	}
