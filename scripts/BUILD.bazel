@@ -248,6 +248,7 @@ _BROKER_PROOFS = {
     "daemon": "TestTheDaemonWritesAsItselfOnlyInItsProject",
     "controller": "TestBrokerDaemonPublishesProjectController",
     "tmux_pane": "TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession",
+    "controller_stopped_root": "TestTheControllerPodsDispatchCommandLeavesAStoppedLegionRootStopped",
 }
 
 # keep
