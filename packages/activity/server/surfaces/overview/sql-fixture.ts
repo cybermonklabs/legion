@@ -7,7 +7,7 @@ import { registerSurfaces } from "../../surface-registry";
 import { checkinHistorySql, checkinWindowSql, windowSliceMs } from "./checkin/storage";
 import { migrations, refresh } from "./index";
 import { openPrerequisites } from "./work/read";
-import { workCommentsSql, workSnapshotsSql } from "./work/source";
+import { decodeLife, workCommentsSql, workLivesSql, workSnapshotsSql } from "./work/source";
 
 type ReadSql = (sql: string, params: BoundParameters) => string | Promise<string>;
 type Value = string | number | bigint | null | Date | readonly Value[];
@@ -28,6 +28,10 @@ const repo = "demo/overview-receipts";
 const root = "DEMO-1";
 const waiting = "DEMO-2";
 const blocker = "DEMO-3";
+const quiet = "DEMO-4";
+const filedAfterCut = "DEMO-5";
+const changedAfterCut = "DEMO-6";
+const unreceived = "DEMO-7";
 const person = "person@example.com";
 const agent = uuid(0x100);
 const otherAgent = uuid(0x101);
@@ -269,8 +273,118 @@ const dispatch = {
     actor: user,
     payload: ask(asks.closed, "answered"),
   },
+  changedAfterCut: {
+    id: 1019,
+    type: "issue.updated",
+    key: changedAfterCut,
+    issued: at("21:03:00.000"),
+    actor: session,
+    payload: snapshot(changedAfterCut, {
+      title: "Example issue changed after the cut",
+      status: "in_progress",
+      changed: ["status"],
+    }),
+  },
+  unreceivedOpened: {
+    id: 1020,
+    type: "issue.created",
+    key: unreceived,
+    issued: at("20:00:00.000"),
+    written: at("21:06:00.000"),
+    actor: user,
+    payload: snapshot(unreceived, { title: "Example issue received after the observation" }),
+  },
 } satisfies Record<string, DispatchEvent>;
 const written = ({ issued, written }: DispatchEvent) => written ?? issued + 500;
+
+type Life = {
+  key: string;
+  title: string;
+  labels: string[];
+  status: [at: number, to: string][];
+  assignee: [at: number, to: string][];
+  blocked: [at: number, by: string[]][];
+};
+const filed = (life: Life) => life.status[0]?.[0] ?? 0;
+const quietTimes = {
+  filed: at("09:00:00.000", "2026-12-05"),
+  todo: at("10:00:00.000", "2026-12-06"),
+  assigned: at("10:00:00.000", "2026-12-07"),
+  blocked: at("10:00:00.000", "2026-12-08"),
+  started: at("21:30:00.000"),
+  released: at("22:00:00.000"),
+};
+const lives = {
+  quiet: {
+    key: quiet,
+    title: "Example quiet issue",
+    labels: ["type:task"],
+    status: [
+      [quietTimes.filed, "triage"],
+      [quietTimes.todo, "todo"],
+      [quietTimes.started, "in_progress"],
+    ],
+    assignee: [
+      [quietTimes.filed, ""],
+      [quietTimes.assigned, person],
+      [quietTimes.released, ""],
+    ],
+    blocked: [
+      [quietTimes.filed, []],
+      [quietTimes.blocked, [blocker]],
+      [quietTimes.released, []],
+    ],
+  },
+  recorded: {
+    key: waiting,
+    title: "Example waiting issue, renamed",
+    labels: ["type:task"],
+    status: [
+      [dispatch.waitingOpened.issued, "todo"],
+      [at("18:00:00.000"), "done"],
+    ],
+    assignee: [[dispatch.waitingOpened.issued, person]],
+    blocked: [
+      [dispatch.waitingOpened.issued, []],
+      [dispatch.linkRecorded.issued, [blocker]],
+    ],
+  },
+  changedAfterCut: {
+    key: changedAfterCut,
+    title: "Example issue changed after the cut",
+    labels: [],
+    status: [
+      [at("09:00:00.000", "2026-12-02"), "backlog"],
+      [dispatch.changedAfterCut.issued, "in_progress"],
+    ],
+    assignee: [[at("09:00:00.000", "2026-12-02"), ""]],
+    blocked: [[at("09:00:00.000", "2026-12-02"), []]],
+  },
+  unreceived: {
+    key: unreceived,
+    title: "Example issue received after the observation",
+    labels: [],
+    status: [[dispatch.unreceivedOpened.issued, "todo"]],
+    assignee: [[dispatch.unreceivedOpened.issued, person]],
+    blocked: [[dispatch.unreceivedOpened.issued, []]],
+  },
+  filedAfterCut: {
+    key: filedAfterCut,
+    title: "Example issue filed after the cut",
+    labels: [],
+    status: [[at("21:10:00.000"), "todo"]],
+    assignee: [[at("21:10:00.000"), ""]],
+    blocked: [[at("21:10:00.000"), []]],
+  },
+  malformedKey: {
+    key: "DEMO-0",
+    title: "Example row whose key is not an issue key",
+    labels: [],
+    status: [[at("09:00:00.000", "2026-12-03"), "todo"]],
+    assignee: [[at("09:00:00.000", "2026-12-03"), ""]],
+    blocked: [[at("09:00:00.000", "2026-12-03"), []]],
+  },
+} satisfies Record<string, Life>;
 
 const quote = (value: string) =>
   `'${value.replaceAll("\\", "\\\\").replaceAll("'", "\\'").replaceAll("\n", "\\n")}'`;
@@ -307,6 +421,33 @@ const relations: Record<string, string> = {
       time(written(event)),
     ])
   ),
+  "events.issue_lives_public": relation(
+    `project LowCardinality(String), issue_key String, title String, issue_type String, type_reason String, labels Array(String), filed_at ${utc()}, status String, status_at Array(${utc()}), status_to Array(String), blocked_at Array(${utc()}), blocked_by Array(Array(String)), assignee_at Array(${utc()}), assignee_to Array(String), done_at Nullable(${utc()}), done_count UInt16, closed_at Nullable(${utc()}), last_event_at ${utc()}`,
+    Object.values(lives).map((life: Life) => {
+      const done = life.status.find(([, to]) => to === "done")?.[0] ?? null;
+      const changes = [...life.status, ...life.assignee, ...life.blocked].map(([at]) => at);
+      return [
+        "DEMO",
+        life.key,
+        life.title,
+        life.labels.length > 0 ? "task" : "unknown",
+        life.labels.length > 0 ? "type:task label" : "",
+        life.labels,
+        time(filed(life)),
+        life.status.at(-1)?.[1] ?? "",
+        life.status.map(([at]) => time(at)),
+        life.status.map(([, to]) => to),
+        life.blocked.map(([at]) => time(at)),
+        life.blocked.map(([, by]) => by),
+        life.assignee.map(([at]) => time(at)),
+        life.assignee.map(([, to]) => to),
+        done === null ? null : time(done),
+        done === null ? 0 : 1,
+        done === null ? null : time(done + 50),
+        time(Math.max(...changes)),
+      ];
+    })
+  ),
 };
 
 const sourceNames = new Map<string, string>([
@@ -314,6 +455,7 @@ const sourceNames = new Map<string, string>([
   [checkinWindowSql, "checkin-window"],
   [workSnapshotsSql, "work-snapshots"],
   [workCommentsSql, "work-comments"],
+  [workLivesSql, "work-lives"],
 ]);
 
 const parameterShapes: Record<string, RegExp> = {
@@ -381,8 +523,8 @@ function readClickHouse(tq: string, sql: string) {
 export interface OverviewFixture {
   /** The read model the refresh published. */
   db: Database;
-  /** Each store read in the order sent, by source query, with its bound parameters. */
-  reads: { name: string; params: Record<string, string> }[];
+  /** Each store read in the order sent, by source query, with its bound parameters and its rows. */
+  reads: { name: string; params: Record<string, string>; rows: unknown[] }[];
 }
 
 /**
@@ -409,11 +551,18 @@ export async function runOverviewSqlFixture<T>(
           return [key.slice(6), value];
         });
         const sql = query.replaceAll("\r\n", "\n");
-        reads.push({
+        const sent: OverviewFixture["reads"][number] = {
           name: sourceNames.get(sql) ?? sql.slice(0, 40),
           params: Object.fromEntries(params),
-        });
-        return new Response(await read(sql, params));
+          rows: [],
+        };
+        reads.push(sent);
+        const ndjson = await read(sql, params);
+        sent.rows = ndjson
+          .split("\n")
+          .filter((line) => line !== "")
+          .map((line) => JSON.parse(line));
+        return new Response(ndjson);
       } catch (cause) {
         error ??= cause;
         return new Response("Fixture SQL failed", { status: 500 });
@@ -476,6 +625,7 @@ export function checkCheckin({ db, reads }: OverviewFixture) {
       dispatch.answered,
       dispatch.answeredRecently,
       dispatch.answeredClosed,
+      dispatch.changedAfterCut,
     ].map(({ id }) => id)
   );
   const read = (event: DispatchEvent, columns: string) =>
@@ -516,12 +666,15 @@ export function checkCheckin({ db, reads }: OverviewFixture) {
 /**
  * The work snapshots and estimate comments at the cutoff, and a prerequisite dated from the first
  * snapshot that holds its link, not from the waiting issue's later title edit.
+ * The issue lives read returns only the issues filed by the cut with a valid key and no snapshot
+ * received by the observation time, each history cut at the cut; their rows show the status,
+ * assignee and prerequisites in force at each change, not the life's current ones.
  */
-export function checkWork({ db }: OverviewFixture) {
+export function checkWork({ db, reads }: OverviewFixture) {
   assert.deepEqual(
     db
       .query(
-        "SELECT issue_key, at, observed_at, title, state FROM overview_work_snapshot ORDER BY issue_key, at"
+        "SELECT issue_key, at, observed_at, title, state FROM overview_work_snapshot WHERE event_id > 0 ORDER BY issue_key, at"
       )
       .all(),
     (
@@ -539,13 +692,103 @@ export function checkWork({ db }: OverviewFixture) {
       state: "open",
     }))
   );
+  const livesRead = reads.filter(({ name }) => name === "work-lives");
+  assert.deepEqual(
+    livesRead.map(({ params }) => params),
+    [{ to: String(cut.to), observedAt: String(cut.observedAt) }]
+  );
+  const changedFiled = filed(lives.changedAfterCut);
+  const unreceivedFiled = filed(lives.unreceived);
+  assert.deepEqual(
+    livesRead.flatMap(({ rows }) => rows.map(decodeLife)),
+    [
+      {
+        key: quiet,
+        project: "DEMO",
+        title: lives.quiet.title,
+        labels: ["type:task"],
+        filedAt: quietTimes.filed,
+        statusAt: [quietTimes.filed, quietTimes.todo],
+        statusTo: ["triage", "todo"],
+        assigneeAt: [quietTimes.filed, quietTimes.assigned],
+        assigneeTo: [null, person],
+        blockedAt: [quietTimes.filed, quietTimes.blocked],
+        blockedBy: [[], [blocker]],
+      },
+      {
+        key: changedAfterCut,
+        project: "DEMO",
+        title: lives.changedAfterCut.title,
+        labels: [],
+        filedAt: changedFiled,
+        statusAt: [changedFiled],
+        statusTo: ["backlog"],
+        assigneeAt: [changedFiled],
+        assigneeTo: [null],
+        blockedAt: [changedFiled],
+        blockedBy: [[]],
+      },
+      {
+        key: unreceived,
+        project: "DEMO",
+        title: lives.unreceived.title,
+        labels: [],
+        filedAt: unreceivedFiled,
+        statusAt: [unreceivedFiled],
+        statusTo: ["todo"],
+        assigneeAt: [unreceivedFiled],
+        assigneeTo: [person],
+        blockedAt: [unreceivedFiled],
+        blockedBy: [[]],
+      },
+    ]
+  );
+  const lifeRow =
+    (life: Life, kind: string | null) =>
+    (at: number, event: number, status: string, owner: string | null, created: number) => ({
+      issue_key: life.key,
+      at,
+      event_id: event,
+      observed_at: at,
+      title: life.title,
+      status,
+      owner,
+      state: "open",
+      created,
+      ancestors: "[]",
+      kind,
+    });
+  const quietRow = lifeRow(lives.quiet, "type:task");
+  assert.deepEqual(
+    db
+      .query(
+        `SELECT issue_key, at, event_id, observed_at, title, status, owner, state, created, ancestors, kind
+        FROM overview_work_snapshot WHERE event_id < 0 ORDER BY issue_key, at`
+      )
+      .all(),
+    [
+      quietRow(quietTimes.filed, -1, "triage", null, 1),
+      quietRow(quietTimes.todo, -2, "todo", null, 0),
+      quietRow(quietTimes.assigned, -3, "todo", person, 0),
+      quietRow(quietTimes.blocked, -4, "todo", person, 0),
+      lifeRow(lives.changedAfterCut, null)(changedFiled, -1, "backlog", null, 1),
+      lifeRow(lives.unreceived, null)(unreceivedFiled, -1, "todo", person, 1),
+    ]
+  );
+  assert.deepEqual(
+    db.query("SELECT issue_key FROM overview_work_key ORDER BY issue_key").values().flat(),
+    [waiting, blocker, quiet, changedAfterCut, unreceived]
+  );
   assert.deepEqual(
     db.query("SELECT issue_key, at, blocker FROM overview_work_edge ORDER BY at").all(),
-    [dispatch.linkRecorded, dispatch.titleEdited].map(({ issued }) => ({
-      issue_key: waiting,
-      at: issued,
-      blocker,
-    }))
+    [
+      { issue_key: quiet, at: quietTimes.blocked, blocker },
+      ...[dispatch.linkRecorded, dispatch.titleEdited].map(({ issued }) => ({
+        issue_key: waiting,
+        at: issued,
+        blocker,
+      })),
+    ]
   );
   assert.deepEqual(
     db
@@ -559,15 +802,25 @@ export function checkWork({ db }: OverviewFixture) {
       estimate: payload.body,
     }))
   );
-  assert.deepEqual(Object.fromEntries(openPrerequisites(db, [waiting], cut.to, cut.observedAt)), {
-    [waiting]: {
-      issueKey: waiting,
-      blocker,
-      open: 1,
-      linkedAt: dispatch.linkRecorded.issued,
-      linkObservedAt: written(dispatch.linkRecorded),
-    },
-  });
+  assert.deepEqual(
+    Object.fromEntries(openPrerequisites(db, [waiting, quiet], cut.to, cut.observedAt)),
+    {
+      [waiting]: {
+        issueKey: waiting,
+        blocker,
+        open: 1,
+        linkedAt: dispatch.linkRecorded.issued,
+        linkObservedAt: written(dispatch.linkRecorded),
+      },
+      [quiet]: {
+        issueKey: quiet,
+        blocker,
+        open: 1,
+        linkedAt: quietTimes.blocked,
+        linkObservedAt: quietTimes.blocked,
+      },
+    }
+  );
   assert.equal(
     openPrerequisites(db, [waiting], dispatch.linkRecorded.issued - 1, cut.observedAt).size,
     0

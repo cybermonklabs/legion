@@ -1,6 +1,14 @@
 import type { Migration, RefreshStep } from "../../../model";
 import type { StoreReader } from "../../../sources/store";
-import { decodeEstimateComment, decodeSnapshot, workCommentsSql, workSnapshotsSql } from "./source";
+import {
+  decodeEstimateComment,
+  decodeLife,
+  decodeSnapshot,
+  type Life,
+  workCommentsSql,
+  workLivesSql,
+  workSnapshotsSql,
+} from "./source";
 
 export const workMigrations: readonly Migration[] = [
   {
@@ -45,10 +53,43 @@ const openStatuses = new Set([
   "retro",
 ]);
 
+function stateOf(status: string | null, closed: boolean) {
+  if (status === "done") return "done";
+  if (closed) return "closedOther";
+  return status !== null && openStatuses.has(status) ? "open" : "unknown";
+}
+
+function inForce<T>(times: readonly number[], values: readonly T[]) {
+  let last = -1;
+  return (at: number) => {
+    while ((times[last + 1] ?? Number.POSITIVE_INFINITY) <= at) last++;
+    return values[last];
+  };
+}
+
+function lifeSnapshots(life: Life) {
+  const status = inForce(life.statusAt, life.statusTo);
+  const owner = inForce(life.assigneeAt, life.assigneeTo);
+  const blockers = inForce(life.blockedAt, life.blockedBy);
+  const times = new Set([...life.statusAt, ...life.assigneeAt, ...life.blockedAt]);
+  return [...times]
+    .sort((a, b) => a - b)
+    .map((at, i) => ({
+      at,
+      event: -(i + 1),
+      status: status(at) ?? null,
+      owner: owner(at) ?? null,
+      blockers: blockers(at) ?? [],
+    }));
+}
+
 /**
  * Saves each Dispatch issue snapshot and its prerequisite links, and each owner estimate comment.
  * Dispatch has no estimate field, so an estimate is only an explicit dated statement such as
  * `ETA: 2026-12-28`, never a due date or a reading of prose.
+ * An issue with no snapshot gets one from its issue life at each time its status, assignee or
+ * prerequisite set changed, with the title and labels of the life, no ancestors, a negative event
+ * id, and a receipt time equal to its event time, since a life has no receipt time.
  */
 export function workRefresh(store: StoreReader): readonly RefreshStep[] {
   return [
@@ -57,9 +98,10 @@ export function workRefresh(store: StoreReader): readonly RefreshStep[] {
       async prepare(cut, signal) {
         const observedAt = cut.observedAt ?? cut.to;
         const params = { to: cut.to, observedAt };
-        const [snapshots, comments] = await Promise.all([
+        const [snapshots, comments, lives] = await Promise.all([
           Array.fromAsync(store(workSnapshotsSql, params, decodeSnapshot, signal)),
           Array.fromAsync(store(workCommentsSql, params, decodeEstimateComment, signal)),
+          Array.fromAsync(store(workLivesSql, params, decodeLife, signal)),
         ]);
         return (db) => {
           db.exec(`
@@ -78,14 +120,6 @@ export function workRefresh(store: StoreReader): readonly RefreshStep[] {
             "INSERT OR IGNORE INTO overview_work_comment VALUES (?, ?, ?, ?, ?, ?, ?)"
           );
           for (const row of snapshots) {
-            const state =
-              row.status === "done"
-                ? "done"
-                : row.type === "issue.closed"
-                  ? "closedOther"
-                  : row.status !== null && openStatuses.has(row.status)
-                    ? "open"
-                    : "unknown";
             key.run(row.key, row.project);
             snapshot.run(
               row.key,
@@ -95,13 +129,36 @@ export function workRefresh(store: StoreReader): readonly RefreshStep[] {
               row.title,
               row.status,
               row.owner,
-              state,
+              stateOf(row.status, row.type === "issue.closed"),
               Number(row.type === "issue.created"),
               JSON.stringify(row.ancestors),
               row.labels.find((label) => label.startsWith("type:")) ?? null
             );
             for (const blocker of row.blockers)
               edge.run(row.key, row.at, row.event, row.observedAt, blocker);
+          }
+          const recorded = new Set(snapshots.map((row) => row.key));
+          for (const life of lives) {
+            if (recorded.has(life.key)) continue;
+            key.run(life.key, life.project);
+            const kind = life.labels.find((label) => label.startsWith("type:")) ?? null;
+            for (const row of lifeSnapshots(life)) {
+              snapshot.run(
+                life.key,
+                row.at,
+                row.event,
+                row.at,
+                life.title,
+                row.status,
+                row.owner,
+                stateOf(row.status, false),
+                Number(row.at === life.filedAt),
+                "[]",
+                kind
+              );
+              for (const blocker of row.blockers)
+                edge.run(life.key, row.at, row.event, row.at, blocker);
+            }
           }
           for (const row of comments) {
             const match = row.body?.match(estimate);
