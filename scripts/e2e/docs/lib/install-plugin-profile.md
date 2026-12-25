@@ -36,6 +36,11 @@ Each item below names a flag, then what it means.
   `omp plugin install` links this directory into the profile rather than copying it, so it **is** the installed plugin and must outlive the run.
   Refused inside the checkout (jj would snapshot it, symlinks resolved first) and when it exists and is not an empty directory (an unpack over an earlier build would keep that build's stale files).
 
+- `--tarball <file>`
+
+  optional: install the existing package archive instead of packing the checkout.
+  The archive's package name and version must match the selected checkout's manifest.
+
 - `--omp <mise tool spec>`
 
   optional: the Oh My Pi build steps 2 and 3 run (`github:cybermonklabs/oh-my-pi@<version>`), `.omp-pin`'s by default.
@@ -52,7 +57,9 @@ Stdout is exactly one line, the installed manifest's path as `HOME=<home> OMP_PR
 for `pi-legion` that is the manifest the daemon's contract gate reads under the same profile (`pluginManifestPath`, `packages/daemon/internal/daemon/bootgate.go`).
 Every step's own output goes to stderr.
 
-The plugin is packed by [`lib/pack-plugin.sh`](./pack-plugin.md#libpack-pluginsh), the release's pack steps run in a staged copy of the checkout, into the run's `mktemp -d` directory (never beside `package.json`, so an interrupted run strands no `.tgz` in the checkout).
+Without `--tarball`, [`lib/pack-plugin.sh`](./pack-plugin.md#libpack-pluginsh) packs the plugin in a staged copy of the checkout, outside the source tree.
+With `--tarball`, the caller supplies the archive, as Bazel does for the controller priority-zero proof.
+Both paths check the packed manifest before unpacking.
 Then:
 
 1. unpack the tarball into `<dir>` (`worker.Dockerfile`'s `mkdir -p /out/<package>` and `tar xzf ./*.tgz -C /out/<package> --strip-components=1`);
