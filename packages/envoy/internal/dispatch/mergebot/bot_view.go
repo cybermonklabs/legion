@@ -90,18 +90,18 @@ func (v View) takeDigest(s mergewindow.Snapshot, pr mergewindow.PullRequest) (di
 	return sha256.Sum256(encoded), true
 }
 
-func (c *TakeCache) answer(key takeKey, digest [sha256.Size]byte, records RecordRevisions) (take, held bool) {
+func (c *TakeCache) answer(key takeKey, digest [sha256.Size]byte, records RecordRevisions) (take bool, keys []string, held bool) {
 	c.mu.Lock()
 	kept, found := c.answers[key]
 	c.mu.Unlock()
 	if !found || kept.digest != digest {
-		return false, false
+		return false, nil, false
 	}
 	if records == nil {
-		return kept.take, true
+		return kept.take, kept.records, true
 	}
 	version, _, watched := records.Revisions(kept.records)
-	return kept.take, watched && version == kept.version
+	return kept.take, kept.records, watched && version == kept.version
 }
 
 func (c *TakeCache) keep(key takeKey, digest [sha256.Size]byte, take bool, records []string, version string) {
@@ -246,7 +246,9 @@ func (c *TakeCache) forgetClosed(s mergewindow.Snapshot) {
 // records its read folded keep their version (Records), unless a check the listener's CI record
 // could not decide decided it (IssueResults.RecordUndecided). A read in the event serving mode
 // (Snapshot.EventCIEvidence) folds none of those records, so Records neither keeps nor fences its
-// answer.
+// answer. A kept answer given again notes its records as the head's read, since a read between
+// them in the other serving mode may have noted none, and BotFacts.Records versions only the
+// records the last noted read folded.
 func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewindow.PullRequest) (bool, string) {
 	if s.Bot != nil && slices.Contains(s.Bot.Excluded, mergewindow.HeadRef{Number: pr.Number, Head: pr.Head}) {
 		return false, ""
@@ -264,7 +266,8 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 	}
 	var settled func(keys []string) (string, bool)
 	if cached {
-		if take, held := v.Takes.answer(key, digest, records); held {
+		if take, keys, held := v.Takes.answer(key, digest, records); held {
+			v.Takes.noteRead(key, pr.Head, keys)
 			return take, ""
 		}
 		settled = fence(records)

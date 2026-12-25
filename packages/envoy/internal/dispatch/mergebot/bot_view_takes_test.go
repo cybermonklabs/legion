@@ -264,6 +264,47 @@ func TestMergeBotViewReadsAgainOnceARecordItsReadFoldedIsWritten(t *testing.T) {
 			t.Errorf("a record changed across a watch gap: %d results reads, want 2 after the watch catches up", reads)
 		}
 	})
+
+	t.Run("serving-rollback", func(t *testing.T) {
+		w, revisions := takesWindow(t, foldedRecord)
+		var event bool
+		load := w.h.Evaluator.Load
+		w.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+			s, err := load(ctx, repo, now)
+			s.EventCIEvidence = event
+			return s, err
+		}
+		read := w.bot.Results
+		w.bot.Results = func(ctx context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
+			result, err := read(ctx, issue, head, repo, base, number)
+			if number == 1 && event {
+				result = mergebot.IssueResults{Read: true, Failing: []string{"c-ready"}, RecordUndecided: []string{"c-ready"}}
+			}
+			return result, err
+		}
+		asked := func() int {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			return w.asked
+		}
+		w.h.Pass()
+		event = true
+		w.h.Pass()
+		event = false
+		w.h.Pass()
+		if got := asked(); got != 2 {
+			t.Fatalf("the legacy pass, the event pass whose record gap decided and the pass back in legacy read #1's results %d times; want 2, the legacy answer given again", got)
+		}
+		judged := w.hooked.Load()
+		revisions.set(foldedRecord, 9)
+		w.h.Pass()
+		if w.hooked.Load() != judged+1 {
+			t.Errorf("the write of the record the given-again answer folded judged the repository %d times; want once", w.hooked.Load()-judged)
+		}
+		if got := asked(); got != 3 {
+			t.Errorf("the pass after the record's write read #1's results %d times in all; want 3, the kept answer's record noted again", got)
+		}
+	})
 }
 
 // A view whose CI record watch has not attached completes no pass, though it has learned no record
