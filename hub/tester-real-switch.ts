@@ -38,6 +38,8 @@ const SWITCH = process.env.SWITCH !== "0";
 const FAIL = process.env.FAIL ?? "503";
 const A = `ses_tester_real_${PORT}_a`;
 const B = `ses_tester_real_${PORT}_b`;
+const C = `ses_tester_real_${PORT}_c`;
+const X = "notifications.team.tester-owed";
 const TA = "notifications.team.tester-own-a";
 const TB = "notifications.team.tester-own-b";
 const FIRST = "notifications.team.tester-first";
@@ -134,6 +136,7 @@ Bun.serve({
 const transcripts: Record<string, { type: "custom"; customType: string; data: unknown }[]> = {
   [A]: MODE === "unheld" ? [{ type: "custom", customType: "envoy-role-claim", data: { role: ROLE } }] : [],
   [B]: [],
+  [C]: [],
 };
 const notices: string[] = [];
 const dropped: string[] = [];
@@ -141,6 +144,10 @@ const host = createStandInHost();
 const pi = {
   ...host.pi,
   appendEntry: (customType: string, data: unknown) => {
+    if (MODE === "ownunrecorded" && current === A && customType === "envoy-replay-state") {
+      dropped.push(customType);
+      return;
+    }
     if (MODE === "emptytranscript" && current === A) {
       dropped.push(customType);
       return;
@@ -148,6 +155,10 @@ const pi = {
     transcripts[current]?.push({ type: "custom", customType, data });
   },
 };
+if (MODE === "podrole") {
+  process.env.ENVOY_SESSION_ROLE = ROLE;
+  process.env.ENVOY_SESSION_ROLE_SESSION = A;
+}
 const base = processSessionContext({ sessionID: A, cwd: process.cwd(), entries: [], notify: (m) => void notices.push(`${at()} ${visit} ${m}`) });
 const context = {
   ...base,
@@ -307,6 +318,81 @@ if (MODE === "own") {
   out.a2CarriesTA = registrations.some((r) => r.session === A && r.at >= toA && r.status === 200 && r.topics.includes(TA));
   out.a2RowReads = requests.filter((line) => Number(line.split(" ")[0]) >= toA && line.includes(`/v1/interests/${A}`));
 }
+const who = (session: string) => (session === A ? "A" : session === B ? "B" : session === C ? "C" : session);
+const namesX = (session: string) => JSON.stringify(transcripts[session] ?? []).includes(X);
+if (MODE === "owed") {
+  // A is active; a move to B that no session event announces; a subscribe of X right after it,
+  // not awaited; a switch to C before B's pass runs; then back to B.
+  current = B;
+  visit = "Bsilent";
+  const subscribed = tool("envoy_subscribe").execute("", { topics: [X] }).then((v: { details: unknown }) => v.details, (e: unknown) => `threw ${String(e)}`);
+  await switchTo(C, "C1", "new");
+  out.subscribe = await subscribed;
+  await Bun.sleep(1500);
+  await switchTo(B, "B2", "resume");
+  await Bun.sleep(1500);
+  out.xRegistrations = registrations.filter((r) => r.topics.includes(X)).map((r) => `${r.visit}:${who(r.session)}/${r.status}`);
+  out.bCarriesX = registrations.some((r) => r.session === B && r.status === 200 && r.topics.includes(X));
+  out.b2CarriesX = registrations.some((r) => r.session === B && r.visit === "B2" && r.status === 200 && r.topics.includes(X));
+  out.aCarriesX = registrations.some((r) => r.session === A && r.topics.includes(X));
+  out.cCarriesX = registrations.some((r) => r.session === C && r.topics.includes(X));
+  out.filesNamingX = [A, B, C].filter(namesX).map(who);
+}
+if (MODE === "owedlate") {
+  // A is active; a switch to B; a move back to A that no session event announces; a subscribe of X
+  // right after it, whose registration the stand-in holds; a switch to C while it is held, so the
+  // tool's ledger write lands after the move to C; then back to A.
+  await switchTo(B, "B1", "new");
+  current = A;
+  visit = "Asilent";
+  holdTopic = X;
+  const subscribed = tool("envoy_subscribe").execute("", { topics: [X] }).then((v: { details: unknown }) => v.details, (e: unknown) => `threw ${String(e)}`);
+  await Promise.race([held.promise, Bun.sleep(10_000)]);
+  out.heldSession = registrations.find((r) => r.topics.includes(X)) !== undefined ? who(registrations.find((r) => r.topics.includes(X))!.session) : "none";
+  const switching = switchTo(C, "C1", "new");
+  await Bun.sleep(500);
+  release.resolve();
+  out.subscribe = await subscribed;
+  await switching;
+  await Bun.sleep(1500);
+  await switchTo(A, "A2", "resume");
+  await Bun.sleep(1500);
+  out.xRegistrations = registrations.filter((r) => r.topics.includes(X)).map((r) => `${r.visit}:${who(r.session)}/${r.status}`);
+  out.a2CarriesX = registrations.some((r) => r.session === A && r.visit === "A2" && r.status === 200 && r.topics.includes(X));
+  out.cCarriesX = registrations.some((r) => r.session === C && r.topics.includes(X));
+  out.bCarriesX = registrations.some((r) => r.session === B && r.topics.includes(X));
+  out.filesNamingX = [A, B, C].filter(namesX).map(who);
+}
+if (MODE === "podrole") {
+  // The pod's session role names A. A switch to B passes the handler B's own context, whose notify is
+  // told apart from A's.
+  const arriving: string[] = [];
+  const toB = at();
+  current = B;
+  visit = "B";
+  await handlers.get("session_switch")?.({ reason: "new" }, { ...context, ui: { ...context.ui, notify: (m: string) => void arriving.push(m) } });
+  await until("an accepted registration of B", () => accepted(B, toB)).catch((e: unknown) => void waitFailures.push(String(e)));
+  await Bun.sleep(800);
+  const stays = (m: string) => m.includes("stays with the pod's session");
+  out.arrivingTold = arriving.filter(stays);
+  out.leftTold = notices.filter(stays);
+  out.arrivingAll = arriving;
+}
+if (MODE === "ownunrecorded" || MODE === "ownrecorded") {
+  // ENVOY_ROLE_TOPICS names RT for role R, which no session holds. A subscribes RT, accepted; in
+  // ownunrecorded A's replay-state writes are dropped. A switch to B, then back to A, whose row holds RT.
+  out.subscribeA = (await tool("envoy_subscribe").execute("", { topics: [RT] })).details;
+  await Bun.sleep(800);
+  out.aRowBefore = [...(rows.get(A) ?? [])].map((t) => t.split(".").slice(-1)[0]);
+  await switchTo(B, "B", "new");
+  const toA = at();
+  await switchTo(A, "A2", "resume");
+  await Bun.sleep(1500);
+  out.droppedOnA = dropped;
+  out.a2CarriesRT = registrations.some((r) => r.session === A && r.at >= toA && r.status === 200 && r.topics.includes(RT));
+  out.aUnsubscribedRT = requests.some((line) => line.includes("/v1/interests/unsubscribe") && line.includes(A) && line.includes(RT));
+  out.aRowAfter = [...(rows.get(A) ?? [])].map((t) => t.split(".").slice(-1)[0]);
+}
 if (MODE === "rolefork") {
   out.subscribeA = (await tool("envoy_subscribe").execute("", { topics: [TA] })).details;
   out.claim = (await tool("envoy_role_set").execute("", { role: ROLE })).details;
@@ -337,7 +423,7 @@ if (MODE === "unheld") {
   out.a2Claims = requests.filter((line) => line.startsWith("A2 ") && line.includes("/v1/roles"));
 }
 out.waitFailures = waitFailures;
-out.registrations = registrations.map((r) => `${r.visit}:${r.session === A ? "a" : "b"}@${r.at}/${r.status} ${r.topics.map((t) => t.split(".").slice(-1)[0]).join(",")}`);
+out.registrations = registrations.map((r) => `${r.visit}:${who(r.session).toLowerCase()}@${r.at}/${r.status} ${r.topics.map((t) => t.split(".").slice(-1)[0]).join(",")}`);
 out.requests = requests;
 out.notices = notices;
 console.log(`tester-real-report ${JSON.stringify(out)}`);

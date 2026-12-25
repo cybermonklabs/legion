@@ -99,6 +99,58 @@ const ORDERS: readonly (readonly [string, Scenario])[] = [
     "control for rule (b) and a 503: the same with U's registration answered 200",
     { start: "plain", bRole: false, events: [{ kind: "hold" }, { kind: "subscribe", topic: "U" }, { kind: "hold" }, { kind: "answer", answer: "200" }, { kind: "answer", answer: "200" }, { kind: "switch", reason: "new" }, { kind: "reads", interest: "unknown", holder: "known" }, { kind: "switch", reason: "resume" }, { kind: "heartbeat" }, { kind: "reads", interest: "known", holder: "known" }, { kind: "heartbeat" }] },
   ],
+  [
+    "new (5) R/K: A's unheld 409-self opening wants R; A subscribes T (R's), answered 503; A left; return with the row read failing, then known",
+    { start: "opened", bRole: false, events: [{ kind: "hold" }, { kind: "subscribe", topic: "T" }, { kind: "hold" }, { kind: "answer", answer: "200" }, { kind: "answer", answer: "503" }, { kind: "switch", reason: "new" }, { kind: "reads", interest: "unknown", holder: "known" }, { kind: "switch", reason: "resume" }, { kind: "heartbeat" }, { kind: "reads", interest: "known", holder: "known" }, { kind: "heartbeat" }] },
+  ],
+  [
+    "new (5) R/K: the same with A holding R",
+    { start: "holds", bRole: false, events: [{ kind: "hold" }, { kind: "subscribe", topic: "T" }, { kind: "hold" }, { kind: "answer", answer: "200" }, { kind: "answer", answer: "503" }, { kind: "switch", reason: "new" }, { kind: "reads", interest: "unknown", holder: "known" }, { kind: "switch", reason: "resume" }, { kind: "heartbeat" }, { kind: "reads", interest: "known", holder: "known" }, { kind: "heartbeat" }] },
+  ],
+  [
+    "control for new (5) R/K: the same with no role opening of A",
+    { start: "plain", bRole: false, events: [{ kind: "hold" }, { kind: "subscribe", topic: "T" }, { kind: "hold" }, { kind: "answer", answer: "200" }, { kind: "answer", answer: "503" }, { kind: "switch", reason: "new" }, { kind: "reads", interest: "unknown", holder: "known" }, { kind: "switch", reason: "resume" }, { kind: "heartbeat" }, { kind: "reads", interest: "known", holder: "known" }, { kind: "heartbeat" }] },
+  ],
+  [
+    "new (5) R/K held: A's unheld 409-self opening wants R; T answered 503; A left; return with the row read held, reconnect before release",
+    { start: "opened", bRole: false, events: [{ kind: "hold" }, { kind: "subscribe", topic: "T" }, { kind: "hold" }, { kind: "answer", answer: "200" }, { kind: "answer", answer: "503" }, { kind: "switch", reason: "new" }, { kind: "reads", interest: "held", holder: "known" }, { kind: "switch", reason: "resume" }, { kind: "hold" }] },
+  ],
+  [
+    "new (5) owed, approx: a silent move whose pass's registration is held, a subscribe of O right after, a switch away before that pass is answered, then back",
+    { start: "plain", bRole: false, events: [{ kind: "hold" }, { kind: "switch", reason: "none" }, { kind: "subscribe", topic: "O" }, { kind: "switch", reason: "resume" }, { kind: "answer", answer: "200" }, { kind: "switch", reason: "resume" }] },
+  ],
+  [
+    "control for new (5) owed: the same with no hold",
+    { start: "plain", bRole: false, events: [{ kind: "switch", reason: "none" }, { kind: "subscribe", topic: "O" }, { kind: "switch", reason: "resume" }, { kind: "switch", reason: "resume" }] },
+  ],
+  [
+    "deep review (1): A subscribes T; switch to B; B claims R (names T) without subscribing T; return to A with the row read held; reconnect; an older T frame",
+    { start: "plain", bRole: false, events: [{ kind: "subscribe", topic: "T" }, { kind: "switch", reason: "new" }, { kind: "claim", role: "R" }, { kind: "claimed", answer: "grant" }, { kind: "reads", interest: "held", holder: "known" }, { kind: "switch", reason: "resume" }, { kind: "hold" }, { kind: "frame", topic: "T", stored: "before" }] },
+  ],
+  [
+    "deep review (2): B's first interest read held; B subscribes U, then unsubscribes U; the read released with B's row empty",
+    { start: "plain", bRole: false, events: [{ kind: "reads", interest: "held", holder: "known" }, { kind: "switch", reason: "new" }, { kind: "subscribe", topic: "U" }, { kind: "unsubscribe" }, { kind: "reads", interest: "known", holder: "known" }] },
+  ],
+  [
+    "control for deep review (2): the same with no unsubscribe",
+    { start: "plain", bRole: false, events: [{ kind: "reads", interest: "held", holder: "known" }, { kind: "switch", reason: "new" }, { kind: "subscribe", topic: "U" }, { kind: "reads", interest: "known", holder: "known" }] },
+  ],
+  [
+    "deep review (3): in B a subscribe of U held and a second queued; a silent move to A; released; a silent move back to B; unsubscribe U; switch to A",
+    { start: "plain", bRole: false, events: [{ kind: "switch", reason: "new" }, { kind: "hold" }, { kind: "subscribe", topic: "U" }, { kind: "hold" }, { kind: "answer", answer: "200" }, { kind: "subscribe", topic: "U" }, { kind: "switch", reason: "none" }, { kind: "answer", answer: "200" }, { kind: "switch", reason: "none" }, { kind: "unsubscribe" }, { kind: "switch", reason: "resume" }] },
+  ],
+  [
+    "control for deep review (3): the same with no silent moves",
+    { start: "plain", bRole: false, events: [{ kind: "switch", reason: "new" }, { kind: "hold" }, { kind: "subscribe", topic: "U" }, { kind: "hold" }, { kind: "answer", answer: "200" }, { kind: "subscribe", topic: "U" }, { kind: "answer", answer: "200" }, { kind: "unsubscribe" }, { kind: "switch", reason: "resume" }] },
+  ],
+  [
+    "deep review (4): A subscribes T, answered 503; switch to B; B subscribes T (accepted) and claims R; B gets subscription.removed for T; return to A",
+    { start: "plain", bRole: false, events: [{ kind: "hold" }, { kind: "subscribe", topic: "T" }, { kind: "hold" }, { kind: "answer", answer: "200" }, { kind: "answer", answer: "503" }, { kind: "switch", reason: "new" }, { kind: "subscribe", topic: "T" }, { kind: "claim", role: "R" }, { kind: "claimed", answer: "grant" }, { kind: "removal", topic: "T" }, { kind: "switch", reason: "resume" }, { kind: "reads", interest: "known", holder: "known" }] },
+  ],
+  [
+    "control for deep review (4): the same with no removal",
+    { start: "plain", bRole: false, events: [{ kind: "hold" }, { kind: "subscribe", topic: "T" }, { kind: "hold" }, { kind: "answer", answer: "200" }, { kind: "answer", answer: "503" }, { kind: "switch", reason: "new" }, { kind: "subscribe", topic: "T" }, { kind: "claim", role: "R" }, { kind: "claimed", answer: "grant" }, { kind: "switch", reason: "resume" }, { kind: "reads", interest: "known", holder: "known" }] },
+  ],
 ];
 
 describe("tester's differential probes", () => {
