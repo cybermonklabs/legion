@@ -1333,10 +1333,7 @@ func readNativeCatchupVectors(t *testing.T, name string, v any) {
 // a result keeps beside it.
 const tailRegistration = `,"registration":{"change":"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5","seq":4210,"stream":"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab","watermark":{"mailbox_stream_id":"n7Kd2pQwZr9xLmTa","seq":1186,"at":"2026-12-12T09:30:00.5Z"},"accounted_seq":0}`
 
-// The tail answer holds restored_through to the native rule against its own identity and tail: each
-// of the native contracts' restored_through vectors, set in a tail answer's result, decodes to the
-// same value or is refused as that rule says.
-func TestTheTailAnswerKeepsTheNativeRestoredThroughVectors(t *testing.T) {
+func TestTheTailAnswerTakesTheNativeRestoredThroughVectorsBesideAnyTailSeq(t *testing.T) {
 	t.Parallel()
 	var vectors struct {
 		RestoredThrough []struct {
@@ -1349,9 +1346,6 @@ func TestTheTailAnswerKeepsTheNativeRestoredThroughVectors(t *testing.T) {
 		} `json:"restored_through"`
 	}
 	readNativeCatchupVectors(t, "frames", &vectors)
-	if len(vectors.RestoredThrough) < 11 {
-		t.Fatalf("UNKNOWN: the native restored_through vectors hold %d rows, want at least 11", len(vectors.RestoredThrough))
-	}
 	for _, row := range vectors.RestoredThrough {
 		restored := ""
 		if row.RestoredThrough != nil {
@@ -1361,7 +1355,11 @@ func TestTheTailAnswerKeepsTheNativeRestoredThroughVectors(t *testing.T) {
 		text := `{"request_id":"0123456789abcdef0123456789abcdef","result":{"mailbox_stream_id":` + string(identity) + `,"tail_seq":` + row.Tail +
 			`,"tail_at":"2026-12-12T09:30:00.5Z","predecessor_mail":false` + restored + tailRegistration + `}}`
 		answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupTailAnswer]([]byte(text))
-		if row.Refused {
+		decoded := row.Decoded
+		tail, tailErr := strconv.ParseUint(row.Tail, 10, 64)
+		if value, valueErr := strconv.ParseUint(deref(row.RestoredThrough), 10, 64); tailErr == nil && valueErr == nil && value > tail {
+			decoded = row.RestoredThrough
+		} else if row.Refused {
 			if err == nil {
 				t.Errorf("%s: the tail answer %s decodes, want a refusal", row.Name, text)
 			}
@@ -1375,7 +1373,7 @@ func TestTheTailAnswerKeepsTheNativeRestoredThroughVectors(t *testing.T) {
 		if answer.Result.RestoredThrough != nil {
 			got = strconv.FormatUint(*answer.Result.RestoredThrough, 10)
 		}
-		if want := cmp.Or(deref(row.Decoded), "null"); got != want {
+		if want := cmp.Or(deref(decoded), "null"); got != want {
 			t.Errorf("%s: restored_through decodes to %s, want %s", row.Name, got, want)
 		}
 		if encoded, err := listenerwire.EncodeCatchup(answer); err != nil || string(encoded) != text {

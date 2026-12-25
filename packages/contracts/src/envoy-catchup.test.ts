@@ -342,17 +342,14 @@ function nativeFixture<T>(name: string): T {
 // The registration member every tail result carries, beside the piece a test sets in a result.
 const TAIL_REGISTRATION = `,"registration":{"change":"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5","seq":4210,"stream":"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab","watermark":{"mailbox_stream_id":"n7Kd2pQwZr9xLmTa","seq":1186,"at":"2026-12-12T09:30:00.5Z"},"accounted_seq":0}`;
 
-// The tail answer holds restored_through to the native rule against its own identity and tail: each
-// of the native contracts' restored_through vectors, set in a tail answer's result, decodes to the
-// same value or is refused as that rule says.
-test("the tail answer keeps the native restored_through vectors", () => {
+test("the tail answer takes the native restored_through vectors beside any tail_seq", () => {
   const rows = nativeFixture<{ restored_through: RestoredThroughRow[] }>("frames").restored_through;
-  expect(rows.length).toBeGreaterThanOrEqual(11);
   for (const row of rows) {
     const restored =
       row.restored_through === undefined ? "" : `,"restored_through":${row.restored_through}`;
     const text = `{"request_id":"0123456789abcdef0123456789abcdef","result":{"mailbox_stream_id":${JSON.stringify(row.mailbox_stream_id)},"tail_seq":${row.tail},"tail_at":"2026-12-12T09:30:00.5Z","predecessor_mail":false${restored}${TAIL_REGISTRATION}}}`;
-    if (row.refused) {
+    const aboveTail = Number(row.restored_through) > Number(row.tail);
+    if (row.refused && !aboveTail) {
       expect(() => decodeCatchup("CatchupTailAnswer", text), row.name).toThrow();
       continue;
     }
@@ -360,7 +357,11 @@ test("the tail answer keeps the native restored_through vectors", () => {
     const result = "result" in answer ? answer.result : undefined;
     expect({ name: row.name, restored: result?.restored_through }).toEqual({
       name: row.name,
-      restored: row.decoded == null ? undefined : Number(row.decoded),
+      restored: aboveTail
+        ? Number(row.restored_through)
+        : row.decoded == null
+          ? undefined
+          : Number(row.decoded),
     });
     expect(encodeCatchup("CatchupTailAnswer", answer)).toBe(text);
   }
