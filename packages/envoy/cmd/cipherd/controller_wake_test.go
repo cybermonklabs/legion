@@ -17,11 +17,12 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-func TestBrokerSweepDoesNotSendControllerReceipts(t *testing.T) {
+func TestBrokerSweepSendsNoReceiptToAControllerOrARevokedEnrollmentsSession(t *testing.T) {
 	t.Parallel()
 	const (
 		headless = "live-pod-controller"
 		fallback = "fallback-reviewer"
+		revoked  = "revoked-reviewer"
 		worker   = "ops-legion-acme-controller"
 		bearer   = "wake-listener-test-account"
 	)
@@ -125,7 +126,11 @@ func TestBrokerSweepDoesNotSendControllerReceipts(t *testing.T) {
 	headlessRequest := ask("headless-controller-pod", headless, "legion-demo-controller", "")
 	explicitRequest := ask("requesting-controller-pod", "another-controller-session", "legion-acme-controller", worker)
 	fallbackRequest := ask("fallback-receipt-pod", fallback, "legion-acme-acme-8-reviewer", "")
-	first := []string{headlessRequest, explicitRequest}
+	revokedRequest := ask("revoked-receipt-pod", revoked, "legion-acme-acme-9-reviewer", "")
+	if tag, err := db.Exec(ctx, `update enrollments set revoked_at=now() where id=(select enrollment_id from requests where id=$1)`, revokedRequest); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("cannot revoke the enrollment of request %s: %v (%d rows)", revokedRequest, err, tag.RowsAffected())
+	}
+	first := []string{headlessRequest, explicitRequest, revokedRequest}
 	expire(first...)
 	for _, id := range first {
 		awaitExpired(id)
@@ -147,7 +152,7 @@ func TestBrokerSweepDoesNotSendControllerReceipts(t *testing.T) {
 		for _, send := range seen {
 			targets = append(targets, send.TargetSession)
 		}
-		t.Fatalf("broker sent automatic expiry receipts to %v, want only the explicit worker %s and fallback worker %s", targets, worker, fallback)
+		t.Fatalf("broker sent automatic expiry receipts to %v, want only the explicit worker %s and fallback worker %s, none to the controller %s or the revoked enrollment's session %s", targets, worker, fallback, headless, revoked)
 	}
 	wants := map[string]string{worker: explicitRequest, fallback: fallbackRequest}
 	for _, send := range seen {

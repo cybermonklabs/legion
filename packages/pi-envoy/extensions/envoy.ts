@@ -3642,7 +3642,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const origin = agentStreamUserOrigins
       .get(stream)
       ?.originOf(entry, turn, (data) => writeUserTurnOrigin(context, session, data), dispatch);
-    if (origin === "legion-controller" || origin === "legion-daemon") return origin;
+    if (origin === "legion-daemon") return origin;
     return origin === undefined && daemonRpc ? "legion-daemon" : undefined;
   };
 

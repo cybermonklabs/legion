@@ -1736,7 +1736,7 @@ type WakeTarget struct {
 
 func (s *Service) WakeTarget(ctx context.Context, id string) (WakeTarget, error) {
 	var target WakeTarget
-	err := s.Store.Pool.QueryRow(ctx, `select coalesce(session_id,''), coalesce(claim,'') from enrollments where id=$1`, id).
+	err := s.Store.Pool.QueryRow(ctx, `select coalesce(session_id,''), coalesce(claim,'') from enrollments where id=$1 and revoked_at is null`, id).
 		Scan(&target.SessionID, &target.Claim)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return WakeTarget{}, nil

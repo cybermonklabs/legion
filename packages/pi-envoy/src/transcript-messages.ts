@@ -18,7 +18,7 @@ interface RuntimeContextRecord {
 
 export const USER_TURN_ORIGIN_ENTRY = "envoy-user-turn-origin";
 export const LEGACY_CONTROLLER_START_TAG = "legion:controller-start";
-export type LegionTurnOrigin = "legion-controller" | "legion-daemon";
+export type LegionTurnOrigin = "legion-daemon";
 export type UserTurnOrigin = LegionTurnOrigin | "interactive" | "dispatch" | "rpc" | "ordinary";
 
 export interface UserTurnOriginRecord {
@@ -388,16 +388,12 @@ export class UserTurnOrigins {
   }
 }
 
-function legionTurn(
-  entry: unknown,
-  message: NativeUserTurn,
-  origin: LegionTurnOrigin
-): AgentStreamEvent | undefined {
+function legionTurn(entry: unknown, message: NativeUserTurn): AgentStreamEvent | undefined {
   const id = transcriptEntryId(entry);
   if (id === undefined) return undefined;
   return {
     id: `omp:${id}`,
-    origin: origin === "legion-controller" ? "Legion controller" : "Legion daemon",
+    origin: "Legion daemon",
     role: "event",
     timestamp: typeof message.timestamp === "number" ? message.timestamp : undefined,
     get content(): ConversationContent {
@@ -718,13 +714,13 @@ function projectEntry(
   legionOrigin: LegionTurnOrigin | undefined
 ): unknown {
   if (legionOrigin !== undefined && ordinaryStreamMessage(message) && nativeUserTurn(message)) {
-    return legionTurn(entry, message, legionOrigin);
+    return legionTurn(entry, message);
   }
   const custom = entry.type === "custom_message" ? entry : fields(message);
   if (custom !== undefined && (entry.type === "custom_message" || custom.role === "custom")) {
     const typed = typedSkillMessage(entry, custom);
     if (typed !== undefined) {
-      return legionOrigin === undefined ? typed : legionTurn(entry, typed, legionOrigin);
+      return legionOrigin === undefined ? typed : legionTurn(entry, typed);
     }
   }
   if (entry.type === "custom_message" && isDisplayedEnvoyCard(entry)) {

@@ -287,6 +287,10 @@ The daemon is one pipeline, and each stage has one home:
   A push that does not follow the held commit, a deletion of the branch, or an hour since the daemon last learned the commit sends the next launch back to the head and the file, which bounds how long a push the daemon never hears leaves a launch on an older file.
   The boot gate checks that Oh My Pi resolves every task agent and skill a prompt names (root `ARCHITECTURE.md`, "Skills, in `skills/`").
 
+- `legion controller prompt` prints the role prompt without starting a session. It prints the daemon-launched variant unless the operator passes `--terminal`.
+  `--repository-role <file>` uses the same `overlay` and `replace` modes as a launch: `overlay` keeps the full role prompt, and `replace` keeps the title and `Working with Legion` section before the repository guidance.
+  The command applies the local file without reading the deployed repository. It does not add project addressing or deployment instructions.
+
 ## Build and deploy
 
 `legion` builds under the root `go.work` and Bazel; a merge to `main` releases it through `.github/workflows/release.yaml`, tagged `legion-v<version>`.

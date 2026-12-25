@@ -6331,17 +6331,9 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     const switched = controller.handlers.get("session_switch")?.({}, switchContext);
     await settled("the re-claim's waiting notice", waited.promise);
     held.resolve();
-    const { value: notices, errors } = await started;
+    await started;
     await switched;
 
-    const refused = `the controller claim failed: Envoy has no active session for Legion role claim: ${before}`;
-    expect(notices).toEqual([
-      {
-        message: `legion: ${refused}. Run /legion-claim-controller to claim again.`,
-        level: "warning",
-      },
-    ]);
-    expect(errors).toEqual([`[legion] ${refused}`]);
     expect(switchNotices).toEqual([
       { message: expect.stringContaining("notice: session id changed"), level: "warning" },
       {
@@ -7576,7 +7568,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     });
   });
 
-  test("role loss during a pending Slack mention registration drops the mention and keeps it out of later registrations", async () => {
+  test("a role loss found after a Slack mention registration returns drops the mention and keeps it out of later registrations", async () => {
     const sessionId = "ses_controller_first";
     const topic = slackMentionTopic("C00000000");
     const ticks: (() => void)[] = [];

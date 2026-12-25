@@ -1,9 +1,6 @@
 ["TestRigLaunch"]	300
 ["TestRigPlanCheck"]	300
 ["TestRigWorld"]	300
-["packages/pi-legion/extensions/controller-start-omp-dispatch.test.ts","a daemon-launched controller takes a Dispatch request as its first turn and receives peer cards"]	300
-["packages/pi-legion/extensions/controller-start-omp-handover-live.test.ts","a person's direct message and comment can start side turns whose replies reach Dispatch"]	300
-["packages/pi-legion/extensions/controller-start-omp-handover-live.test.ts","an agent using a person's Dispatch credential reaches the controller as a card"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","RPC abort interrupts the first card's turn and a fresh Envoy card still reaches the model"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a Slack mention is read once after registration returns, and the mention lane closes when the role ends"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a person's message that the listener hands from the controller's dead session to the session replacing it reaches the new session's model"]	300

@@ -2096,6 +2096,9 @@ role without starting a model turn. Running it again replaces the previous contr
 Closing the terminal leaves the project without one, and the daemon logs
 `controller not registered; run legion controller start` until someone starts it.
 
+Run `legion controller prompt` to print the headless prompt, or add `--terminal` for the interactive
+prompt. To include a repository role file, pass `--repository-role <file>`.
+
 ## Upgrade
 
 When upgrading from a daemon that sends a controller startup task, let the old controller finish its pending task.

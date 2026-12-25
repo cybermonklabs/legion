@@ -644,7 +644,7 @@ func TestLookupNamesThePersonAnEnrollmentActsFor(t *testing.T) {
 	}
 }
 
-func TestWakeTargetNamesTheEnrollmentSession(t *testing.T) {
+func TestWakeTargetNamesTheSessionOfALiveEnrollmentOnly(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
 	cred := mintCredential(t, svc, str("ada@example.com"), nil, "devbox")
@@ -663,6 +663,13 @@ func TestWakeTargetNamesTheEnrollmentSession(t *testing.T) {
 	}
 	if got, err := svc.WakeTarget(ctx, noSession.ID.String()); err != nil || got != (WakeTarget{}) {
 		t.Fatalf("wake target for unnamed enrollment = %+v, %v; want no session", got, err)
+	}
+
+	if err := svc.Revoke(ctx, cred, withSession.ID.String(), record.LauncherActor(cred.ID.String())); err != nil {
+		t.Fatalf("Revoke: %v", err)
+	}
+	if got, err := svc.WakeTarget(ctx, withSession.ID.String()); err != nil || got != (WakeTarget{}) {
+		t.Fatalf("wake target for revoked enrollment = %+v, %v; want no session", got, err)
 	}
 
 	if got, err := svc.WakeTarget(ctx, uuid.NewString()); err != nil || got != (WakeTarget{}) {
