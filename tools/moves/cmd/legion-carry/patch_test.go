@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
@@ -172,6 +173,7 @@ func preparedPatchFixture(t *testing.T, intervening string) patchFixture {
 }
 
 func (f patchFixture) seeded(t *testing.T, seed func(t *testing.T, dir string)) patchFixture {
+	defer func(s time.Time) { t.Logf("TIMING seeded %dms", time.Since(s).Milliseconds()) }(time.Now())
 	t.Helper()
 	dir := testrepo.Init(t, patchBaseFiles())
 	seed(t, dir)
@@ -832,11 +834,17 @@ func (c patchCase) carryGit(t *testing.T, prepared patchFixture) patchRun {
 
 func (c patchCase) carryJJ(t *testing.T, prepared patchFixture) patchRun {
 	t.Helper()
+	s := time.Now()
 	origin := c.fixture(t, prepared)
+	t.Logf("TIMING case-fixture %dms", time.Since(s).Milliseconds())
+	s = time.Now()
 	remote := testrepo.Git(t, origin.dir, "show-ref")
 	dir := filepath.Join(t.TempDir(), "jj")
 	testrepo.JJ(t, filepath.Dir(dir), "git", "clone", origin.dir, dir)
+	t.Logf("TIMING jj-clone %dms", time.Since(s).Milliseconds())
+	s = time.Now()
 	testrepo.JJ(t, dir, "new", "branch@origin")
+	t.Logf("TIMING jj-new %dms", time.Since(s).Milliseconds())
 	if c.checkout != nil {
 		c.checkout(t, dir)
 	}
@@ -846,7 +854,11 @@ func (c patchCase) carryJJ(t *testing.T, prepared patchFixture) patchRun {
 		refs[ref] = oid
 	}
 	r := patchRun{f: origin, dir: dir, jj: true, head: refs["refs/heads/branch"], upstream: refs["refs/heads/move"]}
+	s = time.Now()
 	r.out = patchCarry(t, c.exit(), "-C", dir, "move@origin")
+	t.Logf("TIMING carry %dms", time.Since(s).Milliseconds())
+	s = time.Now()
+	defer func() { t.Logf("TIMING post-carry %dms", time.Since(s).Milliseconds()) }()
 	if after := testrepo.Git(t, origin.dir, "show-ref"); after != remote {
 		t.Fatalf("the carry pushed to the fixture remote:\nbefore %s\nafter %s", remote, after)
 	}
@@ -863,6 +875,7 @@ func (c patchCase) carryJJ(t *testing.T, prepared patchFixture) patchRun {
 
 func (c patchCase) check(t *testing.T, r patchRun) {
 	t.Helper()
+	defer func(s time.Time) { t.Logf("TIMING check %dms", time.Since(s).Milliseconds()) }(time.Now())
 	switch c.outcome {
 	case patchRefused:
 		testrepo.Contains(t, "the report", r.out, "patch-failed", patchID)
@@ -1314,6 +1327,7 @@ type sideKey struct {
 }
 
 func (r patchRun) sides(t *testing.T, keys ...sideKey) map[sideKey]patchSide {
+	defer func(s time.Time) { t.Logf("TIMING sides %dms", time.Since(s).Milliseconds()) }(time.Now())
 	t.Helper()
 	got := map[sideKey]patchSide{}
 	if !r.jj {
