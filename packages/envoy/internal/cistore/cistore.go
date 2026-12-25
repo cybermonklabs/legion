@@ -1863,8 +1863,13 @@ func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObserva
 }
 
 func (s *Store) applySuite(st *State, observation contracts.CIObservation) bool {
-	if observation.RunAttempt > 0 && !contracts.GithubSuiteCanHold(observation.AppID) {
-		return s.applyNonActionsSuiteApp(st, observation)
+	if observation.RunAttempt > 0 {
+		if !contracts.GithubSuiteCanHold(observation.AppID) {
+			return s.applyNonActionsSuiteApp(st, observation)
+		}
+		if !holdsActionsSuite(*st, observation.SuiteID) {
+			return false
+		}
 	}
 	if st.Suites == nil {
 		st.Suites = map[string]Suite{}

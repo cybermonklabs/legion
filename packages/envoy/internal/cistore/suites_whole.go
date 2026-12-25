@@ -103,6 +103,21 @@ func suiteRuns(st State, verdictApp string) map[string][]Check {
 	return runs
 }
 
+func holdsActionsSuite(st State, id string) bool {
+	if suite, ok := st.Suites[id]; ok {
+		return contracts.GithubSuiteCanHold(suite.AppID)
+	}
+	if st.SuiteFacts[id].Known() || len(st.DroppedRuns[id]) > 0 {
+		return true
+	}
+	for run := range st.eachRun() {
+		if run.SuiteID == id && run.CheckRunID > 0 && contracts.GithubSuiteCanHold(run.AppID) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Store) applyNonActionsSuiteApp(st *State, observation contracts.CIObservation) bool {
 	id := observation.SuiteID
 	suite := st.Suites[id]

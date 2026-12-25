@@ -72,6 +72,40 @@ func TestANonActionsSuiteAnswerOnlyReleasesAnUnknownRunOfItsSuite(t *testing.T) 
 	}
 }
 
+func TestATargetedActionsSuiteAnswerDoesNotChangeAnUnrelatedPullRequestAtTheSameCommit(t *testing.T) {
+	r, target := newMissedRig(t), missedHead(59)
+	unrelated := target
+	unrelated.number = "120"
+	const suite = "59001"
+	r.record(
+		actionsRun(target, "build", 5901, suite, "2026-11-19T15:40:00Z", "2026-11-19T15:45:00Z"),
+		codeQLRun(unrelated, 5902, "59002"),
+	)
+	if got := r.settle(unrelated); got != 1 || r.settled().Number != unrelated.number {
+		t.Fatalf("only the unrelated pull request should have settled: publications=%d", got)
+	}
+	before := getState(t, r.store, unrelated.owner, unrelated.repo, unrelated.number, unrelated.sha)
+	answer := completedSuite(target, suite, 1, "2026-11-19T15:46:00Z")
+	answer.RunAttempt = 1
+	if heads := r.answer(answer); len(heads) != 1 || heads[0].Number != target.number {
+		t.Errorf("the targeted suite answer changed %v, want only pull request %s", heads, target.number)
+	}
+	after := getState(t, r.store, unrelated.owner, unrelated.repo, unrelated.number, unrelated.sha)
+	if _, present := after.Suites[suite]; present || !after.SettledEmitted || after.Generation != before.Generation {
+		t.Errorf("the unrelated pull request picked up suite %+v or changed settlement: generation %d to %d, settled=%t",
+			after.Suites[suite], before.Generation, after.Generation, after.SettledEmitted)
+	}
+	if got := r.settle(target); got != 2 || r.settled().Number != target.number {
+		t.Fatalf("the target did not settle once after the answer: publications=%d, last=%+v", got, r.settled())
+	}
+	if heads := r.answer(answer); len(heads) != 0 {
+		t.Errorf("the same answer changed %v again", heads)
+	}
+	if got := r.settle(target); got != 2 {
+		t.Errorf("the duplicate answer published another settlement: publications=%d", got)
+	}
+}
+
 func rerunOf(r *missedRig, h head, suite string, started bool) {
 	r.attempt(h, suite, 1, "2026-11-19T15:30:00Z")
 	r.record(

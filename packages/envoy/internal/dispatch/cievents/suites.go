@@ -289,22 +289,14 @@ func incomingSuiteOf(msg Message) (incomingSuite, error) {
 		if r.Status != 200 || r.TooLarge || len(r.Body) == 0 {
 			return in, nil
 		}
-		var body object
-		if err := json.Unmarshal(r.Body, &body); err != nil {
-			return incomingSuite{}, fmt.Errorf("decode GitHub's answer: %w", err)
+		if in.repairAttempt > 0 {
+			in.id, in.sha = 0, ""
 		}
-		if repository, _, err := body.object("repository"); err == nil && repository != nil {
-			_ = repository.number("id", &in.repoID)
+		in, err := in.withReadBody(r.Body, r.ObjectID)
+		if err != nil || in.repairAttempt == 0 {
+			return in, err
 		}
-		if in.repairAttempt == 0 {
-			return in.withSuite(body, r.ObjectID)
-		}
-		in.sha = ""
-		in, err := in.withSuite(body, r.ObjectID)
-		if err != nil {
-			return incomingSuite{}, err
-		}
-		in.repairAppID = mergeSuite(suiteState{}, body).AppID
+		in.repairAppID = mergeSuite(suiteState{}, in.fields).AppID
 		if in.sha == "" || in.sha != r.HeadSHA || in.repairAppID <= 0 ||
 			(r.Need == workflowCompletionNeed && !isActionsApp(in.repairAppID)) {
 			return incomingSuite{}, errors.New("the targeted suite answer does not match its requested identity")
@@ -345,6 +337,17 @@ func incomingSuiteOf(msg Message) (incomingSuite, error) {
 		return incomingSuite{}, errors.New("the payload names no repository")
 	}
 	return in.withSuite(suite, 0)
+}
+
+func (in incomingSuite) withReadBody(raw json.RawMessage, want int64) (incomingSuite, error) {
+	var body object
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return incomingSuite{}, fmt.Errorf("decode GitHub's answer: %w", err)
+	}
+	if repository, _, err := body.object("repository"); err == nil && repository != nil {
+		_ = repository.number("id", &in.repoID)
+	}
+	return in.withSuite(body, want)
 }
 
 func (in incomingSuite) withSuite(suite object, want int64) (incomingSuite, error) {

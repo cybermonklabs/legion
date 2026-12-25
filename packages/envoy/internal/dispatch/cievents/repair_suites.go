@@ -101,7 +101,7 @@ func (s *RepairStep) oweSuiteRead(ctx context.Context, tx pgx.Tx, msg Message) (
 	if !ok || msg.AfterCommit == nil {
 		return Applied{}, nil
 	}
-	target, err := trigger.pending(ctx, tx)
+	target, err := trigger.pending(ctx, tx, false)
 	if err != nil || target.attempt == 0 {
 		return Applied{}, err
 	}
@@ -115,37 +115,55 @@ func (s *RepairStep) oweSuiteRead(ctx context.Context, tx pgx.Tx, msg Message) (
 }
 
 type suiteRepairTarget struct {
-	attempt int
-	appID   int64
-	started *time.Time
+	attempt         int
+	appID           int64
+	need            string
+	started         *time.Time
+	completionBound *time.Time
 }
 
 const pendingSuiteRepair = `with newest as (
-	select run_attempt, run_started_at from ci_workflow_runs
+	select run_id, run_attempt, run_started_at,
+		case when status = 'completed' and not gone then updated_at end as completed_at
+	from ci_workflow_runs
 	where check_suite_id = $1 and lower(repo) = $2 and head_sha = $3 and not stub
-	order by run_attempt desc limit 1
+	order by run_attempt desc, (run_id = $4 and $5::integer > 0) desc, run_id limit 1
 ), candidate as (
 	select greatest(coalesce((select run_attempt from newest), 0), 1) as attempt
 )
-select c.attempt, (select run_started_at from newest),
-	case when $5::integer = 0 then coalesce(nullif(r.app_id, 0), nullif(s.app_id, 0), $8::bigint)
-		else $7::text::bigint end
-from candidate c left join ci_check_suites s on s.check_suite_id = $1
+select c.attempt, n.run_started_at,
+	case when $5::integer > 0 or n.completed_at is not null then $7::text::bigint
+		else coalesce(nullif(r.app_id, 0), nullif(s.app_id, 0), $8::bigint) end,
+	n.completed_at is not null,
+	case when $9::boolean and c.attempt > 1 and n.completed_at is not null then greatest(
+		n.completed_at,
+		(select max(placed.completed_at) from ci_check_runs placed
+			left join ci_workflow_jobs job on job.job_id = placed.check_run_id
+				and lower(job.repo) = $2 and job.head_sha = $3
+			where placed.check_suite_id = $1 and lower(placed.repo) = $2 and placed.head_sha = $3
+				and placed.status = 'completed' and not placed.stub and not placed.gone
+				and coalesce(job.run_attempt, placed.listed_attempt) = c.attempt
+				and (job.run_id is null or job.run_id = n.run_id)),
+		(select max(job.completed_at) from ci_workflow_jobs job
+			where job.run_id = n.run_id and job.run_attempt = c.attempt
+				and lower(job.repo) = $2 and job.head_sha = $3 and job.status = 'completed'))
+	end
+from candidate c left join newest n on true left join ci_check_suites s on s.check_suite_id = $1
 left join ci_check_runs r on $5::integer = 0 and r.check_run_id = $4
 left join ci_workflow_jobs j on j.job_id = r.check_run_id and lower(j.repo) = $2 and j.head_sha = $3
 where (select serving from ci_lane_serving)
 	and (s.check_suite_id is null or (lower(s.repo) = $2 and s.head_sha = $3 and coalesce(s.app_id, 0) in (0, $7::text::bigint)))
+	and (s.check_suite_id is null or s.stub or s.body_omitted or
+		(($5::integer > 0 or n.completed_at is not null) and (s.gone or s.status <> 'completed'
+			or not ci_suite_current(s.check_suite_id, s.updated_at, s.completed_attempt))))
 	and case when $5::integer = 0 then
-		(s.check_suite_id is null or s.stub or s.body_omitted)
-		and lower(r.repo) = $2 and r.head_sha = $3 and r.check_suite_id = $1
+		lower(r.repo) = $2 and r.head_sha = $3 and r.check_suite_id = $1
 		and coalesce(r.app_id, 0) in (0, $7::text::bigint)
 		and r.status = 'completed' and not r.stub and not r.gone and not r.body_omitted
 		and r.completed_at is not distinct from $6::timestamptz
 		and coalesce(j.run_attempt, r.listed_attempt, 1) = c.attempt
 	else
-		(s.check_suite_id is null or s.stub or s.body_omitted or s.gone or s.status <> 'completed'
-			or not ci_suite_current(s.check_suite_id, s.updated_at, s.completed_attempt))
-		and $5 = c.attempt and exists (
+		$5 = c.attempt and exists (
 			select 1 from ci_workflow_runs w where w.run_id = $4 and w.run_attempt = $5
 				and w.check_suite_id = $1 and lower(w.repo) = $2 and w.head_sha = $3
 				and w.status = 'completed' and w.updated_at = $6 and not w.stub and not w.gone)
@@ -153,11 +171,12 @@ where (select serving from ci_lane_serving)
 			and lower(r.repo) = $2 and r.head_sha = $3 and coalesce(r.app_id, 0) in (0, $7::text::bigint) and not r.stub)
 	end`
 
-func (t suiteRepairTrigger) pending(ctx context.Context, q store.Queryer) (suiteRepairTarget, error) {
+func (t suiteRepairTrigger) pending(ctx context.Context, q store.Queryer, afterRead bool) (suiteRepairTarget, error) {
 	var target suiteRepairTarget
+	var completedWorkflow bool
 	err := q.QueryRow(ctx, pendingSuiteRepair,
-		t.object.ID, t.object.Repo, t.object.HeadSHA, t.runID, t.workflowAttempt, t.updated, contracts.GithubActionsAppID, t.appID).
-		Scan(&target.attempt, &target.started, &target.appID)
+		t.object.ID, t.object.Repo, t.object.HeadSHA, t.runID, t.workflowAttempt, t.updated, contracts.GithubActionsAppID, t.appID, afterRead).
+		Scan(&target.attempt, &target.started, &target.appID, &completedWorkflow, &target.completionBound)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return suiteRepairTarget{}, nil
 	}
@@ -165,9 +184,13 @@ func (t suiteRepairTrigger) pending(ctx context.Context, q store.Queryer) (suite
 		return suiteRepairTarget{}, err
 	}
 	t.object.Attempt = target.attempt
+	target.need = t.need()
+	if completedWorkflow {
+		target.need = workflowCompletionNeed
+	}
 	var published bool
 	if err := q.QueryRow(ctx, `select exists (select 1 from applied_deliveries where delivery_id = $1 and effect = $2)`,
-		t.readKey(t.need()), suiteReadPublished).Scan(&published); err != nil || published {
+		t.readKey(target.need), suiteReadPublished).Scan(&published); err != nil || published {
 		return suiteRepairTarget{}, err
 	}
 	return target, nil
@@ -220,11 +243,12 @@ func (s *RepairStep) shareSuiteRead(ctx context.Context, trigger suiteRepairTrig
 }
 
 func (s *RepairStep) readOwedSuite(ctx context.Context, trigger suiteRepairTrigger) error {
-	target, err := trigger.pending(ctx, s.Pool)
+	target, err := trigger.pending(ctx, s.Pool, false)
 	if err != nil || target.attempt != trigger.object.Attempt {
 		return err
 	}
 	trigger.appID = target.appID
+	need := target.need
 	read, _, err := s.Publisher.ReadInEpoch(githubreads.WithBudget(ctx, s.readsPerPass()), trigger.object, RepairCaller, trigger.epoch, nil)
 	if err != nil {
 		return err
@@ -238,23 +262,27 @@ func (s *RepairStep) readOwedSuite(ctx context.Context, trigger suiteRepairTrigg
 		answer.Status == http.StatusForbidden, answer.Status == http.StatusRequestTimeout:
 		return fmt.Errorf("GitHub returned HTTP %d during %s", answer.Status, answer.Phase)
 	}
-	target, err = trigger.pending(ctx, s.Pool)
+	hasBody := answer.Status == http.StatusOK && !answer.TooLarge
+	target, err = trigger.pending(ctx, s.Pool, hasBody)
 	if err != nil || target.attempt != trigger.object.Attempt {
 		return err
 	}
 	var state suiteState
-	if answer.Status == http.StatusOK && !answer.TooLarge {
+	if hasBody {
 		state, err = validateSuiteAnswer(trigger.object, target, answer)
 		if err != nil {
 			return err
 		}
+		if need == workflowCompletionNeed && isActionsApp(state.AppID) && state.Status != statusCompleted {
+			return fmt.Errorf("GitHub's suite is %s after workflow completion", state.Status)
+		}
 	}
-	bodyStored, err := s.Publisher.PublishObjectRead(ctx, read, lanerepair.Fields{Reason: contracts.RepairOverdue, Need: trigger.need()})
+	bodyStored, err := s.Publisher.PublishObjectRead(ctx, read, lanerepair.Fields{Reason: contracts.RepairOverdue, Need: need})
 	if err != nil {
 		return err
 	}
-	keys := []string{trigger.readKey(trigger.need())}
-	if bodyStored && (trigger.workflowAttempt > 0 || state.Status == statusCompleted || !isActionsApp(state.AppID)) {
+	keys := []string{trigger.readKey(need)}
+	if bodyStored && (state.Status == statusCompleted || !isActionsApp(state.AppID)) {
 		keys = []string{trigger.readKey(missingCheckSuiteNeed), trigger.readKey(workflowCompletionNeed)}
 	}
 	_, err = s.Pool.Exec(ctx, `insert into applied_deliveries (delivery_id, effect)
@@ -263,9 +291,10 @@ func (s *RepairStep) readOwedSuite(ctx context.Context, trigger suiteRepairTrigg
 }
 
 func validateSuiteAnswer(want lanerepair.Object, target suiteRepairTarget, answer lanerepair.Answer) (suiteState, error) {
-	in, err := incomingSuiteOf(Message{Repair: &contracts.CIRepair{
-		Kind: answer.Kind, Repo: want.Repo, ObjectID: want.ID, Status: answer.Status, Body: answer.Body,
-	}})
+	if answer.Kind != contracts.GithubCheckSuite {
+		return suiteState{}, fmt.Errorf("GitHub's answer is %s, want a check suite", answer.Kind)
+	}
+	in, err := (incomingSuite{}).withReadBody(answer.Body, want.ID)
 	if err != nil {
 		return suiteState{}, err
 	}
@@ -274,8 +303,18 @@ func validateSuiteAnswer(want lanerepair.Object, target suiteRepairTarget, answe
 		return suiteState{}, fmt.Errorf("GitHub returned suite %d at %q under App %d with status %q, want suite %d at %q under App %d (0 means unknown)",
 			in.id, in.sha, state.AppID, state.Status, want.ID, want.HeadSHA, target.appID)
 	}
-	if isActionsApp(state.AppID) && state.Status == statusCompleted && target.started != nil && state.UpdatedAt.Before(*target.started) {
-		return suiteState{}, errors.New("GitHub's completed suite predates this attempt")
+	if isActionsApp(state.AppID) && state.Status == statusCompleted {
+		if target.started != nil && state.UpdatedAt.Before(*target.started) {
+			return suiteState{}, errors.New("GitHub's completed suite predates this attempt")
+		}
+		if target.attempt > 1 {
+			if target.completionBound == nil {
+				return suiteState{}, errors.New("no current workflow completion can establish this rerun's suite")
+			}
+			if state.UpdatedAt.Before(*target.completionBound) {
+				return suiteState{}, errors.New("GitHub's completed suite predates this attempt's completion evidence")
+			}
+		}
 	}
 	return state, nil
 }

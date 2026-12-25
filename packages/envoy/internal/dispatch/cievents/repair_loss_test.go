@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -225,6 +226,315 @@ func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 	var answered int
 	if err := pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where answered_through >= raw_seq`).Scan(&answered); err != nil || answered != 2 {
 		t.Fatalf("settled %d receipt debts (err=%v), want both lost copies of the one read object", answered, err)
+	}
+}
+
+type suiteProducerRig struct {
+	t                      *testing.T
+	pool                   *store.Pool
+	client                 *bus.Client
+	js                     natsgo.JetStreamContext
+	app                    *readerRig
+	registry               *Registry
+	copyEpoch, repairEpoch int64
+	path                   string
+	body                   atomic.Value
+}
+
+func newSuiteProducerRig(t *testing.T, suiteID int64) *suiteProducerRig {
+	t.Helper()
+	pool, ctx := testPool(t)
+	if _, err := pool.Exec(ctx, `update ci_lane_controls set serving = true, backfill_completed_at = clock_timestamp() where generation = 1`); err != nil {
+		t.Fatal(err)
+	}
+	_, url := testnats.Start(t)
+	client := bustest.Client(t, url, bustest.Answered(t, bus.WithEnvironment(testnats.SeedOnly("")))...)
+	js, err := client.Connection().JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
+		t.Fatal(err)
+	}
+	cfg := bus.StreamConfig()
+	cfg.Replicas, cfg.MaxBytes = 1, 1<<20
+	if _, err := js.AddStream(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	copyStream, err := client.CIStreamInfo(ctx, cievidence.CopiesStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repairStream, err := client.NotificationStreamInfo(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig := &suiteProducerRig{
+		t: t, pool: pool, client: client, js: js, copyEpoch: copyStream.Epoch, repairEpoch: repairStream.Epoch,
+		path: fmt.Sprintf("/repos/%s/check-suites/%d", testRepo, suiteID),
+	}
+	rig.app = newReaderRig(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.RequestURI() {
+		case "GET /repos/" + testRepo + "/installation":
+			fmt.Fprint(w, `{"id":1,"app_slug":"cievents","permissions":{"checks":"read","metadata":"read"}}`)
+		case "POST /app/installations/1/access_tokens":
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprintf(w, `{"token":"ghs_cievents","expires_at":%q,"permissions":{"checks":"read","metadata":"read"}}`,
+				time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+		case "GET " + rig.path:
+			fmt.Fprint(w, rig.body.Load().(string))
+		default:
+			t.Errorf("unexpected suite repair request: %s %s", r.Method, r.URL.RequestURI())
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	step := NewRepairStep(pool, &lanerepair.Publisher{
+		Bus: client, GitHub: rig.app.client, Readers: Readers(), RawStream: cievidence.CopiesStream,
+	}, nil)
+	rig.registry = NewRegistry(CheckRunHandler(), WorkflowRunHandler()).With(step.SuiteRepairHandlers()...)
+	return rig
+}
+
+func (r *suiteProducerRig) answer(suite testSuite) {
+	r.t.Helper()
+	r.body.Store(string(mustJSON(r.t, suite.object(r.t))))
+}
+
+func (r *suiteProducerRig) publishCopy(msg Message) {
+	r.t.Helper()
+	envelope := msg.Envelope
+	envelope.Topic = contracts.GitHubCICopyReferenceStreamSubject(envelope.Topic)
+	if envelope.Topic == "" || envelope.Source != "github" {
+		r.t.Fatalf("build a GitHub copy from subject %q and source %q", msg.Subject, envelope.Source)
+	}
+	ack, err := r.js.Publish(envelope.Topic, mustJSON(r.t, envelope), natsgo.ExpectStream(cievidence.CopiesStream))
+	if err != nil || ack.Stream != cievidence.CopiesStream || ack.Sequence == 0 {
+		r.t.Fatalf("publish copy on %s: ack=%v err=%v, want a sequence on %s", envelope.Topic, ack, err, cievidence.CopiesStream)
+	}
+}
+
+type suiteProducerCopy struct {
+	message bus.CIMessage
+	outcome Outcome
+	work    func() bool
+}
+
+func (r *suiteProducerRig) fetchCopy() suiteProducerCopy {
+	t := r.t
+	t.Helper()
+	ctx := testnats.Context(t)
+	messages, err := r.client.FetchCIFrom(ctx, cievidence.CopiesStream, bus.DispatchCIDurable, 1, 5*time.Second)
+	if err != nil || len(messages) != 1 {
+		t.Fatalf("fetch one copy from %s/%s: messages=%d err=%v", cievidence.CopiesStream, bus.DispatchCIDurable, len(messages), err)
+	}
+	copy := suiteProducerCopy{message: messages[0]}
+	msg := copy.message
+	raw := Raw{
+		Stream: cievidence.CopiesStream, Subject: msg.Subject, Data: msg.Data,
+		StreamEpoch: r.copyEpoch, StreamSeq: msg.StreamSeq, PublishedAt: msg.Published,
+		CanHold: func() bool { return true },
+		Hold: func(id, effect string, work func(HeldMessage)) {
+			copy.work = func() bool {
+				var handedBack bool
+				work(HeldMessage{
+					Ack: func() error {
+						if _, err := r.pool.Exec(t.Context(), `delete from ci_event_held where delivery_id = $1 and effect = $2`, id, effect); err != nil {
+							t.Fatal(err)
+						}
+						if err := msg.Ack(); err != nil {
+							t.Fatal(err)
+						}
+						return nil
+					},
+					HandBack: func() error {
+						handedBack = true
+						if err := msg.Nak(); err != nil {
+							t.Fatal(err)
+						}
+						return nil
+					},
+				})
+				return handedBack
+			}
+		},
+	}
+	result := applyCommitted(t, r.pool, r.registry, raw)[0]
+	if result.Refused != "" || result.Parked != "" || result.Err != nil {
+		t.Fatalf("apply the copy: %+v", result)
+	}
+	copy.outcome = result.Outcome
+	if result.Outcome == Acknowledge {
+		if err := msg.Ack(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return copy
+}
+
+func (c suiteProducerCopy) run(t *testing.T) bool {
+	t.Helper()
+	if c.outcome != Hold || c.work == nil {
+		t.Fatalf("copy %d did not hold for a suite read: outcome %d", c.message.StreamSeq, c.outcome)
+	}
+	return c.work()
+}
+
+func (r *suiteProducerRig) requireReads(n int) {
+	r.t.Helper()
+	var reads int
+	for _, request := range r.app.requests() {
+		if request.method == http.MethodGet && request.path == r.path && request.query == "" {
+			reads++
+		}
+	}
+	if reads != n {
+		r.t.Fatalf("GET %s ran %d times, want %d", r.path, reads, n)
+	}
+}
+
+func (r *suiteProducerRig) completedAnswers() (raws []Raw, reads []contracts.CIRepair) {
+	t := r.t
+	t.Helper()
+	info, err := r.js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for seq := info.State.FirstSeq; info.State.Msgs != 0 && seq <= info.State.LastSeq; seq++ {
+		msg, err := r.js.GetMsg(bus.Stream, seq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var envelope contracts.Envelope
+		if err := json.Unmarshal(msg.Data, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		answer, err := contracts.DecodeCIRepair([]byte(envelope.Payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body struct {
+			Status string `json:"status"`
+		}
+		if len(answer.Body) != 0 {
+			if err := json.Unmarshal(answer.Body, &body); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if body.Status == statusCompleted {
+			raws = append(raws, Raw{Stream: bus.Stream, Subject: msg.Subject, Data: msg.Data,
+				StreamEpoch: r.repairEpoch, StreamSeq: seq, PublishedAt: msg.Time})
+			reads = append(reads, answer)
+		}
+	}
+	return raws, reads
+}
+
+func (r *suiteProducerRig) requireCurrentAnswer(suite testSuite, attempt int) {
+	t := r.t
+	t.Helper()
+	raws, answers := r.completedAnswers()
+	if len(answers) != 1 || answers[0].ObjectID != suite.id || answers[0].HeadSHA != suite.sha || answers[0].Attempt != attempt {
+		t.Fatalf("stored completed answers = %+v, want suite %d on %s at attempt %d", answers, suite.id, suite.sha, attempt)
+	}
+	if result := applyCommitted(t, r.pool, NewRegistry(CheckSuiteHandler()), raws...)[0]; result.Refused != "" || result.Parked != "" || result.Err != nil {
+		t.Fatalf("apply the completed suite answer: %+v", result)
+	}
+	got := mustSuite(t, readHead(t, r.pool, testRepo, suite.sha), suite.id)
+	if !got.Current || got.Short || got.CompletedAttempt != attempt {
+		t.Fatalf("stored suite = %+v, want a current complete suite of attempt %d", got, attempt)
+	}
+}
+
+func TestACompletedWorkflowCopyRetriesWhileItsSuiteIsInProgress(t *testing.T) {
+	t.Parallel()
+	for _, workflowFirst := range []bool{false, true} {
+		name := "check-before-workflow"
+		if workflowFirst {
+			name = "workflow-before-check"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const suiteID, workflowID, jobID = 9010, 9011, 9012
+			rig := newSuiteProducerRig(t, suiteID)
+			attempt := newTestAttempt(workflowID, 1, suiteID, readerSHA, stamp(10))
+			check := runDelivery(t, jobID, suiteID, readerSHA, "build", stamp(15), stamp(40), 100)
+			complete := newTestSuite(suiteID, readerSHA, 1, stamp(72))
+			pending := complete
+			pending.status, pending.conclusion, pending.updated = "in_progress", nil, stamp(50)
+			rig.answer(pending)
+			if !workflowFirst {
+				applyEach(t, rig.pool, check)
+			}
+			rig.publishCopy(attempt.delivery(t, 101))
+			held := rig.fetchCopy()
+			var other suiteProducerCopy
+			if workflowFirst {
+				rig.publishCopy(check)
+				if held.outcome == Hold {
+					other = rig.fetchCopy()
+				} else {
+					held = rig.fetchCopy()
+				}
+			}
+			handedBack := held.run(t)
+			rig.requireReads(1)
+			if _, answers := rig.completedAnswers(); len(answers) != 0 {
+				t.Fatalf("an in-progress suite GET published a completion: %+v", answers)
+			}
+			if !handedBack {
+				t.Fatalf("copy %d acknowledged the in-progress reply instead of leaving the proven completion due", held.message.StreamSeq)
+			}
+			rig.answer(complete)
+			retry := rig.fetchCopy()
+			if retry.message.StreamSeq != held.message.StreamSeq {
+				t.Fatalf("redelivery is copy %d, want original held copy %d", retry.message.StreamSeq, held.message.StreamSeq)
+			}
+			if retry.run(t) {
+				t.Fatal("the retry handed back the current completed suite")
+			}
+			rig.requireCurrentAnswer(complete, 1)
+			if other.outcome == Hold && other.run(t) {
+				t.Fatal("the remaining copy still owes a read after the suite is current")
+			}
+			rig.requireReads(2)
+		})
+	}
+}
+
+func TestATargetedSuiteReadCannotLabelAnOlderCompletionAsAttemptTwo(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		updated int
+		current bool
+	}{
+		{"stale-completion-after-rerun-start", 230, false},
+		{"completion-after-rerun-work-finished", 285, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const suiteID, workflowID = 9030, 9031
+			rig := newSuiteProducerRig(t, suiteID)
+			var seq sequence
+			first := newTestAttempt(workflowID, 1, suiteID, readerSHA, stamp(10))
+			applyEach(t, rig.pool, first.delivery(t, seq.take()))
+			placedRuns(t, rig.pool, &seq, suiteID, workflowID, 9032, 2, 2, readerSHA, stamp(215), stamp(270))
+			second := newTestAttempt(workflowID, 2, suiteID, readerSHA, stamp(200))
+			second.updated = stamp(280)
+			suite := newTestSuite(suiteID, readerSHA, 2, stamp(row.updated))
+			rig.answer(suite)
+			rig.publishCopy(second.delivery(t, 110))
+			handedBack := rig.fetchCopy().run(t)
+			rig.requireReads(1)
+			if row.current {
+				if handedBack {
+					t.Fatal("the current attempt-two answer was handed back")
+				}
+				rig.requireCurrentAnswer(suite, 2)
+			} else if _, answers := rig.completedAnswers(); len(answers) != 0 {
+				t.Fatalf("a suite completion at %s was published as attempt two before its jobs and workflow finished: %+v", suite.updated, answers)
+			}
+		})
 	}
 }
 
