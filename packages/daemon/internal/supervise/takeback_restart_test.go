@@ -98,7 +98,7 @@ func TestAWrittenTakeBackSurvivesARestart(t *testing.T) {
 	memory := h.claim()
 	memory.Step = stored.Step
 	if memory.Pending != nil && stored.Pending != nil {
-		memory.Pending.ShimRecord = stored.Pending.ShimRecord
+		memory.Pending.ShimRecord, memory.Pending.IssuedSends = stored.Pending.ShimRecord, stored.Pending.IssuedSends
 	}
 	if !reflect.DeepEqual(StoredClaim(stored), StoredClaim(memory)) || !reflect.DeepEqual(stored.Pending, memory.Pending) {
 		t.Fatalf("stored claim or delivery differs from memory after writes recover: state = %s, delivery = %+v", stored.State, stored.Pending)

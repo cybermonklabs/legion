@@ -12,17 +12,18 @@ import (
 const (
 	staleHoldLine = "supervise: the process speaks another plugin contract, so this daemon refuses its every legion call; the task waits for the process the refresh lane's relaunch starts"
 	floorHoldLine = "supervise: a plugin floor holds the pending task back from this session's older plugin; it goes with the relaunch that brings a plugin at the floor"
+	floorWarnLine = "supervise: the pending task needs a newer plugin than this session registered, and no relaunch of this daemon can bring one, so the task stays owed and is not sent"
 )
 
-func wantHoldLines(t *testing.T, h *harness, line string, attrs func(delivery string) map[string]string, deliveries ...string) {
+func wantHoldLines(t *testing.T, h *harness, line string, level slog.Level, attrs func(delivery string) map[string]string, deliveries ...string) {
 	t.Helper()
 	records := h.records.of(line)
 	if len(records) != len(deliveries) {
 		t.Fatalf("%q was written %d times, want once for each of the held deliveries %v", line, len(records), deliveries)
 	}
 	for i, r := range records {
-		if r.level != slog.LevelInfo {
-			t.Fatalf("%q is %s, want INFO", line, r.level)
+		if r.level != level {
+			t.Fatalf("%q is %s, want %s", line, r.level, level)
 		}
 		for key, value := range attrs(deliveries[i]) {
 			if got, ok := r.attr(key); !ok || got.String() != value {
@@ -45,7 +46,7 @@ func TestATaskHeldForAStalePluginIsLoggedOnce(t *testing.T) {
 	wantHeld := func(deliveries ...string) {
 		t.Helper()
 		h.wantPrompts(sent)
-		wantHoldLines(t, h, staleHoldLine, func(delivery string) map[string]string {
+		wantHoldLines(t, h, staleHoldLine, slog.LevelInfo, func(delivery string) map[string]string {
 			return map[string]string{
 				"claim":            string(h.token),
 				"delivery":         delivery,
@@ -83,16 +84,18 @@ func TestATaskHeldForAStalePluginIsLoggedOnce(t *testing.T) {
 	wantHeld(first, second)
 }
 
-func TestATaskHeldBelowItsPluginFloorForARelaunchIsLoggedOnce(t *testing.T) {
+func TestATaskHeldBelowItsPluginFloorIsLoggedOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name         string
 		round        string
 		relaunchable bool
+		line         string
+		level        slog.Level
 	}{
-		{name: "no update round is open", relaunchable: true},
-		{name: "an update round is open on the claim", round: testRound, relaunchable: true},
-		{name: "an update round is open where this daemon installs no plugin at the floor", round: testRound},
+		{name: "no update round is open", relaunchable: true, line: floorHoldLine, level: slog.LevelInfo},
+		{name: "an update round is open on the claim", round: testRound, relaunchable: true, line: floorHoldLine, level: slog.LevelInfo},
+		{name: "an update round is open where this daemon installs no plugin at the floor", round: testRound, line: floorWarnLine, level: slog.LevelWarn},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -101,18 +104,23 @@ func TestATaskHeldBelowItsPluginFloorForARelaunchIsLoggedOnce(t *testing.T) {
 			if tc.round != "" {
 				h.openUpdate(tc.round, testReasons)
 			}
+			why := h.m.floorHoldReason(floorContract)
 			wantHeld := func(deliveries ...string) {
 				t.Helper()
 				h.wantRound(tc.round)
 				h.wantPrompts(0)
 				h.wantCalls("Resume", 0)
-				wantHoldLines(t, h, floorHoldLine, func(delivery string) map[string]string {
-					return map[string]string{
+				wantHoldLines(t, h, tc.line, tc.level, func(delivery string) map[string]string {
+					attrs := map[string]string{
 						"claim":          string(h.token),
 						"delivery":       delivery,
 						"pluginContract": strconv.Itoa(olderContract),
 						"required":       strconv.Itoa(floorContract),
 					}
+					if tc.line == floorWarnLine {
+						attrs["why"] = why
+					}
+					return attrs
 				}, deliveries...)
 			}
 

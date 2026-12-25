@@ -128,8 +128,9 @@ type Delivery struct {
 }
 
 // IssuedSend is a send of its delivery this daemon issued, kept with the delivery so that a daemon
-// started after it counts the send's first answer and no repeat of it. A delivery keeps at most
-// maxIssuedSends of them, and the slice is replaced, never changed in place.
+// started after it counts the send's first answer and no repeat of it. The machine sets a
+// delivery's IssuedSends, at most maxIssuedSends of them, each time it writes the delivery, and
+// reads them back when it is built from the row.
 type IssuedSend struct {
 	Request    string
 	Generation uint64

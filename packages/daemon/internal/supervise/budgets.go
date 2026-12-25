@@ -457,53 +457,59 @@ func (m *Machine) countAnswer(a taskAnswer) bool {
 const maxIssuedSends = 32
 
 type issuedSend struct {
-	delivery   string
-	request    string
-	generation uint64
-	answered   bool
+	delivery string
+	IssuedSend
+}
+
+func (s issuedSend) same(other issuedSend) bool {
+	return s.delivery == other.delivery && s.Request == other.Request && s.Generation == other.Generation
 }
 
 func (m *Machine) issueSend(delivery, request string, generation uint64) {
-	m.addIssued(issuedSend{delivery: delivery, request: request, generation: generation})
-	m.recordIssued()
+	m.issued = capIssued(append(m.issued, issuedSend{delivery: delivery, IssuedSend: IssuedSend{Request: request, Generation: generation}}))
 }
 
-func (m *Machine) addIssued(s issuedSend) {
-	if len(m.issued) == maxIssuedSends {
-		m.issued = slices.Delete(m.issued, 0, 1)
+func capIssued(sends []issuedSend) []issuedSend {
+	if extra := len(sends) - maxIssuedSends; extra > 0 {
+		return slices.Delete(sends, 0, extra)
 	}
-	m.issued = append(m.issued, s)
+	return sends
 }
 
-func (m *Machine) recordIssued() {
-	p := m.claim.Pending
-	if p == nil {
-		return
-	}
+func (m *Machine) issuedOf(delivery string) []IssuedSend {
 	var sends []IssuedSend
 	for _, s := range m.issued {
-		if s.delivery == p.ID {
-			sends = append(sends, IssuedSend{Request: s.request, Generation: s.generation, Answered: s.answered})
+		if s.delivery == delivery {
+			sends = append(sends, s.IssuedSend)
 		}
 	}
-	p.IssuedSends = sends
+	return sends
 }
 
 func (m *Machine) restoreIssued(row *Delivery) {
 	if row == nil {
 		return
 	}
+	merged := make([]issuedSend, 0, len(m.issued)+len(row.IssuedSends))
+	for _, s := range m.issued {
+		if s.delivery != row.ID {
+			merged = append(merged, s)
+		}
+	}
 	for _, s := range row.IssuedSends {
-		i := slices.IndexFunc(m.issued, func(held issuedSend) bool {
-			return held.delivery == row.ID && held.request == s.Request && held.generation == s.Generation
-		})
-		if i < 0 {
-			m.addIssued(issuedSend{delivery: row.ID, request: s.Request, generation: s.Generation, answered: s.Answered})
+		merged = append(merged, issuedSend{delivery: row.ID, IssuedSend: s})
+	}
+	for _, s := range m.issued {
+		if s.delivery != row.ID {
 			continue
 		}
-		m.issued[i].answered = m.issued[i].answered || s.Answered
+		if i := slices.IndexFunc(merged, s.same); i >= 0 {
+			merged[i].Answered = merged[i].Answered || s.Answered
+			continue
+		}
+		merged = append(merged, s)
 	}
-	m.recordIssued()
+	m.issued = capIssued(merged)
 }
 
 func (m *Machine) issuedAt(delivery, request string) int {
@@ -511,13 +517,13 @@ func (m *Machine) issuedAt(delivery, request string) int {
 		return -1
 	}
 	return slices.IndexFunc(m.issued, func(s issuedSend) bool {
-		return s.delivery == delivery && s.request == request && s.generation == m.claim.Generation
+		return s.delivery == delivery && s.Request == request && s.Generation == m.claim.Generation
 	})
 }
 
 func (m *Machine) issuedUnanswered(delivery, request string) bool {
 	i := m.issuedAt(delivery, request)
-	return i >= 0 && !m.issued[i].answered
+	return i >= 0 && !m.issued[i].Answered
 }
 
 func (m *Machine) answerOf(delivery, request string) (a taskAnswer, repeat bool) {
@@ -526,13 +532,12 @@ func (m *Machine) answerOf(delivery, request string) (a taskAnswer, repeat bool)
 	switch {
 	case i < 0:
 		return a, false
-	case m.issued[i].answered:
+	case m.issued[i].Answered:
 		m.log.Info("supervise: the answer repeats one this daemon read already for the same send; it changes nothing",
 			"delivery", delivery, "send", request)
 		return a, true
 	}
-	m.issued[i].answered = true
-	m.recordIssued()
+	m.issued[i].Answered = true
 	a.issued = true
 	return a, false
 }
@@ -570,7 +575,7 @@ func (m *Machine) tellAnsweredFailures(ctx context.Context) {
 	}
 	told := false
 	err := m.writeClaim(ctx, func(ctx context.Context) error {
-		_, err := m.deps.Store.TellAnsweredFailures(ctx, m.claim.Token, *p, func(ctx context.Context) error {
+		_, err := m.deps.Store.TellAnsweredFailures(ctx, m.claim.Token, m.forStore(*p), func(ctx context.Context) error {
 			var err error
 			told, err = m.deps.PromptAnswersReached(ctx, m.current(), reason)
 			return err

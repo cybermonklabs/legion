@@ -650,42 +650,65 @@ func TestAnAcknowledgementOfASendAnsweredAcrossARebuildArmsNoTurnWait(t *testing
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t)
-			h.reach(StateReady)
-			gated := newGatedConn()
-			h.conns.Register(testToken, gated)
-			if err := h.m.Handle(h.ctx, RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 7}); err != nil {
-				t.Fatal(err)
-			}
-			id := waitFor(t, "the send", gated.entered)
-			send := gated.lastSend().ID
-			if tc.before {
-				if err := tc.answer(h, id, send); err != nil {
-					t.Fatalf("the answer: %v", err)
-				}
-			}
-			h.store.fail("PutClaim", checkRefusal())
-			if err := h.m.Handle(h.ctx, RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Uncertain, At: h.clock.Now()}}); err == nil {
-				t.Fatal("the uncertain observation's claim write was not refused")
-			}
-			h.store.fail("PutClaim", nil)
-			if lines := h.records.of(RereadLine); len(lines) != 1 {
-				t.Fatalf("the claim was read again %d times after the refused write, want once", len(lines))
-			}
-			h.clock.Advance(testProbe)
+			for _, history := range []struct {
+				name    string
+				earlier int
+			}{
+				{name: "no earlier send of the task"},
+				{name: "a full history of earlier sends of the task", earlier: maxIssuedSends},
+			} {
+				t.Run(history.name, func(t *testing.T) {
+					h := newHarness(t)
+					h.reach(StateReady)
+					var start Event = RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 7}
+					if history.earlier > 0 {
+						h.conn.FailPrompt(promptRefusal(agentRefusal))
+						h.must(start)
+						for range history.earlier - 1 {
+							h.observe(runtime.Alive)
+						}
+						h.wantPrompts(history.earlier)
+						if stored, _ := h.store.delivery(testToken); len(stored.IssuedSends) != history.earlier {
+							t.Fatalf("the store holds %d issued sends of the task, want the %d earlier ones", len(stored.IssuedSends), history.earlier)
+						}
+						start = RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Alive, At: h.clock.Now()}}
+					}
+					gated := newGatedConn()
+					h.conns.Register(testToken, gated)
+					if err := h.m.Handle(h.ctx, start); err != nil {
+						t.Fatal(err)
+					}
+					id := waitFor(t, "the send", gated.entered)
+					send := gated.lastSend().ID
+					if tc.before {
+						if err := tc.answer(h, id, send); err != nil {
+							t.Fatalf("the answer: %v", err)
+						}
+					}
+					h.store.fail("PutClaim", checkRefusal())
+					if err := h.m.Handle(h.ctx, RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Uncertain, At: h.clock.Now()}}); err == nil {
+						t.Fatal("the uncertain observation's claim write was not refused")
+					}
+					h.store.fail("PutClaim", nil)
+					if lines := h.records.of(RereadLine); len(lines) != 1 {
+						t.Fatalf("the claim was read again %d times after the refused write, want once", len(lines))
+					}
+					h.clock.Advance(testProbe)
 
-			if !tc.before {
-				if err := tc.answer(h, id, send); err != nil {
-					t.Fatalf("the answer: %v", err)
-				}
-			}
-			gated.release <- struct{}{}
-			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-			h.advance(2 * testRPC)
+					if !tc.before {
+						if err := tc.answer(h, id, send); err != nil {
+							t.Fatalf("the answer: %v", err)
+						}
+					}
+					gated.release <- struct{}{}
+					testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
+					h.advance(2 * testRPC)
 
-			h.wantBudgets(Budgets{})
-			if p := h.pending(); p.AnsweredFailures != 1 {
-				t.Fatalf("the task counts %d answered failures, want the one answer of its send", p.AnsweredFailures)
+					h.wantBudgets(Budgets{})
+					if p := h.pending(); p.AnsweredFailures != history.earlier+1 {
+						t.Fatalf("the task counts %d answered failures, want the %d earlier ones and the one answer of the send in flight", p.AnsweredFailures, history.earlier)
+					}
+				})
 			}
 		})
 	}

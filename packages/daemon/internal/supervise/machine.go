@@ -3542,8 +3542,13 @@ func (m *Machine) writeCarried(ctx context.Context) error {
 	return m.writeFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx))
 }
 
+func (m *Machine) forStore(d Delivery) Delivery {
+	d.ShimRecord, d.IssuedSends = m.shimRecord(d), m.issuedOf(d.ID)
+	return d
+}
+
 func (m *Machine) putDelivery(ctx context.Context, d Delivery) error {
-	d.ShimRecord = m.shimRecord(d)
+	d = m.forStore(d)
 	return m.writeClaim(ctx, m.withOwedEvents(func(ctx context.Context) error { return m.deps.Store.PutDelivery(ctx, m.claim.Token, d) }))
 }
 
@@ -3560,7 +3565,7 @@ func (m *Machine) markDeliveryRan(ctx context.Context) error {
 }
 
 func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) error {
-	d.ShimRecord = m.shimRecord(d)
+	d = m.forStore(d)
 	if err := m.writeClaim(ctx, m.withOwedEvents(func(ctx context.Context) error { return m.deps.Store.PutClaimAndDelivery(ctx, c, d) })); err != nil {
 		return err
 	}
