@@ -49,7 +49,7 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 		}
 		found = runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token,
 			Incarnation: incarnation{pid: pid, ticks: ticks}.String(),
-			Tmux: &runtime.TmuxLocator{Window: fields[1], Pane: fields[0]}}
+			Tmux:        &runtime.TmuxLocator{Window: fields[1], Pane: fields[0]}}
 	}
 	return found, found.Claim != "", nil
 }

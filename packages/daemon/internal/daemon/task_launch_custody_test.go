@@ -127,30 +127,30 @@ func TestTaskLaunchDoesNotSpawnUntilDispatchConfirms(t *testing.T) {
 		t.Fatalf("the refused confirmation started %d processes", len(launches))
 	}
 	saved, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, "build", custodyTestAttempt)
-	if err != nil || !found || saved.BindingID == "" || saved.Placement != nil || saved.ProcessGeneration != 0 {
+	if err != nil || !found || saved.BindingID == "" || client.confirmations != 0 || saved.ProcessGeneration != 0 {
 		t.Fatalf("custody after refused confirmation = %+v, %t, %v, want the original reservation without a process or confirmation", saved, found, err)
 	}
 	client.acceptedRevision = 7
 	slot.ReadinessRevision = 7
 	confirmed, err := client.ConfirmTaskLaunch(ctx, saved.Issue, saved.Attempt, saved.Launch,
-		report.Binding{TeamRun: saved.TeamRun, BindingID: saved.BindingID, ReadinessRevision: slot.ReadinessRevision})
+		report.Binding{TeamRun: saved.TeamRun, BindingID: saved.BindingID, ReadinessRevision: slot.ReadinessRevision,
+			Repository: "acme/widgets", Revision: "afc27ea4919b09d87d4eded8c9fd40ff2636f666"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.RecordTaskConfirmation(ctx, saved, *confirmed.Placement, ""); err != nil {
-		t.Fatal(err)
-	}
+	snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: saved.Launch, Placement: confirmed.Placement}}
 	restarted := newIssueRig(t)
 	restarted.sup.store, restarted.sup.deps.Store = st, st
+	restarted.sup.deps.Specs = custodyPlacementSpecs{}
 	w.outbox.supervisor = restarted.sup
 	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 		t.Fatal(err)
 	}
-	if launches := restarted.rt.CallsOf("Spawn"); len(launches) != 1 {
-		t.Fatalf("the accepted confirmation started %d processes, want one", len(launches))
+	if launches := restarted.rt.CallsOf("Spawn"); len(launches) != 1 || launches[0].Spec.ReviewHead != "afc27ea4919b09d87d4eded8c9fd40ff2636f666" {
+		t.Fatalf("after the daemon restarted, launches = %+v, want one using Dispatch's exact recorded revision", launches)
 	}
 	admitted, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, "build", custodyTestAttempt)
-	if err != nil || !found || admitted.BindingID != saved.BindingID || admitted.ProcessGeneration == 0 || admitted.Placement == nil {
+	if err != nil || !found || admitted.BindingID != saved.BindingID || admitted.ProcessGeneration == 0 {
 		t.Fatalf("custody after confirmed launch = %+v, %t, %v, want the same binding with a real process", admitted, found, err)
 	}
 }
@@ -170,7 +170,7 @@ func TestTaskReleaseClosesBeforeStopAndOpensAfterDurableEnd(t *testing.T) {
 	}
 	client := &taskReleaseTestClient{
 		taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6},
-		store: st, runtime: r.rt,
+		store:                      st, runtime: r.rt,
 	}
 	w := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
@@ -236,6 +236,7 @@ type taskConfirmationTestClient struct {
 	dispatch.TaskWorkflowClient
 	team             string
 	acceptedRevision int64
+	confirmations    int
 }
 
 func (c *taskConfirmationTestClient) ConfirmTaskLaunch(_ context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
@@ -243,5 +244,7 @@ func (c *taskConfirmationTestClient) ConfirmTaskLaunch(_ context.Context, issue,
 		binding.BindingID == "" || binding.ReadinessRevision != c.acceptedRevision {
 		return report.Confirmation{}, &dispatch.Error{Status: http.StatusConflict}
 	}
-	return report.Confirmation{Placement: &report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue}}, nil
+	c.confirmations++
+	return report.Confirmation{Placement: &report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue,
+		Repository: binding.Repository, PullRequest: binding.PullRequest, Revision: binding.Revision}}, nil
 }

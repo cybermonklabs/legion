@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, issue string, generation uint64, given plan.Plan) {
@@ -32,7 +31,7 @@ func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, issue 
 		return
 	}
 	generation = max(generation, 1)
-	id := workflow.PlanID(issue, generation)
+	id := plan.PlanID(issue, generation)
 	group := "owner"
 	if held := current.Plan; held != nil && held.Generation == int64(generation) {
 		id = held.ID
@@ -68,7 +67,7 @@ func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, issue 
 	for _, task := range selected.Tasks {
 		needs := task.Needs
 		registered.Tasks = append(registered.Tasks, RegisteredTask{
-			ID: task.ID, Role: task.Role, Agent: task.Agent, Model: task.Model, Needs: &needs,
+			ID: task.ID, Role: task.Role, Agent: task.Agent, Model: task.Model, Steps: []string{}, Needs: &needs,
 		})
 		if !had[task.BlockID] {
 			added = append(added, task.ID)

@@ -72,11 +72,6 @@ func (s *server) waitForRequester(ctx context.Context, fact intake.Fact) {
 	}
 }
 
-func (s *server) readOnce(ctx context.Context, fact intake.Fact) context.Context {
-	s.waitForRequester(ctx, fact)
-	return intake.ReadFirst(ctx, s.pool, fact, s.handlers...)
-}
-
 func (s *server) applyThrough(ctx context.Context, source, eventID string, fact intake.Fact, ahead ...intake.Handler) (intake.Result, error) {
 	return applyCompletionFact(ctx, s.pool, s.handlers, source, eventID, fact, ahead...)
 }

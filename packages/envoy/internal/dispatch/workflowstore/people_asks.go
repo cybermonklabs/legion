@@ -31,7 +31,7 @@ type WorkflowAsk struct {
 	Approval        *model.AskApproval    `json:"approval"`
 }
 
-const workflowAskRevisions = `('ask.opened', 'ask.edited', 'ask.handed_back', 'ask.asked_of')`
+const workflowAskRevisions = `('ask.opened', 'ask.edited', 'ask.handed_back')`
 
 func workflowAskLink(issue, id string) string {
 	return "dispatch://" + issue + "/ask/" + id

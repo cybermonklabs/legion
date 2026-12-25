@@ -64,6 +64,162 @@ func registerPlan(h *harness, grant, issue, artifactID string, version int) *htt
 	}, nil)
 }
 
+type taskRegistrationDispatch struct {
+	*statusRecorder
+	snapshot dispatch.WorkflowSnapshot
+	writes   int
+}
+
+func (d *taskRegistrationDispatch) WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+	return d.snapshot, nil
+}
+
+func (d *taskRegistrationDispatch) PutTaskPlan(_ context.Context, issue, id string, write dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, error) {
+	if issue != d.snapshot.Issue {
+		return dispatch.WorkflowPlan{}, fmt.Errorf("unexpected issue %s", issue)
+	}
+	if write.PlanDocument == nil {
+		return dispatch.WorkflowPlan{}, errors.New("registration omitted the plan document")
+	}
+	d.writes++
+	selected := dispatch.WorkflowPlan{
+		ID: id, Generation: int64(write.Generation), Source: write.Source, Group: write.Group,
+		ArtifactID: &write.PlanDocument.ArtifactID, Version: &write.PlanDocument.Version, Tasks: write.Tasks,
+	}
+	d.snapshot.Plan = &selected
+	return selected, nil
+}
+
+func taskRegistrationHarness(t *testing.T) (*harness, *factRecorder, *taskRegistrationDispatch) {
+	t.Helper()
+	const issue = "LEGION-208"
+	client := &taskRegistrationDispatch{snapshot: dispatch.WorkflowSnapshot{Issue: issue}}
+	h, facts, statuses := newArchitectHarnessGating(t, nil, nil, nil, func(options *Options) {
+		options.Dispatch = client
+		options.Deployment = plan.Deployment{Roles: plan.BuiltinRoles()}
+	})
+	client.statusRecorder = statuses
+	seedIssueAt(t, h, issue, phase.Admitted)
+	statuses.documents = map[string]string{planDoc: issue}
+	statuses.approvals = map[string]dispatch.Approval{planDoc: {State: "none", LatestVersion: 2, Slug: "plan-md"}}
+	statuses.plans = map[string]dispatch.DocumentVersion{}
+	return h, facts, client
+}
+
+func TestRegisterPlanReadsEachNeedAsTheTaskItNames(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	h, facts, client := taskRegistrationHarness(t)
+	grant := newLiveClaim(t, h, issue, claim.RoleArchitect).grant(t)
+	build := dispatch.DocumentBlock{ID: "build", BlockID: "LEGION-208/plan-md#build@1", Type: plan.TaskBlockType,
+		Attributes: map[string]string{"role": "implementer"}, Text: "Build the widget."}
+	check := dispatch.DocumentBlock{ID: "check", BlockID: "LEGION-208/plan-md#check@1", Type: plan.TaskBlockType,
+		Attributes: map[string]string{
+			"role": "tester", "needs": "dispatch://LEGION-208/artifact/plan-md#b-build", "attests": "build",
+		}, Text: "Test the widget."}
+	client.givePlan(planDoc, 1, build, check)
+	bad := check
+	bad.Attributes = map[string]string{"role": "tester", "needs": "missing"}
+	client.givePlan(planDoc, 2, build, bad)
+
+	assertPlanRefused(t, registerPlan(h, grant, issue, planDoc, 2),
+		PlanReason{Task: "check", Reason: "a task names a prerequisite or parent outside its selected plan"})
+	if client.writes != 0 || client.snapshot.Plan != nil {
+		t.Fatalf("a prerequisite outside the plan selected %+v", client.snapshot.Plan)
+	}
+	answer := registerPlan(h, grant, issue, planDoc, 1)
+	if answer.Code != http.StatusOK {
+		t.Fatalf("register task form = %d %s", answer.Code, answer.Body)
+	}
+	selected := client.snapshot.Plan
+	wantTasks := []dispatch.WorkflowTask{
+		{ID: "build", BlockID: "LEGION-208/plan-md#build@1", Role: "implementer", Type: "implementation", Needs: []string{}},
+		{ID: "check", BlockID: "LEGION-208/plan-md#check@1", Role: "tester", Type: "testing", Needs: []string{"build"}, Attests: []string{"build"}},
+	}
+	if client.writes != 1 || selected == nil || selected.Generation != 1 || selected.Source != "owner" ||
+		selected.ArtifactID == nil || *selected.ArtifactID != planDoc || selected.Version == nil || *selected.Version != 1 ||
+		!reflect.DeepEqual(selected.Tasks, wantTasks) {
+		t.Fatalf("Dispatch selected %+v, want version 1 with tasks %+v", selected, wantTasks)
+	}
+	body := answer.Body.String()
+	var got PlanRegisterResponse
+	decodeInto(t, answer, &got)
+	if got.Plan.Version != 1 || got.Plan.Added == nil || !slices.Equal(*got.Plan.Added, []string{"build", "check"}) ||
+		len(got.Plan.Tasks) != 2 {
+		t.Fatalf("registration response = %+v, want the two selected tasks", got.Plan)
+	}
+	for i, task := range got.Plan.Tasks {
+		if task.ID != wantTasks[i].ID || task.Role != wantTasks[i].Role || task.Steps == nil || len(task.Steps) != 0 ||
+			task.Needs == nil || !slices.Equal(*task.Needs, wantTasks[i].Needs) {
+			t.Errorf("registered task %d = %+v, want %s with role %s, steps: [] and needs %v. Response %s",
+				i, task, wantTasks[i].ID, wantTasks[i].Role, wantTasks[i].Needs, body)
+		}
+	}
+	assertNoPositionalRegistration(t, h, facts, issue)
+}
+
+func TestRegisterPlanReadsTheImportedVersionWithoutSelectingPositionalWork(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	h, facts, client := taskRegistrationHarness(t)
+	grant := newLiveClaim(t, h, issue, claim.RoleArchitect).grant(t)
+	client.givePlan(planDoc, 1, taskBlock("change", "implementer reviewer"))
+	edited := taskBlock("change", "implementer reviewer")
+	edited.Text = "Reword the instructions."
+	client.givePlan(planDoc, 2, edited)
+	client.documents[childDoc] = issue
+	client.approvals[childDoc] = dispatch.Approval{State: "none", LatestVersion: 1, Slug: "another-plan"}
+	client.givePlan(childDoc, 1, taskBlock("change", "implementer reviewer"))
+	refusal := PlanReason{Reason: "Give each runnable task one role and name its prerequisites in needs."}
+
+	assertPlanRefused(t, registerPlan(h, grant, issue, planDoc, 1), refusal)
+	if client.writes != 0 || client.snapshot.Plan != nil {
+		t.Fatalf("fresh positional submission selected %+v", client.snapshot.Plan)
+	}
+
+	artifact, version := planDoc, 1
+	imported := dispatch.WorkflowPlan{
+		ID: "14e63de8-c579-4aba-8240-b741bafb856a", Generation: 1, Source: "owner", Group: "owner",
+		ArtifactID: &artifact, Version: &version,
+		Tasks: []dispatch.WorkflowTask{
+			{ID: "change", Role: "implementer", Type: "implementation"},
+			{ID: "change-reviewer", Role: "reviewer", Type: "review", Needs: []string{"change"}},
+		},
+	}
+	client.snapshot.Plan = &imported
+	answer := registerPlan(h, grant, issue, planDoc, 1)
+	if answer.Code != http.StatusOK {
+		t.Fatalf("read imported version = %d %s", answer.Code, answer.Body)
+	}
+	body := answer.Body.String()
+	var got PlanRegisterResponse
+	decodeInto(t, answer, &got)
+	if got.Plan.Version != 1 || got.Plan.Added == nil || len(*got.Plan.Added) != 0 ||
+		len(got.Plan.Tasks) != 1 || got.Plan.Tasks[0].ID != "change" || !slices.Equal(got.Plan.Tasks[0].Steps, []string{"implementer", "reviewer"}) {
+		t.Fatalf("imported version response = %s, want the legacy task with both roles and no new tasks", body)
+	}
+	assertPlanRefused(t, registerPlan(h, grant, issue, planDoc, 2), refusal)
+	assertPlanRefused(t, registerPlan(h, grant, issue, childDoc, 1), refusal)
+	if client.writes != 0 || client.snapshot.Plan != &imported || *client.snapshot.Plan.Version != 1 || len(client.snapshot.Plan.Tasks) != 2 {
+		t.Fatalf("positional calls changed the imported selection: writes %d, plan %+v", client.writes, client.snapshot.Plan)
+	}
+	assertNoPositionalRegistration(t, h, facts, issue)
+}
+
+func assertNoPositionalRegistration(t *testing.T, h *harness, facts *factRecorder, issue string) {
+	t.Helper()
+	if got := facts.recorded(); len(got) != 0 {
+		t.Errorf("registration produced legacy daemon facts %v", got)
+	}
+	legacy, err := store.ReadOnly(t.Context(), h.store.Pool(), "read the daemon's positional plan",
+		func(ctx context.Context, tx pgx.Tx) (*record.StoredPlan, error) {
+			return record.NewStore().Plan(ctx, tx, issue, 1)
+		})
+	if err != nil || legacy != nil {
+		t.Fatalf("positional daemon plan = %+v (%v), want no row", legacy, err)
+	}
+}
+
 func assertPlanRefused(t *testing.T, recorder *httptest.ResponseRecorder, reasons ...PlanReason) {
 	t.Helper()
 	if recorder.Code != http.StatusConflict {
@@ -705,32 +861,6 @@ func needing(block dispatch.DocumentBlock, needs string) dispatch.DocumentBlock 
 	return block
 }
 
-func TestRegisterPlanReadsEachNeedAsTheTaskItNames(t *testing.T) {
-	t.Parallel()
-	h, facts, statuses := planHarness(t)
-	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	statuses.approvals[planDoc] = dispatch.Approval{State: "none", LatestVersion: 2, Slug: "plan-md"}
-	statuses.givePlan(planDoc, 1, taskBlock("a", "implementer reviewer"),
-		needing(taskBlock("b", "implementer reviewer"), "dispatch://LEGION-208/artifact/plan-md#b-a"))
-	statuses.givePlan(planDoc, 2, taskBlock("a", "implementer reviewer"), needing(taskBlock("b", "implementer reviewer"), "x"))
-
-	const answered = `{"plan":{"version":1,"added":[],"tasks":[{"id":"a","steps":["implementer","reviewer"],"needs":[]},` +
-		`{"id":"b","steps":["implementer","reviewer"],"needs":["a"]}]}}`
-	if taken := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1); taken.Code != http.StatusOK || strings.TrimSpace(taken.Body.String()) != answered {
-		t.Fatalf("register version 1 = %d %s, want 200 with %s: b needs a, and b alone ends the plan", taken.Code, taken.Body, answered)
-	}
-	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 2),
-		PlanReason{Task: "b", Reason: "task b needs x, which names no task of this plan."})
-	got := facts.recorded()
-	if len(got) != 1 {
-		t.Fatalf("facts = %#v, want the one fact of version 1", got)
-	}
-	given, ok := got[0].(intake.PlanGiven)
-	if !ok || len(given.Plan.Tasks) != 2 || !slices.Equal(given.Plan.Tasks[1].Needs, []string{"a"}) {
-		t.Fatalf("the fact of version 1 = %#v, want b needing [a], the id of the task its reference names", got[0])
-	}
-}
-
 func childRef(id string) string { return "dispatch://LEGION-209/artifact/plan-md#b-" + id }
 
 func (w planWorld) givesWithSlug() {
@@ -1286,36 +1416,19 @@ func TestRegisterPlanRefusesAJoinUntilJoinsAreEnabled(t *testing.T) {
 	}
 	for _, joined := range []string{"tester+reviewer", "reviewer+tester"} {
 		t.Run(joined, func(t *testing.T) {
-			w := newPlanWorld(t, true)
-			w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", "implementer "+joined+" acceptance:owner"))
-			answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1)
-			if answer.Code != http.StatusConflict {
-				t.Fatalf("status = %d, want 409; body %s", answer.Code, answer.Body)
+			const issue = "LEGION-208"
+			h, facts, client := taskRegistrationHarness(t)
+			grant := newLiveClaim(t, h, issue, claim.RoleArchitect).grant(t)
+			client.givePlan(planDoc, 1, taskBlock("a", "implementer "+joined+" acceptance:owner"))
+			client.givePlan(planDoc, 2, taskBlock("a", "implementer "+strings.ReplaceAll(joined, "+", " ")+" acceptance:owner"))
+			for _, version := range []int{1, 2} {
+				assertPlanRefused(t, registerPlan(h, grant, issue, planDoc, version),
+					PlanReason{Reason: "Give each runnable task one role and name its prerequisites in needs."})
+				if client.writes != 0 || client.snapshot.Plan != nil {
+					t.Fatalf("positional version %d wrote a selected plan: %+v", version, client.snapshot.Plan)
+				}
 			}
-			var refusal PlanRefusal
-			decodeInto(t, answer, &refusal)
-			want := PlanReason{Task: "a", Reason: "task a runs the steps " + joined + " together, at steps 2 to 3. This release of Legion does not carry it out yet."}
-			if refusal.Code != "PLAN_REFUSED" || len(refusal.Reasons) != 1 ||
-				refusal.Reasons[0].Task != want.Task || refusal.Reasons[0].Reason != want.Reason {
-				t.Fatalf("joined plan refusal = %+v, want PLAN_REFUSED with the one reason %+v, naming the task and the join", refusal, want)
-			}
-			if versions, tasks := w.versionsOf(t, 1), w.tasksOf(t, 1); len(versions) != 0 || len(tasks) != 0 {
-				t.Fatalf("refused joined plan persisted versions %+v and tasks %v, want neither", versions, tasks)
-			}
-
-			serial := "implementer " + strings.ReplaceAll(joined, "+", " ") + " acceptance:owner"
-			w.h.handoffs.givePlan(childDoc, 2, taskBlock("a", serial))
-			answer = registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 2)
-			if answer.Code != http.StatusOK {
-				t.Fatalf("otherwise identical serial plan = %d %s, want 200", answer.Code, answer.Body)
-			}
-			wantVersions := []versionRow{ownersVersion(2, w.root)}
-			if got := w.versionsOf(t, 1); !reflect.DeepEqual(got, wantVersions) {
-				t.Fatalf("accepted serial plan versions = %+v, want %+v persisted", got, wantVersions)
-			}
-			if got := w.tasksOf(t, 1); !slices.Equal(got, []string{"a"}) {
-				t.Fatalf("accepted serial plan tasks = %v, want task a persisted", got)
-			}
+			assertNoPositionalRegistration(t, h, facts, issue)
 		})
 	}
 }

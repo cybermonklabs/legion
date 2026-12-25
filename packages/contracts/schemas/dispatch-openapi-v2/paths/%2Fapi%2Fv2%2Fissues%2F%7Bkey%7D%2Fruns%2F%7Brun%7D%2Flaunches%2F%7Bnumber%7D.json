@@ -254,7 +254,7 @@
     "x-write-scope": "project"
   },
   "delete": {
-    "description": "Retire the exact launch as the issue's own proven daemon. If the launch already has an accepted or applied report, answer {receipt} without retiring it. With cancel=true, retire it even if a report stands; the receipt stays unchanged and readable. When retired, answer {}. A retired launch cannot accept a new report.",
+    "description": "Retire the exact launch as the issue's own proven daemon. If the launch already has an accepted or applied report, answer {receipt} without retiring it. With cancel=true, retire it even if a report stands; the receipt stays unchanged and readable. With result=checkout_mismatch, require X-Dispatch-Task-Binding for the exact launch and return the recorded result. A retired launch cannot accept a new current report.",
     "operationId": "deleteApiV2IssuesByKeyRunsByRunLaunchesByNumber",
     "parameters": [
       {
@@ -286,6 +286,16 @@
         "in": "query",
         "schema": {
           "type": "boolean"
+        }
+      },
+      {
+        "name": "result",
+        "in": "query",
+        "schema": {
+          "enum": [
+            "checkout_mismatch"
+          ],
+          "type": "string"
         }
       },
       {
@@ -366,6 +376,7 @@
       "READ_ONLY_TOKEN": 403,
       "REQUEST_TOO_LARGE": 413,
       "RESULTS_ONLY_TOKEN": 403,
+      "RUN_REPORT_CONFLICT": 409,
       "RUN_REPORT_FORBIDDEN": 403,
       "RUN_REPORT_INPUT": 400,
       "RUN_REPORT_NOT_FOUND": 404,

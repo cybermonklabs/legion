@@ -32,11 +32,13 @@ import { phaseOpParameters } from "@legion/pi-shared/legion-phase-ops";
 import type { PiApi, RegisteredTool, SessionContext } from "@legion/pi-shared/pi-types";
 import { withImageManifest } from "@legion/pi-shared/test/image-manifest";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import pkg from "../package.json";
 import { createLegionTool, type LegionToolSession } from "./tools";
 
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir);
+const reportState = temporaryDirectories("pi-legion-task-report");
 
 function context(sessionId = "ses_208"): SessionContext {
   return {
@@ -262,6 +264,7 @@ test("Oh My Pi sends a bound implementer's report from the specified task copy",
   const env = {
     LEGION_ISSUE: "LEGION-208",
     LEGION_WORKSPACE: "/state/workspaces/acme/widgets/legion-208",
+    DISPATCH_STATE_DIR: reportState(),
   };
   const report = JSON.stringify({ head: "a".repeat(40) });
   const receipt = {

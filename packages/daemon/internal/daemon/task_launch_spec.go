@@ -49,7 +49,11 @@ func taskPlace(p report.Placement, task string, definition dispatch.WorkflowTask
 
 func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task taskLaunchSpec, repo ghrepo.Repository, branch string) (claimRole, error) {
 	var read planRoleReader
-	if !claim.IsBuiltin(c.Role) && s.repositoryRoles != nil && !repo.IsZero() {
+	if d := task.Definition; d.RolePrompt != nil && d.Role == string(c.Role) && !stepplan.IsLegionName(d.Role) {
+		read = func(context.Context, string, claim.Role) (record.PlanRole, bool, error) {
+			return record.PlanRole{Role: d.Role, Type: stepplan.Type(d.Type), Model: d.Model, Prompt: *d.RolePrompt}, true, nil
+		}
+	} else if !claim.IsBuiltin(c.Role) && s.repositoryRoles != nil && !repo.IsZero() {
 		roles, err := s.repositoryRoles(ctx, repo, branch)
 		if err != nil {
 			return claimRole{}, err

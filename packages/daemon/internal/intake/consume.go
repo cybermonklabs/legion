@@ -120,13 +120,13 @@ func (r *RetryLater) Error() string { return r.Err.Error() }
 func (r *RetryLater) Unwrap() error { return r.Err }
 
 type Consumers struct {
-	spec     ConsumerSpec
-	pool     store.TxPool
-	js       jetstream.JetStream
-	stream   jetstream.Stream
-	dispatch jetstream.Consumer
+	spec            ConsumerSpec
+	pool            store.TxPool
+	js              jetstream.JetStream
+	stream          jetstream.Stream
+	dispatch        jetstream.Consumer
 	dispatchStarted jetstream.ConsumeContext
-	github   jetstream.Consumer
+	github          jetstream.Consumer
 
 	wake jetstream.Consumer
 
@@ -990,7 +990,7 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	if run.appliedCopy(work, metadata, position, decoded) {
 		stop()
 		logDuplicate(log, decoded, consumerOf(metadata), deliveredCount(metadata))
-		return run.acknowledgeTaskWake(ctx, message, metadata, decoded, mayHaveFailed)
+		return run.acknowledgeTaskSource(ctx, message, metadata, decoded, mayHaveFailed)
 	}
 	started := time.Now()
 	outcome := handleMessage(run.streamMessage(work, message, metadata), log, position, spec, run.pool, decoded, handlers)
@@ -1017,13 +1017,13 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 		return run.failed(ctx, message, metadata, decoded, outcome)
 	case outcomeApplied:
 		run.remember(metadata, decoded)
-		return run.acknowledgeTaskWake(ctx, message, metadata, decoded, mayHaveFailed)
+		return run.acknowledgeTaskSource(ctx, message, metadata, decoded, mayHaveFailed)
 	case outcomeNotStored:
 		return acknowledged(ctx, message, metadata, run, mayHaveFailed, true)
 	case outcomeDuplicate:
 		run.remember(metadata, decoded)
 		logDuplicate(log, decoded, consumerOf(metadata), deliveredCount(metadata))
-		return run.acknowledgeTaskWake(ctx, message, metadata, decoded, mayHaveFailed)
+		return run.acknowledgeTaskSource(ctx, message, metadata, decoded, mayHaveFailed)
 	default:
 		return acknowledged(ctx, message, metadata, run, mayHaveFailed, false)
 	}

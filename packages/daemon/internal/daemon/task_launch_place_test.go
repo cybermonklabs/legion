@@ -90,7 +90,7 @@ func TestATaskInItsOwnCopyIsToldItsBranch(t *testing.T) {
 	} {
 		t.Run(tc.workspace, func(t *testing.T) {
 			placed := placedLaunch(tc.workspace, nil)
-			text := taskLaunchText(dispatch.WorkflowSnapshot{}, dispatch.WorkflowAttempt{Definition: placed.Definition}, launch, placed.Placement)
+			text := renderTaskLaunchBrief(dispatch.WorkflowSnapshot{}, dispatch.WorkflowAttempt{Definition: placed.Definition}, launch, placed.Placement)
 			var lines []string
 			for _, line := range strings.Split(text, "\n") {
 				if strings.HasPrefix(line, "Working copy:") {
