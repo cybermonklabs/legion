@@ -175,6 +175,8 @@ module task_graph {
 
   def fresh(st: State): Set[Report] =
     st.reports.filter(r => inPlan(st, r.task) and r.round == rnd(st, r.task)).exclude(st.applied)
+  /// Rule 13: the daemon reads one issue at a time; the fresh reports of issue i.
+  def freshOf(st: State, i: str): Set[Report] = fresh(st).filter(r => issueOf(r.task) == i)
 
   /// The failures of check c's current round the daemon has not handled yet.
   def failsOf(st: State, c: str): Set[Report] = seen(st, c).filter(r => not(r.pass))
@@ -182,7 +184,8 @@ module task_graph {
   def canMove(st: State, mv: Move): bool = {
     val t = mv.task
     if (mv.kind == "boot") not(st.up) and t == "A"
-    else if (mv.kind == "read") st.up and t == "A" and fresh(st) != Set()
+    // Rule 13: one read per issue; A names issue I and Y names issue X.
+    else if (mv.kind == "read") st.up and (t == "A" or t == "Y") and freshOf(st, issueOf(t)) != Set()
     else if (mv.kind == "settle")
       st.up and not(on("R3")) and CHECKS.contains(t) and inPlan(st, t) and
       not(st.settled.contains(cur(st, t))) and failsOf(st, t) != Set()
@@ -307,7 +310,7 @@ module task_graph {
   def applyMove(st: State, mv: Move): State = {
     val t = mv.task
     if (mv.kind == "boot") { ...st, up: true }
-    else if (mv.kind == "read") { ...st, applied: st.applied.union(fresh(st)) }
+    else if (mv.kind == "read") { ...st, applied: st.applied.union(freshOf(st, issueOf(t))) }
     else if (mv.kind == "settle") settle(st, t)
     else if (mv.kind == "open") openSet(st, t)
     else if (mv.kind == "close") closeSet(st, t)
@@ -339,7 +342,7 @@ module task_graph {
   // ---- P3: a pure bounded run with no more faults ----
 
   pure val MOVE_LIST: List[Move] =
-    [{ kind: "architect", task: "A" }, { kind: "boot", task: "A" }, { kind: "read", task: "A" },
+    [{ kind: "architect", task: "A" }, { kind: "boot", task: "A" }, { kind: "read", task: "A" }, { kind: "read", task: "Y" },
      { kind: "settle", task: "T" }, { kind: "settle", task: "U" }, { kind: "settle", task: "R" },
      { kind: "open", task: "T" }, { kind: "open", task: "U" }, { kind: "open", task: "R" },
      { kind: "close", task: "T" }, { kind: "close", task: "U" }, { kind: "close", task: "R" },
