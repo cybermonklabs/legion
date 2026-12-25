@@ -2077,7 +2077,7 @@ func TestOwedStartCarriesItsOriginalObligation(t *testing.T) {
 		{"legacy without identity", `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17}`, true},
 		{"different episode", `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17,"obligationGeneration":2,"obligation":{"kind":"step","subject":"LEGION-208/a/1/implementer/2","episode":18}}`, false},
 		{"empty identity", `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17,"obligationGeneration":2,"obligation":{"kind":"step","episode":17}}`, false},
-		{"non-start", `{"op":"suspend","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17,"obligationGeneration":2,"obligation":{"kind":"step","subject":"LEGION-208/a/1/implementer/2","episode":17}}`, false},
+		{"non-start", `{"op":"step_stop","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17,"obligationGeneration":2,"obligation":{"kind":"step","subject":"LEGION-208/a/1/implementer/2","episode":17}}`, false},
 		{"identity without original generation", `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17,"obligation":{"kind":"step","subject":"LEGION-208/a/1/implementer/2","episode":17}}`, false},
 		{"generation without identity", `{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"owedEffect":17,"obligationGeneration":2}`, false},
 	} {
