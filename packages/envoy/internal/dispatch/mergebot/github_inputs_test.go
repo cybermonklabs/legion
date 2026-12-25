@@ -639,6 +639,33 @@ func TestLandingMergesWhenOnlyDispatchsOwnRunsReachTheRecordAtSend(t *testing.T)
 	}
 }
 
+// The gate reads more of the record than the runs of the issue's checks: a gap of a suite only
+// Dispatch's own runs name can make a mapped check unread, and the open state of a pull request
+// at the head in another repository chooses which record it reads. A change of either stops the
+// write.
+func TestLandingWaitsWhenWhatTheGateReadsChangesAtSend(t *testing.T) {
+	const app = 4242
+	for _, tc := range []struct {
+		name   string
+		change func(t *testing.T, r *stagingRig, record *cieventstest.Writer, head string)
+	}{
+		{name: "own_suite_gap", change: func(t *testing.T, r *stagingRig, record *cieventstest.Writer, head string) {
+			record.Suite(cieventstest.Suite{Repo: stagingRepo, SHA: head, ID: 31, AppID: app, Count: 5})
+		}},
+		{name: "other_repository_closed", change: func(t *testing.T, r *stagingRig, _ *cieventstest.Writer, head string) {
+			if tag, err := r.p.Exec(t.Context(), `update pull_request_heads set state='closed' where repo=$1 and number=5`, mirrorRepo); err != nil || tag.RowsAffected() != 1 {
+				t.Errorf("close the issue's pull request in %s: %d rows, %v", mirrorRepo, tag.RowsAffected(), err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, g, record, head := issueCILanding(t)
+			record.Runs(cieventstest.Run{Repo: stagingRepo, SHA: head, Name: checknames.MergeBotCheck, ID: 301, SuiteID: 31, AppID: app, Conclusion: "success"})
+			assertLandingWaitsAtPublisher(t, r, g, false, func() { tc.change(t, r, record, head) })
+		})
+	}
+}
+
 const (
 	issueCICheck = "issue-before-merge"
 	mirrorRepo   = "acme/mirror"
@@ -694,16 +721,17 @@ func (s *observationHook) LandingObservations(ctx context.Context, repo string, 
 }
 
 // The guard's reads are not one snapshot: a CI failure recorded while it reads GitHub's
-// observations must still stop the write that follows. Its first read is before the direct
-// gates, the second before the journal, the third at the success post and the fourth at the merge.
+// observations must still stop the write that follows. The guard reads the observations once
+// before the direct gates, and twice in each check, before and after the revisions: reads 2 and 3
+// before the journal, 4 and 5 at the success post, 6 and 7 at the merge.
 func TestLandingWaitsWhenTheIssuesCIResultFailsDuringTheGuardsObservationRead(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		at     int
 		posted bool
 	}{
-		{name: "at_success_post", at: 3},
-		{name: "at_merge", at: 4, posted: true},
+		{name: "at_success_post", at: 4},
+		{name: "at_merge", at: 6, posted: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, g, record, head := issueCILanding(t)
@@ -715,6 +743,51 @@ func TestLandingWaitsWhenTheIssuesCIResultFailsDuringTheGuardsObservationRead(t 
 			posted := slices.Contains(g.posts(), "post #1 "+head+" success")
 			if hook.reads < tc.at || len(g.merges()) != 0 || g.check(head) == "success" || posted != tc.posted {
 				t.Fatalf("a failure recorded during observation read %d did not stop the write: reads=%d calls=%v", tc.at, hook.reads, g.calls)
+			}
+		})
+	}
+}
+
+type ciReadHook struct {
+	landingStore
+	reads, at int
+	hook      func()
+}
+
+func (s *ciReadHook) CIRecordRevisions(ctx context.Context, repo string, heads []string) (map[string]string, error) {
+	s.reads++
+	if s.reads == s.at {
+		s.hook()
+	}
+	return s.landingStore.CIRecordRevisions(ctx, repo, heads)
+}
+
+// GitHub evidence replaced while the guard reads the CI record must stop the write too: the guard
+// reads the observations again after the revisions. Its CI reads are one before the direct gates,
+// then one before the journal, one at the success post and one at the merge.
+func TestLandingWaitsWhenGitHubEvidenceIsReplacedDuringTheGuardsCIRead(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		at     int
+		posted bool
+	}{
+		{name: "at_success_post", at: 3},
+		{name: "at_merge", at: 4, posted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, g, _, head := issueCILanding(t)
+			replaced := replaceRequiredRun(t, r.readiness.Snapshot.PullRequests[0].GitHubReadiness, "pr-title")
+			hook := &ciReadHook{landingStore: r.b.Stagings.(landingStore), at: tc.at, hook: func() {
+				if tag, err := r.p.Exec(t.Context(), `update pull_request_window_facts set github_readiness=$2
+					where repo=$1 and number=1`, stagingRepo, replaced); err != nil || tag.RowsAffected() != 1 {
+					t.Errorf("replace #1's GitHub evidence: %d rows, %v", tag.RowsAffected(), err)
+				}
+			}}
+			r.b.Stagings = hook
+			r.step(t)
+			posted := slices.Contains(g.posts(), "post #1 "+head+" success")
+			if hook.reads < tc.at || len(g.merges()) != 0 || g.check(head) == "success" || posted != tc.posted {
+				t.Fatalf("evidence replaced during CI read %d did not stop the write: reads=%d calls=%v", tc.at, hook.reads, g.calls)
 			}
 		})
 	}

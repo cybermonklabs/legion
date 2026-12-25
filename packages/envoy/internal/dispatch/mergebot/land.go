@@ -114,7 +114,7 @@ func (l *landing) captureLandingGuard(ctx context.Context, seen *evaluated, rest
 				return errLandingWaits
 			}
 		}
-		return ctx.Err()
+		return observed(ctx)
 	}, nil
 }
 

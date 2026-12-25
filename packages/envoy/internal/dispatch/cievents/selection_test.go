@@ -2,12 +2,14 @@ package cievents
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 // SelectionInput gives the selection each run the record holds, field by field, and for each
@@ -321,5 +323,117 @@ func TestEachGapReasonIsWorded(t *testing.T) {
 	}
 	if words := (Gap{Name: "ci/lint", Reason: GapRepairGaveUp}).words(); !strings.Contains(words, `"ci/lint"`) || strings.Contains(words, GapRepairGaveUp) {
 		t.Errorf("a repair that gave up on ci/lint reads %q: want it to name \"ci/lint\" in words of its own", words)
+	}
+}
+
+var selectionReads = map[reflect.Type][]string{
+	reflect.TypeFor[Head]():                {"Runs", "Suites", "Statuses", "Known", "StatusOnly", "Missing"},
+	reflect.TypeFor[cievidence.CheckRun](): {"ID", "AppID", "AppSlug", "Name", "Status", "Conclusion", "StartedAt", "CompletedAt", "URL", "CheckSuiteID"},
+	reflect.TypeFor[Suite]():               {"ID", "AppID", "Workflow"},
+	reflect.TypeFor[Workflow]():            {"Path", "Event", "RunID", "Attempts"},
+	reflect.TypeFor[Attempt]():             {"Number", "StartedAt"},
+	reflect.TypeFor[cievidence.Status]():   {"Context"},
+	reflect.TypeFor[Gap]():                 {"SuiteID", "Name", "Reason", "FromStatus"},
+}
+
+var selectionSkips = map[reflect.Type][]string{
+	reflect.TypeFor[Head]():                {"Placed", "Generation", "StreamEpoch"},
+	reflect.TypeFor[cievidence.CheckRun](): {"WorkflowEvent", "Output", "Unresolved", "Held", "Read", "Seq", "Epoch"},
+	reflect.TypeFor[Suite](): {"AppSlug", "Status", "Conclusion", "HeadBranch", "LatestRuns", "NewestAttempt", "CompletedAttempt",
+		"ListsPullRequest", "UpdatedAt", "Current", "Short"},
+	reflect.TypeFor[Workflow]():          {},
+	reflect.TypeFor[Attempt]():           {"Completed"},
+	reflect.TypeFor[cievidence.Status](): {"ID", "State", "CreatedAt", "TargetURL", "Description", "CreatorLogin", "CreatorID"},
+	reflect.TypeFor[Gap]():               {},
+}
+
+func TestSelectionFactsNameEveryFieldOfTheRecord(t *testing.T) {
+	t.Parallel()
+	for typ, reads := range selectionReads {
+		named := append(slices.Clone(reads), selectionSkips[typ]...)
+		for i := range typ.NumField() {
+			field := typ.Field(i)
+			if field.IsExported() && slices.Index(named, field.Name) < 0 {
+				t.Errorf("%s.%s is in neither selectionReads nor selectionSkips: decide whether SelectionInput reads it", typ, field.Name)
+			}
+		}
+		for _, name := range named {
+			if _, ok := typ.FieldByName(name); !ok {
+				t.Errorf("%s has no field %s", typ, name)
+			}
+		}
+	}
+}
+
+// SelectionRevision moves on each fact the selection reads, a commit status at a check's old name
+// and a gap of a suite only Dispatch's own runs name among them, and on no fact it does not read:
+// run output, placements, stream positions, suite times, a status's state, or a second post of the
+// merge bot's own check.
+func TestSelectionRevisionFollowsWhatTheSelectionReads(t *testing.T) {
+	t.Parallel()
+	const own = "merge-bot"
+	if !mergewindow.IsMergeOutputCheck(own) {
+		t.Fatalf("control: %s is not one of Dispatch's own checks", own)
+	}
+	at := time.Date(2026, 12, 25, 3, 0, 0, 0, time.UTC)
+	fixture := func() Head {
+		return Head{Known: true,
+			Runs: []cievidence.CheckRun{
+				{ID: 1, AppID: 15368, AppSlug: "github-actions", Name: "go-checks", Status: cievidence.RunCompleted,
+					Conclusion: cievidence.ConclusionSuccess, StartedAt: at, CompletedAt: at, CheckSuiteID: 10, Output: cievidence.Output{Title: "ok"}},
+				{ID: 2, AppID: 99, Name: own, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess, CheckSuiteID: 20},
+			},
+			Suites: []Suite{
+				{ID: 10, AppID: 15368, UpdatedAt: at, Workflow: &Workflow{Path: ".github/workflows/ci.yaml", Event: "pull_request", RunID: 11,
+					Attempts: []Attempt{{Number: 1, StartedAt: at, Completed: true}}}},
+				{ID: 20, AppID: 99},
+			},
+		}
+	}
+	revision := func(h Head) string {
+		t.Helper()
+		got, err := SelectionRevision(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	unread := func(h Head, name string) bool {
+		input, _ := SelectionInput(h, DispatchChecks{})
+		_, ok := input.Unread(name, 0)
+		return ok
+	}
+	base := revision(fixture())
+	for _, tc := range []struct {
+		name   string
+		change func(*Head)
+		moves  bool
+	}{
+		{"run output", func(h *Head) { h.Runs[0].Output.Title = "changed" }, false},
+		{"placements and stream position", func(h *Head) { h.Placed, h.Generation, h.StreamEpoch = map[int64]int{1: 1}, 9, 9 }, false},
+		{"suite time and attempt completion", func(h *Head) {
+			h.Suites[0].UpdatedAt = at.Add(time.Minute)
+			h.Suites[0].Workflow.Attempts[0].Completed = false
+		}, false},
+		{"a second post of the bot's own check", func(h *Head) {
+			h.Runs = append(h.Runs, cievidence.CheckRun{ID: 3, AppID: 99, Name: own, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess, CheckSuiteID: 20})
+		}, false},
+		{"a failed run", func(h *Head) { h.Runs[0].Conclusion = cievidence.ConclusionFailure }, true},
+		{"a commit status at the check's old name", func(h *Head) {
+			h.Statuses = []cievidence.Status{{Context: "go-checks-old", State: "success"}}
+		}, true},
+		{"a gap of the suite only the bot's own run names", func(h *Head) { h.Missing = []Gap{{SuiteID: 20, Reason: GapSuiteShort}} }, true},
+	} {
+		h := fixture()
+		tc.change(&h)
+		if moved := revision(h) != base; moved != tc.moves {
+			t.Errorf("%s: the revision moved %t; want %t", tc.name, moved, tc.moves)
+		}
+	}
+	status, gap := fixture(), fixture()
+	status.Statuses = []cievidence.Status{{Context: "go-checks-old", State: "success"}}
+	gap.Missing = []Gap{{SuiteID: 20, Reason: GapSuiteShort}}
+	if unread(fixture(), "go-checks-old") || !unread(status, "go-checks-old") || !unread(gap, "go-checks-old") {
+		t.Errorf("control: the status and the gap do not change the selection's answer for the old name")
 	}
 }

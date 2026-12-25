@@ -5,13 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 func (s *Store) LatestJudgement(ctx context.Context, repo string) (int64, error) {
@@ -57,28 +55,28 @@ func (s *Store) LandingObservations(ctx context.Context, repo string, numbers []
 
 // CIRecordRevisions is, by head, a digest of what the issue gate can read of Dispatch's CI record
 // at that head (mergebot.LandStore). The gate reads the record of each repository where a pull
-// request the issue holds is at the head, so the digest takes repo and every repository a stored
-// pull request head is at it. For each, it takes what the check selection reads
-// (cievents.SelectionInput): the runs and suites less the merge window's and the merge bot's own
-// runs, which prove no check and which the landing itself writes, and less run output; the gaps
-// that touch a check the selection can choose; whether the record holds the head; and the version
-// of the repository's CI checks map that names the checks of its runs.
+// request the issue holds is at the head, and whether that pull request is open there, so the
+// digest takes repo and every repository a stored pull request head is at it: for each, the
+// number and state of each such pull request, the version of the repository's CI checks map
+// that names the checks of its runs, and what the check selection reads of the record
+// (cievents.SelectionRevision, the facts cievents.SelectionInput reads).
 func (s *Store) CIRecordRevisions(ctx context.Context, repo string, heads []string) (map[string]string, error) {
 	type repositoryRecord struct {
-		Repo, Map          string
-		Known, StatusOnly  bool
-		Runs, Suites, Gaps any
+		Repo, Heads, Map, Selection string
 	}
 	revisions := make(map[string]string, len(heads))
 	for _, head := range heads {
-		rows, err := s.pool.Query(ctx, `select r.repo, coalesce((select coalesce(m.map_id::text,'retired') from ci_check_map_heads m where m.repo=r.repo),'')
+		rows, err := s.pool.Query(ctx, `select r.repo,
+			coalesce((select string_agg(h.number || ' ' || h.state, ';' order by h.number) from pull_request_heads h
+				where lower(h.repo)=r.repo and h.head_sha=$2),''),
+			coalesce((select coalesce(m.map_id::text,'retired') from ci_check_map_heads m where m.repo=r.repo),'')
 			from (select lower($1) as repo union select lower(h.repo) from pull_request_heads h where h.head_sha=$2) r order by r.repo`, repo, head)
 		if err != nil {
 			return nil, err
 		}
 		records, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (repositoryRecord, error) {
 			var r repositoryRecord
-			err := row.Scan(&r.Repo, &r.Map)
+			err := row.Scan(&r.Repo, &r.Heads, &r.Map)
 			return r, err
 		})
 		if err != nil {
@@ -89,21 +87,9 @@ func (s *Store) CIRecordRevisions(ctx context.Context, repo string, heads []stri
 			if err != nil {
 				return nil, err
 			}
-			read := record.Checks()
-			input, _ := cievents.SelectionInput(record, cievents.DispatchChecks{})
-			own, kept := map[int64]bool{}, map[int64]bool{}
-			for _, run := range record.Runs {
-				if mergewindow.IsMergeOutputCheck(run.Name) {
-					own[run.CheckSuiteID] = true
-				} else {
-					kept[run.CheckSuiteID] = true
-				}
+			if records[i].Selection, err = cievents.SelectionRevision(record); err != nil {
+				return nil, err
 			}
-			records[i].Known, records[i].StatusOnly = read.Known, read.StatusOnly
-			records[i].Runs, records[i].Suites = input.Runs, input.Suites
-			records[i].Gaps = slices.DeleteFunc(read.Missing, func(gap cievents.Gap) bool {
-				return mergewindow.IsMergeOutputCheck(gap.Name) || gap.SuiteID != 0 && own[gap.SuiteID] && !kept[gap.SuiteID]
-			})
 		}
 		encoded, err := json.Marshal(records)
 		if err != nil {
