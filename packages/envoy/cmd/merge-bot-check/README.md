@@ -614,6 +614,67 @@ only those attempts, applies the comparison again, and judges the remaining
 failures. If a recorded file cannot be read, the audit reports UNKNOWN instead
 of using a newer attempt.
 
+## Check a build-service run
+
+```sh
+go run ./cmd/merge-bot-check build-run --run <staging id>/<push n> \
+  --principal <Dispatch's Google identity> --objects gs://<bucket>/out/legion/ \
+  --query-file query.json --cache-first first-bep.json --cache-second second-bep.json \
+  --cache-target <planted test>
+go run ./cmd/merge-bot-check group-targets --build-run <staging id>/<push n> \
+  --objects gs://<bucket>/out/legion/ --query-file query.json
+```
+
+A run is one push of a build-service staging: the staging's UUIDv7 and the push number. The
+checks find the staging in `GET /api/v2/merge-bot/staging` on the day of its ID or the next, and
+read the push's `build` field: its Jobs, their manager UIDs and ends, and its result with each
+part's objects and their generations. They read each object at its generation with
+`gcloud storage cat <objects><job name>/<object>#<generation>`. `pod.log` is never read.
+
+`--query-file` is the output of `bazel query --output=streamed_jsonproto` over `//...` at the
+staging commit, run in a Job of its own. A test is a rule whose class ends in `_test`, and its
+`external` tag comes from the same file. Without the file, every arm that needs the list is UNKNOWN.
+
+`build-run` reads one group that the bot staged and landed:
+
+- Who made the Jobs: the create rows of each Job in the Cloud Audit Logs of `theorem-multikueue`
+  in project `theorem-agent-infra` (`gcloud logging read`, method
+  `io.k8s.batch.v1.jobs.create`, resource `batch/v1/namespaces/builds/jobs/<name>`, from the
+  staging's start). The row with the journal's manager UID must be `--principal`'s. Rows of
+  another UID only, or of another principal, fail. No row for a Job is UNKNOWN.
+- What they tested: each part's `bep.json` names the staging commit (build metadata
+  `COMMIT_SHA`) and the staging's base (`--repo_env=LEGION_BASE_SHA`). Each file in the part's
+  `part.json` `base_files` has the SHA-256 that `git cat-file blob <base>:<path>` gives in the
+  checkout (`BUILD_WORKSPACE_DIRECTORY` under `bazel run`). Fetch the base commit first.
+- Coverage: the parts' BEPs test each test of the list and build each other target. A
+  `--test_size_filters` option in a part's command fails.
+- The cache: `--cache-first` and `--cache-second` are the BEPs of two runs of a planted commit,
+  and `--cache-target` is its fresh test. The first run has a remote cache with
+  `--remote_upload_local_results=true` and executes the test. The second takes it from the
+  remote cache (`cachedRemotely`) and does not execute it. Without the three flags the arm is
+  UNKNOWN.
+- The run of `main`: the last confirmed row of the staging in the merge journal names the landed
+  commit. The staging's `main_runs` must hold a full run of that commit with an outcome of
+  `passed` or `failed`. `--principal` created its Jobs, its parts cover the list (the landed
+  commit's tree must be the staging's tree), and its outcome is the one its parts give.
+- The journal's end: an outcome of `passed` or `failed` needs every Job to end `complete` and the
+  parts' Bazel exits (the first field of `group.exit`) to give it: all 0 is `passed`, a 1 or 3 is
+  `failed`. An outcome of `none` is not judged.
+- No GitHub Actions run exists on the push's ref under `automation/merge-bot-build/`.
+
+`group-targets` reads the batches of target reports at the staging commit
+(`GET /api/v2/merge-bot/target-reports?repo=&commit=`) and takes the batch of the run. Each test
+of the list has a report for each member at the staging's head for it. A test that ran or came
+from the cache reports the BEP's result and cache flag, and the cases of its
+`testlogs/<package>/<name>/test.xml` objects (`classname.name` and PASSED, FAILED or SKIPPED). A
+test that an aborted or failed build kept from running reports no result and no case, and
+names the BEP's failure. A test with no BEP result or no `test.xml` reports no result. Each
+report's `external` field follows the target's tags. The selection report's `reached` set equals
+the list's tests. A batch of another run fails; no batch, or an unread BEP, is UNKNOWN.
+
+Dispatch's staging route does not yet serve `tester`, `build` or `main_runs`, and Dispatch has no
+target-report route yet. The checks name the fields they will read; their tests use local stand-ins.
+
 ## Record and replay
 
 Every command supports `--record path.json` and `--from-file path.json`:

@@ -1,0 +1,432 @@
+{
+  "repo": "cybermonklabs/legion",
+  "run": "01a2a77e-4500-7000-8000-000000000001/1",
+  "principal": "dispatch@theorem-agent-infra.iam.gserviceaccount.com",
+  "staging": {
+    "id": "01a2a77e-4500-7000-8000-000000000001",
+    "base_sha": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+    "sha": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+    "tree": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+    "started_at": "2026-12-24T10:00:00Z",
+    "ended_at": "2026-12-24T10:20:00Z",
+    "verdict": "passed",
+    "tester": "build",
+    "members": [
+      {
+        "number": 101,
+        "head": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+      },
+      {
+        "number": 102,
+        "head": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
+      }
+    ]
+  },
+  "push": {
+    "n": 1,
+    "ref": "automation/merge-bot-build/01a2a77e-4500-7000-8000-0000000000aa/1",
+    "build": {
+      "jobs": [
+        {
+          "name": "mbb-01a2a77e-1-k3x9q2-plan",
+          "role": "plan",
+          "part": 0,
+          "manager_uid": "uid-mbb-01a2a77e-1-k3x9q2-plan",
+          "worker_uid": "w-mbb-01a2a77e-1-k3x9q2-plan",
+          "end": "complete"
+        },
+        {
+          "name": "mbb-01a2a77e-1-k3x9q2-p1",
+          "role": "part",
+          "part": 1,
+          "manager_uid": "uid-mbb-01a2a77e-1-k3x9q2-p1",
+          "worker_uid": "w-mbb-01a2a77e-1-k3x9q2-p1",
+          "end": "complete"
+        },
+        {
+          "name": "mbb-01a2a77e-1-k3x9q2-p2",
+          "role": "part",
+          "part": 2,
+          "manager_uid": "uid-mbb-01a2a77e-1-k3x9q2-p2",
+          "worker_uid": "w-mbb-01a2a77e-1-k3x9q2-p2",
+          "end": "complete"
+        }
+      ],
+      "result": {
+        "outcome": "passed",
+        "parts": [
+          {
+            "job": "mbb-01a2a77e-1-k3x9q2-p1",
+            "objects": [
+              {
+                "name": "group.exit",
+                "generation": "1000"
+              },
+              {
+                "name": "part.json",
+                "generation": "1001"
+              },
+              {
+                "name": "bep.json",
+                "generation": "1002"
+              },
+              {
+                "name": "run-manifest.json",
+                "generation": "1003"
+              }
+            ]
+          },
+          {
+            "job": "mbb-01a2a77e-1-k3x9q2-p2",
+            "objects": [
+              {
+                "name": "group.exit",
+                "generation": "2000"
+              },
+              {
+                "name": "part.json",
+                "generation": "2001"
+              },
+              {
+                "name": "bep.json",
+                "generation": "2002"
+              },
+              {
+                "name": "run-manifest.json",
+                "generation": "2003"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "group": {
+    "audit": [
+      {
+        "job": "mbb-01a2a77e-1-k3x9q2-plan",
+        "principal": "dispatch@theorem-agent-infra.iam.gserviceaccount.com",
+        "uid": "uid-mbb-01a2a77e-1-k3x9q2-plan",
+        "code": 0,
+        "timestamp": "2026-12-24T10:00:05Z"
+      },
+      {
+        "job": "mbb-01a2a77e-1-k3x9q2-p1",
+        "principal": "dispatch@theorem-agent-infra.iam.gserviceaccount.com",
+        "uid": "uid-mbb-01a2a77e-1-k3x9q2-p1",
+        "code": 0,
+        "timestamp": "2026-12-24T10:00:05Z"
+      },
+      {
+        "job": "mbb-01a2a77e-1-k3x9q2-p2",
+        "principal": "dispatch@theorem-agent-infra.iam.gserviceaccount.com",
+        "uid": "uid-mbb-01a2a77e-1-k3x9q2-p2",
+        "code": 0,
+        "timestamp": "2026-12-24T10:00:05Z"
+      }
+    ],
+    "parts": [
+      {
+        "job": "mbb-01a2a77e-1-k3x9q2-p1",
+        "exit": 0,
+        "base_files": {
+          "go.mod": "af1d4f292cfb12cf38252aac8094c68d1900a82468abcedf7fa7c36b1b11a1d8",
+          "MODULE.bazel": "bd790a4048e2ed261c4a5c9e5dd25767888cf716e93026d83c643b8cc9457d04"
+        },
+        "bep": {
+          "complete": true,
+          "command": "test",
+          "commit": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+          "base": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+          "options": {
+            "remote_cache": "grpcs://cache.example",
+            "remote_upload_local_results": "true"
+          },
+          "built": ["//a:a_test", "//a:lib"],
+          "failed": {},
+          "tests": {
+            "//a:a_test": {
+              "status": "PASSED",
+              "ran": true,
+              "cached": false,
+              "remote": false
+            }
+          }
+        }
+      },
+      {
+        "job": "mbb-01a2a77e-1-k3x9q2-p2",
+        "exit": 0,
+        "base_files": {
+          "go.mod": "af1d4f292cfb12cf38252aac8094c68d1900a82468abcedf7fa7c36b1b11a1d8"
+        },
+        "bep": {
+          "complete": true,
+          "command": "test",
+          "commit": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+          "base": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+          "options": {
+            "remote_cache": "grpcs://cache.example",
+            "remote_upload_local_results": "true"
+          },
+          "built": ["//b:b_test", "//c:c_test"],
+          "failed": {},
+          "tests": {
+            "//b:b_test": {
+              "status": "PASSED",
+              "ran": false,
+              "cached": true,
+              "remote": true
+            },
+            "//c:c_test": {
+              "status": "PASSED",
+              "ran": false,
+              "cached": true,
+              "remote": true
+            }
+          }
+        }
+      }
+    ]
+  },
+  "base_files": {
+    "go.mod": "af1d4f292cfb12cf38252aac8094c68d1900a82468abcedf7fa7c36b1b11a1d8",
+    "MODULE.bazel": "bd790a4048e2ed261c4a5c9e5dd25767888cf716e93026d83c643b8cc9457d04"
+  },
+  "query": [
+    {
+      "label": "//a:a_test",
+      "class": "go_test",
+      "tags": []
+    },
+    {
+      "label": "//a:lib",
+      "class": "go_library",
+      "tags": []
+    },
+    {
+      "label": "//b:b_test",
+      "class": "sh_test",
+      "tags": ["external"]
+    },
+    {
+      "label": "//c:c_test",
+      "class": "go_test",
+      "tags": []
+    }
+  ],
+  "cache": {
+    "target": "//planted:fresh_test",
+    "first": {
+      "complete": true,
+      "command": "test",
+      "commit": "9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d",
+      "base": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+      "options": {
+        "remote_cache": "grpcs://cache.example",
+        "remote_upload_local_results": "true"
+      },
+      "built": ["//planted:fresh_test"],
+      "failed": {},
+      "tests": {
+        "//planted:fresh_test": {
+          "status": "PASSED",
+          "ran": true,
+          "cached": false,
+          "remote": false
+        }
+      }
+    },
+    "second": {
+      "complete": true,
+      "command": "test",
+      "commit": "9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d",
+      "base": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+      "options": {
+        "remote_cache": "grpcs://cache.example",
+        "remote_upload_local_results": "true"
+      },
+      "built": ["//planted:fresh_test"],
+      "failed": {},
+      "tests": {
+        "//planted:fresh_test": {
+          "status": "PASSED",
+          "ran": false,
+          "cached": true,
+          "remote": true
+        }
+      }
+    }
+  },
+  "landed": {
+    "commit": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+    "tree": "7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e"
+  },
+  "main_runs": [
+    {
+      "commit": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+      "build": {
+        "jobs": [
+          {
+            "name": "mbb-01a2a77e-m-p7w2r5-plan",
+            "role": "plan",
+            "part": 0,
+            "manager_uid": "uid-mbb-01a2a77e-m-p7w2r5-plan",
+            "worker_uid": "w-mbb-01a2a77e-m-p7w2r5-plan",
+            "end": "complete"
+          },
+          {
+            "name": "mbb-01a2a77e-m-p7w2r5-p1",
+            "role": "part",
+            "part": 1,
+            "manager_uid": "uid-mbb-01a2a77e-m-p7w2r5-p1",
+            "worker_uid": "w-mbb-01a2a77e-m-p7w2r5-p1",
+            "end": "complete"
+          },
+          {
+            "name": "mbb-01a2a77e-m-p7w2r5-p2",
+            "role": "part",
+            "part": 2,
+            "manager_uid": "uid-mbb-01a2a77e-m-p7w2r5-p2",
+            "worker_uid": "w-mbb-01a2a77e-m-p7w2r5-p2",
+            "end": "complete"
+          }
+        ],
+        "result": {
+          "outcome": "passed",
+          "parts": [
+            {
+              "job": "mbb-01a2a77e-m-p7w2r5-p1",
+              "objects": [
+                {
+                  "name": "group.exit",
+                  "generation": "1000"
+                },
+                {
+                  "name": "part.json",
+                  "generation": "1001"
+                },
+                {
+                  "name": "bep.json",
+                  "generation": "1002"
+                },
+                {
+                  "name": "run-manifest.json",
+                  "generation": "1003"
+                }
+              ]
+            },
+            {
+              "job": "mbb-01a2a77e-m-p7w2r5-p2",
+              "objects": [
+                {
+                  "name": "group.exit",
+                  "generation": "2000"
+                },
+                {
+                  "name": "part.json",
+                  "generation": "2001"
+                },
+                {
+                  "name": "bep.json",
+                  "generation": "2002"
+                },
+                {
+                  "name": "run-manifest.json",
+                  "generation": "2003"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "audit": [
+        {
+          "job": "mbb-01a2a77e-m-p7w2r5-plan",
+          "principal": "dispatch@theorem-agent-infra.iam.gserviceaccount.com",
+          "uid": "uid-mbb-01a2a77e-m-p7w2r5-plan",
+          "code": 0,
+          "timestamp": "2026-12-24T10:00:05Z"
+        },
+        {
+          "job": "mbb-01a2a77e-m-p7w2r5-p1",
+          "principal": "dispatch@theorem-agent-infra.iam.gserviceaccount.com",
+          "uid": "uid-mbb-01a2a77e-m-p7w2r5-p1",
+          "code": 0,
+          "timestamp": "2026-12-24T10:00:05Z"
+        },
+        {
+          "job": "mbb-01a2a77e-m-p7w2r5-p2",
+          "principal": "dispatch@theorem-agent-infra.iam.gserviceaccount.com",
+          "uid": "uid-mbb-01a2a77e-m-p7w2r5-p2",
+          "code": 0,
+          "timestamp": "2026-12-24T10:00:05Z"
+        }
+      ],
+      "parts": [
+        {
+          "job": "mbb-01a2a77e-m-p7w2r5-p1",
+          "exit": 0,
+          "base_files": {
+            "go.mod": "af1d4f292cfb12cf38252aac8094c68d1900a82468abcedf7fa7c36b1b11a1d8",
+            "MODULE.bazel": "bd790a4048e2ed261c4a5c9e5dd25767888cf716e93026d83c643b8cc9457d04"
+          },
+          "bep": {
+            "complete": true,
+            "command": "test",
+            "commit": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+            "base": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+            "options": {
+              "remote_cache": "grpcs://cache.example",
+              "remote_upload_local_results": "true"
+            },
+            "built": ["//a:a_test", "//a:lib"],
+            "failed": {},
+            "tests": {
+              "//a:a_test": {
+                "status": "PASSED",
+                "ran": true,
+                "cached": false,
+                "remote": false
+              }
+            }
+          }
+        },
+        {
+          "job": "mbb-01a2a77e-m-p7w2r5-p2",
+          "exit": 0,
+          "base_files": {
+            "go.mod": "af1d4f292cfb12cf38252aac8094c68d1900a82468abcedf7fa7c36b1b11a1d8"
+          },
+          "bep": {
+            "complete": true,
+            "command": "test",
+            "commit": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+            "base": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0",
+            "options": {
+              "remote_cache": "grpcs://cache.example",
+              "remote_upload_local_results": "true"
+            },
+            "built": ["//b:b_test", "//c:c_test"],
+            "failed": {},
+            "tests": {
+              "//b:b_test": {
+                "status": "PASSED",
+                "ran": false,
+                "cached": true,
+                "remote": true
+              },
+              "//c:c_test": {
+                "status": "PASSED",
+                "ran": false,
+                "cached": true,
+                "remote": true
+              }
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "actions_runs": []
+}
