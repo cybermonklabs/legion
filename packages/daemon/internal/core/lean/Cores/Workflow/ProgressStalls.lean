@@ -129,13 +129,16 @@ theorem stalls_static {s : State} {tm : Core.Time} {t : Task} (hc : factOf step 
 
 /-! ## Reading no next move -/
 
-/-- No task of `s` has a next move where no task of `s` waits for nothing, for its agent or for a join, has its read due,
-or is held by a verifying: every case but M6 needs one of these of its own task (`needsWait` and `startReady` need it
-unstarted, so idle), and M6 needs a next move of another task of `s`. By induction on `NextMove`, so a cycle of waits
-(M6) has no next move. -/
+/-- If no task of `s` is idle, waits for its agent or join, has a read due, owes a gate stall notice, or is held by a
+verifying, none has a next move. The notice exclusions are needed separately: an attestation waiter can owe a gate notice
+even when its read is not due; the exclusion of the settle's two tells also excludes a hold pending on them while a task
+verifies (`pendingHold`). Every other case but M6 needs one of these of its own task (`needsWait` and `startReady` need
+it unstarted, so idle). The `waitsOn` case (M6) needs another task of `s` to have a next move, so induction on
+`NextMove` also rules out a cycle of waits. -/
 theorem no_move_all {reaches : Notice → Prop} {s : State}
     (h : ∀ x ∈ s.tasks, ¬ Idle x ∧ ¬ (x.state = TaskRunning ∧ x.wait = WaitAgent) ∧
       ¬ (x.state = TaskRunning ∧ x.wait = WaitJoin) ∧ ¬ (Attesting x ∧ ReadDue s x) ∧
+      ¬ GateStalled s x ∧ ¬ SettleAttest.TellsUnreadStalled s x ∧ ¬ SettleAttest.TellsWorkStalled s x ∧
       ¬ (x.wait = WaitVerifying ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying)) :
     ∀ x, NextMove reaches s x → x ∉ s.tasks := by
   intro x hx
@@ -146,11 +149,19 @@ theorem no_move_all {reaches : Notice → Prop} {s : State}
   | read ha hr => exact fun hm => (h _ hm).2.2.2.1 ⟨ha, hr⟩
   | join hs hw => exact fun hm => (h _ hm).2.2.1 ⟨hs, hw⟩
   | waitsOn _ hw _ ih => exact fun _ => ih hw.mem
-  | notice _ hn _ => exact fun hm => by cases hn <;> exact (h _ hm).1 ‹Idle _›
+  | notice _ hn _ =>
+    intro hm
+    obtain ⟨hi, _, _, _, hg, hu, hk, _⟩ := h _ hm
+    cases hn <;> first
+      | exact hi ‹Idle _›
+      | exact hg ‹GateStalled _ _›
+      | exact hu ‹SettleAttest.TellsUnreadStalled _ _›
+      | exact hk ‹SettleAttest.TellsWorkStalled _ _›
   | mergeQueued hq => exact fun hm => (h _ hm).1 hq.1
   | needsWait hu => exact fun hm => (h _ hm).1 hu.idle
   | startReady _ hu => exact fun hm => (h _ hm).1 hu.idle
-  | heldByVerifying hw hv => exact fun hm => (h _ hm).2.2.2.2 ⟨hw, hv⟩
+  | heldByVerifying hw hv => exact fun hm => (h _ hm).2.2.2.2.2.2.2 ⟨hw, hv⟩
+  | pendingHold htt _ => exact fun hm => htt.elim (h _ hm).2.2.2.2.2.1 (h _ hm).2.2.2.2.2.2.1
 
 /-- A task idle at a step that is neither an acceptance, an implementation nor a merge, at a place above 0, has no next
 move where no start is owed to it and its run's report is not owed: M7's notices need an acceptance, an implementation
@@ -181,10 +192,14 @@ theorem idle_other_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
     | mergedIntoIssueBase _ hp => exact hM hp
     | closeHeld _ hp => exact hM hp
     | pullRequestClosed _ hp => exact hM hp
+    | gateStalled hg => exact hna hg.2.1
+    | gateUnreadStalled hg _ => exact hna hg.2.1.2.1
+    | gateWorkStalled hg _ => exact hna hg.2.1.2.1
   | mergeQueued hq => exact hM hq.2.1
   | needsWait hu => exact h0 hu.2.2
   | startReady _ hu => exact h0 hu.2.2
   | heldByVerifying hw' => rw [hw] at hw'; exact absurd hw' (by decide +kernel)
+  | pendingHold htt _ => rcases htt with hg | hg <;> exact hna hg.2.1.2.1
 
 /-- A task idle at its merge has no next move where no start is owed to it, its run's report is not owed, and its own
 pull request is neither open, merged nor closed: M7's merge notices read its own pull request merged
@@ -219,22 +234,27 @@ theorem idle_merge_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
     | mergedIntoIssueBase _ _ hm => exact hMg hm
     | closeHeld _ _ hm => rw [hom] at hm; exact absurd hm (by decide)
     | pullRequestClosed _ _ hc => exact hCl hc
+    | gateStalled hg => exact hna hg.2.1
+    | gateUnreadStalled hg _ => exact hna hg.2.1.2.1
+    | gateWorkStalled hg _ => exact hna hg.2.1.2.1
   | mergeQueued hq => exact hOp hq.2.2
   | needsWait hu => exact h0 hu.2.2
   | startReady _ hu => exact h0 hu.2.2
   | heldByVerifying hw' => rw [hw] at hw'; exact absurd hw' (by decide +kernel)
+  | pendingHold htt _ => rcases htt with hg | hg <;> exact hna hg.2.1.2.1
 
 /-- A task that is neither idle, waiting for its agent nor for a join, whose read is not due, that waits for no other
-task (the decidable `WaitsForCases` false of every task) and that no verifying holds, has no next move
-(`not_nextMove`, `Progress.lean`), whatever notices reach. The last premise `hV` excludes the case `heldByVerifying`
-(the task waits for a verifying while a task of `s` verifies); where it is not given, `decide +kernel` decides it on
-the concrete state. -/
+task (the decidable `WaitsForCases` false of every task), that owes no gate stall notice and that no verifying holds,
+has no next move (`not_nextMove`, `Progress.lean`), whatever notices reach. The last premise `hV` excludes the case
+`heldByVerifying` (the task waits for a verifying while a task of `s` verifies); where it is not given,
+`decide +kernel` decides it on the concrete state. -/
 theorem stuck_of {s : State} {t : Task} (hI : ¬ Idle t) (hA : ¬ (t.state = TaskRunning ∧ t.wait = WaitAgent))
     (hJ : ¬ (t.state = TaskRunning ∧ t.wait = WaitJoin)) (hR : ¬ (Attesting t ∧ ReadDue s t))
-    (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u)
+    (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u) (hN : ¬ GateStalled s t)
+    (hU : ¬ SettleAttest.TellsUnreadStalled s t) (hK : ¬ SettleAttest.TellsWorkStalled s t)
     (hV : ¬ (t.wait = WaitVerifying ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying) := by decide +kernel) :
     ∀ reaches, ¬ NextMove reaches s t :=
-  fun _ => not_nextMove hI hA hJ hR hW hV
+  fun _ => not_nextMove hI hA hJ hR hW hN hU hK hV
 
 /-! ## The steps -/
 
@@ -507,13 +527,10 @@ def sM : State :=
 /-- The rank of the needs `v → w`, `t → w`, `t → v`. -/
 def rankM (x : String) : Nat := if x = "w" then 0 else if x = "v" then 1 else 2
 
-/-- **Stall: `MergeMissingAttestationHead`** (p-after-cutover's item decided 2026-12-18 19:41Z: "merge task whose read
-lacks an attestation head rejoins"). The merge task `t` implements nothing and passed; its read stands, having
-compared `v`'s attestation of `w` at `r`, which the read's answer did not hold (the outbox writes an `attestation:` key
-only where the head holds that commit, `daemon/outbox_task_attestations.go:85-103`), so its join lacks it. The finish
-waits for the fence (`containsAttestationHeads`); `returnLacking` returns only a task that implements, and rejoins
-one only where no read can serve it; the settle rejoins a passed task only where its join is stale. `w` and `v` are
-done, so `t` waits for no task, and its read stands. -/
+/-- The passed merge task `t` implements nothing and its standing read lacks `v`'s attestation
+head `r`. The finish waits for the fence; the last pass rejoins a task for a missing attestation
+head only while it waits at the gate, so it leaves this passed task. `w` and `v` are done and
+`t` has no next move. `Close.Excluded.mergeMissingAttestationHead` excludes this state. -/
 theorem mergeMissingHead_stalls :
     Stalls sM [] 5 [] [] tM ∧ factOf step sM [] 5 [] [] = sM ∧ Kept sM ∧ Close.MergeMissingAttestationHead sM := by
   have hc : factOf step sM [] 5 [] [] = sM := by decide +kernel

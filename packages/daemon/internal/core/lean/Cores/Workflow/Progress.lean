@@ -1,4 +1,5 @@
 import Cores.Workflow.Fact
+import Cores.Workflow.GateRules
 import Cores.Workflow.Rows.Inputs
 
 /-!
@@ -41,6 +42,10 @@ lemmas, `ProgressRelease.lean`):
 - `heldByVerifying`: it waits for the verifying that holds its rejoin or its return (`WaitVerifying`), and a task
   verifies, so its move is the end of that verifying: the owner's decided wait 1, merged work with a check not yet
   passed, on the controller's hourly list for 24 hours.
+- `pendingHold`: the settle of the attestations would tell its stall at its merge's gate
+  (`SettleAttest.TellsUnreadStalled`, `SettleAttest.TellsWorkStalled`), but a task verifies (`aTaskVerifies`), having
+  entered verifying after the settle read it, so the task is not yet held. The next settle records its wait for that
+  verifying before any tell (`pendingHold_releases`), after which its move is `heldByVerifying`'s.
 
 `Progressing` is the guarantee. The input's contract (`Contract`), the writes the engine may make between events
 (`EngineWrite`) and the contract on a fact's acts and close (`FactActs`, `CloseOK`) are its hypotheses, each with the
@@ -183,6 +188,21 @@ inductive WaitsFor (s : State) (t : Task) : Task → Prop
 (`workflow/pullrequest.go:1937-1938` at daemon-cutover 3e5132c7). -/
 def NoticePullRequestClosed : String := "pr-closed-unmerged"
 
+/-- The settle's last pass tells the architect that `t` stalls at its merge's gate (`returnLacking`,
+`tellGateStalled`): `t` waits at its gate, the pass would rejoin it (`rejoinsUnread`), its pass has not moved, the
+snapshot its last join carried is the one its gate reads now, and no task verifies (`aTaskVerifies`). While a task
+verifies, the pass holds `t` for that verifying instead (`rejoinAttester … false`), so it owes no notice: its move is the end
+of that verifying (`NextMove.heldByVerifying`). Where the settle of the attestations tells the work `t`'s blocked join
+lacks (`SettleAttest.TellsWorkStalled`), that tell puts the same told record first (`SettleAttest.stallTold`), so this
+notice is not sent: the work notice is owed instead (`NoticeOwed.gateWorkStalled`). -/
+def GateStalled (s : State) (t : Task) : Prop :=
+  t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ rejoinsUnread s t = true ∧ gateSnapshotSame s t = true ∧
+    ¬ SettleAttest.TellsWorkStalled s t ∧ aTaskVerifies s.tasks = false ∧ passMoved s t = false
+
+instance (s : State) (t : Task) : Decidable (GateStalled s t) := by
+  unfold GateStalled
+  infer_instance
+
 /-- M7: a notice the core, or the engine for it, owes the recipient who can act, by the configuration the task stands
 in. Each configuration names its notice by recipient, kind, task and place. -/
 inductive NoticeOwed (s : State) (t : Task) : Notice → Prop
@@ -214,6 +234,20 @@ inductive NoticeOwed (s : State) (t : Task) : Notice → Prop
   or cancel (`:1616-1618`). -/
   | pullRequestClosed : Idle t → phaseAt t = Merging → t.pullState = PullRequestClosed →
       NoticeOwed s t { (default : Notice) with to := s.owner, kind := NoticePullRequestClosed, task := t.id, place := t.«at» }
+  | gateStalled : GateStalled s t → NoticeOwed s t (gateStalledNotice s t)
+  /-- The settle of the attestations (`settlePass` in Step.lean) reads a task waiting for its attestation whose
+  work is reported and not rejected, whose join is no longer current and blocked, and whose last join carried the
+  snapshot its gate reads now, and no read of its head stands and none can be queued (a need not done on the tasks the
+  rounds leave, or no run at its place): it tells the architect the task has no current read (`tellGateStalled`, once
+  per issue, generation, task and join attempt). The settle holds such a task for a verifying before it would tell,
+  so the notice is owed only where no task of `s` verifies (`aTaskVerifies`). -/
+  | gateUnreadStalled : SettleAttest.TellsUnreadStalled s t → aTaskVerifies s.tasks = false →
+      NoticeOwed s t (gateStalledNotice s t)
+  /-- The same task (`settlePass` in Step.lean), a read of its head standing: the settle tells the architect the
+  work its blocked join lacks (`tellGateWorkStalled`, once per issue, generation, task and join attempt), owed only where
+  no task of `s` verifies, as above. -/
+  | gateWorkStalled : SettleAttest.TellsWorkStalled s t → aTaskVerifies s.tasks = false →
+      NoticeOwed s t (gateWorkStalledNotice s t)
 
 /-- M8: the task stands at its merge and its own pull request is open, so its merge waits for GitHub's merge queue (R13;
 a merging place takes only a merge already made, doc.go:718-723); a queue entry still for 180 minutes is on the
@@ -279,6 +313,18 @@ inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
   not yet passed, which stands on the controller's hourly list for 24 hours. -/
   | heldByVerifying {t : Task} : t.wait = WaitVerifying → (∃ u ∈ s.tasks, u.state = TaskVerifying) →
       NextMove reaches s t
+  /-- The verifying's hold is pending: the settle of the attestations would tell the task's stall at
+  its merge's gate (`SettleAttest.TellsUnreadStalled`, `SettleAttest.TellsWorkStalled`), but a task of `s` verifies
+  (`aTaskVerifies`): it entered verifying after the settle read this task, so the task does not yet wait for that
+  verifying, and no notice is owed (`NoticeOwed.gateUnreadStalled` and `NoticeOwed.gateWorkStalled` need no task
+  verifying). Its move is the next settle's record of its wait for the verifying (`pendingHold_releases`,
+  `ProgressRelease.lean`: the settle holds it ahead of any queued read or tell, `Close.settle_holds_pending`), after
+  which the verifying holds it (`heldByVerifying`). Go:
+  `TestTheHoldWhileATaskVerifiesStandsTheIssueInVerifyingAndCloses` (`workflow/verifying_split_record_test.go`): the
+  hold while a task verifies moves no task, only the waits change, and the issue stands in verifying, where its close
+  reaches it. -/
+  | pendingHold {t : Task} : (SettleAttest.TellsUnreadStalled s t ∨ SettleAttest.TellsWorkStalled s t) →
+      aTaskVerifies s.tasks = true → NextMove reaches s t
 
 /-- The guarantee: an issue that wants agents (R36: "An issue in backlog wants no agents") has a next move for each of
 its open tasks. -/
@@ -735,13 +781,18 @@ theorem waitsFor_cases {s : State} {t u : Task} (h : WaitsFor s t u) : u ∈ s.t
   | throughFinished hv h1 h2 _ _ h5 h6 _ h8 h9 h10 h11 =>
     exact Or.inr (Or.inr (Or.inr (Or.inr ⟨_, hv, h1, h2, h5, h6, h8, h9, h10, h11⟩)))
 
-/-- No case holds of a task that neither waits for nothing nor for its agent or a join, whose read is not due, that waits
-for no other task (the decidable test `WaitsForCases` false of every task) and that no verifying holds: the form each
-refutation of progress reads. The last premise `hV` excludes the case `heldByVerifying` (the task waits for a
-verifying while a task of `s` verifies); where it is not given, `decide +kernel` decides it on the concrete state. -/
+/-- No case holds of a task that neither waits for nothing nor for its agent or a join, whose read is not due, that
+waits for no other task (the decidable test `WaitsForCases` false of every task), whose stall at its gate no pass
+tells (`GateStalled`, and the settle's tells `SettleAttest.TellsUnreadStalled` and `SettleAttest.TellsWorkStalled`)
+and that no verifying holds: the form each refutation of progress reads. `hU` and `hK` also exclude the
+case `pendingHold` (a tell pending while a task verifies), whatever `s`'s tasks verify. The last premise `hV` excludes
+the case `heldByVerifying` (the task waits for a verifying while a task of `s` verifies); where it is not given,
+`decide +kernel` decides it on the concrete state. -/
 theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬ Idle t)
     (hA : ¬ (t.state = TaskRunning ∧ t.wait = WaitAgent)) (hJ : ¬ (t.state = TaskRunning ∧ t.wait = WaitJoin))
     (hR : ¬ (Attesting t ∧ ReadDue s t)) (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u)
+    (hN : ¬ GateStalled s t) (hU : ¬ SettleAttest.TellsUnreadStalled s t)
+    (hK : ¬ SettleAttest.TellsWorkStalled s t)
     (hV : ¬ (t.wait = WaitVerifying ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying) := by decide +kernel) :
     ¬ NextMove reaches s t := by
   intro h
@@ -752,11 +803,17 @@ theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬
   | read ha hr => exact hR ⟨ha, hr⟩
   | join hs hw => exact hJ ⟨hs, hw⟩
   | waitsOn _ hw _ => exact hW _ (waitsFor_cases hw).1 (waitsFor_cases hw).2
-  | notice _ hn _ => cases hn <;> exact hI ‹Idle t›
+  | notice _ hn _ =>
+    cases hn <;> first
+      | exact hI ‹Idle t›
+      | exact hN ‹GateStalled s t›
+      | exact hU ‹SettleAttest.TellsUnreadStalled s t›
+      | exact hK ‹SettleAttest.TellsWorkStalled s t›
   | mergeQueued hm => exact hI hm.1
   | needsWait hu _ _ _ _ => exact hI hu.idle
   | startReady _ hu _ => exact hI hu.idle
   | heldByVerifying hw hv => exact hV ⟨hw, hv⟩
+  | pendingHold htt _ => exact htt.elim hU hK
 
 end Progress
 end Workflow

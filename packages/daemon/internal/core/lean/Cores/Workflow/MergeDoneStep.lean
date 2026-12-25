@@ -55,11 +55,13 @@ theorem KeepsMain.keepAttestations {a x : Stepping} {ti : Nat} {r : Report} {kep
     exact KeepsMain.put hK rfl (TaskMain.congr (hK.task ti) hsh
       (onMainFacts_of_fields h2 h3 (joinedOf_wait _ r).2 hhd) h3 h6 (joinedOf_wait _ r).1 h5)
 
-/-- One pass of the settle's loop: it leaves the stepping, rejoins a task, or moves on a task that waits for its
-attestation at a step of its line. -/
+/-- One pass of the settle's loop: it leaves the stepping, rejoins a task, asks a task's ancestry read at its run,
+tells the architect a stalled gate or the work a blocked join lacks, or moves on a task that waits for its attestation
+at a step of its line. -/
 theorem settleBody_moves (settled : State) (t : Task) (st : Stepping) :
     ∃ y, MergedNeverBack.settleBody settled t st = ForInStep.yield y ∧
-      (y = st ∨ (∃ c, y = rejoinAttester st (taskIndex st.s.tasks t.id).1 c) ∨
+      (y = st ∨ (∃ carried, y = rejoinAttester st (taskIndex st.s.tasks t.id).1 carried) ∨
+        y = (queueAttestationReadAtRun st settled t).1 ∨ y = tellGateStalled st t ∨ y = tellGateWorkStalled st t ∨
         t.wait = WaitAttestation ∧ (stepAt t t.«at»).2 = true ∧
           ∃ c e w, y = moveOn st (taskIndex st.s.tasks t.id).1 c e w) := by
   unfold MergedNeverBack.settleBody
@@ -68,10 +70,13 @@ theorem settleBody_moves (settled : State) (t : Task) (st : Stepping) :
   all_goals first
     | exact ⟨_, rfl, Or.inl rfl⟩
     | exact ⟨_, rfl, Or.inr (Or.inl ⟨_, rfl⟩)⟩
-    | (refine ⟨_, rfl, Or.inr (Or.inr ⟨?_, ?_, _, _, _, rfl⟩)⟩ <;> simp_all)
+    | exact ⟨_, rfl, Or.inr (Or.inr (Or.inl rfl))⟩
+    | exact ⟨_, rfl, Or.inr (Or.inr (Or.inr (Or.inl rfl)))⟩
+    | exact ⟨_, rfl, Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))⟩
+    | (refine ⟨_, rfl, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨?_, ?_, _, _, _, rfl⟩))))⟩ <;> simp_all)
 
-/-- One pass of the settle of the attestations: it rejoins tasks, and moves on a task that waits for its attestation,
-which no task does at a merge, so it stands at a step of its line that is no merge. -/
+/-- One settle pass rejoins tasks, asks for ancestry reads and tells the architect of stalls. Reads and notices
+write no task. A move takes a task that waits for its attestation, so its current step is not a merge. -/
 theorem KeepsMain.settlePass {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (settlePass x) := by
   rw [MergedNeverBack.settlePass_eq]
   split
@@ -113,10 +118,14 @@ theorem KeepsMain.settlePass {a x : Stepping} (h : KeepsMain a x) : KeepsMain a 
       rcases hfr.2 _ hij with e | ⟨-, e⟩ <;> rw [e] <;> exact hat u hu hud'
     obtain ⟨y', hb, hc⟩ := settleBody_moves S.s t y
     refine ⟨y', hb, ?_⟩
-    rcases hc with rfl | ⟨b, rfl⟩ | ⟨hwt, hok, c, e, w, rfl⟩
+    rcases hc with rfl | ⟨b, rfl⟩ | rfl | rfl | rfl | ⟨hwt, hok, c, e, w, rfl⟩
     · exact ⟨hy, fun u hu hud =>
         hat u hu (fun hm => hud (by simp only [List.map_append]; exact List.mem_append_left _ hm))⟩
     · exact ⟨KeepsMain.rejoinAttester hy, hother _ (SettleFrame.rejoin_frame y _ b).1⟩
+    · exact ⟨KeepsMain.queueAttestationReadAtRun hy,
+        hother _ ((MergedNeverBack.same_atRun y S.s t).whole.frame _)⟩
+    · exact ⟨KeepsMain.tellGateStalled hy, hother _ ((SettleAttest.same_tellGate y t).whole.frame _)⟩
+    · exact ⟨KeepsMain.tellGateWorkStalled hy, hother _ ((SettleAttest.same_tellWork y t).whole.frame _)⟩
     · have hTt : TaskMain a.s (taskIndex S.s.tasks t.id).1 t := by
         have := hF.task (taskIndex S.s.tasks t.id).1
         rwa [hSt] at this

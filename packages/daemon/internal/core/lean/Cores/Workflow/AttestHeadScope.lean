@@ -18,7 +18,8 @@ passes; any other task reads `heldAttestationHeads`. The fence and the inputs co
 passing rows whose attesting steps the current plan names. The scope limits the fence but not those compared inputs,
 which the loader reads back from the record (`readCompared`).
 
-- `fence_scope` and `fence_kept`: the fence is the rule's words; every other task's fence is as it was.
+- `fence_scope` and `fence_kept`: the fence skips a task that neither implements nor merges; otherwise it checks the
+  required heads.
 - `complete_iff_of_scope`: a task that neither implements nor merges is complete (`AttestationComplete`, what the finish
   and the gate read) exactly where every other part holds (`CompleteButFence`).
 - `tester_finishes` (`TesterFinishes`): over every stepping, the copy's finish makes done each passed task that neither
@@ -41,7 +42,7 @@ theorem fence_scope {s : State} {t : Task} (hi : implements t = false) (hm : mer
   unfold containsAttestationHeads
   simp [hi, hm]
 
-/-- A task that implements or merges reads the fence as it was. -/
+/-- A task that implements or merges checks the required attestation heads. -/
 theorem fence_kept {s : State} {t : Task} (h : (implements t || merges t) = true) :
     containsAttestationHeads s t = heldAttestationHeads s t := by
   unfold containsAttestationHeads
@@ -73,11 +74,11 @@ def TesterFinishes (finish : Stepping → Stepping) : Prop :=
 theorem tester_finishes : TesterFinishes finishAttested := fun st j hj hp hi hm hc => by
   rw [finishAttested_done st hj hp ((complete_iff_of_scope hi hm).2 hc)]
 
-/-- The head coverage rule without the task scope, for evidence named in the current plan. -/
+/-- The head coverage rule without the task scope, for current work and evidence named in the current plan. -/
 def ReadFoundAll (s : State) (T : Task) : Prop :=
   T.joinedHead ≠ "" ∧ headOf T.joinedInputs (ownKey T) = T.joinedHead ∧
-    (joinInputs s.tasks T).2 = true ∧
-    (∀ i ∈ (joinInputs s.tasks T).1, T.joinedHead = i.head ∨ headOf T.joinedInputs i.key = i.head) ∧
+    (workInputs s.tasks T).2 = true ∧
+    (∀ i ∈ (workInputs s.tasks T).1, T.joinedHead = i.head ∨ headOf T.joinedInputs i.key = i.head) ∧
     ∀ a ∈ s.evidence, a.task ∈ implementationInputs s.tasks T → a.verdict = VerdictPass →
       reads s.tasks a.attester T.id = false → (taskOf s.tasks a.task).2 = true →
       (taskOf s.tasks a.task).1.passedHead = a.sourceHead → attestationNamed s.tasks a = true →
@@ -88,8 +89,8 @@ drops the fence. -/
 theorem readFound_scope (s : State) (T : Task) :
     ((implements T || merges T) = true → (ReadFound s T ↔ ReadFoundAll s T)) ∧
       ((implements T || merges T) = false → (ReadFound s T ↔
-        T.joinedHead ≠ "" ∧ headOf T.joinedInputs (ownKey T) = T.joinedHead ∧ (joinInputs s.tasks T).2 = true ∧
-          ∀ i ∈ (joinInputs s.tasks T).1, T.joinedHead = i.head ∨ headOf T.joinedInputs i.key = i.head)) := by
+        T.joinedHead ≠ "" ∧ headOf T.joinedInputs (ownKey T) = T.joinedHead ∧ (workInputs s.tasks T).2 = true ∧
+          ∀ i ∈ (workInputs s.tasks T).1, T.joinedHead = i.head ∨ headOf T.joinedInputs i.key = i.head)) := by
   unfold ReadFound ReadFoundAll
   refine ⟨fun h => ?_, fun h => ?_⟩
   · simp only [h, forall_const]
@@ -108,8 +109,7 @@ theorem finishAttested_reads_own_head_all : FinishesOnOwnHeadReadAll finishAttes
     ((readFound_scope (finishAttested st).s ((finishAttested st).s.tasks.getD j default)).1 hf).1
       (finishAttested_reads_own_head st j hd hn)
 
-/-- If the merge's gate lets a task through that implements or merges, its pull request is on main or
-`ReadFoundAll` holds. -/
+/-- If the merge's gate lets a task through that implements or merges, its work is on main or `ReadFoundAll` holds. -/
 theorem gate_opens_on_own_head_read_all (st : Stepping) (ti : Nat) (h : (mergeAttested st ti).1 = true)
     (hf : (implements ((finishAttested st).s.tasks.getD ti default) ||
       merges ((finishAttested st).s.tasks.getD ti default)) = true) :

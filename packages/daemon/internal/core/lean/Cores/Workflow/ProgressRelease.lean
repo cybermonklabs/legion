@@ -2,6 +2,7 @@ import Cores.Workflow.ProgressRelease2
 import Cores.Workflow.ReportRuleSettle
 import Cores.Workflow.C5Queue
 import Cores.Workflow.OwnHeadRead
+import Cores.Workflow.ProgressCloseSettle
 
 /-!
 # The release lemmas: each next move is a move
@@ -27,11 +28,12 @@ it, and what it leaves of the task:
   task's own head makes the read stand for the inputs the task needs now (`readStands`) and ends the read's case;
   `read_releases_ownHead`: the answer holding the task's own head at its joined head (`ownHeadAnswer`) is one the guard
   takes (`ownHead_admitted`) wherever it takes any, and covers the own head (`ownHead_covers`, `headOf_mem`).
-- M5 `join_releases`: the join's answer (`EngineWrite.joinAnswer`) ends the wait, and the engine's start of the step
-  (`EngineWrite.startRun`) opens its run: idle, its run open (M3). Both writes' premises come from the invariant.
+- M5 `join_releases`: the join's answer (`EngineWrite.joinAnswer`, `joinedTask`), whatever it joined and whether it
+  conflicted, ends the wait, and the engine's start of the step (`EngineWrite.startRun`) opens its run: idle, its run
+  open (M3). Both writes' premises come from the invariant.
 - M6 `waitsOn_releases`: once the task waited for is finished, no wait on it stands; `needsWait_releases`: once the
   need is done, an unstarted task's wait on it ends, and once every need is done the task is M9's.
-- M7, one per `NoticeOwed` constructor:
+- M7, one per `NoticeOwed` constructor but the three gate constructors:
   `acceptance_releases` (the sign-off: the engine's move to the next step, running, its start left to the fact; the
   acceptance notice is owed no more), `pullRequestElsewhere_releases` (the owner's write of the pull request at the
   reported head, then the core's own pull-request event, which moves the implementing task on: `moveOn`),
@@ -41,6 +43,11 @@ it, and what it leaves of the task:
   engine's move moves the task; the act the engine tells the architect of is a person's close of the issue, which
   takes it out of the workflow, where `Progressing` asks nothing), `pullRequestClosed_releases` (the architect's
   reopen of the task's own pull request, a GitHub write after which the task's case is M8, or the issue's close).
+  The gate constructors have no release lemma in this file: `gateStalled` (the architect told that a gate join still
+  lacks its attestation heads, `gateStalledNotice`, where `SettleAttest.TellsWorkStalled` does not hold),
+  `gateUnreadStalled` (the same notice, where no read of the task's head stands and its join is blocked,
+  `SettleAttest.TellsUnreadStalled`) and `gateWorkStalled` (the architect told the work a blocked join lacks,
+  `gateWorkStalledNotice`, `SettleAttest.TellsWorkStalled`).
 - M8 `mergeQueued_releases`: GitHub's merge of the task's own queued pull request to main (`EngineWrite.gitHub`) leaves
   the task's take owed where no link holds the close (`mergeTakes`), else the close held is M7's; the engine's take
   (`EngineWrite.engineMove` to verifying) gives it: finished.
@@ -52,6 +59,9 @@ it, and what it leaves of the task:
 - `heldByVerifying_releases`: the verifying's end, after which the next `Settle`'s first pass (`releaseVerifying`)
   finds no task verifying and gives the task back its wait: running, it waits for its attestation again; passed, for
   nothing (`releasedTask`), and the passes after it rejoin or return it as the verifying held back.
+- `pendingHold_releases`: the next `Settle` from the state leaves the task waiting for the verifying
+  (`Close.settle_holds_pending`, the hold before any tell), its case then `heldByVerifying` while a task
+  verifies (Go: `TestTheHoldWhileATaskVerifiesStandsTheIssueInVerifyingAndCloses`).
 
 `engineMove_releases` is the engine's move to finished that M7's `closeHeld`, M8 and an acceptance at the line's end
 use.
@@ -160,17 +170,17 @@ theorem report_releases (s : State) (t : Task) («at» : Core.Time) (r : Report)
 the evidence, and `t`'s id and needs. -/
 theorem readInputs_view {a b : State} {t u : Task} (hv : a.tasks.map SettleAttest.view = b.tasks.map SettleAttest.view)
     (he : a.evidence = b.evidence) (hid : t.id = u.id) (hn : t.needs = u.needs) : readInputs a t = readInputs b u := by
-  have hJ : joinInputs a.tasks t = joinInputs b.tasks u := by
-    rw [OwnHeadRead.joinInputs_needs hn, SettleAttest.joinInputs_view hv]
+  have hJ : workInputs a.tasks t = workInputs b.tasks u := by
+    rw [OwnHeadRead.workInputs_needs hn, SettleAttest.workInputs_view hv]
   have hI : implementationInputs a.tasks t = implementationInputs b.tasks u := by
-    rw [OwnHeadRead.implementationInputs_needs hn, SettleAttest.implementationInputs_view hv]
+    rw [implementationInputs_congr_needs hn, SettleAttest.implementationInputs_view hv]
   have hR : ∀ x y, reads a.tasks x y = reads b.tasks x y := OwnHeadRead.reads_view hv
   have hok : ∀ id, (taskOf a.tasks id).2 = (taskOf b.tasks id).2 := fun id => (SettleAttest.taskOf_view hv id).1
   have hph : ∀ id, (taskOf a.tasks id).1.passedHead = (taskOf b.tasks id).1.passedHead := fun id =>
     (SettleAttest.view_eq (SettleAttest.taskOf_view hv id).2).2.2.2.1
   have hN : neededAttestationHeads a t = neededAttestationHeads b u := by
     unfold neededAttestationHeads
-    simp only [Id.run, hI, hR, hok, hph, he, hid]
+    simp only [Id.run, hI, hR, hok, hph, he, hid, SettleAttest.attestationNamed_view hv]
   unfold readInputs
   rw [hJ, hN]
 
@@ -365,19 +375,21 @@ theorem read_releases_ownHead (s : State) (i : Nat) (digest compared : String) (
 
 /-! ## M5 -/
 
-/-- **M5**: the join's answer (`EngineWrite.joinAnswer`) ends the task's wait, and the engine's start of its step
-(`EngineWrite.startRun`, of a run `r` of its id and place in the generation) opens its run: the task is idle with its
-run open (M3), and the start the answer left owed is given. Both writes are allowed: the start's premise holds of the
-answered task (its step stands, `Carried`; it is the one task of its id, `Contract`), but at a merge whose own pull
-request merged to main with no close held, where the engine takes the merge instead (`engineMove_releases`). -/
-theorem join_releases (s : State) (i : Nat) (head : String) (inputs : List Input) (r : OpenRun) (hI : Inv s)
-    (hi : i < s.tasks.length) (hrun : (s.tasks.getD i default).state = TaskRunning)
+/-- **M5**: the join's answer (`EngineWrite.joinAnswer`, `joinedTask`), whatever it joined and whether the join
+conflicted, ends the task's wait, and the engine's start of its step (`EngineWrite.startRun`, of a run `r` of its id and
+place in the generation) opens its run: the task is idle with its run open (M3), and the start the answer left owed is
+given. Both writes are allowed: the start's premise holds of the answered task (its step stands, `Carried`; it is the
+one task of its id, `Contract`), but at a merge whose own pull request merged to main with no close held, where the
+engine takes the merge instead (`engineMove_releases`). The answer keeps every field the start reads
+(`joinedTask_eq`). -/
+theorem join_releases (s : State) (i : Nat) (head : String) (inputs : List Input) (blocked : Bool) (r : OpenRun)
+    (hI : Inv s) (hi : i < s.tasks.length) (hrun : (s.tasks.getD i default).state = TaskRunning)
     (hw : (s.tasks.getD i default).wait = WaitJoin) (hrg : r.generation = s.generation)
     (hrt : r.task = (s.tasks.getD i default).id) (hrp : r.place = (s.tasks.getD i default).«at»)
     (hM : phaseAt (s.tasks.getD i default) = Merging → (s.tasks.getD i default).pullState = PullRequestMerged →
       (s.tasks.getD i default).pullMergedIntoIssueBase = true ∨ s.closeHeld = true) :
     let t := s.tasks.getD i default
-    let t1 := { t with wait := "", joinedHead := head, joinedInputs := inputs }
+    let t1 := joinedTask t head inputs blocked
     let s1 := withTask s i t1
     EngineWrite s s1 [(t.id, t.«at»)] [] ∧ EngineWrite s1 { s1 with openRuns := s1.openRuns ++ [r] } [] [(t.id, t.«at»)] ∧
       ({ s1 with openRuns := s1.openRuns ++ [r] } : State).tasks.getD i default = t1 ∧ Idle t1 ∧
@@ -390,19 +402,32 @@ theorem join_releases (s : State) (i : Nat) (head : String) (inputs : List Input
     rcases h3 hrun with h | ⟨-, h⟩
     · exact h
     · exact absurd (hw.symm.trans h) (by decide)
+  have hc : t1 = _ := joinedTask_eq t head inputs blocked
+  have hid1 : t1.id = t.id := by rw [hc]
+  have hat1 : t1.«at» = t.«at» := by rw [hc]
+  have hidle1 : Idle t1 := by
+    rw [hc]
+    exact ⟨hrun, rfl⟩
+  have hstep1 : (stepAt t1 t1.«at»).2 = true := by
+    rw [hc]
+    exact hstep
+  have hM1 : phaseAt t1 = Merging → t1.pullState = PullRequestMerged →
+      t1.pullMergedIntoIssueBase = true ∨ s.closeHeld = true := by
+    rw [hc]
+    exact hM
   have hlt1 : i < s1.tasks.length := by show i < (s.tasks.set i t1).length; rw [List.length_set]; exact hi
   have hget : s1.tasks.getD i default = t1 := C5Frames.getD_set_self hi
   have hN1 : (s1.tasks.map (·.id)).Nodup := by
     show ((s.tasks.set i t1).map (·.id)).Nodup
-    rw [C5Frames.map_id_set (l := s.tasks) (x := t1) rfl]; exact hN
+    rw [C5Frames.map_id_set (l := s.tasks) (x := t1) hid1.symm]; exact hN
   have hW2 : EngineWrite s1 { s1 with openRuns := s1.openRuns ++ [r] } [] [(r.task, r.place)] := by
     refine EngineWrite.startRun s1 r hrg fun u hu hid _ => ?_
-    have hu' : u = t1 := (task_at_index hN1 hlt1 hu (by rw [hid, hrt, hget])).trans hget
+    have hu' : u = t1 := (task_at_index hN1 hlt1 hu (by rw [hid, hrt, hget, hid1])).trans hget
     subst hu'
-    exact ⟨hrun, rfl, hstep, hM⟩
+    exact ⟨hidle1.1, hidle1.2, hstep1, hM1⟩
   rw [hrt, hrp] at hW2
-  exact ⟨EngineWrite.joinAnswer s i head inputs hw, hW2, hget, ⟨hrun, rfl⟩,
-    ⟨r, List.mem_append_right _ (List.mem_singleton_self _), hrt, hrp, hrg⟩⟩
+  exact ⟨EngineWrite.joinAnswer s i head inputs blocked hw, hW2, hget, hidle1,
+    ⟨r, List.mem_append_right _ (List.mem_singleton_self _), hrt.trans hid1.symm, hrp.trans hat1.symm, hrg⟩⟩
 
 /-! ## M6 -/
 
@@ -634,6 +659,15 @@ theorem pullRequestClosed_releases (s : State) (i : Nat) (reaches : Notice → P
   | pullRequestClosed _ _ hc =>
     have h2 : (PullRequestOpen : String) = PullRequestClosed := hc
     exact absurd h2 (by decide)
+  | gateStalled _ =>
+    simp only [gateStalledNotice]
+    decide
+  | gateUnreadStalled _ _ =>
+    simp only [gateStalledNotice]
+    decide
+  | gateWorkStalled _ _ =>
+    simp only [gateWorkStalledNotice]
+    decide
   | _ => dsimp only; decide
 
 /-! ## M8 -/
@@ -724,8 +758,8 @@ theorem startReady_releases (s : State) (i : Nat) (r : OpenRun) (hi : i < s.task
 /-- **M9, a start that waits for its join**: the engine's start of an unstarted task whose needs are done, whose branch
 is not the issue's own or which needs another task (`joinsNeeds`, `workflow/line.go:616-619`), is the close's
 `CloseAct.readyJoin` (`EngineWrite.readyJoin`): the task stands at its first step, running, waiting for its join (M5),
-and the join's answer (`EngineWrite.joinAnswer`) ends the wait and leaves its start owed to the fact, which its
-hand-off or run gives. -/
+and the join's answer (`EngineWrite.joinAnswer`), whatever it joined and whether it conflicted, ends the wait and
+leaves its start owed to the fact, which its hand-off or run gives. -/
 theorem startReadyJoin_releases (s : State) (i : Nat) (hi : i < s.tasks.length)
     (hu : Unstarted (s.tasks.getD i default))
     (hneeds : ∀ n ∈ (s.tasks.getD i default).needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u)
@@ -733,14 +767,14 @@ theorem startReadyJoin_releases (s : State) (i : Nat) (hi : i < s.tasks.length)
     let t1 := joinWaiting (s.tasks.getD i default)
     let s1 := withTask s i t1
     CloseAct s (.write s1) ∧ EngineWrite s s1 [] [] ∧ s1.tasks.getD i default = t1 ∧ t1.state = TaskRunning ∧
-      t1.wait = WaitJoin ∧ ∀ head inputs,
-        EngineWrite s1 (withTask s1 i { t1 with wait := "", joinedHead := head, joinedInputs := inputs })
+      t1.wait = WaitJoin ∧ ∀ head inputs blocked,
+        EngineWrite s1 (withTask s1 i (joinedTask t1 head inputs blocked))
           [(t1.id, 1)] [] := by
   intro t1 s1
   have hget : s1.tasks.getD i default = t1 := C5Frames.getD_set_self hi
   refine ⟨CloseAct.readyJoin s i hi hu hneeds hstep, EngineWrite.readyJoin s i hi hu hneeds hstep, hget, hu.1, rfl,
-    fun head inputs => ?_⟩
-  have h := EngineWrite.joinAnswer s1 i head inputs (by rw [hget]; rfl)
+    fun head inputs blocked => ?_⟩
+  have h := EngineWrite.joinAnswer s1 i head inputs blocked (by rw [hget]; rfl)
   rw [hget] at h
   exact h
 
@@ -841,6 +875,32 @@ theorem heldByVerifying_releases (C : Stepping) (hv : aTaskVerifies C.s.tasks = 
 info: 'Workflow.Progress.heldByVerifying_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms heldByVerifying_releases
+
+/-! ## The pending hold for a verifying -/
+
+/-- **`pendingHold`**: a task whose stall at its merge's gate the settle would tell (`SettleAttest.TellsUnreadStalled`,
+`SettleAttest.TellsWorkStalled`) while a task verifies is held by the next settle: the core's `Settle` from `s` leaves
+the task as it was but waiting for the verifying (`Close.settle_holds_pending`: the settle holds it before any queued
+read or tell), and where a task of that result verifies, its case is `heldByVerifying`, whose release is
+`heldByVerifying_releases`. Go: `TestTheHoldWhileATaskVerifiesStandsTheIssueInVerifyingAndCloses`
+(`workflow/verifying_split_record_test.go`): the hold while a task verifies moves no task, only the waits change. -/
+theorem pendingHold_releases (reaches : Notice → Prop) (s : State) («at» : Core.Time) (hI : Inv s)
+    (hid : IdsPositive (step s (NewSettle «at»)).2) {j : Nat} (hj : j < s.tasks.length)
+    (hv : aTaskVerifies s.tasks = true)
+    (ht : SettleAttest.TellsUnreadStalled s (s.tasks.getD j default) ∨
+      SettleAttest.TellsWorkStalled s (s.tasks.getD j default)) :
+    (step s (NewSettle «at»)).1.tasks.getD j default = { s.tasks.getD j default with wait := WaitVerifying } ∧
+      (aTaskVerifies (step s (NewSettle «at»)).1.tasks = true →
+        NextMove reaches (step s (NewSettle «at»)).1 ((step s (NewSettle «at»)).1.tasks.getD j default)) := by
+  have hh := Close.settle_holds_pending s «at» hI hid hj hv ht
+  refine ⟨hh, fun hv' => ?_⟩
+  obtain ⟨u, hu, hs⟩ := List.any_eq_true.mp hv'
+  exact NextMove.heldByVerifying (by rw [hh]) ⟨u, hu, beq_iff_eq.mp hs⟩
+
+/--
+info: 'Workflow.Progress.pendingHold_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms pendingHold_releases
 
 /-! ## The conflict a merge leaves -/
 
