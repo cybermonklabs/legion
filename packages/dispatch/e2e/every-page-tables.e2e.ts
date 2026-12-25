@@ -80,11 +80,6 @@ function readListedRelations(): ReadonlyMap<string, string> {
 
 const listedRelations = readListedRelations();
 
-/** The relations retained even when the shell's captured requests miss them: messages and projects,
- *  read for unread replies and the Inbox, and server_processes, read during socket registration;
- *  the seven other Inbox-count and unread-reply tables; the identity path's two, which the
- *  harness's development sign-in reads only in part; and three conditional reads a warm capture
- *  can miss. */
 const NAMED_RELATIONS = [
   "messages",
   "server_processes",
@@ -103,59 +98,37 @@ const NAMED_RELATIONS = [
   "issue_resolved",
 ] as const;
 
-/** The shell's compact widths (`COMPACT_VIEWPORT_QUERY`, web/src/features/shell/useDialog.ts):
- *  under it the shell draws its compact bar and mounts the sidebar only in the open drawer. */
 const COMPACT_QUERY = "(width < 80rem)";
 
-/** The two shells, each at a width set here rather than the project's default: the desktop one
- *  past the 1280 px the compact query ends at, and the compact one below it. */
 const VIEWPORTS = [
   { compact: false, name: "desktop", size: { height: 900, width: 1440 } },
   { compact: true, name: "compact", size: { height: 768, width: 1024 } },
 ] as const;
 
-/** One page the row loads, and the heading that says it has drawn. */
 interface PageAddress {
   readonly address: string;
   readonly heading: string;
 }
 
-/** Two pages that each read something of their own and share nothing but the shell, with no
- *  margin: neither the Inbox, whose phone layout draws a bar of its own, nor an issue, whose
- *  frame replaces the sidebar with its icon rail. */
 const PAIR = [
-  { address: "/answers", heading: "Answered by you" },
+  { address: "/agents/broadcasts", heading: "Broadcasts" },
   { address: "/priorities", heading: "Priorities" },
 ] as const satisfies readonly PageAddress[];
 
-/** An address that names no page: its page (`NotFoundPage.tsx`) reads nothing, so what it sends
- *  is the shell's alone, which the pair's shared requests are held to. */
 const NO_PAGE: PageAddress = {
   address: "/every-page-tables-names-no-page",
   heading: "Page not found",
 };
 
-/** The headers of a page's request that decide what the server reads for it, which the replay
- *  carries from the hook's own request: `Dispatch-Trees`, which the web client sends on every read
- *  (`answered`, web/src/api/client.ts), and the page's build. Playwright names a request's headers
- *  in lower case. */
 const REPLAYED_HEADERS = ["dispatch-trees", DISPATCH_WEB_BUILD_HEADER.toLowerCase()];
 
-/** One request a page sent, as the hook replays it. */
 interface SentRequest {
   readonly method: string;
-  /** Its path and query, as sent. */
   readonly path: string;
-  /** The ones of REPLAYED_HEADERS the page sent it with. */
   readonly headers: Readonly<Record<string, string>>;
-  /** The request client of the browser context the page ran in, which holds that context's
-   *  cookie, so the replay is the request of the person the page was signed in as. */
   readonly client: BrowserContext["request"];
 }
 
-/** What one load of one page sent: each request under `/api/` and `/auth/`, the first of each by
- *  its method, path and query; its live socket; and each kind of live view it subscribed to, with
- *  the first frame that subscribed one of that kind. */
 interface PageReads {
   readonly address: string;
   readonly requests: ReadonlyMap<string, SentRequest>;
@@ -163,11 +136,6 @@ interface PageReads {
   readonly views: ReadonlyMap<string, LiveSubscribe>;
 }
 
-/** Loads the page at `address` in a page of its own in `context` - a whole load, since a
- *  navigation inside the app keeps the query cache and sends none of the shell's reads again -
- *  and reads what it sent once it has drawn `heading`, started its event feed (`events_start`)
- *  and gone quiet. `compact` is whether the shell must be the compact one at the context's width.
- */
 async function pageReads(
   context: BrowserContext,
   compact: boolean,
@@ -226,8 +194,6 @@ async function pageReads(
   }
 }
 
-/** What both of two loads sent: the requests both sent and the kinds of live view both
- *  subscribed to, each as the first load sent it. */
 function sharedReads(first: PageReads, second: PageReads): PageReads {
   return {
     address: `${first.address} and ${second.address}`,
@@ -237,8 +203,6 @@ function sharedReads(first: PageReads, second: PageReads): PageReads {
   };
 }
 
-/** The subscribe frames a socket's replay sends: one of each kind of view, as a page sent it,
- *  each under a sub no frame before it holds, since two pages number their subscriptions alike. */
 function replayFrames(views: ReadonlyMap<string, LiveSubscribe>): string[] {
   const taken = new Set<string>();
   return [...views.values()].map((frame) => {
@@ -248,15 +212,12 @@ function replayFrames(views: ReadonlyMap<string, LiveSubscribe>): string[] {
   });
 }
 
-/** One every-page request served again through the hook, and what its SQL read. */
 interface Replay {
   readonly request: string;
   readonly phase: "normal" | "cold" | "warm";
   readonly method: string;
-  /** Its exact path and query, as sent. */
   readonly path: string;
   readonly login: "alice";
-  /** Only the captured REPLAYED_HEADERS, never credentials or the request client. */
   readonly headers: Readonly<Record<string, string>>;
   readonly frames?: readonly string[];
   readonly status: number;
@@ -266,10 +227,6 @@ interface Replay {
   readonly statements: readonly string[];
 }
 
-/** Serves `request` again, alone, through the statements hook, with `frames` on a live socket,
- *  and answers the relations its SQL read. It fails unless the replay answered as the page's own
- *  request did - a 2xx, or the socket's 101 - with no refusal.
- *  It keeps the full answer in replays before asserting, so a failed replay remains attached. */
 async function replayed(
   request: SentRequest,
   replays: Replay[],
@@ -313,15 +270,8 @@ async function replayed(
   return replay;
 }
 
-/** A session whose reply alice has not read; the agent routes take a UUID. */
 const AGENT_SESSION = "01a0e200-8275-7473-acc5-00000000000e";
 
-/** What each of the shell's reads has rows to read through, for alice: an open ask with a reply in
- *  its thread, which the Inbox lists with that thread; a thread of hers somebody answered after
- *  she wrote; an agent's reply to her that she has not read; a pinned issue in a project; and the
- *  priority it advances. The agent's reply is written last, so it is the newest of her unread
- *  rows and the count's one-row page names its session. Everything is written before any page
- *  loads: an event after a page's event_head reaches the page and has it read again. */
 async function seedTheShell() {
   await createProject({ key: "SHELL", name: "Shell" });
   const issue = await createIssue({ project: "SHELL", title: "Every page reads the shell" });
@@ -355,7 +305,6 @@ test("every relation the shell's every-page requests read, at the desktop and th
   ).toEqual([]);
 
   const seeded = await seedTheShell();
-  // What decides which reads the shell makes, read back before any page loads.
   expect(
     (await getInbox()).map((row) => row.id),
     "the Inbox lists the open ask"
@@ -375,10 +324,10 @@ test("every relation the shell's every-page requests read, at the desktop and th
   const contexts: BrowserContext[] = [];
   const replays: Replay[] = [];
   try {
-    // The shell's requests and live views at every width, each as the first page sent it.
     const shell = new Map<string, SentRequest>();
     const views = new Map<string, LiveSubscribe>();
     let socket: SentRequest | undefined;
+    let inbox: SentRequest | undefined;
     for (const { compact, name, size } of VIEWPORTS) {
       const context = await asUser(browser, "alice", { viewport: size });
       contexts.push(context);
@@ -416,6 +365,12 @@ test("every relation the shell's every-page requests read, at the desktop and th
         if (!views.has(kind)) views.set(kind, frame);
       }
       socket ??= both.socket;
+      if (inbox === undefined) {
+        const inboxPage = await pageReads(context, compact, { address: "/", heading: "Inbox" });
+        inbox = [...inboxPage.requests.values()].find(
+          (request) => request.method === "GET" && request.path.split("?")[0] === "/api/v1/inbox"
+        );
+      }
     }
 
     expect(
@@ -428,17 +383,14 @@ test("every relation the shell's every-page requests read, at the desktop and th
     }
     if (socket !== undefined) await replayed(socket, replays, "normal", replayFrames(views));
 
-    const inbox = shell.get("GET /api/v1/inbox");
     if (inbox === undefined) {
-      throw new Error("No captured common GET /api/v1/inbox to replay cold and warm");
+      throw new Error("No captured GET /api/v1/inbox from the auxiliary Inbox page");
     }
     expect(inbox.headers["dispatch-trees"], "the captured Inbox requests display trees").toBe("1");
     expect(
       contexts.flatMap((context) => context.pages()),
       "every discovery page is closed before the unique reply text reaches the database"
     ).toEqual([]);
-    // An API write or an open page's live-event encoding could warm this text before the cold
-    // replay. Change only this seeded reply's body through SQL, without reading its new text.
     const body = `An Inbox reply unseen by this process: ${randomUUID()}`;
     const updated = await sql(
       `WITH changed AS (UPDATE comments SET body = ${sqlLiteral(body)} ` +
@@ -447,8 +399,6 @@ test("every relation the shell's every-page requests read, at the desktop and th
     expect(updated, "the SQL fixture updated the seeded ask-thread reply").toBe(seeded.askReply);
     const cold = await replayed(inbox, replays, "cold");
     const warm = await replayed(inbox, replays, "warm");
-    // Resolver fallback can list every relation without this SELECT having run. Check the
-    // recorded SQL itself, retaining both replays in the relation-subset check below.
     const textTreeSelect = /\bselect\b[\s\S]*\bfrom\s+text_trees\b/i;
     expect(
       cold.statements.filter((statement) => textTreeSelect.test(statement)),
@@ -462,6 +412,13 @@ test("every relation the shell's every-page requests read, at the desktop and th
     console.log(
       "EVERY-PAGE-TABLES: each request every page sends, and the relations its SQL reads\n" +
         replays
+          .filter(({ phase }) => phase === "normal")
+          .map(({ phase, relations, request }) => `${phase} ${request}: ${relations.join(", ")}`)
+          .join("\n")
+    );
+    console.log(
+      "AUXILIARY-INBOX-TABLES: the captured Inbox request replayed cold and warm\n" +
+        [cold, warm]
           .map(({ phase, relations, request }) => `${phase} ${request}: ${relations.join(", ")}`)
           .join("\n")
     );

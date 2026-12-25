@@ -12,18 +12,20 @@ const (
 )
 
 type routeDecl struct {
-	Method   string
-	Pattern  string
-	Handler  func(*server, http.ResponseWriter, *http.Request)
-	TestHook bool
+	Method       string
+	Pattern      string
+	Handler      func(*server, http.ResponseWriter, *http.Request)
+	TestHook     bool
+	NoRequestKey bool
 }
 
 type routeRow struct {
-	Method     string
-	Pattern    string
-	Handler    http.HandlerFunc
-	Versions   routeVersions
-	OfINFRA979 bool
+	Method       string
+	Pattern      string
+	Handler      http.HandlerFunc
+	Versions     routeVersions
+	OfINFRA979   bool
+	NoRequestKey bool
 }
 
 var routeRegistry []routeDecl
@@ -40,7 +42,7 @@ func declareRow(row func(*server) routeRow) bool {
 	return true
 }
 
-var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/comments", Handler: (*server).postComment})
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/comments", Handler: (*server).postComment, NoRequestKey: false})
 
 var _ = declareRoute(routeDecl{Method: http.MethodGet, Pattern: "/api/v1/comments", Handler: (*server).getComments})
 
@@ -71,3 +73,9 @@ var _ = declareRow(func(s *server) routeRow {
 var _ = declareRoute(routeDecl{Method: http.MethodPut, Pattern: "/api/v1/_test/clock", Handler: (*server).setClock, TestHook: true})
 
 var _ = declareRoute(routeDecl{Method: http.MethodDelete, Pattern: "/api/v1/_test/clock", Handler: (*server).clearClock, TestHook: true})
+
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/statements/_test/read", Handler: (*server).readRequestStatements, TestHook: true, NoRequestKey: true})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/read", Handler: s.readRequestStatements, NoRequestKey: true}
+})

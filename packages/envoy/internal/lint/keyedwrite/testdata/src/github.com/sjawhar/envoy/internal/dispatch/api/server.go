@@ -157,3 +157,7 @@ func (m *mentionSender) serve(ctx context.Context) {
 // serverDeliveryState is a struct server embeds, which declares the field detached as the
 // server's own does.
 type serverDeliveryState struct{ detached duty.Work }
+
+func (s *server) readRequestStatements(w http.ResponseWriter, r *http.Request) {
+	s.getComments(w, r)
+}

@@ -452,11 +452,6 @@ func (r *router) now() time.Time {
 // publishes before draining HTTP. SettleDeliveries is the delivery sweep's pass
 // the maintenance loop runs (api.RunMaintenanceSweep). The caller's address is resolved outside
 // everything else (resolveClientAddress), so no check reads a request before it.
-//
-// Under the test hooks, the API's statements hook replays a GET through the handler New answers
-// (api.Background.ReplayThrough), the one this router built and no second one, so a replay meets
-// every layer here as well as the API's, and GET /auth/whoami, which the API's table does not
-// hold, is replayed as the page sends it.
 func New(ctx *AppContext) (http.Handler, api.Background) {
 	mux := http.NewServeMux()
 	r, background := mount(ctx, mux)
