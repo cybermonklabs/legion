@@ -1,10 +1,11 @@
 kind: Changed
 body: |-
-  A question-map read sends its read-only snapshot's BEGIN with its first statements and its COMMIT
-  with its last, reducing transport round trips while scope, revisions, map and copy sources stay
-  in one snapshot. Current caller-access checks remain separate. A document with no copies needs
-  no map snapshot; reads at a past time and contexts with commit hooks keep the pool's transaction
-  wrapper. Unchanged validators still compare kept revisions, and warm reads reuse parsed blocks.
+  A question-map read sends its read-only snapshot's BEGIN with its opening statements and,
+  when it reads copy sources, its COMMIT with those reads. This reduces transport round trips
+  while scope, revisions, map and copy sources stay in one snapshot. Current caller-access
+  checks remain separate. A document with no copies needs no map snapshot; reads at a past
+  time and contexts with commit hooks keep the pool's transaction wrapper. Unchanged validators
+  still compare kept revisions, and warm reads reuse parsed blocks.
 time: 2026-12-14T03:05:00Z
 custom:
     Issue: pr9237

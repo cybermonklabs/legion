@@ -84,7 +84,7 @@ func (s conditionalQuestionMapServer) pollAsAgent(t *testing.T, kind, id string,
 
 func require304(t *testing.T, s conditionalQuestionMapServer, login, kind, id, tag, what string) {
 	t.Helper()
-	res, _ := s.poll(t, login, kind, id, tag)
+	res, statements := s.poll(t, login, kind, id, tag)
 	if res.Code != http.StatusNotModified {
 		t.Fatalf("%s: status=%d body=%s, want 304", what, res.Code, res.Body.String())
 	}
@@ -93,6 +93,9 @@ func require304(t *testing.T, s conditionalQuestionMapServer, login, kind, id, t
 	}
 	if got := res.Header().Get("ETag"); got != tag {
 		t.Errorf("%s: 304 ETag=%q, want %q", what, got, tag)
+	}
+	for _, statement := range statements {
+		t.Logf("%s 304 SQL: %s", what, strings.Join(strings.Fields(statement.SQL), " "))
 	}
 	if kind != "artifact" {
 		if got := res.Header().Get("Cache-Control"); got != sourceQuestionsCacheControl {

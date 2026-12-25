@@ -974,7 +974,7 @@ func serverLatency(args []string, stdout, stderr io.Writer) error {
 		md.line("The step is set aside (%s set_aside), so no route takes a verdict: %s\n", asideFile, aside.Why)
 	}
 	if scen != nil {
-		md.line("The page scenario's requests, told by their clients' fixed User-Agents (dispatch-map-scenario/client-00 to client-09), are reported in their own `scenario <METHOD> <route>` rows and in no other row, and credited against %s. Of those rows only `scenario %s` takes a verdict; each other one is reported with its numbers and not judged. Each person request of this step was admitted by its session cookie, so the polls' rows carry the cookie path's reads of the session and its person's membership, which a header step's polls rows do not.\n",
+		md.line("The page scenario's requests, told by their clients' fixed User-Agents (dispatch-map-scenario/client-00 to client-09), are reported in their own `scenario <METHOD> <route>` rows and in no other row, and credited against %s. Of those rows only `scenario %s` takes a verdict; each other one is reported with its numbers and not judged. Each person request of this step uses session-cookie admission: a cache miss reads the session generation and membership, while a warm identity-cache entry sends neither statement. Header steps use header admission instead.\n",
 			*scenarioPath, scenarioJudgedRoute)
 	}
 	header := []string{"route", "count", "p50 ms", "p95 ms", "p99 ms", "max ms", "≥ 1 s", "4xx", "499", "5xx", "503", "mean db_ms", "mean db_wait_ms"}
