@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -154,9 +155,11 @@ func (l *marksLoop) takeEnd(d store.EndDelivery) {
 	}
 	e := &l.ends
 	if !e.gateOn.Load() {
+		l.p.log.Warn("PROBE takeEnd dropped, gate off", "key", d.Key, "seq", d.Seq)
 		e.missed.Store(true)
 		return
 	}
+	l.p.log.Warn("PROBE takeEnd put", "key", d.Key, "seq", d.Seq, "stream", d.StreamID)
 	e.put(endKeyWork(d.Key), &endWork{delivery: &d})
 }
 
@@ -221,7 +224,10 @@ func (l *marksLoop) runEnds(ctx context.Context) {
 func (l *marksLoop) endsPass(ctx context.Context, activated *bool) time.Time {
 	p := l.p
 	e := &l.ends
-	if _, on := l.gate.MarksOn(ctx).(On); !on {
+	if g, on := l.gate.MarksOn(ctx).(On); !on {
+		if e.gateOn.Load() {
+			l.p.log.Warn("PROBE endsPass gate not on", "answer", g)
+		}
 		e.gateOn.Store(false)
 		return time.Time{}
 	}
@@ -241,6 +247,7 @@ func (l *marksLoop) endsPass(ctx context.Context, activated *bool) time.Time {
 				hook(p.partition, true)
 			}
 			if !l.walkAnswered(ctx) {
+				l.p.log.Warn("PROBE endsPass walkAnswered false")
 				return time.Time{}
 			}
 		}
@@ -250,6 +257,7 @@ func (l *marksLoop) endsPass(ctx context.Context, activated *bool) time.Time {
 				hook(p.partition)
 			}
 		}
+		l.p.log.Warn("PROBE endsPass gate opens: read again", "marked", l.markedSessions())
 		e.gateOn.Store(true)
 		e.missed.Store(false)
 		e.reader.ReadAgain()
@@ -303,6 +311,7 @@ func (l *marksLoop) tryDue(ctx context.Context) {
 			} else {
 				out = l.applyEndC(ctx, r.w.sid)
 			}
+			l.p.log.Warn("PROBE tried", "work", r.k, "out", out, "attempt", r.w.attempt)
 			e.mu.Lock()
 			if e.work[r.k] == r.w {
 				if out == endDone {
@@ -378,6 +387,7 @@ func (l *marksLoop) applyKeyed(ctx context.Context, w *endWork) endOutcome {
 	}
 	s, key, term, ready := l.endsReady(ctx)
 	if !ready {
+		l.p.log.Warn("PROBE applyKeyed not ready", "key", d.Key)
 		return endRetry
 	}
 	if d.StreamID != s.Identity().Ends {
@@ -385,13 +395,16 @@ func (l *marksLoop) applyKeyed(ctx context.Context, w *endWork) endOutcome {
 		// reader took under the identity it reads now waits for the adapter to read it too, and one
 		// under any other was read before a restore the reader has read again from 1.
 		if d.StreamID == l.ends.reader.Identity() {
+			l.p.log.Warn("PROBE applyKeyed stream id differs, retry", "key", d.Key, "d", d.StreamID, "adapter", s.Identity().Ends)
 			return endRetry
 		}
+		l.p.log.Warn("PROBE applyKeyed stream id differs, done", "key", d.Key, "d", d.StreamID, "adapter", s.Identity().Ends)
 		return endDone
 	}
 	block, err := s.EndBlock(ctx, d.Seq)
 	if err != nil {
 		if errors.Is(err, bus.ErrNoMessage) {
+			l.p.log.Warn("PROBE applyKeyed no message at seq, done", "key", d.Key, "seq", d.Seq)
 			return endDone
 		}
 		p.log.Warn("the owner could not read an end key's header block; it reads it again", "key", d.Key, "seq", d.Seq, "error", err)
@@ -409,6 +422,7 @@ func (l *marksLoop) applyKeyed(ctx context.Context, w *endWork) endOutcome {
 	pending := l.p.MarkPending(k.Session)
 	switch pending.(type) {
 	case marks.PendingOwnPut, marks.ReconcileUnsettled:
+		l.p.log.Warn("PROBE applyKeyed pending wait", "key", d.Key, "pending", fmt.Sprintf("%T", pending))
 		return endWait
 	}
 	var source marks.EndSource = marks.OwnerKey{Owner: k.Owner, End: d.End}
@@ -418,6 +432,7 @@ func (l *marksLoop) applyKeyed(ctx context.Context, w *endWork) endOutcome {
 	place := marks.EndKeyPlace{Subject: "$KV." + native.EndsBucket + "." + d.Key, Seq: d.Seq, StreamID: d.StreamID}
 	answered, err := l.answeredNames(ctx, s, k, d)
 	if err != nil {
+		l.p.log.Warn("PROBE applyKeyed answeredNames err", "key", d.Key, "error", err)
 		return endRetry
 	}
 	return l.applyEnd(ctx, s, key, term, k.Session, k.Owner, source, native.MarkPosition{StreamID: d.StreamID, Seq: d.Seq}, pending, answered,
@@ -439,6 +454,7 @@ func (l *marksLoop) applyEnd(ctx context.Context, s MarkStore, key []byte, term 
 		}
 		heads, headsAt, err := l.endHeads(ctx, sid)
 		if err != nil {
+			l.p.log.Warn("PROBE applyEnd endHeads err", "session", sid, "error", err)
 			return endRetry
 		}
 		at := position
@@ -451,8 +467,10 @@ func (l *marksLoop) applyEnd(ctx context.Context, s MarkStore, key []byte, term 
 		})
 		act, ok := decision.(marks.EndAct)
 		if !ok {
+			l.p.log.Warn("PROBE applyEnd decision", "session", sid, "decision", fmt.Sprintf("%T", decision), "pending", fmt.Sprintf("%T", pending))
 			return endRetry
 		}
+		l.p.log.Warn("PROBE applyEnd act", "session", sid, "write", act.Write != nil, "answer", act.Answer != nil, "held", act.Held)
 		if act.Write != nil {
 			rec := l.dropGoneEntries(ctx, s, sid, *act.Write)
 			revision := read.record.Revision
@@ -470,6 +488,7 @@ func (l *marksLoop) applyEnd(ctx context.Context, s MarkStore, key []byte, term 
 				p.log.Warn("an end's write was refused for room; its copy stays ended and the end waits in the retry list", "session", sid)
 				return endRetry
 			case !out.stored:
+				l.p.log.Warn("PROBE applyEnd write not stored", "session", sid)
 				return endRetry
 			}
 			_, writtenBack := pending.(marks.PendingWrittenBack)
@@ -679,6 +698,7 @@ func (l *marksLoop) applyEndC(ctx context.Context, sid string) endOutcome {
 	}
 	contexts, err := l.sessionContexts(ctx, sid)
 	if err != nil {
+		l.p.log.Warn("PROBE applyEndC sessionContexts err", "session", sid, "error", err)
 		return endRetry
 	}
 	heads, unattributed, err := l.endCHeads(ctx, contexts)

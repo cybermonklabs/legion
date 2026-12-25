@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
-# RemoteTriage's remote job: timings of the split scan tests, then single-row repros with their dumps.
+# RemoteTriage's remote job: the twin row's fix and control, then probed repros of the two end waits.
 cd packages/envoy || exit 1
 go test -tags natslive -c -o /tmp/scan.test ./internal/fanout/scan/ || exit 1
+git -C ../.. apply packages/envoy/internal/fanout/controls/mm-vcopy-cr43-deposed-twin-applied.patch || exit 1
+go test -tags natslive -c -o /tmp/scan-control.test ./internal/fanout/scan/ || exit 1
+git -C ../.. apply -R packages/envoy/internal/fanout/controls/mm-vcopy-cr43-deposed-twin-applied.patch || exit 1
 cd internal/fanout/scan || exit 1
 
-echo "== TIMINGS"
-/tmp/scan.test -test.count=1 -test.parallel=4 -test.timeout=1500s -test.v -test.run '^(TestTheOwnerCheckReadsEachContextsAuthority|TestTheEndsFrontierSurvivesARestartAndATakeover|TestAnUndecodableKeyAppliesNothing|TestTheGateOpeningReadsTheEndsAgain|TestAnEndedRecordGoesAtTheLaterOfItsClockAndItsKey|TestAPendingViewSurvivesARestart|TestAnUnreadableIdentityHoldsTheReconcile|TestRetireDecidesAWriteBacksPendingViewAtOnce|TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurge|TestATakeoverDuringAMoveBackFencesTheDeposedWrite|TestAFailedMarksOnReadHoldsOnlyMarkActs|TestAFailedOwedReadTakesTheLastAnsweredRead|TestTheRepairReportSumsEachPartitionsCounts|TestAPlainRestartGatesNothingFor(AnEndOfTheOldProcesssHeldCreate|AReplayBeforeTheReconcileReachesItsSession|ACopyOfThisActivationsTerm|AListedSessionHeldBeforeItsRead)|TestAPlainRestartGatesNothingWithTheViewsHandOffHeld|TestEachWakeKeyCreateStoresTheRestoreWake)' 2>&1 |
-	grep -E '^(--- |    --- |ok|FAIL|PASS|panic)|_test\.go:[0-9]+:|gave up'
-
-repro() {
-	echo "== REPRO $1 x$2"
-	/tmp/scan.test -test.count="$2" -test.parallel=1 -test.timeout=600s -test.v -test.run "$1" 2>&1 | grep -v -E '^20[0-9]{2}/[0-9]{2}/[0-9]{2} .*(INFO|DEBUG) '
+run() {
+	echo "== $1 $2 x$3"
+	"$1" -test.count="$3" -test.parallel=1 -test.timeout=1200s -test.v -test.run "$2" 2>&1
+	echo "== EXIT $?"
 }
-repro '^TestAWrittenBackCreateEndedByItsOwnersEnd$/^a_retried_create' 3
-repro '^TestAFullBucketHoldsOnlyThePartitionsMarkWork$/^the_fence_put_refused$' 2
-repro "^TestNoGateOnANeverOnStack\$/^a_repair_rehearsed" 2
+run /tmp/scan.test '^TestAWrittenBackCreateEndedByItsOwnersEnd$/^a_retried_create' 5
+run /tmp/scan-control.test '^TestAWrittenBackCreateEndedByItsOwnersEnd$/^a_retried_create' 3
+run /tmp/scan.test '^TestAFullBucketHoldsOnlyThePartitionsMarkWork$/^the_fence_put_refused$' 4
+run /tmp/scan.test '^TestNoGateOnANeverOnStack$/^a_repair_rehearsed' 3
 echo "== DONE"
