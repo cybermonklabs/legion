@@ -728,6 +728,7 @@ func requireResidentRoomTakesTheWritersEdit(t *testing.T, writer, reader documen
 	const seed = "The reader's room is open across the writer's edit.\n"
 	_, artifactID := createDocument(t, writer.process, project, "A room resident on the "+reader.name, seed)
 	socket := openDocumentSocket(t, reader.process, artifactID, reader.page)
+	socket.askRoomForState(t)
 	socket.awaitRoomAnswer(t)
 	before := socket.text(t)
 	if before != seed {
