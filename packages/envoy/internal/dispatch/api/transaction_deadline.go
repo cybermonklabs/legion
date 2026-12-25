@@ -67,7 +67,6 @@ func boundedCommitError(ctx context.Context, err error) error {
 	return &commitPastBoundError{err: err}
 }
 
-// The ledger must distinguish a lost COMMIT reply from a failure in the writes it queues.
 type boundedCommitTx struct{ pgx.Tx }
 
 func (tx boundedCommitTx) Commit(ctx context.Context) error {

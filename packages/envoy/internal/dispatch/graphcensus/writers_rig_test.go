@@ -38,7 +38,6 @@ import (
 // writersServerURL is the public origin the writers' server serves under.
 const writersServerURL = "https://dispatch.sizing.invalid"
 
-// The SIZE project's untouched removal must still exercise the hard-delete writer.
 const writersDeleteProject = "SIZEDEL"
 
 // The sessions the stand-in listener knows, each live: the mention whose send it holds until the

@@ -133,7 +133,6 @@ func (s *server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, found 
 		s.writeHandlerError(w, r, fmt.Errorf("mark the document %s deleted: %w", artifact.ID, err))
 		return
 	}
-	// An announcement sent outside this transaction could close rooms after a rollback.
 	if err := docs.AnnounceDocumentRemoved(documentCtx, tx, artifact.ID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -205,7 +204,6 @@ func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 	tx = boundedCommitTx{tx}
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
-	// Writes queued after this one must see a live document.
 	if err := queueExec(ledger, clearedMarkStatement, artifact.ID); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("clear the deleted mark of the document %s: %w", artifact.ID, err))
 		return

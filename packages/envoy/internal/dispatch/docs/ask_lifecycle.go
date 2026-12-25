@@ -112,6 +112,8 @@ func (s *Service) WriteDocumentAskStates(ctx context.Context, artifactID string,
 	if err != nil {
 		return err
 	}
+	// kept for one release: roll-window-attributes
+	// kept for one release: stored-ask-state
 	twoBuilds, err := anotherBuildServes(ctx, tx)
 	if err != nil {
 		return err

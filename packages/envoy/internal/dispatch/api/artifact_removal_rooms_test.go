@@ -315,7 +315,6 @@ func TestADeletedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	shutDownAtEnd(t, disconnected)
 	offline := openMarkedDeletePeer(t, http.HandlerFunc(disconnected.ServeHTTP), offlineDoc, "0", true)
 
-	// No listener exists yet on the third process, so only its first LISTEN sweep can see the delete.
 	removedDocument(t, handler, offlineDoc)
 	requireMarkedDeletePeerAnswers(t, offline)
 	runDocumentRoomSync(t, third, disconnected)
@@ -441,7 +440,6 @@ func restoreWithStaleAppend(t *testing.T, afterRefusal bool) {
 	peer := connectBrowserPeer(t, deps.Docs.(*docs.Service), document)
 	requireAskReads(t, restoring, ask, "the open ask before delete", "open", "")
 
-	// Keep room sync off on the restoring process so it still has the room loaded before the delete.
 	removedDocument(t, deleting, document)
 	requireDeleteWithdrawn(t, deleting, ask, "the deleted document's ask", "fork.md")
 	closeArtifactIssue(t, deleting, issue)

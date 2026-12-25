@@ -96,7 +96,6 @@ const expectedTransactionBound = 5 * time.Second
 // The proxy refuses PostgreSQL cancellation requests so a disconnected client cannot hide a
 // backend left waiting beyond the transaction's own deadline.
 func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
-	// Other tests on this server must not add load during the wall-clock measurement.
 	limit := expectedTransactionBound + 500*time.Millisecond
 	for _, write := range transactionRuleWrites {
 		t.Run(write.name+": lock", func(t *testing.T) {

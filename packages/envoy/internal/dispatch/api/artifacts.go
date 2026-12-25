@@ -1060,7 +1060,6 @@ type artifactText struct {
 	Blocks         *[]model.ArtifactBlock          `json:"blocks,omitempty"`
 }
 
-// The wire schema permits omission for older servers. Both answers here are always present.
 var documentDeleteAnswers = [...]bool{false, true}
 
 func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {

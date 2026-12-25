@@ -398,7 +398,6 @@ func holdStoredFormatAnswers(t *testing.T, fixture string, answers map[string]st
 				if gotText["document_delete"] != false {
 					t.Errorf("%s: %s should report document_delete=false with the flag unset; got %v", fixture, name, gotText["document_delete"])
 				}
-				// Older fixtures predate this field. Compare every member they recorded.
 				if _, held := wantText["document_delete"]; !held {
 					delete(gotText, "document_delete")
 				}
