@@ -35,7 +35,7 @@ git -C "$work/history" merge-base --is-ancestor "$commit" refs/heads/main ||
 git -C "$work/history" merge-base --is-ancestor "$floor" "$commit" ||
   { echo "dispatch_release_source: $commit is older than the floor release's commit $floor (FLOOR_COMMIT of dispatch-build-pins.txt), the oldest build a two-build test may run beside this tree" >&2; exit 1; }
 git -C "$work/repo" archive --format=tar "$commit" > "$out/source.tar"
-tar -xf "$out/source.tar" -C "$work/src"
+tar --absolute-names -xf "$out/source.tar" -C "$work/src"
 
 filters=(--filter '!./packages/pi-envoy' --filter '!./packages/pi-legion')
 if [[ $include_pi_shared != True ]]; then filters+=(--filter '!./packages/pi-shared'); fi
