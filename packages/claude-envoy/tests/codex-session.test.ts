@@ -1553,7 +1553,7 @@ describe("shared Codex marker scan I/O", () => {
       ).rejects.toThrow("marker I/O failed")
     } finally {
       release.resolve()
-      await scanning.catch(() => undefined)
+      await settled("the marker scan to end", scanning).catch(() => undefined)
     }
   })
 })

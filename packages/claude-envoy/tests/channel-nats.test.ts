@@ -8,7 +8,6 @@ import {
   type BrokerNatsCredential,
   brokerNatsCredential,
 } from "@legion/envoy-client/nats-credential"
-import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -22,7 +21,6 @@ import {
 } from "nats"
 import { dialChannelNats } from "../src/channel-connection"
 import { channelConnectionName } from "../src/installed-build"
-import { beforeTheRowsDeadline } from "./before-the-rows-deadline"
 
 const makeDirectory = temporaryDirectories("channel-nats")
 
@@ -120,7 +118,6 @@ function renewalsOf(credential: BrokerNatsCredential): {
 }
 
 test("dialChannelNats keeps the broker token renewed until it is stopped", async () => {
-  useRowGuard(15_000)
   jest.useFakeTimers()
   const broker = shortTokenBroker()
   const home = makeDirectory()
@@ -155,7 +152,7 @@ test("dialChannelNats keeps the broker token renewed until it is stopped", async
   expect(opened.followSession).toBeDefined()
   jest.advanceTimersByTime(1_000)
   expect(asked).toHaveLength(1)
-  await beforeTheRowsDeadline("the credential keeper's first reconnect", fake.reconnected)
+  await fake.reconnected
   opened.stop()
   expect(fake.reconnects()).toBe(1)
   expect(fake.presented.at(-1)).not.toBe(first)

@@ -11,6 +11,7 @@ import {
 } from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
+import { settledInRealTime } from "@legion/test-fixtures/fake-clock"
 import { settled } from "@legion/test-fixtures/wait"
 import {
   type ModAppendOrigin,
@@ -33,7 +34,6 @@ import {
   writtenCardText,
 } from "../src/agent-stream-claude"
 import { modSession } from "../src/mod-session"
-import { beforeTheRowsDeadline } from "./before-the-rows-deadline"
 
 const SESSION = "0c3b6f6e-0000-4000-8000-000000000001"
 const SUBJECT = agentStreamFramesSubject(SESSION)
@@ -1692,7 +1692,7 @@ test.each(["ordinary", "recovered"] as const)(
           },
         })
         if (!early) {
-          await beforeTheRowsDeadline(
+          await settledInRealTime(
             "the product's read of the native result's text",
             resultRead.promise,
           )

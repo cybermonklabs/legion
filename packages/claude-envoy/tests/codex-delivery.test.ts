@@ -505,10 +505,6 @@ describe("createCodexDelivery", () => {
     expect(readdirSync(join(directory, "waiting"))).toHaveLength(1)
     delivery.stop()
     await expect(written).rejects.toThrow("stopped before the message was taken")
-    await until(
-      "the stopped line's removal from the inbox",
-      () => readdirSync(join(directory, "waiting")).length === 0,
-    )
     expect(readdirSync(join(directory, "waiting"))).toEqual([])
     expect(await takeInbox(directory, "hook")).toEqual([])
   })

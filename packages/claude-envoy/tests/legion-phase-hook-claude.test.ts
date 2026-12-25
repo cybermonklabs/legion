@@ -455,6 +455,7 @@ async function runWorker(options: {
   )
   cleanup.push(async () => {
     child.kill()
+    await settled("the worker to exit on SIGTERM", child.exited).catch(() => child.kill("SIGKILL"))
     await child.exited
   })
   const prompt = (text: string): void => {

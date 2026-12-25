@@ -20,6 +20,7 @@ import {
 } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
+import { settledInRealTime } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until, settled as waitSettled } from "@legion/test-fixtures/wait"
 import {
@@ -58,7 +59,6 @@ import {
   userTurnState,
   userTurnStateFile,
 } from "../src/user-turn-state"
-import { beforeTheRowsDeadline } from "./before-the-rows-deadline"
 import { settled, waitFor } from "./channel-session-harness"
 import { modSocketScratch } from "./mod-socket-scratch"
 import { recordedTakes } from "./recorded-takes"
@@ -1602,7 +1602,7 @@ test("a recovered Dispatch Send does not answer the delivery before the exact Cl
     void delivery.then(() => {
       answered = true
     })
-    await waitSettled("the guarded Enter reaching submission", entered.promise)
+    await entered.promise
     const recovery = mod.madeOf("composer.prepare")[0]?.recovery
     expect(recovery).toMatchObject({ kind: "prompt", text, messageId: MESSAGE })
     expect(recovery?.kind === "prompt" && recovery.marker.startsWith(RECOVERY_MARKER_PREFIX)).toBe(
@@ -1971,7 +1971,7 @@ test("a failed guarded Enter cancels its collector before composer cleanup answe
     const printed = session.runCommand("cost", "", "/cost")
     const rejected = printed.catch((error: unknown) => error)
     try {
-      await waitSettled("the failed Enter reaching composer cleanup", cleaning.promise)
+      await cleaning.promise
       session.observe(commandEcho("config", ""))
       session.observe(commandOutput("Config dialog dismissed"))
       expect(session.runsCommandRow("row-echo-config")).toBe(false)
@@ -2026,8 +2026,8 @@ test.each(["turn", "deadline"] as const)(
     const resume = Promise.withResolvers<void>()
     let writes = 0
     if (change === "deadline") jest.useFakeTimers()
-    const awaitFact: typeof beforeTheRowsDeadline =
-      change === "deadline" ? beforeTheRowsDeadline : waitSettled
+    const awaitFact: typeof waitSettled =
+      change === "deadline" ? settledInRealTime : waitSettled
     try {
       const mod = fakeMod({
         "command.run": () => ({ stopped: true }),
@@ -2126,7 +2126,7 @@ test.each([
             return ""
           },
         })
-        await beforeTheRowsDeadline(
+        await settledInRealTime(
           "the product's read of the held native result's text",
           resultRead.promise,
         )
@@ -2196,11 +2196,11 @@ test("an unanswered admission delivers the normal command failure at three secon
   jest.useFakeTimers()
   try {
     expect(await session.router.route(frame(personSends("/cost")))).toBe(true)
-    await beforeTheRowsDeadline("the composer admission at ModLink.request", requested.promise)
+    await settledInRealTime("the composer admission at ModLink.request", requested.promise)
     jest.advanceTimersByTime(2_999)
     expect(session.replies).toEqual([])
     jest.advanceTimersByTime(1)
-    await beforeTheRowsDeadline("the admission failure's reply", replied.promise)
+    await settledInRealTime("the admission failure's reply", replied.promise)
     expect(session.replies).toHaveLength(1)
     expect(session.replies[0]?.body?.startsWith("/cost was not run: ")).toBe(true)
     expect(session.replies[0]?.followUp).not.toBe(true)
@@ -2257,14 +2257,14 @@ test("an admitted command keeps the ten-second waiting reply and the ordinary 24
   jest.useFakeTimers()
   try {
     expect(await session.router.route(frame(personSends("/cost")))).toBe(true)
-    const token = await beforeTheRowsDeadline("the completion RPC's request", requested.promise)
+    const token = await settledInRealTime("the completion RPC's request", requested.promise)
     jest.advanceTimersByTime(3_001)
     session.observe(commandEcho("config", ""))
     session.observe(commandOutput("terminal dialog"))
     expect(session.session.runsCommandRow("row-echo-config")).toBe(false)
     expect(session.replies).toEqual([])
     jest.advanceTimersByTime(6_999)
-    await beforeTheRowsDeadline("the ten-second waiting reply", waitingReply.promise)
+    await settledInRealTime("the ten-second waiting reply", waitingReply.promise)
     expect(session.replies.map(({ body }) => body)).toEqual([commandStillRunning("/cost")])
     jest.advanceTimersByTime(24 * 60 * 60 * 1_000 - 10_000 - 1)
     expect(session.replies).toHaveLength(1)
@@ -2287,7 +2287,7 @@ test("an admitted command keeps the ten-second waiting reply and the ordinary 24
       body: JSON.stringify({ results: [{ id: request.id, ok: true, value: {} }] }),
     })
     expect(result.ok).toBe(true)
-    await beforeTheRowsDeadline("the final native-output reply", finalReply.promise)
+    await settledInRealTime("the final native-output reply", finalReply.promise)
     expect(session.replies.map(({ body }) => body)).toEqual([
       commandStillRunning("/cost"),
       "completed native stdout",

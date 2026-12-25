@@ -771,20 +771,24 @@ describe("a shared owner's standby startup failures", () => {
       for await (const chunk of owner.stderr.pipeThrough(new TextDecoderStream())) stderr += chunk
     })()
     stops.push(async () => {
-      await markSharedCodexThreadEnded(threadFile, generation)
-      if (!shutdownRequested) owner.kill("SIGTERM")
-      await owner.exited
-      if (shutdownRequested) {
-        await waitFor(
-          async () =>
-            (await currentOwner(join(stateDirectory, "codex-servers", String(process.pid)))) ===
-            undefined,
-          "the shutdown successor to stop after the thread ends",
-          () => stderr,
-        )
+      try {
+        await markSharedCodexThreadEnded(threadFile, generation)
+        if (!shutdownRequested) owner.kill("SIGTERM")
+        await waitSettled("the owner's exit at the end of its test", owner.exited)
+        if (shutdownRequested) {
+          await waitFor(
+            async () =>
+              (await currentOwner(join(stateDirectory, "codex-servers", String(process.pid)))) ===
+              undefined,
+            "the shutdown successor to stop after the thread ends",
+            () => stderr,
+          )
+        }
+      } finally {
+        owner.kill("SIGKILL")
+        listener.stop(true)
+        await hub.stop()
       }
-      listener.stop(true)
-      await hub.stop()
     })
     const report = <T>(what: string, read: () => T | undefined) =>
       until(what, async () => {
@@ -1042,9 +1046,8 @@ describe("a shared owner's standby startup failures", () => {
     if (firstInstance === undefined) throw new Error("the original thread has no registration")
     await run.endWithLoadedSibling()
     let settled = false
-    const stopping = run.shutdown(false, "hold").then((result) => {
+    const stopping = run.shutdown(false, "hold").finally(() => {
       settled = true
-      return result
     })
     try {
       const shuttingDown = performance.now()

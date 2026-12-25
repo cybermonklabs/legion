@@ -5,22 +5,9 @@ readonly envoy_url="${ENVOY_URL:-http://127.0.0.1:9020}"
 readonly nats_url="${ENVOY_NATS_URL:?set ENVOY_NATS_URL to the live Envoy NATS listener}"
 readonly claude_bin="${CLAUDE_BIN:-claude}"
 readonly heartbeat_ms="${ENVOY_HEARTBEAT_MS:-5000}"
-
-[[ -n "${EPOCHREALTIME:-}" ]] || { echo "FAIL: bash 5 or later is required (EPOCHREALTIME)" >&2; exit 1; }
-[[ "${LEGION_PROOF_DEADLINE_MS:-}" =~ ^[1-9][0-9]*$ ]] || {
-  echo "FAIL: set LEGION_PROOF_DEADLINE_MS to the run's deadline in epoch milliseconds," \
-    "not '${LEGION_PROOF_DEADLINE_MS:-}'" >&2
-  exit 1
-}
-printf -v deadline_words 'the deadline %(%F %T %Z)T (LEGION_PROOF_DEADLINE_MS)' \
-  "$((LEGION_PROOF_DEADLINE_MS / 1000))"
-readonly deadline_words
-before_deadline() {
-  local now=${EPOCHREALTIME/[.,]/}
-  (( 10#$now / 1000 < LEGION_PROOF_DEADLINE_MS ))
-}
-before_deadline || { echo "FAIL: ${deadline_words} has passed" >&2; exit 1; }
-export LEGION_PROOF_DEADLINE_MS
+readonly startup_timeout=60
+readonly registration_timeout=45
+readonly handoff_timeout=60
 
 command -v "$claude_bin" >/dev/null 2>&1 || { echo "FAIL: $claude_bin is not on PATH" >&2; exit 1; }
 for tool in tmux curl jq; do
@@ -80,18 +67,19 @@ entries() {
 }
 
 await_entries() {
-  local out
-  while :; do
+  local deadline=$((SECONDS + $1)) out
+  shift
+  while (( SECONDS < deadline )); do
     out="$(entries | jq -cr "$@")"
     [[ -n "$out" ]] && { printf '%s\n' "$out"; return 0; }
-    before_deadline || return 1
     sleep 1
   done
+  return 1
 }
 
 answer_startup_dialogs() {
-  local pane
-  while :; do
+  local deadline=$((SECONDS + startup_timeout)) pane
+  while (( SECONDS < deadline )); do
     pane="$(tmux capture-pane -pt "$tmux_session" 2>/dev/null || true)"
     if [[ "$pane" == *"Yes, I trust this folder"* ]]; then
       tmux send-keys -t "$tmux_session" Down Enter
@@ -100,9 +88,9 @@ answer_startup_dialogs() {
     elif [[ "$pane" == *"shift+tab to cycle"* || "$pane" == *"? for shortcuts"* ]]; then
       return 0
     fi
-    before_deadline || return 1
     sleep 1
   done
+  return 1
 }
 
 printf 'starting Claude /clear rebind smoke %s; watch it with: tmux -S %s attach -t %s\n' \
@@ -114,10 +102,10 @@ tmux new-session -d -s "$tmux_session" -x 220 -y 50 -c "$workdir" \
 tmux set-option -t "$tmux_session" remain-on-exit on
 claude_pid="$(tmux display-message -p -t "$tmux_session" '#{pane_pid}')"
 tmux pipe-pane -t "$tmux_session" -o "cat >> '${claude_output}'"
-answer_startup_dialogs || fail "Claude did not reach its prompt by ${deadline_words}"
+answer_startup_dialogs || fail "Claude did not reach its prompt within ${startup_timeout}s"
 
-before="$(await_entries 'if length == 1 then .[0].session_id else empty end')" \
-  || fail "no single registry entry for ${workdir} by ${deadline_words}: $(entries)"
+before="$(await_entries "$registration_timeout" 'if length == 1 then .[0].session_id else empty end')" \
+  || fail "no single registry entry for ${workdir} within ${registration_timeout}s: $(entries)"
 session_ids+=("$before")
 server_pid="$(pgrep -P "$claude_pid" -f 'dist/envoy-channel.js' | head -1)" || true
 [[ -n "$server_pid" ]] || fail "no channel server process (dist/envoy-channel.js) under Claude pid ${claude_pid}"
@@ -126,9 +114,9 @@ printf 'registered %s\n' "$before"
 tmux send-keys -t "$tmux_session" "/clear" Enter
 cleared_at=$SECONDS
 # shellcheck disable=SC2016 # $old is a jq variable
-after_id="$(await_entries --arg old "$before" \
+after_id="$(await_entries "$handoff_timeout" --arg old "$before" \
   'if length == 1 and .[0].session_id != $old then .[0].session_id else empty end')" \
-  || fail "the entry did not move off ${before} by ${deadline_words}: $(entries)"
+  || fail "the entry did not move off ${before} within ${handoff_timeout}s: $(entries)"
 session_ids+=("$after_id")
 moved=$((SECONDS - cleared_at))
 printf 'the entry moved %ss after /clear (heartbeat every %sms)\n' "$moved" "$heartbeat_ms"

@@ -16,6 +16,10 @@
       "category": "outside-process-or-server",
       "reason": "Bounds exit and observes heartbeats of a real spawned channel server subprocess outside this process clock."
     },
+    "packages/claude-envoy/tests/mod.test.ts": {
+      "category": "converted-by-pull-request",
+      "reason": "#8671 made its connection poll a fact wait; its two-second poll stays while it is what checks the plugin's own limits."
+    },
     "packages/claude-envoy/tests/open-asks-hook.test.ts": {
       "category": "outside-process-or-server",
       "reason": "Paces reads from a real spawned hook subprocess standard output pipe so child writes fill the pipe."

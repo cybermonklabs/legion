@@ -120,14 +120,13 @@ const hookLog = join(work, "hooks.jsonl")
 const hookErrors = join(work, "hook.stderr")
 const titleLog = join(work, "title-requests.jsonl")
 
-async function withinProductBound<T>(
+async function until<T>(
   what: string,
   deadline: number,
   read: (what: string, deadline: number) => T | undefined | Promise<T | undefined>,
 ): Promise<T> {
   while (true) {
     if (modelFailure !== undefined) throw modelFailure
-    if (Date.now() >= deadline) throw new Error(`timed out waiting for ${what}`)
     const found = await read(what, deadline)
     if (modelFailure !== undefined) throw modelFailure
     if (found !== undefined) return found
@@ -275,10 +274,7 @@ async function modelResponse(request: Request, number: number): Promise<Response
     ...(activeCase === "single-mcp" ? { liveMcp: livePluginLaunches() } : {}),
   }
   if (ephemeralThreads.has(thread ?? ""))
-    await roster(
-      `ephemeral thread ${thread} to stay off both rosters at model request`,
-      Date.now() + timeLeft(),
-    )
+    await roster(`ephemeral thread ${thread} to stay off both rosters at model request`)
   if (await auxiliaryTitleRequest(row)) {
     titleRequests.push(row)
     appendFileSync(
@@ -301,7 +297,7 @@ async function modelResponse(request: Request, number: number): Promise<Response
   if (plan?.holdMs !== undefined) await Bun.sleep(plan.holdMs)
   const answer = modelAnswer(input, tools, number)
   if (plan?.waitForRegistration === true && thread !== null && answer["type"] === "function_call") {
-    await listenerRegistration(thread, "the standalone tool turn")
+    await listenerRegistration(thread, at + bound, "the standalone tool turn")
   }
   if (
     answer["type"] === "message" &&
@@ -883,10 +879,7 @@ async function stopAppServer(home: Home, appServer: number) {
     await Bun.sleep(20)
   }
   const exitedAt = Date.now()
-  const atExit = await roster(
-    `both rosters at shared app server ${appServer}'s exit`,
-    Date.now() + timeLeft(),
-  )
+  const atExit = await roster(`both rosters at shared app server ${appServer}'s exit`)
   console.log(
     `shared app server ${appServer} exited ${elapsed(startedAt, exitedAt)} s after daemon stop, at ${exitedAt}`,
   )
@@ -908,19 +901,13 @@ async function jsonRows(
     if (!response.ok) throw new Error(`${new URL(url).pathname} returned ${response.status}`)
     return (await response.json()) as SessionRow[]
   } catch (cause) {
-    if (
-      signal.aborted &&
-      (cause === signal.reason ||
-        (cause instanceof Error && (cause.name === "AbortError" || cause.name === "TimeoutError")))
-    ) {
-      const pathname = new URL(url).pathname
-      throw new Error(`timed out waiting for ${what}: ${pathname} had not answered`, { cause })
-    }
-    throw cause
+    if (!signal.aborted) throw cause
+    const { pathname } = new URL(url)
+    throw new Error(`timed out waiting for ${what}: ${pathname} had not answered`, { cause })
   }
 }
 
-async function roster(what: string, deadline: number) {
+async function roster(what: string, deadline = Date.now() + timeLeft()) {
   if (envoy === undefined || dispatch === undefined)
     throw new Error("verification stacks have not started")
   const [listener, agents] = await Promise.all([
@@ -968,7 +955,6 @@ async function auxiliaryTitleRequest(request: ModelRequest) {
   if (caseThreads.has(request.thread)) return false
   const { listener, agents } = await roster(
     `title thread ${request.thread} to stay off both rosters`,
-    Date.now() + timeLeft(),
   )
   expect(
     listener.some((row) => row.session_id === request.thread),
@@ -982,7 +968,7 @@ async function auxiliaryTitleRequest(request: ModelRequest) {
 }
 
 async function listed(id: string, promptAt: number, sharedDirectory?: string) {
-  const rows = await withinProductBound(
+  const rows = await until(
     `${id} on the listener and Agents page within 10 s`,
     promptAt + bound,
     async (what, deadline) => {
@@ -1012,7 +998,7 @@ async function listed(id: string, promptAt: number, sharedDirectory?: string) {
 }
 
 async function absent(id: string, endedAt: number, other?: string) {
-  await withinProductBound(
+  await until(
     `${id} to leave both rosters within 10 s`,
     endedAt + bound,
     async (what, deadline) => {
@@ -1087,12 +1073,13 @@ function completed(thread: Thread, turnID: string) {
 
 async function idle(thread: Thread, prompt = marker("ready")) {
   const started = await turn(thread, prompt)
-  await untilFound(`turn ${started.id} to complete`, () => completed(thread, started.id))
+  await until(
+    `turn ${started.id} to complete`,
+    started.at + bound,
+    () => completed(thread, started.id) || undefined,
+  )
   if (ephemeralThreads.has(thread.id))
-    await roster(
-      `ephemeral thread ${thread.id} to stay off both rosters after turn ${started.id}`,
-      Date.now() + timeLeft(),
-    )
+    await roster(`ephemeral thread ${thread.id} to stay off both rosters after turn ${started.id}`)
   return started
 }
 
@@ -1141,19 +1128,18 @@ async function carrying(id: string, message: string, sentAt: number, timeout = b
   return row
 }
 
-async function listenerRegistration(id: string, what: string) {
+async function listenerRegistration(id: string, deadline: number, what: string) {
   if (envoy === undefined) throw new Error("Envoy verification stack has not started")
   const url = `${envoy.envoyUrl}/v1/sessions`
-  const waitingFor = `listener registration of ${id} for ${what}`
-  const deadline = Date.now() + timeLeft()
-  return untilFound(waitingFor, async () =>
-    (await jsonRows(url, waitingFor, deadline)).find((row) => row.session_id === id),
+  return until(`listener registration of ${id} for ${what}`, deadline, async (what, deadline) =>
+    (await jsonRows(url, what, deadline)).find((row) => row.session_id === id),
   )
 }
 
-async function delivery(id: string, label: string, awaitRegistration = false) {
+async function delivery(id: string, label: string, registrationDeadline?: number) {
   const message = marker(label)
-  if (awaitRegistration) await listenerRegistration(id, message)
+  if (registrationDeadline !== undefined)
+    await listenerRegistration(id, registrationDeadline, message)
   const at = await send(id, message)
   return carrying(id, message, at)
 }
@@ -1458,11 +1444,15 @@ scenario("delivered", () =>
   viaDaemon(async (home) => {
     const a = await startThread(home)
     const ready = await idle(a)
-    const first = await delivery(a.id, "idle", true)
+    const first = await delivery(a.id, "idle", ready.at + bound)
     expect(first.turn).not.toBe(ready.id)
     const idleTurn = first.turn
     if (idleTurn === null) throw new Error("idle delivery had no turn ID")
-    await untilFound(`delivery turn ${idleTurn} to finish`, () => completed(a, idleTurn))
+    await until(
+      `delivery turn ${idleTurn} to finish`,
+      Date.now() + bound,
+      () => completed(a, idleTurn) || undefined,
+    )
 
     const shell = marker("sleep")
     const started = toolStarted(home, shell, 3)
@@ -1471,7 +1461,11 @@ scenario("delivered", () =>
     const duringTool = await delivery(a.id, "running-tool")
     expect(duringTool.turn).toBe(running.id)
     expect(JSON.stringify(toolOutput(duringTool, shell))).toContain(`finished-${shell}`)
-    await untilFound(`tool turn ${running.id} to finish`, () => completed(a, running.id))
+    await until(
+      `tool turn ${running.id} to finish`,
+      Date.now() + bound,
+      () => completed(a, running.id) || undefined,
+    )
 
     const hold = marker("no-tool")
     plans.set(hold, { holdMs: 8_000 })
@@ -1503,9 +1497,15 @@ scenario("isolated", () =>
       expect(owner?.pid).toBe(aServer.pid)
       expect(owner?.pid).not.toBe(bServer.pid)
     }
-    await Promise.all([idle(a), idle(b)])
+    const ready = await Promise.all([idle(a), idle(b)])
     await Promise.all(
-      [a, b].map((thread) => listenerRegistration(thread.id, "the isolation checks")),
+      [a, b].map((thread, index) =>
+        listenerRegistration(
+          thread.id,
+          (ready[index]?.at ?? Date.now()) + bound,
+          "the isolation checks",
+        ),
+      ),
     )
 
     const sent: { id: string; message: string }[] = []
@@ -1522,7 +1522,11 @@ scenario("isolated", () =>
         const turnID = idleRows[index]?.turn
         if (turnID === undefined || turnID === null)
           throw new Error(`no idle delivery turn for ${thread.id}`)
-        return untilFound(`${thread.id} to finish delivery`, () => completed(thread, turnID))
+        return until(
+          `${thread.id} to finish delivery`,
+          Date.now() + bound,
+          () => completed(thread, turnID) || undefined,
+        )
       }),
     )
 
@@ -1541,7 +1545,11 @@ scenario("isolated", () =>
       [a, b].map((thread, index) => {
         const turnID = tools[index]
         if (turnID === undefined) throw new Error(`missing tool turn of ${thread.id}`)
-        return untilFound(`${thread.id} to finish its tool turn`, () => completed(thread, turnID))
+        return until(
+          `${thread.id} to finish its tool turn`,
+          Date.now() + bound,
+          () => completed(thread, turnID) || undefined,
+        )
       }),
     )
 
@@ -1549,7 +1557,7 @@ scenario("isolated", () =>
     const outbound = marker("from-standby")
     plans.set(call, { tool: "envoy_send", args: { session_id: peer, message: outbound } })
     await idle(b, call)
-    const envelope = await untilFound(`the peer to receive ${outbound}`, () =>
+    const envelope = await until(`the peer to receive ${outbound}`, Date.now() + bound, () =>
       received.find((row) => row.message.includes(outbound)),
     )
     expect(envelope.source).toBe(b.id)
@@ -1706,14 +1714,17 @@ scenario("single-mcp", () =>
       `live plugin MCP children of shared app server ${appServer} at request ${received.number}`,
     ).toEqual([])
     await absent(b.id, await ended(home, b))
-    await untilFound("the standby process to exit", () =>
-      launches(true).every(({ pid }) => {
-        try {
-          return !processCommand(pid).includes("--codex-standby")
-        } catch {
-          return true
-        }
-      }),
+    await until(
+      "the standby process to exit",
+      Date.now() + bound,
+      () =>
+        launches(true).every(({ pid }) => {
+          try {
+            return !processCommand(pid).includes("--codex-standby")
+          } catch {
+            return true
+          }
+        }) || undefined,
     )
   }),
 )
@@ -1775,7 +1786,6 @@ scenario("first-prompt", () =>
     console.log(`all earlier standbys stopped after ${elapsed(endedAt)} s`)
     const { listener } = await roster(
       `thread ${b.id} to stay off the listener before its first prompt`,
-      Date.now() + timeLeft(),
     )
     expect(listener.some(({ session_id }) => session_id === b.id)).toBe(false)
 
@@ -1808,11 +1818,12 @@ scenario("ephemeral-first", () =>
 
     control.close()
     const closedAt = Date.now()
-    await untilFound(
+    await until(
       `plugin server ${ephemeralServer.pid} of ephemeral thread ${thread.id} to exit`,
+      closedAt + 15_000,
       () => {
         try {
-          return processCommand(ephemeralServer.pid).trim() === ""
+          return processCommand(ephemeralServer.pid).trim() === "" || undefined
         } catch {
           return true
         }
@@ -1825,7 +1836,6 @@ scenario("ephemeral-first", () =>
     while (Date.now() < watchEnd) {
       const { listener, agents } = await roster(
         `thread ${a.id} to stay on both rosters after the ephemeral thread closed`,
-        Date.now() + timeLeft(),
       )
       expect(
         listener.filter(({ session_id }) => session_id === a.id),
@@ -2524,10 +2534,7 @@ describe("the Envoy plugin on the real Codex binary", () => {
         if (modelFailure !== undefined) throw modelFailure
         if (titleRequests.length > 0 || ephemeralThreads.size > 0) {
           await observeCaseThreads()
-          await roster(
-            `title and ephemeral threads to stay off both rosters after ${name}`,
-            Date.now() + timeLeft(),
-          )
+          await roster(`title and ephemeral threads to stay off both rosters after ${name}`)
         }
         const started = launches()
         const why = printServedBy(started) ?? noPluginServer(started)

@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
+import { settledInRealTime } from "@legion/test-fixtures/fake-clock"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled as waitSettled } from "@legion/test-fixtures/wait"
@@ -22,7 +23,6 @@ import { SessionIdentity } from "../src/session-identity"
 import type { TmuxPaneInput } from "../src/session-title"
 import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
 import { userTurnState } from "../src/user-turn-state"
-import { beforeTheRowsDeadline } from "./before-the-rows-deadline"
 import { openDelivery, settled, waitFor } from "./channel-session-harness"
 
 restoreEnvironment(["TMUX", "TMUX_PANE"])
@@ -475,7 +475,7 @@ test("a stop the bridge answers not_taken, or does not answer by 3.5 s, is answe
     const stop = rig.stop(rig.socketPath, rig.socketPath)
     for (const [index, answers] of [true, false].entries()) {
       const pending = stop.stopTurn(TURN)
-      const request = await beforeTheRowsDeadline(
+      const request = await settledInRealTime(
         `stop line ${index + 1} at the bridge`,
         rig.next(index),
       )
@@ -494,7 +494,7 @@ test("a stop the bridge answers not_taken, or does not answer by 3.5 s, is answe
       expect(rig.logs[index]).toContain('"outcome":"not_taken"')
     }
     const retried = stop.stopTurn(TURN)
-    const request = await beforeTheRowsDeadline("the retried stop line at the bridge", rig.next(2))
+    const request = await settledInRealTime("the retried stop line at the bridge", rig.next(2))
     request.answer({ ok: true, outcome: "nothing" })
     expect(await retried).toEqual({ outcome: "nothing" })
   } finally {
@@ -508,9 +508,9 @@ test("a delivery the bridge withdraws after this server gave up on its stop at 3
   jest.useFakeTimers()
   try {
     const first = rig.delivery.enqueue(send(1), openDelivery)
-    const active = await beforeTheRowsDeadline("the first delivery at the bridge", rig.next(0))
+    const active = await settledInRealTime("the first delivery at the bridge", rig.next(0))
     const pending = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
-    await beforeTheRowsDeadline("the stop line at the bridge", rig.next(1))
+    await settledInRealTime("the stop line at the bridge", rig.next(1))
     jest.advanceTimersByTime(3_500)
     expect(await pending).toMatchObject({
       outcome: "cannot_stop",
@@ -879,7 +879,7 @@ test("a tmux stop whose turn ends naturally or whose key fails restores its mark
   })
   const terminal = terminalStop({ mark })
   const stop = terminal.stop.stopTurn(TURN)
-  await waitSettled("the guarded Esc reaching submission", terminal.keyed)
+  await terminal.keyed
   terminal.complete({ stopReason: "answer" })
   expect(await stop).toEqual({ outcome: "nothing" })
   const failed = terminalStop({
@@ -907,7 +907,7 @@ test("a tmux stop without a completion answers cannot_stop within three seconds 
   try {
     const terminal = terminalStop()
     const stop = terminal.stop.stopTurn(TURN)
-    await beforeTheRowsDeadline("the guarded Esc reaching submission", terminal.keyed)
+    await terminal.keyed
     jest.advanceTimersByTime(3_000)
     expect(await stop).toMatchObject({
       outcome: "cannot_stop",
@@ -915,7 +915,7 @@ test("a tmux stop without a completion answers cannot_stop within three seconds 
     })
     expect(terminal.keys).toEqual(["Escape"])
     expect(terminal.logs[0]).toContain('"outcome":"not_taken"')
-    const { token } = await beforeTheRowsDeadline(
+    const { token } = await settledInRealTime(
       "the mod accepting the withdrawal reservation",
       terminal.armed,
     )
@@ -945,13 +945,13 @@ test("a withdrawal the mod committed before the deadline, whose note lands after
       }),
     })
     const stop = terminal.stop.stopTurn(TURN)
-    await beforeTheRowsDeadline("the guarded Esc reaching submission", terminal.keyed)
-    const { token } = await beforeTheRowsDeadline(
+    await settledInRealTime("the guarded Esc reaching submission", terminal.keyed)
+    const { token } = await settledInRealTime(
       "the mod accepting the withdrawal reservation",
       terminal.armed,
     )
     jest.advanceTimersByTime(3_000)
-    await beforeTheRowsDeadline("the cancel after the Stop deadline", cancelled.promise)
+    await settledInRealTime("the cancel after the Stop deadline", cancelled.promise)
     expect(terminal.cancelBounds).toEqual([1_000])
     expect(finishes).toEqual([])
     committing.resolve({ token, withdrawn: [messageId(11)] })
@@ -991,9 +991,9 @@ test("a withdrawal whose note the mod could not append withdraws nothing and ans
       },
     })
     const lateStop = late.stop.stopTurn(TURN)
-    await beforeTheRowsDeadline("the guarded Esc reaching submission", late.keyed)
+    await late.keyed
     jest.advanceTimersByTime(3_000)
-    await beforeTheRowsDeadline("the late cancel", cancelled.promise)
+    await settledInRealTime("the late cancel", cancelled.promise)
     expect(await lateStop).toEqual({ outcome: "cannot_stop", reason })
   } finally {
     jest.useRealTimers()
@@ -1092,8 +1092,8 @@ test.each(["turn", "state", "session", "abort", "deadline", "aborted-completion"
     let session = SESSION
     let writes = 0
     if (change === "deadline") jest.useFakeTimers()
-    const awaitFact: typeof beforeTheRowsDeadline =
-      change === "deadline" ? beforeTheRowsDeadline : waitSettled
+    const awaitFact: typeof waitSettled =
+      change === "deadline" ? settledInRealTime : waitSettled
     try {
       const terminal = terminalStop({
         sessionId: () => session,
