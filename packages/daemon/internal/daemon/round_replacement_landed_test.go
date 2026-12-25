@@ -173,11 +173,16 @@ func TestARecordedLaunchVolumeWaitsForItsSandboxTurnAfterTheOwnerDisappears(t *t
 	t.Parallel()
 	const role = claim.RoleImplementer
 	const uid = "old-task-sandbox-uid"
+	const fixtureWait = 5 * time.Second
 	rig := newPodUpdateRig(t, readyWorker(role))
 	token := rig.tokens[role]
 	name, shared := keyedSandboxOf(t), sandbox.SandboxName(token)
 	task := keptIssueSandbox(name, uid, podUpdateIssue, podUpdateIssue, "Running")
 	issue := keptIssueSandbox(shared, "shared-sandbox-uid", podUpdateIssue, podUpdateIssue, "Running")
+	// The runtime only watches pods labelled for its project.
+	for _, owner := range []map[string]any{task, issue} {
+		podTemplateMetadata(owner["spec"].(map[string]any))["labels"] = owner["metadata"].(map[string]any)["labels"]
+	}
 	api := newIssueSandboxAPI(task, issue)
 	api.mu.Lock()
 	pod := api.createPodLocked(name, task)
@@ -187,11 +192,11 @@ func TestARecordedLaunchVolumeWaitsForItsSandboxTurnAfterTheOwnerDisappears(t *t
 		t.Fatal("the fixture did not create both pods")
 	}
 	pods := issueSandboxRuntime(t, api, rig.st)
-	testwait.Eventually(t, "both pods to reach the runtime", func() bool {
-		_, actual, read := pods.IssuePodOf(podUpdateIssue, name)
-		_, other, readOther := pods.IssuePodOf(podUpdateIssue, shared)
-		return read && readOther && actual == pod && other == sharedPod
-	})
+	for _, want := range []struct{ name, uid string }{{name, pod}, {shared, sharedPod}} {
+		if gotName, gotUID, read := pods.IssuePodOf(podUpdateIssue, want.name); !read || gotName != want.name || gotUID != want.uid {
+			t.Fatalf("runtime pod for Sandbox %q = (%q, %q, %t); want pod UID %q", want.name, gotName, gotUID, read, want.uid)
+		}
+	}
 	taken := runtime.TakenPod{Operation: "interrupted-volume-launch", Claim: token, Issue: podUpdateIssue,
 		Sandbox: name, PodUID: pod, Why: "replace the task's kept volume", Act: runtime.VolumeAct(uid), WithPod: true, Work: roundUnpushed}
 	if err := rig.s.recordLaunchTakes(rig.ctx, taken); err != nil {
@@ -202,9 +207,9 @@ func TestARecordedLaunchVolumeWaitsForItsSandboxTurnAfterTheOwnerDisappears(t *t
 		t.Fatalf("the launch's recorded act = %+v, %v; want one replacement record", standing, err)
 	}
 	var saved replacementRecord
-	if err := json.Unmarshal(standing[0].Record, &saved); err != nil || saved.Sandbox != name || saved.Round != "" || standing[0].Act != taken.Act {
-		t.Fatalf("the launch saved Sandbox %q, round %q, act %+v, error %v; want %q and a launch-only volume act",
-			saved.Sandbox, saved.Round, standing[0].Act, err, name)
+	if err := json.Unmarshal(standing[0].Record, &saved); err != nil || saved.Sandbox != name || saved.Round != "" || standing[0].Act != taken.Act || !standing[0].WithPod {
+		t.Fatalf("the launch saved Sandbox %q, round %q, act %+v, with pod %t, error %v; want %q and a launch-only volume act with its pod",
+			saved.Sandbox, saved.Round, standing[0].Act, standing[0].WithPod, err, name)
 	}
 
 	locked, letGo, finished := make(chan struct{}), make(chan struct{}), make(chan error, 1)
@@ -217,11 +222,11 @@ func TestARecordedLaunchVolumeWaitsForItsSandboxTurnAfterTheOwnerDisappears(t *t
 			return errWaitedOut
 		})
 	}()
-	testwait.Receive(t, "another action to hold the recorded Sandbox's launch turn", locked)
+	testwait.ReceiveWithin(t, fixtureWait, "the launch-turn signal", "the task pod is still running", locked)
 	api.mu.Lock()
 	api.deleteLocked("sandboxes", name)
 	api.mu.Unlock()
-	testwait.Eventually(t, "the task Sandbox to leave the runtime cache while the shared pod stays", func() bool {
+	testwait.WithinPolling(t, fixtureWait, testwait.Poll, "the task Sandbox to leave the runtime cache while the shared pod stays", func() bool {
 		_, actual, read := pods.IssuePodOf(podUpdateIssue, name)
 		_, other, readOther := pods.IssuePodOf(podUpdateIssue, shared)
 		return read && readOther && actual == "" && other == sharedPod
@@ -241,7 +246,7 @@ func TestARecordedLaunchVolumeWaitsForItsSandboxTurnAfterTheOwnerDisappears(t *t
 		t.Errorf("recovery while the recorded Sandbox's turn was held left %d records and queued %d notices; want one record and no decision", records, notices)
 	}
 	release()
-	if err := testwait.Receive(t, "the holder to give up the launch turn", finished); !errors.Is(err, errWaitedOut) {
+	if err := testwait.ReceiveWithin(t, fixtureWait, "the holder's result", "its callback has been released", finished); !errors.Is(err, errWaitedOut) {
 		t.Fatalf("the holder answered %v; want it to stop before attempting suspension", err)
 	}
 	for range 2 {
