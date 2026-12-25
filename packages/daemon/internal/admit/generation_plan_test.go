@@ -109,6 +109,36 @@ func seedOwnersPlan(t *testing.T, pool *pgxpool.Pool, key, root string, generati
 	return storedPlanAt(t, pool, key, generation)
 }
 
+func seedTwoTasks(t *testing.T, pool *pgxpool.Pool, key, root string, generation uint64, a, b record.PlanTask, needs ...string) *record.StoredPlan {
+	t.Helper()
+	version, tasks, steps := ownersPlanRows(t, key, root, generation, a)
+	b.Issue, b.Generation, b.Task, b.PlanVersion, b.BlockText, b.Needs = key, generation, "b", 1, "Build the gadget.", needs
+	tasks = append(tasks, b)
+	for _, step := range steps[:2] {
+		step.Task = "b"
+		steps = append(steps, step)
+	}
+	inTx(t, pool, func(tx pgx.Tx) {
+		ctx, records := context.Background(), record.NewStore()
+		issue, err := records.Issue(ctx, tx, key)
+		if err != nil {
+			t.Fatalf("read %s before replacing its plan: %v", key, err)
+		}
+		if err := records.DeletePlan(ctx, tx, key, generation); err != nil {
+			t.Fatalf("replace the seeded plan of %s: %v", key, err)
+		}
+		if err := records.PutPlan(ctx, tx, version, tasks, record.NameAgents(nil, nil, nil, steps)); err != nil {
+			t.Fatalf("seed the plan of tasks a and b of %s at generation %d: %v", key, generation, err)
+		}
+		if issue != nil && issue.Generation == generation && issue.Phase != phase.Done {
+			if err := seedIssueAt(ctx, tx, records, *issue, issue.Phase); err != nil {
+				t.Fatalf("place %s on its plan of tasks a and b: %v", key, err)
+			}
+		}
+	})
+	return storedPlanAt(t, pool, key, generation)
+}
+
 func seedDefaultPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
 	version := record.PlanVersion{Issue: key, Generation: generation, Source: record.PlanSourceDefault, GivenAt: fixedNow.Add(-time.Hour)}
