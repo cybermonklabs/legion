@@ -86,8 +86,7 @@ func (p *outcomesProof) listener(t *testing.T, machine string, held bool, wait s
 func (p *outcomesProof) registerAt(t *testing.T, l *listenertest.Listener, id, epoch string) {
 	t.Helper()
 	body := consumerRegistration(id, epoch)
-	registerAnswer(t, l.Port, body)
-	p.beat.set(id, l.Port, body)
+	p.beat.register(t, id, l.Port, body)
 }
 
 func (p *outcomesProof) session(t *testing.T, id string, rule listenertest.Rule) (*listenertest.StandIn, uint64) {
@@ -95,8 +94,7 @@ func (p *outcomesProof) session(t *testing.T, id string, rule listenertest.Rule)
 	stand := listenertest.StartStandIn(p.t, testnats.Connect(p.t, p.uri), id, rule)
 	hold := p.a.Control.Arm(t, barrierRelayAfterRestartBeforePull, listenertest.Selector{SessionID: id})
 	body := consumerRegistration(id, "epoch-1")
-	registerAnswer(t, p.a.Port, body)
-	p.beat.set(id, p.a.Port, body)
+	p.beat.register(t, id, p.a.Port, body)
 	p.a.Control.AwaitReached(t, 0, hold)
 	start := awaitLogRecords(t, p.a, relayEventStart, map[string]any{"session_id": id}, 1)[0]
 	boundary := recordNumber(t, start, "last_seq")

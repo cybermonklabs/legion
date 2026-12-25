@@ -25,12 +25,14 @@ import (
 )
 
 type pacedBeat struct {
-	t     *testing.T
-	mu    sync.Mutex
-	beats map[string]pacedRegistration
-	noGap map[string]bool
-	done  chan struct{}
-	end   func()
+	t             *testing.T
+	ctx           context.Context
+	mu            sync.Mutex
+	beats         map[string]pacedRegistration
+	noGap         map[string]bool
+	registrations chan pacedRegistrationRequest
+	done          chan struct{}
+	end           func()
 }
 
 type pacedRegistration struct {
@@ -38,10 +40,24 @@ type pacedRegistration struct {
 	body string
 }
 
+type pacedRegistrationRequest struct {
+	sessionID    string
+	registration pacedRegistration
+	result       chan pacedRegistrationResult
+}
+
+type pacedRegistrationResult struct {
+	answer subscribeAnswer
+	err    error
+}
+
 func startPacedBeat(t *testing.T, period time.Duration) *pacedBeat {
 	t.Helper()
 	ctx, stop := context.WithCancel(testwait.Context(t))
-	b := &pacedBeat{t: t, beats: map[string]pacedRegistration{}, noGap: map[string]bool{}, done: make(chan struct{})}
+	b := &pacedBeat{
+		t: t, ctx: ctx, beats: map[string]pacedRegistration{}, noGap: map[string]bool{},
+		registrations: make(chan pacedRegistrationRequest), done: make(chan struct{}),
+	}
 	b.end = sync.OnceFunc(func() {
 		stop()
 		testwait.Receive(t, "the paced heartbeats to end", b.done)
@@ -55,6 +71,32 @@ func startPacedBeat(t *testing.T, period time.Duration) *pacedBeat {
 			select {
 			case <-ctx.Done():
 				return
+			case request := <-b.registrations:
+				b.mu.Lock()
+				response, err := beatRegistration(ctx, client, request.registration.port, request.registration.body)
+				var answer subscribeAnswer
+				var status int
+				var raw []byte
+				if err == nil {
+					status = response.StatusCode
+					raw, err = io.ReadAll(response.Body)
+					closeErr := response.Body.Close()
+					if err == nil {
+						err = closeErr
+					}
+				}
+				if err == nil {
+					answer, err = decodeRegistrationAnswer(status, raw)
+				}
+				if err == nil {
+					err = ctx.Err()
+				}
+				if err == nil {
+					b.beats[request.sessionID] = request.registration
+				}
+				b.mu.Unlock()
+				request.result <- pacedRegistrationResult{answer: answer, err: err}
+				continue
 			case <-ticker.C:
 			}
 			b.mu.Lock()
@@ -89,11 +131,145 @@ func (b *pacedBeat) endFirst() {
 	b.t.Cleanup(b.end)
 }
 
-// A listener stops before whatever was registered ahead of its start, so a beat started before a
-// listener ends first only because set and move register its end again, after that listener's stop.
-// The listener here is a server whose stop refuses each post from then on and holds until the
-// beat's second post since, which the beat sends only after it handled the first, or its end,
-// whichever comes first, so a beat that still runs in the stop reports the refused post every time.
+func (b *pacedBeat) submit(t *testing.T, sessionID string, port int, body string) <-chan pacedRegistrationResult {
+	t.Helper()
+	b.endFirst()
+	result := make(chan pacedRegistrationResult, 1)
+	request := pacedRegistrationRequest{sessionID: sessionID, registration: pacedRegistration{port: port, body: body}, result: result}
+	select {
+	case b.registrations <- request:
+	case <-b.ctx.Done():
+		result <- pacedRegistrationResult{err: b.ctx.Err()}
+	}
+	return result
+}
+
+func (b *pacedBeat) register(t *testing.T, sessionID string, port int, body string) subscribeAnswer {
+	t.Helper()
+	result := b.submit(t, sessionID, port, body)
+	var got pacedRegistrationResult
+	select {
+	case got = <-result:
+	case <-b.ctx.Done():
+		got.err = b.ctx.Err()
+	}
+	if got.err != nil {
+		t.Fatalf("the registration %s to port %d failed: %v", body, port, got.err)
+	}
+	return got.answer
+}
+
+func TestAPacedBeatRefreshesBeforeItsRegistrationAnswerIsConsumed(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_paced_enrollment"
+	body := consumerResumeRegistration(sessionID, "epoch-1", "paced-stream", 7)
+	first := fmt.Sprintf(`{"session_id":%q,"machine_id":"paced-listener","dir":"","topics":[%q],"updated_at":1766707200000,"delivery":{"mode":"consumer","subject":%q,"stream_id":"paced-stream","gap":true,"consumer_start":8},"subagent_direct":true}`,
+		sessionID, contracts.LegacyAgentSubject(sessionID), bus.DeliverSubject(sessionID))
+	refreshed := make(chan struct{})
+	var requests atomic.Int32
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		_ = r.Body.Close()
+		if err != nil || string(raw) != body {
+			t.Errorf("registration body = %s, error = %v, want %s", raw, err, body)
+		}
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/interests/subscribe" {
+			t.Errorf("registration route = %s %s, want POST /v1/interests/subscribe", r.Method, r.URL.Path)
+		}
+		answer := first
+		count := requests.Add(1)
+		if count > 1 {
+			answer = strings.Replace(first, `"gap":true`, `"gap":false`, 1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, answer)
+		if count == 3 {
+			close(refreshed)
+		}
+	}))
+	t.Cleanup(listener.Close)
+	beat := startPacedBeat(t, 10*time.Millisecond)
+	beat.expectNoGap(sessionID)
+	result := beat.submit(t, sessionID, listener.Listener.Addr().(*net.TCPAddr).Port, body)
+	testwait.Receive(t, "two heartbeats before the explicit registration answer is consumed", refreshed)
+	beat.drop(sessionID)
+	got := testwait.Receive(t, "the original explicit registration answer", result)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	if got.answer.raw != first || got.answer.Delivery == nil || got.answer.Delivery.Gap == nil || !*got.answer.Delivery.Gap {
+		t.Fatalf("explicit registration answer = %+v, want the original gap response %s", got.answer, first)
+	}
+}
+
+func TestAPacedBeatDoesNotEnrollARejectedOrMalformedRegistration(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"rejected", http.StatusServiceUnavailable, `{"error":"session consumer unavailable","reason":"consumer_error"}`},
+		{"invalid JSON", http.StatusOK, `{"delivery":`},
+		{"missing delivery", http.StatusOK, `{"session_id":"ses_paced_refused","topics":[]}`},
+		{"missing gap", http.StatusOK, `{"delivery":{"mode":"consumer","stream_id":"paced-stream"}}`},
+		{"invalid gap", http.StatusOK, `{"delivery":{"mode":"consumer","gap":"true"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			t.Cleanup(listener.Close)
+			beat := startPacedBeat(t, 10*time.Millisecond)
+			const sessionID = "ses_paced_refused"
+			result := beat.submit(t, sessionID, listener.Listener.Addr().(*net.TCPAddr).Port, consumerRegistration(sessionID, "epoch-1"))
+			if got := testwait.Receive(t, "the failed registration observation", result); got.err == nil {
+				t.Fatalf("registration answered %+v without an error, want refusal of %s", got.answer, tc.body)
+			}
+			beat.mu.Lock()
+			_, enrolled := beat.beats[sessionID]
+			beat.mu.Unlock()
+			if enrolled {
+				t.Fatal("the failed registration was enrolled for heartbeats")
+			}
+		})
+	}
+}
+
+func TestAPacedBeatCancelsAnActiveRegistrationAndRejectsSubmissionAfterItEnds(t *testing.T) {
+	t.Parallel()
+	started, canceled := make(chan struct{}), make(chan struct{})
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		_ = r.Body.Close()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"delivery":`)
+		w.(http.Flusher).Flush()
+		close(started)
+		<-r.Context().Done()
+		close(canceled)
+	}))
+	t.Cleanup(listener.Close)
+	beat := startPacedBeat(t, 10*time.Millisecond)
+	const sessionID = "ses_paced_canceled"
+	port := listener.Listener.Addr().(*net.TCPAddr).Port
+	body := consumerRegistration(sessionID, "epoch-1")
+	result := beat.submit(t, sessionID, port, body)
+	testwait.Receive(t, "the explicit registration response body to start", started)
+	beat.end()
+	testwait.Receive(t, "the active registration request to be canceled", canceled)
+	if got := testwait.Receive(t, "the canceled registration observation", result); got.err == nil {
+		t.Fatalf("canceled registration answered %+v without an error", got.answer)
+	}
+	result = beat.submit(t, sessionID, port, body)
+	if got := testwait.Receive(t, "a submission after the worker ends to fail", result); got.err == nil {
+		t.Fatalf("registration submitted after shutdown answered %+v without an error", got.answer)
+	}
+}
+
 func TestAPacedBeatEndsBeforeTheStopOfAListenerStartedAfterIt(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_paced_beat"
@@ -103,6 +279,7 @@ func TestAPacedBeatEndsBeforeTheStopOfAListenerStartedAfterIt(t *testing.T) {
 		turn func(beat *pacedBeat, earlier, later int)
 	}{
 		{"a session set to it", func(beat *pacedBeat, _, later int) { beat.set(sessionID, later, registration) }},
+		{"a session registered with it", func(beat *pacedBeat, _, later int) { beat.register(beat.t, sessionID, later, registration) }},
 		{"a session moved to it", func(beat *pacedBeat, earlier, later int) { beat.move(earlier, later) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -122,6 +299,9 @@ func TestAPacedBeatEndsBeforeTheStopOfAListenerStartedAfterIt(t *testing.T) {
 					}
 					http.Error(w, "the listener is stopping", http.StatusServiceUnavailable)
 				default:
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = fmt.Fprintf(w, `{"session_id":%q,"machine_id":"paced-listener","dir":"","topics":[%q],"updated_at":1766707200000,"delivery":{"mode":"consumer","subject":%q,"stream_id":"paced-stream","gap":false,"consumer_start":1},"subagent_direct":true}`,
+						sessionID, contracts.LegacyAgentSubject(sessionID), bus.DeliverSubject(sessionID))
 					select {
 					case answered <- struct{}{}:
 					default:
@@ -177,9 +357,9 @@ func (b *pacedBeat) drop(sessionIDs ...string) {
 
 func checkBeatNoGap(t *testing.T, sessionID string, port int, raw []byte) {
 	t.Helper()
-	var answer subscribeAnswer
-	if err := json.Unmarshal(raw, &answer); err != nil || answer.Delivery == nil || answer.Delivery.Gap == nil {
-		t.Errorf("a heartbeat of %s to port %d answered %s, with no delivery gap (%v)", sessionID, port, raw, err)
+	answer, err := decodeRegistrationAnswer(http.StatusOK, raw)
+	if err != nil {
+		t.Errorf("a heartbeat of %s to port %d %v", sessionID, port, err)
 		return
 	}
 	if *answer.Delivery.Gap {
@@ -190,14 +370,25 @@ func checkBeatNoGap(t *testing.T, sessionID string, port int, raw []byte) {
 func registerAnswer(t *testing.T, port int, body string) subscribeAnswer {
 	t.Helper()
 	status, raw := callListener(t, port, http.MethodPost, "/v1/interests/subscribe", body)
-	if status != http.StatusOK {
-		t.Fatalf("the registration %s answered %d: %s", body, status, raw)
-	}
-	answer := subscribeAnswer{raw: raw}
-	if err := json.Unmarshal([]byte(raw), &answer); err != nil || answer.Delivery == nil || answer.Delivery.Gap == nil {
-		t.Fatalf("the registration %s answered %s, with no delivery gap (%v)", body, raw, err)
+	answer, err := decodeRegistrationAnswer(status, []byte(raw))
+	if err != nil {
+		t.Fatalf("the registration %s %v", body, err)
 	}
 	return answer
+}
+
+func decodeRegistrationAnswer(status int, raw []byte) (subscribeAnswer, error) {
+	answer := subscribeAnswer{raw: string(raw)}
+	if status != http.StatusOK {
+		return answer, fmt.Errorf("answered HTTP %d: %s", status, raw)
+	}
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		return answer, fmt.Errorf("answered invalid JSON %s: %w", raw, err)
+	}
+	if answer.Delivery == nil || answer.Delivery.Gap == nil {
+		return answer, fmt.Errorf("answered %s with no delivery gap", raw)
+	}
+	return answer, nil
 }
 
 func storeFor(t *testing.T, publisher *bus.Client, subject, text string) uint64 {
@@ -304,8 +495,7 @@ func (c *gapCase) comesBack(t *testing.T, listener *listenertest.Listener, uri, 
 	gaps := processSeries(t, listener, outcomeSeries(outcomeGap))
 	sent := processSeries(t, listener, outcomeSeries(outcomeSent))
 	body := c.body(streamID)
-	answer := registerAnswer(t, listener.Port, body)
-	beat.set(c.id, listener.Port, body)
+	answer := beat.register(t, c.id, listener.Port, body)
 	if *answer.Delivery.Gap != c.answer {
 		t.Errorf("%s: the answer to %s's registration carries delivery.gap %t, want %t: %s", c.name, c.id, *answer.Delivery.Gap, c.answer, answer.raw)
 	}
@@ -338,8 +528,7 @@ func gapSetUp(t *testing.T, listener *listenertest.Listener, uri string, publish
 	for _, c := range cases {
 		c.standIn = listenertest.StartStandIn(t, testnats.Connect(t, uri), c.id, listenertest.Done)
 		body := consumerRegistration(c.id, "epoch-1")
-		streamID = registerAnswer(t, listener.Port, body).Delivery.StreamID
-		beat.set(c.id, listener.Port, body)
+		streamID = beat.register(t, c.id, listener.Port, body).Delivery.StreamID
 	}
 	for _, c := range cases {
 		for i := range gapCompleted {
