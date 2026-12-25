@@ -28,18 +28,21 @@ func shimGo(t *testing.T) string {
 		"#!/bin/sh",
 		"if [ -n \"${GOCACHEPROG:-}\" ]; then",
 		"  case \"$1\" in",
-		"    env) printf '%s' " + strings.TrimSpace(string(root)) + " ;;",
-		"    list) cat " + listing + " ;;",
+		"    env) printf '%s' \"$SHIM_GO_ROOT\" ;;",
+		"    list) cat \"$SHIM_GO_LISTING\" ;;",
 		"    *) exit 1 ;;",
 		"  esac",
 		"  exit 0",
 		"fi",
-		"exec " + real + " \"$@\"",
+		"exec \"$SHIM_GO_REAL\" \"$@\"",
 		"",
 	}, "\n")
 	if err := os.WriteFile(shim, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("SHIM_GO_ROOT", strings.TrimSpace(string(root)))
+	t.Setenv("SHIM_GO_LISTING", listing)
+	t.Setenv("SHIM_GO_REAL", real)
 	t.Setenv("PATH", filepath.Dir(shim)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("GOCACHE", filepath.Join(dir, "cache"))
 	t.Setenv("GOCACHEPROG", "/nonexistent/seedcache /nonexistent/seed")
