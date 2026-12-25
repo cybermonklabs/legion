@@ -35,10 +35,25 @@ git merge-base --is-ancestor "$commit" "$tip" 2>/dev/null ||
 state=${XDG_STATE_HOME:-$HOME/.local/state}/legion-activity-preview
 releases=$state/releases
 mkdir -p "$releases"
-# Staging and activation take one lock on the state directory, so a staging cannot prune a
-# release that an activation is about to start. Staging waits for an activation to end.
-exec 9<"$state"
-flock 9
+# Each build runs in a new directory under a memory-backed root: the unpacked commit, Bazel's
+# output root and the output links. Only the finished release goes to persistent disk.
+build_root=${ACTIVITY_PREVIEW_BUILD_ROOT:-/dev/shm}
+# Three locks, each on its own descriptor:
+# - 8, .stage.lock, for the whole staging, so two stagings never build or copy at once;
+# - 9, the state directory, which activation takes too, only around the reuse check, the cleanup,
+#   the prune and the rename, so a staging never prunes a release an activation is about to
+#   start, and an activation or a rollback never waits for a build;
+# - 7, the build directory while it is in use, so another staging's cleanup leaves it.
+# Every command that can outlive a step runs through `unlocked`, so a build that a killed staging
+# leaves running holds none of them.
+unlocked() { "$@" 7<&- 8<&- 9<&-; }
+lock_state() {
+  exec 9<"$state"
+  flock 9
+}
+unlock_state() { exec 9<&-; }
+exec 8>>"$state/.stage.lock"
+flock 8
 check_artifact() {
   [[ -x "$1/activity-server" && -s "$1/web/index.html" &&
      -s "$1/activity-preview.sh" && -s "$1/legion-activity-preview.service" ]]
@@ -110,44 +125,78 @@ prune() {
   done
 }
 
+# A staging killed by SIGKILL leaves its build directory, and maybe a release it was copying.
+# Holding .stage.lock, no other staging of this state directory copies, so every .staged.* goes;
+# a build directory goes once its own lock is free, which no running staging's directory is.
+remove_leftovers() {
+  local old fd
+  for old in "$releases"/.staged.*; do
+    [[ -d $old && ! -L $old ]] || continue
+    chmod -R u+w -- "$old" 2>/dev/null || true
+    rm -rf -- "$old"
+  done
+  for old in "$build_root"/legion-activity-stage.*; do
+    [[ -d $old && ! -L $old && -O $old && -r $old ]] || continue
+    exec {fd}<"$old"
+    if flock -n "$fd"; then
+      # Bazel marks parts of its output root read-only.
+      chmod -R u+w -- "$old" 2>/dev/null || true
+      rm -rf -- "$old" || printf 'Could not remove the old build directory %s.\n' "$old" >&2
+    fi
+    exec {fd}<&-
+  done
+}
+
+# The saved release of this commit still matches its build record.
+reusable() {
+  check_artifact "$release" && [[ $(<"$release/REVISION") == "$commit" ]] && check_manifest "$release"
+}
+
 release=$releases/$commit
+lock_state
+unlocked remove_leftovers
 if [[ -d "$release" ]]; then
-  if ! check_artifact "$release" || [[ $(cat "$release/REVISION") != "$commit" ]] ||
-     ! check_manifest "$release"; then
-    fail "The staged release does not match its build record: $release"
-  fi
-  prune
+  unlocked reusable || fail "The staged release does not match its build record: $release"
+  unlocked prune
   printf '%s\n' "$commit"
   exit 0
 fi
+unlock_state
 
-# Each build runs in a new directory under a memory-backed root: the unpacked commit, Bazel's
-# output root and the output links. Only the finished release goes to persistent disk, and the
-# build directory goes at exit.
-build_root=${ACTIVITY_PREVIEW_BUILD_ROOT:-/dev/shm}
 build=$(mktemp -d "$build_root/legion-activity-stage.XXXXXX")
+exec 7<"$build"
+flock -n 7 || fail "Another staging took the new build directory $build."
 staged=
 cleanup() {
+  # The staging ends: no lock is needed to remove its own files.
+  exec 7<&- 8<&- 9<&-
   if [[ -n "$staged" ]]; then rm -rf -- "$staged"; fi
   # Bazel marks parts of its output root read-only.
   chmod -R u+w -- "$build" 2>/dev/null || true
   rm -rf -- "$build"
 }
 trap cleanup EXIT
-workspace=$build/workspace
-mkdir -p "$workspace"
-git archive "$commit" | tar -x -C "$workspace"
-check_tree "$workspace" || fail "The archive of $commit differs from its tree. Check local attributes such as export-ignore."
-(cd "$workspace" && bazelisk --output_user_root="$build/bazel" --batch build --jobs=4 \
-  --symlink_prefix="$build/out-" //packages/activity:preview) >&2
-artifact=$build/out-bin/packages/activity/preview
-staged=$(mktemp -d "$releases/.staged.XXXXXX")
-cp -RL "$artifact/." "$staged/"
-check_artifact "$staged" || fail 'The preview build did not produce a complete release.'
-printf '%s\n' "$commit" > "$staged/REVISION"
-(cd "$staged" && find . -type f ! -path ./SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS)
+
+# Builds the commit's own tree and copies the artifact to a new directory beside the releases.
+build_release() {
+  local workspace=$build/workspace artifact
+  mkdir -p "$workspace"
+  git archive "$commit" | tar -x -C "$workspace"
+  check_tree "$workspace" ||
+    fail "The archive of $commit differs from its tree. Check local attributes such as export-ignore."
+  (cd "$workspace" && bazelisk --output_user_root="$build/bazel" --batch build --jobs=4 \
+    --symlink_prefix="$build/out-" //packages/activity:preview) >&2
+  artifact=$build/out-bin/packages/activity/preview
+  staged=$(mktemp -d "$releases/.staged.XXXXXX")
+  cp -RL "$artifact/." "$staged/"
+  check_artifact "$staged" || fail 'The preview build did not produce a complete release.'
+  printf '%s\n' "$commit" > "$staged/REVISION"
+  (cd "$staged" && find . -type f ! -path ./SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS)
+}
+unlocked build_release
+
+lock_state
 mv -T -- "$staged" "$release"
 staged=
-
-prune
+unlocked prune
 printf '%s\n' "$commit"
