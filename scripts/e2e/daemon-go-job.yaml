@@ -23,6 +23,11 @@ spec:
           - type: DisruptionTarget
       - action: FailJob
         onExitCodes:
+          containerName: prepare
+          operator: NotIn
+          values: [0]
+      - action: FailJob
+        onExitCodes:
           containerName: test
           operator: NotIn
           values: [0]
@@ -60,84 +65,9 @@ spec:
         - name: role-private
           emptyDir: {sizeLimit: 1Gi}
       initContainers:
-        - name: postgres
-          image: ghcr.io/cybermonklabs/legion-worker@sha256:c9d5d67bc87299644ba26e40a5353bf85643e15437de120f9c2852298e01d6b9
-          restartPolicy: Always
-          command: &postgres-command
-            - /bin/bash
-            - -c
-            - |
-              set -euo pipefail
-              export LANG=en_US.utf8
-              bin=/usr/lib/postgresql/18/bin
-              if [ ! -s "$PGDATA/PG_VERSION" ]; then
-                install -d -m 0700 "$PGDATA"
-                "$bin/initdb" -D "$PGDATA" -U postgres --pwfile=<(printf '%s\n' "$POSTGRES_PASSWORD") $POSTGRES_INITDB_ARGS
-                printf 'host all all all scram-sha-256\n' >>"$PGDATA/pg_hba.conf"
-              fi
-              exec "$bin/postgres" -D "$PGDATA" -c listen_addresses='*' -c unix_socket_directories= "$@"
-          args: ${PG_ARGS}
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop: ["ALL"]
-            seccompProfile:
-              type: RuntimeDefault
-          env:
-            - {name: POSTGRES_PASSWORD, value: ci}
-            # The test container shares the server's loopback. Require a password there too,
-            # using the same authentication method and SCRAM iterations as //bazel/postgres:server.
-            - {name: POSTGRES_INITDB_ARGS, value: "--auth-host=scram-sha-256 -c scram_iterations=1"}
-            - {name: PGDATA, value: /scratch/postgres}
-          volumeMounts:
-            - {name: scratch, mountPath: /scratch}
-            - {name: shm, mountPath: /dev/shm}
-          startupProbe:
-            exec:
-              command: [pg_isready, -h, 127.0.0.1, -U, postgres]
-            periodSeconds: 1
-            failureThreshold: 600
-          resources:
-            requests:
-              cpu: "4"
-              memory: 8Gi
-            limits:
-              cpu: "4"
-              memory: 8Gi
-        - name: postgres-pg-stat
-          image: ghcr.io/cybermonklabs/legion-worker@sha256:c9d5d67bc87299644ba26e40a5353bf85643e15437de120f9c2852298e01d6b9
-          restartPolicy: Always
-          command: *postgres-command
-          args: ${PG_STAT_ARGS}
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop: ["ALL"]
-            seccompProfile:
-              type: RuntimeDefault
-          env:
-            - {name: POSTGRES_PASSWORD, value: ci}
-            - {name: POSTGRES_INITDB_ARGS, value: "--auth-host=scram-sha-256 -c scram_iterations=1"}
-            - {name: PGDATA, value: /scratch/postgres-pg-stat}
-          volumeMounts:
-            - {name: scratch, mountPath: /scratch}
-            - {name: shm-pg-stat, mountPath: /dev/shm}
-          startupProbe:
-            exec:
-              command: [pg_isready, -h, 127.0.0.1, -p, "5433", -U, postgres]
-            periodSeconds: 1
-            failureThreshold: 600
-          resources:
-            requests:
-              cpu: "2"
-              memory: 4Gi
-            limits:
-              cpu: "2"
-              memory: 4Gi
-      containers:
-        - name: test
+        - name: prepare
           image: ${IMAGE}
-          securityContext:
+          securityContext: &job-security-context
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
@@ -184,12 +114,11 @@ spec:
               value: ${CONFIG_GENERATION}
             - name: CONFIG_SHA256
               value: ${CONFIG_SHA256}
-            # Caller-provided environment
             - name: JOB_NAME
               valueFrom: {fieldRef: {fieldPath: "metadata.labels['job-name']"}}
             - name: POD_NAME
               valueFrom: {fieldRef: {fieldPath: metadata.name}}
-          volumeMounts:
+          volumeMounts: &job-volumes
             - {name: scratch, mountPath: /scratch}
             - {name: role-private, mountPath: /var/run/legion/private}
           command: ["/bin/bash", "-c"]
@@ -230,9 +159,10 @@ spec:
               fi
               gcloud storage cp "$INPUT/config.json#$CONFIG_GENERATION" /scratch/run.json
               echo "$CONFIG_SHA256  /scratch/run.json" | sha256sum --check
-              go build -o /scratch/bin/daemon-go-job-auth /scratch/tools/daemon-go-job-auth.go
-              PATH="/scratch/bin:$PATH" bash /scratch/tools/daemon-go-job-run.sh /scratch/run.json /scratch/out "$OUTPUT"
-          resources:
+              env -u INPUT -u OUTPUT python3 /scratch/tools/daemon-go-job-bazel.py /scratch/run.json > /scratch/routed.json
+              jq -jer '.postgres_settings | .[] | "-c\u0000", ., "\u0000"' /scratch/routed.json > /scratch/postgres.args
+              jq -jer '.postgres_pg_stat_settings + ["port=5433"] | .[] | "-c\u0000", ., "\u0000"' /scratch/routed.json > /scratch/pg-stat.args
+          resources: &job-resources
             requests:
               cpu: ${CPU}
               memory: ${MEMORY}
@@ -241,3 +171,107 @@ spec:
               cpu: ${CPU}
               memory: ${MEMORY}
               ephemeral-storage: ${DISK}
+        - name: postgres
+          image: ghcr.io/cybermonklabs/legion-worker@sha256:c9d5d67bc87299644ba26e40a5353bf85643e15437de120f9c2852298e01d6b9
+          restartPolicy: Always
+          command: &postgres-command
+            - /bin/bash
+            - -c
+            - |
+              set -euo pipefail
+              export LANG=en_US.utf8
+              bin=/usr/lib/postgresql/18/bin
+              if [ ! -s "$PGDATA/PG_VERSION" ]; then
+                install -d -m 0700 "$PGDATA"
+                "$bin/initdb" -D "$PGDATA" -U postgres --pwfile=<(printf '%s\n' "$POSTGRES_PASSWORD") $POSTGRES_INITDB_ARGS
+                printf 'host all all all scram-sha-256\n' >>"$PGDATA/pg_hba.conf"
+              fi
+              mapfile -d '' -t settings < "$1"
+              exec "$bin/postgres" -D "$PGDATA" -c listen_addresses='*' -c unix_socket_directories= "${settings[@]}"
+          args: [postgres, "/scratch/postgres.args"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          env:
+            - {name: POSTGRES_PASSWORD, value: ci}
+            # The test container shares the server's loopback. Require a password there too,
+            # using the same authentication method and SCRAM iterations as //bazel/postgres:server.
+            - {name: POSTGRES_INITDB_ARGS, value: "--auth-host=scram-sha-256 -c scram_iterations=1"}
+            - {name: PGDATA, value: /scratch/postgres}
+          volumeMounts:
+            - {name: scratch, mountPath: /scratch}
+            - {name: shm, mountPath: /dev/shm}
+          startupProbe:
+            exec:
+              command: [pg_isready, -h, 127.0.0.1, -U, postgres]
+            periodSeconds: 1
+            failureThreshold: 600
+          resources:
+            requests:
+              cpu: "4"
+              memory: 8Gi
+            limits:
+              cpu: "4"
+              memory: 8Gi
+        - name: postgres-pg-stat
+          image: ghcr.io/cybermonklabs/legion-worker@sha256:c9d5d67bc87299644ba26e40a5353bf85643e15437de120f9c2852298e01d6b9
+          restartPolicy: Always
+          command: *postgres-command
+          args: [postgres, "/scratch/pg-stat.args"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          env:
+            - {name: POSTGRES_PASSWORD, value: ci}
+            - {name: POSTGRES_INITDB_ARGS, value: "--auth-host=scram-sha-256 -c scram_iterations=1"}
+            - {name: PGDATA, value: /scratch/postgres-pg-stat}
+          volumeMounts:
+            - {name: scratch, mountPath: /scratch}
+            - {name: shm-pg-stat, mountPath: /dev/shm}
+          startupProbe:
+            exec:
+              command: [pg_isready, -h, 127.0.0.1, -p, "5433", -U, postgres]
+            periodSeconds: 1
+            failureThreshold: 600
+          resources:
+            requests:
+              cpu: "2"
+              memory: 4Gi
+            limits:
+              cpu: "2"
+              memory: 4Gi
+      containers:
+        - name: test
+          image: ${IMAGE}
+          securityContext: *job-security-context
+          env:
+            - {name: HOME, value: /scratch/home}
+            - {name: TMPDIR, value: /scratch/tmp}
+            - {name: GOCACHE, value: /scratch/gocache}
+            - {name: GOMODCACHE, value: /scratch/gomod}
+            - name: INPUT
+              value: ${INPUT}
+            - name: OUTPUT
+              value: ${OUTPUT}
+            # Caller-provided environment
+            - name: JOB_NAME
+              valueFrom: {fieldRef: {fieldPath: "metadata.labels['job-name']"}}
+          volumeMounts: *job-volumes
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              exec 3>&1
+              exec > >(tee -a /scratch/out/bootstrap.log) 2>&1
+              log_pid=$!
+              trap 'exec 1>&3 2>&3; wait "$log_pid" || true; gcloud storage cp /scratch/out/bootstrap.log "$OUTPUT/bootstrap.log" >&3 || true' EXIT
+              cd /scratch/src
+              go build -o /scratch/bin/daemon-go-job-auth /scratch/tools/daemon-go-job-auth.go
+              PATH="/scratch/bin:$PATH" bash /scratch/tools/daemon-go-job-run.sh /scratch/routed.json /scratch/out "$OUTPUT"
+          resources: *job-resources

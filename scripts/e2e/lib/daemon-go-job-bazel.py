@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 SERVER = "//bazel/postgres:server_pg_stat"
@@ -23,27 +24,82 @@ def go_environment():
     return env
 
 
+def relative_package(path, module):
+    relative = os.path.relpath(path, module)
+    return relative if relative == "." or relative.startswith("../") else "./" + relative
+
+
+def local_paths(source, step_file):
+    steps = json.loads(step_file.read_text())
+    git = ["git", "-C", str(source)]
+    entries = subprocess.check_output([*git, "ls-files", "--stage", "-z"]).split(b"\0")
+    with tempfile.TemporaryDirectory(dir=step_file.parent) as directory:
+        tree = Path(directory).resolve()
+        worker_root = Path("/scratch/src")
+        for entry in entries:
+            if not entry.startswith(b"120000 "):
+                continue
+            header, name = entry.split(b"\t", 1)
+            _, blob, _ = os.fsdecode(header).split()
+            target = Path(os.fsdecode(subprocess.check_output([*git, "cat-file", "blob", blob])))
+            if target.is_absolute():
+                target = (tree / target.relative_to(worker_root) if target.is_relative_to(worker_root)
+                          else tree.parent / "outside-checkout")
+            link = tree / os.fsdecode(name)
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(target)
+        expected = []
+        for step in steps:
+            module = tree / step["dir"]
+            paths = {}
+            for spec in step["packages"]:
+                if spec not in (".", "..") and not spec.startswith(("./", "../")):
+                    continue
+                path = Path(os.path.normpath(module / spec)).resolve()
+                if not path.is_relative_to(tree):
+                    sys.exit(f"Go package {spec!r} in {step['dir']} resolves outside the checkout")
+                paths[spec] = relative_package(path, module)
+            expected.append(paths)
+        return expected
+
+
+def find_package(module, spec, go_env):
+    result = subprocess.run(
+        ["go", "-C", str(module), "list", "-find", "-json=Dir,ImportPath", spec],
+        env=go_env, text=True, stdout=subprocess.PIPE, check=False,
+    )
+    if result.returncode:
+        sys.exit(f"cannot resolve Go package {spec!r} in {module}")
+    try:
+        metadata = json.loads(result.stdout)
+        return Path(metadata["Dir"]), metadata["ImportPath"]
+    except (ValueError, KeyError, TypeError):
+        sys.exit(f"go list returned no package for {spec!r} in {module}")
+
+
+def reported_package(import_path, module):
+    if import_path == module:
+        return "."
+    prefix = module + "/"
+    return "./" + import_path.removeprefix(prefix) if import_path.startswith(prefix) else import_path
+
+
 def resolve(root, steps):
     resolved = {}
+    modules = {}
     go_env = go_environment()
     for step in steps:
         module = root / step["dir"]
+        if module not in modules:
+            metadata = subprocess.check_output(["go", "-C", str(module), "mod", "edit", "-json"], env=go_env)
+            modules[module] = json.loads(metadata)["Module"]["Path"]
         packages = {}
+        package_paths = {}
         for spec in step["packages"]:
             key = (module, spec)
             if key not in resolved:
-                result = subprocess.run(
-                    ["go", "-C", str(module), "list", "-find", "-json=Dir,ImportPath", spec],
-                    env=go_env, text=True, stdout=subprocess.PIPE, check=False,
-                )
-                if result.returncode:
-                    sys.exit(f"cannot resolve Go package {spec!r} in {step['dir']}")
-                try:
-                    metadata = json.loads(result.stdout)
-                    path = Path(metadata["Dir"]).resolve()
-                    import_path = metadata["ImportPath"]
-                except (ValueError, KeyError, TypeError):
-                    sys.exit(f"go list returned no package for {spec!r} in {step['dir']}")
+                listed, import_path = find_package(module, spec, go_env)
+                path = listed.resolve()
                 if not path.is_relative_to(root):
                     sys.exit(f"Go package {spec!r} in {step['dir']} resolves outside the checkout")
                 label = path.relative_to(root).as_posix().removeprefix("./")
@@ -51,13 +107,15 @@ def resolve(root, steps):
                     label = ""
                 if not re.fullmatch(r"[A-Za-z0-9_./+-]*", label):
                     sys.exit(f"Go package {spec!r} has unsupported Bazel package path {label!r}")
-                relative = os.path.relpath(path, module)
-                if relative != "." and not relative.startswith("../"):
-                    relative = "./" + relative
+                relative = relative_package(path, module)
+                if listed != path:
+                    _, import_path = find_package(module, relative, go_env)
                 resolved[key] = (label, relative, import_path)
             label, relative, import_path = resolved[key]
             packages.setdefault(label, dict(path=relative, spec=spec, import_path=import_path))
+            package_paths[spec] = dict(path=relative, reported=reported_package(import_path, modules[module]))
         step["packages"] = packages
+        step["package_paths"] = package_paths
     return steps
 
 
@@ -238,7 +296,7 @@ def route(root, steps, rules, command, race):
     combined = dict(setting.split("=", 1) for setting in ordinary + overrides)
     routed = []
     cache = {}
-    for step in steps:
+    for request, step in enumerate(steps):
         packages = step["packages"]
         ordinary_without_bazel = set()
         for pkg, metadata in packages.items():
@@ -249,7 +307,7 @@ def route(root, steps, rules, command, race):
             ordinary_without_bazel.add(metadata["path"])
         if step.get("whole_package"):
             pkg, metadata = next(iter(packages.items()))
-            result = dict(dir=step["dir"], packages=[metadata["path"]], tests=[],
+            result = dict(request=request, dir=step["dir"], packages=[metadata["path"]], tests=[],
                           whole_package=True, pg_stat_tests=sorted(pg_stat.get(pkg, ())))
             if pkg in bun:
                 result["database"] = "postgres_bun"
@@ -278,7 +336,7 @@ def route(root, steps, rules, command, race):
         if len(signatures) > 1:
             runs = [dict(database=database, packages=paths, tests=list(tests))
                     for (database, tests), paths in ordered]
-            result = dict(dir=step["dir"], packages=[pkg["path"] for pkg in packages.values()],
+            result = dict(request=request, dir=step["dir"], packages=[pkg["path"] for pkg in packages.values()],
                           tests=step["tests"], runs=runs)
             if ordinary_without_bazel:
                 result["ordinary_without_bazel"] = [
@@ -287,7 +345,7 @@ def route(root, steps, rules, command, race):
             routed.append(result)
             continue
         for (database, tests), paths in ordered:
-            result = dict(dir=step["dir"], packages=paths, tests=list(tests))
+            result = dict(request=request, dir=step["dir"], packages=paths, tests=list(tests))
             if database != "postgres":
                 result["database"] = database
             if probes := [path for path in paths if path in ordinary_without_bazel]:
@@ -297,15 +355,35 @@ def route(root, steps, rules, command, race):
                 postgres_pg_stat_settings=[f"{key}={value}" for key, value in combined.items()])
 
 
-mode, *args = sys.argv[1:]
-if mode == "query":
-    root, step_file, resolved_file, source, ref, patched = args
-    root = Path(root).resolve()
-    steps = resolve(root, json.loads(Path(step_file).read_text()))
-    expression = query(root, steps, source, ref, patched == "true")
-    Path(resolved_file).write_text(json.dumps(steps))
-    print(expression)
-else:
-    root, step_file, rule_file, command, race = args
-    with open(rule_file) as rules:
-        print(json.dumps(route(Path(root), json.loads(Path(step_file).read_text()), rules, command, race == "true")))
+def prepare(root, config):
+    steps = resolve(root, config["steps"])
+    expression = query(root, steps, root, config["ref"], config["patch_sha256"] != "none")
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as query_file:
+            query_file.write(expression)
+            query_file.flush()
+            result = subprocess.run(
+                [os.environ.get("BAZEL", "bazel"), "--batch", "query", f"--query_file={query_file.name}",
+                 "--output=streamed_jsonproto", "--noproto:locations",
+                 "--noproto:rule_inputs_and_outputs", "--noproto:flatten_selects",
+                 "--proto:output_rule_attrs=env,args,service,services"],
+                cwd=root, text=True, stdout=subprocess.PIPE, check=True,
+            )
+    except (OSError, subprocess.CalledProcessError) as error:
+        for step in steps:
+            for label, package in step["packages"].items():
+                print(f"Go package {package['spec']}: //{label}:*", file=sys.stderr)
+        sys.exit(f"cannot read evaluated Bazel test and PostgreSQL targets: {error}")
+    config["package_paths"] = [step.pop("package_paths") for step in steps]
+    config.update(route(root, steps, result.stdout.splitlines(), config.pop("postgres_command"), config["race"]))
+    config["planned_steps"] = config["steps"]
+    return config
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "local-paths":
+        source, step_file = map(Path, sys.argv[2:])
+        print(json.dumps(local_paths(source, step_file)))
+    else:
+        config_file, = sys.argv[1:]
+        print(json.dumps(prepare(Path.cwd(), json.loads(Path(config_file).read_text()))))
