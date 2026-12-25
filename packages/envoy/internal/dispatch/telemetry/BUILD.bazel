@@ -338,7 +338,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_document_versions_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_github_rate_contract_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_github_rate_visibility_test": _EXPANDED_CLICKHOUSE,
-    "telemetry_containers_github_use_volume_test": ("clickhouse_github_use_volume", 2500),
+    "telemetry_containers_github_use_volume_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_issue_lives_starting_state_migration_test": ("clickhouse_before_starting_state", 1500),
     "telemetry_containers_issue_lives_starting_state_test": ("clickhouse_migrated", 1500),
     "telemetry_containers_linear_views_claims_test": ("clickhouse_claims", 3000),
