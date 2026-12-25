@@ -73,6 +73,16 @@ func TestANonActionsSuiteAnswerOnlyReleasesAnUnknownRunOfItsSuite(t *testing.T) 
 }
 
 func TestATargetedActionsSuiteAnswerDoesNotChangeAnUnrelatedPullRequestAtTheSameCommit(t *testing.T) {
+	t.Run("without workflow metadata", func(t *testing.T) {
+		requireTargetedActionsSuiteMembership(t, false)
+	})
+	t.Run("with workflow metadata on both records", func(t *testing.T) {
+		requireTargetedActionsSuiteMembership(t, true)
+	})
+}
+
+func requireTargetedActionsSuiteMembership(t *testing.T, workflowMetadata bool) {
+	t.Helper()
 	r, target := newMissedRig(t), missedHead(59)
 	unrelated := target
 	unrelated.number = "120"
@@ -81,10 +91,24 @@ func TestATargetedActionsSuiteAnswerDoesNotChangeAnUnrelatedPullRequestAtTheSame
 		actionsRun(target, "build", 5901, suite, "2026-11-19T15:40:00Z", "2026-11-19T15:45:00Z"),
 		codeQLRun(unrelated, 5902, "59002"),
 	)
+	if workflowMetadata {
+		awaitRowAtStored(t, r.store, target)
+		awaitRowAtStored(t, r.store, unrelated)
+		heads, err := r.store.RecordSuiteEventHeld(t.Context(), contracts.SuiteEventObservation{
+			Owner: target.owner, Repo: target.repo, SHA: target.sha, SuiteID: suite,
+			Event: "pull_request", RunID: "59003", Attempt: 1, RunStartedAt: "2026-11-19T15:40:00Z",
+		})
+		if err != nil || len(heads) != 2 {
+			t.Fatalf("the workflow without a pull request updated %v, want both held records: %v", heads, err)
+		}
+	}
 	if got := r.settle(unrelated); got != 1 || r.settled().Number != unrelated.number {
 		t.Fatalf("only the unrelated pull request should have settled: publications=%d", got)
 	}
 	before := getState(t, r.store, unrelated.owner, unrelated.repo, unrelated.number, unrelated.sha)
+	if workflowMetadata && !before.SuiteFacts[suite].Known() {
+		t.Fatalf("the unrelated pull request does not hold the propagated workflow metadata for suite %s", suite)
+	}
 	answer := completedSuite(target, suite, 1, "2026-11-19T15:46:00Z")
 	answer.RunAttempt = 1
 	if heads := r.answer(answer); len(heads) != 1 || heads[0].Number != target.number {

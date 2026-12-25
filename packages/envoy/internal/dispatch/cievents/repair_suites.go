@@ -25,6 +25,8 @@ const (
 	missingCheckSuiteNeed  = "9"
 )
 
+var errUnprovedSuiteCompletion = errors.New("GitHub's suite answer does not establish this attempt's completion")
+
 // SuiteRepairHandlers adds the effects that owe a suite read to the live copy intake.
 func (s *RepairStep) SuiteRepairHandlers() []Handler {
 	if s == nil {
@@ -115,11 +117,12 @@ func (s *RepairStep) oweSuiteRead(ctx context.Context, tx pgx.Tx, msg Message) (
 }
 
 type suiteRepairTarget struct {
-	attempt         int
-	appID           int64
-	need            string
-	started         *time.Time
-	completionBound *time.Time
+	attempt           int
+	appID             int64
+	need              string
+	started           *time.Time
+	completionBound   *time.Time
+	completedWorkflow bool
 }
 
 const pendingSuiteRepair = `with newest as (
@@ -135,15 +138,17 @@ select c.attempt, n.run_started_at,
 	case when $5::integer > 0 or n.completed_at is not null then $7::text::bigint
 		else coalesce(nullif(r.app_id, 0), nullif(s.app_id, 0), $8::bigint) end,
 	n.completed_at is not null,
-	case when $9::boolean and c.attempt > 1 and n.completed_at is not null then greatest(
+	case when $9::boolean then greatest(
 		n.completed_at,
-		(select max(placed.completed_at) from ci_check_runs placed
+		(select max(greatest(case when placed.status = 'completed' then placed.completed_at end,
+				case when job.status = 'completed' then job.completed_at end))
+			from ci_check_runs placed
 			left join ci_workflow_jobs job on job.job_id = placed.check_run_id
 				and lower(job.repo) = $2 and job.head_sha = $3
 			where placed.check_suite_id = $1 and lower(placed.repo) = $2 and placed.head_sha = $3
-				and placed.status = 'completed' and not placed.stub and not placed.gone
-				and coalesce(job.run_attempt, placed.listed_attempt) = c.attempt
-				and (job.run_id is null or job.run_id = n.run_id)),
+				and not placed.stub and not placed.gone
+				and coalesce(job.run_attempt, placed.listed_attempt, 1) = c.attempt
+				and (job.run_id is null or n.run_id is null or job.run_id = n.run_id)),
 		(select max(job.completed_at) from ci_workflow_jobs job
 			where job.run_id = n.run_id and job.run_attempt = c.attempt
 				and lower(job.repo) = $2 and job.head_sha = $3 and job.status = 'completed'))
@@ -173,10 +178,9 @@ where (select serving from ci_lane_serving)
 
 func (t suiteRepairTrigger) pending(ctx context.Context, q store.Queryer, afterRead bool) (suiteRepairTarget, error) {
 	var target suiteRepairTarget
-	var completedWorkflow bool
 	err := q.QueryRow(ctx, pendingSuiteRepair,
 		t.object.ID, t.object.Repo, t.object.HeadSHA, t.runID, t.workflowAttempt, t.updated, contracts.GithubActionsAppID, t.appID, afterRead).
-		Scan(&target.attempt, &target.started, &target.appID, &completedWorkflow, &target.completionBound)
+		Scan(&target.attempt, &target.started, &target.appID, &target.completedWorkflow, &target.completionBound)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return suiteRepairTarget{}, nil
 	}
@@ -185,7 +189,7 @@ func (t suiteRepairTrigger) pending(ctx context.Context, q store.Queryer, afterR
 	}
 	t.object.Attempt = target.attempt
 	target.need = t.need()
-	if completedWorkflow {
+	if target.completedWorkflow {
 		target.need = workflowCompletionNeed
 	}
 	var published bool
@@ -270,11 +274,13 @@ func (s *RepairStep) readOwedSuite(ctx context.Context, trigger suiteRepairTrigg
 	var state suiteState
 	if hasBody {
 		state, err = validateSuiteAnswer(trigger.object, target, answer)
+		if errors.Is(err, errUnprovedSuiteCompletion) {
+			s.log().Debug("dispatch ci suite repair: discard an unproved completion", "repo", trigger.object.Repo,
+				"sha", trigger.object.HeadSHA, "suite", trigger.object.ID, "attempt", trigger.object.Attempt, "error", err)
+			return nil
+		}
 		if err != nil {
 			return err
-		}
-		if need == workflowCompletionNeed && isActionsApp(state.AppID) && state.Status != statusCompleted {
-			return fmt.Errorf("GitHub's suite is %s after workflow completion", state.Status)
 		}
 	}
 	bodyStored, err := s.Publisher.PublishObjectRead(ctx, read, lanerepair.Fields{Reason: contracts.RepairOverdue, Need: need})
@@ -282,7 +288,7 @@ func (s *RepairStep) readOwedSuite(ctx context.Context, trigger suiteRepairTrigg
 		return err
 	}
 	keys := []string{trigger.readKey(need)}
-	if bodyStored && (state.Status == statusCompleted || !isActionsApp(state.AppID)) {
+	if bodyStored && (need == workflowCompletionNeed || state.Status == statusCompleted || !isActionsApp(state.AppID)) {
 		keys = []string{trigger.readKey(missingCheckSuiteNeed), trigger.readKey(workflowCompletionNeed)}
 	}
 	_, err = s.Pool.Exec(ctx, `insert into applied_deliveries (delivery_id, effect)
@@ -304,16 +310,12 @@ func validateSuiteAnswer(want lanerepair.Object, target suiteRepairTarget, answe
 			in.id, in.sha, state.AppID, state.Status, want.ID, want.HeadSHA, target.appID)
 	}
 	if isActionsApp(state.AppID) && state.Status == statusCompleted {
-		if target.started != nil && state.UpdatedAt.Before(*target.started) {
-			return suiteState{}, errors.New("GitHub's completed suite predates this attempt")
+		if (target.started != nil && state.UpdatedAt.Before(*target.started)) ||
+			(target.completionBound != nil && state.UpdatedAt.Before(*target.completionBound)) {
+			return suiteState{}, fmt.Errorf("%w: suite predates stored evidence", errUnprovedSuiteCompletion)
 		}
-		if target.attempt > 1 {
-			if target.completionBound == nil {
-				return suiteState{}, errors.New("no current workflow completion can establish this rerun's suite")
-			}
-			if state.UpdatedAt.Before(*target.completionBound) {
-				return suiteState{}, errors.New("GitHub's completed suite predates this attempt's completion evidence")
-			}
+		if target.attempt > 1 && !target.completedWorkflow {
+			return suiteState{}, fmt.Errorf("%w: the rerun has no stored workflow completion", errUnprovedSuiteCompletion)
 		}
 	}
 	return state, nil

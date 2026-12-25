@@ -2,9 +2,11 @@
 package cievents
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,12 +17,15 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func splitReceipt(t *testing.T, id int64, delivery string, epoch int64, rawSeq, receiptSeq uint64, receiptEpoch int64) Raw {
@@ -291,7 +296,7 @@ func newSuiteProducerRig(t *testing.T, suiteID int64) *suiteProducerRig {
 	step := NewRepairStep(pool, &lanerepair.Publisher{
 		Bus: client, GitHub: rig.app.client, Readers: Readers(), RawStream: cievidence.CopiesStream,
 	}, nil)
-	rig.registry = NewRegistry(CheckRunHandler(), WorkflowRunHandler()).With(step.SuiteRepairHandlers()...)
+	rig.registry = NewRegistry(CheckRunHandler(), WorkflowRunHandler(), CheckSuiteHandler()).With(step.SuiteRepairHandlers()...)
 	return rig
 }
 
@@ -399,10 +404,15 @@ func (r *suiteProducerRig) completedAnswers() (raws []Raw, reads []contracts.CIR
 	if err != nil {
 		t.Fatal(err)
 	}
+	owner, repo, _ := strings.Cut(testRepo, "/")
+	repairSubject := contracts.GithubCIRepairSubject(owner, repo)
 	for seq := info.State.FirstSeq; info.State.Msgs != 0 && seq <= info.State.LastSeq; seq++ {
 		msg, err := r.js.GetMsg(bus.Stream, seq)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if msg.Subject != repairSubject {
+			continue
 		}
 		var envelope contracts.Envelope
 		if err := json.Unmarshal(msg.Data, &envelope); err != nil {
@@ -445,7 +455,7 @@ func (r *suiteProducerRig) requireCurrentAnswer(suite testSuite, attempt int) {
 	}
 }
 
-func TestACompletedWorkflowCopyRetriesWhileItsSuiteIsInProgress(t *testing.T) {
+func TestACompletedWorkflowCopyAcknowledgesAnInProgressSuite(t *testing.T) {
 	t.Parallel()
 	for _, workflowFirst := range []bool{false, true} {
 		name := "check-before-workflow"
@@ -481,22 +491,181 @@ func TestACompletedWorkflowCopyRetriesWhileItsSuiteIsInProgress(t *testing.T) {
 			if _, answers := rig.completedAnswers(); len(answers) != 0 {
 				t.Fatalf("an in-progress suite GET published a completion: %+v", answers)
 			}
-			if !handedBack {
-				t.Fatalf("copy %d acknowledged the in-progress reply instead of leaving the proven completion due", held.message.StreamSeq)
+			if handedBack {
+				t.Fatalf("copy %d handed back the valid in-progress reply, want acknowledgement after one GET", held.message.StreamSeq)
 			}
-			rig.answer(complete)
-			retry := rig.fetchCopy()
-			if retry.message.StreamSeq != held.message.StreamSeq {
-				t.Fatalf("redelivery is copy %d, want original held copy %d", retry.message.StreamSeq, held.message.StreamSeq)
-			}
-			if retry.run(t) {
-				t.Fatal("the retry handed back the current completed suite")
-			}
-			rig.requireCurrentAnswer(complete, 1)
 			if other.outcome == Hold && other.run(t) {
-				t.Fatal("the remaining copy still owes a read after the suite is current")
+				t.Fatal("the other copy handed back the same in-progress evidence")
 			}
-			rig.requireReads(2)
+			rig.requireAcknowledgedThrough(max(held.message.StreamSeq, other.message.StreamSeq))
+			rig.requireReads(1)
+			for _, duplicate := range []Message{attempt.delivery(t, 201), runDelivery(t, jobID, suiteID, readerSHA, "build", stamp(15), stamp(40), 202)} {
+				rig.publishCopy(duplicate)
+				copy := rig.fetchCopy()
+				if copy.outcome == Hold && copy.run(t) {
+					t.Fatal("a new delivery of the same evidence was handed back")
+				}
+				rig.requireAcknowledgedThrough(copy.message.StreamSeq)
+				rig.requireReads(1)
+			}
+			if _, answers := rig.completedAnswers(); len(answers) != 0 {
+				t.Fatalf("the same evidence published a completion: %+v", answers)
+			}
+			rig.requireRealSuiteSettlement(check, attempt, complete)
+			rig.requireReads(1)
+		})
+	}
+}
+
+func (r *suiteProducerRig) requireAcknowledgedThrough(seq uint64) {
+	t := r.t
+	t.Helper()
+	ctx := testnats.Context(t)
+	testwait.Until(t, fmt.Sprintf("copy durable to acknowledge through sequence %d", seq), func() (bus.CIConsumerState, bool) {
+		consumer, err := r.client.CIConsumerInfoOn(ctx, cievidence.CopiesStream, bus.DispatchCIDurable)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return consumer, consumer.Exists && consumer.AckFloorStreamSeq >= seq && consumer.NumAckPending == 0
+	})
+	var held int
+	if err := r.pool.QueryRow(t.Context(), `select count(*) from ci_event_held`).Scan(&held); err != nil || held != 0 {
+		t.Fatalf("copy durable acknowledged through sequence %d but left %d held effects (err=%v)", seq, held, err)
+	}
+}
+
+func (r *suiteProducerRig) requireRealSuiteSettlement(check Message, attempt testAttempt, suite testSuite) {
+	t := r.t
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	logger := logging.New("repair-fixture")
+	listener, err := cistore.Open(ctx, bustest.Fixture(r.client.Connection()), logger, cistore.WithReplicas(1), cistore.WithVerify(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(listener.StopWatch)
+	if err := listener.WaitForCacheReady(ctx); err != nil {
+		t.Fatal(err)
+	}
+	const number = "42"
+	owner, repo, _ := strings.Cut(testRepo, "/")
+	var delivery struct {
+		CheckRun map[string]any `json:"check_run"`
+	}
+	if err := json.Unmarshal([]byte(check.Envelope.Payload), &delivery); err != nil {
+		t.Fatal(err)
+	}
+	run, ok := contracts.GithubCIObservation(contracts.GithubCheckRun, delivery.CheckRun, owner, repo, number)
+	if !ok {
+		t.Fatal("the completed webhook did not describe a listener check run")
+	}
+	if err := listener.Record(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	workflow, ok := contracts.GithubWorkflowRunObservation(owner, repo, attempt.object(t))
+	if !ok {
+		t.Fatal("the workflow webhook did not describe a listener workflow run")
+	}
+	workflow.Number = number
+	if err := listener.RecordSuiteEvent(ctx, workflow); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := cistore.OpenReader(r.client.Connection(), r.js)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := cistore.StartSummaryLoop(ctx, listener, r.client, 0, 10*time.Millisecond, nil, logger)
+	defer func() {
+		cancel()
+		testwait.Receive(t, "the listener summary loop to stop", done)
+	}()
+	subject := contracts.GithubSubject(owner, repo, "pr."+number+".checks")
+	count := func() uint64 {
+		t.Helper()
+		info, err := r.js.StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.State.Subjects[subject]
+	}
+	state, ok, err := reader.Head(ctx, owner, repo, number, suite.sha)
+	if err != nil || !ok || cistore.SettlementReady(state) || count() != 0 {
+		t.Fatalf("the listener should hold the head before the genuine suite delivery: state=%+v found=%t err=%v", state, ok, err)
+	}
+	if readHead(t, r.pool, testRepo, suite.sha).Whole() {
+		t.Fatal("Dispatch's head was whole before the genuine suite delivery")
+	}
+	observation, ok := contracts.GithubCIObservation(contracts.GithubCheckSuite, suite.object(t), owner, repo, number)
+	if !ok {
+		t.Fatal("the completed webhook did not describe a listener check suite")
+	}
+	if err := listener.RecordSuite(ctx, observation); err != nil {
+		t.Fatal(err)
+	}
+	r.publishCopy(suite.delivery(t, 301))
+	if copy := r.fetchCopy(); copy.outcome != Acknowledge {
+		t.Fatalf("a genuine suite delivery took outcome %d, want acknowledgement", copy.outcome)
+	}
+	if head := readHead(t, r.pool, testRepo, suite.sha); !head.Whole() {
+		t.Fatalf("Dispatch's head stayed held after the genuine suite delivery: %+v", head.Missing)
+	}
+	testwait.Until(t, "the genuine suite delivery to publish a listener settlement", func() (cistore.State, bool) {
+		state, ok, err := reader.Head(ctx, owner, repo, number, suite.sha)
+		return state, err == nil && ok && state.SettledEmitted
+	})
+	if got := count(); got != 1 {
+		t.Fatalf("the genuine suite delivery emitted %d settlements on %s, want one", got, subject)
+	}
+}
+
+func TestATargetedSuiteReadCannotCompleteBeforeAnAttemptOneCheck(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		workflow bool
+		updated  int
+	}{
+		{"check-trigger-without-workflow-rejects-stale-completion", false, 45},
+		{"check-trigger-without-workflow-accepts-equal-timestamp", false, 50},
+		{"workflow-trigger-rejects-stale-completion", true, 45},
+		{"workflow-trigger-accepts-equal-timestamp", true, 50},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const suiteID, workflowID, jobID = 9050, 9051, 9052
+			rig := newSuiteProducerRig(t, suiteID)
+			latest := stamp(50)
+			applyEach(t, rig.pool, runDelivery(t, jobID+1, suiteID, readerSHA, "lint", stamp(20), latest, 1))
+			check := runDelivery(t, jobID, suiteID, readerSHA, "build", stamp(15), stamp(30), 100)
+			trigger := check
+			if row.workflow {
+				applyEach(t, rig.pool, check)
+				attempt := newTestAttempt(workflowID, 1, suiteID, readerSHA, stamp(10))
+				attempt.updated = latest
+				trigger = attempt.delivery(t, 101)
+			}
+			suite := newTestSuite(suiteID, readerSHA, 2, stamp(row.updated))
+			rig.answer(suite)
+			rig.publishCopy(trigger)
+			copy := rig.fetchCopy()
+			handedBack := copy.run(t)
+			rig.requireReads(1)
+			if suite.updated.Before(latest) {
+				if _, answers := rig.completedAnswers(); len(answers) != 0 {
+					t.Fatalf("attempt-one completion at %s was published before the held check finished at %s: %+v", suite.updated, latest, answers)
+				}
+				if handedBack {
+					t.Fatal("the stale suite answer handed back the source copy for another GET")
+				}
+				rig.requireAcknowledgedThrough(copy.message.StreamSeq)
+				rig.requireReads(1)
+				return
+			}
+			if handedBack {
+				t.Fatal("a suite completion at the held check's timestamp was handed back")
+			}
+			rig.requireCurrentAnswer(suite, 1)
 		})
 	}
 }

@@ -34,6 +34,13 @@ Duplicate receipts do not repeat a read that may have reached GitHub.
 Denied, rate-limited or unusable answers leave the receipt unread.
 Only a matching answer applied by the CI intake covers it.
 
+## A missing check suite
+
+While Dispatch serves stored CI, a completed check run that names a missing suite can trigger one read of that suite.
+The response supplies the App if the check run omitted it.
+For a suite that belongs to GitHub Actions, a completed workflow can trigger a refresh.
+If GitHub still reports that suite in progress, Dispatch acknowledges that delivery and the listener leaves the result pending until fresh GitHub evidence arrives.
+
 ## Logs and metrics
 
 - `dispatch ci loss recovery: unknown`: the reason Dispatch cannot prove recovery coverage.

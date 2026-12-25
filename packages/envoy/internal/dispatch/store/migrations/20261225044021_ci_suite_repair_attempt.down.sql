@@ -1,3 +1,15 @@
+do $$
+begin
+    perform pg_advisory_xact_lock(hashtext('ci_lane_controls'));
+    if (select op from ci_lane_controls order by generation desc limit 1) = 'activate' then
+        raise exception 'suspend the CI lane before rolling back the targeted check suite repair';
+    end if;
+    if exists (select 1 from ci_event_held where effect = 'ci_read_check_suite') then
+        raise exception 'drain the pending targeted check suite reads before rolling back the repair';
+    end if;
+end;
+$$;
+
 create or replace function ci_suite_current(suite bigint, updated timestamptz, completed_attempt smallint)
 returns boolean language sql stable as $$
     select case

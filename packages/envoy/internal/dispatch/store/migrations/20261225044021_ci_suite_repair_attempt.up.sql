@@ -1,5 +1,15 @@
 -- Keep the attempt a targeted repair can prove even when a newer workflow fact arrives later.
 -- An absent repair attempt leaves the existing GitHub delivery and legacy repair ordering intact.
+do $$
+begin
+    perform pg_advisory_xact_lock(hashtext('ci_lane_controls'));
+    if (select op from ci_lane_controls order by generation desc limit 1) = 'activate' then
+        raise exception 'suspend the CI lane before upgrading the targeted check suite repair'
+            using hint = 'Run envoy-dispatch ci-lane legacy, then suspend the active CI lane generation before the image rollout.';
+    end if;
+end;
+$$;
+
 -- squawk-ignore prefer-bigint-over-smallint
 alter table ci_check_suites add column repair_attempt smallint;
 
