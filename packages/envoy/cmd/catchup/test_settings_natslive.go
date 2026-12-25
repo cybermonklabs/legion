@@ -36,6 +36,11 @@ const TestClockOffsetEnv = "ENVOY_CATCHUP_TEST_CLOCK_OFFSET"
 // build without the tag has no such variable.
 const TestSlotRateEnv = "ENVOY_CATCHUP_TEST_SLOT_RATE"
 
+// TestCopyTTLEnv names the TTL, a Go duration above 0 and at most native.FanoutCopyTTL, that a
+// build with the tag natslive takes session copies to live (catchup.SetCopyTTL), so the program runs
+// beside a fan-out whose copies expire within a test. A build without the tag has no such variable.
+const TestCopyTTLEnv = "ENVOY_CATCHUP_TEST_COPY_TTL"
+
 func init() { testSettings = readTestSettings }
 
 func readTestSettings(environ []string, config *catchup.Config) error {
@@ -75,6 +80,18 @@ func readTestSettings(environ []string, config *catchup.Config) error {
 		}
 		catchup.SetSlotClock(config, slotClock{start: time.Now(), rate: rate})
 		applied = append(applied, TestSlotRateEnv, rate)
+	}
+	if raw, ok := lastSetting(environ, TestCopyTTLEnv); ok {
+		longest, err := time.ParseDuration(native.FanoutCopyTTL)
+		if err != nil {
+			return fmt.Errorf("native.FanoutCopyTTL %q: %w", native.FanoutCopyTTL, err)
+		}
+		ttl, err := time.ParseDuration(raw)
+		if err != nil || ttl <= 0 || ttl > longest {
+			return fmt.Errorf("invalid %s %q: want a Go duration above 0 and at most %s", TestCopyTTLEnv, raw, native.FanoutCopyTTL)
+		}
+		catchup.SetCopyTTL(config, ttl)
+		applied = append(applied, TestCopyTTLEnv, ttl.String())
 	}
 	if applied != nil {
 		config.Logger.Warn("catch-up test build: settings from its environment", applied...)
