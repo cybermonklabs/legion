@@ -97,6 +97,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_dispatch_reads_test": [
         "TestDispatchReads",
     ],
+    "telemetry_containers_scoped_interfaces_test": [
+        "TestScopedInterfaces",
+    ],
     "telemetry_containers_issue_lives_starting_state_test": [
         "TestAStatusFirstSeenOnALaterWriteIsNoMove",
     ],
@@ -332,6 +335,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_one_record_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_private_repository_migration_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_review_rounds_read_test": ("clickhouse_volume", 1500),
+    "telemetry_containers_scoped_interfaces_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_farm_issue_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_timeline_figures_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_legion_issue_test": _EXPANDED_CLICKHOUSE,
@@ -395,6 +399,7 @@ go_test(
         "projection_by_kind_time_test.go",
         "repository_ci_test.go",
         "review_rounds_test.go",
+        "scoped_interfaces_test.go",
         "snapshot_update_test.go",
         "store_schema_test.go",
         "store_test.go",

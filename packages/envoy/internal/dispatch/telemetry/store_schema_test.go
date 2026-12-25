@@ -355,7 +355,8 @@ var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", 
 	"issue_facts", "check_results", "pull_request_credit_events", "pull_request_credits", "project_default_assignees",
 	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows", "issue_root_paths", "tree_fact_rows",
 	"state_unknown_intervals", "pull_request_head_events", "ci_jobs_by_head", "ci_runs_by_head", "issue_ci_run_attempts", "issue_ci_summary",
-	"ci_run_requests", "ci_job_steps", "repository_ci_heads", "repository_ci_double_runs", "repository_ci_queue_moves", "pull_request_reviews"}, timelineViews,
+	"ci_run_requests", "ci_job_steps", "repository_ci_heads", "repository_ci_double_runs", "repository_ci_queue_moves", "pull_request_reviews",
+	"issue_segment_figures_of", "issue_stage_figures_of"}, timelineViews,
 	versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, prerequisiteEdgesObjects, repositoryCIViews, reviewRoundsViews, dispatchReadViews, storedCIObjects,
 	storedBlockerObjects)
 
@@ -670,7 +671,7 @@ func storeColumns(t *testing.T, store *telemetrytest.Store) (map[string]map[stri
 	arguments, problems := sampleArguments(t, store)
 	for view, list := range arguments {
 		var described strings.Builder
-		for line := range strings.Lines(store.Query(t, telemetrytest.Admin, "DESCRIBE TABLE events."+view+list)) {
+		for line := range strings.Lines(store.Query(t, telemetrytest.Admin, "DESCRIBE TABLE events."+view+list+" SETTINGS print_pretty_type_names = 0")) {
 			fields := strings.Split(strings.TrimSuffix(line, "\n"), "\t")
 			if len(fields) >= 2 {
 				fmt.Fprintf(&described, "%s\t%s\t%s\n", view, fields[0], fields[1])
