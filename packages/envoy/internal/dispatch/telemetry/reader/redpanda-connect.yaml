@@ -50,7 +50,7 @@ input:
 
 pipeline:
   processors:
-    - mapping: 'root = if @nats_subject.has_prefix("notifications.dispatch.agent.") || @nats_subject.has_prefix("notifications.github._._.merge_state.") { deleted() }'
+    - mapping: 'root = if @nats_subject.has_prefix("notifications.tester-control-none.") { deleted() }'
 
 # One insert at a time, of at most 100 messages or 100 ms of them, into events.bus_in. The table
 # is a Null table the role legion_bus_writer may insert into and select from, not events.bus:
