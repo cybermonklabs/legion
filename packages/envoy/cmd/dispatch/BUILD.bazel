@@ -806,6 +806,7 @@ go_test_part(
         ]),
     },
     gotags = ["e2e"],
+    services = ["postgres_dispatch"],
     shared_inner = True,
     tags = [
         "cpu:2",
