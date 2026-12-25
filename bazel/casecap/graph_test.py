@@ -103,6 +103,19 @@ class CaseGraphTests(unittest.TestCase):
                 else:
                     self.assertEqual(errors, [])
 
+    def test_only_one_of_four_cases_can_keep_the_removed_cases_cap(self):
+        origin = f'[{json.dumps(A)},"go",{OLD}]'
+        replacements = [
+            row(B, f'["TestMoved{index}"]', origin=origin) for index in range(4)
+        ]
+        for entries, count in ((replacements[:1], 0), (replacements, 3)):
+            with self.subTest(replacements=len(entries)):
+                problems = []
+                compare(rows(*entries), rows(row()), {B: 122}, problems)
+                self.assertEqual(len(problems), count, problems)
+                for problem in problems:
+                    self.assertIn("source already moved", problem)
+
     def test_removing_lower_ceiling_does_not_raise_runnable_case(self):
         errors = []
         compare(rows(), rows(row(limit=59)), {A: 60}, errors)
