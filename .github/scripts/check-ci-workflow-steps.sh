@@ -1,11 +1,4 @@
 #!/usr/bin/env bash
-# main-cache.yaml's job runs ci.yaml's ci steps on each push to main. A YAML anchor cannot reach
-# another file, so main-cache.yaml holds a copy. This check fails when the copy differs from ci.yaml
-# in any step but the two that differ on purpose: "Find the comparison base", which reads each
-# workflow's own events, and main-cache.yaml's "Save Bazel repository cache on main".
-#
-# Run from the repository root: .github/scripts/check-ci-workflow-steps.sh
-# CI runs it as the Bazel test //:check_ci_workflow_steps.
 set -euo pipefail
 
 PYTHONDONTWRITEBYTECODE=1 python3 - "${1:-.}" <<'PY'
