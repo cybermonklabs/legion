@@ -866,6 +866,9 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		return recordRefused(err)
 	case record.OutboxKindAttestationRecord:
 		return errors.Is(err, errAttestationNoStep) || recordRefused(err)
+	case record.OutboxKindTaskLaunchExecution:
+		var refusal *dispatch.Error
+		return errors.As(err, &refusal) && (refusal.Status == http.StatusBadRequest || refusal.Status == http.StatusConflict)
 	case record.OutboxKindHookPrompt:
 		var undelivered *keptRoleMessageUndelivered
 		return errors.As(err, &undelivered)
@@ -1001,6 +1004,12 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.publishPlanRecord(ctx, row, value)
 	case record.AttestationRecord:
 		return r.publishAttestationRecord(ctx, row, value)
+	case record.TaskLaunchExecution:
+		client, ok := r.dispatch.(dispatch.TaskLaunchExecutionClient)
+		if !ok {
+			return errors.New("Dispatch client cannot write task launch execution")
+		}
+		return client.PutTaskLaunchExecution(ctx, value.SourceIssue, value.Attempt, value.Launch, value.Execution)
 	case record.TaskAttestationRead:
 		return r.readTaskAttestations(ctx, row, value)
 	case record.CheckWakeDue:

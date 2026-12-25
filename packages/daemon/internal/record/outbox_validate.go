@@ -440,6 +440,17 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := value.validate(); err != nil {
 			return err
 		}
+	case TaskLaunchExecution:
+		e := value.Execution
+		if !claim.IsIssueKey(value.SourceIssue) || value.Launch == 0 || uuid.Validate(value.Attempt) != nil ||
+			uuid.Validate(e.TeamRun) != nil || uuid.Validate(e.BindingID) != nil {
+			return fmt.Errorf("launch execution requires the source issue and exact attempt, launch, team and binding")
+		}
+		if e.ExecutionModel == nil && e.EndedAt == nil ||
+			e.ExecutionModel != nil && !steprecord.AgentTextHolds(*e.ExecutionModel) ||
+			e.EndedAt != nil && e.EndedAt.IsZero() {
+			return fmt.Errorf("launch execution requires an observed model or a nonzero process end")
+		}
 	case CheckWakeDue:
 		if value.Look <= 0 {
 			return fmt.Errorf("check wake requires the look it was named at")

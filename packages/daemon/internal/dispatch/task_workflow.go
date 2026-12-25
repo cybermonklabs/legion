@@ -12,6 +12,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
+type TaskLaunchExecutionClient interface {
+	PutTaskLaunchExecution(context.Context, string, string, uint64, report.LaunchExecution) error
+}
+
 type TaskWorkflowClient interface {
 	WorkflowSnapshot(context.Context, string) (WorkflowSnapshot, error)
 	TakeTask(context.Context, string, string, TaskTake) (TaskGrant, error)
@@ -487,6 +491,10 @@ func (c *HTTPClient) TakeTask(ctx context.Context, issue, task string, take Task
 		err = fmt.Errorf("Dispatch returned another grant for %s task %s", issue, task)
 	}
 	return grant, err
+}
+
+func (c *HTTPClient) PutTaskLaunchExecution(ctx context.Context, issue, attempt string, launch uint64, execution report.LaunchExecution) error {
+	return c.request(ctx, http.MethodPut, workflowLaunchPath(issue, attempt, launch)+"/execution", execution, nil)
 }
 
 func (c *HTTPClient) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, launch uint64, binding report.Binding) (report.Confirmation, error) {

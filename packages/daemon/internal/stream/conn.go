@@ -685,7 +685,7 @@ func (c *Conn) answeredBy(raw json.RawMessage) (Answered, bool) {
 	if strings.ContainsRune(m.Model, 0) {
 		unstorable = append(unstorable, "message.model")
 	}
-	answered := Answered{Claim: c.claim, Generation: c.generation}
+	answered := Answered{Claim: c.claim, Generation: c.generation, ConnSequence: c.seq}
 	if len(unstorable) > 0 {
 		c.log.Warn("worker-stream: dropped the model a message_end named: it holds U+0000, which no store can keep",
 			"claim", c.claim, "field", strings.Join(unstorable, " and "))
