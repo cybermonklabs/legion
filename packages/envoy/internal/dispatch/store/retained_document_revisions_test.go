@@ -1,0 +1,333 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+func TestRetainedDocumentRevisionMigrationMatchesCanonicalSources(t *testing.T) {
+	for _, direction := range []string{"up", "down"} {
+		t.Run(direction, func(t *testing.T) {
+			var rendered string
+			var err error
+			if direction == "up" {
+				rendered, err = RowSecurityDocumentRevisionsSQL()
+			} else {
+				rendered, err = RowSecurityDocumentRevisionsDownSQL()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := "migrations/20261226000502_retained_document_revisions." + direction + ".sql"
+			stored, err := migrations.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(stored) != rendered {
+				t.Fatalf("%s differs from the canonical retained-document revision builder", path)
+			}
+		})
+	}
+}
+
+func TestRetainedDocumentRevisionsFollowLiveScopeAndActualRemoval(t *testing.T) {
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	ctx := t.Context()
+	const document = "a1000000-0000-4000-8000-000000000001"
+	contentExec(t, database, `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
+		values ($1, 'KEYCASE-1', 'SEEDA', 'empty-revision-document', 'Empty revision document', 'doc', '{"kind":"user","id":"carol"}')`, document)
+	contentExec(t, database, `insert into artifact_versions (artifact_id, number, markdown) values ($1, 1, '')`, document)
+	contentExec(t, database, `select question_owner_bump(null, $1::uuid)`, document)
+	retainedRevisionKeys(t, database, document, "SEEDA", "")
+	retainedRevisionRead(t, database, document, Viewer{Person: "carol", Sees: []string{"SEEDA"}}, true)
+	retainedRevisionRead(t, database, document, Viewer{Person: "dave", Sees: []string{"SEEDB"}}, false)
+	before := retainedRevisionSums(t, database, document)
+	contentExec(t, database, `update artifacts set issue_key = 'KEYCASE-2', project_key = 'SEEDB' where id = $1`, document)
+	moved := retainedRevisionSums(t, database, document)
+	if moved != [3]int64{before[0] + 1, before[1], before[2]} {
+		t.Fatalf("scope move changed revision sums from %v to %v", before, moved)
+	}
+	retainedRevisionKeys(t, database, document, "SEEDB", "")
+	retainedRevisionRead(t, database, document, Viewer{Person: "carol", Sees: []string{"SEEDA"}}, false)
+	retainedRevisionRead(t, database, document, Viewer{Person: "dave", Sees: []string{"SEEDB"}}, true)
+	for range 3 {
+		contentExec(t, database, `select question_document_bump($1::uuid), question_version_bump($1::uuid, 1), question_owner_bump(null, $1::uuid)`, document)
+	}
+	folded := retainedRevisionSums(t, database, document)
+	if folded != [3]int64{moved[0] + 3, moved[1] + 3, moved[2] + 3} {
+		t.Fatalf("live identity-and-weight folds changed %v to %v", moved, folded)
+	}
+	retainedRevisionKeys(t, database, document, "SEEDB", "")
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `delete from artifact_versions where artifact_id = $1`, document); err != nil {
+			return err
+		}
+		var premature int
+		if err := tx.QueryRow(ctx, `select count(*) from question_document_removals where artifact_id = $1`, document).Scan(&premature); err != nil {
+			return err
+		}
+		if premature != 0 {
+			return fmt.Errorf("deleting a version recorded %d document removals", premature)
+		}
+		for _, table := range retainedDocumentRevisionTables {
+			var misplaced int
+			if err := tx.QueryRow(ctx, `select count(*) from public.`+table+` where artifact_id = $1 and (project_key is distinct from 'SEEDB' or owner is not null)`, document).Scan(&misplaced); err != nil {
+				return err
+			}
+			if misplaced != 0 {
+				return fmt.Errorf("%s lost live-document placement before the artifact delete", table)
+			}
+		}
+		_, err := tx.Exec(ctx, `delete from artifacts where id = $1`, document)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	removed := retainedRevisionSums(t, database, document)
+	if removed != [3]int64{folded[0] + 1, folded[1] + 1, folded[2]} {
+		t.Fatalf("versions-then-artifact removal changed %v to %v", folded, removed)
+	}
+	contentWant(t, database, `select count(*)::text from question_document_removals where artifact_id = '`+document+`'`, "1")
+	retainedRevisionKeys(t, database, document, "", "deployment")
+	retainedRevisionRead(t, database, document, Viewer{Person: "carol", Sees: []string{"SEEDA", "SEEDB"}}, false)
+	retainedRevisionRead(t, database, document, Viewer{Person: "carol", Open: true}, true)
+	for range 3 {
+		contentExec(t, database, `select question_document_bump($1::uuid), question_version_bump($1::uuid, 1), question_owner_bump(null, $1::uuid)`, document)
+	}
+	if got := retainedRevisionSums(t, database, document); got != [3]int64{removed[0] + 3, removed[1] + 3, removed[2] + 3} {
+		t.Fatalf("removed identity-and-weight folds changed %v to %v", removed, got)
+	}
+	retainedRevisionKeys(t, database, document, "", "deployment")
+	retainedRevisionRead(t, database, document, Viewer{Person: "carol", Open: true}, true)
+	retainedRevisionRead(t, database, document, Viewer{Person: "carol", Sees: []string{"SEEDA", "SEEDB"}}, false)
+}
+
+func TestUnknownDocumentRevisionCannotClaimRemoval(t *testing.T) {
+	database := openTestStore(t)
+	const unknown = "a1000000-0000-4000-8000-000000000002"
+	for _, statement := range []string{
+		`select question_document_bump($1::uuid)`,
+		`select question_version_bump($1::uuid, 1)`,
+		`select question_owner_bump(null, $1::uuid)`,
+		`insert into question_document_revisions (artifact_id, weight, owner, parties) values ($1, 1, 'deployment', '{}')`,
+	} {
+		_, err := database.Pool.Exec(t.Context(), statement, unknown)
+		var postgres *pgconn.PgError
+		if !errors.As(err, &postgres) || postgres.Code != pgerrcode.ForeignKeyViolation {
+			t.Fatalf("unknown-document write %s returned %v, want missing-parent refusal", statement, err)
+		}
+	}
+	contentWant(t, database, `select count(*)::text from question_document_removals`, "0")
+	for _, table := range retainedDocumentRevisionTables {
+		contentWant(t, database, `select count(*)::text from public.`+table, "0")
+	}
+}
+
+func TestLegacyUnknownDocumentRevisionsRemainIncompleteAndCounted(t *testing.T) {
+	database := openTestStore(t)
+	ctx := t.Context()
+	const unknown = "a1000000-0000-4000-8000-000000000003"
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		for _, table := range retainedDocumentRevisionTables {
+			columns, values := "artifact_id, weight, owner, parties", "$1, 7, 'deployment', '{}'"
+			if table == "question_version_revisions" {
+				columns += ", number"
+				values += ", 1"
+			}
+			if _, err := tx.Exec(ctx, `insert into public.`+table+` (`+columns+`) values (`+values+`)`, unknown); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range retainedDocumentRevisionTables {
+		metadata, err := RowSecurityMetadataFor(RowSecurityClasses, table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var total, incomplete, unplaced int
+		statement := `select count(*), count(*) filter (where (`+metadata.Complete+`) is not true),
+			count(*) filter (where expected.key_project_key is null and expected.key_owner is null)
+			from public.`+table+` t left join lateral (`+metadata.ExpectedKeys+`) expected on true`
+		if err := database.Pool.QueryRow(ctx, statement).Scan(&total, &incomplete, &unplaced); err != nil {
+			t.Fatal(err)
+		}
+		if total != 1 || incomplete != 1 || unplaced != 1 {
+			t.Fatalf("%s unknown legacy rows total/incomplete/independently-unplaced = %d/%d/%d, want 1/1/1", table, total, incomplete, unplaced)
+		}
+	}
+	contentWant(t, database, `select count(*)::text from question_document_removals`, "0")
+}
+
+func TestDocumentRemovalProofIsNotRequestReadableOrWritable(t *testing.T) {
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	const document = "a1000000-0000-4000-8000-000000000004"
+	contentExec(t, database, `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
+		values ($1, 'KEYCASE-1', 'SEEDA', 'proof-document', 'Proof document', 'doc', '{"kind":"user","id":"carol"}')`, document)
+	ctx := t.Context()
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
+			return err
+		}
+		if err := SetViewer(ctx, tx, Viewer{Person: "carol", Open: true, Sees: []string{"SEEDA"}}); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `delete from artifacts where id = $1`, document)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return fmt.Errorf("authorized request deleted %d artifacts, want one", tag.RowsAffected())
+		}
+		var visible int
+		if err := tx.QueryRow(ctx, `select count(*) from question_document_removals`).Scan(&visible); err != nil {
+			return err
+		}
+		if visible != 0 {
+			return fmt.Errorf("full-member request can read %d authoritative removal records", visible)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	contentWant(t, database, `select count(*)::text from question_document_removals where artifact_id = '`+document+`'`, "1")
+	for _, statement := range []string{
+		`insert into question_document_removals (artifact_id) values ('a1000000-0000-4000-8000-000000000005')`,
+		`update question_document_removals set artifact_id = 'a1000000-0000-4000-8000-000000000005'`,
+		`delete from question_document_removals`,
+		`truncate question_document_removals`,
+	} {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatal(err)
+		}
+		if err := SetViewer(ctx, tx, Viewer{Person: "carol", Open: true, Sees: []string{"SEEDA"}}); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatal(err)
+		}
+		_, err = tx.Exec(ctx, statement)
+		_ = tx.Rollback(ctx)
+		var postgres *pgconn.PgError
+		if !errors.As(err, &postgres) || postgres.Code != pgerrcode.InsufficientPrivilege {
+			t.Fatalf("request proof mutation %s returned %v, want insufficient privilege", statement, err)
+		}
+	}
+}
+
+func retainedRevisionSums(t *testing.T, database *Store, document string) [3]int64 {
+	t.Helper()
+	var sums [3]int64
+	for index, table := range retainedDocumentRevisionTables {
+		if err := database.Pool.QueryRow(t.Context(), `select coalesce(sum(weight), 0)::bigint from public.`+table+` where artifact_id = $1`, document).Scan(&sums[index]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return sums
+}
+
+func retainedRevisionKeys(t *testing.T, database *Store, document, project, owner string) {
+	t.Helper()
+	for _, table := range retainedDocumentRevisionTables {
+		metadata, err := RowSecurityMetadataFor(RowSecurityClasses, table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rows, misplaced int
+		statement := `select count(*), count(*) filter (where
+			t.project_key is distinct from nullif($2, '') or t.owner is distinct from nullif($3, '')
+			or (case when $3 = '' then t.parties is not null else t.parties is distinct from '{}'::text[] end)
+			or (`+metadata.Complete+`) is not true
+			or row(t.project_key, t.owner, t.parties) is distinct from
+				(select row(expected.key_project_key, expected.key_owner, expected.key_parties) from (`+metadata.ExpectedKeys+`) expected))
+			from public.`+table+` t where t.artifact_id = $1`
+		if err := database.Pool.QueryRow(t.Context(), statement, document, project, owner).Scan(&rows, &misplaced); err != nil {
+			t.Fatal(err)
+		}
+		if rows == 0 || misplaced != 0 {
+			t.Fatalf("%s has %d rows and %d misplaced rows, want nonempty independently complete placement project=%q owner=%q", table, rows, misplaced, project, owner)
+		}
+	}
+}
+
+func retainedRevisionRead(t *testing.T, database *Store, document string, viewer Viewer, visible bool) {
+	t.Helper()
+	ctx := t.Context()
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
+			return err
+		}
+		if err := SetViewer(ctx, tx, viewer); err != nil {
+			return err
+		}
+		for _, table := range retainedDocumentRevisionTables {
+			var rows int
+			if err := tx.QueryRow(ctx, `select count(*) from public.`+table+` where artifact_id = $1`, document).Scan(&rows); err != nil {
+				return err
+			}
+			if (rows > 0) != visible {
+				return fmt.Errorf("%s viewer %+v reads %d revision rows, want visible=%t", table, viewer, rows, visible)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRetainedDocumentRevisionExpectedKeysIgnoreForgedOutputs(t *testing.T) {
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	const document = "a1000000-0000-4000-8000-000000000006"
+	contentExec(t, database, `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
+		values ($1, 'KEYCASE-1', 'SEEDA', 'independent-document', 'Independent document', 'doc', '{"kind":"user","id":"carol"}')`, document)
+	contentExec(t, database, `select question_document_bump($1::uuid), question_version_bump($1::uuid, 1), question_owner_bump(null, $1::uuid)`, document)
+	contentExec(t, database, `delete from artifacts where id = $1`, document)
+	ctx := t.Context()
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		for _, table := range retainedDocumentRevisionTables {
+			if _, err := tx.Exec(ctx, `update public.`+table+` set project_key = 'SEEDA', owner = null, parties = null where artifact_id = $1`, document); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range retainedDocumentRevisionTables {
+		metadata, err := RowSecurityMetadataFor(RowSecurityClasses, table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var mismatches int
+		statement := `select count(*) from public.`+table+` t cross join lateral (`+metadata.ExpectedKeys+`) expected
+			where t.artifact_id = $1 and expected.key_project_key is null and expected.key_owner = 'deployment'
+			and row(t.project_key, t.owner, t.parties) is distinct from row(expected.key_project_key, expected.key_owner, expected.key_parties)`
+		if err := database.Pool.QueryRow(ctx, statement, document).Scan(&mismatches); err != nil || mismatches == 0 {
+			t.Fatalf("%s independent source detects %d forged output rows (%v), want at least one", table, mismatches, err)
+		}
+	}
+}
+
+var _ = context.Background
+var _ = strings.Builder{}

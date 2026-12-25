@@ -1,6 +1,26 @@
 ---
 title: Backfills
 ---
+### Filling the keys of stored rows
+
+A row of Dispatch belongs to a project or to an owner, which its key columns name.
+A migration adds those columns empty, with a trigger that sets them on each later insert, and one background job of the server fills the rows stored before it (`store.FillKeys`).
+The job starts after boot and holds the lease `key-fill`, so one process fills at a time.
+It walks each table in committed batches of 64 blocks.
+A batch that waits more than 500 ms for a lock, or runs more than 5 s, is tried again at half its size, down to one block.
+A failure at one block ends the pass, and the leased job tries again later.
+A walk that found a row to fill is followed by another, and the table is done after a walk that found none.
+
+`key_fills` holds a row for each table: `next_block`, where the next batch starts; `filled`, the rows filled so far; and `done_at`, when the table was done.
+A process that stops loses at most one batch, and the next one goes on from `next_block`.
+To see what is left, run this as the tables' owner:
+
+```sql
+select table_name, next_block, filled, done_at from key_fills order by table_name;
+```
+
+The job logs `dispatch: key fill` with the table, its rows and its block once a minute, and when a table is done.
+
 ### Backfilling the node and tuple store
 
 `envoy-dispatch backfill-graph-store` writes the nodes and tuples of the comments, document blocks and block references written before the store existed — every row of the three projected tables that names no node, since migration `20261109022248` added the columns and filled none of them.

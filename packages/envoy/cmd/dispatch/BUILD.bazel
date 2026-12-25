@@ -7,6 +7,7 @@ load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load("//packages/envoy/scripts:defs.bzl", "dispatch_build_test", "dispatch_next_release_build", "dispatch_tree_build")  # keep
 load(":checkout_builds.bzl", "dispatch_checkout_builds")  # keep
+load(":content_cutover_builds.bzl", "content_cutover_builds", "content_cutover_test")  # keep
 load(":planted_migration_builds.bzl", "dispatch_planted_migration_builds")  # keep
 load(":test_parts.bzl", "dispatch_test_parts")  # keep
 load(":test_servers.bzl", "SERVER_TAG", "STAMPED", "dispatch_test_servers")  # keep
@@ -931,6 +932,30 @@ go_tagged_inner(
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
     ],
     tag = "basebuild",
+)
+
+# keep
+content_cutover_builds(
+    name = "content_cutover_builds",
+    testonly = True,
+    srcs = [
+        "//:all_files",
+        "//:dispatch_architecture",
+        "//:go_work",
+        "//packages/envoy:tree",
+    ],
+)
+
+# keep
+content_cutover_test(
+    name = "dispatch_content_cutover_test",
+    builds = ":content_cutover_builds",
+    fixture = "//packages/envoy/internal/dispatch/api:api_content_cutover_fixture_inner",
+    inner = ":dispatch_basebuild_inner",
+    data = [
+        ":content_cutover_basebuild_test.go",
+        "//packages/envoy/internal/dispatch/api:content_cutover_fixture_test.go",
+    ],
 )
 
 _CURRENT_COMMIT = "1111111111111111111111111111111111111111"

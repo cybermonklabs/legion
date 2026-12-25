@@ -568,7 +568,7 @@ func (s *server) createCommentDelivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !human {
-		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
+		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -582,8 +582,12 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 		return
 	}
 	comment, err := s.loadComment(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.CommentNotFound, "comment not found")
+		return
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if comment.DeletedAt != nil {
@@ -715,6 +719,7 @@ type commentReplyPlan struct {
 	replyRowPlan
 	thread commentThreadTarget
 	stored commentStoreWrite
+	author []byte
 }
 
 func (s *server) planCommentReply(
@@ -743,7 +748,11 @@ func (s *server) planCommentReply(
 	if err := tx.QueryRow(ctx, `select gen_random_uuid()::text, clock_timestamp()`).Scan(&plan.id, &plan.createdAt); err != nil {
 		return plan, err
 	}
-	replyProject, replyParties, err := graphstore.ScopeOf(ctx, tx, comment.IssueKey, comment.ArtifactID)
+	plan.author, err = encodeJSON(who)
+	if err != nil {
+		return plan, err
+	}
+	replyProject, replyParties, err := newItemScope(ctx, tx, "comments", comment.IssueKey, comment.ArtifactID, plan.author, plan.thread.ReplyTo, plan.thread.AskID)
 	if err != nil {
 		return plan, err
 	}
@@ -900,8 +909,12 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		select `+inboxsql.CommentDeliveryColumns+`
 		from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update
 	`, comment.ID, target, input.Attempt))
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.CommentNotFound, "comment delivery not found")
+		return
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if kept.takes(attempt.Target, deref(attempt.SessionID), attempt.State, actor.ID) {
@@ -977,12 +990,17 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if input.Error != nil {
+		errorAuthor, err := json.Marshal(actor)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		updated, err := scanCommentDelivery(tx.QueryRow(r.Context(), `
 			update comment_deliveries
-			set state = 'failed', error = $4
+			set state = 'failed', error = $4, error_author = $5
 			where comment_id = $1 and target = $2 and attempt = $3
 			returning `+inboxsql.CommentDeliveryColumns,
-			comment.ID, attempt.Target, input.Attempt, *input.Error,
+			comment.ID, attempt.Target, input.Attempt, *input.Error, errorAuthor,
 		))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -1000,11 +1018,6 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		}
 		s.publish(r.Context(), event)
 		WriteJSON(w, http.StatusOK, attempt)
-		return
-	}
-	author, err := json.Marshal(actor)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
 		return
 	}
 	if plan.refusal != nil {
@@ -1036,7 +1049,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 			returning `+inboxsql.CommentColumns+`
-		`, plan.id, comment.IssueKey, comment.ArtifactID, author, *input.Body, plan.thread.ReplyTo, plan.thread.AskID, turn,
+		`, plan.id, comment.IssueKey, comment.ArtifactID, plan.author, *input.Body, plan.thread.ReplyTo, plan.thread.AskID, turn,
 			plan.thread.ReplyBlock.nodeID(), quote, occurrence, plan.thread.Answers, nodeKind, nodeAddress, plan.createdAt).QueryRow(func(row pgx.Row) error {
 			var err error
 			reply, err = scanComment(row)
@@ -1135,10 +1148,12 @@ func queueAnsweredDelivery(
 	if answered.itemID == "" || model.DeliveryTaken(answered.was) || !graphstore.AddressFits(session) {
 		return nil
 	}
-	graphstore.QueueWrite(b, nil, []graphstore.Tuple{{
-		FromKind: answered.itemKind, FromID: answered.itemID, Kind: graphstore.TupleDeliveredTo,
-		ToKind: graphstore.KindSession, ToID: session,
-		At: at, Who: actor, SourceEvent: event, Asserted: true,
-	}})
+	store.QueueAsOwner(b, store.OwnerRecordsReachedSession, func(b *store.WriteBatch) {
+		graphstore.QueueWrite(b, nil, []graphstore.Tuple{{
+			FromKind: answered.itemKind, FromID: answered.itemID, Kind: graphstore.TupleDeliveredTo,
+			ToKind: graphstore.KindSession, ToID: session,
+			At: at, Who: actor, SourceEvent: event, Asserted: true,
+		}})
+	})
 	return nil
 }

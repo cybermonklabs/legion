@@ -36,7 +36,6 @@ func (s *server) putAskAskedOf(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.Actor, askID, named string, readBack askReadBack) (model.Ask, bool) {
-	// (refusePersonPodDecision), on both routes that hand one on.
 	if refusePersonPodDecision(w, r, "handing the ask to another person") {
 		return model.Ask{}, false
 	}
@@ -80,7 +79,7 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 		writeError(w, r, apicode.AskNotOpen, "only open asks may be handed to another person")
 		return model.Ask{}, false
 	}
-	var waitedOn string
+	var waitedOn *string
 	var assignee *string
 	if err := tx.QueryRow(r.Context(), `
 		select `+inboxsql.AskedOfPersonExpression+`, i.assignee
@@ -110,7 +109,7 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 	ask.AskedOfAt = &handedOnAt
 
 	payload := model.NewAskEventPayload(ask, model.ReferenceChanges{}, scope)
-	payload.ThreadLogins = movedLogins(nil, waitedOn, askedOf)
+	payload.ThreadLogins = movedLogins(nil, deref(waitedOn), askedOf)
 	event, err := s.appendEvent(r.Context(), tx, ownerOf(ask.IssueKey, ask.ArtifactID).event(
 		"ask.asked_of", actor, payload,
 	))

@@ -150,7 +150,7 @@ func askSeen(ctx context.Context, q store.Queryer, id string) (bool, error) {
 		return true, nil
 	}
 	var sees bool
-	err := q.QueryRow(ctx, `select `+access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2")+` from asks a where a.id::text = $1`,
+	err := q.QueryRow(ctx, `select true from asks a where a.id::text = $1 and $2::jsonb is not null`,
 		id, access.VisibilityArgument(viewer)).Scan(&sees)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
@@ -209,7 +209,7 @@ func specFormHeldFrom(ctx context.Context, q store.Queryer, read string, root *s
 		return root, findings, list, nil
 	}
 	viewer, _ := viewerFrom(ctx)
-	rows, err := q.Query(ctx, `select a.id::text from artifacts a where a.id::text = any($1) and `+access.DocumentClause("a", "$2"),
+	rows, err := q.Query(ctx, `select a.id::text from artifacts a where a.id::text = any($1) and $2::jsonb is not null`,
 		ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, nil, specFormList{}, fmt.Errorf("read which documents of the spec form's findings the caller sees: %w", err)
@@ -273,7 +273,7 @@ func farEndUnseen(ctx context.Context, q store.Queryer, kind, address string) (b
 	}
 	refKey, _, _ := strings.Cut(address, "#")
 	var sees bool
-	err := q.QueryRow(ctx, `select `+access.DocumentClause("a", "$2")+` from artifacts a where a.ref_key = $1`,
+	err := q.QueryRow(ctx, `select true from artifacts a where a.ref_key = $1 and $2::jsonb is not null`,
 		refKey, access.VisibilityArgument(viewer)).Scan(&sees)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return true, nil
@@ -300,7 +300,7 @@ func seenReferences(ctx context.Context, q store.Queryer, read refs.References) 
 	for index, member := range read.Members {
 		refKeys[index] = member.RefKey
 	}
-	rows, err := q.Query(ctx, `select a.ref_key from artifacts a where a.ref_key = any($1) and `+access.DocumentClause("a", "$2"),
+	rows, err := q.Query(ctx, `select a.ref_key from artifacts a where a.ref_key = any($1) and $2::jsonb is not null`,
 		refKeys, access.VisibilityArgument(viewer))
 	if err != nil {
 		return refs.References{}, fmt.Errorf("read which documents of the references the caller sees: %w", err)
@@ -458,6 +458,16 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 				s.writeHandlerError(w, r, err)
 				return
 			}
+			if (!found || !sees) && r.Method == http.MethodDelete && route.Pattern == "/api/v2/artifacts/{id}" {
+				replay, err := s.keyedRemovedArtifactReplay(r)
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+				if replay {
+					found, sees = true, true
+				}
+			}
 			if !found || !sees {
 				writeError(w, r, notFound, noun+" not found")
 				return
@@ -524,14 +534,14 @@ type sightResolver func(ctx context.Context, q queryer, r *http.Request, viewer 
 var (
 	sightIssueStatement    = `select ` + access.IssueProjectClause("i.key", "$2") + ` from issues i where i.key = $1`
 	sightProjectStatement  = `select ` + access.ProjectClause("p.key", "$2") + ` from projects p where p.key = btrim($1, E' \t\n\r\f\v')`
-	sightArtifactStatement = `select ` + access.DocumentClause("a", "$2") + ` from artifacts a where a.id = $1`
-	sightAskStatement      = `select ` + access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2") + ` from asks a where a.id = $1`
-	sightCommentStatement  = `select ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + ` from comments c where c.id = $1`
-	sightMessageStatement  = `select ` + access.MessageClause("m", "$2") + ` from messages m where m.id = $1`
-	sightSessionStatement  = `select ` + access.PartyClause(`array['session:' || $1::text]`, "$2")
-	sightResultStatement   = `select ` + access.IssueProjectClause("c.issue_key", "$2") +
-		` and (c.check_issue_key is null or ` + access.IssueProjectClause("c.check_issue_key", "$2") + `)
-			from check_results c where c.id = $1`
+	sightArtifactStatement = `select true from artifacts a where a.id = $1 and $2::jsonb is not null`
+	sightAskStatement      = `select true from asks a where a.id = $1 and $2::jsonb is not null`
+	sightCommentStatement  = `select true from comments c where c.id = $1 and $2::jsonb is not null`
+	sightMessageStatement  = `select true from messages m where m.id = $1 and $2::jsonb is not null`
+	sightSessionStatement  = `select ` + access.SessionClause("$1", "$2")
+	sightResultStatement   = `select true from check_results c where c.id = $1 and $2::jsonb is not null`
+	sightHandoffStatement  = `select true from handoffs h where h.id = $1 and $2::jsonb is not null`
+	sightBroadcastStatement = `select true from broadcasts b where b.id = $1 and $2::jsonb is not null`
 )
 
 var sightStatements = map[projectPath]sightRow{
@@ -543,6 +553,8 @@ var sightStatements = map[projectPath]sightRow{
 	projectPathMessage:  {value: "id", kind: "message", code: apicode.MessageNotFound, noun: "message", statement: sightMessageStatement},
 	projectPathSession:  {value: "session_id", code: apicode.NotFound, noun: "session", statement: sightSessionStatement},
 	projectPathResult:   {value: "id", code: apicode.ResultNotFound, noun: "result", statement: sightResultStatement},
+	projectPathHandoff:  {value: "id", code: apicode.HandoffNotFound, noun: "handoff", statement: sightHandoffStatement},
+	projectPathBroadcast: {value: "id", code: apicode.BroadcastNotFound, noun: "broadcast", statement: sightBroadcastStatement},
 }
 
 type sightRow struct {
@@ -569,6 +581,29 @@ func (s *server) sightOf(of projectPath) (sightResolver, bool) {
 		return nil, false
 	}
 	return func(ctx context.Context, q queryer, r *http.Request, viewer model.Viewer) (bool, bool, error) {
+		if of == projectPathArtifact && r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/versions") {
+			var visible bool
+			err := q.QueryRow(ctx, `select true where $2::jsonb is not null and (
+				exists (select 1 from artifacts where id = $1) or
+				exists (select 1 from artifact_versions where artifact_id = $1)
+			)`, r.PathValue("id"), access.VisibilityArgument(viewer)).Scan(&visible)
+			if unaddressed(err) {
+				return false, false, nil
+			}
+			return err == nil, visible, err
+		}
+		if of == projectPathArtifact && r.Method == http.MethodGet && r.PathValue("number") != "" &&
+			strings.HasSuffix(r.URL.Path, "/versions/"+r.PathValue("number")) {
+			if number, valid := parseVersionNumber(r.PathValue("number")); valid {
+				if _, err := s.artifactVersionAddress(ctx, q, r, number); err != nil {
+					if isArtifactNotFound(err) || unaddressed(err) {
+						return false, false, nil
+					}
+					return false, false, err
+				}
+				return true, true, nil
+			}
+		}
 		var sees bool
 		if err := q.QueryRow(ctx, read.statement, r.PathValue(read.value), access.VisibilityArgument(viewer)).Scan(&sees); err != nil {
 			if unaddressed(err) {
@@ -601,7 +636,8 @@ func sightClassRefusals(routes []apiRoute) []string {
 				", which does not hold the row its path names to its caller (sightPath)")
 		case addressed && (route.Sight == sightOwn || route.Sight == sightDeployment):
 			refused = append(refused, name+": its path names a project's row, which no "+route.Sight.String()+" route reads")
-		case addressed && (route.Sight == sightOpenOnly || route.Sight == sightFiltered):
+		case addressed && (route.Sight == sightOpenOnly || route.Sight == sightFiltered) &&
+			(route.Sight != sightOpenOnly || !slices.Contains(serviceAnswerRoutes, name)):
 			refused = append(refused, name+": its path names a row, which "+route.Sight.String()+
 				" serves without reading whether its caller sees that row (sightPath)")
 		case route.AdminsReach && !reachRow(route, adminsReachRows):
@@ -620,6 +656,7 @@ func sightClassRefusals(routes []apiRoute) []string {
 var (
 	adminsReachRows         = []string{"/projects/{key}/access", "/projects/{key}/access/persons/{email}"}
 	accessAccountsReachRows = []string{"/projects/{key}/membership"}
+	serviceAnswerRoutes     = []string{http.MethodGet + " /api/v2/projects/{key}/exclusion-roster"}
 )
 
 func reachRow(route apiRoute, paths []string) bool {

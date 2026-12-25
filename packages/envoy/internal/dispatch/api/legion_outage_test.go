@@ -4,13 +4,17 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Only the project's own proven daemon writes its outage, with the project's outage grant on: the
@@ -343,5 +347,50 @@ func TestLegionOutageRecoversALostAnswer(t *testing.T) {
 	}
 	if got := countRows(t, r.database, "select count(*) from issues where project_key=$1", brokerTestProject); got != 1 {
 		t.Fatalf("issues after the recovered join = %d, want one", got)
+	}
+}
+
+func TestOutageRowsStayWithinTheirProjectUnderTheRequestRole(t *testing.T) {
+	t.Parallel()
+	rig := newOutageRig(t)
+	const marker = "Authorized outage failure marker"
+	opened := rig.send(t, "private-outage-open", outageJoin(1, 1, "visible-obligation", marker))
+	requireTaken(t, "open the authorized outage", opened, http.StatusOK)
+	issue := decodeBody[legionOutageRecord](t, opened).Issue
+	seedSnapshotReader(t, rig.database)
+	takeProjectFromTheReader(t, rig.database, rig.deps.Events, brokerTestProject)
+	for _, table := range []string{"core_outage_items", "core_outage_effects"} {
+		for _, reader := range []struct {
+			viewer store.Viewer
+			want int
+		}{
+			{store.Viewer{Open: true, Person: snapshotReader}, 0},
+			{store.Viewer{Open: true, Person: brokerTestPerson, Sees: []string{brokerTestProject}}, 1},
+		} {
+			if count := metadataRowCount(t, rig.database, reader.viewer,
+				`select count(*) from `+table+` where project = $1`, brokerTestProject); count != reader.want {
+				t.Errorf("raw %s count = %d, want %d", table, count, reader.want)
+			}
+		}
+	}
+	owner := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+issue+"/comments", nil)
+	requireTaken(t, "owner reads outage details", owner, http.StatusOK)
+	if !strings.Contains(owner.Body.String(), marker) {
+		t.Errorf("authorized outage details lack marker: %s", owner.Body)
+	}
+	for _, raw := range []string{`{`, `{"action":"join","item":-1,"effect":0}`} {
+		send := func(project string) *httptest.ResponseRecorder {
+			request := httptest.NewRequest(http.MethodPost, "/api/v2/projects/"+project+"/legion-outages", strings.NewReader(raw))
+			request.RemoteAddr = brokerTestAddress
+			request.Header.Set("X-Dispatch-User", snapshotReader)
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+			return rig.serve(request)
+		}
+		hidden, missing := send(brokerTestProject), send(missingProject)
+		if hidden.Code < 400 || hidden.Code >= 500 {
+			t.Errorf("hidden outage write: %d %s, want a client refusal", hidden.Code, hidden.Body)
+		}
+		metadataMissingTwin(t, hidden, missing, brokerTestProject, missingProject)
 	}
 }

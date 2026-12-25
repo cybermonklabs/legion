@@ -135,7 +135,12 @@ func asksShadow(cut string) string {
 		s.payload->>'asked_of_by' as asked_of_by,
 		(s.payload->>'asked_of_at')::timestamptz as asked_of_at,
 		null::text as node_kind,
-		null::text as node_address
+		null::text as node_address,
+		a.previous_project_key, a.previous_parties,
+		a.project_key, a.owner, a.parties, a.reader_person,
+		a.writer_project, a.writer_person, a.writer_recorded, a.writer_decides,
+		a.writer_project_known, a.writer_origin, a.recipient_project,
+		a.copied_reader_people
 	from public.asks a
 	cross join lateral (
 		select ev.payload from (` + askEvents("a.id") + `) ev
@@ -146,7 +151,9 @@ func asksShadow(cut string) string {
 
 func askFollowersShadow(cut string) string {
 	return `select a.id as ask_id, f.session_id as session_id, f.since as since,
-		null::text as node_kind, null::text as node_address
+		null::text as node_kind, null::text as node_address,
+		current_keys.project_key, current_keys.owner, current_keys.parties,
+		current_keys.reader_person, current_keys.copied_reader_people
 	from public.asks a
 	cross join lateral (
 		select v.session_id, min(v.created_at) filter (where v.follows and v.id > v.left_at) as since
@@ -172,6 +179,7 @@ func askFollowersShadow(cut string) string {
 		) v
 		group by v.session_id
 	) f
+	left join public.ask_followers current_keys on current_keys.ask_id = a.id and current_keys.session_id = f.session_id
 	where f.since is not null`
 }
 

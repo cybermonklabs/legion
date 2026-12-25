@@ -10,6 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// TestAnUndeclaredOwnerRuleIsRefused: a handler reads as the tables' owner only under a rule that
+// its route declares. Under another one it is refused before the read runs.
 func TestAnUndeclaredOwnerRuleIsRefused(t *testing.T) {
 	t.Parallel()
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{})

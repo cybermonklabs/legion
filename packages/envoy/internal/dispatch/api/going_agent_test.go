@@ -804,9 +804,8 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 	createReferenceAPIProject(t, mux, "ROST")
 	createReferenceAPIProject(t, mux, "RSALT")
 	if _, err := db.Pool.Exec(ctx, `
-		insert into session_projects_filled default values on conflict do nothing;
-		insert into session_projects (session_id, project_key) values
-			('ses-first', 'ROST'), ('ses-second', 'ROST'), ('ses-second', 'RSALT')`); err != nil {
+		insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys) values
+			('ses-first', 'ROST', true, array['ROST']), ('ses-second', 'RSALT', true, array['ROST','RSALT'])`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Pool.Exec(ctx, `
@@ -917,8 +916,8 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 			rows = append(rows, fmt.Sprintf(`{"session_id":"ses-filler-%02d","last_seen":200}`, i))
 		}
 		if _, err := db.Pool.Exec(ctx, `
-			insert into session_projects (session_id, project_key)
-			select 'ses-filler-' || lpad(n::text, 2, '0'), 'ROST' from generate_series(0, 48) as n`); err != nil {
+			insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys)
+			select 'ses-filler-' || lpad(n::text, 2, '0'), 'ROST', true, array['ROST'] from generate_series(0, 48) as n`); err != nil {
 			t.Fatal(err)
 		}
 		roster.Store("[" + strings.Join(rows, ",") + "]")
