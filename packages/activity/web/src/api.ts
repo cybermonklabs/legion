@@ -43,21 +43,23 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
 
 // The server's own words while a read waits on "warming", for the shell to show: after a restart
 // of the host the service builds its first data set for several minutes, and the page says so
-// instead of showing an error. Each waiting read holds its words until it ends.
+// instead of showing an error. A read holds its words while its answer says warming; the shell
+// shows the words received most recently among the reads that hold some.
 const waiting = new Map<symbol, string>();
 const listeners = new Set<() => void>();
 let notice: string | null = null;
 
 function setWaiting(read: symbol, words: string | null) {
-  if (words === null) waiting.delete(read);
-  else waiting.set(read, words);
+  // A map keeps insertion order, so words received again move to the end.
+  waiting.delete(read);
+  if (words !== null) waiting.set(read, words);
   const next = [...waiting.values()].at(-1) ?? null;
   if (next === notice) return;
   notice = next;
   for (const listener of listeners) listener();
 }
 
-/** The words of the newest read that waits while the service warms, or null. */
+/** The words most recently received among the reads that wait while the service warms, or null. */
 export function warmingNotice(): string | null {
   return notice;
 }
@@ -91,7 +93,7 @@ export async function untilWarm(
       const warming = warmingCodes.has(code ?? "");
       if (!warming && (!limitedTries.has(code ?? "") || ++unavailable > unavailableTries))
         return response;
-      if (warming && error.success) setWaiting(read, error.data.error.message);
+      setWaiting(read, warming && error.success ? error.data.error.message : null);
       const seconds = Math.min(30, Math.max(1, Number(response.headers.get("Retry-After")) || 5));
       await wait(seconds * 1000, signal);
     }
