@@ -1,0 +1,18 @@
+Control driver-limited-without-bound of the driver-limited reading: a window offering under
+marginLimitedShare of its intended rate reads driver-limited whether or not its open loop reached
+its bound.
+It must fail TestTheMarginLadderSetsOAtRungZeroAndStopsAtItsFirstFailingRung:
+  go -C packages/envoy test -count=1 -run '^TestTheMarginLadderSetsOAtRungZeroAndStopsAtItsFirstFailingRung$' ./loadtest/envoyload/
+
+diff --git a/packages/envoy/loadtest/envoyload/offered_load.go b/packages/envoy/loadtest/envoyload/offered_load.go
+--- a/packages/envoy/loadtest/envoyload/offered_load.go
++++ b/packages/envoy/loadtest/envoyload/offered_load.go
+@@ -198,7 +198,7 @@
+ // atBound seconds of it, and offering offered against intended there. Only the bound limits the
+ // driver, so a window it never reached is not, whatever its offer.
+ func driverLimited(atBound, offered, intended float64) bool {
+-	return atBound > 0 && offered < marginLimitedShare*intended
++	return offered < marginLimitedShare*intended
+ }
+ 
+ // issuedIn is how many publishes the load issued from from to to, and how many were due then.

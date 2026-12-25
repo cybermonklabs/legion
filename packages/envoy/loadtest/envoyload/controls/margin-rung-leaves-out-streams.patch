@@ -6,11 +6,11 @@ It must fail the sender-latency and stream-read row of TestTheRaisedPartitionLad
 diff --git a/packages/envoy/loadtest/envoyload/native_margin.go b/packages/envoy/loadtest/envoyload/native_margin.go
 --- a/packages/envoy/loadtest/envoyload/native_margin.go
 +++ b/packages/envoy/loadtest/envoyload/native_margin.go
-@@ -399,7 +399,6 @@ func (l *marginLadder) end(ctx context.Context, k int, from, to time.Time) (bool
+@@ -490,7 +490,6 @@
  	rung := l.next
  	l.mu.Unlock()
  	rung.Rung, rung.From, rung.To = k, from, to
 -	rung.FanoutStreams = readFanoutStreams(ctx, l.conn)
- 	messages, err := l.log(ctx, from, to)
+ 	quiet, err := l.closeWindow(ctx, to)
  	if err != nil {
- 		return false, fmt.Errorf("raise_partition: rung %d's offered copies: %w", k, err)
+ 		return false, fmt.Errorf("raise_partition: rung %d's window's close: %w", k, err)

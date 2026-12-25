@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -63,7 +64,8 @@ func TestTheRaisedPartitionLadderRaisesOnlyItsPartitionAndStopsWhereItsOwnerFall
 // held copy is stored once released. The backlog row holds copies back rather than delaying the
 // link, since a one-way delay past the owner's pull wait, at most a checkpoint interval of a
 // second, leaves deliveries on pulls the owner gave up, which its durable sends again only after
-// its 30-second AckWait, past the window.
+// its 30-second AckWait, past the window. marginTestBusiest is the busiest second the ladders'
+// open loop is bounded from, at least the most sources a second rung 4 adds, about 19.
 const (
 	marginTestRung        = 7 * time.Second
 	marginTestWindow      = 5 * time.Second
@@ -71,6 +73,7 @@ const (
 	marginTestBaseEach    = 100 * time.Millisecond
 	marginTestDelay       = 2 * time.Second
 	marginTestBacklogHold = 2500 * time.Millisecond
+	marginTestBusiest     = 20
 )
 
 // marginTestCopies is the copies a source of each of the test's two topics gives each partition, as
@@ -160,8 +163,10 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 	answers, _ := timingTestWorkload(t)
 	answers.js = operators.JetStream(bus.Stream)
 	scope := answerScope{"margin", 0}
+	// Each publish's ids are unique by a count, since the open loops issue several at once.
+	var published atomic.Int64
 	publish := func(ctx context.Context, subject string) (uint64, error) {
-		id := fmt.Sprintf("margin-%d", time.Now().UnixNano())
+		id := fmt.Sprintf("margin-%d", published.Add(1))
 		envelope := listenerwire.Envelope{EventID: id, TraceID: id, Source: "agent", SourceEventID: id, Topic: subject, DedupeKey: id, IssuedAt: time.Now().UnixMilli()}
 		seq, err := answers.publishOfferedSeq(context.WithValue(ctx, answerScopeKey{}, scope), subject, envelope)
 		if err != nil {
@@ -194,32 +199,46 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 		}
 		return len(framed) == len(follows)
 	})
-	// The base topic's load runs beside every rung, as the ten-times load runs beside the ladder, at
-	// fixed instants, so that its rate holds when the node's load moves its publishes' answer times.
-	// It holds paused for reading across each publish, and a drain of the answer ledger holds it for
-	// writing, since the ledger's drain must not run beside a publish's record of its answer.
+	// The base topic's load runs beside every rung, as the ten-times load runs beside the ladder, open
+	// loop (offeredLoop): each publish issued at its fixed instant without awaiting the answers before
+	// it, so that its rate holds when the node's load moves its publishes' answer times. Each publish
+	// holds paused for reading, and a drain of the answer ledger holds it for writing, since the
+	// ledger's drain must not run beside a publish's record of its answer.
 	loadCtx, stopLoad := context.WithCancel(ctx)
+	baseLoad := newOfferedLoop(offeredBound(int(time.Second / marginTestBaseEach)))
 	var load sync.WaitGroup
 	var paused sync.RWMutex
 	load.Go(func() {
 		start := time.Now()
 		for i := 0; ; i++ {
-			if workloadSleep(loadCtx, time.Until(start.Add(time.Duration(i)*marginTestBaseEach))) != nil {
+			due := start.Add(time.Duration(i) * marginTestBaseEach)
+			if workloadSleep(loadCtx, time.Until(due)) != nil {
 				return
 			}
-			paused.RLock()
-			_, err := publish(loadCtx, base)
-			paused.RUnlock()
-			if err != nil && loadCtx.Err() == nil {
-				t.Errorf("the base load: %v", err)
+			err := baseLoad.offer(loadCtx, due, func(ctx context.Context) error {
+				paused.RLock()
+				defer paused.RUnlock()
+				_, err := publish(ctx, base)
+				return err
+			})
+			if err != nil {
+				if loadCtx.Err() == nil {
+					t.Errorf("the base load: %v", err)
+				}
 				return
 			}
 		}
 	})
-	t.Cleanup(func() { stopLoad(); load.Wait() })
+	t.Cleanup(func() {
+		stopLoad()
+		load.Wait()
+		if err := baseLoad.wait(); err != nil {
+			t.Errorf("the base load: %v", err)
+		}
+	})
 
 	reach := func(subject string) map[uint32]int { return marginTestCopies[subject] }
-	newLadder := func(ceiling int, publish func(context.Context, string) (uint64, error)) *marginLadder {
+	newLadder := func(ceiling, busiest int, publish func(context.Context, string) (uint64, error)) *marginLadder {
 		return newMarginLadder(marginLadderConfig{
 			sources: sourceMaker{publish: publish, reach: reach, subjects: []string{base, zero}},
 			log: func(_ context.Context, from, to time.Time) ([]StoredMessage, error) {
@@ -227,8 +246,9 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 			},
 			eligible: ledger,
 			copies:   mailboxCopies(operators.Conn(native.MailboxStream), setup.Partitions),
+			last:     streamLastStored(operators.Conn),
 			conn:     operators.Conn, partitions: setup.Partitions, router: setup.Layout == NativeLayoutRouter,
-			rung: marginTestRung, window: marginTestWindow, ceiling: ceiling, drainBound: 3 * time.Second,
+			rung: marginTestRung, window: marginTestWindow, ceiling: ceiling, drainBound: 3 * time.Second, busiest: busiest,
 		})
 	}
 	// climb climbs l unbroken from now, beside the base load, after calling at with the time of
@@ -289,7 +309,7 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 		})
 	}
 
-	open := newLadder(2, publish)
+	open := newLadder(2, marginTestBusiest, publish)
 	climb(t, open, nil)
 	settled(t)
 	t.Run("each added source reaches partition 0 alone", func(t *testing.T) {
@@ -468,7 +488,7 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 	})
 	t.Run("a delayed owner ends the ladder behind and its drain owes the backlog", func(t *testing.T) {
 		mark := marked()
-		delayed := newLadder(4, publish)
+		delayed := newLadder(4, marginTestBusiest, publish)
 		var slow *time.Timer
 		climb(t, delayed, func(start time.Time) {
 			slow = time.AfterFunc(time.Until(rungStart(start, 2)), func() { delay(marginTestDelay) })
@@ -509,7 +529,7 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 		}
 	})
 	t.Run("a backlog left at a rung is stored in the window of the next rung", func(t *testing.T) {
-		carried := newLadder(2, publish)
+		carried := newLadder(2, marginTestBusiest, publish)
 		var heldMu sync.Mutex
 		var held []*testnats.Withheld
 		release := func() {
@@ -562,8 +582,10 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 			t.Errorf("rung 2 stored %g copies a second of partition 0 and was offered %g, want more stored than offered: rung 1's backlog in its window", r2.StoredCopiesPerS, r2.OfferedCopiesPerS)
 		}
 	})
+	// A driver whose open loop holds one publish at once, of a step with no busiest second, and whose
+	// publish takes 300 ms issues at most about 3.3 sources a second, under rung 1's added rate.
 	t.Run("a capped driver reads its rung driver-limited and not behind", func(t *testing.T) {
-		capped := newLadder(4, func(ctx context.Context, subject string) (uint64, error) {
+		capped := newLadder(4, 0, func(ctx context.Context, subject string) (uint64, error) {
 			if err := workloadSleep(ctx, 300*time.Millisecond); err != nil {
 				return 0, err
 			}
@@ -574,8 +596,8 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 		if stop := capped.record.Stop; stop == nil || *stop != marginStopDriverLimited || len(capped.record.Rungs) != 2 {
 			t.Fatalf("the ladder climbed %s, want %s after rung 1", rungReadings(capped), marginStopDriverLimited)
 		}
-		if r := capped.record.Rungs[1]; !r.DriverLimited || r.Behind || r.OfferedCopiesPerS >= marginLimitedShare*r.IntendedCopiesPerS {
-			t.Errorf("rung 1 offers %g of its intended %g copies a second, driver-limited %t and behind %t; want it under marginLimitedShare, %g, of intended, driver-limited and not behind", r.OfferedCopiesPerS, r.IntendedCopiesPerS, r.DriverLimited, r.Behind, marginLimitedShare)
+		if r := capped.record.Rungs[1]; !r.DriverLimited || r.Behind || r.AtBoundS == 0 || r.OfferedCopiesPerS >= marginLimitedShare*r.IntendedCopiesPerS {
+			t.Errorf("rung 1 offers %g of its intended %g copies a second, %g s at its bound, driver-limited %t and behind %t; want it at its bound, under marginLimitedShare, %g, of intended, driver-limited and not behind", r.OfferedCopiesPerS, r.IntendedCopiesPerS, r.AtBoundS, r.DriverLimited, r.Behind, marginLimitedShare)
 		}
 	})
 }

@@ -5077,6 +5077,19 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	// apiTally counts a native step's JetStream API requests from its ramp's end to its end
 	// (PhaseAPIRequests), nil until the schedule's clock starts.
 	var apiTally *traceTally
+	var offered *offeredLoop
+	busiest := 0
+	if w.native != nil {
+		ats := make([]time.Duration, len(schedule.Messages))
+		for i, message := range schedule.Messages {
+			ats[i] = message.At
+		}
+		busiest = busiestSecond(ats)
+		offered = newOfferedLoop(offeredBound(busiest))
+		w.native.mu.Lock()
+		w.native.offeredBusiest = busiest
+		w.native.mu.Unlock()
+	}
 	// caughtUp is a native step's wait for fan-out before its clock, nil until it began.
 	var caughtUp *CatchUpRecord
 	// kvFrom is when the step's key-value writes count from, the clock's start, nil until then
@@ -5349,6 +5362,11 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		var hot *HotRecipient
 		var apiRequests *PhaseAPIRequests
 		var copyAcks *PhaseCopyAcks
+		var offeredLoad *OfferedLoad
+		if offered != nil {
+			load := offered.record(busiest, rampEnd, ended)
+			offeredLoad = &load
+		}
 		if w.native != nil {
 			sources := map[uint64]time.Time{}
 			for _, message := range stored {
@@ -5395,7 +5413,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			"settled_at": settledAt, "comparison_cut_at": comparisonCut,
 			"answers": answers, "request_answers": answerParts, "step": index, "kv_writes_per_s": kvRates, "kv_writes_from": kvFrom,
 			"stream_bytes_read": bytesRead, "stream_bytes_per_delivered": StreamBytesPerDeliveredMessage(bytesRead, counts.Delivered), "fanout_streams": fanoutStreamReads,
-			"stored_kinds": storedKinds, "copy_lag": copyLag, "hot_recipient": hot, "jetstream_api_requests": apiRequests, "copy_acks": copyAcks, "events": eventNames, "fault": faultName, "session_stops": stops,
+			"stored_kinds": storedKinds, "copy_lag": copyLag, "hot_recipient": hot, "jetstream_api_requests": apiRequests, "copy_acks": copyAcks, "offered_load": offeredLoad, "events": eventNames, "fault": faultName, "session_stops": stops,
 			"registration_transcripts": registrations, "recipient_transcripts": frames,
 		}
 		if warm != nil {
@@ -5532,12 +5550,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	}
 	options.Message = func(ctx context.Context, message ProfileMessage) error {
 		if w.native != nil {
-			id := fmt.Sprintf("load-%d", w.readID.Add(1))
-			source, err := w.native.source(id, message.Subject, nativeLoadSummary)
-			if err != nil {
-				return err
-			}
-			return w.publishOffered(ctx, message.Subject, source)
+			return w.offerNativeMessage(ctx, offered, started.Add(message.At), message)
 		}
 		client, err := firstClient()
 		if err != nil {
@@ -5692,6 +5705,9 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		err = errors.Join(err, margin.err)
 	}
 	ended = time.Now().UTC()
+	if offered != nil {
+		err = errors.Join(err, offered.wait())
+	}
 	if apiTally != nil {
 		// A take between ended and this cut can count a request read after ended: at most the
 		// requests of those microseconds, against a window of minutes.

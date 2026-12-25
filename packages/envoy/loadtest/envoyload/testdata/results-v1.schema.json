@@ -293,6 +293,38 @@
         "max_ms": { "$ref": "#/$defs/nullable_number" }
       }
     },
+    "offered_load": {
+      "$comment": "An offered load (OfferedLoad, README \"Offered load\"): every offered load is open loop with a bound, each publish issued at its scheduled instant without awaiting the answers before it, at most bound awaited at once. bound is busiest_per_s, the busiest one second's publishes of its schedule, times ack_deadline_s, each publish's PubAck deadline, the JetStream client's default request timeout, rounded up and at least 1. issued is how many publishes it issued and in_flight_max the most awaited at once. at_bound is each moment a publish fell due while bound were awaited: when its wait for a slot began and how long in seconds it waited; at_bound_s is their total. issue_delay is each publish's time from its scheduled instant to its issue, in milliseconds: a publish that waited for a slot was issued late, and each later timing of it starts at its issue. Over the measured window, from from to to: due_in_window is the publishes due there, issued_in_window those issued there, and driver_limited whether the load was at its bound in the window and issued under 95% (marginLimitedShare) of those due.",
+      "type": "object",
+      "required": ["bound", "busiest_per_s", "ack_deadline_s", "issued", "in_flight_max", "at_bound", "at_bound_s", "issue_delay", "from", "to", "due_in_window", "issued_in_window", "driver_limited"],
+      "additionalProperties": false,
+      "properties": {
+        "bound": { "type": "integer", "minimum": 1 },
+        "busiest_per_s": { "$ref": "#/$defs/count" },
+        "ack_deadline_s": { "type": "number", "exclusiveMinimum": 0 },
+        "issued": { "$ref": "#/$defs/count" },
+        "in_flight_max": { "$ref": "#/$defs/count" },
+        "at_bound": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["from", "s"],
+            "additionalProperties": false,
+            "properties": {
+              "from": { "$ref": "#/$defs/time" },
+              "s": { "type": "number", "minimum": 0 }
+            }
+          }
+        },
+        "at_bound_s": { "type": "number", "minimum": 0 },
+        "issue_delay": { "$ref": "#/$defs/latency_summary" },
+        "from": { "$ref": "#/$defs/time" },
+        "to": { "$ref": "#/$defs/time" },
+        "due_in_window": { "$ref": "#/$defs/count" },
+        "issued_in_window": { "$ref": "#/$defs/count" },
+        "driver_limited": { "type": "boolean" }
+      }
+    },
     "answer_summary": {
       "$comment": "The answer times of one kind of request, and its answers by outcome: an HTTP status, or transport_error for a request that got no HTTP answer; and for a native publish its own transport's pub_ack, flushed or publish_error, never an HTTP status (request_answer).",
       "allOf": [{ "$ref": "#/$defs/latency_summary" }],
@@ -1811,6 +1843,10 @@
             }
           ]
         },
+        "offered_load": {
+          "$comment": "A native step's offered load (offered_load): its schedule's messages issued open loop with the bound, measured over the step's steady window, from its ramp's end to its end. null on a run on the listener. Optional, so a record without it stays valid.",
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/offered_load" }]
+        },
         "events": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "fault": { "type": ["string", "null"] },
         "registration_transcripts": {
@@ -2942,11 +2978,15 @@
               }
             }
           ]
+        },
+        "offered_load": {
+          "$comment": "The ladder's added sources' offered load (offered_load), issued open loop with the bound of the margin step's own offered load, measured from rung 0's start to the last rung's window's end; null before the ladder ended. Optional, so a record without it stays valid.",
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/offered_load" }]
         }
       }
     },
     "margin_rung": {
-      "$comment": "One rung of a margin ladder: its index, its measured window, its intended rate for partition 0, in copies and bytes a second; the copies and copy bytes a second the publication log offered partition 0 in the window, bytes being copies times rung 0's mean stored copy size, and the copies and stored copy bytes a second partition 0 stored there; the same over every partition, undivided; the sources it added beside the load; whether it was driver-limited, offering partition 0 under 95% of its intended rate; and whether partition 0 was behind, storing under 90% of the copies it was offered.",
+      "$comment": "One rung of a margin ladder: its index, its measured window, its intended rate for partition 0, in copies and bytes a second; the copies and copy bytes a second the publication log offered partition 0 in the window, bytes being copies times rung 0's mean stored copy size, and the copies and stored copy bytes a second partition 0 stored there, each counted once its stream, ENVOY_NOTIFICATIONS or ENVOY_MAILBOXES, showed a message stored after the window's end or, where none came within the next rung's first part, up to the stream's last sequence then (closed_quiet); the same over every partition, undivided; the sources it added beside the load; how long in seconds its added sources' open loop was at its bound in the window (at_bound_s); whether it was driver-limited, at its bound in the window and offering partition 0 under 95% of its intended rate; and whether partition 0 was behind, storing under 90% of the copies it was offered.",
       "type": "object",
       "required": ["rung", "window_from", "window_to", "intended_copies_per_s", "intended_bytes_per_s", "offered_copies_per_s", "offered_bytes_per_s", "stored_copies_per_s",
         "stored_bytes_per_s", "all_offered_copies_per_s", "all_stored_copies_per_s", "all_stored_bytes_per_s", "added_sources", "driver_limited", "behind"],
@@ -2965,6 +3005,8 @@
         "all_stored_bytes_per_s": { "type": "number", "minimum": 0 },
         "added_sources": { "$ref": "#/$defs/count" },
         "capped_sources": { "$comment": "How many of the added sources had a recipient count the plan capped at what partition 0 holds; optional, so a rung without it stays valid.", "$ref": "#/$defs/count" },
+        "at_bound_s": { "$comment": "How long in seconds the added sources' open loop was at its bound in the rung's window; optional, so a rung without it stays valid.", "type": "number", "minimum": 0 },
+        "closed_quiet": { "$comment": "The streams the rung's count reads, ENVOY_NOTIFICATIONS and ENVOY_MAILBOXES, that showed no message stored after its window's end within the next rung's first part, so that its count read up to each one's last sequence at its leader then; absent where every one showed one, so a rung without it stays valid.", "type": "array", "minItems": 1, "items": { "enum": ["ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES"] } },
         "driver_limited": { "type": "boolean" },
         "behind": { "type": "boolean" },
         "copy_lag": { "$comment": "The copy lag of the copies of the sources stored in the rung's window, read after the ladder's drain; optional.", "$ref": "#/$defs/latency_summary" },

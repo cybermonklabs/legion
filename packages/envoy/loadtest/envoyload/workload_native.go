@@ -131,8 +131,11 @@ type nativeWorkload struct {
 	// fault is when the harness killed or paused a replica in the current step, nil where it did
 	// neither (recordContainerWindows).
 	fault *nativeFault
-	// plan is the current step's plan (planNative).
-	plan *nativePlan
+	// plan is the current step's plan (planNative), and offeredBusiest its schedule's busiest
+	// second's publishes, whose offeredBound bounds both its offered load and its ladder's added
+	// sources.
+	plan           *nativePlan
+	offeredBusiest int
 	// fill is the current step's fill_mailboxes event while its drain runs (takeFill).
 	fill *nativeFill
 	// margin is the run's raise_partition ladder from the margin phase's first step on.

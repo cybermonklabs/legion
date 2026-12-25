@@ -7,13 +7,13 @@ It must fail the capped-driver row of TestTheRaisedPartitionLadderRaisesOnlyItsP
 diff --git a/packages/envoy/loadtest/envoyload/native_margin.go b/packages/envoy/loadtest/envoyload/native_margin.go
 --- a/packages/envoy/loadtest/envoyload/native_margin.go
 +++ b/packages/envoy/loadtest/envoyload/native_margin.go
-@@ -436,6 +436,9 @@ func (l *marginLadder) end(ctx context.Context, k int, from, to time.Time) (bool
+@@ -537,6 +537,9 @@
  	rung.AllOfferedCopiesPerS = float64(allOffered) / secs
  	rung.AllStoredCopiesPerS, rung.AllStoredBytesPerS = float64(allStored)/secs, float64(allBytes)/secs
  	rung.Behind = float64(stored[marginRaised].copies) < marginBehindShare*float64(offered[marginRaised])
 +	if k > 0 {
 +		rung.Behind = rung.StoredCopiesPerS < marginBehindShare*rung.IntendedCopiesPerS
 +	}
- 	rung.DriverLimited = k > 0 && rung.OfferedCopiesPerS < marginLimitedShare*rung.IntendedCopiesPerS
+ 	rung.AtBoundS = l.offered.atBoundIn(from, to)
+ 	rung.DriverLimited = k > 0 && driverLimited(rung.AtBoundS, rung.OfferedCopiesPerS, rung.IntendedCopiesPerS)
  	l.record.Rungs = append(l.record.Rungs, rung)
- 	var stop string

@@ -562,10 +562,14 @@ func fanoutMadeMargin(arm string, rampEnd time.Time, replicas []string) (*Margin
 	}
 	var messages []StoredMessage
 	var copies []storedCopy
+	// lastStored is when each made stream stored its last message: each window's end, so that every
+	// window closes at once and none quiet.
+	var lastStored time.Time
 	l := newMarginLadder(marginLadderConfig{
 		log:        func(context.Context, time.Time, time.Time) ([]StoredMessage, error) { return messages, nil },
 		eligible:   ledger,
 		copies:     func(context.Context, time.Time) ([]storedCopy, error) { return copies, nil },
+		last:       func(context.Context, string) (time.Time, error) { return lastStored, nil },
 		conn:       func(string) *nats.Conn { return nil },
 		partitions: fanoutMadePartitions, router: arm == NativeLayoutRouter,
 		rung: spec.Rung, window: spec.Window, ceiling: spec.Ceiling, drainBound: spec.DrainBound,
@@ -589,7 +593,8 @@ func fanoutMadeMargin(arm string, rampEnd time.Time, replicas []string) (*Margin
 		if k > 0 {
 			l.raise(k)
 		}
-		more, err := l.end(context.Background(), k, from, from.Add(spec.Window))
+		lastStored = from.Add(spec.Window)
+		more, err := l.end(context.Background(), k, from, lastStored)
 		if err != nil {
 			return nil, err
 		}

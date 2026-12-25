@@ -8,7 +8,9 @@ import (
 	"maps"
 	"math"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -124,10 +126,11 @@ func (l marginTestLedger) EligibleRecipients(msg StoredMessage) EligibleResult {
 // A ladder over two partitions whose window offers 40 copies a second over both, 10 of them to
 // partition 0, each copy 500 bytes: rung 0 sets o to 20 copies and 10,000 bytes a second, and rung
 // k intends 20 × 1.25^k. A rung that stores partition 0 under 90% of what it offered stops the
-// ladder behind; one that offers under 95% of its intended rate and keeps up stops it
-// driver-limited; one past neither stops at the ceiling. A ladder whose deliveries, counted once
-// after its drain, hold any lost, owed or twice-delivered one has failed. Each record it writes is
-// a margin record of results-v1.schema.json.
+// ladder behind; one that offers under marginLimitedShare of its intended rate while its open loop
+// was at its bound in the window, and keeps up, stops it driver-limited, and one as short that never
+// reached its bound climbs on; one past neither stops at the ceiling. A ladder whose deliveries,
+// counted once after its drain, hold any lost, owed or twice-delivered one has failed. Each record
+// it writes is a margin record of results-v1.schema.json.
 func TestTheMarginLadderSetsOAtRungZeroAndStopsAtItsFirstFailingRung(t *testing.T) {
 	t.Parallel()
 	sids := map[uint32]string{}
@@ -138,16 +141,20 @@ func TestTheMarginLadderSetsOAtRungZeroAndStopsAtItsFirstFailingRung(t *testing.
 		}
 	}
 	ledger := marginTestLedger{"zero": sids[0], "one": sids[1]}
-	type rung struct{ offered, stored uint64 }
+	type rung struct {
+		offered, stored uint64
+		atBound         bool
+	}
 	for _, row := range []struct {
 		name  string
 		rungs []rung
 		stop  string
 		owed  int
 	}{
-		{"behind at rung 2", []rung{{20, 20}, {50, 50}, {62, 50}}, marginStopBehind, 3},
-		{"driver-limited at rung 1", []rung{{20, 20}, {40, 40}}, marginStopDriverLimited, 0},
-		{"at its ceiling of rung 2", []rung{{20, 20}, {50, 50}, {62, 61}}, marginStopCeiling, 0},
+		{"behind at rung 2", []rung{{20, 20, false}, {50, 50, false}, {62, 50, false}}, marginStopBehind, 3},
+		{"driver-limited at rung 1", []rung{{20, 20, false}, {40, 40, true}}, marginStopDriverLimited, 0},
+		{"short of its rate at rung 1 but never at its bound, at its ceiling", []rung{{20, 20, false}, {40, 40, false}, {62, 61, false}}, marginStopCeiling, 0},
+		{"at its ceiling of rung 2", []rung{{20, 20, false}, {50, 50, false}, {62, 61, false}}, marginStopCeiling, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -181,6 +188,10 @@ func TestTheMarginLadderSetsOAtRungZeroAndStopsAtItsFirstFailingRung(t *testing.
 					}
 					return copies, nil
 				},
+				last: func(context.Context, string) (time.Time, error) {
+					_, to := window(k)
+					return to, nil
+				},
 				conn:       func(string) *nats.Conn { return nil },
 				partitions: 2, rung: 3 * time.Second, window: 2 * time.Second, ceiling: 2, drainBound: time.Minute,
 			})
@@ -190,6 +201,9 @@ func TestTheMarginLadderSetsOAtRungZeroAndStopsAtItsFirstFailingRung(t *testing.
 					l.raise(k)
 				}
 				from, to := window(k)
+				if row.rungs[k].atBound {
+					l.offered.atBound = append(l.offered.atBound, BoundWait{From: from, S: 0.5})
+				}
 				more, err := l.end(context.Background(), k, from, to)
 				if err != nil {
 					t.Fatal(err)
@@ -218,6 +232,97 @@ func TestTheMarginLadderSetsOAtRungZeroAndStopsAtItsFirstFailingRung(t *testing.
 			}
 			if err := schema.Validate(value); err != nil {
 				t.Errorf("the ladder's record is no margin record: %v\n%s", err, workloadRaw(l.record))
+			}
+		})
+	}
+}
+
+// A rung's count waits for its window to close on each stream it reads: for ENVOY_NOTIFICATIONS' and
+// ENVOY_MAILBOXES' leaders each to show a message stored after the window's end. A publication or a
+// copy stored 10 ms before the end that its stream shows only after the count's first read of its
+// last stored time counts in that window; streams that show no message after the end within the
+// next rung's first part close the window quiet, the count read at that bound, and the rung names
+// them. Control: margin-window-read-at-end, a count read as the window ends, fails it.
+func TestARungCountsWhatItsStreamsShowOnlyAfterItsWindowsEnd(t *testing.T) {
+	t.Parallel()
+	sid := ""
+	for i := 0; sid == ""; i++ {
+		if s := fmt.Sprintf("ses_margin_%d", i); native.FanoutPartition(s, 2) == marginRaised {
+			sid = s
+		}
+	}
+	ledger := marginTestLedger{"zero": sid}
+	for _, row := range []struct {
+		name string
+		// late is the stream that shows a message stored 10 ms before the end, and one stored after
+		// it, only from its second read of its last stored time on, "" for none; quiet streams show
+		// none after the end.
+		late            string
+		offered, stored int
+		quiet           []string
+	}{
+		{"a publication stored before the end and shown after it", bus.Stream, 11, 10, []string{}},
+		{"a copy stored before the end and shown after it", native.MailboxStream, 10, 11, []string{}},
+		{"quiet streams", "", 10, 10, []string{bus.Stream, native.MailboxStream}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const bound = 300 * time.Millisecond
+			to := time.Now()
+			from := to.Add(-time.Second)
+			var mu sync.Mutex
+			reads := map[string]int{}
+			shown := func(stream string) bool { return row.late == stream && reads[stream] > 1 }
+			l := newMarginLadder(marginLadderConfig{
+				log: func(context.Context, time.Time, time.Time) ([]StoredMessage, error) {
+					mu.Lock()
+					defer mu.Unlock()
+					var messages []StoredMessage
+					for i := range 10 {
+						messages = append(messages, StoredMessage{StreamSeq: uint64(i + 1), Subject: "zero", StoredAt: from.Add(time.Duration(i) * 50 * time.Millisecond)})
+					}
+					if shown(bus.Stream) {
+						messages = append(messages, StoredMessage{StreamSeq: 11, Subject: "zero", StoredAt: to.Add(-10 * time.Millisecond)})
+					}
+					return messages, nil
+				},
+				eligible: ledger,
+				last: func(_ context.Context, stream string) (time.Time, error) {
+					mu.Lock()
+					defer mu.Unlock()
+					reads[stream]++
+					if len(row.quiet) > 0 || (row.late == stream && !shown(stream)) {
+						return to.Add(-10 * time.Millisecond), nil
+					}
+					return to.Add(5 * time.Millisecond), nil
+				},
+				copies: func(context.Context, time.Time) ([]storedCopy, error) {
+					mu.Lock()
+					defer mu.Unlock()
+					var copies []storedCopy
+					for i := range 10 {
+						copies = append(copies, storedCopy{partition: marginRaised, source: uint64(i + 1), at: from.Add(time.Duration(i)*50*time.Millisecond + 10*time.Millisecond), bytes: 500})
+					}
+					if shown(native.MailboxStream) {
+						copies = append(copies, storedCopy{partition: marginRaised, source: 11, at: to.Add(-10 * time.Millisecond), bytes: 500})
+					}
+					return copies, nil
+				},
+				conn:       func(string) *nats.Conn { return nil },
+				partitions: 2, rung: time.Second + bound, window: time.Second, drainBound: time.Second,
+			})
+			if _, err := l.end(t.Context(), 0, from, to); err != nil {
+				t.Fatal(err)
+			}
+			closed := time.Now()
+			r := l.record.Rungs[0]
+			secs := to.Sub(from).Seconds()
+			offered, stored := math.Round(r.OfferedCopiesPerS*secs), math.Round(r.StoredCopiesPerS*secs)
+			if offered != float64(row.offered) || stored != float64(row.stored) || !slices.Equal(r.ClosedQuiet, row.quiet) {
+				t.Errorf("the rung counts %g copies of partition 0 offered and %g stored, its window closed quiet on %q; want %d, %d and %q", offered, stored, r.ClosedQuiet, row.offered, row.stored, row.quiet)
+			}
+			if len(row.quiet) > 0 && closed.Before(to.Add(bound)) {
+				t.Errorf("the quiet window closed at %s, before its bound %s", closed, to.Add(bound))
 			}
 		})
 	}

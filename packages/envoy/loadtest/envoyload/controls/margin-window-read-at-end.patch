@@ -1,0 +1,19 @@
+Control margin-window-read-at-end of the margin ladder's count: it reads a rung's offered and
+stored copies as its window ends, without waiting for ENVOY_NOTIFICATIONS and ENVOY_MAILBOXES to
+show a message stored after the end, so a publication or a copy stored just before the end and
+readable only after it is not counted, and no window closes quiet.
+It must fail TestARungCountsWhatItsStreamsShowOnlyAfterItsWindowsEnd:
+  go -C packages/envoy test -count=1 -run '^TestARungCountsWhatItsStreamsShowOnlyAfterItsWindowsEnd$' ./loadtest/envoyload/
+
+diff --git a/packages/envoy/loadtest/envoyload/native_margin.go b/packages/envoy/loadtest/envoyload/native_margin.go
+--- a/packages/envoy/loadtest/envoyload/native_margin.go
++++ b/packages/envoy/loadtest/envoyload/native_margin.go
+@@ -491,7 +491,7 @@
+ 	l.mu.Unlock()
+ 	rung.Rung, rung.From, rung.To = k, from, to
+ 	rung.FanoutStreams = readFanoutStreams(ctx, l.conn)
+-	quiet, err := l.closeWindow(ctx, to)
++	quiet, err := []string{}, error(nil)
+ 	if err != nil {
+ 		return false, fmt.Errorf("raise_partition: rung %d's window's close: %w", k, err)
+ 	}

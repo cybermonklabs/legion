@@ -1,0 +1,15 @@
+Control base-publish-and-wait of a native step's offered load: the schedule publishes each message
+and waits for its PubAck before the next, so a slowed cluster lowers the base load's offered rate.
+It must fail TestASlowedClusterLeavesTheBaseLoadsOfferedRateUnchanged:
+  go -C packages/envoy test -count=1 -run '^TestASlowedClusterLeavesTheBaseLoadsOfferedRateUnchanged$' ./loadtest/envoyload/
+
+diff --git a/packages/envoy/loadtest/envoyload/offered_load.go b/packages/envoy/loadtest/envoyload/offered_load.go
+--- a/packages/envoy/loadtest/envoyload/offered_load.go
++++ b/packages/envoy/loadtest/envoyload/offered_load.go
+@@ -224,5 +224,5 @@
+ 	if err != nil {
+ 		return err
+ 	}
+-	return offered.offer(ctx, due, func(ctx context.Context) error { return w.publishOffered(ctx, message.Subject, source) })
++	return w.publishOffered(ctx, message.Subject, source)
+ }

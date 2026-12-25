@@ -153,15 +153,37 @@ func mailboxCopies(conn *nats.Conn, partitions uint32) func(ctx context.Context,
 	}
 }
 
+// streamLastStored answers, through conn, each stream's owning-account connection, when a stream
+// stored its last message, as its leader answers STREAM.INFO: the zero time where it holds none.
+func streamLastStored(conn func(stream string) *nats.Conn) func(ctx context.Context, stream string) (time.Time, error) {
+	return func(ctx context.Context, stream string) (time.Time, error) {
+		ctx, cancel := context.WithTimeout(ctx, storedKindsReadBound)
+		defer cancel()
+		var info struct {
+			State struct {
+				LastTime time.Time `json:"last_ts"`
+			} `json:"state"`
+		}
+		if err := nativeAPI(ctx, conn(stream), "$JS.API.STREAM.INFO."+stream, nil, &info); err != nil {
+			return time.Time{}, err
+		}
+		return info.State.LastTime, nil
+	}
+}
+
 // MarginRung is one rung of the ladder (results-v1.schema.json, margin_rung): its index; its
 // measured window, the last part of its span; its intended rate for partition 0, in copies and in
 // bytes a second; the copies and copy bytes a second the publication log offered partition 0 in the
 // window, and the copies and stored copy bytes a second partition 0 stored there, a backlog of an
-// earlier rung's sources among them; the same over every partition, undivided; how many sources it
-// added and how many of those had a recipient count the plan capped; whether it was driver-limited,
-// offering partition 0 under 95% of its intended rate; and whether partition 0 was behind, storing
-// under 90% of the copies it was offered. Bytes offered are copies times rung 0's mean stored copy
-// size, since a copy's stored size is fan-out's rebuild, not the driver's. Its window's steady
+// earlier rung's sources among them, each counted once its stream closed the window (closeWindow),
+// and the streams whose window closed quiet (closed_quiet); the same over every partition,
+// undivided; how many sources it
+// added and how many of those had a recipient count the plan capped; how long its added sources'
+// open loop was at its bound in the window (at_bound_s); whether it was driver-limited, at its
+// bound in the window and offering partition 0 under marginLimitedShare of its intended rate; and
+// whether partition 0 was behind, storing under 90% of the copies it was offered. Bytes offered are
+// copies times rung 0's mean stored copy size, since a copy's stored size is fan-out's rebuild, not
+// the driver's. Its window's steady
 // measures, read after the ladder's drain, are the copy lag of its window's sources, their receipt
 // latency, its hot recipient, each replica's and each NATS server's container window, the
 // JetStream API requests the replicas' proxies read in it, and the sender latency, the answer
@@ -180,8 +202,10 @@ type MarginRung struct {
 	AllOfferedCopiesPerS float64                     `json:"all_offered_copies_per_s"`
 	AllStoredCopiesPerS  float64                     `json:"all_stored_copies_per_s"`
 	AllStoredBytesPerS   float64                     `json:"all_stored_bytes_per_s"`
+	ClosedQuiet          []string                    `json:"closed_quiet,omitempty"`
 	AddedSources         int                         `json:"added_sources"`
 	CappedSources        int                         `json:"capped_sources"`
+	AtBoundS             float64                     `json:"at_bound_s"`
 	DriverLimited        bool                        `json:"driver_limited"`
 	Behind               bool                        `json:"behind"`
 	CopyLag              *LatencySummary             `json:"copy_lag,omitempty"`
@@ -211,8 +235,9 @@ type MarginCorrectness struct {
 // the count, and in bytes a second, that rate times rung 0's mean stored copy size, which it keeps;
 // each rung; the ladder's stop, nil while it climbs; the drain after its last rung: the last source
 // ENVOY_NOTIFICATIONS held when it began, the checkpoints as it ended, whether partition 0's passed
-// that source within the drain bound, and how many sources it had not passed then; and the whole
-// ladder's correctness, nil before it was read.
+// that source within the drain bound, and how many sources it had not passed then; the whole
+// ladder's correctness, nil before it was read; and its added sources' offered load (OfferedLoad)
+// over its climb, nil before the climb ends.
 type MarginRecord struct {
 	Phase         string             `json:"phase"`
 	Partition     uint32             `json:"partition"`
@@ -232,20 +257,25 @@ type MarginRecord struct {
 	DrainFinished bool               `json:"drain_finished"`
 	SourcesAbove  uint64             `json:"sources_above_checkpoint"`
 	Correctness   *MarginCorrectness `json:"correctness"`
+	OfferedLoad   *OfferedLoad       `json:"offered_load"`
 }
 
 // marginLadderConfig is one ladder's work on a native cluster, apart from the run that makes it, so a
 // test climbs it on a cluster of its own. sources is the step plan's source maker, which the ladder
 // draws from with its partition filter; log is the publication log's sources stored in a window,
 // whose recipients eligible gives; copies is every copy ENVOY_MAILBOXES stored from a time on
-// (mailboxCopies); conn is each stream's owning-account connection. rung is each rung's span, window
-// its measured last part, ceiling the last rung's index, and drainBound how long the drain after the
-// last rung may take. opened, nil for none, is told each rung's window as it opens.
+// (mailboxCopies); last is when a stream stored its last message, as its leader answers
+// (streamLastStored); conn is each stream's owning-account connection. rung is each rung's span,
+// window its measured last part, ceiling the last rung's index, and drainBound how long the drain
+// after the last rung may take. busiest is the step's busiest second's publishes, whose
+// offeredBound bounds the added sources' open loop, the step's own bound. opened, nil for none, is
+// told each rung's window as it opens.
 type marginLadderConfig struct {
 	sources    sourceMaker
 	log        func(ctx context.Context, from, to time.Time) ([]StoredMessage, error)
 	eligible   eligibility
 	copies     func(ctx context.Context, from time.Time) ([]storedCopy, error)
+	last       func(ctx context.Context, stream string) (time.Time, error)
 	conn       func(stream string) *nats.Conn
 	partitions uint32
 	router     bool
@@ -253,20 +283,22 @@ type marginLadderConfig struct {
 	window     time.Duration
 	ceiling    int
 	drainBound time.Duration
+	busiest    int
 	opened     func(k int, from, to time.Time)
 }
 
 // marginLadder is one raise_partition event's ladder: its record, partition 0's own offered rate in
-// rung 0's window, which the added sources bring up to each rung's intended rate, and the subjects
-// whose recipient count the plan capped at what partition 0 holds (nativePlan.capped). Under mu are
-// the publisher's rate, in copies a second, since it was set, and the copies it has added since;
-// the rung being climbed; every added source by its sequence, with its subject; and the publisher's
-// error.
+// rung 0's window, which the added sources bring up to each rung's intended rate, the subjects
+// whose recipient count the plan capped at what partition 0 holds (nativePlan.capped), and the open
+// loop its added sources are issued through. Under mu are the publisher's rate, in copies a second,
+// since it was set, and the copies it has issued since; the rung being climbed; every added source
+// by its sequence, with its subject; and the publisher's error.
 type marginLadder struct {
 	marginLadderConfig
-	record MarginRecord
-	base   float64
-	capped map[string]bool
+	record  MarginRecord
+	base    float64
+	capped  map[string]bool
+	offered *offeredLoop
 
 	mu         sync.Mutex
 	rate       float64
@@ -278,7 +310,7 @@ type marginLadder struct {
 }
 
 func newMarginLadder(config marginLadderConfig) *marginLadder {
-	return &marginLadder{marginLadderConfig: config, added: map[uint64]string{}, record: MarginRecord{
+	return &marginLadder{marginLadderConfig: config, added: map[uint64]string{}, offered: newOfferedLoop(offeredBound(config.busiest)), record: MarginRecord{
 		Partition: marginRaised, Partitions: config.partitions, Step: marginStep, Ceiling: config.ceiling,
 		RungS: config.rung.Seconds(), WindowS: config.window.Seconds(), DrainBoundS: config.drainBound.Seconds(), Rungs: []MarginRung{},
 	}}
@@ -296,7 +328,7 @@ func (l *marginLadder) routes() []sourceRoute {
 // which the next rung's window leaves out, the publisher adds sources at the next rung's rate, or
 // stops where the ladder stops, and climb answers. A rung's backlog is the next rung's: the copies
 // partition 0 stores in a window count whatever source they copy.
-func (l *marginLadder) climb(ctx context.Context, from time.Time, sleep func(context.Context, time.Duration) error) error {
+func (l *marginLadder) climb(ctx context.Context, from time.Time, sleep func(context.Context, time.Duration) error) (err error) {
 	routes := l.routes()
 	if len(routes) == 0 {
 		return fmt.Errorf("raise_partition: no routed subject of the step reaches partition %d alone", marginRaised)
@@ -307,6 +339,13 @@ func (l *marginLadder) climb(ctx context.Context, from time.Time, sleep func(con
 	defer func() {
 		stop()
 		publisher.Wait()
+		err = errors.Join(err, l.offered.wait())
+		var to time.Time
+		if n := len(l.record.Rungs); n > 0 {
+			to = l.record.Rungs[n-1].To
+		}
+		load := l.offered.record(l.busiest, from, to)
+		l.record.OfferedLoad = &load
 	}()
 	for k := 0; ; k++ {
 		start := from.Add(time.Duration(k) * l.rung)
@@ -344,9 +383,10 @@ func (l *marginLadder) raise(k int) {
 	l.rate, l.since, l.copied = intended-l.base, time.Now(), 0
 }
 
-// publish adds sources on routes in turn, each when the copies it has added to partition 0 since its
-// rate was set fall behind that rate, until ctx ends or a publish fails, whose error it keeps. A
-// publish that answers late leaves the rung short of its rate: driver-limited.
+// publish issues sources on routes in turn through the ladder's open loop (offeredLoop), each at the
+// instant the copies issued to partition 0 since its rate was set fall behind that rate, until ctx
+// ends or the loop refuses an offer for a publish's error, which it keeps. Only the loop's bound
+// leaves a rung short of its rate: driver-limited.
 func (l *marginLadder) publish(ctx context.Context, routes []sourceRoute, sleep func(context.Context, time.Duration) error) {
 	for i := 0; ctx.Err() == nil; {
 		l.mu.Lock()
@@ -358,7 +398,8 @@ func (l *marginLadder) publish(ctx context.Context, routes []sourceRoute, sleep 
 			}
 			continue
 		}
-		if wait := time.Until(since.Add(time.Duration(float64(copied) / rate * float64(time.Second)))); wait > 0 {
+		due := since.Add(time.Duration(float64(copied) / rate * float64(time.Second)))
+		if wait := time.Until(due); wait > 0 {
 			if sleep(ctx, min(wait, marginIdle)) != nil {
 				return
 			}
@@ -366,29 +407,76 @@ func (l *marginLadder) publish(ctx context.Context, routes []sourceRoute, sleep 
 		}
 		route := routes[i%len(routes)]
 		i++
-		seq, err := l.sources.publish(ctx, route.subject)
-		if err != nil {
-			if ctx.Err() == nil {
-				l.mu.Lock()
-				l.publishErr = fmt.Errorf("raise_partition: rung %d's source on %s: %w", l.next.Rung, route.subject, err)
-				l.mu.Unlock()
-			}
-			return
-		}
 		l.mu.Lock()
 		if l.since.Equal(since) {
 			l.copied += route.reach[marginRaised]
 		}
-		l.added[seq] = route.subject
+		rung := l.next.Rung
 		l.next.AddedSources++
 		if l.capped[route.subject] {
 			l.next.CappedSources++
 		}
 		l.mu.Unlock()
+		err := l.offered.offer(ctx, due, func(ctx context.Context) error {
+			seq, err := l.sources.publish(ctx, route.subject)
+			if err != nil {
+				return fmt.Errorf("raise_partition: rung %d's source on %s: %w", rung, route.subject, err)
+			}
+			l.mu.Lock()
+			l.added[seq] = route.subject
+			l.mu.Unlock()
+			return nil
+		})
+		if err != nil {
+			if ctx.Err() == nil {
+				l.mu.Lock()
+				l.publishErr = err
+				l.mu.Unlock()
+			}
+			return
+		}
 	}
 }
 
-// end measures rung k over its window from to to and answers whether the ladder climbs on. At rung
+// windowStreams are the streams a rung's count reads, each of which closes its window first
+// (closeWindow): ENVOY_NOTIFICATIONS, whose publication log gives the offered copies, and
+// ENVOY_MAILBOXES, which holds the stored ones.
+var windowStreams = []string{bus.Stream, native.MailboxStream}
+
+// closeWindow waits for each of windowStreams to show a message stored at or after to, its leader's
+// last, read every marginIdle, at most for the next rung's first part, rung − window, past to, which
+// that rung's window leaves out, and answers the streams whose window closed quiet, with none by
+// then. A leader stamps each message as it takes it and stores messages in sequence order, so a
+// message stamped just before to can be readable only after it, and once a message stored after to
+// is readable every message stored before it is too. A quiet window's count reads up to the
+// stream's last sequence at its leader after the bound, as every count does (log, mailboxCopies).
+func (l *marginLadder) closeWindow(ctx context.Context, to time.Time) ([]string, error) {
+	bound := to.Add(l.rung - l.window)
+	quiet := []string{}
+	for _, stream := range windowStreams {
+		for {
+			last, err := l.last(ctx, stream)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", stream, err)
+			}
+			if !last.Before(to) {
+				break
+			}
+			wait := time.Until(bound)
+			if wait <= 0 {
+				quiet = append(quiet, stream)
+				break
+			}
+			if err := workloadSleep(ctx, min(wait, marginIdle)); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return quiet, nil
+}
+
+// end measures rung k over its window from to to, once each of its streams closed the window
+// (closeWindow), and answers whether the ladder climbs on. At rung
 // 0 it sets o, once, from the copies the window offered every partition over the count, and in bytes
 // with rung 0's mean stored copy size. The ladder stops after the first rung where partition 0 is
 // behind; else after one that is driver-limited, since a later rung cannot offer more; else after
@@ -403,6 +491,11 @@ func (l *marginLadder) end(ctx context.Context, k int, from, to time.Time) (bool
 	l.mu.Unlock()
 	rung.Rung, rung.From, rung.To = k, from, to
 	rung.FanoutStreams = readFanoutStreams(ctx, l.conn)
+	quiet, err := l.closeWindow(ctx, to)
+	if err != nil {
+		return false, fmt.Errorf("raise_partition: rung %d's window's close: %w", k, err)
+	}
+	rung.ClosedQuiet = quiet
 	messages, err := l.log(ctx, from, to)
 	if err != nil {
 		return false, fmt.Errorf("raise_partition: rung %d's offered copies: %w", k, err)
@@ -444,7 +537,8 @@ func (l *marginLadder) end(ctx context.Context, k int, from, to time.Time) (bool
 	rung.AllOfferedCopiesPerS = float64(allOffered) / secs
 	rung.AllStoredCopiesPerS, rung.AllStoredBytesPerS = float64(allStored)/secs, float64(allBytes)/secs
 	rung.Behind = float64(stored[marginRaised].copies) < marginBehindShare*float64(offered[marginRaised])
-	rung.DriverLimited = k > 0 && rung.OfferedCopiesPerS < marginLimitedShare*rung.IntendedCopiesPerS
+	rung.AtBoundS = l.offered.atBoundIn(from, to)
+	rung.DriverLimited = k > 0 && driverLimited(rung.AtBoundS, rung.OfferedCopiesPerS, rung.IntendedCopiesPerS)
 	l.record.Rungs = append(l.record.Rungs, rung)
 	var stop string
 	switch {
@@ -632,7 +726,7 @@ func (n *nativeEventContext) raisePartition(event ScheduledEvent) error {
 	partitions := w.native.run.Setup.Partitions
 	since := w.tracker.LastObservedSeq()
 	w.native.mu.Lock()
-	plan := w.native.plan
+	plan, busiest := w.native.plan, w.native.offeredBusiest
 	w.native.mu.Unlock()
 	m := &nativeMargin{done: make(chan struct{}), tallies: map[int]*traceTally{}}
 	m.ladder = newMarginLadder(marginLadderConfig{
@@ -660,8 +754,9 @@ func (n *nativeEventContext) raisePartition(event ScheduledEvent) error {
 		},
 		eligible: w.native.ledger,
 		copies:   mailboxCopies(w.native.storeConnection(native.MailboxStream), partitions),
+		last:     streamLastStored(w.native.storeConnection),
 		conn:     w.native.storeConnection, partitions: partitions, router: w.native.run.Setup.Layout == NativeLayoutRouter,
-		rung: spec.Rung, window: spec.Window, ceiling: spec.Ceiling, drainBound: spec.DrainBound,
+		rung: spec.Rung, window: spec.Window, ceiling: spec.Ceiling, drainBound: spec.DrainBound, busiest: busiest,
 		opened: func(k int, from, to time.Time) {
 			if w.native.trace != nil {
 				tally := w.native.trace.tally(from)

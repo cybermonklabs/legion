@@ -1752,6 +1752,7 @@
         "all_stored_bytes_per_s": 71050,
         "added_sources": 0,
         "capped_sources": 0,
+        "at_bound_s": 0,
         "driver_limited": false,
         "behind": false,
         "copy_lag": {
@@ -1901,6 +1902,7 @@
         "all_stored_bytes_per_s": 85000,
         "added_sources": 200,
         "capped_sources": 0,
+        "at_bound_s": 0,
         "driver_limited": false,
         "behind": false,
         "copy_lag": {
@@ -2050,6 +2052,7 @@
         "all_stored_bytes_per_s": 108850,
         "added_sources": 325,
         "capped_sources": 0,
+        "at_bound_s": 0,
         "driver_limited": false,
         "behind": false,
         "copy_lag": {
@@ -2199,6 +2202,7 @@
         "all_stored_bytes_per_s": 105250,
         "added_sources": 480,
         "capped_sources": 0,
+        "at_bound_s": 0,
         "driver_limited": false,
         "behind": false,
         "copy_lag": {
@@ -2348,6 +2352,7 @@
         "all_stored_bytes_per_s": 107500,
         "added_sources": 676,
         "capped_sources": 0,
+        "at_bound_s": 0,
         "driver_limited": false,
         "behind": true,
         "copy_lag": {
@@ -2501,7 +2506,8 @@
       "owed": 0,
       "delivered_twice": 0,
       "failed": false
-    }
+    },
+    "offered_load": null
   },
   "event_parts": [],
   "process_output": [],
