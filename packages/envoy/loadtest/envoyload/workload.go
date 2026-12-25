@@ -4509,8 +4509,18 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		id := fmt.Sprintf("load-%d", w.readID.Add(1))
 		subject := "notifications." + message.Family + ".load." + id
 		switch message.Family {
+		case "envoy_exceptions":
+			subject = bus.ExceptionTopicPrefix + contracts.AgentTopicPrefix + "load." + id
 		case "envoy_kept":
 			subject = bus.KeptTopicPrefix + "load." + id
+		case "envoy_resume":
+			subject = bus.SessionResumeSubjectPrefix + "load." + id
+		case "envoy_takeover":
+			subject = bus.TakeoverSubjectPrefix + "load." + id
+		case "envoy_direct_send":
+			subject = bus.DirectSendReceiptPrefix + "load." + id
+		case "envoy_github_rate":
+			subject = contracts.GithubRateTopicPrefix + "load." + id
 		case "agent":
 			subject = "notifications.agent.load-" + id
 		case "other":

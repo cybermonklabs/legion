@@ -2726,6 +2726,52 @@ func TestLoadWorkloadCarriesSessionsAcrossStepsAndLeavesThemRegistered(t *testin
 	}
 }
 
+func TestLoadWorkloadStoresEachDeclaredSubjectFamily(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	run := newWorkloadTestRun(ctx, t, nil)
+	families := []string{
+		"agent", "dispatch", "github", "slack", "legion", "ghostwispr", "whatsapp", "team",
+		"envoy_exceptions", "envoy_kept", "envoy_resume", "envoy_takeover", "envoy_direct_send", "envoy_github_rate", "other",
+	}
+	var fence uint64
+	run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
+		info, err := run.rig.js.StreamInfo(bus.Stream, nats.Context(ctx))
+		if err != nil {
+			return Schedule{}, err
+		}
+		fence = info.State.LastSeq
+		schedule := Schedule{Seed: seed, Duration: time.Second}
+		for i, family := range families {
+			schedule.Messages = append(schedule.Messages, ProfileMessage{At: time.Duration(i+1) * 20 * time.Millisecond, Family: family})
+		}
+		return schedule, nil
+	}
+	end := run.run(ctx, t, "load-subject-families")
+	if end.Status != StatusComplete {
+		t.Fatalf("end: status=%s failures=%+v", end.Status, end.Failures)
+	}
+	stored := run.work.tracker.StoredAfter(fence)
+	if len(stored) != len(families) {
+		t.Fatalf("the ordered observer recorded %d stores, want one for each of %d scheduled families: %+v", len(stored), len(families), stored)
+	}
+	counts := map[string]int{}
+	identities := map[string]bool{}
+	for _, message := range stored {
+		counts[message.Family]++
+		if message.EventID == "" || identities[message.EventID] {
+			t.Errorf("stored sequence %d has event identity %q, want a distinct nonempty identity", message.StreamSeq, message.EventID)
+		}
+		identities[message.EventID] = true
+	}
+	for _, family := range families {
+		if got := counts[family]; got != 1 {
+			t.Errorf("the stream stored %d messages classified as %s, want one; actual family counts: %v", got, family, counts)
+		}
+	}
+}
+
 func TestLoadWorkloadReconcilesServiceConsumersAcrossSteps(t *testing.T) {
 	t.Parallel()
 	for _, failRead := range []bool{false, true} {
@@ -3492,7 +3538,7 @@ func TestAnAuthorizationReloadWaitsForNATSCompletionBeforeSampling(t *testing.T)
 			w := &loadWorkload{
 				oc: &ObserverContext{Run: run.effective, WorkDir: t.TempDir(),
 					Recorder: startedRecorder(t, run.store, "load-auth-reload", "pod-1", time.Now().UTC(), ExecutorLoad)},
-				opts: run.options, secret: authTestPassword, tracker: NewOfferedTracker(),
+				opts: run.options, secret: authTestPassword, tracker: NewOfferedTracker(), ledger: NewRecipientLedger(),
 			}
 			_, err := w.prepareCluster(ctx)
 			if w.conn != nil {

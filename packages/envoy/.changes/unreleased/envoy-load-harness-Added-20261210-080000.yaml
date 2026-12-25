@@ -22,6 +22,8 @@ body: |-
   against the independent stream, recipient and transcript records.
   A ramp raises action rates linearly without consuming the steady window's
   message budgets or busiest minute.
+  Scheduled Envoy-family publications use their carried dotted subject prefixes
+  rather than falling into the other-family count.
   Service consumers keep their cursors across steps that still need them;
   surplus consumers are deleted before the next step and newly created ones
   begin with new messages rather than replaying earlier steps.

@@ -1071,6 +1071,9 @@ The run measures each axis from the harness's own record over a phase's steady w
 `phases[].offered.keep_alives_per_s` is no axis: it is the sessions' own keep-alive registrations a second over the same window ("The session driver").
 `registrations_per_s` and `topics_per_session` leave them out, so they measure the profile's axes, and the two rates together count every registration of the run's sessions answered in the window.
 
+Scheduled family publications use the family's carried subject prefix, including the private direct-send lane and the agent exception sublane.
+The ordered observer classifies the resulting stored subject, not the scheduled family label.
+
 Session recipients include a sender whose own consumer follows the stored subject.
 Role and legacy fan-out echo refusals remain skipped outcomes, not client receipts.
 A service recipient comes from actual consumer-list observations, not the schedule's intended readers.
