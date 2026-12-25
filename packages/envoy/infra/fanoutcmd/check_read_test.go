@@ -38,20 +38,21 @@ const (
 )
 
 type standIns struct {
-	cluster           int
-	lacks             string
-	deployment        int
-	absent            int
-	absentBody        []byte
-	ownerServes       string
-	unlabelled        bool
-	labelKey          string
-	foreignCA         bool
-	redirectPath      string
-	redirectStatus    int
-	redirectLocation  string
-	redirectTruncated bool
-	redirectRecorder  http.Handler
+	cluster            int
+	lacks              string
+	deployment         int
+	absent             int
+	absentBody         []byte
+	ownerServes        string
+	unlabelled         bool
+	labelKey           string
+	foreignCA          bool
+	redirectPath       string
+	redirectStatus     int
+	redirectLocation   string
+	redirectNoLocation bool
+	redirectTruncated  bool
+	redirectRecorder   http.Handler
 }
 
 type checkReadVector struct {
@@ -133,7 +134,9 @@ func (s standIns) start(t *testing.T) (string, *atomic.Int64) {
 			return
 		}
 		if r.URL.Path == s.redirectPath {
-			w.Header().Set("Location", s.redirectLocation)
+			if !s.redirectNoLocation {
+				w.Header().Set("Location", s.redirectLocation)
+			}
 			if s.redirectTruncated {
 				w.Header().Set("Content-Length", "100")
 				answer(w, s.redirectStatus, []byte("short"))
@@ -543,7 +546,11 @@ func TestCheckReadRefusesKubernetesRedirects(t *testing.T) {
 				},
 			} {
 				t.Run(step.name, func(t *testing.T) {
-					for _, destination := range []string{"http", "foreign-tls", "relative"} {
+					destinations := []string{"http", "foreign-tls", "relative"}
+					if response.name == "302" {
+						destinations = append(destinations, "malformed-location", "missing-location", "empty-location")
+					}
+					for _, destination := range destinations {
 						t.Run(destination, func(t *testing.T) {
 							var destinationRequests, tokenEgress atomic.Int64
 							recorder := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -566,16 +573,21 @@ func TestCheckReadRefusesKubernetesRedirects(t *testing.T) {
 							case "foreign-tls":
 								server := foreignTLSRecorder(t, recorder)
 								location = server.URL + location
+							case "malformed-location":
+								location = "/bad%zz"
+							case "missing-location", "empty-location":
+								location = ""
 							}
 							gke, requests := standIns{
-								cluster:           http.StatusOK,
-								deployment:        http.StatusOK,
-								absent:            http.StatusForbidden,
-								redirectPath:      step.path,
-								redirectStatus:    status,
-								redirectLocation:  location,
-								redirectTruncated: response.truncated,
-								redirectRecorder:  recorder,
+								cluster:            http.StatusOK,
+								deployment:         http.StatusOK,
+								absent:             http.StatusForbidden,
+								redirectPath:       step.path,
+								redirectStatus:     status,
+								redirectLocation:   location,
+								redirectNoLocation: destination == "missing-location",
+								redirectTruncated:  response.truncated,
+								redirectRecorder:   recorder,
 							}.start(t)
 							code, stdout := runCheckRead(t, checkReadArgs(standInTarget), checkReadAPIs{credential: standInCredential, gkeEndpoint: gke})
 							report := decodeReport(t, stdout)
@@ -596,5 +608,53 @@ func TestCheckReadRefusesKubernetesRedirects(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestKubernetesReadCancellationStopsBodyRead(t *testing.T) {
+	t.Parallel()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		close(started)
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer func() {
+		close(release)
+		server.Close()
+	}()
+	ca := x509.NewCertPool()
+	ca.AddCert(server.Certificate())
+	tokens, err := standInCredential(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := newKubeAPI(server.Listener.Addr().String(), ca, tokens)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := api.getDeployment(ctx, "example-namespace", "example-owner")
+		done <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the Kubernetes request did not reach the server")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled body read returned %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the Kubernetes body read did not stop after cancellation")
 	}
 }

@@ -160,6 +160,8 @@ The cases without a vector check the report's fields:
 Each status points to a plain-HTTP destination, a TLS destination outside the cluster CA, and a relative path on the cluster endpoint.
 The test requires the original redirect status in the failed step and no request or credential at the destination.
 Both reads also receive a 302 whose declared body length exceeds the bytes sent; each must retain the received status without reading that unused body.
+Both reads also receive a 302 with a malformed, missing or empty `Location`; the failed step must retain that status.
+`TestKubernetesReadCancellationStopsBodyRead` cancels a request after the Kubernetes server sends its headers; the body read must stop without waiting for the request timeout.
 
 `TestCheckReadDoneRefusesARunStepAfterAFailedOne` checks the two constructors the report is built through.
 `checkReadDone` derives each step's `ok` from its outcome and its rule, gives `label` and a skipped step no `http_status`, computes the top-level `ok`, and refuses a step that ran after its prerequisite failed and a step skipped after its prerequisite passed.

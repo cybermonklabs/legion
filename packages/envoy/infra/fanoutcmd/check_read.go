@@ -35,7 +35,7 @@ const checkReadUsage = `usage: envoy-infra fanout marks check-read --owner-serve
     other_refused   GET of the Deployment envoy-turn-on-check-absent in the same namespace;
                     passes only on 403 with a Kubernetes Status of reason Forbidden naming it
     get_deployment and other_refused are skipped when get_cluster fails, and label when
-    get_deployment fails. It reads no file and no NATS, and writes nothing.
+    get_deployment fails. It opens no NATS connection and writes nothing.
   It prints one JSON object on stdout: mode "check-read", target as given, ok, and steps, the
     four steps in that order, each with name and ok, http_status where the step got an HTTP
     answer, error (a text for people) where it got none, and skipped where it did not run.
