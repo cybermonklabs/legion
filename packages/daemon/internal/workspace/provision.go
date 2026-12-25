@@ -508,6 +508,25 @@ func provisionTask(ctx, checkout context.Context, run Runner, issue Workspace, b
 	} else if !cloned {
 		return Workspace{}, fmt.Errorf("the shared clone %s is not there; the working copy of branch %s is a workspace of it, which the issue's provisioning makes", task.Clone, branch)
 	}
+	if restore {
+		if exists, err := pathExists(task.Dir); err != nil {
+			return Workspace{}, err
+		} else if !exists {
+			rows, err := readBookmark(ctx, run, task, task.Bookmark)
+			if err != nil {
+				return Workspace{}, err
+			}
+			if !rows.origin.present {
+				return Workspace{}, nil
+			}
+			if err := workspaceBookmarkRefusal(task, rows); err != nil {
+				return Workspace{}, err
+			}
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(task.Dir), 0o700); err != nil {
+		return Workspace{}, fmt.Errorf("create workspace parent: %w", err)
+	}
 
 	unlockCopy, err := lockTaskCopy(ctx, task.Dir, log)
 	if err != nil {
@@ -541,15 +560,6 @@ func provisionTask(ctx, checkout context.Context, run Runner, issue Workspace, b
 	}
 	store := &storeLock{locker: lock, held: true}
 	defer store.unlock()
-	if restore && !exists {
-		rows, err := readBookmark(ctx, run, task, task.Bookmark)
-		if err != nil {
-			return Workspace{}, err
-		}
-		if !rows.origin.present {
-			return Workspace{}, nil
-		}
-	}
 	if exists {
 		if err := restoreGitWorktree(ctx, run, task, log); err != nil {
 			return Workspace{}, err
