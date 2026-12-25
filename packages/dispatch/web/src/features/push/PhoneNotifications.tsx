@@ -1,19 +1,40 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import type { ReactNode } from "react";
 
 import { ApiError, apiErrorMessage } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { heldChoice } from "../../components/held-press";
 import { checkboxAccent } from "../../theme/classes";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { defineWriteKind, isLive, ofKind, useWriteSelection } from "../writes/write-store";
 import {
   disablePush,
   enablePush,
+  type PushDevice,
   permissionRefused,
   pushConfigQuery,
   pushDeviceQuery,
   pushUnsupportedReason,
 } from "./browser-push";
+
+type PushTurn = "on" | "off";
+
+const pushTurnWrite = defineWriteKind<PushTurn>({
+  kept: (value): value is PushTurn => value === "on" || value === "off",
+  name: "push-device",
+});
+
+interface PushTurnPress {
+  readonly turn: PushTurn;
+  readonly key: string;
+  readonly login: string;
+  readonly current: PushDevice;
+}
+
+function pushSubject(login: string): string {
+  return `push-device:${login}`;
+}
 
 export function PhoneNotifications(): ReactNode {
   const queries = useQueryClient();
@@ -21,7 +42,35 @@ export function PhoneNotifications(): ReactNode {
   const config = useQuery({ ...pushConfigQuery(), enabled: login !== undefined });
   const deviceQuery = pushDeviceQuery(login ?? "");
   const device = useQuery({ ...deviceQuery, enabled: login !== undefined });
-  const [changing, setChanging] = useState(false);
+  const subject = pushSubject(login ?? "");
+  const running = useWriteSelection(subject, [{ subject }], (rows) => {
+    for (let i = rows.length - 1; i >= 0; i -= 1) {
+      const row = rows[i];
+      const turn = row?.subject === subject && isLive(row) ? ofKind(row, pushTurnWrite) : undefined;
+      if (turn !== undefined) return turn.detail;
+    }
+    return undefined;
+  });
+  const turnWrite = useKeyedWrite({
+    detail: (press: PushTurnPress) => press.turn,
+    inline: true,
+    keyed: false,
+    kind: pushTurnWrite,
+    label: (press) =>
+      press.turn === "on" ? "Phone notifications turned on" : "Phone notifications turned off",
+    method: (press) => (press.turn === "on" ? "POST" : "DELETE"),
+    subject: (press) => pushSubject(press.login),
+    write: ({ current, key, login: pressedBy, turn }) =>
+      turn === "off" && current.subscription && current.registration
+        ? disablePush(current.registration, current.subscription, pressedBy)
+        : enablePush(key, pressedBy),
+    onError: (error, press) => {
+      queries.setQueryData(pushDeviceQuery(press.login).queryKey, { ...press.current, error });
+    },
+    onSuccess: (next, press) => {
+      if (next !== null) queries.setQueryData(pushDeviceQuery(press.login).queryKey, next);
+    },
+  });
   const failure = device.data?.error;
   if (
     login === undefined ||
@@ -37,8 +86,9 @@ export function PhoneNotifications(): ReactNode {
   const current = device.data;
   const unsupported = pushUnsupportedReason();
   const on = current?.on ?? false;
-  const held = changing || unsupported !== undefined || !key || !current;
-  let reason = changing ? (on ? "Turning off…" : "Turning on…") : unsupported;
+  const held = running !== undefined || unsupported !== undefined || !key || !current;
+  let reason =
+    running === undefined ? unsupported : running === "on" ? "Turning on…" : "Turning off…";
   if (reason === undefined) {
     if (failure instanceof Error) {
       reason = failure.message;
@@ -63,20 +113,10 @@ export function PhoneNotifications(): ReactNode {
           aria-describedby={reason ? "phone-notifications-status" : undefined}
           checked={on}
           className={`size-4 shrink-0 rounded-xs refused:opacity-50 ${checkboxAccent}`}
-          {...heldChoice(held, async () => {
+          {...heldChoice(held, () => {
             if (!key || !current) return;
-            setChanging(true);
-            try {
-              const next =
-                on && current.subscription && current.registration
-                  ? await disablePush(current.registration, current.subscription, login)
-                  : await enablePush(key, login);
-              queries.setQueryData(deviceQuery.queryKey, next);
-            } catch (error) {
-              queries.setQueryData(deviceQuery.queryKey, { ...current, error });
-            } finally {
-              setChanging(false);
-            }
+            const turn = on && current.subscription && current.registration ? "off" : "on";
+            turnWrite.mutate({ current, key, login, turn });
           })}
           type="checkbox"
         />
