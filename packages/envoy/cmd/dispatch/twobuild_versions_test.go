@@ -1420,6 +1420,7 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.DumpTools,
 	for _, version := range written {
 		headText[version.number] = version.text
 	}
+	awaitNothingOwed(t, builds.database)
 	dumped := recordManifest(t, builds.current(), reads)
 	began := time.Now()
 	restored, process := startOnARestore(t, builds, tools)
