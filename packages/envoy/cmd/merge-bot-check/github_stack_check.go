@@ -162,10 +162,25 @@ func checkStackRules(out *result, rules *[]branchRule) {
 }
 
 func checkStackProtection(out *result, protection *branchProtection) {
-	var read result
-	checkMainProtection(&read, protection)
-	for _, problem := range append(read.failures, read.unknown...) {
-		out.unread("%s: the profile %s requires merge-bot from App %d alone", problem, stackProfileCutover, legionAppID)
+	switch {
+	case protection == nil:
+		out.unread("the record holds no classic branch protection for main")
+		return
+	case protection.HTTPStatus == http.StatusNotFound && protection.Message == "Branch not protected":
+		return
+	case protection.HTTPStatus != http.StatusOK:
+		out.unread("main's classic branch protection is unreadable: HTTP %d %q, and the profile %s requires merge-bot from App %d alone", protection.HTTPStatus, protection.Message, stackProfileCutover, legionAppID)
+		return
+	case protection.Enabled != nil && !*protection.Enabled, protection.RequiredStatusChecks == nil:
+		return
+	}
+	names := slices.Clone(protection.RequiredStatusChecks.Contexts)
+	for _, check := range protection.RequiredStatusChecks.Checks {
+		names = append(names, check.Context)
+	}
+	slices.Sort(names)
+	if names = slices.Compact(names); len(names) > 0 {
+		out.unread("main's classic branch protection requires status checks %s, and the profile %s requires merge-bot from App %d alone", strings.Join(names, ", "), stackProfileCutover, legionAppID)
 	}
 }
 

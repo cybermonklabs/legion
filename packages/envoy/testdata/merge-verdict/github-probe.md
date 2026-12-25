@@ -124,4 +124,3 @@ Compare the repository's effective rules and intended GitHub App IDs, not just t
 
 An incomplete arm, permission error, missing delivery, or a response that does not identify a terminal outcome is unknown and exits nonzero.
 The fixture mode is offline and prints `PASS fixture`, which cannot authorize a rollout.
-`github-probe_test.py` tests the profiles offline: run `python3 -m unittest github-probe_test` in this directory.

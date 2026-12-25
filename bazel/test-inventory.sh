@@ -39,7 +39,6 @@ packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs i
 packages/envoy/cmd/dispatch/proof_failover_test.go no CI job runs it: the DPoP proof-store failover drill behind //go:build failover runs with go test -tags failover,multiprocess in an external build Job as a before-merge check
 packages/envoy/internal/catchup/loadrun/*_test.go no CI job runs it: the catch-up load workloads behind //go:build catchupload run with go test -tags catchupload in builds Jobs as a before-merge check
 packages/envoy/internal/cipher/jws/recordproofs_test.go no job runs it today: the program behind //go:build recordproofs that writes synthetic proof serialization fixtures into the directory its -out flag names, which a developer runs by hand with go test -tags recordproofs -args -out <dir> (testdata/provenance.json)
-packages/envoy/testdata/merge-verdict/github-probe_test.py no CI job runs it: the offline unit tests of the live probe github-probe.py, run by hand with python3 -m unittest github-probe_test in that directory; the approved checks c-github-verdict-live and c-github-stack call for live runs after merge, and the pull request keeps the output of that run as review evidence
 '
 
 excluded_patterns=()
