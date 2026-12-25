@@ -309,7 +309,6 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   return [
     { route: "/", shows: (page) => [heading(page, "Inbox")], url: "/" },
     {
-      loads: ["compose"],
       press: (page) => controlRow(page).getByRole("button", { exact: true, name: "New message" }),
       route: "/",
       shows: (page) => [
