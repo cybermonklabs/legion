@@ -106,8 +106,9 @@ export interface Release {
 }
 
 export interface Gate {
-  kind: "accept" | "reply" | "written";
+  kind: "accept" | "reply" | "written" | "handoff";
   drop: boolean;
+  only?: string;
   id?: string;
   release: Release;
 }
@@ -129,7 +130,7 @@ export function sendRowSelector(id: string): string {
 
 export interface HttpObservation {
   at: number;
-  kind: "accept" | "recover" | "written" | "reply";
+  kind: "accept" | "recover" | "written" | "reply" | "handoff";
   phase: "request" | "response" | "dropped" | "released";
   id: string;
   attempt?: number;
@@ -211,7 +212,8 @@ export interface HostSetup extends RecoverySurface {
   initial: SessionProcess;
   session: string;
   listener: string;
-  arm: (kind: Gate["kind"], drop?: boolean) => Gate;
+  arm: (kind: Gate["kind"], drop?: boolean, only?: string) => Gate;
+  disarm: (gate: Gate) => void;
   holdAnswer: (kind: AnswerHold["kind"]) => AnswerHold;
   channelStderr: string;
   stopGroup: (owned: OwnedProcess, signal: "SIGTERM" | "SIGKILL") => Promise<void>;
@@ -852,8 +854,22 @@ export async function recoveryWindows(
           ? proof.arm("written", true)
           : proof.arm("accept", scenario === "accept-dropped");
     const accept = scenario === "slash-never" ? proof.holdAnswer("accept") : undefined;
+    const record = scenario === "receipt-never" ? proof.arm("handoff") : undefined;
     const id = await proof.send(body);
     const sentAt = Date.now();
+    if (record !== undefined) {
+      await waitFor("the host's handoff record of the Send", () => record.id === id);
+      await span(
+        3 * heartbeatMs,
+        "three heartbeats while the Send's handoff record is held: a host that writes the Send " +
+          "before Dispatch holds its record leaves no event to wait for"
+      );
+      requireCondition(
+        proof.counts(token).users === 0,
+        `the ${host} host wrote the Send before Dispatch held its handoff record`
+      );
+      record.release.resolve();
+    }
     const refusedToken = host === "pi" ? id : token;
     if (accept !== undefined)
       await openAcceptRecovery({
@@ -877,6 +893,17 @@ export async function recoveryWindows(
       "the actual accept, refusal or written-receipt HTTP request",
       () => held.id === id
     );
+    if (record !== undefined)
+      requireCondition(
+        wire.some(
+          (row) =>
+            row.kind === "handoff" &&
+            row.id === id &&
+            row.phase === "response" &&
+            row.status === 200
+        ),
+        `Dispatch did not answer the ${host} host's handoff record of the Send 200`
+      );
     if (scenario === "slash-never") await proof.requireUnwrittenRefusal(id, refusedToken);
     if (scenario === "receipt-never")
       requireCondition(

@@ -13,12 +13,15 @@ export async function claudeRecovery(
     const token = `recovery-${crypto.randomUUID()}`;
     const marker = `${token}-hold`;
     const first = await proof.send(`hold-evidence-${marker}. Reply ok.`);
+    const receipt = proof.arm("written", true, first);
     await waitFor("the Send's actual model step", () => model.held(marker));
     await waitFor(
       "the held Send's persisted native user row",
       () => proof.counts(marker).users === 1
     );
     await proof.stop("SIGTERM");
+    proof.disarm(receipt);
+    receipt.release.resolve();
     const beforeResume = await latest(first);
     requireCondition(
       beforeResume.write_receipt !== "written" && !beforeResume.written_at,
@@ -45,6 +48,7 @@ export async function claudeRecovery(
       id: first,
       whileStopped: stopped,
       beforeResume,
+      firstProcessReceipt: receipt.id === undefined ? "none posted" : "held and dropped",
       resumedAt,
       written,
     });

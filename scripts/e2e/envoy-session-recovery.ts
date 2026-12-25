@@ -426,7 +426,7 @@ try {
     return row;
   };
   const processFor = (owned: OwnedProcess, host: "pi" | "cc") => sessionProcess(owned, host, stack);
-  let gate: Gate | undefined;
+  const gates = new Map<Gate["kind"], Gate>();
   let answerHold: AnswerHold | undefined;
   const wire: HttpObservation[] = [];
   const observe = (row: HttpObservation) => {
@@ -434,11 +434,12 @@ try {
     writeFileSync(join(evidence, "http.json"), JSON.stringify(wire));
   };
   const deliveryRoute =
-    /^\/api\/(v1|v2)\/messages\/([0-9a-f-]{36})\/(?:deliveries\/(\d+)\/(accept|recover|write-receipts)|(reply))$/;
+    /^\/api\/(v1|v2)\/messages\/([0-9a-f-]{36})\/(?:deliveries\/(\d+)\/(accept|recover|write-receipts|handoffs)|(reply))$/;
   const deliveryKinds: Readonly<Record<string, HttpObservation["kind"] | undefined>> = {
     "v1 accept": "accept",
     "v2 recover": "recover",
     "v2 write-receipts": "written",
+    "v2 handoffs": "handoff",
     "v1 reply": "reply",
   };
   const proxy = Bun.serve({
@@ -480,9 +481,10 @@ try {
           ...route,
           ...(typeof commandOutcome === "string" ? { command_outcome: commandOutcome } : {}),
         });
-      if (route && holdable && gate?.kind === route.kind) {
+      const gate = route === null ? undefined : gates.get(route.kind);
+      if (route && holdable && gate !== undefined && (gate.only ?? route.id) === route.id) {
         const held = gate;
-        gate = undefined;
+        gates.delete(route.kind);
         held.id = route.id;
         emit({ kind: "http-held", boundary: kind, id: route.id });
         await held.release.promise;
@@ -533,11 +535,20 @@ try {
     },
   });
   stopProxy = () => proxy.stop(true);
-  const arm = (kind: Gate["kind"], drop = kind === "reply") => {
-    if (gate) throw new Error("an HTTP gate is already armed");
-    gate = { kind, drop, release: Promise.withResolvers<void>() };
+  const arm = (kind: Gate["kind"], drop = kind === "reply", only?: string) => {
+    if (gates.has(kind)) throw new Error(`an HTTP gate of ${kind} is already armed`);
+    const gate: Gate = {
+      kind,
+      drop,
+      release: Promise.withResolvers<void>(),
+      ...(only === undefined ? {} : { only }),
+    };
+    gates.set(kind, gate);
     holds.add(gate);
     return gate;
+  };
+  const disarm = (gate: Gate) => {
+    if (gates.get(gate.kind) === gate) gates.delete(gate.kind);
   };
   const holdAnswer = (kind: AnswerHold["kind"]) => {
     if (answerHold) throw new Error("an answer hold is already armed");
@@ -674,6 +685,7 @@ try {
         session: manifest[host].session,
         listener: configs[host].envoy.url,
         arm,
+        disarm,
         holdAnswer,
         channelStderr,
         stopGroup,

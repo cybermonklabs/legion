@@ -464,7 +464,19 @@ async function codexRecoveryWritten(
 ): Promise<void> {
   const { page, latest } = setup;
   const recovery = await registerTake(setup, "recovery-written");
+  const record = setup.arm("handoff");
   const id = await handOver(setup, recovery, `recovery-${crypto.randomUUID()}. Reply ok.`);
+  await waitFor("the Codex session's handoff record of the Send", () => {
+    requireSound(setup, recovery.take, 0);
+    return record.id === id;
+  });
+  await span(
+    3 * setup.heartbeatMs,
+    "three heartbeats while the Send's handoff record is held: a Codex session that queues the " +
+      "Send before Dispatch holds its record leaves no event to wait for"
+  );
+  requireSound(setup, recovery.take, 0);
+  record.release.resolve();
   await waitFor("the accepted Send's native queue call", () => {
     requireSound(setup, recovery.take, 1);
     return records(recovery.take).some(
