@@ -542,7 +542,10 @@ export interface MarkHeld {
   readonly after: MarkIdentities;
 }
 
-/** The value of `held.<sid>`: the empty marker, zero bytes. */
+/** The value of `held.<sid>`: the empty marker, zero bytes. A session is held while a message
+ *  stands on its `held.<sid>` subject, whatever that message's body or `KV-Operation` header: a
+ *  key-value delete marker there counts as held until the settle or the minute sweep deletes it
+ *  by sequence. */
 export type Held = Empty;
 
 /** The value of `marks-identity` and each `ends-identity`. */

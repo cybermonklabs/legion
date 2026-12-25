@@ -286,7 +286,9 @@ type MarkHeld struct {
 	After        MarkIdentities
 }
 
-// Held is the value of held.<sid>: the empty marker, zero bytes.
+// Held is the value of held.<sid>: the empty marker, zero bytes. A session is held while a message
+// stands on its held.<sid> subject, whatever that message's body or KV-Operation header: a key-value
+// delete marker there counts as held until the settle or the minute sweep deletes it by sequence.
 type Held struct{}
 
 // IdentityRecord is the value of marks-identity and each ends-identity.
