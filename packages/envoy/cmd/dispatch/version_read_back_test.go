@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 type versionRead struct {
@@ -31,6 +33,10 @@ func (r versionRead) String() string {
 
 func (r versionRead) key() string {
 	return r.target + " trees=" + strconv.FormatBool(r.trees)
+}
+
+func (r versionRead) pastVersionTree() bool {
+	return r.trees && strings.HasSuffix(r.route, "/versions/{number}")
 }
 
 type versionAnswer struct {
@@ -72,7 +78,7 @@ const (
 
 var jsonPointerToken = strings.NewReplacer("~", "~0", "/", "~1")
 
-func answerDifference(route string, base, other versionAnswer, builds readingBuilds) (string, []string) {
+func answerDifference(read versionRead, base, other versionAnswer, builds readingBuilds) (string, []string) {
 	if base.status != other.status {
 		return fmt.Sprintf("it answered %d %s, where the manifest holds %d %s",
 			other.status, abbreviatedBody(other.body), base.status, abbreviatedBody(base.body)), nil
@@ -92,6 +98,9 @@ func answerDifference(route string, base, other versionAnswer, builds readingBui
 		}
 		baseHeader.Del(unread.name)
 		otherHeader.Del(unread.name)
+	}
+	if builds == acrossBuilds && grewPastCompression(base, other) {
+		otherHeader.Del("Content-Encoding")
 	}
 	etag := http.CanonicalHeaderKey("ETag")
 	baseTag, baseTagged := baseHeader[etag]
@@ -132,9 +141,14 @@ func answerDifference(route string, base, other versionAnswer, builds readingBui
 			otherErr, baseErr, abbreviatedBody(other.body), abbreviatedBody(base.body)), nil
 	}
 	for _, member := range unreadMembers {
-		if member.route == route {
+		if member.route == read.route {
 			dropVersionMember(baseDoc, member.path)
 			dropVersionMember(otherDoc, member.path)
+		}
+	}
+	if builds == acrossBuilds && read.pastVersionTree() {
+		if difference := removeAddedBlockIDs(baseDoc, otherDoc); difference != "" {
+			return difference, nil
 		}
 	}
 	var additions []string
@@ -146,6 +160,83 @@ func answerDifference(route string, base, other versionAnswer, builds readingBui
 	}
 	difference, members := versionJSONDifference(baseDoc, otherDoc, builds)
 	return difference, append(additions, members...)
+}
+
+const answerCompressedFrom = 1024
+
+func grewPastCompression(base, other versionAnswer) bool {
+	return base.header.Get("Content-Encoding") == "" && other.header.Get("Content-Encoding") == "gzip" &&
+		strings.HasPrefix(other.header.Get("Content-Type"), "application/json") &&
+		len(base.body) < answerCompressedFrom && len(other.body) >= answerCompressedFrom
+}
+
+var inlineNodeTypes = []string{"text", "hardbreak", "image", "html", "footnote_reference"}
+
+func removeAddedBlockIDs(base, other any) string {
+	baseAnswer, _ := base.(map[string]any)
+	otherAnswer, _ := other.(map[string]any)
+	baseTree, given := baseAnswer["markdown_tree"].(map[string]any)
+	tree, held := otherAnswer["markdown_tree"].(map[string]any)
+	if !given || !held {
+		return ""
+	}
+	ids := map[string]int{}
+	countBlockIDs(tree, ids)
+	if difference := removeNodeBlockIDs("/markdown_tree", baseTree, tree, ids); difference != "" {
+		return difference
+	}
+	difference, _ := versionJSONDifference(map[string]any{"markdown_tree": baseTree}, map[string]any{"markdown_tree": tree}, oneBuild)
+	return difference
+}
+
+func countBlockIDs(node any, ids map[string]int) {
+	object, _ := node.(map[string]any)
+	attrs, _ := object["attrs"].(map[string]any)
+	if id, isText := attrs["blockId"].(string); isText {
+		ids[id]++
+	}
+	children, _ := object["content"].([]any)
+	for _, child := range children {
+		countBlockIDs(child, ids)
+	}
+}
+
+func removeNodeBlockIDs(path string, base any, node map[string]any, ids map[string]int) string {
+	baseNode, isNode := base.(map[string]any)
+	if !isNode {
+		return ""
+	}
+	attrs, _ := node["attrs"].(map[string]any)
+	baseAttrs, baseHasAttrs := baseNode["attrs"].(map[string]any)
+	id, carried := attrs["blockId"]
+	if _, given := baseAttrs["blockId"]; carried && !given {
+		kind, _ := node["type"].(string)
+		text, _ := id.(string)
+		switch {
+		case kind == "doc" || pmdoc.IsTypedBlock(kind) || slices.Contains(inlineNodeTypes, kind):
+			return fmt.Sprintf("%s/attrs/blockId is %s on a %q node, which the manifest's answer gives no id", path, abbreviatedValue(id), kind)
+		case text == "":
+			return fmt.Sprintf("%s/attrs/blockId is %s, where the manifest's answer gives no id and an added id is a non-empty string", path, abbreviatedValue(id))
+		case ids[text] > 1:
+			return fmt.Sprintf("%s/attrs/blockId %q is the id of %d blocks of the version", path, text, ids[text])
+		}
+		delete(attrs, "blockId")
+		if len(attrs) == 0 && !baseHasAttrs {
+			delete(node, "attrs")
+		}
+	}
+	children, _ := node["content"].([]any)
+	baseChildren, _ := baseNode["content"].([]any)
+	for index := range min(len(children), len(baseChildren)) {
+		child, isChild := children[index].(map[string]any)
+		if !isChild {
+			continue
+		}
+		if difference := removeNodeBlockIDs(path+"/content/"+strconv.Itoa(index), baseChildren[index], child, ids); difference != "" {
+			return difference
+		}
+	}
+	return ""
 }
 
 const queryKeyUnknownCode = "QUERY_KEY_UNKNOWN"
@@ -317,7 +408,7 @@ func (m versionManifest) difference(read versionRead, reading versionManifest, b
 	case !answered:
 		difference = "the reading holds no answer to it"
 	default:
-		difference, additions = answerDifference(read.route, base, other, builds)
+		difference, additions = answerDifference(read, base, other, builds)
 	}
 	named := read.subject + ", " + read.String()
 	for index, pointer := range additions {
@@ -419,6 +510,149 @@ func TestPreviousResultsComparisonAllowsOnlyTheNewRepoAbsentMarker(t *testing.T)
 			}
 			if got := current.answers[read.key()].header.Get(header); got != row.current {
 				t.Errorf("comparison mutated the observed header: got %q, want %q", got, row.current)
+			}
+		})
+	}
+}
+
+func TestPastVersionTreesDifferAcrossBuildsOnlyByTheOrdinaryBlocksIDsAndTheCompressionTheyCause(t *testing.T) {
+	t.Parallel()
+	version := versionRead{subject: "chain.md version 2", route: "GET /api/v1/artifacts/{id}/versions/{number}", target: "/api/v1/artifacts/a1/versions/2", trees: true}
+	latest := versionRead{subject: "chain.md", route: "GET /api/v1/artifacts/{id}/text", target: "/api/v1/artifacts/a1/text", trees: true}
+	words := func(text string) map[string]any { return map[string]any{"type": "text", "text": text} }
+	block := func(kind, name string, ids map[string]string, attrs map[string]any, content ...any) map[string]any {
+		node := map[string]any{"type": kind}
+		attrs = maps.Clone(attrs)
+		if id, given := ids[name]; given {
+			if attrs == nil {
+				attrs = map[string]any{}
+			}
+			attrs["blockId"] = id
+		}
+		if attrs != nil {
+			node["attrs"] = attrs
+		}
+		if len(content) > 0 {
+			node["content"] = content
+		}
+		return node
+	}
+	answer := func(ids map[string]string, padding int) map[string]any {
+		return map[string]any{
+			"number":   2,
+			"markdown": strings.Repeat("x", padding),
+			"markdown_tree": block("doc", "", nil, nil,
+				block("heading", "heading", ids, map[string]any{"level": 1}, words("Chain")),
+				block("paragraph", "paragraph", ids, nil, words("The lighthouse.")),
+				block("check", "check", ids, map[string]any{"title": "Same"},
+					block("paragraph", "check paragraph", ids, nil, words("Run it."))),
+				block("bullet_list", "list", ids, nil,
+					block("list_item", "item", ids, nil,
+						block("paragraph", "item paragraph", ids, nil, words("One"))))),
+		}
+	}
+	previousIDs := map[string]string{"check": "c-same"}
+	currentIDs := maps.Clone(previousIDs)
+	for index, name := range []string{"heading", "paragraph", "check paragraph", "list", "item", "item paragraph"} {
+		currentIDs[name] = fmt.Sprintf("%08d-0000-4000-8000-000000000000", index+1)
+	}
+	node := func(object map[string]any, path ...int) map[string]any {
+		for _, index := range path {
+			object = object["content"].([]any)[index].(map[string]any)
+		}
+		return object
+	}
+	tree := func(answer map[string]any, path ...int) map[string]any {
+		return node(answer["markdown_tree"].(map[string]any), path...)
+	}
+	encoded := func(object map[string]any) []byte {
+		body, err := json.Marshal(object)
+		if err != nil {
+			t.Fatalf("encode %v: %v", object, err)
+		}
+		return body
+	}
+	unpadded := len(encoded(answer(previousIDs, 0)))
+	for _, row := range []struct {
+		name              string
+		read              versionRead
+		builds            readingBuilds
+		previousSize      int
+		previous, current func(object map[string]any)
+		currentEncoding   string
+		want              string
+		additions         bool
+	}{
+		{name: "the ids of the ordinary blocks", read: version, builds: acrossBuilds},
+		{name: "gzip on an answer the ids grew past 1024 bytes", read: version, builds: acrossBuilds, previousSize: 1000, currentEncoding: "gzip"},
+		{name: "a text changed beside the ids", read: version, builds: acrossBuilds,
+			current: func(object map[string]any) { tree(object, 1, 0)["text"] = "The lighthouse!" },
+			want:    "/markdown_tree/content/1/content/0/text is"},
+		{name: "a typed block's id changed", read: version, builds: acrossBuilds,
+			current: func(object map[string]any) { tree(object, 2)["attrs"].(map[string]any)["blockId"] = "c-moved" },
+			want:    "/markdown_tree/content/2/attrs/blockId is"},
+		{name: "an id on a typed block the previous release gives none", read: version, builds: acrossBuilds,
+			previous: func(object map[string]any) { delete(tree(object, 2)["attrs"].(map[string]any), "blockId") },
+			want:     `/markdown_tree/content/2/attrs/blockId is "\"c-same\"" on a "check" node`},
+		{name: "an id on a text node", read: version, builds: acrossBuilds,
+			current: func(object map[string]any) {
+				tree(object, 1, 0)["attrs"] = map[string]any{"blockId": "00000009-0000-4000-8000-000000000000"}
+			},
+			want: `/markdown_tree/content/1/content/0/attrs/blockId is "\"00000009-0000-4000-8000-000000000000\"" on a "text" node`},
+		{name: "an empty id", read: version, builds: acrossBuilds,
+			current: func(object map[string]any) { tree(object, 1)["attrs"].(map[string]any)["blockId"] = "" },
+			want:    "/markdown_tree/content/1/attrs/blockId is"},
+		{name: "one id on two blocks", read: version, builds: acrossBuilds,
+			current: func(object map[string]any) {
+				tree(object, 1)["attrs"].(map[string]any)["blockId"] = currentIDs["heading"]
+			},
+			want: "is the id of 2 blocks of the version"},
+		{name: "a member added beside the id", read: version, builds: acrossBuilds,
+			current: func(object map[string]any) { tree(object, 1)["attrs"].(map[string]any)["align"] = "center" },
+			want:    "/markdown_tree/content/1/attrs is"},
+		{name: "the ids between two readings of one build", read: version, builds: oneBuild,
+			want: "is not in the manifest's answer"},
+		{name: "the ids on a read of no version, an addition as before", read: latest, builds: acrossBuilds, additions: true},
+		{name: "gzip on an answer under 1024 bytes", read: version, builds: acrossBuilds, currentEncoding: "gzip",
+			want: "Content-Encoding"},
+		{name: "gzip where the previous answer was 1024 bytes or more", read: version, builds: acrossBuilds, previousSize: 1100, currentEncoding: "gzip",
+			want: "Content-Encoding"},
+		{name: "gzip between two readings of one build", read: version, builds: oneBuild, previousSize: 1000, currentEncoding: "gzip",
+			want: "Content-Encoding"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			padding := 0
+			if row.previousSize > 0 {
+				padding = row.previousSize - unpadded
+			}
+			previous, current := answer(previousIDs, padding), answer(currentIDs, padding)
+			if row.previous != nil {
+				row.previous(previous)
+			}
+			if row.current != nil {
+				row.current(current)
+			}
+			sent := func(object map[string]any, encoding string) versionAnswer {
+				header := http.Header{"Content-Type": {"application/json"}}
+				if encoding != "" {
+					header.Set("Content-Encoding", encoding)
+				}
+				return versionAnswer{status: http.StatusOK, header: header, body: encoded(object)}
+			}
+			manifest := readEvery([]versionRead{row.read}, func(versionRead) versionAnswer { return sent(previous, "") })
+			reading := readEvery([]versionRead{row.read}, func(versionRead) versionAnswer { return sent(current, row.currentEncoding) })
+			before := bytes.Clone(reading.answers[row.read.key()].body)
+			line, additions := manifest.difference(row.read, reading, row.builds)
+			switch {
+			case row.want == "" && line != "":
+				t.Errorf("the comparison fails with %q; want no line", line)
+			case row.want != "" && !strings.Contains(line, row.want):
+				t.Errorf("the comparison fails with %q; want a line holding %q", line, row.want)
+			case row.want == "" && (len(additions) > 0) != row.additions:
+				t.Errorf("the comparison names the additions %q; want additions %t", additions, row.additions)
+			}
+			if !bytes.Equal(reading.answers[row.read.key()].body, before) {
+				t.Error("the comparison changed the answer it read")
 			}
 		})
 	}
