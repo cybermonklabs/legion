@@ -176,9 +176,6 @@ func judgeOutput(output string, provenance Provenance, dropKinds, dropUsers []st
 	return judgeResult(result, dropKinds, dropUsers, rule)
 }
 
-// JudgeResult is a CensusGate's judgement of a census result, from either source: a result that is
-// not exactly one reading or one listed reason is census_output, a no-reading answers its own reason,
-// and a reading answers what Evaluate answers for dropKinds and dropUsers.
 func JudgeResult(result Result, dropKinds, dropUsers []string) *Reason {
 	return judgeResult(result, dropKinds, dropUsers, natsversion.CurrentHubRule())
 }

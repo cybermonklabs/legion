@@ -35,14 +35,16 @@ func operatorTransportServer(t *testing.T, handler http.Handler, secure bool) *h
 	return server
 }
 
-func operatorTransportProxy(t *testing.T, routes map[string]string) string {
+func operatorTransportProxy(t *testing.T, routes map[string]string) (string, *recorder) {
 	t.Helper()
 	var mu sync.Mutex
 	var connections []net.Conn
 	closed := false
 	transport := &http.Transport{}
 	t.Cleanup(transport.CloseIdleConnections)
+	requests := &recorder{}
 	proxy := operatorTransportServer(t, http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
+		requests.record(r)
 		target := r.Host
 		if _, _, err := net.SplitHostPort(target); err != nil && r.Method != http.MethodConnect {
 			target = net.JoinHostPort(target, "80")
@@ -102,7 +104,7 @@ func operatorTransportProxy(t *testing.T, routes map[string]string) string {
 			_ = connection.Close()
 		}
 	})
-	return proxy.URL
+	return proxy.URL, requests
 }
 
 func operatorTransportKubeconfig(t *testing.T, server, proxy string, ca []byte, insecure bool, auth map[string]any) string {
@@ -135,15 +137,27 @@ func TestOperatorTokenRequestValidatesTransportBeforeAnyMint(t *testing.T) {
 	for _, row := range []struct {
 		name, host, scheme string
 		insecure, ca       bool
-		want               string
+		proxy, want        string
 	}{
-		{"loopback HTTP", "127.0.0.1", "http", false, false, ""},
-		{"off-loopback HTTP", "cluster.example", "http", false, false, "https"},
-		{"trusted HTTPS", "cluster.example", "https", false, true, ""},
-		{"implicit trusted HTTPS", "cluster.example", "", false, true, ""},
-		{"implicit off-loopback HTTP", "cluster.example", "", false, false, "https"},
-		{"loopback insecure TLS", "127.0.0.1", "https", true, false, ""},
-		{"off-loopback insecure TLS", "cluster.example", "https", true, false, "insecure-skip-tls-verify"},
+		{"loopback HTTP", "127.0.0.1", "http", false, false, "", ""},
+		{"implicit loopback HTTP", "127.0.0.1", "", false, false, "", ""},
+		{"off-loopback HTTP", "cluster.example", "http", false, false, "fixture", "https"},
+		{"trusted HTTPS", "cluster.example", "https", false, true, "fixture", ""},
+		{"implicit trusted HTTPS", "cluster.example", "", false, true, "fixture", ""},
+		{"implicit off-loopback HTTP", "cluster.example", "", false, false, "fixture", "https"},
+		{"loopback insecure TLS", "127.0.0.1", "https", true, false, "", ""},
+		{"implicit loopback insecure TLS", "127.0.0.1", "", true, false, "", ""},
+		{"off-loopback insecure TLS", "cluster.example", "https", true, false, "fixture", "insecure-skip-tls-verify"},
+		{"loopback HTTP via loopback proxy", "127.0.0.1", "http", false, false, "fixture", "proxy-url"},
+		{"implicit loopback HTTP via loopback proxy", "127.0.0.1", "", false, false, "fixture", "proxy-url"},
+		{"loopback insecure TLS via loopback proxy", "127.0.0.1", "https", true, false, "fixture", "proxy-url"},
+		{"implicit loopback insecure TLS via loopback proxy", "127.0.0.1", "", true, false, "fixture", "proxy-url"},
+		{"loopback HTTP via off-loopback HTTP proxy", "127.0.0.1", "http", false, false, "http://proxy.example:3128", "proxy-url"},
+		{"loopback HTTP via off-loopback HTTPS proxy", "127.0.0.1", "http", false, false, "https://proxy.example:3128", "proxy-url"},
+		{"loopback HTTP via off-loopback SOCKS5 proxy", "127.0.0.1", "http", false, false, "socks5://proxy.example:1080", "proxy-url"},
+		{"loopback insecure TLS via off-loopback HTTP proxy", "127.0.0.1", "https", true, false, "http://proxy.example:3128", "proxy-url"},
+		{"loopback insecure TLS via off-loopback HTTPS proxy", "127.0.0.1", "https", true, false, "https://proxy.example:3128", "proxy-url"},
+		{"loopback insecure TLS via off-loopback SOCKS5 proxy", "127.0.0.1", "https", true, false, "socks5://proxy.example:1080", "proxy-url"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -151,13 +165,20 @@ func TestOperatorTokenRequestValidatesTransportBeforeAnyMint(t *testing.T) {
 			w := operatorWorld(t, public)
 			answerHold(t, w, signedRelease(t, private, 1))
 			clusterRequests := &recorder{}
-			secure := row.scheme == "https" || row.scheme == "" && row.ca
+			secure := row.scheme == "https" || row.scheme == "" && (row.ca || row.insecure)
 			cluster := operatorTransportServer(t, clusterRequests.before(w.fixture), secure)
 			address := cluster.Listener.Addr().String()
 			_, port, err := net.SplitHostPort(address)
 			require.NoError(t, err)
 			host := net.JoinHostPort(row.host, port)
-			proxy := operatorTransportProxy(t, map[string]string{host: address})
+			if row.host == "127.0.0.1" {
+				host = address
+			}
+			proxyURL, proxyRequests := operatorTransportProxy(t, map[string]string{host: address})
+			proxy := row.proxy
+			if proxy == "fixture" {
+				proxy = proxyURL
+			}
 			var ca []byte
 			if row.ca {
 				ca = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cluster.Certificate().Raw})
@@ -167,10 +188,30 @@ func TestOperatorTokenRequestValidatesTransportBeforeAnyMint(t *testing.T) {
 				server = row.scheme + "://" + host
 			}
 			w.req.Kubeconfig = operatorTransportKubeconfig(t, server, proxy, ca, row.insecure, map[string]any{"token": "unusable-apply-token"})
+			if row.proxy != "" && row.proxy != "fixture" {
+				_, err := operatorClusterConfig(w.req.Kubeconfig)
+				require.Error(t, err)
+				require.Contains(t, err.Error(), "proxy-url")
+			}
+			if row.want == "" && proxy == "" {
+				config, err := operatorClusterConfig(w.req.Kubeconfig)
+				require.NoError(t, err)
+				require.NotNil(t, config.Proxy, "loopback exceptions must bypass ambient proxies")
+				request, err := http.NewRequest(http.MethodPost, config.Host+operatorTokenPath, nil)
+				require.NoError(t, err)
+				selected, err := config.Proxy(request)
+				require.NoError(t, err)
+				require.Nil(t, selected, "loopback exceptions must use direct transport")
+			}
 			result := w.run(t)
 			if row.want == "" {
 				requireOperatorTransportReading(t, w, result)
 				require.Len(t, clusterRequests.requests(), 2)
+				if proxy == "" {
+					require.Empty(t, proxyRequests.requests())
+				} else {
+					require.Len(t, proxyRequests.requests(), 2, "verified HTTPS must use the explicit proxy")
+				}
 				return
 			}
 			require.Zero(t, w.fixture.Effects().Mints, "an untrusted operator server must be refused before IAM minting")
@@ -180,6 +221,7 @@ func TestOperatorTokenRequestValidatesTransportBeforeAnyMint(t *testing.T) {
 			require.Contains(t, result.NoReading.Message, row.want)
 			require.Empty(t, w.fixture.TokenRequests())
 			require.Empty(t, clusterRequests.requests())
+			require.Empty(t, proxyRequests.requests(), "an unsafe operator transport must be refused before any proxy request")
 			for _, request := range w.fixture.Trace() {
 				require.NotEqual(t, "/sts/token", request.Path, "an untrusted operator server must be refused before STS exchange")
 			}
@@ -219,9 +261,10 @@ func TestOperatorTokenRequestUsesOnlyExplicitClusterAndMintedToken(t *testing.T)
 				w.fixture.ServeHTTP(out, r)
 			}), true)
 			ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cluster.Certificate().Raw})
-			proxy := operatorTransportProxy(t, map[string]string{"cluster.example:443": cluster.Listener.Addr().String()})
+			proxy, proxyRequests := operatorTransportProxy(t, map[string]string{"cluster.example:443": cluster.Listener.Addr().String()})
 			w.req.Kubeconfig = operatorTransportKubeconfig(t, "https://cluster.example", proxy, ca, false, auth.value(t.TempDir()))
 			requireOperatorTransportReading(t, w, w.run(t))
+			require.Len(t, proxyRequests.requests(), 2)
 			mu.Lock()
 			defer mu.Unlock()
 			require.Empty(t, impersonation)
@@ -264,7 +307,7 @@ func TestOperatorTokenRequestFollowsNoRedirect(t *testing.T) {
 			}), true)
 			ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cluster.Certificate().Raw})
 			ca = append(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: httpsTarget.Certificate().Raw})...)
-			proxy := operatorTransportProxy(t, map[string]string{
+			proxy, proxyRequests := operatorTransportProxy(t, map[string]string{
 				"cluster.example:443": cluster.Listener.Addr().String(),
 				"target.example:80":   httpTarget.Listener.Addr().String(),
 				"target.example:443":  httpsTarget.Listener.Addr().String(),
@@ -275,6 +318,7 @@ func TestOperatorTokenRequestFollowsNoRedirect(t *testing.T) {
 			if row.location == "" {
 				requireOperatorTransportReading(t, w, result)
 				require.Len(t, clusterRequests.requests(), 2)
+				require.Len(t, proxyRequests.requests(), 2)
 				return
 			}
 			noReading(t, result, ReasonTokenMint)
@@ -283,6 +327,7 @@ func TestOperatorTokenRequestFollowsNoRedirect(t *testing.T) {
 			require.Zero(t, w.fixture.Effects().HoldReads)
 			require.Empty(t, w.fixture.TokenRequests())
 			require.Len(t, clusterRequests.requests(), 1)
+			require.Len(t, proxyRequests.requests(), 1)
 		})
 	}
 }

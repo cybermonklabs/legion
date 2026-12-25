@@ -6,7 +6,8 @@ body: |-
   unchanged signed fields, and supports opt-in verified-snapshot reads (`X-Envoy-Hold-Snapshot: 1`)
   for every admitted role; census reads require the broker's acknowledgment and fail closed as
   `hold_unreadable` against an older broker. The operator's Kubernetes TokenRequest refuses
-  off-loopback HTTP and off-loopback insecure TLS before minting, and follows no redirect.
+  off-loopback HTTP and off-loopback insecure TLS before minting, permits no proxy for either
+  loopback exception, and follows no redirect.
   Census checks require an exact patched-build member mark.
   Hub renders keep the closed-connection ring at 10000 and make the callout's two-second timeout
   explicit without changing the clustered hub's callout pod-roll digest. On an `aws:NatsService`

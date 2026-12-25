@@ -11,6 +11,7 @@ import (
 	"math"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -39,6 +40,29 @@ func requireOracleConfinement(tb testing.TB) {
 
 func TestConfOracleConfinement(t *testing.T) {
 	requireOracleConfinement(t)
+}
+
+func TestConfOracleDoesNotInheritUnrelatedDescriptors(t *testing.T) {
+	if os.Getenv("CONFORACLE_FD_CHILD") == "1" {
+		var before, after syscall.Stat_t
+		require.NoError(t, syscall.Fstat(9, &before))
+		require.NoError(t, checkOracleConfinement())
+		require.NoError(t, syscall.Fstat(9, &after), "launcher must not close the driver's inherited descriptor")
+		require.Equal(t, before.Dev, after.Dev)
+		require.Equal(t, before.Ino, after.Ino)
+		return
+	}
+	file, err := os.CreateTemp(t.TempDir(), "inherited-descriptor-")
+	require.NoError(t, err)
+	defer file.Close()
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	child := exec.CommandContext(testwait.Context(t), executable, "-test.run=^TestConfOracleDoesNotInheritUnrelatedDescriptors$", "-test.v")
+	child.Env = append(os.Environ(), "CONFORACLE_FD_CHILD=1")
+	child.ExtraFiles = make([]*os.File, 7)
+	child.ExtraFiles[6] = file
+	output, err := child.CombinedOutput()
+	require.NoError(t, err, "inherited-descriptor confinement child: %s", output)
 }
 
 func checkOracleConfinement() error {

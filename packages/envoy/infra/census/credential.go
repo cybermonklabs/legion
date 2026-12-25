@@ -180,6 +180,12 @@ func operatorClusterConfig(kubeconfig string) (*rest.Config, error) {
 	if config.Insecure && !cipherclient.TrustedBrokerURL("http://"+server.Host) {
 		return nil, errors.New("operator TokenRequest server refuses insecure-skip-tls-verify off loopback")
 	}
+	if server.Scheme == "http" || config.Insecure {
+		if cluster.ProxyURL != "" {
+			return nil, errors.New("operator TokenRequest server refuses proxy-url with http or insecure-skip-tls-verify")
+		}
+		config.Proxy = func(*http.Request) (*url.URL, error) { return nil, nil }
+	}
 	config.Host = server.String()
 	if cluster.ProxyURL != "" {
 		proxy, err := url.Parse(cluster.ProxyURL)

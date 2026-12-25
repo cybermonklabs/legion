@@ -207,6 +207,9 @@ func launchConfOracle(request oracleRequest, frame []byte, deadline time.Duratio
 		}
 		return err
 	}
+	if err := markOracleDescriptorsCloseOnExec(); err != nil {
+		return nil, 0, err
+	}
 	err = command.Run()
 	pid := 0
 	if command.Process != nil {
@@ -226,6 +229,34 @@ func launchConfOracle(request oracleRequest, frame []byte, deadline time.Duratio
 		return stdout.Bytes(), pid, fmt.Errorf("confined helper/setup wrote stderr: %s", stderr.Bytes())
 	}
 	return stdout.Bytes(), pid, nil
+}
+
+func markOracleDescriptorsCloseOnExec() error {
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		return fmt.Errorf("cannot list launcher descriptors: %w", err)
+	}
+	for _, entry := range entries {
+		fd, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			return fmt.Errorf("invalid launcher descriptor %q: %w", entry.Name(), err)
+		}
+		if fd <= 2 {
+			continue
+		}
+		flags, _, errno := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_GETFD, 0)
+		if errno == syscall.EBADF {
+			continue
+		}
+		if errno != 0 {
+			return fmt.Errorf("cannot read launcher descriptor %d flags: %w", fd, errno)
+		}
+		_, _, errno = syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_SETFD, flags|syscall.FD_CLOEXEC)
+		if errno != 0 && errno != syscall.EBADF {
+			return fmt.Errorf("cannot mark launcher descriptor %d close-on-exec: %w", fd, errno)
+		}
+	}
+	return nil
 }
 
 type oracleBoundedOutput struct {

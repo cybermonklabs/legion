@@ -101,6 +101,8 @@ The broker must support verified snapshots before census reads can succeed: duri
 The broker reader must be listed in `BROKER_NATS_HOLD_READERS`, and its token must use `BROKER_GOOGLE_OIDC_AUDIENCE`.
 The broker URL must be `https`, or `http` on a loopback host, and the command follows no redirect, since it sends the minted token there.
 An operator census applies the same transport rule to its explicit kubeconfig cluster for `TokenRequest`, refuses `insecure-skip-tls-verify` off loopback before any mint, and follows no redirect.
+The loopback HTTP and insecure-TLS exceptions require a direct connection: an explicit `proxy-url` is refused before minting.
+Certificate-verified HTTPS cluster endpoints retain proxy support.
 The credentials file's `credential_source` must be a `file` or a `url` source: a source that reads an ambient cloud credential or runs a program is refused before any exchange.
 No ambient kubeconfig, cloud identity, bearer token or hold ID is selected.
 
