@@ -426,6 +426,34 @@ func TestPutRankOrderTakesOnlyANewerRevision(t *testing.T) {
 	})
 }
 
+func TestRankOrderRevisionIsTheNewestOrderTheMirrorTookForTheProject(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	records := NewStore()
+	inTx(t, st, func(tx pgx.Tx) {
+		revision := func(project string, want int64, after string) {
+			t.Helper()
+			got, err := records.RankOrderRevision(t.Context(), tx, project)
+			must(t, err)
+			if got != want {
+				t.Fatalf("after %s the committed order revision of %s = %d, want %d", after, project, got, want)
+			}
+		}
+		must(t, records.PutDispatchIssue(t.Context(), tx, DispatchReading{Key: "LEGION-1", Project: "LEGION", Seq: 1,
+			Status: Carry("todo"), Unmet: Carry([]string{})}))
+		revision("LEGION", 0, "a report and no order")
+		must(t, records.PutRankOrder(t.Context(), tx, "OTHER", 9, []string{"OTHER-1"}))
+		revision("LEGION", 0, "another project's order at revision 9")
+		must(t, records.PutRankOrder(t.Context(), tx, "LEGION", 5, []string{"LEGION-1"}))
+		revision("LEGION", 5, "the order at revision 5")
+		must(t, records.PutRankOrder(t.Context(), tx, "LEGION", 4, []string{"LEGION-1"}))
+		revision("LEGION", 5, "an older order at revision 4")
+		must(t, records.PutRankOrder(t.Context(), tx, "LEGION", 6, []string{}))
+		revision("LEGION", 6, "an empty order at revision 6, which unplaces LEGION-1")
+		revision("OTHER", 9, "LEGION's orders")
+	})
+}
+
 func TestTheMirrorsClaimHasAFenceOfItsOwn(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
