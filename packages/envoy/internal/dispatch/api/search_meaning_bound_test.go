@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -635,19 +636,24 @@ type backendStatement struct {
 	sql string
 }
 
+type boundedSearchTraceKey struct{}
+
 type backendStatements struct {
 	mu   sync.Mutex
 	seen []backendStatement
 }
 
-func (b *backendStatements) record(conn *pgx.Conn, sql string) {
+func (b *backendStatements) record(ctx context.Context, conn *pgx.Conn, sql string) {
+	if request, ok := ctx.Value(boundedSearchTraceKey{}).(*backendStatements); ok {
+		b = request
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.seen = append(b.seen, backendStatement{pid: conn.PgConn().PID(), sql: sql})
 }
 
 func (b *backendStatements) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	b.record(conn, data.SQL)
+	b.record(ctx, conn, data.SQL)
 	return ctx
 }
 
@@ -657,8 +663,8 @@ func (b *backendStatements) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ 
 	return ctx
 }
 
-func (b *backendStatements) TraceBatchQuery(_ context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
-	b.record(conn, data.SQL)
+func (b *backendStatements) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	b.record(ctx, conn, data.SQL)
 }
 
 func (b *backendStatements) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
@@ -814,17 +820,21 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			sets, len(counts), slices.Collect(maps.Values(counts)), sets-1)
 	}
 
-	over := func(path string, query url.Values) func(*testing.T) displaymodel.SearchResponse {
-		return func(t *testing.T) displaymodel.SearchResponse {
+	over := func(path string, query url.Values) func(*testing.T, *backendStatements) displaymodel.SearchResponse {
+		return func(t *testing.T, trace *backendStatements) displaymodel.SearchResponse {
 			t.Helper()
-			return searchResponseOn(t, handler, path, query.Encode())
+			perRequest := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				handler.ServeHTTP(w, req.WithContext(context.WithValue(req.Context(), boundedSearchTraceKey{}, trace)))
+			})
+			return searchResponseOn(t, perRequest, path, query.Encode())
 		}
 	}
-	direct := func(parameters searchParameters) func(*testing.T) displaymodel.SearchResponse {
-		return func(t *testing.T) displaymodel.SearchResponse {
+	direct := func(parameters searchParameters) func(*testing.T, *backendStatements) displaymodel.SearchResponse {
+		return func(t *testing.T, trace *backendStatements) displaymodel.SearchResponse {
 			t.Helper()
 			served := directServer(deps)
-			response, err := served.runSearch(withHeldViewer(context.Background(), parameters.viewer), directSearchOrigin(), parameters)
+			ctx := context.WithValue(t.Context(), boundedSearchTraceKey{}, trace)
+			response, err := served.runSearch(withHeldViewer(ctx, parameters.viewer), directSearchOrigin(), parameters)
 			served.detached.Wait()
 			if err != nil {
 				t.Fatalf("run the search %+v: %v", parameters, err)
@@ -834,7 +844,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	}
 	type searchShape struct {
 		name      string
-		search    func(*testing.T) displaymodel.SearchResponse
+		search    func(*testing.T, *backendStatements) displaymodel.SearchResponse
 		statement string
 		read      string
 		degraded  bool
@@ -891,11 +901,11 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		)
 	}
 
-	covered := map[string]bool{}
-	for _, shape := range shapes {
+	var covered sync.Map
+	runShape := func(t *testing.T, shape searchShape) {
 		t.Run(shape.name, func(t *testing.T) {
-			mark := len(statements.statements())
-			response := shape.search(t)
+			trace := &backendStatements{}
+			response := shape.search(t, trace)
 			if (response.Degraded != "") != shape.degraded {
 				t.Fatalf("the search answered degraded=%q, want degraded %v: the fixture no longer reaches this shape",
 					response.Degraded, shape.degraded)
@@ -905,10 +915,10 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			}) {
 				t.Fatalf("the any-word search did not find issue %s: %+v", issue.Key, response.Results)
 			}
-			seen := statements.statements()
+			seen := trace.statements()
 			ran := map[string]int{}
 			readAt, countAt := -1, -1
-			for at := mark; at < len(seen); at++ {
+			for at := range seen {
 				name, ok := texts[seen[at].sql]
 				if !ok {
 					if name, ok = reads[seen[at].sql]; ok {
@@ -923,7 +933,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 				if why := unboundedBecause(seen, at, false, searchBoundSetting, searchClientConnectionCheck); why != "" {
 					t.Errorf("%s, run %d of this search: %s", name, ran[name], why)
 				} else {
-					covered[name] = true
+					covered.Store(name, true)
 				}
 				var why string
 				switch {
@@ -941,19 +951,40 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			}
 		})
 	}
+	const workers = 2
+	var running sync.WaitGroup
+	for first := range workers {
+		running.Go(func() {
+			for index := first; index < len(shapes); index += workers {
+				runShape(t, shapes[index])
+			}
+		})
+	}
+	running.Wait()
+	// A query with a lost request context must not satisfy another case's trace.
+	for _, trace := range statements.statements() {
+		if name := cmp.Or(texts[trace.sql], reads[trace.sql], counts[trace.sql]); name != "" {
+			t.Errorf("%s ran outside its request's statement trace", name)
+		}
+	}
 	for set := range searchKinds(sets) {
 		for _, field := range set.statements().fields() {
-			if name := texts[field.text]; !covered[name] {
+			if name := texts[field.text]; !coveredSearchStatement(&covered, name) {
 				t.Errorf("%s (%s) ran inside its bounded transaction in none of this test's searches, so nothing here holds it to its bound",
 					searchSetStatementName(set, field.name), name)
 			}
 		}
 	}
 	for _, name := range slices.Concat(slices.Collect(maps.Values(reads)), slices.Collect(maps.Values(counts))) {
-		if !covered[name] {
+		if !coveredSearchStatement(&covered, name) {
 			t.Errorf("%s ran inside its bounded transaction in none of this test's searches, so nothing here holds it to its bound", name)
 		}
 	}
+}
+
+func coveredSearchStatement(covered *sync.Map, name string) bool {
+	_, ran := covered.Load(name)
+	return ran
 }
 
 func boundLeftBetween(seen []backendStatement, fromAt, at int, from string) string {
