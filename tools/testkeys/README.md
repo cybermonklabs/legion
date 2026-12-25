@@ -57,7 +57,7 @@ A test's record holds:
 - the environment of the test process, by the hash of each value, less the variables in `record.RunVars`, which Bazel or the runner sets anew for each run, each listed with its reason; a path in a value is hashed by its name in the record, and a path in a scratch directory by that directory's variable, so a value such as `PATH` or `HOME` that names a fresh directory of each run hashes the same in every run;
 - the paths it created, changed or removed outside the run's scratch directories.
 
-What the run did before its first test (the loader's libraries, package initialization, `TestMain`'s setup) joins every test's record.
+What the run did before its first test (the loader's libraries, package initialization, `TestMain`'s setup) and what the processes that start the test do (a harness that copies the tree before the test, for example) join every test's record.
 A record leaves out `/proc`, `/sys`, `/dev`, the directories the test action has to itself, the paths the run wrote before it read them, and the binary under test, whose code the key covers.
 A record is incomplete, and its test never reusable, when the test looked at a path another test wrote outside the run's scratch and temporary directories, connected to a server that no process of the run started, looked at a path the run changed afterwards, did not finish, or the trace could not be read.
 Go tests with services are not recorded yet: their servers start outside the test binary, and a record would need each server's image.

@@ -18,14 +18,15 @@
 // traces no write. Its test process is the first process to stat a start marker, and a subtest
 // takes its top-level test's record. Any other binary runs with -test.v=test2json, and its test
 // process is the first process to print a framed test start. The processes that started the
-// test process, such as rules_go's converter, run it, and a process it starts that marks or
-// prints starts of its own runs its own tests. What the test process does, it does for the
-// tests that run then and run no subtest of their own; tests that run in parallel share it. A
-// process the test process starts belongs to the tests that ran when it started, and one started
-// before any test, such as a server TestMain starts, belongs to the run as a whole, whose record
-// joins every test's. A test's record holds its own, its subtests', its ancestors' own and the
-// run's. Without framing a subtest's end prints only with its parent's, so a subtest then takes
-// its whole top-level test's record.
+// test process, such as rules_go's converter or a harness that copies the tree first, run it,
+// and what they and the other processes they start do belongs to the run as a whole; a process
+// the test process starts that marks or prints starts of its own runs its own tests. What the
+// test process does, it does for the tests that run then and run no subtest of their own; tests
+// that run in parallel share it. A process the test process starts belongs to the tests that ran
+// when it started, and one started before any test, such as a server TestMain starts, belongs to
+// the run as a whole, whose record joins every test's. A test's record holds its own, its
+// subtests', its ancestors' own and the run's. Without framing a subtest's end prints only with
+// its parent's, so a subtest then takes its whole top-level test's record.
 //
 // A record leaves out the kernel's views (/proc, /sys, /dev), the directories a Bazel test action
 // has to itself (scratch), the paths the run wrote before it read them, and the binary under

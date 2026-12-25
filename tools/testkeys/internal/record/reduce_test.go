@@ -304,6 +304,22 @@ func TestAnEnvironmentStraceCutMakesTheRecordIncomplete(t *testing.T) {
 	}
 }
 
+func TestWhatTheHarnessReadsJoinsEveryRecord(t *testing.T) {
+	layout := layoutOf(t, map[string]string{"lib/copied.txt": "v1"})
+	red := reduceText(t, layout, `50 execve("/bin/sh", ["sh"], ["HOME=/h"]) = 0
+50 clone(child_stack=NULL, flags=SIGCHLD) = 60
+60 openat(AT_FDCWD<@ROOT@/lib>, "copied.txt", O_RDONLY|O_CLOEXEC) = 3<@ROOT@/lib/copied.txt>
+50 clone(child_stack=NULL, flags=SIGCHLD) = 100
+100 execve("@ROOT@/lib.test", ["@ROOT@/lib.test"], ["HOME=/h", "TESTKEYS_MARKS=1"]) = 0
+100 newfstatat(AT_FDCWD<@ROOT@/lib>, "/.testkeys-mark/run/TestA", 0x1, 0) = -1 ENOENT (No such file or directory)
+100 newfstatat(AT_FDCWD<@ROOT@/lib>, "/.testkeys-mark/end/TestA", 0x1, 0) = -1 ENOENT (No such file or directory)
+`)
+	in := red.Tests["TestA"]
+	if in == nil || !in.Complete || !slices.Contains(paths(in), "lib/copied.txt") {
+		t.Fatalf("TestA recorded %+v, want lib/copied.txt, which a process that started the test read", in)
+	}
+}
+
 func TestPerRunPathsInTheEnvironmentKeepItsRecordTheSame(t *testing.T) {
 	layout := layoutOf(t, nil)
 	envOf := func(tmp, bin string) map[string]string {

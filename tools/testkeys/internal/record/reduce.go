@@ -357,6 +357,7 @@ func (r *reducer) step(c *call) {
 		return
 	}
 	if !p.inTest {
+		r.access(c, p, nil)
 		return
 	}
 	owners := p.owners
