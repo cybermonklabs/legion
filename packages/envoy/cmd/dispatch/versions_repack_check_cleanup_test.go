@@ -114,6 +114,36 @@ func TestAnEarlierRunOfAnotherUserIsLeftAlone(t *testing.T) {
 	}
 }
 
+// TestAnEarlierRunsSocketPathThatIsNoDirectoryOfItsUserIsLeftAlone: the cleanup deletes a dead run
+// of this user, but a symlink at its socket directory's path, which another user of the shared
+// socket directory can plant, stays, and so does what it names.
+func TestAnEarlierRunsSocketPathThatIsNoDirectoryOfItsUserIsLeftAlone(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	dir, suffix := earlierRepackRun(t)
+	target := t.TempDir()
+	kept := filepath.Join(target, "kept")
+	if err := os.WriteFile(kept, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(repackSocketBase, repackSocketPrefix+suffix)
+	if err := os.Symlink(target, socket); err != nil {
+		t.Fatalf("plant a symlink at an earlier run's socket path: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Remove(socket) })
+
+	removeDeadRepackRuns(io.Discard, io.Discard, os.Getuid())
+
+	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+		t.Errorf("the dead run %s is still there after the cleanup (%v), want it deleted", dir, err)
+	}
+	if info, err := os.Lstat(socket); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the symlink at the run's socket path %s is gone or no longer a symlink after the cleanup (%v), want it left", socket, err)
+	}
+	if _, err := os.Stat(kept); err != nil {
+		t.Errorf("%s, which the symlink names, is gone after the cleanup: %v", kept, err)
+	}
+}
+
 func exitedPid(t *testing.T) int {
 	t.Helper()
 	process, err := os.StartProcess("/bin/true", []string{"true"}, &os.ProcAttr{})
