@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -28,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -327,6 +330,116 @@ func drainBaseRecheckRows(t *testing.T, w *workflowRuntime) {
 	}
 }
 
+type baseDrainGateTrace struct {
+	pgx.QueryTracer
+	pgx.BatchTracer
+	mu      sync.Mutex
+	active  bool
+	started map[*pgx.Conn]time.Time
+	total   time.Duration
+	peak    time.Duration
+	holds   int
+}
+
+func (trace *baseDrainGateTrace) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	trace.QueryTracer.TraceQueryEnd(ctx, conn, data)
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	switch tag := data.CommandTag.String(); {
+	case !trace.active:
+	case tag == "SELECT 1" && ctx.Value(baseDrainLockQuery{}) == true && data.Err == nil:
+		trace.started[conn] = time.Now()
+	case tag == "COMMIT" || tag == "ROLLBACK":
+		if started, ok := trace.started[conn]; ok {
+			held := time.Since(started)
+			trace.total += held
+			trace.peak = max(trace.peak, held)
+			trace.holds++
+			delete(trace.started, conn)
+		}
+	}
+}
+
+type baseDrainLockQuery struct{}
+
+func (trace *baseDrainGateTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	ctx = trace.QueryTracer.TraceQueryStart(ctx, conn, data)
+	if data.SQL == "select legion_take_exclusive($1)" {
+		return context.WithValue(ctx, baseDrainLockQuery{}, true)
+	}
+	return ctx
+}
+
+func TestABaseReadDrains754PullRequests(t *testing.T) {
+	t.Parallel()
+	const count = 754
+	seed := isolatedOutboxPool(t)
+	ctx := testwait.Context(t)
+	if _, err := seed.Exec(ctx, `
+		with fixture as (
+			select n, 'CAPTURE-' || n as issue from generate_series(1, $1::int) n
+		), seeded as (
+			insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, github_repo, default_branch)
+			select issue, issue, 'CAPTURE', issue, 'reviewing', 1, 'needs_review', n::text, 1, 'acme/widgets', 'acme/widgets', 'main'
+			from fixture returning key
+		)
+		insert into pull_requests (issue, repo, number, branch, base, head_sha, head_updated_at, failing, check_runs,
+			generation, snapshot, fix_attempts, blocked_attempts, head_counted, merge_state)
+		select issue, 'acme/widgets', n, 'legion/' || issue, 'main', 'head-' || n, now(), '[]', '[]',
+			1, '', 0, 0, '', 'clean' from fixture join seeded on seeded.key = fixture.issue`, count); err != nil {
+		t.Fatal(err)
+	}
+	cfg := seed.Config()
+	baseTracer := cfg.ConnConfig.Tracer
+	batchTracer, ok := baseTracer.(pgx.BatchTracer)
+	if !ok {
+		t.Fatalf("the pool tracer %T cannot observe PostgreSQL batches", baseTracer)
+	}
+	trace := &baseDrainGateTrace{QueryTracer: baseTracer, BatchTracer: batchTracer, started: map[*pgx.Conn]time.Time{}}
+	cfg.ConnConfig.Tracer = trace
+	pgxPool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pgxPool.Close)
+	pool := testpg.ForProject(pgxPool).(*store.Pool)
+	rig := newBatchRig(t, pool, func(_ int32, asked []int, _ http.Header) (int, string) {
+		nodes := make([]map[string]any, 0, len(asked))
+		for _, n := range asked {
+			nodes = append(nodes, batchNode(n, fmt.Sprintf("head-%d", n), "MERGEABLE", "CLEAN"))
+		}
+		return http.StatusOK, batchAnswer(t, asked, nodes...)
+	})
+	applyFact(t, pool, "github", "large-drain", intake.BasePush{Repo: "acme/widgets", Branch: "main", After: "main-2"}, rig.w.handlers...)
+	runner := rig.w.newOutbox(nil, nil, nil, nil, false)
+	runner.engine = rig.w.engine
+	for _, kind := range []record.OutboxKind{record.OutboxKindBaseRecheck, record.OutboxKindBaseMergeRead} {
+		rows, err := runner.listDue(ctx, "", []record.OutboxKind{kind}, runner.now())
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("before draining %s: got %d rows, error %v, want one", kind, len(rows), err)
+		}
+		if kind == record.OutboxKindBaseMergeRead {
+			trace.mu.Lock()
+			trace.active = true
+			trace.mu.Unlock()
+		}
+		if err := runner.runRow(ctx, rows[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var answered int
+	if err := pool.QueryRow(ctx, `select count(*) from pull_requests where state_read_at > merge_read_fence`).Scan(&answered); err != nil || answered != count {
+		t.Fatalf("answered %d pull requests, want %d, error %v", answered, count, err)
+	}
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	if trace.holds != count || len(trace.started) != 0 {
+		t.Fatalf("the drain saw %d completed exclusive barriers and %d still open, want %d and 0", trace.holds, len(trace.started), count)
+	}
+	t.Logf("drained %d answered targets through %d GitHub batches: summed exclusive barrier hold %.6f s, maximum %.6f s", answered,
+		rig.queries.Load(), trace.total.Seconds(), trace.peak.Seconds())
+}
+
 func TestABasePushReadsItsOwedPullRequestsByNumberInChunks(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -541,6 +654,16 @@ func TestABaseDiscoveryCannotRepeatADrainedBatchAfterItsLeaseExpires(t *testing.
 
 func TestABaseMergeabilityAnswerCannotApplyAfterItsReadLeaseIsReclaimed(t *testing.T) {
 	t.Parallel()
+	checkReclaimedBaseMergeabilityRead(t, false)
+}
+
+func TestABaseMergeabilityReadRemembersNoAnswerAfterReclaim(t *testing.T) {
+	t.Parallel()
+	checkReclaimedBaseMergeabilityRead(t, true)
+}
+
+func checkReclaimedBaseMergeabilityRead(t *testing.T, replayNoAnswer bool) {
+	t.Helper()
 	ctx := testwait.Context(t)
 	pool := isolatedOutboxPool(t)
 	seedOnMain(t, pool, "CAPTURE-1", 86, phase.Merging, "retro", "U")
@@ -600,35 +723,44 @@ func TestABaseMergeabilityAnswerCannotApplyAfterItsReadLeaseIsReclaimed(t *testi
 	if old.LeaseToken == newer.LeaseToken {
 		t.Fatal("reclaiming the read did not replace its lease")
 	}
-	replacement := readRuntime(pool, rig.w.githubAPI, quietLogger())
-	go replacement.readMergeStates(ctx)
-	replacementRunner := replacement.newOutbox(nil, nil, nil, nil, false)
-	if err := replacementRunner.execute(ctx, newer); err != nil {
-		t.Fatalf("the replacement worker could not complete its no-answer read: %v", err)
-	}
 	before := recordedPull(t, pool, "CAPTURE-1")
-	if rig.queries.Load() != 2 || !before.StateReadAt.IsZero() || before.ConflictRead != nil {
-		t.Fatalf("the new worker did not finish an unanswered read: queries=%d state=%s conflict=%+v",
-			rig.queries.Load(), before.StateReadAt, before.ConflictRead)
-	}
-	again := claim(now.Add(4 * outboxLease))
-	if err := replacementRunner.execute(ctx, again); err != nil {
-		t.Fatalf("resume the job after its unanswered target completed: %v", err)
-	}
-	if got := rig.queries.Load(); got != 2 {
-		t.Errorf("reclaiming the unanswered target made %d queries total, want only the old and replacement attempts", got)
-	}
-	var saved struct {
-		Pulls []struct {
-			Outcome string `json:"outcome"`
-		} `json:"pulls"`
-	}
-	if err := json.Unmarshal(again.Payload, &saved); err != nil || len(saved.Pulls) != 1 || saved.Pulls[0].Outcome != "no_answer" {
-		t.Errorf("the reclaimed job did not record its completed no-answer outcome: %s, error %v", again.Payload, err)
+	if replayNoAnswer {
+		replacement := readRuntime(pool, rig.w.githubAPI, quietLogger())
+		go replacement.readMergeStates(ctx)
+		replacementRunner := replacement.newOutbox(nil, nil, nil, nil, false)
+		if err := replacementRunner.execute(ctx, newer); err != nil {
+			t.Fatalf("the replacement worker could not complete its no-answer read: %v", err)
+		}
+		before = recordedPull(t, pool, "CAPTURE-1")
+		if rig.queries.Load() != 2 || !before.StateReadAt.IsZero() || before.ConflictRead != nil {
+			t.Fatalf("the new worker did not finish an unanswered read: queries=%d state=%s conflict=%+v",
+				rig.queries.Load(), before.StateReadAt, before.ConflictRead)
+		}
+		again := claim(now.Add(4 * outboxLease))
+		if err := replacementRunner.execute(ctx, again); err != nil {
+			t.Fatalf("resume the job after its unanswered target completed: %v", err)
+		}
+		if got := rig.queries.Load(); got != 2 {
+			t.Errorf("reclaiming the unanswered target made %d queries total, want only the old and replacement attempts", got)
+		}
+		var saved string
+		if err := pool.QueryRow(ctx, `select outcome from base_merge_read_outcomes where outbox_id = $1 and repo = $2 and number = $3`,
+			again.ID, "acme/widgets", 86).Scan(&saved); err != nil || saved != "no_answer" {
+			t.Errorf("the reclaimed job stored outcome %q, want no_answer, error %v", saved, err)
+		}
+		if !slices.Equal(newer.Payload, again.Payload) {
+			t.Errorf("completing the target changed the job payload: %s -> %s", newer.Payload, again.Payload)
+		}
+	} else {
+		payload, err := record.DecodeOutboxPayload(newer)
+		work, ok := payload.(record.BaseMergeRead)
+		if err != nil || !ok || len(work.Pulls) != 1 || work.Pulls[0].Outcome != "" {
+			t.Fatalf("the replacement lease does not hold a pending target: payload %+v, error %v", payload, err)
+		}
 	}
 	release()
-	if err := testwait.Receive(t, "the old worker to receive and apply its delayed response", stale); err == nil {
-		t.Error("the old worker took a conflicting answer after its lease was reclaimed")
+	if err := testwait.Receive(t, "the old worker to receive its delayed response", stale); !errors.Is(err, record.ErrOutboxLeaseLost) {
+		t.Errorf("the old worker returned %v, want ErrOutboxLeaseLost", err)
 	}
 	testwait.Eventually(t, "the old worker's one-shot batch to drain", rig.ended)
 	after := recordedPull(t, pool, "CAPTURE-1")
@@ -637,6 +769,191 @@ func TestABaseMergeabilityAnswerCannotApplyAfterItsReadLeaseIsReclaimed(t *testi
 		t.Fatalf("reclaimed answer rewrote the pull request: state %s -> %s, evidence %s -> %s, base %q -> %q, tentative conflict %+v, confirmed %q",
 			before.StateReadAt, after.StateReadAt, before.EvidenceReadAt, after.EvidenceReadAt,
 			before.BaseMoved, after.BaseMoved, after.ConflictRead, after.ConflictingHead)
+	}
+}
+
+func TestALeasedBaseAnswerRespectsObservationOrder(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name           string
+		observedAfter  time.Duration
+		wantState      record.MergeState
+		wantReadOffset time.Duration
+	}{
+		{name: "later answer applies", observedAfter: -time.Second, wantState: record.MergeStateDirty},
+		{name: "earlier answer leaves newer fact", observedAfter: time.Second, wantState: record.MergeStateClean, wantReadOffset: time.Second},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			pool := isolatedOutboxPool(t)
+			seedOnMain(t, pool, "CAPTURE-1", 86, phase.Merging, "retro", "U")
+			onWire, reply := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(reply) })
+			defer release()
+			rig := newBatchRig(t, pool, func(_ int32, asked []int, _ http.Header) (int, string) {
+				close(onWire)
+				<-reply
+				return http.StatusOK, batchAnswer(t, asked, batchNode(86, "head-86", "CONFLICTING", "DIRTY"))
+			})
+			at := time.Now().UTC().Truncate(time.Microsecond).Add(time.Minute)
+			rig.w.mergeStateClock = clocktest.New(at)
+			pushOntoMain(t, pool, rig.w, "main-2")
+			testwait.Receive(t, "the leased GitHub request to start", onWire)
+
+			fence := recordedPull(t, pool, "CAPTURE-1").MergeReadFence
+			observedAt := at.Add(test.observedAfter)
+			applyFact(t, pool, "github", "competing-clean-observation", intake.PullRequestMergeability{
+				Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "head-86",
+				Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: observedAt,
+			}, rig.w.handlers...)
+			before := recordedPull(t, pool, "CAPTURE-1")
+			if fence.IsZero() || !at.After(fence) || !before.StateReadAt.Equal(observedAt) || !before.StateReadAt.After(fence) ||
+				!before.MergeReadFence.Equal(fence) || before.MergeState != record.MergeStateClean {
+				t.Fatalf("the competing clean observation did not land beyond the unchanged fence: %+v", before)
+			}
+			release()
+			testwait.Eventually(t, "the leased answer to finish", rig.ended)
+			after := recordedPull(t, pool, "CAPTURE-1")
+			if wantAt := at.Add(test.wantReadOffset); after.MergeState != test.wantState ||
+				!after.StateReadAt.Equal(wantAt) || !after.EvidenceReadAt.Equal(wantAt) {
+				t.Fatalf("stored state %s read at %s, evidence at %s, want %s read and evidenced at %s",
+					after.MergeState, after.StateReadAt, after.EvidenceReadAt, test.wantState, wantAt)
+			}
+			if n := rig.queries.Load(); n != 1 {
+				t.Fatalf("GitHub was queried %d times, want one held answer", n)
+			}
+		})
+	}
+}
+
+func TestAFailingBaseReadReturnsItsDocumentLaneToTheOutbox(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		status     int
+		body       string
+		retryAfter time.Duration
+	}{
+		{name: "persistent query failure", status: http.StatusServiceUnavailable, body: `{"message":"upstream unavailable"}`},
+		{name: "persistent rate limit", status: http.StatusForbidden, body: `{"message":"You have exceeded a secondary rate limit."}`, retryAfter: 90 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := isolatedOutboxPool(t)
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			seedOnMain(t, pool, "CAPTURE-1", 86, phase.Merging, "retro", "U")
+			seedOnMain(t, pool, "CAPTURE-2", 87, phase.Merging, "retro", "V")
+			var asked [][]int
+			var mu sync.Mutex
+			var recovered atomic.Bool
+			api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+				numbers := readMergeQuery(t, r, nil)
+				mu.Lock()
+				asked = append(asked, numbers)
+				mu.Unlock()
+				switch {
+				case slices.Equal(numbers, []int{86}):
+					_, _ = io.WriteString(w, batchAnswer(t, numbers))
+				case !recovered.Load():
+					if tc.retryAfter != 0 {
+						w.Header().Set("Retry-After", strconv.Itoa(int(tc.retryAfter.Seconds())))
+					}
+					w.WriteHeader(tc.status)
+					_, _ = io.WriteString(w, tc.body)
+				default:
+					_, _ = io.WriteString(w, batchAnswer(t, numbers, batchNode(87, "head-87", "MERGEABLE", "BLOCKED")))
+				}
+			}})
+			w := readRuntime(pool, api, quietLogger())
+			w.baseChunk = 1
+			repo := ghrepo.MustParse("acme/widgets")
+			clock := clocktest.New(time.Now().UTC().Truncate(time.Microsecond).Add(time.Second))
+			w.mergeStateClock = clock
+			w.queryGate(implementScope(repo)).clock = clock
+
+			applyFact(t, pool, "github", "push-before-base-read-failure",
+				intake.BasePush{Repo: repo.String(), Branch: "main", After: "main-2"}, w.handlers...)
+			runner := w.newOutbox(nil, nil, nil, nil, false)
+			runner.engine = w.engine
+			due := func(kind record.OutboxKind) record.OutboxRow {
+				t.Helper()
+				rows, err := runner.listDue(ctx, "", []record.OutboxKind{kind}, runner.now())
+				if err != nil || len(rows) != 1 {
+					t.Fatalf("find due %s: got %d rows, error %v, want one", kind, len(rows), err)
+				}
+				return rows[0]
+			}
+			if err := runner.runRow(ctx, due(record.OutboxKindBaseRecheck)); err != nil {
+				t.Fatal(err)
+			}
+			row := due(record.OutboxKindBaseMergeRead)
+			startRead := func(row record.OutboxRow) (<-chan error, []baseRequest) {
+				t.Helper()
+				started := make(chan []baseRequest, 1)
+				ended := make(chan error, 1)
+				runner.readBaseBatch = func(ctx context.Context, claimed record.OutboxRow, work record.BaseMergeRead) error {
+					requests, err := w.queueDurableBaseBatch(ctx, claimed, work)
+					started <- requests
+					if err != nil {
+						return err
+					}
+					return waitBaseFirstReads(ctx, requests)
+				}
+				go func() { ended <- runner.runRow(ctx, row) }()
+				return ended, testwait.Receive(t, "the leased outbox work to queue its targets", started)
+			}
+			ended, requests := startRead(row)
+			if len(requests) != 2 {
+				t.Fatalf("queued %d first reads, want both targets", len(requests))
+			}
+			key := baseReadKey(repo, "main")
+			for range mergeStateLadderReads {
+				clock.Advance(30 * time.Minute)
+				w.readBase(ctx, key)
+			}
+			select {
+			case <-requests[1].first.done:
+			default:
+				t.Fatal("the repeatedly failed target still held the document-lane waiter after the last read")
+			}
+			if err := testwait.Receive(t, "the document row to return and schedule a retry", ended); err != nil {
+				t.Fatal(err)
+			}
+			var next time.Time
+			var lastError, lease string
+			var attempts int
+			if err := pool.QueryRow(ctx, `select next_at, attempts, last_error, lease_token from outbox where id = $1`, row.ID).
+				Scan(&next, &attempts, &lastError, &lease); err != nil {
+				t.Fatal(err)
+			}
+			if attempts != 1 || lease != "" || !strings.Contains(lastError, strconv.Itoa(tc.status)) ||
+				next.Before(row.NextAt.Add(tc.retryAfter)) {
+				t.Fatalf("retry stored attempts %d, lease %q, next %s, cause %q", attempts, lease, next, lastError)
+			}
+			if _, active := w.heldUnder(ownWork("CAPTURE-2")); active != 0 {
+				t.Fatal("the exhausted durable target stayed in the batch queue")
+			}
+			recovered.Store(true)
+			runner.now = func() time.Time { return next.Add(time.Second) }
+			retried, queuedAgain := startRead(due(record.OutboxKindBaseMergeRead))
+			if len(queuedAgain) != 1 || queuedAgain[0].pull != ownWork("CAPTURE-2") {
+				t.Fatalf("after reclaim, queued %+v, want only the failed target 87", queuedAgain)
+			}
+			clock.Advance(30 * time.Minute)
+			w.readBase(ctx, key)
+			if err := testwait.Receive(t, "the retried document row to finish", retried); err != nil {
+				t.Fatal(err)
+			}
+			if pr := recordedPull(t, pool, "CAPTURE-2"); pr.MergeState != record.MergeStateBlocked {
+				t.Fatalf("the retried answer recorded %s, want blocked", pr.MergeState)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(asked) != mergeStateLadderReads+2 || !slices.Equal(asked[0], []int{86}) || slices.ContainsFunc(asked[1:], func(numbers []int) bool {
+				return !slices.Equal(numbers, []int{87})
+			}) {
+				t.Fatalf("GitHub was asked for %v, want 86 once and 87 until it recovers", asked)
+			}
+		})
 	}
 }
 
