@@ -277,7 +277,7 @@ async function seedTheShell() {
   await createProject({ key: "SHELL", name: "Shell" });
   const issue = await createIssue({ project: "SHELL", title: "Every page reads the shell" });
   const priority = await createPriority({ owner: "alice", title: "Keep every page quick" });
-  await patchIssue(issue.key, { advances: [priority.id] });
+  await patchIssue(issue.key, { advances: [priority.id], route: `session:${AGENT_SESSION}` });
   await putIssueState(issue.key, { pinned: true });
   const ask = await createAsk(
     issue.key,
@@ -383,6 +383,18 @@ test("every relation the shell's every-page requests read, at the desktop and th
       if (request !== undefined) await replayed(request, replays);
     }
     if (socket !== undefined) await replayed(socket, replays, "normal", replayFrames(views));
+    const pinned = replays.find(
+      ({ phase, method, path }) =>
+        phase === "normal" && method === "GET" && path === "/api/v1/issues?pinned=true"
+    );
+    expect(pinned?.reasons, "the routed pinned issue has no unresolved SQL attribution").toEqual([]);
+    expect(
+      pinned?.statements.filter((statement) => /\b(?:from|join)\s+route_roster\b/i.test(statement)),
+      "the shell's pinned-issues replay reads the stored listener roster"
+    ).not.toEqual([]);
+    expect(pinned?.relations, "the routed pinned issue's stored-roster dependency").toContain(
+      "route_roster"
+    );
 
     if (inbox === undefined) {
       throw new Error("No captured GET /api/v1/inbox from the auxiliary Inbox page");
