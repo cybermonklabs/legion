@@ -10,6 +10,7 @@ echo "=== the stacks' own logs (tail) ==="
 for log in "$root"/dispatch-e2e-run-*/worker-*/log/*.log; do
   [ -f "$log" ] || continue
   echo "--- $log"
+  grep -E 'INFRA9852_BOOT|dispatch: listening' "$log" || :
   tail -30 "$log"
 done
 echo "=== each stack's Postgres log: the five slowest resets ==="

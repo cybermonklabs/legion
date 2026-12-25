@@ -57,6 +57,7 @@ func (startup *startupState) openDatabase() {
 		slog.Error("dispatch: identify release prerequisites", "error", err)
 		startup.exitBoot()
 	}
+	bootProfile("release-inputs-read")
 
 	var database *store.Store
 	if boot.MigrateStep {
@@ -76,10 +77,12 @@ func (startup *startupState) openDatabase() {
 			slog.Error("dispatch: open database", "error", err)
 			os.Exit(1)
 		}
+		bootProfile("database-open")
 		if err := database.MigrateForServing(ctx); err != nil {
 			slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 			os.Exit(1)
 		}
+		bootProfile("schema-migration-done")
 	}
 	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {
 		slog.Error("dispatch: text_trees is not partitioned; refusing to start", "error", err)
@@ -95,11 +98,13 @@ func (startup *startupState) openDatabase() {
 			slog.Error(textTreePartitionBootFailedLine, "error", err, "version", pmdoc.DisplayTreeVersionNow())
 		}
 	}
+	bootProfile("text-tree-partition-ready")
 	logExtensionVersions(ctx, database.Pool, slog.Default(), "pg_textsearch")
 	var searchIndexesInBackground bool
 	if !boot.MigrateStep {
 		searchIndexesInBackground = buildSearchIndexesAtBoot(ctx, database, boot.SearchIndexBackground)
 	}
+	bootProfile("search-indexes-checked")
 
 	if boot.CreateStaged {
 		pmdoc.CreateStagedForTest()
@@ -161,12 +166,14 @@ func (startup *startupState) openDatabase() {
 			os.Exit(1)
 		}
 	}
+	bootProfile("release-passes-done")
 
 	fileStore, err := openFileStore(ctx, boot)
 	if err != nil {
 		slog.Error("dispatch: configure the file store", "error", err)
 		startup.exitBoot()
 	}
+	bootProfile("file-store-configured")
 	if fileStore != nil {
 		slog.Info("dispatch: storing uploaded files in a bucket", "bucket", boot.FileStoreBucket)
 	}

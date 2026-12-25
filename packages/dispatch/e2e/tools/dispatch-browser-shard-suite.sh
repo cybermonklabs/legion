@@ -254,6 +254,7 @@ if [[ "$stack" == real ]]; then
   : "${DISPATCH_E2E_PG_BIN:?Set the PostgreSQL 18 bin directory or run the Bazel shard target.}"
   DISPATCH_E2E_FILE_STORE_GUARD_DIR="$RUNNER_TEMP/file-store-guard"
   export DISPATCH_E2E_FILE_STORE_GUARD_DIR
+  export DISPATCH_E2E_KEEP_LOGS=1
   mkdir -p "$DISPATCH_E2E_FILE_STORE_GUARD_DIR"
 fi
 export PLAYWRIGHT_BLOB_OUTPUT_DIR="$report/blob-report"

@@ -317,7 +317,9 @@ for name in "${inherited[@]}"; do
   esac
 done
 
+printf 'INFRA9852_BOOT phase=shell-before-app-key at_ms=%s\n' "$(date +%s%3N)" >&2
 app_pem="$(openssl genrsa 2048 2>/dev/null)"
+printf 'INFRA9852_BOOT phase=shell-after-app-key at_ms=%s\n' "$(date +%s%3N)" >&2
 
 cd "$(dirname "$0")/../../envoy"
 if [ -z "$server_bin" ]; then
@@ -355,6 +357,7 @@ fi
 if [ -n "$server_log" ]; then
   exec 2> >(tee -a "$server_log" >&2)
 fi
+printf 'INFRA9852_BOOT phase=shell-before-exec at_ms=%s\n' "$(date +%s%3N)" >&2
 exec "${listen[@]}" env \
   "${broker_env[@]}" \
   "${file_store_env[@]}" \
