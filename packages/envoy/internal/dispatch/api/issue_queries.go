@@ -1954,23 +1954,23 @@ func readIssueRows(ctx context.Context, q store.Queryer, statement string, keys 
 	return rows.Err()
 }
 
-var issueRowStatement = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, ``, false)
+var issueRowStatement = issueRowCTEsStart + issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, ``, false)
 
-var issueRowWithProgressStatement = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false)
+var issueRowWithProgressStatement = issueRowCTEsStart + issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false)
 
 var issueRowAdvancesTermsAtCut = prioritiesLiveAtCutTerm + `,
 		` + issueAdvancesTermsAtCut
 
 var (
-	issueRowStatementAtCut             = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, ``, true)
-	issueRowWithProgressStatementAtCut = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, issueProgressLateralAtCut, true)
+	issueRowStatementAtCut             = issueRowCTEsStart + issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, ``, true)
+	issueRowWithProgressStatementAtCut = issueRowCTEsStart + issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, issueProgressLateralAtCut, true)
 )
 
 var (
-	issueRowVisible                  = issueRowSelectWithInheritance(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, ``, false, true)
-	issueRowWithProgressVisible      = issueRowSelectWithInheritance(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false, true)
-	issueRowVisibleAtCut             = issueRowSelectWithInheritance(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, ``, true, true)
-	issueRowWithProgressVisibleAtCut = issueRowSelectWithInheritance(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, issueProgressLateralAtCut, true, true)
+	issueRowVisible                  = issueRowCTEsStart + issueRowSelectWithInheritance(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, ``, false, true)
+	issueRowWithProgressVisible      = issueRowCTEsStart + issueRowSelectWithInheritance(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false, true)
+	issueRowVisibleAtCut             = issueRowCTEsStart + issueRowSelectWithInheritance(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, ``, true, true)
+	issueRowWithProgressVisibleAtCut = issueRowCTEsStart + issueRowSelectWithInheritance(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, issueProgressLateralAtCut, true, true)
 )
 
 func issueRowReadQuery(ctx context.Context, key string, progress bool) (string, []any) {
@@ -2004,10 +2004,10 @@ func issueRowStatementAt(ctx context.Context, progress bool) string {
 	return issueRowStatement
 }
 
-var issueRowsStatement = issueRowSelect(`select unnest($1::text[]) as key`, `,
+var issueRowsStatement = issueRowCTEsStart + issueRowSelect(`select unnest($1::text[]) as key`, `,
 		       `+issueRowLinksColumn, `i.key = any($1::text[])`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false)
 
-var issueEventRowsStatement = issueRowSelect(`select unnest($1::text[]) as key`, `,
+var issueEventRowsStatement = issueRowCTEsStart + issueRowSelect(`select unnest($1::text[]) as key`, `,
 		       `+issueRowLinksColumn+`,
 		       `+refs.IssueAncestorsTerm("i.parent_key"), `i.key = any($1::text[])`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false)
 
@@ -2033,7 +2033,7 @@ func issueRowSelectWithInheritance(subjects, links, where, advances, components,
 		advances = strings.Replace(advances, issueAdvancesWalk, `advances_chain as (select start, key as issue_key, depth from read_chain)`, 1)
 		valueTerms = `, ` + refs.IssueRepoTerms + `, ` + refs.IssuePriorityTermsOn("read_chain")
 	}
-	return issueRowCTEsStart + subjects + `),
+	return subjects + `),
 		` + chain + advances + `,
 		` + components + valueTerms + columns + progressColumns +
 		issueRowColumnsAfterProgress + links + issueRowFrom + progress + issueRowJoins + where + "\n\t"
@@ -2191,7 +2191,13 @@ func scanExternalLinks(rows pgx.Rows) ([]model.ExternalLink, error) {
 }
 
 func (s *server) loadIssueWithProgress(ctx context.Context, q store.Queryer, key string) (model.Issue, model.IssueProgress, error) {
-	issue, progress, err := scanIssueRow(q.QueryRow(ctx, issueRowStatementAt(ctx, true), key))
+	var row pgx.Row
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		row = q.QueryRow(ctx, issueRowWithProgressStatementAtCut, key)
+	} else {
+		row = q.QueryRow(ctx, issueRowWithProgressStatement, key)
+	}
+	issue, progress, err := scanIssueRow(row)
 	if err != nil {
 		return model.Issue{}, model.IssueProgress{}, err
 	}

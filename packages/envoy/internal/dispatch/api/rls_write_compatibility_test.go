@@ -487,7 +487,8 @@ func compatibilityDrives(t *testing.T) map[string][]compatibilityDrive {
 			if step.Name != "" {
 				drive.name += ": " + step.Name
 			}
-			if route.Version == apiV1 {
+			if route.Version == apiV1 && step.Status >= 200 && step.Status < 300 &&
+				!slices.ContainsFunc(route.Shape.Also, func(answer routeAnswer) bool { return answer.Status == step.Status }) {
 				drive.status = route.Shape.Status
 			}
 			if legacy {
@@ -854,6 +855,18 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 				}
 				world.requireFixtureBehavior(t, private, sessions)
 			}
+			var restrictedWorlds []*compatibilityWorld
+			restricted := func() []*compatibilityWorld {
+				if restrictedWorlds == nil {
+					restrictedWorlds = []*compatibilityWorld{newCompatibilityWorld(t, false), newCompatibilityWorld(t, true)}
+					for _, world := range restrictedWorlds {
+						if private {
+							world.makeUnrelatedPrivate(t)
+						}
+					}
+				}
+				return restrictedWorlds
+			}
 			counted := map[string]int{}
 			for _, drive := range drives {
 				t.Run(drive.name, func(t *testing.T) {
@@ -863,17 +876,20 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 							fixtureProjects := [2][]string{}
 							callerWorlds := worlds
 							if caller == "restricted-member" {
-								callerWorlds = []*compatibilityWorld{newCompatibilityWorld(t, false), newCompatibilityWorld(t, true)}
-								for _, world := range callerWorlds {
-									if private {
-										world.makeUnrelatedPrivate(t)
-									}
-								}
+								callerWorlds = restricted()
 							}
 							for index, world := range callerWorlds {
 								sent := drive.setup(t, world.tour)
-								if session := sent.Path["session_id"]; private && session != "" {
-									world.authorizeSession(t, session)
+								if private {
+									session := sent.Path["session_id"]
+									switch drive.route.Pattern {
+									case "/api/v1/messages/{id}/deliveries/{attempt}/accept", "/api/v2/messages/{id}/deliveries/{attempt}/state":
+										actor, _ := compatibilityBody(t, sent.Body)["actor"].(map[string]any)
+										session, _ = actor["id"].(string)
+									}
+									if session != "" {
+										world.authorizeSession(t, session)
+									}
 								}
 								fixtureProjects[index] = world.projects(t, private)
 								route := drive.route
