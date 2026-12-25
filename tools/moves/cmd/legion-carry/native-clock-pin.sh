@@ -30,14 +30,16 @@ sed -i \
   -e "s/^_CARRIED_TREE = .*/_CARRIED_TREE = \"$head_tree\"/" \
   -e "s/^_CARRIED_BASE_TREE = .*/_CARRIED_BASE_TREE = \"$base_tree\"/" \
   -e "s/^_CARRIED_SHA256 = .*/_CARRIED_SHA256 = \"$sha256\"/" \
-  "$here/native_clock.bzl"
+  "$here/native_clock_carried.bzl"
 python3 - "$results" "$here/native_clock_targets.bzl" <<'PY'
 import json, sys
-targets = json.load(open(sys.argv[1]))["targets"]
-labels = "".join('    "@native_clock_carried%s",\n' % target for target in targets)
+results = json.load(open(sys.argv[1]))
+def labels(targets):
+    return "".join('    "@native_clock_carried%s",\n' % target for target in targets)
 open(sys.argv[2], "w").write(
-    '"""The Go targets the native clock move reaches in the pinned carried tree, as NativeClockCarry derives them (native-clock-pin.sh writes this file)."""\n\n'
-    "NATIVE_CLOCK_TARGETS = [\n" + labels + "]\n"
+    '"""The Go targets the native clock move reaches in the pinned carried tree, as NativeClockCarry derives them, and the go_test_parts among them that native_clock_build_test leaves out (native-clock-pin.sh writes this file)."""\n\n'
+    "NATIVE_CLOCK_TARGETS = [\n" + labels(results["targets"]) + "]\n\n"
+    "NATIVE_CLOCK_LEFT_OUT = [\n" + labels(results["left_out"]) + "]\n"
 )
 PY
-echo "pinned $tag: commit $head, tree $head_tree, base tree $base_tree, archive sha256 $sha256; $(grep -c '@native_clock_carried' "$here/native_clock_targets.bzl") targets"
+echo "pinned $tag: commit $head, tree $head_tree, base tree $base_tree, archive sha256 $sha256; $(python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); print("%d targets, %d go_test_parts left out" % (len(r["targets"]), len(r["left_out"])))' "$results")"

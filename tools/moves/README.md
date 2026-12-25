@@ -687,15 +687,17 @@ Bazel's cache answers the action while none of its inputs changes; a change to `
 The small test `:native_clock_test` reads what the action wrote.
 It requires each Gazelle diff to be empty and `bazel mod tidy` to change neither `MODULE.bazel` nor a module file it includes (the lock it also rewrites is not compared).
 It requires each moved package to keep its target names, its libraries to take the root's internal visibility and a fresh Gazelle run to give it the same names, and `model` to keep its rules.
-It requires the derived targets to be the ones `native_clock_targets.bzl` lists, and the action's two trees to be the pinned carried commits', naming the first path of the output that differs.
+It requires the derived targets, and the `go_test_part` targets among them that the build test leaves out, to be the ones `native_clock_targets.bzl` lists, and the action's two trees to be the pinned carried commits', naming the first path of the output that differs.
 It requires no target of the build test's closure to carry `no-sandbox`, `requires-network` or `local`, which Bazel copies into the target's actions (`:native_clock_tagged`, a `genquery` of that closure).
 It reads the compatibility patch and fails on a changed line that names a folded module's path or a carried label, a changed `module`, `replace` or `tool` line of a module file, a changed line of a BUILD or `.bzl` file that sets or passes `name`, `visibility` or `default_visibility`, and any file that is not a BUILD, module, `.bzl` or Go file.
 
 The carried commits are pushed once to a tag of this repository, `fixtures/native-clock-carried-<n>`: the map commit on the fixture's head, and the output on it.
 `@native_clock_carried` is the output commit, fetched as GitHub's archive of it, held to its SHA-256 and its tree.
 Its packages belong to main's graph, so main's toolchain, its Go dependency versions and its Gazelle repository configuration build them, not the carried tree's own; the carried `MODULE.bazel` is checked by the action's `bazel mod tidy` alone.
-The repository rule adds to each package that holds derived targets one public, test-only `native_clock_build` filegroup of their compiled archives (rules_go's `compilation_outputs` output group), after it checks the tree, and changes no carried target; the build test `:native_clock_build_test` builds those filegroups, so it compiles every target `native_clock_targets.bzl` lists, a `go_test`'s internal and external test archives included, as ordinary actions, each cached by its own inputs, and checks each carried dependency edge's visibility.
+The repository rule adds to each package that holds derived targets one public, test-only `native_clock_build` filegroup of their compiled archives (rules_go's `compilation_outputs` output group), after it checks the tree, and changes no carried target; the build test `:native_clock_build_test` builds those filegroups, so it compiles every target `native_clock_targets.bzl` lists but the parts it leaves out, a `go_test`'s internal and external test archives included, as ordinary actions, each cached by its own inputs, and checks each carried dependency edge's visibility.
 It links no test binary, which would cost CI's one job most of its time limit and run nothing.
+A `go_test_part` compiles its base's sources and dependencies again under its own name, with its base's `gc_goopts` unless it gives its own, so the build test leaves out each derived part whose call sets only attributes that leave its compile as its base's (its name, base, arguments, data, environment, tags, size, timeout, flakiness, sharding, deadline, visibility and `testonly`), whose base is a derived target, which it builds, and whose base sets no compile attribute that its parts do not take, such as `gotags`; the action derives these parts from the carried tree's BUILD files.
+Any other part, such as one that sets `gc_goopts` or `gotags` of its own, is built.
 The compatibility patch removes `no-sandbox` and `requires-network` from the carried `go_test` and `go_test_part` targets the build test reaches, since nothing runs them.
 When main's dependencies move on and the fixture's code stops compiling against them, extend the patch with what that dependency change needs (an outside module's require, sum, `use_repo`, override, dependency or import added, dropped or moved, Go source, or the `go` and `toolchain` lines raised to main's), name that change in the pull request, and pin again.
 `native_clock.bzl` applies the patch to the sums whose module versions it downloads, so the carry's module source is the patched one.
@@ -705,7 +707,8 @@ When the carry's output changes, pin again:
 tools/moves/cmd/legion-carry/native-clock-pin.sh fixtures/native-clock-carried-<next n>
 ```
 
-It builds the action, pushes the two commits under the tag, and writes their pins into `native_clock.bzl` and the derived targets into `native_clock_targets.bzl`.
+It builds the action, pushes the two commits under the tag, and writes their pins into `native_clock_carried.bzl` and the derived targets and the parts the build test leaves out into `native_clock_targets.bzl`.
+`native_clock.bzl`, whose rule makes `@native_clock_inputs`, loads neither file, so a new pin fetches `@native_clock_carried` again and not the action's inputs.
 
 ## Make a move
 

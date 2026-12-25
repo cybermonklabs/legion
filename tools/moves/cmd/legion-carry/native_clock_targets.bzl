@@ -1,4 +1,4 @@
-"""The Go targets the native clock move reaches in the pinned carried tree, as NativeClockCarry derives them (native-clock-pin.sh writes this file)."""
+"""The Go targets the native clock move reaches in the pinned carried tree, as NativeClockCarry derives them, and the go_test_parts among them that native_clock_build_test leaves out (native-clock-pin.sh writes this file)."""
 
 NATIVE_CLOCK_TARGETS = [
     "@native_clock_carried//internal/clock/clocktest:clocktest",
@@ -311,4 +311,40 @@ NATIVE_CLOCK_TARGETS = [
     "@native_clock_carried//packages/envoy/testnatscallout:testnatscallout",
     "@native_clock_carried//packages/envoy/tlstimeout:tlstimeout",
     "@native_clock_carried//packages/envoy/tlstimeout:tlstimeout_test",
+]
+
+NATIVE_CLOCK_LEFT_OUT = [
+    "@native_clock_carried//packages/envoy/cmd/cipher:cipher_alone_test",
+    "@native_clock_carried//packages/envoy/cmd/cipher:cipher_backend_count_test",
+    "@native_clock_carried//packages/envoy/cmd/dispatch:dispatch_alone_test",
+    "@native_clock_carried//packages/envoy/cmd/listener:listener_group1_test",
+    "@native_clock_carried//packages/envoy/internal/bus:bus_norace_test",
+    "@native_clock_carried//packages/envoy/internal/cipher/api:api_backend_count_test",
+    "@native_clock_carried//packages/envoy/internal/cipher/natscallout:natscallout_alone_test",
+    "@native_clock_carried//packages/envoy/internal/cipher/secretstore/gcp:gcp_alone_test",
+    "@native_clock_carried//packages/envoy/internal/cistore:cistore_alone_test",
+    "@native_clock_carried//packages/envoy/internal/dispatch/api:api_alone_test",
+    "@native_clock_carried//packages/envoy/internal/dispatch/api:api_claim_model_test",
+    "@native_clock_carried//packages/envoy/internal/dispatch/api:api_group1_test",
+    "@native_clock_carried//packages/envoy/internal/dispatch/api:api_group2_test",
+    "@native_clock_carried//packages/envoy/internal/dispatch/api:api_norace_test",
+    "@native_clock_carried//packages/envoy/internal/dispatch/api:api_pg_stat_test",
+    "@native_clock_carried//packages/envoy/internal/dispatch/api:api_repository_walk_test",
+    "@native_clock_carried//packages/envoy/internal/dispatch/api:api_source_guards_test",
+    "@native_clock_carried//packages/envoy/internal/dispatch/architecture:architecture_alone_test",
+    "@native_clock_carried//packages/envoy/internal/dispatch/delivery:delivery_alone_test",
+    "@native_clock_carried//packages/envoy/internal/dispatch/docs:docs_alone_test",
+    "@native_clock_carried//packages/envoy/internal/dispatch/docs:docs_group1_test",
+    "@native_clock_carried//packages/envoy/internal/dispatch/docs:docs_group2_test",
+    "@native_clock_carried//packages/envoy/internal/dispatch/docs:docs_norace_test",
+    "@native_clock_carried//packages/envoy/internal/dispatch/duty:duty_alone_test",
+    "@native_clock_carried//packages/envoy/internal/dispatch/embedqueue:embedqueue_alone_test",
+    "@native_clock_carried//packages/envoy/internal/dispatch/outbox:outbox_alone_test",
+    "@native_clock_carried//packages/envoy/internal/dispatch/pmdoc:pmdoc_web_fixture_test",
+    "@native_clock_carried//packages/envoy/internal/dispatch/store/storetest:storetest_alone_test",
+    "@native_clock_carried//packages/envoy/internal/dispatch/store:store_group1_test",
+    "@native_clock_carried//packages/envoy/internal/dispatch/textversions:textversions_alone_test",
+    "@native_clock_carried//packages/envoy/internal/legionagents:legionagents_alone_test",
+    "@native_clock_carried//packages/envoy/internal/pglisten:pglisten_alone_test",
+    "@native_clock_carried//packages/envoy/loadtest:loadtest_alone_test",
 ]
