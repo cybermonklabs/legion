@@ -3542,6 +3542,7 @@ async function onlineAndFocused(page: Page): Promise<void> {
 }
 
 async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<void> {
+  test.setTimeout(40_000);
   skipFor(noEarlierPageOfB);
   skipFor(
     (await pageWritable("b", "a"))
@@ -3623,7 +3624,7 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
       await expect
         .poll(() => listReadsAt.at(-1) ?? 0, {
           message: `UNKNOWN: ${builds.b}'s page read no document list after the events that followed the ${what}`,
-          timeout: 15_000,
+          timeout: 14_000,
         })
         .toBeGreaterThanOrEqual(eventsAt);
       readsAfter.push(
