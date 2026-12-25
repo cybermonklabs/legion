@@ -194,6 +194,7 @@ type routeRow struct {
 	VariesOnAsks bool
 	Versions     routeVersions
 	OfINFRA979   bool
+	GitHubCaller string
 
 	Resource     string
 	Kind         resourceKind
@@ -302,7 +303,7 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 		Description: declaration.Description, Handler: s.bound(declaration.Handler),
 		Scope: declaration.WriteClass, WritesContent: declaration.WritesContent, OAuthScopes: declaration.OAuthScopes, OAuthAlternative: declaration.OAuthAlternative,
 		Shape: declaration.Shape, IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
-		VariesOnAsks: declaration.VariesOnAsks,
+		VariesOnAsks: declaration.VariesOnAsks, GitHubCaller: declaration.GitHubCaller,
 	}
 	name := row.Method + " " + row.Pattern
 	row.ProjectOf = projectPathOf(row.Pattern)

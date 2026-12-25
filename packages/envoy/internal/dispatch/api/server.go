@@ -1610,8 +1610,8 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	handler := s.routeLayers(route)
 	// The row's request context is made once, with its transaction tracking and its calls to
-	// GitHub tagged as the API's (routeContext).
-	handler = s.decideServiceToken(s.decideBrokerToken(routeContext(handler)))
+	// GitHub tagged as the row's caller kind, else the API's (routeContext).
+	handler = s.decideServiceToken(s.decideBrokerToken(routeContext(handler, route.GitHubCaller)))
 	if route.Method+" "+route.Pattern == statusChangeRoute {
 		handler = addChangedToRefusals(handler)
 	}
@@ -1912,18 +1912,20 @@ func trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 }
 
 // routeContext is the request context of a row of the route table, made in one copy of the
-// request: transaction tracking, as trackTransactions marks it, and the API's caller kind
-// (GitHubCaller), as TagGitHubCalls tags it.
-func routeContext(handler http.HandlerFunc) http.HandlerFunc {
+// request: transaction tracking, as trackTransactions marks it, and the caller kind of the row's
+// calls to GitHub (githubrate.WithCaller), caller where the row declares one, else GitHubCaller,
+// so every call the whole handler makes counts under it.
+func routeContext(handler http.HandlerFunc, caller string) http.HandlerFunc {
+	kind := cmp.Or(caller, GitHubCaller)
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx := githubrate.WithCaller(poolguard.WithTransactionTracking(r.Context()), GitHubCaller)
+		ctx := githubrate.WithCaller(poolguard.WithTransactionTracking(r.Context()), kind)
 		handler(w, r.WithContext(webcaps.WithRequest(ctx, r)))
 	}
 }
 
 // GitHubCaller is the caller kind (githubrate.WithCaller) routeContext tags each row of the route
-// table with, which the rate reading and the GitHub series on /metrics count the process's own
-// calls by.
+// table with that declares none of its own, which the rate reading and the GitHub series on
+// /metrics count the process's own calls by.
 const GitHubCaller = "api"
 
 // GitHubProxyCaller is the caller kind of every call to GitHub the GitHub proxy makes
@@ -1934,9 +1936,9 @@ const GitHubProxyCaller = "proxy"
 // TagGitHubCalls tags the request's calls to GitHub as kind's (githubrate.WithCaller): the
 // handler's own, those of the keyed layer's run of it, which keeps the request's values past its
 // cancel, and those of an architecture sync a route starts, whose flight keeps its starter's
-// values. The route table's rows take GitHubCaller with their transaction tracking
-// (routeContext); the routes package's GitHub proxy, which is no row, takes GitHubProxyCaller
-// alone.
+// values. The route table's rows take their own caller kind, else GitHubCaller, with their
+// transaction tracking (routeContext); the routes package's GitHub proxy, which is no row, takes
+// GitHubProxyCaller alone.
 func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		handler(w, r.WithContext(githubrate.WithCaller(r.Context(), kind)))

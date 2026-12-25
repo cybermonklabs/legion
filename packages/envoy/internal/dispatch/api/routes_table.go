@@ -127,6 +127,8 @@ type routeDecl struct {
 	Description string
 	Handler     func(*server, http.ResponseWriter, *http.Request)
 
+	GitHubCaller string
+
 	VariesOnAsks bool
 
 	Successor successor

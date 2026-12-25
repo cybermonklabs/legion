@@ -80,7 +80,7 @@ func newKeyedRigWith(t *testing.T, options testServerOptions, pattern string, an
 	mux.HandleFunc(http.MethodPost+" "+pattern, routeContext(served.keyedWrites(
 		v1Route(served, routeDecl{Method: http.MethodPost, Pattern: pattern}, nil),
 		func(w http.ResponseWriter, r *http.Request) { answer(rig.runs.Add(1), w, r) },
-	)))
+	), ""))
 	rig.handler = mux
 	return rig
 }

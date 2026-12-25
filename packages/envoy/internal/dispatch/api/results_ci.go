@@ -50,8 +50,10 @@ const (
 
 const ciRunCompleted = "completed"
 
-// ResultsCaller is the caller kind for GitHub reads made by the results routes. A caller that
-// already has a narrower kind, such as the merge bot, keeps that kind.
+// ResultsCaller is the caller kind of every GitHub call the two results routes make,
+// GET /api/v1/issues/{key}/results and GET /api/v2/issues/{key}/checks, which their rows declare
+// (routeDecl.GitHubCaller), so the whole handler's calls count under it. The merge bot's gate reads
+// the same checks under its own kind.
 const ResultsCaller = "results"
 
 var ciOKEvidenceEndText = contracts.CIOKEvidenceEnd.Format(time.RFC3339)
