@@ -5,3 +5,4 @@ if exists (select 1 from information_schema.columns where table_schema = 'public
 execute 'insert into public.supersede_notes select key, supersede_old_note from public.projects where supersede_old_note is not null';
 end if;
 end $$;
+alter table public.supersede_notes add constraint supersede_notes_project_fk foreign key (project_key) references public.projects(key) not valid;
