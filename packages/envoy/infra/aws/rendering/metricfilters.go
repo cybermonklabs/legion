@@ -186,8 +186,6 @@ func ListenerMetricFilters(name, namespace string) []MetricFilter {
 	return filters
 }
 
-// The stream warning is from Dispatch binaries that owned the stream; the pool
-// error is from Dispatch's text log. The broker caller writes an unstructured line.
 var dispatchMetricFilters = []struct {
 	name, pattern, metric string
 	broker                bool
