@@ -38,7 +38,7 @@ func TestAStartingServerWarmsTheCommentListsOfActiveLargeIssues(t *testing.T) {
 	small := asOfIssue(t, handler, map[string]any{"project": "WARMC", "title": "One comment"}).Key
 	quiet := asOfIssue(t, handler, map[string]any{"project": "WARMC", "title": "No recent event"}).Key
 	comment := func(key, body string) {
-		asOfWrite(t, handler, http.MethodPost, commentListOf(key), map[string]any{"body": unshownText(body)}, "alice")
+		asOfWrite(t, handler, http.MethodPost, commentListOf(key), map[string]any{"body": unshownText(strings.Repeat(body+" ", 45))}, "alice")
 	}
 	for _, body := range []string{"First.", "Second.", "Third, with <markup> & an ampersand."} {
 		comment(large, body)
@@ -59,11 +59,11 @@ func TestAStartingServerWarmsTheCommentListsOfActiveLargeIssues(t *testing.T) {
 	options := browserListRead
 	options.counted = true
 	target := commentListOf(large)
+	answered := served.listAnswers.answered()
 	outline := commentListBody(t, listRead(t, handler, target, options), "first outline read after startup")
-	if keys := reads.treeKeys.Load(); keys != 3 {
-		t.Errorf("first outline read requested %d tree keys, want 3", keys)
+	if keys, hits := reads.treeKeys.Load(), served.listAnswers.answered()-answered; keys != 0 || hits != 1 {
+		t.Errorf("first outline read requested %d tree keys and had %d answer-cache hits, want 0 keys and 1 hit", keys, hits)
 	}
-	requireCommentOutlineRowsFromKept(t, reads.take())
 	if whole := wholeCommentList(t, served, issueOwner(large), "", true); !bytes.Equal(outline, whole) {
 		t.Fatalf("first outline read differs from the full list build:\n\toutline: %s\n\twhole: %s", abbreviate(outline), abbreviate(whole))
 	}
@@ -119,8 +119,8 @@ func TestStartupWarmingBoundsTreeReadsOnALargeCommentList(t *testing.T) {
 	warmContext := context.WithValue(t.Context(), countedRead{}, true)
 	served.warmCommentLists(warmContext, commentListWarmPlan{active: time.Hour, minComments: 10, lists: 1})
 	startupKeys := reads.treeKeys.Swap(0)
-	if startupKeys != 0 {
-		t.Errorf("startup requested %d tree keys for 4000 comments, want 0", startupKeys)
+	if startupKeys != 80+200-20 {
+		t.Errorf("startup requested %d tree keys for 4000 comments, want 260 distinct keys for the page and outline", startupKeys)
 	}
 
 	options := browserListRead
@@ -147,17 +147,107 @@ func TestStartupWarmingBoundsTreeReadsOnALargeCommentList(t *testing.T) {
 			}
 		}
 	}
-	if keys := reads.treeKeys.Swap(0); keys != 80 || pageTrees != 80 {
-		t.Errorf("first Threads page requested %d tree keys and answered %d trees, want 80 of each", keys, pageTrees)
+	if keys, hits := reads.treeKeys.Swap(0), served.listAnswers.answered()-answered; keys != 0 || pageTrees != 80 || hits != 1 {
+		t.Errorf("first Threads page requested %d tree keys, answered %d trees and had %d cache hits, want 0, 80 and 1", keys, pageTrees, hits)
 	}
+	outline := commentListBody(t, listRead(t, handler, commentListOf(issue), options), "first outline after startup")
+	if keys, hits := reads.treeKeys.Swap(0), served.listAnswers.answered()-answered; keys != 0 || hits != 2 {
+		t.Errorf("first outline requested %d tree keys with %d cache hits across both requests, want 0 and 2", keys, hits)
+	}
+	requireOutlineBodyTrees(t, outline, 4000, 200, 0)
 	second := listRead(t, handler, target, options)
-	if keys, hits := reads.treeKeys.Load(), served.listAnswers.answered()-answered; keys != 0 || hits != 1 {
-		t.Errorf("second Threads page requested %d tree keys with %d cache hits across both requests, want 0 and 1", keys, hits)
+	if keys, hits := reads.treeKeys.Load(), served.listAnswers.answered()-answered; keys != 0 || hits != 3 {
+		t.Errorf("second Threads page requested %d tree keys with %d cache hits across all requests, want 0 and 3", keys, hits)
 	}
 	if listETagOf(t, second, "second Threads page") != etag || !bytes.Equal(first.Body.Bytes(), second.Body.Bytes()) {
 		t.Error("the two Threads reads answered different bytes or ETags")
 	}
 	t.Logf("startup requested %d tree keys for 4000 comments and the browser's page held %d trees", startupKeys, pageTrees)
+}
+
+func TestAnIssueCommentListOnlyIncludesBodyTreesOnItsNewestRows(t *testing.T) {
+	t.Parallel()
+	reads := &commentWarmReads{}
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{tracer: reads})
+	issue := createInteractionIssue(t, handler, "COLDW", "A large issue with cold trees", "A spec").Key
+	seedLargeWarmCommentList(t, database, issue)
+	awaitBackgroundWrites(t, served)
+
+	options := browserListRead
+	options.counted = true
+	outline := commentListBody(t, listRead(t, handler, commentListOf(issue), options), "cold outline")
+	if keys := reads.treeKeys.Load(); keys != 200 {
+		t.Errorf("cold outline requested %d tree keys, want 200", keys)
+	}
+	requireOutlineBodyTrees(t, outline, 4000, 200, 0)
+}
+
+func TestAnOutlineKeepsTheQuotedTreeWhenAReplyLosesItsBodyTree(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "OUTW", "An outline crosses its tree limit", "A spec").Key
+	world := &asOfThreadWorld{handler: handler, served: served, issue: issue}
+	const piece = "\ufeff# x"
+	parent := world.comment(t, map[string]any{"body": "The first block.\n\n" + piece})
+	replyID := world.comment(t, map[string]any{"body": "On the second block.", "reply_to": parent, "reply_to_block": "b2"})
+	world.settle(t)
+	seedExec(t, database, "rows younger than the reply", `
+		insert into comments (issue_key, author, body)
+		select $1, '{"kind":"user","id":"alice"}', 'Later comment ' || n
+		from generate_series(1, 199) n
+	`, issue)
+	target := commentListOf(issue)
+	before := commentListBody(t, listRead(t, handler, target, browserListRead), "outline before the new comment")
+	rows := requireOutlineBodyTrees(t, before, 201, 200, 1)
+	reply := rows[1]
+	if reply.ID != replyID || reply.ReplyBlock == nil || !strings.HasPrefix(reply.ReplyBlock.Text, piece) {
+		t.Fatalf("the reply at the tree boundary did not carry the marked excerpt: %#v", reply.ReplyBlock)
+	}
+	want := pmdoc.DisplayJSON(pmdoc.PieceMarkdown(reply.ReplyBlock.Text), pmdoc.DisplayBody)
+	if !bytes.Equal(sameShape(t, json.RawMessage(reply.ReplyBlock.TextTree)), sameShape(t, want)) {
+		t.Fatal("the quoted block was not parsed as a piece")
+	}
+	if bytes.Equal(sameShape(t, want), sameShape(t, pmdoc.DisplayJSON(reply.ReplyBlock.Text, pmdoc.DisplayBody))) {
+		t.Fatal("the marked excerpt does not distinguish piece and whole-text parsing")
+	}
+
+	world.comment(t, map[string]any{"body": "This comment pushes the reply out of the body-tree window."})
+	world.settle(t)
+	after := commentListBody(t, listRead(t, handler, target, browserListRead), "outline after the new comment")
+	rows = requireOutlineBodyTrees(t, after, 202, 200, 1)
+	oldReply := rows[1]
+	if oldReply.ID != replyID || oldReply.ReplyBlock == nil || oldReply.ReplyBlock.Text != reply.ReplyBlock.Text ||
+		!bytes.Equal(oldReply.ReplyBlock.TextTree, reply.ReplyBlock.TextTree) {
+		t.Fatalf("the older row lost its quoted text or tree: %#v", oldReply.ReplyBlock)
+	}
+}
+
+func requireOutlineBodyTrees(t *testing.T, body []byte, rowCount, newest, quoteCount int) []shapedComment {
+	t.Helper()
+	var outline []shapedComment
+	if err := json.Unmarshal(body, &outline); err != nil {
+		t.Fatal(err)
+	}
+	if len(outline) != rowCount {
+		t.Fatalf("outline has %d rows, want %d", len(outline), rowCount)
+	}
+	var bodyTrees, olderBodyTrees, quoteTrees int
+	for index, comment := range outline {
+		if len(comment.BodyTree) > 0 {
+			bodyTrees++
+			if index < rowCount-newest {
+				olderBodyTrees++
+			}
+		}
+		if comment.ReplyBlock != nil && len(comment.ReplyBlock.TextTree) > 0 {
+			quoteTrees++
+		}
+	}
+	if bodyTrees != newest || olderBodyTrees != 0 || quoteTrees != quoteCount {
+		t.Errorf("outline carried %d body trees, %d older body trees and %d quote trees, want %d, 0 and %d",
+			bodyTrees, olderBodyTrees, quoteTrees, newest, quoteCount)
+	}
+	return outline
 }
 
 func seedLargeWarmCommentList(t *testing.T, database *store.Store, issue string) {

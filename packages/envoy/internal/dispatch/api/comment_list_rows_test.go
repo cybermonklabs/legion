@@ -53,7 +53,7 @@ func wholeCommentList(t *testing.T, served *server, owner owner, filter string, 
 		t.Fatalf("read the list whole: %v", err)
 	}
 	reader := served.readDisplayTrees(ctx, trees)
-	reads := shapedComments(comments, reader)
+	reads := shapedWholeCommentList(comments, reader, owner.IssueKey != nil)
 	reader.resolve()
 	encoded, err := encodeListAnswer(reads)
 	if err != nil {

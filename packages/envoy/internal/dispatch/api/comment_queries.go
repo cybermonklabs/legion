@@ -90,7 +90,7 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 		}
 		if err == nil {
 			reader := s.readDisplayTrees(r.Context(), trees)
-			reads = shapedComments(comments, reader)
+			reads = shapedWholeCommentList(comments, reader, owner.IssueKey != nil)
 			reader.resolve()
 		}
 	} else {
