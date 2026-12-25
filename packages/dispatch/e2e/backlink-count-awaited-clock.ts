@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { type CDPSession, expect, type Page, type Request } from "@playwright/test";
 
@@ -433,6 +434,19 @@ export function requestChangesClock(page: Page, reviewed: ReviewedDocument): Pag
           return clock.record;
         });
         if (session === undefined) throw new Error("Request changes has no network observation");
+        const observed = [...requests.entries()];
+        const pending = Promise.all(
+          observed.map(async ([request]) => {
+            const response = await request.response();
+            await response?.finished();
+          })
+        ).catch(() => undefined);
+        const completionWait = new AbortController();
+        try {
+          await Promise.race([pending, delay(5_000, undefined, { signal: completionWait.signal })]);
+        } finally {
+          completionWait.abort();
+        }
         await session.send("Page.getFrameTree");
         const sourceBytes = readFileSync(join(repository, APPROVAL_SOURCE), "utf8");
         const sourceLines = sourceBytes.split("\n");
@@ -530,7 +544,7 @@ export function requestChangesClock(page: Page, reviewed: ReviewedDocument): Pag
           },
           timeOrigin: record.timeOrigin,
         };
-        for (const [request, state] of requests) {
+        for (const [request, state] of observed) {
           const timing = { ...request.timing() };
           const { startTime } = timing;
           const match = nativeRequestIdentity(
