@@ -563,9 +563,10 @@ series at a time. A second `run-step.sh` on the root of a running step would sto
 Dispatch and listener in its reset, and the first step would finish as a row of connection
 failures.
 
-`run-step.sh` and `run-series.sh` take an exclusive `flock` on `$LOADTEST_ROOT/.run.lock`, kept on
-file descriptor 9, before they touch the stack. The lock lasts until every process that holds that
-descriptor has exited: the holder and the children that inherit it. Once locked, the holder empties
+`run-step.sh`, `run-series.sh`, `restart-step.sh`, `polls-limits.sh` and `recipients-parity.sh`
+take an exclusive `flock` on `$LOADTEST_ROOT/.run.lock`, kept on file descriptor 9, before they
+touch the stack. The lock lasts until every process that holds that descriptor has exited: the
+holder and the children that inherit it. Once locked, the holder empties
 the lock file and writes its pid, its PID namespace (`/proc/self/ns/pid`), command, start time and
 a random token into it. Another run on the root that sees a live holder is refused at once. While
 it sees none, it tries the lock for up to 3 s, on descriptor 8 so that a waiting run never holds
@@ -2971,36 +2972,50 @@ packages/envoy/loadtest/recipients-parity.sh --base <base> --rate F --latency wr
 
 **The run.** Every command runs from the head's checkout, so both steps have the head's `loadgen`
 and its `-replay-outbox-wait`; the base's builds take `envoy-dispatch` alone from `--base`.
-`LOADTEST_REPLAY_ISSUE` defaults to `INFRA-639`, whose file artifacts the parts are. In order:
+`LOADTEST_REPLAY_ISSUE` defaults to `INFRA-639`, whose file artifacts the parts are. The script
+holds the root's lock (One run at a time, above) from before its first read of a record to its
+exit, and its steps, its `polls-limits.sh` and its `stack.sh` calls inherit it, so no other run on
+the root changes a database or a record between the script's reads and its drops and renames. In
+order:
 
 1. For the base's build: `stack.sh setup` with `LOADTEST_DISPATCH_COMMIT=<base>`, `start`,
    `replay-get --from-dir PARTS` and `replay-prepare`. After the first `start`, every `parity_*`
    database whose record names another base, or that has no record, is dropped with its record.
 2. The seed check (below), in a run of a real head: neither `--scratch-head` nor `--base-only`.
 3. `run-step.sh parity-base-<base sha12>-<F>-<n> --replay --rate F --dispatch-commit <base>
-   --outbox-wait 15m`, with `--to` where given; n is the first number whose step directory holds
-   no step, since `run-step.sh` refuses a directory that holds one. The script prints the step's
+   --outbox-wait 15m`, with `--to` where given; n is the first number at which nothing stands, and
+   the script makes the step directory there (`mkdir`, which fails where anything stands, so no
+   other call takes it), which `run-step.sh` takes empty. The script prints the step's
    outbox wait (`meta.json` `replay.outbox_wait`) and `replay.saturated`, then, with Dispatch
    stopped, renames database `dispatch` to `parity_base_<base sha12>_f<F × 10,000>` (`f2000` for F
    0.2, `f625` for 0.0625: a point is no part of an unquoted Postgres name), which the head's reset
    (`drop database if exists dispatch`) leaves alone, and records the base, F, `--to` and the step's
-   directory in `$LOADTEST_ROOT/parity/<database>.json`. A later run at the same base, F and `--to`
-   whose database and step are there reuses them and runs neither again.
+   directory in `$LOADTEST_ROOT/parity/<database>.json`: it removes the old record before the drop
+   and moves the new one into place whole after the rename, so a run stopped between the two leaves
+   the database with no record, and the next run runs the step again. A later run at the same base,
+   F and `--to` whose database and step are there reuses them and runs neither again.
 4. For the head's build, the checkout's: `setup`, `start`, `replay-get --from-dir PARTS` and
    `replay-prepare`; then `run-step.sh parity-head-<head sha12>-<F>-<n> --replay --rate F
    --outbox-wait 15m` and the rename to `parity_head_<head sha12>_f<F × 10,000>`, recorded the same
    way.
 5. `loadgen recipients-parity` on the two databases and their steps, into `<out>/parity.txt` and
-   `<out>/parity.json` (`--out`, default `$LOADTEST_ROOT/parity/results`).
-6. In a run of a real head, `polls-limits.sh <base> <head> <out>/polls`, the answers read's time,
-   which the replay does not send (The polls run, above). `<out>/latency-figures.txt` then names
-   each figure the head exceeds its limit on: `writes`, where `parity.json` marks a write family
-   `head_over_limit`, and `answers`, where the answers poll's verdict in
-   `<out>/polls/head-polls-latency.txt` is not `pass`.
+   `<out>/parity.json` (`--out`, default `$LOADTEST_ROOT/parity/results`). The script removes
+   `parity.json` first, and stops where it cannot, so a comparison that ends before it writes one
+   leaves none.
+6. In a run of a real head, `polls-limits.sh <base> <head> <out>/polls-<n>`, the answers read's
+   time, which the replay does not send (The polls run, above); n is the first number at which
+   nothing stands, and the script makes the directory there (`mkdir`, which fails where anything
+   stands), so each report read below is this run's. `<out>/latency-figures.txt` then names each
+   figure the head exceeds its limit on, or that this run's reports do not judge: `writes`, unless
+   `parity.json` is there, its `latency` holds a write family, and it marks none `head_over_limit`
+   and none with no head samples (`head` null) where the base has them; and `answers`, unless the
+   answers poll's verdict in `<out>/polls-<n>/head-polls-latency.txt` is `pass`.
 
-It exits with the comparison's status. `--base-only` stops after step 3; `--scratch-head` runs no
-seed check and no polls; `--compare-only` runs step 5 alone, on the databases and steps the records
-name. Each step's outbox wait lasts at most 15 minutes (`-replay-outbox-wait`, The replay, above),
+It exits with the comparison's status, or 1 where it cannot remove `parity.json` or write
+`latency-figures.txt`. `--base-only` stops after step 3; `--scratch-head` runs no seed check and no
+polls; `--compare-only` runs `stack.sh setup`, which builds the checkout's `loadgen`, so a change to
+the comparison counts, and `start`, then step 5 alone, on the databases and steps the records name.
+Each step's outbox wait lasts at most 15 minutes (`-replay-outbox-wait`, The replay, above),
 for the base and the head alike; at its bound the step goes on, and its `outbox_wait` names what is
 left, and the comparison fails, since the events the outbox still owed are not held to anything.
 
@@ -3106,13 +3121,16 @@ An `answers` run whose `polls-limits.sh` exits non-zero after its polls step wro
 verdict stops the script. Each figure's verdict (`-remeasure`) goes into
 `<out>/latency-<figure>.txt`, and
 `$LOADTEST_ROOT/parity/latency-<base sha12>-<head sha12>-f<F × 10,000>.json` records each
-figure's step directories and its verdict, so a later Job of the same manifest on the same PVC
-measures no judged figure again (its verdict still counts), and runs a figure stopped part way, or
-one whose comparison gave no verdict, again from its first run, under new names, since a
-comparison holds only between runs interleaved in one session. A comparison that gives no verdict
-stops the script. It exits 3 where the rest go in a further Job, and 4 where a figure it started
-first cannot finish in its Job: that goes to the work's architect, not to another Job. Once every
-figure is judged, it exits 0 where each passes and 1 where one fails.
+figure's step directories, F as given (`--rate`, which the file name rounds), the window its runs
+measured (`writes`: `--to`, empty for the whole window; `answers`: `LOADTEST_POLLS_DURATION` as
+set, empty for `polls-limits.sh`'s default) and its verdict, so a later Job on the same PVC at the
+same base, head, F and window measures no judged figure again (its verdict still counts), and runs
+a figure stopped part way, one whose comparison gave no verdict, or one judged at another F or
+window again from its first run, under new names, since a comparison holds only between runs
+interleaved in one session. A comparison that gives no verdict stops the script. It exits 3 where
+the rest go in a further Job, and 4 where a figure it started first cannot finish in its Job: that
+goes to the work's architect, not to another Job. Once every figure is judged, it exits 0 where
+each passes and 1 where one fails.
 
 **Templates and times.** `replay-prepare` keeps three templates (`REPLAY_KEEP=3`), so the base's,
 the head's and a scratch head's fit, and a fourth evicts the least recently used. A head's prepare
