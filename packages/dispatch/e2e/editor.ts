@@ -93,6 +93,25 @@ export function authorship(block: Locator): Promise<[string, string | null][]> {
   });
 }
 
+export function authorships(blocks: Locator): Promise<[string, string | null][][]> {
+  return blocks.evaluateAll((roots) =>
+    roots.map((root) => {
+      const runs: [string, string | null][] = [];
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        const text = node.textContent ?? "";
+        if (node.parentElement?.isContentEditable !== true || text === "") continue;
+        const by =
+          node.parentElement.closest('[data-proof="authored"]')?.getAttribute("data-by") ?? null;
+        const last = runs.at(-1);
+        if (last !== undefined && last[1] === by) last[0] += text;
+        else runs.push([text, by]);
+      }
+      return runs;
+    })
+  );
+}
+
 export function connectedDot(scope: Page | Locator): Locator {
   return scope.getByRole("status", { name: "connected" });
 }
