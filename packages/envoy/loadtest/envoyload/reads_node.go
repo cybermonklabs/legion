@@ -302,7 +302,7 @@ func readDiskLine(procRoot, dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	major, minor := strconv.FormatUint(uint64(unix.Major(st.Dev)), 10), strconv.FormatUint(uint64(unix.Minor(st.Dev)), 10)
+	major, minor := strconv.FormatUint(uint64(unix.Major(uint64(st.Dev))), 10), strconv.FormatUint(uint64(unix.Minor(uint64(st.Dev))), 10)
 	for line := range strings.Lines(string(data)) {
 		if fields := strings.Fields(line); len(fields) > 2 && fields[0] == major && fields[1] == minor {
 			return line, nil

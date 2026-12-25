@@ -423,9 +423,9 @@ func TestTheNodeReadsTheDiskThatHoldsTheStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	line := func(minor uint32, writes int) string {
-		return fmt.Sprintf("%4d %7d nvme%dn1 0 0 0 0 %d 7 16 0 0 5 0 0 0 0 0 0 0\n", unix.Major(st.Dev), minor, minor, writes)
+		return fmt.Sprintf("%4d %7d nvme%dn1 0 0 0 0 %d 7 16 0 0 5 0 0 0 0 0 0 0\n", unix.Major(uint64(st.Dev)), minor, minor, writes)
 	}
-	own, other := unix.Minor(st.Dev), unix.Minor(st.Dev)+1
+	own, other := unix.Minor(uint64(st.Dev)), unix.Minor(uint64(st.Dev))+1
 	writeTestFiles(t, proc, map[string][]byte{"diskstats": []byte(line(other, 9) + line(own, 3))})
 	found, err := readDiskLine(proc, store)
 	if err != nil {
