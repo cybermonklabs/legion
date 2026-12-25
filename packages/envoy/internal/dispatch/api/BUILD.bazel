@@ -472,7 +472,14 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        "^TestSearch(WithoutRerankerMatchesBaseline|Rerank.*|AddsAnIssueAboveItsOwnDocument)$",
+        anchored([
+            "TestSearchAddsAnIssueAboveItsOwnDocument",
+            "TestSearchRerankBorrowsOnlyFromDocumentsOnTheDisplayedPage",
+            "TestSearchRerankKeepsNamedKeyConditions",
+            "TestSearchRerankKeepsNamedKeysAndOwnersAhead",
+            "TestSearchReranksBeforePaginationAndKeepsOrderOnFailure",
+            "TestSearchWithoutRerankerMatchesBaseline",
+        ]),
         "-test.v",
     ],
     check = "//packages/envoy/scripts:database_skips_check",
