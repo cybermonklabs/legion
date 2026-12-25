@@ -1,0 +1,20 @@
+diff --git a/packages/envoy/loadtest/envoyload/run.go b/packages/envoy/loadtest/envoyload/run.go
+index 6ef58c155a..a92dd64c15 100644
+--- a/packages/envoy/loadtest/envoyload/run.go
++++ b/packages/envoy/loadtest/envoyload/run.go
+@@ -1080,13 +1080,9 @@ const listenerStartsPerSecond = 20
+ // starts only those it adds; it waits for nothing before its clock.
+ type listenerStarts struct{}
+ 
+-func (listenerStarts) stepStarts(previous *ResolvedProfile, p ResolvedProfile) int {
++func (listenerStarts) stepStarts(_ *ResolvedProfile, p ResolvedProfile) int {
+ 	live, _ := scheduleSessions(&p.Axes)
+-	if previous == nil {
+-		return live
+-	}
+-	before, _ := scheduleSessions(&previous.Axes)
+-	return max(live-before, 0)
++	return live
+ }
+ 
+ func (listenerStarts) startsPerSecond() float64 { return listenerStartsPerSecond }

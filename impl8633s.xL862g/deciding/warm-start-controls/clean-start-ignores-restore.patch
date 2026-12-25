@@ -1,0 +1,12 @@
+--- a/packages/envoy/loadtest/envoyload/native_warm.go
++++ b/packages/envoy/loadtest/envoyload/native_warm.go
+@@ -924,9 +924,6 @@
+ 		if want := clean.Identities[native.MailboxStream]; got.MailboxStreamID != "" && got.MailboxStreamID != want {
+ 			clean.breakf("checkpoint %s names ENVOY_MAILBOXES identity %s, not %s", slot, got.MailboxStreamID, want)
+ 		}
+-		if got.RecoveryID != "" || got.RestoredThrough != nil {
+-			clean.breakf("checkpoint %s names restore %q", slot, got.RecoveryID)
+-		}
+ 		if got.SourceSeq < got.SnapshotSeq {
+ 			clean.breakf("checkpoint %s is at %d, behind the snapshot's %d", slot, got.SourceSeq, got.SnapshotSeq)
+ 		}

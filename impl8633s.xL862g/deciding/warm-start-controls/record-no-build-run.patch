@@ -1,0 +1,9 @@
+--- a/packages/envoy/loadtest/envoyload/native_warm.go
++++ b/packages/envoy/loadtest/envoyload/native_warm.go
+@@ -84,5 +84,5 @@
+ 	Snapshot    string           `json:"snapshot"`
+ 	Population  NativePopulation `json:"population"`
+-	BuildRun    string           `json:"build_run"`
++	BuildRun    string           `json:"-"`
+ 	QuietAt     *time.Time       `json:"quiet_at"`
+ 	AgeS        *float64         `json:"age_s"`

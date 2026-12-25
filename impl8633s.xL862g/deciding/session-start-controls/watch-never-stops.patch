@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/loadtest/envoyload/progress.go b/packages/envoy/loadtest/envoyload/progress.go
+index 4022f5c51b..79aaa36af2 100644
+--- a/packages/envoy/loadtest/envoyload/progress.go
++++ b/packages/envoy/loadtest/envoyload/progress.go
+@@ -37,8 +37,7 @@ func (w *loadWorkload) watchProgress(work context.Context, bound time.Duration,
+ 		}
+ 		idle := time.Since(time.Unix(0, w.lastPart.Load()))
+ 		if idle >= bound {
+-			stop(noProgress{bound})
+-			return
++			idle = 0
+ 		}
+ 		timer.Reset(bound - idle)
+ 	}

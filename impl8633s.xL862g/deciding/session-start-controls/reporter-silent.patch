@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/loadtest/envoyload/progress.go b/packages/envoy/loadtest/envoyload/progress.go
+index 4022f5c51b..fc43751e08 100644
+--- a/packages/envoy/loadtest/envoyload/progress.go
++++ b/packages/envoy/loadtest/envoyload/progress.go
+@@ -150,9 +150,7 @@ func (w *loadWorkload) reportProgress(ctx context.Context, every time.Duration)
+ 			if value.Operations == reported || value.Stage == stageSchedule {
+ 				continue
+ 			}
+-			if w.emit(ctx, "progress", value) == nil {
+-				reported = value.Operations
+-			}
++			reported = value.Operations
+ 		}
+ 	})
+ 	return func() {

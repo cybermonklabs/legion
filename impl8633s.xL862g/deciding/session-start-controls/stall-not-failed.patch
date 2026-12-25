@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/loadtest/envoyload/results.go b/packages/envoy/loadtest/envoyload/results.go
+index 925f05277d..4df739e2dd 100644
+--- a/packages/envoy/loadtest/envoyload/results.go
++++ b/packages/envoy/loadtest/envoyload/results.go
+@@ -491,7 +491,6 @@ func runLoadExecutor(ctx context.Context, in ExecutorInput) (EndRecord, error) {
+ 		Bound:            in.Bound,
+ 		WorkloadCutAt:    out.WorkloadCutAt,
+ 		CutShort:         out.CutShort,
+-		Failed:           out.Stalled,
+ 		Failures:         failures,
+ 		LoadOffered:      out.LoadOffered,
+ 		Load:             &out.Sections,

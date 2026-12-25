@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/loadtest/envoyload/run.go b/packages/envoy/loadtest/envoyload/run.go
+index 6ef58c155a..bfbc726608 100644
+--- a/packages/envoy/loadtest/envoyload/run.go
++++ b/packages/envoy/loadtest/envoyload/run.go
+@@ -1018,7 +1018,7 @@ func (c *runCheck) loadRun(rf *RunFile, eff *EffectiveRun) {
+ 	c.join(err)
+ 	eff.Settle = settle
+ 	eff.Phases = c.phases(rf, idx)
+-	eff.Duration = DefaultLoadBuildAllowance + settle + startAllowance(eff.Phases, listenerStarts{})
++	eff.Duration = DefaultLoadBuildAllowance + settle
+ 	for _, p := range eff.Phases {
+ 		eff.Duration += p.Length
+ 	}

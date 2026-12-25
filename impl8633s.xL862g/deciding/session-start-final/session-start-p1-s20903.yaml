@@ -1,0 +1,338 @@
+# The Envoy harness Job. `loadgen envoy-job render` (job.go) fills it and refuses an unset input;
+# no bucket, label domain, registry, project or account has a default in this public file, and the
+# render refuses one written here. README "Where a run runs" and "Running a run" say how the Job is
+# submitted, watched and judged. The spike's own Job is spike/job.yaml.tmpl.
+#
+# One pod, no Kubernetes API credential. The driver checks out the harness commit (from the staged
+# git bundle, or from the repository), builds loadgen, writes /work/bin/ready, and runs the attempt;
+# each nats-<n> container starts `loadgen envoy-node` once that file exists and ends at the stop
+# file. Each nats-<n> container runs at the run file's nats.memory, production's 10Gi by default,
+# under the clustered hub's GOMEMLIMIT for it (job.go natsGoMemLimit); on a native run each runs at
+# the deciding run's recorded NATS limits instead, with the nats-server the driver fetched from the
+# NATS image and no delay proxy: one route-proxies container, at limits of its own, runs every
+# server's route delay proxies from the files the driver writes to its control directory, so no
+# proxy spins inside a server's limits. A native run has one fanoutproto-<i> container for each
+# replica of its measured count, at the deciding run's recorded replica limits, whose `loadgen
+# envoy-replica` starts the replica's program on the driver's request, and its Job is pinned to the
+# run's worker. Each deadline holds the run and its 300-second reserve, which holds the 120-second
+# finalization; the Job's holds two attempts.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: envoy-harness-session-start-p1-261225-070439-3933-
+  namespace: builds
+  labels:
+    owner: "engineering"
+    project: "infra-8633"
+    theorem.dev/omp-session: "01a26884-78ad-7225-8b77-bff61d9050e7"
+    theorem.dev/kind: envoy-harness
+    theorem.dev/cpu-qos: guaranteed
+  annotations:
+    theorem.dev/omp-session-title: "Legion implementer · INFRA-8633"
+    kueue.x-k8s.io/wait-for-pods-ready: '{"timeoutSeconds": 1800}'
+spec:
+  backoffLimit: 1
+  completions: 1
+  parallelism: 1
+  podReplacementPolicy: Failed
+  ttlSecondsAfterFinished: 86400
+  activeDeadlineSeconds: 12374
+  template:
+    metadata:
+      labels:
+        owner: "engineering"
+        project: "infra-8633"
+        theorem.dev/omp-session: "01a26884-78ad-7225-8b77-bff61d9050e7"
+        theorem.dev/kind: envoy-harness
+        theorem.dev/cpu-qos: guaranteed
+      annotations:
+        theorem.dev/omp-session-title: "Legion implementer · INFRA-8633"
+        theorem.dev/cluster: "dispatch"
+        size.theorem.dev/source: default-allocations
+        size.theorem.dev/driver: '{"source":"default-allocations","purpose":"template default allocation; not measured sizing evidence"}'
+        size.theorem.dev/nats-0: '{"source":"default-allocations","purpose":"recorded NATS limit of the deciding run; not measured sizing evidence"}'
+        size.theorem.dev/nats-1: '{"source":"default-allocations","purpose":"recorded NATS limit of the deciding run; not measured sizing evidence"}'
+        size.theorem.dev/nats-2: '{"source":"default-allocations","purpose":"recorded NATS limit of the deciding run; not measured sizing evidence"}'
+        size.theorem.dev/route-proxies: '{"source":"default-allocations","purpose":"provisional route proxy limit until the measured CPU of the container sizes it; not measured sizing evidence"}'
+        size.theorem.dev/fanoutproto-0: '{"source":"default-allocations","purpose":"recorded replica limit of the deciding run; not measured sizing evidence"}'
+        size.theorem.dev/fanoutproto-1: '{"source":"default-allocations","purpose":"recorded replica limit of the deciding run; not measured sizing evidence"}'
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      activeDeadlineSeconds: 6187
+      terminationGracePeriodSeconds: 30
+      # The class takes C4D first and falls back to N4D, C3D, N4 and C4N; the worker refuses a
+      # machine family or type selector beside a compute class, so the launcher refuses a node of
+      # another family as soon as the pod is placed on it.
+      nodeSelector:
+        cloud.google.com/compute-class: build-nosandbox-c4d
+      # No two harness pods share a node: two runs on one node slowed each other's session
+      # registrations from about 20 to about 5 a second on each listener, so a run's measurements
+      # would carry the other run's load on the node's disk and network. A deciding run's pod shares
+      # its node with no pod of a Job in any namespace, since build pods of several namespaces share
+      # these nodes: the scheduler also holds an existing pod's term against each pod it places
+      # later, so none joins it either. The selector takes Job pods alone, since one matching every
+      # pod would match each node's DaemonSet pods and place the pod nowhere.
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchExpressions:
+                  - key: batch.kubernetes.io/job-name
+                    operator: Exists
+              namespaceSelector: {}
+              topologyKey: kubernetes.io/hostname
+      volumes:
+        - name: work
+          emptyDir:
+            sizeLimit: 112Gi
+      containers:
+        - name: driver
+          image: "us-west1-docker.pkg.dev/theorem-agent-infra/ghcr/cybermonklabs/legion-worker@sha256:31eb1fffc31d04ce3c711ecb7dba98e114d83d27688ae848ea625680a55fab9d"
+          resources:
+            requests: {cpu: "4", memory: 6Gi, ephemeral-storage: 16Gi}
+            limits: {cpu: "4", memory: 6Gi, ephemeral-storage: 16Gi}
+          volumeMounts:
+            - {name: work, mountPath: /work}
+          env:
+            - {name: HOME, value: /work/home}
+            - {name: TMPDIR, value: /work/tmp}
+            - {name: GOCACHE, value: /work/gocache}
+            - {name: GOMODCACHE, value: /work/gomodcache}
+            - {name: GOWORK, value: "off"}
+            - {name: GOTOOLCHAIN, value: local}
+            - {name: GOFLAGS, value: "-p=2"}
+            - {name: BUCKET, value: "theorem-build-io"}
+            - {name: RESULTS_FOLDER, value: "infra-8633"}
+            - {name: RUN_ID, value: "session-start-p1-261225-070439-3933"}
+            - {name: RUN_FILE, value: "loadtest/envoyload/runs/native/controls/session-start-p1-s20903.yaml"}
+            - {name: RUN_FILE_SHA256, value: "64cbd9c79a5ac8c9a9534d73054d3b6287da9e9b769d4ed9b11f1bc1e8ca00e2"}
+            - {name: RUN_FILE_B64, value: "IyBBIGNvbnRyb2wgb2YgYSBuYXRpdmUgc3RlcCdzIHNlc3Npb24gc3RhcnQgKFJFQURNRSAiVGhlIG5hdGl2ZSBydW4gZmlsZXMiKTogdGhlIG1lYXN1cmVkCiMgcHJvZmlsZSdzIGZhbm91dCBzdGVwLCAyMSw2OTAgc2NoZWR1bGVkIGFuZCA3OSwzOTAgYWJzZW50IHNlc3Npb25zLCBvbiBvbmUgcGFydGl0aW9uIG9mIHRoZSBzY2FuCiMgYXJtLCB3aXRoIGEgc2hvcnQgcmFtcCBhbmQgZHVyYXRpb24sIHNvIG9uZSBydW4gc2hvd3MgdGhlIHN0ZXAncyBzdGFydCByYXRlLCBpdHMgY2F0Y2gtdXAgYmVmb3JlCiMgdGhlIGNsb2NrIChzZXNzaW9uX3N0YXJ0KSBhbmQgaXRzIHBoYXNlLgpjaGVja3M6IFtmYW5vdXQtdi1iZW5jaC1ydW5dCmRyaXZlcjogbmF0aXZlCmV4ZWN1dG9yOiBsb2FkCnNlZWQ6IDIwOTAzCm5hdGl2ZToKICBsYXlvdXQ6IHNjYW4KICBwYXJ0aXRpb25zOiAxCiAgc3RvcHBlZF9yZXBsaWNhczogMQogIGRlY2lkaW5nOiB0cnVlCiAgcm91dGVfcm91bmRfdHJpcDoKICAgIHJlYWRfYXQ6IDIwMjYtMTItMjVUMDc6MDQ6MzkuMDcyOTc1MDg4WgogICAgbWV0cmljOiBuZXR3b3JraW5nLmdvb2dsZWFwaXMuY29tL3BvZF9mbG93L3J0dAogICAgd2luZG93OiAxZAogICAgcXVlcnk6IGhpc3RvZ3JhbV9xdWFudGlsZSgwLjUsIHN1bSBieSAocG9kX25hbWUsIHJlbW90ZV96b25lLCBsZSkgKHJhdGUobmV0d29ya2luZ19nb29nbGVhcGlzX2NvbTpwb2RfZmxvd19ydHRfYnVja2V0e25hbWVzcGFjZV9uYW1lPSJlbnZveSIscG9kX25hbWU9fiJlbnZveS1uYXRzLVswLTldKyIscmVtb3RlX25hbWVzcGFjZT0iZW52b3kiLHJlbW90ZV93b3JrbG9hZD0iZW52b3ktbmF0cyJ9WzFkXSkpKQogICAgc2VydmVyczoKICAgICAgbmF0cy0wOiBlbnZveS1uYXRzLTAKICAgICAgbmF0cy0xOiBlbnZveS1uYXRzLTEKICAgICAgbmF0cy0yOiBlbnZveS1uYXRzLTIKICAgIGxpbmtzOgogICAgICAtIGZyb206IG5hdHMtMAogICAgICAgIHRvOiBuYXRzLTEKICAgICAgICBmcm9tX3BvZDogZW52b3ktbmF0cy0wCiAgICAgICAgdG9fcG9kOiBlbnZveS1uYXRzLTEKICAgICAgICB0b196b25lOiB1cy13ZXN0MS1iCiAgICAgICAgcm91bmRfdHJpcF9tczogMC41MTQwNTQxMzQ4MjY5NDQ3CiAgICAgIC0gZnJvbTogbmF0cy0wCiAgICAgICAgdG86IG5hdHMtMgogICAgICAgIGZyb21fcG9kOiBlbnZveS1uYXRzLTAKICAgICAgICB0b19wb2Q6IGVudm95LW5hdHMtMgogICAgICAgIHRvX3pvbmU6IHVzLXdlc3QxLWEKICAgICAgICByb3VuZF90cmlwX21zOiAwLjUxMjA0NTY0NjEwMTk3MDUKICAgICAgLSBmcm9tOiBuYXRzLTEKICAgICAgICB0bzogbmF0cy0wCiAgICAgICAgZnJvbV9wb2Q6IGVudm95LW5hdHMtMQogICAgICAgIHRvX3BvZDogZW52b3ktbmF0cy0wCiAgICAgICAgdG9fem9uZTogdXMtd2VzdDEtYwogICAgICAgIHJvdW5kX3RyaXBfbXM6IDAuNTMwODg0MTY2MDMwNjQ2NAogICAgICAtIGZyb206IG5hdHMtMQogICAgICAgIHRvOiBuYXRzLTIKICAgICAgICBmcm9tX3BvZDogZW52b3ktbmF0cy0xCiAgICAgICAgdG9fcG9kOiBlbnZveS1uYXRzLTIKICAgICAgICB0b196b25lOiB1cy13ZXN0MS1hCiAgICAgICAgcm91bmRfdHJpcF9tczogMC41MTU0NjEwMDYzMzY1MzE2CiAgICAgIC0gZnJvbTogbmF0cy0yCiAgICAgICAgdG86IG5hdHMtMAogICAgICAgIGZyb21fcG9kOiBlbnZveS1uYXRzLTIKICAgICAgICB0b19wb2Q6IGVudm95LW5hdHMtMAogICAgICAgIHRvX3pvbmU6IHVzLXdlc3QxLWMKICAgICAgICByb3VuZF90cmlwX21zOiAwLjUwNzkzNjUxMzY1MDMyODMKICAgICAgLSBmcm9tOiBuYXRzLTIKICAgICAgICB0bzogbmF0cy0xCiAgICAgICAgZnJvbV9wb2Q6IGVudm95LW5hdHMtMgogICAgICAgIHRvX3BvZDogZW52b3ktbmF0cy0xCiAgICAgICAgdG9fem9uZTogdXMtd2VzdDEtYgogICAgICAgIHJvdW5kX3RyaXBfbXM6IDAuNTA2MTUwMTg2NjM0MjQyNgpidWlsZHM6CiAgLSBwcm9ncmFtOiBmYW5vdXRwcm90bwogICAgY29tbWl0OiAxYzY1ZWYxODRjMDVlNjNhMzI1MTYxODIwZDMxZmU5N2VmNDdlOGFlCiAgICBzZXR0aW5nczoKICAgICAgRU5WT1lfRkFOT1VUX0JBVENIOiAiMjU2IgogIC0gcHJvZ3JhbTogbmF0cy1zZXJ2ZXIKICAgIGRpZ2VzdDogZ2hjci5pby9jeWJlcm1vbmtsYWJzL2xlZ2lvbi9jaUBzaGEyNTY6ZmEwOTJkMjI1ZDhmMDFjZjZhMmU4ZGQwY2I1MWYyZGM5NDU3YTRjYWJjNDc5OTZjMThlYjFjMGJkNzlhYTUyMwogICAgdmVyc2lvbjogMi4xNS40CnByb2dyYW1zOgogIC0gcHJvZ3JhbTogZmFub3V0cHJvdG8KcGhhc2VzOgogIC0gbmFtZTogc2Vzc2lvbi1zdGFydAogICAgc2NhbGU6ICJmYW5vdXQiCiAgICByYW1wOiAxbQogICAgZHVyYXRpb246IDNtCiAgICBkZWNpc2lvbl90cmFjZTogb2ZmCnNldHRsZToKICBib3VuZDogMm0KbWVhc3VyZWRfcHJvZmlsZXM6CiAgc291cmNlOiBwcm9maWxlcy1tZWFzdXJlZC0yMDI2LTEyLTI0LnlhbWwKICBzaGEyNTY6IDQwMmI4YmIzY2Q5YWVhOTU2YjhhYmE5YmVmOWEyZWExNmMzYzA3ZGY1NzkyZWQxOGY0ZmExYTZkZWNiZDI3YWIKICBjb250ZW50OiB8CiAgICBzY2hlbWE6IDEKICAgICMgcnVsZXM6IHByb2ZpbGVzLnlhbWwncyBydWxlcywgdW5kZXIgd2hpY2ggcHJvdmlzaW9uYWwtbWVhc3VyZS0yMDI2LTEyLTAxLCB0aGUgY29tbWl0dGVkIHByb2ZpbGUKICAgICMgb2YgSU5GUkEtODUwMCdzIGhhcm5lc3MsIHNjYWxlcywgY29waWVkIHdpdGggdGhhdCB2ZXJzaW9uJ3MgYXhlcyAoSU5GUkEtODYzMydzIGFyY2hpdGVjdCwgRW52b3kKICAgICMgMjAyNi0xMi0yNFQyMToyNlopOiB0ZW4gdGltZXMgbXVsdGlwbGllcyBieSAxMCwgYW5kIGVhY2ggc3RyZXNzIHByb2ZpbGUgbXVsdGlwbGllcyBpdHMgYXhpcyBhZ2FpbgogICAgIyBieSA1LiBUaGUgZmFub3V0IHN0cmVzcyBtdWx0aXBsaWVzIHJlY2lwaWVudHNfcGVyX21lc3NhZ2VfYnlfZmFtaWx5LCB0aGUgbmF0aXZlIHJ1bidzIGhpc3RvZ3JhbS4KICAgICMgdGVuX3RpbWVzIGtlZXBzIHRoYXQgaGlzdG9ncmFtIGFuZCBjb250ZXh0c19wZXJfc2Vzc2lvbiBhcyB0aGV5IGFyZSwgc2luY2UgdGVuIHRpbWVzIHNjYWxlcyB0aGUKICAgICMgbG9hZCwgbm90IGVhY2ggc2Vzc2lvbidzIGNvbnRleHRzLCBhbmQgYyA9IDMgaXMgcGVyIHNlc3Npb24gKGRpc3BhdGNoOi8vSU5GUkEtODYzMy9zcGVjQHYxMDAsCiAgICAjICJDb250ZXh0cyBwZXIgc2Vzc2lvbiIpLgogICAgcnVsZXM6CiAgICAgIHRlbl90aW1lczoKICAgICAgICBtdWx0aXBsaWVyOiAxMAogICAgICAgIGtlZXA6IFtyZWNpcGllbnRzX3Blcl9tZXNzYWdlX2J5X2tpbmQsIHRvcGljc19wZXJfc2Vzc2lvbiwgcmVjaXBpZW50c19wZXJfbWVzc2FnZV9ieV9mYW1pbHksIGNvbnRleHRzX3Blcl9zZXNzaW9uXQogICAgICBzdHJlc3M6CiAgICAgICAgZmFub3V0OgogICAgICAgICAgYXhpczogcmVjaXBpZW50c19wZXJfbWVzc2FnZV9ieV9mYW1pbHkKICAgICAgICAgIG11bHRpcGxpZXI6IDUKICAgICAgICB0b3BpY3M6CiAgICAgICAgICBheGlzOiB0b3BpY3NfcGVyX3Nlc3Npb24KICAgICAgICAgIG11bHRpcGxpZXI6IDUKICAgIHZlcnNpb25zOgogICAgICAtIG5hbWU6IG1lYXN1cmVkLTIwMjYtMTItMjQKICAgICAgICBwcm92aXNpb25hbDogZmFsc2UKICAgICAgICBidWlsdF9mcm9tOiAidGhlIGlucHV0cyBvZiB0aGUgZGVjaWRpbmcgcnVuIGluIGRpc3BhdGNoOi8vSU5GUkEtODYzMy9zcGVjQHYxMDAsIFIyLCBmcm9tIHRoZSBtZWFzdXJlZCBkYXkgMjAyNi0xMi0yMyBVVEMsIHJlYWQgMjAyNi0xMi0yNCwgYW5kIHRoYXQgZGF5J3Mgc2Vzc2lvbiBzdGFydHMgYW5kIGVuZHMgKGRpc3BhdGNoOi8vSU5GUkEtODYzMy9hcnRpZmFjdC9wYXN0ZGF5LXJlc3VsdHMtMjAyNi0xMi0yMy1tZEB2Myk7IGxpdmVfc2Vzc2lvbnMsIHJlZ2lzdHJhdGlvbnNfcGVyX3MsIHRvcGljc19wZXJfc2Vzc2lvbiwgYnVyc3QgYW5kIHRoZSBmaXZlIGF4ZXMgYSBuYXRpdmUgcnVuIGRvZXMgbm90IG9mZmVyIGZyb20gbG9hZHRlc3QvZW52b3lsb2FkL3Byb2ZpbGVzLnlhbWwncyBwcm92aXNpb25hbC1tZWFzdXJlLTIwMjYtMTItMDEsIGJ5IElORlJBLTg2MzMncyBhcmNoaXRlY3QgKEVudm95IDIwMjYtMTItMjRUMjE6MThaIGFuZCAyMzowMlopIgogICAgICAgICMgdjEwMCdzIGlucHV0cyB0aGF0IHRoZSBoYXJuZXNzIGFwcGxpZXMgb3V0c2lkZSB0aGlzIGZpbGUsIGFzIHRoZSBjb2RlIGhvbGRzIHRoZW06IG5hdHMtc2VydmVyCiAgICAgICAgIyAyLjE1LjQgb24gZWFjaCBvZiB0aHJlZSBOQVRTIHNlcnZlcnMsIHJlYWQgb24gMjAyNi0xMi0yMCAoZGlzcGF0Y2g6Ly9JTkZSQS04NjMzL2NvbW1lbnQvMTQxOGUyODktMjZmMS00ZjdlLTk4ZWQtZjkzNWRlZjZiZDI5LAogICAgICAgICMgaW5wdXRzIDQgYW5kIDY7IGNsdXN0ZXIuZ28gYmVuY2htYXJrTkFUU1ZlcnNpb24sIHRoZSByZW5kZXIncyAtbmF0cy12ZXJzaW9uKTsgZWFjaCBOQVRTIHNlcnZlcgogICAgICAgICMgY29udGFpbmVyIDUgQ1BVIGFuZCAzNCwzNTksNzM4LDM2OCBCLCByZWFkIG9uIDIwMjYtMTItMjAgKHRoZSBzYW1lIGNvbW1lbnQsIGlucHV0IDU7IGpvYi5nbwogICAgICAgICMgbmF0aXZlTkFUU0NQVSBhbmQgbmF0aXZlTkFUU01lbW9yeSwgMzJHaSk7IGVhY2ggZmFuLW91dCByZXBsaWNhIDIgQ1BVIGFuZCA4IEdpQiwgZGVjbGFyZWQKICAgICAgICAjICh2MTAwJ3MgRGVjaXNpb25zOyBkaXNwYXRjaDovL0lORlJBLTg2MzMvY29tbWVudC9kNzAyMWFhNC1kMDBiLTQwZTUtODY4Yy00MmEwOWU5YTAyOTM7CiAgICAgICAgIyBkaXNwYXRjaDovL0lORlJBLTg2MzMvY29tbWVudC9kMmMzOWQyOS0yODY1LTRmMzgtYmI1ZS04MWIyODdjMGE2YjI7IGpvYi5nbyBqb2JSZXBsaWNhQ1BVIGFuZCBqb2JSZXBsaWNhTWVtb3J5KS4KICAgICAgICBheGVzOgogICAgICAgICAgbGl2ZV9zZXNzaW9uczoge3ZhbHVlOiAyMTY5LCBzb3VyY2U6ICJtZWFzdXJlLW1kIDMuMSAobm93KSIsIGNhcHR1cmU6ICJkaXNwYXRjaDovL0lORlJBLTY3MjUvYXJ0aWZhY3QvbWVhc3VyZS1tZCwgYXMgbG9hZHRlc3QvZW52b3lsb2FkL3Byb2ZpbGVzLnlhbWwncyBwcm92aXNpb25hbC1tZWFzdXJlLTIwMjYtMTItMDEgY2l0ZXMgaXQifQogICAgICAgICAgc2Vzc2lvbl9zdGFydHNfYW5kX2VuZHNfcGVyX21pbjoge3ZhbHVlOiA1LjQsIHNvdXJjZTogImRpc3BhdGNoOi8vSU5GUkEtODYzMy9hcnRpZmFjdC9wYXN0ZGF5LXJlc3VsdHMtMjAyNi0xMi0yMy1tZEB2MywgXCJTZXNzaW9uIHN0YXJ0cyBhbmQgZW5kcyBwZXIgbWludXRlXCI6IHN0YXJ0cyBpbiB0aGUgYnVzaWVzdCBjbG9jayBob3VyIG9mIDIwMjYtMTItMjMsIDIxOjAwWiB0byAyMTo1OVosIDMyNCwgNS40IGEgbWludXRlOyBlbmRzIGluIHRoZSBidXNpZXN0IGNsb2NrIGhvdXIsIDIwOjAwWiB0byAyMDo1OVosIDY5LCAxLjE1IGEgbWludXRlOyBubyBtYXNrZWQgbWludXRlIGluIGVpdGhlci4gVGhlIHZhbHVlIHRha2VzIHRoZSBzdGFydHMsIHRoZSBsYXJnZXIgYW5kIHNvIHRoZSBzdHJpY3RlciBsb2FkIChJTkZSQS04NjMzJ3MgYXJjaGl0ZWN0LCBFbnZveSAyMDI2LTEyLTI0VDIzOjAyWikuIFN0YXJ0cyBtYXkgY291bnQgYSBzZXNzaW9uIHRoYXQgcmVnaXN0ZXJzIGFnYWluIGFmdGVyIGEgaGVhcnRiZWF0IGdhcCB0aGUgbG9nIGRvZXMgbm90IGtlZXAgKERFQlVHIG9ubHkpIGFzIGEgbmV3IHN0YXJ0LCBzbyA1LjQgaXMgYW4gdXBwZXIgYm91bmQ7IGVuZHMgbWlzcyBhIHNlc3Npb24gdGhhdCBlbmRzIHdpdGggbm8gcmVhcGVyIGxpbmUiLCBjYXB0dXJlOiAicGFydHMgc2Vzc2lvbl9zdGFydHMgYW5kIHNlc3Npb25fZW5kcyBvZiBkb2NzL3F1ZXJpZXMvcGFzdGRheV9hYnNlbnQuc3FsIGF0IGJlOTAxZDg2MWYgb24gbGVnaW9uL0lORlJBLTgyODYtcGFzdGRheSwgcnVuIGJ5IGZhbm91dC1wYXN0ZGF5IHF1ZXJ5IGluIElORlJBLTgyODYncyBpc3N1ZSBwb2Qgb24gMjAyNi0xMi0yNDsgZGlzcGF0Y2g6Ly9JTkZSQS04NjMzL2FydGlmYWN0L3Bhc3RkYXktcmVzdWx0cy0yMDI2LTEyLTIzLW1kQHYzIChjb250ZW50IHNoYTI1NjoyNTY2NzcyZDYzNWMyMzVlYmJiOWNlZDlhY2U1MjdhY2JkMzMyMzZhYmE3NGNhMzBlMGM3N2JlNGRjYjJmOTM0KSJ9CiAgICAgICAgICBzdG9yZWRfcGVyX3NfYnlfZmFtaWx5OgogICAgICAgICAgICB2YWx1ZToge2FnZW50OiAxLjY2MTE5MjEyOTYyOTYyOTcsIGRpc3BhdGNoOiA1LjYxNjg0MDI3Nzc3Nzc3NzUsIGdpdGh1YjogOC42NTUwNjk0NDQ0NDQ0NDUsIHNsYWNrOiAwLjA0MTkzMjg3MDM3MDM3MDM3LCBsZWdpb246IDYuMDY2NjQzNTE4NTE4NTE5LCBlbnZveV90YWtlb3ZlcjogMS44MzI1MzQ3MjIyMjIyMjIxLCBlbnZveV9yZXN1bWU6IDAuMDUwMDQ2Mjk2Mjk2Mjk2MywgZW52b3lfa2VwdDogMC4wNDkzMjg3MDM3MDM3MDM3LCBnaG9zdHdpc3ByOiAwLjAwMDU3ODcwMzcwMzcwMzcwMzcsIHRlYW06IDEuMTU3NDA3NDA3NDA3NDA3M2UtMDV9CiAgICAgICAgICAgIHNvdXJjZTogImRpc3BhdGNoOi8vSU5GUkEtODYzMy9zcGVjQHYxMDAsIFIyLCBcIlRoZSBzdWJqZWN0LWZhbWlseSByZWNpcGllbnQgaGlzdG9ncmFtLCDOul9mXCI6IGVhY2ggZmFtaWx5J3MgbWVzc2FnZXMgb2YgdGhlIG1lYXN1cmVkIGRheSwgMjAyNi0xMi0yMyBVVEMsIG92ZXIgaXRzIDg2LDQwMCBzIChhZ2VudCAxNDMsNTI3LCBkaXNwYXRjaCA0ODUsMjk1LCBnaXRodWIgNzQ3LDc5OCwgc2xhY2sgMyw2MjMsIGxlZ2lvbiA1MjQsMTU4LCBlbnZveV90YWtlb3ZlciAxNTgsMzMxLCBlbnZveV9yZXN1bWUgNCwzMjQsIGVudm95X2tlcHQgNCwyNjIsIGdob3N0d2lzcHIgNTAsIHRlYW0gMSksIHJlYWQgb24gMjAyNi0xMi0yNCBieSBJTkZSQS04Mjg2J3MgaW1wbGVtZW50ZXIsIHRoZSAyODEgc2VuZGVyIG5vdGljZXMgdGFrZW4gb3V0IgogICAgICAgICAgICBjYXB0dXJlOiAicnVuIHBhc3RkYXktcXVlcnktMjAyNjEyMjRUMTY1NjMxWiBhdCBjb2RlIGZiODA3NWQyMTEgb24gbGVnaW9uL0lORlJBLTgyODYtcGFzdGRheSwgYW5kIDQ4N2E2NGZmNTUgdGhlcmUgZm9yIHRoZSBleGNlc3MgcGFydHM7IGRpc3BhdGNoOi8vSU5GUkEtODYzMy9hcnRpZmFjdC9wYXN0ZGF5LXJlc3VsdHMtMjAyNi0xMi0yMy1tZEB2MiIKICAgICAgICAgIHJlZ2lzdHJhdGlvbnNfcGVyX3M6IHt2YWx1ZTogMjEuOSwgc291cmNlOiAibWVhc3VyZS1tZCA2LjQgKFcyNCkiLCBjYXB0dXJlOiAiZGlzcGF0Y2g6Ly9JTkZSQS02NzI1L2FydGlmYWN0L21lYXN1cmUtbWQsIGFzIGxvYWR0ZXN0L2Vudm95bG9hZC9wcm9maWxlcy55YW1sJ3MgcHJvdmlzaW9uYWwtbWVhc3VyZS0yMDI2LTEyLTAxIGNpdGVzIGl0In0KICAgICAgICAgIHRvcGljc19wZXJfc2Vzc2lvbjoKICAgICAgICAgICAgdmFsdWU6IFt7dG9waWNzOiAxLCBzaGFyZTogMC4yMH0sIHt0b3BpY3M6IDIsIHNoYXJlOiAwLjU1fSwge3RvcGljczogMywgc2hhcmU6IDAuMjB9LCB7dG9waWNzOiAyMSwgc2hhcmU6IDAuMDQ1fSwge3RvcGljczogMTQxLCBzaGFyZTogMC4wMDV9XQogICAgICAgICAgICBzb3VyY2U6ICJtZWFzdXJlLW1kIDMuNiAobm93KSIKICAgICAgICAgICAgY2FwdHVyZTogImRpc3BhdGNoOi8vSU5GUkEtNjcyNS9hcnRpZmFjdC9tZWFzdXJlLW1kLCBhcyBsb2FkdGVzdC9lbnZveWxvYWQvcHJvZmlsZXMueWFtbCdzIHByb3Zpc2lvbmFsLW1lYXN1cmUtMjAyNi0xMi0wMSBjaXRlcyBpdCIKICAgICAgICAgIGJ1cnN0OiB7dmFsdWU6IDE3OTgsIHNvdXJjZTogIm1lYXN1cmUtbWQgMS41IChidXNpZXN0IG1pbnV0ZSkiLCBjYXB0dXJlOiAiZGlzcGF0Y2g6Ly9JTkZSQS02NzI1L2FydGlmYWN0L21lYXN1cmUtbWQsIGFzIGxvYWR0ZXN0L2Vudm95bG9hZC9wcm9maWxlcy55YW1sJ3MgcHJvdmlzaW9uYWwtbWVhc3VyZS0yMDI2LTEyLTAxIGNpdGVzIGl0In0KICAgICAgICAgICMgTm90IG9mZmVyZWQgb24gYSBuYXRpdmUgcnVuIChuYXRpdmVOb3RPZmZlcmVkLCBwcm9maWxlc19uYXRpdmUuZ28pOiB0aGUgcnVuIHN0YXJ0cyBubwogICAgICAgICAgIyBsaXN0ZW5lciwgcm9sZSBzZXJ2aWNlIG9yIERpc3BhdGNoLCBhbmQgaXRzIHJlY29yZCB3cml0ZXMgZWFjaCBvZiB0aGVzZSBmaXZlIGFzIG51bGwuIEVhY2gKICAgICAgICAgICMgaG9sZHMgcHJvdmlzaW9uYWwtbWVhc3VyZS0yMDI2LTEyLTAxJ3MgdmFsdWUgYW5kIHNvdXJjZS4KICAgICAgICAgIHJlY2lwaWVudHNfcGVyX21lc3NhZ2VfYnlfa2luZDoKICAgICAgICAgICAgdmFsdWU6CiAgICAgICAgICAgICAgc2Vzc2lvbjogW3tyZWNpcGllbnRzOiAwLCBzaGFyZTogMC44NX0sIHtyZWNpcGllbnRzOiAxLCBzaGFyZTogMC4xMn0sIHtyZWNpcGllbnRzOiAyLCBzaGFyZTogMC4wM31dCiAgICAgICAgICAgICAgcm9sZTogW3tyZWNpcGllbnRzOiAxLCBzaGFyZTogMS4wfV0KICAgICAgICAgICAgICBzZXJ2aWNlX2R1cmFibGU6IFt7cmVjaXBpZW50czogNCwgc2hhcmU6IDAuNX0sIHtyZWNpcGllbnRzOiA1LCBzaGFyZTogMC41fV0KICAgICAgICAgICAgc291cmNlOiAibWVhc3VyZS1tZCAyLjIsIDIuMywgMi41IgogICAgICAgICAgICBjYXB0dXJlOiAiZGlzcGF0Y2g6Ly9JTkZSQS02NzI1L2FydGlmYWN0L21lYXN1cmUtbWQsIGFzIGxvYWR0ZXN0L2Vudm95bG9hZC9wcm9maWxlcy55YW1sJ3MgcHJvdmlzaW9uYWwtbWVhc3VyZS0yMDI2LTEyLTAxIGNpdGVzIGl0IgogICAgICAgICAgcm9sZXNfaGVsZDoge3ZhbHVlOiAyMDA4LCBzb3VyY2U6ICJtZWFzdXJlLW1kIDMuNSAobm93KSIsIGNhcHR1cmU6ICJkaXNwYXRjaDovL0lORlJBLTY3MjUvYXJ0aWZhY3QvbWVhc3VyZS1tZCwgYXMgbG9hZHRlc3QvZW52b3lsb2FkL3Byb2ZpbGVzLnlhbWwncyBwcm92aXNpb25hbC1tZWFzdXJlLTIwMjYtMTItMDEgY2l0ZXMgaXQifQogICAgICAgICAgcm9sZV9zZW5kc19wZXJfczoge3ZhbHVlOiAxLjA2LCBzb3VyY2U6ICJtZWFzdXJlLW1kIDYuNiAoVzI0KSIsIGNhcHR1cmU6ICJkaXNwYXRjaDovL0lORlJBLTY3MjUvYXJ0aWZhY3QvbWVhc3VyZS1tZCwgYXMgbG9hZHRlc3QvZW52b3lsb2FkL3Byb2ZpbGVzLnlhbWwncyBwcm92aXNpb25hbC1tZWFzdXJlLTIwMjYtMTItMDEgY2l0ZXMgaXQifQogICAgICAgICAgd2ViaG9va19kZWxpdmVyaWVzX3Blcl9zOgogICAgICAgICAgICB2YWx1ZToKICAgICAgICAgICAgICBnaXRodWI6IHt3b3JrZmxvd19ydW46IDkuMTksIGNoZWNrX3J1bjogOC41NywgcHVsbF9yZXF1ZXN0OiAzLjk4LCBwdXNoOiAzLjA2LCBwdWxsX3JlcXVlc3RfcmV2aWV3X2NvbW1lbnQ6IDIuNDUsIHB1bGxfcmVxdWVzdF9yZXZpZXc6IDEuODQsIGlzc3VlX2NvbW1lbnQ6IDEuNTN9CiAgICAgICAgICAgICAgc2xhY2s6IHtldmVudF9jYWxsYmFjazogMC4wMDQyfQogICAgICAgICAgICBzb3VyY2U6ICJtZWFzdXJlLW1kIDcuMSwgNy4yLCA3LjUgKHBlYWsgaG91cikiCiAgICAgICAgICAgIGNhcHR1cmU6ICJkaXNwYXRjaDovL0lORlJBLTY3MjUvYXJ0aWZhY3QvbWVhc3VyZS1tZCwgYXMgbG9hZHRlc3QvZW52b3lsb2FkL3Byb2ZpbGVzLnlhbWwncyBwcm92aXNpb25hbC1tZWFzdXJlLTIwMjYtMTItMDEgY2l0ZXMgaXQiCiAgICAgICAgICBxdWVzdGlvbl9tYXBfcGVyX3M6IHt2YWx1ZTogODUsIHNvdXJjZTogInJlZ2lzdGVyLW1kIEYtZW52b3ktMTMyIChjcm9zcy1jaGVjayBsb2FkdGVzdC9yb3V0ZXMtcG9sbHMudHh0IDY0LjIvcykiLCBjYXB0dXJlOiAiZGlzcGF0Y2g6Ly9JTkZSQS03MDQ5L2FydGlmYWN0L3JlZ2lzdGVyLW1kLCBhcyBsb2FkdGVzdC9lbnZveWxvYWQvcHJvZmlsZXMueWFtbCdzIHByb3Zpc2lvbmFsLW1lYXN1cmUtMjAyNi0xMi0wMSBjaXRlcyBpdCJ9CiAgICAgICAgICByZWNpcGllbnRzX3Blcl9tZXNzYWdlX2J5X2ZhbWlseToKICAgICAgICAgICAgdmFsdWU6CiAgICAgICAgICAgICAgYWdlbnQ6IFt7cmVjaXBpZW50czogMCwgc2hhcmU6IDAuMDA1ODg3Mzk0MDA5NDg5NTA0fSwge3JlY2lwaWVudHM6IDEsIHNoYXJlOiAwLjk5NDExMjYwNTk5MDUxMDV9XQogICAgICAgICAgICAgIGRpc3BhdGNoOiBbe3JlY2lwaWVudHM6IDAsIHNoYXJlOiAwLjQ2MDc2MzA0MTAzNjg5NTF9LCB7cmVjaXBpZW50czogMSwgc2hhcmU6IDAuMzUyOTUwMjY3MzYzMTUwMjd9LCB7cmVjaXBpZW50czogMiwgc2hhcmU6IDAuMDkyNzk5MjI1MjEzNTI5OTJ9LCB7cmVjaXBpZW50czogMywgc2hhcmU6IDAuMDE2ODk0ODc4MzcyOTQ4NDE0fSwge3JlY2lwaWVudHM6IDQsIHNoYXJlOiAwLjAwMDM2Njc4NzIxMTkwMjAzOX0sIHtyZWNpcGllbnRzOiA1LCBzaGFyZTogMC4wMDAxODU0NTQyMDgyNjUwNzU4OH0sIHtyZWNpcGllbnRzOiA2LCBzaGFyZTogMC4wMDAxNDQyNDIxNjE5ODM5NDc5Mn0sIHtyZWNpcGllbnRzOiA3LCBzaGFyZTogMC4wNzI1NzAyOTIyOTY0MzgyNH0sIHtyZWNpcGllbnRzOiAxNywgc2hhcmU6IDAuMDAwMzM3OTM4Nzc5NTA1MjQ5NH0sIHtyZWNpcGllbnRzOiAxOSwgc2hhcmU6IDguNjU0NTI5NzE5MDM2ODc0ZS0wNX0sIHtyZWNpcGllbnRzOiAyNiwgc2hhcmU6IDAuMDAyMzUzMjA3ODQyNjUyNDA3NH0sIHtyZWNpcGllbnRzOiAyOCwgc2hhcmU6IDAuMDAwNTQ4MTIwMjE1NTM5MDAyfV0KICAgICAgICAgICAgICBnaXRodWI6IFt7cmVjaXBpZW50czogMCwgc2hhcmU6IDAuNjE0NzQyMjE2NDgwOTIxM30sIHtyZWNpcGllbnRzOiAxLCBzaGFyZTogMC4yNTkyNTg1MTYzMzcyOTk2fSwge3JlY2lwaWVudHM6IDIsIHNoYXJlOiAwLjA2NzAwMzM4ODYxNTY0MjE5fSwge3JlY2lwaWVudHM6IDMsIHNoYXJlOiAwLjAxNTIxOTM1MDY4MDI2MzkyMX0sIHtyZWNpcGllbnRzOiA0LCBzaGFyZTogMC4wMDU0NjQwNDI0Mjg1NzAyODJ9LCB7cmVjaXBpZW50czogNSwgc2hhcmU6IDAuMDA3MjQzOTM0ODU5NDEzOTA2fSwge3JlY2lwaWVudHM6IDYsIHNoYXJlOiAwLjAwMjI4MDAyNzQ5NDA1NTg4MTN9LCB7cmVjaXBpZW50czogNywgc2hhcmU6IDAuMDA1Njg0NjkwMjUwNTc1NjkwNX0sIHtyZWNpcGllbnRzOiA4LCBzaGFyZTogMC4wMDQzNjA4MDMzMTg1NDMyNDN9LCB7cmVjaXBpZW50czogOSwgc2hhcmU6IDAuMDAwOTMzNDA3MTUwMDU5MjQwNn0sIHtyZWNpcGllbnRzOiAxMCwgc2hhcmU6IDAuMDAyNjAyMzA3MDQwMTM2NTA3M30sIHtyZWNpcGllbnRzOiAxMSwgc2hhcmU6IDAuMDAxODM4NzMxODUwMDQ1MDY1N30sIHtyZWNpcGllbnRzOiAxMiwgc2hhcmU6IDAuMDAwNzg2MzA4NjAyMDU1NjM1NH0sIHtyZWNpcGllbnRzOiAxMywgc2hhcmU6IDAuMDAyMjY3OTkyMTU4MzEwMTMyfSwge3JlY2lwaWVudHM6IDE0LCBzaGFyZTogMC4wMDI2MDg5OTMzMzc3NzMwMzV9LCB7cmVjaXBpZW50czogMTUsIHNoYXJlOiAwLjAwMzUyNTAxNjExMzk3NzMwNH0sIHtyZWNpcGllbnRzOiAxNiwgc2hhcmU6IDAuMDAxNDI1NTE4NjU2MTA3NjY1M30sIHtyZWNpcGllbnRzOiAxNywgc2hhcmU6IDUuNjE2NDkwMDE0NjgzMTA5NmUtMDV9LCB7cmVjaXBpZW50czogMTgsIHNoYXJlOiAwLjAwMDU4OTczMTQ1MTU0MTcyNjZ9LCB7cmVjaXBpZW50czogMjEsIHNoYXJlOiA1LjM0OTAzODEwOTIyMjAwOWUtMDZ9LCB7cmVjaXBpZW50czogMjUsIHNoYXJlOiA0LjI3OTIzMDQ4NzM3NzYwN2UtMDV9LCB7cmVjaXBpZW50czogMjYsIHNoYXJlOiAxLjczODQzNzM4NTQ5NzE1M2UtMDV9LCB7cmVjaXBpZW50czogMjcsIHNoYXJlOiA2LjQxODg0NTczMTA2NjQxMWUtMDV9LCB7cmVjaXBpZW50czogMjksIHNoYXJlOiAwLjAwMDEyMTY5MDYxNjk4NDgwMDd9LCB7cmVjaXBpZW50czogMzEsIHNoYXJlOiAwLjAwMDI0NDcxODQ5MzQ5NjkwNjl9LCB7cmVjaXBpZW50czogMzIsIHNoYXJlOiAwLjAwMDY2MDYwNjIwNjQ4ODkxODF9LCB7cmVjaXBpZW50czogMzMsIHNoYXJlOiAwLjAwMDY5OTM4NjczMjc4MDc3Nzd9LCB7cmVjaXBpZW50czogMzQsIHNoYXJlOiAwLjAwMDIwMDU4ODkyOTA5NTgyNTM0fSwge3JlY2lwaWVudHM6IDM1LCBzaGFyZTogMi42NzQ1MTkwNTQ2MTEwMDQ1ZS0wNn0sIHtyZWNpcGllbnRzOiAzNiwgc2hhcmU6IDQuOTQ3ODYwMjUxMDMwMzU5ZS0wNX1dCiAgICAgICAgICAgICAgc2xhY2s6IFt7cmVjaXBpZW50czogMCwgc2hhcmU6IDAuMzgyODMxOTA3MjU5MTc3NX0sIHtyZWNpcGllbnRzOiAxLCBzaGFyZTogMC4wNjE4MjcyMTUwMTUxODA3OX0sIHtyZWNpcGllbnRzOiAyLCBzaGFyZTogMC4wMDM4NjQyMDA5Mzg0NDg3OTk1fSwge3JlY2lwaWVudHM6IDgsIHNoYXJlOiAwLjU1MTQ3NjY3Njc4NzE5Mjl9XQogICAgICAgICAgICAgIGxlZ2lvbjogW3tyZWNpcGllbnRzOiAwLCBzaGFyZTogMS4wfV0KICAgICAgICAgICAgICBlbnZveV90YWtlb3ZlcjogW3tyZWNpcGllbnRzOiAwLCBzaGFyZTogMS4wfV0KICAgICAgICAgICAgICBlbnZveV9yZXN1bWU6IFt7cmVjaXBpZW50czogMCwgc2hhcmU6IDEuMH1dCiAgICAgICAgICAgICAgZW52b3lfa2VwdDogW3tyZWNpcGllbnRzOiAwLCBzaGFyZTogMS4wfV0KICAgICAgICAgICAgICBnaG9zdHdpc3ByOiBbe3JlY2lwaWVudHM6IDAsIHNoYXJlOiAxLjB9XQogICAgICAgICAgICAgIHRlYW06IFt7cmVjaXBpZW50czogMCwgc2hhcmU6IDEuMH1dCiAgICAgICAgICAgIHNvdXJjZTogImRpc3BhdGNoOi8vSU5GUkEtODYzMy9zcGVjQHYxMDAsIFIyLCBcIlRoZSBzdWJqZWN0LWZhbWlseSByZWNpcGllbnQgaGlzdG9ncmFtLCDOul9mXCI6IGVhY2ggZmFtaWx5J3MgbWVzc2FnZXMgYXQgZWFjaCBjb3VudCBvZiBzZXNzaW9uIHJlY2lwaWVudHMgb3ZlciBpdHMgbWVzc2FnZXMgb2YgdGhlIG1lYXN1cmVkIGRheSwgMjAyNi0xMi0yMyBVVEMsIHJlYWQgb24gMjAyNi0xMi0yNCBieSBJTkZSQS04Mjg2J3MgaW1wbGVtZW50ZXIsIHRoZSAyODEgc2VuZGVyIG5vdGljZXMgdGFrZW4gb3V0IgogICAgICAgICAgICBjYXB0dXJlOiAicnVuIHBhc3RkYXktcXVlcnktMjAyNjEyMjRUMTY1NjMxWiBhdCBjb2RlIGZiODA3NWQyMTEgb24gbGVnaW9uL0lORlJBLTgyODYtcGFzdGRheSwgYW5kIDQ4N2E2NGZmNTUgdGhlcmUgZm9yIHRoZSBleGNlc3MgcGFydHM7IGRpc3BhdGNoOi8vSU5GUkEtODYzMy9hcnRpZmFjdC9wYXN0ZGF5LXJlc3VsdHMtMjAyNi0xMi0yMy1tZEB2MiIKICAgICAgICAgIGFic2VudF9zZXNzaW9uczoKICAgICAgICAgICAgdmFsdWU6IDc5MzkKICAgICAgICAgICAgc291cmNlOiAiZGlzcGF0Y2g6Ly9JTkZSQS04NjMzL3NwZWNAdjEwMCwgUjIsIFwiVGhlIGFic2VudCBwb3B1bGF0aW9uLCBBXCI6IDcsOTM5IHNlc3Npb25zIGF0IDIwMjYtMTItMjMgMjM6NTVaLCByZWFkIG9uIDIwMjYtMTItMjQgYnkgSU5GUkEtODI4NidzIGltcGxlbWVudGVyIgogICAgICAgICAgICBjYXB0dXJlOiAicnVuIHBhc3RkYXktcXVlcnktMjAyNjEyMjRUMTY1NjMxWiBhdCBjb2RlIGZiODA3NWQyMTEgb24gbGVnaW9uL0lORlJBLTgyODYtcGFzdGRheSwgYW5kIDQ4N2E2NGZmNTUgdGhlcmUgZm9yIHRoZSBleGNlc3MgcGFydHM7IGRpc3BhdGNoOi8vSU5GUkEtODYzMy9hcnRpZmFjdC9wYXN0ZGF5LXJlc3VsdHMtMjAyNi0xMi0yMy1tZEB2MiIKICAgICAgICAgIGNvbnRleHRzX3Blcl9zZXNzaW9uOgogICAgICAgICAgICB2YWx1ZTogW3tjb250ZXh0czogMywgc2hhcmU6IDEuMH1dCiAgICAgICAgICAgIHNvdXJjZTogImRpc3BhdGNoOi8vSU5GUkEtODYzMy9zcGVjQHYxMDAsIFIyLCBcIkNvbnRleHRzIHBlciBzZXNzaW9uLCBjXCI6IDMsIHNvIHRoZSBydW4gaG9sZHMgYyDDlyBBIGFic2VudCBjb250ZXh0cyIKICAgICAgICAgICAgY2FwdHVyZTogImRpc3BhdGNoOi8vSU5GUkEtODYzMi9hcnRpZmFjdC9jb250ZXh0LWNhcC1yZWFkaW5nLW1kICgxNjggaG91cmx5IHJ1bnMsIDIwMjYtMTItMTNUMTA6MDBaIHRvIDIwMjYtMTItMjBUMTA6MDBaKTsgZGlzcGF0Y2g6Ly9JTkZSQS04NjMzL2NvbW1lbnQvOGUxMTk0NTMtNzdkNC00ODNiLWExYzktZGY5YjhjYWE1MzMyIgogICAgICAgICAgY29waWVkX2JvZHlfYnl0ZXNfcGVyX3NfYnlfZmFtaWx5OgogICAgICAgICAgICB2YWx1ZToge2FnZW50OiAzMTI5LjA0NDcxMDY0ODE0ODMsIGRpc3BhdGNoOiAxNDQ5Mi41NDk0NTYwMTg1MTgsIGdpdGh1YjogMjk0OTEuODQ4NzczMTQ4MTQ3LCBzbGFjazogMTk4Ljg5Njk5MDc0MDc0MDczLCBsZWdpb246IDAsIGVudm95X3Rha2VvdmVyOiAwLCBlbnZveV9yZXN1bWU6IDAsIGVudm95X2tlcHQ6IDAsIGdob3N0d2lzcHI6IDAsIHRlYW06IDB9CiAgICAgICAgICAgIHNvdXJjZTogImRpc3BhdGNoOi8vSU5GUkEtODYzMy9zcGVjQHYxMDAsIFIyLCBcIs6yX2YsIGVhY2ggZmFtaWx5J3MgY29waWVkIGJvZHkgYnl0ZXMgcGVyIHNlY29uZFwiOiBlYWNoIGZhbWlseSdzIGRhdGEgYnl0ZXMgw5cgc2Vzc2lvbiByZWNpcGllbnRzIG9mIHRoZSBtZWFzdXJlZCBkYXksIDIwMjYtMTItMjMgVVRDLCBvdmVyIGl0cyA4Niw0MDAgcyAoYWdlbnQgMjcwLDM0OSw0NjMsIGRpc3BhdGNoIDEsMjUyLDE1NiwyNzMsIGdpdGh1YiAyLDU0OCwwOTUsNzM0LCBzbGFjayAxNywxODQsNzAwLCBldmVyeSBvdGhlciBmYW1pbHkgMCksIHJlYWQgb24gMjAyNi0xMi0yNCBieSBJTkZSQS04Mjg2J3MgaW1wbGVtZW50ZXIiCiAgICAgICAgICAgIGNhcHR1cmU6ICJydW4gcGFzdGRheS1xdWVyeS0yMDI2MTIyNFQxNjU2MzFaIGF0IGNvZGUgZmI4MDc1ZDIxMSBvbiBsZWdpb24vSU5GUkEtODI4Ni1wYXN0ZGF5LCBhbmQgNDg3YTY0ZmY1NSB0aGVyZSBmb3IgdGhlIGV4Y2VzcyBwYXJ0czsgZGlzcGF0Y2g6Ly9JTkZSQS04NjMzL2FydGlmYWN0L3Bhc3RkYXktcmVzdWx0cy0yMDI2LTEyLTIzLW1kQHYyIgogICAgICAgIG5hdGl2ZV9pbnB1dHM6CiAgICAgICAgICBjb250ZXh0X2NhcDoge3ZhbHVlOiAiOCIsIHNvdXJjZTogImRpc3BhdGNoOi8vSU5GUkEtODYzMy9zcGVjQHYxMDAsIFIyLCBcIlRoZSBjb250ZXh0IGNhcFwiOiA4LCB3aGljaCBkaXNwYXRjaDovL0lORlJBLTg2MzIvc3BlY0B2NDYgc2V0cyIsIGNhcHR1cmU6ICJkaXNwYXRjaDovL0lORlJBLTg2MzIvY29tbWVudC9mZjRkNzgwZC00OGRlLTRjODEtYmM2OC00NzgxODc1ZjUwNmY7IGRpc3BhdGNoOi8vSU5GUkEtODYzMi9hcnRpZmFjdC9jb250ZXh0LWNhcC1yZWFkaW5nLW1kIn0KICAgICAgICAgIHJlcGxpY2FzOiB7dmFsdWU6ICIyIiwgc291cmNlOiAiZGlzcGF0Y2g6Ly9JTkZSQS04NjMzL3NwZWNAdjEwMCwgUjIsIFwiVGhlIHJlcGxpY2EgY291bnRcIjogdHdvIGZhbi1vdXQgcmVwbGljYXMsIGEgZGVjbGFyZWQgdmFsdWUgdGhhdCBiaW5kcyBwcm9kdWN0aW9uIChEZWNpc2lvbnMpIiwgY2FwdHVyZTogImRpc3BhdGNoOi8vSU5GUkEtODYzMy9jb21tZW50L2Q3MDIxYWE0LWQwMGItNDBlNS04NjhjLTQyYTA5ZTlhMDI5MzsgZGlzcGF0Y2g6Ly9JTkZSQS04NjMzL2NvbW1lbnQvZDJjMzlkMjktMjg2NS00ZjM4LWJiNWUtODFiMjg3YzBhNmIyIn0KICAgICAgICAgICMgc3RyZWFtX2xpbWl0cyBhcmUgcmlnIHNldHRpbmdzLCBub3QgaW5wdXRzIChJTkZSQS04NjMzJ3MgYXJjaGl0ZWN0LCBFbnZveSAyMDI2LTEyLTI0VDIxOjI2Wik6CiAgICAgICAgICAjIGRpc3BhdGNoOi8vSU5GUkEtODYzMy9zcGVjQHYxMDAsIGxpbmUgMjg0ICgiV2hhdCB0aGUgZGVjaWRpbmcgcnVuIHVzZXMiLCBwYXJ0IChhKSksIHNheXMgdGhlCiAgICAgICAgICAjIHJ1biB1c2VzIG5vbmUgb2YgdGhlIHByb3Zpc2lvbmluZyB0YWJsZSdzIHJvd3Mgb3IgdmFsdWVzIGFuZCB0aGUgcmlnIG1ha2VzIGl0cyBvd24gc3RvcmVzCiAgICAgICAgICAjIGZyb20gdG9wb2xvZ3kncyBmaXhlZCBzZXR0aW5ncywgd2hpY2ggYXQgMWM2NWVmMTg0YzA1ZTYzYTMyNTE2MTgyMGQzMWZlOTdlZjQ3ZThhZSBkZWNsYXJlIG5vCiAgICAgICAgICAjIGJ5dGUgbGltaXQgZm9yIGFueSBvZiB0aGUgdGhyZWUgc3RyZWFtczsgdjYzJ3MgcmV0YWluZWQtYnl0ZXMgbWFyayBpcyBhcHBsaWVkIGFmdGVyIHRoZSBydW4uCiAgICAgICAgICAjIFNvIGVhY2ggc3RyZWFtIGlzIHNpemVkIGZyb20gdGhlIHJ1biBub2RlJ3MgZmlsZSBzdG9yZSwgc28gdGhhdCBub25lIHJlZnVzZXMgYSB3cml0ZSBvdXRzaWRlCiAgICAgICAgICAjIHRoZSBmdWxsLXN0b3JlIHBoYXNlLCB3aGljaCB0aGUgcnVuJ3MgcmVwb3J0IGNoZWNrcyAoY2x1c3Rlci5mYW5vdXRfcmVxdWVzdHMucm9vbV9yZWZ1c2FscykuCiAgICAgICAgICAjIEEgbm9kZSBvZiBidWlsZC1ub3NhbmRib3gtYzRkLCBvbiB3aGljaCB0aGUgc2hvcnQgcnVucyByYW4gKGM0ZC1oaWdobWVtLTMyLCBXb3JrbG9hZCBjbHVzdGVyCiAgICAgICAgICAjIGRpc3BhdGNoKSwgaGFzIGEgMjU2IEdCIGh5cGVyZGlzay1iYWxhbmNlZCBib290IGRpc2sgYW5kIGFsbG9jYXRhYmxlIGVwaGVtZXJhbCBzdG9yYWdlIG9mCiAgICAgICAgICAjIDEzNyw0NzUsODQzLDcwMCBCICgxMjguMDMgR2lCKS4gVGhlIHBvZCByZXF1ZXN0cyB0aGUgZHJpdmVyJ3MgMTYgR2lCIGFuZCwgZm9yIGVhY2ggb2YgdGhyZWUKICAgICAgICAgICMgTkFUUyBjb250YWluZXJzLCA0IEdpQiBiZXNpZGUgaXRzIHN0b3JlIG9mIOKMiDEuMSDDlyB0aGUgdGhyZWUgbGltaXRzICsgMSBHaULijIkgKG5hdGl2ZVN0b3JhZ2UpOgogICAgICAgICAgIyBsaW1pdHMgb2YgMjggR2lCIGdpdmUgYSBzdG9yZSBvZiAzMiBHaUIgYW5kIDEyNCBHaUIgaW4gYWxsLCB0aGUgbW9zdCB0aGF0IGZpdHMgd2l0aCByb29tIHRvCiAgICAgICAgICAjIHNwYXJlLiBUaGUgMjggR2lCIGFyZSBzaGFyZWQgYXMgdGhlIHNob3J0IHJ1bnMnIHN0cmVhbXMgaGVsZCB0aGVpciBieXRlcyBhdCB0aGUgZW5kIG9mIHRoZWlyCiAgICAgICAgICAjIG9uZS10aW1lcyBwaGFzZSAocGhhc2VzWzBdLmZhbm91dF9zdHJlYW1zIG9mIHRlc3RkYXRhL2Zhbm91dC10YWJsZS9lbnZveS1oYXJuZXNzLXNob3J0LXAyLXMyMDkwMy0yNjEyMjQtMDgwNzU0LTU5ZTUtczk0azcvcmVzdWx0cy5qc29uLmd6LAogICAgICAgICAgIyB0aGUgc2NhbiBhcm0pOiBFTlZPWV9NQUlMQk9YRVMgMTcsODk0LDUwMCBCLCBFTlZPWV9OT1RJRklDQVRJT05TIDgsODI1LDA5NSBCIGFuZCBFTlZPWV9DT05UUk9MCiAgICAgICAgICAjIDEzLDMwMCBCLCA2Ni45NCUsIDMzLjAxJSBhbmQgMC4wNSUsIGVhY2ggcm91bmRlZCBkb3duIHRvIHRoZSBNaUI6IDE5LDE5MiBNaUIsIDksNDY1IE1pQiBhbmQKICAgICAgICAgICMgMTQgTWlCLiBUaGUgdGVuLXRpbWVzIHBoYXNlJ3Mgc2NoZWR1bGUgYXQgMzIgcGFydGl0aW9ucyB3cml0ZXMgYWJvdXQgMi45NSBHaUIgdG8KICAgICAgICAgICMgRU5WT1lfTUFJTEJPWEVTIGFuZCAwLjUwIEdpQiB0byBFTlZPWV9OT1RJRklDQVRJT05TLCBhbmQgRU5WT1lfQ09OVFJPTCBob2xkcyBvbmUgcGFzcyBjb3B5IG9mCiAgICAgICAgICAjIGF0IG1vc3QgNTMsNjIwIEIgZWFjaCAzMCBzLCBhYm91dCAxMS4zIE1pQiBvdmVyIHRoZSBsb25nZXN0IHJ1bi4KICAgICAgICAgICMgQSBtYXJnaW4gcnVuIGZpdHMgb24gdGhpcyBhc3N1bXB0aW9uIChJTkZSQS04NjMzJ3MgYXJjaGl0ZWN0LCBFbnZveSAyMDI2LTEyLTI1VDA0OjA4Wik6IGl0cwogICAgICAgICAgIyBsYWRkZXIgc3RvcHMgYnkgaXRzIG93biBydWxlcywgYXQgdGhlIGZpcnN0IHJ1bmcgYmVoaW5kLCBhIGRyaXZlciBsaW1pdCBvciB0aGUgY2VpbGluZywgYW5kCiAgICAgICAgICAjIGZhbi1vdXQgc3RvcmVzIGF0IG1vc3QgOTM4IGNvcGllcyBhIHNlY29uZCBvbiBlYWNoIHBhcnRpdGlvbiwgdHdpY2UgdGhlIDQ2OSB0aGUgc2hvcnQgcnVucycKICAgICAgICAgICMgZnVsbC1zdG9yZSBkcmFpbiBnaXZlcyAoMyw5NTggYnVyc3QgY29waWVzIGluIDUuMDIgcyBvbiAyIHBhcnRpdGlvbnMsIHBsdXMgYWJvdXQgNzUwIGNvcGllcwogICAgICAgICAgIyBvZiB0aGUgaG9sZCdzIG93biBsb2FkKS4gVGhlIGxhZGRlciBpcyB0aGVuIGV4cGVjdGVkIHRvIHN0b3AgYXQgcnVuZyA0IGF0IDEgcGFydGl0aW9uIGFuZCBhdAogICAgICAgICAgIyBydW5nIDIwIGF0IDMyLCB3aGVyZSBFTlZPWV9NQUlMQk9YRVMgcGVha3MgYXQgYWJvdXQgMTcuMyBHaUIgYW5kIEVOVk9ZX05PVElGSUNBVElPTlMgYXQgYWJvdXQKICAgICAgICAgICMgMi43IEdpQiwgYnkgdGhlIHJ1biBmaWxlcycgc2NoZWR1bGVzIGF0IHRoaXMgdmVyc2lvbiAoQnVpbGRTY2hlZHVsZSBhbmQgcGxhbk5hdGl2ZSwgc2VlZCAyMDkwMykuCiAgICAgICAgICAjIFdoZXJlIGZhbi1vdXQncyByZWFsIHJhdGUgcGFzc2VzIHR3aWNlIHRoZSBtZWFzdXJlZCBvbmUsIHRoZSByb29tIGNoZWNrIGZhaWxzIHRoYXQgcnVuIGFuZAogICAgICAgICAgIyBuYW1lcyB0aGUgc3RyZWFtOiBhIHJlcG9ydGVkIHJpZyBsaW1pdCwgb24gd2hpY2ggdGhlIGFyY2hpdGVjdCBkZWNpZGVzIGEgbGFyZ2VyIG5vZGUgY2xhc3MuCiAgICAgICAgICBzdHJlYW1fbGltaXRzOgogICAgICAgICAgICBFTlZPWV9NQUlMQk9YRVM6IHt2YWx1ZTogIjIwMTI0MjcwNTkyIiwgc291cmNlOiAicmlnIHNldHRpbmcsIG5vdCBhbiBpbnB1dCAoZGlzcGF0Y2g6Ly9JTkZSQS04NjMzL3NwZWNAdjEwMCwgbGluZSAyODQpOiAxOSwxOTIgTWlCLCB0aGUgc2hhcmUgb2YgdGhlIDI4IEdpQiB0aGUgcnVuIG5vZGUncyBmaWxlIHN0b3JlIGhvbGRzIGZvciB0aGUgdGhyZWUgc3RyZWFtcyB0aGF0IEVOVk9ZX01BSUxCT1hFUyBoZWxkIG9mIHRoZSBzaG9ydCBydW4ncyBzdHJlYW1zLCBzaXplZCBhcyB0aGUgY29tbWVudCBhYm92ZSBzYXlzIiwgY2FwdHVyZTogImt1YmVjdGwgZ2V0IG5vZGVzIC1sIGNsb3VkLmdvb2dsZS5jb20vY29tcHV0ZS1jbGFzcz1idWlsZC1ub3NhbmRib3gtYzRkIG9uIHRoZSBXb3JrbG9hZCBjbHVzdGVyIGRpc3BhdGNoLCAyMDI2LTEyLTI0VDIxOjQ2OjUyWjogZWFjaCBDNEQgbm9kZSdzIGJvb3QgZGlzayBoeXBlcmRpc2stYmFsYW5jZWQgMjU2IEdCLCBlcGhlbWVyYWwgc3RvcmFnZSAyNTk4NTM4NjBLaSwgYWxsb2NhdGFibGUgMTM3NDc1ODQzNzAwIEI7IHBoYXNlc1swXS5mYW5vdXRfc3RyZWFtcyBvZiB0ZXN0ZGF0YS9mYW5vdXQtdGFibGUvZW52b3ktaGFybmVzcy1zaG9ydC1wMi1zMjA5MDMtMjYxMjI0LTA4MDc1NC01OWU1LXM5NGs3L3Jlc3VsdHMuanNvbi5neiJ9CiAgICAgICAgICAgIEVOVk9ZX05PVElGSUNBVElPTlM6IHt2YWx1ZTogIjk5MjQ3NzE4NDAiLCBzb3VyY2U6ICJyaWcgc2V0dGluZywgbm90IGFuIGlucHV0IChkaXNwYXRjaDovL0lORlJBLTg2MzMvc3BlY0B2MTAwLCBsaW5lIDI4NCk6IDksNDY1IE1pQiwgdGhlIHNoYXJlIG9mIHRoZSAyOCBHaUIgdGhlIHJ1biBub2RlJ3MgZmlsZSBzdG9yZSBob2xkcyBmb3IgdGhlIHRocmVlIHN0cmVhbXMgdGhhdCBFTlZPWV9OT1RJRklDQVRJT05TIGhlbGQgb2YgdGhlIHNob3J0IHJ1bidzIHN0cmVhbXMsIHNpemVkIGFzIHRoZSBjb21tZW50IGFib3ZlIHNheXMiLCBjYXB0dXJlOiAia3ViZWN0bCBnZXQgbm9kZXMgLWwgY2xvdWQuZ29vZ2xlLmNvbS9jb21wdXRlLWNsYXNzPWJ1aWxkLW5vc2FuZGJveC1jNGQgb24gdGhlIFdvcmtsb2FkIGNsdXN0ZXIgZGlzcGF0Y2gsIDIwMjYtMTItMjRUMjE6NDY6NTJaOiBlYWNoIEM0RCBub2RlJ3MgYm9vdCBkaXNrIGh5cGVyZGlzay1iYWxhbmNlZCAyNTYgR0IsIGVwaGVtZXJhbCBzdG9yYWdlIDI1OTg1Mzg2MEtpLCBhbGxvY2F0YWJsZSAxMzc0NzU4NDM3MDAgQjsgcGhhc2VzWzBdLmZhbm91dF9zdHJlYW1zIG9mIHRlc3RkYXRhL2Zhbm91dC10YWJsZS9lbnZveS1oYXJuZXNzLXNob3J0LXAyLXMyMDkwMy0yNjEyMjQtMDgwNzU0LTU5ZTUtczk0azcvcmVzdWx0cy5qc29uLmd6In0KICAgICAgICAgICAgRU5WT1lfQ09OVFJPTDoge3ZhbHVlOiAiMTQ2ODAwNjQiLCBzb3VyY2U6ICJyaWcgc2V0dGluZywgbm90IGFuIGlucHV0IChkaXNwYXRjaDovL0lORlJBLTg2MzMvc3BlY0B2MTAwLCBsaW5lIDI4NCk6IDE0IE1pQiwgdGhlIHNoYXJlIG9mIHRoZSAyOCBHaUIgdGhlIHJ1biBub2RlJ3MgZmlsZSBzdG9yZSBob2xkcyBmb3IgdGhlIHRocmVlIHN0cmVhbXMgdGhhdCBFTlZPWV9DT05UUk9MIGhlbGQgb2YgdGhlIHNob3J0IHJ1bidzIHN0cmVhbXMsIHNpemVkIGFzIHRoZSBjb21tZW50IGFib3ZlIHNheXMiLCBjYXB0dXJlOiAia3ViZWN0bCBnZXQgbm9kZXMgLWwgY2xvdWQuZ29vZ2xlLmNvbS9jb21wdXRlLWNsYXNzPWJ1aWxkLW5vc2FuZGJveC1jNGQgb24gdGhlIFdvcmtsb2FkIGNsdXN0ZXIgZGlzcGF0Y2gsIDIwMjYtMTItMjRUMjE6NDY6NTJaOiBlYWNoIEM0RCBub2RlJ3MgYm9vdCBkaXNrIGh5cGVyZGlzay1iYWxhbmNlZCAyNTYgR0IsIGVwaGVtZXJhbCBzdG9yYWdlIDI1OTg1Mzg2MEtpLCBhbGxvY2F0YWJsZSAxMzc0NzU4NDM3MDAgQjsgcGhhc2VzWzBdLmZhbm91dF9zdHJlYW1zIG9mIHRlc3RkYXRhL2Zhbm91dC10YWJsZS9lbnZveS1oYXJuZXNzLXNob3J0LXAyLXMyMDkwMy0yNjEyMjQtMDgwNzU0LTU5ZTUtczk0azcvcmVzdWx0cy5qc29uLmd6In0K"}
+            - {name: EXECUTOR, value: "load"}
+            - {name: OBSERVERS, value: ""}
+            - {name: HARNESS_COMMIT, value: "50e002067a485e866b5b88599fa15eadb512b691"}
+            - {name: HARNESS_CONTROLS, value: "[]"}
+            - {name: HARNESS_REPO, value: "https://github.com/cybermonklabs/legion"}
+            - {name: BUNDLE_OBJECT, value: ""}
+            - {name: BUNDLE_GENERATION, value: ""}
+            - {name: BUNDLE_SHA256, value: ""}
+            - {name: IMAGE, value: "us-west1-docker.pkg.dev/theorem-agent-infra/ghcr/cybermonklabs/legion-worker@sha256:31eb1fffc31d04ce3c711ecb7dba98e114d83d27688ae848ea625680a55fab9d"}
+            - {name: POD_DEADLINE_SECONDS, value: "6187"}
+            - {name: DEADLINE_RESERVE_SECONDS, value: "300"}
+            - {name: FINALIZATION_BOUND_SECONDS, value: "120"}
+            - name: POD_UID
+              valueFrom: {fieldRef: {fieldPath: metadata.uid}}
+            - name: POD_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - name: NODE_NAME
+              valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
+            - name: JOB_NAME
+              valueFrom: {fieldRef: {fieldPath: "metadata.labels['batch.kubernetes.io/job-name']"}}
+            - name: JOB_UID
+              valueFrom: {fieldRef: {fieldPath: "metadata.labels['batch.kubernetes.io/controller-uid']"}}
+          command: [/bin/bash, -c]
+          args:
+            - |
+              set +x
+              set -Eeo pipefail
+              mkdir -p "$HOME" "$TMPDIR" "$GOCACHE" "$GOMODCACHE" /work/bin /work/control /work/out /work/src /work/run
+              # However the driver ends, the stop file ends the nats and fanoutproto containers.
+              trap 'touch /work/control/stop' EXIT
+              auth_header() {
+                curl -sS --fail -m 20 -H 'Metadata-Flavor: Google' \
+                  http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token |
+                  jq -er 'if (.access_token | type) == "string" then "Authorization: Bearer " + .access_token else error("no metadata credential") end'
+              }
+              uri() { jq -rn --arg s "$1" '$s|@uri'; }
+              printf '%s' "$RUN_FILE_B64" | base64 -d > /work/run.yaml
+              printf '%s  /work/run.yaml\n' "$RUN_FILE_SHA256" | sha256sum -c -
+              if [ -n "$BUNDLE_OBJECT" ]; then
+                curl -sS --fail-with-body -m 300 -H @<(auth_header) -o /work/harness.bundle \
+                  "https://storage.googleapis.com/storage/v1/b/$BUCKET/o/$(uri "$BUNDLE_OBJECT")?generation=$BUNDLE_GENERATION&alt=media"
+                printf '%s  /work/harness.bundle\n' "$BUNDLE_SHA256" | sha256sum -c -
+                git init --quiet /work/src/harness
+                git -C /work/src/harness fetch --quiet /work/harness.bundle '+refs/*:refs/staged/*'
+              else
+                git clone --quiet --no-checkout --filter=blob:none "$HARNESS_REPO" /work/src/harness
+              fi
+              git -C /work/src/harness -c advice.detachedHead=false checkout --quiet --detach "$HARNESS_COMMIT"
+              # Decode the validated controls, before compiling any harness code.
+              printf '%s' "$HARNESS_CONTROLS" |
+                jq -j '.[] | if contains("\u0000") then error("invalid harness control") else ., "\u0000" end' > /work/harness-controls
+              while IFS= read -r -d '' control; do
+                case "$control" in
+                  controls/*.patch) ;;
+                  *) printf 'invalid harness control: %s\n' "$control" >&2; exit 1 ;;
+                esac
+                patch="/work/src/harness/packages/envoy/loadtest/envoyload/$control"
+                case "$(realpath "$patch")" in
+                  /work/src/harness/packages/envoy/loadtest/envoyload/controls/*.patch) ;;
+                  *) printf 'harness control leaves controls directory\n' >&2; exit 1 ;;
+                esac
+                git -C /work/src/harness apply --check "$patch"
+                git -C /work/src/harness apply "$patch"
+              done < /work/harness-controls
+              cd /work/src/harness/packages/envoy
+              go build -o /work/bin/loadgen ./loadtest
+              set +e
+              /work/bin/loadgen envoy-run -run /work/run.yaml &
+              driver=$!
+              trap 'kill -TERM "$driver" 2>/dev/null' TERM
+              while :; do
+                wait "$driver"
+                rc=$?
+                kill -0 "$driver" 2>/dev/null || break
+              done
+              exit "$rc"
+        - name: nats-0
+          image: "us-west1-docker.pkg.dev/theorem-agent-infra/ghcr/cybermonklabs/legion-worker@sha256:31eb1fffc31d04ce3c711ecb7dba98e114d83d27688ae848ea625680a55fab9d"
+          resources:
+            requests: {cpu: "5", memory: "32Gi", ephemeral-storage: 36Gi}
+            limits: {cpu: "5", memory: "32Gi", ephemeral-storage: 36Gi}
+          volumeMounts:
+            - {name: work, mountPath: /work}
+          env:
+            - {name: HOME, value: /work/home-nats-0}
+            - {name: TMPDIR, value: /work/tmp-nats-0}
+            # envoy-node starts nats-server with its own environment.
+            - {name: GOMEMLIMIT, value: "26214MiB"}
+          command: [/bin/bash, -c]
+          args:
+            - |
+              set +x
+              set -eu
+              mkdir -p "$HOME" "$TMPDIR"
+              until [ -e /work/bin/ready ]; do
+                [ ! -e /work/control/stop ] || exit 0
+                [ "$SECONDS" -lt 5887 ] || exit 1
+                sleep 1
+              done
+              exec /work/bin/loadgen envoy-node -name nats-0 -config /work/nats/nats-0.conf \
+                -control-dir /work/control/nats-0 -stop-file /work/control/stop -log /work/out/nats-0.log \
+                -nats-bin /work/builds/nats-server
+        - name: nats-1
+          image: "us-west1-docker.pkg.dev/theorem-agent-infra/ghcr/cybermonklabs/legion-worker@sha256:31eb1fffc31d04ce3c711ecb7dba98e114d83d27688ae848ea625680a55fab9d"
+          resources:
+            requests: {cpu: "5", memory: "32Gi", ephemeral-storage: 36Gi}
+            limits: {cpu: "5", memory: "32Gi", ephemeral-storage: 36Gi}
+          volumeMounts:
+            - {name: work, mountPath: /work}
+          env:
+            - {name: HOME, value: /work/home-nats-1}
+            - {name: TMPDIR, value: /work/tmp-nats-1}
+            # envoy-node starts nats-server with its own environment.
+            - {name: GOMEMLIMIT, value: "26214MiB"}
+          command: [/bin/bash, -c]
+          args:
+            - |
+              set +x
+              set -eu
+              mkdir -p "$HOME" "$TMPDIR"
+              until [ -e /work/bin/ready ]; do
+                [ ! -e /work/control/stop ] || exit 0
+                [ "$SECONDS" -lt 5887 ] || exit 1
+                sleep 1
+              done
+              exec /work/bin/loadgen envoy-node -name nats-1 -config /work/nats/nats-1.conf \
+                -control-dir /work/control/nats-1 -stop-file /work/control/stop -log /work/out/nats-1.log \
+                -nats-bin /work/builds/nats-server
+        - name: nats-2
+          image: "us-west1-docker.pkg.dev/theorem-agent-infra/ghcr/cybermonklabs/legion-worker@sha256:31eb1fffc31d04ce3c711ecb7dba98e114d83d27688ae848ea625680a55fab9d"
+          resources:
+            requests: {cpu: "5", memory: "32Gi", ephemeral-storage: 36Gi}
+            limits: {cpu: "5", memory: "32Gi", ephemeral-storage: 36Gi}
+          volumeMounts:
+            - {name: work, mountPath: /work}
+          env:
+            - {name: HOME, value: /work/home-nats-2}
+            - {name: TMPDIR, value: /work/tmp-nats-2}
+            # envoy-node starts nats-server with its own environment.
+            - {name: GOMEMLIMIT, value: "26214MiB"}
+          command: [/bin/bash, -c]
+          args:
+            - |
+              set +x
+              set -eu
+              mkdir -p "$HOME" "$TMPDIR"
+              until [ -e /work/bin/ready ]; do
+                [ ! -e /work/control/stop ] || exit 0
+                [ "$SECONDS" -lt 5887 ] || exit 1
+                sleep 1
+              done
+              exec /work/bin/loadgen envoy-node -name nats-2 -config /work/nats/nats-2.conf \
+                -control-dir /work/control/nats-2 -stop-file /work/control/stop -log /work/out/nats-2.log \
+                -nats-bin /work/builds/nats-server
+        - name: route-proxies
+          image: "us-west1-docker.pkg.dev/theorem-agent-infra/ghcr/cybermonklabs/legion-worker@sha256:31eb1fffc31d04ce3c711ecb7dba98e114d83d27688ae848ea625680a55fab9d"
+          resources:
+            requests: {cpu: "2", memory: "1Gi"}
+            limits: {cpu: "2", memory: "1Gi"}
+          volumeMounts:
+            - {name: work, mountPath: /work}
+          env:
+            - {name: HOME, value: /work/home-route-proxies}
+            - {name: TMPDIR, value: /work/tmp-route-proxies}
+          command: [/bin/bash, -c]
+          args:
+            - |
+              set +x
+              set -eu
+              mkdir -p "$HOME" "$TMPDIR"
+              until [ -e /work/bin/ready ]; do
+                [ ! -e /work/control/stop ] || exit 0
+                [ "$SECONDS" -lt 5887 ] || exit 1
+                sleep 1
+              done
+              exec /work/bin/loadgen envoy-proxies -name route-proxies -control-dir /work/control/route-proxies \
+                -stop-file /work/control/stop \
+                -proxy-file /work/control/route-proxies/route-proxy-nats-0.json \
+                -proxy-file /work/control/route-proxies/route-proxy-nats-1.json \
+                -proxy-file /work/control/route-proxies/route-proxy-nats-2.json
+        - name: fanoutproto-0
+          image: "us-west1-docker.pkg.dev/theorem-agent-infra/ghcr/cybermonklabs/legion-worker@sha256:31eb1fffc31d04ce3c711ecb7dba98e114d83d27688ae848ea625680a55fab9d"
+          resources:
+            requests: {cpu: "2", memory: "8Gi"}
+            limits: {cpu: "2", memory: "8Gi"}
+          volumeMounts:
+            - {name: work, mountPath: /work}
+          env:
+            - {name: HOME, value: /work/home-fanoutproto-0}
+            - {name: TMPDIR, value: /work/tmp-fanoutproto-0}
+          command: [/bin/bash, -c]
+          args:
+            - |
+              set +x
+              set -eu
+              mkdir -p "$HOME" "$TMPDIR"
+              until [ -e /work/bin/ready ]; do
+                [ ! -e /work/control/stop ] || exit 0
+                [ "$SECONDS" -lt 5887 ] || exit 1
+                sleep 1
+              done
+              cd /work
+              exec /work/bin/loadgen envoy-replica -name fanoutproto-0 -program /work/builds/fanoutproto \
+                -control-dir /work/control/fanoutproto-0 -stop-file /work/control/stop -log /work/out/fanoutproto-0.log
+        - name: fanoutproto-1
+          image: "us-west1-docker.pkg.dev/theorem-agent-infra/ghcr/cybermonklabs/legion-worker@sha256:31eb1fffc31d04ce3c711ecb7dba98e114d83d27688ae848ea625680a55fab9d"
+          resources:
+            requests: {cpu: "2", memory: "8Gi"}
+            limits: {cpu: "2", memory: "8Gi"}
+          volumeMounts:
+            - {name: work, mountPath: /work}
+          env:
+            - {name: HOME, value: /work/home-fanoutproto-1}
+            - {name: TMPDIR, value: /work/tmp-fanoutproto-1}
+          command: [/bin/bash, -c]
+          args:
+            - |
+              set +x
+              set -eu
+              mkdir -p "$HOME" "$TMPDIR"
+              until [ -e /work/bin/ready ]; do
+                [ ! -e /work/control/stop ] || exit 0
+                [ "$SECONDS" -lt 5887 ] || exit 1
+                sleep 1
+              done
+              cd /work
+              exec /work/bin/loadgen envoy-replica -name fanoutproto-1 -program /work/builds/fanoutproto \
+                -control-dir /work/control/fanoutproto-1 -stop-file /work/control/stop -log /work/out/fanoutproto-1.log

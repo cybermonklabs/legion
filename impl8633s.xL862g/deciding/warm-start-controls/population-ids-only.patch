@@ -1,0 +1,14 @@
+--- a/packages/envoy/loadtest/envoyload/native_population.go
++++ b/packages/envoy/loadtest/envoyload/native_population.go
+@@ -335,10 +335,7 @@
+ 	var topics, liveFollows, absentFollows int
+ 	write := func(kind, sid string, topicCount int) int {
+ 		contexts := plan.contexts[sid]
+-		fmt.Fprintf(sum, "%s %s %d %d\n", kind, sid, topicCount, len(contexts))
+-		for _, c := range contexts {
+-			fmt.Fprintf(sum, "\t%s|%s\n", strings.Join(c.Projects, ","), strings.Join(c.Follows, ","))
+-		}
++		fmt.Fprintf(sum, "%s %s\n", kind, sid)
+ 		p.Contexts += len(contexts)
+ 		if len(contexts) == 0 {
+ 			return 0

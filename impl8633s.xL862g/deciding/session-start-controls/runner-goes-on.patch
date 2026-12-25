@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/loadtest/envoyload/events.go b/packages/envoy/loadtest/envoyload/events.go
+index 898cf0d2bc..2f71f50ba1 100644
+--- a/packages/envoy/loadtest/envoyload/events.go
++++ b/packages/envoy/loadtest/envoyload/events.go
+@@ -1416,10 +1416,8 @@ func runBounded(ctx context.Context, n, workers int, fn func(int) error) error {
+ 					mu.Lock()
+ 					if firstErr == nil {
+ 						firstErr = err
+-						cancel()
+ 					}
+ 					mu.Unlock()
+-					return
+ 				}
+ 			}
+ 		})

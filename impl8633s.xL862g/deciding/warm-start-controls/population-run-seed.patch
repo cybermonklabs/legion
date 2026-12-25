@@ -1,0 +1,11 @@
+--- a/packages/envoy/loadtest/envoyload/native_population.go
++++ b/packages/envoy/loadtest/envoyload/native_population.go
+@@ -91,7 +91,7 @@
+ 	for i := range schedule.Messages {
+ 		schedule.Messages[i].Recipients = nil
+ 	}
+-	topics, contexts, absent := scheduleSessionDraws(a, nativePopulationSeed, len(schedule.Sessions), len(schedule.AbsentSessions))
++	topics, contexts, absent := scheduleSessionDraws(a, schedule.Seed, len(schedule.Sessions), len(schedule.AbsentSessions))
+ 	schedule.Sessions = slices.Clone(schedule.Sessions)
+ 	for i := range schedule.Sessions {
+ 		schedule.Sessions[i].Topics = topics[i]

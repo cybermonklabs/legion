@@ -1,0 +1,10 @@
+--- a/packages/envoy/loadtest/envoyload/native_snapshot.go
++++ b/packages/envoy/loadtest/envoyload/native_snapshot.go
+@@ -37,5 +37,5 @@
+ // architect's 40 hours, inside ENVOY_CONTROL's 48-hour age, so that no message of the snapshot ages
+ // out of a stream through the run.
+-const snapshotMaxAge = 40 * time.Hour
++const snapshotMaxAge = 48 * time.Hour
+ 
+ // snapshotPartBytes is the most bytes one object of a stream's archive holds, so the driver holds
+ // one part in memory at a time.

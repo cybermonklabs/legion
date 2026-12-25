@@ -1,0 +1,267 @@
+From 14b2962646a33ed311811aee7c3a30884b935bcd Mon Sep 17 00:00:00 2001
+From: "legion-implementer[bot]"
+ <343353655+legion-implementer[bot]@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 15:32:07 +0000
+Subject: [PATCH] fix(envoy): fan-out's state-batch header terms read
+ FanoutStateBatchHeader
+
+The rows now read the state batch's header block from topology/fanout_state_header.go
+(FanoutStateBatchHeader). The same file is on legion/INFRA-8633's stage-b line, where
+envoy_fanout's max_value_size reads the same function, so the two lines derive the header once. The
+two copies differ only in the partition bound: stage-b's reads listenerwire.FanoutMaxPartitions,
+which this line lacks, and this line's declares FanoutMaxPartitions, 256, until the first main merge
+after #13134.
+
+Two terms change. The owner key's subject in the header takes the longest slot token, the longer of
+router and the largest partition number below FanoutMaxPartitions; it took a uint32's ten digits
+before. And the authority-state term takes the header with the commit, since the store commits a
+project's visibility floor in a batch of authority states alone (storeFloors), so a batch can end on
+one. The state batch's header is 284 B with the commit and 262 B without, where it was 288 B and
+266 B.
+
+TestTopologyImportsNoServingPackage allows topology to import listenerwire, listenerwire/native and
+httpoutage, as INFRA-7052's architect agreed, and still refuses every other module package.
+topology/BUILD.bazel names rows_infra-8633.go and rows_infra-8633_test.go, which it lacked.
+
+Omp-Session: 01a26884-78ad-7225-8b77-bff61d9050e7
+Legion-Role: implementer
+---
+ packages/envoy/topology/BUILD.bazel           |  3 +
+ .../envoy/topology/fanout_state_header.go     | 64 +++++++++++++++++++
+ packages/envoy/topology/inventory_test.go     | 14 ++--
+ packages/envoy/topology/rows_infra-8633.go    | 63 ++++--------------
+ 4 files changed, 88 insertions(+), 56 deletions(-)
+ create mode 100644 packages/envoy/topology/fanout_state_header.go
+
+diff --git a/packages/envoy/topology/BUILD.bazel b/packages/envoy/topology/BUILD.bazel
+index d2bad66f6a..4b0c0edff7 100644
+--- a/packages/envoy/topology/BUILD.bazel
++++ b/packages/envoy/topology/BUILD.bazel
+@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
+ go_library(
+     name = "topology",
+     srcs = [
++        "fanout_state_header.go",
+         "rows_infra-3862.go",
+         "rows_infra-4015.go",
+         "rows_infra-557.go",
+@@ -10,6 +11,7 @@ go_library(
+         "rows_infra-7052.go",
+         "rows_infra-7053.go",
+         "rows_infra-7056.go",
++        "rows_infra-8633.go",
+         "source.go",
+         "topology.go",
+     ],
+@@ -29,6 +31,7 @@ go_test(
+         "inventory_test.go",
+         "limits_test.go",
+         "session_consumers_test.go",
++        "rows_infra-8633_test.go",
+         "source_test.go",
+         "topology_test.go",
+     ],
+diff --git a/packages/envoy/topology/fanout_state_header.go b/packages/envoy/topology/fanout_state_header.go
+new file mode 100644
+index 0000000000..5682f3fc87
+--- /dev/null
++++ b/packages/envoy/topology/fanout_state_header.go
+@@ -0,0 +1,64 @@
++package topology
++
++import (
++	"encoding/hex"
++	"math"
++	"strconv"
++
++	"github.com/nats-io/nats.go"
++)
++
++// FanoutStateBatchHeader is the header block that a partition owner's state batch
++// (internal/fanout/store's commitBatchSequence) puts on a message of bucket's stream, envoy_fanout,
++// as its lines, each a name, a colon, a space and its value at its longest: Nats-Batch-Id, a batch
++// id, 16 random bytes in hex (internal/id.New); Nats-Batch-Sequence, up to the 1,000 messages of
++// nats-server's default atomic batch limit, to which the store holds a batch;
++// Nats-Expected-Stream, bucket's stream; Nats-Expected-Last-Subject-Sequence, the owner key's
++// revision, a uint64 in decimal; Nats-Expected-Last-Subject-Sequence-Subject, the owner key's
++// subject under the longest slot token, the longer of the router slot's token, router, and the
++// largest partition number below FanoutMaxPartitions, the most partitions fan-out runs, the bound
++// of ENVOY_FANOUT_PARTITIONS; and, where commit is set, Nats-Batch-Commit, which the last message of
++// every batch carries. A record that can end a batch takes the commit: a checkpoint, a nonce key, a
++// purge marker, and an authority state, since the store commits a project's visibility floor in a
++// batch of authority states alone (storeFloors). A context state and a router's context view, which
++// the checkpoint always follows, never take it. nats-server holds a message's header block and its
++// value together to the stream's max_msg_size (server/stream.go, v2.15.4) and stores the block with
++// the value.
++func FanoutStateBatchHeader(bucket string, commit bool) []string {
++	slot := fanoutRouterSlot
++	if partition := strconv.Itoa(FanoutMaxPartitions - 1); len(partition) > len(slot) {
++		slot = partition
++	}
++	lines := []string{
++		"Nats-Batch-Id: " + hex.EncodeToString(make([]byte, fanoutStateBatchIDBytes)),
++		"Nats-Batch-Sequence: " + strconv.Itoa(fanoutStateBatchMessagesMax),
++		nats.ExpectedStreamHdr + ": KV_" + bucket,
++		nats.ExpectedLastSubjSeqHdr + ": " + strconv.FormatUint(math.MaxUint64, 10),
++		"Nats-Expected-Last-Subject-Sequence-Subject: $KV." + bucket + ".owner." + slot,
++	}
++	if commit {
++		lines = append(lines, "Nats-Batch-Commit: 1")
++	}
++	return lines
++}
++
++// FanoutMaxPartitions is the most partitions fan-out runs, the largest ENVOY_FANOUT_PARTITIONS:
++// every partition's number is below it.
++const FanoutMaxPartitions = 256
++
++const (
++	fanoutRouterSlot            = "router"
++	fanoutStateBatchIDBytes     = 16
++	fanoutStateBatchMessagesMax = 1000
++)
++
++func fanoutHeaderBytes(lines []string) int {
++	if len(lines) == 0 {
++		return 0
++	}
++	n := len("NATS/1.0\r\n") + len("\r\n")
++	for _, line := range lines {
++		n += len(line) + len("\r\n")
++	}
++	return n
++}
+diff --git a/packages/envoy/topology/inventory_test.go b/packages/envoy/topology/inventory_test.go
+index 6d8642d3b9..4fc17090a1 100644
+--- a/packages/envoy/topology/inventory_test.go
++++ b/packages/envoy/topology/inventory_test.go
+@@ -425,19 +425,21 @@ func imports(t *testing.T, dir string) []string {
+ 	return paths
+ }
+ 
+-// topology imports only the standard library, nats.go, cievidence and legiontasks, and neither it
+-// nor internal/topology reaches, through the Envoy module's packages it imports, any module
+-// package but topology, internal/topology, cievidence and legiontasks: no serving package
+-// (internal/bus, natsgrant, internal/streamset, internal/testnats or any other).
++// topology imports only the standard library, nats.go, cievidence, legiontasks, listenerwire,
++// listenerwire/native and httpoutage, and neither it nor internal/topology reaches, through the
++// Envoy module's packages it imports, any module package but topology, internal/topology and those
++// five: no serving package (internal/bus, natsgrant, internal/streamset, internal/testnats or any
++// other).
+ func TestTopologyImportsNoServingPackage(t *testing.T) {
+ 	t.Parallel()
++	readers := []string{module + "/cievidence", module + "/legiontasks", module + "/listenerwire", module + "/listenerwire/native", module + "/httpoutage"}
+ 	for _, path := range imports(t, ".") {
+ 		first, _, _ := strings.Cut(path, "/")
+-		if strings.Contains(first, ".") && path != "github.com/nats-io/nats.go" && path != module+"/cievidence" && path != module+"/legiontasks" {
++		if strings.Contains(first, ".") && path != "github.com/nats-io/nats.go" && !slices.Contains(readers, path) {
+ 			t.Errorf("topology imports %s", path)
+ 		}
+ 	}
+-	allowed := []string{module + "/topology", module + "/internal/topology", module + "/cievidence", module + "/legiontasks"}
++	allowed := append([]string{module + "/topology", module + "/internal/topology"}, readers...)
+ 	queue := []string{module + "/topology", module + "/internal/topology"}
+ 	seen := map[string]bool{}
+ 	for len(queue) > 0 {
+diff --git a/packages/envoy/topology/rows_infra-8633.go b/packages/envoy/topology/rows_infra-8633.go
+index b096d6e345..373ed34f73 100644
+--- a/packages/envoy/topology/rows_infra-8633.go
++++ b/packages/envoy/topology/rows_infra-8633.go
+@@ -113,63 +113,26 @@ func fanoutMailboxRecordSource() string {
+ 		fanoutMailboxSubjectBytes, fanoutCopyHeaderBytes, fanoutContextCap, fanoutLeadCommit, fanoutContextCap, fanoutContextCap, fanoutContextCapSource)
+ }
+ 
+-// The longest values of fan-out's header lines at fanoutLeadCommit: a sequence, a uint64 in
+-// decimal; a partition below store.RouterSlot, a uint32 in decimal; a state batch's id
+-// (internal/id.New, 16 random bytes in hex) and sequence (store's maxBatchMessages, nats-server's
+-// atomic batch limit of 1,000 messages); and a stream identity (native.StreamIDMaxBytes, 64).
++// The longest values of fan-out's header lines at fanoutLeadCommit, beside a state batch's, which
++// FanoutStateBatchHeader states: a sequence, a uint64 in decimal; a partition below
++// store.RouterSlot, a uint32 in decimal; and a stream identity (native.StreamIDMaxBytes, 64).
+ var (
+ 	fanoutSeqMax       = strconv.FormatUint(math.MaxUint64, 10)
+ 	fanoutPartitionMax = strconv.FormatUint(math.MaxUint32-1, 10)
+-	fanoutBatchID      = strings.Repeat("f", 32)
+-	fanoutBatchSeqMax  = strconv.Itoa(1000)
+ 	fanoutStreamIDMax  = strings.Repeat("s", 64)
+ )
+ 
+-// fanoutHeaderBytes is the bytes of a NATS header block of lines, each "Name: value": the version
+-// line, each line and its CRLF, and the closing CRLF, as kvUpdateHeader counts its one line.
+-func fanoutHeaderBytes(lines []string) int {
+-	if len(lines) == 0 {
+-		return 0
+-	}
+-	n := len("NATS/1.0\r\n") + len("\r\n")
+-	for _, line := range lines {
+-		n += len(line) + len("\r\n")
+-	}
+-	return n
+-}
+-
+-// fanoutStateBatch are the header lines of the last value of one of an owner's state batches on
+-// envoy_fanout (store's commitBatchSequence): the batch's id and sequence, the stream, the owner
+-// key's revision on its subject, and the commit, which only the batch's last message carries: a
+-// checkpoint, a re-store's nonce key or a purge marker.
+-func fanoutStateBatch() []string {
+-	return append(fanoutStateEntry(), "Nats-Batch-Commit: 1")
+-}
+-
+-// fanoutStateEntry are the header lines of a value that an owner's state batch writes before the
+-// checkpoint, the batch's last message (store's Owner.commitLocked): a context state, an authority
+-// state or a router's context view, none of which carries the commit.
+-func fanoutStateEntry() []string {
+-	return []string{
+-		"Nats-Batch-Id: " + fanoutBatchID,
+-		"Nats-Batch-Sequence: " + fanoutBatchSeqMax,
+-		"Nats-Expected-Stream: KV_" + fanoutState,
+-		"Nats-Expected-Last-Subject-Sequence: " + fanoutSeqMax,
+-		"Nats-Expected-Last-Subject-Sequence-Subject: $KV." + fanoutState + ".owner." + fanoutPartitionMax,
+-	}
+-}
+-
+ // fanoutOwnerKeyBatch are the header lines of an owner key as the batch that creates it after its
+ // partition's checkpoint stores it (store's createOwnerKey): the batch's id and sequence, the
+ // stream, the last sequence of the key's own subject, which needs no subject line, and the commit.
+ func fanoutOwnerKeyBatch() []string {
+-	return []string{
+-		"Nats-Batch-Id: " + fanoutBatchID,
+-		"Nats-Batch-Sequence: " + fanoutBatchSeqMax,
+-		"Nats-Expected-Stream: KV_" + fanoutState,
+-		"Nats-Expected-Last-Subject-Sequence: " + fanoutSeqMax,
+-		"Nats-Batch-Commit: 1",
++	var lines []string
++	for _, line := range FanoutStateBatchHeader(fanoutState, true) {
++		if !strings.HasPrefix(line, "Nats-Expected-Last-Subject-Sequence-Subject:") {
++			lines = append(lines, line)
++		}
+ 	}
++	return lines
+ }
+ 
+ // fanoutConditional are the header lines of a write conditional on its subject's last sequence in
+@@ -255,9 +218,9 @@ func fanoutTerms() []fanoutTerm {
+ 	stateKV := "KV_" + fanoutState
+ 	livenessKV := "KV_" + fanoutLiveness
+ 	state := func(key string) string { return "$KV." + fanoutState + "." + key }
+-	batch, entry, ownerKey := fanoutStateBatch(), fanoutStateEntry(), fanoutOwnerKeyBatch()
+-	purge := append(fanoutStateBatch(), "KV-Operation: PURGE", "Nats-Rollup: sub", "Nats-TTL: "+fanoutNonceMarkerTTL.String())
+-	witnessed := append(fanoutStateBatch(), "Envoy-Checkpoint-Stored-Seq: "+fanoutSeqMax, "Envoy-Checkpoint-Stream-Id: "+fanoutStreamIDMax)
++	batch, entry, ownerKey := FanoutStateBatchHeader(fanoutState, true), FanoutStateBatchHeader(fanoutState, false), fanoutOwnerKeyBatch()
++	purge := append(FanoutStateBatchHeader(fanoutState, true), "KV-Operation: PURGE", "Nats-Rollup: sub", "Nats-TTL: "+fanoutNonceMarkerTTL.String())
++	witnessed := append(FanoutStateBatchHeader(fanoutState, true), "Envoy-Checkpoint-Stored-Seq: "+fanoutSeqMax, "Envoy-Checkpoint-Stream-Id: "+fanoutStreamIDMax)
+ 	contextBytes := len(state("context."+fanoutPartitionMax+".")) + fanoutSessionIDBytes + 1 + fanoutContextIDBytes
+ 	routingBytes := len(state("routing.router.")) + fanoutSessionIDBytes + 1 + fanoutContextIDBytes
+ 	nonceBytes := len(state("nonce."+fanoutPartitionMax+".")) + fanoutCopyIDBytes
+@@ -291,7 +254,7 @@ func fanoutTerms() []fanoutTerm {
+ 		}, Number{Value: "1", Source: "store.CheckpointKey: one checkpoint for each partition, written in each state batch, a takeover's witnessed write carrying Envoy-Checkpoint-Stored-Seq and Envoy-Checkpoint-Stream-Id"}),
+ 		partitioned(stateKV, Term{
+ 			What:    "authority states `authority.<partition>.<project>`",
+-			Size:    fanoutRecord(state("authority.<partition>.<project>"), len(state("authority."+fanoutPartitionMax+"."))+fanoutProjectKeyBytes, entry, fanoutAuthorityState),
++			Size:    fanoutRecord(state("authority.<partition>.<project>"), len(state("authority."+fanoutPartitionMax+"."))+fanoutProjectKeyBytes, batch, fanoutAuthorityState),
+ 			History: oneRecordPerKey(),
+ 		}, Number{
+ 			Value:       "25",
+-- 
+2.47.3
+

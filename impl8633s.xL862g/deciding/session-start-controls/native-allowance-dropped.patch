@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/loadtest/envoyload/run_native.go b/packages/envoy/loadtest/envoyload/run_native.go
+index 496e7fcde6..222d842f03 100644
+--- a/packages/envoy/loadtest/envoyload/run_native.go
++++ b/packages/envoy/loadtest/envoyload/run_native.go
+@@ -144,7 +144,7 @@ func (c *runCheck) nativeRun(rf *RunFile, eff *EffectiveRun) {
+ 	// Each step reads the stored kinds once its measures are collected (readStoredKinds), within
+ 	// storedKindsReadBound, which the run's duration holds beside its phases, and starts its
+ 	// sessions and waits for fan-out before its clock (nativeStarts).
+-	eff.Duration = DefaultLoadBuildAllowance + settle + startAllowance(eff.Phases, nativeStarts{})
++	eff.Duration = DefaultLoadBuildAllowance + settle
+ 	for _, p := range eff.Phases {
+ 		eff.Duration += p.Length + time.Duration(len(p.Profiles))*storedKindsReadBound
+ 	}

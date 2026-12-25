@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/loadtest/envoyload/events.go b/packages/envoy/loadtest/envoyload/events.go
+index 898cf0d2bc..2ec14b026f 100644
+--- a/packages/envoy/loadtest/envoyload/events.go
++++ b/packages/envoy/loadtest/envoyload/events.go
+@@ -1385,7 +1385,7 @@ func runBounded(ctx context.Context, n, workers int, fn func(int) error) error {
+ 	if n == 0 {
+ 		return nil
+ 	}
+-	workers = min(max(workers, 1), n)
++	workers = n
+ 	if workers == 1 {
+ 		for i := range n {
+ 			if err := fn(i); err != nil {

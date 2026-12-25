@@ -1,0 +1,71 @@
+2026-12-25T04:14:56Z	launch scan_load-p1-s20903.1 run=load-p1-s20903-261225-041455-b56d
+2026-12-25T04:15:00Z	launch scan_load-p1-s20903-repeat.1 run=load-p1-s20903-r-261225-041458-ab97
+2026-12-25T04:15:04Z	launch scan_load-p1-s20904.1 run=load-p1-s20904-261225-041503-cf54
+2026-12-25T04:15:09Z	launch scan_load-p1-s20904.2 run=load-p1-s20904-261225-041508-d7bd
+2026-12-25T04:15:13Z	launch scan_load-p1-s20905.1 run=load-p1-s20905-261225-041512-f2b6
+2026-12-25T04:15:17Z	launch scan_load-p1-s20905.2 run=load-p1-s20905-261225-041516-27ad
+2026-12-25T04:15:22Z	launch scan_broad-follow-p1-s20903.1 run=broad-follow-p1-261225-041520-62b6
+2026-12-25T04:15:28Z	launch scan_broad-follow-p1-s20903.2 run=broad-follow-p1-261225-041527-0ffb
+2026-12-25T04:15:39Z	launch scan_broad-follow-p1-s20904.1 run=broad-follow-p1-261225-041536-fcb6
+2026-12-25T04:15:51Z	launch scan_broad-follow-p1-s20904.2 run=broad-follow-p1-261225-041547-923a
+2026-12-25T04:16:13Z	launch scan_broad-follow-p1-s20905.1 run=broad-follow-p1-261225-041607-e711
+2026-12-25T04:16:37Z	launch scan_broad-follow-p1-s20905.2 run=broad-follow-p1-261225-041631-a72a
+2026-12-25T04:17:09Z	launch scan_reconnect-all-p1-s20903.1 run=reconnect-all-p1-261225-041707-00c8
+2026-12-25T04:17:19Z	launch scan_reconnect-all-p1-s20903.2 run=reconnect-all-p1-261225-041716-3480
+2026-12-25T04:17:35Z	launch scan_reconnect-all-p1-s20904.1 run=reconnect-all-p1-261225-041731-0ebd
+2026-12-25T04:17:55Z	launch scan_reconnect-all-p1-s20904.2 run=reconnect-all-p1-261225-041752-48e7
+2026-12-25T04:18:13Z	launch scan_reconnect-all-p1-s20905.1 run=reconnect-all-p1-261225-041810-5bd7
+2026-12-25T04:18:30Z	launch scan_reconnect-all-p1-s20905.2 run=reconnect-all-p1-261225-041827-217d
+2026-12-25T04:18:49Z	launch scan_kill-delivering-replica-p1-s20903.1 run=kill-delivering-261225-041842-c798
+2026-12-25T04:19:13Z	launch scan_kill-delivering-replica-p1-s20903.2 run=kill-delivering-261225-041908-48f0
+2026-12-25T04:19:38Z	launch scan_kill-delivering-replica-p1-s20904.1 run=kill-delivering-261225-041934-5cf5
+2026-12-25T04:20:03Z	launch scan_kill-delivering-replica-p1-s20904.2 run=kill-delivering-261225-042000-736e
+2026-12-25T04:20:31Z	launch scan_kill-delivering-replica-p1-s20905.1 run=kill-delivering-261225-042026-10fc
+2026-12-25T04:20:51Z	launch scan_kill-delivering-replica-p1-s20905.2 run=kill-delivering-261225-042047-4ff0
+2026-12-25T04:33:02Z	ended scan_kill-delivering-replica-p1-s20905.2 job=envoy-harness-kill-delivering-261225-042047-4ff0-5mp2p exit 1
+2026-12-25T04:33:37Z	render-failed scan_kill-nats-server-p1-s20903.1 loadgen envoy-job: envoy-job render: production's route round trip: Get "https://monitoring.googleapis.com/v1/projects/theorem-agent-infra/location/global/prometheus/api/v1/query?query=histogram_quantile%280.5%2C+sum+by+%28pod_name%2C+remote_zone%2C+le%29+%28rate%28networking_googleapis_com%3Apod_flow_rtt_bucket%7Bnamespace_name%3D%22envoy%22%2Cpod_name%3D~%22envoy-nats-%5B0-9%5D%2B%22%2Cremote_namespace%3D%22envoy%22%2Cremote_workload%3D%22envoy-nats%22%7D%5B1d%5D%29%29%29": net/http: TLS handshake timeout
+2026-12-25T04:34:13Z	launch scan_kill-nats-server-p1-s20903.2 run=kill-nats-server-261225-043408-3917
+2026-12-25T04:34:43Z	ended scan_kill-nats-server-p1-s20903.2 job=none exit 1
+2026-12-25T04:35:15Z	launch scan_kill-nats-server-p1-s20904.1 run=kill-nats-server-261225-043510-8939
+2026-12-25T04:48:05Z	requeue scan_kill-delivering-replica-p1-s20905.2 (by hand: ended refused or before any attempt)
+2026-12-25T04:48:05Z	requeue scan_kill-nats-server-p1-s20903.2 (by hand: ended refused or before any attempt)
+2026-12-25T04:49:32Z	ended scan_reconnect-all-p1-s20905.2 job=envoy-harness-reconnect-all-p1-261225-041827-217d-mfqw2 exit 1
+2026-12-25T04:49:38Z	ended scan_kill-delivering-replica-p1-s20903.1 job=envoy-harness-kill-delivering-261225-041842-c798-krkbw exit 1
+2026-12-25T04:50:04Z	ended scan_kill-delivering-replica-p1-s20903.2 job=envoy-harness-kill-delivering-261225-041908-48f0-hffnr exit 1
+2026-12-25T04:50:08Z	ended scan_kill-delivering-replica-p1-s20904.1 job=envoy-harness-kill-delivering-261225-041934-5cf5-rjx99 exit 1
+2026-12-25T04:50:36Z	ended scan_kill-delivering-replica-p1-s20904.2 job=envoy-harness-kill-delivering-261225-042000-736e-b6gjt exit 1
+2026-12-25T04:51:08Z	ended scan_kill-delivering-replica-p1-s20905.1 job=envoy-harness-kill-delivering-261225-042026-10fc-lmhjp exit 1
+2026-12-25T05:04:03Z	requeue scan_reconnect-all-p1-s20905.2 (by hand: ended refused, C4D capacity)
+2026-12-25T05:04:03Z	requeue scan_kill-delivering-replica-p1-s20903.1 (by hand: ended refused, C4D capacity)
+2026-12-25T05:04:03Z	requeue scan_kill-delivering-replica-p1-s20903.2 (by hand: ended refused, C4D capacity)
+2026-12-25T05:04:03Z	requeue scan_kill-delivering-replica-p1-s20904.1 (by hand: ended refused, C4D capacity)
+2026-12-25T05:04:03Z	requeue scan_kill-delivering-replica-p1-s20904.2 (by hand: ended refused, C4D capacity)
+2026-12-25T05:04:03Z	requeue scan_kill-delivering-replica-p1-s20905.1 (by hand: ended refused, C4D capacity)
+2026-12-25T05:06:11Z	ended scan_kill-nats-server-p1-s20904.1 job=envoy-harness-kill-nats-server-261225-043510-8939-cjh2w exit 1
+2026-12-25T05:11:16Z	ended scan_broad-follow-p1-s20904.1 job=envoy-harness-broad-follow-p1-261225-041536-fcb6-6s8cp status=0 (adopted) the watch of envoy-harness-broad-follow-p1-261225-041536-fcb6-6s8cp ended complete at 2026-12-25T05:10:33Z, having written 10 readings of the node's pods, 0 rea
+2026-12-25T05:14:19Z	ended scan_reconnect-all-p1-s20903.1 job=envoy-harness-reconnect-all-p1-261225-041707-00c8-ptfvq exit 0
+2026-12-25T05:14:22Z	ended scan_reconnect-all-p1-s20904.1 job=envoy-harness-reconnect-all-p1-261225-041731-0ebd-8hjmx exit 0
+2026-12-25T05:14:43Z	launch scan_reconnect-all-p1-s20905.2 run=reconnect-all-p1-261225-051440-96de
+2026-12-25T05:14:45Z	requeue scan_kill-nats-server-p1-s20904.1 (by hand: ended refused, C4D capacity)
+2026-12-25T05:14:57Z	ended scan_reconnect-all-p1-s20905.1 job=envoy-harness-reconnect-all-p1-261225-041810-5bd7-q5kqh exit 0
+2026-12-25T05:14:59Z	launch scan_kill-delivering-replica-p1-s20903.1 run=kill-delivering-261225-051457-0b03
+2026-12-25T05:15:11Z	launch scan_kill-delivering-replica-p1-s20903.2 run=kill-delivering-261225-051507-ecc1
+2026-12-25T05:17:21Z	requeue scan_broad-follow-p1-s20903.1 job=envoy-harness-broad-follow-p1-261225-041520-62b6-kld2z status=1 (adopted)
+2026-12-25T05:17:22Z	requeue scan_broad-follow-p1-s20905.1 job=envoy-harness-broad-follow-p1-261225-041607-e711-gnlnd status=1 (adopted)
+2026-12-25T05:17:23Z	requeue scan_broad-follow-p1-s20903.2 job=envoy-harness-broad-follow-p1-261225-041527-0ffb-8c9jv status=1 (adopted)
+2026-12-25T05:18:23Z	requeue scan_broad-follow-p1-s20905.2 job=envoy-harness-broad-follow-p1-261225-041631-a72a-sxwtk status=1 (adopted)
+2026-12-25T05:19:25Z	requeue scan_broad-follow-p1-s20904.2 job=envoy-harness-broad-follow-p1-261225-041547-923a-btrwf status=1 (adopted)
+2026-12-25T05:24:37Z	hold: every broad-follow run not yet launched is marked launched (held-broad-follow.txt) while the 51-minute stall before its phase is found; scan_broad-follow-p1-s20904.1 ended exit 0 but cut_short with no phase, and is rerun with them
+2026-12-25T05:28:54Z	pause: orchestrator main 35933 stopped; no new launches. The native driver starts sessions at ~13/s (10,108 in 12.7 min), so a 101,080-session phase (ten-times, fanout) cannot start within an attempt's deadline
+2026-12-25T05:33:40Z	ended scan_load-p1-s20905.1 job=envoy-harness-load-p1-s20905-261225-041512-f2b6-6x4tn status=0 (adopted) the watch of envoy-harness-load-p1-s20905-261225-041512-f2b6-6x4tn ended complete at 2026-12-25T05:32:49Z, having written 15 readings of the node's pods, 0 read
+2026-12-25T05:33:43Z	ended scan_load-p1-s20904.1 job=envoy-harness-load-p1-s20904-261225-041503-cf54-btp8m status=0 (adopted) the watch of envoy-harness-load-p1-s20904-261225-041503-cf54-btp8m ended complete at 2026-12-25T05:32:38Z, having written 15 readings of the node's pods, 0 read
+2026-12-25T05:33:47Z	ended scan_load-p1-s20904.2 job=envoy-harness-load-p1-s20904-261225-041508-d7bd-5mkxp status=1 (adopted) the watch of envoy-harness-load-p1-s20904-261225-041508-d7bd-5mkxp ended complete at 2026-12-25T05:32:37Z, having written 15 readings of the node's pods, 1 read
+2026-12-25T05:33:50Z	ended scan_load-p1-s20905.2 job=envoy-harness-load-p1-s20905-261225-041516-27ad-vw6nd status=0 (adopted) the watch of envoy-harness-load-p1-s20905-261225-041516-27ad-vw6nd ended complete at 2026-12-25T05:33:04Z, having written 15 readings of the node's pods, 0 read
+2026-12-25T05:35:55Z	ended scan_load-p1-s20903-repeat.1 job=envoy-harness-load-p1-s20903-r-261225-041458-ab97-vbtpd status=0 (adopted) the watch of envoy-harness-load-p1-s20903-r-261225-041458-ab97-vbtpd ended complete at 2026-12-25T05:35:12Z, having written 15 readings of the node's pods, 0 re
+2026-12-25T05:48:57Z	ended scan_load-p1-s20903.1 job=envoy-harness-load-p1-s20903-261225-041455-b56d-5wrtp status=1 (adopted) the watch of envoy-harness-load-p1-s20903-261225-041455-b56d-5wrtp ended complete at 2026-12-25T05:48:41Z, having written 18 readings of the node's pods, 1 read
+2026-12-25T05:48:57Z	adopt.sh: every orphaned launch is finished
+2026-12-25T06:15:25Z	requeue scan_reconnect-all-p1-s20905.2 job=envoy-harness-reconnect-all-p1-261225-051440-96de-n9m8x status=1
+2026-12-25T06:15:33Z	requeue scan_kill-delivering-replica-p1-s20903.1 job=envoy-harness-kill-delivering-261225-051457-0b03-klw62 status=1
+2026-12-25T06:15:43Z	requeue scan_kill-delivering-replica-p1-s20903.2 job=envoy-harness-kill-delivering-261225-051507-ecc1-h6qvc status=1
+2026-12-25T06:16:12Z	ended scan_reconnect-all-p1-s20903.2 job=envoy-harness-reconnect-all-p1-261225-041716-3480-wvb8w exit 1
+2026-12-25T06:16:48Z	ended scan_reconnect-all-p1-s20904.2 job=envoy-harness-reconnect-all-p1-261225-041752-48e7-r9mtg exit 1

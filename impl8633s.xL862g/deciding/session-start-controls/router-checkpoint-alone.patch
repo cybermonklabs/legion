@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/loadtest/envoyload/native_catchup.go b/packages/envoy/loadtest/envoyload/native_catchup.go
+index 910c1ad5e7..47be1ef8ff 100644
+--- a/packages/envoy/loadtest/envoyload/native_catchup.go
++++ b/packages/envoy/loadtest/envoyload/native_catchup.go
+@@ -78,7 +78,7 @@ func catchUp(ctx context.Context, bound time.Duration, last func(context.Context
+ 				return r, fmt.Errorf("catch-up: read the router's routes: %w", err)
+ 			}
+ 			for _, p := range slices.Sorted(maps.Keys(r.RoutedThrough)) {
+-				if read[p] < r.RoutedThrough[p] {
++				if read[p] < r.RoutedThrough[p] && p > 1<<31 {
+ 					behind = fmt.Sprintf("partition %d's checkpoint was %d, below %d, the last source the router routed to it", p, read[p], r.RoutedThrough[p])
+ 					break
+ 				}

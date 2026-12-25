@@ -1,0 +1,11 @@
+--- a/packages/envoy/loadtest/envoyload/native_warm.go
++++ b/packages/envoy/loadtest/envoyload/native_warm.go
+@@ -192,7 +192,7 @@
+ 	for _, step := range []struct {
+ 		name string
+ 		run  func(context.Context) error
+-	}{{"stop", steps.stopFanout}, {"restore", steps.restore}, {"start", steps.startFanout}, {"check", steps.checkCleanStart}} {
++	}{{"stop", steps.stopFanout}, {"start", steps.startFanout}, {"restore", steps.restore}, {"check", steps.checkCleanStart}} {
+ 		record.Steps = append(record.Steps, WarmStartStep{Name: step.name, BeganAt: time.Now().UTC()})
+ 		err := step.run(ctx)
+ 		record.Steps[len(record.Steps)-1].EndedAt = new(time.Now().UTC())

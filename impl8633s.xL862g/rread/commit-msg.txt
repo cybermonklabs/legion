@@ -1,0 +1,14 @@
+test(envoy): the deposed contender's reads of R are the takeover's and the proof's
+
+TestADeposedContendersLateRepairIsARaceWriteTheChainPassesOver wanted B, after its validation
+record's release, to read ENVOY_NOTIFICATIONS' pass subject's last message (R) once. That read is
+the takeover's read of the lead, which the control stale-lead-after-refused-validation leaves out.
+75208242 added a second read: the proof's readLines, which a new owner whose project lines are
+unknown runs before its first fenced write, to take each project's line from the newest trusted
+pass. The proof needs R read again there, because B's own repair moved R after the takeover read
+it, so the takeover's R would give readLines an older newest pass. The test has failed at every
+commit since 75208242.
+
+The test now checks each read by what it answered: the takeover's, answered C's validation record,
+then the proof's, answered at or past B's validation record. The control above still fails it, and
+so does a takeover that reads the lead again.

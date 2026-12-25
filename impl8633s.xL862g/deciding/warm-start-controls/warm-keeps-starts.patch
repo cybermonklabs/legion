@@ -1,0 +1,14 @@
+--- a/packages/envoy/loadtest/envoyload/run_native.go
++++ b/packages/envoy/loadtest/envoyload/run_native.go
+@@ -245,11 +245,6 @@
+ 	for i, p := range phases {
+ 		d += p.Length + time.Duration(len(p.Profiles))*storedKindsReadBound
+ 		for j, profile := range p.Profiles {
+-			if j == 0 && i < len(native.Warm) && native.Warm[i] {
+-				live, _ := scheduleSessions(&profile.Axes)
+-				d += nativeRestoreAllowance(native.Snapshots[p.Name].Bytes, live)
+-				continue
+-			}
+ 			d += starts(profile) + nativeStarts{}.clockWait()
+ 		}
+ 	}

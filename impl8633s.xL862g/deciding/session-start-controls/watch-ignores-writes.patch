@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/loadtest/envoyload/workload.go b/packages/envoy/loadtest/envoyload/workload.go
+index 0a9f121a64..50ca3f8227 100644
+--- a/packages/envoy/loadtest/envoyload/workload.go
++++ b/packages/envoy/loadtest/envoyload/workload.go
+@@ -544,7 +544,6 @@ func (w *loadWorkload) writePart(ctx context.Context, lines []json.RawMessage) (
+ 	ref, err := w.oc.Recorder.WriteEventPart(ctx, w.part, lines)
+ 	if err == nil {
+ 		w.part++
+-		w.lastPart.Store(time.Now().UnixNano())
+ 	}
+ 	return ref, err
+ }

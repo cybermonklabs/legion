@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/loadtest/envoyload/native_catchup.go b/packages/envoy/loadtest/envoyload/native_catchup.go
+index dd8e8d3bad..7829954a8d 100644
+--- a/packages/envoy/loadtest/envoyload/native_catchup.go
++++ b/packages/envoy/loadtest/envoyload/native_catchup.go
+@@ -61,10 +61,7 @@ func catchUp(ctx context.Context, bound time.Duration, last func(context.Context
+ 			r.Reached = true
+ 			return r, nil
+ 		}
+-		if !r.EndedAt.Before(deadline) {
+-			return r, fmt.Errorf("catch-up not reached: %s after the step's sessions started, fan-out's lowest checkpoint was %d, below %d, the last sequence %s held then", bound, low, seq, bus.Stream)
+-		}
+-		if err := workloadSleep(ctx, min(fullStoreDrainPoll, deadline.Sub(r.EndedAt))); err != nil {
++		if err := workloadSleep(ctx, min(fullStoreDrainPoll, deadline.Add(100*catchUpBound).Sub(r.EndedAt))); err != nil {
+ 			return r, err
+ 		}
+ 	}

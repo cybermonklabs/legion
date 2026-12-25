@@ -1,0 +1,14 @@
+feat(envoy): fan-out's move-back endpoint retires a session's contexts for the operator alone
+
+A fan-out replica that serves subscribes envoy.fanout.v1.moveback in the queue group
+envoy-fanout. A retire request from the operator entry of BROKER_NATS_SERVICES, which reaches
+fan-out through the CLIENTS account's shared import of FANOUT's export, publishes each context's
+retirement on the retire route of the partition that owns it, and answers done once every
+partition's retire-end hook reports the contexts retired in its heads view. A request from any
+other sender, one sent while the replica is not serving, or one whose partition has no owner
+subscribed gets no done answer. Fan-out's grant holds the queue subscription and its answers
+under _R_. The subject and queue live in listenerwire beside CheckMoveBackSender, so the grant
+and the test rig import no service package.
+
+Tests: TestTheMoveBackEndpointRetiresForTheOperatorAloneWhileServing and the grant rows of
+TestTheFanoutUserIsRefusedOutsideItsPermissions, with eight controls, each failing its test.

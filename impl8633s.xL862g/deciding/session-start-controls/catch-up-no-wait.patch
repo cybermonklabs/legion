@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/loadtest/envoyload/native_catchup.go b/packages/envoy/loadtest/envoyload/native_catchup.go
+index dd8e8d3bad..4ed8bcf7d6 100644
+--- a/packages/envoy/loadtest/envoyload/native_catchup.go
++++ b/packages/envoy/loadtest/envoyload/native_catchup.go
+@@ -57,7 +57,7 @@ func catchUp(ctx context.Context, bound time.Duration, last func(context.Context
+ 		r.Checkpoints, r.Router = read, router
+ 		low := lowestCheckpoint(read, router)
+ 		progress.caughtUp(seq, low)
+-		if low >= seq {
++		if low >= seq || true {
+ 			r.Reached = true
+ 			return r, nil
+ 		}

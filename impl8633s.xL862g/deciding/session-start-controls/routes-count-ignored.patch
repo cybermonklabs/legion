@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/loadtest/envoyload/native_catchup.go b/packages/envoy/loadtest/envoyload/native_catchup.go
+index 5317817628..175264e9c4 100644
+--- a/packages/envoy/loadtest/envoyload/native_catchup.go
++++ b/packages/envoy/loadtest/envoyload/native_catchup.go
+@@ -201,7 +201,7 @@ func routesComplete(logs map[string][]byte, ended map[string]bool, since time.Ti
+ 			}
+ 			line.Replica, line.Traced, compared = replica, n, true
+ 			counts = append(counts, line)
+-			if uint64(n) < line.Logged {
++			if uint64(n) < line.Logged && n < 0 {
+ 				return counts, fmt.Sprintf("the trace read %d of the %d route steps %s counted by %s, so it may lack a route", n, line.Logged, replica, line.LoggedAt.Format(time.RFC3339Nano))
+ 			}
+ 		}

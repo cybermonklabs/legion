@@ -1,0 +1,19 @@
+diff --git a/packages/envoy/loadtest/envoyload/workload_native.go b/packages/envoy/loadtest/envoyload/workload_native.go
+index 16e005f578..30093bb65e 100644
+--- a/packages/envoy/loadtest/envoyload/workload_native.go
++++ b/packages/envoy/loadtest/envoyload/workload_native.go
+@@ -1428,12 +1428,12 @@ func (w *loadWorkload) startAbsent(ctx context.Context, sessions *workloadSessio
+ 	}
+ 	sessions.mu.Unlock()
+ 	w.progress.plan(len(absent), len(stale))
+-	if err := runBounded(ctx, len(stale), nativeStartConcurrency, func(i int) error {
++	if err := runBounded(ctx, len(stale), 1, func(i int) error {
+ 		return sessions.StopSession(ctx, stale[i])
+ 	}); err != nil {
+ 		return err
+ 	}
+-	return runBounded(ctx, len(absent), nativeStartConcurrency, func(i int) error {
++	return runBounded(ctx, len(absent), 1, func(i int) error {
+ 		return sessions.StartSession(ctx, SessionSpec{ID: absent[i], Policy: AnswerPolicy{Absent: true}})
+ 	})
+ }

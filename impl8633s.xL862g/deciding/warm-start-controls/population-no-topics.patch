@@ -1,0 +1,11 @@
+--- a/packages/envoy/loadtest/envoyload/native_population.go
++++ b/packages/envoy/loadtest/envoyload/native_population.go
+@@ -94,7 +94,7 @@
+ 	topics, contexts, absent := scheduleSessionDraws(a, nativePopulationSeed, len(schedule.Sessions), len(schedule.AbsentSessions))
+ 	schedule.Sessions = slices.Clone(schedule.Sessions)
+ 	for i := range schedule.Sessions {
+-		schedule.Sessions[i].Topics = topics[i]
++		schedule.Sessions[i].Topics = 0
+ 		if contexts != nil {
+ 			schedule.Sessions[i].Contexts = contexts[i]
+ 		}

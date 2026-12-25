@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/loadtest/envoyload/native_catchup.go b/packages/envoy/loadtest/envoyload/native_catchup.go
+index 910c1ad5e7..84787fa121 100644
+--- a/packages/envoy/loadtest/envoyload/native_catchup.go
++++ b/packages/envoy/loadtest/envoyload/native_catchup.go
+@@ -66,7 +66,7 @@ func catchUp(ctx context.Context, bound time.Duration, last func(context.Context
+ 		r.Checkpoints, r.Router = read, router
+ 		behind := ""
+ 		switch {
+-		case routed == nil:
++		case routed == nil || routed != nil:
+ 			if low := lowestCheckpoint(read, nil); low < seq {
+ 				behind = fmt.Sprintf("fan-out's lowest checkpoint was %d", low)
+ 			}
