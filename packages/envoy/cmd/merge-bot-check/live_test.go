@@ -275,7 +275,8 @@ func TestLiveReadFailureIsUnknownAndItsRecordingReplaysUnknown(t *testing.T) {
 	defer server.Close()
 	record := filepath.Join(t.TempDir(), "failed.json")
 	var stdout, stderr bytes.Buffer
-	if code := run(t.Context(), []string{"required-set", "--github-api", server.URL, "--record", record}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "HTTP 403") {
+	before := filepath.Join("testdata", "required-set", "profile-cutover.json")
+	if code := run(t.Context(), []string{"required-set", "--github-api", server.URL, "--profile", "cutover", "--before", before, "--record", record}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "HTTP 403") {
 		t.Fatalf("exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
 	}
 	if _, err := os.Stat(record); err != nil {
@@ -461,7 +462,8 @@ func TestWriterLiveRecordsWhatItReads(t *testing.T) {
 				case path == "/repos/acme/widgets/commits/"+head10+"/check-runs":
 					_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []any{}})
 				case path == "/repos/acme/widgets/rulesets/12331919":
-					_ = json.NewEncoder(w).Encode(map[string]any{"id": 12331919, "bypass_actors": []any{}, "rules": []any{map[string]any{"type": "required_linear_history"}}})
+					admin := map[string]any{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}
+					_ = json.NewEncoder(w).Encode(map[string]any{"id": 12331919, "bypass_actors": []any{admin}, "rules": []any{map[string]any{"type": "required_linear_history"}}})
 				default:
 					t.Errorf("unexpected read %s", r.URL)
 					http.NotFound(w, r)

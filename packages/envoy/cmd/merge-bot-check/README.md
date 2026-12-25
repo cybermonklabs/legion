@@ -4,7 +4,7 @@ Run from `packages/envoy`:
 
 ```sh
 go run ./cmd/merge-bot-check staging --run 123 --sha <staging-commit>
-go run ./cmd/merge-bot-check required-set
+go run ./cmd/merge-bot-check required-set --profile cutover --before ruleset-before.json
 git fetch origin main && go run ./cmd/merge-bot-check writer --day YYYY-MM-DD
 go run ./cmd/merge-bot-check private-names --day YYYY-MM-DD --record private-names.json
 go run ./cmd/merge-bot-check goal --from <the cutover time, RFC 3339> --days 7
@@ -40,50 +40,76 @@ Both help forms accept `-h` and exit successfully without reading an API.
   The checker downloads each archive to a temporary file that it unlinks at once, and reads
   only the evidence entry. An archive over 2 GiB is UNKNOWN.
   Without `--sha`, it finds the staging whose push names the run.
-- `required-set` checks that ruleset 12331919 is active and matches `.github/workflows/ci.yaml`
-  on `main`:
-  - When `ci` is the only job that runs on pull requests, require GitHub Actions' `ci` (App 15368).
-    The ruleset may also require `private-names` from App 15368 and `merge-bot` from App 5341240.
-  - For a recorded split workflow, require `ci-ok` and `pr-title` from App 15368 and `merge-bot`
-    from App 5341240.
+- `required-set --profile <profile> --before <record>` checks ruleset 12331919, the rules GitHub
+  applies to `main` and `.github/workflows/ci.yaml` on `main` against one profile. A profile
+  names the one change the write made and `ci.yaml`'s staging push trigger:
+  - `cutover`: the write replaced `ci` from GitHub Actions (App 15368) with `merge-bot` from App
+    5341240, and the push trigger for `automation/merge-bot/**` stays. It holds from the
+    cutover's one write until the trigger's removal merges.
+  - `trigger-removed`: the same change, and no push trigger.
+  - `cutover-rollback`: the write replaced `merge-bot` from App 5341240 with `ci` from App
+    15368, and the push trigger stays. A rollback after the cutover's write uses it, with the
+    record taken before the rollback's write.
+  - `cutover-rollback-unwritten`: no write, for a rollback before the cutover's write: `ci`
+    from App 15368, the push trigger, and a ruleset equal to the `--before` record. GitHub's
+    `updated_at` is not later than the record's. `--before-taken` and `--rollback-started` give
+    when the record was taken and when the rollback started; a record taken after the rollback
+    started fails.
 
-  Either layout may require `Dispatch verification` from App 5341305. An unlisted required
-  check fails, as does a check pinned to the wrong App or no App. Missing enforcement, rules
-  or required checks give UNKNOWN.
+  Every profile may also require `Dispatch verification` from the App that `DISPATCH_APP_ID`
+  names. The record keeps that App (`dispatch_app_id`), and a read that requires the check while
+  `DISPATCH_APP_ID` is unset gives UNKNOWN. Any other required check fails, `Legion
+  verification` and `private-names` among them, as does a check pinned to the wrong App or no
+  App. Missing enforcement, rules or required checks give UNKNOWN.
+  `--before` names GitHub's JSON of the ruleset taken before the write
+  (`gh api repos/cybermonklabs/legion/rulesets/12331919`). Its required checks must be the
+  profile's starting set: `ci` from App 15368, or `merge-bot` from App 5341240 under
+  `cutover-rollback`, with `Dispatch verification` allowed. A record with no required checks
+  fails. The ruleset's required checks must be exactly that set with the profile's one change,
+  so a write that also drops or adds `Dispatch verification` fails. The record's name, target,
+  enforcement, conditions and `bypass_actors` must equal the ruleset's, and so must each rule
+  and each of its parameters, every parameter of the `pull_request` rule included, those this
+  check names no field for too. A record with no `bypass_actors` gives UNKNOWN. An unreadable
+  record, or an unread `updated_at` or time, gives UNKNOWN. A recorded input names its own
+  profile, record, times and Dispatch App, so `--from-file` takes none of these flags.
   The ruleset must hold no `merge_queue` rule, set
-  `strict_required_status_checks_policy` to false, keep its
-  `required_linear_history` rule, and allow squash alone in its `pull_request`
+  `strict_required_status_checks_policy` to false, keep its `deletion`, `non_fast_forward` and
+  `required_linear_history` rules, and allow squash alone in its `pull_request`
   rule's `allowed_merge_methods`. The ruleset must require one approving review
   with or without `Dispatch verification`, or zero approving reviews with
   `Dispatch verification`. With zero approving reviews, both the ruleset and the
-  rules GitHub applies to `main` must require the check from App 5341305.
+  rules GitHub applies to `main` must require the check from the App `DISPATCH_APP_ID` names.
   The `pull_request` rule must set `require_code_owner_review` to true even
-  when it requires zero approving reviews. A missing `pull_request` rule or
-  an explicit false fails. A record that lacks the policy, the merge methods,
-  the review count or the code-owner review setting gives UNKNOWN. The
-  ruleset's `bypass_actors` must be empty, or hold only entries of `actor_type`
+  when it requires zero approving reviews, and `require_last_push_approval` to false. A missing
+  `pull_request` rule or an explicit false code-owner review fails. A record that lacks the
+  policy, the merge methods, the review count, the code-owner review setting or the last-push
+  setting gives UNKNOWN. The
+  ruleset's `bypass_actors` must hold exactly one entry: `actor_type`
   `RepositoryRole`, `actor_id` 5 (the repository Admin role) and `bypass_mode`
-  `pull_request`. Any other actor type (`Integration`, `Team`, `DeployKey`,
-  `User`, `OrganizationAdmin` or another), id or mode (`always`, `exempt` or
-  another) fails, and missing or null `bypass_actors` gives UNKNOWN. It holds
-  the rules GitHub applies to `main` (`GET /repos/{repo}/rules/branches/main`,
-  every active ruleset at any level) to the same set, and fails a required
-  check there from any ruleset but 12331919, and a `merge_queue` or
-  `workflows` rule from any ruleset. It reads `main`'s
+  `always`. An empty list fails, as do a second entry, any other actor type
+  (`Integration`, `Team`, `DeployKey`, `User`, `OrganizationAdmin` or
+  another), id or mode (`pull_request`, `exempt` or another), and missing or
+  null `bypass_actors` gives UNKNOWN. Every rule GitHub applies to `main`
+  (`GET /repos/{repo}/rules/branches/main`, every active ruleset at any level) must come from
+  ruleset 12331919, and they must be exactly its rules, each with its parameters, so the
+  ruleset applies to `main` as recorded. A rule from any other ruleset fails, as does a
+  `merge_queue` or `workflows` rule. It reads `main`'s
   classic branch protection (`GET /repos/{repo}/branches/main/protection`) and
   fails any required status check there. A 404 `Branch not protected` or a
   protection with `enabled: false` is no protection; any other answer but 200,
   a 404 `Not Found` among them, gives UNKNOWN. GitHub sends `bypass_actors`
   only to a caller with write access to the ruleset, and classic protection
   only to a token that may read it, so the cutover's reading needs such a
-  token. The pull-request workflow must trigger on `pull_request` and on pushes to
-  `automation/merge-bot/**`, with `branches: ['automation/merge-bot/**']` as the push trigger's
-  whole filter. The merge bot tests a group by pushing it to `automation/merge-bot/<staging>/<n>`
-  and judging that push's run, so a workflow with no such trigger fails, and so does a push
-  trigger for any other branch, tag or path. GitHub lists a skipped job in a run, and the bot
-  judges a staging run only when it lists `ci` alone, so `ci` is the workflow's one job:
-  `main-cache` and `ci-ok` fail like any other job. `ci` waits for no job and runs on every staging
-  push and every pull request that is not a draft, at each of its heads:
+  token. The pull-request workflow must trigger on `pull_request`, and, under every profile but
+  `trigger-removed`, on pushes to `automation/merge-bot/**`, with
+  `branches: ['automation/merge-bot/**']` as the push trigger's whole filter; under
+  `trigger-removed` any push trigger fails. The merge bot tests a group by pushing it to
+  `automation/merge-bot/<staging>/<n>` and judging that push's run, so a workflow with no such
+  trigger fails, and so does a push trigger for any other branch, tag or path. GitHub lists a
+  skipped job in a run, and the bot judges a staging run only when it lists `ci` alone, so `ci`
+  is the workflow's one job: a workflow with no `ci` job fails, and `main-cache` and `ci-ok`
+  fail like any other job. `ci` waits for no job and runs on every staging push and every pull
+  request that is not a draft, at each of its heads:
   - Under the name `ci`, or with no name, it has no `if`. Its `pull_request` trigger's `types`
     include `opened`, `synchronize` and `reopened`, GitHub's default when `types` is left out.
   - To skip a draft, it must be `main`'s job: the name
@@ -618,7 +644,7 @@ of using a newer attempt.
 Every command supports `--record path.json` and `--from-file path.json`:
 
 ```sh
-go run ./cmd/merge-bot-check required-set --record ruleset.json
+go run ./cmd/merge-bot-check required-set --profile cutover --before before.json --record ruleset.json
 go run ./cmd/merge-bot-check required-set --from-file ruleset.json
 ```
 
