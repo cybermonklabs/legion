@@ -13,8 +13,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "Raise the Legion fence of the project its path names to the body's {epoch}, a whole number from 1 " +
 			"(400 FENCE_INPUT otherwise): a new leader of the project's Legion daemon raises it to its own epoch before " +
 			"its first write. Only that daemon raises it, with a credential that proves the session " +
-			"legion-daemon:{key}, holds the legion-status scope and does not hold person; any other caller is 403 " +
-			"FENCE_WRITER before its Idempotency-Key is looked up, and the fence stays. An epoch at or below the fence " +
+			"legion-daemon:{key}, holds the legion-status scope and does not hold person; any other caller that the " +
+			"outer layers let through is 403 FENCE_WRITER before its Idempotency-Key is looked up, and the fence stays. " +
+			"An epoch at or below the fence " +
 			"changes nothing and answers the fence at once. A higher epoch returns once every transaction of the " +
 			"project that passed its check under an older epoch has committed or rolled back, and answers the fence " +
 			"as it leaves it, {project, epoch, raised_at, raised_by}. 503 FENCE_BUSY with Retry-After: 1 where that " +
