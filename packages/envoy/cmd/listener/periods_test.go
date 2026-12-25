@@ -134,17 +134,17 @@ func TestReadPeriodCapTakesADurationOfAtLeastTwoSecondsOrNothing(t *testing.T) {
 
 func TestACapLeavesTheSelfHealthMonitorItsProductionFailureWindow(t *testing.T) {
 	t.Parallel()
-	const window = 3 * time.Second
+	const window = time.Second
 	for _, row := range []struct {
 		name      string
 		connected bool
 		capped    time.Duration
 		want      int32
 	}{
-		{"three failures it cannot rebuild from", true, 300 * time.Millisecond, 30},
-		{"twenty probes while disconnected", false, 300 * time.Millisecond, 200},
-		{"three failures under a cap that does not divide the period", true, 2900 * time.Millisecond, 4},
-		{"twenty probes while disconnected under a cap that does not divide the period", false, 2900 * time.Millisecond, 21},
+		{"three failures it cannot rebuild from", true, 100 * time.Millisecond, 30},
+		{"twenty probes while disconnected", false, 100 * time.Millisecond, 200},
+		{"three failures under a cap that does not divide the period", true, 970 * time.Millisecond, 4},
+		{"twenty probes while disconnected under a cap that does not divide the period", false, 970 * time.Millisecond, 21},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
