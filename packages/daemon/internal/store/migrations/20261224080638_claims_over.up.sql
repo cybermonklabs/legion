@@ -47,9 +47,12 @@
 -- waits on it any more, and a later wake that starts it again, a retro's, marks it again.
 --
 -- A claim of no issue (the project's controller) is never over, and neither is a claim of an issue
--- the store records no row of. The backfill runs in this migration's transaction under the
--- daemon's migration lock and ends by analyzing claims, so that the planner has the mark's
--- statistics from the first sweep.
+-- the store records no row of. Nor is a claim whose role holds an open production check of its
+-- issue: that check is work the issue's close waits for (R22), the checking agent keeps its work
+-- (R42), and an over claim holds no live row for its role to read, so a boot would replay nothing
+-- for the checker and the check would never be looked at again. The backfill runs in this
+-- migration's transaction under the daemon's migration lock and ends by analyzing claims, so that
+-- the planner has the mark's statistics from the first sweep.
 --
 -- Run the way back with every daemon sharing the database stopped, in its place among the ways back
 -- the store's recorded application order determines ("The ways back a rollback runs" in
@@ -79,7 +82,8 @@
 --   or (state = 'queued' and token in (select token from claims_queued_from_retired));
 -- drop table if exists claims_queued_from_retired;
 -- alter table claims drop column if exists over;
--- drop function if exists claims_over(text, text);
+-- drop function if exists claims_over(text, text, text);
+-- drop function if exists claims_over_in(text, text, text, text);
 -- drop function if exists issues_left_workflow(text);
 -- alter table claims add column retired boolean generated always as (state = 'retired') stored;
 -- create index claims_live on claims (project, tree) with (deduplicate_items = off) where not retired;
@@ -103,14 +107,21 @@ create function issues_left_workflow(issue_status text) returns boolean language
   select issue_status in ('done', 'triage', 'icebox')
 $$;
 
-create function claims_over(claim_state text, claim_issue text) returns boolean language sql stable as $$
-  select claim_state = 'queued' and exists (select 1 from issues i
-    where i.key = claim_issue and issues_left_workflow(i.status))
+create function claims_over_in(claim_state text, issue_status text, claim_issue text, claim_role text)
+  returns boolean language sql stable as $$
+  select claim_state = 'queued' and issues_left_workflow(issue_status)
+    and not exists (select 1 from production_checks c
+      where c.issue = claim_issue and c.role = claim_role and c.closed_at is null)
+$$;
+
+create function claims_over(claim_state text, claim_issue text, claim_role text) returns boolean language sql stable as $$
+  select exists (select 1 from issues i
+    where i.key = claim_issue and claims_over_in(claim_state, i.status, claim_issue, claim_role))
 $$;
 
 create function claims_over_follows_state() returns trigger language plpgsql as $$
 begin
-  new.over := claims_over(new.state, new.issue);
+  new.over := claims_over(new.state, new.issue, new.role);
   if new.over then
     if tg_op = 'INSERT' then
       new.message_mark_at := null;
@@ -131,9 +142,9 @@ declare
 begin
   perform 1 from claims where issue = new.key for update;
   with marked as (
-    update claims set over = (state = 'queued' and issues_left_workflow(new.status)),
-        message_mark_at = case when state = 'queued' and issues_left_workflow(new.status) then null else message_mark_at end
-      where issue = new.key and over is distinct from (state = 'queued' and issues_left_workflow(new.status))
+    update claims set over = claims_over_in(state, new.status, issue, role),
+        message_mark_at = case when claims_over_in(state, new.status, issue, role) then null else message_mark_at end
+      where issue = new.key and over is distinct from claims_over_in(state, new.status, issue, role)
       returning project)
   select count(*) into moved from marked where lower(project) = lower(split_part(new.key, '-', 1));
   if moved > 0 then
@@ -153,6 +164,6 @@ create trigger issues_status_moves_claims_over after insert on issues
 create trigger issues_status_changes_move_claims_over after update of status on issues
   for each row when (old.status is distinct from new.status) execute function issues_status_moves_claims_over();
 
-update claims set over = claims_over(state, issue) where over is distinct from claims_over(state, issue);
+update claims set over = claims_over(state, issue, role) where over is distinct from claims_over(state, issue, role);
 alter table claims alter column over set not null;
 analyze claims;

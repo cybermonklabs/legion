@@ -611,10 +611,10 @@ agent_turns() {
 }
 
 counter_db() { docker exec "$rig_postgres_id" psql -X -v ON_ERROR_STOP=1 -U legion -d legion -tAc "$1"; }
-counter_end_session_queued() {
+counter_park_queued() {
   local seen
   seen=$(counter_db "select 1 from single_node_outbox_audit where op = 'INSERT' and row->>'issue' = '$issue'
-    and row->>'kind' = 'supervise' and row->'payload'->>'op' = 'end_session' and at >= '$1' limit 1") || return 1
+    and row->>'kind' = 'supervise' and row->'payload'->>'op' in ('end_session', 'suspend') and at >= '$1' limit 1") || return 1
   [ "$seen" = 1 ]
 }
 counter_legacy_branch_visible() {
@@ -994,7 +994,7 @@ EOF
   zero_start=$(counter_window_start)
   seq=$(dispatch_get "issues/$issue" | jq -er '.last_seq | numbers')
   dispatch_human PATCH "issues/$issue" "$(jq -cn --argjson seq "$seq" '{status:"backlog",expected_sequence:$seq}')" >/dev/null
-  until_true 300 "the daemon to queue the end of the idle issue's sessions" counter_end_session_queued "$zero_start"
+  until_true 300 "the daemon to queue the park of the idle issue" counter_park_queued "$zero_start"
   verdict=$(count_writes observed-zero --repo "$repo" --issue "$issue" --since "$zero_start")
   [ "$verdict" = "daemon writes: ZERO 0" ] || fail "a window with the daemon parking $issue reads '$verdict', not ZERO 0"
   jq -e '.observedOps > 0' "$evidence/counter/observed-zero/verdict.json" >/dev/null ||
