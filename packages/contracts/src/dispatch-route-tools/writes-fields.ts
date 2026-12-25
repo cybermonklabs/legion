@@ -193,6 +193,13 @@ export const issueFieldWrites = ({
         "by its managing architect on a proven session. Other agent status changes on those children and " +
         "agent reopens of closed children are refused with STATUS_WRITE_NOT_PERMITTED. Only a person or " +
         "the project's controller removes the legion label (LEGION_LABEL_NOT_PERMITTED). " +
+        "Where the project's proven sessions are on, an agent other than the project's controller cannot " +
+        "move work in a Legion tree to triage, icebox, backlog or done, or change its parent (a clear, each " +
+        "open child unlink_children would take off, or any move): Dispatch refuses the write with " +
+        "STATUS_WRITE_NOT_PERMITTED, and a " +
+        "person or the controller can make it. The managing architect has two exceptions: in a project the " +
+        "parent-status rule does not list, it can move its child in todo or in flight to backlog; and it can " +
+        "move work under another issue of its own tree. " +
         "include_children and unlink_children tell Dispatch what to do with the open issues under " +
         "the issue. Each goes with status alone, with reason when the status is done, and with " +
         "expected_sequence when it is not, and include_children does not go with unlink_children. " +

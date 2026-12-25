@@ -342,7 +342,7 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 			}
 		}
 		for _, move := range []struct{ status, rights string }{
-			{"backlog", "true"}, {"todo", ""}, {"icebox", ""},
+			{"backlog", "true"}, {"todo", ""}, {"icebox", "true"},
 		} {
 			requireTaken(t, "controller sets root to "+move.status, patch.write(t, rig, controller, target, move.status, false), http.StatusOK)
 			expectEvent(target, move.status, "controller", move.rights)
@@ -362,11 +362,13 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 		requireTaken(t, "publish priority authority without status authority", rig.credential(t, legionDaemonToken).send(t, http.MethodPut,
 			controllerAPIPath(brokerTestProject), map[string]any{"session": childStatusArchitect, "status_session": nil, "revision": 2}), http.StatusOK)
 		before := childStatusSnapshotOf(t, rig, target)
-		requireChildStatusRefusal(t, patch.write(t, rig, architect, target, "backlog", false), "STATUS_WRITE_NOT_PERMITTED", "backlog")
-		requireChildStatusUnchanged(t, rig, before, target)
+		for _, status := range []string{"backlog", "icebox"} {
+			requireChildStatusRefusal(t, patch.write(t, rig, architect, target, status, false), "STATUS_WRITE_NOT_PERMITTED", status)
+			requireChildStatusUnchanged(t, rig, before, target)
+		}
 		requireTaken(t, "ordinary session writes a root status outside the rule", architect.send(t, http.MethodPatch,
-			"/api/v1/issues/"+target, map[string]any{"status": "icebox", "status_role": "controller", "status_rights": true}), http.StatusOK)
-		expectEvent(target, "icebox", "", "")
+			"/api/v1/issues/"+target, map[string]any{"status": "in_progress", "status_role": "controller", "status_rights": true}), http.StatusOK)
+		expectEvent(target, "in_progress", "", "")
 	})
 
 	t.Run("the daemon's completion is not a pause", func(t *testing.T) {
@@ -528,8 +530,8 @@ func TestAReplacedManagersStatusWriteCommitsNothing(t *testing.T) {
 
 // TestAMovedControllerBindingRefusesOnlyTheMovesItGranted: a controller's status write reads the
 // status binding before its write phase and again under its row lock there. When the binding moves
-// in between, a move only the binding allowed (a Legion root's backlog) is refused and changes
-// nothing, and a move any agent may make (the root's icebox) commits and names no controller.
+// in between, a move only the binding allowed (a Legion root's backlog or icebox) is refused and
+// changes nothing, and a move any agent may make (the root's todo) commits and names no controller.
 func TestAMovedControllerBindingRefusesOnlyTheMovesItGranted(t *testing.T) {
 	t.Parallel()
 	rig := childStatusRig(t)
@@ -540,7 +542,7 @@ func TestAMovedControllerBindingRefusesOnlyTheMovesItGranted(t *testing.T) {
 	for _, move := range []struct {
 		status  string
 		granted bool
-	}{{"icebox", false}, {"backlog", true}} {
+	}{{"todo", false}, {"icebox", true}, {"backlog", true}} {
 		t.Run(move.status, func(t *testing.T) {
 			root := rig.issue(t, []string{"legion"}, "", "in_progress")
 			if _, err := rig.database.Pool.Exec(t.Context(), `update project_controllers set status_session = $1 where project_key = $2`,

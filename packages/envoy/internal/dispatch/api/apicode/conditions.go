@@ -551,9 +551,14 @@ var (
 	ParentLockContended        = Condition{"parent lock contended"}
 	ParentStatusRuleBroken     = Condition{"parent status would be out of line with child status"}
 	StatusChangeOptionsInvalid = Condition{"status change options or fields invalid"}
-	// StatusWriterNotPermitted is a status write the child-status rule refuses its writer: a move of
-	// a Legion child, or of a Legion root to backlog, or a reopen of a closed child in a listed tree.
-	StatusWriterNotPermitted = Condition{"status write by a writer the child status rule does not allow"}
+	// StatusWriterNotPermitted is a write the management rule refuses its writer: in a listed project,
+	// a status change of a Legion child, a move of a Legion root to backlog, or a reopen of a closed
+	// Legion child; and where the project's proven sessions are on, a move of Legion work to triage,
+	// icebox, backlog or done, or a change of its parent, by a writer that is no person or controller,
+	// apart from the daemon's status writes, which only the listed-project rule judges, a proven
+	// managing architect's backlog of its child in Todo or in flight outside a listed project, and its
+	// move of an issue it manages under another issue of its own tree.
+	StatusWriterNotPermitted = Condition{"status or parent write by a writer the management rule does not allow"}
 	// LegionLabelRemovalNotPermitted is a removal of the legion label by a writer that is neither a
 	// person nor the project's proven controller.
 	LegionLabelRemovalNotPermitted = Condition{"legion label removal by a writer that is no person or controller"}
