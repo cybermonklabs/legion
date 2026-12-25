@@ -75,7 +75,7 @@ func applyPatches(ctx context.Context, r *gitx.Repo, tree string, m manifest.Man
 				if err != nil {
 					reason += err.Error()
 				} else {
-					reason += "it conflicts at " + refuse.Paths(declared.Conflicted)
+					reason += "it conflicts"
 				}
 				return "", &refuse.Refusal{Kind: "bad-move-map", Subject: m.ID + "/" + p,
 					Reason: reason,
