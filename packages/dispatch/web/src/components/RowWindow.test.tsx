@@ -138,3 +138,59 @@ test("RowWindow asks for no next page when the page that landed moved the end of
     view.unmount();
   }
 });
+
+test("RowWindow loads nothing from a commit that draws the end while the query has paused", async () => {
+  layOutRows(ROW_PX);
+  const load: string[] = [];
+  const continuation = (query: "idle" | "paused"): Continuation => ({
+    cursor: "a",
+    load: async (cursor) => {
+      load.push(cursor);
+      return true;
+    },
+    query,
+  });
+  const view = render(<List after={continuation("idle")} rows={rowsOf(0, 200)} />);
+  try {
+    await afterFrameAndTasks();
+    expect(load).toEqual([]);
+
+    view.rerender(<List after={continuation("paused")} rows={rowsOf(0, 10)} />);
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(load, "the window loaded while its query was paused").toEqual([]);
+
+    view.rerender(<List after={continuation("idle")} rows={rowsOf(0, 10)} />);
+    await afterFrameAndTasks();
+    expect(load).toEqual(["a"]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("RowWindow loads the new cursor once from a commit that draws the end while the cursor moves", async () => {
+  layOutRows(ROW_PX);
+  const load: string[] = [];
+  const continuation = (cursor: string): Continuation => ({
+    cursor,
+    load: async (asked) => {
+      load.push(asked);
+      return true;
+    },
+    query: "idle",
+  });
+  const view = render(<List after={continuation("a")} rows={rowsOf(0, 200)} />);
+  try {
+    await afterFrameAndTasks();
+    expect(load).toEqual([]);
+
+    view.rerender(<List after={continuation("b")} rows={rowsOf(0, 10)} />);
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    view.rerender(<List after={continuation("b")} rows={rowsOf(0, 10)} />);
+    await afterFrameAndTasks();
+    expect(load, "the window loaded a cursor it never drew, or the new one twice").toEqual(["b"]);
+  } finally {
+    view.unmount();
+  }
+});

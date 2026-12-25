@@ -1,4 +1,9 @@
-import { replaceEqualDeep, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  infiniteQueryOptions,
+  replaceEqualDeep,
+  useInfiniteQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 
 import { api } from "../../api/client";
@@ -6,6 +11,7 @@ import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import type { UserState } from "../../api/types";
 import { PinButton } from "../../components/PinButton";
 import { RowWindow, useWindowRow } from "../../components/RowWindow";
+import { fetchPageAt, nextCursorOf } from "../../components/row-paging";
 import { newDividerLine, textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, linkText } from "../../theme/shell-classes";
 import { writePin } from "../issue/pin-write";
@@ -91,9 +97,8 @@ function ActivityRow({
   );
 }
 
-export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
-  const queryClient = useQueryClient();
-  const log = useInfiniteQuery({
+function activityQuery(issueKey: string) {
+  return infiniteQueryOptions({
     initialPageParam: null as number | null,
     queryKey: ["events", issueKey],
     queryFn: ({ pageParam }) =>
@@ -101,13 +106,20 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
         issueKey,
         pageParam === null ? { limit: 200, order: "desc" } : { before: pageParam, limit: 200 }
       ),
-    getNextPageParam: (page) => (page.length >= 200 ? page.at(-1)?.seq : undefined),
+    getNextPageParam: (page): number | null | undefined =>
+      page.length >= 200 ? page.at(-1)?.seq : undefined,
     structuralSharing: (current, incoming) =>
       replaceEqualDeep(
         current,
         mergeEventPages(current as EventPages | undefined, incoming as EventPages)
       ),
   });
+}
+
+export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
+  const queryClient = useQueryClient();
+  const query = activityQuery(issueKey);
+  const log = useInfiniteQuery(query);
   const issueState = stateForIssue(state, issueKey);
   const events = useMemo(() => log.data?.pages.flat() ?? [], [log.data]);
   const agentText = useAgentText(events);
@@ -121,8 +133,9 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
       }),
     [events, issueState.last_read_seq, today]
   );
-  const oldest = events.at(-1)?.seq;
-  const cursor = log.hasNextPage && oldest !== undefined ? String(oldest) : undefined;
+  const cursor = nextCursorOf(log.data, query.getNextPageParam, String);
+  const cachedCursor = () =>
+    nextCursorOf(queryClient.getQueryData(query.queryKey), query.getNextPageParam, String);
 
   const togglePin = (eventId: number) =>
     writePin(queryClient, issueKey, (dismissed) => ({
@@ -146,7 +159,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
       <RowWindow
         after={{
           cursor,
-          load: async () => !(await log.fetchNextPage()).isFetchNextPageError,
+          load: (asked) => fetchPageAt(asked, cachedCursor, () => log.fetchNextPage()),
           query: log.fetchStatus,
         }}
         as="ol"

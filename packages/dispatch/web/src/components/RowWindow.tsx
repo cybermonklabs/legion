@@ -31,7 +31,7 @@ export const WINDOW_ROW_ATTRIBUTE = "data-window-row";
 export interface Continuation {
   readonly cursor: string | undefined;
   readonly query: PagingQuery;
-  readonly load: () => Promise<boolean>;
+  readonly load: (cursor: string) => Promise<boolean | undefined>;
 }
 
 export interface Paging {
@@ -161,11 +161,11 @@ export function useRowWindow({
     if (request !== undefined) {
       const read = load.current;
       if (read === undefined) {
-        send({ ok: false, type: "settled" });
+        send({ cursor: request, ok: false, type: "settled" });
       } else {
-        read().then(
-          (ok) => send({ ok, type: "settled" }),
-          () => send({ ok: false, type: "settled" })
+        read(request).then(
+          (landed) => send({ cursor: request, ok: landed !== false, type: "settled" }),
+          () => send({ cursor: request, ok: false, type: "settled" })
         );
       }
     }
@@ -175,9 +175,9 @@ export function useRowWindow({
     if (after === undefined) return;
     const lastRow = list.current?.querySelector(`:scope > [data-index="${keys.length - 1}"]`);
     const drawn = readAhead && lastRow != null && lastRow.getBoundingClientRect().height > 0;
-    if (drawn !== paging.current.drawn) send({ drawn, type: "drawn" });
-    if (after.query !== paging.current.query) send({ query: after.query, type: "query" });
-    if (after.cursor !== paging.current.cursor) send({ cursor: after.cursor, type: "cursor" });
+    const seen = paging.current;
+    if (drawn === seen.drawn && after.query === seen.query && after.cursor === seen.cursor) return;
+    send({ cursor: after.cursor, drawn, query: after.query, type: "observed" });
   });
 
   const items = virtualizer.getVirtualItems();
