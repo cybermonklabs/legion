@@ -213,7 +213,8 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
  *   characters, and its longest writer, `backfill` with its registration's stream identity of
  *   STREAM_ID_MAX_BYTES and sequence, each at its longest (a `drain` with its session hash of 64
  *   characters is shorter).
- * - FanoutContextState: the status `registered`, a change id, a cut, a retirement sequence, a
+ * - FanoutContextState: the status `unknown` with the change whose record ends a start's unknown
+ *   state (`unknown_until`), a change id, a cut, a retirement sequence, a
  *   revision, an epoch and a count of authority parts, FANOUT_LIMITS.context_topics accepted and
  *   as many followed topic digests of 64 characters each, a presence time and an absence clock. It
  *   holds digests, never a topic's text or the authority's bytes, which an owner reads again from
@@ -228,7 +229,7 @@ export const FANOUT_FENCE_MAX_BYTES = 339;
 export const FANOUT_LIVENESS_MAX_BYTES = 290;
 export const FANOUT_CHECKPOINT_MAX_BYTES = 4471;
 export const FANOUT_NONCE_MAX_BYTES = 439;
-export const FANOUT_CONTEXT_STATE_MAX_BYTES = 34605;
+export const FANOUT_CONTEXT_STATE_MAX_BYTES = 34653;
 export const FANOUT_WAKE_MAX_BYTES = 3990;
 
 /**
@@ -310,6 +311,9 @@ export interface FanoutShape {
   /** Groups of optional fields a value holds only where it holds the rule's field, which may
    *  stand alone (FanoutOnlyWith). */
   readonly onlyWith?: readonly FanoutOnlyWith[];
+  /** Groups of optional fields a value may hold only where its field `field`, an enum, holds
+   *  `word` (FanoutOnlyWhen). */
+  readonly onlyWhen?: readonly FanoutOnlyWhen[];
   /** Pairs of sequence fields, the first required, a value holds with the first at most the second
    *  where it holds the second. */
   readonly ordered?: readonly (readonly [string, string])[];
@@ -327,6 +331,14 @@ export interface FanoutHeldWhen {
 /** A group of optional fields held only where `field` is held, which may stand alone (FanoutShape). */
 export interface FanoutOnlyWith {
   readonly field: string;
+  readonly fields: readonly string[];
+}
+
+/** A group of optional fields held only where one enum field holds one word, which need not hold
+ *  them there (FanoutShape). */
+export interface FanoutOnlyWhen {
+  readonly field: string;
+  readonly word: string;
   readonly fields: readonly string[];
 }
 
@@ -874,6 +886,7 @@ export const FANOUT_SHAPES = {
   },
   FanoutContextState: {
     kind: "record",
+    onlyWhen: [{ field: "status", word: "unknown", fields: ["unknown_until"] }],
     doc: "The value of envoy_fanout's key context.<partition>.<sid>.<ctx>, or the router's private key routing.router.<sid>.<ctx>: the head in force of the context's head key in envoy_context_records at the writer's checkpoint (the change in force, the registration's cut, the retirement in force, the digests of the accepted and followed topics and the number of authority parts), the revision and epoch of the newest head read, and the context's absence clock. It holds digests and a count, never a topic's text or the authority's bytes, which the reader loads from envoy_context_records, and no follow history.",
     fields: [
       {
@@ -887,6 +900,13 @@ export const FANOUT_SHAPES = {
         go: "Change",
         type: { of: "random_id" },
         doc: "The id of the change in force: a later head whose newest change is this one (a confirmation, a collection record, or the same head a restore stores again) takes no effect.",
+      },
+      {
+        name: "unknown_until",
+        go: "UnknownUntil",
+        type: { of: "random_id" },
+        optional: true,
+        doc: "The change whose record ends a start's unknown state: a start below ENVOY_NOTIFICATIONS' first sequence found the head changed within the stream's age, so the context's state is unknown from the first retained source until the record of this change, which puts the head key's value in force. Absent outside such a state, and held only where status is unknown.",
       },
       {
         name: "cut",
@@ -1186,6 +1206,7 @@ export interface FanoutNonce extends Kept {
 export interface FanoutContextState extends Kept {
   readonly status: FanoutContextStatus;
   readonly change: string;
+  readonly unknown_until?: string;
   readonly cut: number;
   readonly retired_seq?: number;
   readonly revision: number;
@@ -1531,6 +1552,11 @@ function decodeShape(what: string, shapeName: string, raw: string): Fields {
     const held = rule.fields.find((name) => name in out);
     if (held !== undefined) fail(what, `holds ${held} without ${rule.field}`);
   }
+  for (const rule of shape.onlyWhen ?? []) {
+    if (out[rule.field] === rule.word) continue;
+    const held = rule.fields.find((name) => name in out);
+    if (held !== undefined) fail(what, `holds ${held} where ${rule.field} is not ${rule.word}`);
+  }
   for (const [low, high] of shape.ordered ?? []) {
     if (high in out && (out[low] as number) > (out[high] as number)) {
       fail(what, `holds ${low} above ${high}`);
@@ -1550,8 +1576,8 @@ function decodeShape(what: string, shapeName: string, raw: string): Fields {
  * in `unknown`. Throws for text its type refuses: not one JSON object, a missing or malformed
  * field, a value past its bound, some but not all of a group of fields that come together, a group
  * of fields held where its enum field does not hold its word or lacking where it does, a field held
- * without the field it is held only with, a pair of sequences out of order, and an encoding past its
- * type's bound.
+ * without the field it is held only with, a field held where its enum field does not hold the word
+ * it is held only with, a pair of sequences out of order, and an encoding past its type's bound.
  */
 export function decodeFanout<K extends FanoutWireTypeName>(
   type: K,

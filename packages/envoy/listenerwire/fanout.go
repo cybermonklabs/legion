@@ -68,13 +68,15 @@ type fanoutField struct {
 // fanoutShape is a record's or a record part's fields; a maxBytes above 0 bounds its encoding,
 // each group of together is held whole or not at all, each group of heldWhen is held whole where
 // its enum field holds its word and not at all otherwise, each rule of onlyWith holds its fields
-// only where its field is held, and each pair of ordered names two sequence fields, the first
-// required, the first at most the second where the value holds it.
+// only where its field is held, each rule of onlyWhen holds its fields only where its enum field
+// holds its word, and each pair of ordered names two sequence fields, the first required, the
+// first at most the second where the value holds it.
 type fanoutShape struct {
 	maxBytes int
 	together [][]string
 	heldWhen []fanoutHeldWhen
 	onlyWith []fanoutOnlyWith
+	onlyWhen []fanoutOnlyWhen
 	ordered  [][2]string
 	fields   []fanoutField
 }
@@ -86,11 +88,14 @@ type fanoutHeldWhen struct {
 	fields      []string
 }
 
-// fanoutOnlyWith is a group of optional fields, by their JSON names, that a value holds only where
-// it holds field, which may stand alone (FanoutOnlyWith in the TypeScript).
 type fanoutOnlyWith struct {
 	field  string
 	fields []string
+}
+
+type fanoutOnlyWhen struct {
+	field, word string
+	fields      []string
 }
 
 // errFanout is every refusal of the fan-out codec.
@@ -185,6 +190,16 @@ func decodeFanoutShape(what, name string, raw json.RawMessage, v reflect.Value) 
 		for _, field := range rule.fields {
 			if _, held := members[field]; held {
 				return fanoutFail(what, "holds %s without %s", field, rule.field)
+			}
+		}
+	}
+	for _, rule := range shape.onlyWhen {
+		if v.FieldByName(fanoutGoName(name, rule.field)).String() == rule.word {
+			continue
+		}
+		for _, field := range rule.fields {
+			if _, held := members[field]; held {
+				return fanoutFail(what, "holds %s where %s is not %s", field, rule.field, rule.word)
 			}
 		}
 	}

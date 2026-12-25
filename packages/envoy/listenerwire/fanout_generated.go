@@ -171,7 +171,7 @@ const (
 	FanoutLivenessMaxBytes       = 290
 	FanoutCheckpointMaxBytes     = 4471
 	FanoutNonceMaxBytes          = 439
-	FanoutContextStateMaxBytes   = 34605
+	FanoutContextStateMaxBytes   = 34653
 	FanoutAuthorityStateMaxBytes = 1047552
 	FanoutWakeMaxBytes           = 3990
 )
@@ -560,6 +560,11 @@ type FanoutContextState struct {
 	// The id of the change in force: a later head whose newest change is this one (a confirmation, a
 	// collection record, or the same head a restore stores again) takes no effect.
 	Change string `json:"change"`
+	// The change whose record ends a start's unknown state: a start below ENVOY_NOTIFICATIONS' first
+	// sequence found the head changed within the stream's age, so the context's state is unknown from
+	// the first retained source until the record of this change, which puts the head key's value in
+	// force. Absent outside such a state, and held only where status is unknown.
+	UnknownUntil string `json:"unknown_until,omitempty"`
 	// The registration in force's cut, its registration_seq: the sequence in ENVOY_NOTIFICATIONS at
 	// which its commit's sourced head landed.
 	Cut uint64 `json:"cut"`
@@ -778,9 +783,10 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "backfill_stream_id", goName: "BackfillStreamID", kind: fanoutStreamID, optional: true},
 		{json: "backfill_seq", goName: "BackfillSeq", kind: fanoutSeq, min: 1, optional: true},
 	}},
-	"FanoutContextState": {fields: []fanoutField{
+	"FanoutContextState": {onlyWhen: []fanoutOnlyWhen{{field: "status", word: "unknown", fields: []string{"unknown_until"}}}, fields: []fanoutField{
 		{json: "status", goName: "Status", kind: fanoutEnum, list: "context_status"},
 		{json: "change", goName: "Change", kind: fanoutRandomID},
+		{json: "unknown_until", goName: "UnknownUntil", kind: fanoutRandomID, optional: true},
 		{json: "cut", goName: "Cut", kind: fanoutSeq, min: 1},
 		{json: "retired_seq", goName: "RetiredSeq", kind: fanoutSeq, min: 1, optional: true},
 		{json: "revision", goName: "Revision", kind: fanoutSeq, min: 1},
