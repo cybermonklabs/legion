@@ -1456,8 +1456,15 @@ closes one hour later, so that a finding the retro sent at its end still wakes t
 ## Supervision
 
 The daemon counts what goes wrong with each agent: launches that fail, deaths while it had work
-outstanding, prompts it acknowledged without taking a turn, and the times it was relaunched for
-that. When a phase worker runs out of a budget, its claim fails without holding its task.
+outstanding, prompts it acknowledged without taking a turn or answering, and the times it was
+relaunched for that. A prompt the agent refused, answered busy, or ran no turn for is an answer:
+it charges nothing and ends the run of silent prompts. A turn that starts, a pending task that is
+delivered (a turn took it), and a production check look's report each set both counts back to
+zero. Once `prompt_failure_limit` sends of one task have failed with an answer other than
+a busy answer, the issue's architect is told once for that task with a `worker-stalled` notice,
+and the agent is kept. The count and the notice's mark stay with the task, so a restart neither
+drops the count nor tells twice, and a notice whose write failed is told at a later sweep. When a
+phase worker runs out of a budget, its claim fails without holding its task.
 The workflow core owes the worker another start until `launch_failure_limit` failed attempts of
 the same run. At the limit, the architect receives `worker-restarts-stopped` and can escalate to
 the controller for a retry. A root's architect that runs out goes to the controller. The controller
