@@ -13,7 +13,6 @@ var ReadLeafCalls = map[string][]string{
 	"pr status":      {"pr", "status", "-R", "acme/widgets"},
 	"run view":       {"run", "view", "5", "-R", "acme/widgets"},
 	"run list":       {"run", "list", "-R", "acme/widgets"},
-	"run watch":      {"run", "watch", "5", "-R", "acme/widgets"},
 	"issue view":     {"issue", "view", "1", "-R", "acme/widgets"},
 	"issue list":     {"issue", "list", "-R", "acme/widgets"},
 	"issue status":   {"issue", "status", "-R", "acme/widgets"},
@@ -35,7 +34,7 @@ var ReadLeafCalls = map[string][]string{
 var readLeafSpellings = [][]string{
 	{"run", "list", "-R", "acme/widgets", "-w", "ci.yaml"},
 	{"pr", "view", "1", "--repo", "acme/widgets", "--json", "title,body", "-q", ".title"},
-	{"pr", "checks", "1", "-R", "acme/widgets", "--watch", "-i", "5", "--fail-fast"},
+	{"pr", "checks", "1", "-R", "acme/widgets", "--required", "--fail-fast", "--json", "name"},
 	{"issue", "list", "-R", "acme/widgets", "-s", "open", "-l", "bug", "-L", "5", "--json", "number"},
 	{"search", "issues", "--repo", "acme/widgets", "--state", "open", "--include-prs", "--json", "number"},
 }
@@ -47,7 +46,7 @@ var GuardedLeafSpellings = [][]string{
 	{"issue", "list", "-R", "acme/widgets", "--search", "-label:bug"},
 	{"pr", "view", "1", "-R", "acme/widgets", "-cq", ".title"},
 	{"search", "issues", "--repo", "acme/widgets", "--", "is:open"},
-	{"pr", "checks", "1", "-R", "acme/widgets", "--watch=true"},
+	{"pr", "checks", "1", "-R", "acme/widgets", "--required=true"},
 	{"pr", "view", "1", "-R", "acme/widgets", "--web=false"},
 	{"issue", "list", "-R", "acme/widgets", "-w", "--web=0"},
 	{"search", "code", "widget", "--web"},
