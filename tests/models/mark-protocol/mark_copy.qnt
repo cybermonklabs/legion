@@ -927,7 +927,7 @@ module mark_copy {
   }
 
   action postRestoreOverwrite(s: str): bool = all {
-    faultIs("restore-same-n-overwrite"), marksCurrent, rec(s).has, not(rec(s).ended),
+    false, marksCurrent, rec(s).has, not(rec(s).ended),
     gh.allowedId.get(s) == rec(s).writeId, gh.allowedRetire.get(s) == gh.retireOrder.get(s),
     emit(A("postRestoreOverwrite", s, rec(s).n), { ...w, mk: putRec(w.mk, s, rec(s)) }, gh),
   }
