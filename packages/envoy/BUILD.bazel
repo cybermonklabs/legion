@@ -108,15 +108,19 @@ filegroup(
 pkg_files(
     name = "intake_receiver_listener_control_files",
     srcs = ["//packages/envoy/cmd/listener"],
-    attributes = pkg_attributes(mode = "0755", uid = 0, gid = 0),
+    attributes = pkg_attributes(
+        gid = 0,
+        mode = "0755",
+        uid = 0,
+    ),
     renames = {"//packages/envoy/cmd/listener": "usr/local/bin/envoy-listener"},
 )
 
 # keep
 pkg_tar(
     name = "intake_receiver_listener_control_layer",
-    create_parents = False,
     srcs = [":intake_receiver_listener_control_files"],
+    create_parents = False,
 )
 
 # keep
@@ -163,7 +167,10 @@ filegroup(
             cpu,
             "@platforms//os:linux",
         ],
-        tools = ["crane", "tar"],
+        tools = [
+            "crane",
+            "tar",
+        ],
         deps = ["//packages/envoy/internal/testimage"] + ([
             "//packages/envoy/internal/cmdtest",
             "//packages/envoy/internal/intake/intaketest",

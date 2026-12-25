@@ -38,7 +38,10 @@ go_test(
     tags = [
         "x86_64",
     ],  # keep
-    tools = ["crane", "tar"],  # keep
+    tools = [
+        "crane",
+        "tar",
+    ],  # keep
     deps = [
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cmdtest",
