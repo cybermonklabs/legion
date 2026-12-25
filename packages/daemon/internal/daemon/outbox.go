@@ -2880,6 +2880,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if finished, err := r.startOnStepSuspension(ctx, row, issue, payload, machine, found); err != nil || finished {
 			return err
 		}
+		if err := r.approvalHoldsStart(ctx, issue, payload, roleRun); err != nil {
+			return err
+		}
 		if held, err := r.roleWaitsForItsPod(ctx, row, issue, targetSlot, payload.Role, check); err != nil || held {
 			return err
 		}

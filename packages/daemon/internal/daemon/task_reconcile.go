@@ -414,7 +414,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		Stopped:        stopped,
 		Closed:         closed,
 		Admitted:       local.admitted,
-		Approved:       !snapshot.Approval.Required || snapshot.Approval.Approved,
+		Approved:       approvalStands(snapshot.Approval),
 		Selected:       snapshot.Plan != nil,
 		DefaultBlocked: origin != nil && origin.Kind != "issue" && snapshot.OpeningPullRequest == nil,
 		TeamRun:        team,
