@@ -84,7 +84,12 @@ type listenerPeriods struct {
 }
 
 func listenerPeriodsUnder(limit time.Duration, set listenerIntervals) listenerPeriods {
-	capped := func(period time.Duration) time.Duration { return clock.Capped(limit, period) }
+	capped := func(period time.Duration) time.Duration {
+		if limit > period {
+			return period / 2
+		}
+		return clock.Capped(limit, period)
+	}
 	return listenerPeriods{
 		keep:                    capped(bus.DefaultKeepInterval),
 		streamSubjects:          capped(bus.StreamSubjectsRefresh),
