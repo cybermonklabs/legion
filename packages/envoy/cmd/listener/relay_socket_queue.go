@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"sync/atomic"
+	"time"
 
 	"github.com/nats-io/nats.go"
 )
@@ -79,6 +80,10 @@ func (socket *relaySocket) pump() {
 			socket.queue[0] = queuedFrame{}
 			socket.queue = socket.queue[1:]
 			socket.queueMu.Unlock()
+			if socket.session == "ses_edge_headers" {
+				println("FORCED K2: the pump holds the session's message 6 s before its write")
+				time.Sleep(6 * time.Second)
+			}
 
 			socket.remember(next.msg.Reply)
 			headers := next.msg.Header
