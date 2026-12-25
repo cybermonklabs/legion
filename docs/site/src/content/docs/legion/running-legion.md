@@ -200,57 +200,12 @@ A 404 for a role file whose message is GitHub's `Not Found` means the repository
 A 404 with any other message gives the launch no file and logs a warning, and the daemon keeps no copy of it, so the next launch reads the file again.
 The controller's launch also reads the `.omp/skills` and `.claude/skills` directories of the project's default repository at that commit, when it reads its role file at a commit it holds no skills of.
 Nothing else reads GitHub on a timer but the rate reading below; the GitHub API use messages below run each minute and call GitHub nothing.
-A read that finds a conflicting head does not read branch rules or check runs. The daemon records
-a conflict when a second pull-request read confirms it. The ordinary merger resolves it.
-Envoy's settlement names the head's check runs and commit statuses. The listener records each
-`success`, `failure` or `error` status that its own App's webhook delivers (`ENVOY_MERGE_WINDOW_APP_ID`).
 Whether the merge happens is GitHub's to decide, under the rules that repository sets.
 
 The daemon hears no GitHub event and reads no pull request from GitHub to decide its workflow: a
 pull request's state reaches it only through Dispatch, in the issue's workflow snapshot
 (`pull_requests[]`, `checks[]` and `ci_failures[]`) and the events that make the daemon read that
 snapshot again. The implementer's completion reads no pull request either.
-
-When the record moves an issue to the repository Dispatch now resolves it to, the issue's open pull
-requests in the repository it left stay in the record, and so do those of a record that came to
-carry another repository after they were written. Unless the issue links one of them, no GitHub
-event about it applies to the issue: only its close or its merge is written, to its row alone,
-with no notice and no phase change, and a reopen undoes such a close the same way. The workflow
-engine's readings of a task's pull request, the workflow core, and the API's completion, owed read
-and review do not count such a pull request as the issue's. While such an
-issue is in the workflow, its launches name each of these pull requests as open, and the start
-reads each one once for its close or merge alone; it follows no head and reads no merge state,
-and a close or merge it finds ends its reads. For an issue out of the workflow the start reads
-none of them, and each start writes one INFO line,
-`the start reads no open pull request its issue left on another repository, since the issue is out of the workflow`,
-with their count in `pullRequests`. Nor does it read a pull request whose issue's record names no
-GitHub repository yet, since nothing applies to it until the record names one; it counts those in
-the INFO line
-`the start reads no open pull request whose issue's record names no GitHub repository yet`.
-Naming the repository makes the issue's open pull requests due for a read.
-When a correction brings the issue back to a repository it worked on before, under either name of
-a configured rename, or the issue links one of these pull requests, each whose close or merge was
-written to the row alone stands open again, and the daemon reads it at once, so the close or
-merge applies through the full path; a return or a link reads each one that stayed open too, so a
-head pushed while the issue was away is followed. That holds however many repositories the issue
-worked on between, and whatever generations a re-admission or a next change cleared meanwhile: a
-clear keeps a row whose close or merge was written alone. The full path judges the end as it
-judges any end from an earlier run: one GitHub made before the issue's current run began records
-nothing, and the row goes, with its clock kept. A close or merge applied in full before the issue
-moved is not applied again. GitHub's reopen of a close applied in full is not written while the
-issue is away;
-a return reads only open pull requests, so the start's read of the issue's task branches finds
-the reopened one. A close GitHub redelivers after the reopen that undid it changes nothing.
-
-The start logs `boot_read_summary` with the number of recorded open pull requests it schedules
-(`owed`), current records it skips (`skipped`), and scheduled reads that failed or that a rate
-limit left unread (`failed`). A read interrupted by shutdown is not counted as failed.
-
-The start waits for the GitHub consumer to finish the events that were queued when the daemon
-started, so those events can settle a record before the daemon decides whether to read it.
-After 30 minutes it reads anyway and logs `start read: the GitHub backlog was not caught up;
-reading anyway`. The `boot_read_summary` field `backlog_caught_up` says whether the consumer
-caught up before the reads.
 
 The daemon also logs a rate reading: one `github_rate_reading` line for each installation GitHub lists for each App the daemon can list.
 The daemon lists installations with the App's key, or through Cipher for an App on `token_command` that sets `app_operations_url`.
@@ -2133,7 +2088,6 @@ Closing the terminal leaves the project without one, and the daemon logs
   claims nothing will wake: none
   webhook App missing: none
   consumer legion-go-WIDGETS-dispatch: 0 waiting
-  consumer legion-go-WIDGETS-github: 3 waiting, oldest 2s
   consumer legion-go-WIDGETS-wake: 0 waiting
   intake give-ups legion-go-WIDGETS-dispatch: 1 open, newest seq 48213
   intake give-up 412 legion-go-WIDGETS-dispatch notifications.dispatch.issue.WIDGETS-14.issue.updated seq 48213 gave up 2026-10-03T08:55:02Z after 1 deliveries (undecodable): Envoy envelope payload is not JSON
@@ -2418,7 +2372,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   seconds for the consumer, one of them for its oldest message), or refused: alone on the line
   when the consumer's info could not be read, since nothing else is known then. A daemon with no
   workflow prints `durable consumers: none`.
-  [GitHub events wait](/legion/legion/troubleshooting/#github-events-wait) says what each means
+  [Intake events wait](/legion/legion/troubleshooting/#intake-events-wait) says what each means
   and what to check.
 
   The `intake give-ups` lines count, for each durable consumer, the messages the daemon gave up on

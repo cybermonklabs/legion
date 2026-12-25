@@ -22,7 +22,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - Different issues can reconcile at the same time, with work for one issue ordered by that issue's revision and key.
   Admission, pause and release keep their own records.
   Task reconciliation uses no shared project lock and holds no database lock across a network call or process start.
-  Repository deliveries and existing wakes retain their source receipts and cue the issue that needs to read again.
+  Existing wakes retain their source receipts and cue the issue that needs to read again.
 
 - One daemon serves a project: one Deployment replica, `internal/registry` on a state directory, `store.ProjectLock` on a database.
   A second daemon on one state directory would take over the worker-stream socket, and `internal/issuelock` locks only within one process.

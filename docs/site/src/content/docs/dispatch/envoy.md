@@ -1062,10 +1062,9 @@ path, and the key is missing altogether on a listener older than the field.
 
 ## The NATS grant a Legion daemon needs
 
-Legion's daemon reads Dispatch, GitHub and listener events from the stream through a durable
+Legion's daemon reads Dispatch and listener events from the stream through a durable
 consumer per project for each: `legion-go-<project>-dispatch` (filtering
-`notifications.dispatch.issue.>` alone), `legion-go-<project>-github` (filtering each repository
-the project works in) and
+`notifications.dispatch.issue.>` alone) and
 `legion-go-<project>-wake` (filtering `notifications.legion.wake`, the listener's shared wake
 subject).
 The listener reports three kinds of wake there: `role_message` for a role with no live holder,
