@@ -183,6 +183,12 @@ BOARD_TELEMETRY = [
 
 TABLE_SIZES = ["TestTheBlockLinkAndSearchTablesAreSizedOnProductionsShape"]
 
+HISTORY_AT_A_CUT = [
+    "TestTheDocumentAtACutAndAMeaningHitReadTheSameBlockTexts",
+    "TestTheDocumentAtACutAndAMeaningHitReadTheSameBlockTextsAfterALaterEdit",
+    "TestTheDocumentAtACutAndAMeaningHitReadTheSameBlockTextsFromARestore",
+]
+
 _API_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1",
 }
@@ -193,7 +199,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY + TABLE_SIZES),
+        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY + TABLE_SIZES + HISTORY_AT_A_CUT),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -615,6 +621,23 @@ go_test_part(
     args = [
         "-test.run",
         anchored(TABLE_SIZES),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    shared = True,
+    tags = _API_PART_TAGS,
+    tools = ["postgresql"],
+)
+
+# keep
+go_test_part(
+    name = "api_history_at_a_cut_test",
+    size = "small",
+    timeout = "short",
+    of = "api_norace_test",
+    args = [
+        "-test.run",
+        anchored(HISTORY_AT_A_CUT),
     ],
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,
