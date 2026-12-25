@@ -24,12 +24,14 @@ var Analyzer = &analysis.Analyzer{
 }
 
 var AskOpeningWriterCensus = map[string]string{
-	"openApprovalAsk": "internal/dispatch/api/reviews.go",
-	"Queue":           "internal/dispatch/asks/settle.go",
-	"openAsk":         "internal/dispatch/api/asks.go",
-	"createAskBlock":  "internal/dispatch/docs/ask_blocks.go",
-	"writeAsks":       "cmd/dispatch-seed/write_items.go",
-	"writeEvalAsks":   "going/eval/write.go",
+	"openApprovalAsk":     "internal/dispatch/api/reviews.go",
+	"Queue":               "internal/dispatch/asks/settle.go",
+	"openAsk":             "internal/dispatch/api/asks.go",
+	"createAskBlock":      "internal/dispatch/docs/ask_blocks.go",
+	"writeAsks":           "cmd/dispatch-seed/write_items.go",
+	"asksStatement":       "internal/dispatch/store/storetest/listseed/listseed.go",
+	"threadAsksStatement": "internal/dispatch/store/storetest/listseed/listseed.go",
+	"writeEvalAsks":       "going/eval/write.go",
 }
 
 var AskOpeningChangeCensus = map[string]string{
@@ -44,7 +46,7 @@ var ApprovalCallers = map[string][]string{
 	"docs.QueueReview(person)":  {"queueApprovalReviews"},
 	"docs.WriteRestoredAsks":    {"openRestoredRequests", "prepareRestoration"},
 	"approvalDocuments":         {"carryBreaksForm", "queueApprovalReviews"},
-	"refuseSpecForm":            {"approvalDocuments", "requestApproval"},
+	"refuseSpecForm":            {"approvalDocuments", "requestApproval", "takeParentApproval"},
 	"specFormOf":                {"getArtifactSpecForm", "openRestoredRequests", "refuseSpecForm"},
 	"docs: QueueReview(person)": {"writeCarriedReview"},
 	"docs: gate":                {"writeCarriedReview"},
@@ -408,19 +410,24 @@ func approvalCallee(call *ast.CallExpr) string {
 }
 
 func personsReview(call *ast.CallExpr) bool {
-	planReview := false
 	for _, argument := range call.Args {
+		nonPerson := false
 		ast.Inspect(argument, func(node ast.Node) bool {
+			var name string
 			switch named := node.(type) {
 			case *ast.Ident:
-				planReview = planReview || named.Name == "ReviewKindPlanReview"
+				name = named.Name
 			case *ast.SelectorExpr:
-				planReview = planReview || named.Sel.Name == "ReviewKindPlanReview"
+				name = named.Sel.Name
 			}
-			return !planReview
+			nonPerson = nonPerson || name == "ReviewKindPlanReview" || name == "ReviewKindParentOwner"
+			return !nonPerson
 		})
+		if nonPerson {
+			return false
+		}
 	}
-	return !planReview
+	return true
 }
 
 func declarationOf(file *ast.File, name string) token.Pos {

@@ -13,9 +13,9 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -382,7 +382,7 @@ func TestARefusedKeptCopysExceptionWaitsForTheConnectionOffTheGuard(t *testing.T
 	if err != nil {
 		t.Fatalf("subscribe to role %s's exceptions: %v", role, err)
 	}
-	if err := watcher.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the exception subscription: %v", err)
 	}
 	logged := newPausedLine(t, harness.logs, keptRoleRefusalLines.modeUnadvertised)

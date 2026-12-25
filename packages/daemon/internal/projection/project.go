@@ -150,14 +150,6 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
-	refusals, err := in.Store.BranchRefusals(ctx, in.Tx, in.Project)
-	if err != nil {
-		return api.State{}, err
-	}
-	refusedBranches := make(map[string]record.BranchRefusal, len(refusals))
-	for _, refusal := range refusals {
-		refusedBranches[refusal.Issue] = refusal
-	}
 
 	judged, err := blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.Steps, in.SlotRule, slots, in.Cap, in.Now)
 	if err != nil {
@@ -255,10 +247,6 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			return api.State{}, err
 		}
 		view.CloseWait = closeWait
-		if refusal, refused := refusedBranches[issue.Key]; refused {
-			view.BranchRefused = &api.BranchRefusedView{Row: refusal.Row, Write: refusal.Write, Kind: refusal.Kind, Reason: refusal.Reason,
-				At: refusal.RefusedAt}
-		}
 
 		rows := phases[issue.Key]
 		issueRuns := runsByIssue[issue.Key]
@@ -330,8 +318,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			waitPR := roundPullRequest(set, merge)
 			view.MergeWait = mergeWaitView(issue, reviewerOn(reviewer, waitPR, merge), waitPR)
 		} else {
-			var merging string
-			var merges, mergingRead bool
+			var merging, verifying string
+			var merges, mergingRead, verifies, verifyingRead bool
 			view.Tasks = make([]api.TaskView, len(tasks))
 			for i := range tasks {
 				task := &tasks[i]
@@ -340,17 +328,23 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 					shown := &view.Tasks[i]
 					shown.PhaseEntry, shown.GivenEntry, shown.PhaseEntryRole = taskEntry(&issue, task.Task, rows, issueRuns, claimsByToken, projectToken)
 				}
-				if view.Tasks[i].MergeWait != nil || view.Tasks[i].Wait == string(record.StepWaitVerifying) {
+				if view.Tasks[i].Wait == string(record.StepWaitVerifying) {
+					if !verifyingRead {
+						verifying, verifies = (&record.StoredPlan{Tasks: tasks}).VerifyingTask()
+						verifyingRead = true
+					}
+					if verifies {
+						view.Tasks[i].WaitsFor = &api.AgentStepView{Task: verifying}
+					}
+				}
+				if view.Tasks[i].MergeWait != nil {
 					if !mergingRead {
 						merging, merges = (&record.StoredPlan{Tasks: tasks}).MergingTask()
 						mergingRead = true
 					}
-				}
-				if view.Tasks[i].Wait == string(record.StepWaitVerifying) && merges {
-					view.Tasks[i].WaitsFor = &api.AgentStepView{Task: merging}
-				}
-				if view.Tasks[i].MergeWait != nil && merges && task.Task == merging {
-					view.MergeWait = view.Tasks[i].MergeWait
+					if merges && task.Task == merging {
+						view.MergeWait = view.Tasks[i].MergeWait
+					}
 				}
 			}
 		}

@@ -1,3 +1,5 @@
+-- replaces: 20261223060000_stored_ci_segments.up.sql sha256:9847def14836780f71a13fbb3300e55eea97b1faec6a975c31624025cb60620d
+
 -- CI time and each stage visit's segments are read from the stored rows of
 -- events.issue_timeline_rows too, as 20261223050000_stored_timeline_readers made legion_reader's
 -- other per-issue views read them (INFRA-979, the speed bar of 2026-12-23 04:07Z: one issue in under
@@ -22,8 +24,7 @@
 -- reads of the stored rows, with each view's columns, types and order and its privacy rules, which
 -- apply at the read; events.stage_visit_segments_public reads the issue's two rows, its timeline row
 -- and its CI row, by key. Their project and issue_key parameters go: no reader but the tests and
--- REFERENCE.md named them (a search of cybermonklabs/legion and of theorem-labs/agent-infra at
--- 768afd18ef), so a reader names the issue in its WHERE, as for the other per-issue views.
+-- REFERENCE.md named them, so a reader names the issue in its WHERE, as for the other per-issue views.
 --
 -- Each one-issue CI view (events.pull_request_heads, events.issue_ci_run_attempts,
 -- events.issue_ci_jobs, events.issue_ci_runs, events.issue_ci_summary) reads its set form of one

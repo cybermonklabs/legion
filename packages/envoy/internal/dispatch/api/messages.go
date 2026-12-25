@@ -422,7 +422,7 @@ func (s *server) createStoredMessage(
 	}
 	quote, occurrence := replyQuote(message.ReplyBlock)
 	var event model.Event
-	mention := inbox.MentionWrite{ThreadID: root, Kind: "message", IssueKey: issueKey, ID: messageID, At: createdAt, Author: actor}
+	mention := inbox.MentionWrite{ThreadID: root, Kind: "message", ItemKind: "message", IssueKey: issueKey, ID: messageID, At: createdAt, Author: actor}
 	var mentionTargets []string
 	if input.mentionPeople != nil {
 		mentionTargets, err = visiblePersonMentions(ctx, tx, mention, bodyPersonMentions(input.Body, s.deps.Origins), nil)
@@ -960,7 +960,7 @@ func (s *server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
 	if !ok || refuseThreadPageAtCut(w, r) {
 		return
 	}
-	page, err := parseThreadPage(r.URL.Query(), "in", "none")
+	page, err := parseThreadPage(r.URL.Query(), false, "in", "none")
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

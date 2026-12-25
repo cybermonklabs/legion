@@ -75,6 +75,8 @@ const (
 	tourExclusionService = "roster-reader"
 )
 
+const tourContentWriteInstructions = "Shorten the route probe question."
+
 func newRouteTour(t *testing.T) *routeTour {
 	t.Helper()
 	fakeURL, listener := newFakeListener(t, nil, nil)
@@ -86,6 +88,13 @@ func newRouteTour(t *testing.T) *routeTour {
 	brokerTokens := ciphertokentest.NewStubBroker(t)
 	pemText := fixtureAppPEM(t)
 	stand := modeltest.New(t,
+		modeltest.Rule{Contains: tourContentWriteInstructions, Reply: modeltest.Reply{Text: `{
+			"body":"Which store keeps these records?",
+			"options":[
+				{"label":"Postgres","description":"The store Dispatch runs on."},
+				{"label":"Files","description":"A directory beside it."}
+			],"multiple":false,"kept":[]
+		}`}},
 		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: `{"body":"Which way does the tour go?","options":[],"multiple":false}`}},
 		modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"tour","meaning":"The way the tour goes.","links":[]}]}`}},
 	)
@@ -104,6 +113,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		oidc:                     serviceTokens.verifier(t),
 		projectRepositoryReaders: []ServiceSubject{{Subject: projectRepositoryReader}},
 		accessAccounts:           []ServiceSubject{{Subject: tourAccessAccount}},
+		privacyStores:            privacyTestStores(),
 		exclusionRosterReaders:   map[string]string{tourExclusionProject: tourExclusionService, "NOROSTER": tourExclusionService},
 		sessionMoveConsumers:     []ServiceSubject{{Subject: tourSessionMoveWatch}},
 		agentStream:              agentStream,

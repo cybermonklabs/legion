@@ -149,10 +149,6 @@ func (a *agents) withheld(place int) []string {
 
 const dropBandC = `{"drop_first_task": [{"issue": "STAGE-41", "plan_task": "t-drop"}, {"issue": "STAGE-41", "plan_task": "t-old"}]}`
 
-// A fault naming the plan task of B and one naming that of C each send the first task delivery of
-// its own claim with its text withheld, every send of it, so the agent never reads that task; the
-// drop of one spends nothing of the other's, a later delivery of the same claim reaches the agent
-// with its text, and the agent of a task no fault names receives every prompt as sent.
 func TestTwoTargetsEachLoseTheirOwnFirstTaskAlone(t *testing.T) {
 	t.Parallel()
 	log := &logged{}
@@ -200,8 +196,6 @@ func TestTwoTargetsEachLoseTheirOwnFirstTaskAlone(t *testing.T) {
 	}
 }
 
-// The wrong-target control: a fault naming another task of the issue, and one naming B's task on
-// another issue, drop no prompt of B or C.
 func TestAFaultNamingAnotherTargetDropsNoPrompt(t *testing.T) {
 	t.Parallel()
 	seam := stagefault.New(faultsFile(t, `{"drop_first_task": [{"issue": "STAGE-41", "plan_task": "t-other"},
@@ -223,9 +217,6 @@ func TestAFaultNamingAnotherTargetDropsNoPrompt(t *testing.T) {
 	}
 }
 
-// The run writes its targets after it creates the issue, so a daemon that booted with no faults
-// file takes the file the moment it appears, and the next write of it replaces the targets: the
-// seam reads the file at each decision rather than once at the boot.
 func TestTheSeamReadsTheFileAtEachDecision(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "faults.json")
@@ -259,9 +250,6 @@ func (listing) SpawnSpec(_ context.Context, _ supervise.Claim) (runtime.SpawnSpe
 	return runtime.SpawnSpec{Plugins: &runtime.PluginInstall{PiLegion: "28.0.0", PiEnvoy: "20.0.0", Contract: 231}}, nil
 }
 
-// The pin replaces the pair on the launch of the claim of the plan task it names, and marks that
-// launch as one whose fresh agent installs it (InPlaceOfResume), and leaves every other claim's
-// launch as the builder made it; the claim it names is one no install moves, and no other is.
 func TestThePinReplacesThePluginPairOfItsOwnClaimAlone(t *testing.T) {
 	t.Parallel()
 	log := &logged{}
@@ -299,11 +287,6 @@ func TestThePinReplacesThePluginPairOfItsOwnClaimAlone(t *testing.T) {
 	}
 }
 
-// A pin may name an agent of a key in place of a plan task (`agent`, plan.Agent.ID's
-// `key:<key>`): such an agent's claim works each task of its key and names none at its launch, so a
-// plan task names no launch of it. The pin replaces the pair on that claim's launch alone, which
-// it names whatever task the claim holds; a pin naming the plan task of a keyed claim with nothing
-// pending names no launch, which is why the agent form exists.
 func TestAPinNamingAKeyedAgentPinsThatAgentsLaunch(t *testing.T) {
 	t.Parallel()
 	log := &logged{}
@@ -339,8 +322,6 @@ func TestAPinNamingAKeyedAgentPinsThatAgentsLaunch(t *testing.T) {
 	}
 }
 
-// A file the seam cannot read as faults is refused whole, naming why, and a daemon whose file is
-// refused applies no fault and says so.
 func TestAFileThatIsNoFaultsIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, text, why string }{
@@ -377,10 +358,6 @@ func TestAFileThatIsNoFaultsIsRefused(t *testing.T) {
 	}
 }
 
-// A fault naming a plan task in lose_task loses every send of that task's first delivery to a claim
-// as the transport would (stagefault.ErrLost), so the agent receives no prompt of it at all: the
-// claim's first work, a task no fault names, reaches the agent; its next request, the named task,
-// is lost at its first send and at each send again; a later delivery of the same task reaches it.
 func TestEverySendOfALostTaskIsLostAndNothingElse(t *testing.T) {
 	t.Parallel()
 	log := &logged{}

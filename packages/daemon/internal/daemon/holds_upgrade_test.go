@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -132,9 +131,6 @@ func heldEntryRecovery(t *testing.T, existingDebt, existingStart bool) {
 	}
 }
 
-// An earlier writer kept a held member's phases row beside its open run. A row not yet completed
-// holds completed_at's zero default (0026_phase_completed_at), so only a later time means the
-// member is done (hosted run 50861786879: a held implementer at step 2 got no start).
 func TestHeldEntryWithPhasesRowThroughMigration(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -297,10 +293,6 @@ func heldEntryWithPhasesRow(t *testing.T, completed bool) {
 	assertHeldUpgradeEpisode(t, pool, key, generation, wantSubject, start.OwedEffect)
 }
 
-// An earlier release stopped task a of an issue for its owner and held its task b for a failed
-// claim of b's tester. The issue's copy is held from whichever of the two that release ranked
-// first. The migration releases b, so the copy follows b where b runs, whichever hold the copy
-// named; where no released task runs, the copy keeps the owner's stop.
 func TestStoppedTaskCopyThroughMigration(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -447,11 +439,6 @@ func stoppedTaskCopy(t *testing.T, heldFrom phase.Phase, reason string, bAtStep 
 	}
 }
 
-// An earlier release held task b of an issue for a failed claim before b's first step, ranked it
-// first in the issue's copy, and its owner had stopped task a before a's first step. The
-// migration releases b to wait at no act, so the copy stands held for a's stop, from the phase
-// record.TaskStanding gives a stopped task at no act: admitted where the record knows its hold's
-// origin, and no phase where it does not (record.PlanTask.HoldOriginUnknown).
 func TestStoppedTaskAtNoActCopyThroughMigration(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -607,12 +594,6 @@ func seedHeldUpgradeDebt(t *testing.T, pool *store.Pool, run record.Run, subject
 	}
 }
 
-// An earlier release held a task before any entry reached its step: held from that step's phase
-// for a failed claim, with no run at its place, no phases row and no start saved. The migration
-// holds the step's fresh start for its agent, and after the boot, with the obligation points that
-// fell due by then delivered as the outbox's first sweep delivers them, the step starts once: the
-// start a retry of a step no run entered owes (core/workflow's retryJudge, enterFresh). A task held
-// at its first step and one held at a later step are each read.
 func TestUnenteredHeldStepStartsOnceAfterTheMigration(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -698,56 +679,17 @@ func unenteredHeldStep(t *testing.T, place int, at phase.Phase, role claim.Role)
 	if starts := entryStartRows(t, pool, key); len(starts) != 0 {
 		t.Fatalf("the migration queued %d starts for %s; want the step's start held for its agent", len(starts), key)
 	}
-	w := coreRuntime(t, pool, entryEngine(t))
-	if err := w.booted(ctx, 1); err != nil {
-		t.Fatalf("apply the boot: %v", err)
-	}
-	points, err := pool.Query(ctx, `select payload from outbox where kind='core_point' and issue=$1 and next_at <= now() order by id`, key)
-	if err != nil {
-		t.Fatalf("read the points due of %s: %v", key, err)
-	}
-	var due []record.CorePoint
-	for points.Next() {
-		var payload []byte
-		var p record.CorePoint
-		if err := points.Scan(&payload); err != nil {
-			t.Fatal(err)
-		}
-		if err := json.Unmarshal(payload, &p); err != nil {
-			t.Fatalf("decode a point of %s: %v", key, err)
-		}
-		due = append(due, p)
-	}
-	points.Close()
-	if err := points.Err(); err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range due {
-		if err := w.deliverCorePoint(ctx, key, p); err != nil {
-			t.Fatalf("deliver the %s point %d of %s: %v", p.Point, p.ID, key, err)
-		}
-	}
+	bootAndHandOnAgents(t, pool, key, time.Now().UTC())
 	starts := entryStartRows(t, pool, key)
 	if len(starts) != 1 {
-		t.Fatalf("after the migration, the boot and the %d points due by then, %s has %d ordinary queued starts; want one start of the %s's step %d",
-			len(due), key, len(starts), role, place)
+		t.Fatalf("after the migration, the boot and the hand-on of its free agent, %s has %d ordinary queued starts; want one start of the %s's step %d",
+			key, len(starts), role, place)
 	}
 	if start := starts[0].request; start.Role != role || start.PlanTask != task || start.Phase != at || start.Entry < 1 {
 		t.Fatalf("the queued start is %+v; want the %s's fresh start of step %d of task %s at an entry of its own", start, role, place, task)
 	}
 }
 
-// An earlier release held a step's task for a failed claim while the step waited for its agent at
-// a new visit (plan_tasks.step_wait 'agent'), after the visit before had run that step and
-// completed it: the tester's run at step 2 ended and its phases row completed. Migration
-// 20261218200127_legacy_agent_waits gave the core's held start only to running tasks, so the wait
-// reaches this migration with none behind it (agent_wait_effect 0). A step held before its start
-// has no run of the visit the wait stands for, so the migration reads neither the earlier run nor
-// its completed phases row: it gives the wait the core's held start (agent_wait_effect, the open
-// start obligation <issue>/<task>/<place>/<role>/agent-wait and its three points) and queues no
-// start. After the boot, at the held start's work point, the free agent's step starts once. Before,
-// the earlier visit's completed phases row passed over the place, and the task was released to
-// running with a wait for which the workflow core's loader builds no waiter (agent_wait_effect 0).
 func TestAHeldAgentWaitAfterACompletedVisitGetsItsHeldStartThroughTheMigration(t *testing.T) {
 	t.Parallel()
 	const key, task, role = "LEGION-419", "default", claim.RoleTester
@@ -836,32 +778,24 @@ func TestAHeldAgentWaitAfterACompletedVisitGetsItsHeldStartThroughTheMigration(t
 		t.Fatalf("migrate: %v", err)
 	}
 	state, wait, effect, episode, obligations, points := read()
-	if state != "running" || wait != "agent" || effect <= 0 || effect != episode || obligations != 1 || points != 3 {
-		t.Fatalf("after the migration, task %s waits for %q with mark %d, start obligation %s at episode %d, %d obligations and %d of its points; want running, waiting for its agent on that obligation, with its three points",
+	if state != "running" || wait != "agent" || effect <= 0 || effect != episode || obligations != 1 || points != 0 {
+		t.Fatalf("after the migration, task %s waits for %q with mark %d, start obligation %s at episode %d, %d obligations and %d of its points; want running, waiting for its agent on that obligation, with no point",
 			state, wait, effect, subject, episode, obligations, points)
 	}
 	if starts := entryStartRows(t, pool, key); len(starts) != 0 {
-		t.Fatalf("after the migration, %s has %d ordinary queued starts; want none before the held start's work point", key, len(starts))
+		t.Fatalf("after the migration, %s has %d ordinary queued starts; want none before its agent is handed on", key, len(starts))
 	}
-	later := time.Now().Add(20 * time.Minute).UTC()
-	due := bootAndDeliverPointsDueBy(t, pool, key, later)
+	bootAndHandOnAgents(t, pool, key, time.Now().UTC())
 	starts := entryStartRows(t, pool, key)
 	if len(starts) != 1 {
-		t.Fatalf("after the boot and the %d points due by %v, %s has %d ordinary queued starts; want one start of the %s's step %d",
-			due, later, key, len(starts), role, place)
+		t.Fatalf("after the boot and the hand-on of its free agent, %s has %d ordinary queued starts; want one start of the %s's step %d",
+			key, len(starts), role, place)
 	}
 	if start := starts[0].request; start.Role != role || start.PlanTask != task || start.Phase != phase.Testing || start.Entry < 1 {
 		t.Fatalf("the queued start is %+v; want the %s's start of step %d of task %s", start, role, place, task)
 	}
 }
 
-// The migration's resend of a held entry of an issue on its next change, on the issue's own branch,
-// tells the role where its working copy starts (record.StartAt): the issue's branch and the base of
-// the merge the next change starts from. It copies no merged head into that start, though the
-// issue's record names one (issues.next_change_start_head). No mark of a start at the branch is kept
-// any more (store migration 20261222013829_branch_start_mark_removed), so the migration reads none.
-// The control, not_a_next_change, is the same held entry of an issue on no next change: its resend
-// names no start. Before, the resend's start named the merged head too.
 func TestAHeldEntryOfANextChangeIsResentWithItsStartThroughTheMigration(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

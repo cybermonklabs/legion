@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -81,33 +82,18 @@ func (c composedCore) bindOwedIdentities(ctx context.Context, tx pgx.Tx, subject
 				return fmt.Errorf("read original generation of resent effect %d: %w", effect.ID, err)
 			}
 		} else {
-			points := map[composed.Point]bool{}
-			for _, candidate := range effects {
-				if candidate.Part != composed.PartTable || candidate.Table.Kind != composed.AskPoint {
-					continue
-				}
-				point := candidate.Table
-				if point.Ref.Kind != kind || point.Ref.Episode != int64(effect.ID) || !strings.HasPrefix(point.Ref.Subject, subject+"/") {
-					continue
-				}
-				if ref.Kind != "" && ref != point.Ref || points[point.Point] {
-					return fmt.Errorf("owed effect %d has inconsistent table points", effect.ID)
-				}
-				ref = point.Ref
-				points[point.Point] = true
-			}
-			if ref.Kind == "" || !points[composed.PointWork] || !points[composed.PointAlert] || !points[composed.PointOutage] {
-				return fmt.Errorf("owed effect %d did not open its original obligation", effect.ID)
-			}
-			found := false
 			for _, entry := range next.Table.Entries {
-				if entry.ID == ref {
-					found = true
-					break
+				if entry.ID.Kind != kind || entry.ID.Episode != int64(effect.ID) || !strings.HasPrefix(entry.ID.Subject, subject+"/") ||
+					slices.ContainsFunc(before.Table.Entries, func(old composed.Entry) bool { return old.ID == entry.ID }) {
+					continue
 				}
+				if ref.Kind != "" {
+					return fmt.Errorf("owed effect %d matches multiple live obligations", effect.ID)
+				}
+				ref = entry.ID
 			}
-			if !found {
-				return fmt.Errorf("owed effect %d's original obligation is not live", effect.ID)
+			if ref.Kind == "" {
+				return fmt.Errorf("owed effect %d did not open its original obligation", effect.ID)
 			}
 			if before.Issues[0].Generation <= 0 {
 				return fmt.Errorf("owed effect %d has no original generation", effect.ID)
@@ -123,18 +109,11 @@ func (c composedCore) bindOwedIdentities(ctx context.Context, tx pgx.Tx, subject
 	return nil
 }
 
-// StepEntryCandidate is an open run admission has selected. CheckLoss asks
-// whether the core already owns restart of a failed run that legacy repair
-// would send because its claim is behind.
 type StepEntryCandidate struct {
 	Run       *record.Run
 	CheckLoss bool
 }
 
-// StepEntryRepair names an undelivered obligation of the exact run, or says
-// that the run's report or the core's loss policy leaves nothing to resend.
-// Whether the run's claim already holds that entry's task is admission's to
-// read from the claim it has (admit's entryCovered).
 type StepEntryRepair struct {
 	Ref          record.ObligationRef
 	Fresh        bool
@@ -147,9 +126,6 @@ type stepEntryKey struct {
 	place, entry             int64
 }
 
-// StepEntryRepairs reads only the selected generations' open-step projection
-// and its kept detail, then checks the matching episodes in the project's
-// canonical table once. It neither opens nor delivers an obligation.
 func StepEntryRepairs(ctx context.Context, tx pgx.Tx, records record.Store, project string,
 	candidates []StepEntryCandidate,
 ) (map[record.StepRef]StepEntryRepair, error) {

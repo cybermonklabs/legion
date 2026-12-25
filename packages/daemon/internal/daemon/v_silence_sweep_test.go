@@ -65,31 +65,6 @@ func (r *fleetRig) pluginTaskRequest(issue string, role claim.Role, secret, carr
 	return recorder.Code, answer
 }
 
-// v-silence-sweep's deterministic half, over one daemon: real machines over a real Postgres, the
-// runtime faked, the daemon's own HTTP handler and workflow engine, on a clock the test moves.
-//
-//   - The planner of LEGION-420 takes its first work, its start prompt, in a turn. Its next
-//     delivery is the one dropped: Oh My Pi acknowledges the prompt and no turn takes it, and the
-//     claim sits between turns holding that task.
-//     The implementer of LEGION-421 took its entry's work, took a turn and fell silent: it holds
-//     no task and owes its phase, the agent the deleted silence sweep sent its task again.
-//   - Past the former silence deadline (worker_silence_minutes, the shipped thirty minutes), two
-//     whole passes of the orphan sweep, which carries each of supervision's own sweeps, queue no
-//     start and send no prompt to either.
-//   - The planner's plugin asks POST /legion/v1/claims/task as the plugin calls it, with its
-//     claim, session and the secret its registration issued, and is answered the stored request:
-//     the dropped task with its delivery id, with no plan read and no launch. The turn its plugin
-//     starts takes the task and completes the phase, and the daemon sends no second prompt of it.
-//   - The implementer declares a wait of two hours. Before that time its ask is answered no task
-//     and nothing is sent to it, sweep after sweep. Once the wait ends, the same ask is answered
-//     its step's resume task: the wait was what held it back, and the record owes this agent the
-//     task the deleted sweep would have sent it.
-//
-// Its controls (v125 of v-silence-sweep): the task route answering every ask no task, past the
-// former deadline, leaves the planner with no task and fails its recovery (vsil-ctl1); that, with
-// the deleted sweep restored for the quiet implementer (through the boot's older-plugin task
-// applier, supervision.olderPluginTasks), sends that agent its task, and fails the deadline's
-// check of no unasked start (vsil-ctl2).
 func TestNoTaskGoesUnaskedPastTheFormerSilenceDeadline(t *testing.T) {
 	t.Parallel()
 	planned, planner := fleetIssueB, claim.RolePlanner

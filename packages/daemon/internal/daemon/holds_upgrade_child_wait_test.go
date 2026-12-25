@@ -47,26 +47,6 @@ func TestAWorkerWhoseStepStillStandsRelaunchesAfterDeath(t *testing.T) {
 	}
 }
 
-// An earlier release held a task for its children at its retro or its merge after a run of that
-// place from an earlier visit had ended (a move back out of merging, then the last step passing
-// again), with a retro-held-entered mark or none: releases before that mark held parents with none.
-// A task held so has no run of the visit the hold stands for, since the hold took the place of that
-// start, and a retro done in this visit moved the task past its retro, so the ended run is an
-// earlier visit's. The migration releases the task as any hold of a place that no run of its visit
-// entered: the place's start waits for its agent (agent_wait_effect, the open start obligation
-// <issue>/<task>/<place>/<role>/agent-wait and its three points) from the hold's time, its work
-// point due at once, and no wait on the children is written, so the issue stands at the place's
-// phase. After the boot, with the points due by then delivered, the place starts once.
-//
-//   - retro_after_an_ended_retro_run: the retro's earlier run ended and its implementer's phases row
-//     completed.
-//   - merge_after_an_ended_merge_run: the merge's earlier run ended on an open pull request.
-//   - marked_retro_after_an_ended_retro_run: the retro case with the hold's mark, newer than the
-//     run. The mark changes nothing.
-//
-// Before, the migration wrote the issue's wait on its children in place of the start (owner the
-// task, the start of retro or merging, no child, task or reason named), and the issue stood at
-// awaiting_children.
 func TestAChildrenHoldAfterAnEndedRunStartsItsPlaceThroughTheMigration(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -214,37 +194,24 @@ func childrenHoldAfterEndedRun(t *testing.T, kind string, marked bool) {
 		key, subject, episode).Scan(&points); err != nil {
 		t.Fatalf("read the points of %s: %v", subject, err)
 	}
-	if wait != "agent" || !since.Equal(holdAt) || effect <= 0 || effect != episode || obligations != 1 || points != 3 ||
+	if wait != "agent" || !since.Equal(holdAt) || effect <= 0 || effect != episode || obligations != 1 || points != 0 ||
 		!strings.HasPrefix(subject, key+"/"+task+"/") || !strings.HasSuffix(subject, "/"+string(role)+"/agent-wait") {
-		t.Fatalf("after the migration, task %s waits for %q since %v with mark %d; %s has %d obligations, the start %q at episode %d with %d points; want the %s's start of its %s waiting for its agent since %v on that one start obligation, with its three points",
+		t.Fatalf("after the migration, task %s waits for %q since %v with mark %d; %s has %d obligations, the start %q at episode %d with %d points; want the %s's start of its %s waiting for its agent since %v on that one start obligation, with no point",
 			task, wait, since, effect, key, obligations, subject, episode, points, role, kind, holdAt)
 	}
 	if starts := entryStartRows(t, pool, key); len(starts) != 0 {
-		t.Fatalf("after the migration, %s has %d ordinary queued starts, the first %+v; want none before the start's work point", key, len(starts), starts[0].request)
+		t.Fatalf("after the migration, %s has %d ordinary queued starts, the first %+v; want none before its agent is handed on", key, len(starts), starts[0].request)
 	}
-	later := time.Now().Add(20 * time.Minute).UTC()
-	due := bootAndDeliverPointsDueBy(t, pool, key, later)
+	bootAndHandOnAgents(t, pool, key, time.Now().UTC())
 	starts := entryStartRows(t, pool, key)
 	if len(starts) != 1 {
-		t.Fatalf("after the boot and the %d points due by %v, %s has %d ordinary queued starts; want one start of its %s", due, later, key, len(starts), kind)
+		t.Fatalf("after the boot and the hand-on of its free agent, %s has %d ordinary queued starts; want one start of its %s", key, len(starts), kind)
 	}
 	if start := starts[0].request; start.Role != role || start.PlanTask != task || start.Phase != at {
 		t.Fatalf("the queued start is %+v; want the %s's start of task %s's %s", start, role, task, kind)
 	}
 }
 
-// An earlier release left an issue at awaiting_children: task a's start at its implementer's step
-// held by the issue's wait on its open children (the wait's owner) and, beside it, task b held for
-// its tester's failed claim at step 2 on its open run at entry 3; task z, needing both, waits. The
-// migration releases b and resends its entry, so b runs at testing, and the issue's copy stands
-// where b runs, as record.TaskStanding computes it with the wait's owner set aside: at testing,
-// where admission gives b's start the slot it waits for. The wait on the children stands, a's.
-// The control, the_held_owner_alone, is an issue whose one task is the wait's owner, held beside its
-// own wait: released, it runs nowhere else, so the copy stays at awaiting_children.
-//
-// Before, the migration recomputed the copy only of an issue held or at a working phase, so the
-// issue stayed at awaiting_children with b's start queued, and admission, which gives an issue
-// there no slot, never started b.
 func TestAnIssueAtAwaitingChildrenStandsWhereItsReleasedTaskRunsAfterTheMigration(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

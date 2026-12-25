@@ -41,9 +41,10 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
 
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -3041,24 +3042,29 @@ func requireOneBinderThroughout(t *testing.T, pair *dispatchPair, js natsgo.JetS
 
 func requireOneHoldPerDurable(t *testing.T, pair *dispatchPair) {
 	t.Helper()
-	rows, err := pair.database.Pool.Query(context.Background(),
-		`select name from duty_holds where name like 'delivery-intake-%' order by name`)
-	if err != nil {
-		t.Fatalf("read the intakes' holds: %v", err)
-	}
-	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the intakes' holds: %v", err)
-	}
-	want := make([]string, 0, len(deliveryDurables)+2)
+	want := make([]string, 0, len(deliveryDurables)+4)
 	for _, durable := range deliveryDurables {
 		want = append(want, "delivery-intake-"+durable)
 	}
-	want = append(want, "delivery-intake-"+bus.DispatchCIDurable, "delivery-intake-"+bus.DispatchLegionStateDurable)
-	slices.Sort(want)
-	if !slices.Equal(held, want) {
-		t.Errorf("the intakes hold %v, want the one hold per durable every process takes, %v:\n%s", held, want, pair.buffers())
+	for _, durable := range []string{bus.DispatchCICopiesPosition, cievidence.ReceiptsDurable, bus.DispatchCINotificationsDurable, bus.DispatchLegionStateDurable} {
+		want = append(want, "delivery-intake-"+durable)
 	}
+	slices.Sort(want)
+	testwait.Until(t, fmt.Sprintf("one hold for each durable %v", want), func() (string, bool) {
+		rows, err := pair.database.Pool.Query(t.Context(),
+			`select name from duty_holds where name like 'delivery-intake-%' and expires_at > now() order by name`)
+		if err != nil {
+			t.Fatalf("read the intakes' holds: %v", err)
+		}
+		held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the intakes' holds: %v", err)
+		}
+		if slices.Equal(held, want) {
+			return "", true
+		}
+		return fmt.Sprintf("held %v:\n%s", held, pair.buffers()), false
+	})
 }
 
 func readDurableBinding(t *testing.T, pair *dispatchPair, js natsgo.JetStreamContext, durable string) durableBinding {
@@ -4064,7 +4070,7 @@ func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...
 	}
 	want := refs.TupleKinds()
 	emits := []string{"step.recorded", "plan.recorded"}
-	fields := []string{"handoff.recorded:waits_for"}
+	fields := []string{"handoff.recorded:waits_for", "result.recorded:request_id", "result.recorded:attempt_id", "result.recorded:ran"}
 	for i, row := range read {
 		if row.commit != commits[i] {
 			t.Errorf("announcement %d names the commit %s, want %s", i, row.commit, commits[i])
@@ -4078,7 +4084,7 @@ func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...
 				i, row.commit, row.emits, emits)
 		}
 		if !slices.Equal(row.fields, fields) {
-			t.Errorf("announcement %d, of %s, lists the emits_fields %#v; want %v, the field this build adds to an existing event",
+			t.Errorf("announcement %d, of %s, lists the emits_fields %#v; want %v, the fields this build adds to existing events",
 				i, row.commit, row.fields, fields)
 		}
 	}

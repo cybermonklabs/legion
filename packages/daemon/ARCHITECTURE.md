@@ -23,7 +23,7 @@ The daemon is one pipeline, and each stage has one home:
   A first-seen fact that is unspent, or a refused production-check report, leaves no mark, so a later delivery is judged again.
 
 - Facts still apply one at a time: admission can write records of a different tree.
-  The runner takes the pool's fact gate before it borrows a connection, then takes the exclusive project barrier before any other database lock in that transaction.
+  The runner takes the pool's fact gate before it borrows a connection, then takes the exclusive project barrier before any other database lock in that transaction but those its opening batch takes to read the leader epoch under the leader gate's shared key.
   The exclusive barrier also takes the older database-wide lock, so daemons of different releases still exclude each other during an upgrade.
 
 - `internal/issuelock` is taken before the project barrier every fact applies under (`internal/treelock`, through `store.TransactScoped`) and never while that barrier is held: an acceptance holds its issue's lock while its fact waits for the barrier.
@@ -67,8 +67,8 @@ The daemon is one pipeline, and each stage has one home:
   The daemon and Dispatch deploy apart, so Dispatch's build can be newer than the daemon's, and a Markdown reader older than the Dispatch that wrote a version drops each block it cannot read and reports nothing.
 
 - The daemon declares its contract number to Dispatch on each request it sends (`dispatch.New`), at boot and every 5 minutes after, paused or idle (`declareContract`), with the boot's credential.
-  Dispatch's list gate reads the contract it last recorded of each daemon, so a declaration lost to a Dispatch that recorded none, or a record a rollback of Dispatch left, is set right without a request that a paused daemon would never send.
-  The period is a fixed constant of the build, because Dispatch holds that record as a lease of two such periods.
+  Dispatch's server reads no `Legion-Daemon-Contract` header and records no daemon's contract, so no Dispatch read is gated on the declaration.
+  The period is a fixed constant of the build.
 
 ## Decisions
 
@@ -100,25 +100,35 @@ The daemon is one pipeline, and each stage has one home:
 - The plan is the issue's `plan.md`.
   It may hold several tasks, but one task needs every other task, directly or through the tasks it needs, and only that task's work merges.
   Legion refuses a task that names an owner or is a part of another task, so it starts no sub-owner.
-  A tester, reviewer or acceptance step reads a pull request, so in a task with an implementer it comes after the implementer's step, whose pull request it reads.
-  A task with no implementer must need other tasks and have no step of the type implementation: Legion opens its pull request, and its steps' work attests the work of the tasks it needs.
+  A built-in tester, reviewer or acceptance step follows the implementer that opens its pull request.
+  A custom check can omit implementation when it reads one input and does not merge the issue's work.
   A plan may omit testing and review steps.
-  When a plan has them, the engine uses the stored step type to decide which steps attest; the owner's sign-off does not attest.
+  When a plan has them, the engine uses the stored step type to decide which steps attest.
+  The owner's sign-off does not attest.
 
-- The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own; the issue's phase sums up where its tasks stand rather than naming one task its only work.
-  A task that needs others joins their work before its first step starts.
-  An input's pass of its own last step lets that start happen but does not make the input done.
-  In a task with no implementer, each testing or review step except acceptance records the input commits it read.
-  In a task with an implementer, those steps attest only that task's own work.
+- The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own;
+  the issue's phase sums up where its tasks stand rather than naming one task its only work.
+  For a task with implementation, the daemon records the input revisions and names them in the implementation brief.
+  The implementer prepares the branch on origin and merges those revisions.
+  A custom check without implementation reads its pinned input in the issue's working copy without preparing a task branch.
+  An input's own last pass lets a dependent task start but does not make the input done.
+  In a task without implementation, each testing or review step records the input commits it reads.
+  In a task with implementation, those steps attest only that task's own work.
   A failed attestation sends back only the work it names that has not reached its protected base.
   For delivered work, the daemon keeps the failed verdict and report and records an issue defect instead.
   If a step has already ended, its late failure of delivered work does not send the reporting task back either.
+  The separate `task_attestation_read` outbox row checks which input revisions the head of the task's last pass contains.
+  It makes no GitHub writes.
   A failure of an input already reworking the head the attester read does not restart the input.
   The worker of its last implementation step gets the report in an Envoy message, and the report stays with that step's task text for the same head even if the input moves back again.
 
-- A task's branch is given under a lock on its generation's task rows: the first task to start takes the issue's branch, and each other task a branch named for its slug.
+- A task's branch is given under a lock on its generation's task rows:
+  the first task to start takes the issue's branch, and each other task a branch named for its slug.
   GitHub keeps a branch and its commits whatever becomes of its task, so a generation never gives one name twice.
-  The one exception keeps a plan of one task on the issue's branch: while every name the generation gave went to the sole task of a plan of one, a later version that again holds one task gives that task the issue's branch.
+  The one exception keeps a plan of one task on the issue's branch:
+  while every name the generation gave went to the sole task of a plan of one, a later version that again holds one task gives that task the issue's branch.
+  Assigning a branch name does not create the branch.
+  The default pull request base is the issue's default branch, but the implementation handoff does not refuse another base.
 
 - A later version that removes a task with implementation work is refused whatever the task's state, but done or left.
   The same check applies before a run's first step, including plans waiting for a parked child to restart or for another tree to release it.
@@ -129,13 +139,16 @@ The daemon is one pipeline, and each stage has one home:
 - A step run's task, generation, place and start count are fixed when the run is recorded, and so is its role; the run holds its own claim, entry, task text and pull request.
   A late report that names its entry keeps the run it was for, and an answer about a run reads that run: no reader infers a worker from the number of tasks or from a role's latest report.
 
-- A review-App review decides its round only where the daemon's record of its submission names it under the reviewer's claim and session (`submit_review`, table `submitted_reviews`), at the head the record held when it posted the review, since GitHub rewrites a review's `commit_id`; the review carries no footer.
+- A review-App review decides its round only where the daemon's record of its submission names it under the reviewer's claim and session (`submit_review`, table `submitted_reviews`), at the head the record held when it posted the review, since GitHub rewrites a review's `commit_id`.
+  The daemon ends the review's body with a Legion footer, `<!-- legion: {"session":…,"phase":"review","head":…,"entry":"…"} -->`, for readers outside Legion, and decides no round from a footer.
   Under a project's `review_on_github: comment` none decides, since one App then writes and reviews and GitHub lets no author approve its own pull request.
 
 - A CI settlement relays conclusions to the workers and moves no issue.
   A settlement's check runs are ordered by each name's greatest accepted check-run id, never by timestamps; commit statuses, which carry no id, by `created_at` within each context.
 
-- The daemon submits no merge and changes no merge setting: the merger merges its issue's pull requests at the head it read, under the repository's own rules.
+- The daemon submits no pull request merge and changes no merge setting: the merger merges its issue's pull requests at the head it read, under the repository's own rules.
+  The merging agent closes the issue's other open pull requests that its merge made obsolete and reports those closes.
+  The daemon neither closes those pull requests nor posts an automatic close comment.
   A merger report is a request to read GitHub, not merge evidence on its own.
   The read and GitHub's delivery apply the same merge fact.
   The controller's existing wake names overdue merge tasks from the daemon's record, so the controller can ask the merger to check GitHub when neither delivery arrived.
@@ -149,9 +162,10 @@ The daemon is one pipeline, and each stage has one home:
 - `internal/corerun/workflowcore` is the workflow core's adapter: it loads an issue's state from the daemon's tables, writes back what a step changes, and carries each effect through the engine's own writes, which it reaches through an interface of its own (`Engine`), the port.
   Imports run one way: the adapter imports neither `internal/workflow` nor `internal/daemon`, and `internal/workflow` imports no adapter but takes its door to the core as an argument of `workflow.New` (`workflow.CoreDoor`), which the daemon builds over its runner and a test over `internal/workflow/workflowtest`.
 
-- The composed step (`core/daemon`) gives each event to the core that owns it and holds the one table of obligations, `core_obligation_tables`, that every core opens, closes and withdraws through `core.Open`, `core.Close` and `core.Moot`: a core stores no deadline or point, and the table alone times an obligation's work point, its owner's and the controller's notices and its outage.
+- The composed step (`core/daemon`) gives each event to the core that owns it and holds the one table of obligations, `core_obligation_tables`, that every core opens, closes and withdraws through `core.Open`, `core.Close` and `core.Moot`: the table keeps each obligation's identity, owner and creation time, and a declared wait's deadline.
+  An obligation has no work point, alert or outage, and time alone tells no one of it (INFRA-6532 spec R7).
 
-- An obligation's points are outbox rows of kind `core_point` on a lane of their own (`record.LaneCorePoint`), each due at its point's runner time on the core's clock: a point must apply within the runner's allowance of its time, so it waits behind no start or notice, and a project's pause holds none, since its event starts no turn.
+- The one point the table asks is the deadline an agent gives its own declared wait (`core.Open`'s `Until`): an outbox row of kind `core_point` on a lane of its own (`record.LaneCorePoint`), due at that runner time on the core's clock, whose event the composed step gives as a wake to the core that holds the wait and to no one else.
 
 ### Agents, workspaces and pods
 
@@ -180,7 +194,8 @@ The daemon is one pipeline, and each stage has one home:
   The lifecycle outbox delivers the time wake under tmux and Kubernetes alike.
   State, issue records and the CLI show each standing wait.
 
-- Every role of an issue, the reviewer included, shares the working copy of the branch its task names; the reviewer reads the head and base recorded at its launch, not the working copy's moving head.
+- The roles of a prepared task share its branch's working copy.
+  The reviewer reads the head and base recorded at launch, not the working copy's moving head.
   The built-in reviewer uses an active assignment from its tree's architect (`assign_review`) in preference to its task's pull request, even if the latter is open.
   The assignment is active only while the issue's generation, its tree's run, and its own pull request still match the assignment's basis.
   When the reviewer names a pull request, a matching active assignment supplies the head.
@@ -191,22 +206,37 @@ The daemon is one pipeline, and each stage has one home:
   When `submit_review` completes that replacement, subsequent launches read the task's pull request at its current head.
   An issue can record or link an assigned pull request without changing the assignment.
   The launch reads that choice in one snapshot, so the head that fences delivery is the head it reviews.
-  An assigned pull request GitHub answers at another head holds the launch, charged nothing, until the architect's next assignment or three hours and five minutes from the launch, five minutes past the longest Envoy keeps a role message for an absent holder; then the launch fails, charged, under the cause `assigned_head_moved`.
+  An assigned pull request GitHub answers at another head holds the launch, charged nothing, until the architect's next assignment or three hours and five minutes from the launch, five minutes past the longest Envoy keeps a role message for an absent holder;
+  then the launch fails, charged, under the cause `assigned_head_moved`.
   Recording an assignment retries a reviewer failed under that cause and no other failed reviewer, so repeated assignments cannot restart a crash-looping one.
 
 - The issue's working copy and every task's working copy share one clone of the repository; a task's working copy is a jj workspace of that clone.
-  Every role gets the issue's working copy as `LEGION_WORKSPACE`, and a step finds its own from its task's branch: the issue's working copy for the issue's branch, and a sibling named for the branch for any other.
+  Every role gets the issue's working copy as `LEGION_WORKSPACE`, and a step finds its own from its task's branch:
+  the issue's working copy for the issue's branch, and a sibling named for the branch for any other.
   The daemon's delivery of a task changes no working copy.
-  The task's text offers `legion working-copy --branch <branch>`, which the role runs in its own turn to make or bring up to date its task's working copy, finishing a checkout an interruption cut short, and each phase task of a next change tells its role to start its working copy at the issue's branch with the same command's `--base` and `--merged-head`.
-  Every role of a task works in the task's one working copy, so the tester and the reviewer reuse the implementer's.
+  The daemon queues no standalone issue-branch creation or reset.
+  The implementer runs `legion working-copy --branch <branch> --from <revision>` in its own turn to prepare its branch and print the working copy's directory.
+  The command creates a missing branch on origin at that revision, or at the head of origin's default branch if `--from` is omitted.
+  A next change's implementer on the issue's branch instead gets `legion working-copy --branch <branch> --base <base> --merged-head <commit>`.
+  The commit is the merged pull request's final head, not the merge or squash commit.
+  The command creates a missing branch at the base or resets an existing branch there only if its tip is the merged head or one of its ancestors.
+  It refuses to move the working copy if the move would leave unpushed work behind.
+  The command reports branch creation and reset failures to the agent.
+  The issue record and `legion state` show no branch refusal.
+  The tester and reviewer reuse the working copy the implementer prepared.
   A change to the shared clone takes the clone's lock, and a task's checkout takes its own working copy's lock and lets the clone's lock go before it writes files, so one task's checkout does not hold the clone's lock while it writes files.
-  The issue's removal removes every task's working copy before its own, in the process that owns them: the daemon's without a pane user, else the pane user's bounded helper.
+  Removing a task from a plan does not remove its working copy.
+  On tmux, issue-wide removal still removes the task working copies before the issue's own, in the daemon's process without a pane user or in the pane user's bounded helper.
 
 - A role's start warms the workspace's codegraph index under one lease, and roles query the index rather than index it themselves.
 
 - Under Kubernetes, one pod per issue runs every role in one container under one memory limit, in gVisor or a GKE Sandbox microVM; near the limit, a gVisor pod's launcher kills the processes `internal/memoryguard` chooses.
   The pod's volume holds the clones, workspaces, `$TMPDIR` and caches; home and `/tmp` go with the pod.
   The pod's launcher runs watchman as jj's file monitor for the issue's workspace, for the pod's life, in namespaces that cover every directory a role's namespace covers: any client of watchman's socket can have it run a command, and every role reaches the socket.
+
+- A tmux pane's worker shim adopts its detached descendants and stops them before it reports the session ended.
+  Under Kubernetes the role's process namespace or the launcher's role-specific user namespace provides the same boundary, without deleting the shared pod.
+  Stopping a run does not save the working copy or change its pull request's place in the merge queue.
 
 - A fresh clone checks that every object its refs reach is there, or takes the repository cache's check of exactly the history it received in place of its own.
   The cache checks that history in a repository of exactly the files its `/tar` streams, once for each snapshot, and names the snapshot's digest on each `/tar` of it; a pod skips its own `git fsck` only where its clone holds that digest's refs, packs and indexes and no other ref.
@@ -215,6 +245,13 @@ The daemon is one pipeline, and each stage has one home:
 - Idle release first checks that no unpushed work remains, then ends the role processes and keeps each claim's session, phase and pending task.
   It deletes the pod and, unless a microVM keeps it, the volume, so durable work belongs in pushed commits or Dispatch; the next wake resumes the claim.
   Worker launches, prompts, releases, ends, accepted role notices and send-back prompts go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
+  A prompt's result that the store did not take stays with the claim's machine, and a rebuild of the machine keeps it.
+  The machine writes it only once the decision on that prompt's acknowledgement or refusal has run: in the same transaction as a later delivery write, which records the prompt's outcome, or alone at the end of a decision that makes no delivery write once the row holds the machine's state.
+  The worker lane's five-minute tick also asks each machine to write its owed results that way, so an idle machine writes one within minutes of the store's recovery.
+  A machine keeps an owed result at most a day; after that it logs the result as dropped and never writes it.
+  The result carries an id that every write of it repeats, and the transaction that queues it records the id in `worker_event_ids` and queues nothing when the id is already there, so a write whose commit reply was lost and is made again queues one row.
+  The worker lane's tick deletes ids a week old, longer than a machine keeps any owed result, so no id is forgotten while its result can still be written.
+  Like an owed claim write, an owed result lives in the daemon's process, so a daemon that restarts before the store takes it loses it.
 
 - Before an update round suspends a pod, each member's claim durably records the replacement, its old incarnation and the pod's UID, because shutdown can report a turn's end before the runtime sees the pod displaced, and that end must not retire the task the resumed session still needs.
   The claim's state machine restores the record when it is built, before a timer or event can settle the task, even after a refused write; claim writes within the daemon's process keep it, and letting the held process go clears it.
@@ -238,7 +275,7 @@ The daemon is one pipeline, and each stage has one home:
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
 
 - The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may stop, retry, suspend, resume or compact an agent, or give it a fresh session.
-  Its `set_status` is fenced to the Dispatch sequence it read, and its `replace_pod` replaces a pod only when no unpushed work remains.
+  Its `set_status` is fenced to the Dispatch sequence it read, and a round its `replace_pod` opens replaces a pod only when a read of the pod finds no unpushed work, or when no path could read the pod's disk, a confirmation on record lets its workspace go and no pause's stop covers the pod.
 
 - A failed role-lane delivery is the daemon's liveness signal, not a worker's recovery task: the outbox keeps and retries the notice, and the supervisor resumes a released claim on its next wake.
 
@@ -255,7 +292,7 @@ The daemon is one pipeline, and each stage has one home:
 ## Build and deploy
 
 `legion` builds under the root `go.work` and Bazel; a merge to `main` releases it through `.github/workflows/release.yaml`, tagged `legion-v<version>`.
-`docker/worker.Dockerfile` builds the worker image, `ghcr.io/cybermonklabs/legion-worker` (`.github/workflows/worker-image.yaml`).
+`docker/worker.Dockerfile` builds `ghcr.io/cybermonklabs/legion-worker` in `release.yaml` for production and `worker-image-build.yaml` for tests.
 Agents run as tmux panes on one host (`docs/deployment.md`) or in one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
 
 ## Where to start

@@ -80,6 +80,7 @@ var Unmodelled = map[string]map[string]string{
 		"ID":                  "what the {id} of its pattern names",
 		"Read":                "the read class of a GET route",
 		"ResultsScope":        "that a results token may call it",
+		"DeploysScope":        "that a deploy-only token may call it, which the limited-token gate checks",
 		"CreatesCredential":   "that a box sign-in with approve cannot call it",
 		"ApproveOnly":         "that an approve-only token may call it",
 		"ApproveState":        "the state an approve-only token may send its successor",
@@ -114,6 +115,7 @@ var Unmodelled = map[string]map[string]string{
 		"IDs":                     "what the {id} of its pattern names",
 		"Read":                    "the read class of a GET route",
 		"CallerIntrospection":     "that every credential class reaches it",
+		"DeploysScope":            "that a deploy-only token may call it, which the limited-token gate checks",
 		"CLI":                     "the commands that call it",
 		"NoCommand":               "why no command calls it",
 		"DataChecks":              "the checks its handler makes on the data, for clients",
@@ -130,6 +132,7 @@ var Unmodelled = map[string]map[string]string{
 		"Sight":                   "what a caller that does not see a row the route names reaches, which the sight gate holds and register checks (sightClassRefusals)",
 		"AdminsReach":             "that an administrator reaches whatever project its path names, which the sight gate holds and register checks (sightClassRefusals)",
 		"AccessAccountsReach":     "that an access account reaches whatever project its path names, which the sight gate holds and register checks (sightClassRefusals)",
+		"PrivacyStoresReach":      "that a listed store reaches the project its path names, which the sight gate holds and register checks (sightClassRefusals)",
 		"ProjectScopedCallers":    "that every caller holds a project-scoped credential, which the route tour reads",
 	},
 }

@@ -1,0 +1,28 @@
+{
+  "basis": "create index … on merge_window_events and create trigger … on merge_window_events, merge_window_dispatch_changes, events, design_gate_changes, workflow_nodes and merge_bot_stagings: those six tables are the touches, each taken by the first lock. The inserts into merge_window_events and merge_window_dispatch_changes and the delete from merge_window_dispatch_changes are in the bodies of the functions it creates, on tables this file creates; no new table has a foreign key.",
+  "mode": "transactional",
+  "allowed": [
+    "design_gate_changes",
+    "events",
+    "merge_bot_stagings",
+    "merge_window_dispatch_changes",
+    "merge_window_events",
+    "workflow_nodes"
+  ],
+  "required": [
+    "design_gate_changes",
+    "events",
+    "merge_bot_stagings",
+    "merge_window_dispatch_changes",
+    "merge_window_events",
+    "workflow_nodes"
+  ],
+  "first": [
+    "design_gate_changes",
+    "events",
+    "merge_bot_stagings",
+    "merge_window_dispatch_changes",
+    "merge_window_events",
+    "workflow_nodes"
+  ]
+}

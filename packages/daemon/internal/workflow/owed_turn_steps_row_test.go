@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// PhaseWorkerOwedTurn reads the completion on the row of the worker's standing step
 func TestThePhaseWorkerOwedTurnIsReadOffItsStepsRow(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -113,8 +112,6 @@ func TestAWorkersOwedTurnReadsItsTasksPhaseWhileAnotherTaskRuns(t *testing.T) {
 	}
 }
 
-// Two tasks run implementer steps under distinct numbered claims. The record read follows
-// the requested claim to its own run, using its completion rather than the other task's.
 func TestThePhaseWorkerRecordReadsEachWorkersOwnTaskAndStepRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

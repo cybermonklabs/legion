@@ -118,10 +118,7 @@ var leaveDecisions = map[record.OutboxKind]leaveDecision{
 	record.OutboxKindWorkspaceRemove:       keptByLeave,
 	record.OutboxKindGateSeed:              keptByLeave,
 	record.OutboxKindReparentSeed:          keptByLeave,
-	record.OutboxKindIssueBranch:           keptByLeave,
-	record.OutboxKindTaskBranch:            keptByLeave,
-	record.OutboxKindTaskPullRequestsClose: keptByLeave,
-	record.OutboxKindTaskCopyRemove:        keptByLeave,
+	record.OutboxKindTaskAttestationRead:   keptByLeave,
 	record.OutboxKindCheckWake:             keptByLeave,
 	record.OutboxKindCheckLook:             keptByLeave,
 	record.OutboxKindCheckBound:            keptByLeave,
@@ -210,10 +207,7 @@ func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.O
 		record.PendingBasisSeed{Step: record.DesignStepSpec, ArtifactID: "spec-208", BasisArtifactID: "spec-100", BasisVersion: 2,
 			Ask: "ask-100", Generation: waitGeneration, RegisteredAt: now},
 		record.ReparentSeed{Parent: "LEGION-100", Tree: "LEGION-100", Ran: "it ran as a tree of its own"},
-		record.IssueBranch{Generation: waitGeneration},
-		record.TaskBranch{Generation: waitGeneration, Task: "t1", Attempt: 1},
-		record.TaskPullRequestsClose{Generation: waitGeneration, Numbers: []int{waitChildNumber}, Comment: "Merged in #42."},
-		record.TaskCopyRemove{Task: "gone", Branch: branch + ".gone"},
+		record.TaskAttestationRead{Generation: waitGeneration, Task: "t1", Attempt: 1, AttestationPosition: 1},
 		record.GatewayClass{Issue: waitRoot},
 		record.CheckWakeDue{Look: 1, OpenedAt: now, WakeAt: now, Reason: "the wake the checking agent named"},
 		record.CheckLook{Look: 1, OpenedAt: now},
@@ -254,7 +248,7 @@ func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.O
 		record.CoreOutage{Project: "LEGION", Action: "join", Item: 1, Effect: 1,
 			Obligation: &record.ObligationRef{Kind: "step", Subject: waitRoot + "/default/1/implementer/1", Episode: 1}, LastError: "no start error is recorded"},
 		record.CorePoint{Core: "workflow", Project: "LEGION", ID: 1, Due: now.UnixMilli(),
-			Obligation: record.ObligationRef{Kind: "step", Subject: waitRoot + "/default/1/implementer/1", Episode: 1}, Point: "work"},
+			Obligation: record.ObligationRef{Kind: "step", Subject: waitRoot + "/default/1/implementer/1", Episode: 1}, Point: "until"},
 	}
 	byKind := make(map[record.OutboxKind]record.OutboxPayload, len(payloads))
 	for _, payload := range payloads {

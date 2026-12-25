@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
@@ -23,24 +24,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// ResolvedMention binds a canonical mention to the session that owned it when the comment was
-// created: its live holder, or the stopped Legion agent's session the listener said its daemon
-// takes a send to (resolveDeliveryTarget). SessionID is nil when neither was found;
-// attemptSessionID remains internal so legacy message attempts retain their existing session-id
-// representation. redirect is set only on such a stopped agent's session or on a role no live
-// session holds whose project answers (handoffRedirect): it carries the resolution the listener's
-// own answer gave, which the attempt records when the listener refuses the send, and for such a
-// role the role token the delivery is published on, which pins no session.
-// unheldRole is the role token of a Legion role no session holds whose project states no
-// answering (deliveryTarget.unheldRole), which a comment's mention of a role of its own issue is
-// published for (keptForIssueRole).
 type ResolvedMention struct {
 	Target       string
 	Delivery     string
@@ -111,6 +100,16 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 	if target.ResolveError != "" {
 		return sendOutcome{failure: target.ResolveError}
 	}
+	session := ""
+	if routeRole(d.route) == "" && target.redirect == nil {
+		session = deref(target.SessionID)
+	}
+	frame, err := s.sessionAudienceFrame(ctx, d.frame, session)
+	if err != nil {
+		slog.Error("dispatch: filter session delivery audience", "error", err)
+		return sendOutcome{failure: "could not read the receiving session's audience"}
+	}
+	d.frame = frame
 	if target.redirect != nil && target.redirect.keepForRole != "" {
 		return s.publishForRole(ctx, d)
 	}
@@ -782,7 +781,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if input.Body != nil {
-		body := pmdoc.LineFeeds(*input.Body)
+		body := lineending.ToLF(*input.Body)
 		input.Body = &body
 		if strings.TrimSpace(*input.Body) == "" {
 			writeError(w, r, apicode.MentionInput, "comment body is required")

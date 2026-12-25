@@ -37,6 +37,7 @@ func newAPI(base, token string, maxIdle int) *api {
 
 type who struct {
 	person string
+	token  string
 }
 
 type callResult struct {
@@ -60,8 +61,6 @@ type connInfo struct {
 	idleTime time.Duration
 }
 
-// String names the connection for a log line and a record: a request that never got one, a
-// connection dialled for it, or one out of the idle pool with how long it had been idle.
 func (c connInfo) String() string {
 	switch {
 	case !c.got:
@@ -243,9 +242,12 @@ func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, cont
 	if payload != nil && contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	if w.person != "" {
+	switch {
+	case w.person != "":
 		req.Header.Set("X-Dispatch-User", w.person)
-	} else {
+	case w.token != "":
+		req.Header.Set("Authorization", "Bearer "+w.token)
+	default:
 		req.Header.Set("Authorization", "Bearer "+a.token)
 	}
 	if key != "" {

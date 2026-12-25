@@ -212,7 +212,7 @@ func TestARoleRunsInNamespacesOfItsOwn(t *testing.T) {
 		}
 		for _, try := range refused {
 			if tries[try] != "read-only" {
-				t.Errorf("%s = %q, want %s=read-only: the role's gh directory is a read-only bind of the read-only volume\n%s", key, report[key], try, output)
+				t.Errorf("%s = %q, want %s=read-only: role-init binds the role's gh directory read-only, over a volume the stage left writable\n%s", key, report[key], try, output)
 			}
 		}
 	}
@@ -362,7 +362,7 @@ func runStage(t *testing.T, plan stagePlan) error {
 			filepath.Join(rolesDir, role, RoleGHDir, plan.Owner, "hosts.yml"):        "gh-" + role,
 			filepath.Join(rolesDir, role, RoleGHDir, ghconfig.PairsFile):             "",
 			filepath.Join(rolesDir, role, RolePrivateDir, "g1", "LEGION_BOOT_TOKEN"): "boot-" + role,
-			filepath.Join(rolesDir, role, RoleAgentSecretsDir, "key.pem"):            "key-" + role,
+			filepath.Join(rolesDir, ".broker-keys", role, "key.pem"):                 "key-" + role,
 		} {
 			if err := os.WriteFile(path, []byte(content), 0o400); err != nil {
 				return err
@@ -371,10 +371,9 @@ func runStage(t *testing.T, plan stagePlan) error {
 		if err := os.WriteFile(filepath.Join(rolesDir, role, RoleGHDir, ghconfig.PrepushRepositoriesFile), []byte(stagePrepushList(role)), 0o644); err != nil {
 			return err
 		}
-		gh := filepath.Join(rolesDir, role, RoleGHDir)
-		if err := bindReadOnly(gh, gh); err != nil {
-			return fmt.Errorf("make %s's gh directory read-only as the roles container mounts it: %w", role, err)
-		}
+		// The stage leaves the role's gh directory writable, as a warm pod's container mounts it
+		// for its launcher's writes at adoption (runtime/sandbox's rolesDirLayout), so what refuses
+		// the role's write is role-init's read-only bind of it alone.
 	}
 	fmt.Printf("stage ro-bind-chmod=%s\n", readOnlyBindChmod(plan.Mount))
 	serverLog := testPGLog(rolesDir)
@@ -483,7 +482,7 @@ func runStage(t *testing.T, plan stagePlan) error {
 	fmt.Printf("stage testpg-source=%s\n", oneLine(content(serverLog)))
 	fmt.Printf("stage testpg-source-kind=%s\n", fileKind(serverLog))
 
-	if err := os.RemoveAll(filepath.Join(rolesDir, plan.Role, RoleAgentSecretsDir)); err != nil {
+	if err := os.RemoveAll(filepath.Join(rolesDir, ".broker-keys", plan.Role)); err != nil {
 		return err
 	}
 	siblingConfig := filepath.Join(rolesDir, RoleHomesDir, plan.Sibling, RoleConfigHomeDir)

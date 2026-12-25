@@ -16,11 +16,11 @@ import (
 
 	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -1554,7 +1554,7 @@ func forwardToSocket(t *testing.T, rig *relayRig, sessionID string, socket *rela
 	}); err != nil {
 		t.Fatalf("subscribe %s's relay subject: %v", sessionID, err)
 	}
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	return copies
@@ -1654,7 +1654,7 @@ func consumerInfoReads(t *testing.T, rig *outcomeRig, sessionID string) func() i
 	if err != nil {
 		t.Fatalf("subscribe the count's marker: %v", err)
 	}
-	if err := watcher.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the watcher's subscriptions: %v", err)
 	}
 	return func() int {
@@ -2332,7 +2332,7 @@ func TestConnectionProbesAreNotCountedAsSent(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("subscribe %s's relay subject: %v", sessionID, err)
 	}
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	ctx := testwait.Context(t)

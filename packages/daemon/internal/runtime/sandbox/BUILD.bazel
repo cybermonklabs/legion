@@ -41,6 +41,7 @@ go_library(
         "retire_rules.go",
         "sandbox.go",
         "types.go",
+        "warmpool.go",
         "watch.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/runtime/sandbox",
@@ -52,7 +53,6 @@ go_library(
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
-        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
@@ -72,6 +72,7 @@ go_library(
         "//packages/daemon/internal/stream",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/clock",
         "//packages/envoy/githubrate",
         "//packages/envoy/natsurl",
         "@com_github_google_uuid//:uuid",
@@ -103,7 +104,7 @@ go_library(
 
 go_test(
     name = "sandbox_test",
-    size = "medium",  # keep
+    size = "small",  # keep
     srcs = [
         "account_drift_test.go",
         "act_read_test.go",
@@ -236,6 +237,7 @@ go_test(
         "session_writer_test.go",
         "shared_pod_test.go",
         "slot_no_app_test.go",
+        "slot_owner_drift_test.go",
         "slot_test.go",
         "spendattrs_test.go",
         "suspend_unconnected_test.go",
@@ -244,6 +246,7 @@ go_test(
         "uv_link_mode_uv_test.go",
         "virtual_test.go",
         "volume_report_test.go",
+        "warmpool_test.go",
         "watch_test.go",
         "workspace_dir_test.go",
         "workspace_read_claim_test.go",
@@ -261,6 +264,7 @@ go_test(
         "LEGION_TEST_SANDBOX_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
     },  # keep
     services = ["postgres"],  # keep
+    shards = 4,  # keep
     tags = [
         "resources:memory:2100",
         "x86_64",
@@ -280,8 +284,6 @@ go_test(
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
-        "//packages/daemon/internal/clock",
-        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fault",
@@ -323,6 +325,8 @@ go_test(
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/githubrate",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testgo",
@@ -361,4 +365,10 @@ go_test(
 required_cases_check(
     name = "memory_guard_kill_retry_check",
     cases = "memory-guard-kill-retry.json",
+)
+
+# keep
+exports_files(
+    ["testdata/golden/pod-with-dispatch-broker.json"],
+    visibility = ["//scripts:__pkg__"],
 )

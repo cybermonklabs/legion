@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/engine"
 )
 
-// Configuration cannot make the engine's worker, queue, handler or owner maps exceed their
-// declared limits. The error names the bound that was exceeded.
 func TestEngineConfigurationKeepsItsCollectionsBounded(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

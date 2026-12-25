@@ -84,7 +84,6 @@ func sameRoleReleaseStart(t *testing.T, rig oneStartRig, task string, edit func(
 	return matched[0]
 }
 
-// Force the executor to decide before it records StartedBy. The supervisor's later read must not hide an outbox fault.
 func TestOutboxStartCannotBorrowTheLiveSameRoleTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -151,13 +150,6 @@ func TestOutboxStartCannotBorrowTheLiveSameRoleTask(t *testing.T) {
 	}
 }
 
-// A retro the close kept running on its entry (record.RunRetro.Entry above 0) decides a start of
-// the retro phase on its own record, which names no task (stepStandsIn), so the plan task the start
-// names is judged on the run its claim's entry is read on (startEntry). b's implementer runs b's
-// step on entry 3 and is that retro's agent: a start of task a on b's claim and entry 3, which the
-// retro and the entry alone pass, finishes before StartedBy and reaches no claim. The control is
-// b's own start, which reaches the claim with b's task; a start that names no task, an earlier
-// writer's, keeps the retro's and the entry's judgement alone and reaches it too.
 func TestARetainedRetroStartStandsOnlyForTheTaskOfItsClaimsRun(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -206,8 +198,6 @@ func TestARetainedRetroStartStandsOnlyForTheTaskOfItsClaimsRun(t *testing.T) {
 	}
 }
 
-// Queue while the run is open, then invalidate it before its existing claim registers ready.
-// The outbox has already run; only the send-time fence can retire the old pending delivery.
 func TestPendingDeliveryCannotBorrowTheLiveSameRoleTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -327,12 +317,6 @@ func TestOnlyTheRecordedWorkerCanTakeAnOldPhaseRetroDelivery(t *testing.T) {
 	}
 }
 
-// TestAMergeQueueNoticeGoesOnlyWhileTheIssueStandsInMerging runs B's queued merge-queue removal
-// through the outbox executor, which judges it by workflow.MergingAt at each attempt. While the
-// issue stands in merging the notice reaches the claim of B's merge run, not the role's own claim.
-// Once task a works its implementation again and the issue stands in implementing, the notice is
-// finished undelivered, though B's merge run is still open: MergingAt reads the issue's phase, as
-// main does.
 func TestAMergeQueueNoticeGoesOnlyWhileTheIssueStandsInMerging(t *testing.T) {
 	t.Parallel()
 	rig := newOneStartRig(t)

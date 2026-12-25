@@ -45,18 +45,6 @@ func legionFooter(session, head string, entry int) string {
 	return fmt.Sprintf(`<!-- legion: {"session":%q,"phase":"review","head":%q,"entry":"%d"} -->`, session, head, entry)
 }
 
-// reviewRoundsFixture credits acme/widgets#7 to TL-1, #8 to TL-1 and then to TL-2, and #9 to no
-// issue, and adds GitHub's deliveries of their reviews:
-//
-//   - #7: review 601 (commented, 12:35) with a short body and its Legion footer, edited at 12:40;
-//     review 602 (changes requested, 12:44) whose body is longer than the GitHub lane's cap on a
-//     review's body (reviewBodyCap), so its footer is cut off, dismissed at 13:00; review 600
-//     (approved, 13:30), whose id is the smallest though it came last (a pending review keeps the
-//     id it was made with), by a person.
-//   - None of these is a review GitHub took, so none is a round: a dismissal of review 699, whose
-//     submission the store does not hold, and the reviewer's comment on #7 that says it approves.
-//   - #8: review 604 (approved, 12:50), now TL-2's.
-//   - #9: review 605 (commented, 12:55), credited to no issue.
 func reviewRoundsFixture(t *testing.T) (f *timelineFixture, bodies map[int]string) {
 	f = newTimelineFixture(t)
 	f.event = 80000
@@ -66,7 +54,8 @@ func reviewRoundsFixture(t *testing.T) (f *timelineFixture, bodies map[int]strin
 	f.dispatch("TL-2", "issue.pull_request_attribution_changed", d("12:10"), daemon, map[string]any{"repo": "acme/widgets", "number": 8, "from": "TL-1", "to": "TL-2"})
 
 	bodies = map[int]string{
-		601: "The parser misses the empty file.\n\n" + legionFooter("ses_rev", headA, 3),
+		601: "The parser misses the empty file. The last round said:\n\n> " + legionFooter("ses_quoted", headC, 2) +
+			"\n\n" + legionFooter("ses_rev", headA, 3),
 		602: strings.Repeat("A finding. ", reviewBodyCap/10) + "\n\n" + legionFooter("ses_rev2", headB, 4),
 		600: "Approved.",
 	}

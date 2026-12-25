@@ -8,7 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 type ReviewAssignment struct {
@@ -35,7 +36,7 @@ func (s *Postgres) PutReviewAssignment(ctx context.Context, tx pgx.Tx, assigned 
 		return errors.New("record a review assignment: it names the issue whose reviewer it assigns")
 	case strings.TrimSpace(assigned.Repo) == "" || assigned.Number <= 0 || assigned.OwnPullRequest < 0:
 		return fmt.Errorf("record the review assignment of %s: it names no pull request of a repository", assigned.Issue)
-	case !reviewround.IsHead(assigned.Head):
+	case !commitid.Valid(assigned.Head):
 		return fmt.Errorf("record the review assignment of %s: head %q is no full commit ID", assigned.Issue, assigned.Head)
 	case strings.TrimSpace(assigned.AssignedBy) == "" || assigned.AssignedAt.IsZero():
 		return fmt.Errorf("record the review assignment of %s: it names the architect that assigned it and when", assigned.Issue)
@@ -58,8 +59,6 @@ func (s *Postgres) PutReviewAssignment(ctx context.Context, tx pgx.Tx, assigned 
 	return nil
 }
 
-// CompleteReviewAssignment removes exactly the assignment that the confirmed review fulfilled.
-// A replacement recorded while GitHub answered the review is left in place.
 func (s *Postgres) CompleteReviewAssignment(ctx context.Context, tx pgx.Tx, assigned ReviewAssignment) error {
 	_, err := tx.Exec(ctx, `delete from review_assignments
 		where issue = $1 and generation = $2 and tree_generation = $3 and own_pull_request = $4
@@ -91,8 +90,6 @@ func (s *Postgres) ReviewAssignmentOf(ctx context.Context, tx pgx.Tx, issue stri
 	return &assigned, nil
 }
 
-// ActiveReviewAssignment reads the assignment that can supply the built-in reviewer's head.
-// An assignment beside an earlier issue pull request must not take precedence in a later round.
 func ActiveReviewAssignment(ctx context.Context, records Store, tx pgx.Tx, issue string) (*ReviewAssignment, error) {
 	own, err := records.MergePullRequestRow(ctx, tx, issue)
 	if err != nil {

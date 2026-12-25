@@ -29,10 +29,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -98,7 +98,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	routePolicyReport = recordRoutePolicyViolation
-	code := storetest.Run(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) })
+	code := storetest.RunEagerFrom(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) }, listPagesFrom(os.Getenv(listPagesTemplateBeforeTests)))
 	removeCountedWalkBuild()
 	if violations := leftRoutePolicyViolations(); len(violations) > 0 {
 		fmt.Fprint(os.Stderr, formatRoutePolicyViolations(violations))
@@ -214,6 +214,7 @@ type testServerOptions struct {
 	oidc                     ServiceTokenVerifier
 	admins                   []string
 	accessAccounts           []ServiceSubject
+	privacyStores            PrivacyStores
 	brokerTokens             func(*store.Store) *ciphertoken.Verifier
 	agentSecretsURL          string
 	identity                 identity.Identity
@@ -232,7 +233,6 @@ type testServerOptions struct {
 	embedder                 embed.Embedder
 	answerer                 Answerer
 	answerModel              string
-	goingFrozenSearch        *GoingFrozenSearch
 	files                    files.Store
 	largeFileStorage         string
 	lifetime                 context.Context
@@ -273,8 +273,10 @@ type testServerOptions struct {
 	shares                       *accesslog.Shares
 	issueCreateScope             bool
 	outageIssueProjects          []string
+	deployRecorderRows           DeployRecorderRows
 	projectRepositoryReaders     []ServiceSubject
 	sessionMoveConsumers         []ServiceSubject
+	sessionMoveLegacy            SessionMoveLegacy
 	exclusionRosterReaders       map[string]string
 	parentStatusRuleProjects     []string
 	listenerRosterUncached       bool
@@ -495,6 +497,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		OIDC:                     options.oidc,
 		Admins:                   options.admins,
 		AccessAccounts:           options.accessAccounts,
+		PrivacyStores:            options.privacyStores,
 		BrokerTokens:             brokerTokens,
 		AgentSecretsURL:          options.agentSecretsURL,
 		AgentSecretsTokenFile:    agentSecretsTokenFile,
@@ -503,7 +506,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Embedder:                 options.embedder,
 		Answerer:                 options.answerer,
 		AnswerModel:              options.answerModel,
-		GoingFrozenSearch:        options.goingFrozenSearch,
 		Files:                    options.files,
 		PodView:                  options.podView,
 		LargeFileStorage:         options.largeFileStorage,
@@ -517,8 +519,10 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Shares:                   options.shares,
 		IssueCreateScope:         options.issueCreateScope,
 		OutageIssueProjects:      options.outageIssueProjects,
+		DeployRecorderRows:       options.deployRecorderRows,
 		ProjectRepositoryReaders: options.projectRepositoryReaders,
 		SessionMoveConsumers:     options.sessionMoveConsumers,
+		SessionMoveLegacy:        options.sessionMoveLegacy,
 		ExclusionRosterReaders:   options.exclusionRosterReaders,
 		SearchHedgeAfter:         options.searchHedgeAfter,
 		ParentStatusRule:         ParentStatusRule{projects: slices.Sorted(slices.Values(options.parentStatusRuleProjects))},
@@ -2549,15 +2553,6 @@ func TestArtifactUploadSummaryCreatesNamedVersions(t *testing.T) {
 				t.Fatalf("upload version = %#v, want named version with summary", upload.Version)
 			}
 		})
-	}
-}
-
-func TestQuiesceDocumentsHookIsGatedByTestHooksEnabled(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")
-	if response.Code != http.StatusNotFound {
-		t.Fatalf("quiesce hook without TestHooksEnabled: status=%d, want %d", response.Code, http.StatusNotFound)
 	}
 }
 

@@ -1,24 +1,3 @@
-// Package threadwrites holds the inventory of the writes into a thread: each write in a non-test
-// file under internal/dispatch or cmd/dispatch-seed that inserts a comment, a message or an ask,
-// writes an ask's answer, or calls one of the writers named below is at a site Sites lists, one
-// write to a site, and each site Sites lists still makes its write.
-//
-// A person's own answer, review or decline takes the thread out of their Inbox, and their own
-// reply keeps it there. TestTheWritersOwnAnswerOrDeclineDismissesTheThreadAndTheirReplyKeepsIt
-// (internal/dispatch/api/own_dismiss_test.go) gives each site of Sites a row that names the route
-// reaching it and whether it dismisses, and drives it, or says why no person's write reaches it.
-// A new write into a thread is refused until it is listed here and given its row, so a system
-// writer behind the same SQL as a person's write is never passed over.
-//
-// A site is "<file>#<function> <write>": the file from internal/dispatch, or from the module for
-// a file of cmd/dispatch-seed; the top-level function that holds the write by its own name (a
-// method's without its receiver), or "(package level)" outside any function; and the write. A
-// write is read as it is written: a string literal whose statement inserts into comments, messages
-// or asks ("insert comments") or sets an ask's answer ("set asks.answer"); a bare call of
-// queueCommentRow by that name; a call of the method closeAskTx or createStoredMessage, through a
-// selector ("s.closeAskTx"), so a bare call of a function of that name is not read; and a call of
-// Answered, Restored, Recorded, Resolved, Reopened or AnswerFacts qualified by the name asks
-// ("asks.Answered").
 package threadwrites
 
 import (
@@ -36,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// Analyzer reports each write into a thread at a site Sites does not list, a second write at one
-// site, and each listed site that makes no write.
 var Analyzer = newAnalyzer(Sites)
 
 func newAnalyzer(sites []string) *analysis.Analyzer {
@@ -48,9 +25,6 @@ func newAnalyzer(sites []string) *analysis.Analyzer {
 	}
 }
 
-// Sites is every site under internal/dispatch and cmd/dispatch-seed that writes into a thread,
-// sorted. Each has a row of ownDismissInventory (internal/dispatch/api/own_dismiss_test.go), which
-// holds this list to its rows.
 var Sites = []string{
 	"api/ask_rewrite.go#sendRewriteSideQuestion createStoredMessage",
 	"api/ask_transitions.go#answerTransition asks.Answered",
@@ -83,7 +57,15 @@ var Sites = []string{
 	"docs/ask_row.go#WriteRestoredAsks asks.Reopened",
 	"docs/decision_step_catch_up.go#applyCaughtUpEvent asks.Recorded",
 	"graphcensus/backfill_asks.go#writeAskBatch asks.AnswerFacts",
-	"store/storetest/send_request_key_column.go#(package level) insert messages",
+	"store/storetest/listseed/listseed.go#answersAgainStatement insert messages",
+	"store/storetest/listseed/listseed.go#answersStatement insert messages",
+	"store/storetest/listseed/listseed.go#asksStatement insert asks",
+	"store/storetest/listseed/listseed.go#documentCommentsStatement insert comments",
+	"store/storetest/listseed/listseed.go#issueCommentsStatement insert comments",
+	"store/storetest/listseed/listseed.go#ownRepliesStatement insert messages",
+	"store/storetest/listseed/listseed.go#rootsStatement insert messages",
+	"store/storetest/listseed/listseed.go#threadAsksStatement insert asks",
+	"store/storetest/send_request_key_column.go#SendRequestKeyColumnInsert insert messages",
 }
 
 const (
@@ -117,14 +99,10 @@ func run(pass *analysis.Pass, sites []string) error {
 		}
 		files[name] = file
 		directory = path.Dir(name)
-		for _, declaration := range file.Decls {
-			function := packageLevel
-			if fn, ok := declaration.(*ast.FuncDecl); ok {
-				function = fn.Name.Name
-			}
-			ast.Inspect(declaration, func(node ast.Node) bool {
+		record := func(holder string, node ast.Node) {
+			ast.Inspect(node, func(node ast.Node) bool {
 				for _, write := range writesAt(node) {
-					key := name + "#" + function + " " + write
+					key := name + "#" + holder + " " + write
 					if at, seen := first[key]; seen {
 						report.Reportf(pass, node.Pos(), "%s writes into a thread a second time (its first write is at line %d): one site names one write, so give each write a function of its own and each its entry in threadwrites.Sites",
 							key, pass.Fset.Position(at).Line)
@@ -138,6 +116,25 @@ func run(pass *analysis.Pass, sites []string) error {
 				}
 				return true
 			})
+		}
+		for _, declaration := range file.Decls {
+			switch declaration := declaration.(type) {
+			case *ast.FuncDecl:
+				record(declaration.Name.Name, declaration)
+			case *ast.GenDecl:
+				for _, spec := range declaration.Specs {
+					value, ok := spec.(*ast.ValueSpec)
+					if !ok {
+						record(packageLevel, spec)
+						continue
+					}
+					for index, held := range value.Names {
+						if index < len(value.Values) {
+							record(held.Name, value.Values[index])
+						}
+					}
+				}
+			}
 		}
 	}
 	if directory == "" {

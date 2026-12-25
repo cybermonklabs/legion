@@ -16,8 +16,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -25,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/poolguard"
@@ -35,11 +35,6 @@ const goingStreamPoll = 200 * time.Millisecond
 
 const goingStreamGrace = 5 * time.Second
 
-// Answerer generates one answer from what Dispatch holds. It is declared here, with the one
-// method the server calls, rather than taken as *going.Answerer, so a test injects a fake
-// through Deps without an HTTP service behind it; nil is a deployment with no model configured
-// (cmd/dispatch: DISPATCH_COMMAND_BAR_MODEL_* unset), where a run is still recorded and its stream
-// carries the error frame contracts.GoingErrorNoModelConfigured.
 type Answerer interface {
 	Run(ctx context.Context, request going.Request, emit func(going.Event) error) error
 }
@@ -91,7 +86,7 @@ func (s *server) goingAsker(w http.ResponseWriter, r *http.Request) (model.Actor
 }
 
 func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, caller model.Actor, input createGoingRequestInput) {
-	words := strings.TrimSpace(pmdoc.LineFeeds(input.Words))
+	words := strings.TrimSpace(lineending.ToLF(input.Words))
 	if words == "" {
 		writeError(w, r, apicode.GoingInput, "words is required: the question to answer")
 		return

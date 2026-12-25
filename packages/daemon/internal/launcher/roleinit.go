@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -115,6 +116,13 @@ func roleCoverFor(rolesDir string, virtualPod bool) RoleCover {
 	return cover
 }
 
+func brokerKeysForSlot(rolesDir, role string) string {
+	if role == string(claim.RoleController) {
+		return filepath.Join(rolesDir, role, RoleAgentSecretsDir)
+	}
+	return filepath.Join(rolesDir, RoleBrokerKeysDir, role)
+}
+
 type roleReplacementKind int
 
 const (
@@ -135,6 +143,10 @@ type roleReplacement struct {
 	inHomes  bool
 	carried  bool
 	optional bool
+	// readOnly is a roleBound the role reads and never writes, which role-init binds read-only
+	// (bindReadOnly) whatever the volume under it allows: the role's gh directory, which a warm
+	// pod's container mounts writable for its launcher's writes at adoption.
+	readOnly bool
 }
 
 func (c RoleCover) replaced() []roleReplacement {
@@ -143,6 +155,10 @@ func (c RoleCover) replaced() []roleReplacement {
 			path: filepath.Join(c.FixedRoot, name), kind: roleBound, optional: optional,
 			from: func(role, _ string) string { return filepath.Join(role, name) },
 		}
+	}
+	readOnly := func(r roleReplacement) roleReplacement {
+		r.readOnly = true
+		return r
 	}
 	temporary := func(path, own string) roleReplacement {
 		return roleReplacement{
@@ -154,10 +170,13 @@ func (c RoleCover) replaced() []roleReplacement {
 		return roleReplacement{path: systemPath(path), kind: roleMemory, carried: true, optional: true}
 	}
 	replaced := []roleReplacement{
-		fixed(RoleGHDir, false),
+		readOnly(fixed(RoleGHDir, false)),
 		fixed(RolePrivateDir, false),
 		fixed(RoleStateDir, false),
-		fixed(RoleAgentSecretsDir, true),
+		{
+			path: filepath.Join(c.FixedRoot, RoleAgentSecretsDir), kind: roleBound, optional: true,
+			from: func(role, _ string) string { return brokerKeysForSlot(c.RolesDir, filepath.Base(role)) },
+		},
 		{path: c.Home, kind: roleOverlaid},
 		temporary("tmp", "tmp"),
 		temporary("var/tmp", "var-tmp"),

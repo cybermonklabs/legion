@@ -6,7 +6,7 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
@@ -31,6 +31,7 @@ type bootConfig struct {
 	ProjectOwnerFallback          string
 	Admins                        []string
 	AccessAccounts                []api.ServiceSubject
+	PrivacyStores                 api.PrivacyStores
 	ParentStatusRuleProjects      []string
 	NewIssueLabel                 string
 	NewIssueSession               string
@@ -137,6 +138,7 @@ type bootConfig struct {
 	AgentSecretsTokenFile     string
 	IssueCreateScope          bool
 	OutageIssueProjects       []string
+	DeployRecorderRows        api.DeployRecorderRows
 	LegionStateTokenDir       string
 	LegionStateTokenURLs      map[string]string
 	ProofOrigins              []string
@@ -173,6 +175,7 @@ type bootConfig struct {
 	Writing                   writingSettings
 	ClickHouse                telemetry.Config
 	PodView                   podview.Config
+	SessionMoveLegacy         api.SessionMoveLegacy
 }
 
 func resolveBootConfig(env settingValues) (bootConfig, error) {

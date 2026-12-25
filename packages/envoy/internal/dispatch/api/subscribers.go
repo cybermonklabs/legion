@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -573,6 +574,7 @@ func (s *server) writeEnvoyError(w http.ResponseWriter, r *http.Request, err err
 		return
 	}
 	if errors.Is(err, envoy.ErrUnavailable) {
+		accesslog.ClosedByClient(w, err)
 		slog.Warn("dispatch: the Envoy listener did not answer", apirefusal.LogFields(err)...)
 		message := listenerUnansweredMessage
 		if window, ended := envoy.EndedWindow(err); ended {

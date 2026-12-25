@@ -216,6 +216,13 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 		for _, refusal := range shape.Refusals {
 			status := fmt.Sprint(refusal.Status)
 			schema := openAPIAt(paths, pattern, strings.ToLower(method), "responses", status, "content", mediaType, "schema")
+			if _, plainOnly := refusal.Body.(errorBody); plainOnly {
+				if schema["$ref"] != plain && !slices.Contains(openAPIAnyOfRefs(schema), plain) {
+					t.Errorf("%s answers %s with %v, want %s", name, status, schema, plain)
+				}
+				checked++
+				continue
+			}
 			if _, isAnyOf := schema["anyOf"].([]any); !isAnyOf {
 				t.Errorf("%s answers %s under %s with %v, want an anyOf that holds %s beside its rich refusal", name, status, mediaType, schema, plain)
 				continue

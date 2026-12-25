@@ -17,6 +17,7 @@ go_test(
         "dpop_proofs_test.go",
         "main_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/dpopreplay/dpopreplay_test.tsv",
     embed = [":dpopreplay"],
     race = "on",  # keep
     services = ["postgres"],

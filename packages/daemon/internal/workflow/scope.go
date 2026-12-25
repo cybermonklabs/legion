@@ -345,8 +345,6 @@ func (e *Engine) settlementReachOn(ctx context.Context, tx pgx.Tx, issue record.
 	return scope, steps, true, nil
 }
 
-// (scopeOfStepOn) also serves the boot's resume (suspendedPhaseOwners) and the ready of a claim
-// (readyWorkerTask) on plans each reads once:
 func (e *Engine) ScopeOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep) (TaskScope, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
@@ -690,6 +688,13 @@ func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at pha
 				return record.Issue{}, err
 			}
 			if merged {
+				if stored != nil {
+					over := verifyingOver(stored, s.walk.Task, s.walk.Place)
+					if err := e.store.MarkVerifyingOver(ctx, tx, issue.Key, issue.Generation, over); err != nil {
+						return record.Issue{}, err
+					}
+					s.walk.VerifyingOver = over == s.walk.Task
+				}
 				issue.OwnState = record.IssueVerifying
 				at, enterWait = phase.Verifying, true
 			}

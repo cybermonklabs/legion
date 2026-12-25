@@ -9,15 +9,7 @@ import (
 
 type NoticeKind string
 
-const (
-	CoreObligationOwnerNotice      NoticeKind = "core-obligation-owner"
-	CoreObligationControllerNotice NoticeKind = "core-obligation-controller"
-	CoreObligationAlertNotice      NoticeKind = "core-obligation-alert"
-)
-
-func ObligationAlert(text string, ref ObligationRef) (MessagePost, ControllerNotice) {
-	return MessagePost{Body: text}, ControllerNotice{Kind: CoreObligationAlertNotice, Reason: text, Obligation: &ref}
-}
+const CoreObligationControllerNotice NoticeKind = "core-obligation-controller"
 
 type ObligationRef struct {
 	Kind    string `json:"kind"`
@@ -40,7 +32,7 @@ func (n ControllerNotice) validateObligation() error {
 	if err := n.Obligation.validate(); err != nil {
 		return err
 	}
-	if (n.Kind == CoreObligationControllerNotice || n.Kind == CoreObligationAlertNotice) && n.Obligation == nil {
+	if n.Kind == CoreObligationControllerNotice && n.Obligation == nil {
 		return fmt.Errorf("a core obligation %s notice requires its obligation", n.Kind)
 	}
 	return nil
@@ -113,13 +105,7 @@ const CloseWaitStandingNotice NoticeKind = "close-wait-standing"
 
 const CloseWaitNoResultNotice NoticeKind = "close-wait-no-result"
 
-const BaseMergedNotice NoticeKind = "base-merged"
-
-const TaskJoinFailedNotice NoticeKind = "task-join-failed"
-
 const HookPromptUndeliveredNotice NoticeKind = "hook-prompt-undelivered"
-
-const BranchRefusedNotice NoticeKind = "branch-refused"
 
 const VolumeNearFullNotice NoticeKind = "volume-near-full"
 

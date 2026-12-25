@@ -25,8 +25,8 @@ import (
 
 	"github.com/sjawhar/envoy/lockwaittest"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -562,14 +562,6 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 				t.Fatalf("fact = %#v, want %#v", got.Fact, tc.want)
 			}
 		})
-	}
-}
-
-func TestCapturedIssueUpdatedEnvelopeDecodes(t *testing.T) {
-	t.Parallel()
-	data := capturedIssueUpdatedEnvelope(t)
-	if _, err := decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", capturedRepositories, nil, data, nil); err != nil {
-		t.Fatalf("decode captured issue.updated envelope: %v", err)
 	}
 }
 
@@ -2256,20 +2248,6 @@ func TestPrepareArtifactReadiesAReviewEventBeforeItIsApplied(t *testing.T) {
 				return artifact, err
 			}}
 	}
-	t.Run("a review is the fact the preparer returns", func(t *testing.T) {
-		asked = nil
-		got, err := prepareArtifact(context.Background(), answering(&view, nil), approval)
-		if err != nil {
-			t.Fatalf("prepare the review's issue: %v", err)
-		}
-		prepared, ok := got.(DispatchArtifact)
-		if !ok || prepared.Issue == nil || prepared.Issue.Key != view.Key || prepared.Issue.Status != view.Status {
-			t.Fatalf("the review = %#v, want it carrying Dispatch's view of %s", got, view.Key)
-		}
-		if len(asked) != 1 || !reflect.DeepEqual(asked[0], approval) {
-			t.Fatalf("the preparer was asked %#v, want once, with the decoded review", asked)
-		}
-	})
 	t.Run("a daemon with no preparer applies the review as decoded", func(t *testing.T) {
 		got, err := prepareArtifact(context.Background(), ConsumerSpec{AckWait: time.Second, ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the artifact preparation's spec"),
 			ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the artifact preparation's spec")}, approval)

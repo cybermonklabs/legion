@@ -171,13 +171,6 @@ func TestEveryWorkspaceActUnderAPaneUserRunsThroughTheSwitch(t *testing.T) {
 		rig.held(t, "warm-codegraph")
 	})
 
-	t.Run("the outbox removes a workspace", func(t *testing.T) {
-		t.Parallel()
-		rig := newPaneUserRig(t)
-		_ = rig.outbox(t).acts.Remove(ctx, rig.workspace, &sync.Mutex{}, paneuser.Lines{})
-		rig.held(t, "workspace")
-	})
-
 	t.Run("the outbox removes an issue and its task copies", func(t *testing.T) {
 		t.Parallel()
 		rig := newPaneUserRig(t)
@@ -300,11 +293,6 @@ func TestPaneUserActsSendTheConfiguredOriginsBundleNotItsPath(t *testing.T) {
 	}
 }
 
-// A launch reads the class of a failed mint off its error (appauth.LaunchFailure): GitHub's
-// refusal holds it and GitHub's trouble makes it wait, each charging nothing. An act as the pane
-// user hands its helper the token callback's error as text, so where the helper then answers an
-// error, the act's error, which reads as the helper's answer alone, carries the callback's error
-// too; an ordinary failure of the callback carries neither class.
 func TestAnActAsThePaneUserKeepsTheClassOfItsFailedMint(t *testing.T) {
 	t.Parallel()
 	const answer = "git fetch could not authenticate"

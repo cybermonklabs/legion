@@ -20,6 +20,7 @@ import (
 	"authelia.com/provider/oauth2/token/jose"
 	"authelia.com/provider/oauth2/token/jwt"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
@@ -31,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -69,6 +69,14 @@ type ExchangeConfig struct {
 	// setting names it and compared by its own kind's provider's principal. Nil lists none, so
 	// every registration is refused.
 	PaneRegistrars []identity.Account
+	// SessionMoveLegacyAccount is BROKER_SESSION_MOVE_LEGACY_ACCOUNT: the bare Kubernetes
+	// service-account subject whose live session-name binding an attested person's pod may take,
+	// and whose keyed Envoy registration that pod's write token may name. "" moves nothing.
+	SessionMoveLegacyAccount string
+	// KeysReadLimit and DispatchReadLimit replace exchangeReadLimit when positive, for a test of
+	// the keys deadline or of a Dispatch read that must not wait 3 s; no deployment sets them.
+	KeysReadLimit     time.Duration
+	DispatchReadLimit time.Duration
 }
 
 func (c *ExchangeConfig) lifetimeClock() clock.Clock {
@@ -76,6 +84,13 @@ func (c *ExchangeConfig) lifetimeClock() clock.Clock {
 		return clock.Real()
 	}
 	return c.Clock
+}
+
+func readLimit(limit time.Duration) time.Duration {
+	if limit > 0 {
+		return limit
+	}
+	return exchangeReadLimit
 }
 
 func (c ExchangeConfig) validate() error {
@@ -250,13 +265,13 @@ func keySetUnreadable(ctx context.Context, err error) *Refusal {
 	}
 }
 
-func exchangeKeysContext(ctx context.Context, arm oidc.WaitArm) context.Context {
+func exchangeKeysContext(ctx context.Context, arm oidc.WaitArm, limit time.Duration) context.Context {
 	var deadline context.Context
 	var cancel context.CancelFunc
 	if arm == nil {
-		deadline, cancel = projectaccess.ReadContext(ctx, exchangeReadLimit, exchangeReadReserve)
+		deadline, cancel = projectaccess.ReadContext(ctx, limit, exchangeReadReserve)
 	} else {
-		deadline, cancel = arm(ctx, exchangeReadLimit)
+		deadline, cancel = arm(ctx, limit)
 	}
 	context.AfterFunc(ctx, cancel)
 	return oidc.WithKeysDeadline(ctx, deadline)
@@ -268,7 +283,7 @@ type exchangeTypes struct {
 }
 
 func (c exchangeTypes) GetRFC8693TokenTypes(ctx context.Context) map[string]oauth2.RFC8693TokenType {
-	return c.exchange.tokenTypes(exchangeKeysContext(ctx, c.exchange.KeysWaitArm))
+	return c.exchange.tokenTypes(exchangeKeysContext(ctx, c.exchange.KeysWaitArm, readLimit(c.exchange.KeysReadLimit)))
 }
 
 func (c ExchangeConfig) customJWTTypeFactory(config oauth2.Configurator, storage, strategy any) any {
@@ -460,7 +475,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
-	taken, fixed, err := p.claimSession(txCtx, session, decided.Session, keyHolder, proved)
+	taken, fixed, err := p.claimSession(txCtx, session, decided, keyHolder, proved)
 	if err != nil {
 		p.writeError(ctx, w, request, err)
 		return
@@ -470,7 +485,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		return
 	}
 	committed = true
-	logSessionClaim(decided.Session, session.Principal, session.Registrar, taken, fixed)
+	logSessionClaim(decided.Session, session.Principal, session.Registrar, decided.SandboxUID, taken, fixed)
 	if placeholderTrade {
 		writeOAuthJSON(w, http.StatusOK, placeholderAnswer)
 		return
@@ -516,7 +531,7 @@ func (p *Provider) approveFlag(form url.Values) (bool, error) {
 	return true, nil
 }
 
-func logSessionClaim(name, principal, registrar string, take oauthstore.SessionTake, fixed bool) {
+func logSessionClaim(name, principal, registrar, sandbox string, take oauthstore.SessionTake, fixed bool) {
 	switch {
 	case take.Enrollment != "":
 		slog.Info("broker: the token exchange wrote under a session name with the key of its holder's own enrollment of it",
@@ -524,6 +539,9 @@ func logSessionClaim(name, principal, registrar string, take oauthstore.SessionT
 	case take.HandedOver:
 		slog.Info("broker: the token exchange handed a session name over as BROKER_SESSION_HANDOVERS declares",
 			"session", name, "from", take.From, "to", principal, "registrar", registrar)
+	case take.Moved:
+		slog.Info("broker: an attested person's pod took a legacy session name",
+			"session", name, "from", take.From, "to", principal, "sandbox_uid", sandbox)
 	case take.From != "" && fixed:
 		slog.Warn("broker: the token exchange took a session name the configuration fixes from its holder",
 			"session", name, "from", take.From, "to", principal)
@@ -689,6 +707,10 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	if claims.PersonPod {
 		written.SandboxUID = claims.SandboxUID
 	}
+	written.PriorRegistration = nil
+	if claims.PersonPod && claims.SandboxUID != "" && !read && claims.Session == name {
+		written.PriorRegistration = movePriorRegistration(claims.PriorRegistrationAnnotation, p.exchange.SessionMoveLegacyAccount)
+	}
 	written.Introspectors = p.exchange.introspectorsOf(claims.Principal)
 	written.AccountIssuer, written.AccountSubject, written.CredentialCreatedAt = "", "", 0
 	if err := writeProjectScope(request, &written, claims, read); err != nil {
@@ -781,6 +803,15 @@ func writeProjectScope(request oauth2.Requester, written *oauthwire.Claims, clai
 		request.GrantScope(oauthwire.ScopeResults)
 	case exchange.ProjectScopePublic:
 		word = oauthwire.ProjectScopePublic
+	case exchange.ProjectScopeDeploys:
+		if read {
+			return oauth2.ErrInvalidScope.WithHintf("A deploy entry's run is granted the scope %s alone, and its trade may not ask for the scope %s.", oauthwire.ScopeDeploys, oauthwire.ScopeRead)
+		}
+		if len(claims.Projects) > 0 {
+			return oauth2.ErrServerError.WithDebugf("the exchange decided project scope %s with the projects %s for %s, and a deploy token names no project", claims.Scope, oauthwire.JoinProjects(claims.Projects), claims.Principal)
+		}
+		word = oauthwire.ProjectScopeDeploys
+		request.GrantScope(oauthwire.ScopeDeploys)
 	default:
 		return oauth2.ErrServerError.WithDebugf("the exchange decided project scope %d (%s) for %s, which this broker writes no word for", int(claims.Scope), claims.Scope, claims.Principal)
 	}
@@ -863,7 +894,7 @@ func (p *Provider) approverKind(ctx context.Context, approver string) (exchange.
 	if p.exchange.Projects == nil {
 		return exchange.ApproverUnrestricted, nil
 	}
-	read, cancel := projectaccess.ReadContext(ctx, exchangeReadLimit, exchangeReadReserve)
+	read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
 	kind, err := p.exchange.Projects.MemberKind(read, approver)
 	cancel()
 	switch {
@@ -912,7 +943,7 @@ func (p *Provider) projectAccess(ctx context.Context, subjectTokenType, principa
 		if access == nil {
 			return nil
 		}
-		read, cancel := projectaccess.ReadContext(ctx, exchangeReadLimit, exchangeReadReserve)
+		read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
 		err := projectaccess.ListAllowed(read, access, person, projects)
 		cancel()
 		var unseen *projectaccess.NotVisibleError
@@ -941,7 +972,7 @@ func (p *Provider) projectAccess(ctx context.Context, subjectTokenType, principa
 	if access == nil {
 		return oauth2.ErrInvalidRequest.WithHintf("The token names projects, and this broker checks no project against Dispatch: its operator sets BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE to take a list of projects.")
 	}
-	read, cancel := projectaccess.ReadContext(ctx, exchangeReadLimit, exchangeReadReserve)
+	read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
 	err := projectaccess.Visible(read, access, person, projects)
 	cancel()
 	var unseen *projectaccess.NotVisibleError
@@ -1008,7 +1039,8 @@ func machineUndecided(err error) error {
 	return oauth2.ErrTemporarilyUnavailable.WithHint("Whether the machine this sign-in acts through may write under the session name could not be decided; try again.").WithWrap(err).WithDebugError(err)
 }
 
-func (p *Provider) claimSession(ctx context.Context, session *oauthstore.ExchangeSession, name, keyHolder, proved string) (take oauthstore.SessionTake, fixed bool, err error) {
+func (p *Provider) claimSession(ctx context.Context, session *oauthstore.ExchangeSession, decided oauthwire.Claims, keyHolder, proved string) (take oauthstore.SessionTake, fixed bool, err error) {
+	name := decided.Session
 	expires := session.GetExpiresAt(oauth2.AccessToken)
 	if name == "" || session.Principal == "" || expires.IsZero() {
 		return take, false, oauth2.ErrServerError.WithDebugf("the exchange issued a token without deciding its session name (%t), principal (%t) and expiry (%t)",
@@ -1020,6 +1052,10 @@ func (p *Provider) claimSession(ctx context.Context, session *oauthstore.Exchang
 	}
 	if keyHolder != "" {
 		claim.Key, claim.KeyHolder = proved, keyHolder
+	}
+	if legacy := p.exchange.SessionMoveLegacyAccount; legacy != "" && decided.PersonPod && decided.SandboxUID != "" &&
+		decided.Person != "" && session.Principal == exchange.PersonPrincipal(decided.Person) {
+		claim.MoveFrom = p.exchange.Registry.PodPrincipal(legacy)
 	}
 	take, err = p.store.BindExchangeSession(ctx, claim)
 	var held *oauthstore.SessionHeldError

@@ -10,9 +10,11 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
@@ -49,6 +51,7 @@ var causeRows = map[registrationCause]causeRow{
 	causeDeleteRepairReadFailed:    {"DeleteRepairReadFailed", plantDeleteRepairReadFailed},
 	causeFormerHolderUnnarrowed:    {"FormerHolderUnnarrowed", plantFormerHolderUnnarrowed},
 	causeLeftOutTopic:              {"LeftOutTopic", plantLeftOutTopic},
+	causeInterestRowHeld:           {"InterestRowHeld", plantInterestRowHeld},
 }
 
 const (
@@ -196,6 +199,21 @@ func plantAdmissionMoved(t *testing.T) {
 	}
 	requireCausePrincipalCleared(t, c.a.known, s)
 	c.fullThenUnchanged(t, s, "another principal's admission on a second listener")
+
+	subject := "$KV." + bus.KnownSessionBucket + "." + s.id
+	if err := c.js(t).PurgeStream("KV_"+bus.KnownSessionBucket, &natsgo.StreamPurgeRequest{Subject: subject}); err != nil {
+		t.Fatalf("remove the stream messages of %s's known-session record: %v", s.id, err)
+	}
+	if _, ok := c.a.known.Get(s.id); !ok {
+		t.Fatalf("rig A's copy of the known-session bucket holds no record for %s; the row needs a copy that still holds the record the bucket lost", s.id)
+	}
+	if _, found, err := c.a.known.Read(ctx, s.id); err != nil || found {
+		t.Fatalf("the plant did not take: the bucket's leader answers the known-session record of %s found %t, %v after its removal", s.id, found, err)
+	}
+	c.fullThenUnchanged(t, s, "a removal of the session's known-session record")
+	if record, found, err := c.a.known.Read(ctx, s.id); err != nil || !found || !record.PrincipalRecorded {
+		t.Fatalf("after the full registration that followed the record's removal, the known-session record of %s is %+v (found %t, %v); want it written again, naming its principal", s.id, record, found, err)
+	}
 }
 
 func plantNothingKept(t *testing.T) {
@@ -253,6 +271,49 @@ func plantInterestRowMoved(t *testing.T) {
 	c.awaitCachedRow(t, s, "the unsubscribe", without)
 	c.wire.syncConsumer(t, b.deps.consumers.consumers)
 	c.fullThenUnchanged(t, s, "an unsubscribe on a second listener")
+}
+
+func plantInterestRowHeld(t *testing.T) {
+	c := newCauseCase(t, causeRigConfig{})
+	s := newCauseSession(t, "held", "notifications.team.causes")
+	c.keep(t, s)
+	loseRow := func() {
+		t.Helper()
+		subject := "$KV." + bus.InterestBucket + "." + s.id
+		if err := c.js(t).PurgeStream("KV_"+bus.InterestBucket, &natsgo.StreamPurgeRequest{Subject: subject}); err != nil {
+			t.Fatalf("remove the stream messages of %s's interest row: %v", s.id, err)
+		}
+		if _, ok := c.a.harness.registry.Cached(s.id); !ok {
+			t.Fatalf("rig A's copy of the bucket holds no row for %s; the row needs a copy that still holds the row the bucket lost", s.id)
+		}
+	}
+	hold := func(rig *causeRig, where string) {
+		t.Helper()
+		before := rig.logCount(interestRowHeldLine, s.id)
+		if err := rig.deps.consumers.refollow(testwait.Context(t), rig.deps, s.id); err != nil {
+			t.Fatalf("refollow %s's missing row on %s: %v", s.id, where, err)
+		}
+		requireCauseLogged(t, rig, s, interestRowHeldLine, before)
+		rig.deps.consumers.rewrites.await(testwait.Context(t))
+	}
+	requireRowStored := func(where string) {
+		t.Helper()
+		row, _, err := c.a.harness.registry.RefreshAtLeader(testwait.Context(t), s.id)
+		if err != nil || !slices.Contains(row.Topics, "notifications.team.causes") {
+			t.Fatalf("after the full registration that followed a hold on %s, the bucket's leader holds %s's row as %+v, %v; want it stored with its topic", where, s.id, row, err)
+		}
+	}
+
+	loseRow()
+	hold(c.a, "this listener")
+	c.fullThenUnchanged(t, s, "a rebuild held over a missing interest row on this listener")
+	requireRowStored("this listener")
+
+	b := c.second(t, causeRigConfig{})
+	loseRow()
+	hold(b, "a second listener")
+	c.fullThenUnchanged(t, s, "a rebuild held over a missing interest row on a second listener")
+	requireRowStored("a second listener")
 }
 
 func plantKnownRecordNotStored(t *testing.T) {

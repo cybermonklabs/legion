@@ -8,6 +8,10 @@ export CLICKHOUSE_ACCESS="$dir/access/"
 export CLICKHOUSE_KEEPER_LOG="$dir/keeper/log"
 export CLICKHOUSE_KEEPER_SNAPSHOTS="$dir/keeper/snapshots"
 mkdir -p "$dir/config.d" "$dir/users.d"
+if [[ -n ${CLICKHOUSE_STATE:-} ]]; then
+  cp -RL "$runfiles/$CLICKHOUSE_STATE/." "$dir/"
+  chmod -R u+w "$dir"
+fi
 cp "$runfiles/$CLICKHOUSE_CONFIG" "$dir/config.xml"
 cp "$runfiles/$CLICKHOUSE_BASE_USERS" "$dir/users.xml"
 cp "$runfiles/$CLICKHOUSE_FIXTURE_CONFIG" "$dir/config.d/legion.xml"
@@ -49,6 +53,30 @@ else
     </zookeeper>
 </clickhouse>
 XML
+fi
+if [[ -n ${CLICKHOUSE_STATE:-} || ${CLICKHOUSE_COMPACT_PROBES:-} == 1 ]]; then
+  command -v awk >/dev/null
+  exec 2> >(awk '
+    skipping && (/^[[:space:]]*$/ || /^[0-9]+\.[[:space:]]/ || /^Job.s origin stack trace:/ || /^ \(version /) { next }
+    { skipping = 0 }
+    /<Error> executeQuery: Code: (159|529)\./ &&
+      (/\(in query: SYSTEM SYNC DATABASE REPLICA events\)/ ||
+       /\(in query: CREATE TABLE IF NOT EXISTS events\.legion_schema_versions \(version UInt64\) ENGINE = ReplicatedReplacingMergeTree ORDER BY version\)/) &&
+      match($0, /\{[^}]+\}/) {
+        probe[substr($0, RSTART, RLENGTH)] = 1
+        match($0, /Code: (159|529)\./)
+        print substr($0, 1, index($0, " <Error>")) "<Information> Readiness probe: " substr($0, RSTART, RLENGTH)
+        fflush()
+        skipping = index($0, "Stack trace (") > 0
+        next
+      }
+    /<Error> DynamicQueryHandler: Code: (159|529)\./ && match($0, /\{[^}]+\}/) && (substr($0, RSTART, RLENGTH) in probe) {
+      delete probe[substr($0, RSTART, RLENGTH)]
+      skipping = index($0, "Stack trace (") > 0
+      next
+    }
+    { print; fflush() }
+  ' >&2)
 fi
 cd "$dir"
 exec "$runfiles/$CLICKHOUSE" server --config-file=config.xml

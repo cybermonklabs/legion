@@ -51,29 +51,28 @@ type tasksRig struct {
 	git         fixturegit.Runner
 	pod         *tasksPod
 	conflicting bool
-	omits       *joinOmission
 
 	githubMu                  sync.Mutex
 	merged                    map[int]string
 	unserved                  []string
 	attestationCompareControl string
 
-	queue            []takenPrompt
-	prompts          []string
-	told             map[string]toldCopy
-	firstRunning     map[string]map[string]record.TaskState
-	together         map[string]record.TaskState
-	conflictsAtStart map[string][]string
-	lasts            map[string]string
-	repair           string
-	joinRepaired     string
-	tested           map[string]string
-	retroBy          claim.Token
-	walked           []walkedStep
-	changesAsked     map[string]int
-	afterStep        func(c *stepClaimant, step taskStep)
-	ended            map[claim.Token]bool
-	done             bool
+	queue           []takenPrompt
+	prompts         []string
+	told            map[string]toldCopy
+	firstRunning    map[string]map[string]record.TaskState
+	together        map[string]record.TaskState
+	preparedHeads   map[string]string
+	lasts           map[string]string
+	conflictedInput string
+	joinRepaired    string
+	tested          map[string]string
+	retroBy         claim.Token
+	walked          []walkedStep
+	changesAsked    map[string]int
+	afterStep       func(c *stepClaimant, step taskStep)
+	ended           map[claim.Token]bool
+	done            bool
 }
 
 type toldCopy struct {
@@ -88,9 +87,11 @@ type walkedStep struct {
 }
 
 type taskRow struct {
-	state record.TaskState
-	wait  record.StepWait
-	open  bool
+	state        record.TaskState
+	position     int
+	wait         record.StepWait
+	open         bool
+	implementing bool
 }
 
 type takenPrompt struct {
@@ -102,12 +103,16 @@ type tasksPlan struct {
 	order []string
 	needs map[string][]string
 	steps map[string]string
+	text  map[string]string
 }
+
+const prepareTaskText = "Prepare the branch from its inputs and open its pull request without changing the tree. Test the resulting tree."
 
 var examplePlan = tasksPlan{order: []string{"a", "b", "c", "d", "e"},
 	needs: map[string][]string{"a": nil, "b": nil, "c": {"b"}, "d": {"a", "c"}, "e": {"d"}},
 	steps: map[string]string{"a": "implementer reviewer", "b": "implementer reviewer", "c": "implementer:cd reviewer:r",
-		"d": "implementer:cd reviewer:r", "e": "tester"}}
+		"d": "implementer:cd reviewer:r", "e": "implementer tester"},
+	text: map[string]string{"e": prepareTaskText}}
 
 func newTasksRig(t *testing.T, conflicting bool) *tasksRig {
 	t.Helper()
@@ -134,7 +139,7 @@ func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig 
 	r := &tasksRig{repo: githubtest.GitRepository(t, "acme", "widgets", "main"), root: root,
 		git: fixturegit.Isolated(t, filepath.Join(root, "home")), conflicting: conflicting,
 		merged: map[int]string{}, told: map[string]toldCopy{}, firstRunning: map[string]map[string]record.TaskState{},
-		conflictsAtStart: map[string][]string{}, lasts: map[string]string{}, tested: map[string]string{},
+		preparedHeads: map[string]string{}, lasts: map[string]string{}, tested: map[string]string{},
 		changesAsked: map[string]int{}, ended: map[claim.Token]bool{}}
 	r.repo.Commit(t, "main", map[string]string{"x.txt": tasksMainLine}, "x.txt holds one line")
 	r.githubURL = githubtest.Server(t, githubtest.Spec{Handle: r.serveGitHub})
@@ -181,7 +186,11 @@ func (r *tasksRig) planText(p tasksPlan) string {
 			}
 			needs = ` needs="` + strings.Join(named, " ") + `"`
 		}
-		fmt.Fprintf(&text, ":::plan_task{#%s%s steps=%q}\nWrite %s.txt, the work of task %s.\n:::\n\n", task, needs, p.steps[task], task, task)
+		body := p.text[task]
+		if body == "" {
+			body = fmt.Sprintf("Write %s.txt, the work of task %s.", task, task)
+		}
+		fmt.Fprintf(&text, ":::plan_task{#%s%s steps=%q}\n%s\n:::\n\n", task, needs, p.steps[task], body)
 	}
 	return text.String()
 }
@@ -233,7 +242,6 @@ type tasksPod struct {
 	copies         map[string]podCopy
 	runs           []string
 	dropsBranch    bool
-	olderImage     bool
 	refusedResumes []string
 }
 
@@ -309,14 +317,9 @@ func (p *tasksPod) provision(spec runtime.SpawnSpec) error {
 	return err
 }
 
-func (p *tasksPod) runWorkingCopy(token claim.Token, branch string) error {
+func (p *tasksPod) runWorkingCopy(token claim.Token, branch string, checkoutOnly bool) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.olderImage {
-		err := errors.New(`unknown command "working-copy" for "legion"`)
-		p.runs = append(p.runs, fmt.Sprintf("%s %q -> error: %v", token, branch, err))
-		return err
-	}
 	if p.dropsBranch {
 		branch = ""
 	}
@@ -426,10 +429,6 @@ func (r *tasksRig) serveGitHub(w http.ResponseWriter, req *http.Request) {
 		r.pullAnswers(w, req)
 	case req.Method == http.MethodPost && ofRepo && rest == "/pulls":
 		r.openPull(w, req)
-	case req.Method == http.MethodPost && ofRepo && rest == "/merges" && r.mergeDropped(req):
-		w.WriteHeader(http.StatusNoContent)
-	case req.Method == http.MethodGet && ofRepo && r.compareFaked(rest):
-		_, _ = io.WriteString(w, `{"status":"ahead","ahead_by":1,"behind_by":0}`)
 	case r.repo.Handler(w, req):
 	default:
 		r.githubMu.Lock()
@@ -485,6 +484,9 @@ func (r *tasksRig) pullAnswers(w http.ResponseWriter, req *http.Request) {
 }
 
 func (r *tasksRig) openPull(w http.ResponseWriter, req *http.Request) {
+	if !strings.HasPrefix(req.Header.Get("Authorization"), "Bearer agent-of-") {
+		r.t.Errorf("the daemon attempted POST %s; only an agent may open a task's pull request", req.URL.Path)
+	}
 	recorded := httptest.NewRecorder()
 	r.repo.Handler(recorded, req)
 	if recorded.Code == http.StatusCreated {
@@ -529,38 +531,7 @@ func (r *tasksRig) announceOpened(opened []byte) error {
 	return err
 }
 
-type joinOmission struct {
-	into string
-	need func(ref string) bool
-}
-
-func (r *tasksRig) mergeDropped(req *http.Request) bool {
-	if r.omits == nil {
-		return false
-	}
-	body, err := io.ReadAll(req.Body)
-	if err != nil {
-		r.t.Errorf("read the merge %s: %v", req.URL, err)
-		return false
-	}
-	req.Body = io.NopCloser(bytes.NewReader(body))
-	var merge struct {
-		Base string `json:"base"`
-		Head string `json:"head"`
-	}
-	if err := json.Unmarshal(body, &merge); err != nil {
-		return false
-	}
-	return merge.Base == r.omits.into && r.omits.need(merge.Head)
-}
-
-func (r *tasksRig) compareFaked(rest string) bool {
-	compared, ok := strings.CutPrefix(rest, "/compare/")
-	base, _, ranged := strings.Cut(compared, "...")
-	return r.omits != nil && ok && ranged && r.omits.need(base)
-}
-
-func (r *tasksRig) hub(task, method, path string, body any, want int, into any) {
+func (r *tasksRig) hub(agent, method, path string, body any, want int, into any) {
 	r.t.Helper()
 	encoded, err := json.Marshal(body)
 	if err != nil {
@@ -570,11 +541,11 @@ func (r *tasksRig) hub(task, method, path string, body any, want int, into any) 
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	request.Header.Set("Authorization", "Bearer agent-of-"+task)
+	request.Header.Set("Authorization", "Bearer agent-of-"+agent)
 	request.Header.Set("Content-Type", "application/json")
 	status, answer := r.send(request)
 	if status != want {
-		r.t.Fatalf("%s %s as the agent of %s = %d %s, want %d", method, path, task, status, answer, want)
+		r.t.Fatalf("%s %s as fixture agent %s = %d %s, want %d", method, path, agent, status, answer, want)
 	}
 	if into != nil {
 		if err := json.Unmarshal(answer, into); err != nil {
@@ -590,6 +561,47 @@ func (r *tasksRig) openPullOf(branch string) int {
 		}
 	}
 	return 0
+}
+
+func (r *tasksRig) prepareLegacyTask(c *stepClaimant, step taskStep, inputs ...string) {
+	r.t.Helper()
+	if len(inputs) == 0 {
+		r.t.Fatal("legacy preparation requires at least one input")
+	}
+	clone := r.t.TempDir()
+	r.git.Run(clone, "git", "clone", "--quiet", "--no-checkout", r.repo.Dir(), clone)
+	base := inputs[0]
+	if head := r.repo.Head(r.t, step.branch); head != "" {
+		base = head
+	}
+	r.git.Run(clone, "git", "checkout", "--quiet", "-B", step.branch, base)
+	for _, head := range inputs {
+		r.git.Run(clone, "git", "merge", "--quiet", "--no-edit", head)
+	}
+	r.git.Run(clone, "git", "push", "--quiet", "origin", "HEAD:refs/heads/"+step.branch)
+	agent := "external-prep-" + step.task
+	if r.openPullOf(step.branch) == 0 {
+		r.hub(agent, http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{
+			"title": r.key + ": " + step.task, "head": step.branch, "base": "main", "body": "Dispatch: " + r.key,
+		}, http.StatusCreated, nil)
+	}
+	var seen int
+	for _, pull := range r.repo.PullRequests() {
+		if pull.Head != step.branch || pull.State != "open" {
+			continue
+		}
+		seen++
+		if pull.OpenedWith != "agent-of-"+agent {
+			r.t.Fatalf("pull request #%d for %s was opened with %s, want the external agent's credential",
+				pull.Number, step.branch, pull.OpenedWith)
+		}
+	}
+	if seen != 1 {
+		r.t.Fatalf("the external agent left %d open pull requests for %s, want one", seen, step.branch)
+	}
+	if err := r.pod.runWorkingCopy(c.token, step.branch, true); err != nil {
+		r.t.Fatalf("open the prepared working copy of %s: %v", step.branch, err)
+	}
 }
 
 func (r *tasksRig) ancestor(commit, of string) bool {
@@ -624,10 +636,8 @@ var (
 	phaseLinePattern       = regexp.MustCompile(`Issue: \S+\. Phase: (\w+)\.`)
 	taskLinePattern        = regexp.MustCompile(` Task: ([a-z0-9-]+)\.`)
 	stepLinePattern        = regexp.MustCompile(` Step (\d+) of \d+: `)
-	pullBasePattern        = regexp.MustCompile(`Open the pull request of this task against (\S+?): gh pr create --base`)
-	joinRepairRef          = `'exactly\(remote_bookmarks\(exact:"([^"]+)", exact:"origin"\), 1\)'`
-	joinRepairPattern      = regexp.MustCompile(` new ` + joinRepairRef + ` ((?:` + joinRepairRef + ` )+)-m "([^"]+)"`)
-	joinRepairHeads        = regexp.MustCompile(joinRepairRef)
+	inputRevisionsLine     = regexp.MustCompile(" Input revisions:(?: (?:work:)?[a-z0-9-]+ at `[0-9a-f]{40}`\\.)+")
+	inputRevisionPattern   = regexp.MustCompile("((?:work:)?[a-z0-9-]+) at `([0-9a-f]{40})`")
 )
 
 func taskStepOf(prompt shimwire.Prompt) (taskStep, bool) {
@@ -806,9 +816,13 @@ func (r *tasksRig) taskStates() map[string]record.TaskState {
 
 func (r *tasksRig) taskRows() map[string]taskRow {
 	r.t.Helper()
-	rows, err := r.st.Pool().Query(context.Background(), `select t.task, t.state, t.step_wait, exists (select 1 from step_starts s
-			where s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.run = $2)
-		from plan_tasks t where t.issue = $1 and t.generation = (select max(generation) from plan_tasks where issue = $1)`,
+	rows, err := r.st.Pool().Query(context.Background(), `select t.task, t.state, t.position, t.step_wait,
+			runs.open, runs.implementing from plan_tasks t
+		cross join lateral (
+			select count(*) > 0 as open, coalesce(bool_or(s.role = 'implementer'), false) as implementing
+			from step_starts s where s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.run = $2
+		) runs
+		where t.issue = $1 and t.generation = (select max(generation) from plan_tasks where issue = $1)`,
 		r.key, string(record.RunOpen))
 	if err != nil {
 		r.t.Fatalf("read the tasks of %s: %v", r.key, err)
@@ -817,26 +831,17 @@ func (r *tasksRig) taskRows() map[string]taskRow {
 	tasks := map[string]taskRow{}
 	for rows.Next() {
 		var task, state, wait string
-		var open bool
-		if err := rows.Scan(&task, &state, &wait, &open); err != nil {
+		var position int
+		var open, implementing bool
+		if err := rows.Scan(&task, &state, &position, &wait, &open, &implementing); err != nil {
 			r.t.Fatal(err)
 		}
-		tasks[task] = taskRow{state: record.TaskState(state), wait: record.StepWait(wait), open: open}
+		tasks[task] = taskRow{state: record.TaskState(state), position: position, wait: record.StepWait(wait), open: open, implementing: implementing}
 	}
 	if err := rows.Err(); err != nil {
 		r.t.Fatal(err)
 	}
 	return tasks
-}
-
-func (r *tasksRig) joinConflicts(task string) []string {
-	r.t.Helper()
-	var conflicts []string
-	if err := r.st.Pool().QueryRow(context.Background(), `select join_conflicts from plan_tasks where issue = $1 and task = $2
-		and generation = (select max(generation) from plan_tasks where issue = $1)`, r.key, task).Scan(&conflicts); err != nil {
-		r.t.Fatalf("read the join conflicts of task %s of %s: %v", task, r.key, err)
-	}
-	return conflicts
 }
 
 func (r *tasksRig) observe() {
@@ -862,19 +867,25 @@ func (r *tasksRig) take(c *stepClaimant, prompt shimwire.Prompt, step taskStep) 
 	if step.place == 1 && step.phase != string(phase.Retro) && step.phase != string(phase.Merging) {
 		if _, ok := r.told[step.task]; !ok {
 			r.told[step.task] = step.copy()
-			r.conflictsAtStart[step.task] = r.joinConflicts(step.task)
 		}
 	}
 }
 
-func workingCopyBranch(task string) (string, bool) {
+func workingCopyStart(task string) (branch, from string, ok bool) {
 	_, rest, found := strings.Cut(task, "`legion working-copy --branch ")
 	if !found {
-		return "", false
+		return "", "", false
 	}
 	line, _, _ := strings.Cut(rest, "`")
-	branch, more, _ := strings.Cut(line, " ")
-	return branch, more == ""
+	args := strings.Fields(line)
+	switch {
+	case len(args) == 1:
+		return args[0], "", true
+	case len(args) == 3 && args[1] == "--from":
+		return args[0], args[2], true
+	default:
+		return "", "", false
+	}
 }
 
 func (r *tasksRig) startChange(c *stepClaimant, step taskStep) {
@@ -882,8 +893,28 @@ func (r *tasksRig) startChange(c *stepClaimant, step taskStep) {
 	if adopted := r.rt.CallsOf("AdoptWorkingCopy"); len(adopted) != 0 {
 		r.t.Fatalf("the daemon asked the runtime to adopt a working copy %d times (%+v): want each send to change no copy, and each role to make its own with `legion working-copy`", len(adopted), adopted)
 	}
-	branch, offered := workingCopyBranch(step.text)
-	if !offered || branch == claim.IssueBranch(r.key) {
+	branch, from, offered := workingCopyStart(step.text)
+	checkoutOnly := false
+	if !offered {
+		_, rest, ok := strings.Cut(step.text, "\nOpen this task's working copy: `")
+		if !ok {
+			return
+		}
+		checkout, _, _ := strings.Cut(rest, "`")
+		branch, checkoutOnly = step.branch, true
+		if !strings.Contains(checkout, " --branch "+branch+" ") ||
+			!strings.Contains(checkout, "jj workspace add") || strings.Contains(checkout, "gh api") {
+			r.t.Fatalf("%s's checkout does not open just %s: %q", c.token, branch, checkout)
+		}
+	}
+	if from != "" && r.repo.Head(r.t, branch) == "" {
+		if from == "<revision>" {
+			from = r.repo.Head(r.t, "main")
+		}
+		r.hub(string(c.token), http.MethodPost, "/repos/"+liveRepo+"/git/refs",
+			map[string]string{"ref": "refs/heads/" + branch, "sha": from}, http.StatusCreated, nil)
+	}
+	if branch == claim.IssueBranch(r.key) {
 		return
 	}
 	if _, made := r.copyOf(branch); !made {
@@ -891,8 +922,8 @@ func (r *tasksRig) startChange(c *stepClaimant, step taskStep) {
 			r.t.Fatalf("the working copy of %s stood on the pod's disk before %s ran `legion working-copy --branch %s`: want the send to make none", branch, c.token, branch)
 		}
 	}
-	if err := r.pod.runWorkingCopy(c.token, branch); err != nil {
-		r.t.Fatalf("%s's `legion working-copy --branch %s`: %v", c.token, branch, err)
+	if err := r.pod.runWorkingCopy(c.token, branch, checkoutOnly); err != nil {
+		r.t.Fatalf("%s opening the working copy of %s: %v", c.token, branch, err)
 	}
 }
 
@@ -1028,34 +1059,49 @@ func (r *tasksRig) implement(c *stepClaimant, step taskStep) {
 	if _, err := r.git.Try(at, "git", "merge-base", "--is-ancestor", "HEAD", "origin/"+step.branch); err == nil {
 		r.inPod(step.dir, "merge", "--quiet", "--ff-only", "origin/"+step.branch)
 	}
-	if step.task == "d" && step.place == 1 {
-		r.repairJoin(step)
+	r.mergeTaskInputs(step)
+	if _, seen := r.preparedHeads[step.task]; !seen {
+		r.preparedHeads[step.task] = r.inPod(step.dir, "rev-parse", "HEAD")
 	}
-	for path, content := range r.workOf(step.task) {
-		if err := os.WriteFile(filepath.Join(at, path), []byte(content), 0o644); err != nil {
-			t.Fatal(err)
+	preparation := strings.Contains(step.text, prepareTaskText)
+	if !preparation {
+		for path, content := range r.workOf(step.task) {
+			if err := os.WriteFile(filepath.Join(at, path), []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
+		r.inPod(step.dir, "add", "--all")
+		r.inPod(step.dir, "commit", "--quiet", "-m", r.key+": the work of task "+step.task)
 	}
-	r.inPod(step.dir, "add", "--all")
-	r.inPod(step.dir, "commit", "--quiet", "-m", r.key+": the work of task "+step.task)
 	r.inPod(step.dir, "push", "--quiet", "origin", "HEAD:refs/heads/"+step.branch)
 	last := r.inPod(step.dir, "rev-parse", "HEAD")
 	if head := r.repo.Head(t, step.branch); head != last {
 		t.Fatalf("GitHub holds %s at %s after the implementer of task %s pushed %s from %s", step.branch, head, step.task, last, step.dir)
 	}
 	r.lasts[step.task] = last
-	if step.task == "d" && r.conflicting {
-		r.joinRepaired = r.repo.Head(t, step.branch+claim.JoinBranchSuffix)
-	}
 	if r.openPullOf(step.branch) == 0 {
-		base := "main"
-		if named := pullBasePattern.FindStringSubmatch(step.text); named != nil {
-			base = named[1]
-		}
-		r.hub(step.task, http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{"title": r.key + ": " + step.task,
-			"head": step.branch, "base": base, "body": "Dispatch: " + r.key}, http.StatusCreated, nil)
+		r.hub(string(c.token), http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{"title": r.key + ": " + step.task,
+			"head": step.branch, "base": "main", "body": "Dispatch: " + r.key}, http.StatusCreated, nil)
 	}
-	req := api.HandoffCompleteRequest{Summary: "implemented task " + step.task, Commit: last}
+	summary := "implemented task " + step.task
+	if preparation {
+		pull := r.openPullOf(step.branch)
+		if pull == 0 {
+			t.Fatalf("task %s's preparation has no open pull request on %s", step.task, step.branch)
+		}
+		r.waitProcessed(fmt.Sprintf("%s-pr-%d-opened", r.cfg.Project, pull))
+		var nextStarted bool
+		if err := r.st.Pool().QueryRow(t.Context(), `select exists (select 1 from step_starts
+			where issue = $1 and task = $2 and kind = 'step' and place > $3)`, r.key, step.task, step.place).Scan(&nextStarted); err != nil {
+			t.Fatalf("read whether task %s started its next step during preparation: %v", step.task, err)
+		}
+		if nextStarted || c.role != claim.RoleImplementer {
+			t.Fatalf("task %s's preparation ran as %s and the next step had already started=%t; want the implementer before any later step",
+				step.task, c.role, nextStarted)
+		}
+		summary = "prepared the branch and opened its pull request"
+	}
+	req := api.HandoffCompleteRequest{Summary: summary, Commit: last}
 	req.Report = r.report(c.session, "implement")
 	if status, body := r.complete(c, req); status != http.StatusOK {
 		t.Fatalf("the completion of the implementer of task %s = %d %s, want 200", step.task, status, body)
@@ -1063,34 +1109,36 @@ func (r *tasksRig) implement(c *stepClaimant, step taskStep) {
 	c.endTurn()
 }
 
-func (r *tasksRig) repairJoin(step taskStep) {
+func (r *tasksRig) mergeTaskInputs(step taskStep) {
 	t := r.t
 	t.Helper()
-	told := joinRepairPattern.FindStringSubmatch(step.text)
-	if told == nil {
-		return
+	at := r.local(r.key, step.dir)
+	for _, input := range inputRevisionPattern.FindAllStringSubmatch(inputRevisionsLine.FindString(step.text), -1) {
+		id, head := input[1], input[2]
+		r.pod.mu.Lock()
+		out, err := r.pod.gitLocked(at, "merge", "--quiet", "--no-edit", head)
+		r.pod.mu.Unlock()
+		if err == nil {
+			continue
+		}
+		if !r.conflicting || step.task != "d" || id != "c" {
+			t.Fatalf("still need to merge task %s at %s into %s: %v: %s", id, head, step.branch, err, out)
+		}
+		if merging := r.inPod(step.dir, "rev-parse", "MERGE_HEAD"); merging != head {
+			t.Fatalf("the merge conflict on %s names %s, want %s", step.branch, merging, head)
+		}
+		if r.inPod(step.dir, "ls-files", "--unmerged", "--", "x.txt") == "" {
+			t.Fatalf("merging %s into %s did not leave x.txt in conflict: %v: %s", head, step.branch, err, out)
+		}
+		r.conflictedInput = id
+		lines := "the line task a wrote\nthe line task c wrote\n"
+		if err := os.WriteFile(filepath.Join(at, "x.txt"), []byte(lines), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		r.inPod(step.dir, "add", "x.txt")
+		r.inPod(step.dir, "commit", "--quiet", "-m", r.key+": resolve task inputs")
+		r.joinRepaired = r.inPod(step.dir, "rev-parse", "HEAD")
 	}
-	r.repair = step.text
-	join, heads, message := told[1], joinRepairHeads.FindAllStringSubmatch(told[2], -1), told[4]
-	r.inPod(step.dir, "checkout", "--quiet", "--detach", "origin/"+join)
-	merge := []string{"merge", "--quiet", "--no-ff", "--no-commit"}
-	for _, head := range heads {
-		merge = append(merge, "origin/"+head[1])
-	}
-	r.pod.mu.Lock()
-	_, _ = r.pod.gitLocked(r.local(r.key, step.dir), merge...)
-	r.pod.mu.Unlock()
-	lines := ""
-	for _, task := range []string{"a", "c"} {
-		lines += "the line task " + task + " wrote\n"
-	}
-	if err := os.WriteFile(filepath.Join(r.local(r.key, step.dir), "x.txt"), []byte(lines), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	r.inPod(step.dir, "add", "--all")
-	r.inPod(step.dir, "commit", "--quiet", "-m", message)
-	r.inPod(step.dir, "push", "--quiet", "origin", "HEAD:refs/heads/"+join)
-	r.inPod(step.dir, "checkout", "--quiet", "-B", step.branch, "HEAD")
 }
 
 func (r *tasksRig) review(c *stepClaimant, step taskStep) {
@@ -1221,8 +1269,8 @@ func (r *tasksRig) diagnose() string {
 		}
 	}
 	fmt.Fprintf(&out, "the states when each task first ran: %v\nthe states once a and b were both taken: %v\n", r.firstRunning, r.together)
-	fmt.Fprintf(&out, "the working copies the first steps were told: %v\nthe join conflicts at each start: %v\n", r.told, r.conflictsAtStart)
-	fmt.Fprintf(&out, "the last commit of each task: %v\nthe head of d's join branch after d's work: %q\nthe files e's tester read: %v\n", r.lasts, r.joinRepaired, r.tested)
+	fmt.Fprintf(&out, "the working copies the first steps were told: %v\nthe heads implementers began work at: %v\n", r.told, r.preparedHeads)
+	fmt.Fprintf(&out, "the last commit of each task: %v\nthe repaired merge on d's branch: %q\nthe files e's tester read: %v\n", r.lasts, r.joinRepaired, r.tested)
 	if r.pod != nil {
 		r.pod.mu.Lock()
 		fmt.Fprintf(&out, "the working copies `legion working-copy` made: %v\nits runs: %s\nthe Resumes refused for a session file not on the pod's disk: %v\nthe pods created: %v\nthe launches:\n",

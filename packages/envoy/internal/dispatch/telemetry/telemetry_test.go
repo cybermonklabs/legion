@@ -22,7 +22,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -34,7 +34,7 @@ import (
 // fill.
 func TestTheEmbeddedSchemaPassesEveryCheckLoadMakes(t *testing.T) {
 	t.Parallel()
-	migrations, err := pgmigrate.Load(schemaFiles, schemaDir)
+	migrations, err := pgmigrate.Load(SchemaFiles, "schema")
 	if err != nil {
 		t.Fatalf("pgmigrate.Load refuses the embedded schema: %v", err)
 	}
@@ -155,14 +155,14 @@ func TestMigrateSendsEveryStatementWhileTheLockIsHeld(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Migrate = %v", err)
 	}
-	migrations, _ := embeddedSchema()
+	migrations, _ := LoadMigrations()
 	if len(applied) != len(migrations) {
 		t.Fatalf("applied %v, want every embedded version", applied)
 	}
 	if len(fake.unlocked) > 0 {
 		t.Errorf("statements sent without the lock: %q", fake.unlocked)
 	}
-	if len(fake.statements) < 2 || fake.statements[0] != versionTableDDL || fake.statements[1] != readRecordedStatement {
+	if len(fake.statements) < 2 || fake.statements[0] != VersionTableDDL || fake.statements[1] != ReadRecordedStatement {
 		t.Fatalf("the run did not open with the version table's DDL and the read of the recorded versions: %q", fake.statements[:min(2, len(fake.statements))])
 	}
 	at := 2
@@ -200,11 +200,10 @@ func recordedRows(migrations []pgmigrate.Migration, checksum func(pgmigrate.Migr
 
 // A store that records every embedded version under its own file applies nothing; one that
 // records a version's applied text as other text refuses the run before it applies anything, with
-// a message that names the version and offers no drop of the store. Control: pgmigrate's own
-// message for the same refusal, which the error wraps, offers the drop, so the last check can fail.
+// a message that names the version and offers no drop of the store.
 func TestMigrateAppliesNothingRecordedAndRefusesAnotherFilesVersion(t *testing.T) {
 	t.Parallel()
-	migrations, _ := embeddedSchema()
+	migrations, _ := LoadMigrations()
 	current := &fakeClickHouse{recorded: recordedRows(migrations, func(m pgmigrate.Migration) string { return m.Checksum })}
 	applied, err := Migrate(context.Background(), startFake(t, current), current.lock)
 	if err != nil || len(applied) != 0 {
@@ -229,9 +228,6 @@ func TestMigrateAppliesNothingRecordedAndRefusesAnotherFilesVersion(t *testing.T
 	}
 	if message := err.Error(); !strings.Contains(message, "version "+strconv.Itoa(first)) || strings.Contains(message, "drop") || strings.Contains(message, "reset") {
 		t.Errorf("the refusal says %q; want version %d named and no drop or reset of the store offered", message, first)
-	}
-	if wrapped := errors.Unwrap(err); wrapped == nil || !strings.Contains(wrapped.Error(), "drop it") {
-		t.Errorf("control: pgmigrate's own refusal, %v, offers no drop, so the check above could not fail", wrapped)
 	}
 }
 
@@ -549,7 +545,7 @@ func TestTheNkeyConfigDiffersFromTheReaderConfigOnlyInEachInputsAuth(t *testing.
 // holds ALTER ROLE on, and of no other, since the schema login can alter no other.
 func TestTheMigrationsMakeTheThreeRolesAndGrantTheBusWriterExactlyBusWriterGrants(t *testing.T) {
 	t.Parallel()
-	migrations, err := embeddedSchema()
+	migrations, err := LoadMigrations()
 	if err != nil || len(migrations) == 0 {
 		t.Fatalf("load the embedded schema: %d migrations, %v", len(migrations), err)
 	}

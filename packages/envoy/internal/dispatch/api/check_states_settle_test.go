@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -260,6 +262,111 @@ func TestAMarkWrittenBeforeTheSettlerStartsIsSettledByItsPassAtStart(t *testing.
 	}
 }
 
+func TestApprovingAVerificationChangeWakesCheckSettlementAtTheSameHead(t *testing.T) {
+	t.Parallel()
+	const check = "receipt"
+	rig := newCheckStatesRig(t, checkStatesBlock(check, ciCheckOrdinary, "The command exits successfully."))
+	publishGatedSteps(t, rig.handler, ciJobProject, []string{model.GatedStepSpec})
+	approveVersion(t, rig.handler, rig.verification, "alice", 1)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	eachHeadResult(t, rig.handler, rig.issue, check, "tester", "pass", eachHeadH1)
+	wantEvents(t, "the approved v1 pass", settleOwed(t, rig), stateWant{check, eachHeadH1, "yes", ""})
+
+	rig.upload(t, rig.issue, checkStatesBlock(check, ciCheckOrdinary, "The command exits successfully and prints a receipt."))
+	if draft := settleOwed(t, rig); len(draft) != 0 {
+		t.Errorf("the unapproved draft published %v, want no change to the standing pass", eventLines(draft))
+	}
+	if left := marksOf(t, rig.database, rig.issue); left != 0 {
+		t.Fatalf("the draft settle left %d marks; approval must be the only new cause of settlement", left)
+	}
+	hub := startCheckStatesHub(t, rig.database)
+	testwait.Receive(t, "the first LISTEN's wake", hub.wake)
+
+	approveVersion(t, rig.handler, rig.verification, "alice", 2)
+	if due := dueMarksHeld(t, rig.database, rig.issue); due == 0 {
+		t.Fatal("approving Verification v2 left no due check-state mark")
+	}
+	testwait.Receive(t, "the wake from approving Verification v2", hub.wake)
+	events := settleOwed(t, rig)
+	wantEvents(t, "approval at the unchanged head", events, stateWant{check, eachHeadH1, "no", "no_result"})
+	event := events[0]
+	if version := event.Payload.CheckVersion; version == nil || *version != 2 ||
+		!slices.Equal(event.Payload.PullRequests, []int{70}) || len(event.Payload.Results) != 0 {
+		t.Fatalf("approval published %+v, want version 2 of the check for the same pull request, with no result that counts", event.Payload)
+	}
+	wantQuiet(t, "approval made the pass stale", events, false)
+}
+
+func TestRequestingChangesToApprovedVerificationRestoresThePriorApproval(t *testing.T) {
+	t.Parallel()
+	const check = "receipt"
+	rig := newCheckStatesRig(t, checkStatesBlock(check, ciCheckOrdinary, "The command exits successfully."))
+	publishGatedSteps(t, rig.handler, ciJobProject, []string{model.GatedStepSpec})
+	approveVersion(t, rig.handler, rig.verification, "alice", 1)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	eachHeadResult(t, rig.handler, rig.issue, check, "tester", "pass", eachHeadH1)
+	wantEvents(t, "the approved v1 pass", settleOwed(t, rig), stateWant{check, eachHeadH1, "yes", ""})
+
+	rig.upload(t, rig.issue, checkStatesBlock(check, ciCheckOrdinary, "The command exits successfully and prints a receipt."))
+	approveVersion(t, rig.handler, rig.verification, "alice", 2)
+	wantEvents(t, "the approved v2 check", settleOwed(t, rig), stateWant{check, eachHeadH1, "no", "no_result"})
+	if left := marksOf(t, rig.database, rig.issue); left != 0 {
+		t.Fatalf("settling the approval of v2 left %d marks; requesting changes must supply the next mark", left)
+	}
+
+	review := reviewDocument(t, rig.handler, rig.verification, "alice", "changes_requested", "Keep the receipt optional.")
+	if review.Version != 2 || review.State != "changes_requested" {
+		t.Fatalf("review = %+v, want changes requested on v2", review)
+	}
+	t.Run("settle", func(t *testing.T) {
+		if due := dueMarksHeld(t, rig.database, rig.issue); due == 0 {
+			t.Fatal("requesting changes to approved Verification v2 left no due check-state mark")
+		}
+		wantEvents(t, "the pass of v1 restored at the same head", settleOwed(t, rig), stateWant{check, eachHeadH1, "yes", ""})
+	})
+	t.Run("read", func(t *testing.T) {
+		got := checkOf(t, readResults(t, rig.handler, rig.issue), check)
+		if got.Version != 1 || got.PassStands.Answer != model.PassStandsYes {
+			t.Errorf("current check version = %d, pass = %s; want v1 with its pass restored", got.Version, got.PassStands.Answer)
+		}
+	})
+	t.Run("record", func(t *testing.T) {
+		response := recordResult(t, rig.handler, rig.issue, resultBody(check, "pass", eachHeadH1, nil))
+		if response.Code != http.StatusCreated {
+			t.Fatalf("record a pass after requesting changes to v2: status=%d body=%s", response.Code, response.Body.String())
+		}
+		if got := decodeBody[recordedResult](t, response).Result.CheckVersion; got != 1 {
+			t.Errorf("recorded check version = %d, want 1", got)
+		}
+	})
+}
+
+func TestChangingAProjectsApprovalRequirementOwesCheckSettlement(t *testing.T) {
+	t.Parallel()
+	const check = "receipt"
+	rig := newCheckStatesRig(t, checkStatesBlock(check, ciCheckOrdinary, "The command exits successfully."))
+	publishGatedSteps(t, rig.handler, ciJobProject, []string{model.GatedStepSpec})
+	approveVersion(t, rig.handler, rig.verification, "alice", 1)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	eachHeadResult(t, rig.handler, rig.issue, check, "tester", "pass", eachHeadH1)
+	wantEvents(t, "the original pass", settleOwed(t, rig), stateWant{check, eachHeadH1, "yes", ""})
+
+	rig.upload(t, rig.issue, checkStatesBlock(check, ciCheckOrdinary, "The command exits successfully and prints a receipt."))
+	if draft := settleOwed(t, rig); len(draft) != 0 {
+		t.Fatalf("the draft published %v instead of keeping the approved result", eventLines(draft))
+	}
+	publishGatedSteps(t, rig.handler, ciJobProject, []string{model.GatedStepCriteria})
+	if marks := marksOf(t, rig.database, rig.issue); marks != 0 {
+		t.Fatalf("changing the named step without changing the approval requirement left %d marks", marks)
+	}
+
+	publishGatedSteps(t, rig.handler, ciJobProject, []string{})
+	wantEvents(t, "stopping approval at the same head", settleOwed(t, rig), stateWant{check, eachHeadH1, "no", "no_result"})
+
+	publishGatedSteps(t, rig.handler, ciJobProject, []string{model.GatedStepSpec})
+	wantEvents(t, "requiring approval again at the same head", settleOwed(t, rig), stateWant{check, eachHeadH1, "yes", ""})
+}
+
 func TestAMarkWrittenWhileTheHubHasNoConnectionIsSettledByThePassAfterItsNextLISTEN(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
@@ -288,9 +395,9 @@ func TestAMarkWrittenWhileTheHubHasNoConnectionIsSettledByThePassAfterItsNextLIS
 
 // TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater: the loop runs as the server
 // runs it, woken by a hub of its own, and rests with no timer. (a) Once the server's reads of
-// Dispatch's CI record fail, a write marks the issue, whose k3 at H1 was published yes: the loop's
-// settle publishes k3 unknown for read_failed and leaves one retry mark, counting one failure, due
-// the schedule's retry on, and the loop arms its timer for that mark's due time, not a period on.
+// Dispatch's CI record fail, a write marks the issue. The settle leaves a retry mark without
+// publishing k3, and the loop arms its timer for that mark rather than reading the unpublished
+// row again before the mark is due.
 // (b) A mark due 5 minutes on is inserted as another process's settle
 // leaves one, the release before this one's included: its insert notifies
 // (check_states_owed_notify_later), so the resting loop wakes and arms its timer for that due time.
@@ -326,16 +433,29 @@ func TestTheSettlersTimerIsSetToTheDueTimeOfTheEarliestMarkHeldForLater(t *testi
 		_, loop := startIdleHubbedLoop(t, rig)
 		after := lastEventID(t, rig.database)
 		processBefore, dbBefore := time.Now(), databaseNow(t, rig.database.Pool)
-		rig.owe(t, rig.issue)
-		testwait.Until(t, "the loop's settle to publish k3 at H1 unknown", func() ([]string, bool) {
-			events := eventsOfCheck(checkStateEventsAfter(t, rig.database, after), "k3", eachHeadH1)
-			return eventLines(events), len(events) == 1 && events[0].state() == "unknown"
+		rig.exec(t, `with unpublished as (
+			update check_states set event_seq = 0 where issue_key = $1 and check_block_id = 'k3'
+			returning issue_key
+		) select check_states_owe(issue_key) from unpublished`, rig.issue)
+		testwait.Until(t, "the loop's settle to leave a CI retry mark", func() ([]checkStateMark, bool) {
+			marks := marksHeld(t, rig.database, rig.issue)
+			return marks, len(marks) == 1 && marks[0].failures == 1
 		})
 		marks := marksHeld(t, rig.database, rig.issue)
 		if len(marks) != 1 || marks[0].failures != 1 || marks[0].dueIn <= 2*checkStatesProduction.minGap {
 			t.Fatalf("the marks of %s after the settle are %+v, want one retry mark, due %s on", rig.issue, marks, checkStatesProduction.retry)
 		}
 		deadline(t, rig, loop, "the loop's timer after the settle that left its retry mark", marks[0].dueAt, processBefore, dbBefore)
+		wantEvents(t, "the loop's failed CI read", checkStateEventsAfter(t, rig.database, after))
+		var state string
+		var seq int64
+		err := rig.database.Pool.QueryRow(t.Context(), `
+			select state, event_seq from check_states
+			where issue_key = $1 and repo = $2 and head_sha = $3 and check_block_id = 'k3'
+		`, rig.issue, ciJobRepository, eachHeadH1).Scan(&state, &seq)
+		if err != nil || state != "yes" || seq != 0 {
+			t.Fatalf("k3 at H1 after the failed read = %q at sequence %d (%v); want the unchanged unpublished pass", state, seq, err)
+		}
 	})
 	t.Run("a mark another process left", func(t *testing.T) {
 		t.Parallel()

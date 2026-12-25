@@ -44,6 +44,29 @@ var errNoticeUnroutable = errors.New("the notice has no architect to go to")
 
 var errNoticeRowGone = errors.New("the notice row was deleted under its lease")
 
+var errDesignGateReminderObsolete = errors.New("the design-gate reminder no longer applies")
+
+type designGateReminderLeftAdmitted struct{ generation uint64 }
+
+func (designGateReminderLeftAdmitted) Error() string {
+	return "the design-gate reminder's root left admitted"
+}
+
+func (r *outbox) dropDesignGateReminder(ctx context.Context, row record.OutboxRow, generation uint64) {
+	err := r.settleUnderFacts(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.DropDesignGateReminder(ctx, tx, row, generation)
+	})
+	if errors.Is(err, record.ErrOutboxLeaseLost) {
+		return
+	}
+	if err != nil {
+		r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
+		return
+	}
+	r.log.Info("outbox design-gate reminder finished without publishing: its root left admitted",
+		"row", row.ID, "issue", row.Issue, "generation", generation)
+}
+
 type changesSuperseded struct{ approved int }
 
 func (s changesSuperseded) Error() string {
@@ -123,6 +146,21 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		var err error
 		if issue, tree.noticeRoute, err = r.readNoticeRoute(ctx, tx, row.Issue, map[string]noticeRoute{}); err != nil {
 			return err
+		}
+		if payload.Kind == record.DesignGateOverdueNotice {
+			if issue.Key != tree.root.Key || issue.TreeRun() != payload.TreeGeneration {
+				return errDesignGateReminderObsolete
+			}
+			if issue.Phase != phase.Admitted {
+				return designGateReminderLeftAdmitted{generation: payload.TreeGeneration}
+			}
+			gates, err := r.records.GatesOf(ctx, tx, issue.Key)
+			if err != nil {
+				return err
+			}
+			if len(gates) != 0 {
+				return errDesignGateReminderObsolete
+			}
 		}
 		if holds, judged := closeWaitHolds(payload.Kind, issue); judged {
 			tree.phaseRead = &closeWaitRead{holds: holds, phase: issue.Phase, status: issue.Status, at: r.now().UTC()}
@@ -213,14 +251,6 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 }
 
 func noticeArchitect(project string, tree map[string]record.Issue, issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {
-	if notice.Kind == record.CoreObligationOwnerNotice {
-		ownerProject, ok := notice.Claim.Project()
-		_, _, valid := notice.Claim.Cut()
-		if !ok || !valid || ownerProject != project {
-			return "", fmt.Errorf("obligation notice has no owner claim in project %s", project)
-		}
-		return notice.Claim, nil
-	}
 	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice {
 		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
 	}

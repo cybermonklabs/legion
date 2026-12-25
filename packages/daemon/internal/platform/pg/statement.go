@@ -71,11 +71,8 @@ func LockEach(key Key, args ...any) Statement {
 	return build(KindLock, args, func(args []any) (string, error) { return lockText(key, takeEachByKey, args) })
 }
 
-// MaxEngineLockKeys bounds the number of keys in one engine lock statement.
 const MaxEngineLockKeys = 16
 
-// LockEngineKeys takes the registered engine locks in ascending order of their distinct numeric
-// hash IDs. Text ordering alone cannot prevent deadlocks when two key texts share a hash.
 func LockEngineKeys(keys []string) Statement {
 	return build(KindLock, []any{slices.Clone(keys)}, func(args []any) (string, error) {
 		if !registered(KeyEngine) {
