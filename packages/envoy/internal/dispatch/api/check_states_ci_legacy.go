@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -126,10 +125,14 @@ func (c *checkStatesSettler) recordLegacyCIExpiry(ctx context.Context, computed 
 		expiry := expiries[pr.number]
 		givenUp := false
 		if !pr.isFormer && !expiry.latest.IsZero() {
-			refused, err := duty.CollectFenced(ctx, c.pool, pgx.RowTo[bool], `
+			rows, err := c.pool.Query(ctx, `
 				update pull_request_heads set ci_record_expires_at = greatest(ci_record_expires_at, $3::timestamptz)
 				where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $4 and state = 'open'
 				returning coalesce(ci_gave_up_sha = head_sha, false)`, pr.rowRepo, pr.number, expiry.latest, head.sha)
+			if err != nil {
+				return err
+			}
+			refused, err := pgx.CollectRows(rows, pgx.RowTo[bool])
 			if err != nil {
 				return err
 			}
