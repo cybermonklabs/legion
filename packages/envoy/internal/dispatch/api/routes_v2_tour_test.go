@@ -264,7 +264,7 @@ func (contract *tourContract) schemaAt(t *testing.T, path ...string) *jsonschema
 func TestATourDrainKeepsItsRelayAcrossLeafTestsAndAnUnownedHold(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun})
-	createInteractionIssue(t, handler, "HELD", "A tour drain behind an unowned publisher hold", "A spec")
+	heldIssue := createInteractionIssue(t, handler, "HELD", "A tour drain behind an unowned publisher hold", "A spec")
 	holder := uuid.New()
 	var expires time.Time
 	if err := database.Pool.QueryRow(t.Context(), `
@@ -282,23 +282,29 @@ func TestATourDrainKeepsItsRelayAcrossLeafTestsAndAnUnownedHold(t *testing.T) {
 		t.Fatal("the drain has no unpublished event, so the unowned hold would prove nothing")
 	}
 	ensureRelayBeside(t, database)
+	awaitRelayAndOutboxIdle(t, database)
 	var publisher uuid.UUID
+	var afterExpiry, replaced bool
+	if err := database.Pool.QueryRow(t.Context(), `
+		select clock_timestamp() >= $1, holder <> $2, holder
+		from duty_holds where name = 'dispatch-outbox'
+	`, expires, holder).Scan(&afterExpiry, &replaced, &publisher); err != nil {
+		t.Fatalf("read the publisher's takeover: %v", err)
+	}
 	t.Run("takes over after the unowned hold lapses", func(t *testing.T) {
-		awaitRelayAndOutboxIdle(t, database)
-		var afterExpiry, replaced bool
-		if err := database.Pool.QueryRow(t.Context(), `
-			select clock_timestamp() >= $1, holder <> $2, holder
-			from duty_holds where name = 'dispatch-outbox'
-		`, expires, holder).Scan(&afterExpiry, &replaced, &publisher); err != nil {
-			t.Fatalf("read the publisher's takeover: %v", err)
-		}
 		if !afterExpiry || !replaced {
 			t.Fatalf("the drain ended after the hold lapsed=%t, with another publisher holding=%t, want both", afterExpiry, replaced)
 		}
+		if unpublished := unpublishedEvents(t, database, heldIssue.Key); unpublished != 0 {
+			t.Fatalf("the held issue still has %d unpublished events", unpublished)
+		}
 	})
 	t.Run("publishes the next leaf's events on the same relay", func(t *testing.T) {
-		createInteractionIssue(t, handler, "NEXT", "The next tour leaf still has a publisher", "A spec")
+		nextIssue := createInteractionIssue(t, handler, "NEXT", "The next tour leaf still has a publisher", "A spec")
 		awaitRelayAndOutboxIdle(t, database)
+		if unpublished := unpublishedEvents(t, database, nextIssue.Key); unpublished != 0 {
+			t.Fatalf("the next issue still has %d unpublished events", unpublished)
+		}
 		var current uuid.UUID
 		if err := database.Pool.QueryRow(t.Context(), `select holder from duty_holds where name = 'dispatch-outbox'`).Scan(&current); err != nil {
 			t.Fatalf("read the next leaf's publisher: %v", err)
