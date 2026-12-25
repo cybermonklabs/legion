@@ -501,3 +501,75 @@ test("a malformed transcript response shows an error", async () => {
     "The server returned an invalid transcript response."
   );
 });
+
+function busy() {
+  return new Response(
+    JSON.stringify({
+      error: {
+        code: "busy",
+        message: "Activity took too long to answer this read. Try again in a few seconds.",
+      },
+    }),
+    { status: 503, headers: { "Content-Type": "application/json", "Retry-After": "1" } }
+  );
+}
+
+// Fails if a 503 busy answer to a new question reads as a failed question instead of "busy, try
+// again", or if the retry does not send the same question again.
+test("a busy server offers to send the question again", async () => {
+  const sent = replaceFetch(({ path }, index) => {
+    if (path === "/api/ask")
+      return index === 0 ? busy() : json({ id: firstJob, status: "planning", elapsedMs: 0 });
+    return json({ id: firstJob, status: "complete", elapsedMs: 300, answer });
+  });
+  const page = renderDrawer({ selection });
+  ask("How many issues are in scope?");
+  await page.findAllByText(/busy/i);
+  expect(page.queryByText("Ask could not start this question.")).toBeNull();
+  fireEvent.click(await page.findByRole("button", { name: "Try again" }));
+  await page.findByText("3 issues are in the selection.");
+  expect(sent.filter(({ path }) => path === "/api/ask").map(({ body }) => body)).toEqual([
+    { question: "How many issues are in scope?", mode: "scoped" },
+    { question: "How many issues are in scope?", mode: "scoped" },
+  ]);
+});
+
+// Fails if a 503 busy answer while the drawer checks a running question stops the question: the
+// status stays busy longer than the shared retries last, and the drawer must keep checking.
+test("a busy status read keeps checking the question", async () => {
+  replaceFetch(({ path }, index) => {
+    if (path === "/api/ask") return json({ id: firstJob, status: "planning", elapsedMs: 0 });
+    return index <= 5 ? busy() : json({ id: firstJob, status: "complete", elapsedMs: 300, answer });
+  });
+  const page = renderDrawer({ selection });
+  ask("How many issues are in scope?");
+  await page.findByText("3 issues are in the selection.", undefined, { timeout: 12_000 });
+  expect(page.queryByRole("alert")).toBeNull();
+}, 20_000);
+
+// Fails if a transcript read that the service answers busy once shows an error instead of being
+// sent again after the time the server names.
+test("a busy transcript read is sent again", async () => {
+  const sent = replaceFetch((_, index) =>
+    index === 0
+      ? busy()
+      : json({
+          receipt: { ...receipt, scope: { kind: "roots", roots: ["DEMO-3"] } },
+          issue: "DEMO-3",
+          host: "host-a",
+          session: "session-1",
+          entries: [
+            { id: "e1", at: "2025-01-01T03:00:00.000Z", kind: "user", text: "Fix the parser." },
+          ],
+          truncated: false,
+        })
+  );
+  const page = renderAnswer({
+    ...answer,
+    links: [{ kind: "transcript", label: "host-a · session-1", href: transcriptHref }],
+  });
+  fireEvent.click(page.getByRole("button", { name: "Transcript: host-a · session-1" }));
+  await page.findByText("Fix the parser.", undefined, { timeout: 4_000 });
+  expect(sent).toHaveLength(2);
+  expect(page.queryByRole("alert")).toBeNull();
+}, 10_000);

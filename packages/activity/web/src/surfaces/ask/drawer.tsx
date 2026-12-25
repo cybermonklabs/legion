@@ -22,7 +22,7 @@ import { type AskInput, type AskJob, askInputSchema } from "../../../../shared/a
 import { type Scope, type Selection, selectionParams } from "../../../../shared/contract";
 import { ActivityReadError } from "../../api";
 import { Answer, AskSelection, duration } from "./answer";
-import { AskNoResponseError, cancelAsk, readAsk, startAsk } from "./api";
+import { AskNoResponseError, cancelAsk, isBusy, readAsk, startAsk } from "./api";
 
 export type AskRequest = { selection: Selection; question?: string };
 
@@ -40,6 +40,10 @@ type Turn = {
   expired?: boolean;
   restarted?: boolean;
   requestError?: string;
+  /** The service was busy, so the question did not start; the person can send it again. */
+  busy?: boolean;
+  /** The service was busy while the drawer checked this question; it checks again. */
+  checkAgain?: number;
   unconfirmed?: boolean;
   pollError?: string;
   unavailable?: boolean;
@@ -58,6 +62,7 @@ const STARTERS = [
 function unanswered(turn: Turn) {
   return (
     turn.requestError !== undefined ||
+    turn.busy === true ||
     turn.unavailable === true ||
     turn.job?.status === "failed" ||
     turn.job?.status === "cancelled"
@@ -90,11 +95,14 @@ function failure(error: unknown, message: string) {
 
 function statusText(turn: Turn) {
   if (turn.cancelling) return "Cancelling…";
+  if (turn.busy) return "Activity is busy, so this question did not start.";
   if (turn.requestError)
     return turn.unconfirmed
       ? "Could not confirm submission."
       : "Ask could not start this question.";
   if (turn.pollError) return "Progress unavailable.";
+  if (turn.checkAgain !== undefined && turn.job && isRunning(turn.job))
+    return "Activity is busy; checking this question again…";
   switch (turn.job?.status) {
     case undefined:
       return "Submitting question…";
@@ -111,7 +119,7 @@ function statusText(turn: Turn) {
   }
 }
 
-const TurnEntry = memo(function TurnEntry({ turn }: { turn: Turn }) {
+const TurnEntry = memo(function TurnEntry({ turn, onRetry }: { turn: Turn; onRetry?: () => void }) {
   const { job } = turn;
   const error =
     turn.requestError ??
@@ -144,6 +152,11 @@ const TurnEntry = memo(function TurnEntry({ turn }: { turn: Turn }) {
               {error}
             </p>
           )}
+          {turn.busy && onRetry && (
+            <Button type="button" onClick={onRetry}>
+              Try again
+            </Button>
+          )}
         </>
       )}
     </li>
@@ -172,7 +185,9 @@ export function AskDrawer({
   const last = thread.turns.at(-1);
   const job = last?.job;
   const working =
-    last !== undefined && !last.unavailable && (job ? isRunning(job) : !last.requestError);
+    last !== undefined &&
+    !last.unavailable &&
+    (job ? isRunning(job) : !last.requestError && !last.busy);
   const polling = working && job !== undefined && !last?.pollError && !last?.cancelling;
   const previous = thread.turns.findLast(
     (turn) => turn.job?.status === "complete" && !turn.expired
@@ -213,7 +228,14 @@ export function AskDrawer({
             );
           }
         } catch (error) {
-          if (!controller.signal.aborted) {
+          if (!controller.signal.aborted && isBusy(error)) {
+            // The question keeps running on the server; check it again after the shared retries.
+            update(key, (current) =>
+              current.turns.at(-1)?.cancelling
+                ? current
+                : updateLast(current, { checkAgain: Date.now() })
+            );
+          } else if (!controller.signal.aborted) {
             const unavailable =
               error instanceof ActivityReadError && error.code === "ask_not_found";
             if (unavailable && document.activeElement === cancelButton.current)
@@ -235,7 +257,7 @@ export function AskDrawer({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [job, key, polling, update]);
+  }, [job, key, polling, update, last?.checkAgain]);
 
   const turnCount = thread.turns.length;
   const phase = job?.status;
@@ -265,23 +287,43 @@ export function AskDrawer({
     if (!input.success || working) return;
     const turn: Turn = { question: input.data.question, mode: thread.mode };
     update(key, (current) => ({ ...current, draft: "", turns: [...current.turns, turn] }));
+    await start(input.data);
+  }
+
+  async function start(data: AskInput) {
     try {
-      const next = await startAsk(selection, input.data).catch((error: unknown) => {
+      const next = await startAsk(selection, data).catch((error: unknown) => {
         // The server keeps a finished question for a limited time and loses it on a restart.
         const forgotten = error instanceof ActivityReadError && error.code === "ask_not_found";
-        if (!forgotten || !input.data.previous) throw error;
+        if (!forgotten || !data.previous) throw error;
         update(key, startOver);
-        return startAsk(selection, { ...input.data, previous: undefined });
+        return startAsk(selection, { ...data, previous: undefined });
       });
       update(key, (current) => updateLast(current, { job: next }));
     } catch (error) {
       update(key, (current) =>
-        updateLast(current, {
-          requestError: failure(error, "Could not submit the question."),
-          unconfirmed: error instanceof AskNoResponseError,
-        })
+        updateLast(
+          current,
+          isBusy(error)
+            ? { busy: true }
+            : {
+                requestError: failure(error, "Could not submit the question."),
+                unconfirmed: error instanceof AskNoResponseError,
+              }
+        )
       );
     }
+  }
+
+  async function retry() {
+    if (!last?.busy) return;
+    const data = askInputSchema.parse({
+      question: last.question,
+      mode: last.mode,
+      previous: previous?.id,
+    });
+    update(key, (current) => ({ ...updateLast(current, { busy: false }), draft: "" }));
+    await start(data);
   }
 
   async function cancel() {
@@ -366,7 +408,11 @@ export function AskDrawer({
           ) : (
             <ol ref={turns} aria-label="Conversation" className="space-y-4">
               {thread.turns.map((turn, index) => (
-                <TurnEntry key={index} turn={turn} />
+                <TurnEntry
+                  key={index}
+                  turn={turn}
+                  onRetry={index === thread.turns.length - 1 ? retry : undefined}
+                />
               ))}
             </ol>
           )}

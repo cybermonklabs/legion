@@ -51,7 +51,16 @@ async function startAsk(fetch: (request: Request) => Response | Promise<Response
     createReader({ ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href })
   ).openWriter(database);
   const to = Date.now();
-  await writer.refresh(issues, { from: to - 3_600_000, to }, new AbortController().signal);
+  // A surface reads its refresh settings from the writer's environment, as the service's writer
+  // process has them.
+  const before = process.env.ACTIVITY_DB_PATH;
+  process.env.ACTIVITY_DB_PATH = database;
+  await writer
+    .refresh(issues, { from: to - 3_600_000, to }, new AbortController().signal)
+    .finally(() => {
+      if (before === undefined) delete process.env.ACTIVITY_DB_PATH;
+      else process.env.ACTIVITY_DB_PATH = before;
+    });
   writer.close();
   const service = await start({
     ACTIVITY_WEB_DIST: web,

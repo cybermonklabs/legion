@@ -19,8 +19,8 @@ import {
 import { isStaleGeneration } from "../../api";
 import { activityPageOptions, useActivityPages } from "../../pages";
 import { LoadError } from "../../receipt";
-import { changeEffectHref, mergedPullChange } from "../change-effect/link";
 import type { SurfaceProps } from "../../surface";
+import { changeEffectHref, mergedPullChange } from "../change-effect/link";
 import { markerTone } from "./plot";
 import {
   activeEffortLabel,
