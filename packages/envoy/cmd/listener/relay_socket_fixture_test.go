@@ -39,14 +39,19 @@ const (
 )
 
 type relaySocketClock struct {
-	mu     sync.Mutex
-	offset time.Duration
+	mu        sync.Mutex
+	offset    time.Duration
+	stoppedAt time.Time
 }
 
 func (c *relaySocketClock) now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return time.Now().Add(c.offset)
+	now := c.stoppedAt
+	if now.IsZero() {
+		now = time.Now()
+	}
+	return now.Add(c.offset)
 }
 
 func (c *relaySocketClock) advance(d time.Duration) {
@@ -82,6 +87,7 @@ type relaySocketRigConfig struct {
 	ownerReceiptWait          time.Duration
 	held                      *heldWrites
 	socketClock               *clocktest.Fake
+	verifierTime              time.Time
 	controlWrites             *controlWrites
 	checkContext              func() (context.Context, context.CancelFunc)
 	upgradeWait               time.Duration
@@ -140,6 +146,10 @@ func withHeldWrites(held *heldWrites) relaySocketRigOption {
 
 func withSocketClock(fake *clocktest.Fake) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.socketClock = fake }
+}
+
+func withStoppedVerifierClock(at time.Time) relaySocketRigOption {
+	return func(c *relaySocketRigConfig) { c.verifierTime = at }
 }
 
 func withControlWrites(rec *controlWrites) relaySocketRigOption {
@@ -201,7 +211,7 @@ func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig
 	t.Cleanup(client.Close)
 
 	broker := ciphertokentest.NewStubBroker(t)
-	clock := &relaySocketClock{}
+	clock := &relaySocketClock{stoppedAt: config.verifierTime}
 	tokens := newBrokerTokens(listenerBrokerConfig{
 		BrokerURL:        broker.Server.URL,
 		AccountTokenFile: "/var/run/secrets/broker/token",

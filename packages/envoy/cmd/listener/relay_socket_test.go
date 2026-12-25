@@ -73,7 +73,7 @@ func TestARelaySocketForwardsAFrameAndPublishesItsReceipt(t *testing.T) {
 
 func TestAReconnectedRelaySocketCarriesOnlyItsSessionsOutstandingFirstClaim(t *testing.T) {
 	t.Parallel()
-	rig := newRelaySocketRig(t, withFlushWait(testwait.PastTheRun))
+	rig := newRelaySocketRig(t, withFlushWait(testwait.PastTheRun), withOwnerReceiptWait(testwait.PastTheRun))
 	const alice, bob = "ses_socket_first_alice", "ses_socket_first_bob"
 	const epoch = "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e.09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
 	const key = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
@@ -181,7 +181,7 @@ func TestARelaySocketPublishesOnlyAReceiptsWord(t *testing.T) {
 
 func TestARelaySocketCarriesRefusalMeasurementsToTheOwningRelay(t *testing.T) {
 	t.Parallel()
-	rig := newRelaySocketRig(t, withFlushWait(testwait.PastTheRun))
+	rig := newRelaySocketRig(t, withFlushWait(testwait.PastTheRun), withOwnerReceiptWait(testwait.PastTheRun))
 	const session = "ses_edge_refusal_measure"
 	rig.owner.subscribe(t, consumerRegistration(session, "epoch-1"))
 	client, _ := rig.open(t, session)
@@ -520,14 +520,15 @@ func TestAnOpenSocketClosesByTheBrokersAnswer(t *testing.T) {
 	expired := outcome{relaySocketCloseExpired, relaySocketReasonExpired}
 	refused := outcome{relaySocketCloseRefused, relaySocketReasonRefused}
 	for _, row := range []struct {
-		name  string
-		life  time.Duration
-		later func(rig *relaySocketRig, session, token string)
-		want  *outcome
+		name       string
+		life       time.Duration
+		nearExpiry bool
+		later      func(rig *relaySocketRig, session, token string)
+		want       *outcome
 	}{
-		{name: "its token's exp passed", life: time.Hour, want: &expired,
+		{name: "its token's exp passed", life: time.Hour, nearExpiry: true, want: &expired,
 			later: func(rig *relaySocketRig, session, token string) {
-				rig.clock.advance(time.Hour)
+				rig.clock.advance(time.Second)
 				rig.broker.Says(token, ciphertoken.Introspection{})
 			}},
 		{name: "its token was revoked", life: time.Hour, want: &refused,
@@ -588,17 +589,18 @@ func TestAnOpenSocketClosesByTheBrokersAnswer(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			fake := clocktest.New(time.Unix(0, 0))
 			giveUp := testwait.Context(t)
-			rig := newRelaySocketRig(t, withSocketClock(fake), withCheckEvery(testwait.PastTheRun), withCloseGrace(testwait.PastTheRun),
+			rig := newRelaySocketRig(t, withStoppedVerifierClock(time.Now()), withSocketClock(fake), withCheckEvery(testwait.PastTheRun), withCloseGrace(testwait.PastTheRun),
 				withCheckContext(func() (context.Context, context.CancelFunc) { return context.WithCancel(giveUp) }))
 			const session = "ses_edge_checked"
 			token := "access-token-of-a-checked-socket"
-			rig.broker.Says(token, relaySocketAnswer(session, rig.caller.JKT(), row.life, relaySocketProject))
+			answer := relaySocketAnswer(session, rig.caller.JKT(), row.life, relaySocketProject)
+			rig.broker.Says(token, answer)
 			client := rig.openWith(t, session, token)
 			fake.AwaitArmedAt(t, "the socket's first broker check", fake.Now().Add(testwait.PastTheRun))
-			checkOpen := func(checks int, what string) {
+			checkOpen := func(checks int, step time.Duration, what string) {
 				t.Helper()
 				for range checks {
-					rig.clock.advance(oauthwire.MaxValidFor + time.Second)
+					rig.clock.advance(step)
 					fake.Advance(testwait.PastTheRun)
 					fake.AwaitArmedAt(t, what+": the next check after a successful verdict and subscription check", fake.Now().Add(testwait.PastTheRun))
 					select {
@@ -608,11 +610,15 @@ func TestAnOpenSocketClosesByTheBrokersAnswer(t *testing.T) {
 					}
 				}
 			}
-			checkOpen(5, "before the answer changed")
+			checkOpen(5, oauthwire.MaxValidFor+time.Second, "before the answer changed")
+			if row.nearExpiry {
+				beforeExpiry := time.Unix(answer.ExpiresAt, 0).Add(-time.Second)
+				checkOpen(1, beforeExpiry.Sub(rig.clock.now()), "one second before its token expires")
+			}
 
 			row.later(rig, session, token)
 			if row.want == nil {
-				checkOpen(10, "an answer that stands")
+				checkOpen(10, oauthwire.MaxValidFor+time.Second, "an answer that stands")
 				return
 			}
 			rig.clock.advance(oauthwire.MaxValidFor + time.Second)
@@ -1150,7 +1156,7 @@ func TestARelaySocketClosesWhenItsSubscriptionIsLost(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Unix(0, 0))
 	giveUp := testwait.Context(t)
-	rig := newRelaySocketRig(t, withSocketClock(fake), withCheckEvery(testwait.PastTheRun), withFlushWait(testwait.PastTheRun),
+	rig := newRelaySocketRig(t, withStoppedVerifierClock(time.Now()), withSocketClock(fake), withCheckEvery(testwait.PastTheRun), withFlushWait(testwait.PastTheRun),
 		withCloseGrace(testwait.PastTheRun), withCheckContext(func() (context.Context, context.CancelFunc) { return context.WithCancel(giveUp) }))
 	const session = "ses_edge_lost_subscription"
 	client, _ := rig.open(t, session)
@@ -1171,9 +1177,8 @@ func TestAnOpenSocketClosesAtItsTokensExpiry(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
 	giveUp := testwait.Context(t)
-	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withExpiryTimer(fake.NewTimer), withCloseGrace(testwait.PastTheRun),
+	rig := newRelaySocketRig(t, withStoppedVerifierClock(fake.Now()), withCheckEvery(time.Hour), withExpiryTimer(fake.NewTimer), withCloseGrace(testwait.PastTheRun),
 		withCheckContext(func() (context.Context, context.CancelFunc) { return context.WithCancel(giveUp) }))
-	rig.sockets.now = fake.Now
 	const session = "ses_edge_expiring"
 	token := "access-token-with-a-held-expiry-timer"
 	answer := relaySocketAnswer(session, rig.caller.JKT(), time.Hour, relaySocketProject)
@@ -1181,7 +1186,7 @@ func TestAnOpenSocketClosesAtItsTokensExpiry(t *testing.T) {
 	client := rig.openWith(t, session, token)
 	expiry := time.Unix(answer.ExpiresAt, 0)
 	fake.AwaitArmedAt(t, "the socket's token expiry", expiry)
-	rig.clock.advance(time.Hour)
+	rig.clock.advance(expiry.Sub(rig.clock.now()))
 	fake.Advance(expiry.Sub(fake.Now()))
 	if code, text := client.closeCode(testwait.UntilGiveUp(t)); code != relaySocketCloseExpired || text != relaySocketReasonExpired {
 		t.Fatalf("the socket closed %d %q at its token's expiry, want %d %q\n%s", code, text, relaySocketCloseExpired, relaySocketReasonExpired, rig.logs.String())
