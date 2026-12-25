@@ -473,6 +473,7 @@ go_test_part(
         anchored([
             "TestSearchAddsAnIssueAboveItsOwnDocument",
             "TestSearchRerankBorrowsOnlyFromDocumentsOnTheDisplayedPage",
+            "TestSearchRerankInputFollowsAnItemTheIndexHasNotCaughtUpWith",
             "TestSearchRerankKeepsNamedKeyConditions",
             "TestSearchRerankKeepsNamedKeysAndOwnersAhead",
             "TestSearchReranksBeforePaginationAndKeepsOrderOnFailure",

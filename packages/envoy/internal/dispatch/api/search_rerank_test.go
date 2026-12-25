@@ -112,6 +112,82 @@ func TestSearchReranksBeforePaginationAndKeepsOrderOnFailure(t *testing.T) {
 	}
 }
 
+func TestSearchRerankInputFollowsAnItemTheIndexHasNotCaughtUpWith(t *testing.T) {
+	const word = "quillmarrow"
+	const removed = "PRIVY-1"
+	embedder := &fakeEmbedder{vectors: map[string][]float32{word: queryVector()}}
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+		embedder: embedder, searchItemsWorkerRuns: true,
+	})
+	ctx := t.Context()
+	issue := createInteractionIssue(t, handler, "STALE", "A "+word+" survey", "")
+	comment := searchComment(t, handler, issue.Key, "alice", "A comment of the "+word+" naming "+removed+".")
+	message := searchIssueMessage(t, handler, issue.Key, "alice", "A message of the "+word+" naming "+removed+".")
+	drainSearchItems(t, ctx, database)
+
+	requireEdit(t, "drop the key from the comment", editCommentAs(t, handler, comment, "A comment of the "+word+" naming nothing.", nil, nil))
+	editIssueMessage(t, handler, message, "A message of the "+word+" naming nothing.", "alice")
+	if _, err := database.Pool.Exec(ctx,
+		`update issues set title = $2, updated_at = now() where key = $1`, issue.Key, "A "+word+" survey, renamed"); err != nil {
+		t.Fatalf("rewrite the issue's title: %v", err)
+	}
+	for kind, id := range map[string]string{"comment": comment, "message": message, "issue": issue.Key} {
+		var queued int
+		if err := database.Pool.QueryRow(ctx,
+			`select count(*) from search_items_queue where kind = $1 and item_id = $2`, kind, id).Scan(&queued); err != nil {
+			t.Fatalf("count the queue rows of the %s %s: %v", kind, id, err)
+		}
+		if queued == 0 {
+			t.Fatalf("search_items_queue holds no row of the written %s %s, so nothing is behind the item and this probe decides nothing", kind, id)
+		}
+	}
+	var indexed int
+	if err := database.Pool.QueryRow(ctx,
+		`select count(*) from search_items where text like '%' || $1 || '%'`, removed).Scan(&indexed); err != nil {
+		t.Fatalf("count the indexed rows that still hold %s: %v", removed, err)
+	}
+	if indexed != 2 {
+		t.Fatalf("search_items holds %d rows naming %s; want the comment's and the message's, the rows the worker has not rewritten", indexed, removed)
+	}
+
+	var sent []rerank.Input
+	served.deps.SearchReranking = SearchReranking{
+		Timeout: time.Second,
+		Client: rerankForTest(func(_ context.Context, _ string, inputs []rerank.Input) ([]int, error) {
+			sent = slices.Clone(inputs)
+			order := make([]int, len(inputs))
+			for i := range order {
+				order[i] = i
+			}
+			return order, nil
+		}),
+	}
+	page := searchResponse(t, handler, url.Values{"q": {word}}.Encode())
+	if page.RerankFallback != "" || len(page.Results) < 3 {
+		t.Fatalf("want the issue, its comment and its message reranked: %+v", page)
+	}
+	texts := map[string]string{}
+	for _, input := range sent {
+		texts[input.Kind] = input.Text
+	}
+	for _, kind := range []string{"issue", "comment", "message"} {
+		if _, found := texts[kind]; !found {
+			t.Fatalf("the provider got no %s among %+v", kind, sent)
+		}
+		if strings.Contains(texts[kind], removed) {
+			t.Errorf("the provider's %s text holds %s, which the answer no longer shows: %q", kind, removed, texts[kind])
+		}
+	}
+	if want := "A " + word + " survey, renamed"; texts["issue"] != want {
+		t.Errorf("the provider's issue text is %q; want the issue's own title %q, since its indexed row is older than the issue", texts["issue"], want)
+	}
+	for _, kind := range []string{"comment", "message"} {
+		if !strings.Contains(texts[kind], "naming nothing") {
+			t.Errorf("the provider's %s text is %q; want the written text the answer is cut from", kind, texts[kind])
+		}
+	}
+}
+
 func TestSearchRerankKeepsNamedKeyConditions(t *testing.T) {
 	t.Parallel()
 	const query = "RCOND-1 -slate"
