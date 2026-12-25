@@ -2625,7 +2625,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   ```
 
   A claim view of an agent that is coming up carries three keys while the daemon watches its
-  process for registration (contract entry `20261223233347_claim-registration-view`):
+  process for registration (contract entry `20261225163406_claim-registration-view`):
 
   - `registrationDeadline`: when the daemon retires and relaunches the agent if it has not
     registered and said it is ready by then. The first shim hello moves the deadline from the
