@@ -746,7 +746,8 @@ def go_tagged_inner(name, of, tag, data = None, deps = [], visibility = None, x_
         srcs = build["srcs"],
         embed = build.get("embed", []),
         embedsrcs = build.get("embedsrcs", []),
-        deps = build.get("deps", []) + deps,
+        # native.existing_rule gives a sequence attribute as a tuple, which no list concatenates.
+        deps = list(build.get("deps", [])) + list(deps),
         data = data,
         x_defs = dict(build.get("x_defs", {}), **x_defs),
         gc_goopts = build.get("gc_goopts", []),
