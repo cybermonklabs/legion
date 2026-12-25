@@ -6,6 +6,7 @@ import (
 	"context"
 	"maps"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -331,8 +332,11 @@ func TestEveryUnknownFromAHeadWaitsForItsReadFencePart3Of3(t *testing.T) {
 // retirement whose own record has left (row 6); the tail check over a registration the resolver
 // gives unknown (its fifth row) and over a lost head; a change's step 2 over a registration the
 // resolver gives unknown and over a head with no registration in force; a part request over a lost
-// head; a follow's fenced store whose head read answered no message; and the merged view's
-// registration in force over a lost head.
+// head; a follow's fenced store, whose first send of beta's batch the replica refuses once as a write
+// in flight on the head subject would (bus.ErrSubjectInFlight), so the store reads the head itself
+// before it sends again (fencedHead), a read that answers no message, which the follow fences before
+// it answers the store's refusal (answerNoLiveHead); and the merged view's registration in force
+// over a lost head.
 func everyUnknownWaitsForItsReadFence(t *testing.T, part, parts int) {
 	registerEqual := func(t *testing.T, _ *rig, c *contextClient) func() {
 		answer := c.registerWith(c.registerRequest(alphaTopic))
@@ -362,18 +366,20 @@ func everyUnknownWaitsForItsReadFence(t *testing.T, part, parts int) {
 		prepare  func(t *testing.T, r *rig, c *contextClient) func() (bus.SubjectMessage, error)
 		// act sends the reader's request and answers the check of its answer.
 		act func(t *testing.T, r *rig, c *contextClient) func()
+		// inFlight is the topic whose text's first batch send the replica refuses once, "" for none.
+		inFlight string
 	}{
-		{"row2_lost", 1, 2, 0, lost, registerEqual},
+		{"row2_lost", 1, 2, 0, lost, registerEqual, ""},
 		{"row3_no_message", 1, 3, 0, func(t *testing.T, r *rig, c *contextClient) func() (bus.SubjectMessage, error) {
 			c.registered(alphaTopic)
 			return staleNone
-		}, registerEqual},
+		}, registerEqual, ""},
 		{"row3_creation", 1, 3, 0, func(t *testing.T, r *rig, c *contextClient) func() (bus.SubjectMessage, error) {
 			r.writer.Landed(c.sid, c.ctx, r.writer.WriteHead(c.sid, c.ctx, listenerwire.CatchupContextCreation{Create: true}, 0))
 			stale := headMessage(t, r, c)
 			c.registered(alphaTopic)
 			return staleMessage(stale)
-		}, registerEqual},
+		}, registerEqual, ""},
 		{"row6_retirement_record_gone", 1, 6, 0, func(t *testing.T, r *rig, c *contextClient) func() (bus.SubjectMessage, error) {
 			c.registered(alphaTopic)
 			c.retired()
@@ -381,13 +387,13 @@ func everyUnknownWaitsForItsReadFence(t *testing.T, part, parts int) {
 			(resolutionState{c: c, expireThrough: r.writer.Landed(c.sid, c.ctx, stale.Sequence)}).expireRecords(t, r)
 			c.registered(alphaTopic)
 			return staleMessage(stale)
-		}, registerEqual},
-		{"resolver_row5", 1, 4, 5, unresolved, tailCheck},
+		}, registerEqual, ""},
+		{"resolver_row5", 1, 4, 5, unresolved, tailCheck, ""},
 		{"change_step2", 1, 4, 5, unresolved, func(t *testing.T, _ *rig, c *contextClient) func() {
 			result, refusal := c.unfollowAs(newChangeID(), alphaTopic)
 			return func() { stored(t, "the unfollow", result, refusal) }
-		}},
-		{"change_unregistered", 1, 0, 0, lost, follow},
+		}, ""},
+		{"change_unregistered", 1, 0, 0, lost, follow, ""},
 		{"part_request_lost", 1, 0, 0, lost, func(t *testing.T, _ *rig, c *contextClient) func() {
 			text, err := listenerwire.EncodeCatchupTopicText(betaTopic)
 			if err != nil {
@@ -408,12 +414,12 @@ func everyUnknownWaitsForItsReadFence(t *testing.T, part, parts int) {
 					t.Fatalf("the part request was answered %q = %+v, %v, want its part stored", msg.Data, answer, err)
 				}
 			}
-		}},
+		}, ""},
 		{"fenced_store", 2, 0, 0, func(t *testing.T, r *rig, c *contextClient) func() (bus.SubjectMessage, error) {
 			c.registered(alphaTopic)
 			return staleNone
-		}, follow},
-		{"tail_check", 1, 2, 0, lost, tailCheck},
+		}, follow, betaTopic},
+		{"tail_check", 1, 2, 0, lost, tailCheck, ""},
 		{"in_force_lost", 1, 2, 0, lost, func(t *testing.T, r *rig, c *contextClient) func() {
 			r.idle(c.ctx)
 			caught := r.client(1, c.ctx).catchUpMerged(r.writer.MailboxIdentity(), 0)
@@ -422,7 +428,7 @@ func everyUnknownWaitsForItsReadFence(t *testing.T, part, parts int) {
 					t.Errorf("the merged read took %d attempts, want its first answered", len(caught.attempts))
 				}
 			}
-		}},
+		}, ""},
 	} {
 		if i%parts != part-1 {
 			continue
@@ -430,13 +436,27 @@ func everyUnknownWaitsForItsReadFence(t *testing.T, part, parts int) {
 		t.Run(row.name, func(t *testing.T) {
 			r := newRig(t, rigConfig{})
 			stale := &staleHead{}
-			a := r.start("a", 0, replicaConfig{hooks: stale.hooks()})
+			config := replicaConfig{hooks: stale.hooks()}
+			refused := &atomic.Bool{}
+			if row.inFlight != "" {
+				text := "$KV." + native.ContextRecordsBucket + "." + collectionTopic(t, contextIDOf(t, rigSession, 0), row.inFlight)
+				config.hooks.BucketSending = func(_ context.Context, subject string, batch bool) error {
+					if batch && subject == text && refused.CompareAndSwap(false, true) {
+						return bus.ErrSubjectInFlight
+					}
+					return nil
+				}
+			}
+			a := r.start("a", 0, config)
 			c := r.contextOf(1, rigSession, 0)
 			answer := row.prepare(t, r, c)
 			before := fenceCounts(t, a.service, "unknown")
 			answerPinnedReads(t, a, stale.read)
 			stale.arm(t, c, row.from, answer, staleRecord(t, r, c, answer))
 			answered := row.act(t, r, c)
+			if row.inFlight != "" && !refused.Load() {
+				t.Fatal("the replica never refused the fenced store's first send, so the store read no head of its own")
+			}
 			stale.tookFence(t, row.row, row.resolver)
 			answered()
 			stale.fencedThenReadAgain(t)

@@ -90,6 +90,13 @@ func (s *guardSeam) release() {
 	s.holding = false
 }
 
+// forget drops every read and guarded write the seam recorded so far.
+func (s *guardSeam) forget() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reads, s.kinds = nil, nil
+}
+
 func (s *guardSeam) guardWriting(_ context.Context, kind, subject string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -190,15 +197,18 @@ type guardOutcome struct {
 }
 
 // guardCase is one row's expect-empty write, ready to make: its key's subject in the row's stream,
-// act, which makes the write once, through the row's caller or a collection pass, and answers its
-// caller's answer, racer, the value another writer stores on the subject, the head key of a due
-// context the pass kinds' pass collects ("" for none), and published, every message published on
-// the subject since the case was ready, with its headers, which a key's later write cannot replace.
-// A write that its own sender sends again apart from its caller, the notice, also has send, which
-// sends the caller's request and answers the channel its answer comes on, and answered, which reads
-// that answer and checks what the write stored; its act is the two in turn.
+// stored, where it is not that subject, the subject the write stores its value on with an
+// expectation of that subject's last sequence, act, which makes the write once, through the row's
+// caller or a collection pass, and answers its caller's answer, racer, the value another writer
+// stores on the subject, the head key of a due context the pass kinds' pass collects ("" for none),
+// and published, every message published on the stored subject since the case was ready, with its
+// headers, which a key's later write cannot replace. A write that its own sender sends again apart
+// from its caller, the notice, also has send, which sends the caller's request and answers the
+// channel its answer comes on, and answered, which reads that answer and checks what the write
+// stored; its act is the two in turn.
 type guardCase struct {
 	subject   string
+	stored    string
 	act       func(t *testing.T) guardOutcome
 	racer     []byte
 	due       string
@@ -207,17 +217,25 @@ type guardCase struct {
 	answered  func(t *testing.T, got asked[listenerwire.CatchupDeadLetterAnswer]) guardOutcome
 }
 
+// storedOn is the subject c's write stores its value on.
+func (c guardCase) storedOn() string {
+	return cmp.Or(c.stored, c.subject)
+}
+
 // guardRow is one expect-empty kind of catch-up: its kind, the name of its subtests where two rows
 // share that kind (the kind where empty), the stream its subject is in, whether it answers a caller,
 // whether its guard is the bus's own (senderbudget's call of bus.CreateIfAbsent, which no hook of
-// catch-up's guard sees), and prepare, which readies a fresh rig and its replica a for one write.
+// catch-up's guard sees), whether the guard covers its write only over a subject that holds no
+// message, as the read fence's, which over a delete marker expects the marker's revision with no
+// guard, and prepare, which readies a fresh rig and its replica a for one write.
 type guardRow struct {
-	kind     string
-	name     string
-	stream   string
-	caller   bool
-	busGuard bool
-	prepare  func(t *testing.T, r *rig, a *replica, clock *collectionClock) guardCase
+	kind       string
+	name       string
+	stream     string
+	caller     bool
+	busGuard   bool
+	absentOnly bool
+	prepare    func(t *testing.T, r *rig, a *replica, clock *collectionClock) guardCase
 }
 
 // guardRig is a fresh rig with one replica whose guard reads go through seam, on clock, with
@@ -286,12 +304,28 @@ var guardRows = []guardRow{
 		if err != nil {
 			t.Fatal(err)
 		}
+		request := c.registerRequest("notifications.test.guard.creation")
+		challenge := challenged(t, "the registration over the absent head", c.registerWith(request))
 		return guardCase{subject: subject, racer: encode(t, listenerwire.CatchupContextCreation{Create: true}), act: func(t *testing.T) guardOutcome {
-			// The registration acknowledging its challenge stores the creation record.
-			answer, _ := c.admit(c.registerRequest("notifications.test.guard.creation"))
+			answer, _ := c.admit(acknowledging(request, challenge.Challenge))
 			if answer.Refusal != nil {
 				return guardOutcome{refused: answer.Refusal.Refused, retryMs: answer.Refusal.RetryAfterMs}
 			}
+			return guardOutcome{}
+		}}
+	}},
+	{kind: "read-fence", stream: catchuptest.ContextRecordsStream, caller: true, absentOnly: true, prepare: func(t *testing.T, r *rig, _ *replica, _ *collectionClock) guardCase {
+		c := r.contextOf(1, rigSession, 0)
+		subject, err := native.ContextHeadKeySubject(c.sid, c.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return guardCase{subject: subject, stored: fenceSubject(t, c.sid), racer: encode(t, listenerwire.CatchupContextCreation{Create: true}), act: func(t *testing.T) guardOutcome {
+			answer := c.registerWith(c.registerRequest("notifications.test.guard.read-fence"))
+			if answer.Refusal != nil {
+				return guardOutcome{refused: answer.Refusal.Refused, retryMs: answer.Refusal.RetryAfterMs}
+			}
+			challenged(t, "the registration over the absent head", answer)
 			return guardOutcome{}
 		}}
 	}},
@@ -445,17 +479,20 @@ func catchupOutcome(refusal *listenerwire.CatchupRefusal) guardOutcome {
 }
 
 // eachGuardRow runs test once for each row whose caller is caller, as a subtest named by the row's
-// name or else its kind, each on a fresh rig and seam.
-func eachGuardRow(t *testing.T, caller bool, test func(t *testing.T, row guardRow, r *rig, a *replica, seam *guardSeam, c guardCase)) {
+// name or else its kind, each on a fresh rig and seam, which records only what follows the row's
+// prepare. A test that writes a delete marker on the subject first, marked, leaves out each row whose
+// guard covers its write only over a subject that holds no message.
+func eachGuardRow(t *testing.T, caller, marked bool, test func(t *testing.T, row guardRow, r *rig, a *replica, seam *guardSeam, c guardCase)) {
 	for _, row := range guardRows {
-		if row.caller != caller {
+		if row.caller != caller || marked && row.absentOnly {
 			continue
 		}
 		t.Run(cmp.Or(row.name, row.kind), func(t *testing.T) {
 			seam := &guardSeam{}
 			r, a, clock := guardRig(t, seam)
 			c := row.prepare(t, r, a, clock)
-			c.published = publishedOn(t, r, c.subject)
+			seam.forget()
+			c.published = publishedOn(t, r, c.storedOn())
 			test(t, row, r, a, seam, c)
 		})
 	}
@@ -510,24 +547,27 @@ func publishedOn(t *testing.T, r *rig, subject string) func() []*natsgo.Msg {
 	}
 }
 
-// requireWrittenAt fails t unless the first value published on c's subject since the case was
-// ready was written expecting the subject's last sequence to be expected, and the stream stores a
-// message on the subject after sequence after.
+// requireWrittenAt fails t unless the first value published on c's stored subject since the case
+// was ready was written expecting c's subject's last sequence to be expected, and the stream stores a
+// message on the stored subject after sequence after.
 func requireWrittenAt(t *testing.T, r *rig, row guardRow, c guardCase, after, expected uint64) {
 	t.Helper()
-	if msg, held := storedAfter(t, r, row.stream, c.subject, after); !held {
-		t.Fatalf("after %d %s holds %+v, want the guarded write's value", after, c.subject, msg)
+	if msg, held := storedAfter(t, r, row.stream, c.storedOn(), after); !held {
+		t.Fatalf("after %d %s holds %+v, want the guarded write's value", after, c.storedOn(), msg)
 	}
 	for _, msg := range c.published() {
 		if msg.Header.Get(kvOperation) != "" {
 			continue
 		}
 		if got := msg.Header.Get(jetstream.ExpectedLastSubjSeqHeader); got != strconv.FormatUint(expected, 10) {
-			t.Fatalf("the first write of %s expected the subject's last sequence %q (headers %v), want %d", c.subject, got, msg.Header, expected)
+			t.Fatalf("the first write of %s expected the subject's last sequence %q (headers %v), want %d", c.storedOn(), got, msg.Header, expected)
+		}
+		if named := msg.Header.Get(jetstream.ExpectedLastSubjSeqSubjHeader); c.stored != "" && named != c.subject {
+			t.Fatalf("the first write of %s expected the last sequence of %q (headers %v), want %s", c.stored, named, msg.Header, c.subject)
 		}
 		return
 	}
-	t.Fatalf("nothing but markers was published on %s, want the guarded write", c.subject)
+	t.Fatalf("nothing but markers was published on %s, want the guarded write", c.storedOn())
 }
 
 const kvOperation = "KV-Operation"
@@ -661,7 +701,7 @@ func TestEveryExpectEmptyWriteOfAPassOrANoticeStoresNothingOnAnUnreadableSubject
 // read, so a due context it meets after it is collected. The notice, whose record is durable, is
 // sent again by its own sender through the guard, and lands once the leader reads the subject.
 func storesNothingOnAnUnreadableSubject(t *testing.T, caller bool) {
-	eachGuardRow(t, caller, func(t *testing.T, row guardRow, r *rig, a *replica, seam *guardSeam, c guardCase) {
+	eachGuardRow(t, caller, false, func(t *testing.T, row guardRow, r *rig, a *replica, seam *guardSeam, c guardCase) {
 		counted, _ := unreadableSeries(t, a.service, row.stream)
 		before := streamLast(t, r, row.stream)
 		script := []guardStep{listedAnswer(c.subject), noMessageAnswer, listedAnswer(c.subject), noMessageAnswer}
@@ -673,13 +713,14 @@ func storesNothingOnAnUnreadableSubject(t *testing.T, caller bool) {
 			seam.arm(c.subject, script...)
 			outcome = c.act(t)
 		}
-		if msg, held := storedAfter(t, r, row.stream, c.subject, before); held {
-			t.Fatalf("the write of kind %s stored %+v on %s, whose record its leader cannot read", row.kind, msg, c.subject)
+		if msg, held := storedAfter(t, r, row.stream, c.storedOn(), before); held {
+			t.Fatalf("the write of kind %s stored %+v on %s, whose record its leader cannot read", row.kind, msg, c.storedOn())
 		}
 		if now, _ := unreadableSeries(t, a.service, row.stream); now != counted+1 {
 			t.Fatalf("envoy_unreadable_subject_total{stream=%q,writer=\"catchup\"} went from %d to %d, want one more", row.stream, counted, now)
 		}
 		if row.caller {
+			requireGuarded(t, seam, row, c)
 			if outcome.refused != native.ContextRefusalUnavailable || outcome.retryMs != listenerwire.CatchupUnavailableRetryAfterMs {
 				t.Fatalf("the caller of kind %s was answered %+v, want unavailable with a retry of %d ms", row.kind, outcome, listenerwire.CatchupUnavailableRetryAfterMs)
 			}
@@ -708,7 +749,7 @@ func TestEveryExpectEmptyWriteOfAPassOrANoticeWritesAtZeroOnAnUnlistedSubject(t 
 // On a subject the leader does not list, each expect-empty write writes once, expecting the
 // subject's last sequence to be 0, and counts nothing.
 func writesAtZeroOnAnUnlistedSubject(t *testing.T, caller bool) {
-	eachGuardRow(t, caller, func(t *testing.T, row guardRow, r *rig, a *replica, seam *guardSeam, c guardCase) {
+	eachGuardRow(t, caller, false, func(t *testing.T, row guardRow, r *rig, a *replica, seam *guardSeam, c guardCase) {
 		before := streamLast(t, r, row.stream)
 		if outcome := c.act(t); outcome.refused != "" {
 			t.Fatalf("the caller of kind %s was answered %+v, want its write done", row.kind, outcome)
@@ -730,9 +771,10 @@ func TestEveryExpectEmptyWriteOfAPassOrANoticeWritesAtTheMarkersRevision(t *test
 }
 
 // On a subject whose last message is a delete marker, each expect-empty write writes once,
-// expecting the subject's last sequence to be the marker's.
+// expecting the subject's last sequence to be the marker's: every row but the read fence's, which
+// over a marker writes with no guard.
 func writesAtTheMarkersRevision(t *testing.T, caller bool) {
-	eachGuardRow(t, caller, func(t *testing.T, row guardRow, r *rig, a *replica, seam *guardSeam, c guardCase) {
+	eachGuardRow(t, caller, true, func(t *testing.T, row guardRow, r *rig, a *replica, seam *guardSeam, c guardCase) {
 		marker := markSubject(t, r, row.stream, c.subject)
 		if outcome := c.act(t); outcome.refused != "" {
 			t.Fatalf("the caller of kind %s was answered %+v, want its write done", row.kind, outcome)
@@ -754,7 +796,7 @@ func TestEveryExpectEmptyWriteOfAPassOrANoticeWritesAtZeroWhenTheLastMessageLeft
 // message, as one that ages out does, leaves the leader's index: the guard's second listing finds
 // it no more, and the write writes at 0, counting nothing.
 func writesAtZeroWhenTheLastMessageLeftBetweenReads(t *testing.T, caller bool) {
-	eachGuardRow(t, caller, func(t *testing.T, row guardRow, r *rig, a *replica, seam *guardSeam, c guardCase) {
+	eachGuardRow(t, caller, false, func(t *testing.T, row guardRow, r *rig, a *replica, seam *guardSeam, c guardCase) {
 		before := streamLast(t, r, row.stream)
 		seam.arm(c.subject, listedAnswer(c.subject), noMessageAnswer, notListedAnswer)
 		if outcome := c.act(t); outcome.refused != "" {
@@ -783,7 +825,7 @@ func TestEveryExpectEmptyWriteOfAPassOrANoticeAnswersExistsWhenACreateRacesTheFo
 // none of its own, so the due head written before that sync is collected in the pass. The notice
 // is sent again conditional on the value's sequence, and lands once.
 func answersExistsWhenACreateRacesTheFourthRead(t *testing.T, caller bool) {
-	eachGuardRow(t, caller, func(t *testing.T, row guardRow, r *rig, a *replica, seam *guardSeam, c guardCase) {
+	eachGuardRow(t, caller, false, func(t *testing.T, row guardRow, r *rig, a *replica, seam *guardSeam, c guardCase) {
 		var raced uint64
 		var raceErr error
 		race := guardStep{before: func() { raced, raceErr = createOn(r, row.stream, c.subject, c.racer) }}
@@ -858,9 +900,9 @@ func TestNoExpectEmptyWriteOfAPassOrANoticeMakesMoreThanFourLeaderRequestsOrADir
 // A guard sends at most four requests, each answered by the stream's leader, before its write, and
 // none before it: no direct get, which any copy answers. A write over a marker whose first read of
 // the message finds nothing sends all four, and the subject holds only the marker when the guard
-// first reads it.
+// first reads it; the read fence, which over a marker writes with no guard, has no row here.
 func makesNoMoreThanFourLeaderRequestsOrADirectGet(t *testing.T, caller bool) {
-	eachGuardRow(t, caller, func(t *testing.T, row guardRow, r *rig, a *replica, seam *guardSeam, c guardCase) {
+	eachGuardRow(t, caller, true, func(t *testing.T, row guardRow, r *rig, a *replica, seam *guardSeam, c guardCase) {
 		marker := markSubject(t, r, row.stream, c.subject)
 		var early string
 		seam.mu.Lock()
