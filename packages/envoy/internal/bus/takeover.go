@@ -284,9 +284,14 @@ func (c *Client) sessionReader() *SessionConsumers {
 	return c.sessionReaderHandle
 }
 
+// FirstStoredMessageSince reads the first message on subject stored at or after since, by
+// NextStoredMessage's rule: it answers nats.ErrMsgNotFound only where the newest message the
+// stream's leader lists on subject was stored before since, or it lists none.
 func (c *Client) FirstStoredMessageSince(ctx context.Context, subject string, since time.Time) (StoredMessage, error) {
-	return c.storedMessage(ctx, struct {
-		StartTime time.Time `json:"start_time"`
-		NextFor   string    `json:"next_by_subj"`
-	}{StartTime: since.UTC(), NextFor: subject})
+	return c.storedPastMiss(ctx, subject, func() (StoredMessage, error) {
+		return c.storedMessage(ctx, struct {
+			StartTime time.Time `json:"start_time"`
+			NextFor   string    `json:"next_by_subj"`
+		}{StartTime: since.UTC(), NextFor: subject})
+	}, func(end storedEnd) bool { return end.seq != 0 && !end.time.Before(since) })
 }

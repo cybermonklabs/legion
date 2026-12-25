@@ -166,7 +166,7 @@ func writeDirectSendRecord[T comparable](ctx context.Context, c *Client, subject
 		return nil
 	}
 	if err == nil || IsCASConflict(err) || errors.Is(err, ErrUnacknowledged) || errors.Is(err, context.DeadlineExceeded) {
-		stored, found, readErr := readDirectSendRecord[T](ctx, c, subject)
+		stored, found, readErr := readDirectSendRecord[T](ctx, c.LastStoredMessage, subject)
 		if readErr == nil && found && stored == value {
 			return nil
 		}
@@ -178,9 +178,9 @@ func writeDirectSendRecord[T comparable](ctx context.Context, c *Client, subject
 	return err
 }
 
-func readDirectSendRecord[T any](ctx context.Context, c *Client, subject string) (T, bool, error) {
+func readDirectSendRecord[T any](ctx context.Context, read func(context.Context, string) (StoredMessage, error), subject string) (T, bool, error) {
 	var value T
-	stored, err := c.LastStoredMessage(ctx, subject)
+	stored, err := read(ctx, subject)
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return value, false, nil
 	}
@@ -195,7 +195,11 @@ func readDirectSendRecord[T any](ctx context.Context, c *Client, subject string)
 
 // DirectSendReceivedAt is the typed read for Dispatch's stale path. Missing records may still
 // be in flight from the Send or the core reply. A present but mismatched record never qualifies.
-// Dispatch supplies the bound for both this wait and the JetStream calls it makes.
+// Dispatch supplies the bound for both this wait and the JetStream calls it makes. The wait polls
+// each record with single reads. Its first read once 250 ms or less of that bound is left also
+// reads the subject's end (LastStoredMessage), so a record the stream's leader lists but cannot
+// read answers ErrUnreadableSubject there, never an absent record; where that read finds the
+// record absent, the single reads go on to the bound, and a later read can only find it.
 func (c *Client) DirectSendReceivedAt(ctx context.Context, session, message string, attempt int, requestKey, token string) (time.Time, string, error) {
 	key := DirectSendAttempt{session, message, attempt}.suffix()
 	if key == "" || !FirstHandlingKey(requestKey) || !FirstHandlingToken(token) {
@@ -217,13 +221,23 @@ func (c *Client) DirectSendReceivedAt(ctx context.Context, session, message stri
 	return handled.At, origin.EventID, nil
 }
 
+const (
+	directSendRecordPoll    = 25 * time.Millisecond
+	directSendRecordEndRead = 250 * time.Millisecond
+)
+
 func awaitDirectSendRecord[T any](ctx context.Context, c *Client, subject string) (T, error) {
+	endRead := false
 	for {
-		value, found, err := readDirectSendRecord[T](ctx, c, subject)
+		read := c.lastStoredMessageOnce
+		if deadline, ok := ctx.Deadline(); ok && !endRead && time.Until(deadline) <= directSendRecordEndRead {
+			read, endRead = c.LastStoredMessage, true
+		}
+		value, found, err := readDirectSendRecord[T](ctx, read, subject)
 		if found || err != nil {
 			return value, err
 		}
-		if err := clock.Real().Sleep(ctx, 25*time.Millisecond); err != nil {
+		if err := clock.Real().Sleep(ctx, directSendRecordPoll); err != nil {
 			return value, err
 		}
 	}

@@ -283,7 +283,7 @@ func handoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig, rec
 	}
 	check, cancel := clock.WithShownTimeout(cfg.clk(), ctx, handoverMailCheckWindow)
 	unread, err := handoverUnread(check, cfg, record)
-	unfinished := err != nil && check.Err() != nil && ctx.Err() == nil
+	unfinished := err != nil && ctx.Err() == nil && (check.Err() != nil || errors.Is(err, bus.ErrUnreadableSubject))
 	cancel()
 	mailCheck := handoverMailFound
 	switch {

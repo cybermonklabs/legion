@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -139,13 +141,13 @@ func TestASweepDoesNotReportLaneDiscoveryItsShutdownCancelled(t *testing.T) {
 		t.Fatalf("read the takeover record: got %v, %v; want one record", records, err)
 	}
 
-	relay.Arm(1)
+	dropped := dropTheLaneDiscovery(t, harness.config, relay, role, previous)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		handOverSweptRole(ctx, harness.config, role, records, nil, func() {})
 	}()
-	testwait.Eventually(t, "the relay to drop the sweep's lane discovery request", func() bool { return relay.Sent() > 0 })
+	testwait.Eventually(t, "the relay to drop the sweep's lane discovery request", dropped)
 	cancel()
 	testwait.Receive(t, "the cancelled sweep handover to return", done)
 	if lines := linesIn(harness.logs.String(), "listener kept role drain failed", map[string]any{"role": role, "level": "ERROR"}); len(lines) != 0 {
@@ -180,13 +182,13 @@ func TestASweepWhoseLaneDiscoveryFailsStillWalksTheDefaultLane(t *testing.T) {
 		t.Fatalf("read the takeover record: got %v, %v; want one record", records, err)
 	}
 
-	relay.Arm(1)
+	dropped := dropTheLaneDiscovery(t, listener.cfg, relay, role, previous)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		handOverSweptRole(ctx, listener.cfg, role, records, []keptLane{{role: role, keepFor: keepFor}}, func() {})
 	}()
-	testwait.Eventually(t, "the relay to drop the sweep's lane discovery request", func() bool { return relay.Sent() > 0 })
+	testwait.Eventually(t, "the relay to drop the sweep's lane discovery request", dropped)
 	stored, err := client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
 	if err != nil {
 		t.Fatalf("read the default lane copy stored by the takeover pass before discovery: %v", err)
@@ -203,4 +205,19 @@ func TestASweepWhoseLaneDiscoveryFailsStillWalksTheDefaultLane(t *testing.T) {
 	if err != nil || shortCursor.Cursor.Kept != short.Sequence || shortCursor.Sequence <= cursor.Sequence {
 		t.Fatalf("30-minute lane cursor after failed discovery = %+v (%v), want it to finish copy %d after the default lane's cursor at %d", shortCursor, err, short.Sequence, cursor.Sequence)
 	}
+}
+
+func dropTheLaneDiscovery(t *testing.T, cfg listenerDeliveryHandlerConfig, relay *testnats.UnansweredRelay, role, previous string) func() bool {
+	t.Helper()
+	var armed atomic.Bool
+	var arm sync.Once
+	setTakeoverFaults(t, cfg, takeoverFaultSet{beforeRecordWrite: func(r, from string, _ uint64, _ bool) {
+		if r == role && from == previous {
+			arm.Do(func() {
+				relay.Arm(1)
+				armed.Store(true)
+			})
+		}
+	}})
+	return func() bool { return armed.Load() && relay.Sent() > 0 }
 }

@@ -60,6 +60,26 @@ func unreadableLabels(stream, writer string) [][2]string {
 	return [][2]string{{"stream", stream}, {"writer", writer}}
 }
 
+type unreadableSeries struct {
+	counter *metrics.Counter
+	writer  string
+}
+
+func (s unreadableSeries) count() {
+	s.counter.Inc(unreadableLabels(Stream, s.writer)...)
+}
+
+// WithUnreadableSubjects counts on counter, the envoy_unreadable_subject_total of
+// RegisterUnreadableSubjects, under the notification stream and writer, each stored-message read
+// of the client that answers ErrUnreadableSubject, and exports that series at 0 from the client's
+// start.
+func WithUnreadableSubjects(counter *metrics.Counter, writer string) ConnectOption {
+	return clientOption(func(o *connectOpts) {
+		counter.Declare(unreadableLabels(Stream, writer)...)
+		o.unreadable = unreadableSeries{counter: counter, writer: writer}
+	})
+}
+
 type SubjectRead struct {
 	Listed bool
 	Seq    uint64
