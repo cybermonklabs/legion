@@ -220,8 +220,7 @@ func subjectState(check displaymodel.CheckBlock, basis model.CheckBasis, repo st
 		}
 	}
 	atCommit := func(result *displaymodel.CheckResult) bool {
-		return result.CommitSHA == basis.Commit && (!result.CIAbsent ||
-			allowFallback && (result.Role == "tester" || result.Role == "reviewer") && fallbackAt(result, repo, basis.Commit))
+		return result.CommitSHA == basis.Commit && (!result.CIAbsent || allowFallback && fallbackAt(result, repo, basis.Commit))
 	}
 	if conflicted[basis.Commit] || (allowFallback && hasCIAbsenceAt(&check, repo, basis.Commit)) {
 		var pass, fail *displaymodel.CheckResult

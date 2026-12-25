@@ -59,7 +59,7 @@ func loadCheckResults(ctx context.Context, q queryer, artifactID string) (map[st
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
 	}
-	if err := annotateCIReviewers(ctx, q, results); err != nil {
+	if err := annotateCIAttesters(ctx, q, results); err != nil {
 		return nil, err
 	}
 	return results, nil
