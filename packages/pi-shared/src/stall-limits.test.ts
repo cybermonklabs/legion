@@ -1,158 +1,42 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import path from "node:path";
-import { LEGION_ROLES } from "@legion/contracts";
-import {
-  DEFAULT_STALL_LIMITS,
-  defaultCallBoundMs,
-  STALL_SWEEP_MAX_MS,
-  STALL_SWEEP_MIN_MS,
-  stallLimits,
-  stallSweepMs,
-} from "./stall-limits";
-import { DECLARED_DEADLINE_MOST_MS } from "./stall-watchdog";
+import { stallLimits } from "./stall-limits";
 
-const ROLE_WORDS: readonly (string | undefined)[] = [...LEGION_ROLES, "controller", undefined];
-
-function log(): { readonly warn: (message: string) => void; readonly warnings: string[] } {
+function readLimits(env: Record<string, string> = {}) {
   const warnings: string[] = [];
-  return { warn: (message) => warnings.push(message), warnings };
+  const limits = stallLimits(env, { warn: (message) => warnings.push(message) });
+  return { limits, warnings };
 }
 
-const HOUR = 3_600_000;
-const FOUR_HOURS = 14_400_000;
-
-// If this test fails because it is brittle, delete it.
-test("an unset environment leaves every number at its default, none of them zero", () => {
-  for (const role of ROLE_WORDS) {
-    const warn = log();
-    const limits = stallLimits({}, warn, role);
-    expect(limits, `${role ?? "no role"} on an empty environment`).toEqual({
-      ...DEFAULT_STALL_LIMITS,
-      callBoundMs: defaultCallBoundMs(role),
-    });
-    for (const [name, value] of Object.entries(limits)) {
-      expect(value, `${name} for ${role ?? "no role"}`).toBeGreaterThan(0);
-    }
-    expect(warn.warnings).toEqual([]);
-  }
-});
-
-test("the call watch sweeps every 5 s on production's step gap, and a quarter of a shorter gap", () => {
-  expect(stallSweepMs(stallLimits({}, log(), "implementer"))).toBe(5_000);
-  expect(stallSweepMs(DEFAULT_STALL_LIMITS)).toBe(STALL_SWEEP_MAX_MS);
-  expect(stallSweepMs({ stepMs: 4_000 })).toBe(1_000);
-  expect(stallSweepMs({ stepMs: 10_000 })).toBe(2_500);
-  expect(stallSweepMs({ stepMs: 0 })).toBe(STALL_SWEEP_MIN_MS);
-  expect(stallSweepMs({ stepMs: 3_600_000 })).toBe(STALL_SWEEP_MAX_MS);
-});
-
-test("the bound's default is four hours for an implementer and a reviewer and an hour for every other role", () => {
-  const bounds = new Map(
-    ROLE_WORDS.map((role) => [role, stallLimits({}, log(), role).callBoundMs])
-  );
-
-  expect(bounds.get("implementer")).toBe(FOUR_HOURS);
-  expect(bounds.get("reviewer")).toBe(FOUR_HOURS);
-  for (const role of ROLE_WORDS) {
-    if (role === "implementer" || role === "reviewer") continue;
-    expect(bounds.get(role), `${role ?? "no role"}`).toBe(HOUR);
-  }
-  for (const [role, bound] of bounds) {
-    expect(defaultCallBoundMs(role), `${role ?? "no role"}`).toBe(bound);
-  }
-});
-
-test("the environment's value overrides every number, and the bound for every role alike", () => {
-  const env = {
-    LEGION_STALL_CALL_GRACE_MS: "11000",
-    LEGION_STALL_CALL_BOUND_MS: "22000",
-    LEGION_STALL_STEP_MS: "33000",
-  };
-  for (const role of ROLE_WORDS) {
-    const warn = log();
-    const limits = stallLimits(env, warn, role);
-    expect(
-      [limits.callGraceMs, limits.callBoundMs, limits.stepMs],
-      `${role ?? "no role"} on the deployment's values`
-    ).toEqual([11_000, 22_000, 33_000]);
-    expect(warn.warnings).toEqual([]);
-  }
-});
-
-test("a value that is not a whole number of zero or more leaves one warning and the default", () => {
-  for (const bad of ["", " ", "nine", "1.5", "-1", "1e3ms"]) {
-    const warn = log();
-    const limits = stallLimits(
-      {
-        LEGION_STALL_CALL_GRACE_MS: bad,
-        LEGION_STALL_CALL_BOUND_MS: bad,
-        LEGION_STALL_STEP_MS: bad,
-      },
-      warn,
-      "implementer"
-    );
-    expect([limits.callGraceMs, limits.callBoundMs, limits.stepMs], bad).toEqual([
-      DEFAULT_STALL_LIMITS.callGraceMs,
-      FOUR_HOURS,
-      DEFAULT_STALL_LIMITS.stepMs,
-    ]);
-    expect(warn.warnings, bad).toEqual([
-      `legion: LEGION_STALL_CALL_GRACE_MS is not an integer of 0 or more; using ${DEFAULT_STALL_LIMITS.callGraceMs}`,
-      `legion: LEGION_STALL_CALL_BOUND_MS is not an integer of 0 or more; using ${FOUR_HOURS}`,
-      `legion: LEGION_STALL_STEP_MS is not an integer of 0 or more; using ${DEFAULT_STALL_LIMITS.stepMs}`,
-    ]);
-    const tester = stallLimits({ LEGION_STALL_CALL_BOUND_MS: bad }, log(), "tester");
-    expect(tester.callBoundMs, bad).toBe(HOUR);
-  }
-});
-
-test("a bound of 0 switches the watch off for that worker", () => {
-  for (const role of ROLE_WORDS) {
-    const warn = log();
-    const limits = stallLimits({ LEGION_STALL_CALL_BOUND_MS: "0" }, warn, role);
-    expect(limits.callBoundMs, `${role ?? "no role"}`).toBe(0);
-    expect(warn.warnings).toEqual([]);
-  }
-});
-
-function daemonFixture(): {
-  readonly callGraceMs: number;
-  readonly callBoundMs: number;
-  readonly stepMs: number;
-  readonly declaredDeadlineMostMs: number;
-  readonly callBoundMsByRole: Record<string, number>;
-} {
-  return JSON.parse(
-    readFileSync(
-      path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api/stall-defaults.json"),
-      "utf8"
-    )
-  );
-}
-
-// If this test fails because it is brittle, delete it.
-test("the daemon's fixture carries the same defaults and the same per-role bounds", () => {
-  const fixture = daemonFixture();
-
-  expect({
-    callGraceMs: fixture.callGraceMs,
-    callBoundMs: fixture.callBoundMs,
-    stepMs: fixture.stepMs,
-  }).toEqual({
-    callGraceMs: DEFAULT_STALL_LIMITS.callGraceMs,
-    callBoundMs: DEFAULT_STALL_LIMITS.callBoundMs,
-    stepMs: DEFAULT_STALL_LIMITS.stepMs,
+test("unset phase reminder settings keep the default delays and architect count", () => {
+  expect(readLimits()).toEqual({
+    limits: { reminderMs: 300_000, resumeMs: 120_000, architectAfter: 3 },
+    warnings: [],
   });
-
-  expect(Object.fromEntries(Object.entries(fixture.callBoundMsByRole).sort())).toEqual(
-    Object.fromEntries(
-      [...LEGION_ROLES, "controller"].sort().map((role) => [role, defaultCallBoundMs(role)])
-    )
-  );
 });
 
-// If this test fails because it is brittle, delete it.
-test("the daemon's fixture carries the hour the host clamps a declared deadline to", () => {
-  expect(daemonFixture().declaredDeadlineMostMs).toBe(DECLARED_DEADLINE_MOST_MS);
+test("phase reminder delays accept zero and the architect count accepts two", () => {
+  expect(
+    readLimits({
+      LEGION_STALL_REMINDER_MS: "0",
+      LEGION_STALL_RESUME_MS: "0",
+      LEGION_STALL_ARCHITECT_AFTER: "2",
+    })
+  ).toEqual({
+    limits: { reminderMs: 0, resumeMs: 0, architectAfter: 2 },
+    warnings: [],
+  });
+});
+
+test("invalid phase reminder values keep their defaults and each name the setting", () => {
+  const { limits, warnings } = readLimits({
+    LEGION_STALL_REMINDER_MS: " ",
+    LEGION_STALL_RESUME_MS: "-1",
+    LEGION_STALL_ARCHITECT_AFTER: "1",
+  });
+  expect(limits).toEqual({ reminderMs: 300_000, resumeMs: 120_000, architectAfter: 3 });
+  expect(warnings).toEqual([
+    expect.stringContaining("LEGION_STALL_REMINDER_MS"),
+    expect.stringContaining("LEGION_STALL_RESUME_MS"),
+    expect.stringContaining("LEGION_STALL_ARCHITECT_AFTER"),
+  ]);
 });

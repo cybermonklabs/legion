@@ -1689,36 +1689,28 @@ What each part is for:
   minutes for the other roles. The loader rejects smaller positive bounds and prints the
   calculation ([Troubleshooting](/legion/legion/troubleshooting/#the-daemon-will-not-start)).
 
-  A worker asks Oh My Pi once to move an overdue foreground call to the background. A managed
-  call that moves returns a job identifier as its tool result, and later delivers the job's
-  outcome. A call the host cannot move continues in the foreground and queues a follow-up for
-  the worker. A background job can also start earlier under Oh My Pi's own automatic
-  backgrounding settings, which settle the original foreground call. The daemon backstop
-  uses the time of the last recorded step independently of the worker's promotion decision.
+  Oh My Pi handles automatic backgrounding using its own settings. When it backgrounds a
+  Bash command or Python cell, the tool result names the job and Oh My Pi delivers the output
+  when that job completes. An unmanaged tool, such as an extension tool that performs its own
+  HTTP request, keeps running in the foreground because it has no job in Oh My Pi's job manager.
+  A Bash call's native timeout still applies. The daemon backstop uses the time of the last
+  recorded step independently of those tool settings.
 
-  The daemon passes the following environment settings to each role it starts. The worker
-  checks Bash against its declared deadline or default timeout, plus the grace in
-  `LEGION_STALL_CALL_GRACE_MS`, which defaults to 300000 milliseconds (5 minutes). It uses
-  `LEGION_STALL_CALL_BOUND_MS` for foreground calls without a watched deadline, including
-  `eval` and Bash calls with `timeout: 0`. The controller uses that variable as its native
-  per-call deadline, which cancels the overdue call in the same session. The default is
-  14400000 milliseconds (4 hours) for implementers and reviewers and 3600000 (1 hour) for
-  other roles and the controller. Setting it to `0` disables the worker watch and the
-  controller deadline. The daemon still uses the role defaults in its backstop calculation.
-  `LEGION_STALL_STEP_MS` defaults to 120000 milliseconds (2 minutes). The worker checks calls
-  at one quarter of that interval, clamped to one through five seconds, so the default
-  produces a five-second interval.
-  Three more variables of the same family set the worker's phase reminder rather than its call
-  watch: `LEGION_STALL_REMINDER_MS` (300000, how long after a settle that earned a reminder the
-  reminder is delivered), `LEGION_STALL_RESUME_MS` (120000, after a resume, when the daemon
-  answers that the claim owes work) and
-  `LEGION_STALL_ARCHITECT_AFTER` (3: how many delivered reminders in a row change nothing before
-  the architect is told, and never fewer than 2). A reminder goes out only while the daemon's
-  record holds work open for the worker's role and no wait the worker declared stands, and none
-  goes out when the daemon's answer cannot be read: no variable changes that. Each of the five
-  millisecond values is a whole number of 0 or
-  more; a value that is not is ignored, the default stands, and the worker's log carries one
-  `warn` line naming the variable.
+  For the Oh My Pi controller, `LEGION_STALL_CALL_BOUND_MS` sets the native tool-call deadline.
+  The default is 3600000 milliseconds (1 hour) and `0` disables the deadline. When the deadline
+  cancels a call, the controller continues in the same session. The daemon also reads
+  `LEGION_STALL_CALL_BOUND_MS`, `LEGION_STALL_CALL_GRACE_MS` (300000 milliseconds by default),
+  and `LEGION_STALL_STEP_MS` (120000 milliseconds by default) for its backstop calculation.
+  It passes those variables to older worker plugins for compatibility.
+
+  `LEGION_STALL_REMINDER_MS` (300000 milliseconds) sets the delay after a settle earns a
+  reminder. `LEGION_STALL_RESUME_MS` (120000 milliseconds) sets the delay after a resume before
+  the plugin asks the daemon whether the claim owes work. `LEGION_STALL_ARCHITECT_AFTER`
+  (default 3, minimum 2) sets how many delivered reminders in a row must change nothing before
+  the architect is told. A reminder goes out only while the daemon's record holds work open
+  for the role and no declared wait stands. If the daemon's answer cannot be read, the reminder
+  does not go out. Millisecond values must be whole, nonnegative numbers. An invalid value leaves
+  the default in place and logs a warning naming the setting.
 
 The loader refuses any key it does not know, naming it, and refuses `omp_invocation` and
 `omp_launch_prefix` under Kubernetes, since every pod runs the image's Oh My Pi.

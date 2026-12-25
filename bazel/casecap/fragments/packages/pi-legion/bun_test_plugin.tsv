@@ -1097,26 +1097,6 @@
 ["packages/pi-legion/src/shipped-agents.test.ts","agents/thermonuclear-deep-review.md declares its model only as role aliases"]	300
 ["packages/pi-legion/src/shipped-agents.test.ts","agents/thermonuclear-deep-review.md declares no blocking field"]	300
 ["packages/pi-legion/src/shipped-agents.test.ts","agents/thermonuclear-deep-review.md declares the name of its file"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a 429 rate limited for another reason is not sent again"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a call that ends before the bound sends nothing at all"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a machine whose /proc cannot be read records that, never an empty tree"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a notice whose claim changed while the publisher was built is not sent under the old claim"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a notice whose claim ended while the publisher was built is not sent under the ended claim"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a phase worker falls back to the tree's architect, as the reminder does"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a phase worker on its tree's root issue tells that tree's architect too"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a phase worker's session tells the issue's own live architect, with the evidence"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a refused publish and a session with Envoy off leave a line in the log"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a root architect's overdue call publishes nothing, and its evidence is written"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a second sweep of the same still-open call sends no second message"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a session never publishes to the role its own session holds"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a stall notice rate limited 4 times is sent 4 times and then given up"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a stall notice rate limited by the listener is sent again under its key after the wait"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","a stall notice whose key another sender's message holds tells no owner"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","an argument far longer than the bound is cut to it rather than written whole"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","the owner notice is kept"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","the record names the tool, the digest, the start, the age and the real tree"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","the record's allowance is the call's own deadline plus the grace where it promised one"]	300
-["packages/pi-legion/src/stall-evidence.test.ts","the tree names every process of the agent, read from this pod's own /proc"]	300
 ["packages/pi-legion/src/tools-daemon-restart.test.ts","a 409 after refused connections only is passed on unmarked, since a refused request was never sent"]	300
 ["packages/pi-legion/src/tools-daemon-restart.test.ts","a 409 from the daemon is its answer and is never retried"]	300
 ["packages/pi-legion/src/tools-daemon-restart.test.ts","a 503 from a proxy in front of the daemon is retried like a refused connection"]	300

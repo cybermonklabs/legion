@@ -1,5 +1,5 @@
 kind: Changed
 body: |-
-  At its existing limit, the worker asks Oh My Pi once to move a running tool call to the background.
-  A moved call returns its job ID and reports completion through Oh My Pi.
-  A call that cannot move keeps running in the foreground, with one follow-up explaining why.
+  Oh My Pi's native settings govern Bash and Python auto-backgrounding for Legion workers.
+  A backgrounded call returns its job ID and Oh My Pi delivers completion.
+  Unmanaged calls stay in the foreground, and Bash keeps its native timeout.

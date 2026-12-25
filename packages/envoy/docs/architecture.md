@@ -546,12 +546,11 @@ holds `reason: "sender_rate_limited"`, `retry_after_seconds` (the same seconds),
 `messages_per_minute`, `burst`, and an `error` that is the sentence `Your sending is rate limited.
 This message was not sent. This listener lets one session send <rate> messages a minute and
 <burst> at once. You can send it again after <seconds> seconds.` with the values filled in. Where
-a value in the sentence is 1 its noun is singular: `1 message a minute`, `after 1 second`. No
-client sends such a message again by itself (`packages/envoy-client/src/transport.ts` retries
-nothing below 500). The one exception is the Legion stall notice: its sender waits the seconds
-and sends it again, at most 3 times (`packages/pi-legion/src/stall-evidence.ts`). This is not the
-429 of the broker token check, `too many access tokens checked from this address`, whose log
-line's reason is `rate_limited`.
+a value in the sentence is 1 its noun is singular: `1 message a minute`, `after 1 second`.
+The Envoy client transport does not retry this response. Older Legion plugins can retry a
+stuck-call notice after the delay in the response, up to three times. A broker token check has
+its own `429` response with `too many access tokens checked from this address` and a log
+reason of `rate_limited`.
 
 A counted message costs its sender one where the route stores it, may have stored it or reports
 a wake for it, whatever it answers (`senderCharge`). So a send to a target with no entry costs

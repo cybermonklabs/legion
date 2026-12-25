@@ -102,7 +102,6 @@ import {
   CAPABILITY_TICK_MS,
 } from "../src/capability-schedule";
 import { classifySession } from "../src/classify";
-import { STALL_WATCH_ENTRY, type StallEvidenceRecord } from "../src/stall-evidence";
 import { settledInRealTime } from "../test/settled-in-real-time";
 import type legionEntryDefault from "./legion";
 import type {
@@ -210,9 +209,6 @@ const environmentKeys = [
   "LEGION_STALL_REMINDER_MS",
   "LEGION_STALL_RESUME_MS",
   "LEGION_STALL_ARCHITECT_AFTER",
-  "LEGION_STALL_CALL_GRACE_MS",
-  "LEGION_STALL_CALL_BOUND_MS",
-  "LEGION_STALL_STEP_MS",
   "LEGION_SESSION_ACTIVITY_PERIOD_MS",
   "HOME",
   "BUN_RUNTIME_TRANSPILER_CACHE_PATH",
@@ -745,7 +741,6 @@ async function claimPane(options: {
   readonly agentsExposed?: boolean;
   readonly idle?: () => boolean;
   readonly abort?: () => void | Promise<void>;
-  readonly backgroundToolCall?: NonNullable<SessionContext["backgroundToolCall"]>;
   readonly register?: () => Response | Promise<Response>;
   readonly ready?: (attempt: number) => Response | Promise<Response>;
   readonly readyPosted?: () => void;
@@ -882,9 +877,6 @@ async function claimPane(options: {
     ...(options.asyncJobs === undefined ? {} : { getAsyncJobSnapshot: options.asyncJobs }),
     ...(options.idle === undefined ? {} : { isIdle: options.idle }),
     ...(options.abort === undefined ? {} : { abort: options.abort }),
-    ...(options.backgroundToolCall === undefined
-      ? {}
-      : { backgroundToolCall: options.backgroundToolCall }),
     setTimeout: (callback, delayMs) => {
       timers.push({ callback, delayMs });
     },
@@ -8858,157 +8850,6 @@ describe("the model fallback", () => {
     expect(controller.models.failures).toEqual([failureOf(SONNET)]);
     expect(records(controller)).toEqual([]);
     expect(controller.models.set).toEqual([]);
-  });
-});
-
-describe("the stall watch the plugin's entry arms", () => {
-  const stuckCall = {
-    toolName: "eval",
-    toolCallId: "toolu_stuck",
-    input: { code: "while True:\n    pass\n" },
-  };
-  const nextCall = { ...stuckCall, toolCallId: "toolu_next" };
-
-  beforeEach(() => {
-    process.env.LEGION_STALL_CALL_BOUND_MS = "1";
-    process.env.LEGION_STALL_CALL_GRACE_MS = "0";
-    process.env.LEGION_STALL_STEP_MS = "0";
-  });
-
-  const sweep = (pane: ClaimPane): void => {
-    setSystemTime(new Date(Date.now() + 3_600_000));
-    if (pane.intervals.length === 0) throw new Error("the worker armed no intervals");
-    for (const tick of pane.intervals) tick();
-  };
-  const startCall = async (pane: ClaimPane, call = stuckCall, context = pane.context) => {
-    const answer = await hook(pane.handlers, "tool_call")(call, context);
-    expect(answer).toBeUndefined();
-    await hook(pane.handlers, "tool_execution_start")(
-      { toolName: call.toolName, toolCallId: call.toolCallId, args: {} },
-      context
-    );
-  };
-  const records = (pane: ClaimPane) =>
-    pane.entries.filter((entry) => entry.customType === STALL_WATCH_ENTRY);
-
-  test.each(["implementer", "architect"] as const)(
-    "an overdue call in an %s session uses the host's job result without adding a notice",
-    async (role) => {
-      const attempted: string[] = [];
-      const pane = await bootPane({
-        role,
-        ...(role === "architect" ? { issue: "REPO-42" } : {}),
-        backgroundToolCall: (id) => {
-          attempted.push(id);
-          return "job-41";
-        },
-      });
-      await startCall(pane);
-      const sent = pane.sentMessages.length;
-      sweep(pane);
-      sweep(pane);
-
-      expect(attempted).toEqual([stuckCall.toolCallId]);
-      expect(pane.sentMessages).toHaveLength(sent);
-      expect(records(pane)).toEqual([]);
-    }
-  );
-
-  test("an older host gets one follow-up with the foreground reason and no abort or exit", async () => {
-    let aborts = 0;
-    const pane = await bootPane({
-      role: "implementer",
-      abort: () => {
-        aborts += 1;
-      },
-    });
-    await startCall(pane);
-    const sent = pane.sentMessages.length;
-    await loggedWarnings(async () => {
-      sweep(pane);
-      sweep(pane);
-      sweep(pane);
-      await until("one transcript record for the overdue call", () => records(pane).length === 1);
-    });
-
-    expect(pane.sentMessages.slice(sent)).toEqual([
-      {
-        customType: "legion-stall-foreground",
-        display: true,
-        content: expect.stringContaining(stuckCall.toolCallId),
-      },
-    ]);
-    expect(pane.sentMessageOptions[sent]).toEqual({ deliverAs: "followUp", triggerTurn: false });
-    expect(records(pane).map((entry) => (entry.data as StallEvidenceRecord).arguments)).toEqual([
-      expect.stringContaining('code="while True:'),
-    ]);
-    expect(aborts).toBe(0);
-    expect(pane.exits).toEqual([]);
-  });
-
-  test("a task subagent's session arms no tool watch", async () => {
-    const { childFile } = await createSubagentTranscriptPaths();
-    const pane = await bootPane({ role: "implementer", sessionFile: childFile });
-    await startCall(pane);
-    expect(pane.intervals).toEqual([]);
-    expect(records(pane)).toEqual([]);
-  });
-
-  test("a subagent's events cannot open or close a worker's call even when the call IDs match", async () => {
-    const attempted: string[] = [];
-    const pane = await bootPane({
-      role: "implementer",
-      backgroundToolCall: (id) => {
-        attempted.push(id);
-        return "job-42";
-      },
-    });
-    const subagent: SessionContext = { ...pane.context, agent: { kind: "sub" } };
-    await startCall(pane, nextCall, subagent);
-    sweep(pane);
-    expect(attempted).toEqual([]);
-
-    await startCall(pane);
-    await hook(pane.handlers, "tool_execution_end")({ toolCallId: stuckCall.toolCallId }, subagent);
-    await hook(pane.handlers, "tool_result")(
-      { ...stuckCall, details: {}, isError: false },
-      subagent
-    );
-    await hook(pane.handlers, "turn_end")({}, subagent);
-    await hook(pane.handlers, "agent_end")({ messages: [] }, subagent);
-    await hook(pane.handlers, "message_end")(
-      {
-        message: { role: "assistant", stopReason: "aborted" },
-      },
-      subagent
-    );
-    sweep(pane);
-    expect(attempted).toEqual([stuckCall.toolCallId]);
-  });
-
-  test.each([
-    ["tool_execution_end", { toolCallId: stuckCall.toolCallId }],
-    ["tool_result", { ...stuckCall, details: {}, isError: false }],
-    ["turn_end", { message: { role: "assistant", stopReason: "stop" } }],
-    ["agent_end", { messages: [] }],
-    ["agent_end", { willContinue: true, messages: [] }],
-    ["message_end", { message: { role: "assistant", stopReason: "aborted" } }],
-    ["session_shutdown", {}],
-    ["session_switch", {}],
-  ] as const)("%s retires an earlier call before the next sweep (%j)", async (event, input) => {
-    const attempted: string[] = [];
-    const pane = await bootPane({
-      role: "implementer",
-      backgroundToolCall: (id) => {
-        attempted.push(id);
-        return "job-43";
-      },
-    });
-    await startCall(pane);
-    await hook(pane.handlers, event)(input, pane.context);
-    await startCall(pane, nextCall);
-    sweep(pane);
-    expect(attempted).toEqual([nextCall.toolCallId]);
   });
 });
 

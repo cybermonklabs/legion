@@ -1,7 +1,6 @@
 kind: Fixed
 body: |-
   Oh My Pi cancels a controller tool call at its deadline and the same session resumes.
-  Legion records a local stall diagnostic when the deadline cancels the call.
   The plugin leaves Dispatch's open and closed records out of the controller's model requests.
 time: 2026-12-23T03:11:06Z
 custom:

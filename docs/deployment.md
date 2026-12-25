@@ -1481,11 +1481,11 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `LEGION_REVIEW_BASE` | sets | On a reviewer's pane, the base tip of that same pull request, read from the forge, against which the reviewer reads the change. |
 | `LEGION_REVIEW_GIT` | sets | On a reviewer's pane, the compiled git the daemon put the two commits into the shared object store with, which the optional `legion review-read` runs; empty where the daemon records no head. |
 | `LEGION_STALL_ARCHITECT_AFTER` | sets | How many delivered reminders in a row change nothing before the pane's plugin tells the architect; told only where the daemon's own environment holds it. |
-| `LEGION_STALL_CALL_BOUND_MS` | sets | The worker's bound for a call with no watched deadline and the controller's native per-call deadline. Passed down when set in the daemon's environment. |
-| `LEGION_STALL_CALL_GRACE_MS` | sets | The grace the worker's watch adds to a Bash call's own deadline or default timeout. Passed down when set in the daemon's environment. |
+| `LEGION_STALL_CALL_BOUND_MS` | sets | The native per-call deadline for a claimed Oh My Pi controller. The daemon also reads it for its backstop calculation and passes it to installed worker plugins for compatibility. |
+| `LEGION_STALL_CALL_GRACE_MS` | sets | The grace used in the daemon's minimum backstop bound. The daemon passes it to installed worker plugins for compatibility. |
 | `LEGION_STALL_REMINDER_MS` | sets | How long after a settle that earned a reminder the pane's plugin delivers it; told only where the daemon's own environment holds it. |
 | `LEGION_STALL_RESUME_MS` | sets | How long after a resume the pane's plugin waits before it asks the daemon whether the claim owes work; told only where the daemon's own environment holds it. |
-| `LEGION_STALL_STEP_MS` | sets | The worker checks calls every quarter of this value, with an interval between one and five seconds. The daemon also uses twice this value in its minimum backstop bound for compatibility with installed plugins. Passed down when set in the daemon's environment. |
+| `LEGION_STALL_STEP_MS` | sets | The daemon includes twice this value in its minimum backstop bound. It passes the value to installed worker plugins for compatibility. |
 | `HOME` | sets | Under a pane user, that user's home, where the pane keeps its Oh My Pi profile and sessions: the daemon's own home is the daemon user's, which the pane user cannot write. |
 | `USER` | sets | Under a pane user, that user's name: the pane's processes run as that account, and the daemon's own name would tell them they run as the daemon's user. |
 | `LOGNAME` | sets | Under a pane user, the same name, for a program that reads `LOGNAME` rather than `USER`. |

@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test";
 import { call } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
-import { span } from "@legion/test-fixtures/wait";
-import { SWEEP_MS, skip, useWatchdogPane } from "../test/stall-watchdog-pane";
+import { conversation, skip, useWatchdogPane } from "../test/stall-watchdog-pane";
 
 const { scratchDir, startPane } = useWatchdogPane();
 const GUARD_MS = 55_000;
@@ -15,7 +14,7 @@ test.skipIf(skip)(
       name: "stall-control",
       stateDir: scratchDir("control-state"),
       boundMs: 1_500,
-      config: ["bash:", "  autoBackground:", "    enabled: false"],
+      config: ["bash:", "  autoBackground:", "    enabled: true", "    thresholdMs: 3000"],
       reply: (index) =>
         index === 1
           ? [call("bash", { command: "printf '%s%s' CALL_ RETURNED", timeout: 1 })]
@@ -26,10 +25,14 @@ test.skipIf(skip)(
     );
     expect(end.isError).toBe(false);
     expect(JSON.stringify(end.result)).toContain("CALL_RETURNED");
-    await span(3 * SWEEP_MS, "pass the call's deadline, grace and the next sweep");
+    const next = await pane.until(
+      "the model to receive the ordinary shell result",
+      () => pane.turns()[1]
+    );
+    expect(conversation(next)).toContain("CALL_RETURNED");
     await pane.settled();
-    expect(await pane.records()).toEqual([]);
-    expect(await pane.foregroundNotices()).toEqual([]);
+    expect(pane.frames().filter((frame) => frame.type === "tool_execution_end")).toEqual([end]);
+    expect(await pane.entries("async-result")).toEqual([]);
     expect(pane.publishes()).toEqual([]);
     expect(pane.running()).toBe(true);
   },

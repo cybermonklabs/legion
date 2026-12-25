@@ -56,12 +56,7 @@ import {
   sessionActivity,
   sessionActivityRequest,
 } from "@legion/pi-shared/session-activity";
-import { stallLimits, stallSweepMs } from "@legion/pi-shared/stall-limits";
-import {
-  createStallWatchdog,
-  type StallCall,
-  type StallWatchdog,
-} from "@legion/pi-shared/stall-watchdog";
+import { integerSetting, stallLimits } from "@legion/pi-shared/stall-limits";
 import { clearStartupTurn } from "@legion/pi-shared/startup-turn";
 import { subagentSessionCheck } from "@legion/pi-shared/subagent-session";
 import { markUpdateAnswered } from "@legion/pi-shared/update-answered";
@@ -89,7 +84,7 @@ import {
   createCapabilitySchedule,
 } from "../src/capability-schedule";
 import { createClaimSession } from "../src/claim-session";
-import { classifySession, type LegionSessionKind, requiredEnvironment } from "../src/classify";
+import { classifySession, requiredEnvironment } from "../src/classify";
 import { createControllerSession } from "../src/controller-session";
 import { ompHostStop, quitOmpHost } from "../src/host-stop";
 import { createModelFallback } from "../src/model-fallback";
@@ -98,15 +93,6 @@ import { SkillCollections, sessionSkills } from "../src/role-skills";
 import { sessionActivityPeriodMs } from "../src/session-activity-period";
 import { applySessionTitle, legionSessionTitle } from "../src/session-title";
 import { controllerProcess, daemonLaunchedController } from "../src/slack-channels";
-import {
-  createStallTeller,
-  nativeToolDeadlineExpired,
-  readStallProcesses,
-  stallEvidenceRecord,
-  stallProcessTree,
-  writeStallEvidence,
-} from "../src/stall-evidence";
-import { recoverStalledCall } from "../src/stall-recovery";
 import { createLegionTool } from "../src/tools";
 import { createTurnOutcomeReporter } from "../src/turn-outcome";
 import {
@@ -227,7 +213,7 @@ export default function legionExtension(pi: PiApi): void {
     paneContext === undefined
       ? undefined
       : claimSession.capability(paneContext.sessionManager.getSessionId());
-  const limits = stallLimits(process.env, logger, process.env.LEGION_ROLE);
+  const limits = stallLimits(process.env, logger);
   let noticePublisher: Promise<EnvoyPublish | undefined> | undefined;
   const publisher = (): Promise<EnvoyPublish | undefined> => {
     noticePublisher ??= sessionEnvoySettings(sessionConfigFile("omp", process.env), process.env, {
@@ -389,134 +375,28 @@ export default function legionExtension(pi: PiApi): void {
         });
   };
 
-  let stallWatch: StallWatchdog | undefined;
-  const armStallWatch = (session: LegionSessionKind, context: SessionContext): void => {
-    const { tellOverdue } = createStallTeller({
-      now: Date.now,
-      session: () => session,
-      claim: paneClaim,
-      project: process.env.LEGION_PROJECT,
-      readOwed: (input, signal) => roleDaemon().owed(input, { signal }),
-      publisher,
-      appendEntry: (customType, data) => pi.appendEntry(customType, data),
-      log: logger,
-    });
-    stallWatch = createStallWatchdog({
-      now: Date.now,
-      limits,
-      isIdle: () => paneContext?.isIdle?.() ?? false,
-      onOverdue: (call, overdue) => {
-        recoverStalledCall({
-          context: paneContext ?? context,
-          call,
-          overdue,
-          sendMessage: (message, options) => pi.sendMessage(message, options),
-          tellOverdue,
-          log: logger,
-        });
-      },
-      log: logger,
-    });
-    context.setInterval(() => stallWatch?.sweep(), stallSweepMs(limits));
-  };
-
   const subagentEvent = (context: SessionContext): boolean => context.agent?.kind === "sub";
-  const controllerCalls = new Map<string, { readonly sessionID: string; call: StallCall }>();
-
-  pi.on("tool_call", async (event, context) => {
-    if (subagentEvent(context)) return;
-    stallWatch?.callRequested(event);
-    const sessionID = context.sessionManager.getSessionId();
-    const deadlineMs = limits.callBoundMs;
-    if (deadlineMs > 0 && controllerSession.isClaimedSession(sessionID)) {
-      controllerCalls.set(event.toolCallId, {
-        sessionID,
-        call: { ...event, deadlineMs, startedAt: undefined, handled: false },
-      });
-      return { deadlineMs };
-    }
-  });
-  pi.on("tool_execution_start", async (event, context) => {
-    if (subagentEvent(context)) return;
-    stallWatch?.executionStarted(event);
-    const tracked = controllerCalls.get(event.toolCallId);
-    if (tracked?.sessionID === context.sessionManager.getSessionId()) {
-      tracked.call = { ...tracked.call, startedAt: Date.now() };
-    }
-  });
-  pi.on("tool_execution_end", async (event, context) => {
-    if (subagentEvent(context)) return;
-    stallWatch?.executionEnded(event);
-    const sessionID = context.sessionManager.getSessionId();
-    const tracked = controllerCalls.get(event.toolCallId);
-    if (tracked?.sessionID !== sessionID) return;
-    controllerCalls.delete(event.toolCallId);
-    const { call } = tracked;
-    const { deadlineMs, startedAt } = call;
+  let controllerDeadlineMs: number | undefined;
+  pi.on("tool_call", async (_event, context) => {
     if (
-      startedAt === undefined ||
-      deadlineMs === undefined ||
-      !controllerSession.isClaimedSession(sessionID) ||
-      !nativeToolDeadlineExpired(event, call.toolName, deadlineMs)
+      subagentEvent(context) ||
+      !controllerSession.isClaimedSession(context.sessionManager.getSessionId())
     ) {
       return;
     }
-    const at = Date.now();
-    const openMs = Math.max(deadlineMs, at - startedAt);
-    const tree = stallProcessTree(await readStallProcesses());
-    if (
-      context.sessionManager.getSessionId() !== sessionID ||
-      !controllerSession.isClaimedSession(sessionID)
-    ) {
-      return;
-    }
-    const record = stallEvidenceRecord(
-      {
-        call,
-        overdue: {
-          rule: { kind: "deadline", deadlineMs, graceMs: 0 },
-          openMs,
-          pastMs: openMs - deadlineMs,
-        },
-        tree,
-      },
-      at,
-      { session: { kind: "controller" }, claim: undefined }
+    controllerDeadlineMs ??= integerSetting(
+      process.env,
+      logger,
+      "LEGION_STALL_CALL_BOUND_MS",
+      3_600_000,
+      0
     );
-    writeStallEvidence(record, {
-      appendEntry: (customType, data) => pi.appendEntry(customType, data),
-      log: logger,
-    });
-    logger.warn("legion: Oh My Pi cancelled a controller tool call at its deadline", {
-      toolCallId: call.toolCallId,
-      tool: call.toolName,
-      deadlineMs,
-      openMs,
-    });
+    if (controllerDeadlineMs > 0) return { deadlineMs: controllerDeadlineMs };
   });
-  pi.on("tool_result", async (event, context) => {
-    if (subagentEvent(context)) return;
-    stallWatch?.resultDelivered(event);
-    // Ordinary failures reach this hook before tool_execution_end. Native deadline failures skip it.
-    if (
-      controllerCalls.get(event.toolCallId)?.sessionID === context.sessionManager.getSessionId()
-    ) {
-      controllerCalls.delete(event.toolCallId);
-    }
-  });
-  pi.on("turn_end", async (_event, context) => {
-    if (subagentEvent(context)) return;
-    stallWatch?.turnEnded();
-    controllerCalls.clear();
-  });
+
   const pendingAtEnd = new WeakSet<AgentEndEvent>();
   pi.on("agent_end", async (event, context) => {
     if (context.hasPendingMessages?.() === true) pendingAtEnd.add(event);
-  });
-  pi.on("agent_end", async (_event, context) => {
-    if (subagentEvent(context)) return;
-    stallWatch?.turnEnded();
-    controllerCalls.clear();
   });
 
   const titleSession = async (context: SessionContext): Promise<void> => {
@@ -564,7 +444,6 @@ export default function legionExtension(pi: PiApi): void {
       logger.error(refusal);
       exitProcess(1);
     }
-    if (session.kind !== "controller" && limits.callBoundMs > 0) armStallWatch(session, context);
     registerLegionTool();
     await activateLegionTool();
     if (session.kind === "controller") {
@@ -725,8 +604,6 @@ export default function legionExtension(pi: PiApi): void {
     claimSession.stop();
     controllerSession.stop();
     clearStartupTurn(context.sessionManager.getSessionId());
-    stallWatch?.sessionChanged();
-    controllerCalls.clear();
   });
   pi.on("context", async (event) => {
     if (resentNoticeId === undefined) return;
@@ -752,8 +629,6 @@ export default function legionExtension(pi: PiApi): void {
     attachTrialHost(context);
     paneContext = context;
     phaseReminder.sessionChanged();
-    stallWatch?.sessionChanged();
-    controllerCalls.clear();
     if (classifySession(process.env).kind === "controller") await titleSession(context);
     await controllerSession.reclaimAfterSessionChange(context);
   };
@@ -791,7 +666,6 @@ export default function legionExtension(pi: PiApi): void {
   });
 
   pi.on("message_end", async (event, context) => {
-    if (!subagentEvent(context)) stallWatch?.assistantMessage(event.message);
     if (!reminderSession(context)) return;
     if (assistantRanTool(event.message)) phaseReminder.apply({ kind: "tool-call" });
   });

@@ -1,7 +1,6 @@
 import { afterEach } from "bun:test";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
-import { stallSweepMs } from "@legion/pi-shared/stall-limits";
 import {
   type Block,
   type Cleanup,
@@ -18,7 +17,6 @@ import {
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
-import { STALL_WATCH_ENTRY, type StallEvidenceRecord } from "../src/stall-evidence";
 import { awaitSettled, transcriptEntries } from "./transcript-entries";
 
 const ompNats = ompNatsGuard();
@@ -35,15 +33,7 @@ const BOOT_TOKEN = fixtureSecret("boot");
 
 const ASSIGNMENT = `Implement ${ISSUE}. WATCH-ROLE-ASSIGNMENT.`;
 
-export const ARCHITECT_TOPIC = `notifications.role.legion-${PROJECT}-${TREE.toLowerCase()}-architect`;
-
-const BOUND_MS = 6_000;
-
-export const STEP_MS = 5_000;
-
-export const SWEEP_MS = stallSweepMs({ stepMs: STEP_MS });
-
-const GRACE_MS = 1_000;
+const LEGACY_BASH_GRACE_MS = 1_000;
 
 const COLD_PANE_GUARD_MS = 55_000;
 
@@ -86,15 +76,16 @@ export interface PaneOptions {
   readonly stateDir: string;
   readonly reply: (index: number, request: Request) => readonly Block[];
   readonly boundMs?: number;
+  readonly stepMs?: number;
   readonly config?: readonly string[];
   readonly extensionSource?: string;
 }
 
 export interface StallPane {
+  readonly pid: number;
+  readonly entries: (customType: string) => Promise<Record<string, unknown>[]>;
   readonly turns: () => Request[];
   readonly publishes: () => Record<string, unknown>[];
-  readonly records: () => Promise<StallEvidenceRecord[]>;
-  readonly foregroundNotices: () => Promise<Record<string, unknown>[]>;
   readonly frames: () => Record<string, unknown>[];
   readonly running: () => boolean;
   settled(): Promise<void>;
@@ -221,9 +212,9 @@ async function startPane(cleanup: Cleanup, options: PaneOptions): Promise<StallP
         LEGION_BOOT_TOKEN: BOOT_TOKEN,
         LEGION_STATE_DIR: options.stateDir,
         LEGION_WORKSPACE: workspace,
-        LEGION_STALL_CALL_GRACE_MS: String(GRACE_MS),
-        LEGION_STALL_CALL_BOUND_MS: String(options.boundMs ?? BOUND_MS),
-        LEGION_STALL_STEP_MS: String(STEP_MS),
+        LEGION_STALL_CALL_GRACE_MS: String(LEGACY_BASH_GRACE_MS),
+        LEGION_STALL_CALL_BOUND_MS: String(options.boundMs ?? 6_000),
+        LEGION_STALL_STEP_MS: String(options.stepMs ?? 5_000),
       },
       onFrame: (frame) => frames.push(frame as Record<string, unknown>),
     },
@@ -240,14 +231,13 @@ async function startPane(cleanup: Cleanup, options: PaneOptions): Promise<StallP
     transcriptEntries(sessions, customType, running ? "alive" : "gone");
 
   const pane: StallPane = {
+    pid: rpc.pid,
+    entries,
     turns: () => turns,
     publishes: () =>
       requests
         .filter((request) => request.path === "/v1/messages/publish")
         .map((request) => request.body),
-    records: async () =>
-      (await entries(STALL_WATCH_ENTRY)).map((entry) => entry.data as StallEvidenceRecord),
-    foregroundNotices: () => entries("legion-stall-foreground"),
     frames: () => frames,
     running: () => running,
     settled: () => awaitSettled(sessions),

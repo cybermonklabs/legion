@@ -5,7 +5,6 @@ import * as path from "node:path";
 import { ompNatsGuard } from "@legion/pi-shared/test/omp-harness";
 import { restartRowGuard, useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { STALL_WATCH_ENTRY } from "../src/stall-evidence";
 import {
   COLD_PANE_GUARD_MS,
   conversation,
@@ -56,7 +55,7 @@ test.skipIf(skip).each([
   ["held", false],
   ["abort-responsive", true],
 ] as const)(
-  "a controller tool that is %s records one local stall diagnostic after its native deadline",
+  "a controller tool that is %s hits its native deadline and the same session continues",
   async (_kind, settlesOnAbort) => {
     useRowGuard(HELD_CALL_GUARD_MS);
     let claimed: string | undefined;
@@ -151,67 +150,6 @@ test.skipIf(skip).each([
     );
     expect((await session.state()).sessionId).toBe(before);
     expect(writes).toEqual([]);
-    const diagnostics = (await session.transcriptLines())
-      .map((line) => JSON.parse(line))
-      .filter((entry) => entry.type === "custom" && entry.customType === STALL_WATCH_ENTRY);
-    expect(diagnostics).toEqual([
-      expect.objectContaining({
-        data: expect.objectContaining({
-          kind: "evidence",
-          session: "controller",
-          toolCallId,
-          tool: STUCK_TOOL,
-          allowedMs: HELD_CALL_BOUND_MS,
-        }),
-      }),
-    ]);
-  },
-  HELD_CALL_GUARD_MS
-);
-
-test.skipIf(skip)(
-  "an ordinary controller tool error with the deadline wording records no stall",
-  async () => {
-    useRowGuard(HELD_CALL_GUARD_MS);
-    const errorText =
-      `Tool call did not finish within its deadline of ${HELD_CALL_BOUND_MS} ms. It was aborted, and any output it ` +
-      "produces later is discarded. It may have done part of its work: check its effects before you run it again.";
-    const extension = path.join(testDirectory("extensions"), "ordinary-error.ts");
-    await writeFile(
-      extension,
-      `export default function (pi) {
-        pi.registerTool({
-          name: ${JSON.stringify(STUCK_TOOL)}, label: "Ordinary error", description: "Throws immediately",
-          parameters: { type: "object", properties: {} },
-          execute: async () => { throw new Error(${JSON.stringify(errorText)}); },
-        });
-      }`
-    );
-    const ready = newHold();
-    const session = await startDaemonController(
-      { ready },
-      {
-        extensions: [extension],
-        environment: async () => ({ LEGION_STALL_CALL_BOUND_MS: String(HELD_CALL_BOUND_MS) }),
-      }
-    );
-    await session.until("controller ready", () => (ready.reached() ? true : undefined));
-    restartRowGuard(RECOVERY_GUARD_MS);
-    ready.release();
-    await session.state();
-    session.deliver(START_MESSAGE);
-    const first = await session.nextTurn("controller start prompt");
-    first.replyBlocks([{ type: "tool_use", name: STUCK_TOOL, input: {} }]);
-    const next = await session.nextTurn("the ordinary tool error");
-    expect(conversation(next.request)).toContain(errorText);
-    next.reply("I can continue the board review.");
-    await session.until("the turn to settle after the ordinary error", async () =>
-      (await session.state()).isSettled ? true : undefined
-    );
-    const diagnostics = (await session.transcriptLines())
-      .map((line) => JSON.parse(line))
-      .filter((entry) => entry.type === "custom" && entry.customType === STALL_WATCH_ENTRY);
-    expect(diagnostics).toEqual([]);
   },
   HELD_CALL_GUARD_MS
 );

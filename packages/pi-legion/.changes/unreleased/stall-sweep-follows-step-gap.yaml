@@ -1,4 +1,0 @@
-kind: Changed
-body: |-
-  Workers check their running tool calls every quarter of `LEGION_STALL_STEP_MS`, at intervals
-  between one and five seconds. The default checks every five seconds.
