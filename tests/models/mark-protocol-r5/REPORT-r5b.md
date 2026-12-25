@@ -64,7 +64,7 @@ changed: `activationTermCopyTest`, `notOwnerTest`, `mEndNoHeadTest`, `moveBackCa
 
 @@FOCUS@@
 
-The first focused runs found five violations, each a fault of the model, not of the sources; each is fixed, and the
+The first focused runs found seven violations, each a fault of the model, not of the sources; each is fixed, and the
 runs named here pass:
 
 1. `settledAgree` (start `initDeposedCreateInFlight`, seed 41): the deposed create lands before the new process's own
@@ -86,6 +86,16 @@ runs named here pass:
    `endBOverARefusedFullTest` scripts the retry.
 5. `settledAgree` (start `initRefusedRaiseFull`, seed 46): the same gap for an end of N=2 over a record ended at N=1
    (the raise of N=2 was refused full, and the owner then ended N=2), refused full in its turn. Fixed by fix 4.
+6. `settledAgree` (start `initDeposedRaiseInFlight`, seed 53): a deposed raise lands between an end's copy and its
+   record write, at the version the end's copy took; the end's record write is refused, and fan-out reads again and
+   applies the end again. Copy and record then carry one version, and the copy is of the later term, which wins (copy
+   rules v7). The model's "end ahead" test now takes the later term at one version.
+7. `tombstoneHolds` (start `initMarksRepairedTomb`, seeds 59 and 59 again): a record that fan-out deleted came back
+   after a repair of `envoy_session_marks` and a repair of `envoy_fanout` from the same backup, in either order. The
+   copy rules' repair of `envoy_session_marks` rests on a current copy store, and their line 101 says that a repair of
+   `envoy_fanout` rolls the copies back; the model now counts the copy writes that such a second repair loses as the
+   copy's, as under the whole-store restore. The second order is open question Q2 below, since the sources' CR10
+   states the opposite outcome for a repair of `envoy_fanout` alone.
 
 ## Open question Q1 (for INFRA-9512)
 
@@ -100,6 +110,25 @@ the deposed put is still in flight. Every invariant holds in the run. The model 
 after the return (its late mark uses the current binding), so what such a mark then meets is not checked. Options: the
 new create's `prior` is the live copy's own `prior`; or the replay waits for the reconcile where a live copy of an
 earlier term has no record.
+
+## Open question Q2 (for INFRA-9512)
+
+Copy rules v7 CR10: "Repair `envoy_fanout` alone from a backup taken before M5's record was deleted. Pass: ... the
+record does not come back." Each store records the other's last-seen identity (copy rules line 92), and
+`marks-identity` lives in `envoy_fanout`. Where a repair of `envoy_session_marks` came between the backup and the repair
+of `envoy_fanout`, the restored `marks-identity` names the marks identity before that repair, so fan-out takes the
+repair of `envoy_fanout` as a change of both stores, and the union writes forward the restored copy whose record is
+missing. `fanoutRepairAfterMarksRepairTest` scripts it: S's mark ends (a); a backup; its end key goes and fan-out
+deletes the record, leaving its tombstone; `envoy_session_marks` is repaired from the backup, and the reconcile deletes
+the restored record by its tombstone and writes `marks-reconciled` (M5's case); `envoy_fanout` is then repaired from
+the same backup, which holds S's copy ended (a) and no tombstone; the reconcile writes that copy forward, and the
+deleted record comes back, ended (a). With the repairs' backup bounds (72 hours for `envoy_session_marks`, 24 hours for
+`envoy_fanout`) the backup cannot predate an end whose record fan-out deleted (`EndKeyKeep` is 96 hours), so the record
+comes back ended, not standing, and fan-out deletes it again once its time has passed: a slot is held meanwhile. The
+model does not bound the age of a repair of `envoy_fanout` and does not check that bound. Options: a repair of
+`envoy_fanout` keeps `marks-identity` at the current identity of `envoy_session_marks` where that store's reconcile
+already finished (for example by reading `fanout-identity` and `marks-reconciled` in `envoy_session_marks`); or the
+contract accepts the ended record's return as a loss of the repair.
 
 ## Open work that this round does not carry
 

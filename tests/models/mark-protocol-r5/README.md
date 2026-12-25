@@ -42,7 +42,7 @@ the full role-service model of INFRA-7055's spec v88 "A marked holder (R11)" is 
 | `believedMarkStands` | hold | A mark the owner was told applied, and has not ended, stands while the marks are current. |
 | `clearedEndHolds` | hold | An end the owner saw answered leaves no standing mark of its N or below. |
 | `refusedNeverStands` | hold | A mark answered refused or `not_owner` stands only while the owner's end of its N is still to apply, after a new marks identity, or while no live head names its binding (a deposed create can land after the replay at P answered `not_owner` with no write; the session's retirement (c) or `retire`'s (m), held until the reconcile settles the session, then ends it: `notOwnerThenDeposedCreateTest`). |
-| `tombstoneHolds` | hold | A record fan-out deleted does not come back, but where a recovery of `envoy_fanout` lost the copy's writes. |
+| `tombstoneHolds` | hold | A record fan-out deleted does not come back, but where a recovery of `envoy_fanout` lost the copy's writes (a forced recovery, the whole-store restore, or a repair of each store from an old backup, so that the copy store is not current). |
 | `claimsKeptWhileStanding` | hold | Contract v3 row 10: the role service never takes another state as the end of a standing mark of the claims' binding. |
 | `recordAfterKey` | hold | A record ended by (a) or (b) never goes before its end key. |
 | `versionRises` | hold | No write lowers a record's version. |

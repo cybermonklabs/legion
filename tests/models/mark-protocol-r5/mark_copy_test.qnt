@@ -410,6 +410,54 @@ module mark_copy_test {
     .then(hear("S")).expect(allInvariants)
     .expect(rec("S").g == 2 and rec("S").n == 1 and not(rec("S").ended) and reconDeletedRecord)
 
+  /// Open question Q2: after M5's case (a marks repair brings back a record deleted after the backup, and the
+  /// reconcile deletes it by its tombstone), envoy_fanout is repaired from the same backup. Its marks-identity
+  /// names the marks identity before the repair, so fan-out takes a change of both stores and writes M5's
+  /// restored copy forward: the deleted record comes back, ended.
+  action fanoutRepairAfterMarksRepairTest_1 = init
+    .expect(allInvariants)
+    .then(ownerSuspend("S")).expect(allInvariants)
+    .then(fanMark).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+    .then(fanRecord).expect(allInvariants)
+    .then(fanAnswer).expect(allInvariants)
+    .then(hear("S")).expect(allInvariants)
+    .then(ownerEnd("S")).expect(allInvariants)
+    .then(fanEnd("S", "own")).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+    .then(fanRecord).expect(allInvariants)
+  action fanoutRepairAfterMarksRepairTest_2 = fanoutRepairAfterMarksRepairTest_1
+    .then(fanAnswer).expect(allInvariants)
+    .then(hear("S")).expect(allInvariants)
+    .then(tick).expect(allInvariants)
+    .then(takeBackup).expect(allInvariants)
+    .then(tick).expect(allInvariants)
+    .then(tick).expect(allInvariants)
+    .then(tick).expect(allInvariants)
+    .then(fanEndKeyGoes("S", "own")).expect(allInvariants)
+    .then(fanDelete("S")).expect(allInvariants)
+    .then(fanCopy).expect(allInvariants)
+  action fanoutRepairAfterMarksRepairTest_3 = fanoutRepairAfterMarksRepairTest_2
+    .then(fanRecord).expect(allInvariants)
+    .then(repairMarks).expect(allInvariants)
+    .then(fanStarts).expect(allInvariants)
+    .then(reconSettle("S")).expect(allInvariants)
+    .then(reconSettle("T")).expect(allInvariants)
+    .then(reconNextPass).expect(allInvariants)
+    .then(reconSettle("S")).expect(allInvariants)
+    .then(reconSettle("T")).expect(allInvariants)
+    .then(reconFinishes).expect(allInvariants)
+    .then(repairFanout).expect(allInvariants)
+  run fanoutRepairAfterMarksRepairTest = fanoutRepairAfterMarksRepairTest_3
+    .then(fanStarts).expect(allInvariants)
+    .then(reconSettle("S")).expect(allInvariants)
+    .then(reconSettle("T")).expect(allInvariants)
+    .then(reconNextPass).expect(allInvariants)
+    .then(reconSettle("S")).expect(allInvariants)
+    .then(reconSettle("T")).expect(allInvariants)
+    .then(reconFinishes).expect(allInvariants)
+    .expect(rec("S").has and rec("S").ended and rec("S").g == 1 and gh.copyLost.contains("S") and reconDeletedRecord)
+
   /// Check case: a mark that retire's end (m) ended and that fan-out deleted; the owner's restart republishes its
   /// mark, which meets the tombstone and is answered ended.
   action lateMarkAtTombstoneTest_1 = init

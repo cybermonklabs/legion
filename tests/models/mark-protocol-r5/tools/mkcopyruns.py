@@ -109,6 +109,14 @@ RUNS = {
                       'fanDelete("S")', 'fanCopy', 'fanRecord', 'repairMarks'] + GATED
         + ['headRetires("S")', 'sessionReturns("S")'] + MARK,
         'rec("S").g == 2 and rec("S").n == 1 and not(rec("S").ended) and reconDeletedRecord', None),
+    "fanoutRepairAfterMarksRepairTest": (
+        "Open question Q2: after M5's case (a marks repair brings back a record deleted after the backup, and the\n"
+        "  /// reconcile deletes it by its tombstone), envoy_fanout is repaired from the same backup. Its marks-identity\n"
+        "  /// names the marks identity before the repair, so fan-out takes a change of both stores and writes M5's\n"
+        "  /// restored copy forward: the deleted record comes back, ended.",
+        MARK + END + ['tick', 'takeBackup', 'tick', 'tick', 'tick', 'fanEndKeyGoes("S", "own")',
+                      'fanDelete("S")', 'fanCopy', 'fanRecord', 'repairMarks'] + GATED + ['repairFanout'] + GATED,
+        'rec("S").has and rec("S").ended and rec("S").g == 1 and gh.copyLost.contains("S") and reconDeletedRecord', None),
     "lateMarkAtTombstoneTest": (
         "Check case: a mark that retire's end (m) ended and that fan-out deleted; the owner's restart republishes its\n"
         "  /// mark, which meets the tombstone and is answered ended.",

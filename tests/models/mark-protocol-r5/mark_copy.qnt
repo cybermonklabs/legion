@@ -222,9 +222,11 @@ module mark_copy {
     if (r.has) c.key == "live" and c.g == r.g and c.n == r.n and c.ended == r.ended and c.kind == r.kind and c.ver >= r.ver
     else c.key != "live"
   /// The copy holds an end that its record lacks, as `fanEnd` applies one: an end of a standing record at its N or
-  /// above, an end of a higher N over an ended record, or an end (b) over a recorded end (a) of the same N (B item).
+  /// above, an end of a higher N over an ended record, or an end (b) over a recorded end (a) of the same N (B item). The
+  /// copy is the later write: a higher version, or the same version of a later term (copy rules v7: the later term wins),
+  /// as where a deposed raise lands between an end's copy and its record write, which is then refused and applied again.
   pure def endAhead(r: MarkRec, c: Copy): bool =
-    c.key == "live" and c.ended and r.has and c.g == r.g and c.ver > r.ver
+    c.key == "live" and c.ended and r.has and c.g == r.g and (c.ver > r.ver or (c.ver == r.ver and c.term > r.term))
       and ((not(r.ended) and c.n >= r.n) or c.n > r.n or (c.n == r.n and c.kind == "b" and r.kind == "a"))
 
   // ===== Writes =====
@@ -853,11 +855,18 @@ module mark_copy {
   /// A store restore or repair takes a writer hold, during which fan-out writes nothing: it stops first.
   pure def stopped(x: World): World =
     { ...x, flights: inFlight(x), fo: { ...x.fo, up: false, work: NOWORK, pendv: SESSIONS.mapBy(s => NOPEND) } }
-  /// A repair of `envoy_session_marks` alone, from a backup at most 72 hours older than the hold's start.
+  /// A record of session s at or below the N of one of s's records that fan-out deleted before.
+  def deletedRec(s: str, r: MarkRec): bool = r.has and gh.deleted.get(s).exists(d => d._1 == r.g and r.n <= d._2)
+  /// A repair of `envoy_session_marks` alone, from a backup at most 72 hours older than the hold's start. Where an
+  /// earlier repair of `envoy_fanout` already lost the tombstone of a record that this repair brings back, the copy
+  /// store is not current, the premise of the copy rules' repair, and the loss counts as the copy's.
   action repairMarks: bool = all {
     bk.has, now <= bk.at + AGE,
     val x = stopped(w)
-    emitD(A("repairMarks", "", x.ids + 1), { ...x, mk: { ...bk.mk, id: x.ids + 1 }, ids: x.ids + 1 }, addPath(gh, "marksRepaired")),
+    emitD(A("repairMarks", "", x.ids + 1), { ...x, mk: { ...bk.mk, id: x.ids + 1 }, ids: x.ids + 1 },
+      { ...addPath(gh, "marksRepaired"), copyLost: gh.copyLost.union(SESSIONS.filter(s =>
+          deletedRec(s, bk.mk.recs.get(s)) and not(w.fn.copies.get(s).key == "tomb" and w.fn.copies.get(s).g == bk.mk.recs.get(s).g
+                                                and bk.mk.recs.get(s).n <= w.fn.copies.get(s).n))) }),
   }
   /// The stand-up path: an empty `envoy_session_marks`.
   action emptyMarks: bool = all {
@@ -866,10 +875,17 @@ module mark_copy {
       { ...x, mk: { recs: SESSIONS.mapBy(s => NOREC), prev: SESSIONS.mapBy(s => NOREC), fidSeen: 0, seq: 0, id: x.ids + 1 },
         ids: x.ids + 1 }, gh),
   }
+  /// A repair of `envoy_fanout` alone. Its losses of copy writes count as the copy's where the copy store is then not
+  /// current: an earlier repair of `envoy_session_marks` already brought back a record that fan-out deleted, or the
+  /// backup's `marks-identity` names an older identity of `envoy_session_marks`, so fan-out takes the repair as a
+  /// change of both stores and writes its restored copies forward (open question Q2 in REPORT-r5b.md; copy rules v7
+  /// line 101: a repair of `envoy_fanout` rolls the copies back).
   action repairFanout: bool = all {
     bk.has,
     val x = stopped(w)
-    emitD(A("repairFanout", "", x.ids + 1), { ...x, fn: { ...bk.fn, id: x.ids + 1 }, ids: x.ids + 1 }, addPath(gh, "fanoutRepaired")),
+    emitD(A("repairFanout", "", x.ids + 1), { ...x, fn: { ...bk.fn, id: x.ids + 1 }, ids: x.ids + 1 },
+      { ...addPath(gh, "fanoutRepaired"), copyLost: gh.copyLost.union(SESSIONS.filter(s =>
+          bk.fn.copies.get(s) != w.fn.copies.get(s) and (bk.fn.midSeen != w.mk.id or deletedRec(s, w.mk.recs.get(s))))) }),
   }
   /// A forced recovery after a lost quorum: a new identity, and the store falls back to the quorum point.
   action forcedRecovery(marks: bool, fanout: bool): bool = all {
