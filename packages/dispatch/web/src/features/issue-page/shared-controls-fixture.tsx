@@ -1,8 +1,12 @@
+import { COLOR_FAMILIES, isRawColorUtility } from "@legion/design/checks";
+import { turn } from "@legion/test-fixtures/fake-clock";
+import { hashKey, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { act, type RenderResult } from "@testing-library/react";
 import { type ReactNode, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { onRealTurns } from "../../__tests__/fake-clock";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import type {
@@ -27,7 +31,6 @@ import {
   THEME_COLORS,
   THEME_TINTS,
 } from "../../theme/classes";
-import { COLOR_FAMILIES, isRawColorUtility } from "../../theme/raw-color-pattern";
 import { focusVisibleRing } from "../../theme/shell-classes";
 import { ProofDocument } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
@@ -38,40 +41,62 @@ import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { MarginProvider } from "../margin/margin-context";
 import { NoTooltips } from "./NoTooltips";
 
-/** What `shared-controls.options.test.tsx` and `shared-controls.tooltips.test.tsx` both draw the
- *  shared controls with, and read them by. */
-
-/** Which side of `NoTooltips` a control is drawn on: `inside` is the new issue page's surface,
- *  `outside` every page of `main`. */
 export type Surface = "inside" | "outside";
 
-/** Draws `node` the way a page does: under a router and a query client of its own, inside
- *  `NoTooltips` or outside it. */
-export function draw(node: ReactNode, surface: Surface): RenderResult {
-  return renderWithQueries(
-    <MemoryRouter>{surface === "inside" ? <NoTooltips>{node}</NoTooltips> : node}</MemoryRouter>
+const drawnClients = new Map<HTMLElement, QueryClient>();
+
+const heldReads = new Map<string, number>();
+
+function clientsOnThePage(): QueryClient[] {
+  for (const container of drawnClients.keys()) {
+    if (!container.isConnected) drawnClients.delete(container);
+  }
+  return [...drawnClients.values()];
+}
+
+function readsOut(): string[] {
+  return clientsOnThePage().flatMap((client) =>
+    client
+      .getQueryCache()
+      .findAll({ fetchStatus: "fetching" })
+      .map((query) => query.queryHash)
+      .filter((key) => !heldReads.has(key))
   );
 }
 
-/** Takes a drawn control off the page, its container with it, so the next draw's read of
- *  `document.body` holds that draw alone. */
+export function draw(node: ReactNode, surface: Surface): RenderResult {
+  if (clientsOnThePage().length === 0) heldReads.clear();
+  const view = renderWithQueries(
+    <MemoryRouter>{surface === "inside" ? <NoTooltips>{node}</NoTooltips> : node}</MemoryRouter>
+  );
+  drawnClients.set(view.container, view.client);
+  return view;
+}
+
 export function undraw(view: RenderResult): void {
   view.unmount();
   view.container.remove();
 }
 
-/** Lets every read a control started answer and every render after it land. */
-export async function settleReads(): Promise<void> {
-  for (let turn = 0; turn < 5; turn += 1) {
-    await act(async () => {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, 0);
-      await promise;
-    });
-  }
+export function heldRead<T>(queryKey: QueryKey, answer: Promise<T>): Promise<T> {
+  const key = hashKey(queryKey);
+  heldReads.set(key, (heldReads.get(key) ?? 0) + 1);
+  const settle = (): void => {
+    const left = (heldReads.get(key) ?? 1) - 1;
+    if (left > 0) heldReads.set(key, left);
+    else heldReads.delete(key);
+  };
+  answer.then(settle, settle);
+  return answer;
 }
 
-/** The tokens of a class string, for reading whether an element carries each. */
+export async function settleReads(): Promise<void> {
+  await act(turn);
+  await onRealTurns(() => readsOut().length === 0, "every read of the drawn trees answered", {
+    state: () => `out: ${readsOut().join(", ")}; held: ${[...heldReads.keys()].join(", ")}`,
+  });
+}
+
 export function tokens(className: string): string[] {
   return className.split(/\s+/).filter(Boolean);
 }
@@ -80,10 +105,7 @@ export function classOf(element: Element): string[] {
   return tokens(element.getAttribute("class") ?? "");
 }
 
-/** What holds an element at its width or on one line: `shrink-0` and `flex-none` keep its width
- *  in a flex row, `whitespace-nowrap`, `text-nowrap` and `whitespace-pre` keep its words on one
- *  line, and `truncate` cuts what does not fit. */
-export const HOLDS_ITS_LINE = [
+const HOLDS_ITS_LINE = [
   "flex-none",
   "shrink-0",
   "text-nowrap",
@@ -92,7 +114,6 @@ export const HOLDS_ITS_LINE = [
   "whitespace-pre",
 ];
 
-/** What of `HOLDS_ITS_LINE` an element carries, its inline `flex-shrink: 0` among them. */
 export function holdsItsLine(element: Element): string[] {
   const held = classOf(element).filter((token) => HOLDS_ITS_LINE.includes(token));
   return element instanceof HTMLElement && element.style.flexShrink === "0"
@@ -100,18 +121,13 @@ export function holdsItsLine(element: Element): string[] {
     : held;
 }
 
-/** The variants under which a utility draws a focus indicator. */
-export const FOCUS_VARIANTS: readonly string[] = [
+const FOCUS_VARIANTS: readonly string[] = [
   "focus",
   "focus-visible",
   "group-focus-visible",
   "has-focus-visible",
 ];
 
-/** The focus indicators kept inside `NoTooltips`, token by token: `main`'s focus indicator - a
- *  focus rule, a ring or an outline drawn under a focus variant - and the page's field rule
- *  (`pageField`, the ink while the field holds the caret). Any other colour of a focus indicator
- *  there is an offender. */
 const KEPT_FOCUS_TOKENS: ReadonlySet<string> = new Set(
   [
     focusBorder,
@@ -123,14 +139,8 @@ const KEPT_FOCUS_TOKENS: ReadonlySet<string> = new Set(
   ].flatMap(tokens)
 );
 
-/** The utilities that draw a focus indicator under a focus variant: a border, a ring or an
- *  outline. What else a focus variant draws - the page's mark behind a menu row the keyboard is on
- *  - is a colour of the page like any other. */
 const FOCUS_INDICATOR = /^(?:border(?:-[xytrblse])?|ring(?:-offset)?|outline)-/;
 
-/** The CSS system colours (CSS Color 4). Under forced colours the system draws every colour, so
- *  a `forced-colors:` utility whose value is one of these is no colour off the page's palette;
- *  a `forced-colors:` utility with any other value is judged as any other utility is. */
 const SYSTEM_COLOURS: ReadonlySet<string> = new Set(
   [
     "AccentColor",
@@ -155,18 +165,13 @@ const SYSTEM_COLOURS: ReadonlySet<string> = new Set(
   ].map((name) => name.toLowerCase())
 );
 
-/** Whether a token's `variants` and `utility` make a `forced-colors:` utility whose bracketed
- *  value is a CSS system colour, as the pressed chip's outline is (`forcedColorsPressedOutline`). */
 function forcedSystemColour(variants: readonly string[], utility: string): boolean {
   if (!variants.includes("forced-colors")) return false;
   const value = /-\[([A-Za-z]+)\]$/.exec(utility)?.[1];
   return value !== undefined && SYSTEM_COLOURS.has(value.toLowerCase());
 }
 
-/** A token as its variants and the utility after them. A colon inside brackets or parentheses
- *  is an arbitrary value's (`[overflow-wrap:anywhere]`, `content-[attr(data-initial)]`), not a
- *  variant's. */
-export function splitToken(token: string): {
+function splitToken(token: string): {
   readonly utility: string;
   readonly variants: string[];
 } {
@@ -185,36 +190,15 @@ export function splitToken(token: string): {
   return { utility: token.slice(start), variants };
 }
 
-/** Every utility that takes a colour after its property, and what follows the property. */
 const COLOUR_PROPERTY =
   /^-?(?:text-shadow|text|bg|border(?:-[xytrblse])?|outline|ring(?:-offset)?|inset-ring|shadow|inset-shadow|drop-shadow|fill|stroke|decoration|divide|placeholder|caret|accent|from|via|to)-(.+)$/;
 const SHADE = new RegExp(`^(?:${COLOR_FAMILIES.join("|")})-\\d{2,3}$`);
 
-/** Whether `name` is a token of the dashboard's palette (a `THEME_COLORS` role or a
- *  `THEME_TINTS` tint). */
-export function isDashboardColour(name: string): boolean {
+function isDashboardColour(name: string): boolean {
   return Object.hasOwn(THEME_COLORS, name) || THEME_TINTS.some((tint) => tint === name);
 }
 
-/**
- * The colour a utility names, or `undefined` for a utility that names none.
- *
- * The same property prefix carries colours and sizes alike (`text-page-ink` and `text-xs`,
- * `border-page-line` and `border-2`, `ring-page-ink` and `ring-2`), so a utility names a colour
- * by what follows its property, an opacity (`/40`) dropped: a shade of a palette family
- * (`sky-700`), one of the keyword colours `white`, `black` and `transparent`, an arbitrary colour
- * (`[#fff]`, `[rgb(…)]`, `[color:…]`, `[var(--color-…)]`), a token of the dashboard's palette by
- * its own name (a `THEME_COLORS` role such as `ink-muted`, `surface` or `danger`, or a
- * `THEME_TINTS` tint such as `details-scrim`), which `PAGE_COLORS` never holds, so the issue page
- * drawing one fails, or a token of the page's palette by its own name (`page-ink`, `icon-rail`),
- * which `PAGE_COLORS` must then hold, so a misspelt page token is a colour and fails. Anything
- * else after the same prefixes names no colour: a size (`text-xs`, `border-2`, `ring-2`,
- * `border-l-4`), a style (`border-dashed`, `outline-none`, `text-left`, `shadow-lg`), an
- * arbitrary value that is no colour (`text-[10px]`), and `current` and `inherit`, which paint the
- * element's own text colour rather than name one; that text colour is a token of its own, read
- * here too.
- */
-export function colourOf(utility: string): string | undefined {
+function colourOf(utility: string): string | undefined {
   const named = COLOUR_PROPERTY.exec(utility)?.[1];
   if (named === undefined) return undefined;
   const name = named.replace(/\/(?:\d+|\[[^\]]*\])$/, "");
@@ -226,11 +210,6 @@ export function colourOf(utility: string): string | undefined {
   return /^(?:page|icon-rail)(?:-[a-z]+)*$/.test(name) ? name : undefined;
 }
 
-/** What `elements` draw that is no colour of the page: each token the palette guard reads as
- *  raw, each colour `PAGE_COLORS` does not name, and each colour of a focus indicator that is
- *  neither `main`'s nor the page's field's (`KEPT_FOCUS_TOKENS`), which is kept whole; a system
- *  colour under forced colours (`forcedSystemColour`) is skipped. Each offender names the element
- *  it is on after `name`, what the elements are of. */
 export function offPageColours(
   name: string,
   elements: readonly Element[]
@@ -268,8 +247,6 @@ export const LIVE_SESSION = "session-live-0001";
 export const STALLED_SESSION = "session-stalled-02";
 export const GONE_SESSION = "session-gone-00003";
 
-/** One session as `GET /api/v1/agents` lists it, seen three minutes ago (`AgentName.test.tsx`'s
- *  `listed`, which takes the heartbeat where this one takes the state). */
 export function listed(sessionId: string, title: string, state: Agent["state"] = "live"): Agent {
   return {
     capabilities: [],
@@ -286,7 +263,6 @@ export function listed(sessionId: string, title: string, state: Agent["state"] =
   };
 }
 
-/** A priority as the priorities read answers it (`IssuePriorityLine.test.tsx`'s `priority`). */
 function priority(id: string, title: string): PriorityRow {
   return {
     description: "",
@@ -316,11 +292,10 @@ export const priorities: Priorities = {
   work_under_no_priority: { by_project: {}, count: 0, issues: [] },
 };
 
-/** The project's architecture, holding the one component the components line names (the first
- *  of `IssueComponentsLine.test.tsx`'s `tree`). */
 export const architecture: ArchitectureTree = {
   components: [
     {
+      dependencies: [],
       depends_on: [],
       done: 0,
       external: false,
@@ -353,11 +328,8 @@ export const architecture: ArchitectureTree = {
 export const SPEC_ID = "artifact-spec";
 export const VERIFICATION_ID = "artifact-verification";
 
-/** An approval as a case writes it for `doc`, which gives it `carries_version` null: the latest
- *  review of no document these cases draw is a carry. */
 export type UncarriedApproval = Omit<ArtifactApproval, "carries_version">;
 
-/** A document of the issue (`ApprovalSteps.test.tsx`'s `doc`). */
 export function doc(id: string, name: string, approval?: UncarriedApproval): Artifact {
   return {
     created_at: "2026-09-09T00:00:00Z",
@@ -376,8 +348,6 @@ export function doc(id: string, name: string, approval?: UncarriedApproval): Art
   };
 }
 
-/** An open blocking question the live session asked, as the Inbox hands it (`AskCard.test.tsx`'s
- *  `answeredAsk`, still open). */
 export function openAsk(overrides: Partial<Ask> = {}): Ask {
   return {
     anchor: null,
@@ -408,7 +378,6 @@ export function openAsk(overrides: Partial<Ask> = {}): Ask {
   };
 }
 
-/** The open request for the spec's version 1, which an approval entry's version link reads. */
 export const specRequest: Ask = openAsk({
   approval: {
     artifact_id: SPEC_ID,
@@ -421,8 +390,6 @@ export const specRequest: Ask = openAsk({
   kind: "approval",
 });
 
-/** The ask's read, as `GET /api/v1/asks/{id}` answers it before anyone answers
- *  (`AskCard.test.tsx`'s `thread`). */
 export function threadOf(ask: Ask): AskRead {
   return {
     answers: [],
@@ -438,8 +405,6 @@ export function threadOf(ask: Ask): AskRead {
   };
 }
 
-/** The ProofDocument suites' page (`__tests__/proof-document.tsx`'s `renderProofDocument`): the
- *  issue's spec with a fake document runtime and the margin, on its own page. */
 export function proofDocument(): ReactNode {
   const fake = fakeDocumentRuntime({ text: "The live document" });
   return (
@@ -462,8 +427,6 @@ export function proofDocument(): ReactNode {
   );
 }
 
-/** The header's priority write, which no case presses. It draws no priority; a case that draws
- *  one spreads it with its own `shown`. */
 export const idlePriorityWrite: IssuePriorityWrite = {
   failed: false,
   pending: false,
@@ -476,15 +439,10 @@ export const idlePriorityWrite: IssuePriorityWrite = {
 export const minutesFromNow = (minutes: number) =>
   new Date(Date.now() + minutes * 60_000).toISOString();
 
-/** The instant the claims of a case were made at. */
 export const CLAIMED_AT = "2026-09-24T06:00:00Z";
 
-/** Why the failed rewrite `rewriteBadges` draws was not applied, as Dispatch says it. */
 export const REWRITE_FAILED_REASON = "The rewrite left out a fact the question needs.";
 
-/** The ask card's rewrite badge (`RewriteBadge`) in each state it draws, as the card draws it
- *  with its key `w`: a rewrite running, one in place, the original wording shown in its place,
- *  and one Dispatch did not apply, which a press tries again. */
 export function rewriteBadges(): ReactNode {
   const none = () => undefined;
   return (
@@ -512,9 +470,6 @@ export function rewriteBadges(): ReactNode {
   );
 }
 
-/** The ask card's hand-on picker (`components/PeoplePicker.tsx`), open under an anchor of its own as the card
- *  opens it under its split button: the people `GET /api/v1/users` lists, the issue's assignee
- *  first, and the person the question waits on now ticked. */
 export function HandOnPickerOpen({
   assignee,
   waitingOn,
@@ -538,8 +493,6 @@ export function HandOnPickerOpen({
   );
 }
 
-/** A definition of `words` in the open ask, as `POST /api/v1/definitions` answers it: the
- *  record's meaning with no link, and no side question to the asking session. */
 export function definitionOf(words: string, overrides: Partial<Definition> = {}): Definition {
   return {
     agent: { state: "none" },
@@ -557,7 +510,6 @@ export function definitionOf(words: string, overrides: Partial<Definition> = {})
   };
 }
 
-/** The ask card's Define (`DefinePopover`) of `words` in the open ask, open beside them. */
 export function definePopover(words: string): ReactNode {
   return (
     <DefinePopover

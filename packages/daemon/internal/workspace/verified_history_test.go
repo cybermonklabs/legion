@@ -9,8 +9,6 @@ import (
 	"testing"
 )
 
-// historyDigestOf is the digest of the history the bare repository dir holds, as the repository
-// cache vouches for it.
 func historyDigestOf(t *testing.T, dir string) string {
 	t.Helper()
 	files, err := HistoryOf(dir, 20)
@@ -20,21 +18,17 @@ func historyDigestOf(t *testing.T, dir string) string {
 	return HistoryDigest(files)
 }
 
-// headOf is the commit main names in the bare repository dir.
 func headOf(t *testing.T, dir string) string {
 	t.Helper()
 	return strings.TrimSpace(runSetup(t, dir, "git", "--git-dir="+dir, "rev-parse", "refs/heads/main"))
 }
 
-// withExtraRef is the bare repository dir with refs/heads/extra naming the commit main names, and
-// nothing else changed.
 func withExtraRef(t *testing.T, dir string) string {
 	t.Helper()
 	runSetup(t, dir, "git", "--git-dir="+dir, "update-ref", "refs/heads/extra", headOf(t, dir))
 	return dir
 }
 
-// fsckCalls is how many `git fsck` run ran.
 func fsckCalls(run *recordingRunner) int {
 	n := 0
 	for _, call := range run.Calls() {
@@ -45,14 +39,10 @@ func fsckCalls(run *recordingRunner) int {
 	return n
 }
 
-// A fill takes the repository cache's check of the history it streamed, and runs no `git fsck`, only
-// where the cache vouched for that history and the clone holds exactly it. Every other fill runs
-// the check, and one whose history is not whole fails, whatever the cache vouched for.
 func TestAFillTakesOnlyTheHistoryTheCacheVouchedFor(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// streamed is the bare repository the tar holds, and vouched the digest its answer names.
+		name     string
 		streamed func(t *testing.T, remote string) string
 		vouched  func(t *testing.T, remote, streamed string) string
 		taken    bool
@@ -72,7 +62,6 @@ func TestAFillTakesOnlyTheHistoryTheCacheVouchedFor(t *testing.T) {
 		{
 			name:     "a vouched history of another repository",
 			streamed: cacheOf,
-			// seedRemote copies one template per default branch, so another branch is another history.
 			vouched: func(t *testing.T, _, _ string) string {
 				return historyDigestOf(t, cacheOf(t, seedRemote(t, t.TempDir(), "trunk")))
 			},
@@ -109,7 +98,6 @@ func TestAFillTakesOnlyTheHistoryTheCacheVouchedFor(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			run := newLocalRunner(t)
-			// The seeded remote's history holds no blob for incompleteCacheOf to drop.
 			pushRemoteBranch(t, run.remote, "main", "history.txt")
 			streamed := tc.streamed(t, run.remote)
 			vouched := tc.vouched(t, run.remote, streamed)
@@ -118,7 +106,6 @@ func TestAFillTakesOnlyTheHistoryTheCacheVouchedFor(t *testing.T) {
 
 			report, err := StreamCache(context.Background(), run, cacheStream(cache.serve(t), newTestClock(), func(string) {}), gitDir)
 			if tc.says != "" {
-				// "not whole" is git fsck's refusal, and "does not verify" pack-check's, ahead of it.
 				if err == nil || !strings.Contains(err.Error(), tc.says) {
 					t.Fatalf("StreamCache = %v, want %q", err, tc.says)
 				}
@@ -145,10 +132,6 @@ func TestAFillTakesOnlyTheHistoryTheCacheVouchedFor(t *testing.T) {
 	}
 }
 
-// A clone that holds a ref no digest names, one whose own name or whose directory's name
-// CacheEntry refuses, is not the history the cache vouched for, whatever the digest of what the
-// digest does name: git reads that ref, so the fill runs `git fsck`, which refuses a ref of a
-// missing object.
 func TestAFillWithARefNoDigestNamesRunsTheCheck(t *testing.T) {
 	t.Parallel()
 	for _, ref := range []string{"refs/heads/tmp_local", "refs/heads/tmp_dir/main", "refs/heads/incoming-dir/main"} {
@@ -178,9 +161,6 @@ func TestAFillWithARefNoDigestNamesRunsTheCheck(t *testing.T) {
 	}
 }
 
-// A history's digest names each of its refs and each of its packs and indexes, in no order: a ref
-// moved, a pack or an index of other bytes, or a file renamed gives another digest, and the same
-// files listed in another order give the same one.
 func TestAHistoryDigestNamesItsRefsAndItsPacks(t *testing.T) {
 	t.Parallel()
 	remote := seedRemote(t, t.TempDir(), "main")

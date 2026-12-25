@@ -18,11 +18,11 @@ func TestCheckBaseHoldsTheListsToShrink(t *testing.T) {
 			map[string]string{fixtureCrossingList: stays}), edit)
 	}
 	against := checkAgainst
-	// addKit names internal/bus a kit, with a Dispatch file that imports it, beside internal/clock.
 	addKit := func(t *testing.T, root string) {
 		putFiles(t, root, map[string]string{
-			fixtureKits:                       "internal/bus\ninternal/clock\n",
-			dispatchDir + "/asks/bus_test.go": "package asks\n\nimport _ \"" + fixtureMod + "/internal/bus\"\n",
+			fixtureKits:                               "internal/bus\ninternal/clock\n",
+			dispatchDir + "/asks/bus_test.go":         "package asks\n\nimport _ \"" + fixtureMod + "/internal/bus\"\n",
+			tables.EnvoyTree + "/cmd/listener/bus.go": "package main\n\nimport _ \"" + fixtureMod + "/internal/bus\"\n",
 		})
 		mustWrite(t, root)
 	}
@@ -117,15 +117,12 @@ func TestCheckBaseHoldsTheListsToShrink(t *testing.T) {
 	t.Run("a base that names no commit", func(t *testing.T) {
 		t.Parallel()
 		root, _ := base(t, nil)
-		for _, result := range against(t, root, "0000000000000000000000000000000000000000") {
-			requireFailure(t, result, "--base 0000000000000000000000000000000000000000 names no commit of the checkout")
-		}
+		args := []string{"check", "--base", "0000000000000000000000000000000000000000"}
+		status, stdout, stderr := runCommandOutput(t, root, args...)
+		requireFailure(t, checkResult{args, status, stdout, stderr}, "--base 0000000000000000000000000000000000000000 names no commit of the checkout")
 	})
 }
 
-// committedBase writes repo, runs write, applies edit to the tree where it is not nil, and commits
-// the tree as a new git repository's first commit, the base of a check --base; it returns the root
-// and the commit.
 func committedBase(t *testing.T, repo map[string]string, edit func(root string)) (string, string) {
 	t.Helper()
 	root := writeRepo(t, repo)
@@ -139,12 +136,13 @@ func committedBase(t *testing.T, repo map[string]string, edit func(root string))
 	return root, strings.TrimSpace(gitIn(t, root, "rev-parse", "HEAD"))
 }
 
-// checkAgainst runs check and check --exact in root, each with --base commit.
 func checkAgainst(t *testing.T, root, commit string) []checkResult {
 	t.Helper()
 	var results []checkResult
-	for _, args := range [][]string{{"check", "--base", commit}, {"check", "--exact", "--base", commit}} {
+	state := stagedGitBase(t, root, commit)
+	for _, args := range [][]string{{"check", "--base", commit}, {"check", "--exact", "--base", commit}, {"check", "--crossing", "--base-state", state}, {"check", "--crossing", "--exact", "--base-state", state}} {
 		status, stdout, stderr := runCommandOutput(t, root, args...)
+		stderr = strings.ReplaceAll(stderr, "staged dispatch_crossing_base", commit)
 		results = append(results, checkResult{args, status, stdout, stderr})
 	}
 	return results
@@ -155,9 +153,6 @@ func TestCheckBaseExemptsOnlyWhatACarriedMapRewrites(t *testing.T) {
 	listener := "cmd/listener/main_test.go internal/dispatch/asks " + stayRule + " rm-cut-listener\n"
 	importOf := func(rel string) string { return "import _ \"" + fixtureMod + "/" + rel + "\"\n" }
 	envoy := func(rel string) string { return tables.EnvoyTree + "/" + rel }
-	// move is the manifest of a move map of kind that the head's registry adds: it pairs sources
-	// with destinations by index and names targets among its non_go_targets, each a path under
-	// packages/envoy.
 	move := func(kind string, sources, destinations, targets []string) map[string]string {
 		quoted := func(rels []string) string {
 			paths := []string{}
@@ -170,8 +165,6 @@ func TestCheckBaseExemptsOnlyWhatACarriedMapRewrites(t *testing.T) {
 			`", "sources": ` + quoted(sources) + `, "destinations": ` + quoted(destinations) + `, "non_go_targets": ` + quoted(targets) + `}`}
 	}
 	crossing, kits := []string{crossingListFile}, []string{kitsFile}
-	// splitListener leaves main_test.go as a file_split of it does: its import in an entry file
-	// under cmd/listener/split, and the crossing line of that entry.
 	splitListener := func(t *testing.T, root string) {
 		putFiles(t, root, map[string]string{
 			envoy("cmd/listener/main_test.go"):      "package main\n",
@@ -188,11 +181,11 @@ func TestCheckBaseExemptsOnlyWhatACarriedMapRewrites(t *testing.T) {
 	noKit := "does not name the kit internal/timekit, and the list only shrinks"
 	for _, tc := range []struct {
 		name    string
-		imports map[string]string // the base's imports beside main_test.go's of asks
-		lines   string            // the base's crossing lines beside main_test.go's
+		imports map[string]string
+		lines   string
 		head    func(t *testing.T, root string)
-		move    map[string]string // the head's move map, none where nil
-		failure string            // the failure of the head's check, none where empty
+		move    map[string]string
+		failure string
 	}{
 		{name: "a line whose importer a file_split writes into an entry file", head: splitListener,
 			move: move("file_split", []string{"cmd/listener/main_test.go"}, []string{"cmd/listener/split"}, crossing)},
@@ -229,6 +222,12 @@ func TestCheckBaseExemptsOnlyWhatACarriedMapRewrites(t *testing.T) {
 			failure: noLine("cmd/listener/main_test.go internal/dispatch/questions " + stayRule + " rm-cut-listener")},
 		{name: "a file_rename of the importer by a map that does not name crossing.txt", head: renameListener,
 			move:    move("file_rename", []string{"cmd/listener"}, []string{"cmd/listen"}, nil),
+			failure: noLine("cmd/listen/main_test.go internal/dispatch/asks " + stayRule + " rm-cut-listener")},
+		{name: "a directory non_go_target authorizes no list", head: renameListener,
+			move:    move("file_rename", []string{"cmd/listener"}, []string{"cmd/listen"}, []string{"cmd/dispatch-modules"}),
+			failure: noLine("cmd/listen/main_test.go internal/dispatch/asks " + stayRule + " rm-cut-listener")},
+		{name: "a glob non_go_target authorizes no list", head: renameListener,
+			move:    move("file_rename", []string{"cmd/listener"}, []string{"cmd/listen"}, []string{"cmd/dispatch-modules/*.txt"}),
 			failure: noLine("cmd/listen/main_test.go internal/dispatch/asks " + stayRule + " rm-cut-listener")},
 		{name: "a line rewritten to a path no pair names",
 			head: func(t *testing.T, root string) {

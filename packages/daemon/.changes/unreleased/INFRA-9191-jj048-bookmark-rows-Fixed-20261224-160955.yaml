@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Provisioning reads a bookmark that is deleted on one side, or conflicted with a deletion, under
+  the pinned jj 0.48 again. From jj 0.48 on (jj-vcs/jj#7722) `added_targets` and `removed_targets`
+  list an absent entry for a deleted side, and the bookmark row printed it as
+  `<Error: No value set to Option<Commit>>`, so provisioning refused the row as "not the shape jj
+  bookmark list prints": a workspace whose merged branch GitHub deleted, a local bookmark deleted
+  and never pushed, and a remote bookmark that concurrent fetches conflicted could not be
+  provisioned, nor their ways out printed. The row now drops each absent entry, as jj 0.46 did.
+  This came with the jj 0.48 pin of #12102, in legion-v34.1.0.
+time: 2026-12-24T16:09:55Z
+custom:
+  Issue: INFRA-9191

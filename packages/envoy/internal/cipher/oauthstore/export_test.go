@@ -6,57 +6,40 @@ import (
 	"time"
 )
 
-// SetSweepBatch sets sweepBatch to n for the rest of t.
 func SetSweepBatch(t *testing.T, n int) {
 	old := sweepBatch
 	sweepBatch = n
 	t.Cleanup(func() { sweepBatch = old })
 }
 
-// SetSweepMaxBatches sets sweepMaxBatches to n for the rest of t.
 func SetSweepMaxBatches(t *testing.T, n int) {
 	old := sweepMaxBatches
 	sweepMaxBatches = n
 	t.Cleanup(func() { sweepMaxBatches = old })
 }
 
-// SetPodSessionWriteHook sets s's testWriteHook to hook: writePodSession runs it once its insert of
-// a pod's first registration for a session has returned, before RegisterPodSession commits, given
-// the context that carries that write's transaction.
 func SetPodSessionWriteHook(s *Store, hook func(ctx context.Context)) {
 	s.testWriteHook = hook
 }
 
-// SweepStatement is one of Sweep's statements: what it sweeps, its SQL and arguments for a batch
-// of 1000, and whether it picks the batch (so its plan must cut with a Limit).
-type SweepStatement struct {
-	What, SQL  string
-	Args       []any
-	PicksBatch bool
+func SetIssuerClock(s *Store, now func() time.Time) {
+	s.issuers.now = now
 }
 
-// SweepStatements answers Sweep's statements, in the order it runs them.
-func SweepStatements() []SweepStatement {
-	out := make([]SweepStatement, 0, len(sweepStatements)+2)
-	for _, q := range sweepStatements {
-		out = append(out, SweepStatement{What: q.what, SQL: q.sql, Args: []any{1000}, PicksBatch: true})
+func SetIssuerReadHook(s *Store, hook func(ctx context.Context) error) {
+	s.issuers.read = hook
+}
+
+func PinnedIssuer(ctx context.Context) (generation int64, signer string, readAt time.Time, ok bool) {
+	snapshot, err := pinned(ctx)
+	if err != nil {
+		return 0, "", time.Time{}, false
 	}
-	return append(out,
-		SweepStatement{What: "refresh token candidates", SQL: sweepRefreshCandidates, Args: []any{1000, time.Time{}, ""}, PicksBatch: true},
-		SweepStatement{What: "refresh token families", SQL: sweepRefreshDelete, Args: []any{[]string{"a", "b"}}})
+	return snapshot.generation, snapshot.signer.id, snapshot.readAt, true
 }
 
-// SweepRefreshCandidates and SweepRefreshDelete are the refresh sweep's two statements: its batch of
-// candidates after a cursor, and its delete of the spent ones among them.
-const (
-	SweepRefreshCandidates = sweepRefreshCandidates
-	SweepRefreshDelete     = sweepRefreshDelete
-)
-
-// RefreshFamilyEndOtherBranches, RefreshFamilyCredentials and RefreshFamilyRevoke are the statements
-// that read a refresh token family by its request_id outside the sweep.
-const (
-	RefreshFamilyEndOtherBranches = refreshFamilyEndOtherBranches
-	RefreshFamilyCredentials      = refreshFamilyCredentials
-	RefreshFamilyRevoke           = refreshFamilyRevoke
-)
+func IssuerReadInFlight(s *Store) bool {
+	s.issuers.mu.Lock()
+	defer s.issuers.mu.Unlock()
+	return s.issuers.reading != nil
+}

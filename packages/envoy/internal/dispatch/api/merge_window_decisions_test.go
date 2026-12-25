@@ -17,8 +17,6 @@ func init() {
 	}
 }
 
-// mergeWindowDecisionEventFields is each member of an event of GET /api/v2/merge-window/decisions
-// with the JSON kind it answers, the contract the verdict-time checker reads.
 var mergeWindowDecisionEventFields = map[string]string{
 	"number": "number", "head": "string", "kind": "string", "source": "string", "source_id": "string",
 	"event_at": "string", "decided_at": "string", "verdict": "string", "changed": "bool",
@@ -42,7 +40,6 @@ type mergeWindowDecisionEventRead struct {
 	} `json:"holders"`
 }
 
-// jsonKindOf is the JSON kind of one encoded value, read from its first byte.
 func jsonKindOf(raw json.RawMessage) string {
 	switch trimmed := bytes.TrimSpace(raw); {
 	case len(trimmed) == 0:
@@ -66,7 +63,6 @@ func TestMergeWindowDecisionsRouteAnswersTheRepositorysEventsOfTheDayOldestFirst
 	t.Parallel()
 	handler, db := newTestHandlerWithStore(t)
 	seedPeople(t, db, "alice")
-	// Inserted out of event order, so an answer in id order lists the approval before the push.
 	seedExec(t, db, "merge window events", `insert into merge_window_events
 		(repo, number, head, kind, source, source_id, event_at, decided_at, verdict, changed, holders, mergeable) values
 		('acme/widgets', 7, 'h7b', 'approved', 'github', '901', '2026-12-07T15:00:00Z', '2026-12-07T15:00:02Z', 'free', false, 'null', 'MERGEABLE'),
@@ -153,8 +149,6 @@ func TestMergeWindowDecisionsRouteAnswersTheRepositorysEventsOfTheDayOldestFirst
 			t.Errorf("event %d = %+v, want %+v", index, got, want)
 		}
 	}
-	// A row stored with no holders (the default) and one whose holders are JSON null both answer an
-	// empty list.
 	for _, index := range []int{2, 3} {
 		if holders := string(raw["events"][index]["holders"]); holders != "[]" {
 			t.Errorf("event %d answers holders %s, want []", index, holders)
@@ -164,6 +158,34 @@ func TestMergeWindowDecisionsRouteAnswersTheRepositorysEventsOfTheDayOldestFirst
 	empty := dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-window/decisions?repo=acme/widgets&day=2026-12-09", nil, "alice")
 	if empty.Code != http.StatusOK || !bytes.Equal(bytes.TrimSpace(empty.Body.Bytes()), []byte(`{"events":[]}`)) {
 		t.Fatalf("a day with no events = %d %s, want 200 {\"events\":[]}", empty.Code, empty.Body.String())
+	}
+}
+
+func TestMergeWindowDecisionsExportThePeerReadDeadline(t *testing.T) {
+	t.Parallel()
+	handler, db := newTestHandlerWithStore(t)
+	seedPeople(t, db, "alice")
+	seedExec(t, db, "peer read and ordinary unread rows", `
+		insert into merge_window_events
+			(repo, number, head, kind, source, source_id, event_at, decided_at, verdict, changed, peer_read_until)
+		values
+			('acme/widgets', 7, 'h7', 'push', 'github', 'h7', '2026-12-07T10:00:00Z', '2026-12-07T10:00:02Z', 'unread', true, '2026-12-07T10:15:02Z'),
+			('acme/widgets', 8, 'h8', 'push', 'github', 'h8', '2026-12-07T11:00:00Z', '2026-12-07T11:00:02Z', 'unread', true, null)`)
+	resp := dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-window/decisions?repo=acme/widgets&day=2026-12-07", nil, "alice")
+	var body struct {
+		Events []map[string]json.RawMessage `json:"events"`
+	}
+	if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &body) != nil || len(body.Events) != 2 {
+		t.Fatalf("expected two repository events: status %d, body %s", resp.Code, resp.Body.String())
+	}
+	var until time.Time
+	deadline := body.Events[0]["peer_read_until"]
+	want, _ := time.Parse(time.RFC3339, "2026-12-07T10:15:02Z")
+	if err := json.Unmarshal(deadline, &until); err != nil || !until.Equal(want) || string(body.Events[0]["verdict"]) != `"unread"` {
+		t.Fatalf("the peer read did not retain the raw judgement and exact deadline: %s", resp.Body.String())
+	}
+	if _, ok := body.Events[1]["peer_read_until"]; ok {
+		t.Fatalf("an ordinary unread decision got peer read grace: %s", resp.Body.String())
 	}
 }
 

@@ -36,11 +36,9 @@ type RunJob struct {
 type stagingLogState struct {
 	mu      sync.Mutex
 	refused map[string]time.Time
-	retry   map[string]uuid.UUID
 }
 
 func (b *Bot) logTokenRefusal(repo, permission string, err error) {
-	// This clock limits diagnostics only; state, grace and retention use SQL time.
 	now := time.Now()
 	b.stagingLogs.mu.Lock()
 	defer b.stagingLogs.mu.Unlock()
@@ -55,16 +53,8 @@ func (b *Bot) logTokenRefusal(repo, permission string, err error) {
 	b.log().Warn("dispatch: merge bot: staging needs "+permission, "repo", repo, "error", err)
 }
 
-// workflowDir is the directory GitHub refuses a push to change files in without workflows write.
 const workflowDir = ".github/workflows/"
 
-// membersChangeWorkflows reports whether a member's change leaves, adds or removes a file under
-// workflowDir, read from each member's changed files at its head (StagingGitHub.Changes) for each
-// decision: GitHub lists the files as a diff against the pull request's base, which can change
-// while the head does not. A list GitHub cut short, or that is not of the member's head, answers
-// true: no read decides it, and such a list can stay short for good (GitHub lists at most 3,000
-// files), so the write takes the workflows access, never the plain one. A read that fails is an
-// error, so the write waits for a later step's read.
 func (b *Bot) membersChangeWorkflows(ctx context.Context, repo string, members []Member) (bool, error) {
 	if b.StagingGitHub == nil {
 		return false, errors.New("the bot reads no member's changed files")
@@ -81,19 +71,6 @@ func (b *Bot) membersChangeWorkflows(ctx context.Context, repo string, members [
 		}
 	}
 	return false, nil
-}
-
-func (b *Bot) logRetryError(s Staging, err error) {
-	b.stagingLogs.mu.Lock()
-	defer b.stagingLogs.mu.Unlock()
-	if b.stagingLogs.retry == nil {
-		b.stagingLogs.retry = map[string]uuid.UUID{}
-	}
-	if b.stagingLogs.retry[s.Repo] == s.ID {
-		return
-	}
-	b.stagingLogs.retry[s.Repo] = s.ID
-	b.log().Warn("dispatch: merge bot: retry record could not authorize a retry", "repo", s.Repo, "staging", s.ID, "error", err)
 }
 
 func (b *Bot) stageStep(ctx context.Context, repo string) {
@@ -149,27 +126,30 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 	if mode == ModeDrain {
 		return false, nil
 	}
-	// Land lands only a staging it started itself (endMode), so it starts none from a half of
-	// another mode's split, cut at that mode's group size: the half's members are candidates of the
-	// group again.
 	if mode == ModeLand {
 		if err := b.Stagings.SettleStageEraHalves(ctx, repo); err != nil {
 			return false, err
 		}
 	}
 	group, ok, err := b.Store.LastGroup(ctx, repo)
-	// A group another mode recorded is built at that mode's size and, from stage, holds stacks
-	// whatever their route: the window's next pass records this mode's group.
 	if err != nil || !ok || group.Mode != mode {
 		return false, err
 	}
 	inspect, fresh := b.stagingHalfPullReaders(repo, budget)
-	// skipHalf passes over a cooling half this step and consumes one that can no longer stage.
-	skipHalf := func(selected StagingSelection, split Staging, half []int) error {
+	openDrops := func(drops []StagingDrop) []StagingDrop {
+		facts := make([]StagingPullFact, 0, len(drops))
+		for _, d := range drops {
+			if fact, err := inspect(ctx, d.Member.Number); err == nil {
+				facts = append(facts, fact)
+			}
+		}
+		return OpenStagingDrops(drops, facts)
+	}
+	skipHalf := func(selected StagingSelection, split Staging, half []int, drops []StagingDrop) error {
 		if selected.CoolingDown {
 			return nil
 		}
-		_, err := b.Stagings.ConsumeStagingHalf(ctx, repo, split.ID, half)
+		_, err := b.Stagings.ConsumeStagingHalf(ctx, repo, split.ID, half, openDrops(drops))
 		return err
 	}
 	for range StagingTransitionsPerStep {
@@ -188,8 +168,9 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if !selected.Matched {
 			return false, nil
 		}
+		drops := selected.Drops
 		if hasHalf && len(selected.Members) == 0 {
-			if err := skipHalf(selected, split, half); err != nil {
+			if err := skipHalf(selected, split, half, drops); err != nil {
 				return false, err
 			}
 			continue
@@ -202,6 +183,9 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 					current, err := fresh(ctx, m.Number)
 					if err != nil || !current.Known || current.State.Closed || current.State.Merged || current.State.Head != m.Head {
 						readFailed = true
+						if drop, ok := freshHeadDrop(m, current, err); ok {
+							drops = append(drops, drop)
+						}
 						continue
 					}
 				}
@@ -211,9 +195,10 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 			if err != nil {
 				return false, err
 			}
+			drops = append(drops, selected.Drops...)
 			if len(selected.Members) == 0 {
 				if !readFailed {
-					if err := skipHalf(selected, split, half); err != nil {
+					if err := skipHalf(selected, split, half, drops); err != nil {
 						return false, err
 					}
 					continue
@@ -234,8 +219,6 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if err != nil {
 			return false, err
 		}
-		// Land tests again what another mode tested, and what passed in drain: it lands only a
-		// staging it started and that ended in land.
 		if found && (mode != ModeLand || last.StartedMode == ModeLand && last.EndedMode == ModeLand) && last.BaseSHA == group.BaseSHA && sameStagingMembers(last.Members, members) {
 			return false, nil
 		}
@@ -246,14 +229,17 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if err != nil {
 			return false, err
 		}
-		staging := Staging{Repo: repo, ID: id, Group: group.ID, BaseSHA: group.BaseSHA, Members: members, StartedMode: mode}
+		staging := Staging{Repo: repo, ID: id, Group: group.ID, BaseSHA: group.BaseSHA, Members: members, StartedMode: mode, RequireCurrentGroup: true}
+		var halfDrops []StagingDrop
 		if hasHalf {
 			staging.HalfOf = split.ID
+			halfDrops = openDrops(drops)
 		}
-		return b.Stagings.StartStaging(ctx, staging)
+		return b.Stagings.StartStaging(ctx, staging, halfDrops)
 	}
 	return false, ErrStagingHalfSelectionBudget
 }
+
 func memberNumber(members []Member, number int) (Member, bool) {
 	for _, m := range members {
 		if m.Number == number {
@@ -266,9 +252,6 @@ func sameStagingMembers(a, b []Member) bool {
 	return slices.EqualFunc(a, b, func(a, b Member) bool { return a.Number == b.Number && a.Head == b.Head })
 }
 
-// membersAccess is the access a git write of members to repo takes, the workflows one where a
-// member changes a workflow file, or not ok after a logged refusal of a member's changed files or
-// of the access.
 func (b *Bot) membersAccess(ctx context.Context, repo string, members []Member) (StagingAccess, bool) {
 	workflows, err := b.membersChangeWorkflows(ctx, repo, members)
 	if err != nil {
@@ -283,8 +266,6 @@ func (b *Bot) membersAccess(ctx context.Context, repo string, members []Member) 
 	return access, true
 }
 
-// stagingRequest is s's build request under a fresh access (membersAccess), or not ok after a
-// logged refusal or an unresolved lower-layer head.
 func (b *Bot) stagingRequest(ctx context.Context, s Staging) (conflicts.StageRequest, bool) {
 	access, ok := b.membersAccess(ctx, s.Repo, s.Members)
 	if !ok {
@@ -315,6 +296,9 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 		return b.landStaging(ctx, s)
 	}
 	moved, err := b.tryStagingTransition(ctx, s, dbNow, cache)
+	if errors.Is(err, errPeerReadPending) {
+		return false, nil
+	}
 	if moved {
 		return moved, err
 	}
@@ -327,7 +311,6 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 	return false, err
 }
 
-// A deadline never discards an available build, push, observation or verdict.
 func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Time, cache *causeCache) (bool, error) {
 	group, found, err := b.Store.LastGroup(ctx, s.Repo)
 	if err != nil {
@@ -348,7 +331,6 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 			for i := range held {
 				held[i].Run = run
 			}
-			// No staging-cancel writer exists. Ignore this run's eventual result.
 			return b.endStaging(ctx, s, n, run, StagingNotReady, held, nil)
 		}
 	}
@@ -367,9 +349,12 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		return stagingCAS(b.Stagings.RecordStagingBuild(ctx, s.Repo, s.ID, answer.SHA, answer.Tree, answer.Commits))
 	}
 	if len(s.Pushes) == 0 {
-		return b.intendStagingPush(ctx, s, 0, 0, PushFirst, nil)
+		return b.intendStagingPush(ctx, s, 0, 0, PushFirst)
 	}
 	push := s.Pushes[len(s.Pushes)-1]
+	if push.isKeyedRetry() {
+		return b.endStaging(ctx, s, push.N, push.Run, StagingRetryUnproven, nil, nil)
+	}
 	if push.SentAt.IsZero() {
 		req, ok := b.stagingRequest(ctx, s)
 		if !ok {
@@ -390,8 +375,6 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		}
 		return stagingCAS(b.Stagings.MarkPushSent(ctx, s.Repo, s.ID, push.N))
 	}
-	// The push started the staging's CI: ci.yaml runs on a push of the bot's branches. The run is
-	// the lowest push run at the staged commit on the push's own branch.
 	runs, completionErr := b.StagingGitHub.EventRuns(ctx, s.Repo, s.SHA, StagingRunEvent)
 	var pushRun StagingRun
 	if completionErr == nil {
@@ -406,7 +389,6 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 			return false, completionErr
 		}
 		if pushRun.ID != 0 {
-			// The listing that binds the run may already show it ended: keep that observation.
 			if bound, err := b.Stagings.RecordStagingRun(ctx, s.Repo, s.ID, push.N, pushRun.ID); err != nil || !bound || !pushRun.Completed {
 				return stagingCAS(bound, err)
 			}
@@ -417,8 +399,6 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		}
 		return false, nil
 	}
-	// Completion is independent evidence: a jobs-read error must not prevent
-	// its database-time deadline from starting.
 	if push.CompletedAt.IsZero() && completionErr == nil && pushRun.ID != 0 && pushRun.Completed {
 		if _, err := b.Stagings.RecordStagingCompletion(ctx, s.Repo, s.ID, push.N, push.Run); err != nil {
 			return false, err
@@ -442,18 +422,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		}
 		failedJobs = failures.Jobs
 	}
-	// An outside cancel restarts before readiness is judged, so waiting for the window's next
-	// judgement cannot hold it past its 15-minute bound; the restarted run's end reads readiness.
-	// The jobs alone show it, so an unreadable run listing does not hold it.
 	if recovery := recoveryOf(jobs, failedJobs); recovery.Restart {
-		if len(push.Retry) > 0 {
-			executed, readErr := b.StagingGitHub.ExecutedTargets(ctx, s.Repo, push.Run)
-			if readErr != nil {
-				b.log().Warn("dispatch: merge bot: read retry execution before recovery", "repo", s.Repo, "staging", s.ID, "run", push.Run, "error", readErr)
-			} else {
-				push.Retry = retryPasses(push.Retry, push.Run, executed)
-			}
-		}
 		return b.cancelStaging(ctx, s, push, recovery.Works, PushOutsideCancel)
 	}
 	if completionErr != nil || pushRun.ID == 0 {
@@ -462,8 +431,6 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	state := judgeRun(jobs, s.SHA)
 	switch cievidence.Conclusion(pushRun.Conclusion).Class() {
 	case cievidence.ClassFail:
-		// A run GitHub ended failed is red, whatever its jobs listing shows: a run that failed
-		// before its gates ran has no gate to read.
 		if pushRun.Completed {
 			state = RunRed
 		}
@@ -473,8 +440,6 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 			state = RunIncomplete
 		}
 	}
-	// A timed-out job, or a test that failed where the run's groups run, is red even when a
-	// cancellation left the gates without a result: neither a restart nor a pass can erase it.
 	if slices.ContainsFunc(jobs, func(job RunJob) bool {
 		conclusion := cievidence.Conclusion(job.Conclusion)
 		return conclusion.IsExactTimeout() || conclusion.IsExactFailure() && job.FailedInGroupsStep
@@ -482,7 +447,10 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		state = RunRed
 	}
 	if !push.CompletedAt.IsZero() && state != RunIncomplete {
-		notReady, ready, judged := b.notReadyAtConclusion(ctx, s, push.Run)
+		notReady, ready, judged, pending := b.notReadyAtConclusion(ctx, s, push.Run)
+		if pending {
+			return false, errPeerReadPending
+		}
 		if !judged {
 			return false, nil
 		}
@@ -502,63 +470,26 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		for i, m := range s.Members {
 			members[i] = QueueEntry{Number: m.Number, Head: m.Head}
 		}
-		cause, err = stagingCauseOf(ctx, b.StagingGitHub, s.Repo, GroupRun{ID: push.Run, Attempt: 1, Completed: true}, members, cache)
+		cause, err = stagingCauseOf(ctx, b.StagingGitHub, s.Repo, GroupRun{ID: push.Run, Attempt: 1, Completed: true}, members, cache, func() []BaseFile {
+			return b.baseFiles(ctx, s.Repo, s.BaseSHA, cache)
+		})
 		if err != nil {
 			return false, err
 		}
-		// Attribution repeats the annotation read. A later refusal must not
-		// erase a timeout already observed by this transition's jobs read.
 		for _, job := range jobs {
 			if cievidence.Conclusion(job.Conclusion).IsExactTimeout() {
 				cause.Unknown = fmt.Sprintf("job %q exceeded its execution time limit", job.Name)
 				break
 			}
 		}
-		if s.FirstFailure.Run == 0 {
-			started, err := b.StagingGitHub.AttemptStarted(ctx, s.Repo, push.Run, 1)
-			if err != nil {
-				return false, err
-			}
-			s.FirstFailure, err = b.Stagings.RecordFirstFailure(ctx, s.Repo, s.ID, push.Run, 1, started)
-			if err != nil {
-				return false, err
-			}
-		}
 	}
-	// Recovery changes the ref, not the evidence a previous retry still owes.
-	if len(push.Retry) > 0 {
-		executed, err := b.StagingGitHub.ExecutedTargets(ctx, s.Repo, push.Run)
-		if err != nil {
-			return false, err
-		}
-		push.Retry = retryPasses(push.Retry, push.Run, executed)
-		if unprovenRetryCache(s, push, executed) {
-			if state == RunRed {
-				record, _ := runCauseOf(RunCause{Repo: s.Repo, Run: push.Run, Attempt: 1, GroupSHA: s.SHA, At: dbNow}, cause)
-				if _, err := b.Store.RecordRunCause(ctx, record); err != nil {
-					return false, err
-				}
-			}
-			return b.endStaging(ctx, s, push.N, push.Run, StagingRetryUnproven, nil, nil)
-		}
-		var admitted bool
-		admitted, cause = admitRetry(s, push, state, cause, executed)
-		if admitted {
-			return b.endStaging(ctx, s, push.N, push.Run, StagingPassed, nil, nil)
-		}
-	} else if state == RunGreen {
+	if state == RunGreen {
 		return b.endStaging(ctx, s, push.N, push.Run, StagingPassed, nil, nil)
 	}
 	record, verdict := runCauseOf(RunCause{Repo: s.Repo, Run: push.Run, Attempt: 1, GroupSHA: s.SHA, At: dbNow}, cause)
 	named := record.Named
 	if _, err := b.Store.RecordRunCause(ctx, record); err != nil {
 		return false, err
-	}
-	pairs, err := retryPairs(ctx, b.Flaky, s.Repo, cause, s.Retried, s.FirstFailure)
-	if err != nil {
-		b.logRetryError(s, err)
-	} else if len(pairs) > 0 {
-		return b.intendStagingPush(ctx, s, push.N, push.Run, PushRetry, pairs)
 	}
 	switch verdict {
 	case CauseLands:
@@ -580,15 +511,16 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		var left []StagingLeft
 		for _, number := range named {
 			if m, ok := memberNumber(s.Members, number); ok {
-				left = append(left, stagingLeft(s, m, LeftOwnFailure, push.Run, namingTest(cause, number)))
+				target := namingTarget(cause, number)
+				l := stagingLeft(s, m, LeftOwnFailure, push.Run, target.Label)
+				l.Log = target.Log
+				left = append(left, l)
 			}
 		}
 		return b.endStaging(ctx, s, push.N, push.Run, StagingLeaves, left, nil)
 	default:
 		halves := splitStaging(s.Members)
 		if len(halves) < 2 {
-			// A group of one member or one unit cannot split: on readable evidence that is not
-			// complete, with no member named alone, the failure is its own, as a batch of one's is.
 			if cause.Unknown == "" && !cause.Complete {
 				numbers := make([]int, len(s.Members))
 				for i, m := range s.Members {
@@ -610,7 +542,6 @@ func stagingLeft(s Staging, m Member, reason string, run int64, test string) Sta
 	return StagingLeft{Repo: s.Repo, Staging: s.ID, Number: m.Number, Head: m.Head, IssueKey: m.Rank.IssueKey, Reason: reason, Run: run, Test: test}
 }
 
-// stagingLefts is the departure of each of numbers that is a member of s, for one reason and test.
 func stagingLefts(s Staging, numbers []int, reason string, run int64, test string) []StagingLeft {
 	var left []StagingLeft
 	for _, number := range numbers {
@@ -621,17 +552,10 @@ func stagingLefts(s Staging, numbers []int, reason string, run int64, test strin
 	return left
 }
 
-// endStaging ends s, expected at push n and run, with verdict, its departures and its halves. The
-// departures take each layer above a departed one with them (withLayersAbove).
 func (b *Bot) endStaging(ctx context.Context, s Staging, n int, run int64, verdict StagingVerdict, left []StagingLeft, halves [][]int) (bool, error) {
 	return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, verdict, withLayersAbove(s, left, run), halves, b.endMode(s)))
 }
 
-// withLayersAbove is left with a departure for each member of s whose layer below departs and
-// that does not depart itself, on up the stack: a layer cannot stay in a group without the layer
-// it stands on, and its issue is told why. Members are in group order, each unit bottom first, so
-// one pass reaches every layer above. Each such departure names its layer below as "#<number>"
-// (LeftLayerBelow) and keeps no head out of a later group.
 func withLayersAbove(s Staging, left []StagingLeft, run int64) []StagingLeft {
 	departed := make(map[int]bool, len(left))
 	for _, l := range left {
@@ -646,17 +570,11 @@ func withLayersAbove(s Staging, left []StagingLeft, run int64) []StagingLeft {
 	return left
 }
 
-// endMode is the mode s ends in: its repository's mode. A passed staging stays in flight to land
-// only when it ends in land and land started it (Store.EndStaging reads its stored start mode): a
-// staging that stage started was built at stage's group size, so it ends with no landing and its
-// members are staged again. Drain enters nothing new (spec "The handover"), so a staging that ends
-// in drain lands nothing, whatever mode it started under; a landing already in flight merges
-// nothing more and ends once no stack merge it asked for runs (landing.step).
 func (b *Bot) endMode(s Staging) string {
 	return b.Modes.Of(s.Repo)
 }
-func (b *Bot) intendStagingPush(ctx context.Context, s Staging, after int, run int64, reason string, pairs []RetryPair) (bool, error) {
-	return stagingCAS(b.Stagings.IntendPush(ctx, s.Repo, s.ID, after, run, StagingPush{N: after + 1, Ref: fmt.Sprintf("automation/merge-bot/%s/%d", s.ID, after+1), Reason: reason, Retry: pairs}))
+func (b *Bot) intendStagingPush(ctx context.Context, s Staging, after int, run int64, reason string) (bool, error) {
+	return stagingCAS(b.Stagings.IntendPush(ctx, s.Repo, s.ID, after, run, StagingPush{N: after + 1, Ref: fmt.Sprintf("automation/merge-bot/%s/%d", s.ID, after+1), Reason: reason}))
 }
 func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, works []string, reason string) (bool, error) {
 	works = slices.Clone(works)
@@ -679,7 +597,7 @@ func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, wo
 		}
 		return b.endStaging(ctx, s, push.N, push.Run, StagingCancelledThrice, stagingLefts(s, numbers, LeftCancelledThrice, push.Run, strings.Join(works, ", ")), nil)
 	}
-	return b.intendStagingPush(ctx, s, push.N, push.Run, reason, push.Retry)
+	return b.intendStagingPush(ctx, s, push.N, push.Run, reason)
 }
 func splitStaging(members []Member) [][]int {
 	units := StagingUnits(members)
@@ -728,7 +646,6 @@ func (b *Bot) finishStagings(ctx context.Context, repo string) error {
 			refs = append(refs, push.Ref)
 		}
 		if len(refs) > 0 {
-			// A ref delete changes no workflow file, so it takes the plain access.
 			access, err := b.Tokens.StagingAccess(ctx, repo, false)
 			if err != nil {
 				b.logTokenRefusal(repo, "Contents: write", err)

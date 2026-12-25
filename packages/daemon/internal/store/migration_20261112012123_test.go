@@ -2,25 +2,14 @@ package store
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// repositoryCorrectionVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
 const repositoryCorrectionVersion = 20261112012123
 
-// A record written before this migration was never corrected, because the daemon that wrote it
-// refused every correction of an issue's repository (its record.(*Postgres).PutIssue held the
-// repository write-once). The migration says exactly that of such a row: repo_before
-// is empty and repo_corrected_at is null, the pair that reads as "never corrected", so the
-// correction the next pass applies is the row's first and has a real repository to record as the
-// one the record held before it.
-//
-// The negative control is read before the migration: the columns do not exist yet, so the select
-// that reads them is refused. The record itself stands across the migration with its repository
-// unmoved, since a column added with a default changes no recorded fact.
 func TestAnIssuePredating20261112012123WasNeverCorrected(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -60,13 +49,6 @@ func TestAnIssuePredating20261112012123WasNeverCorrected(t *testing.T) {
 	t.Logf("after the migration the record reads repo_before=%q and repo_corrected_at=%v, which is never corrected", before, correctedAt)
 }
 
-// The migration stands below versions a deployed database has already recorded, among them the
-// release that keeps no saved workspace (20261123050533), and the store applies a missing lower
-// version late, so on such a database it runs after every higher version; on a fresh database it
-// runs before them. It alters issues and claims alone, so it applies in either order, and the
-// record it finds reads as never corrected in both. The fresh order is
-// TestAnIssuePredating20261112012123WasNeverCorrected's, and this is the other: every embedded
-// migration but this one first, then the upgrade.
 func TestTheRepositoryCorrectionAppliesAfterEveryHigherVersion(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -75,13 +57,11 @@ func TestTheRepositoryCorrectionAppliesAfterEveryHigherVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	for _, migration := range all {
-		if migration.Version == repositoryCorrectionVersion {
-			continue
-		}
-		if _, err := store.apply(ctx, migration); err != nil {
-			t.Fatalf("apply %s before the repository correction: %v", migration.Name, err)
-		}
+	baseline := slices.DeleteFunc(all, func(migration migrations.Migration) bool {
+		return migration.Version == repositoryCorrectionVersion
+	})
+	if _, err := store.migrate(ctx, baseline); err != nil {
+		t.Fatalf("migrate the baseline without the repository correction: %v", err)
 	}
 	if _, err := store.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, default_branch, github_repo)
 		values ('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'planning', 1, 'in_progress', 'A', 1, 'acme/widgets', 'main', 'Acme/Widgets')`); err != nil {

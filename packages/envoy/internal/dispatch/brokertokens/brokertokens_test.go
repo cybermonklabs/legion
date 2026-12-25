@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// everyProfile is each profile the package names, in the order the tests ask for them.
 var everyProfile = brokertokens.Profiles
 
 func newClient(t *testing.T, rig *accountsessiontest.Rig) *brokertokens.Client {
@@ -42,8 +41,6 @@ func newClient(t *testing.T, rig *accountsessiontest.Rig) *brokertokens.Client {
 	return client
 }
 
-// Each grant is one request that names its profile alone, from a session the broker made of
-// Dispatch's account's identity token and so serves as dispatch-writer; one session serves them all.
 func TestBrokerTokensGrantEachProfileToTheDispatchWriterSession(t *testing.T) {
 	rig := accountsessiontest.NewRig(t, brokertokens.Account)
 	client := newClient(t, rig)
@@ -63,8 +60,6 @@ func TestBrokerTokensGrantEachProfileToTheDispatchWriterSession(t *testing.T) {
 	require.Equal(t, 1, rig.Trades())
 }
 
-// The controls: the same client refused by every path that is not dispatch-writer's session
-// granted the profile.
 func TestBrokerTokensGrantNothingToAnotherIdentity(t *testing.T) {
 	for _, row := range []struct {
 		name  string
@@ -91,8 +86,6 @@ func TestBrokerTokensGrantNothingToAnotherIdentity(t *testing.T) {
 	}
 }
 
-// A session the broker no longer holds is registered again, once, under a new key; while it
-// holds it, no second trade is made.
 func TestBrokerTokensRegisterAgainOnceTheSessionEnds(t *testing.T) {
 	rig := accountsessiontest.NewRig(t, brokertokens.Account)
 	client := newClient(t, rig)
@@ -111,9 +104,6 @@ func TestBrokerTokensRegisterAgainOnceTheSessionEnds(t *testing.T) {
 	require.NotEqual(t, requests[0].Enrollment, requests[len(requests)-1].Enrollment)
 }
 
-// A grant held from a session the broker ended is dropped once another profile's grant registers
-// a new session, so the next Grant of it asks the new session rather than answering with a grant
-// that ended with the old one.
 func TestBrokerTokensDropTheGrantsOfASessionThatEnded(t *testing.T) {
 	rig := accountsessiontest.NewRig(t, brokertokens.Account)
 	client := newClient(t, rig)
@@ -135,9 +125,6 @@ func TestBrokerTokensDropTheGrantsOfASessionThatEnded(t *testing.T) {
 	require.Equal(t, requests[1].Enrollment, requests[2].Enrollment, "the dropped profile is asked on the new session")
 }
 
-// A grant the broker ends before grantReuse has passed answers again until it ends, and the next
-// Grant of its profile after its end asks the broker again; a grant released at the same moment
-// that names no end answers again for the whole of grantReuse.
 func TestBrokerTokensAskAgainForAGrantOnceItEnds(t *testing.T) {
 	rig := accountsessiontest.NewRig(t, brokertokens.Account)
 	rig.GrantLifetime(brokertokens.GITHUB_MERGE_BOT_STAGE, 30*time.Second)
@@ -169,11 +156,6 @@ func TestBrokerTokensAskAgainForAGrantOnceItEnds(t *testing.T) {
 	require.Equal(t, []string{brokertokens.GITHUB_MERGE_BOT_STAGE}, requests[2].Profiles)
 }
 
-// A Grant waits for the client, which another Grant holds while the broker takes its trade, only
-// while its own context lives: once that ends it answers an error that wraps its context's and
-// names its profile, long before the holder's trade could give up and let the client go (the
-// session gives a trade 30 s), and the Grant that holds the client is released once the broker
-// answers.
 func TestBrokerTokensGrantWaiterGivesUpWithItsContext(t *testing.T) {
 	rig := accountsessiontest.NewRig(t, brokertokens.Account)
 	client := newClient(t, rig)
@@ -205,8 +187,6 @@ func TestBrokerTokensGrantWaiterGivesUpWithItsContext(t *testing.T) {
 	require.Equal(t, []string{brokertokens.GITHUB_MERGE_BOT_STAGE}, requests[0].Profiles)
 }
 
-// The probe reads the repository through the proxy once with each profile's own token; a profile
-// the broker refuses is the one failure it answers, and a call with no grant is sent nowhere.
 func TestBrokerTokensProbeReadsEachRepositoryThroughTheProxy(t *testing.T) {
 	rig := accountsessiontest.NewRig(t, brokertokens.Account)
 	rig.GitHub("api.github.test")
@@ -230,13 +210,11 @@ func TestBrokerTokensProbeReadsEachRepositoryThroughTheProxy(t *testing.T) {
 	require.ErrorContains(t, err, "carries no grant")
 }
 
-// The client speaks HTTP/1.1 alone, by both of Go's settings for it: an HTTP/2 connection is pooled
-// by its target host and taken before the transport chooses the proxy, so a call under another
-// grant, or under none, would ride the first grant's tunnel.
 func TestBrokerTokensClientSpeaksHTTP1Alone(t *testing.T) {
 	rig := accountsessiontest.NewRig(t, brokertokens.Account)
-	transport, ok := newClient(t, rig).HTTPClient().Transport.(*http.Transport)
-	require.True(t, ok, "the client's transport is an *http.Transport")
+	wrapper, ok := newClient(t, rig).HTTPClient().Transport.(*brokertokens.PolicyProxyTransport)
+	require.True(t, ok, "the client's transport retries stale policy refusals")
+	transport := wrapper.Transport
 	require.NotNil(t, transport.Protocols)
 	require.True(t, transport.Protocols.HTTP1(), "HTTP/1.1")
 	require.False(t, transport.Protocols.HTTP2(), "no HTTP/2")
@@ -245,10 +223,6 @@ func TestBrokerTokensClientSpeaksHTTP1Alone(t *testing.T) {
 	require.Empty(t, transport.TLSNextProto, "no protocol after TLS but HTTP/1.1")
 }
 
-// Calls under two grants on one HTTPClient each go through a tunnel the proxy opened with the
-// password of the grant the call was made under, and a later call on the same client under no
-// grant is refused before it is sent: a connection an earlier call left open carries no call of
-// another grant, or of none, though the proxy offers HTTP/2.
 func TestBrokerTokensClientKeepsEachTunnelToItsGrant(t *testing.T) {
 	rig := accountsessiontest.NewRig(t, brokertokens.Account)
 	rig.GitHub("api.github.test")
@@ -290,10 +264,6 @@ func TestBrokerTokensClientKeepsEachTunnelToItsGrant(t *testing.T) {
 	require.Len(t, rig.Reads(), len(profiles), "the call under no grant reached nothing")
 }
 
-// A git push to a local origin goes through the proxy with the placeholder: the conflict worker,
-// given the grant's proxy and the airlock authority, fetches a member and pushes its staging through
-// the proxy, which swaps the placeholder for the token, and the origin sees the token alone. Without
-// the proxy, or trusting another authority, nothing reaches the origin.
 func TestBrokerTokensPushThroughTheProxy(t *testing.T) {
 	rig := accountsessiontest.NewRig(t, brokertokens.Account)
 	origin := newHTTPOrigin(t, rig)
@@ -302,8 +272,6 @@ func TestBrokerTokensPushThroughTheProxy(t *testing.T) {
 	worker := httptest.NewServer(conflicts.NewHandler(t.TempDir(), "https://github.test", 2))
 	t.Cleanup(worker.Close)
 	stage := conflicts.NewClient(worker.URL, worker.Client())
-	// request is the staging of the origin's one member on its base, pushed to the nth ref where
-	// expect, the staging commit, is set.
 	request := func(n int, proxy *conflicts.Proxy, expect string) conflicts.StageRequest {
 		return conflicts.StageRequest{
 			Repo: "o/r", Token: grant.Placeholder, Base: origin.head, Members: []conflicts.StageMember{{Number: 1, Head: origin.member}},
@@ -339,9 +307,6 @@ func TestBrokerTokensPushThroughTheProxy(t *testing.T) {
 	require.Empty(t, origin.ref("automation/merge-bot/0190d1a4-9c2b-7def-8abc-0123456789ab/3"))
 }
 
-// httpOrigin is a bare repository o/r served by git http-backend at github.test behind the rig's
-// proxy, which admits a call carrying a token the broker issued for the staging profile alone. Its
-// main is at head, and its branch feature holds one member commit, member, on head.
 type httpOrigin struct {
 	bare, head, member string
 
@@ -355,7 +320,6 @@ func (o *httpOrigin) passwords() []string {
 	return slices.Clone(o.seen)
 }
 
-// ref is the commit the origin's branch ref names, "" for none.
 func (o *httpOrigin) ref(ref string) string {
 	out, err := gitCommand(o.bare, "rev-parse", "--verify", "--quiet", "refs/heads/"+ref).Output()
 	if err != nil {
@@ -401,8 +365,6 @@ func newHTTPOrigin(t *testing.T, rig *accountsessiontest.Rig) *httpOrigin {
 	return o
 }
 
-// gitCommand is git in dir with no configuration but its own: dir, a directory of the test's, is
-// its HOME too.
 func gitCommand(dir string, args ...string) *exec.Cmd {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
@@ -418,7 +380,6 @@ func mustGit(t *testing.T, dir string, args ...string) string {
 	return string(out)
 }
 
-// otherAuthority is the PEM certificate of an authority the proxy's certificates do not chain to.
 func otherAuthority(t *testing.T) string {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

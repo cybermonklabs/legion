@@ -16,16 +16,12 @@ func TestCheckReadsEveryFileTheCrossingRulesDecide(t *testing.T) {
 			own(imported) + " in " + tables.EnvoyTree + "/" + file
 	}
 	for _, tc := range []struct {
-		name    string
-		imports map[string]string
-		files   map[string]string // files beside the fixture's
-		// lines is the crossing list, and want each failure of check and check --exact, none for a
-		// pass; absent is text that neither may print.
+		name         string
+		imports      map[string]string
+		files        map[string]string
 		lines        string
 		want, absent []string
 	}{
-		// tables refuses a claimed directory or Go file whose name starts with _, so these cases sit in
-		// trees no claim holds: cmd/spec-check, which is Dispatch's code, and cmd/listener.
 		{name: "a Dispatch file in a directory whose name starts with _ imports one of Envoy's packages",
 			files: map[string]string{tables.EnvoyTree + "/cmd/spec-check/_x/x.go": "package x\n\nimport _ \"" + own("internal/bus") + "\"\n"},
 			want:  []string{noLine("cmd/spec-check/_x/x.go", "internal/bus", reachesRule)}},
@@ -78,6 +74,18 @@ func TestCheckReadsEveryFileTheCrossingRulesDecide(t *testing.T) {
 		{name: "a test file of the code that stays imports a package of internal/lint",
 			imports: map[string]string{tables.EnvoyTree + "/cmd/listener/main_test.go": "internal/lint/zz"},
 			want:    []string{noLine("cmd/listener/main_test.go", "internal/lint/zz", stayRule)}},
+		{name: "testsleep stays outside Dispatch",
+			files: map[string]string{tables.EnvoyTree + "/internal/lint/testsleep/sleeplist/plant_test.go": "package main\n\nimport _ \"" + own("internal/dispatch/asks") + "\"\n"},
+			want:  []string{noLine("internal/lint/testsleep/sleeplist/plant_test.go", "internal/dispatch/asks", stayRule)}},
+		{name: "a darwin arm64 file imports Envoy",
+			files: map[string]string{tables.EnvoyTree + "/cmd/spec-check/plant_darwin_arm64.go": "//go:build darwin && arm64\n\npackage main\n\nimport _ \"" + own("internal/bus") + "\"\n"},
+			want:  []string{noLine("cmd/spec-check/plant_darwin_arm64.go", "internal/bus", reachesRule)}},
+		{name: "an extra-tag-only file imports Envoy",
+			files: map[string]string{tables.EnvoyTree + "/loadtest/plant.go": "//go:build crossing_extra\n\npackage loadtest\n\nimport _ \"" + own("internal/bus") + "\"\n"},
+			want:  []string{noLine("loadtest/plant.go", "internal/bus", reachesRule)}},
+		{name: "an odatrace-only file imports Dispatch",
+			files: map[string]string{tables.EnvoyTree + "/infra/core/plant.go": "//go:build odatrace\n\npackage core\n\nimport _ \"" + own("internal/dispatch/text") + "\"\n"},
+			want:  []string{noLine("infra/core/plant.go", "internal/dispatch/text", stayRule)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

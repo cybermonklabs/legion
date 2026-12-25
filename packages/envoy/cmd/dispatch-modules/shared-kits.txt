@@ -1,11 +1,7 @@
 internal/alonetest
 internal/buildversion
-internal/clock
-internal/clock/clocktest
 internal/cmdtest
 internal/contracts
-internal/cputest
-internal/eventstoreimage/helper
 internal/explaintest
 internal/fixtureenv
 internal/fold
@@ -22,7 +18,6 @@ internal/oidc
 internal/oidc/oidctest
 internal/pglisten
 internal/pgmigrate
-internal/pgmigrate/gitfs
 internal/pgmigrate/pgmigratetest
 internal/principal
 internal/procgroup

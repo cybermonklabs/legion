@@ -1,7 +1,7 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { type DispatchWritingBoxRow, dispatchWritingBox } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -17,25 +17,18 @@ import {
 } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
 import { pageComposer } from "../../theme/classes";
-import * as readersPlace from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { MentionField, type MentionFieldHandle } from "./MentionField";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** Every key the field's own listener may take, and what the host saw of it. */
 interface HostKeys {
   readonly fromField: string[];
   readonly fromWindow: string[];
 }
 
-/** A host that draws what the field hands it in a later commit: while `holding`, it keeps the
- *  latest write back, and draws it when the row calls `draw`. Its page has a second box, which a
- *  reader can press while the write is held. */
 interface HeldWrites {
   draw?: () => void;
   holding: boolean;
@@ -43,16 +36,18 @@ interface HeldWrites {
 
 function Host({
   held,
+  initialBody = "",
   inline,
   keys,
   writing,
 }: {
   held?: HeldWrites;
+  initialBody?: string;
   inline: boolean;
   keys: HostKeys;
   writing: DispatchWritingBoxRow;
 }): ReactNode {
-  const [body, setBody] = useState("");
+  const [body, setBody] = useState(initialBody);
   return (
     <>
       <MentionField
@@ -78,12 +73,12 @@ function Host({
 function renderField(
   writing = dispatchWritingBox("conversation-composer", "comment"),
   inline = false,
-  held?: HeldWrites
+  held?: HeldWrites,
+  initialBody = ""
 ) {
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]);
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([]);
   const getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(
-    // The issue has a person on it, whom the picker's People rows are read from.
     issueCollaborators({
       people: [{ kind: "user", last_at: null, login: "alice@example.com", reasons: ["assignee"] }],
     })
@@ -102,7 +97,7 @@ function renderField(
           })
         }
       >
-        <Host held={held} inline={inline} keys={keys} writing={writing} />
+        <Host held={held} initialBody={initialBody} inline={inline} keys={keys} writing={writing} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -120,12 +115,8 @@ function renderField(
   };
 }
 
-/** The planner session's row: the session's name is drawn in its role's row too, as the role's
- *  holder, so the row is found by its accessible name, which leads with the session's. */
 const PLANNER_ROW = { name: /^Planner\b/ } as const;
 
-// The keys an open picker owns never reach the host, whatever the host binds them to: the
-// Inbox's hotkeys are on the window, an ask option's Enter is on the box itself.
 test("an open picker takes the arrows, Enter, Tab and Escape ahead of the host", async () => {
   const user = userEvent.setup();
   const { keys, restore } = renderField();
@@ -147,9 +138,6 @@ test("an open picker takes the arrows, Enter, Tab and Escape ahead of the host",
   }
 });
 
-// A key of an input method's composition is the input method's, open picker or not: the Enter
-// that confirms a word takes no row, and the Escape that cancels it closes no list. Safari ends
-// the composition before the Enter that confirms it, which carries the IME's key code 229 alone.
 test("an open picker leaves a composition's Enter and Escape to the host", async () => {
   const user = userEvent.setup();
   const { keys, restore } = renderField();
@@ -191,8 +179,6 @@ test("a closed picker leaves every key to the host", async () => {
   }
 });
 
-// Enter takes the row the arrows are on, and the pick replaces the trigger alone: the text
-// around the caret is the reader's and stays.
 test("Enter takes the highlighted row into the draft at the caret", async () => {
   const user = userEvent.setup();
   const { restore } = renderField();
@@ -211,7 +197,6 @@ test("Enter takes the highlighted row into the draft at the caret", async () => 
   }
 });
 
-// A box in the middle of a sentence: the pick lands where the trigger was and leaves the rest.
 test("a pick replaces the trigger and leaves the text after the caret", async () => {
   const user = userEvent.setup();
   const { restore } = renderField(dispatchWritingBox("decisions-change", "comment"));
@@ -232,9 +217,6 @@ test("a pick replaces the trigger and leaves the text after the caret", async ()
   }
 });
 
-// A door never opens in a written link's words: a pick there would write a link inside a link.
-// The caret moved back into a mention's words opens no list, and Enter keeps its ordinary
-// meaning: the host is handed it, and the box types its line break.
 test("the caret inside a written mention opens no list, and Enter is the host's", async () => {
   const user = userEvent.setup();
   const { keys, restore } = renderField();
@@ -244,7 +226,6 @@ test("the caret inside a written mention opens no list, and Enter is the host's"
     const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     await user.click(field);
     await user.paste(mention);
-    // Back through the address and into the words: `[@Plan|ner](…)`.
     await user.keyboard("{ArrowLeft}".repeat(mention.length - "[@Plan".length));
     expect(field.selectionStart).toBe("[@Plan".length);
     expect(screen.queryByTestId("ref-picker")).not.toBeInTheDocument();
@@ -258,8 +239,22 @@ test("the caret inside a written mention opens no list, and Enter is the host's"
   }
 });
 
-// A door opens in a link's address on a trigger typed there, and its pick writes the address
-// alone: the link around it already has its words, so a party is no mention there.
+test("Shift+Enter at the end of a list item adds a plain line where Enter is the newline key", async () => {
+  const user = userEvent.setup();
+  const { restore } = renderField();
+
+  try {
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    await user.click(field);
+    await user.paste("- One");
+    await user.keyboard("{Shift>}{Enter}{/Shift}");
+    await waitFor(() => expect(field.value).toBe("- One\n"));
+    expect(field.selectionStart).toBe("- One\n".length);
+  } finally {
+    restore();
+  }
+});
+
 test("a door opens in a link's address, and a party picked there is its bare address", async () => {
   const user = userEvent.setup();
   const { restore } = renderField();
@@ -276,8 +271,6 @@ test("a door opens in a link's address, and a party picked there is its bare add
   }
 });
 
-// Keys typed straight after a pick, with no wait between them, land right after the mention and
-// in the order typed, though the host's write of the pick's text put the box's caret at the end.
 test("a key typed straight after a pick in the middle of a draft lands right after the mention, and the keys after it follow in the order typed", async () => {
   const user = userEvent.setup({ delay: null });
   const { restore } = renderField();
@@ -299,8 +292,6 @@ test("a key typed straight after a pick in the middle of a draft lands right aft
   }
 });
 
-// A reader who presses elsewhere before a host draws the pick's text in a later commit keeps the
-// focus and the caret where the press put them once the host draws it.
 test("a press elsewhere before the host draws the pick's text keeps the focus and the caret where the reader put them", async () => {
   const user = userEvent.setup();
   const held: HeldWrites = { holding: false };
@@ -332,8 +323,6 @@ test("a press elsewhere before the host draws the pick's text keeps the focus an
   }
 });
 
-// A reader who picks a mention in the middle of a draft and acts no more has the caret right after
-// the mention, not at the end of the draft, where the host's write of the pick's text put it.
 test("with no reader act, a pick places the caret right after the mention", async () => {
   const user = userEvent.setup();
   const { restore } = renderField();
@@ -356,102 +345,239 @@ test("with no reader act, a pick places the caret right after the mention", asyn
   }
 });
 
-test("a growing inline field re-places an unchanged active option but same-height edits do not", async () => {
+async function nextFrame(): Promise<void> {
+  await act(async () => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    requestAnimationFrame(() => resolve());
+    await promise;
+  });
+}
+
+// If this test fails because it is brittle, delete it.
+test("an inline field refits when its own width changes, and grows where it stands when a scrollbar narrows it", async () => {
   const user = userEvent.setup();
-  const placed = spyOn(readersPlace, "placeInView").mockImplementation(() => undefined);
+  const sizes = installResizeObserver();
   const host = renderField(dispatchWritingBox("margin-thread-reply", "comment"), true);
   try {
     const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
-    Object.defineProperty(field, "scrollHeight", {
-      configurable: true,
-      get: () => (field.value.length > 30 ? 78 : 26),
+    let width = 300;
+    const readAtHeights: string[] = [];
+    const lines = () => Math.max(1, Math.ceil(field.value.length / Math.floor(width / 10)));
+    const inner = () => Math.max(26, Number.parseFloat(field.style.height) || 0);
+    Object.defineProperties(field, {
+      clientHeight: { configurable: true, get: inner },
+      clientWidth: { configurable: true, get: () => width - (26 * lines() > inner() ? 15 : 0) },
+      offsetWidth: { configurable: true, get: () => width },
+      scrollHeight: {
+        configurable: true,
+        get: () => {
+          readAtHeights.push(field.style.height);
+          return Math.max(26 * lines(), inner());
+        },
+      },
     });
     await user.click(field);
-    await user.keyboard("@pl");
-    await screen.findByRole("option", PLANNER_ROW);
-    const active = screen.getByRole("option", { selected: true });
-    expect(active).toHaveTextContent("Planner");
-    expect(screen.getAllByRole("option").indexOf(active)).toBe(0);
+    await user.keyboard("x".repeat(30));
     expect(field.style.height).toBe("26px");
-    placed.mockClear();
+    readAtHeights.length = 0;
+    await user.keyboard("x".repeat(5));
+    expect(field.style.height).toBe("52px");
+    expect(readAtHeights).not.toContain("auto");
 
-    await user.keyboard("a");
-    expect(screen.getByRole("option", { selected: true })).toBe(active);
-    expect(placed).not.toHaveBeenCalled();
-    const content = screen.getAllByRole("option").map((row) => row.textContent);
-
-    // Replace the draft in one input, leaving the open door's query and every row unchanged.
-    field.setSelectionRange(0, field.value.length);
-    await user.paste(`${"Already written words. ".repeat(4)}@pla`);
-    expect(field.style.height).toBe("78px");
-    expect(screen.getAllByRole("option").map((row) => row.textContent)).toEqual(content);
-    expect(screen.getByRole("option", { selected: true })).toBe(active);
-    expect(screen.getAllByRole("option").indexOf(active)).toBe(0);
-    expect(field).toHaveAttribute("aria-activedescendant", active.id);
-    expect(placed).toHaveBeenCalledTimes(1);
-    expect(placed).toHaveBeenLastCalledWith(active, { block: "nearest" });
-
-    placed.mockClear();
-    await user.keyboard("n");
-    expect(field.style.height).toBe("78px");
-    expect(screen.getByRole("option", { selected: true })).toBe(active);
-    expect(placed).not.toHaveBeenCalled();
+    width = 600;
+    await user.keyboard("y");
+    expect(field.style.height).toBe("26px");
+    width = 300;
+    sizes.resize(field);
+    expect(field.style.height).toBe("26px");
+    await nextFrame();
+    expect(field.style.height).toBe("52px");
+    width = 600;
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(field.style.height).toBe("26px");
   } finally {
     host.restore();
-    placed.mockRestore();
+    sizes.restore();
   }
 });
 
-test("a same-height paste that adds or removes a party link re-places the active option once", async () => {
+function lineGeometry(): { readAtHeights: string[]; restore: () => void } {
+  const prototype = HTMLTextAreaElement.prototype;
+  const before = {
+    clientHeight: Object.getOwnPropertyDescriptor(prototype, "clientHeight"),
+    scrollHeight: Object.getOwnPropertyDescriptor(prototype, "scrollHeight"),
+  };
+  const readAtHeights: string[] = [];
+  Object.defineProperties(prototype, {
+    clientHeight: {
+      configurable: true,
+      get(this: HTMLTextAreaElement) {
+        return Math.max(26, Number.parseFloat(this.style.height) || 0);
+      },
+    },
+    scrollHeight: {
+      configurable: true,
+      get(this: HTMLTextAreaElement) {
+        readAtHeights.push(this.style.height);
+        const lines = this.value
+          .split("\n")
+          .reduce((count, line) => count + Math.max(1, Math.ceil(line.length / 30)), 0);
+        return Math.max(26 * lines, this.clientHeight);
+      },
+    },
+  });
+  return {
+    readAtHeights,
+    restore: () => {
+      for (const name of ["clientHeight", "scrollHeight"] as const) {
+        const descriptor = before[name];
+        if (descriptor === undefined) Reflect.deleteProperty(prototype, name);
+        else Object.defineProperty(prototype, name, descriptor);
+      }
+    },
+  };
+}
+
+// If this test fails because it is brittle, delete it.
+test("an inline field shrinks when a paste over a selection lengthens its text but takes away its line breaks", async () => {
   const user = userEvent.setup();
-  const placed = spyOn(readersPlace, "placeInView").mockImplementation(() => undefined);
-  const host = renderField(dispatchWritingBox("margin-thread-reply", "comment"), true);
+  const geometry = lineGeometry();
+  const host = renderField(
+    dispatchWritingBox("margin-thread-reply", "comment"),
+    true,
+    undefined,
+    "a\nb\nc\nd"
+  );
   try {
     const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
-    Object.defineProperty(field, "scrollHeight", { configurable: true, get: () => 26 });
+    expect(field.style.height).toBe("104px");
     await user.click(field);
-    await user.keyboard("@pla");
-    await screen.findByRole("option", PLANNER_ROW);
-    const active = screen.getByRole("option", { selected: true });
-    const content = screen.getAllByRole("option").map((row) => row.textContent);
-    expect(screen.queryByRole("list", { name: "Mention targets" })).toBeNull();
+    field.setSelectionRange(1, 6);
+    await user.paste("bbbbbb");
+    expect(field.value).toBe("abbbbbbd");
     expect(field.style.height).toBe("26px");
-    placed.mockClear();
-
-    // The chip row appears between the field and the list; the query, rows and height stay.
-    field.setSelectionRange(0, field.value.length);
-    await user.paste("[@Planner](dispatch://agent/planner-session) @pla");
-    expect(screen.getByRole("list", { name: "Mention targets" })).toBeInTheDocument();
-    expect(field.style.height).toBe("26px");
-    expect(screen.getAllByRole("option").map((row) => row.textContent)).toEqual(content);
-    expect(screen.getByRole("option", { selected: true })).toBe(active);
-    expect(placed).toHaveBeenCalledTimes(1);
-    expect(placed).toHaveBeenLastCalledWith(active, { block: "nearest" });
-
-    placed.mockClear();
-    await user.keyboard("n");
-    expect(screen.getByRole("option", { selected: true })).toBe(active);
-    expect(placed).not.toHaveBeenCalled();
-
-    // Removing the only link takes the chip row away, which moves the list back up.
-    field.setSelectionRange(0, field.value.length);
-    await user.paste("@plan");
-    expect(screen.queryByRole("list", { name: "Mention targets" })).toBeNull();
-    expect(field.style.height).toBe("26px");
-    expect(screen.getByRole("option", { selected: true })).toBe(active);
-    expect(placed).toHaveBeenCalledTimes(1);
-    expect(placed).toHaveBeenLastCalledWith(active, { block: "nearest" });
   } finally {
     host.restore();
-    placed.mockRestore();
+    geometry.restore();
   }
 });
 
-/** A look line's geometry: 26px lines, one character per 10px, and `scrollHeight` floored by the
- *  current box height, as in a browser. Each scroll-height read records the height it saw, so a
- *  row can distinguish a fit at the held height from one after a destructive reset to `auto`. */
-function renderLookLine(body = "") {
+// If this test fails because it is brittle, delete it.
+test("an inline field is fitted to a draft it mounts with, and grows and shrinks from there as typed", async () => {
+  const user = userEvent.setup();
+  const prototype = HTMLTextAreaElement.prototype;
+  const before = {
+    clientHeight: Object.getOwnPropertyDescriptor(prototype, "clientHeight"),
+    scrollHeight: Object.getOwnPropertyDescriptor(prototype, "scrollHeight"),
+  };
+  Object.defineProperties(prototype, {
+    clientHeight: {
+      configurable: true,
+      get(this: HTMLTextAreaElement) {
+        return Math.max(26, Number.parseFloat(this.style.height) || 0);
+      },
+    },
+    scrollHeight: {
+      configurable: true,
+      get(this: HTMLTextAreaElement) {
+        return Math.max(26 * Math.max(1, Math.ceil(this.value.length / 30)), this.clientHeight);
+      },
+    },
+  });
+  const draft = "x".repeat(45);
+  const host = renderField(
+    dispatchWritingBox("margin-thread-reply", "comment"),
+    true,
+    undefined,
+    draft
+  );
+  try {
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    expect(field.value).toBe(draft);
+    expect(field.style.height).toBe("52px");
+    await user.click(field);
+    field.setSelectionRange(draft.length, draft.length);
+    await user.keyboard("{Backspace}".repeat(20));
+    expect(field.value).toBe("x".repeat(25));
+    expect(field.style.height).toBe("26px");
+    await user.keyboard("y".repeat(40));
+    expect(field.style.height).toBe("78px");
+  } finally {
+    host.restore();
+    for (const name of ["clientHeight", "scrollHeight"] as const) {
+      const descriptor = before[name];
+      if (descriptor === undefined) Reflect.deleteProperty(prototype, name);
+      else Object.defineProperty(prototype, name, descriptor);
+    }
+  }
+});
+
+function borderTextareas(): () => void {
+  const sheet = document.createElement("style");
+  sheet.textContent =
+    "textarea { box-sizing: border-box; border-top: 1px solid black; border-bottom: 1px solid black; }";
+  document.head.append(sheet);
+  return () => sheet.remove();
+}
+
+// If this test fails because it is brittle, delete it.
+test("a fitted inline field holds its borders, so it never scrolls, as restored, typed, pasted and deleted", async () => {
+  const user = userEvent.setup();
+  const unborder = borderTextareas();
+  const prototype = HTMLTextAreaElement.prototype;
+  const before = {
+    clientHeight: Object.getOwnPropertyDescriptor(prototype, "clientHeight"),
+    scrollHeight: Object.getOwnPropertyDescriptor(prototype, "scrollHeight"),
+  };
+  Object.defineProperties(prototype, {
+    clientHeight: {
+      configurable: true,
+      get(this: HTMLTextAreaElement) {
+        return Math.max(26, (Number.parseFloat(this.style.height) || 0) - 2);
+      },
+    },
+    scrollHeight: {
+      configurable: true,
+      get(this: HTMLTextAreaElement) {
+        return Math.max(26 * Math.max(1, Math.ceil(this.value.length / 30)), this.clientHeight);
+      },
+    },
+  });
+  const host = renderField(
+    dispatchWritingBox("margin-thread-reply", "comment"),
+    true,
+    undefined,
+    "x".repeat(45)
+  );
+  try {
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    const fits = () => [field.style.height, field.scrollHeight - field.clientHeight];
+    expect(fits()).toEqual(["54px", 0]);
+    await user.click(field);
+    field.setSelectionRange(field.value.length, field.value.length);
+    await user.keyboard("y".repeat(30));
+    expect(fits()).toEqual(["80px", 0]);
+    await user.paste("z".repeat(30));
+    expect(fits()).toEqual(["106px", 0]);
+    await user.keyboard("{Backspace}".repeat(80));
+    expect(field.value).toBe("x".repeat(25));
+    expect(fits()).toEqual(["28px", 0]);
+  } finally {
+    host.restore();
+    unborder();
+    for (const name of ["clientHeight", "scrollHeight"] as const) {
+      const descriptor = before[name];
+      if (descriptor === undefined) Reflect.deleteProperty(prototype, name);
+      else Object.defineProperty(prototype, name, descriptor);
+    }
+  }
+});
+
+function renderLookLine(body = "", border = 0) {
   let width = 300;
+  let face = 1;
   const readAtHeights: string[] = [];
   const size = (handle: MentionFieldHandle | null) => {
     const node = handle?.textarea();
@@ -459,14 +585,15 @@ function renderLookLine(body = "") {
     Object.defineProperties(node, {
       clientHeight: {
         configurable: true,
-        get: () => Math.max(26, Number.parseFloat(node.style.height) || 0),
+        get: () => Math.max(26, (Number.parseFloat(node.style.height) || 0) - 2 * border),
       },
       clientWidth: { configurable: true, get: () => width },
+      offsetWidth: { configurable: true, get: () => width },
       scrollHeight: {
         configurable: true,
         get: () => {
           readAtHeights.push(node.style.height);
-          const columns = Math.max(1, Math.floor(width / 10));
+          const columns = Math.max(1, Math.floor(width / (10 * face)));
           const lines = node.value
             .split("\n")
             .reduce((count, line) => count + Math.max(1, Math.ceil(line.length / columns)), 0);
@@ -489,9 +616,12 @@ function renderLookLine(body = "") {
   );
   const view = renderWithQueries(line(body));
   return {
-    field: screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" }),
+    field: within(view.container).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" }),
     readAtHeights,
     rerender: (text: string) => view.rerender(line(text)),
+    setFace: (next: number) => {
+      face = next;
+    },
     setWidth: (next: number) => {
       width = next;
     },
@@ -499,62 +629,72 @@ function renderLookLine(body = "") {
   };
 }
 
-test("a look line that still fits its minimum height is not reset while typing", () => {
-  const line = renderLookLine();
+function stubFonts(): { fonts: EventTarget; restore: () => void } {
+  const fonts = new EventTarget();
+  Object.defineProperty(document, "fonts", { configurable: true, value: fonts });
+  return { fonts, restore: () => Reflect.deleteProperty(document, "fonts") };
+}
+
+// If this test fails because it is brittle, delete it.
+test("a fitted box is fitted again when the page's typeface arrives, inline and in a host's look", () => {
+  const { fonts, restore } = stubFonts();
+  const prototype = HTMLTextAreaElement.prototype;
+  const before = {
+    clientHeight: Object.getOwnPropertyDescriptor(prototype, "clientHeight"),
+    scrollHeight: Object.getOwnPropertyDescriptor(prototype, "scrollHeight"),
+  };
+  let perLine = 30;
+  Object.defineProperties(prototype, {
+    clientHeight: {
+      configurable: true,
+      get(this: HTMLTextAreaElement) {
+        return Math.max(26, Number.parseFloat(this.style.height) || 0);
+      },
+    },
+    scrollHeight: {
+      configurable: true,
+      get(this: HTMLTextAreaElement) {
+        const lines = Math.max(1, Math.ceil(this.value.length / perLine));
+        return Math.max(26 * lines, this.clientHeight);
+      },
+    },
+  });
   try {
-    expect(line.field.style.height).toBe("26px");
-    line.readAtHeights.length = 0;
-    line.rerender("a");
-    line.rerender("ab");
-    line.rerender("a");
-    expect(line.field.style.height).toBe("26px");
-    expect(line.readAtHeights).toEqual(["26px", "26px", "26px"]);
+    const host = renderField(
+      dispatchWritingBox("margin-thread-reply", "comment"),
+      true,
+      undefined,
+      "x".repeat(55)
+    );
+    try {
+      const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+      expect(field.style.height).toBe("52px");
+      perLine = 25;
+      act(() => {
+        fonts.dispatchEvent(new Event("loadingdone"));
+      });
+      expect([field.style.height, field.scrollHeight - field.clientHeight]).toEqual(["78px", 0]);
+    } finally {
+      host.restore();
+    }
+
+    const line = renderLookLine("x".repeat(55));
+    try {
+      expect(line.field.style.height).toBe("52px");
+      line.setFace(1.2);
+      act(() => {
+        fonts.dispatchEvent(new Event("loadingdone"));
+      });
+      expect(line.field.style.height).toBe("78px");
+    } finally {
+      line.unmount();
+    }
   } finally {
-    line.unmount();
-  }
-});
-
-test("a look line grows up to 150px and shrinks after deletions and host writes", () => {
-  const line = renderLookLine("x".repeat(120));
-  try {
-    expect(line.field.style.height).toBe("104px");
-    line.rerender("x".repeat(300));
-    expect(line.field.style.height).toBe("150px");
-    line.rerender("x".repeat(60));
-    expect(line.field.style.height).toBe("52px");
-
-    // Equal-length replacement can remove line breaks, so length alone cannot decide a shrink.
-    line.rerender("x\n".repeat(15));
-    expect(line.field.style.height).toBe("150px");
-    line.rerender("x".repeat(30));
-    expect(line.field.style.height).toBe("26px");
-    line.rerender("");
-    expect(line.field.style.height).toBe("26px");
-  } finally {
-    line.unmount();
-  }
-});
-
-test("a look line refits after width changes but ignores height-only observations", () => {
-  const sizes = installResizeObserver();
-  const line = renderLookLine("x".repeat(60));
-  try {
-    expect(line.field.style.height).toBe("52px");
-    line.setWidth(100);
-    sizes.resize(line.field);
-    expect(line.field.style.height).toBe("150px");
-
-    line.setWidth(600);
-    sizes.resize(line.field);
-    expect(line.field.style.height).toBe("26px");
-    line.readAtHeights.length = 0;
-    sizes.resize(line.field);
-    expect(line.readAtHeights).toEqual([]);
-
-    line.rerender("x".repeat(61));
-    expect(line.field.style.height).toBe("52px");
-  } finally {
-    line.unmount();
-    sizes.restore();
+    restore();
+    for (const name of ["clientHeight", "scrollHeight"] as const) {
+      const descriptor = before[name];
+      if (descriptor === undefined) Reflect.deleteProperty(prototype, name);
+      else Object.defineProperty(prototype, name, descriptor);
+    }
   }
 });

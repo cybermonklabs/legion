@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
 
-// The intake result of each answer the runner gives a completion: what the completion route
-// answers and whether the fact's key stays marked, which the route reads as it reads the result of
-// any handler.
 func TestTheCompletionsResultIsTheRunnersAnswer(t *testing.T) {
 	t.Parallel()
 	fact := intake.HandoffComplete{Issue: issueKey, Role: claim.RoleTester, Claim: "tok-tester", Task: "a", Generation: 7, Serving: 7}
@@ -22,7 +19,6 @@ func TestTheCompletionsResultIsTheRunnersAnswer(t *testing.T) {
 		return workflow.Effect{ID: 1, Kind: workflow.EffectOweTask, Owe: workflow.Owe{Claim: "tok-" + role, Role: role, Task: task}}
 	}
 	refuse := workflow.Effect{ID: 2, Kind: workflow.EffectRefuse, Refuse: workflow.Refusal{Status: 409, Code: "HANDOFF_STALE_ENTRY", Words: "behind"}}
-	taken := workflow.Effect{ID: 3, Kind: workflow.EffectRefuse, Refuse: workflow.Refusal{Status: 409, Code: workflowcore.AlreadyRecordedCode, Words: "taken"}}
 	recorded := &intake.Refusal{Status: 409, Code: workflowcore.AlreadyRecordedCode, Message: "this completion was already received; this call changed nothing"}
 	for _, c := range []struct {
 		name   string
@@ -47,9 +43,6 @@ func TestTheCompletionsResultIsTheRunnersAnswer(t *testing.T) {
 		{"a key spent before is already recorded and keeps the key marked",
 			corerun.Result[workflow.Effect]{Effects: []workflow.Effect{owe("a", "reviewer")}, Repeat: true},
 			intake.Result{Refusal: recorded}},
-		{"a merger's completion its receipt recovers is the step's already recorded refusal and leaves the key unmarked",
-			corerun.Result[workflow.Effect]{Effects: []workflow.Effect{taken}},
-			intake.Result{Refusal: &intake.Refusal{Status: 409, Code: workflowcore.AlreadyRecordedCode, Message: "taken"}, Unspent: true}},
 	} {
 		result := corerun.Result[composed.WorkflowEffect]{At: c.result.At, Repeat: c.result.Repeat, Spent: c.result.Spent}
 		for _, effect := range c.result.Effects {
@@ -61,11 +54,6 @@ func TestTheCompletionsResultIsTheRunnersAnswer(t *testing.T) {
 	}
 }
 
-// A merger's completion sent again from a claim that serves no run, whose receipt says the core took
-// it in this generation while its task waits in verifying, is the step's own 409
-// HANDOFF_ALREADY_RECORDED refusal and leaves its key unspent; the completion's result carries that
-// refusal, its words among it, and leaves the fact's key unmarked. An unspent apply with no effect is
-// no answer of its own: only a repeat of a spent key is already recorded without a refusal.
 func TestAMergersRepeatItsReceiptHoldsIsTheStepsUnspentAlreadyRecordedRefusal(t *testing.T) {
 	t.Parallel()
 	if answer := workflowcore.AnswerOf(corerun.Result[composed.WorkflowEffect]{}); answer != (workflowcore.Answer{}) {

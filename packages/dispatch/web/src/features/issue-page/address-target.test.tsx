@@ -23,17 +23,6 @@ import messagesBareBody from "./threads/fixtures/messages-bare.json";
 import messagesNoneBody from "./threads/fixtures/messages-none.json";
 import { answerThreads, ISSUE, KEY, stubWindow } from "./threads/threads-view-fixture";
 
-/**
- * Where `/issues/<KEY>/messages/<id>` opens on the new page (`useAddressFallback`,
- * dispatch://INFRA-5704/spec#b-r-addresses, R12, decision 501 (7)), over the server's answers
- * captured at the stack base (`threads/fixtures/README.md`): a message of a thread between agents
- * or of an agent's note opens in Threads with its record open and the message focused, and a
- * message of a thread a person wrote in, or of one the Legion daemon began, lands in the outline
- * as on `main`. The page's stage is drawn as the page's root draws it, with the outline's reads
- * the issue's conversation and Threads' reads Threads' own.
- */
-
-/** The issue's conversation as the outline reads it: every root with its replies. */
 const CONVERSATION = messagesBareBody as unknown as MessageRead[];
 
 function threadOf(test: (thread: MessageRead) => boolean, what: string): MessageRead {
@@ -42,12 +31,10 @@ function threadOf(test: (thread: MessageRead) => boolean, what: string): Message
   return thread;
 }
 
-/** The thread an agent began to another agent's session, which only agents wrote in. */
 const BETWEEN_AGENTS = threadOf(
   ({ message }) => message.author.kind === "session" && message.target !== null,
   "thread between agents"
 );
-/** The agent's note: a root with no target that no person answered. */
 const NOTE = threadOf(
   ({ message, replies }) =>
     message.author.kind === "session" &&
@@ -56,8 +43,6 @@ const NOTE = threadOf(
     (replies ?? []).length === 0,
   "agent's note"
 );
-/** The thread the Legion daemon began, less the reader's reply in it, so only agents wrote in
- *  it, as the outline leaves out. */
 const DAEMON_ALONE = ((daemon: MessageRead): MessageRead => ({
   ...daemon,
   replies: (daemon.replies ?? []).filter((reply) => reply.author.kind !== "user"),
@@ -67,25 +52,20 @@ const DAEMON_ALONE = ((daemon: MessageRead): MessageRead => ({
     "thread the Legion daemon began"
   )
 );
-/** A thread the reader began, which an agent answered. */
 const PERSON = threadOf(
   ({ message, replies }) => message.author.kind === "user" && (replies ?? []).length > 0,
   "thread a person began"
 );
 
-/** Where the router stands, as a case reads it. */
 interface Held {
   pathname?: string;
 }
 
-/** The stage a case drew: where its router stands, and how the case takes it off the page. */
 interface DrawnMessage {
   readonly held: Held;
   readonly done: () => void;
 }
 
-/** The page's stage at the address the router holds, under the page's own providers, as the
- *  page's root draws it (`IssueOutlinePage.tsx`). */
 function Page({ held }: { readonly held: Held }): ReactNode {
   const { pathname, search } = useLocation();
   held.pathname = pathname;
@@ -98,11 +78,6 @@ function Page({ held }: { readonly held: Held }): ReactNode {
   );
 }
 
-/**
- * The stage at `/messages/<id>` at 1440 px, the outline read from `conversation`, every read of
- * Threads answered, and R12's lookups answered: the message route with the thread between agents,
- * the other two with their `404`.
- */
 function drawMessage(
   id: string,
   conversation: readonly MessageRead[] | Promise<readonly MessageRead[]> = CONVERSATION

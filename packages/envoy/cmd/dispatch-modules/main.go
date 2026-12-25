@@ -1,45 +1,3 @@
-// Command dispatch-modules makes Dispatch's lint of the module order and of the crossing between
-// Dispatch's code and the code that stays in packages/envoy, from the module notes under
-// .dispatch/architecture, and holds the committed lint to them. Run it from packages/envoy:
-//
-//	go run ./cmd/dispatch-modules write
-//	go run ./cmd/dispatch-modules check [--exact] [--base <commit>]
-//	go run ./cmd/dispatch-modules patterns
-//	go run ./cmd/dispatch-modules prove [--golangci-lint <path> | --rows]
-//
-// write prints the module rules, and an exclusion for each line of cmd/dispatch-modules/baseline.txt,
-// between the marker comments of .golangci-boundaries.yml; prints the three crossing rules, and an
-// exclusion for each line of cmd/dispatch-modules/crossing.txt, between those of
-// .golangci-crossing.yml; writes internal/dispatch/tables/lint-packages.txt whole; and rewrites
-// baseline.txt, crossing.txt and cmd/dispatch-modules/shared-kits.txt with their lines sorted. It
-// changes no byte of the two lint files outside the markers.
-//
-// check writes nothing. It fails on the notes' order problems; on a Go file that does not parse;
-// on a non-test Go file under internal/dispatch, a cmd/dispatch* or dispatchwire that no module
-// holds; where the committed list and write's cover different packages that the lint must load;
-// where the committed sections of either lint file decide a file otherwise than write's rules and
-// exclusions; on a refused import that no line of the baseline or of the crossing list holds; on a
-// line of the crossing list that no import needs; and on a kit that no file of Dispatch's code
-// imports. It reads the imports of every Go file of packages/envoy, test files and infra/ among
-// them, whatever its build constraint. It prints a warning, which leaves its status as it is, for
-// what a move leaves and the next write drops. check --exact also fails where a byte of a
-// generated section, of the list or of a sorted list differs from write's. --base also fails on a
-// line of the crossing list or a kit name that the base commit's list does not hold, but for a
-// carried map's rewrite (shrinkOnly says which).
-//
-// patterns prints each pattern of the committed lint-packages.txt that covers a package that go's
-// ... wildcard loads, in the list's order: the lint's input.
-//
-// prove plants the proof's rows in two scratch trees, each a copy of the notes and of the tracked
-// files of packages/envoy, makes each tree's rules with write's code, and gives each row its
-// expected set from Refusals. It checks with go list that each planted file loads, runs
-// golangci-lint's depguard over each tree's fixture packages with each lint file, and fails where
-// the reports and a row's expected set differ, or where a named row's literal, Rules and write's
-// rules, or a planted file disagree. It takes golangci-lint from PATH, or the executable that
-// --golangci-lint names (the golangci-lint //.github/scripts:dispatch_boundary installs), and
-// refuses one whose release is not GolangciVersion of tools/quality/internal/tools/golangci.go,
-// whether that executable is the stock build or a custom build of that release. prove --rows prints
-// the rows and runs neither go list nor golangci-lint. prove writes nothing in the checkout.
 package main
 
 import (
@@ -55,30 +13,33 @@ import (
 const usage = `usage: go run ./cmd/dispatch-modules <command>, from packages/envoy
 
 commands:
-  write           print the module rules and the baseline's exclusions into .golangci-boundaries.yml and
-                  the crossing rules and the crossing list's exclusions into .golangci-crossing.yml, write
-                  internal/dispatch/tables/lint-packages.txt, and sort cmd/dispatch-modules/baseline.txt,
-                  crossing.txt and shared-kits.txt
-  check [--exact] [--base <commit>]
-                  compare what the committed outputs decide with what write makes, writing nothing;
-                  --exact also compares their bytes, and --base refuses a crossing line or a kit that
-                  the commit's list does not hold and no move map the head adds rewrites
-  patterns        print the patterns of internal/dispatch/tables/lint-packages.txt that cover a package
+  write           write a marker for each lint pattern in internal/dispatch/tables/lint-packages,
+                  and sort cmd/dispatch-modules/baseline.txt
+  lint            run check (--exact: check --exact), then golangci-lint over the patterns, with
+                  the module-order rules and baseline exclusions; --golangci-lint <path> names
+                  the executable (else it builds the pinned release)
+  check [--exact] compare markers and lists, enforce every file's crossing imports and keep the
+                  module-order template's generated sections empty; --exact also compares bytes;
+                  --base <commit> reads a local Git comparison base, or --base-state <state file>
+                  reads staged change_base inputs; --crossing checks only crossing inputs
+  patterns        print the patterns of the markers in internal/dispatch/tables/lint-packages that
+                  cover a package
   prove           plant the proof's rows in two scratch trees, check that each loads, run golangci-lint's
-                  depguard over them with each lint file and hold its reports to each row's expected
-                  refusals; --golangci-lint <path> names the executable (else golangci-lint on PATH), and
-                  --rows only prints the rows
+                  depguard over them and hold its report to each row's expected refusals; --golangci-lint
+                  <path> names the executable (else golangci-lint on PATH), and --rows only prints the rows
+  build-golangci-lint <path>
+                  build the pinned golangci-lint at path
 `
 
-// commands are the subcommands, each run with the working directory and its own arguments.
 var commands = map[string]func(dir string, args []string, stdout io.Writer) error{
-	"write":    runWrite,
-	"check":    runCheck,
-	"patterns": runPatterns,
-	"prove":    runProve,
+	"write":               runWrite,
+	"lint":                runLint,
+	"check":               runCheck,
+	"patterns":            runPatterns,
+	"prove":               runProve,
+	"build-golangci-lint": runBuildGolangci,
 }
 
-// errUsage is a command line that names no command or a wrong one.
 var errUsage = errors.New("usage")
 
 func main() {
@@ -90,8 +51,6 @@ func main() {
 	os.Exit(run(dir, os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// run runs the command that args name from dir, which must be packages/envoy, and returns the
-// exit status: 2 for a usage error, 1 for a failure.
 func run(dir string, args []string, stdout, stderr io.Writer) int {
 	var err error
 	if len(args) == 0 {
@@ -113,18 +72,12 @@ func run(dir string, args []string, stdout, stderr io.Writer) int {
 	}
 }
 
-// repository is the checkout that the command reads and writes.
 type repository struct {
-	// envoy is packages/envoy, the command's working directory.
-	envoy string
-	// root is the repository's root, two directories above envoy.
-	root string
-	// modulePath is the module path of packages/envoy/go.mod.
+	envoy      string
+	root       string
 	modulePath string
 }
 
-// findRepository takes the repository's root from dir, which must be packages/envoy: it refuses a
-// dir where go.mod or ../../.dispatch/architecture is absent, naming it.
 func findRepository(dir string) (repository, error) {
 	repo := repository{envoy: dir, root: filepath.Join(dir, "..", "..")}
 	for _, need := range []struct {
@@ -149,7 +102,6 @@ func findRepository(dir string) (repository, error) {
 	return repo, nil
 }
 
-// modulePath reads the module directive of a go.mod file.
 func modulePath(goMod []byte) (string, error) {
 	for line := range strings.Lines(string(goMod)) {
 		code, _, _ := strings.Cut(line, "//")

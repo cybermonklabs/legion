@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Rewrite and Define name one model-gateway session for every call about one record: a hash of
+  the system prompt and the record's part of the message, sent as the `x-litellm-session-id`
+  header (`agentloop.Request.Session`). The gateway serves the model from more than one Anthropic
+  organization, each with its own prompt cache, and keeps a session's calls on one of them, so a
+  second Define of a record now reads the record's part back instead of writing it again on the
+  other organization. Calls about other records name other sessions, so the load still spreads.
+time: 2026-12-18T06:29:30Z
+custom:
+  Issue: INFRA-3231

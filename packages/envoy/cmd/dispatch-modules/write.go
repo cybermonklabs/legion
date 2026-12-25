@@ -8,22 +8,18 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"strings"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
-// lintPackagesFile is lint-packages.txt, under packages/envoy.
-var lintPackagesFile, _ = tables.EnvoyRel(path.Join(tables.PackageDir, tables.LintPackagesFile))
+var lintPackagesDir, _ = tables.EnvoyRel(path.Join(tables.PackageDir, tables.LintPackagesDir))
 
-// output is one file that write writes: its name under packages/envoy and its bytes.
 type output struct {
 	name string
 	data []byte
 }
 
-// runWrite is write: it makes every output before it writes any, so a refusal writes nothing, and
-// then writes each output whose bytes differ, naming it.
 func runWrite(dir string, args []string, stdout io.Writer) error {
 	if len(args) > 0 {
 		return fmt.Errorf("%w: write takes no argument, and got %q", errUsage, args)
@@ -32,7 +28,19 @@ func runWrite(dir string, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	outputs, err := writeOutputs(repo)
+	m, err := buildModel(repo)
+	if err != nil {
+		return err
+	}
+	outputs, err := outputsOf(m)
+	if err != nil {
+		return err
+	}
+	return putOutputs(repo, outputs, stdout)
+}
+
+func putOutputs(repo repository, outputs []output, stdout io.Writer) error {
+	stale, err := staleMarkers(repo, outputs)
 	if err != nil {
 		return err
 	}
@@ -43,46 +51,63 @@ func runWrite(dir string, args []string, stdout io.Writer) error {
 		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			return err
+		}
 		if err := os.WriteFile(file, out.data, 0o644); err != nil {
 			return err
 		}
 		fmt.Fprintf(stdout, "wrote %s\n", out.name)
 	}
+	for _, name := range stale {
+		if err := os.Remove(filepath.Join(repo.envoy, filepath.FromSlash(name))); err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "removed %s\n", name)
+	}
 	return nil
 }
 
-// writeOutputs makes write's outputs, writing nothing: the two lint files with their generated
-// sections, lint-packages.txt, and the baseline, the crossing list and the kit list sorted.
-func writeOutputs(repo repository) ([]output, error) {
-	m, err := buildModel(repo)
+func staleMarkers(repo repository, outputs []output) ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(repo.envoy, filepath.FromSlash(lintPackagesDir)))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	return outputsOf(repo, m)
+	var stale []string
+	for _, entry := range entries {
+		name := lintPackagesDir + "/" + entry.Name()
+		if !slices.ContainsFunc(outputs, func(out output) bool { return out.name == name }) {
+			stale = append(stale, name)
+		}
+	}
+	return stale, nil
 }
 
-// outputsOf prints the model into write's outputs, writing nothing.
-func outputsOf(repo repository, m *model) ([]output, error) {
-	var outs []output
-	for _, l := range lists {
-		data, err := os.ReadFile(filepath.Join(repo.envoy, l.lint))
-		if err != nil {
-			return nil, err
-		}
-		rules, exclusions := m.sections(l)
-		lint, err := fillSections(l.lint, data, rules, exclusions)
-		if err != nil {
-			return nil, err
-		}
-		if err := readBack(l.lint, lint, rules, exclusions); err != nil {
-			return nil, err
-		}
-		outs = append(outs, output{l.lint, lint})
+func outputsOf(m *model) ([]output, error) {
+	markers, err := lintMarkers(m.Patterns)
+	if err != nil {
+		return nil, err
 	}
-	return append(outs,
-		output{lintPackagesFile, []byte(strings.Join(m.Patterns, "\n") + "\n")},
-		output{baselineFile, formatBaseline(m.Baseline)},
-		output{crossingListFile, formatBaseline(m.Crossing)},
-		output{kitsFile, formatKits(m.Kits)},
-	), nil
+	return append(markers, output{baselineFile, formatBaseline(m.Baseline)}, output{crossingListFile, formatBaseline(m.Crossing)}, output{kitsFile, formatKits(m.Kits)}), nil
+}
+
+func lintMarkers(patterns []string) ([]output, error) {
+	markers := make([]output, 0, len(patterns))
+	owner := make(map[string]string, len(patterns))
+	for _, pattern := range patterns {
+		name, err := tables.LintMarker(pattern)
+		if err != nil {
+			return nil, err
+		}
+		name = lintPackagesDir + "/" + name
+		if other, ok := owner[name]; ok {
+			return nil, fmt.Errorf("the lint patterns %s and %s both have the marker %s", other, pattern, name)
+		}
+		owner[name] = pattern
+		markers = append(markers, output{name, []byte(pattern + "\n")})
+	}
+	return markers, nil
 }

@@ -8,6 +8,7 @@ go_library(
         "crossing.go",
         "depguard.go",
         "kits.go",
+        "lint.go",
         "lintfile.go",
         "main.go",
         "model.go",
@@ -38,55 +39,58 @@ go_binary(
 
 go_test(
     name = "dispatch-modules_test",
+    size = "small",
     srcs = [
         "baseline_test.go",
         "check_test.go",
+        "crossing_base_test.go",
+        "crossing_fixture_test.go",
+        "crossing_maps_test.go",
         "crossing_test.go",
         "fixture_test.go",
-        "moves_test.go",
+        "lint_test.go",
         "patterns_test.go",
         "policy_test.go",
         "prove_golangci_test.go",
-        "prove_test.go",
         "shrink_test.go",
         "write_test.go",
-    ],
-    # Its tests read the module (testcheckout) and run the declared go (go list) and the runner's
-    # git (LEGION_RUNNER_TOOLS) over fixture trees in their temporary directories, with the declared
-    # module proxy. They read the tree of the files declared here, made a git repository of one
-    # commit (source_tree_git), whose tracked files the real notes' proof lists (git ls-files):
-    # the module's every file (packages/envoy:tree), the module notes and the workspace and module
-    # files (the go tool's //:go_work), so they run in the sandbox and Bazel can reuse their result.
-    data = glob(["testdata/**"]) + [
-        # The tests of the real checkout (realEnvoy) read the module notes, and walk packages/envoy
-        # through tables.TreePackages and tables.LintPackages: its go.mod, cmd/dispatch-modules'
-        # baseline.txt, crossing.txt and shared-kits.txt, internal/dispatch/tables/lint-packages.txt,
-        # the two lint files and each Go file's name, build constraint and imports.
-        "//:dispatch_architecture",  # keep
-        "//packages/envoy:tree",  # keep
-    ],
-    embed = [":dispatch-modules_lib"],
-    tools = [
-        "go",
-        "source_tree_git",
     ],  # keep
+    data = glob(["testdata/**"]),
+    embed = [":dispatch-modules_lib"],
+    tools = ["go", "git"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/tables",
-        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
     ],
 )
 
-# The baseline, the crossing list and the kit list that check and prove read, for the boundary check
-# (//.github/scripts:dispatch_boundary).
 # keep
-exports_files(
-    [
-        "baseline.txt",
+go_test(
+    name = "crossing_check",
+    size = "small",
+    srcs = [
+        "crossing_checkout_test.go",
+        "crossing_platforms_test.go",
+    ],
+    data = [
         "crossing.txt",
         "shared-kits.txt",
+        "//:dispatch_architecture",
+        "//:go_work",
+        "//bazel/go:go_build_tags.py",
+        "//packages/envoy:go_import_tree",
+        "//tools/moves/registry:all_files",
+        "@dispatch_crossing_base//:base",
     ],
-    visibility = [
-        "//.github/scripts:__pkg__",
+    embed = [":dispatch-modules_lib"],
+    env = {"DISPATCH_CROSSING_BASE_STATE": "$(rlocationpath @dispatch_crossing_base//:base)"},
+    env_inherit = ["DISPATCH_CROSSING_ROOT"],
+    package_test_files = False,
+    tags = ["block-network"],
+    tools = ["go", "source_tree"],
+    deps = [
+        "//packages/envoy/internal/dispatch/tables",
+        "//packages/envoy/testcheckout",
     ],
+    visibility = ["//visibility:public"],
 )

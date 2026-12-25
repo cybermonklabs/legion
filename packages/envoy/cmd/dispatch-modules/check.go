@@ -8,11 +8,9 @@ import (
 	"go/token"
 	"io"
 	"io/fs"
-	"maps"
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,44 +18,82 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
-// remedy is check's advice where write's model holds an entry that a committed rule lacks, as for a
-// package added or renamed since write last ran, and check --exact's where a byte of an output
-// differs from write's.
-var remedy = "run `go run ./cmd/dispatch-modules write` from packages/envoy and commit each file it changed (" +
-	lintFile + ", " + crossingFile + ", " + lintPackagesFile + ", " + baselineFile + ", " + crossingListFile + " and " + kitsFile + ")"
+var remedy = "run `go run ./cmd/dispatch-modules write` from packages/envoy and commit each file it wrote or removed (the markers of " +
+	lintPackagesDir + " and " + baselineFile + ")"
 
-// runCheck is check and check --exact, each with or without --base <commit>. check writes nothing:
-// it compares what the committed outputs decide with what write makes, prints each warning on
-// stdout on a line that starts "warning:", and fails, naming each failure with its cause, where any
-// is found. check --exact also compares the bytes of each generated section, of the list and of the
-// sorted baseline, crossing list and kit list with write's, and fails on a line of the crossing list
-// that no import needs. --base also holds the crossing list and the kit list to the commit it names
-// (shrinkOnly).
+const oldListFile = tables.PackageDir + "/lint-packages.txt"
+
 func runCheck(dir string, args []string, stdout io.Writer) error {
-	exact, base := false, ""
-	for rest := args; len(rest) > 0; rest = rest[1:] {
-		switch {
-		case rest[0] == "--exact" && !exact:
-			exact = true
-		case rest[0] == "--base" && base == "" && len(rest) > 1 && rest[1] != "":
-			base, rest = rest[1], rest[1:]
-		case strings.HasPrefix(rest[0], "--base=") && base == "" && rest[0] != "--base=":
-			base = strings.TrimPrefix(rest[0], "--base=")
+	options := checkOptions{}
+	for len(args) > 0 {
+		switch args[0] {
+		case "--exact":
+			options.exact = true
+			args = args[1:]
+		case "--crossing":
+			options.crossingOnly = true
+			args = args[1:]
+		case "--base", "--base-state":
+			if len(args) < 2 || strings.TrimSpace(args[1]) == "" || strings.HasPrefix(args[1], "-") {
+				return fmt.Errorf("%w: %s requires a comparison input", errUsage, args[0])
+			}
+			if args[0] == "--base" {
+				options.base = args[1]
+			} else {
+				options.baseState = args[1]
+			}
+			args = args[2:]
 		default:
-			return fmt.Errorf("%w: check takes --exact and --base <commit>, each once, and got %q", errUsage, args)
+			return fmt.Errorf("%w: unknown check argument %q", errUsage, args[0])
 		}
+	}
+	if options.base != "" && options.baseState != "" {
+		return fmt.Errorf("%w: use --base or --base-state, not both", errUsage)
 	}
 	repo, err := findRepository(dir)
 	if err != nil {
 		return err
 	}
-	c := &checker{repo: repo, fsys: os.DirFS(repo.root)}
-	c.run(exact, base)
+	_, err = checkWithOptions(repo, options, stdout)
+	return err
+}
+
+type checkOptions struct {
+	exact        bool
+	crossingOnly bool
+	base         string
+	baseState    string
+	moduleOnly   bool
+}
+
+func checkRepository(repo repository, exact bool, stdout io.Writer) (*lintInput, error) {
+	return checkWithOptions(repo, checkOptions{exact: exact, moduleOnly: true}, stdout)
+}
+
+func checkWithOptions(repo repository, options checkOptions, stdout io.Writer) (*lintInput, error) {
+	c := &checker{repo: repo, fsys: os.DirFS(repo.root), crossingExact: options.crossingOnly}
+	var input *lintInput
+	if !options.crossingOnly {
+		input = c.run(options.exact)
+	}
+	if !options.moduleOnly {
+		base, err := c.loadCrossingBase(options)
+		if err != nil {
+			c.fail("%v", err)
+		} else {
+			c.crossings(options.exact, base)
+			if base == nil {
+				fmt.Fprintln(stdout, "crossing comparison UNKNOWN: no comparison base; only head inputs checked")
+			} else {
+				fmt.Fprintf(stdout, "crossing comparison: %s\n", base.name)
+			}
+		}
+	}
 	for _, warning := range c.warnings {
 		fmt.Fprintln(stdout, "warning: "+warning)
 	}
 	if len(c.failures) == 0 {
-		return nil
+		return input, nil
 	}
 	count := fmt.Sprintf("%d failures", len(c.failures))
 	if len(c.failures) == 1 {
@@ -67,46 +103,40 @@ func runCheck(dir string, args []string, stdout io.Writer) error {
 	if c.differs {
 		text += "\nthe remedy: " + remedy
 	}
-	return errors.New(text)
+	return input, errors.New(text)
 }
 
-// checker holds what check found: each failure and each warning, in the order of its steps.
 type checker struct {
-	repo     repository
-	fsys     fs.FS
-	failures []string
-	warnings []string
-	// differs says that write's model holds an entry that a committed rule lacks, or that check
-	// --exact found a byte of an output that differs from write's: running write is the remedy.
-	differs bool
+	repo          repository
+	fsys          fs.FS
+	failures      []string
+	warnings      []string
+	differs       bool
+	crossingExact bool
 }
 
 func (c *checker) fail(format string, args ...any) {
 	c.failures = append(c.failures, fmt.Sprintf(format, args...))
 }
 
-// warn records a warning of a class, which names what the next pull request that touches the item
-// clears.
 func (c *checker) warn(class, format string, args ...any) {
 	c.warnings = append(c.warnings, class+": "+fmt.Sprintf(format, args...))
 }
 
-// decided is one rule as depguard reads it, with the files of check's second step that it matches.
 type decided struct {
 	rule     rule
 	compiled compiledRule
 	files    map[string]bool
 }
 
-// run runs check's five steps, with exact the comparison of bytes, and with a base shrinkOnly.
-func (c *checker) run(exact bool, base string) {
-	// 1. The notes: the reader's load error, then OrderProblems.
+func (c *checker) run(exact bool) *lintInput {
 	set, err := tables.ReadModules(c.fsys)
 	if err != nil {
 		c.fail("read the module notes: %v", err)
-		return
+		return nil
 	}
-	for _, p := range set.OrderProblems() {
+	orderProblems := set.OrderProblems()
+	for _, p := range orderProblems {
 		c.fail("%s", p.Message)
 	}
 	for _, claim := range set.ClaimsOfNoFile() {
@@ -115,85 +145,53 @@ func (c *checker) run(exact bool, base string) {
 	m, err := makeModel(c.repo, set)
 	if err != nil {
 		c.fail("%v", err)
-		return
+		return nil
 	}
 	pol, err := newPolicy(set, c.fsys, c.repo.modulePath)
 	if err != nil {
 		c.fail("walk %s: %v", tables.EnvoyTree, err)
-		return
+		return nil
 	}
-	listData, err := os.ReadFile(filepath.Join(c.repo.envoy, filepath.FromSlash(lintPackagesFile)))
+	committedList, err := tables.ReadLintPackages(c.fsys)
 	if err != nil {
 		c.fail("%v", err)
-		return
+		return nil
 	}
-	committedList := listPatterns(listData)
-
-	// 2. The files, and their imports: the module rules decide non-test files of the walk, and the
-	// crossing rules every Go file of packages/envoy.
-	files, crossing, imports := c.files(set, pol, committedList)
-	decides := map[list][]string{baselineList: files, crossingList: crossing}
-	written := map[list][]*decided{}
-	for _, l := range lists {
-		rules, _ := m.sections(l)
-		written[l] = c.decide("write's model", l.lint, rules, decides[l])
+	if _, err := fs.Stat(c.fsys, oldListFile); err == nil {
+		c.fail("%s: no program reads it, since each pattern is a marker of %s: git rm it and run write", oldListFile, lintPackagesDir)
 	}
 
-	// 3. The lists, by the packages that the lint must load that each covers.
+	files, imports := c.files(set, pol, committedList)
+	written := c.decide(m.Rules, files)
+
 	c.lists(committedList, m.Patterns)
 
-	// 4. The sections of each lint file, by what they decide.
-	lintData := map[string][]byte{}
-	for _, l := range lists {
-		data, err := os.ReadFile(filepath.Join(c.repo.envoy, l.lint))
-		if err != nil {
-			c.fail("%v", err)
-			continue
-		}
-		lintData[l.lint] = data
-		c.sections(l, set, m, written[l], data, decides[l], imports)
-	}
+	filled := c.lintSections(m)
 
-	// 5. The baseline and the crossing list, against the refused imports; the kits, against
-	// Dispatch's imports.
-	c.baseline(m, slices.Concat(written[baselineList], written[crossingList]), imports)
-	c.kits(m, written[crossingList], imports)
+	c.baseline(m, written, files, imports)
 
 	if exact {
-		c.bytes(m, lintData, listData)
+		c.bytes(m)
 	}
-	if base != "" {
-		c.shrinkOnly(set, m, base)
+	if filled == nil || len(orderProblems) > 0 {
+		return nil
 	}
+	return &lintInput{patterns: committedList, config: filled}
 }
 
-// files gives the non-test Go files that the module rules decide (sourceFiles, with the roots of
-// the committed list's patterns), every Go file that the crossing rules decide (crossingFiles), and
-// the imports of each. A file that does not parse is a failure, and so is a non-test file under
-// internal/dispatch, cmd/dispatch* or dispatchwire that no module holds.
-func (c *checker) files(set *tables.Set, pol *policy, patterns []string) (files, crossing []string, imports map[string][]string) {
+func (c *checker) files(set *tables.Set, pol *policy, patterns []string) ([]string, map[string][]string) {
 	files, err := sourceFiles(set, c.fsys, patternRoots(patterns))
 	if err != nil {
 		c.fail("walk %s: %v", tables.EnvoyTree, err)
-		return nil, nil, nil
+		return nil, nil
 	}
-	crossing, err = crossingFiles(c.fsys)
-	if err != nil {
-		c.fail("walk %s: %v", tables.EnvoyTree, err)
-		return nil, nil, nil
-	}
-	imports = map[string][]string{}
-	for _, file := range slices.Concat(files, crossing) {
-		if _, read := imports[file]; read {
-			continue
-		}
+	imports := map[string][]string{}
+	for _, file := range files {
 		found, err := fileImports(c.fsys, file)
 		if err != nil {
 			c.fail("%s: the Go file does not parse: %v", file, err)
 		}
 		imports[file] = found
-	}
-	for _, file := range files {
 		if !dispatchFile(file) {
 			continue
 		}
@@ -203,47 +201,43 @@ func (c *checker) files(set *tables.Set, pol *policy, patterns []string) (files,
 			c.fail("%s: no module holds the file: no claim of a module note covers it", file)
 		}
 	}
-	return files, crossing, imports
+	return files, imports
 }
 
-// lists compares the committed lint-packages.txt with write's list by the packages that the lint
-// must load that each covers (tables.SameCoverage), and warns of each committed pattern that covers
-// none of them.
 func (c *checker) lists(committed, written []string) {
 	differences, err := tables.SameCoverage(c.repo.root, committed, written)
 	if err != nil {
-		c.fail("%s: %v", lintPackagesFile, err)
+		c.fail("%s: %v", lintPackagesDir, err)
 		return
 	}
 	for _, difference := range differences {
-		c.fail("%s: %s, the first list being the committed one and the second write's", lintPackagesFile, difference)
+		c.differs = true
+		c.fail("%s: %s, the first list being the committed one and the second write's", lintPackagesDir, difference)
 	}
 	coverage, err := tables.CoverageOf(c.repo.root, committed)
 	if err != nil {
-		c.fail("%s: %v", lintPackagesFile, err)
+		c.fail("%s: %v", lintPackagesDir, err)
 		return
 	}
 	for _, pattern := range coverage {
 		if !pattern.Lints {
-			c.warn("pattern of no package", "%s holds %s, which covers no package that the lint must load", lintPackagesFile, pattern.Pattern)
+			c.warn("pattern of no package", "%s holds %s, which covers no package that the lint must load", lintPackagesDir, pattern.Pattern)
 		}
 	}
 }
 
-// decide compiles the rules of the lint file named file and matches each to the files, as
-// depguard's fileMatch does.
-func (c *checker) decide(side, file string, rules []rule, files []string) []*decided {
+func (c *checker) decide(rules []rule, files []string) []*decided {
 	var out []*decided
 	for _, r := range rules {
 		compiled, err := compileRule(r)
 		if err != nil {
-			c.fail("%s, %s: the rule %s of %s does not compile as depguard compiles it: %v", file, rulesSection.name, r.Name, side, err)
+			c.fail("%s, %s: write's rule %s does not compile as depguard compiles it: %v", lintFile, rulesSection.name, r.Name, err)
 			continue
 		}
 		d := &decided{rule: r, compiled: compiled, files: map[string]bool{}}
-		for _, name := range files {
-			if compiled.matchesFile("/" + name) {
-				d.files[name] = true
+		for _, file := range files {
+			if compiled.matchesFile("/" + file) {
+				d.files[file] = true
 			}
 		}
 		out = append(out, d)
@@ -251,226 +245,36 @@ func (c *checker) decide(side, file string, rules []rule, files []string) []*dec
 	return out
 }
 
-// sections compares the committed sections of the lint file of the list l with write's model by
-// what they decide: for each file of the second step that the lint file's rules read, the same
-// rules match it, each with the same list-mode and the same sets of deny and allow entries, and the
-// same exclusions drop the same findings.
-func (c *checker) sections(l list, set *tables.Set, m *model, written []*decided, data []byte, files []string, imports map[string][]string) {
-	file := l.lint
-	read, err := readSections(file, data)
+func (c *checker) lintSections(m *model) []byte {
+	data, err := os.ReadFile(filepath.Join(c.repo.envoy, lintTemplateFile))
 	if err != nil {
 		c.fail("%v", err)
-		return
+		return nil
 	}
-	for _, odd := range read.odd {
-		c.fail("%s, the generated sections: %s", file, odd)
-	}
-	modules := moduleIDs(set)
-	for _, r := range read.rules {
-		if err := ruleForm(r.Name, modules); err != nil {
-			c.fail("%s, %s: %v", file, rulesSection.name, err)
-		}
-		for _, err := range listProblems(r) {
-			c.fail("%s, %s: %v", file, rulesSection.name, err)
+	texts, _ := sectionTexts(lintFile, data)
+	for _, s := range []section{rulesSection, exclusionsSection} {
+		if strings.TrimSpace(texts[s.name]) != "" {
+			c.fail("%s: %s holds a line, and `go run ./cmd/dispatch-modules lint` fills that section in the copy it lints with: commit the file with nothing between its markers", lintFile, s.name)
 		}
 	}
-	committed := c.decide("the committed section", file, read.rules, files)
-	c.compareRules(file, written, committed)
-	_, exclusions := m.sections(l)
-	c.compareExclusions(file, exclusions, read.exclusions, written, files, imports)
+	filled, err := lintConfigOf(c.repo, m)
+	if err != nil {
+		c.fail("%v", err)
+		return nil
+	}
+	return filled
 }
 
-// compareRules compares each rule of the two sides of the lint file named file by the files it
-// matches and, where it matches one, by its list-mode and its sets of entries.
-func (c *checker) compareRules(file string, written, committed []*decided) {
-	byName := func(rules []*decided) map[string]*decided {
-		out := map[string]*decided{}
-		for _, d := range rules {
-			out[d.rule.Name] = d
-		}
-		return out
-	}
-	writtenBy, committedBy := byName(written), byName(committed)
-	section := file + ", " + rulesSection.name
-	missing := map[string][]string{} // the lists of committed rules that lack each entry of write's, by entry
-	var missingOrder []string
-
-	for _, w := range written {
-		name := w.rule.Name
-		k, ok := committedBy[name]
-		if !ok {
-			if len(w.files) == 0 {
-				c.warn("unused rule", "%s: write makes the rule %s, which the committed section lacks, and it matches no file", section, name)
-			} else {
-				c.fail("%s: write makes the rule %s, which the committed section lacks, and it matches %s", section, name, strings.Join(slices.Sorted(maps.Keys(w.files)), ", "))
-			}
-			continue
-		}
-		onlyWritten, onlyCommitted := difference(w.files, k.files), difference(k.files, w.files)
-		if len(onlyWritten) > 0 {
-			c.fail("%s: write's rule %s matches %s, and the committed rule does not", section, name, strings.Join(onlyWritten, ", "))
-		}
-		if len(onlyCommitted) > 0 {
-			c.fail("%s: the committed rule %s matches %s, and write's rule does not", section, name, strings.Join(onlyCommitted, ", "))
-		}
-		if len(w.files) == 0 && len(k.files) == 0 {
-			continue // A rule that both sides hold and that matches no file decides nothing.
-		}
-		if w.rule.ListMode != k.rule.ListMode {
-			c.fail("%s: the committed rule %s has the list-mode %s, and write's has %s", section, name, k.rule.ListMode, w.rule.ListMode)
-		}
-		for _, list := range []struct {
-			name                 string
-			written, ofCommitted []string
-		}{{"deny", w.rule.Deny, k.rule.Deny}, {"allow", w.rule.Allow, k.rule.Allow}} {
-			for _, entry := range compactSorted(list.ofCommitted) {
-				if slices.Contains(list.written, entry) {
-					continue
-				}
-				if dir, stale := c.staleEntry(entry, list.ofCommitted); stale {
-					c.warn("stale entry", "%s: the committed rule %s holds the %s entry %s, and %s holds no importable package", section, name, list.name, entry, dir)
-				} else {
-					c.fail("%s: the committed rule %s holds the %s entry %s, and write's rule does not", section, name, list.name, entry)
-				}
-			}
-			for _, entry := range compactSorted(list.written) {
-				if slices.Contains(list.ofCommitted, entry) {
-					continue
-				}
-				if missing[entry] == nil {
-					missingOrder = append(missingOrder, entry)
-				}
-				missing[entry] = append(missing[entry], name+"'s "+list.name+" list")
-			}
-		}
-	}
-	for _, entry := range missingOrder {
-		c.differs = true
-		rules := strings.Join(missing[entry], ", ")
-		if rel, ok := strings.CutPrefix(strings.TrimSuffix(entry, "$"), c.repo.modulePath+"/"); ok && strings.HasSuffix(entry, "$") {
-			c.fail("%s: the package %s/%s has no entry %s in the committed %s, which write's model holds: write has not run since the package was added", section, tables.EnvoyTree, rel, entry, rules)
-		} else {
-			c.fail("%s: the committed %s lack the entry %s, which write's model holds", section, rules, entry)
-		}
-	}
-	for _, k := range committed {
-		if _, ok := writtenBy[k.rule.Name]; ok {
-			continue
-		}
-		if len(k.files) == 0 {
-			c.warn("unused rule", "%s: the committed rule %s, which write does not make, matches no file", section, k.rule.Name)
-		} else {
-			c.fail("%s: the committed rule %s, which write does not make, matches %s", section, k.rule.Name, strings.Join(slices.Sorted(maps.Keys(k.files)), ", "))
-		}
-	}
-}
-
-// staleEntry says whether a committed exact entry that write's model lacks is stale: a path of this
-// Go module whose own directory under packages/envoy is absent or holds no non-test .go file,
-// outside any directory with a go.mod of its own, and that sorts under no prefix entry of its list,
-// so that depguard gives every other import the result it gives without the entry. It returns the
-// entry's directory.
-func (c *checker) staleEntry(entry string, list []string) (string, bool) {
-	exact, ok := strings.CutSuffix(entry, "$")
-	if !ok {
-		return "", false
-	}
-	rel, ok := strings.CutPrefix(exact, c.repo.modulePath+"/")
-	if !ok || !fs.ValidPath(rel) {
-		return "", false
-	}
-	dir := tables.EnvoyTree + "/" + rel
-	for at := rel; at != "."; at = path.Dir(at) {
-		if _, err := fs.Stat(c.fsys, tables.EnvoyTree+"/"+at+"/go.mod"); err == nil {
-			return "", false // Another Go module's path.
-		}
-	}
-	if !slices.Contains(strings.Split(rel, "/"), "testdata") {
-		if entries, err := fs.ReadDir(c.fsys, dir); err == nil && slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return !e.IsDir() && tables.IsNonTestGo(e.Name()) }) {
-			return "", false
-		}
-	}
-	prefixes, err := prefixEntries(list)
-	if err != nil || len(prefixesOver(entry, prefixes)) > 0 {
-		return "", false
-	}
-	return dir, true
-}
-
-// compareExclusions compares the exclusions of the lint file named file by result: for each file
-// of the second step and each import that a rule of write's refuses there, the committed exclusions
-// drop the finding exactly where write's do, each read with Go's regexp over the file's path from
-// packages/envoy and depguard's message.
-func (c *checker) compareExclusions(file string, written, committed []exclusion, rules []*decided, files []string, imports map[string][]string) {
-	section := file + ", " + exclusionsSection.name
-	compile := func(side string, list []exclusion) []compiledExclusion {
-		return compileExclusions(list, func(e exclusion, err error) {
-			c.fail("%s: %s exclusion of %s for %s does not compile: %v", section, side, e.Path, e.Text, err)
-		})
-	}
-	ofWrite, ofCommitted := compile("write's", written), compile("the committed", committed)
-	for _, name := range files {
-		rel, _ := tables.EnvoyRel(name)
-		for _, imp := range imports[name] {
-			for _, d := range rules {
-				if !d.files[name] || d.compiled.allows(imp) {
-					continue
-				}
-				message := depguardMessage(imp, d.rule.Name)
-				switch byWrite, byCommitted := excluded(ofWrite, rel, message), excluded(ofCommitted, rel, message); {
-				case byCommitted && !byWrite:
-					c.fail("%s: a committed exclusion drops the finding %q in %s, which write's exclusions keep", section, message, rel)
-				case byWrite && !byCommitted:
-					c.fail("%s: write's exclusions drop the finding %q in %s, and no committed exclusion does", section, message, rel)
-				}
-			}
-		}
-	}
-}
-
-// compiledExclusion is an exclusion's path and text, each compiled with Go's regexp.
-type compiledExclusion struct{ path, text *regexp.Regexp }
-
-// compileExclusions compiles each exclusion of list, and passes to failed each that does not
-// compile, with its error.
-func compileExclusions(list []exclusion, failed func(exclusion, error)) []compiledExclusion {
-	var out []compiledExclusion
-	for _, e := range list {
-		pathRe, errPath := regexp.Compile(e.Path)
-		textRe, errText := regexp.Compile(e.Text)
-		if err := errors.Join(errPath, errText); err != nil {
-			failed(e, err)
-			continue
-		}
-		out = append(out, compiledExclusion{pathRe, textRe})
-	}
-	return out
-}
-
-// excluded says whether an exclusion of list drops depguard's finding message in file, a path from
-// packages/envoy.
-func excluded(list []compiledExclusion, file, message string) bool {
-	return slices.ContainsFunc(list, func(e compiledExclusion) bool { return e.path.MatchString(file) && e.text.MatchString(message) })
-}
-
-// refusedPair is one refused import: the importer, as a line names it (the importing package's
-// path under packages/envoy, or for a crossing rule the importing file's), the import path and the
-// rule.
 type refusedPair struct{ importer, imported, rule string }
 
-// baseline compares the refused imports that write's rules make over the files of the second step
-// with the baseline and the crossing list: a refused import with no line fails; a line of the
-// baseline that no import needs is a warning, which names its rule where write makes no such rule;
-// and a line of the crossing list that no import needs fails, so that the list shrinks as its
-// imports go.
-func (c *checker) baseline(m *model, rules []*decided, imports map[string][]string) {
+func (c *checker) baseline(m *model, rules []*decided, files []string, imports map[string][]string) {
 	refused := map[refusedPair][]string{}
 	var order []refusedPair
-	for _, d := range rules {
-		for _, file := range slices.Sorted(maps.Keys(d.files)) {
-			importer := listOf(d.rule.Name).importer(file)
-			for _, imp := range imports[file] {
-				if d.compiled.allows(imp) {
+	for _, file := range files {
+		importer, _ := tables.EnvoyRel(path.Dir(file))
+		for _, imp := range imports[file] {
+			for _, d := range rules {
+				if !d.files[file] || d.compiled.allows(imp) {
 					continue
 				}
 				key := refusedPair{importer, imp, d.rule.Name}
@@ -481,20 +285,16 @@ func (c *checker) baseline(m *model, rules []*decided, imports map[string][]stri
 			}
 		}
 	}
-	all := slices.Concat(m.Baseline, m.Crossing)
-	pairOf := func(line baselineLine) refusedPair {
-		return refusedPair{line.Importer, baselineImportPath(c.fsys, c.repo.modulePath, line.Imported), line.Rule}
-	}
 	lines := map[refusedPair]bool{}
-	for _, line := range all {
-		lines[pairOf(line)] = true
+	for _, line := range m.Baseline {
+		lines[refusedPair{line.Importer, baselineImportPath(c.fsys, c.repo.modulePath, line.Imported), line.Rule}] = true
 	}
 	slices.SortFunc(order, func(a, b refusedPair) int {
 		return strings.Compare(a.importer+" "+a.imported+" "+a.rule, b.importer+" "+b.imported+" "+b.rule)
 	})
 	for _, key := range order {
 		if !lines[key] {
-			c.fail("%s: no line holds %s %s %s: the rule %s refuses the import of %s in %s", listOf(key.rule).file, key.importer,
+			c.fail("%s: no line holds %s %s %s: the rule %s refuses the import of %s in %s", baselineFile, key.importer,
 				baselineName(c.repo.modulePath, key.imported), key.rule, key.rule, key.imported, strings.Join(refused[key], ", "))
 		}
 	}
@@ -502,70 +302,56 @@ func (c *checker) baseline(m *model, rules []*decided, imports map[string][]stri
 	for _, r := range m.Rules {
 		made[r.Name] = true
 	}
-	for _, line := range all {
-		if _, ok := refused[pairOf(line)]; ok {
+	for _, line := range m.Baseline {
+		if _, ok := refused[refusedPair{line.Importer, baselineImportPath(c.fsys, c.repo.modulePath, line.Imported), line.Rule}]; ok {
 			continue
 		}
-		why := "no import needs it"
-		if !made[line.Rule] {
-			why = "write makes no rule " + line.Rule
-		}
-		if l := listOf(line.Rule); l == crossingList {
-			c.fail("%s: %s: %s, and the crossing list only shrinks: a change that removes the import deletes its line", l.file, line, why)
+		if made[line.Rule] {
+			c.warn("unused baseline line", "%s: %s: no import needs it", baselineFile, line)
 		} else {
-			c.warn("unused baseline line", "%s: %s: %s", l.file, line, why)
+			c.warn("unused baseline line", "%s: %s: write makes no rule %s", baselineFile, line, line.Rule)
 		}
 	}
 }
 
-// bytes is check --exact's comparison of each output's bytes with write's.
-func (c *checker) bytes(m *model, lintData map[string][]byte, listData []byte) {
-	outputs, err := outputsOf(c.repo, m)
+func (c *checker) bytes(m *model) {
+	outputs, err := outputsOf(m)
 	if err != nil {
 		c.fail("%v", err)
 		return
 	}
 	for _, out := range outputs {
-		committed, lint := lintData[out.name]
-		switch {
-		case lint:
-		case out.name == lintPackagesFile:
-			committed = listData
-		default:
-			if committed, err = os.ReadFile(filepath.Join(c.repo.envoy, filepath.FromSlash(out.name))); err != nil {
-				c.fail("%v", err)
-				continue
-			}
+		committed, err := os.ReadFile(filepath.Join(c.repo.envoy, filepath.FromSlash(out.name)))
+		if errors.Is(err, os.ErrNotExist) && out.name != baselineFile && out.name != crossingListFile && out.name != kitsFile {
+			c.differs = true
+			c.fail("%s, the marker of %s that write writes, is absent", out.name, bytes.TrimSpace(out.data))
+			continue
+		}
+		if err != nil {
+			c.fail("%v", err)
+			continue
 		}
 		if bytes.Equal(committed, out.data) {
 			continue
 		}
 		c.differs = true
-		switch {
-		case lint:
-			ofCommitted, errCommitted := sectionTexts(out.name, committed)
-			ofWrite, errWrite := sectionTexts(out.name, out.data)
-			if err := errors.Join(errCommitted, errWrite); err != nil {
-				c.fail("%v", err)
-				continue
-			}
-			for _, s := range []section{rulesSection, exclusionsSection} {
-				if ofCommitted[s.name] != ofWrite[s.name] {
-					c.fail("%s: %s differs from the bytes that write prints there", out.name, s.name)
-				}
-			}
-		case out.name == lintPackagesFile:
-			c.fail("%s differs from the list that write writes", out.name)
-		default:
+		if out.name == baselineFile || out.name == crossingListFile || out.name == kitsFile {
 			c.fail("%s differs from its lines sorted, as write writes it", out.name)
+		} else {
+			c.fail("%s differs from the marker that write writes, which holds %s", out.name, bytes.TrimSpace(out.data))
 		}
+	}
+	stale, err := staleMarkers(c.repo, outputs)
+	if err != nil {
+		c.fail("%v", err)
+		return
+	}
+	for _, name := range stale {
+		c.differs = true
+		c.fail("%s is a marker that write does not write", name)
 	}
 }
 
-// sourceFiles gives the non-test Go files that check reads, sorted: each of every package of
-// tables.Set.Packages' walk and of every package at or under one of roots, and each existing
-// non-test Go file under packages/envoy that a file claim names or a glob claim matches, whatever
-// its build constraint.
 func sourceFiles(set *tables.Set, fsys fs.FS, roots []string) ([]string, error) {
 	pkgs, err := set.Packages()
 	if err != nil {
@@ -613,7 +399,6 @@ func sourceFiles(set *tables.Set, fsys fs.FS, roots []string) ([]string, error) 
 	return slices.Compact(files), nil
 }
 
-// fileImports reads the import paths of a Go file with go/parser, reading its imports only.
 func fileImports(fsys fs.FS, file string) ([]string, error) {
 	data, err := fs.ReadFile(fsys, file)
 	if err != nil {
@@ -632,7 +417,6 @@ func fileImports(fsys fs.FS, file string) ([]string, error) {
 	return imports, nil
 }
 
-// patternRoots gives the directory, under packages/envoy, at which each pattern of a list starts.
 func patternRoots(patterns []string) []string {
 	var roots []string
 	for _, pattern := range patterns {
@@ -650,19 +434,6 @@ func patternRoots(patterns []string) []string {
 	return roots
 }
 
-// listPatterns reads the patterns of a lint list, one on each line.
-func listPatterns(data []byte) []string {
-	var patterns []string
-	for line := range strings.Lines(string(data)) {
-		if line = strings.TrimSpace(line); line != "" {
-			patterns = append(patterns, line)
-		}
-	}
-	return patterns
-}
-
-// dispatchFile says whether file is under internal/dispatch, a cmd/dispatch* or dispatchwire, where
-// a module holds every file.
 func dispatchFile(file string) bool {
 	rel, _ := tables.EnvoyRel(file)
 	first, rest, _ := strings.Cut(rel, "/")
@@ -671,28 +442,9 @@ func dispatchFile(file string) bool {
 		first == "cmd" && nested && strings.HasPrefix(second, "dispatch")
 }
 
-// baselineName writes an import as a baseline line does: a package of this Go module as its path
-// under packages/envoy, any other as its import path.
 func baselineName(modulePath, imp string) string {
 	if rel, ok := strings.CutPrefix(imp, modulePath+"/"); ok {
 		return rel
 	}
 	return imp
-}
-
-func difference(a, b map[string]bool) []string {
-	var only []string
-	for file := range a {
-		if !b[file] {
-			only = append(only, file)
-		}
-	}
-	slices.Sort(only)
-	return only
-}
-
-func compactSorted(list []string) []string {
-	sorted := slices.Clone(list)
-	slices.Sort(sorted)
-	return slices.Compact(sorted)
 }

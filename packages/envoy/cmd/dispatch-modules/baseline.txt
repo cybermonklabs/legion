@@ -36,12 +36,13 @@ internal/dispatch/legion/legiontest internal/dispatch/model dispatch-module-orde
 internal/dispatch/legion/metrics internal/dispatch/delivery dispatch-module-order-legion INFRA-7505
 internal/dispatch/legion/metrics internal/dispatch/delivery/measures dispatch-module-order-legion INFRA-7505
 internal/dispatch/legionfacts internal/dispatch/delivery dispatch-module-order-legion INFRA-7505
+internal/dispatch/mergebot/mergebotstore internal/dispatch/model dispatch-module-order-deploys INFRA-7505
+internal/dispatch/mergewindow internal/dispatch/model dispatch-module-order-deploys INFRA-7505
 internal/dispatch/outbox internal/dispatch/graphstore dispatch-module-order-platform INFRA-7487
 internal/dispatch/outbox internal/dispatch/model dispatch-module-order-platform INFRA-7487
 internal/dispatch/outbox internal/dispatch/outbox/copyrule dispatch-module-order-platform INFRA-7487
 internal/dispatch/outbox internal/dispatch/refs dispatch-module-order-platform INFRA-7487
 internal/dispatch/outbox/copyrule internal/dispatch/model dispatch-module-order-posts INFRA-7507
-internal/dispatch/pmdoc internal/dispatch/model dispatch-module-order-lib INFRA-7487
 internal/dispatch/prclose internal/dispatch/legion dispatch-module-order-deploys INFRA-7505
 internal/dispatch/prclose internal/dispatch/model dispatch-module-order-deploys INFRA-7505
 internal/dispatch/prioritystore internal/dispatch/model dispatch-module-order-graph INFRA-7499
@@ -54,6 +55,7 @@ internal/dispatch/routes internal/dispatch/agentstream dispatch-module-order-pla
 internal/dispatch/routes internal/dispatch/api dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/architecture dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/auth dispatch-module-order-platform INFRA-7489
+internal/dispatch/routes internal/dispatch/cievents dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/docs dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/embed dispatch-module-order-platform INFRA-7489
 internal/dispatch/routes internal/dispatch/githubapi dispatch-module-order-platform INFRA-7489
