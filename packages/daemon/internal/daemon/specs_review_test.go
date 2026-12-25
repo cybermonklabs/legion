@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/testexec"
@@ -104,17 +103,6 @@ func writeRecords(t *testing.T, pool *store.Pool, writes ...recordWrite) {
 		return nil
 	}); err != nil {
 		t.Fatalf("write the record: %v", err)
-	}
-}
-
-func assignReview(issue string, number int, head string) recordWrite {
-	return assignReviewBeside(issue, number, head, 0)
-}
-
-func assignReviewBeside(issue string, number int, head string, own int) recordWrite {
-	return func(ctx context.Context, tx pgx.Tx, records record.Store) error {
-		return records.PutReviewAssignment(ctx, tx, record.ReviewAssignment{Issue: issue, Generation: 1, TreeGeneration: 1, OwnPullRequest: own,
-			Repo: "acme/widgets", Number: number, Head: head, AssignedBy: "legion-CAPTURE-1-architect", AssignedAt: time.Date(2026, 12, 13, 11, 0, 0, 0, time.UTC)})
 	}
 }
 

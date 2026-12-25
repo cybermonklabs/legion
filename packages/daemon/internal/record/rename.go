@@ -21,14 +21,13 @@ const (
 	RenameTableRepoNotes           RenameTable = "repo_notes"
 	RenameTableMergeSnapshot       RenameTable = "merge_snapshot"
 	RenameTablePullRequestLinks    RenameTable = "pull_request_links"
-	RenameTableReviewAssignments   RenameTable = "review_assignments"
 	RenameTableFlowRuns            RenameTable = "flow_runs"
 	RenameTableFlowObservations    RenameTable = "flow_merge_observations"
 	RenameTableFlowLegacyRepos     RenameTable = "flow_legacy_repos"
 )
 
 var RenameTables = []RenameTable{RenameTableIssues, RenameTablePullRequests, RenameTableClearedPullRequests, RenameTableProductionChecks,
-	RenameTableRepoNotes, RenameTableMergeSnapshot, RenameTablePullRequestLinks, RenameTableReviewAssignments,
+	RenameTableRepoNotes, RenameTableMergeSnapshot, RenameTablePullRequestLinks,
 	RenameTableFlowRuns, RenameTableFlowObservations, RenameTableFlowLegacyRepos}
 
 type RenameCandidate struct {
@@ -63,8 +62,6 @@ func RenameCandidates(ctx context.Context, tx pgx.Tx, project, from string, keys
 			and ($3::text[] is null or key = any($3))`},
 		{RenameTablePullRequestLinks, `select l.issue, l.repo, ''::text from pull_request_links l join issues i on i.key = l.issue
 			where i.project = $1 and lower(l.repo) = lower($2) and ($3::text[] is null or l.issue = any($3))`},
-		{RenameTableReviewAssignments, `select a.issue, a.repo, ''::text from review_assignments a join issues i on i.key = a.issue
-			where i.project = $1 and lower(a.repo) = lower($2) and ($3::text[] is null or a.issue = any($3))`},
 		{RenameTableFlowRuns, `select issue, ''::text, ''::text from flow_runs where project=$1
 			and (lower(delivery_repo)=lower($2) or lower(delivery_pr_repo)=lower($2))
 			and ($3::text[] is null or issue=any($3))`},
@@ -206,7 +203,6 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 			next_change_follows_repo = case when lower(next_change_follows_repo) = lower($2) then $3 else next_change_follows_repo end
 			where key = $1 and (lower(merge_repo) = lower($2) or lower(next_change_follows_repo) = lower($2))`},
 		{RenameTablePullRequestLinks, "update pull_request_links set repo = $3 where issue = $1 and lower(repo) = lower($2)"},
-		{RenameTableReviewAssignments, "update review_assignments set repo = $3 where issue = $1 and lower(repo) = lower($2)"},
 		{RenameTableFlowRuns, `update flow_runs set
 			delivery_repo=case when lower(delivery_repo)=lower($2) then $3 else delivery_repo end,
 			delivery_pr_repo=case when lower(delivery_pr_repo)=lower($2) then $3 else delivery_pr_repo end
