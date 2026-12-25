@@ -192,8 +192,10 @@ func forkStagingEndsUnpushed(t *testing.T, mode string) {
 	t.Helper()
 	r := newStagingRig(t)
 	r.b.Modes[stagingRepo] = mode
-	r.group.Mode = mode
-	r.recordGroup(t)
+	if r.group.Mode != mode {
+		r.group.Mode = mode
+		r.recordGroup(t)
+	}
 	staging := mergebot.Staging{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), Group: r.group.ID, BaseSHA: r.group.BaseSHA,
 		Members: r.group.Members, StartedMode: mode}
 	if ok, err := r.s.StartStaging(t.Context(), staging, nil); err != nil || !ok {
