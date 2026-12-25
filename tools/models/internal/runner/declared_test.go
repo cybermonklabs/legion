@@ -227,6 +227,22 @@ func TestDeclaredLeanRefusesAVerdictHoldingNoStatus(t *testing.T) {
 				library.Theorems[0].Axioms = verdict.Verdict{Detail: "Airlock.T1 axioms: propext"}
 				return []any{library, f.caughtFault(t, "t1-broken")}
 			}},
+		{"a failing whole build with passing theorem rows", `the Lean build verdict's whole build is FAIL, so no theorem row of it decides anything: lake build failed`,
+			[][3]string{{"T1", "build", ""}, {"T1", "axioms", ""}},
+			func(f *declaredFixture, t *testing.T) []any {
+				library := f.library
+				library.Build = verdict.Verdict{Status: verdict.Fail, Detail: "lake build failed"}
+				return []any{library, f.caughtFault(t, "t1-broken")}
+			}},
+		{"two rows of one theorem, the passing one first", "holds more than one row of Airlock.T1, so it does not say which result is that theorem's",
+			[][3]string{{"T1", "build", ""}, {"T1", "axioms", ""}},
+			func(f *declaredFixture, t *testing.T) []any {
+				library := f.library
+				failing := library.Theorems[0]
+				failing.Build = verdict.Verdict{Status: verdict.Fail, Detail: "build error in Proofs.lean:1"}
+				library.Theorems = append(slices.Clone(library.Theorems), failing)
+				return []any{library, f.caughtFault(t, "t1-broken")}
+			}},
 		{"build", `holds the build status "DONE", which is no verdict status`, [][3]string{{"T1", "build", ""}, {"T1", "axioms", ""}},
 			func(f *declaredFixture, t *testing.T) []any {
 				library := f.library

@@ -61,12 +61,18 @@ type LakeLibrary struct {
 	Theorems     []LakeTheorem `json:"theorems"`
 }
 
+// theorem is the one row of name, and false when the verdict holds none or holds more than one:
+// two rows of one theorem say two things, and taking the first would let a passing row cover a
+// failing one.
 func (l LakeLibrary) theorem(name string) (LakeTheorem, bool) {
-	i := slices.IndexFunc(l.Theorems, func(t LakeTheorem) bool { return t.Theorem == name })
-	if i < 0 {
-		return LakeTheorem{}, false
+	found := LakeTheorem{}
+	rows := 0
+	for _, t := range l.Theorems {
+		if t.Theorem == name {
+			found, rows = t, rows+1
+		}
 	}
-	return l.Theorems[i], true
+	return found, rows == 1
 }
 
 func (l LakeLibrary) TheoremBuild(name string) Verdict {
