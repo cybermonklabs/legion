@@ -108,6 +108,9 @@ func openHandle(ctx context.Context, conn *nats.Conn, wait time.Duration) (bus.K
 }
 
 func (s *Store) Reopen(ctx context.Context, conn *nats.Conn) error {
+	if _, err := conn.Request("$JS.API.STREAM.INFO."+bus.Stream, nil, s.readWait); err != nil {
+		return err
+	}
 	kv, err := openHandle(ctx, conn, s.readWait)
 	if err != nil {
 		return err
