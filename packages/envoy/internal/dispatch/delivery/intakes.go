@@ -3,7 +3,9 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -65,6 +67,28 @@ type IntakeDeps struct {
 	Cancels      []cancel.Entry
 }
 
+func (deps IntakeDeps) missing(github bool) []string {
+	var names []string
+	need := func(name string, absent bool) {
+		if absent {
+			names = append(names, name)
+		}
+	}
+	need("Connect", deps.Connect == nil)
+	need("Pool", deps.Pool == nil)
+	need("Leases (the delivery durable's)", deps.Leases.events == nil)
+	if github {
+		need("Leases (the job durable's)", deps.Leases.jobs == nil)
+		need("Broker", deps.Broker == nil)
+		need("Attributor", deps.Attributor == nil)
+	}
+	return names
+}
+
+// ErrIntakeDependencyMissing is StartIntakes' refusal of an IntakeDeps without a field the intakes it
+// would start need: the compiler holds a caller to no field of a struct.
+var ErrIntakeDependencyMissing = errors.New("a dependency the delivery intakes need is missing")
+
 func StartIntakes(ctx context.Context, deps IntakeDeps, options ...IntakeOption) (stop func(), err error) {
 	return startIntakes(ctx, tunedBy(options), deps)
 }
@@ -75,7 +99,13 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, deps IntakeDeps) (s
 			tuning.log.Info("dispatch delivery: no GitHub App key — the intakes are idle")
 			return func() {}, nil
 		}
+		if missing := deps.missing(false); missing != nil {
+			return nil, fmt.Errorf("%w: the CI record watch needs %s", ErrIntakeDependencyMissing, strings.Join(missing, ", "))
+		}
 		return startRecordWatchOnly(ctx, tuning, deps.Connect, deps.Pool, deps.Leases, deps.Attributor)
+	}
+	if missing := deps.missing(true); missing != nil {
+		return nil, fmt.Errorf("%w: the intakes need %s", ErrIntakeDependencyMissing, strings.Join(missing, ", "))
 	}
 	intakeClient, err := deps.Connect(intakeConnectionName)
 	if err != nil {

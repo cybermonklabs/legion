@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -435,6 +436,46 @@ func TestIntakesWhoseSecondConnectFailsStartNeither(t *testing.T) {
 		if _, err := publisher.JS().ConsumerInfo(bus.Stream, durable); !errors.Is(err, natsgo.ErrConsumerNotFound) {
 			t.Errorf("%s after a failed start: %v, want no such durable", durable, err)
 		}
+	}
+}
+
+func TestIntakesRefuseAMissingDependencyBeforeTheyConnect(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		mode string
+		deps func(connect func(string) (*bus.Client, error)) IntakeDeps
+		want string
+	}{
+		{
+			mode: "the CI record watch, with no GitHub App",
+			deps: func(connect func(string) (*bus.Client, error)) IntakeDeps {
+				return IntakeDeps{Connect: connect, Pool: &store.Pool{}}
+			},
+			want: "the CI record watch needs Leases (the delivery durable's)",
+		},
+		{
+			mode: "the intakes, with a GitHub App",
+			deps: func(connect func(string) (*bus.Client, error)) IntakeDeps {
+				return IntakeDeps{Connect: connect, GitHub: newFakeGitHub(t).newTestClient()}
+			},
+			want: "the intakes need Pool, Leases (the delivery durable's), Leases (the job durable's), Broker, Attributor",
+		},
+	} {
+		t.Run(row.mode, func(t *testing.T) {
+			t.Parallel()
+			var connected []string
+			connect := func(name string) (*bus.Client, error) {
+				connected = append(connected, name)
+				return nil, errors.New("connected")
+			}
+			stop, err := StartIntakes(t.Context(), row.deps(connect))
+			if !errors.Is(err, ErrIntakeDependencyMissing) || !strings.HasSuffix(err.Error(), ": "+row.want) || stop != nil {
+				t.Errorf("start = %v (stop set %t), want ErrIntakeDependencyMissing naming %q", err, stop != nil, row.want)
+			}
+			if len(connected) != 0 {
+				t.Errorf("connections %v before the refusal, want none", connected)
+			}
+		})
 	}
 }
 
