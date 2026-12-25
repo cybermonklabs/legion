@@ -1,4 +1,4 @@
-"""go_module_proxy: the Go modules of this repository's workspace, as a GOPROXY=file:// tree.
+"""go_module_proxy: the Go modules a workspace's module files or go.sum files name, as a GOPROXY=file:// tree.
 
 The one Go module mechanism of the tests that run a go command (bazel/tools/defs.bzl's go tool):
 every module a go command of such a test downloads comes from this tree, which Bazel keys on the
