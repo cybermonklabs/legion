@@ -729,7 +729,7 @@ func TestASearchAtACutReadsEachArmOnceAtSmallScale(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	database.TextVersionsReachMargin = asOfReachMargin
-	buildAsOfSyntheticCorpus(t, database, asOfProductionCounts.scaled(0.01), "128MB", 0)
+	t.Logf("SMALL_CUT_CORPUS %s", strings.Join(buildAsOfSyntheticCorpus(t, database, asOfProductionCounts.scaled(0.01), "128MB", 0), "; "))
 	var newest time.Time
 	if err := database.Pool.QueryRow(t.Context(), `select max(created_at) from public.events`).Scan(&newest); err != nil {
 		t.Fatal(err)
