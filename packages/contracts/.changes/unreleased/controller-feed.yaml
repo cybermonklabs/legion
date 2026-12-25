@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch's controller.feed event identifies the source write, the destination project, and the changes sent to its controller.
+time: 2026-12-22T07:18:55Z
+custom:
+  Issue: INFRA-9487
