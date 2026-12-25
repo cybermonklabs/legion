@@ -357,9 +357,9 @@ const KeptRoleClaimWindow = 60 * time.Second
 // KeptRoleCursor is a role lane's drain cursor. Kept is the sequence through which every copy of
 // the lane was ended, forwarded, or given up. Kept moves past a sequence only on evidence that the
 // lane holds no copy there (a copy the walk read and ended, a read by the lane's subject whose
-// start the stream still held, or the sweep's coverage from its Base, KeptSweepStart), or after a
-// given-up notice that covers it was stored in the same stream; GivenUp names that notice's message
-// id (KeptLaneGivenUp.MsgID) on the cursor that moved past it.
+// start the stream still held, or the sweep's coverage from its Base, KeptSweepStart), or after the
+// kept-notices stream (topology.KeptNoticesStream) stored a given-up notice that covers it; GivenUp
+// names that notice's message id (KeptLaneGivenUp.MsgID) on the cursor that moved past it.
 type KeptRoleCursor struct {
 	Kept               uint64 `json:"kept"`
 	Claiming           uint64 `json:"claiming"`

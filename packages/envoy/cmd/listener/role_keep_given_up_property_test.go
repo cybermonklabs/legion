@@ -327,19 +327,11 @@ func (r *givenUpRun) uncovered(lane keptLane) ([]uint64, uint64) {
 		}
 		r.epoch.ended[notice.Sequence] = true
 	}
-	notices, err := readStored(ctx, client, bus.KeptGivenUpSubject(lane.role))
-	if err != nil {
-		r.t.Fatalf("read role %s's given-up notices: %v", lane.role, err)
-	}
 	keepFor := ""
 	if lane.keepFor > 0 {
 		keepFor = lane.keepFor.String()
 	}
-	for _, msg := range notices {
-		var notice bus.KeptLaneGivenUp
-		if err := json.Unmarshal(msg.Data, &notice); err != nil {
-			r.t.Fatalf("decode the given-up notice at %d: %v", msg.Sequence, err)
-		}
+	for _, notice := range givenUpNoticesOf(r.t, client, lane.role) {
 		stretch := [2]uint64{notice.From, notice.Through}
 		if notice.KeepFor == keepFor && !slices.Contains(r.epoch.given[lane], stretch) {
 			r.epoch.given[lane] = append(r.epoch.given[lane], stretch)

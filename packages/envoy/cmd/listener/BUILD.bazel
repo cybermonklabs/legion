@@ -836,6 +836,7 @@ go_test(
         "role_keep_frames_test.go",
         "role_keep_given_up_cap_test.go",
         "role_keep_given_up_property_test.go",
+        "role_keep_given_up_unavailable_test.go",
         "role_keep_handover_report_test.go",
         "role_keep_handover_test.go",
         "role_keep_handover_warn_test.go",

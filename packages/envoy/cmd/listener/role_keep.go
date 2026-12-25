@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/roleholder"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const roleKeepWindow = roleholder.KeptRoleWindow
@@ -69,10 +70,11 @@ const roleKeepStaleAfter = time.Hour
 const keptGivenUpPerHour = 2_000
 
 type keptGivenUpBudget struct {
-	mu     sync.Mutex
-	tokens float64
-	at     time.Time
-	capped bool
+	mu      sync.Mutex
+	tokens  float64
+	at      time.Time
+	capped  bool
+	missing bool
 }
 
 func newKeptGivenUpBudget(start time.Time) *keptGivenUpBudget {
@@ -98,12 +100,44 @@ func (b *keptGivenUpBudget) take(now time.Time) (taken, first bool) {
 	return true, false
 }
 
-var errKeptGivenUpCapped = errors.New("this listener stored its hour's given-up notices")
+var (
+	errKeptGivenUpCapped   = errors.New("this listener stored its hour's given-up notices")
+	errKeptGivenUpNoStream = errors.New("the hub holds no kept-notices stream to store the given-up notice")
+)
 
 const roleKeptGivenUpCappedMetric = "envoy_role_kept_given_up_capped_total"
 
 func newRoleKeptGivenUpCapped(met *metrics.Registry) *metrics.Counter {
 	counter := met.NewCounter(roleKeptGivenUpCappedMetric, "Give-ups of a stretch of a role's kept lane that this listener did not store, because it had stored its hour's given-up notices (2,000 an hour, none banked at its start and at most an hour's held): the stretch stays unread, with the lane's cursor before it, and the lane's next walk gives it up")
+	counter.Declare()
+	return counter
+}
+
+func (b *keptGivenUpBudget) refund(missing bool) (firstMissing bool) {
+	if b == nil {
+		return missing
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.tokens = min(keptGivenUpPerHour, b.tokens+1)
+	firstMissing = missing && !b.missing
+	b.missing = b.missing || missing
+	return firstMissing
+}
+
+func (b *keptGivenUpBudget) stored() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.missing = false
+}
+
+const roleKeptNoticesUnavailableMetric = "envoy_role_kept_notices_unavailable_total"
+
+func newRoleKeptNoticesUnavailable(met *metrics.Registry) *metrics.Counter {
+	counter := met.NewCounter(roleKeptNoticesUnavailableMetric, "Given-up notices of a stretch of a role's kept lane that this listener could not store because the hub holds no kept-notices stream (ENVOY_KEPT_NOTICES): the notice is written nowhere else, the lane's cursor stays before the stretch, and the lane's next walk stores it once the topology Job has made the stream")
 	counter.Declare()
 	return counter
 }
@@ -466,8 +500,25 @@ func (c *roleKeepLaneCursor) advance(ctx context.Context, move keptMove, confirm
 		err := c.cfg.client.PublishKeptLaneGivenUp(writeCtx, notice)
 		cancel()
 		if err != nil {
-			return false, fmt.Errorf("store the notice of role %s's kept stretch %d-%d, given up for %s: %w", c.role, notice.From, notice.Through, notice.Reason, err)
+			missing := errors.Is(err, bus.ErrKeptNoticesUnavailable)
+			first := c.cfg.keptGivenUp.refund(missing)
+			if !missing {
+				return false, fmt.Errorf("store the notice of role %s's kept stretch %d-%d, given up for %s: %w", c.role, notice.From, notice.Through, notice.Reason, err)
+			}
+			c.cfg.roleKeptNoticesUnavailable.Inc()
+			if first {
+				c.cfg.logger.LogEvent(slog.LevelWarn, "listener kept role drain left a kept stretch unread: the hub holds no kept-notices stream to store its given-up notice, and the lane's next walk stores it once the stream exists",
+					slog.String("role", c.role),
+					slog.Duration("keep_for", c.keepFor),
+					slog.Uint64("from", notice.From),
+					slog.Uint64("through", notice.Through),
+					slog.String("reason", notice.Reason),
+					slog.String("stream", topology.KeptNoticesStream),
+					slog.String("error", err.Error()))
+			}
+			return false, fmt.Errorf("%w: %w", errKeptGivenUpNoStream, err)
 		}
+		c.cfg.keptGivenUp.stored()
 		cursor.GivenUp = notice.MsgID()
 		c.cfg.roleKeptSweepFloorGaveUp.Inc()
 		c.cfg.logger.LogEvent(slog.LevelWarn, keptGivenUpLine,
@@ -562,8 +613,8 @@ func roleKeepWriteFailed(err error) (roleKeepDrainEnd, error) {
 	if errors.Is(err, bus.ErrCursorMoved) {
 		return roleKeepLaneBusy, nil
 	}
-	if errors.Is(err, errKeptGivenUpCapped) {
-		return roleKeepGiveUpCapped, nil
+	if errors.Is(err, errKeptGivenUpCapped) || errors.Is(err, errKeptGivenUpNoStream) {
+		return roleKeepGiveUpLeft, nil
 	}
 	return roleKeepDrainFailed, err
 }
@@ -959,7 +1010,7 @@ const (
 	roleKeepHolderMoved
 	roleKeepCopyWaits
 	roleKeepDrainFailed
-	roleKeepGiveUpCapped
+	roleKeepGiveUpLeft
 )
 
 type roleKeepDrainResult struct {

@@ -43,12 +43,13 @@ body: |-
     reads the floor at its start and reads no stretch when that read fails; a drain reuses a floor
     read in the last 5 minutes. A copy a pass named is still read at its sequence whatever its age.
   - A lane's stored cursor moves only in one step (`roleKeepLaneCursor.advance`) that first stores
-    one notice on `notifications.envoy.kept.given-up.<role>` (`bus.KeptLaneGivenUp`: the stream,
-    the role, the lane's keep time, the cursor it gave up from, the sequences from one past the
-    cursor's `kept` to the end of the move, its `reason`, the floor and its store time when the
-    drain read them for it, and the cursor's claim when its copy lies in the stretch; the stretch
-    may hold copies or none) of every sequence no evidence covers, and only then moves the cursor
-    by compare-and-set, naming the notice in the cursor's `given_up`. Three kinds of evidence
+    one notice on `envoy.kept.notices.given-up.<role>` of the kept-notices stream
+    `ENVOY_KEPT_NOTICES` (`bus.KeptLaneGivenUp`: the stream, the role, the lane's keep time, the
+    cursor it gave up from, the sequences from one past the cursor's `kept` to the end of the move,
+    its `reason`, the floor and its store time when the drain read them for it, and the cursor's
+    claim when its copy lies in the stretch; the stretch may hold copies or none) of every sequence
+    no evidence covers, and only then moves the cursor by compare-and-set, naming the notice in the
+    cursor's `given_up`. Three kinds of evidence
     count: the walk read the copy there and ended or forwarded it; a read by the lane's subject
     from at or below the sequence answered a later copy or none, and the stream's first sequence,
     read after that read, was at or below where it started; or the sweep's coverage, from its base

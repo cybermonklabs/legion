@@ -267,6 +267,9 @@ func setupPublishTestClientOn(t *testing.T, uri string, options ...bus.ConnectOp
 		t.Fatalf("failed to connect bus: %v", err)
 	}
 	bustest.Fixture(client.Conn)
+	if err := bustest.ProvisionKeptNotices(client.JS(), 1); err != nil {
+		t.Fatalf("provision the kept-notices stream: %v", err)
+	}
 	t.Cleanup(func() { bustest.Close(t, client) })
 	return client
 }
@@ -3183,6 +3186,9 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 		now = sessionClock.Now
 	}
 	bustest.Fixture(client.Conn)
+	if err := bustest.ProvisionKeptNotices(client.JS(), 1); err != nil && !errors.Is(err, bus.ErrPublishDenied) {
+		t.Fatalf("provision the kept-notices stream: %v", err)
+	}
 	registry, err := store.Open(t.Context(), bustest.Fixture(interests), append([]store.OpenOption{store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithClock(now)}, stores...)...)
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)

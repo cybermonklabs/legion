@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  A listener stores at most 2,000 given-up notices an hour (`notifications.envoy.kept.given-up.<role>`),
+  A listener stores at most 2,000 given-up notices an hour (`envoy.kept.notices.given-up.<role>`),
   so the store that holds them can be sized from the cap. The budget banks no notice at the
   listener's start and holds at most an hour's, so a restart adds none, and a listener stores at
   most 73 hours' worth in any 72. A give-up past the cap stores nothing and leaves the lane's cursor

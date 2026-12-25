@@ -2,14 +2,39 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"net/http"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/topology"
 )
+
+// TestAListenerServesItsGivenUpRefusalsAtZeroFromItsStart starts a listener process and reads its
+// /metrics once it is ready, before any drain has given a stretch up. The series of the give-ups it
+// refused past its hourly cap and of those the missing kept-notices stream refused must each be
+// served at 0, so the first refusal of either is an increase. A listener that declared neither
+// serves no such sample, which reads as -1 here and fails.
+func TestAListenerServesItsGivenUpRefusalsAtZeroFromItsStart(t *testing.T) {
+	t.Parallel()
+	started := listenertest.Start(t, listenertest.Options{NATSURL: testnats.URL(t), MachineID: "given-up-refusals-at-zero", Token: listenerTestToken})
+	started.WaitForOutput(t, readyLine)
+	status, body := callListener(t, started.Port, http.MethodGet, "/metrics", "")
+	if status != http.StatusOK {
+		t.Fatalf("/metrics answered %d: %s", status, body)
+	}
+	for _, series := range []string{roleKeptGivenUpCappedMetric, roleKeptNoticesUnavailableMetric} {
+		if got := counterValue(t, body, series); got != 0 {
+			t.Fatalf("a listener just started serves %s at %d, want the series at 0 (-1 is no sample at all)", series, got)
+		}
+	}
+}
 
 // TestNoListenerStoresMoreGivenUpNoticesThanItsHourlyCap spends a listener's given-up budget
 // greedily, every minute, for 72 hours from its start. It must refuse everything at the start, give
@@ -142,10 +167,7 @@ func TestAGiveUpPastTheCapLeavesTheStretchUnreadAndCountsIt(t *testing.T) {
 
 func givenUpNoticesOf(t *testing.T, client *bus.Client, role string) []bus.KeptLaneGivenUp {
 	t.Helper()
-	stored, err := readStored(testwait.Context(t), client, bus.KeptGivenUpSubject(role))
-	if err != nil {
-		t.Fatalf("read role %s's given-up notices: %v", role, err)
-	}
+	stored := keptNoticesOn(t, client, bus.KeptNoticeGivenUpSubject(role))
 	notices := make([]bus.KeptLaneGivenUp, 0, len(stored))
 	for _, msg := range stored {
 		var notice bus.KeptLaneGivenUp
@@ -155,4 +177,26 @@ func givenUpNoticesOf(t *testing.T, client *bus.Client, role string) []bus.KeptL
 		notices = append(notices, notice)
 	}
 	return notices
+}
+
+func keptNoticesOn(t *testing.T, client *bus.Client, subject string) []*natsgo.RawStreamMsg {
+	t.Helper()
+	info, err := client.JS().StreamInfo(topology.KeptNoticesStream, natsgo.Context(testwait.Context(t)))
+	if err != nil {
+		t.Fatalf("read the kept-notices stream: %v", err)
+	}
+	var found []*natsgo.RawStreamMsg
+	for seq := info.State.FirstSeq; seq != 0 && seq <= info.State.LastSeq; seq++ {
+		msg, err := client.JS().GetMsg(topology.KeptNoticesStream, seq, natsgo.Context(testwait.Context(t)))
+		if errors.Is(err, natsgo.ErrMsgNotFound) {
+			continue
+		}
+		if err != nil {
+			t.Fatalf("read the kept-notices stream at %d: %v", seq, err)
+		}
+		if msg.Subject == subject {
+			found = append(found, msg)
+		}
+	}
+	return found
 }

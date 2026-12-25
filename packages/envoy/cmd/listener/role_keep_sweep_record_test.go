@@ -302,18 +302,7 @@ func TestALaneWhoseStuckCopyLiesBelowTheFloorGetsOneGivenUpNotice(t *testing.T) 
 			sweep := newKeptRoleSweep()
 			sweepAgain(t, cfg, sweep)
 			sweepAgain(t, cfg, sweep)
-			stored, err := readStored(ctx, harness.client, bus.KeptGivenUpSubject(role))
-			if err != nil {
-				t.Fatalf("read role %s's given-up notices: %v", role, err)
-			}
-			var notices []bus.KeptLaneGivenUp
-			for _, msg := range stored {
-				var notice bus.KeptLaneGivenUp
-				if err := json.Unmarshal(msg.Data, &notice); err != nil {
-					t.Fatalf("decode the notice at %d: %v", msg.Sequence, err)
-				}
-				notices = append(notices, notice)
-			}
+			notices := givenUpNoticesOf(t, harness.client, role)
 			counted := gaveUp() - before
 			t.Logf("role %s's copy at %d; given-up notices %+v; the floor's counter moved by %d", role, stuck, notices, counted)
 			if !row.below {
@@ -429,7 +418,7 @@ func TestAGivenUpStretchTheSweepProvesHoldsNoCopyWritesNoNotice(t *testing.T) {
 			if err := drainKeptRole(ctx, drain, role, drain.now); err != nil {
 				t.Fatalf("drain role %s: %v", role, err)
 			}
-			notices := givenUpNotices(t, client, role)
+			notices := givenUpNoticesOf(t, client, role)
 			counted := gaveUp() - before
 			writes, err := readStored(ctx, client, bus.KeptRoleCursorSubject(role))
 			if err != nil {
@@ -469,23 +458,6 @@ func TestAGivenUpStretchTheSweepProvesHoldsNoCopyWritesNoNotice(t *testing.T) {
 			}
 		})
 	}
-}
-
-func givenUpNotices(t *testing.T, client *bus.Client, role string) []bus.KeptLaneGivenUp {
-	t.Helper()
-	stored, err := readStored(testwait.Context(t), client, bus.KeptGivenUpSubject(role))
-	if err != nil {
-		t.Fatalf("read role %s's given-up notices: %v", role, err)
-	}
-	var notices []bus.KeptLaneGivenUp
-	for _, msg := range stored {
-		var notice bus.KeptLaneGivenUp
-		if err := json.Unmarshal(msg.Data, &notice); err != nil {
-			t.Fatalf("decode the notice at %d: %v", msg.Sequence, err)
-		}
-		notices = append(notices, notice)
-	}
-	return notices
 }
 
 // TestAWaitingCopyOverWalksWithAMovingFloorGetsAtMostOneNotice keeps one copy on a role's lane
@@ -543,7 +515,7 @@ func TestAWaitingCopyOverWalksWithAMovingFloorGetsAtMostOneNotice(t *testing.T) 
 				first := walk()
 				fill(30)
 				passed := walk()
-				notices := givenUpNotices(t, client, role)
+				notices := givenUpNoticesOf(t, client, role)
 				t.Logf("role %s's copy at %d; the first drain's floor %d, the second's %d; given-up notices %+v", role, waiting, first, passed, notices)
 				if first != 1 || passed <= waiting {
 					t.Fatalf("UNKNOWN: the first floor %d is not the stream's first sequence, or the second %d is not past the copy at %d", first, passed, waiting)
@@ -570,7 +542,7 @@ func TestAWaitingCopyOverWalksWithAMovingFloorGetsAtMostOneNotice(t *testing.T) 
 				}
 				floors = append(floors, walk())
 			}
-			notices := givenUpNotices(t, client, role)
+			notices := givenUpNoticesOf(t, client, role)
 			cursor, err := client.ReadKeptRoleCursorAt(ctx, role, bus.KeptRoleCursorSubject(role))
 			if err != nil {
 				t.Fatalf("read role %s's cursor: %v", role, err)
@@ -638,7 +610,7 @@ func TestACopyThatLeftTheStreamUnendedGetsAGivenUpNotice(t *testing.T) {
 			if err := drainKeptRole(ctx, cfg, role, cfg.now); err != nil {
 				t.Fatalf("drain role %s: %v", role, err)
 			}
-			notices := givenUpNotices(t, client, role)
+			notices := givenUpNoticesOf(t, client, role)
 			cursor, err := client.ReadKeptRoleCursorAt(ctx, role, bus.KeptRoleCursorSubject(role))
 			if err != nil {
 				t.Fatalf("read role %s's cursor: %v", role, err)
@@ -714,7 +686,7 @@ func TestALaneLeftWithOnlyALostCopyIsGivenUpByTheNextPass(t *testing.T) {
 				t.Fatalf("UNKNOWN: role %s's lane holds %d copies (%v), want none, so no copy can wake a drain", role, len(copies), err)
 			}
 			sweepAgain(t, cfg, sweep)
-			notices := givenUpNotices(t, client, role)
+			notices := givenUpNoticesOf(t, client, role)
 			after, err := client.ReadKeptRoleCursorAt(ctx, role, bus.KeptRoleCursorSubject(role))
 			if err != nil {
 				t.Fatalf("read role %s's cursor: %v", role, err)

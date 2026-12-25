@@ -347,7 +347,7 @@ func TestAStretchReadThatStartsBelowTheStreamsFirstSequenceLeavesTheStretchOpen(
 			if err != nil {
 				t.Fatalf("read role %s's cursor: %v", role, err)
 			}
-			notices := givenUpNotices(t, direct, role)
+			notices := givenUpNoticesOf(t, direct, role)
 			expired := rig.expiryNotices(role)
 			t.Logf("role %s's copies at %d and %d; the stream's first sequence %d; the cursor %+v; given-up notices %+v; %d expiry notices", role, gone.sequence, answer.sequence, first, cursor.Cursor, notices, len(expired))
 			if row.removed && first <= gone.sequence {
