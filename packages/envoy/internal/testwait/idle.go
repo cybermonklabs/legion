@@ -13,12 +13,16 @@ func Idle(t testing.TB, d time.Duration, why string) {
 	synctest.Sleep(d)
 }
 
+// Bubble runs f in a testing/synctest bubble whose deadline is the test binary's whole -test.timeout
+// after the bubble starts, on the bubble's clock. That clock moves only while every goroutine in the
+// bubble is blocked, so a wait there spends almost no real time, and its deadline is the same however
+// late the bubble starts. The binary's real deadline still ends a bubble whose goroutines are stuck
+// outside its clock.
 func Bubble(t *testing.T, f func(t testing.TB)) {
 	t.Helper()
-	deadline, bounded := t.Deadline()
-	left := time.Until(deadline)
+	timeout, bounded := timeoutFlag()
 	synctest.Test(t, func(t *testing.T) {
-		f(bubbled{T: t, deadline: time.Now().Add(left), bounded: bounded})
+		f(bubbled{T: t, deadline: time.Now().Add(timeout), bounded: bounded})
 	})
 }
 
