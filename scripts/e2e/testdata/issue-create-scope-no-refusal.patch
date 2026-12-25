@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/dispatch/api/issue_create.go
 +++ b/packages/envoy/internal/dispatch/api/issue_create.go
-@@ -113,11 +113,6 @@
+@@ -118,11 +118,6 @@
  		writeError(w, r, apicode.RoleHolderForbidden, "only the proven project daemon can create an outage")
  		return
  	}
@@ -10,5 +10,5 @@
 -		return
 -	}
  	actor := caller.actor
- 	waits, err := resolveIssueWaits(input.waits)
- 	if err != nil {
+ 	warnOfALoneCR(r, "labels", input.Labels...)
+ 	var pool queryer
