@@ -110,7 +110,7 @@ func TestTheRecountRepairsAnAgeRowAWriteWithTriggersOffLeft(t *testing.T) {
 			queueTestWindow(t, db, "replica#1", "Already written text")
 			mustExec(t, db.Pool, `update embedding_queue set pending_since=$1 where id='replica#1'`, written)
 			deps, _ := takeTestQueue(t, Deps{Store: db, Embedder: newPlaceEmbedder(configuredIdentity)})
-			rows, err := scanPending(ctx, deps, nil)
+			rows, _, err := scanPending(ctx, deps, nil, scanStart)
 			if err != nil || len(rows) != 1 {
 				t.Fatalf("read pending result: %v, %v", rows, err)
 			}

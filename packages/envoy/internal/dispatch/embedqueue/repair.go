@@ -3,6 +3,7 @@ package embedqueue
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -25,7 +26,8 @@ var repairIssueText = `cross join lateral (
 	from (select ` + issueText + ` as body) x
 ) s`
 
-var pickIssuesToRepair = `select 'issue', i.key, s.hash from issues i ` + repairIssueText + repairIssueInputs + ` order by i.key limit $2`
+var pickIssuesToRepair = `select 'issue', i.key, s.hash from issues i ` + repairIssueText + repairIssueInputs + `
+	and ('issue', i.key) > ($3::text, $4::text) order by i.key limit $2`
 
 var satisfyIssueRepair = `delete from embedding_queue waiting using embeddings e, issues i ` + repairIssueText + `
 		where i.key = any($2) and (waiting.kind,waiting.id) = ('issue',i.key)
@@ -43,7 +45,7 @@ var enqueueIssueRepair = `insert into embedding_queue as waiting (kind, id, text
 			dead = false, dead_model = null, pending_since = now()
 		where waiting.content_hash is distinct from excluded.content_hash`
 
-func coverIssues(ctx context.Context, deps Deps) (int64, error) {
+func coverIssues(ctx context.Context, deps Deps) (int64, bool, error) {
 	return coverMutation(ctx, deps, "repair issues", pickIssuesToRepair, []any{upkeep.OwnSources, coverageStatementRows},
 		func(tx pgx.Tx, kinds, ids, _ []string) (int64, error) {
 			if err := lockQueueItemRows(ctx, tx, kinds, ids); err != nil {
@@ -71,11 +73,11 @@ const canClearForeign = `(e.kind <> 'issue'
 	or not exists (select from search_upkeep_marks m
 		where m.source = any($4) and m.source = 'issue_text' and m.key = e.id))`
 
-func coverForeignVectors(ctx context.Context, deps Deps) (int64, error) {
+func coverForeignVectors(ctx context.Context, deps Deps) (int64, bool, error) {
 	identity := deps.Embedder.Identity()
 	const pick = `select e.kind, e.id, e.content_hash from embeddings e
 		where e.kind = any($1) and e.embedding is not null and e.model is distinct from $2
-		  and ` + canClearForeign + ` order by e.kind,e.id limit $3`
+		  and ` + canClearForeign + ` and (e.kind, e.id) > ($5::text, $6::text) order by e.kind,e.id limit $3`
 	return coverMutation(ctx, deps, "clear foreign vectors", pick, []any{coverageKinds, identity, coverageStatementRows, upkeep.OwnSources},
 		func(tx pgx.Tx, kinds, ids, hashes []string) (int64, error) {
 			if err := lockVectorRows(ctx, tx, kinds, ids); err != nil {
@@ -113,10 +115,11 @@ func coverForeignVectors(ctx context.Context, deps Deps) (int64, error) {
 		})
 }
 
-func coverForeignDead(ctx context.Context, deps Deps) (int64, error) {
+func coverForeignDead(ctx context.Context, deps Deps) (int64, bool, error) {
 	identity := deps.Embedder.Identity()
 	const pick = `select kind, id, content_hash from embedding_queue
-		where kind = any($1) and dead and dead_model is distinct from $2 order by kind,id limit $3`
+		where kind = any($1) and dead and dead_model is distinct from $2
+		  and (kind, id) > ($4::text, $5::text) order by kind,id limit $3`
 	return coverMutation(ctx, deps, "readmit foreign dead rows", pick, []any{coverageKinds, identity, coverageStatementRows},
 		func(tx pgx.Tx, kinds, ids, hashes []string) (int64, error) {
 			if err := lockQueuedRows(ctx, tx, kinds, ids, hashes); err != nil {
@@ -132,23 +135,27 @@ func coverForeignDead(ctx context.Context, deps Deps) (int64, error) {
 		})
 }
 
-func coverDeadBlank(ctx context.Context, deps Deps) (int64, error) {
+func coverDeadBlank(ctx context.Context, deps Deps) (int64, bool, error) {
 	pick := `select kind, id, content_hash from embedding_queue where kind = any($1) and dead and ` +
-		nothingToEmbed("text_snapshot") + ` order by kind,id limit $2`
+		nothingToEmbed("text_snapshot") + ` and (kind, id) > ($3::text, $4::text) order by kind,id limit $2`
 	var total int64
+	var skipped bool
+	var after pendingRow
 	for {
-		rows, err := coverageItems(ctx, deps.Store.Pool, pick, coverageKinds, coverageStatementRows)
+		rows, err := coverageItems(ctx, deps.Store.Pool, pick, coverageKinds, coverageStatementRows, after.kind, after.id)
 		if err != nil {
-			return total, err
+			return total, skipped, err
 		}
-		n, err := storeQueued(ctx, deps, rows, nil, true)
+		n, held, err := storeQueued(ctx, deps, rows, nil, true)
 		if err != nil {
-			return total, err
+			return total, skipped, err
 		}
 		total += int64(n)
-		if n == 0 || len(rows) < coverageStatementRows {
-			return total, nil
+		skipped = skipped || held != 0
+		if len(rows) < coverageStatementRows {
+			return total, skipped, nil
 		}
+		after = rows[len(rows)-1]
 	}
 }
 
@@ -165,34 +172,41 @@ func coverageItems(ctx context.Context, db store.Queryer, query string, args ...
 }
 
 func coverMutation(ctx context.Context, deps Deps, step, pick string, args []any,
-	mutate func(tx pgx.Tx, kinds, ids, hashes []string) (int64, error)) (int64, error) {
+	mutate func(tx pgx.Tx, kinds, ids, hashes []string) (int64, error)) (int64, bool, error) {
 	var total int64
+	var skipped bool
+	var after pendingRow
 	for {
-		var selected int
+		var selected, took int
 		var changed int64
 		err := deps.writeHeld(ctx, func(tx pgx.Tx) error {
-			rows, err := coverageItems(ctx, tx, pick, args...)
-			selected = len(rows)
-			if err != nil || selected == 0 {
+			selected, took, changed = 0, 0, 0
+			rows, err := coverageItems(ctx, tx, pick, append(slices.Clip(args), after.kind, after.id)...)
+			if err != nil || len(rows) == 0 {
 				return err
 			}
+			selected, after = len(rows), rows[len(rows)-1]
 			kept, err := lockItems(ctx, tx, rows)
-			if err != nil || len(kept) == 0 {
+			if err != nil {
 				return err
+			}
+			if took = len(kept); took == 0 {
+				return nil
 			}
 			kinds, ids, hashes := itemKeys(keepOnly(rows, kept))
 			changed, err = mutate(tx, kinds, ids, hashes)
 			return err
 		})
 		if err != nil {
-			return total, fmt.Errorf("coverage pass: %s: %w", step, err)
+			return total, skipped, fmt.Errorf("coverage pass: %s: %w", step, err)
 		}
 		if changed != 0 {
 			total += changed
 			deps.signalEnqueued()
 		}
-		if selected < coverageStatementRows || changed == 0 {
-			return total, nil
+		skipped = skipped || took < selected
+		if selected < coverageStatementRows {
+			return total, skipped, nil
 		}
 	}
 }

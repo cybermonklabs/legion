@@ -295,9 +295,12 @@ func TestNoWriteOfTheQueueWritesAVectorRow(t *testing.T) {
 			}
 			assertUnchanged("project-key fill")
 			mustExec(t, db.Pool, `update embedding_queue set confirmed_failures=$1,next_attempt_at=now() where id='NOWR-2'`, retry.DeadLetterAttempts-1)
-			rows, err := scanPending(t.Context(), deps, nil)
-			if err != nil || len(rows) != 1 || retryRows(t.Context(), deps, rows, true) {
+			rows, _, err := scanPending(t.Context(), deps, nil, scanStart)
+			if err != nil || len(rows) != 1 {
 				t.Fatalf("dead mark: %d rows, %v", len(rows), err)
+			}
+			if _, failed := retryRows(t.Context(), deps, rows, true); failed {
+				t.Fatal("dead mark: the retry was not written")
 			}
 			if schema == "contract" {
 				assertUnchanged("dead mark")

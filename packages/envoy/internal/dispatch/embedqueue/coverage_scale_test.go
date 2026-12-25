@@ -317,7 +317,7 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 		var measured statePoint
 		if state.changeEmbedder {
 			deps, hold := takeTestQueue(t, legacyQueueDeps(t, Deps{Store: database, Embedder: newPlaceEmbedder(state.identity)}))
-			measured.dropped, err = coverForeignVectors(ctx, deps)
+			measured.dropped, _, err = coverForeignVectors(ctx, deps)
 			releaseTestQueue(t, hold)
 			if err != nil {
 				t.Fatalf("%s: drop another identity's vectors: %v", stage, err)

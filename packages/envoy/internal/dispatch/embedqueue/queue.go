@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
@@ -152,7 +153,7 @@ func ProcessBatch(ctx context.Context, deps Deps) (succeeded, failed int, blocke
 	if ready, err := deps.batchReady(ctx); err != nil || !ready {
 		return 0, 0, false, false, err
 	}
-	rows, err := scanPending(ctx, deps, nil)
+	rows, _, err := scanPending(ctx, deps, nil, scanStart)
 	if err == nil {
 		rows, err = withoutHeldOwners(ctx, deps, rows)
 	}
@@ -179,7 +180,7 @@ func processRows(ctx context.Context, deps Deps, rows []pendingRow) (succeeded, 
 				texts = append(texts, row)
 			}
 		}
-		settled, err = storeQueued(ctx, deps, blanks, nil, false)
+		settled, _, err = storeQueued(ctx, deps, blanks, nil, false)
 		if err != nil {
 			return 0, 0, false, false, err
 		}
@@ -190,13 +191,13 @@ func processRows(ctx context.Context, deps Deps, rows []pendingRow) (succeeded, 
 		return 0, 0, false, false, result.err
 	}
 	if len(result.permanent) > 0 {
-		blocked = retryRows(ctx, deps, result.permanent, true)
+		_, blocked = retryRows(ctx, deps, result.permanent, true)
 	}
 	if len(result.retry) > 0 {
-		unwritten := retryRows(ctx, deps, result.retry, false)
+		retried, unwritten := retryRows(ctx, deps, result.retry, false)
 		if !unwritten {
 			for _, group := range result.throttledGroups {
-				warnThrottledGroup(group)
+				warnThrottledGroup(group, retried)
 			}
 		}
 		blocked = unwritten || blocked
@@ -267,11 +268,15 @@ func handleGroupFailure(ctx context.Context, deps Deps, group []pendingRow, err 
 	return bisectSplit(ctx, deps, group)
 }
 
-func warnThrottledGroup(group throttledGroup) {
-	first := group.rows[0]
+func warnThrottledGroup(group throttledGroup, retried map[pendingKey]bool) {
+	rows := slices.DeleteFunc(slices.Clone(group.rows), func(row pendingRow) bool { return !retried[row.key()] })
+	if len(rows) == 0 {
+		return
+	}
+	first := rows[0]
 	attempt, delay := nextAttempt(first)
 	slog.Warn("dispatch embedqueue: the model service throttled a group; it is retried whole, counted against no row",
-		"rows", len(group.rows), "kind", first.kind, "id", first.id, "attempt", attempt, "retryIn", delay, "error", group.err)
+		"rows", len(rows), "kind", first.kind, "id", first.id, "attempt", attempt, "retryIn", delay, "error", group.err)
 }
 
 func bisectSplit(ctx context.Context, deps Deps, rows []pendingRow) bisectResult {
@@ -346,56 +351,46 @@ func somethingToEmbed(expr string) string {
 
 const somethingToEmbedPattern = `'[^[:space:]]'`
 
-func scanPending(ctx context.Context, deps Deps, inFlight map[pendingKey]struct{}) ([]pendingRow, error) {
+type scanCursor struct {
+	due      pgtype.Timestamptz
+	kind, id string
+}
+
+var scanStart = scanCursor{due: pgtype.Timestamptz{InfinityModifier: pgtype.NegativeInfinity, Valid: true}}
+
+func scanPending(ctx context.Context, deps Deps, inFlight map[pendingKey]struct{}, after scanCursor) ([]pendingRow, scanCursor, error) {
 	limit := deps.Embedder.Limits().MaxBatchTexts
-	rows, err := deps.Store.Pool.Query(ctx, `select q.kind, q.id, case when s.stored then '' else q.text_snapshot end,
+	rows, err := deps.Store.Pool.Query(ctx, `select q.next_attempt_at, q.kind, q.id, case when s.stored then '' else q.text_snapshot end,
 		q.content_hash, q.attempt_count, q.confirmed_failures, `+nothingToEmbed("q.text_snapshot")+`, s.stored
 		from embedding_queue q left join embeddings e on e.kind = q.kind and e.id = q.id
 			cross join lateral (select coalesce(`+vectorHoldsQueuedText("$2")+`, false) as stored) s
-		where not q.dead and q.next_attempt_at <= now()
-		order by q.next_attempt_at, q.kind, q.id limit $1`, limit+len(inFlight), deps.Embedder.Identity())
+		where not q.dead and q.next_attempt_at <= now() and (q.next_attempt_at, q.kind, q.id) > ($3, $4, $5)
+		order by q.next_attempt_at, q.kind, q.id limit $1`, limit+len(inFlight), deps.Embedder.Identity(), after.due, after.kind, after.id)
 	if err != nil {
-		return nil, fmt.Errorf("read due embeddings: %w", err)
+		return nil, after, fmt.Errorf("read due embeddings: %w", err)
 	}
 	defer rows.Close()
 	var pending []pendingRow
+	last := after
 	for len(pending) < limit && rows.Next() {
 		var row pendingRow
-		if err := rows.Scan(&row.kind, &row.id, &row.text, &row.contentHash, &row.attempts, &row.confirmedFailures, &row.nothing, &row.stored); err != nil {
-			return nil, err
+		if err := rows.Scan(&last.due, &row.kind, &row.id, &row.text, &row.contentHash, &row.attempts, &row.confirmedFailures, &row.nothing, &row.stored); err != nil {
+			return nil, after, err
 		}
+		last.kind, last.id = row.kind, row.id
 		if _, busy := inFlight[row.key()]; !busy {
 			pending = append(pending, row)
 		}
 	}
-	return pending, rows.Err()
+	return pending, last, rows.Err()
 }
 
 func withoutHeldOwners(ctx context.Context, deps Deps, rows []pendingRow) ([]pendingRow, error) {
-	var owners []store.Owner
-	for _, row := range rows {
-		if row.kind == issueKind {
-			owners = append(owners, store.IssueOwner(row.id))
-		}
-	}
-	free, err := store.TryLockOwners(ctx, deps.Store.Pool, owners...)
+	kept, err := takeIssueOwners(ctx, deps.Store.Pool, rows)
 	if err != nil {
 		return nil, fmt.Errorf("read which due issues another writer holds: %w", err)
 	}
-	if len(free) == len(owners) {
-		return rows, nil
-	}
-	isFree := make(map[string]bool, len(free))
-	for _, owner := range free {
-		isFree[owner.Key] = true
-	}
-	kept := rows[:0]
-	for _, row := range rows {
-		if row.kind != issueKind || isFree[row.id] {
-			kept = append(kept, row)
-		}
-	}
-	return kept, nil
+	return keepOnly(rows, kept), nil
 }
 
 func reserveTokens(ctx context.Context, deps Deps, tokens, ceilingPerMinute int) {
@@ -446,7 +441,7 @@ func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors
 	}
 	for start := 0; start < len(valid); start += commitChunkRows {
 		end := min(start+commitChunkRows, len(valid))
-		n, err := storeQueued(ctx, deps, valid[start:end], literals[start:end], false)
+		n, _, err := storeQueued(ctx, deps, valid[start:end], literals[start:end], false)
 		succeeded += n
 		if err != nil {
 			return succeeded, permanent, err

@@ -188,14 +188,20 @@ func scan(ctx context.Context, deps Deps) error {
 	var firstErr error
 	c := deps.clock()
 	throttledBackoff := batchBackoff(rand.Int64N)
+	limit := deps.Embedder.Limits().MaxBatchTexts
+	after := scanStart
 	for !stop || running != 0 {
 		if !stop && !exhausted && running < cap(results) && !c.Now().Before(next) {
 			ready, err := deps.batchReady(ctx)
 			var rows []pendingRow
 			var scanned, settled int
 			if err == nil && ready {
-				rows, err = scanPending(ctx, deps, inFlight)
+				var last scanCursor
+				rows, last, err = scanPending(ctx, deps, inFlight, after)
 				scanned = len(rows)
+				if scanned == limit {
+					after = last
+				}
 			}
 			if err == nil {
 				rows, err = withoutHeldOwners(ctx, deps, rows)
@@ -216,13 +222,13 @@ func scan(ctx context.Context, deps Deps) error {
 				}
 				running++
 				next = c.Now().Add(batchPause)
-				exhausted = scanned < deps.Embedder.Limits().MaxBatchTexts
+				exhausted = scanned < limit
 				go func() {
 					_, _, blocked, throttled, err := processRows(batchCtx, deps, rows)
 					results <- outcome{rows, blocked, throttled, err}
 				}()
 				continue
-			} else if settled == 0 {
+			} else if settled == 0 && scanned < limit {
 				exhausted = true
 			}
 		}

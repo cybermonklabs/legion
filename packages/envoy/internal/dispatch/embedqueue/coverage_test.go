@@ -528,6 +528,65 @@ func TestCoverRequeuesAnIssueEmbeddedWithItsTitleAlone(t *testing.T) {
 	}
 }
 
+// The coverage loop runs its repair again at its interval until a pass skips no issue whose owner
+// lock another transaction held, so a stale issue the holder's first pass skipped is repaired once
+// the lock is let go, with no restart of the holder.
+func TestTheCoverageLoopRepairsAnIssueItSkippedOnceItsOwnerLockIsLetGo(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	withTriggersOff(t, database, func(q querier) {
+		mustExec(t, q, `insert into projects (key, name, default_assignee) values ('SKPD', 'Test', 'alice')`)
+		mustExec(t, q, `
+			insert into issues (key, project_key, number, title, created_by, rank)
+			values ('SKPD-1', 'SKPD', 1, 'Old title', '{"kind":"user","id":"alice"}', 'A')`)
+		seedSpec(t, q, "SKPD", "SKPD-1", "What the skipped issue's spec says")
+	})
+	fillCounts(t, database)
+	mustExec(t, database.Pool, `select embeddings_enqueue('issue', 'SKPD-1', 'Old title')`)
+	embedRowAs(t, database.Pool, "issue", "SKPD-1", configuredIdentity)
+	mustExec(t, database.Pool, `delete from embedding_queue where kind = 'issue' and id = 'SKPD-1'`)
+	owner, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the owner lock's transaction: %v", err)
+	}
+	t.Cleanup(func() { _ = owner.Rollback(context.Background()) })
+	if err := store.LockOwners(ctx, owner, store.IssueOwner("SKPD-1")); err != nil {
+		t.Fatalf("hold SKPD-1's owner lock: %v", err)
+	}
+
+	fake := newQueueClock(t, database)
+	booted := fake.Now()
+	loop := newScanLoop(fake)
+	parked := make(chan struct{})
+	loop.start(t, ctx, Deps{Store: database, Embedder: newSyncEmbedder(configuredIdentity), coverageParked: closeOnceSettled(parked)})
+	testwait.Receive(t, "the coverage loop to park after its boot pass", parked)
+	loop.rest(t, "the scan loop to rest after the boot pass")
+	const want = "Old title\n\nWhat the skipped issue's spec says"
+	embedded := func() (string, bool) {
+		var text string
+		var current bool
+		if err := database.Pool.QueryRow(ctx, `select text_snapshot, embedding is not null and embedded_hash = content_hash
+			from embeddings where kind = 'issue' and id = 'SKPD-1'`).Scan(&text, &current); err != nil {
+			t.Fatalf("read SKPD-1's row: %v", err)
+		}
+		return text, current && text == want
+	}
+	var queued int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from embedding_queue where kind = 'issue' and id = 'SKPD-1'`).Scan(&queued); err != nil {
+		t.Fatalf("count SKPD-1's queue rows: %v", err)
+	}
+	if text, repaired := embedded(); repaired || queued != 0 {
+		t.Fatalf("the boot pass repaired SKPD-1 while its owner lock was held: its row holds %q and the queue %d rows of it", text, queued)
+	}
+
+	if err := owner.Rollback(ctx); err != nil {
+		t.Fatalf("let SKPD-1's owner lock go: %v", err)
+	}
+	fake.Set(armedRecheck(t, fake, booted))
+	loop.until(t, "SKPD-1's repair embedded once its owner lock was let go (its row's text)", embedded)
+}
+
 func TestAnIssueWhoseSpecIsBlankEmbedsItsTitleAlone(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -696,7 +755,7 @@ func TestCoverReadmitsARowDeadUnderAnotherIdentityOnce(t *testing.T) {
 	held, hold := takeTestQueue(t, deps)
 	row := pendingRow{kind: "issue", id: "DEDA-1", contentHash: contentHashOf(t, database, "issue", "DEDA-1")}
 	for row.confirmedFailures < retry.DeadLetterAttempts {
-		if retryRows(ctx, held, []pendingRow{row}, true) {
+		if _, failed := retryRows(ctx, held, []pendingRow{row}, true); failed {
 			t.Fatal("could not record a confirmed failure")
 		}
 		row.attempts++

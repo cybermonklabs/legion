@@ -26,7 +26,7 @@ func TestAWriteBehindALongOwnerLockKeepsTheQueuesHold(t *testing.T) {
 	activateTestQueue(t, database)
 	seedIssue(t, database, "HELD", "HELD-1", "A title behind a long owner lock")
 	enqueueLegacyFixtures(t, database)
-	rows, err := scanPending(ctx, Deps{Store: database, Embedder: &fakeEmbedder{}}, nil)
+	rows, _, err := scanPending(ctx, Deps{Store: database, Embedder: &fakeEmbedder{}}, nil, scanStart)
 	if err != nil || len(rows) != 1 || rows[0].id != "HELD-1" {
 		t.Fatalf("scanPending = %+v, %v, want HELD-1's queued row", rows, err)
 	}
@@ -114,7 +114,7 @@ func TestAQueueWriteLeavesAHeldOwnersRowAndStoresTheRest(t *testing.T) {
 	enqueueLegacyFixtures(t, database)
 	model := newPlaceEmbedder(configuredIdentity)
 	deps, _ := takeTestQueue(t, Deps{Store: database, Embedder: model})
-	rows, err := scanPending(ctx, deps, nil)
+	rows, _, err := scanPending(ctx, deps, nil, scanStart)
 	if err != nil || len(rows) != 2 {
 		t.Fatalf("scanPending = %+v, %v, want both issues' queued rows", rows, err)
 	}
@@ -189,4 +189,43 @@ func TestAQueueWriteLeavesAHeldOwnersRowAndStoresTheRest(t *testing.T) {
 		t.Fatalf("the batch after the owner lock was let go: %d stored, %d model calls, %v; want %s embedded once and stored", n, len(model.calls), err, held)
 	}
 	requireQueuedAndStored(nil, []string{held, other})
+}
+
+// A scan whose page of due rows is all held issues' walks past that page to the rows behind it, so an
+// issue whose owner lock another transaction holds never stops the queue behind it.
+func TestAScanWalksPastAPageOfHeldIssuesRows(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	activateTestQueue(t, database)
+	seedIssue(t, database, "WALK", "WALK-1", "A title due first")
+	seedIssue(t, database, "WALK", "WALK-2", "A title due after")
+	enqueueLegacyFixtures(t, database)
+	mustExec(t, database.Pool, `update embedding_queue set next_attempt_at = now() - interval '1 hour' where kind = 'issue' and id = 'WALK-1'`)
+	model := newPlaceEmbedder(configuredIdentity)
+	model.limits.MaxBatchTexts = 1
+	deps, _ := takeTestQueue(t, Deps{Store: database, Embedder: model})
+	owner, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the owner lock's transaction: %v", err)
+	}
+	t.Cleanup(func() { _ = owner.Rollback(context.Background()) })
+	if err := store.LockOwners(ctx, owner, store.IssueOwner("WALK-1")); err != nil {
+		t.Fatalf("hold WALK-1's owner lock: %v", err)
+	}
+
+	if err := scan(ctx, deps); err != nil {
+		t.Fatalf("a scan while WALK-1's owner lock is held: %v", err)
+	}
+	var heldQueued, otherStored bool
+	if err := database.Pool.QueryRow(ctx, `select
+		exists (select from embedding_queue where kind = 'issue' and id = 'WALK-1')
+		  and not exists (select from embeddings where kind = 'issue' and id = 'WALK-1' and embedding is not null),
+		not exists (select from embedding_queue where kind = 'issue' and id = 'WALK-2')
+		  and exists (select from embeddings where kind = 'issue' and id = 'WALK-2' and embedding is not null)`).Scan(&heldQueued, &otherStored); err != nil {
+		t.Fatalf("read the two issues' rows: %v", err)
+	}
+	if !heldQueued || !otherStored {
+		t.Fatalf("after one scan WALK-1 is left queued %t and WALK-2 stored %t, want both: the scan walks past the held issue's page of one row", heldQueued, otherStored)
+	}
 }

@@ -16,7 +16,7 @@ func TestCommitEmbeddingsStoresAtMostAChunkPerTransaction(t *testing.T) {
 	rows := 2*commitChunkRows + 1
 	seedManyIssues(t, database, "CHNK", rows, func(i int) string { return fmt.Sprintf("A chunked issue %d", i) })
 	deps, _ := takeTestQueue(t, legacyQueueDeps(t, Deps{Store: database, Embedder: &fakeEmbedder{}}))
-	pending, err := scanPending(ctx, deps, nil)
+	pending, _, err := scanPending(ctx, deps, nil, scanStart)
 	if err != nil || len(pending) != rows {
 		t.Fatalf("scanPending = %d rows, %v; want %d rows", len(pending), err, rows)
 	}

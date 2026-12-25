@@ -130,6 +130,7 @@ func decideIdentitySteps(ctx context.Context, deps Deps, identity string) (run, 
 
 type identityRun struct {
 	skipped             bool
+	held                bool
 	active              string
 	mine                bool
 	dropped, readmitted int64
@@ -157,10 +158,10 @@ func runIdentitySteps(ctx context.Context, deps Deps, identity string) (identity
 	if !run {
 		return result, nil
 	}
-	if result.dropped, err = coverForeignVectors(ctx, deps); err != nil {
+	if result.dropped, _, err = coverForeignVectors(ctx, deps); err != nil {
 		return identityRun{}, err
 	}
-	if result.readmitted, err = coverForeignDead(ctx, deps); err != nil {
+	if result.readmitted, _, err = coverForeignDead(ctx, deps); err != nil {
 		return identityRun{}, err
 	}
 	return result, nil
@@ -177,11 +178,11 @@ func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
 		return identityRun{}, err
 	}
 	identity := deps.Embedder.Identity()
-	settled, err := coverDeadBlank(ctx, deps)
+	settled, blankHeld, err := coverDeadBlank(ctx, deps)
 	if err != nil {
 		return identityRun{}, err
 	}
-	repaired, err := coverIssues(ctx, deps)
+	repaired, issuesHeld, err := coverIssues(ctx, deps)
 	if err != nil {
 		return identityRun{}, err
 	}
@@ -193,10 +194,11 @@ func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
 	if err != nil {
 		return identityRun{}, err
 	}
+	steps.held = blankHeld || issuesHeld
 	changed := []any{
 		"identity", identity, "activeIdentity", steps.active, "repaired", repaired,
 		"issueSourcesRecorded", recorded, "foreignVectorsDropped", steps.dropped, "deadNothingToEmbedSettled", settled,
-		"foreignDeadReadmitted", steps.readmitted, "identityStepsSkipped", steps.skipped,
+		"foreignDeadReadmitted", steps.readmitted, "identityStepsSkipped", steps.skipped, "heldOwnersSkipped", steps.held,
 	}
 	report, err := Coverage(ctx, deps.Store, identity)
 	if err != nil {
@@ -254,7 +256,9 @@ func runCoverage(ctx context.Context, deps Deps) {
 		case err != nil:
 			slog.Error("dispatch embedqueue: coverage pass failed; it runs again later", "error", err, "retryIn", identityRecheckInterval)
 		default:
-			pass = recheckCoverage
+			if !steps.held {
+				pass = recheckCoverage
+			}
 			if steps.skipped && steps.mine {
 				answered = deps.proven.answered()
 			}

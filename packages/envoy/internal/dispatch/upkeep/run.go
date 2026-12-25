@@ -58,6 +58,9 @@ type runner struct {
 	beforeReconcileWrite func(context.Context) error
 	afterPendingBatch    func(ctx context.Context, at pgtype.Timestamptz, kind, id string) error
 	reconcileBatchSize   int
+	markBatchSize        int
+	markAfter            int64
+	metHeldOwner         func()
 	activity             string
 }
 
@@ -213,7 +216,7 @@ func (r *runner) gateOff(ctx context.Context) error {
 		if g.marking {
 			return nil
 		}
-		rows, err := tx.Query(ctx, firstMarks, OwnSources, batchSize)
+		rows, err := tx.Query(ctx, firstMarks, OwnSources, batchSize, 0)
 		if err != nil {
 			return err
 		}

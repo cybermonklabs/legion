@@ -51,29 +51,39 @@ func lockItems(ctx context.Context, tx pgx.Tx, rows []pendingRow) ([]int, error)
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, err
 	}
+	kept, err := takeIssueOwners(ctx, tx, rows)
+	if err != nil {
+		return nil, err
+	}
+	slots := make([]upkeep.Slot, len(kept))
+	for i, k := range kept {
+		slots[i] = upkeep.ItemSlot(rows[k].kind, rows[k].id)
+	}
+	return kept, upkeep.LockSlots(ctx, tx, slots...)
+}
+
+func takeIssueOwners(ctx context.Context, q store.OwnerLocker, rows []pendingRow) ([]int, error) {
 	var owners []store.Owner
 	for _, row := range rows {
 		if row.kind == issueKind {
 			owners = append(owners, store.IssueOwner(row.id))
 		}
 	}
-	held, err := store.TryLockOwners(ctx, tx, owners...)
+	took, err := store.TryLockOwners(ctx, q, owners...)
 	if err != nil {
 		return nil, err
 	}
-	took := make(map[string]bool, len(held))
-	for _, owner := range held {
-		took[owner.Key] = true
+	taken := make(map[string]bool, len(took))
+	for _, owner := range took {
+		taken[owner.Key] = true
 	}
 	kept := make([]int, 0, len(rows))
-	slots := make([]upkeep.Slot, 0, len(rows))
 	for i, row := range rows {
-		if row.kind != issueKind || took[row.id] {
+		if row.kind != issueKind || taken[row.id] {
 			kept = append(kept, i)
-			slots = append(slots, upkeep.ItemSlot(row.kind, row.id))
 		}
 	}
-	return kept, upkeep.LockSlots(ctx, tx, slots...)
+	return kept, nil
 }
 
 func keepOnly[T any](values []T, kept []int) []T {
@@ -148,15 +158,19 @@ const deleteStoredQueueRows = `delete from embedding_queue q using
 	unnest($1::text[], $2::text[], $3::text[]) v(kind, id, content_hash)
 	where (q.kind, q.id, q.content_hash) = (v.kind, v.id, v.content_hash)`
 
-func storeQueued(ctx context.Context, deps Deps, rows []pendingRow, vectors []string, allowDead bool) (int, error) {
+func storeQueued(ctx context.Context, deps Deps, rows []pendingRow, vectors []string, allowDead bool) (stored, held int, err error) {
 	if len(rows) == 0 {
-		return 0, nil
+		return 0, 0, nil
 	}
-	var stored int
-	err := deps.writeHeld(ctx, func(tx pgx.Tx) error {
+	err = deps.writeHeld(ctx, func(tx pgx.Tx) error {
+		stored, held = 0, 0
 		kept, kinds, ids, hashes, err := lockStore(ctx, tx, rows)
-		if err != nil || len(kept) == 0 {
+		if err != nil {
 			return err
+		}
+		held = len(rows) - len(kept)
+		if len(kept) == 0 {
+			return nil
 		}
 		written, err := tx.Query(ctx, storeQueuedVector, kinds, ids, hashes, keepOnly(vectors, kept), deps.Embedder.Identity(), allowDead)
 		if err != nil {
@@ -176,9 +190,9 @@ func storeQueued(ctx context.Context, deps Deps, rows []pendingRow, vectors []st
 		return err
 	})
 	if err != nil {
-		return 0, fmt.Errorf("store embeddings: %w", err)
+		return 0, 0, fmt.Errorf("store embeddings: %w", err)
 	}
-	return stored, nil
+	return stored, held, nil
 }
 
 func vectorHoldsQueuedText(identity string) string {
@@ -223,11 +237,13 @@ const retryUpdate = `update embedding_queue q set attempt_count = q.attempt_coun
 var retryInput = ` from unnest($1::text[], $2::text[], $3::text[], $4::timestamptz[]) v(kind, id, content_hash, due)
 	where (q.kind, q.id) = (v.kind, v.id) and ` + currentQueueHash + ` and not q.dead`
 
-var retryQueueRows = retryUpdate + retryInput
+const retryWritten = ` returning q.kind, q.id, q.content_hash, q.dead`
+
+var retryQueueRows = retryUpdate + retryInput + retryWritten
 
 var confirmQueueFailures = retryUpdate + `, confirmed_failures = q.confirmed_failures + 1,
 	dead = q.confirmed_failures + 1 >= $5, dead_model = case when q.confirmed_failures + 1 >= $5 then $6::text end` +
-	retryInput + ` returning q.kind, q.id, q.dead`
+	retryInput + retryWritten
 
 var markKeptRowsDead = `update embeddings e set dead = true, dead_model = $4
 	from unnest($1::text[], $2::text[], $3::text[]) v(kind, id, content_hash)
@@ -235,12 +251,14 @@ var markKeptRowsDead = `update embeddings e set dead = true, dead_model = $4
 	where (e.kind,e.id,e.content_hash) = (q.kind,q.id,q.content_hash)
 	  and ` + currentQueueHash + ` and not q.dead and q.confirmed_failures + 1 >= $5`
 
-func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool) bool {
+func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool) (map[pendingKey]bool, bool) {
 	if ctx.Err() != nil {
-		return true
+		return nil, true
 	}
 	var dead []pendingKey
+	var written map[pendingKey]bool
 	err := deps.writeHeld(ctx, func(tx pgx.Tx) error {
+		dead, written = nil, nil
 		took, err := lockItems(ctx, tx, rows)
 		if err != nil || len(took) == 0 {
 			return err
@@ -273,21 +291,23 @@ func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool
 			_, delay := nextAttempt(row)
 			next[i] = deps.clock().Now().Add(delay)
 		}
-		if !permanent {
-			_, err := tx.Exec(ctx, retryQueueRows, kinds, ids, hashes, next)
-			return err
+		query, args := retryQueueRows, []any{kinds, ids, hashes, next}
+		if permanent {
+			query, args = confirmQueueFailures, append(args, retry.DeadLetterAttempts, identity)
 		}
-		updated, err := tx.Query(ctx, confirmQueueFailures, kinds, ids, hashes, next, retry.DeadLetterAttempts, identity)
+		updated, err := tx.Query(ctx, query, args...)
 		if err != nil {
 			return err
 		}
 		defer updated.Close()
+		written = make(map[pendingKey]bool, len(taken))
 		for updated.Next() {
 			var key pendingKey
 			var isDead bool
-			if err := updated.Scan(&key.kind, &key.id, &isDead); err != nil {
+			if err := updated.Scan(&key.kind, &key.id, &key.hash, &isDead); err != nil {
 				return err
 			}
+			written[key] = true
 			if isDead {
 				dead = append(dead, key)
 			}
@@ -298,10 +318,10 @@ func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool
 		if ctx.Err() == nil {
 			slog.Error("dispatch embedqueue: schedule retry", "rows", len(rows), "error", err)
 		}
-		return true
+		return nil, true
 	}
 	for _, key := range dead {
 		slog.Error("dispatch embedqueue: row reached the dead-letter threshold, no further automatic retry", "kind", key.kind, "id", key.id, "confirmedFailures", retry.DeadLetterAttempts)
 	}
-	return false
+	return written, false
 }

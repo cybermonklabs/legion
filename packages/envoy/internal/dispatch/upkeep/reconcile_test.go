@@ -2,12 +2,16 @@ package upkeep_test
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type pendingCursor struct {
@@ -197,5 +201,60 @@ func writeBehindTheReconcilesCursor(t *testing.T, control bool) {
 	requireQueue(t, f, edited.Key, currentText(t, f, edited.Key))
 	if got := textAt(t, f, `select text_snapshot from embedding_queue where kind = 'document_block' and id = $1`, window); got != text {
 		t.Fatalf("the queue holds the window's text %q, want %q", got, text)
+	}
+}
+
+// An activation's reconcile that meets a page holding an issue whose owner lock another transaction
+// holds takes none of the page's owners until it can take them all, so a write to another issue of
+// the page never queues behind it, and it reconciles the whole page once the lock is let go.
+func TestTheReconcileTakesNoOwnerOfAPageWhileAnotherWriterHoldsOne(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := openFixture(t, false)
+	f.api(t)
+	older := registerOlder(t, f)
+	first := f.create(t, "A first issue the release before wrote", "")
+	second := f.create(t, "A second issue the release before wrote", "")
+	olderGone(t, f, older)
+	var held, other string
+	must(t, f.Pool.QueryRow(ctx, `select (array_agg(k order by hashtext(l) desc))[1], (array_agg(k order by hashtext(l)))[1]
+		from unnest($1::text[], $2::text[]) as o(k, l)`, []string{first.Key, second.Key},
+		[]string{store.IssueOwner(first.Key).LockKey(), store.IssueOwner(second.Key).LockKey()}).Scan(&held, &other))
+	const queued = `select count(*) from embedding_queue where kind = 'issue' and id = any($1)`
+	if n := number(t, f, queued, []string{held, other}); n != 0 {
+		t.Fatalf("the queue holds %d rows of the two issues before the activation, want none", n)
+	}
+	owner, err := f.Pool.Begin(ctx)
+	must(t, err)
+	t.Cleanup(func() { _ = owner.Rollback(context.Background()) })
+	must(t, store.LockOwners(ctx, owner, store.IssueOwner(held)))
+
+	w, _ := f.worker(t)
+	var met atomic.Bool
+	w.MetHeldOwner(func() { met.Store(true) })
+	activated := make(chan error, 1)
+	go func() { activated <- w.Activate(ctx) }()
+	testwait.Until(t, "the reconcile to reach "+held+"'s held owner lock (the owner-lock waiters counted last)", func() (int, bool) {
+		waiting, _ := storetest.OwnerLockWaiters(t, f.Store)
+		return waiting, met.Load() || waiting > 0
+	})
+	otherWrite := make(chan error, 1)
+	go func() {
+		tx, err := f.Pool.Begin(context.Background())
+		if err == nil {
+			_, err = tx.Exec(context.Background(), `select pg_advisory_xact_lock($1, hashtext($2))`, store.OwnerLockNamespace, store.IssueOwner(other).LockKey())
+			_ = tx.Rollback(context.Background())
+		}
+		otherWrite <- err
+	}()
+	must(t, testwait.Receive(t, "a write to "+other+" to take its owner lock while the reconcile meets "+held+"'s held one", otherWrite))
+	if n := number(t, f, queued, []string{held, other}); n != 0 {
+		t.Fatalf("the reconcile wrote %d queue rows of its page while %s's owner lock was held, want none", n, held)
+	}
+
+	must(t, owner.Rollback(ctx))
+	must(t, testwait.Receive(t, "the activation to finish once "+held+"'s owner lock was let go", activated))
+	for _, key := range []string{held, other} {
+		requireQueue(t, f, key, currentText(t, f, key))
 	}
 }

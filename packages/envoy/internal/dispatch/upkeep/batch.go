@@ -1,6 +1,7 @@
 package upkeep
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -24,9 +25,10 @@ type Class struct {
 }
 
 func (r *runner) batch(ctx context.Context) (bool, error) {
-	var first, last int64
+	var first, last, pageEnd int64
 	var selected, issues, numeric int
 	var applied issueApplied
+	size := cmp.Or(r.markBatchSize, batchSize)
 	err := r.write(ctx, func(tx pgx.Tx) error {
 		g, err := ReadGateInTx(ctx, tx)
 		if err != nil {
@@ -35,7 +37,7 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 		if !g.On {
 			return errGateChanged
 		}
-		rows, err := tx.Query(ctx, firstMarks, OwnSources, batchSize)
+		rows, err := tx.Query(ctx, firstMarks, OwnSources, size, r.markAfter)
 		if err != nil {
 			return err
 		}
@@ -60,6 +62,7 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 			return err
 		}
 		first, last = marks[0].id, marks[selected-1].id
+		pageEnd = last
 
 		if err := lockInputs(ctx, tx); err != nil {
 			return err
@@ -125,6 +128,13 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 		}
 		return nil
 	})
+	full := err == nil && selected == size
+	if err == nil {
+		r.markAfter = 0
+		if full {
+			r.markAfter = pageEnd
+		}
+	}
 	progressed := issues != 0 || numeric != 0
 	if err == nil && progressed {
 		r.Logger.Info(AppliedMessage, "first_id", first, "last_id", last,
@@ -133,7 +143,7 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 			"issue_text_marks", applied.textMarks, "superseded_marks", applied.superseded,
 			"superseded_markdown_bytes", applied.supersededBytes, "committed_at", time.Now())
 	}
-	return progressed, err
+	return progressed || full, err
 }
 
 func sumNumericMarks(ctx context.Context, tx pgx.Tx, ids []int64, deltas map[Class]int64) (int, error) {

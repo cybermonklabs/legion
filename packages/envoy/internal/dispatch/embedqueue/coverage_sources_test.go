@@ -28,7 +28,7 @@ func repairOnce(t *testing.T, database *store.Store) int64 {
 	deps, hold := takeTestQueue(t, legacyQueueDeps(t, Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)}))
 	defer releaseTestQueue(t, hold)
 	clearFixtureIssueMarks(t, database)
-	repaired, err := coverIssues(t.Context(), deps)
+	repaired, _, err := coverIssues(t.Context(), deps)
 	if err != nil {
 		t.Fatalf("repair the stale issue rows: %v", err)
 	}

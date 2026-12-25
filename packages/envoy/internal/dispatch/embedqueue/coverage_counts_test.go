@@ -609,7 +609,7 @@ func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
 	if scanErr != nil || len(queued) != 1 {
 		t.Fatalf("read new window: %v, %v", queued, scanErr)
 	}
-	if n, err := storeQueued(ctx, deps, queued, []string{embed.Literal(oneVector())}, false); err != nil || n != 1 {
+	if n, _, err := storeQueued(ctx, deps, queued, []string{embed.Literal(oneVector())}, false); err != nil || n != 1 {
 		t.Fatalf("store the new window: %d, %v", n, err)
 	}
 	requireHeadAge(t, database, written, foreignIdentity, func(r model.SearchCoverage) model.SearchCoverageCounts { return r.Kinds.DocumentBlock })

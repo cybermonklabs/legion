@@ -533,3 +533,58 @@ func TestABatchLeavesAHeldIssueMarkedAndAppliesTheRest(t *testing.T) {
 	})
 	requireNoMarkLeft(t, f)
 }
+
+// A batch whose page of marks is all a held issue's walks past that page to the marks behind it, so
+// an issue whose owner lock another transaction holds never stops the issues after it. A later walk
+// applies the held issue once the lock is let go.
+func TestABatchWalksPastAPageOfAHeldIssuesMarks(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := openFixture(t, false)
+	f.api(t)
+	worker, _ := f.worker(t)
+	must(t, worker.Activate(ctx))
+	held := f.create(t, "An issue whose marks come first", "").Key
+	other := f.create(t, "An issue whose marks come after", "").Key
+	marked := func(key string) int {
+		return number(t, f, `select count(*) from search_upkeep_marks where source = any($1) and key = $2`, upkeep.OwnSources, key)
+	}
+	queued := func(key string) int {
+		return number(t, f, `select count(*) from embedding_queue where kind = 'issue' and id = $1`, key)
+	}
+	if n := number(t, f, `select count(*) from search_upkeep_marks h, search_upkeep_marks o
+		where h.source = any($1) and o.source = any($1) and h.key = $2 and o.key = $3 and h.id > o.id`,
+		upkeep.OwnSources, held, other); marked(held) == 0 || marked(other) == 0 || n != 0 {
+		t.Fatalf("%s has %d marks and %s %d, %d of them out of order; want both marked, %s's first", held, marked(held), other, marked(other), n, held)
+	}
+	owner, err := f.Pool.Begin(ctx)
+	must(t, err)
+	t.Cleanup(func() { _ = owner.Rollback(context.Background()) })
+	must(t, store.LockOwners(ctx, owner, store.IssueOwner(held)))
+
+	worker.MarkBatchSize(1)
+	walk := func() {
+		t.Helper()
+		for {
+			more, err := worker.Batch(ctx)
+			must(t, err)
+			if !more {
+				return
+			}
+		}
+	}
+	walk()
+	if marked(other) != 0 || queued(other) != 1 {
+		t.Fatalf("after a walk while %s's owner lock is held %s has %d marks and %d queue rows, want it applied: the walk passes the held issue's pages", held, other, marked(other), queued(other))
+	}
+	if marked(held) == 0 || queued(held) != 0 {
+		t.Fatalf("%s has %d marks and %d queue rows while its owner lock is held, want its marks kept and no queue row", held, marked(held), queued(held))
+	}
+
+	must(t, owner.Commit(ctx))
+	walk()
+	if marked(held) != 0 || queued(held) != 1 {
+		t.Fatalf("after a walk once its owner lock was let go %s has %d marks and %d queue rows, want it applied", held, marked(held), queued(held))
+	}
+	requireNoMarkLeft(t, f)
+}

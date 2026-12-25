@@ -8,7 +8,7 @@ const firstMarks = `select m.id, m.source, m.key
 	from unnest($1::text[]) as s(source)
 	cross join lateral (
 		select id, source, key from search_upkeep_marks
-		where source = s.source and source = any($1)
+		where source = s.source and source = any($1) and id > $3
 		order by id limit $2
 	) m
 	order by m.id limit $2`

@@ -3,6 +3,7 @@ package upkeep
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -173,6 +174,12 @@ func (r *runner) reconcile(ctx context.Context) error {
 			})
 			return items, nil
 		})
+		if errors.Is(err, errOwnersHeld) {
+			if err := r.waitForOwners(ctx); err != nil {
+				return err
+			}
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -199,6 +206,12 @@ func (r *runner) reconcile(ctx context.Context) error {
 			}
 			return items, err
 		})
+		if errors.Is(err, errOwnersHeld) {
+			if err := r.waitForOwners(ctx); err != nil {
+				return err
+			}
+			continue
+		}
 		if err != nil || !found {
 			return err
 		}
@@ -208,6 +221,22 @@ func (r *runner) reconcile(ctx context.Context) error {
 
 func (r *runner) reconcileLimit() int {
 	return cmp.Or(r.reconcileBatchSize, batchSize)
+}
+
+var errOwnersHeld = errors.New("another writer holds an owner lock of the reconcile's page")
+
+func (r *runner) waitForOwners(ctx context.Context) error {
+	if r.metHeldOwner != nil {
+		r.metHeldOwner()
+	}
+	timer := time.NewTimer(pollInterval)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	case <-timer.C:
+		return nil
+	}
 }
 
 func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, error)) (bool, error) {
@@ -233,8 +262,12 @@ func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, 
 		if err != nil {
 			return err
 		}
-		if err := store.LockOwners(ctx, tx, owners...); err != nil {
+		took, err := store.TryLockOwners(ctx, tx, owners...)
+		if err != nil {
 			return err
+		}
+		if len(took) != len(owners) {
+			return errOwnersHeld
 		}
 		if err := lockReconcileEmbeddings(ctx, tx); err != nil {
 			return err
