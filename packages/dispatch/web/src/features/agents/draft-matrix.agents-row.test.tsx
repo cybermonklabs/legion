@@ -34,8 +34,6 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-beforeAll(warmMarkdownRenderer);
-
 const HOST = "Agents row";
 
 const ROW_KEY: MutationKey = ["agent-composer", "planner-session"];
@@ -382,7 +380,11 @@ for (const held of HELD) {
 
 async function leaveTheAgentsPageAndComeBack(user: UserEvent): Promise<void> {
   await user.click(screen.getByRole("link", { name: "Inbox" }));
-  await waitFor(() => expect(screen.queryByRole("region", { name: "Agents" })).toBe(null));
+  // The Agents page is left once the Inbox is on screen, which is what the reader waits for. Its
+  // own region leaves the accessibility tree before that: React hides a suspended page with
+  // `display: none` while the next page loads, keeping it mounted and its rows open, so a page
+  // still waiting here is a page the reader never left.
+  await screen.findByRole("region", { name: "Inbox" });
   await user.click(screen.getByRole("button", { name: "Open navigation" }));
   await user.click(await screen.findByRole("link", { name: /^Agents/ }));
 }
