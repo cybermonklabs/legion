@@ -335,8 +335,6 @@ var Exemptions = map[string]map[string][]exemption{
 		"invalidateWindowReadiness": {{"order by f.number for update of f", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/window_github_readiness_sweep.go": {
 		"storeReadinessSubject": {{"where f.repo = $1 and f.number = $2 for update of f", rowLockReadsItsAnswer}}},
-	"internal/dispatch/delivery/window_mergeable.go": {
-		"writeMergeableTarget": {{"select updated_at < $3, head_sha from pull_request_window_facts where repo = $1 and number = $2 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/window_reconcile.go": {
 		"keepChecksFailure":       {{"select version is not distinct from $4::bigint from pull_request_event_window_checks", rowLockReadsItsAnswer}},
 		"markUnread":              {{"select updated_at < $3 from pull_request_window_facts where repo = $1 and number = $2 for update", rowLockReadsItsAnswer}},
