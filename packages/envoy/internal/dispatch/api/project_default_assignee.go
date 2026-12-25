@@ -108,7 +108,7 @@ func (s *server) writeProjectDefaultAssignee(ctx context.Context, tx pgx.Tx, act
 	`, []any{key}, &previous); err != nil {
 		return model.Event{}, err
 	}
-	if _, err := tx.Exec(ctx, `update projects set default_assignee = $2 where key = $1`, key, assignee); err != nil {
+	if _, err := tx.Exec(ctx, `update projects set default_assignee = $2 where key = $1`, key, previous); err != nil {
 		return model.Event{}, err
 	}
 	return s.appendEvent(ctx, tx, projectOwner(key).event(
