@@ -13,6 +13,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -213,7 +214,7 @@ func TestAFirstPassOverManyStuckLanesSpendsItsReadBudgetAndEndsEveryCopyOverLate
 	cfg.keptPassReadsMax = budget
 	wire := watchTakeoverWire(t, rig.uri)
 	t.Run("control: one read by a lane's subject counts one on the wire", func(t *testing.T) {
-		if _, err := cfg.client.NextStoredMessage(rig.ctx, bus.KeptRoleSubject("sweep-budget-0"), 1); err != nil {
+		if _, err := bustest.NextStored(rig.ctx, cfg.client, bus.KeptRoleSubject("sweep-budget-0"), 1); err != nil {
 			t.Fatalf("read role sweep-budget-0's lane: %v", err)
 		}
 		if got := wire.count(cfg.client).laneReads; got != 1 {

@@ -165,7 +165,7 @@ func keepCopy(t *testing.T, rig *roleRig, role string, item contracts.Envelope) 
 	if err != nil {
 		t.Fatalf("keep the copy %s (source event %s) on role %s's kept lane: %v", item.EventID, item.SourceEventID, role, err)
 	}
-	stored, err := rig.client.NextStoredMessage(context.Background(), bus.KeptRoleSubject(role), ack.Sequence)
+	stored, err := rig.client.StoredMessageAt(context.Background(), ack.Sequence)
 	if err != nil || stored.Sequence != ack.Sequence {
 		t.Fatalf("read the kept copy at %d back: sequence %d, %v", ack.Sequence, stored.Sequence, err)
 	}

@@ -13,6 +13,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -26,7 +27,7 @@ func keptLane(t *testing.T, client *bus.Client, role string) []bus.StoredMessage
 	ctx := testwait.Context(t)
 	var lane []bus.StoredMessage
 	for seq := uint64(1); ; {
-		stored, err := client.NextStoredMessage(ctx, bus.KeptRoleSubject(role), seq)
+		stored, err := bustest.NextStored(ctx, client, bus.KeptRoleSubject(role), seq)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
 			return lane
 		}
@@ -532,7 +533,7 @@ func TestANoticeWhoseRoleIsNoRoleNameIsPassedOver(t *testing.T) {
 	if err := rig.client.PublishKeptCopyExpiry(ctx, notice); err != nil {
 		t.Fatalf("store the notice for role %s: %v", invalid, err)
 	}
-	stored, err := rig.client.NextStoredMessage(ctx, bus.KeptExpiredSubject(invalid), 1)
+	stored, err := bustest.NextStored(ctx, rig.client, bus.KeptExpiredSubject(invalid), 1)
 	if err != nil {
 		t.Fatalf("read the notice back: %v", err)
 	}

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -328,7 +329,7 @@ func readStored(ctx context.Context, client *bus.Client, subject string) ([]bus.
 func readStoredFrom(ctx context.Context, client *bus.Client, subject string, from uint64) ([]bus.StoredMessage, error) {
 	var found []bus.StoredMessage
 	for next := from; ; {
-		stored, err := client.NextStoredMessage(ctx, subject, next)
+		stored, err := bustest.NextStored(ctx, client, subject, next)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
 			return found, nil
 		}

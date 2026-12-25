@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -108,7 +109,7 @@ func TestASettlementAtItsBoundIsStored(t *testing.T) {
 
 	waitCacheChecks(t, store, owner, repo, number, sha, checks)
 	runSummaryTick(store, client, 0, logging.New("test"))
-	stored, err := client.NextStoredMessage(testnats.Context(t), "notifications.github.example-org.example-repo.pr.42.checks", 0)
+	stored, err := bustest.NextStored(testnats.Context(t), client, "notifications.github.example-org.example-repo.pr.42.checks", 0)
 	if err != nil {
 		t.Fatalf("read the stored settlement: %v", err)
 	}

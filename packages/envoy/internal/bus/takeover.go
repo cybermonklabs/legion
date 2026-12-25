@@ -288,10 +288,3 @@ func (c *Client) sessionReader() *SessionConsumers {
 	c.sessionReaderOnce.Do(func() { c.sessionReaderHandle = sessionConsumersOn(c, 0, nil) })
 	return c.sessionReaderHandle
 }
-
-func (c *Client) FirstStoredMessageSince(ctx context.Context, subject string, since time.Time) (StoredMessage, error) {
-	return c.storedMessage(ctx, struct {
-		StartTime time.Time `json:"start_time"`
-		NextFor   string    `json:"next_by_subj"`
-	}{StartTime: since.UTC(), NextFor: subject})
-}

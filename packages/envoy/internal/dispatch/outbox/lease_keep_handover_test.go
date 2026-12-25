@@ -82,7 +82,7 @@ func startKeepHandoverRow(t *testing.T, name string, kept int) *keepHandoverRow 
 		t.Fatalf("role %s's kept lane holds %d copies (first id %q) while the handover's read is held, want the first keep's one under %q",
 			keepHandoverRole, len(lane), msgIDOf(lane), keptMsgID)
 	}
-	if _, err := direct.NextStoredMessage(testwait.Context(t), keptExpiryNotices, 1); !errors.Is(err, natsgo.ErrMsgNotFound) {
+	if _, err := bustest.NextStored(testwait.Context(t), direct, keptExpiryNotices, 1); !errors.Is(err, natsgo.ErrMsgNotFound) {
 		t.Fatalf("read the stream's expiry notices: %v, want none stored", err)
 	}
 	t.Logf("the handover behind the first of %d keeps of role %s is held at its read of the kept lane", kept, keepHandoverRole)

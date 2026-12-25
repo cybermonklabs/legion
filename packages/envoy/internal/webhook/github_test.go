@@ -1242,7 +1242,7 @@ func TestGitHubHandlerStoresAPushWhoseRefIsFiveThousandBytes(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	stored, err := client.NextStoredMessage(ctx, "notifications.github.acme.widgets.push.branch.>", 0)
+	stored, err := bustest.NextStored(ctx, client, "notifications.github.acme.widgets.push.branch.>", 0)
 	if err != nil {
 		t.Fatalf("read the stored push: %v", err)
 	}
@@ -1270,7 +1270,7 @@ func TestGitHubHandlerPublishesTheDefaultBranchWorkflowCopyBeforeTheWorkflowEnve
 	var stored []bus.StoredMessage
 	var envelopes []contracts.Envelope
 	for seq := uint64(0); ; {
-		message, err := client.NextStoredMessage(testwait.Context(t), repository, seq)
+		message, err := bustest.NextStored(testwait.Context(t), client, repository, seq)
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			break
 		}

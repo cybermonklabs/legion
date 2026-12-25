@@ -35,7 +35,7 @@ body: |-
     the stream's per-subject index (a filtered `STREAM.INFO`, which loads no message block) and
     holds each lane as an unseen stretch.
   - No read of a kept lane by subject, the sweep's or a drain's, starts before the read floor
-    (`bus.Client.ReadFloor`): the later of the first sequence the stream stored within 4 h of its
+    (`streamfloor`): the later of the first sequence the stream stored within 4 h of its
     newest message (one hour past `bus.KeptRoleWindowMax`), found by a start-time read that loads
     one block, and the sequence that leaves the stream's newest 300 MB after it by its mean message
     size, from the stream's info. In production on 2026-12-24 the stream stored 0.57 to 1.31 GB in

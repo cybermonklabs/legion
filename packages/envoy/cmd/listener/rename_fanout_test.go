@@ -15,6 +15,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -207,7 +208,7 @@ func renameStreamFrames(t *testing.T, ctx context.Context, client *bus.Client) [
 	t.Helper()
 	var frames []bus.StoredMessage
 	for seq := uint64(1); ; {
-		message, err := client.NextStoredMessage(ctx, "notifications.github.>", seq)
+		message, err := bustest.NextStored(ctx, client, "notifications.github.>", seq)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
 			return frames
 		}
