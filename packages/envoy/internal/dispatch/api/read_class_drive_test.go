@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -32,6 +33,7 @@ type rowDrive struct {
 	alsoStatement   *regexp.Regexp
 	fromMemory      string
 	status          int
+	personalRefusal apicode.Code
 	readOnlyRefused bool
 	volatile        []volatileMember
 	credential      *credentialAnswer
@@ -182,7 +184,21 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/issues/resolve":          {target: "/api/v1/issues/resolve?ref=$issue", statement: statementOf(`\bselect\s+key\s+from\s+issues\s+where\s+key\s*=\s*\$1\b`)},
 	"GET /api/v1/issues/{key}":            {target: "/api/v1/issues/$issue", statement: statementOf(`\bfrom\s+design_gates\s+where\s+issue\b`)},
 	"GET /api/v1/issues/{key}/map":        {target: "/api/v1/issues/$issue/map", statement: issueMapReadStatement},
-	"GET /api/v2/issues/{key}/map":        {target: "/api/v2/issues/$issue/map", statement: issueMapReadStatement},
+	"GET /api/v2/issues/{key}/close":      {target: "/api/v2/issues/$issue/close", statement: statementOf(`\bfrom\s+issue_close_requests\b`)},
+	"GET /api/v2/issues/{key}/workflow":   {target: "/api/v2/issues/$issue/workflow", statement: statementOf(`\bfrom\s+pull_request_heads\s+p\s+left\s+join\s+merge_window_repositories\b`)},
+	"GET /api/v2/issues/{key}/runs/{run}/launches/{number}": {
+		target: "/api/v2/issues/$issue/runs/11111111-1111-4111-8111-111111111111/launches/1?task=work", status: http.StatusNotFound, personalRefusal: apicode.ActorKind,
+		statement: statementOf(`\bfrom\s+pull_request_heads\s+p\s+left\s+join\s+merge_window_repositories\b`),
+	},
+	"GET /api/v2/issues/{key}/runs/{run}/report": {
+		target: "/api/v2/issues/$issue/runs/11111111-1111-4111-8111-111111111111/report", status: http.StatusNotFound, personalRefusal: apicode.ActorKind,
+		statement: statementOf(`\bfrom\s+workflow_run_reports\s+r\b`),
+	},
+	"GET /api/v2/issues/{key}/runs/{run}/reports/{receipt}": {
+		target: "/api/v2/issues/$issue/runs/11111111-1111-4111-8111-111111111111/reports/22222222-2222-4222-8222-222222222222", status: http.StatusNotFound, personalRefusal: apicode.ActorKind,
+		statement: statementOf(`\bfrom\s+workflow_run_reports\s+r\b`),
+	},
+	"GET /api/v2/issues/{key}/map": {target: "/api/v2/issues/$issue/map", statement: issueMapReadStatement},
 	"GET /api/v2/issues/{key}/tree": {target: "/api/v2/issues/$issue/tree",
 		statement: statementOf(`\bfrom\s+comments\s+c\s+where\s+c\.issue_key\s*=\s*\$1\s+and\s+c\.deleted_at\s+is\s+null`)},
 	"GET /api/v1/issues/{key}/summary":    {target: "/api/v1/issues/$issue/summary", statement: statementOf(`\bselect\s+key,\s*project_key,\s*title,\s*status\s+from\s+issues\b`)},
@@ -767,7 +783,17 @@ func (w *driveWorld) driveRead(t *testing.T, name string, drive rowDrive, tally 
 			t.Errorf("%s: the window holds no statement matching %s among %d: the tracer did not see the request's own credential check:\n%s",
 				what, check, len(statements), statementList(statements))
 		}
-		if drive.statement != nil && !holdsStatement(statements, drive.statement) {
+		status := status
+		personalRefusal := readOnly.personal && drive.personalRefusal != (apicode.Code{})
+		if personalRefusal {
+			status = drive.personalRefusal.Status()
+			if holdsStatement(statements, drive.statement) {
+				t.Errorf("%s: the route read the requested record before refusing an unproven session", what)
+			}
+			if got := gateRefusalOf(answer).Code; got != drive.personalRefusal.Name() {
+				t.Errorf("%s: refused %s, want %s", what, got, drive.personalRefusal.Name())
+			}
+		} else if drive.statement != nil && !holdsStatement(statements, drive.statement) {
 			t.Errorf("%s: the window holds no statement matching %s among %d: the tracer did not see the handler's read:\n%s",
 				what, drive.statement, len(statements), statementList(statements))
 		}

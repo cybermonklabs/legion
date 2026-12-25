@@ -33,6 +33,7 @@
     },
     "revision": {
       "format": "int64",
+      "minimum": 0,
       "type": "integer"
     },
     "state": {

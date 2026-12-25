@@ -3806,18 +3806,6 @@ func TestCIResultIsCurrentAtTheHeadAndOlderOnceTheHeadMoves(t *testing.T) {
 	}
 }
 
-// TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter: a read-only caller's read of an
-// issue's results reads GitHub as a writer's read does, answers what a writer's read answers on
-// the same stored rows, stores nothing — no pull_request_heads row, no branch_commits row and no
-// event — and keeps nothing after its request (plan D32). So a second read-only read asks GitHub
-// all over again, as a writer's read with no row of its own would, and a writer's read after both
-// still asks GitHub and stores exactly what it stores at the base.
-//
-// Each row reads one issue three times on one state (readOnlyThenWriter). Since the read-only
-// reads store nothing and keep nothing, the second reads the state the first read, and the
-// writer's read reads the very state they read, which is what lets its answer stand as the one
-// theirs must equal.
-// If this test fails because it is brittle, delete it.
 func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 	t.Parallel()
 	t.Run("a before_merge result at the head of a pull request no row holds", func(t *testing.T) {
@@ -3896,8 +3884,18 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 		readOnly, writer := readOnlyThenWriter(t, fixture, issue.Key, readOnlyDrive{
 			pullAsks:    1,
 			compareAsks: 3,
-			stored:      storedRows{heads: 1, branches: 4, events: 1},
+			stored:      storedRows{heads: 1, branches: 4, events: 2},
 		})
+		var finalized delivery.PullRequestFinalizedEventPayload
+		if err := rig.database.Pool.QueryRow(t.Context(), `select payload from events
+			where issue_key = $1 and type = 'pull_request.finalized'`, issue.Key).Scan(&finalized); err != nil {
+			t.Fatalf("read the finalized event from the writer's results read: %v", err)
+		}
+		wantFinalized := delivery.PullRequestFinalizedEventPayload{Repository: "acme/widgets", Number: 50,
+			Head: headCommit, Merge: baseMergeCommit, State: "merged", Base: "integration/x"}
+		if finalized != wantFinalized {
+			t.Fatalf("the writer's results read appended %+v, want %+v", finalized, wantFinalized)
+		}
 		for _, answered := range []struct {
 			who  string
 			read issueResults

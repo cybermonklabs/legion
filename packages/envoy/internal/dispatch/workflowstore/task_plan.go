@@ -133,8 +133,10 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 	_, err := tx.Exec(ctx, `
 		insert into workflow_task_slots (issue_key, task_key, task_id, fixes_defect)
 		select $1, t.key, t.slug, nullif(t.defect, '')::uuid from unnest($2::text[], $3::text[], $4::text[]) t(key, slug, defect)
-		on conflict (issue_key, task_key) do update set task_id = excluded.task_id, fixes_defect = excluded.fixes_defect
+		on conflict (issue_key, task_key) do update set task_id = excluded.task_id, fixes_defect = excluded.fixes_defect,
+			cancelled = false, cancel_reason = null
 		where workflow_task_slots.task_id <> excluded.task_id or workflow_task_slots.fixes_defect is distinct from excluded.fixes_defect
+			or workflow_task_slots.cancelled or workflow_task_slots.cancel_reason is not null
 	`, issue, keys, slugs, defects)
 	if err != nil {
 		return err

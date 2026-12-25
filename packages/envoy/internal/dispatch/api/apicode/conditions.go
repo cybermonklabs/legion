@@ -25,7 +25,7 @@ var (
 	CloseRevisionMoved        = Condition{"verified close of an issue whose revision moved since its caller read it"}
 	CloseChildNotDone         = Condition{"verified close of an issue with a child that is not done"}
 	ClosePullRequestStillOpen = Condition{"verified close of an issue with an attributed pull request still open"}
-	CloseDeliveryAbsent       = Condition{"verified close of an issue with no protected merge and no approved check"}
+	CloseDeliveryAbsent       = Condition{"verified close of an issue with a planned merge not delivered, or with no protected merge and no approved check"}
 	CloseCheckStandsFailed    = Condition{"verified close of an issue with a current check whose fail stands"}
 	CloseCheckNotPassed       = Condition{"verified close of an issue with a current check that has no standing pass"}
 	CloseDefectRecorded       = Condition{"verified close of an issue with an open defect"}

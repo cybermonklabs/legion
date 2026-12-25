@@ -108,13 +108,18 @@ func TestAPullRequestFinalizedEventReachesAnIssueThatAttributesAMergedRowLate(t 
 	}
 	late := attributedHeadRow(182, &issue, sourceBranch)
 	late.State, late.MergeCommitSHA = "merged", finalizedMerge
-	for _, what := range []string{"attribute the merged pull request", "write it again"} {
-		if err := UpsertPullRequestHead(ctx, pool, broker, late); err != nil {
-			t.Fatalf("%s: %v", what, err)
-		}
+	if err := UpsertPullRequestHead(ctx, pool, broker, late); err != nil {
+		t.Fatalf("attribute the merged pull request: %v", err)
 	}
-	if found := finalizedPayloads(t, ctx, pool, issue); len(found) != 1 || found[0].Number != 182 || found[0].State != "merged" || !found[0].Protected {
-		t.Fatalf("the late attribution left %+v, want one protected merge of #182", found)
+	first := finalizedPayloads(t, ctx, pool, issue)
+	if len(first) != 1 || first[0].Number != 182 || first[0].State != "merged" || !first[0].Protected {
+		t.Fatalf("the first late attribution left %+v, want one protected merge of #182", first)
+	}
+	if err := UpsertPullRequestHead(ctx, pool, broker, late); err != nil {
+		t.Fatalf("write the attributed merge again: %v", err)
+	}
+	if again := finalizedPayloads(t, ctx, pool, issue); len(again) != 1 || again[0] != first[0] {
+		t.Fatalf("repeating the attribution left %+v, want exactly the original event %+v", again, first[0])
 	}
 }
 
