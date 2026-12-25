@@ -23,21 +23,18 @@ package summary
 
 // Format names the encoding and the meaning of a Summary. A change to either bumps it, so a summary
 // an older analyser wrote is never read as a current one.
-const Format = 2
+const Format = 3
 
 // Summary is the analysis of one package as one test binary compiles it.
 //
 // Order holds the IDs of the declarations that package initialization sets or runs, in its order:
-// the variables with an initializer, then the init functions. Tests are the names of the package's
-// top-level test functions, each declared as Path.Name; a method named like one is none.
+// the variables with an initializer, then the init functions. Tests are the names of the functions
+// that a plain go test runs, each declared as Path.Name: the Test and Fuzz functions, and the
+// Example functions that state an output. A method named like one is none.
 //
-// Whole says why the package joins code in a way that mentions do not show: a //go:linkname, or the
-// source files that are not Go, whose names and hashes Others lists. The key of a test whose binary
-// links the package then takes every declaration of the binary. The names of cgo's C package need no
-// declaration then: Others has the files that hold them.
-//
-// Unknown says why no test whose binary links the package can have a key; it is empty when the
-// package was analysed whole.
+// Unknown says why no test whose binary links the package can have a key, such as a //go:linkname,
+// which joins code in a way that mentions do not show; it is empty when the package was analysed
+// whole.
 type Summary struct {
 	Format   int      `json:"format"`
 	Path     string   `json:"path"`
@@ -45,8 +42,6 @@ type Summary struct {
 	Order    []string `json:"order,omitempty"`
 	Tests    []string `json:"tests,omitempty"`
 	TestMain string   `json:"test_main,omitempty"`
-	Others   []string `json:"others,omitempty"`
-	Whole    string   `json:"whole,omitempty"`
 	Unknown  string   `json:"unknown,omitempty"`
 }
 
@@ -60,7 +55,7 @@ type Summary struct {
 // a closing parenthesis, bracket or brace. A constant is
 // hashed by its name, type and value, which are all that a use of it sees. A declaration with a
 // //go:embed before it also holds the bytes of every file its package embeds, so the patterns need
-// no second reading of Go's rules for them.
+// no second reading of Go's rules for them. An example also holds the output its comment states.
 //
 // Refs are the IDs of the declarations of the repository's own modules that it mentions.
 //

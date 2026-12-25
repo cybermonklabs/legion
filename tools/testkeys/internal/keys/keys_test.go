@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
 	"github.com/sjawhar/legion/tools/testkeys/internal/store"
+	"github.com/sjawhar/legion/tools/testkeys/internal/summary"
 )
 
 var fixture = map[string]string{
@@ -503,6 +504,8 @@ type Suite struct{}
 
 func (Suite) TestBuild(t *testing.T) { t.Fail() }
 
+func (Suite) TestOnlyAMethod(t *testing.T) {}
+
 func TestBuild(t *testing.T) {}
 `,
 }
@@ -516,7 +519,7 @@ func TestEditsThatChangeWhatATestRunsChangeItsKey(t *testing.T) {
 	tests := func(old, replacement string) func() {
 		return func() { c.edit("more/more_test.go", old, replacement) }
 	}
-	last := c.steps(all, []step{
+	c.steps(all, []step{
 		{"a field type of an embedded struct", code("type Base struct{ N int }", "type Base struct{ N int8 }"), []string{"TestEmbedded"}},
 		{"an embedded alias of a basic type", code("type Word = int", "type Word = byte"), []string{"TestAlias"}},
 		{"a literal's kind", code("return 1 / 2", "return 1.0 / 2"), []string{"TestHalf"}},
@@ -560,45 +563,40 @@ func TestEditsThatChangeWhatATestRunsChangeItsKey(t *testing.T) {
 		{"the build tags", func() { c.tags = []string{"first"} }, all},
 		{"which build tags", func() { c.tags = []string{"other"} }, all},
 	})
-	for _, k := range last.Tests {
-		if k.Whole != "" {
-			t.Fatalf("%s takes the whole binary: %s", k.Name, k.Whole)
+}
+
+func (c *checkout) noKey(want string) {
+	c.t.Helper()
+	for name, key := range byName(c.run(engine())) {
+		if !strings.HasPrefix(key, "unknown: ") || !strings.Contains(key, want) {
+			c.t.Errorf("%s has the key %q, want none because %s", name, key, want)
 		}
 	}
 }
 
-func TestCodeThatIsNotFollowedTakesTheWholeBinary(t *testing.T) {
+func TestCodeThatIsNotFollowedLeavesNoKey(t *testing.T) {
 	test := map[string]string{"low/low_test.go": "package low\n\nimport \"testing\"\n\nfunc TestLoad(t *testing.T) { _ = Load() }\n\nfunc TestOther(t *testing.T) {}\n"}
-	all := []string{"TestLoad", "TestOther"}
-	dep := func(c *checkout) step {
-		return step{"a declaration of another package that no Go code names", func() { c.edit("dep/dep.go", "V int64 = 1", "V int64 = 2") }, all}
+	for name, c := range map[string]struct {
+		files  map[string]string
+		reason string
+	}{
+		"assembly": {map[string]string{
+			"low/low.go": "package low\n\nfunc Load() int64\n",
+			"low/low.s":  "#include \"textflag.h\"\n\nTEXT \u00b7Load(SB),NOSPLIT,$0-8\n\tMOVQ $1, ret+0(FP)\n\tRET\n",
+		}, "example.com/fixture/low compiles low.s"},
+		"linkname": {map[string]string{
+			"low/low.go": "package low\n\nimport _ \"unsafe\"\n\nfunc Load() int64 { return v }\n\n//go:linkname v runtime.v\nvar v int64\n",
+		}, "example.com/fixture/low joins declarations by //go:linkname in low.go"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			checkout := newCheckout(t, test, c.files)
+			checkout.pkg = "./low"
+			checkout.noKey(c.reason)
+		})
 	}
-	depFile := map[string]string{"dep/dep.go": "package dep\n\nvar V int64 = 1\n"}
-	t.Run("assembly", func(t *testing.T) {
-		c := newCheckout(t, test, depFile, map[string]string{
-			"low/low.go": "package low\n\nimport _ \"example.com/fixture/dep\"\n\nconst Width = 1\n\nfunc Load() int64\n",
-			"low/low.s":  "#include \"textflag.h\"\n#include  \"go_asm.h\"\n\nTEXT \u00b7Load(SB),NOSPLIT,$0-8\n\tMOVQ example\u00b7com\u2215fixture\u2215dep\u00b7V(SB), AX\n\tMOVQ $const_Width, ret+0(FP)\n\tRET\n",
-		})
-		c.pkg = "./low"
-		last := c.steps(all, []step{
-			dep(c),
-			{"a constant that go_asm.h describes", func() { c.edit("low/low.go", "Width = 1", "Width = 2") }, all},
-			{"the assembly", func() { c.edit("low/low.s", "ret+0(FP)\n", "ret+0(FP)\n\tMOVQ AX, ret+0(FP)\n") }, all},
-		})
-		if want := "example.com/fixture/low compiles low.s"; !strings.HasPrefix(last.Tests[0].Whole, want) {
-			t.Fatalf("the key of %s takes the whole binary because %q, want a reason that starts with %q", last.Tests[0].Name, last.Tests[0].Whole, want)
-		}
-	})
-	t.Run("linkname", func(t *testing.T) {
-		c := newCheckout(t, test, depFile, map[string]string{
-			"low/low.go": "package low\n\nimport (\n\t_ \"unsafe\"\n\n\t_ \"example.com/fixture/dep\"\n)\n\nfunc Load() int64 { return v }\n\n//go:linkname v example.com/fixture/dep.V\nvar v int64\n",
-		})
-		c.pkg = "./low"
-		c.steps(all, []step{dep(c)})
-	})
 }
 
-func module(t *testing.T, dir, version, body string) {
+func module(t *testing.T, dir, version string, files map[string]string) {
 	t.Helper()
 	at := filepath.Join(dir, "example.com", "third", "@v")
 	if err := os.MkdirAll(at, 0o755); err != nil {
@@ -616,7 +614,9 @@ func module(t *testing.T, dir, version, body string) {
 	}
 	defer f.Close()
 	z := zip.NewWriter(f)
-	for name, text := range map[string]string{"go.mod": mod, "third.go": body} {
+	all := maps.Clone(files)
+	all["go.mod"] = mod
+	for name, text := range all {
 		w, err := z.Create("example.com/third@" + version + "/" + name)
 		if err != nil {
 			t.Fatal(err)
@@ -630,66 +630,137 @@ func module(t *testing.T, dir, version, body string) {
 	}
 }
 
-func TestAModuleIsKeyedByItsVersionAndChecksumOrByItsFilesWhenADirectoryReplacesIt(t *testing.T) {
-	const third = "package third\n\nfunc N() int { return 1 }\n\nfunc Unused() int { return 1 }\n"
-	proxy := t.TempDir()
-	module(t, proxy, "v1.0.0", third)
-	module(t, proxy, "v1.1.0", third)
-	lister := strings.Replace(third, "package third\n", "package third\n\nimport \"unsafe\"\n\n//go:linkname typelinks reflect.typelinks\nfunc typelinks() ([]unsafe.Pointer, [][]int32)\n\nfunc count() int { s, _ := typelinks(); return len(s) }\n\nfunc Types() int { return count() }\n", 1)
-	module(t, proxy, "v1.2.0", lister)
-	module(t, proxy, "v1.4.0", third+"\ntype Broken struct{ F missing }\n")
-	module(t, proxy, "v1.3.0", lister+"\nvar types = Types()\n")
-	const gomod = "module example.com/fixture\n\ngo 1.27\n\nrequire example.com/third v1.0.0\n"
-	c := newCheckout(t, map[string]string{
-		"go.mod":           gomod,
-		"use/use_test.go":  "package use\n\nimport (\n\t\"testing\"\n\n\t\"example.com/third\"\n)\n\nfunc TestN(t *testing.T) { _ = third.N() }\n\nfunc TestNone(t *testing.T) {}\n",
-		"third/go.mod":     "module example.com/third\n\ngo 1.21\n",
-		"third/third.go":   third,
-		"third/loadlib.go": "package third\n",
-	})
+const third = "package third\n\nfunc N() int { return 1 }\n\nfunc Unused() int { return 1 }\n"
+
+const gomod = "module example.com/fixture\n\ngo 1.27\n\nrequire example.com/third v1.0.0\n"
+
+func newUser(t *testing.T, proxy string, files map[string]string) *checkout {
+	all := map[string]string{
+		"go.mod":          gomod,
+		"use/use.go":      "package use\n\nvar Hidden = 1\n",
+		"use/use_test.go": "package use\n\nimport (\n\t\"testing\"\n\n\t\"example.com/third\"\n)\n\nfunc TestN(t *testing.T) { _ = third.N() }\n\nfunc TestNone(t *testing.T) {}\n",
+	}
+	maps.Copy(all, files)
+	c := newCheckout(t, all)
 	c.pkg = "./use"
 	t.Setenv("GOPROXY", "file://"+filepath.ToSlash(proxy))
 	t.Setenv("GOSUMDB", "off")
 	t.Setenv("GOFLAGS", "-mod=mod -modcacherw")
+	return c
+}
+
+func TestAModuleIsKeyedByItsVersionAndChecksumOrByItsFilesWhenADirectoryReplacesIt(t *testing.T) {
+	proxy := t.TempDir()
+	module(t, proxy, "v1.0.0", map[string]string{"third.go": third})
+	module(t, proxy, "v1.1.0", map[string]string{"third.go": third})
+	module(t, proxy, "v1.4.0", map[string]string{"third.go": third + "\ntype Broken struct{ F missing }\n"})
+	const replaced = "\nreplace example.com/third => ./third\n"
+	c := newUser(t, proxy, map[string]string{
+		"third/go.mod":    "module example.com/third\n\ngo 1.21\n",
+		"third/third.go":  third,
+		"third2/go.mod":   "module example.com/third\n\ngo 1.21\n",
+		"third2/third.go": third,
+	})
 	all := []string{"TestN", "TestNone"}
 	c.steps(all, []step{
 		{"the version of a module", func() { c.edit("go.mod", "v1.0.0", "v1.1.0") }, all},
 		{"the checksum of that version", func() {
-			module(t, proxy, "v1.1.0", strings.Replace(third, "return 1", "return 2", 1))
+			module(t, proxy, "v1.1.0", map[string]string{"third.go": strings.Replace(third, "return 1", "return 2", 1)})
 			if err := os.Remove(filepath.Join(c.dir, "go.sum")); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("GOMODCACHE", t.TempDir())
 		}, all},
-		{"the directory that replaces it", func() { c.write("go.mod", gomod+"\nreplace example.com/third => ./third\n") }, all},
+		{"the directory that replaces it", func() { c.write("go.mod", gomod+replaced) }, all},
 		{"a function of that directory", func() { c.edit("third/third.go", "return 1", "return 3") }, []string{"TestN"}},
 		{"a function of it that no test reaches", func() { c.edit("third/third.go", "Unused() int { return 1", "Unused() int { return 3") }, nil},
 		{"the language version of its module", func() { c.edit("third/go.mod", "go 1.21", "go 1.22") }, []string{"TestN"}},
+		{"the required version of a replaced module, which the binary records", func() { c.edit("go.mod", "v1.0.0", "v1.1.0") }, all},
+		{"a directory of another name with the same files", func() {
+			c.write("third2/third.go", strings.NewReplacer("N() int { return 1", "N() int { return 3", "Unused() int { return 1", "Unused() int { return 3").Replace(third))
+			c.edit("third2/go.mod", "go 1.21", "go 1.22")
+			c.edit("go.mod", "=> ./third", "=> ./third2")
+		}, all},
 	})
-	for _, s := range []struct {
-		name  string
-		edit  func()
-		whole string
+	c.write("go.mod", strings.Replace(gomod, "v1.0.0", "v1.4.0", 1))
+	c.edit("use/use_test.go", "third.N()", "third.Broken{}.F.G")
+	c.noKey("TestN uses the name G, which the type checker did not resolve")
+}
+
+func TestAModuleDependencyThatCanReachCodeNothingMentionsLeavesNoKey(t *testing.T) {
+	const linking = "package third\n\nimport _ \"unsafe\"\n\n"
+	const plain = "package third\n\nfunc N() int { return 1 }\n"
+	lister := linking + "//go:linkname typelinks reflect.typelinks\nfunc typelinks()\n\nfunc New() any { return reader{} }\n\ntype reader struct{}\n\nfunc (reader) String() string { typelinks(); return \"\" }\n\nfunc N() int { return 1 }\n"
+	for name, c := range map[string]struct {
+		files  map[string]string
+		reason string
 	}{
-		{"a module that can list the binary's types, which nothing asks for", func() { c.write("go.mod", strings.Replace(gomod, "v1.0.0", "v1.2.0", 1)) }, ""},
-		{"a test that asks for them", func() { c.edit("use/use_test.go", "third.N()", "third.Types()") }, "example.com/fixture/use can list the binary's types through example.com/third"},
-		{"a module that lists them as it initializes", func() {
-			c.edit("use/use_test.go", "third.Types()", "third.N()")
-			c.edit("go.mod", "v1.2.0", "v1.3.0")
-		}, "example.com/third can list the binary's types through example.com/third"},
+		"it imports our package": {map[string]string{"third.go": "package third\n\nimport \"example.com/fixture/lib\"\n\nfunc N() int { return lib.Add(1, 0) }\n"},
+			"example.com/third imports example.com/fixture/lib"},
+		"its linkname names our variable": {map[string]string{"third.go": linking + "//go:linkname hidden example.com/fixture/use.Hidden\nvar hidden int\n\nfunc N() int { return hidden }\n"},
+			"example.com/third links to example.com/fixture/use.Hidden"},
+		"its assembly names our variable": {map[string]string{
+			"third.go": "package third\n\nfunc N() int64\n",
+			"third.s":  "#include \"textflag.h\"\n\nTEXT \u00b7N(SB),NOSPLIT,$0-8\n\tMOVQ example\u00b7com\u2215fixture\u2215use\u00b7Hidden(SB), AX\n\tMOVQ AX, ret+0(FP)\n\tRET\n",
+		}, "example.com/third links to example.com/fixture/use.Hidden"},
+		"a method that nothing names lists the binary's types": {map[string]string{"third.go": lister}, "example.com/third links to reflect.typelinks"},
+		"it reads the runtime's tables": {map[string]string{"third.go": linking + "//go:linkname findfunc runtime.findfunc\nfunc findfunc(uintptr)\n\nfunc N() int { return 1 }\n"},
+			"example.com/third links to runtime.findfunc"},
+		"it compiles an object file": {map[string]string{"third.go": plain, "lib_amd64.syso": "object"}, "example.com/third compiles lib_amd64.syso"},
+		"its cgo line, spelled with a tab, links a library": {map[string]string{
+			"third.go": "//go:build cgo\n\npackage third\n\n/*\n#cgo\tLDFLAGS: -lprebuilt\n*/\nimport \"C\"\n\nfunc N() int { return 1 }\n",
+			"pure.go":  "//go:build !cgo\n\npackage third\n\nfunc N() int { return 1 }\n",
+		}, "example.com/third builds its C code with -lprebuilt"},
+		"it only reads the clock": {map[string]string{"third.go": linking + "//go:linkname nanotime runtime.nanotime\nfunc nanotime() int64\n\nfunc N() int { return int(nanotime()) }\n"}, ""},
 	} {
-		s.edit()
-		for _, k := range c.run(engine()).Tests {
-			if k.Key == "" || k.Whole != s.whole {
-				t.Errorf("with %s, %s has the key %q of the whole binary because %q, want a key because %q", s.name, k.Name, k.Key, k.Whole, s.whole)
+		t.Run(name, func(t *testing.T) {
+			proxy := t.TempDir()
+			module(t, proxy, "v1.0.0", c.files)
+			checkout := newUser(t, proxy, nil)
+			t.Setenv("CGO_ENABLED", "1")
+			if c.reason != "" {
+				checkout.noKey(c.reason)
+				return
 			}
+			for name, key := range byName(checkout.run(engine())) {
+				if len(key) != 64 {
+					t.Errorf("%s has no key: %s", name, key)
+				}
+			}
+		})
+	}
+}
+
+func TestAnotherChoiceOfADependencysFilesIsReadAgain(t *testing.T) {
+	proxy := t.TempDir()
+	module(t, proxy, "v1.0.0", map[string]string{
+		"third.go":   "package third\n\nfunc N() int { return 1 }\n",
+		"linking.go": "//go:build linking\n\npackage third\n\nimport _ \"unsafe\"\n\n//go:linkname findfunc runtime.findfunc\nfunc findfunc(uintptr)\n",
+	})
+	c := newUser(t, proxy, nil)
+	e := engine()
+	for name, key := range byName(c.run(e)) {
+		if len(key) != 64 {
+			t.Fatalf("%s has no key: %s", name, key)
 		}
 	}
-	c.edit("use/use_test.go", "third.N()", "third.Broken{}.F.G")
-	c.edit("go.mod", "v1.3.0", "v1.4.0")
-	for name, key := range byName(c.run(engine())) {
-		if want := "TestN uses the name G, which the type checker did not resolve"; !strings.Contains(key, want) {
-			t.Errorf("%s has the key %q, want none because %s", name, key, want)
+	c.tags = []string{"linking"}
+	for name, key := range byName(c.run(e)) {
+		if !strings.Contains(key, "example.com/third links to runtime.findfunc") {
+			t.Errorf("with the tag that adds the linking file, %s has %q, want no key", name, key)
+		}
+	}
+}
+
+func TestTheAuditedTypeListerCountsOnlyWhereItsListingIsNamed(t *testing.T) {
+	const reason = "m/own can list the binary's types, and so reach code that nothing mentions"
+	for source, want := range map[string]string{"func f() { reflect2.TypeOf(1) }": "", `func f() { reflect2.TypeByName("x") }`: reason} {
+		r := &run{e: engine(), own: map[string]bool{"m/own": true}, states: []*pkgState{
+			{pkg: &golist.Package{Path: "github.com/modern-go/reflect2", Module: auditedTypeLister}},
+			{pkg: &golist.Package{Path: "m/own", Own: true}, files: []summary.File{{Name: "own.go", Src: []byte(source)}}},
+		}}
+		if got := r.dependencyReason(context.Background()); got != want {
+			t.Errorf("with %s the reason is %q, want %q", source, got, want)
 		}
 	}
 }
@@ -898,19 +969,64 @@ func TestPlain(t *testing.T) {
 `,
 }
 
-func TestACgoPackageTakesTheWholeBinaryAndNoKeyWhenItLinksAnOutsideLibrary(t *testing.T) {
+func TestOurOwnCgoLeavesNoKeyAndAPureBuildIsKeyedByItsPureFiles(t *testing.T) {
 	c := newCheckout(t, cgoFixture)
 	c.pkg = "./user"
 	all := []string{"TestPlain", "TestUses"}
-	c.steps(all, []step{
-		{"the C preamble of a cgo file", func() { c.edit("cg/cg.go", "return 3;", "return 4;") }, all},
-		{"a C file of the package", func() { c.write("cg/helper.c", "int helper(void) { return 2; }\n") }, all},
-		{"the file only a build without cgo compiles", func() { c.edit("cg/cg_pure.go", "return 3", "return 5") }, nil},
-	})
-	c.edit("cg/cg.go", "import \"C\"", "// #cgo LDFLAGS: -lprebuilt\nimport \"C\"")
-	for name, key := range byName(c.run(engine())) {
-		if !strings.Contains(key, "-lprebuilt, a library outside its files") {
-			t.Fatalf("%s has the key %q, though its binary links a prebuilt library the key cannot read", name, key)
-		}
+	t.Setenv("CGO_ENABLED", "1")
+	c.noKey("example.com/fixture/cg compiles cg.go, and testkeys follows Go code alone")
+	if err := os.Remove(filepath.Join(c.dir, "cg", "helper.c")); err != nil {
+		t.Fatal(err)
 	}
+	t.Setenv("CGO_ENABLED", "0")
+	c.steps(all, []step{
+		{"the file that a build without cgo compiles", func() { c.edit("cg/cg_pure.go", "return 3", "return 5") }, []string{"TestUses"}},
+		{"the file that only a build with cgo compiles", func() { c.edit("cg/cg.go", "return 3;", "return 4;") }, nil},
+	})
+}
+
+func TestAGoFlagThatTheAnalysisDoesNotKnowLeavesNoKey(t *testing.T) {
+	c := newCheckout(t)
+	t.Setenv("GOFLAGS", "-gcflags=all=-N")
+	c.noKey("GOFLAGS holds -gcflags=all=-N")
+}
+
+var runFixture = map[string]string{
+	"run/run.go": "package run\n\nfunc One() string { return \"one\" }\n\nfunc Two() int { return 2 }\n",
+	"run/run_test.go": `package run
+
+import (
+	"fmt"
+	"testing"
+)
+
+func TestTwo(t *testing.T) { _ = Two() }
+
+func FuzzValue(f *testing.F) {
+	f.Add(1)
+	f.Fuzz(func(t *testing.T, n int) {
+		if n != 1 {
+			t.Fatal(n)
+		}
+	})
+}
+
+func ExampleOne() {
+	fmt.Println(One())
+	// Output: one
+}
+
+func Example_unchecked() { fmt.Println(One()) }
+`,
+}
+
+func TestAFuzzTargetAndAnExampleHaveKeys(t *testing.T) {
+	c := newCheckout(t, runFixture)
+	c.pkg = "./run"
+	c.steps([]string{"ExampleOne", "FuzzValue", "TestTwo"}, []step{
+		{"a fuzz target's seed", func() { c.edit("run/run_test.go", "f.Add(1)", "f.Add(2)") }, []string{"FuzzValue"}},
+		{"the output an example states", func() { c.edit("run/run_test.go", "// Output: one", "// Output: two") }, []string{"ExampleOne"}},
+		{"the order of an example's output", func() { c.edit("run/run_test.go", "// Output: two", "// Unordered output: two") }, []string{"ExampleOne"}},
+		{"what the example prints", func() { c.edit("run/run.go", `return "one"`, `return "uno"`) }, []string{"ExampleOne"}},
+	})
 }

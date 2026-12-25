@@ -17,11 +17,11 @@ import (
 )
 
 // KeyFormat names how a test key is made. A change to the walk or to the parts of a key bumps it.
-const KeyFormat = "testkeys/test-key/v2"
+const KeyFormat = "testkeys/test-key/v3"
 
 type testNode struct {
-	name string
-	root int32
+	name  string
+	roots []int32
 }
 
 // Graph is the declarations of the repository's own packages in one test binary, resolved for
@@ -36,27 +36,19 @@ type Graph struct {
 	settings []string
 	order    []string
 	base     bitset
-	whole    string
 	unknown  string
 }
 
 // NewGraph resolves the summaries of a binary's own packages. order is the order in which all its
-// packages initialize, and tests are the paths of the packages that hold its tests. whole and
-// unknown, when set, say why every key takes the whole binary and why no test has a key, for a
-// reason that no summary gives.
-func NewGraph(sums []*summary.Summary, settings, order, tests []string, whole, unknown string) (*Graph, error) {
-	g := &Graph{byID: map[string]int32{}, settings: slices.Clone(settings), whole: whole, unknown: unknown}
+// packages initialize, and tests are the paths of the packages that hold its tests. unknown, when
+// set, says why no test has a key, for a reason that no summary gives.
+func NewGraph(sums []*summary.Summary, settings, order, tests []string, unknown string) (*Graph, error) {
+	g := &Graph{byID: map[string]int32{}, settings: settings, unknown: unknown}
 	byPath := map[string]*summary.Summary{}
 	for _, s := range sums {
 		byPath[s.Path] = s
 		if s.Unknown != "" && g.unknown == "" {
 			g.unknown = s.Unknown
-		}
-		if s.Whole != "" && g.whole == "" {
-			g.whole = s.Whole
-		}
-		for _, f := range s.Others {
-			g.settings = append(g.settings, "file "+s.Path+" "+f)
 		}
 		for i := range s.Decls {
 			g.decls = append(g.decls, &s.Decls[i])
@@ -88,7 +80,7 @@ func NewGraph(sums []*summary.Summary, settings, order, tests []string, whole, u
 	g.base = g.newSet()
 	for i, d := range g.decls {
 		if d.Runs {
-			g.walk(g.base, int32(i), g.refs)
+			g.walk(g.base, g.refs, int32(i))
 		}
 	}
 	for _, path := range tests {
@@ -97,14 +89,18 @@ func NewGraph(sums []*summary.Summary, settings, order, tests []string, whole, u
 			return nil, fmt.Errorf("the binary has no summary of its test package %s", path)
 		}
 		if main, ok := g.byID[s.TestMain]; ok {
-			g.walk(g.base, main, g.refs)
+			g.walk(g.base, g.refs, main)
 		}
 		for _, name := range s.Tests {
 			root, ok := g.byID[path+"."+name]
 			if !ok {
 				return nil, fmt.Errorf("no declaration holds the test %s of %s", name, path)
 			}
-			g.tests = append(g.tests, testNode{name: name, root: root})
+			if i := slices.IndexFunc(g.tests, func(t testNode) bool { return t.name == name }); i >= 0 {
+				g.tests[i].roots = append(g.tests[i].roots, root)
+			} else {
+				g.tests = append(g.tests, testNode{name: name, roots: []int32{root}})
+			}
 		}
 	}
 	sort.Slice(g.tests, func(i, j int) bool { return g.tests[i].name < g.tests[j].name })
@@ -173,7 +169,9 @@ func (h *symbolHeap) Pop() any {
 	return st
 }
 
-func initSymbol(path string) string {
+func initSymbol(path string) string { return linkPrefix(path) + "..inittask" }
+
+func linkPrefix(path string) string {
 	slash := strings.LastIndex(path, "/")
 	var b strings.Builder
 	for i := range len(path) {
@@ -183,7 +181,7 @@ func initSymbol(path string) string {
 			b.WriteByte(c)
 		}
 	}
-	return b.String() + "..inittask"
+	return b.String()
 }
 
 type bitset []uint64
@@ -209,11 +207,8 @@ func (b bitset) each(f func(int32)) {
 	}
 }
 
-func (g *Graph) walk(reached bitset, from int32, edges [][]int32) {
-	if !reached.add(from) {
-		return
-	}
-	queue := []int32{from}
+func (g *Graph) walk(reached bitset, edges [][]int32, from ...int32) {
+	queue := slices.DeleteFunc(slices.Clone(from), func(d int32) bool { return !reached.add(d) })
 	for len(queue) > 0 {
 		d := queue[len(queue)-1]
 		queue = queue[:len(queue)-1]
@@ -227,23 +222,17 @@ func (g *Graph) walk(reached bitset, from int32, edges [][]int32) {
 
 func (g *Graph) reach(t testNode) bitset {
 	reached := slices.Clone(g.base)
-	if g.whole != "" {
-		for i := range g.decls {
-			reached.add(int32(i))
-		}
-		return reached
-	}
-	g.walk(reached, t.root, g.refs)
+	g.walk(reached, g.refs, t.roots...)
 	return reached
 }
 
-// Keys returns the key of every top-level test of the binary.
+// Keys returns the key of every test of the binary.
 func (g *Graph) Keys() []TestKey {
 	digests := make([][sha256.Size]byte, len(g.decls))
 	for i, d := range g.decls {
 		digests[i] = sha256.Sum256([]byte(store.Key(d.ID, d.Local)))
 	}
-	header := append([]string{KeyFormat, g.whole, "settings"}, g.settings...)
+	header := append([]string{KeyFormat, "settings"}, g.settings...)
 	header = append(append(header, "init"), g.order...)
 	h := sha256.New()
 	h.Write([]byte(store.Key(header...)))
@@ -262,7 +251,7 @@ func (g *Graph) Keys() []TestKey {
 				h.Write(digests[d][:])
 			}
 		})
-		out[i].Key, out[i].Whole = hex.EncodeToString(h.Sum(nil)), g.whole
+		out[i].Key = hex.EncodeToString(h.Sum(nil))
 	})
 	return out
 }
@@ -286,13 +275,11 @@ func (g *Graph) forTests(f func(i int)) {
 
 // Parts is what a test's key is made of: the build settings and module versions of the binary, the
 // order in which its packages initialize, and each declaration the test reaches with the hash of
-// its source. Whole says why the test takes every declaration of the binary, and Unknown why it has
-// no key.
+// its source. Unknown says why it has no key.
 type Parts struct {
 	Settings []string
 	Init     []string
 	Decls    map[string]string
-	Whole    string
 	Unknown  string
 }
 
@@ -302,7 +289,7 @@ func (g *Graph) Parts(name string) *Parts {
 	if i < 0 {
 		return nil
 	}
-	p := &Parts{Settings: g.settings, Init: g.order, Decls: map[string]string{}, Whole: g.whole, Unknown: g.unknown}
+	p := &Parts{Settings: g.settings, Init: g.order, Decls: map[string]string{}, Unknown: g.unknown}
 	g.reach(g.tests[i]).each(func(d int32) { p.Decls[g.decls[d].ID] = g.decls[d].Local })
 	return p
 }

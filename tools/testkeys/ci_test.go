@@ -83,6 +83,7 @@ func writeRun(t *testing.T, shards ...shard) (string, string) {
 	}
 	other, _ := json.Marshal(map[string]any{"id": map[string]any{"testResult": map[string]any{"label": "//other:other_test", "shard": 1}}, "testResult": map[string]any{"status": "PASSED"}})
 	events = append(events, string(other))
+	events = append(events, commandEvents(nil, nil)...)
 	bep := filepath.Join(dir, "bep.json")
 	if err := os.WriteFile(bep, []byte(strings.Join(events, "\n")+"\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -90,13 +91,24 @@ func writeRun(t *testing.T, shards ...shard) (string, string) {
 	return bep, dir
 }
 
+func commandEvents(options, flags []string) []string {
+	parsed, _ := json.Marshal(map[string]any{"id": map[string]any{"optionsParsed": map[string]any{}}, "optionsParsed": map[string]any{"cmdLine": options}})
+	var list []map[string]string
+	for _, f := range flags {
+		list = append(list, map[string]string{"combinedForm": f})
+	}
+	line, _ := json.Marshal(map[string]any{"structuredCommandLine": map[string]any{"commandLineLabel": "canonical",
+		"sections": []map[string]any{{"sectionLabel": "command options", "optionList": map[string]any{"option": list}}}}})
+	return []string{string(parsed), string(line)}
+}
+
 func readRun(t *testing.T, r *report, bep, dir string) {
 	t.Helper()
-	attempts, _, err := readBEP(bep, target)
+	run, err := readBEP(bep, target)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.outcomes(attempts, dir, target); err != nil {
+	if err := r.outcomes(run.attempts, dir, target); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -264,6 +276,8 @@ func TestAPackageThatBazelBuildsInAWayTheKeysDoNotShowIsNotReusable(t *testing.T
 	}{
 		{"as the go command lists it", nil, "", nil, "", ""},
 		{"a compiler option of a dependency", depends, "gc_goopts", []string{"-N", "-l"}, dep, `//dep:dep with gc_goopts = "-N -l"`},
+		{"build tags of a dependency's own", depends, "gotags", []string{"special"}, dep, `//dep:dep with gotags = "special"`},
+		{"an embedded file that a rule generates", library, "embedsrcs", []string{"//pkg/sub:assets/gen.js"}, sub, "Bazel embeds pkg/sub/assets/gen.js"},
 		{"a compiler option of the library the test embeds", library, "gc_goopts", []string{"-N"}, sub, `//pkg/sub:sub with gc_goopts = "-N"`},
 		{"the race detector", test, "race", "on", sub, `//pkg/sub:sub_test_inner with race = "on"`},
 		{"another architecture", test, "goarch", "arm64", sub, `with goarch = "arm64"`},
@@ -307,33 +321,50 @@ func TestWhatBazelSetsForTheTestAndTheOptionsOfTheCommandJoinTheSettings(t *test
 	if want := []string{"argument 0 -test.v", "argument 1 -test.short", "test env MODE=ci", "x_def example.com/dep.V=2", "x_def example.com/sub.V=1"}; !slices.Equal(view.settings, want) {
 		t.Errorf("the settings from the rules are %v, want %v", view.settings, want)
 	}
-	options := func(extra ...string) []string {
-		line, _ := json.Marshal(map[string]any{"id": map[string]any{"optionsParsed": map[string]any{}}, "optionsParsed": map[string]any{"cmdLine": append([]string{
-			"--repo_env=LEGION_BASE_SHA=abc", "--symlink_prefix=/", "--nosandbox_default_allow_network", "--run_under=//bazel/sh:test_path_ci", "--config=ci", "--jobs=64",
-			"--build_metadata=COMMIT_SHA=abc", "--build_event_json_file=/tmp/bep.json", "--remote_download_minimal", "--test_timeout=60,300,900,4200"}, extra...)}})
+	command := func(options, flags []string) *bazelRun {
+		t.Helper()
 		bep := filepath.Join(t.TempDir(), "bep.json")
-		if err := os.WriteFile(bep, append(line, '\n'), 0o644); err != nil {
+		if err := os.WriteFile(bep, []byte(strings.Join(commandEvents(options, flags), "\n")+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		_, got, err := readBEP(bep, target)
+		run, err := readBEP(bep, target)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return got
+		return run
 	}
+	harmless := []string{"--repo_env=LEGION_BASE_SHA=abc", "--symlink_prefix=/", "--nosandbox_default_allow_network", "--run_under=//bazel/sh:test_path_ci",
+		"--config=ci", "--jobs=64", "--build_metadata=COMMIT_SHA=abc", "--build_event_json_file=/tmp/bep.json", "--remote_download_minimal",
+		"--test_timeout=60,300,900,4200"}
 	want := []string{"bazel option 0 --nosandbox_default_allow_network", "bazel option 1 --run_under=//bazel/sh:test_path_ci", "bazel option 2 --test_timeout=60,300,900,4200"}
-	if got := options(); !slices.Equal(got, want) {
-		t.Errorf("the command's options are %v, want %v", got, want)
+	itest := []string{"--@@rules_itest+//:allow_configuring_tmpdir=True"}
+	if got := command(harmless, itest); !slices.Equal(got.options, want) || got.unknown != "" {
+		t.Errorf("the command's options are %v, refused because %q, want %v and no refusal", got.options, got.unknown, want)
 	}
 	for _, o := range []string{"--config=race", "--jobs=1", "--build_event_publish_all_actions", "--noremote_upload_local_results"} {
-		if got := options(o); !slices.Equal(got, want) {
-			t.Errorf("%s changed the settings to %v: Bazel lists what a configuration expands to", o, got)
+		if got := command(append(slices.Clone(harmless), o), itest); !slices.Equal(got.options, want) || got.unknown != "" {
+			t.Errorf("%s changed the settings to %v, refused because %q: Bazel lists what a configuration expands to", o, got.options, got.unknown)
 		}
 	}
-	for _, o := range []string{"--@rules_go//go/config:race", "--@rules_go//go/config:tags=e2e", "--compilation_mode=dbg", "--test_env=MODE=x", "--an_option_of_a_later_bazel"} {
-		if got := options(o); len(got) != len(want)+1 {
-			t.Errorf("%s left the settings as they were", o)
+	if got := command(append(slices.Clone(harmless), "--test_env=MODE=x"), itest); len(got.options) != len(want)+1 || got.unknown != "" {
+		t.Errorf("another test environment gave the options %v, refused because %q, want it in the settings", got.options, got.unknown)
+	}
+	for _, o := range []string{"--platforms=@rules_go//go/toolchain:linux_arm64", "--compilation_mode=dbg", "--define=x=y", "--features=race", "--an_option_of_a_later_bazel"} {
+		if got := command(append(slices.Clone(harmless), o), itest); !strings.Contains(got.unknown, o) {
+			t.Errorf("%s is refused because %q, want it refused", o, got.unknown)
 		}
+	}
+	for _, flag := range []string{"--@@rules_go+//go/config:tags=[memory]", "--@@rules_go+//go/config:race=true", "--//bazel:flag=1"} {
+		if got := command(append(slices.Clone(harmless), "--config=memory"), append(slices.Clone(itest), flag)); !strings.Contains(got.unknown, flag) {
+			t.Errorf("%s is refused because %q, want it refused", flag, got.unknown)
+		}
+	}
+	cut := filepath.Join(t.TempDir(), "bep.json")
+	if err := os.WriteFile(cut, []byte(commandEvents(harmless, itest)[0]+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if run, err := readBEP(cut, target); err != nil || run.unknown == "" {
+		t.Errorf("a build event file without the canonical command line is not refused (%v)", err)
 	}
 }
 
@@ -419,14 +450,14 @@ func TestOnlyACutLastLineOfTheBuildEventFileIsSkipped(t *testing.T) {
 	if err := os.WriteFile(cut, append(raw, []byte(`{"id":{"testRes`)...), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if attempts, _, err := readBEP(cut, target); err != nil || len(attempts) != 1 {
-		t.Fatalf("a cut last line gave %d attempts and %v, want the one attempt before it", len(attempts), err)
+	if run, err := readBEP(cut, target); err != nil || len(run.attempts) != 1 {
+		t.Fatalf("a cut last line gave %v, want the one attempt before it", err)
 	}
 	broken := filepath.Join(t.TempDir(), "broken.json")
 	if err := os.WriteFile(broken, append([]byte("not json\n"), raw...), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := readBEP(broken, target); err == nil {
+	if _, err := readBEP(broken, target); err == nil {
 		t.Fatal("a line that is not JSON before the last was read without an error")
 	}
 }
@@ -452,4 +483,70 @@ func TestKeysWithoutThePlatformAreLocalAndNeverCompared(t *testing.T) {
 	if platform() != "digest" {
 		t.Fatalf("the platform is %q, want the LEGION_PLATFORM digest", platform())
 	}
+}
+
+// TestCiKeysAsBazelBuildsAndRefusesAFlagItDoesNotKnow runs the command: its go list builds with
+// cgo as rules_go does, whatever CGO_ENABLED the job has, and a Starlark flag leaves no key.
+func TestCiKeysAsBazelBuildsAndRefusesAFlagItDoesNotKnow(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("go.mod", "module example.com/ci\n\ngo 1.27\n")
+	write("pkg/sub/cgo.go", "//go:build cgo\n\npackage sub\n\nfunc Read() int { return 1 }\n")
+	write("pkg/sub/embed.go", "package sub\n\nimport _ \"embed\"\n\n//go:embed data.txt\nvar data string\n")
+	write("pkg/sub/data.txt", "one\n")
+	write("pkg/sub/pure.go", "//go:build !cgo\n\npackage sub\n\nfunc Read() int { return 1 }\n")
+	write("pkg/sub/sub_test.go", "package sub\n\nimport \"testing\"\n\nfunc TestRead(t *testing.T) { _ = Read() }\n")
+	cache := t.TempDir()
+	for name, value := range map[string]string{
+		"CGO_ENABLED": "0", "GOWORK": "off", "GOFLAGS": "", "GOPROXY": "off", "GOTOOLCHAIN": "local", "GOENV": "off",
+		"GOCACHE": filepath.Join(cache, "build"), "GOPATH": filepath.Join(cache, "path"), "GOMODCACHE": filepath.Join(cache, "mod"),
+		"LEGION_PLATFORM": "test", "BUILD_WORKSPACE_DIRECTORY": dir,
+	} {
+		t.Setenv(name, value)
+	}
+	write("query.json", strings.Join([]string{
+		queryLine("//pkg/sub:sub", "go_library", attrs{"srcs": []string{"//pkg/sub:cgo.go", "//pkg/sub:embed.go", "//pkg/sub:pure.go"}, "embedsrcs": []string{"//pkg/sub:data.txt"}, "importpath": "example.com/ci/pkg/sub"}),
+		queryLine("//pkg/sub:sub_test_inner", "go_test_binary", attrs{"srcs": []string{"//pkg/sub:sub_test.go"}, "embed": []string{"//pkg/sub:sub"}}),
+	}, "\n")+"\n")
+	bep, reports := writeRun(t, shard{number: 1, cases: map[string]string{"TestRead": "passed"}})
+	store := t.TempDir()
+	ci := func() string {
+		t.Helper()
+		var out, errs strings.Builder
+		if err := run(context.Background(), []string{"ci", "-target", target, "-bep", bep, "-reports", reports, "-bazel-query",
+			filepath.Join(dir, "query.json"), "-store", store, "-commit", "abc", "-summary", ""}, &out, &errs); err != nil {
+			t.Fatalf("%v\n%s", err, out.String())
+		}
+		return out.String()
+	}
+	expect := func(when, report string, rows ...string) {
+		t.Helper()
+		for _, row := range rows {
+			if !strings.Contains(report, row) {
+				t.Fatalf("%s, the report lacks %q:\n%s", when, row, report)
+			}
+		}
+	}
+	expect("on a first run", ci(), "| Tests with no key (not reusable) | 0 |", "| Candidate passes written | 1 |")
+	write("pkg/sub/pure.go", "//go:build !cgo\n\npackage sub\n\nfunc Read() int { return 2 }\n")
+	expect("after an edit to the file Bazel leaves out", ci(), "| An unchanged key would have covered | 1 |")
+	write("pkg/sub/cgo.go", "//go:build cgo\n\npackage sub\n\nfunc Read() int { return 2 }\n")
+	expect("after an edit to the file Bazel compiles", ci(), "| An unchanged key would have covered | 0 |")
+	raw, err := os.ReadFile(bep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flagged := commandEvents([]string{"--config=memory"}, []string{"--@@rules_go+//go/config:tags=[memory]"})[1]
+	if err := os.WriteFile(bep, append(raw, flagged+"\n"...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	expect("with a Starlark flag", ci(), "| Tests with no key (not reusable) | 1 |", "--@@rules_go+//go/config:tags=[memory]")
 }

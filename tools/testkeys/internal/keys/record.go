@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/legion/tools/testkeys/internal/summary"
 )
 
-const recordFormat = 2
+const recordFormat = 3
 
 type record struct {
 	Format  int              `json:"format"`

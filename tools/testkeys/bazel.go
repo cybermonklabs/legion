@@ -95,6 +95,7 @@ var modelledAttrs = map[string]bool{
 
 type bazelView struct {
 	files    map[string]map[string]bool
+	embeds   map[string][]string
 	builds   map[string]string
 	testPath string
 	tags     []string
@@ -169,7 +170,8 @@ func (r *queryRule) unmodelled() string {
 		return ""
 	}
 	for _, a := range r.Attribute {
-		if a.ExplicitlySpecified && !modelledAttrs[a.Name] && !a.empty {
+		modelled := modelledAttrs[a.Name] && (a.Name != "gotags" || r.RuleClass != "go_library")
+		if a.ExplicitlySpecified && !modelled && !a.empty {
 			return fmt.Sprintf("Bazel builds %s with %s = %q, which testkeys does not model", r.label(), a.Name, a.StringValue+strings.Join(a.StringListValue, " "))
 		}
 	}
@@ -219,13 +221,18 @@ func readBazelQuery(file, label string) (*bazelView, error) {
 	if err := sc.Err(); err != nil {
 		return nil, err
 	}
-	v := &bazelView{files: map[string]map[string]bool{}, builds: map[string]string{}}
+	v := &bazelView{files: map[string]map[string]bool{}, embeds: map[string][]string{}, builds: map[string]string{}}
 	add := func(key string, r *queryRule, files []string) {
 		if v.files[key] == nil {
 			v.files[key] = map[string]bool{}
 		}
 		for _, f := range files {
 			v.files[key][f] = true
+		}
+		for _, label := range r.attr("embedsrcs").StringListValue {
+			if pkg, name, _ := strings.Cut(strings.TrimPrefix(label, "@@"), ":"); strings.HasPrefix(pkg, "//") {
+				v.embeds[key] = append(v.embeds[key], path.Join(pkg[2:], name))
+			}
 		}
 		if reason := r.unmodelled(); reason != "" && v.builds[key] == "" {
 			v.builds[key] = reason
@@ -326,11 +333,17 @@ func (v *bazelView) mismatches(root string, bin *golist.Binary) map[string]strin
 		}
 		sort.Strings(missing)
 		sort.Strings(extra)
+		generated := slices.IndexFunc(v.embeds[key], func(f string) bool {
+			info, err := os.Stat(filepath.Join(root, filepath.FromSlash(f)))
+			return err != nil || !info.Mode().IsRegular()
+		})
 		switch {
 		case len(missing) > 0:
 			out[key] = fmt.Sprintf("Bazel does not compile %s of %s", strings.Join(missing, ", "), key)
 		case len(extra) > 0:
 			out[key] = fmt.Sprintf("Bazel compiles %s into %s, which the go command does not list", strings.Join(extra, ", "), key)
+		case generated >= 0:
+			out[key] = fmt.Sprintf("Bazel embeds %s into %s, which is no file of the checkout", v.embeds[key][generated], key)
 		case v.builds[key] != "":
 			out[key] = v.builds[key]
 		}

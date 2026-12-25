@@ -27,6 +27,7 @@ go_test(
     size = "small",  # keep
     srcs = ["ci_test.go"],
     embed = [":testkeys_lib"],
+    tools = ["go_sdk"],  # keep
     deps = [
         "//tools/testkeys/internal/golist",
         "//tools/testkeys/internal/keys",

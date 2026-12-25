@@ -20,9 +20,6 @@ func (a *analysis) newMentions() *mentions {
 func (a *analysis) mentions(root ast.Node) *mentions {
 	m := a.newMentions()
 	ast.Inspect(root, func(n ast.Node) bool {
-		if sel, ok := n.(*ast.SelectorExpr); ok && a.isC(sel.X) {
-			return false
-		}
 		id, ok := n.(*ast.Ident)
 		if !ok {
 			return true
@@ -39,15 +36,6 @@ func (a *analysis) mentions(root ast.Node) *mentions {
 		return true
 	})
 	return m
-}
-
-func (a *analysis) isC(x ast.Expr) bool {
-	id, ok := x.(*ast.Ident)
-	if !ok {
-		return false
-	}
-	p, ok := a.p.Info.Uses[id].(*types.PkgName)
-	return ok && p.Imported().Path() == "C"
 }
 
 func (m *mentions) object(obj types.Object) {

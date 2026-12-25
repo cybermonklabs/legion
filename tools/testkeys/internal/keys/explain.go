@@ -6,8 +6,8 @@ import (
 )
 
 // Change is one difference between the parts of two keys of a test. Kind is "setting", "init",
-// "added", "removed" or "changed" (a declaration's source), "whole" or "unknown"; What names the
-// setting, line or declaration, or gives the reason.
+// "added", "removed" or "changed" (a declaration's source), or "unknown"; What names the setting,
+// line or declaration, or gives the reason.
 type Change struct {
 	Kind string
 	What string
@@ -16,11 +16,9 @@ type Change struct {
 // Diff lists what differs from before to after.
 func Diff(before, after *Parts) []Change {
 	var out []Change
-	for _, reasons := range [][3]string{{"unknown", before.Unknown, after.Unknown}, {"whole", before.Whole, after.Whole}} {
-		for _, reason := range reasons[1:] {
-			if reasons[1] != reasons[2] && reason != "" {
-				out = append(out, Change{reasons[0], reason})
-			}
+	for _, reason := range []string{before.Unknown, after.Unknown} {
+		if before.Unknown != after.Unknown && reason != "" {
+			out = append(out, Change{"unknown", reason})
 		}
 	}
 	out = append(out, lineChanges("setting", before.Settings, after.Settings)...)

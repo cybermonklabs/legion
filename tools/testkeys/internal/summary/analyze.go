@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"go/ast"
+	"go/doc"
 	"go/token"
 	"go/types"
 	"hash"
@@ -19,9 +20,8 @@ import (
 
 // Package is one package as a test binary compiles it, parsed with comments and type-checked with
 // the bodies of its functions. Language is its Go language version. Embeds maps each file it
-// embeds to the hash of its bytes, and Others each source file that is not Go. Own reports whether
-// the package of a path is one of the repository's own modules. Unknown, when set, says why the
-// analysis cannot be trusted.
+// embeds to the hash of its bytes. Own reports whether the package of a path is one of the
+// repository's own modules. Unknown, when set, says why the analysis cannot be trusted.
 type Package struct {
 	Path     string
 	Name     string
@@ -30,7 +30,6 @@ type Package struct {
 	Files    []File
 	Info     *types.Info
 	Embeds   map[string]string
-	Others   map[string]string
 	Own      func(path string) bool
 	Unknown  string
 }
@@ -38,10 +37,6 @@ type Package struct {
 // Analyze summarizes p.
 func Analyze(p *Package) *Summary {
 	a := &analysis{p: p, s: &Summary{Format: Format, Path: p.Path, Unknown: p.Unknown}, vars: map[types.Object]string{}}
-	for _, name := range slices.Sorted(maps.Keys(p.Others)) {
-		a.s.Others = append(a.s.Others, name+" "+p.Others[name])
-		a.s.Whole = p.Path + " compiles " + name + ", and testkeys does not follow what code that is not Go refers to"
-	}
 	var inits []string
 	for _, f := range p.Files {
 		inits = append(inits, a.file(f)...)
@@ -66,20 +61,28 @@ type analysis struct {
 
 type fileScan struct {
 	File
-	tf      *token.File
-	outside []string
-	comment []*ast.Comment
+	tf       *token.File
+	outside  []string
+	comment  []*ast.Comment
+	examples map[string]*doc.Example
 }
 
 func (a *analysis) file(f File) (inits []string) {
-	fs := &fileScan{File: f, tf: a.p.Fset.File(f.AST.FileStart)}
+	fs := &fileScan{File: f, tf: a.p.Fset.File(f.AST.FileStart), examples: map[string]*doc.Example{}}
+	if strings.HasSuffix(f.Name, "_test.go") {
+		for _, e := range doc.Examples(f.AST) {
+			if e.Output != "" || e.EmptyOutput {
+				fs.examples["Example"+e.Name] = e
+			}
+		}
+	}
 	for _, group := range f.AST.Comments {
 		for _, c := range group.List {
 			if isDirective(c.Text) {
 				fs.comment = append(fs.comment, c)
 			}
-			if strings.HasPrefix(c.Text, "//go:linkname") {
-				a.s.Whole = a.p.Path + " joins declarations by //go:linkname in " + f.Name
+			if strings.HasPrefix(c.Text, "//go:linkname") && a.s.Unknown == "" {
+				a.s.Unknown = a.p.Path + " joins declarations by //go:linkname in " + f.Name + ", which testkeys does not follow"
 			}
 		}
 	}
@@ -166,6 +169,8 @@ func (a *analysis) funcDecl(fs *fileScan, from token.Pos, d *ast.FuncDecl, nInit
 		return ""
 	}
 	decl := Decl{ID: declID(fn), Kind: "func", File: fs.Name}
+	inTest := strings.HasSuffix(fs.Name, "_test.go")
+	var example *doc.Example
 	switch name := d.Name.Name; {
 	case d.Recv != nil:
 		decl.Kind = "method"
@@ -174,21 +179,27 @@ func (a *analysis) funcDecl(fs *fileScan, from token.Pos, d *ast.FuncDecl, nInit
 		decl.ID = a.p.Path + ".init#" + fs.Name + "#" + strconv.Itoa(*nInit)
 		initID = decl.ID
 		*nInit++
-	case strings.HasSuffix(fs.Name, "_test.go") && isTest(name) && hasOnlyParam(fn, "T"):
+	case inTest && (isTest(name, "Test") && hasOnlyParam(fn, "T") || isTest(name, "Fuzz") && hasOnlyParam(fn, "F")):
 		a.s.Tests = append(a.s.Tests, name)
-	case strings.HasSuffix(fs.Name, "_test.go") && name == "TestMain" && hasOnlyParam(fn, "M"):
+	case fs.examples[name] != nil:
+		a.s.Tests = append(a.s.Tests, name)
+		example = fs.examples[name]
+	case inTest && name == "TestMain" && hasOnlyParam(fn, "M"):
 		a.s.TestMain = decl.ID
 	}
 	m := a.mentions(d)
 	h := a.start(fs, decl.Kind, from, d)
 	a.source(fs, h, d, m)
+	if example != nil {
+		store.WriteParts(h, "output", example.Output, strconv.FormatBool(example.Unordered))
+	}
 	decl.Writes = sorted(writtenVars(a.p.Info, d, false))
 	a.add(decl, h, m)
 	return initID
 }
 
-func isTest(name string) bool {
-	rest, ok := strings.CutPrefix(name, "Test")
+func isTest(name, kind string) bool {
+	rest, ok := strings.CutPrefix(name, kind)
 	r, _ := utf8.DecodeRuneInString(rest)
 	return ok && (rest == "" || !unicode.IsLower(r))
 }

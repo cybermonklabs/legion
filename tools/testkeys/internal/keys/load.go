@@ -33,7 +33,6 @@ type pkgState struct {
 	inputs string
 	files  []summary.File
 	embeds map[string]string
-	others map[string]string
 	err    error
 	shape  string
 	key    string
@@ -45,7 +44,7 @@ type pkgState struct {
 func (r *run) read() error {
 	byID := map[string]*pkgState{}
 	for _, p := range r.bin.Packages {
-		st := &pkgState{pkg: p, embeds: map[string]string{}, others: map[string]string{}}
+		st := &pkgState{pkg: p, embeds: map[string]string{}}
 		for _, path := range slices.Sorted(maps.Keys(p.Imports)) {
 			dep := byID[p.Imports[path]]
 			if dep == nil {
@@ -73,14 +72,6 @@ func (r *run) read() error {
 				}
 				st.embeds[f] = hashBytes(b)
 				parts = append(parts, "embed", f, st.embeds[f])
-			}
-			for _, f := range p.Others {
-				b, err := os.ReadFile(f)
-				if err != nil {
-					return err
-				}
-				st.others[filepath.Base(f)] = hashBytes(b)
-				parts = append(parts, "other", filepath.Base(f), hashBytes(b))
 			}
 		}
 		st.inputs = store.Key(parts...)
@@ -223,7 +214,7 @@ func (r *run) typeCheck(ctx context.Context, fset *token.FileSet, st *pkgState) 
 		}),
 		Sizes:            types.SizesFor("gc", r.bin.Env["GOARCH"]),
 		IgnoreFuncBodies: st.check == checkDecls,
-		FakeImportC:      p.Cgo,
+		FakeImportC:      true,
 		Error: func(err error) {
 			if broken == nil {
 				broken = err
@@ -249,7 +240,7 @@ func (r *run) typeCheck(ctx context.Context, fset *token.FileSet, st *pkgState) 
 		unknown = fmt.Sprintf("%s does not type-check: %v", p.Path, broken)
 	}
 	st.sum = summary.Analyze(&summary.Package{Path: p.Path, Name: p.Name, Language: p.GoVersion, Fset: fset, Files: files, Info: info,
-		Embeds: st.embeds, Others: st.others, Own: func(path string) bool { return r.own[path] }, Unknown: unknown})
+		Embeds: st.embeds, Own: func(path string) bool { return r.own[path] }, Unknown: unknown})
 	if b, err := encode(&record{Format: recordFormat, Summary: st.sum}); err == nil {
 		r.put(ctx, st.key, b)
 	}

@@ -1,4 +1,4 @@
-// Package keys computes the key of each top-level test function of a Go test binary from the
+// Package keys computes the key of each test, fuzz target and example of a Go test binary from the
 // summaries of the repository's own packages it links, keeping each layer in a store: the summary
 // of each package under the hash of its files and of the shapes of what it imports, and the keys of
 // a binary under the hashes of all its packages.
@@ -11,11 +11,14 @@
 // through a function or a value that the repository's code hands it, so a walk over the
 // repository's declarations is enough.
 //
-// Two things join a declaration to a test in ways no walk shows, and then every key of the binary
-// holds every declaration: a package whose summary has a Whole reason, and code that can list the
-// binary's types, and so find one that nothing mentions. Only a module dependency that links to
-// the runtime's own list can do that. It counts when a function that leads there, by the names in
-// its package, runs as the package initializes or has its name in the source of another package.
+// Where that does not hold, no test of the binary has a key. A module dependency breaks it when it
+// imports a package of the repository, names one of its symbols in a //go:linkname or in assembly,
+// compiles an object file (.syso), whose symbols nothing here reads, or links into the runtime
+// other than to the functions harmlessLinks holds, through which it could find a type that nothing
+// mentions. One version of one module is excepted from the last: its code was read, and it reads
+// the runtime's table of types only in two functions it exports, so it counts when their names
+// stand in any source of the binary. What the dependencies link to is stored under their modules
+// and the names of the files that the build tags and the cgo mode chose.
 //
 // The key also holds the order in which the binary's packages initialize. Go's linker takes, at
 // each step, of the packages whose imports are all initialized, the one whose symbol name sorts
@@ -29,6 +32,7 @@
 package keys
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -71,12 +75,12 @@ type Stats struct {
 	Seconds       float64 `json:"seconds"`
 }
 
-// TestKey is the key of one top-level test function. Unknown says why the test has no key: a test
-// with no key is never reusable. Whole says why its key holds every declaration of the binary.
+// TestKey is the key of one test, fuzz target or example. When the package under test and its
+// external test package both have a function of that name, the key covers both. Unknown says why
+// there is no key: a test with no key is never reusable.
 type TestKey struct {
 	Name    string `json:"name"`
 	Key     string `json:"key,omitempty"`
-	Whole   string `json:"whole,omitempty"`
 	Unknown string `json:"unknown,omitempty"`
 }
 
@@ -138,13 +142,11 @@ func (e *Engine) Run(ctx context.Context, bin *golist.Binary) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	unknown := ""
+	unknown := bin.Unknown
 	for _, p := range bin.Packages {
-		if unknown == "" {
-			unknown = p.Unknown
-		}
+		unknown = cmp.Or(unknown, p.Unknown)
 	}
-	g, err := NewGraph(sums, settings, r.schedule(), r.testPaths(), r.typeLister(ctx), unknown)
+	g, err := NewGraph(sums, settings, r.schedule(), r.testPaths(), cmp.Or(unknown, r.dependencyReason(ctx)))
 	if err != nil {
 		return nil, err
 	}
@@ -173,10 +175,8 @@ func (r *run) testPaths() []string {
 
 func settingsOf(bin *golist.Binary, extra []string) []string {
 	var out []string
-	for _, name := range golist.EnvNames {
-		if name != "GOWORK" {
-			out = append(out, "env "+name+"="+bin.Env[name])
-		}
+	for name, value := range bin.Env {
+		out = append(out, "env "+name+"="+value)
 	}
 	for _, tag := range bin.Tags {
 		out = append(out, "tag "+tag)
@@ -198,7 +198,7 @@ func settingsOf(bin *golist.Binary, extra []string) []string {
 }
 
 func (r *run) binaryKey(settings []string) string {
-	parts := append([]string{"binary/v2", r.e.Analyser, "settings"}, settings...)
+	parts := append([]string{"binary/v3", r.e.Analyser, r.bin.Unknown, "settings"}, settings...)
 	parts = append(append(parts, "tests"), r.testPaths()...)
 	parts = append(parts, "packages")
 	for _, st := range r.states {

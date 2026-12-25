@@ -34,7 +34,7 @@ func (g *Graph) Groups() []Group {
 	reached := make([]bitset, len(g.tests))
 	g.forTests(func(k int) {
 		reached[k] = g.newSet()
-		g.walk(reached[k], g.tests[k].root, edges)
+		g.walk(reached[k], edges, g.tests[k].roots...)
 	})
 	written := g.newSet()
 	for _, r := range reached {
