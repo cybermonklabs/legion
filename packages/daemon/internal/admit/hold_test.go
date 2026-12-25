@@ -182,6 +182,57 @@ func TestAProofFromBeforeANewerClaimCannotReleaseTheHold(t *testing.T) {
 	assertSlots(t, pool, nil)
 }
 
+func TestReachedDispatchPositionStillRequiresEachIssuesProof(t *testing.T) {
+	t.Parallel()
+	const current, behind = "LEGION-754", "LEGION-755"
+	pool := migratedPool(t)
+	admission := quiet(t, 2)
+	for _, root := range []struct{ key, rank string }{{current, "A"}, {behind, "B"}} {
+		putIssue(t, pool, record.Issue{
+			Key: root.key, Tree: root.key, Project: testProject, Title: root.key, Repo: "acme/widgets", GitHubRepo: "acme/widgets",
+			DefaultBranch: "main", Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo",
+			Rank: root.rank, HandedOver: true, LastDispatchSeq: 1,
+		})
+		seedMirror(t, pool, root.key, "todo")
+	}
+	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
+		{Key: current, ResolvedRepo: "acme/widgets", Title: current, Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 2},
+		{Key: behind, ResolvedRepo: "acme/widgets", Title: behind, Status: "todo", Rank: "B", HandedOver: handed, LastSeq: 2},
+	}, 50, 5, false)
+	pwApplied(t, pool, admission, "dispatch", "current-root-2", intake.DispatchIssue{
+		Key: current, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Rank: "A", Title: current, HandedOver: true,
+	})
+	if !admission.HoldsIssue(current) || !admission.HoldsIssue(behind) || appliedOf(t, pool, current) != 2 {
+		t.Fatal("the reached-position control needs two holds and the current root's applied update")
+	}
+	for _, position := range []struct {
+		name string
+		fact intake.DispatchConsumerPosition
+	}{
+		{"at-target", intake.DispatchConsumerPosition{AckFloorStream: 50}},
+		{"idle", intake.DispatchConsumerPosition{AckFloorStream: 5, Idle: true}},
+	} {
+		pwApplied(t, pool, admission, "dispatch", position.name, position.fact)
+		if !admission.HoldsIssue(current) || !admission.HoldsIssue(behind) {
+			t.Fatalf("%s released a hold without its issue proof", position.name)
+		}
+		assertSlots(t, pool, nil)
+	}
+
+	proof := caughtUpProof(t, pool, admission)
+	delete(proof.Keys, behind)
+	if proof.Keys[current].AppliedSeq != 2 {
+		t.Fatalf("proof = %+v, want only %s caught up to 2", proof, current)
+	}
+	pwApplied(t, pool, admission, "dispatch", "at-target-with-one-proof", intake.DispatchConsumerPosition{
+		AckFloorStream: 50, HoldProof: &proof,
+	})
+	if admission.HoldsIssue(current) || !admission.HoldsIssue(behind) {
+		t.Fatal("reaching the target must release only the issue with a valid proof")
+	}
+	assertSlots(t, pool, []record.Slot{{Issue: current, Index: 0, AdmittedAt: fixedNow}})
+}
+
 func TestAHeldRootWhoseOwnEventsCaughtUpIsAdmittedBelowTheStreamPosition(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
