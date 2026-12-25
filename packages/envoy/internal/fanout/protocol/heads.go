@@ -35,10 +35,22 @@ import (
 //   - every other head takes effect: its status, its registration's cut, which is the pair the
 //     resolver gives it (ContextRecord.Resolution) and never the head's own registration_seq, its
 //     accepted set, its follows and its retirement, at seq; a registered one whose registration the
-//     resolver gives unknown makes the context lost instead.
+//     resolver gives unknown makes the context lost instead;
+//   - a context a start found unknown until the record of its head's change
+//     (ContextState.UnknownUntil) takes no record but that one, which puts its head in force as
+//     for a context no head has spoken for.
 func ApplyHead(before ContextState, known bool, rec ContextRecord, seq uint64) (ContextState, bool) {
 	if known && rec.Epoch < before.Epoch {
 		return before, false
+	}
+	if known && before.UnknownUntil != "" {
+		if rec.Head == nil || rec.Head.Change.ID != before.UnknownUntil {
+			st := before
+			st.Epoch, st.Revision = rec.Epoch, rec.Revision
+			return st, false
+		}
+		before.UnknownUntil = ""
+		return ApplyHead(before, false, rec, seq)
 	}
 	st := before
 	st.Epoch, st.Revision = rec.Epoch, rec.Revision

@@ -23,7 +23,11 @@ body: |-
   record, written conditional on the head key's revision it read on the pinned connection
   (`store.HeadAttempt.WriteWitness`); the read of every head key of a partition
   (`store.HeadAttempt.PartitionHeads`); and the landing rule of the values read, with a sync record
-  put to `h.sync` where no landed head proves it (`store.HeadLanding`).
+  put to `h.sync` where no landed head proves it (`store.HeadLanding`). Every source an unknown
+  state keeps from a context, of a loss mark or an unknown resolution, is counted `context_lost`
+  where the core steps it, as at an earlier position, and a context unknown until the record of a
+  change (`unknown_until` in the context's stored state) takes no other record, and that one puts
+  its head in force.
   `listenerwire.CheckMoveBackSender` is a stand-in of the move-back endpoint's sender rule.
 time: 2026-12-24T13:55:50Z
 custom:

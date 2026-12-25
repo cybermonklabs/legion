@@ -687,15 +687,16 @@ func (h *HeadRecords) topic(ctx context.Context, sid, cid, digest string, revisi
 // the bucket holds.
 func (h *HeadRecords) Resume(ctx context.Context, sid, cid string, value listenerwire.FanoutContextState) (protocol.ContextState, error) {
 	st := protocol.ContextState{
-		Status:   value.Status,
-		Change:   value.Change,
-		Cut:      value.Cut,
-		Revision: value.Revision,
-		Epoch:    value.Epoch,
-		Parts:    value.Parts,
-		Accepted: slices.Clone(value.Accepted),
-		Follows:  slices.Clone(value.Follows),
-		Absence:  time.Duration(value.AbsenceMs) * time.Millisecond,
+		Status:       value.Status,
+		Change:       value.Change,
+		UnknownUntil: value.UnknownUntil,
+		Cut:          value.Cut,
+		Revision:     value.Revision,
+		Epoch:        value.Epoch,
+		Parts:        value.Parts,
+		Accepted:     slices.Clone(value.Accepted),
+		Follows:      slices.Clone(value.Follows),
+		Absence:      time.Duration(value.AbsenceMs) * time.Millisecond,
 	}
 	if value.RetiredSeq != nil {
 		st.RetiredSeq = *value.RetiredSeq
@@ -730,16 +731,17 @@ func ContextStateValue(st protocol.ContextState, presenceAt time.Time) (listener
 		return listenerwire.FanoutContextState{}, false
 	}
 	value := listenerwire.FanoutContextState{
-		Status:     st.Status,
-		Change:     st.Change,
-		Cut:        st.Cut,
-		Revision:   st.Revision,
-		Epoch:      st.Epoch,
-		Parts:      st.Parts,
-		Accepted:   slices.Clone(st.Accepted),
-		Follows:    slices.Clone(st.Follows),
-		PresenceAt: presenceAt,
-		AbsenceMs:  uint64(st.Absence / time.Millisecond),
+		Status:       st.Status,
+		Change:       st.Change,
+		UnknownUntil: st.UnknownUntil,
+		Cut:          st.Cut,
+		Revision:     st.Revision,
+		Epoch:        st.Epoch,
+		Parts:        st.Parts,
+		Accepted:     slices.Clone(st.Accepted),
+		Follows:      slices.Clone(st.Follows),
+		PresenceAt:   presenceAt,
+		AbsenceMs:    uint64(st.Absence / time.Millisecond),
 	}
 	if st.RetiredSeq != 0 {
 		seq := st.RetiredSeq

@@ -7,7 +7,7 @@ stale loss mark:
 
 --- a/packages/envoy/internal/fanout/protocol/heads.go
 +++ b/packages/envoy/internal/fanout/protocol/heads.go
-@@ -217,7 +217,8 @@
+@@ -251,7 +251,8 @@
  	switch {
  	case len(effective) > 0:
  		f.Registered = effective[0].StatusBefore == listenerwire.CatchupStatusRegistered
@@ -17,7 +17,7 @@ stale loss mark:
  		f.Registered = mark.Status == listenerwire.CatchupStatusRegistered
  	case mark != nil:
  		return FollowState{Texts: texts}
-@@ -241,8 +242,6 @@
+@@ -275,8 +276,6 @@
  	}
  	var base []string
  	switch {
