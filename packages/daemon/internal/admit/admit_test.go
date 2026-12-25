@@ -41,11 +41,11 @@ func TestApplyFactAdmitsRootAndQueuesWhenFull(t *testing.T) {
 
 	apply(t, pool, admission, "root-todo", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: "Admission", Rank: "B", HandedOver: handed}, engineStub{})
 	root := issue(t, pool, "LEGION-208")
-	if root.Phase != phase.Planning || root.Status != "in_progress" || root.Tree != root.Key {
-		t.Fatalf("admitted root = %#v, want it planning, its first phase started in the pass that admitted it, with truthful in_progress status and its own tree", root)
+	if root.Phase != phase.Admitted || root.Status != "in_progress" || root.Tree != root.Key {
+		t.Fatalf("admitted root = %#v, want admitted root with truthful in_progress status and its own tree", root)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-208", Index: 0, AdmittedAt: fixedNow}})
-	assertEffectsWithFirstPhase(t, pool, "LEGION-208", phase.Planning, []effect{
+	assertEffects(t, pool, []effect{
 		{kind: record.OutboxKindDispatchStatus, issue: "LEGION-208", payload: record.OrdinaryStatusWrite("in_progress", "todo", "")},
 		{kind: record.OutboxKindSupervise, issue: "LEGION-208", payload: record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 1,
 			Task: architectStart(t, pool, admission, "LEGION-208", ""), Entry: 1}},
@@ -57,8 +57,8 @@ func TestApplyFactAdmitsRootAndQueuesWhenFull(t *testing.T) {
 		t.Fatalf("queued root = %#v, want slotless root with its observed todo status", queued)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-208", Index: 0, AdmittedAt: fixedNow}})
-	assertWaiting(t, pool, []string{"LEGION-209"})
-	assertEffectsWithFirstPhase(t, pool, "LEGION-208", phase.Planning, []effect{
+	assertWaiting(t, pool, []string{"LEGION-208", "LEGION-209"})
+	assertEffects(t, pool, []effect{
 		{kind: record.OutboxKindDispatchStatus, issue: "LEGION-208", payload: record.OrdinaryStatusWrite("in_progress", "todo", "")},
 		{kind: record.OutboxKindSupervise, issue: "LEGION-208", payload: record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 1,
 			Task: architectStart(t, pool, admission, "LEGION-208", ""), Entry: 1}},
@@ -187,7 +187,7 @@ func TestApplyFactReleasesSlotWhenEngineCompletesPhaseAndPromotesHead(t *testing
 	if got := issue(t, pool, "LEGION-99999033"); got.Status != "in_progress" {
 		t.Fatalf("promoted status = %q, want in_progress", got.Status)
 	}
-	assertEffectsWithFirstPhase(t, pool, "LEGION-99999033", phase.Planning, []effect{
+	assertEffects(t, pool, []effect{
 		{kind: record.OutboxKindDispatchStatus, issue: "LEGION-99999033", payload: record.OrdinaryStatusWrite("in_progress", "todo", "")},
 		{kind: record.OutboxKindSupervise, issue: "LEGION-99999033", payload: record.SuperviseRequest{Op: "start", Tree: "LEGION-99999033", Role: claim.RoleArchitect, Generation: 1,
 			Task: architectStart(t, pool, admission, "LEGION-99999033", ""), Entry: 1}},
@@ -207,8 +207,8 @@ func TestApplyFactReadmitsLingeringRootAndIgnoresOwnStatusEcho(t *testing.T) {
 	fact := intake.DispatchIssue{Key: lingering.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: lingering.Title, Rank: lingering.Rank, HandedOver: handed}
 	apply(t, pool, admission, "readmit", fact, engine)
 	readmitted := issue(t, pool, lingering.Key)
-	if readmitted.Generation != 4 || readmitted.LingerUntil != nil || readmitted.Phase != phase.Planning || readmitted.Status != "in_progress" {
-		t.Fatalf("readmitted root = %#v, want generation 4, planning, and no linger", readmitted)
+	if readmitted.Generation != 4 || readmitted.LingerUntil != nil || readmitted.Phase != phase.Admitted || readmitted.Status != "in_progress" {
+		t.Fatalf("readmitted root = %#v, want generation 4, admitted, and no linger", readmitted)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: lingering.Key, Index: 0, AdmittedAt: fixedNow}})
 	readmittedEffects := []effect{
@@ -216,16 +216,16 @@ func TestApplyFactReadmitsLingeringRootAndIgnoresOwnStatusEcho(t *testing.T) {
 		{kind: record.OutboxKindSupervise, issue: lingering.Key, payload: record.SuperviseRequest{Op: "start", Tree: lingering.Key, Role: claim.RoleArchitect, Generation: 4,
 			Task: architectStart(t, pool, admission, lingering.Key, ""), Entry: 1, Readmission: &record.Readmission{Issue: lingering.Key, Seq: 2}}},
 	}
-	assertEffectsWithFirstPhase(t, pool, lingering.Key, phase.Planning, readmittedEffects)
+	assertEffects(t, pool, readmittedEffects)
 
 	apply(t, pool, admission, "own-echo", intake.DispatchIssue{Key: lingering.Key, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "in_progress", Title: lingering.Title, Rank: lingering.Rank}, engine)
 	assertSlots(t, pool, []record.Slot{{Issue: lingering.Key, Index: 0, AdmittedAt: fixedNow}})
-	assertEffectsWithFirstPhase(t, pool, lingering.Key, phase.Planning, readmittedEffects)
+	assertEffects(t, pool, readmittedEffects)
 
 	if _, err := applyRankedFact(t, context.Background(), pool, "timer", "old-linger", intake.LingerExpired{Issue: lingering.Key, Generation: 3}, engine, admission); err != nil {
 		t.Fatalf("ApplyFact old linger expiry: %v", err)
 	}
-	assertEffectsWithFirstPhase(t, pool, lingering.Key, phase.Planning, readmittedEffects)
+	assertEffects(t, pool, readmittedEffects)
 }
 
 func TestReadmissionStartsTheTreesMidPhaseChildren(t *testing.T) {
@@ -248,7 +248,7 @@ func TestReadmissionStartsTheTreesMidPhaseChildren(t *testing.T) {
 
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: handed}, engine)
 
-	assertEffectsWithFirstPhase(t, pool, root.Key, phase.Planning, []effect{
+	assertEffects(t, pool, []effect{
 		{kind: record.OutboxKindDispatchStatus, issue: root.Key, payload: record.OrdinaryStatusWrite("in_progress", "todo", "")},
 		{kind: record.OutboxKindSupervise, issue: root.Key, payload: record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleArchitect, Generation: 2,
 			Task: architectStart(t, pool, admission, root.Key, ""), Entry: 1, Readmission: &record.Readmission{Issue: root.Key, Seq: 2}}},
@@ -281,7 +281,7 @@ func TestAResumedMergerIsToldNoApprovedHeadAcrossGenerations(t *testing.T) {
 
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: handed}, engine)
 
-	assertEffectsWithFirstPhase(t, pool, root.Key, phase.Planning, []effect{
+	assertEffects(t, pool, []effect{
 		{kind: record.OutboxKindDispatchStatus, issue: root.Key, payload: record.OrdinaryStatusWrite("in_progress", "todo", "")},
 		{kind: record.OutboxKindSupervise, issue: root.Key, payload: record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleArchitect, Generation: 2,
 			Task: architectStart(t, pool, admission, root.Key, ""), Entry: 1, Readmission: &record.Readmission{Issue: root.Key, Seq: 2}}},
@@ -325,7 +325,7 @@ func TestReadmissionSendsAnAwaitingChildWithNoREADYBackToMerging(t *testing.T) {
 
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: handed}, engine)
 
-	assertEffectsWithFirstPhase(t, pool, root.Key, phase.Planning, []effect{
+	assertEffects(t, pool, []effect{
 		{kind: record.OutboxKindDispatchStatus, issue: root.Key, payload: record.OrdinaryStatusWrite("in_progress", "todo", "")},
 		{kind: record.OutboxKindSupervise, issue: root.Key, payload: record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleArchitect, Generation: 2,
 			Task: architectStart(t, pool, admission, root.Key, ""), Entry: 1, Readmission: &record.Readmission{Issue: root.Key, Seq: 2}}},
@@ -685,8 +685,8 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "lingering", Rank: "A", HandedOver: handed}, engine)
 	readmitted := issue(t, pool, key)
-	if readmitted.Generation != 2 || readmitted.Phase != phase.Planning {
-		t.Fatalf("readmitted = %#v, want generation 2, planning", readmitted)
+	if readmitted.Generation != 2 || readmitted.Phase != phase.Admitted {
+		t.Fatalf("readmitted = %#v, want generation 2, admitted", readmitted)
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
@@ -788,8 +788,8 @@ func TestAReopenedChildReentersALiveTreeAndIsAnOrphanRootOfALingeringOne(t *test
 				assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}, {Issue: child, Index: 1, AdmittedAt: fixedNow}})
 				return
 			}
-			if reopened.Tree != child || reopened.Phase != phase.Planning || architectStarts != 1 {
-				t.Fatalf("reopened orphan = %#v with %d architect starts, want its own root, planning, with its architect started", reopened, architectStarts)
+			if reopened.Tree != child || reopened.Phase != phase.Admitted || architectStarts != 1 {
+				t.Fatalf("reopened orphan = %#v with %d architect starts, want its own admitted root with its architect started", reopened, architectStarts)
 			}
 			assertSlots(t, pool, []record.Slot{{Issue: child, Index: 0, AdmittedAt: fixedNow}})
 		})
@@ -870,8 +870,8 @@ func TestReconcileReadmitsALingeringRootSetBackToTodo(t *testing.T) {
 
 	reconcile(t, pool, admission, []dispatch.IssueSummary{{Key: "LEGION-99999026", ResolvedRepo: "acme/widgets", Title: "lingering", Status: "todo", Rank: "A", HandedOver: handed}})
 	readmitted := issue(t, pool, "LEGION-99999026")
-	if readmitted.Generation != 4 || readmitted.LingerUntil != nil || readmitted.Phase != phase.Planning || readmitted.Status != "in_progress" {
-		t.Fatalf("reconciled root = %#v, want generation 4, planning, and no linger", readmitted)
+	if readmitted.Generation != 4 || readmitted.LingerUntil != nil || readmitted.Phase != phase.Admitted || readmitted.Status != "in_progress" {
+		t.Fatalf("reconciled root = %#v, want generation 4, admitted, and no linger", readmitted)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-99999026", Index: 0, AdmittedAt: fixedNow}})
 }

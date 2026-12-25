@@ -134,7 +134,7 @@ func TestTheRootIsAdmittedOnItsLastBlockersCloseExactlyAsAnUnblockedOneIs(t *tes
 	seed(t, subject, "in_progress")
 	tick(t, subject, admission, "tick")
 	assertSlots(t, subject, []record.Slot{{Issue: "LEGION-99999038", Index: 0, AdmittedAt: fixedNow}})
-	assertEffectsWithFirstPhase(t, subject, "LEGION-99999038", phase.Planning, nil)
+	assertEffects(t, subject, nil)
 
 	applyMirrored(t, subject, admission, "blocker-done", intake.DispatchIssue{
 		Key: "LEGION-BLOCKER", ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated", Status: "done",

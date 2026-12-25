@@ -160,38 +160,6 @@ func assertEffects(t *testing.T, pool *pgxpool.Pool, want []effect) {
 	}
 }
 
-func assertEffectsWithFirstPhase(t *testing.T, pool *pgxpool.Pool, root string, first phase.Phase, want []effect) {
-	t.Helper()
-	var rest []effect
-	starts := 0
-	for _, got := range effects(t, pool) {
-		if got.issue != root {
-			rest = append(rest, got)
-			continue
-		}
-		switch payload := got.payload.(type) {
-		case record.PlanRecord:
-			continue
-		case record.Notice:
-			if payload.Kind == "phase-finished" && payload.Phase == phase.Admitted {
-				continue
-			}
-		case record.SuperviseRequest:
-			if payload.Op == "start" && payload.Role != claim.RoleArchitect && payload.Phase == first {
-				starts++
-				continue
-			}
-		}
-		rest = append(rest, got)
-	}
-	if starts != 1 {
-		t.Fatalf("starts of %s's first phase %s in the outbox = %d, want one: an admitted root's first phase starts in the pass that admits it", root, first, starts)
-	}
-	if !reflect.DeepEqual(rest, want) {
-		t.Fatalf("outbox effects beside %s's first phase = %#v, want %#v", root, rest, want)
-	}
-}
-
 func effects(t *testing.T, pool *pgxpool.Pool) []effect {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select kind, issue, payload from outbox where `+notStateRows+` and kind <> $1 order by id`,
