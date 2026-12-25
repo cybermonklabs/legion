@@ -320,19 +320,39 @@ async function server(root: string, label: string, env: Env, args: string[], mar
   }
 }
 
-async function transition(tui: Terminal, packets: Capture[], text: string, method: string) {
-  const offset = packets.length;
-  await tui.send(text);
-  return until(`${text} ${method} response`, () => {
-    const request = packets.slice(offset).find((entry) => entry.direction === "client" && entry.packet.method === method);
+async function threadReply(packets: Capture[], method: string, offset = 0) {
+  return until(`${method} response`, () => {
+    const request = packets.slice(offset).find((entry) => entry.direction === "client" &&
+      entry.packet.method === method && entry.packet.params?.ephemeral !== true);
     if (!request) return;
     const response = packets.slice(offset).find((entry) => entry.direction === "server" &&
       entry.connection === request.connection && entry.packet.id === request.packet.id && !entry.packet.method);
     if (response) {
-      assert(!response.packet.error, `${text}: ${JSON.stringify(response.packet.error)}`);
-      return response;
+      assert(!response.packet.error, `${method}: ${JSON.stringify(response.packet.error)}`);
+      const result = response.packet.result;
+      assert(result && typeof result === "object" && "thread" in result &&
+        result.thread && typeof result.thread === "object" && "id" in result.thread && typeof result.thread.id === "string",
+      `${method}: response lacked a thread ID`);
+      return result.thread.id;
     }
   });
+}
+
+async function transition(tui: Terminal, packets: Capture[], text: string, method: string) {
+  const offset = packets.length;
+  await tui.send(text);
+  return threadReply(packets, method, offset);
+}
+
+function checkThread(packets: Capture[], route: string, id: string) {
+  const turn = packets.find((entry) => entry.direction === "client" && entry.packet.method === "turn/start" &&
+    JSON.stringify(entry.packet.params?.input ?? []).includes(`Served probe ${route}`));
+  assert.equal(turn?.packet.params?.threadId, id, `${route}: terminal sent the turn to a different thread`);
+  for (const operation of ["model", "person"]) {
+    assert.equal(samples().find((row) => row.route === `${route}/${operation}`)?.thread, id,
+      `${route}/${operation}: witness did not run on the served thread`);
+  }
+  append("threads.jsonl", { route, id });
 }
 
 async function modelList(label: string, socket: string, includeHidden = false) {
@@ -558,29 +578,31 @@ async function run() {
       assert(!terminalList.packet.error, "terminal model/list failed");
       evidence("terminal.model-list.json", terminalList.packet.result);
       assert.deepEqual(terminalList.packet.result, baselineAll, "terminal model/list changed models, metadata or order");
+      const id = await threadReply(proxy.packets, "thread/start");
       await recognitionTurn(tui, "start");
-      const start = firstRequest("start", []);
-      const id = samples().find((row) => row.route === "start/model")?.thread;
-      assert(id && start.session, "start did not record a thread ID and model session");
+      firstRequest("start", []);
+      checkThread(proxy.packets, "start", id);
       await standalone(root, shared, app.record);
       for (const nested of ["nested-shared", "nested-embedded"]) {
         await tui.send(`!${shell(bun, import.meta.path, "nested", deps, output, root, nested)}`);
         await until(`${nested} process`, () => existsSync(join(output, `${nested}.done`)) || undefined, 65_000);
         firstRequest(nested, [syncAsk, asyncAsk, asyncMessage]);
       }
-      await transition(tui, proxy.packets, "/new", "thread/start");
+      const fresh = await transition(tui, proxy.packets, "/new", "thread/start");
       await recognitionTurn(tui, "new");
-      const fresh = firstRequest("new", []);
-      await transition(tui, proxy.packets, `/resume ${id}`, "thread/resume");
+      firstRequest("new", []);
+      checkThread(proxy.packets, "new", fresh);
+      const resumed = await transition(tui, proxy.packets, `/resume ${id}`, "thread/resume");
       await recognitionTurn(tui, "resume");
-      const resumed = firstRequest("resume", []);
-      await transition(tui, proxy.packets, "/fork", "thread/fork");
+      firstRequest("resume", []);
+      assert.equal(resumed, id, "resume must return to the original thread");
+      checkThread(proxy.packets, "resume", resumed);
+      const forked = await transition(tui, proxy.packets, "/fork", "thread/fork");
       await until("fork confirmation", () => tui.visible().includes("Fork created. You can continue here.") || undefined);
       await recognitionTurn(tui, "fork");
-      const forked = firstRequest("fork", []);
-      assert.equal(resumed.session, start.session, "resume must return to the original model session");
-      assert.equal(samples().find((row) => row.route === "resume/model")?.thread, id, "resume must return to the original thread");
-      assert.equal(new Set([start.session, fresh.session, forked.session]).size, 3, "start, new and fork must use three model sessions");
+      firstRequest("fork", []);
+      checkThread(proxy.packets, "fork", forked);
+      assert.equal(new Set([id, fresh, forked]).size, 3, "start, new and fork must use three threads");
       const methods = ["thread/start", "thread/resume", "thread/fork", "model/list"];
       const threadRequests = proxy.packets.filter((entry) => entry.direction === "client" && methods.includes(entry.packet.method ?? "")).map((entry) => ({
         ...entry, configKeys: Object.keys(entry.packet.params?.config ?? {}).sort(), parameterKeys: Object.keys(entry.packet.params ?? {}).sort(),
@@ -589,6 +611,7 @@ async function run() {
       console.log(JSON.stringify({ terminalRequests: threadRequests.map(({ packet, configKeys, parameterKeys }) => ({ method: packet.method, configKeys, parameterKeys })) }));
       for (const method of methods) assert(threadRequests.some((entry) => entry.packet.method === method), `missing terminal ${method}`);
       for (const entry of threadRequests) {
+        if (entry.packet.params?.ephemeral === true) continue;
         const config = entry.packet.params?.config;
         const features = config && typeof config === "object" && "features" in config ? config.features : undefined;
         assert(!entry.configKeys.some((key) => /^(tools|model_catalog_json)(\.|$)/.test(key)) &&
