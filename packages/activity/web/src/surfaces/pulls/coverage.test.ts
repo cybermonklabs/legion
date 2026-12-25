@@ -71,6 +71,7 @@ test("a loaded row has a dash when a shown unit has no record; a row not loaded 
     failedJobs: 0,
     changesRequested: 0,
     record,
+    behind: false,
   });
   const rows = [
     row(1, {}),

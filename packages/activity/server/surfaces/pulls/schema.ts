@@ -100,6 +100,15 @@ export const migrations: readonly Migration[] = [
     CREATE INDEX pulls_load_earliest ON pulls_load (earliest) WHERE earliest IS NOT NULL;
   `,
   },
+  {
+    id: "pulls.002",
+    sql: `
+    CREATE TABLE pulls_behind (
+      repo TEXT NOT NULL, number INTEGER NOT NULL, changed_at INTEGER NOT NULL,
+      PRIMARY KEY (repo, number)
+    ) WITHOUT ROWID, STRICT;
+  `,
+  },
 ];
 
 const firstMerged = (pull: string) => `(SELECT min(m.merged_at) FROM pulls_snapshot m

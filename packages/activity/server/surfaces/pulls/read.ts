@@ -72,17 +72,18 @@ type Prepared = PullKey &
     cells: Uint8Array | null;
   };
 
-let prepared: { generation: string; pulls: Map<string, Prepared> } | undefined;
+let prepared: { version: string; pulls: Map<string, Prepared> } | undefined;
 
 const keyOf = (repo: string, number: number) => `${repo}#${number}`;
 
 function preparedPulls(db: Database, read: SelectionRead) {
-  const { generation } = read.receipt;
-  if (prepared?.generation !== generation) {
+  const checkpoint = surfacePreparation(db, pullsSurface)?.completeFrom ?? "complete";
+  const version = JSON.stringify([read.receipt.generation, checkpoint]);
+  if (prepared?.version !== version) {
     const pulls = new Map<string, Prepared>();
     for (const row of db.query<Prepared, []>("SELECT * FROM pulls_pull").all())
       pulls.set(keyOf(row.repo, row.number), row);
-    prepared = { generation, pulls };
+    prepared = { version, pulls };
   }
   return prepared.pulls;
 }
@@ -422,7 +423,33 @@ export function issuesOf(db: Database, read: SelectionRead, pulls: readonly Pull
   );
 }
 
-export function pullRow(row: Summary & { issues: string }): PullRow {
+/**
+ * The credited pull requests of the selection whose kept rows are behind (`pulls_behind`): the
+ * refresh found them changed after their rows were prepared and could not read them again yet.
+ * `keys` holds each one's `keyOf`, and `summary` their number with the earliest change among them,
+ * null when there are none. The cutoff does not select them: the rows of any cutoff are the kept
+ * ones.
+ */
+export function behindIn(db: Database, read: SelectionRead) {
+  const { sql } = scopeFilter(read.receipt.scope, { issue: "c.issue_key", project: "c.project" });
+  const rows = db
+    .query<PullKey & { changed_at: number }, Bindings>(
+      `SELECT b.repo, b.number, b.changed_at FROM pulls_behind b
+      WHERE EXISTS (SELECT 1 FROM pulls_credit c INDEXED BY pulls_credit_pull
+        WHERE c.repo = b.repo AND c.number = b.number AND ${sql})`
+    )
+    .all(read.bindings);
+  const since = rows.reduce(
+    (earliest, row) => (earliest === null ? row.changed_at : Math.min(earliest, row.changed_at)),
+    null as number | null
+  );
+  return {
+    keys: new Set(rows.map(({ repo, number }) => keyOf(repo, number))),
+    summary: since === null ? null : { count: rows.length, since: iso(since) },
+  };
+}
+
+export function pullRow(row: Summary & { issues: string; behind: boolean }): PullRow {
   return {
     repo: row.repo,
     number: row.number,
@@ -435,6 +462,7 @@ export function pullRow(row: Summary & { issues: string }): PullRow {
     failedJobs: row.failedJobs,
     changesRequested: row.changesRequested,
     record: row.record,
+    behind: row.behind,
   };
 }
 
@@ -505,9 +533,11 @@ export function list(
     ])
   );
   const issues = issuesOf(db, read, pageRows);
+  const behind = behindIn(db, read);
   return {
     receipt: withCoverage(read.receipt, rows, atCutoff, cut.captured),
     total: rows.length,
+    behind: behind.summary,
     rows: page.map(({ row, position }, index) => {
       const shownRow = shownAt.get(keyOf(row.repo, row.number));
       return {
@@ -518,6 +548,7 @@ export function list(
         decision: shownRow?.decision ?? null,
         sortKey: position[0],
         issues: issues[index] ?? "[]",
+        behind: behind.keys.has(keyOf(row.repo, row.number)),
       };
     }),
   };
@@ -601,9 +632,15 @@ export function detail(
     );
     if (events.length > pageSize) break;
   }
+  const behind = behindIn(db, read);
   return {
     receipt: withCoverage(read.receipt, [summary], pulls, cut.captured),
-    pull: pullRow({ ...summary, issues: issues ?? "[]" }),
+    behind: behind.summary,
+    pull: pullRow({
+      ...summary,
+      issues: issues ?? "[]",
+      behind: behind.keys.has(keyOf(pull.repo, pull.number)),
+    }),
     events,
   };
 }

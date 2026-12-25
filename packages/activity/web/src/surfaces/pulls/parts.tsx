@@ -5,6 +5,7 @@ import type {
   PullEvent,
   PullRow,
   pullDecisionSchema,
+  pullsBehindSchema,
 } from "../../../../server/surfaces/pulls/contract";
 import type { UnitSource } from "./coverage";
 
@@ -308,5 +309,43 @@ export function UtcTime({ value }: { value: string }) {
     >
       {day}, {minute} UTC
     </time>
+  );
+}
+
+/** Says that a row's counts come from before its last change; nothing for a row that is current. */
+export function BehindNote({ behind }: { behind: boolean }) {
+  return behind ? <span data-row-behind="">Counts are older than its last change</span> : null;
+}
+
+/** Says in an opened pull request's header that it changed after its rows were prepared. */
+export function BehindSince({ since }: { since: string }) {
+  const { day, minute, clock } = utcParts(since);
+  return (
+    <span data-behind-since={since}>
+      Changed since{" "}
+      <time dateTime={since} title={`${day}, ${clock} UTC`}>
+        {minute}
+      </time>{" "}
+      UTC, updated soon
+    </span>
+  );
+}
+
+/**
+ * Pull requests in the selection whose kept rows are older than their newest change: the refresh
+ * keeps them as prepared and the next wait updates them first. Nothing when none are behind.
+ */
+export function BehindLine({ behind }: { behind: z.infer<typeof pullsBehindSchema> | null }) {
+  if (behind === null) return null;
+  const { day, minute, clock } = utcParts(behind.since);
+  const one = behind.count === 1;
+  return (
+    <span data-behind={behind.count} data-since={behind.since}>
+      {plural(behind.count, "pull request", "pull requests")} changed since{" "}
+      <time dateTime={behind.since} title={`${day}, ${clock} UTC`}>
+        {minute}
+      </time>{" "}
+      UTC and {one ? "is" : "are"} updated soon.
+    </span>
   );
 }

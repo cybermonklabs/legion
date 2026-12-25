@@ -542,6 +542,17 @@ describe("c-holds", () => {
       });
     }
   );
+
+  test.each([
+    ["all pull requests", false],
+    ["each pull request by name", true],
+  ])("a new preparation of %s prepares the hold its records give", async (_, prepareEach) => {
+    await publishRows({ ...rows, prepareEach }, async ({ db, holds }) => {
+      expect(holdOf(holds(), 35)).toEqual(newer);
+      db.run("DELETE FROM pulls_event; DELETE FROM pulls_queue");
+      expect(holdOf(holds(), 35)).toEqual(newer);
+    });
+  });
 });
 
 test("several holds show the one with the latest native time, or receipt time when it has none", async () => {

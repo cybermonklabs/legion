@@ -382,6 +382,12 @@ export const storageStates: Record<string, () => StoreRows> = {
       }
       rows.deliveries.push(reviewDelivery(21, "8121", at(108), "commented"));
     }),
+  "sixty pull requests": () => ({
+    credits: Array.from({ length: 60 }, (_, index) => credit(60 + index)),
+    deliveries: Array.from({ length: 60 }, (_, index) => pullDelivery(60 + index, at(index))),
+    runs: [],
+    jobs: [],
+  }),
   "every pull reviewed again": () =>
     changed((rows) => {
       for (const { number } of rows.credits)
@@ -611,6 +617,12 @@ export function incrementalSteps(name: string) {
 /** The most pull requests one read lists in the sequences whose reads do not all fit one budget. */
 export const fillPullsPerRead = 5;
 
+/**
+ * The batch sizes of the scenarios whose fill takes several history parts: a part reads 4 pull
+ * requests and writes those of them whose rows, counted from the newest, stay within 12.
+ */
+export const fillSizes = { pullsPerRead: fillPullsPerRead, historyPulls: 4, historyUnits: 12 };
+
 /** The steps of each scenario with a single sequence of publishes. */
 export const storageSequences = {
   snapshots: [{ state: "snapshots", cut: oneRefresh }],
@@ -631,17 +643,24 @@ export const storageSequences = {
     { state: "history", cut: historyCut },
     { state: "receipt lost to replica lag", cut: { ...historyCut, to: at(140) } },
   ],
-  "a fill over two refreshes": [
-    { state: "history", cut: historyCut, readSeconds: 20 },
-    { state: "history", cut: historyCut, readSeconds: 20 },
-  ],
+  "a fill in history parts": [{ state: "history", cut: historyCut, history: false }],
   "new credits beyond one budget": [
     { state: "history", cut: historyCut },
-    { state: "fifteen new credits", cut: { ...historyCut, to: at(125) }, readSeconds: 20 },
+    {
+      state: "fifteen new credits",
+      cut: { ...historyCut, to: at(125) },
+      readSeconds: 20,
+      history: false,
+    },
   ],
   "more changes than one budget": [
     { state: "history", cut: historyCut },
-    { state: "every pull reviewed again", cut: { ...historyCut, to: at(125) }, readSeconds: 20 },
+    {
+      state: "every pull reviewed again",
+      cut: { ...historyCut, to: at(125) },
+      readSeconds: 20,
+      history: false,
+    },
     { state: "every pull reviewed again", cut: { ...historyCut, to: at(126) } },
   ],
 } satisfies Record<string, Step[]>;

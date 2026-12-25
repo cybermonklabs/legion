@@ -1,5 +1,8 @@
 import type { Database } from "bun:sqlite";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createHandler } from "../../http";
 import {
   type Generation,
@@ -391,7 +394,9 @@ const coreSources = (tree: () => Record<string, string[]>): Sources => ({
  * so the core publishes the generation without its write; without it, a publish that does not keep
  * the Pulls write fails with the surface's reason. With `readSeconds` the step's clock moves on by
  * that many seconds at each read of listed pull requests, against the core's budget. `tree` gives
- * the core's issue tree for the publish (each issue's ancestors), else the scenarios' tree.
+ * the core's issue tree for the publish (each issue's ancestors), else the scenarios' tree. After
+ * the publish the writer fills history in its wait until the fill is complete; `history: false`
+ * skips that wait, and a number gives the wait that many milliseconds.
  */
 export interface Step {
   state: string;
@@ -399,6 +404,7 @@ export interface Step {
   pullsFails?: boolean;
   readSeconds?: number;
   tree?: Record<string, string[]>;
+  history?: false | number;
 }
 
 /** A read model writer of the real core with the Pulls refresh as its one surface. */
@@ -411,13 +417,22 @@ export interface PullsWriter {
   fetch(request: Request): Promise<Response>;
   /** Publish at the step's cut, reading the store's answers for the step's state. */
   publish(step: Step): Promise<Generation>;
+  /** The writer's wait of `ms` after the last publish, in which history parts load. */
+  wait(ms: number): Promise<void>;
+  /** The number of loaded pull requests after each kept Pulls write, history parts included. */
+  loads(): number[];
   close(): Promise<void>;
 }
+
+/** The batch sizes of the Pulls step under test. */
+export type StepSizes = { pullsPerRead?: number; historyPulls?: number; historyUnits?: number };
+
+const historyWaitMs = 120_000;
 
 export function pullsWriter(
   states: States,
   routes: SurfaceModule["routes"] = () => [],
-  { pullsPerRead }: { pullsPerRead?: number } = {}
+  { pullsPerRead, historyPulls, historyUnits }: StepSizes = {}
 ): PullsWriter {
   let read: ReadSql | undefined;
   let current: Step | undefined;
@@ -431,7 +446,12 @@ export function pullsWriter(
       return answer(sql, params);
     };
   });
-  const step = pullsStep(served.store, { pullsPerRead, now: () => Date.now() + advance });
+  const step = pullsStep(served.store, {
+    pullsPerRead,
+    historyPulls,
+    historyUnits,
+    now: () => Date.now() + advance,
+  });
   const pulls: RefreshStep = {
     surface: step.surface,
     async prepare(cut, signal, context) {
@@ -439,9 +459,25 @@ export function pullsWriter(
       if (current.pullsFails) throw new Error("The Pulls step failed.");
       return step.prepare(cut, signal, context);
     },
+    prepareHistory: (cut, signal, context) =>
+      step.prepareHistory?.(cut, signal, context) ?? Promise.resolve(null),
+    published() {
+      const { loaded } = model.db
+        .query<{ loaded: number }, []>("SELECT count(*) AS loaded FROM pulls_load")
+        .get() ?? { loaded: 0 };
+      loads.push(loaded);
+    },
   };
+  const loads: number[] = [];
   const registry = registerSurfaces([{ routes, migrations, refresh: () => [pulls] }], served.store);
-  const model = registry.openWriter(":memory:");
+  const directory = mkdtempSync(join(tmpdir(), "pulls-fixture-"));
+  const model = registry.openWriter(join(directory, "activity.sqlite"));
+  const wait = async (ms: number) => {
+    advance = 0;
+    await model.fillHistory(Date.now() + ms, new AbortController().signal);
+    const failure = served.failure();
+    if (failure) throw failure;
+  };
   return {
     db: model.db,
     failure: () => model.failure(),
@@ -466,11 +502,19 @@ export function pullsWriter(
       const preparation = surfacePreparation(model.db, step.surface);
       if (!next.pullsFails && preparation?.generation !== generation.id)
         throw new Error(`The Pulls surface was not kept: ${preparation?.reason ?? "no reason"}`);
+      if (next.history !== false) {
+        await wait(next.history ?? historyWaitMs);
+        if (next.history === undefined && surfacePreparation(model.db, step.surface)?.completeFrom)
+          throw new Error("The Pulls history fill did not complete in the wait.");
+      }
       return generation;
     },
+    wait,
+    loads: () => [...loads],
     async close() {
       model.close();
       await served.stop();
+      rmSync(directory, { recursive: true, force: true });
     },
   };
 }
@@ -505,7 +549,7 @@ export async function publishSteps<T>(
   states: States,
   steps: readonly Step[],
   use: (writer: PullsWriter, kept: (SurfacePreparation | null)[]) => T | Promise<T>,
-  options: { pullsPerRead?: number } = {}
+  options: StepSizes = {}
 ) {
   const writer = pullsWriter(states, undefined, options);
   try {

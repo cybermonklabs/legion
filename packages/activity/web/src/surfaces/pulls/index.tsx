@@ -50,7 +50,7 @@ import {
   type StateFilter,
   writePage,
 } from "./page";
-import { orList, plural, stateLabel, UtcTime, utcParts } from "./parts";
+import { BehindLine, orList, plural, stateLabel, UtcTime, utcParts } from "./parts";
 import { listedUnits, PullTable } from "./table";
 
 const orderLabels: Record<Order, string> = { desc: "Descending", asc: "Ascending" };
@@ -513,6 +513,11 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
               </Tooltip>
             </div>
           </div>
+          {first?.behind && (
+            <p className="mb-2 text-xs text-text">
+              <BehindLine behind={first.behind} />
+            </p>
+          )}
           {dashes && (
             <p className="mb-2 text-xs text-text-muted max-[40rem]:hidden" data-dash-sentence="">
               {dashes}

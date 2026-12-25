@@ -95,6 +95,7 @@ describe("the open list", () => {
         issueKeys: ["INFRA-8087"],
         updatedAt: iso(at("08:00:00")),
         url: pullUrl(41),
+        behind: false,
         hold: {
           kind: "check",
           label: "build",
@@ -142,6 +143,57 @@ describe("the open list", () => {
       expect(listed(earlier)).toEqual([120]);
       const vlx: Selection = { scope: { kind: "project", project: "VLX" }, window: { hours: 24 } };
       expect(holds({}, vlx).open.unknown).toBe(0);
+    });
+  });
+
+  test("marks each open and merged pull request a refresh has not read again since it changed, and counts them from the earliest change", async () => {
+    const behindRows: PullsRows = {
+      credits: [
+        ...credited(130, 131),
+        { number: 132, terminal: "merged", terminalAt: at("11:00:00") },
+        { number: 133, issue: "VLX-2", project: "VLX" },
+      ],
+      snapshots: [
+        open(130, at("08:00:00")),
+        open(131, at("09:00:00")),
+        open(132, at("09:00:00")),
+        open(133, at("09:00:00")),
+      ],
+      behind: [
+        { number: 130, changedAt: at("14:20:00") },
+        { number: 132, changedAt: at("14:05:00") },
+        { number: 133, changedAt: at("13:00:00") },
+      ],
+    };
+    await publishRows(behindRows, ({ holds }) => {
+      const now = holds();
+      expect(now.behind).toEqual({ count: 2, since: iso(at("14:05:00")) });
+      expect(now.open.rows.map(({ number, behind }) => [number, behind])).toEqual([
+        [131, false],
+        [130, true],
+      ]);
+      expect(now.merged.rows.map(({ number, behind }) => [number, behind])).toEqual([[132, true]]);
+      const vlx: Selection = { scope: { kind: "project", project: "VLX" }, window: { hours: 24 } };
+      expect(holds({}, vlx).behind).toEqual({ count: 1, since: iso(at("13:00:00")) });
+      expect(holds({}, vlx).open.rows.map(({ number, behind }) => [number, behind])).toEqual([
+        [133, true],
+      ]);
+      const earlier = holds({ observedAt: at("12:00:00") });
+      expect(earlier.behind).toEqual({ count: 2, since: iso(at("14:05:00")) });
+      expect(earlier.open.rows.find(({ number }) => number === 132)?.behind).toBe(true);
+    });
+  });
+
+  test("with nothing behind, each row reads false and the count is null", async () => {
+    const rows: PullsRows = {
+      credits: [...credited(140), { number: 141, terminal: "merged", terminalAt: at("11:00:00") }],
+      snapshots: [open(140, at("08:00:00")), open(141, at("09:00:00"))],
+    };
+    await publishRows(rows, ({ holds }) => {
+      const now = holds();
+      expect(now.behind).toBeNull();
+      expect(now.open.rows.map(({ behind }) => behind)).toEqual([false]);
+      expect(now.merged.rows.map(({ behind }) => behind)).toEqual([false]);
     });
   });
 });
@@ -220,6 +272,7 @@ describe("the merged list", () => {
         issueKeys: ["INFRA-8087"],
         mergedAt: iso(at("11:00:00")),
         url: pullUrl(61),
+        behind: false,
       });
       expect(merged(holds({ since: at("11:00:00") })).map(([number]) => number)).toEqual([
         61, 62, 60,

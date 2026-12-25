@@ -35,6 +35,10 @@ const unitsPerPull = 350;
 const writeBaseMs = 2_000;
 const writeMsPerUnit = 0.015;
 const writeMsPerPull = 1;
+const historyWriteMs = 3_000;
+const historyFirstPulls = 400;
+const historyLeastPulls = 50;
+const historyLearnUnits = 10_000;
 
 type Census = { repo: string; number: number; terminal: string };
 
@@ -160,7 +164,7 @@ function repairDay(
   return group.filter((key) => dayOf(key) === day);
 }
 
-function keptState(db: Database, observedAt: number) {
+function creditCensus(db: Database, observedAt: number) {
   const credits = db
     .query<
       { repo: string; number: number; terminal: Credit["terminal"]; terminalAt: number | null },
@@ -168,6 +172,10 @@ function keptState(db: Database, observedAt: number) {
     >("SELECT repo, number, terminal, terminal_at AS terminalAt FROM pulls_credit")
     .all()
     .map((row) => ({ ...row, issueKey: "", project: "" }));
+  return census(credits, observedAt);
+}
+
+function loadedPulls(db: Database) {
   const loaded = new Map<string, { windowFrom: number; earliest: number | null }>();
   for (const row of db
     .query<{ repo: string; number: number; windowFrom: number; earliest: number | null }, []>(
@@ -178,6 +186,10 @@ function keptState(db: Database, observedAt: number) {
       windowFrom: row.windowFrom,
       earliest: row.earliest,
     });
+  return loaded;
+}
+
+function keptState(db: Database, observedAt: number) {
   const attempts = new Map<string, string[]>();
   for (const row of db
     .query<{ repo: string; number: number; runId: string; attempt: number }, []>(
@@ -189,26 +201,182 @@ function keptState(db: Database, observedAt: number) {
     keys.push(attemptKey(row.repo, row.runId, row.attempt));
     attempts.set(key, keys);
   }
-  return { census: census(credits, observedAt), loaded, attempts };
+  return { census: creditCensus(db, observedAt), loaded: loadedPulls(db), attempts };
 }
 
-/** The most pull requests one store read lists, and the clock the step reads its budget by. */
+const keyParts = (key: string) => {
+  const split = key.lastIndexOf("#");
+  return { repo: key.slice(0, split), number: Number(key.slice(split + 1)) };
+};
+
+function rowsByPull(collected: Collected) {
+  const each = new Map<string, number>();
+  for (const unit of collected.units) {
+    const key = pullKey(unit.repo, unit.number);
+    each.set(key, (each.get(key) ?? 0) + 1);
+  }
+  return each;
+}
+
+function prefixWithin(
+  part: readonly string[],
+  each: ReadonlyMap<string, number>,
+  newestOf: (key: string) => number,
+  units: number
+) {
+  let end = 0;
+  let total = 0;
+  while (end < part.length) {
+    const next = total + (each.get(part[end] ?? "") ?? 0);
+    if (end > 0 && next > units) break;
+    total = next;
+    end++;
+  }
+  while (end < part.length && newestOf(part[end] ?? "") === newestOf(part[end - 1] ?? "")) end++;
+  return end;
+}
+
+function onlyPulls(collected: Collected, kept: ReadonlySet<string>) {
+  const keep = (row: { repo: string; number: number }) => kept.has(pullKey(row.repo, row.number));
+  collected.units = collected.units.filter(keep);
+  collected.snapshots = collected.snapshots.filter(keep);
+  collected.queue = collected.queue.filter(keep);
+  for (const key of [...collected.earliest.keys()])
+    if (!kept.has(key)) collected.earliest.delete(key);
+  for (const key of [...collected.attempts.keys()])
+    if (!kept.has(key)) collected.attempts.delete(key);
+}
+
+function behindPulls(db: Database) {
+  const behind = new Map<string, number>();
+  for (const row of db
+    .query<{ repo: string; number: number; changedAt: number }, []>(
+      "SELECT repo, number, changed_at AS changedAt FROM pulls_behind"
+    )
+    .all())
+    behind.set(pullKey(row.repo, row.number), row.changedAt);
+  return behind;
+}
+
+function writeBehind(
+  db: Database,
+  cleared: readonly string[],
+  behind: ReadonlyMap<string, number>
+) {
+  const clear = db.query("DELETE FROM pulls_behind WHERE repo = ? AND number = ?");
+  for (const key of cleared) {
+    const { repo, number } = keyParts(key);
+    clear.run(repo, number);
+  }
+  const mark = db.query(`INSERT INTO pulls_behind (repo, number, changed_at) VALUES (?, ?, ?)
+    ON CONFLICT (repo, number) DO UPDATE SET changed_at = min(changed_at, excluded.changed_at)`);
+  for (const [key, changedAt] of behind) {
+    const { repo, number } = keyParts(key);
+    mark.run(repo, number, changedAt);
+  }
+}
+
+function writeLoaded(
+  db: Database,
+  collected: Collected,
+  loaded: readonly string[],
+  marked: readonly string[],
+  touched: readonly string[],
+  credited: ReadonlyMap<string, Census>,
+  windowFrom: number
+) {
+  collected.snapshots.sort(byReceipt);
+  collected.queue.sort(byReceipt);
+  const units = inEventKeyOrder(collected.units);
+  const deletes = ["pulls_snapshot", "pulls_queue", "pulls_event", "pulls_load"].map((table) =>
+    db.query(`DELETE FROM ${table} WHERE repo = ? AND number = ?`)
+  );
+  for (const key of touched) {
+    const { repo, number } = keyParts(key);
+    for (const remove of deletes) remove.run(repo, number);
+  }
+  const snapshot = db.query(`INSERT OR IGNORE INTO pulls_snapshot
+    (repo, number, received, id, updated, merged_at, state, head_sha, title, search)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  for (const row of collected.snapshots)
+    snapshot.run(
+      row.repo,
+      row.number,
+      row.received,
+      row.id,
+      row.updated,
+      row.merged,
+      row.state,
+      row.head,
+      row.title,
+      row.search
+    );
+  const queue = db.query(`INSERT OR IGNORE INTO pulls_queue
+    (repo, number, received, id, action, reason, native) VALUES (?, ?, ?, ?, ?, ?, ?)`);
+  for (const row of collected.queue)
+    queue.run(row.repo, row.number, row.received, row.id, row.action, row.reason, row.native);
+  const event = db.query(`INSERT OR REPLACE INTO pulls_event
+    (repo, number, undated, timeline, id, visible, received, until, unknown_from, kind,
+      label, outcome, revision, run_id, attempt)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  for (const row of units)
+    event.run(
+      row.repo,
+      row.number,
+      row.native === null ? 1 : 0,
+      row.native ?? row.received,
+      row.id,
+      row.visible,
+      row.received,
+      row.until,
+      row.unknownFrom,
+      row.kind,
+      row.label,
+      row.outcome,
+      row.revision,
+      row.runId,
+      row.attempt
+    );
+  const load = db.query(`INSERT OR REPLACE INTO pulls_load (repo, number, window_from, earliest)
+    VALUES (?, ?, ?, ?)`);
+  for (const key of loaded) {
+    const pull = credited.get(key);
+    if (pull) load.run(pull.repo, pull.number, windowFrom, collected.earliest.get(key) ?? null);
+  }
+  for (const key of marked) {
+    const pull = credited.get(key);
+    if (pull) load.run(pull.repo, pull.number, windowFrom, null);
+  }
+}
+
+/**
+ * The most pull requests one store read lists, the most one history part reads and the most rows
+ * it writes (by default both follow the write time), and the clock the step reads its budgets by.
+ */
 export interface PullsStepOptions {
   pullsPerRead?: number;
+  historyPulls?: number;
+  historyUnits?: number;
   now?: () => number;
 }
 
 /**
- * The Pulls refresh step. Each refresh reads, whole, the pull requests changed since the step's
- * last kept preparation. Until every credited pull request is loaded, it then reads the others,
- * newest receipt first, as many as its prediction of the reads and the write leaves room for in
- * the budget, and returns a write complete from the start of the UTC day after the newest receipt
- * of a pull request it has not loaded. Once all are loaded, it re-reads, within the budget, the
- * pull requests loaded longest ago whose newest receipt is on the latest day among them.
+ * The Pulls refresh step. Each refresh reads the credit census and the newest receipt of each
+ * credited pull request, and reads again within the budget, newest receipt first, the loaded pull
+ * requests changed since the step's last kept preparation and those recorded as behind. One that
+ * does not fit keeps its last rows and is recorded as behind (`pulls_behind`). Once every
+ * credited pull request is loaded and none is behind, it also re-reads, within the budget, those
+ * loaded longest ago whose newest receipt is on the latest day among them. Its write is complete
+ * from just after the newest receipt of a pull request not loaded, and stays partial, after the
+ * window start, while a pull request is behind or not loaded, so that the next wait runs.
+ *
+ * Its history step, in the writer's wait, first reads again the pull requests behind, then loads
+ * the pull requests not loaded yet, newest receipt first, one part at a time, each sized so that
+ * its write takes a few seconds.
  */
 export function pullsStep(
   store: StoreReader,
-  { pullsPerRead = 2_000, now = Date.now }: PullsStepOptions = {}
+  { pullsPerRead = 2_000, historyPulls, historyUnits, now = Date.now }: PullsStepOptions = {}
 ): RefreshStep {
   const read = <T>(
     name: string,
@@ -217,12 +385,35 @@ export function pullsStep(
     decoder: (raw: unknown) => T,
     signal: AbortSignal
   ) => named(name, store(sql, params, decoder, signal, executionSeconds), signal);
+  let newestRead: { observedAt: number; newest: Map<string, number | null> } | undefined;
+  let partPulls = historyPulls ?? historyFirstPulls;
+  let historySlowdown = 1;
+  let historyMsPerUnit = writeMsPerUnit;
+
+  async function readNewest(observedAt: number, signal: AbortSignal) {
+    if (newestRead?.observedAt === observedAt) return newestRead.newest;
+    const newest = new Map<string, number | null>();
+    for await (const row of read("newest", queries.newest, { observedAt }, decode.newest, signal))
+      newest.set(pullKey(row.repo, row.number), row.newest);
+    newestRead = { observedAt, newest };
+    return newest;
+  }
+
+  const byNewest = (newest: ReadonlyMap<string, number | null>) => {
+    const newestOf = (key: string) => newest.get(key) ?? -1;
+    return {
+      newestOf,
+      newestFirst: (keys: Iterable<string>) => [...keys].sort((a, b) => newestOf(b) - newestOf(a)),
+      checkpoint: (key: string, windowFrom: number) =>
+        newestOf(key) < 0 ? windowFrom : newestOf(key) + 1,
+    };
+  };
 
   async function collect(
     selection: typeof queries.partition,
     params: Params,
     part: string,
-    credited: Map<string, Census>,
+    credited: ReadonlyMap<string, Census>,
     from: number,
     into: Collected,
     intern: (value: string) => string,
@@ -296,79 +487,27 @@ export function pullsStep(
     }
   }
 
-  return {
-    surface: pullsSurface,
-    async prepare(
-      cut: ReadCut,
-      signal: AbortSignal,
-      context: SurfaceStepContext
-    ): Promise<WriteGeneration | PartialWrite> {
-      const observedAt = cut.observedAt ?? cut.to;
-      const since = context.last?.observedAt ?? null;
-      const kept = since !== null ? keptState(context.db, since) : null;
-      const credits: Credit[] = [];
-      const newest = new Map<string, number | null>();
-      const changedPulls = new Set<string>();
-      const changedAttempts = new Set<string>();
-      const reads = [
-        async (reading: AbortSignal) => {
-          for await (const row of read("credits", queries.credits, {}, decode.credits, reading))
-            credits.push(row);
-        },
-        async (reading: AbortSignal) => {
-          const params = { observedAt };
-          for await (const row of read("newest", queries.newest, params, decode.newest, reading))
-            newest.set(pullKey(row.repo, row.number), row.newest);
-        },
-      ];
-      if (kept && since !== null)
-        reads.push(async (reading) => {
-          const params = { since: since - overlapMs, from: cut.from, observedAt };
-          for await (const row of read("changed", queries.changed, params, decode.changed, reading))
-            if (row.kind === "pull") changedPulls.add(pullKey(row.repo, row.number));
-            else changedAttempts.add(attemptKey(row.repo, row.id, row.attempt));
-        });
-      await together(signal, reads);
-      const captured = Date.now();
-      const credited = census(credits, observedAt);
-      const { budgetEndsAt } = context;
-      const stale = new Set<string>(changedPulls);
-      if (kept) {
-        for (const [key, attempts] of kept.attempts)
-          if (attempts.some((attempt) => changedAttempts.has(attempt))) stale.add(key);
-        for (const [key, record] of credited)
-          if (kept.census.get(key)?.terminal !== record.terminal) stale.add(key);
-        for (const [key, { earliest }] of kept.loaded)
-          if (earliest !== null && earliest < cut.from) stale.add(key);
-      }
-      for (const key of stale) if (!credited.has(key) || !kept?.loaded.has(key)) stale.delete(key);
-      const load = new Set<string>();
-      const dropped = new Set<string>();
-      const removed = kept
-        ? [...new Set([...kept.loaded.keys(), ...kept.census.keys()])].filter(
-            (key) => !credited.has(key)
-          )
-        : [];
-      const recensused = kept
-        ? [...credited]
-            .filter(
-              ([key, record]) =>
-                !kept.loaded.has(key) && kept.census.get(key)?.terminal !== record.terminal
-            )
-            .map(([key]) => key)
-        : [];
-      const intern = interner();
-      const collected: Collected = {
-        snapshots: [],
-        queue: [],
-        units: [],
-        earliest: new Map(),
-        attempts: new Map(),
-      };
-      const first = !kept;
-      let slowdown = 1;
-      let unitsEach = unitsPerPull;
-      const readPulls = async (keys: readonly string[]) => {
+  function loader(
+    credited: ReadonlyMap<string, Census>,
+    cut: ReadCut,
+    observedAt: number,
+    signal: AbortSignal
+  ) {
+    const collected: Collected = {
+      snapshots: [],
+      queue: [],
+      units: [],
+      earliest: new Map(),
+      attempts: new Map(),
+    };
+    const intern = interner();
+    const loaded = new Set<string>();
+    const stats = { slowdown: 1, unitsEach: unitsPerPull };
+    return {
+      collected,
+      loaded,
+      stats,
+      async read(keys: readonly string[]) {
         for (let start = 0; start < keys.length; start += pullsPerRead) {
           const batch = keys.slice(start, start + pullsPerRead);
           const pulls = batch.map((key) => credited.get(key)).filter((pull) => pull !== undefined);
@@ -391,20 +530,93 @@ export function pullsStep(
             intern,
             signal
           );
-          for (const key of batch) load.add(key);
-          slowdown = Math.max(slowdown, (now() - began) / (readMs + readMsPerPull * batch.length));
-          unitsEach = Math.max(unitsEach, (collected.units.length - before) / batch.length);
+          for (const key of batch) loaded.add(key);
+          stats.slowdown = Math.max(
+            stats.slowdown,
+            (now() - began) / (readMs + readMsPerPull * batch.length)
+          );
+          stats.unitsEach = Math.max(
+            stats.unitsEach,
+            (collected.units.length - before) / batch.length
+          );
         }
-      };
+      },
+    };
+  }
+
+  return {
+    surface: pullsSurface,
+    async prepare(
+      cut: ReadCut,
+      signal: AbortSignal,
+      context: SurfaceStepContext
+    ): Promise<WriteGeneration | PartialWrite> {
+      const observedAt = cut.observedAt ?? cut.to;
+      const since = context.last?.observedAt ?? null;
+      const kept = since !== null ? keptState(context.db, since) : null;
+      const credits: Credit[] = [];
+      let newest = new Map<string, number | null>();
+      const changedPulls = new Set<string>();
+      const changedAttempts = new Set<string>();
+      const reads = [
+        async (reading: AbortSignal) => {
+          for await (const row of read("credits", queries.credits, {}, decode.credits, reading))
+            credits.push(row);
+        },
+        async (reading: AbortSignal) => {
+          newest = await readNewest(observedAt, reading);
+        },
+      ];
+      if (kept && since !== null)
+        reads.push(async (reading) => {
+          const params = { since: since - overlapMs, from: cut.from, observedAt };
+          for await (const row of read("changed", queries.changed, params, decode.changed, reading))
+            if (row.kind === "pull") changedPulls.add(pullKey(row.repo, row.number));
+            else changedAttempts.add(attemptKey(row.repo, row.id, row.attempt));
+        });
+      await together(signal, reads);
+      const captured = Date.now();
+      const credited = census(credits, observedAt);
+      const { budgetEndsAt } = context;
+      const stale = new Set<string>(changedPulls);
+      if (kept) {
+        for (const [key, attempts] of kept.attempts)
+          if (attempts.some((attempt) => changedAttempts.has(attempt))) stale.add(key);
+        for (const [key, record] of credited)
+          if (kept.census.get(key)?.terminal !== record.terminal) stale.add(key);
+        for (const [key, { earliest }] of kept.loaded)
+          if (earliest !== null && earliest < cut.from) stale.add(key);
+      }
+      const wasBehind = kept ? behindPulls(context.db) : new Map<string, number>();
+      for (const key of wasBehind.keys()) stale.add(key);
+      for (const key of stale) if (!credited.has(key) || !kept?.loaded.has(key)) stale.delete(key);
+      const behind = new Map<string, number>();
+      const removed = kept
+        ? [...new Set([...kept.loaded.keys(), ...kept.census.keys()])].filter(
+            (key) => !credited.has(key)
+          )
+        : [];
+      const recensused = kept
+        ? [...credited]
+            .filter(
+              ([key, record]) =>
+                !kept.loaded.has(key) && kept.census.get(key)?.terminal !== record.terminal
+            )
+            .map(([key]) => key)
+        : [];
+      const first = !kept;
+      const reading = loader(credited, cut, observedAt, signal);
+      const { collected, loaded: load, stats } = reading;
       const room = () => {
         const written = load.size + removed.length + recensused.length;
         const fixed =
           now() +
-          slowdown * readMs +
+          stats.slowdown * readMs +
           writeBaseMs +
           collected.units.length * writeMsPerUnit +
           written * writeMsPerPull;
-        const each = slowdown * readMsPerPull + unitsEach * writeMsPerUnit + writeMsPerPull;
+        const each =
+          stats.slowdown * readMsPerPull + stats.unitsEach * writeMsPerUnit + writeMsPerPull;
         return Math.floor((budgetEndsAt - marginMs - fixed) / each);
       };
       const readWithinBudget = async (keys: readonly string[], smallest: number) => {
@@ -412,111 +624,144 @@ export function pullsStep(
         while (rest.length > 0) {
           const fit = Math.min(pullsPerRead, room());
           if (fit < 1 || fit < Math.min(rest.length, smallest, pullsPerRead)) break;
-          await readPulls(rest.slice(0, fit));
+          await reading.read(rest.slice(0, fit));
           rest = rest.slice(fit);
         }
         return rest;
       };
-      const newestOf = (key: string) => newest.get(key) ?? -1;
-      const newestFirst = (keys: Iterable<string>) =>
-        [...keys].sort((a, b) => newestOf(b) - newestOf(a));
-      for (const key of await readWithinBudget(newestFirst(stale), 1)) dropped.add(key);
-      const unloaded = () =>
-        newestFirst(
-          [...credited.keys()].filter(
-            (key) => !load.has(key) && (dropped.has(key) || !kept?.loaded.has(key))
-          )
+      const { newestFirst, checkpoint } = byNewest(newest);
+      for (const key of await readWithinBudget(newestFirst(stale), 1))
+        behind.set(
+          key,
+          Math.min(wasBehind.get(key) ?? Number.POSITIVE_INFINITY, since ?? observedAt)
         );
-      const waiting = unloaded();
-      if (dropped.size === 0 && waiting.length > 0) await readWithinBudget(waiting, smallestRead);
-      else if (dropped.size === 0 && kept)
+      if (behind.size === 0 && kept && context.last?.completeFrom === null)
         await readWithinBudget(
           repairDay(kept.loaded, newest, (key) => !load.has(key) && credited.has(key)),
           smallestRead
         );
-      const [next] = unloaded();
-      const windowDay = dayStart(cut.from);
-      const completeFrom =
-        next === undefined
-          ? null
-          : Math.max(windowDay, newestOf(next) < 0 ? windowDay : dayStart(newestOf(next)) + dayMs);
-      const touched = [...new Set([...load, ...removed, ...dropped, ...recensused])].map((key) => {
-        const split = key.lastIndexOf("#");
-        return { repo: key.slice(0, split), number: Number(key.slice(split + 1)) };
-      });
+      const [next] = newestFirst(
+        [...credited.keys()].filter((key) => !load.has(key) && !kept?.loaded.has(key))
+      );
+      const pending = next !== undefined || behind.size > 0;
+      const completeFrom = pending
+        ? Math.max(cut.from + 1, next === undefined ? cut.from : checkpoint(next, cut.from))
+        : null;
+      const previous = context.last?.completeFrom ?? null;
+      const touched = [...new Set([...load, ...removed, ...recensused])];
       const write: WriteGeneration = (db, generation) => {
-        collected.snapshots.sort(byReceipt);
-        collected.queue.sort(byReceipt);
-        collected.units = inEventKeyOrder(collected.units);
         db.run("DELETE FROM pulls_credit");
         const credit = db.query(`INSERT OR IGNORE INTO pulls_credit
           (issue_key, repo, number, project, terminal, terminal_at) VALUES (?, ?, ?, ?, ?, ?)`);
         for (const row of credits)
           credit.run(row.issueKey, row.repo, row.number, row.project, row.terminal, row.terminalAt);
-        if (first) {
+        if (first)
           for (const table of ["pulls_snapshot", "pulls_queue", "pulls_event", "pulls_load"])
             db.run(`DELETE FROM ${table}`);
-        } else {
-          const deletes = ["pulls_snapshot", "pulls_queue", "pulls_event", "pulls_load"].map(
-            (table) => db.query(`DELETE FROM ${table} WHERE repo = ? AND number = ?`)
-          );
-          for (const { repo, number } of touched)
-            for (const remove of deletes) remove.run(repo, number);
-        }
-        const snapshot = db.query(`INSERT OR IGNORE INTO pulls_snapshot
-          (repo, number, received, id, updated, merged_at, state, head_sha, title, search)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-        for (const row of collected.snapshots)
-          snapshot.run(
-            row.repo,
-            row.number,
-            row.received,
-            row.id,
-            row.updated,
-            row.merged,
-            row.state,
-            row.head,
-            row.title,
-            row.search
-          );
-        const queue = db.query(`INSERT OR IGNORE INTO pulls_queue
-          (repo, number, received, id, action, reason, native) VALUES (?, ?, ?, ?, ?, ?, ?)`);
-        for (const row of collected.queue)
-          queue.run(row.repo, row.number, row.received, row.id, row.action, row.reason, row.native);
-        const event = db.query(`INSERT OR REPLACE INTO pulls_event
-          (repo, number, undated, timeline, id, visible, received, until, unknown_from, kind,
-            label, outcome, revision, run_id, attempt)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-        for (const row of collected.units)
-          event.run(
-            row.repo,
-            row.number,
-            row.native === null ? 1 : 0,
-            row.native ?? row.received,
-            row.id,
-            row.visible,
-            row.received,
-            row.until,
-            row.unknownFrom,
-            row.kind,
-            row.label,
-            row.outcome,
-            row.revision,
-            row.runId,
-            row.attempt
-          );
-        const loaded =
-          db.query(`INSERT OR REPLACE INTO pulls_load (repo, number, window_from, earliest)
-          VALUES (?, ?, ?, ?)`);
-        for (const key of load) {
-          const pull = credited.get(key);
-          if (pull)
-            loaded.run(pull.repo, pull.number, cut.from, collected.earliest.get(key) ?? null);
-        }
-        preparePulls(db, { generation, captured, observedAt }, first ? "all" : touched);
+        if (first) db.run("DELETE FROM pulls_behind");
+        writeLoaded(db, collected, [...load], [], first ? [] : touched, credited, cut.from);
+        writeBehind(db, [...load, ...removed], behind);
+        preparePulls(
+          db,
+          { generation, captured, observedAt },
+          first ? "all" : touched.map(keyParts)
+        );
         return undefined;
       };
-      return completeFrom === null ? write : { write, completeFrom };
+      if (completeFrom === null) return write;
+      return previous !== null && previous <= cut.from
+        ? { write, completeFrom, invalidates: true }
+        : { write, completeFrom };
+    },
+
+    async prepareHistory(
+      cut: ReadCut,
+      signal: AbortSignal,
+      context: SurfaceStepContext
+    ): Promise<WriteGeneration | PartialWrite | null> {
+      const previous = context.last?.completeFrom ?? null;
+      if (previous === null) {
+        newestRead = undefined;
+        return null;
+      }
+      const observedAt = cut.observedAt ?? cut.to;
+      const size = Math.min(partPulls, pullsPerRead);
+      const predicted = historySlowdown * (readMs + readMsPerPull * size) + historyWriteMs;
+      if (now() + predicted > context.budgetEndsAt) return null;
+      const credited = creditCensus(context.db, observedAt);
+      const loaded = loadedPulls(context.db);
+      const newest = await readNewest(observedAt, signal);
+      const { newestOf, newestFirst, checkpoint } = byNewest(newest);
+      const behindKeys = newestFirst(
+        [...behindPulls(context.db).keys()].filter((key) => credited.has(key) && loaded.has(key))
+      );
+      const waiting = newestFirst([...credited.keys()].filter((key) => !loaded.has(key)));
+      const dated = waiting.filter((key) => newestOf(key) >= 0);
+      const firstBehind = behindKeys.slice(0, size);
+      let take = Math.min(Math.max(size - firstBehind.length, 1), dated.length);
+      while (take < dated.length && newestOf(dated[take] ?? "") === newestOf(dated[take - 1] ?? ""))
+        take++;
+      const fresh = dated.slice(0, take);
+      const [next] = dated.slice(take);
+      const marked = next === undefined ? waiting.filter((key) => newestOf(key) < 0) : [];
+      const part = [...firstBehind, ...fresh];
+      const reading = loader(credited, cut, observedAt, signal);
+      await reading.read(part);
+      historySlowdown = reading.stats.slowdown;
+      const end = prefixWithin(
+        part,
+        rowsByPull(reading.collected),
+        newestOf,
+        historyUnits ?? historyWriteMs / historyMsPerUnit
+      );
+      const updated = part.slice(0, Math.min(end, firstBehind.length));
+      const firstGroup = fresh.filter((key) => newestOf(key) === newestOf(fresh[0] ?? ""));
+      const added = end > firstBehind.length ? part.slice(firstBehind.length, end) : firstGroup;
+      const kept = [...updated, ...added];
+      onlyPulls(reading.collected, new Set(kept));
+      const following = added.length < fresh.length ? fresh[added.length] : next;
+      const written = following === next ? marked : [];
+      const behindLeft = behindKeys.length > updated.length;
+      const completeFrom =
+        following !== undefined
+          ? Math.min(checkpoint(following, cut.from), previous - 1)
+          : behindLeft
+            ? previous - 1
+            : null;
+      const units = reading.collected.units.length;
+      const write: WriteGeneration = (db, generation) => {
+        const started = performance.now();
+        const stamp = db
+          .query<{ captured: number }, [string]>(
+            "SELECT captured FROM pulls_cut WHERE generation = ?"
+          )
+          .get(generation);
+        const touched = [...kept, ...written];
+        writeLoaded(db, reading.collected, kept, written, touched, credited, cut.from);
+        writeBehind(db, updated, new Map());
+        preparePulls(
+          db,
+          { generation, captured: stamp?.captured ?? observedAt, observedAt },
+          touched.map(keyParts)
+        );
+        const elapsed = Math.max(performance.now() - started, 1);
+        if (units >= historyLearnUnits)
+          historyMsPerUnit = Math.max(writeMsPerUnit, (historyMsPerUnit + elapsed / units) / 2);
+        if (historyPulls === undefined && kept.length > 0) {
+          const scaled =
+            kept.length < part.length
+              ? Math.round(kept.length * 1.25)
+              : Math.round((kept.length * historyWriteMs) / elapsed);
+          partPulls = Math.max(
+            historyLeastPulls,
+            Math.min(pullsPerRead, Math.round(partPulls * 1.5), scaled)
+          );
+        }
+        return undefined;
+      };
+      if (completeFrom !== null) return { write, completeFrom };
+      newestRead = undefined;
+      return write;
     },
   };
 }

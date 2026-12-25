@@ -94,11 +94,13 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">) {
           receipt: markSurfaceAge(result.receipt, surfacePreparation(model.db, pullsSurface)),
           observedAt: iso(observed),
           total: result.total,
+          behind: result.behind,
           rows,
           next,
         };
       },
-      param(url, "generation", identifier)
+      param(url, "generation", identifier),
+      { name: pullsSurface }
     );
   }
 
@@ -125,12 +127,14 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">) {
         return {
           receipt: markSurfaceAge(result.receipt, surfacePreparation(model.db, pullsSurface)),
           observedAt: iso(observed),
+          behind: result.behind,
           pull: result.pull,
           events: rows,
           next,
         };
       },
-      param(url, "generation", identifier, true)
+      param(url, "generation", identifier, true),
+      { name: pullsSurface }
     );
   }
 
