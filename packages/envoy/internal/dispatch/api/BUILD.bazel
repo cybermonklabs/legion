@@ -790,6 +790,21 @@ go_test_part(
     ],
 )
 
+go_test_part(
+    name = "api_issue_list_visibility_probe_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored("TestGlobalIssueListAnswersEachFullMemberOnlyTheProjectsTheySee"),
+    ],
+    deadline = 900,
+    services = ["postgres"],
+    shared = True,
+    tags = _API_PART_TAGS,
+)
+
 # keep
 go_test_part(
     name = "api_no_database_test",
