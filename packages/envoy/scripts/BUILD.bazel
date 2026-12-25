@@ -584,6 +584,7 @@ bun_script_test(
         "packages/envoy/scripts/count-filters/run.ts",
     ],
     data = _COUNT_FILTERS_DATA + ["//packages/envoy:envoy_stack_binaries"],
+    deadline = 60,
     directory = "",
     env = {
         "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
@@ -605,6 +606,11 @@ exports_files(
         "//packages/dispatch:__pkg__",
         "//scripts:__pkg__",
     ],
+)
+
+exports_files(
+    ["dispatch-build-pins.txt"],
+    visibility = ["//:__pkg__"],
 )
 
 filegroup(

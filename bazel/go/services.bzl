@@ -128,12 +128,48 @@ SERVICES = {
         },
         data = [],
     ),
+    "clickhouse_volume_migrated": struct(
+        label = "//bazel/clickhouse:server_volume_migrated",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_migrated.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_migrated.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_ci_wait_volume": struct(
+        label = "//bazel/clickhouse:server_volume_ci_wait_volume",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_ci_wait_volume.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated, CI volume filled",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_ci_wait_volume.http}",
+        },
+        data = [],
+    ),
     "clickhouse_before_starting_state": struct(
         label = "//bazel/clickhouse:server_before_starting_state",
         env = {
             "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_starting_state.native}",
             "TELEMETRY_CLICKHOUSE_STATE": "before 20261224013000",
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_starting_state.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_before_unknown_intervals": struct(
+        label = "//bazel/clickhouse:server_before_unknown_intervals",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_unknown_intervals.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "before 20261222150227",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_unknown_intervals.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_volume_before_check_attempts": struct(
+        label = "//bazel/clickhouse:server_volume_before_check_attempts",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_before_check_attempts.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "before 20261222150341",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_before_check_attempts.http}",
         },
         data = [],
     ),
