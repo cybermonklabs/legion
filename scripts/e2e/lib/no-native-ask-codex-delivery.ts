@@ -11,6 +11,9 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { connect, StringCodec } from "nats";
 import { createCodexDelivery } from "../../../packages/claude-envoy/src/codex/codex-delivery";
+import { currentOwner } from "../../../packages/claude-envoy/src/codex/codex-owner";
+import { codexStandbyLogFile } from "../../../packages/claude-envoy/src/codex/codex-standby";
+import { readTakenMessages } from "../../../packages/claude-envoy/src/taken-messages";
 import { legacyAgentSubject } from "../../../packages/contracts/src/subject";
 import {
   codexLaunchForPid,
@@ -183,12 +186,20 @@ export async function sendAndTake(
     "The queue identity was not a version-7 UUID"
   );
   const actual = await waitFor(
-    "Dispatch to record the take",
+    "the Dispatch take marker and Send receipt",
     async () => {
       const row = await attempt(rig, delivery, thread);
-      return row.accepted_as === "user_turn" && row.accepted_at ? row : undefined;
+      return row.accepted_as === "user_turn" &&
+        row.accepted_at &&
+        (await hasTaken(runtime, thread, delivery.id))
+        ? row
+        : undefined;
     },
     50_000
+  );
+  requireCase(
+    fields(actual.requested_by).id === delivery.author.id,
+    "Dispatch recorded the take with a different sender"
   );
   await waitFor(
     "the marked Send in the terminal and rollout",
@@ -306,6 +317,12 @@ async function plainTurn(rig: Rig, runtime: Runtime, tui: Pane, turn: Turn) {
       `Plain Codex ${tool} did not return the launcher refusal`
     );
   return inbox(rig, turn.ask, false);
+}
+
+function hasTaken(runtime: Runtime, thread: string, message: string) {
+  return readTakenMessages(runtime.pluginData, thread, new Set([message])).then((ids) =>
+    ids.has(message)
+  );
 }
 
 async function retainedTurn(runtime: Runtime, tui: Pane, name: string) {
@@ -428,7 +445,7 @@ export function deliveryCases(rig: Rig): Case[] {
         existsSync(join(runtime.evidence, "hook-runs.jsonl")),
         "The plain Codex fixture did not run a trusted hook"
       );
-      const id = /PROOF_CALLER(?:\\n|\n)([0-9a-f-]{36})/u.exec(result(turn, "shell"))?.[1];
+      const id = /PROOF_CALLER thread=([0-9a-f-]{36})/u.exec(result(turn, "shell"))?.[1];
       requireCase(id, "Could not resolve the plain thread from its shell process");
       const marker = `Plain Codex foreign Send ${crypto.randomUUID()}`;
       const denied = await send(rig, id, marker);
@@ -465,7 +482,7 @@ export function deliveryCases(rig: Rig): Case[] {
         const seed = runtime.model.turn("plain receiver identity", "", { shell: true });
         await runtime.play(tui, seed, false);
         const witness = result(seed, "shell");
-        const thread = /PROOF_CALLER(?:\\n|\n)([0-9a-f-]{36})/u.exec(witness)?.[1];
+        const thread = /PROOF_CALLER thread=([0-9a-f-]{36})/u.exec(witness)?.[1];
         const pid = Number(/PROOF_CODEX_PID (\d+)/u.exec(witness)?.[1]);
         requireCase(
           thread &&
@@ -795,9 +812,7 @@ export function deliveryCases(rig: Rig): Case[] {
     });
     await waitFor(
       "Codex's writer-lock refusal",
-      async () =>
-        /thread.*(?:already in use|another process|writer lock|locked)/iu.test(plain.screen()) ||
-        undefined,
+      async () => plain.screen().includes("This conversation is open in another app") || undefined,
       20_000
     );
     return `thread=${thread} plain resume refused by the writer lock`;
@@ -875,7 +890,8 @@ export function deliveryCases(rig: Rig): Case[] {
           );
           const id = row.id;
           requireCase(
-            !(await attempt(rig, stored, thread)).accepted_at,
+            !(await hasTaken(runtime, thread, stored.id)) &&
+              !runtime.rollout(thread).includes(queued),
             "Dispatch already recorded a take before the release"
           );
           const staged = await send(rig, thread, `PostToolUse stage ${crypto.randomUUID()}`);
@@ -959,7 +975,7 @@ export function deliveryCases(rig: Rig): Case[] {
           await Bun.sleep(12_000);
           const freshAttempt = await attempt(rig, fresh, thread);
           requireCase(
-            freshAttempt.state && !freshAttempt.accepted_at,
+            freshAttempt.state && !(await hasTaken(runtime, thread, fresh.id)),
             "The plain resume took the fresh Dispatch Send"
           );
           const seen = runtime.rollout(thread) + plain.screen();
@@ -974,10 +990,10 @@ export function deliveryCases(rig: Rig): Case[] {
           requireCase(
             (killed ? queueRows(sqlite, thread).some((row) => row.id === id) : true) &&
               stagedAttempt.state &&
-              Boolean(stagedAttempt.accepted_at) === control,
+              (await hasTaken(runtime, thread, staged.id)) === control,
             "Dispatch recorded the wrong take outcome for the staged Send"
           );
-          return `thread=${thread} send=${stored.id} queue=${id} staged=${staged.id} ${dispatchReceipt}`;
+          return `thread=${thread} send=${stored.id} queue=${id} staged=${staged.id}${killed ? "" : " thread_unload_delay_secs=1"} ${dispatchReceipt}`;
         } finally {
           heldSignal.abort();
           handoff.resolve();
@@ -985,6 +1001,7 @@ export function deliveryCases(rig: Rig): Case[] {
         }
       },
       {
+        ...(!killed ? { config: ["thread_unload_delay_secs = 1"] } : {}),
         pause: ({ route, direction, packet }) =>
           route === "backend" &&
           direction === "client" &&
@@ -1076,18 +1093,28 @@ export function deliveryCases(rig: Rig): Case[] {
               ),
             30_000
           );
+          const offset = runtime.wire.terminal.length;
+          await tui.send("/new");
+          requireCase(
+            (await runtime.thread("thread/start", offset)) !== thread,
+            "The terminal did not move off the queued thread"
+          );
           const unsubscribed = await runtime.rpc("thread/unsubscribe", { threadId: thread });
           requireCase(
-            unsubscribed.error === undefined,
+            unsubscribed.error === undefined &&
+              ["unsubscribed", "notSubscribed"].includes(text(fields(unsubscribed.result).status)),
             `Cannot unsubscribe the thread: ${JSON.stringify(unsubscribed.error)}`
           );
           await waitFor(
             "the thread to be unloaded by the app server",
             async () => {
-              const state = fields(
-                fields((await runtime.rpc("thread/read", { threadId: thread })).result).thread
+              const loaded = await runtime.rpc("thread/loaded/list");
+              const ids = fields(loaded.result).data;
+              requireCase(
+                Array.isArray(ids),
+                "The native server did not return its loaded-thread list"
               );
-              return fields(state.status).type === "notLoaded" || undefined;
+              return !ids.includes(thread) || undefined;
             },
             22_000
           );
@@ -1099,7 +1126,7 @@ export function deliveryCases(rig: Rig): Case[] {
           );
           requireCase(
             !runtime.rollout(thread).includes(marker) &&
-              !(await attempt(rig, message, thread)).accepted_at,
+              !(await hasTaken(runtime, thread, message.id)),
             "Dispatch had already taken the row before the test action"
           );
           if (takeBack) {
@@ -1157,7 +1184,7 @@ export function deliveryCases(rig: Rig): Case[] {
             else
               requireCase(
                 !runtime.rollout(thread).includes(marker) &&
-                  !(await attempt(rig, message, thread)).accepted_at,
+                  !(await hasTaken(runtime, thread, message.id)),
                 "The refused cold resume took the Send"
               );
           } else {
@@ -1178,13 +1205,14 @@ export function deliveryCases(rig: Rig): Case[] {
               45_000
             );
           }
-          return `thread=${thread} send=${message.id} queue=${queued.id}`;
+          return `thread=${thread} send=${message.id} queue=${queued.id} thread_unload_delay_secs=1`;
         } finally {
           release.resolve();
         }
       },
       {
         overlay: true,
+        config: ["thread_unload_delay_secs = 1"],
         shareDefaultSqlite: mode === "control-private-sqlite",
         ...(mode === "control-cold-resume-keeps-queue"
           ? {
@@ -1344,29 +1372,41 @@ export function deliveryCases(rig: Rig): Case[] {
           async () => !existsSync(`/proc/${pair.owner}`) || undefined,
           30_000
         );
+        await waitFor(
+          "the standby to own delivery",
+          async () => (await currentOwner(owners))?.pid === pair.standby || undefined,
+          15_000
+        );
         const working = await sendAndTake(rig, runtime, thread, tui);
+        const path = codexStandbyLogFile(owners);
+        const priorLog = existsSync(path) ? readFileSync(path, "utf8") : "";
         writeFileSync(join(launch.directory, thread), "refused");
         const refused = await send(rig, thread, `Standby refused Send ${crypto.randomUUID()}`);
-        const row = await waitFor(
-          "the standby's refused-thread decision",
-          async () => {
-            const state = await attempt(rig, refused, thread);
-            return control
-              ? state.accepted_at
-                ? state
-                : undefined
-              : state.state === "failed" && text(state.error).includes(refusal)
+        try {
+          const row = await waitFor(
+            "the standby's refused-thread decision",
+            async () => {
+              const state = await attempt(rig, refused, thread);
+              if (control) return (await hasTaken(runtime, thread, refused.id)) ? state : undefined;
+              const logged =
+                existsSync(path) &&
+                readFileSync(path, "utf8").replace(priorLog, "").includes(refusal);
+              return logged || (state.state === "failed" && text(state.error).includes(refusal))
                 ? state
                 : undefined;
-          },
-          45_000
-        );
-        requireCase(
-          Boolean(row.accepted_at) === control &&
-            runtime.rollout(thread).includes(refused.body) === control,
-          "Wrong standby delivery outcome on the refused thread"
-        );
-        return `standby=${pair.standby} admitted=${working.id} refused-thread-send=${refused.id} state=${text(row.state)}`;
+            },
+            45_000
+          );
+          requireCase(
+            (await hasTaken(runtime, thread, refused.id)) === control &&
+              runtime.rollout(thread).includes(refused.body) === control,
+            "Wrong standby delivery outcome on the refused thread"
+          );
+          return `standby=${pair.standby} admitted=${working.id} refused-thread-send=${refused.id} taken=${control} delivery=${text(row.state)}`;
+        } finally {
+          if (existsSync(path))
+            writeFileSync(join(runtime.evidence, "standby.log"), readFileSync(path));
+        }
       },
       control
         ? {
@@ -1376,7 +1416,26 @@ export function deliveryCases(rig: Rig): Case[] {
                 {
                   source: channelSource,
                   find: "codexThreadAdmission(codexLaunchForPid(codexPid, process.env), record.session_id)",
-                  replace: '"admitted"',
+                  replace:
+                    'process.argv[2] === "--codex-standby" ? "admitted" : codexThreadAdmission(codexLaunchForPid(codexPid, process.env), record.session_id)',
+                },
+                {
+                  source: channelSource,
+                  find: 'codexThreadAdmission(launch, thread) === "refused"',
+                  replace:
+                    '(standbyFor === undefined && codexThreadAdmission(launch, thread) === "refused")',
+                },
+                {
+                  source: channelSource,
+                  find: "if (!codexThreadAdmitted(launch, thread)) continue",
+                  replace:
+                    "if (standbyFor === undefined && !codexThreadAdmitted(launch, thread)) continue",
+                },
+                {
+                  source: channelSource,
+                  find: "return codexThreadAdmitted(launch, record.session_id) ? launch : undefined",
+                  replace:
+                    'return process.argv[2] === "--codex-standby" || codexThreadAdmitted(launch, record.session_id) ? launch : undefined',
                 },
               ],
             },
@@ -1412,7 +1471,7 @@ export function deliveryCases(rig: Rig): Case[] {
           );
         }
         const side = runtime.model.turn("scripted side question", asyncMessage, {});
-        const question = await send(rig, thread, side.prompt, "aside");
+        const question = await send(rig, thread, side.prompt, "btw");
         if (managed && !control) {
           const refused = await waitFor(
             "the side-question policy refusal",
@@ -1426,7 +1485,7 @@ export function deliveryCases(rig: Rig): Case[] {
             !side.requests.length && !refused.reply_id,
             "A refused side question reached its model or wrote a reply"
           );
-          return `send=${question.id} refused before invoking the side model`;
+          return `trigger=btw send=${question.id} refused before invoking the side model`;
         }
         const receipt = await waitFor(
           "Dispatch side reply",
@@ -1451,7 +1510,7 @@ export function deliveryCases(rig: Rig): Case[] {
           body.includes(side.finish) && body.includes(side.question) === control,
           "The side reply has the wrong async message or lacks the final answer"
         );
-        return `send=${question.id} reply=${text(receipt.reply_id)}`;
+        return `trigger=btw send=${question.id} reply=${text(receipt.reply_id)}`;
       },
       mode === "control-side-catalog"
         ? {

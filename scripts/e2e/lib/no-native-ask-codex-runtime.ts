@@ -79,44 +79,52 @@ async function tap(
     packet: Fields
   ) => { data: Fields; barrier?: Promise<void> }
 ) {
-  type Connection = { id: number; upstream?: WebSocket; waiting: string[] };
+  type Connection = { id: number; upstream: WebSocket };
   let connections = 0;
   let current: WebSocket | undefined;
   const server = Bun.serve<Connection>({
     unix: socket,
-    fetch(request, listener) {
-      if (listener.upgrade(request, { data: { id: ++connections, waiting: [] } })) return;
+    async fetch(request, listener) {
+      const upstream = await waitFor(
+        `the native WebSocket at ${target}`,
+        async ({ signal }) => {
+          if (!existsSync(target)) return undefined;
+          const { promise, resolve } = Promise.withResolvers<WebSocket | undefined>();
+          const peer = new WebSocket(`${socketPrefix}${target}:/`);
+          const abort = () => peer.close();
+          signal.addEventListener("abort", abort, { once: true });
+          peer.onopen = () => {
+            signal.removeEventListener("abort", abort);
+            resolve(peer);
+          };
+          peer.onclose = peer.onerror = () => {
+            signal.removeEventListener("abort", abort);
+            resolve(undefined);
+          };
+          return promise;
+        },
+        20_000
+      );
+      if (listener.upgrade(request, { data: { id: ++connections, upstream } })) return;
+      upstream.close();
       return new Response(null, { status: 400 });
     },
     websocket: {
-      async open(client) {
-        const { id, waiting } = client.data;
-        try {
-          await waitFor(`socket ${target}`, async () => existsSync(target) || undefined, 20_000);
-          if (client.readyState !== WebSocket.OPEN) return;
-          const upstream = new WebSocket(`${socketPrefix}${target}:/`);
-          client.data.upstream = upstream;
-          current = upstream;
-          upstream.onopen = () => {
-            for (const packet of waiting.splice(0)) upstream.send(packet);
-          };
-          upstream.onmessage = ({ data }) => {
-            const { data: packet } = record("server", id, fields(JSON.parse(String(data))));
-            if (!text(packet.id).startsWith("proof:")) client.send(JSON.stringify(packet));
-          };
-          upstream.onclose = () => client.close();
-          upstream.onerror = () => client.close();
-        } catch {
-          client.close();
-        }
+      open(client) {
+        const { id, upstream } = client.data;
+        current = upstream;
+        upstream.onmessage = ({ data }) => {
+          const { data: packet } = record("server", id, fields(JSON.parse(String(data))));
+          if (!text(packet.id).startsWith("proof:")) client.send(JSON.stringify(packet));
+        };
+        upstream.onclose = () => client.close();
+        upstream.onerror = () => client.close();
       },
       async message(client, raw) {
         const { data, barrier } = record("client", client.data.id, fields(JSON.parse(String(raw))));
         if (barrier) await barrier;
-        const packet = JSON.stringify(data);
-        const { upstream, waiting } = client.data;
-        if (upstream?.readyState === WebSocket.OPEN) upstream.send(packet);
-        else waiting.push(packet);
+        const { upstream } = client.data;
+        if (upstream.readyState === WebSocket.OPEN) upstream.send(JSON.stringify(data));
       },
       close(client) {
         client.data.upstream?.close();
@@ -158,7 +166,7 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
       : join(rig.work, "bin/dispatch");
   const wrapper = join(directory, "bin/codex");
   const codex = realpathSync(envValue("LEGION_TEST_CODEX"));
-  const model = modelFixture(rig, evidence);
+  const model = modelFixture(rig, evidence, dispatch);
   const wire: Record<"backend" | "terminal", WireRow[]> = { backend: [], terminal: [] };
   const taps = new Map<string, WireTap>();
   const panes: Pane[] = [];
@@ -280,8 +288,14 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
         true
       );
       if (state.status !== 0 || !state.stdout.startsWith("0:")) {
+        const output = screen().trim();
+        const explanation = output.includes(
+          "the Codex app server's process could not be identified"
+        )
+          ? "The launcher refused to admit an app server it could not identify. "
+          : "";
         throw new Error(
-          `${name} Codex pane exited (${state.stdout.trim() || state.stderr.trim()}). ${screen().trim()} Terminal log: ${join(evidence, `${name}.tty`)}`
+          `${name} Codex pane exited (${state.stdout.trim() || state.stderr.trim()}). ${explanation}${output} Terminal log: ${terminalLog}`
         );
       }
     };

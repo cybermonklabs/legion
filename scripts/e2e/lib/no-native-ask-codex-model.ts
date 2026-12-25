@@ -1,7 +1,7 @@
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { blocks, type Fields, fields, render, text } from "./live-conversation-runtime";
-import { askCommand, quote, type Rig, requireCase } from "./no-native-ask-common";
+import { quote, type Rig, requireCase } from "./no-native-ask-common";
 import { options, sse } from "./no-native-ask-model";
 
 export const planQuestion = "request_user_input";
@@ -141,7 +141,7 @@ function nativeArgs(turn: Turn): Fields {
   }
 }
 
-export function modelFixture(rig: Rig, directory: string) {
+export function modelFixture(rig: Rig, directory: string, dispatch: string) {
   const turns: Turn[] = [];
   const reads: ModelRead[] = [];
   let sequence = 0;
@@ -154,17 +154,40 @@ export function modelFixture(rig: Rig, directory: string) {
     };
     const mcp = (name: string, args: Fields) => {
       const tool = `mcp__envoy__${name}`;
-      return code
-        ? execCall(
-            read.number,
-            `proof_${turn.nonce}_${name}`,
-            `text(await tools.${tool}(${JSON.stringify(args)}));`
-          )
-        : functionCall(read.number, `proof_${turn.nonce}_${name}`, tool, args);
+      return execCall(
+        read.number,
+        `proof_${turn.nonce}_${name}`,
+        `text(await tools.${tool}(${JSON.stringify(args)}));`
+      );
+    };
+    const directMcp = (name: string, args: Fields) => {
+      const id = `proof_${turn.nonce}_find_${name}`;
+      const advertised = [
+        ...read.top,
+        ...read.input
+          .filter((item) => item.type === "tool_search_output" && item.call_id === id)
+          .flatMap((item) => blocks(item.tools)),
+      ];
+      const namespace = advertised.find(
+        (tool) =>
+          text(tool.name).startsWith("mcp__") &&
+          blocks(tool.tools).some((entry) => entry.name === name)
+      );
+      if (namespace)
+        return next(name, () =>
+          functionCall(read.number, `proof_${turn.nonce}_${name}`, name, args, text(namespace.name))
+        );
+      if (!read.leaf.includes("tool_search")) return undefined;
+      return next(`find_${name}`, () => ({
+        type: "tool_search_call",
+        call_id: id,
+        execution: "client",
+        arguments: { query: `Envoy ${name} Dispatch CLI command`, limit: 8 },
+      }));
     };
     const command = [
-      askCommand(rig, turn.ask),
-      `printf '\\nPROOF_CALLER\\n%s\\n%s\\n' "$CODEX_THREAD_ID" "$DISPATCH_CODEX_PROCESS"`,
+      shellLine([dispatch, ...shellAskArgs(rig, turn.ask)]),
+      `printf '\\nPROOF_CALLER thread=%s marker=%s\\n' "$CODEX_THREAD_ID" "$DISPATCH_CODEX_PROCESS"`,
       'p=$PPID; while [ "$p" -gt 1 ]; do if [ "$(cat "/proc/$p/comm")" = codex ]; then printf "PROOF_CODEX_PID %s\\n" "$p"; break; fi; p=$(ps -o ppid= -p "$p" | tr -d " "); done',
     ].join("; ");
     const shell = { cmd: command, login: false };
@@ -179,8 +202,12 @@ export function modelFixture(rig: Rig, directory: string) {
             code ? "functions" : undefined
           )
         )) ||
-      (turn.checks.dispatch && next("dispatch", () => mcp("dispatch", { args: ["--help"] }))) ||
-      (turn.checks.envoy && next("envoy_list", () => mcp("envoy_list", {}))) ||
+      (turn.checks.dispatch &&
+        (code
+          ? next("dispatch", () => mcp("dispatch", { args: ["--help"] }))
+          : directMcp("dispatch", { args: ["--help"] }))) ||
+      (turn.checks.envoy &&
+        (code ? next("envoy_list", () => mcp("envoy_list", {})) : directMcp("envoy_list", {}))) ||
       (turn.checks.shell &&
         next("shell", () =>
           code

@@ -1,5 +1,9 @@
 import { chmod, readFile, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
+import {
+  daemonContract,
+  type PluginManifest,
+} from "../../../packages/contracts/src/daemon-contract";
 import { type Rig, requireCase } from "./no-native-ask-common";
 
 export type Change = { source: string; find: string; replace: string };
@@ -17,6 +21,9 @@ const entrypoints = {
 
 export async function compileControl(rig: Rig, control: Control, output: string) {
   const remaining = new Set(control.changes);
+  const pluginRoot = join(rig.root, "packages/claude-envoy");
+  const manifestPath = join(pluginRoot, "package.json");
+  let daemonApiVersion: number | undefined;
   const result = await Bun.build({
     entrypoints: [join(rig.root, entrypoints[control.target])],
     target: "bun",
@@ -25,6 +32,24 @@ export async function compileControl(rig: Rig, control: Control, output: string)
       {
         name: "codex-verification-control",
         setup(build) {
+          if (control.target === "channel") {
+            build.onLoad({ filter: /[\\/]package\.json$/u }, async ({ path }) => {
+              if (path !== manifestPath) return undefined;
+              const manifest: PluginManifest = JSON.parse(await readFile(path, "utf8"));
+              daemonApiVersion = daemonContract(manifest, pluginRoot);
+              requireCase(
+                Number.isInteger(daemonApiVersion),
+                "MCP control manifest has no legion.daemonApiVersion"
+              );
+              return {
+                loader: "json",
+                contents: JSON.stringify({
+                  ...manifest,
+                  legion: { ...manifest.legion, daemonApiVersion },
+                }),
+              };
+            });
+          }
           build.onLoad({ filter: /\.ts$/u }, async ({ path }) => {
             const changes = control.changes.filter(({ source }) => path === join(rig.root, source));
             if (!changes.length) return undefined;
@@ -50,6 +75,12 @@ export async function compileControl(rig: Rig, control: Control, output: string)
   const binary = result.outputs[0];
   requireCase(binary, "Control build produced no bundle");
   const contents = await binary.text();
+  if (control.target === "channel") {
+    requireCase(
+      daemonApiVersion !== undefined && contents.includes("daemonApiVersion"),
+      "MCP control bundle did not inline the generated legion.daemonApiVersion"
+    );
+  }
   if (control.target === "launcher") {
     await writeFile(output, `#!${process.execPath}\n${contents.replace(/^#![^\n]*\n/u, "")}`);
     await chmod(output, 0o700);
