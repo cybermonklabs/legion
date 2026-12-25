@@ -391,7 +391,6 @@ var frozenStateNarrowings = []stateNarrowing{
 		dropped: "repositories.live, served as contract 152's owners, mapped, refused and withoutWebhookApp"},
 	{contract: assignmentPlanContract, issue: withoutAssignmentPlans, dropped: "the issues' assignments' plan"},
 	{contract: intakeGiveUpsContract, state: withoutIntakeGiveUps, dropped: "intakeGiveUps"},
-	{contract: podHoldContract, issue: withoutPodHold, dropped: "the issues' podHold"},
 	{contract: priorityContract, issue: withoutPriority, dropped: "the issues' priority and their waitingLine's priority"},
 	{contract: causeTimesContract, issue: withoutCauseTimes, dropped: "the claim views' lastDeathAt and lastStartFailureAt"},
 	{contract: dispatchCredentialContract, state: withoutDispatchCredential, dropped: "dispatchCredential"},
@@ -528,12 +527,6 @@ const assignmentPlanContract = 220
 const intakeGiveUpsContract = 228
 
 const podHoldContract = 246
-
-func withoutPodHold(issue Issue) (Issue, bool) {
-	moved := issue.PodHold != nil
-	issue.PodHold = nil
-	return issue, moved
-}
 
 const priorityContract = 250
 

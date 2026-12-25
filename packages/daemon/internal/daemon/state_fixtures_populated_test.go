@@ -592,7 +592,6 @@ func seedPopulatedRecord(s *seeding) (composition, populatedRows) {
 	c := populatedDeployment(s)
 	c.armed = true
 	populatedIntake(s)
-	populatedPodHolds(s)
 	s.in("the flow run record", func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `insert into flow_boots (project, first_boot_at) values ($1,$2)`, c.cfg.Project, at(22, 8, 0, 0)); err != nil {
 			return err
@@ -633,14 +632,6 @@ func seedPopulatedRecord(s *seeding) (composition, populatedRows) {
 func seedPopulated(s *seeding) composition {
 	c, _ := seedPopulatedRecord(s)
 	return c
-}
-
-func populatedPodHolds(s *seeding) {
-	for _, pass := range []time.Time{at(21, 22, 4, 0), at(22, 9, 17, 0)} {
-		s.must("a stored pod hold for LEGION-219", s.st.RecordPodHold(s.ctx, store.PodHold{
-			Project: "legion", Issue: "LEGION-219", Reason: "background_work", Detail: "async-job", At: pass,
-		}))
-	}
 }
 
 func populatedIntake(s *seeding) {

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The state's issues lose `podHold` in `legion-api.ts` (contract entry 20261225205016, fixture
+  `fixtures/daemon-api/contracts/20261225205016_pod-hold-removed.json`). Only the daemon's retired
+  minute pod pass wrote a hold, so no daemon of this release serves the key, and no plugin code
+  read it. Every other key of the state keeps its shape.

@@ -1,0 +1,41 @@
+-- 20261225205016_pod_holds_removed.up.sql — no record of a pod the idle rule held.
+--
+-- pod_holds held one row per streak of the minute pod pass keeping a pod for one reason
+-- (20261102002500_pod_release_records, 20261102154500_pod_hold_streaks). This release runs no such
+-- pass: the pod of a child that left the workflow goes with that child's own close, so nothing
+-- writes a row here and nothing ends a streak an earlier release left. This drops the table with
+-- the rows in it, and the state serves no issue's podHold (contract 20261225205016).
+--
+-- The release before reads and writes this table, so a rollback past this migration runs its way
+-- back first, the paragraph below (migrations.WayBack), with every daemon of the database stopped.
+-- It makes the table again, empty and in the shape that release reads, with its index, its partial
+-- unique index and the write fence's two triggers where the fence stands (20261222035058_tree_fence),
+-- and deletes this migration's version row, so a roll forward runs this file again. The rows this
+-- deleted do not come back: that release writes a row of its own at its first pass over a pod it
+-- holds, and reads no hold until then. Each statement runs again with no error.
+--
+-- begin;
+-- create table if not exists pod_holds (
+--   id bigserial primary key,
+--   project text not null,
+--   issue text not null,
+--   reason text not null,
+--   detail text not null default '',
+--   first_at timestamptz not null,
+--   at timestamptz not null,
+--   passes bigint not null default 1,
+--   ended boolean not null default false);
+-- create index if not exists pod_holds_project_at on pod_holds (project, at desc);
+-- create unique index if not exists pod_holds_running_project_issue_reason on pod_holds (project, issue, reason) where not ended;
+-- do $restore_tree_fence$
+-- begin
+--   if to_regprocedure('legion_tree_fence()') is not null then
+--     create or replace trigger pod_holds_tree_fence after insert or update or delete on pod_holds
+--       for each row execute function legion_tree_fence('issue', 'issue');
+--     create or replace trigger pod_holds_truncate_fence before truncate on pod_holds
+--       for each statement execute function legion_tree_fence();
+--   end if;
+-- end $restore_tree_fence$;
+-- delete from schema_version where version = 20261225205016;
+-- commit;
+drop table if exists pod_holds;

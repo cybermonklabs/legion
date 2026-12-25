@@ -401,7 +401,6 @@
 ["TestAPodlessRoundGoingOnAtTheBootIsReplacedWithTheMarkedReasons"]	120
 ["TestAPreparedTriageViewQueuesThePersonsHandoverItsOutdatedEventDoesNot"]	120
 ["TestAProjectMovesBackToTheFirstCluster"]	120
-["TestAProjectReleaseEndsTheHoldOfThePodItDeletes"]	120
 ["TestAProjectReleaseSaysTheNextBootStartsAClaimOnlyWhereTheBootDoes"]	120
 ["TestAProjectReleaseStartTheStoreDoesNotAnswerGivesUpAtItsOwnDeadline"]	120
 ["TestAProjectServingNoRepositoryStartsServingOnceItsAppIsInstalled"]	120

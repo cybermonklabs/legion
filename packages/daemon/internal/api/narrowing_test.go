@@ -345,28 +345,11 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 			}
 		}
 		want := narrowingsExpected(state, below)
-		if len(want) < 6 || want[0] != droppedAt(t, assignmentPlanContract) ||
-			want[1] != droppedAt(t, intakeGiveUpsContract) || want[2] != droppedAt(t, podHoldContract) ||
-			want[3] != droppedAt(t, priorityContract) || want[4] != droppedAt(t, causeTimesContract) ||
-			want[5] != droppedAt(t, dispatchCredentialContract) {
-			t.Fatalf("a caller at %d expects the lines %v, want the plan row's, the give-ups' row's, the pod hold row's, the priority row's, the cause times' row's and the Dispatch credential row's first", below, want)
-		}
-		wantNarrowings(t, narrowings, below, want)
-	})
-
-	t.Run("the pod hold narrowing and the three above it write their own lines", func(t *testing.T) {
-		state := carriedState(t)
-		below := podHoldContract - 1
-		body, narrowings := stateNarrowedStating(t, state, statePodAddr+":41000", podClaims(0), below)
-
-		if bytes.Contains(body, []byte(`"podHold"`)) {
-			t.Errorf("the body served to a caller below %d carries `podHold`, the key that contract added: %s",
-				podHoldContract, body)
-		}
-		want := narrowingsExpected(state, below)
-		if len(want) < 4 || want[0] != droppedAt(t, podHoldContract) || want[1] != droppedAt(t, priorityContract) ||
-			want[2] != droppedAt(t, causeTimesContract) || want[3] != droppedAt(t, dispatchCredentialContract) {
-			t.Fatalf("a caller at %d expects the lines %v, want the pod hold row's, the priority row's, the cause times' row's and the Dispatch credential row's first", below, want)
+		if len(want) < 5 || want[0] != droppedAt(t, assignmentPlanContract) ||
+			want[1] != droppedAt(t, intakeGiveUpsContract) ||
+			want[2] != droppedAt(t, priorityContract) || want[3] != droppedAt(t, causeTimesContract) ||
+			want[4] != droppedAt(t, dispatchCredentialContract) {
+			t.Fatalf("a caller at %d expects the lines %v, want the plan row's, the give-ups' row's, the priority row's, the cause times' row's and the Dispatch credential row's first", below, want)
 		}
 		wantNarrowings(t, narrowings, below, want)
 	})
@@ -387,20 +370,6 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 			t.Fatalf("a caller at %d expects the lines %v, want one that dropped %q first", added-1, want, dropped)
 		}
 		wantNarrowings(t, narrowings, added-1, want)
-	})
-
-	t.Run("the pod hold narrowing names its own keys in the log", func(t *testing.T) {
-		const dropped = "the issues' podHold"
-		_, narrowings := stateNarrowedStating(t, populatedState(t), statePodAddr+":41000",
-			podClaims(0), podHoldContract-1)
-
-		for _, line := range narrowings {
-			if line.Dropped == dropped {
-				return
-			}
-		}
-		t.Fatalf("a caller at %d was served no line saying it dropped %q; the daemon wrote %+v",
-			podHoldContract-1, dropped, narrowings)
 	})
 
 	t.Run("the slots reading narrowing writes its own line", func(t *testing.T) {

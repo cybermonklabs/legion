@@ -34,7 +34,6 @@ go_library(
         "project_lock.go",
         "project_release.go",
         "published_notice_keys.go",
-        "release_records.go",
         "retired_outbox.go",
         "role_holders.go",
         "scoped.go",

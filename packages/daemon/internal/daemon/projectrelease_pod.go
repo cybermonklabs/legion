@@ -99,9 +99,6 @@ func (r *projectReleaser) stopAndDelete(ctx context.Context, run *releaseRun, po
 	run.result.Sandboxes[pod.line].Outcome = api.ReleaseDeleted
 	run.mu.Unlock()
 	r.log.Info("project release: deleted an issue pod", "release", run.id, "sandbox", pod.sandbox.Name)
-	if err := r.store.EndPodHoldStreaks(ctx, r.project, pod.sandbox.Issue); err != nil {
-		r.log.Warn("project release: could not end a deleted pod's hold streaks", "release", run.id, "issue", pod.sandbox.Issue, "error", err)
-	}
 	r.record(ctx, run)
 }
 

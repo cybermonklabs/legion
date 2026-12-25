@@ -277,7 +277,6 @@ var silentRefusals = []string{
 	"store Store.DeclinePodReplacement",
 	"store Store.EndLivePausePodHold",
 	"store Store.EndPauseStop",
-	"store Store.EndPodHoldStreaks",
 	"store Store.HoldPodReplacement",
 	"store Store.FinishProjectRelease",
 	"store Store.IssueSuspension",

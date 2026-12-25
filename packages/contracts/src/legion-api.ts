@@ -460,13 +460,6 @@ const legionAssignment = z.object({
   ownerPlanSelected: z.boolean().optional(),
 });
 
-const legionPodHold = z.object({
-  reason: nonEmptyString.optional(),
-  firstAt: timestamp.optional(),
-  at: timestamp.optional(),
-  detail: nonEmptyString.optional(),
-});
-
 const legionCloseWaitIssue = z.object({
   key: issueKey.optional(),
   status: z.string().optional(),
@@ -648,7 +641,6 @@ const legionIssue = z.object({
   treeMovedAt: timestamp.optional(),
   quietHours: z.number().nonnegative().optional(),
   assignments: z.array(legionAssignment).optional(),
-  podHold: legionPodHold.optional(),
   closeWait: legionCloseWait.optional(),
   branchRefused: legionBranchRefused.optional(),
   claimLeft: legionClaimLeft.optional(),

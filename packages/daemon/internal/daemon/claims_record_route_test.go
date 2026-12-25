@@ -101,19 +101,6 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 	r := newObservedRig(t)
 	seedHistory(t, r.pool, false)
 	const withRecords = "LEGION-174"
-	if err := r.claims.RecordPodHold(ctx, store.PodHold{
-		Project: "legion", Issue: withRecords, Reason: "background_work", Detail: "record fixture", At: observedAt,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.pool.Exec(ctx, `insert into pod_holds (project, issue, reason, detail, first_at, at, passes)
-		values ('legion', $1, 'delivery_waiting', 'newest id', $2, $2, 1)`, withRecords, observedAt); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.pool.Exec(ctx, `insert into pod_holds (project, issue, reason, detail, first_at, at, passes, ended)
-		values ('legion', $1, 'ended', 'later ended hold', $2, $2, 1, true)`, withRecords, observedAt.Add(time.Minute)); err != nil {
-		t.Fatal(err)
-	}
 	trace := &claimsTrace{}
 	traced := tracedStore(t, r.pool.Config().ConnString(), trace)
 	src := r.src
@@ -137,9 +124,6 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 	})
 	if len(whole.Issues) == 0 {
 		t.Fatal("the whole state holds no issue: this proves nothing")
-	}
-	if hold := whole.Issues[withRecords].PodHold; hold == nil || hold.Reason != "delivery_waiting" {
-		t.Fatalf("the whole state's standing hold = %+v, want the newest id at the tied time", hold)
 	}
 	unrecorded := []string{"LEGION-7", "LEGION-8"}
 	for _, key := range append(slices.Clone(r.keys), unrecorded...) {
@@ -192,24 +176,6 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 		if pullReads != wantPullReads {
 			t.Errorf("record of %s sent %d batched pull request reads, want %d", key, pullReads, wantPullReads)
 		}
-		var holdReads int
-		for _, statement := range sent {
-			if !strings.Contains(statement.SQL, "from pod_holds") {
-				continue
-			}
-			if !strings.Contains(statement.SQL, "from pod_holds where project = $1") || !strings.Contains(statement.SQL, "first_at, at, passes") {
-				t.Errorf("record of %s sent an unexpected pod hold read: %s", key, statement.SQL)
-				continue
-			}
-			holdReads++
-			if !strings.Contains(statement.SQL, "issue = $2") || len(statement.Args) != 2 ||
-				statement.Args[0] != "legion" || statement.Args[1] != key {
-				t.Errorf("record of %s read pod holds without the issue key: %s %v", key, statement.SQL, statement.Args)
-			}
-		}
-		if holdReads != 1 {
-			t.Errorf("record of %s sent %d standing hold reads, want one", key, holdReads)
-		}
 		reads := claimsReads(t, sent)
 		for _, read := range reads {
 			for _, method := range read.methods {
@@ -234,7 +200,7 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 		t.Errorf("the missing issue projected %d entries, want none", len(missing.Issues))
 	}
 	for _, statement := range trace.since(mark) {
-		if strings.Contains(statement.SQL, "from pull_requests") || strings.Contains(statement.SQL, "from pod_holds") {
+		if strings.Contains(statement.SQL, "from pull_requests") {
 			t.Errorf("missing issue sent an unnecessary read: %s", statement.SQL)
 		}
 	}

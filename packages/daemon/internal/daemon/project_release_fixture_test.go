@@ -126,8 +126,6 @@ func (s *releaseRecord) claimReads() int {
 	return s.reads
 }
 
-func (*releaseRecord) EndPodHoldStreaks(context.Context, string, string) error { return nil }
-
 func (s *releaseRecord) PodReplacements(context.Context, string) ([]store.PodReplacement, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

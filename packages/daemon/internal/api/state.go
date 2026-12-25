@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -466,7 +465,6 @@ type Issue struct {
 	TreeMovedAt           *time.Time                     `json:"treeMovedAt,omitempty"`
 	QuietHours            *float64                       `json:"quietHours,omitempty"`
 	Assignments           []AssignmentView               `json:"assignments,omitempty"`
-	PodHold               *PodHoldView                   `json:"podHold,omitempty"`
 	CloseWait             *CloseWaitView                 `json:"closeWait,omitempty"`
 	BranchRefused         *BranchRefusedView             `json:"branchRefused,omitempty"`
 	ClaimLeft             *ClaimLeftView                 `json:"claimLeft,omitempty"`
@@ -532,27 +530,6 @@ type BranchRefusedView struct {
 	Kind   string    `json:"kind"`
 	Reason string    `json:"reason"`
 	At     time.Time `json:"at"`
-}
-
-type PodHoldView struct {
-	Reason  string    `json:"reason"`
-	FirstAt time.Time `json:"firstAt"`
-	At      time.Time `json:"at"`
-	Detail  string    `json:"detail,omitempty"`
-}
-
-const podHoldDetailChars = 200
-
-func PodHoldViewOf(hold store.PodHold) *PodHoldView {
-	detail, chars := hold.Detail, 0
-	for at := range detail {
-		if chars == podHoldDetailChars {
-			detail = detail[:at]
-			break
-		}
-		chars++
-	}
-	return &PodHoldView{Reason: hold.Reason, FirstAt: hold.FirstAt, At: hold.At, Detail: detail}
 }
 
 type CloseWaitView struct {

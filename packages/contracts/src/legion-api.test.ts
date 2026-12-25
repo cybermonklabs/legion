@@ -1236,45 +1236,6 @@ test("the state golden carries the experiments each issue was drawn for", () => 
   expect(parses()).toBeTrue();
 });
 
-// If this test fails because it is brittle, delete it.
-test("the state golden carries a held pod's standing hold", () => {
-  const state = fixture("state.json") as {
-    issues: Record<string, Record<string, unknown>>;
-  };
-  const kept = state.issues["LEGION-219"];
-  if (kept === undefined) {
-    throw new Error("state fixture lacks LEGION-219");
-  }
-  expect(kept.podHold).toEqual({
-    reason: "background_work",
-    firstAt: "2126-09-21T22:04:00Z",
-    at: "2126-09-22T09:17:00Z",
-    detail: "async-job",
-  });
-  expect(state.issues["LEGION-208"]?.podHold).toBeUndefined();
-
-  const parses = () => LegionStateResponse.safeParse(state).success;
-  expect(parses()).toBeTrue();
-
-  const held = kept.podHold;
-  delete kept.podHold;
-  expect(parses()).toBeTrue();
-  kept.podHold = {
-    reason: "a_later_hold",
-    firstAt: "2026-09-21T22:04:00Z",
-    at: "2026-09-22T09:17:00Z",
-  };
-  expect(parses()).toBeTrue();
-  kept.podHold = { reason: "", firstAt: "2026-09-21T22:04:00Z", at: "2026-09-22T09:17:00Z" };
-  expect(parses()).toBeFalse();
-  kept.podHold = { reason: 7, firstAt: "2026-09-21T22:04:00Z", at: "2026-09-22T09:17:00Z" };
-  expect(parses()).toBeFalse();
-  kept.podHold = { reason: "image", firstAt: "the evening", at: "2026-09-22T09:17:00Z" };
-  expect(parses()).toBeFalse();
-  kept.podHold = held;
-  expect(parses()).toBeTrue();
-});
-
 test("a check report is a completion without a commit", () => {
   const report = { grantId: "grant-207", summary: "Driven in production." };
   for (const verdict of ["pass", "pending", "fail"]) {

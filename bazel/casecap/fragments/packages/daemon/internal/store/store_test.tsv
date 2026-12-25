@@ -113,7 +113,6 @@
 ["TestAPhaseRecordedBefore20261029120000TakesItsRoundsAsItsPass"]	300
 ["TestAPhasesRowIsTheRowOfAStepAndTheWayBackFoldsARolesRows"]	300
 ["TestAPlanAgentsSlotAndStartUseTheSameRoleAfterItsFirstPlaceIsRemoved"]	300
-["TestAPodsHoldStreakEndsWhenItsPodClosesOrItsReasonChanges"]	300
 ["TestAProjectIsFreeOnceItsHolderLetsGo"]	300
 ["TestAProjectReleaseStartRunAgainCountsItsBoundFromTheRunThatCommitted"]	300
 ["TestAProjectReleaseStartWhoseCommitReplyIsLostAnswersTheRunThatCommitted"]	300

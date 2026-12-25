@@ -260,29 +260,6 @@ func (r *idleRig) runRow(t *testing.T, kind, op string) {
 	}
 }
 
-type idleRigRecords struct {
-	Holds []store.PodHold
-}
-
-func (r *idleRig) records(t *testing.T) idleRigRecords {
-	t.Helper()
-	ctx := context.Background()
-	var out idleRigRecords
-	holds, err := r.pool.Query(ctx, `select id, project, issue, reason, detail, first_at, at, passes
-		from pod_holds where project = 'legion' order by id`)
-	if err != nil {
-		t.Fatalf("read the hold records: %v", err)
-	}
-	if out.Holds, err = pgx.CollectRows(holds, func(row pgx.CollectableRow) (store.PodHold, error) {
-		var hold store.PodHold
-		err := row.Scan(&hold.ID, &hold.Project, &hold.Issue, &hold.Reason, &hold.Detail, &hold.FirstAt, &hold.At, &hold.Passes)
-		return hold, err
-	}); err != nil {
-		t.Fatalf("read the hold records: %v", err)
-	}
-	return out
-}
-
 func seedStepWorker(t *testing.T, pool *store.Pool, issue string, role claim.Role, token claim.Token) {
 	t.Helper()
 	run := seedEntryRun(t, pool, issue, role, record.RunEntry{Entry: 1}, time.Time{})
