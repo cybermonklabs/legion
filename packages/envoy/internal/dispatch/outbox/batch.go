@@ -208,8 +208,10 @@ type blocker struct {
 type sendState int
 
 const (
-	// unsent: the send was never made, because the batch stopped first (NATS unreachable, the
-	// publisher hold's deadline passed, the process stopping).
+	// unsent: the send was never made: the batch stopped first (NATS unreachable, the publisher
+	// hold's deadline passed, the process stopping), the fast batch it was in ended before the bus
+	// handed it to NATS (bus.ErrBatchUnsent), or its relay's turn stopped before its listener send
+	// (model.ErrSendTurnStopped).
 	unsent sendState = iota
 	reached
 	// refused: NATS refused the envelope in a way no retry changes (bus.ErrRefused), and then
@@ -224,7 +226,9 @@ const (
 	// or the pass's stop before its answer, so whether it landed is unknown, or it never went, and
 	// it is no fault of the event. A refused send whose stand-in the batch stopped before it went is
 	// lost too: the next scan sends the event again, and its stand-in. So is a send that went out
-	// behind a lost send of its chain and was not acknowledged before the stop (sendChains).
+	// behind an unsent or lost send of its chain and was not acknowledged before the stop, and a
+	// send a fast batch handed to NATS that the pass stopped before it went again alone
+	// (sendChains).
 	lost
 	// held: an earlier send of the chain failed, or the earlier event's topic send this one waited
 	// for (chainSend.after) failed or was held back itself, so this one was not made.
@@ -248,10 +252,11 @@ const (
 )
 
 // chainSend is one send of a chain: event's envelope to dest. Its answer is classified once, as it
-// settles (sendChains): state, and the two facts the batch reads back - fenced, the send refused
-// for the publisher hold's deadline (bus.ErrWindowDeadline), and connection, the send failed for
-// the connection, lost to it (bus.ErrUnavailable) or not acknowledged on it
-// (bus.ErrNotAcknowledged).
+// settles (sendChains): state, and the facts the batch reads back - fenced, the send refused for
+// the publisher hold's deadline (bus.ErrWindowDeadline), connection, the send failed for the
+// connection, lost to it (bus.ErrUnavailable) or not acknowledged on it (bus.ErrNotAcknowledged),
+// and handedOff, a fast batch of the pass handed the send to NATS, which its answer says once that
+// batch ended (bus.ErrBatchUnsent answers a send it never handed off).
 type chainSend struct {
 	event              *batchEvent
 	dest               destination
@@ -286,6 +291,7 @@ type chainSend struct {
 	turn          *model.SendTurn
 	launchedAhead bool
 	batched       bool
+	handedOff     bool
 }
 
 // chainRelayWindow is how many intents of one chain relay at once, in a batch's chain of one
@@ -297,11 +303,15 @@ type chainSend struct {
 // transaction at a time, and never while it waits for its turn.
 const chainRelayWindow = 4
 
-// sent reports whether the send counts as one the batch made: its answer is in, it was not refused
-// for the hold's deadline, and the batch did offer it to NATS - which it does not for a role route
-// reached with nothing to send (roleForward.skip), for a copy D4 skipped, or for one waiting on a
-// mention still being sent, none of which delivers anything to anyone.
+// sent reports whether the send counts as one the batch made: a fast batch of the pass handed it to
+// NATS, whatever it settled to, or its answer is in, it was not refused for the hold's deadline, and
+// the batch did offer it to NATS - which it does not for a role route reached with nothing to send
+// (roleForward.skip), for a copy D4 skipped, or for one waiting on a mention still being sent, none
+// of which delivers anything to anyone.
 func (s *chainSend) sent() bool {
+	if s.handedOff {
+		return true
+	}
 	if s.dest.forward != nil && s.dest.forward.skip != "" {
 		return false
 	}
@@ -315,7 +325,7 @@ func (s *chainSend) sent() bool {
 // passed reports whether the chain goes on past this send: its destination was reached, NATS
 // refused it for good, or the batch made no send to it at all (skipped). Every other state -
 // unsent, held, failed, lost - stops the chain where it is: no later send of it is made, and behind
-// a lost one only the sends that went out already are still settled (sendChains).
+// an unsent or lost one only the sends that went out already are still settled (sendChains).
 func (s *chainSend) passed() bool {
 	return s.state == reached || s.state == refused || s.state == skipped
 }
@@ -341,8 +351,8 @@ func (s *chainSend) heldByHolder() *roleForward {
 // lane the chain runs in: a batch settles and releases an owner once every chain of that owner has
 // finished (sendChains, publishBatch). Up to alone the chain's sends go one at a time: a stopped
 // batch's rest, which goes again before the lane's next run, and a run its refusals cut short.
-// afterLost is that a send of the chain settled lost: the loop then settles only the sends that
-// went out behind it, each by its own answer.
+// afterLost is that a send of the chain settled unsent or lost: the loop then settles only the
+// sends that went out behind it, each by its own answer (settledBehindLoss, in sendChains).
 type chain struct {
 	owner     string
 	sends     []*chainSend
@@ -581,29 +591,38 @@ func planChains(events []*batchEvent) []*chain {
 // launched ahead and of each chain whose current send is a relay, then stops the window
 // (bus.Sender.Stop), then waits for each window send's answer, which the window holds once its stop
 // returns - bus.ErrWindowStopped for every send it had not answered at its stop, whatever comes
-// after - and which a role forward's or a keep's own wrapper hands on after it (roleForward.forward,
-// roleForward.keep). Each send then settles by what was read: a send the stream acknowledged before
-// the stop, a run's send among them whose acknowledgement the bus read before it, settles reached,
-// and every send with no answer by then settles lost and is released, whatever comes after, a
-// refusal or a timeout as much as an acknowledgement. An answer that is ctx's own end
-// (lostToContextEnd) came of the stop and counts as none. Each relay launched ahead whose answer
-// was not in is waited for until it ends, and its answer dropped. sendChains stops the window
-// before it returns in any case, a second time where the pass stopped, so no fast batch of the pass
-// outlives it.
+// after, wrapped in bus.ErrBatchUnsent for a send of a fast batch that the stop ended before the
+// batch handed it to NATS - and which a role forward's or a keep's own wrapper hands on after it
+// (roleForward.forward, roleForward.keep). Each send then settles by what was read: a send the
+// stream acknowledged before the stop, a run's send among them whose acknowledgement the bus read
+// before it, settles reached, a send of a run the bus never handed to NATS stays unsent, and every
+// other send with no answer by then settles lost and is released, whatever comes after, a refusal
+// or a timeout as much as an acknowledgement. An answer that is ctx's own end (lostToContextEnd)
+// came of the stop and counts as none. Each relay launched ahead whose answer was not in is waited
+// for until it ends, and its answer dropped. sendChains stops the window before it returns in any
+// case, a second time where the pass stopped, so no fast batch of the pass outlives it. So the
+// pass's sent count and its first and last id (publishBatch) count each event a send of which went
+// to NATS and leave out each send the bus never handed off; a relay the stop cut counts as sent,
+// since its answer cannot say whether it sent.
 //
-// A send that settles lost stops its chain where it is, but the sends of that chain that went out
-// behind it - each later send of its run, handed to the fast batch with it, and each relay launched
-// ahead - are still settled, each by its own answer: reached where it was acknowledged before the
-// stop, and lost and released otherwise, so a send is left unsent only where it was never made. A
-// relay launched ahead that answered anything else, such as a turn stopped behind the lost send, is
-// left as it is, its answer kept, and its chain ends there.
+// A send of a run the bus never handed to NATS (bus.ErrBatchUnsent) settles unsent wherever its
+// batch ended, and what ended it still has its effect on the pass: the hold's deadline fences it
+// and stops the pass, and a lost connection or a shut fence stops the pass. A send that settles
+// unsent or lost stops its chain where it is, but the sends of that chain that went out behind
+// it - each later send of its run, handed to the fast batch with it, and each relay launched
+// ahead - are still settled, each by its own answer (settledBehindLoss): reached where it was
+// acknowledged before the stop, unsent where it was never made - a send of the run the bus never
+// handed off, a relay its turn stopped before its listener send (model.ErrSendTurnStopped) - and
+// lost and released otherwise, a relay that failed after its send among them. A send of a run that
+// the bus handed off and that goes again alone after its batch stopped (chain.stopRun) counts as
+// sent, and settles lost where the pass stops before it goes again.
 //
 // Each send that did not reach its destination is counted once as it settles, under the reason it
 // came to (deps.countPublishFailure), and a role forward its holder's resolution held pending under
 // that holder's state instead (deps.countRoleForwardHeld), being a wait and no publish failure; a
-// send the hold's deadline fenced, one the reply path's fence refused, one the stop left without
-// an answer and one settled behind a lost send count nothing, none of them being an outcome NATS
-// gave.
+// send the hold's deadline fenced, one the reply path's fence refused, one a fast batch never
+// handed to NATS, one the stop left without an answer and one settled behind an unsent or lost send
+// count nothing, none of them being an outcome NATS gave.
 //
 // A send NATS refuses (bus.ErrRefused) is made once more with the event's payload left out
 // (standInEnvelope), on the same chain and in the same place, so a reader hears which event it
@@ -627,8 +646,8 @@ func planChains(events []*batchEvent) []*chain {
 // will be retried, an error, or a claim another sender holds releases its turn as not sent, which
 // stops the turns behind it: the relays launched ahead of it then make no send and leave their
 // intents pending, as the chain held behind it leaves them. A send launched ahead that the loop
-// never read - held back, or behind a relay left as it is (above) - is read before sendChains
-// returns, so no relay it launched ahead outlives the batch.
+// never read, its chain held back, is read before sendChains returns, so no relay it launched ahead
+// outlives the batch.
 //
 // settled is called once per owner, as soon as the last chain of that owner has finished - its
 // sends all answered, or the rest of them held back or never made - so the batch can settle,
@@ -646,7 +665,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 	// parked are the chains whose next send waits for a topic send that has no answer yet
 	// (chainSend.after).
 	var parked []*chain
-	var outcomes []runOutcome
+	var outcomes []<-chan bus.BatchOutcome
 	window := deps.laneWindow()
 	left := map[string]int{}
 	for _, c := range chains {
@@ -664,6 +683,22 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		}
 		c.next = len(c.sends)
 		finish(c)
+	}
+	cut := func(c *chain) {
+		for _, rest := range c.sends[c.next:] {
+			if rest.handedOff {
+				rest.state = lost
+			}
+		}
+		c.next = len(c.sends)
+		finish(c)
+	}
+	goOnBehind := func(c *chain) {
+		if c.next < len(c.sends) && (c.sends[c.next].batched || c.sends[c.next].launchedAhead) {
+			inflight = append(inflight, c)
+			return
+		}
+		cut(c)
 	}
 	// launchAhead launches, behind c's intent send in flight at c.next, the intent sends that
 	// follow it on c, in order, each with the turn of the send before it (model.SendTurn), so its
@@ -691,16 +726,16 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 	}
 	issue := func(c *chain) {
 		send := c.sends[c.next]
-		// A later send of a run, and a send launched ahead, went before any stop: the chain takes
-		// it on as its next as it is, so the loop settles its answer as any other send's, read at
-		// the pass's stop if ctx ended first.
+		// A later send of a run, and a send launched ahead, was issued before any stop: the chain
+		// takes it on as its next as it is, so the loop settles its answer as any other send's,
+		// read at the pass's stop if ctx ended first.
 		if send.batched || send.launchedAhead {
 			inflight = append(inflight, c)
 			launchAhead(c)
 			return
 		}
 		if stopped || ctx.Err() != nil {
-			finish(c)
+			cut(c)
 			return
 		}
 		if send.after != nil && !send.after.passed() {
@@ -715,7 +750,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			return
 		}
 		if issued, outcome := issueRun(ctx, deps, sender, c, window); issued {
-			if outcome.answer != nil {
+			if outcome != nil {
 				outcomes = append(outcomes, outcome)
 			}
 			inflight = append(inflight, c)
@@ -791,6 +826,22 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			launchAhead(c)
 		}
 	}
+	settledBehindLoss := func(c *chain, send *chainSend, err error) bool {
+		if !c.afterLost {
+			return false
+		}
+		switch {
+		case err == nil:
+			send.state = reached
+		case errors.Is(err, bus.ErrBatchUnsent), errors.Is(err, model.ErrSendTurnStopped):
+			send.state = unsent
+		default:
+			send.state = lost
+		}
+		c.next++
+		goOnBehind(c)
+		return true
+	}
 	settle := func(index int, err error) {
 		// Every answer may be the one a parked chain waits for, or the one that stopped the batch.
 		defer unpark()
@@ -798,18 +849,23 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		inflight = append(inflight[:index], inflight[index+1:]...)
 		send := c.sends[c.next]
 		send.err = err
-		if c.afterLost && !send.batched && err != nil && !errors.Is(err, bus.ErrWindowStopped) && !lostToContextEnd(ctx, err) {
-			c.next = len(c.sends)
-			finish(c)
+		send.fenced = errors.Is(err, bus.ErrWindowDeadline) || errors.Is(err, errIntentFenced)
+		if send.batched && err != nil {
+			c.runEnded(err)
+		}
+		if settledBehindLoss(c, send, err) {
 			return
 		}
-		send.fenced = errors.Is(err, bus.ErrWindowDeadline) || errors.Is(err, errIntentFenced)
-		if send.batched && !c.afterLost && errors.Is(err, bus.ErrBatchStopped) {
+		if send.batched && errors.Is(err, bus.ErrBatchStopped) {
 			c.stopRun()
 			issue(c)
 			return
 		}
 		switch {
+		case errors.Is(err, bus.ErrBatchUnsent):
+			send.state = unsent
+			send.connection = errors.Is(err, bus.ErrUnavailable)
+			stopped = stopped || send.fenced || send.connection
 		case errors.Is(err, bus.ErrWindowStopped), lostToContextEnd(ctx, err):
 			send.state = lost
 		case send.state == skipped, send.state == waiting:
@@ -825,8 +881,6 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 					"event_id", send.event.event.ID, "topic", send.dest.subject)
 			}
 			send.state = reached
-		case c.afterLost:
-			send.state = lost
 		case errors.Is(err, bus.ErrRefused):
 			// Refused the same way however often it is retried (the envelope is past the server's
 			// max payload, or its subject past NATS's limit or holding whitespace, as an unbounded
@@ -886,14 +940,9 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		switch {
 		case send.state == failed, send.state == waiting:
 			holdRest(c, send.event)
-		case !send.passed(), c.afterLost:
+		case !send.passed():
 			c.afterLost = true
-			if c.next < len(c.sends) && (c.sends[c.next].batched || c.sends[c.next].launchedAhead) {
-				inflight = append(inflight, c)
-				return
-			}
-			c.next = len(c.sends)
-			finish(c)
+			goOnBehind(c)
 		case c.next < len(c.sends):
 			issue(c)
 		default:
@@ -923,8 +972,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		if ctx.Err() != nil {
 			stopPass(chains, inflight, sender)
 			for len(inflight) > 0 {
-				index, err, _ := firstAnswered(inflight)
-				received(index, err)
+				received(0, answerAtStop(inflight[0]))
 			}
 			break
 		}
@@ -944,13 +992,12 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		received(chosen, err)
 	}
 	// A send launched ahead that the loop never read - its chain held back behind a send that did
-	// not reach its destination, or ended at a relay left as it is behind a lost one - is still
-	// relaying, or has answered: its turn stops it before its send, or it sends and settles, or
-	// ctx's end ends it. One the stop found still running was waited for there. Each is read here,
-	// so no relay launched ahead outlives the batch, and the owner whose early settle it held off
-	// (settleOwner, in publishBatch) is settled at the batch's end, after it. Its answer is kept on
-	// the send (err), as settle keeps each answer, and changes no state: its chain was held back,
-	// so the loop settles nothing from it.
+	// not reach its destination - is still relaying, or has answered: its turn stops it before its
+	// send, or it sends and settles, or ctx's end ends it. One the stop found still running was
+	// waited for there. Each is read here, so no relay launched ahead outlives the batch, and the
+	// owner whose early settle it held off (settleOwner, in publishBatch) is settled at the batch's
+	// end, after it. Its answer is kept on the send (err), as settle keeps each answer, and changes
+	// no state: its chain was held back, so the loop settles nothing from it.
 	for _, c := range chains {
 		for _, send := range c.sends {
 			if send.launchedAhead {
@@ -960,10 +1007,10 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		}
 	}
 	sender.Stop()
-	for _, run := range outcomes {
-		answered := <-run.answer
+	for _, outcome := range outcomes {
+		answered := <-outcome
 		deps.countWindow(answered)
-		deps.noteBatches(run.started, answered.Err)
+		deps.noteBatches(answered)
 	}
 }
 

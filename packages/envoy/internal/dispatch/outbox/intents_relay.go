@@ -2,7 +2,6 @@ package outbox
 
 import (
 	"context"
-	"errors"
 	"sync"
 	"time"
 
@@ -20,8 +19,8 @@ import (
 // listener answered (model.Fence.Answered), before the settle writes, and afterIntentSettle once
 // the relay returns a settled outcome, before the answer is sent and so before recordBatch runs. Every path
 // that runs no Relay releases turn as not sent, so the intents behind it on its chain send
-// nothing; a relay its turn stopped (model.ErrSendTurnStopped) made no send, and answers the
-// retryable failure an intent that did not settle answers.
+// nothing; a relay its turn stopped made no send, and answers model.ErrSendTurnStopped, which
+// sendChains reads as a send never made.
 func relayIntentDestination(
 	ctx context.Context,
 	deps Deps,
@@ -47,12 +46,7 @@ func relayIntentDestination(
 		}
 		outcome, err := relayWithTurn(ctx, deps, holder, intent, turn)
 		if err != nil {
-			switch {
-			case errors.Is(err, model.ErrSendTurnStopped):
-				answer <- intentRetryError{text: err.Error()}
-			default:
-				answer <- err
-			}
+			answer <- err
 			return
 		}
 		if outcome.Settled {

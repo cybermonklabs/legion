@@ -279,10 +279,11 @@ func (o *Outbox) Publishing() bool {
 //
 // On ctx's end the holder takes no further batch. Each batch in flight makes no further send and
 // stops its window, which ends each lane batch it sent; an answer counts only if it came before
-// that stop, so the batch records what NATS answered before it and settles every other send lost
-// and releases it, whatever answer comes after, a timeout or a refusal as much as an
-// acknowledgement (sendChains, scanBatch). Each such send goes again under its own message id, so
-// the stream still holds each event once and in order. Then the holder lets the hold lapse
+// that stop, so the batch records what NATS answered before it, settles every other send that went
+// out lost and releases it, whatever answer comes after, a timeout or a refusal as much as an
+// acknowledgement, and releases unsent each send a lane batch never handed to NATS (sendChains,
+// scanBatch). Each such send goes again under its own message id, so the stream still holds each
+// event once and in order. Then the holder lets the hold lapse
 // (publish), which wakes a standby at once. Run returns once that is done and every wake source
 // has stopped; a graceful stop of Dispatch waits for that until the serving exit deadline before
 // closing the pool.
@@ -785,9 +786,10 @@ type scanEnd struct {
 // batches still running give owners back. A fenced batch, one that lost NATS and one whose
 // statement failed also end the batches still running (their context), so a hold that must go to
 // another process is not held by a send waiting out a connection that will not come back; each
-// stops its window there, records what NATS answered before that stop and settles every other
-// send lost and releases it, whatever answer comes after, as a stopping process's batch does
-// (sendChains). It returns why it stopped, once every batch it started has returned, each fenced
+// stops its window there, records what NATS answered before that stop, settles every other send
+// that went out lost and releases it, whatever answer comes after, and releases unsent each send
+// it never made, as a stopping process's batch does (sendChains). It returns why it stopped, once
+// every batch it started has returned, each fenced
 // by the hold's deadline itself. A wake it took and did not use is given back (signal), so the
 // scan serve starts next sees it, and so is one spent on a batch that read past the owners the
 // others held when the scan stopped before reading them again: that wake may be a reconnect's,

@@ -9,7 +9,7 @@ import "github.com/sjawhar/envoy/internal/bus"
 // inflight - its current send and each later send of its run - which the stopped window has given
 // by then, and then waits for each relay launched ahead whose answer was not in to end, dropping
 // that answer. Once it returns, the current send of every chain in inflight and each send of that
-// chain that went out behind it hold their answers, so sendChains settles them without waiting.
+// chain issued behind it hold their answers, so sendChains settles them without waiting.
 func stopPass(chains, inflight []*chain, sender bus.Sender) {
 	var running []<-chan error
 	for _, c := range chains {
@@ -51,6 +51,15 @@ func firstAnswered(inflight []*chain) (int, error, bool) {
 		}
 	}
 	return 0, nil, false
+}
+
+func answerAtStop(c *chain) error {
+	select {
+	case err := <-c.sends[c.next].answer:
+		return err
+	default:
+		return bus.ErrWindowStopped
+	}
 }
 
 func takeAnswer(send *chainSend) (<-chan error, bool) {

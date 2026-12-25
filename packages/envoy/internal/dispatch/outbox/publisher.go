@@ -596,7 +596,6 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	// and found it not answering (errHandoverProbeFailed), nil when no send answered so.
 	var probeFailed error
 	for _, event := range events {
-		sent := false
 		for _, send := range event.sends {
 			switch {
 			case send.fenced:
@@ -607,18 +606,9 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 					probeFailed = send.err
 				}
 			}
-			if send.sent() {
-				sent = true
-			}
-		}
-		if sent {
-			if result.sent == 0 || event.event.ID < result.firstID {
-				result.firstID = event.event.ID
-			}
-			result.lastID = max(result.lastID, event.event.ID)
-			result.sent++
 		}
 	}
+	result.sent, result.firstID, result.lastID = sentRange(events)
 	releaseUnacknowledged := false
 	if connectionFailed && !result.fenced && ctx.Err() == nil {
 		switch {
@@ -679,6 +669,20 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		return result, recordErr
 	}
 	return result, nil
+}
+
+func sentRange(events []*batchEvent) (sent int, firstID, lastID int64) {
+	for _, event := range events {
+		if !slices.ContainsFunc(event.sends, (*chainSend).sent) {
+			continue
+		}
+		if sent == 0 || event.event.ID < firstID {
+			firstID = event.event.ID
+		}
+		lastID = max(lastID, event.event.ID)
+		sent++
+	}
+	return sent, firstID, lastID
 }
 
 // connectionReplaced reports whether changed, the client's connection-change channel taken before

@@ -145,9 +145,6 @@ func (s laneRecordingSender) PublishBatchAsync(ctx context.Context, items []bus.
 		p.mu.Unlock()
 		close(acted)
 	})
-	if !gated {
-		return sends
-	}
 	answers := make([]<-chan error, len(sends.Answers))
 	for i, answer := range sends.Answers {
 		held := make(chan error, 1)

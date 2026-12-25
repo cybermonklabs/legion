@@ -162,14 +162,16 @@ against main with #2225.
 | `TestAnOutboxStoppedMidBatchMarksTheAnsweredAndReleasesTheRest` | n/a | Passes; fails if the outcome write uses the cancelled context | Passes |
 
 A stopped pass counts an answer only if it came before its stop. Once a batch reads its context's
-end it stops its window (`bus.Sender.Stop`): every send the window had not answered by then, a
-run's send whose acknowledgement the bus had not yet read among them, settles lost and is
-released with no attempt counted, whatever comes after, an acknowledgement, a refusal or a
-timeout alike. A relay's answer counts if it was in when the stop read it. Until this rule a
-stopped pass settled an answer that came after the stop by its value, and a timeout after it as
-a failure that backed the event off. Each released send goes again under its own message id, so
-the stream still holds each event once and in order
-(`TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop`,
+end it stops its window (`bus.Sender.Stop`), which ends each fast batch the pass started. A send
+that went out and had no answer before the stop, a run's send whose acknowledgement the bus had not
+yet read among them, settles lost and is released with no attempt counted, whatever comes after,
+an acknowledgement, a refusal or a timeout alike. A send the bus never handed to NATS, such as the
+rest of a fast batch the stop ended before their turn (`bus.ErrBatchUnsent`), stays unsent and is
+released too. A relay's answer counts if it was in when the stop read it. The pass's sent count
+and its `first_id`/`last_id` log count each event a send of which went to NATS and leave out each
+send the bus never handed off; a relay the stop cut counts as sent, since its answer cannot say
+whether it sent. Each released send goes again under its own message id, so the stream still holds
+each event once and in order (`TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop`,
 `TestASinglePublishTimingOutAfterTheStopIsReleasedNotBackedOff`).
 
 ## What order consumers rely on
