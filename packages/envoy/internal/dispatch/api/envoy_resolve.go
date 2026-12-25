@@ -4,16 +4,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 var errStaleResolution = errors.New("listener resolution is stale")
@@ -40,16 +45,23 @@ func resolveThenLock[R, T any](
 	return zero, stale
 }
 
-func (s *server) resolveDeliveryTarget(ctx context.Context, route model.Route, delivery string) deliveryTarget {
+func (s *server) resolveDeliveryTarget(ctx context.Context, writer postWriter, route model.Route, delivery string) deliveryTarget {
 	if s.deps.Envoy == nil {
 		return deliveryTarget{resolveError: listenerNotConfiguredText}
 	}
 	var target dispatchenvoy.Session
 	var err error
+	var role legionRole
+	var known bool
 	if route.Kind == "role" {
+		var reached bool
+		role, known, reached = s.roleReach(ctx, writer, route.ID)
+		if !reached {
+			return deliveryTarget{resolveError: listenerwire.NoRoleHolderError(route.ID)}
+		}
 		target, err = s.deps.Envoy.Role(ctx, route.ID)
 		if errors.Is(err, dispatchenvoy.ErrNoRoleHolder) {
-			return unheldRoleTarget(route.ID, err)
+			return s.unheldRoleTarget(ctx, role, known, deliveryTarget{resolveError: deliveryErrorText(err)}, dispatchenvoy.RoleAnswers(err))
 		}
 	} else {
 		target, err = s.deps.Envoy.SessionIncludingStopped(ctx, route.ID)
@@ -61,9 +73,13 @@ func (s *server) resolveDeliveryTarget(ctx context.Context, route model.Route, d
 		return deliveryTarget{resolveError: deliveryErrorText(err)}
 	}
 	if target.State == dispatchenvoy.StateGone {
-		return deliveryTarget{
+		answer := deliveryTarget{
 			sessionID: target.SessionID, title: target.Title, resolveError: contracts.NoLiveSession + " " + target.SessionID,
 		}
+		if route.Kind == "role" {
+			return s.unheldRoleTarget(ctx, role, known, answer, false)
+		}
+		return answer
 	}
 	if !advertisesDelivery(target, delivery) {
 		return deliveryTarget{sessionID: target.SessionID, title: target.Title,
@@ -72,10 +88,14 @@ func (s *server) resolveDeliveryTarget(ctx context.Context, route model.Route, d
 	return deliveryTarget{sessionID: target.SessionID, title: target.Title}
 }
 
+type postWriter struct {
+	author               model.Actor
+	issueKey, artifactID *string
+}
+
 type deliveryTarget struct {
 	sessionID, title, resolveError string
 	redirect                       *handoffRedirect[deliveryTarget]
-	unheldRole                     string
 }
 
 type handoffRedirect[A any] struct {
@@ -91,15 +111,116 @@ func unknownSessionTarget(sessionID string, err error) deliveryTarget {
 	return deliveryTarget{sessionID: sessionID, redirect: &handoffRedirect[deliveryTarget]{listenerAnswer: answer}}
 }
 
-func unheldRoleTarget(roleToken string, err error) deliveryTarget {
-	answer := deliveryTarget{resolveError: deliveryErrorText(err)}
-	if !dispatchenvoy.RoleAnswers(err) {
-		if _, _, _, ok := legionclaim.CutClaimToken(roleToken); ok {
-			answer.unheldRole = roleToken
-		}
+func (s *server) unheldRoleTarget(ctx context.Context, role legionRole, known bool, answer deliveryTarget, answers bool) deliveryTarget {
+	if !known {
 		return answer
 	}
-	return deliveryTarget{redirect: &handoffRedirect[deliveryTarget]{keepForRole: roleToken, listenerAnswer: answer}}
+	if answers {
+		return deliveryTarget{redirect: &handoffRedirect[deliveryTarget]{keepForRole: role.token, listenerAnswer: answer}}
+	}
+	return s.keptForRole(ctx, role, answer)
+}
+
+func (s *server) roleReach(ctx context.Context, writer postWriter, token string) (role legionRole, known, reached bool) {
+	role, ok := cutLegionRole(token)
+	if !ok {
+		return legionRole{}, false, true
+	}
+	project, held, err := s.projectOfRole(ctx, role)
+	if err != nil {
+		slog.Warn("dispatch: read the project of a Legion role a delivery names", "role", token, "error", err)
+		return role, false, false
+	}
+	known = held || role.issue != ""
+	if !held {
+		return role, known, true
+	}
+	return role, known, s.writerSeesProject(ctx, writer, token, project)
+}
+
+type legionRole struct {
+	token, project, issue, role string
+}
+
+func cutLegionRole(token string) (legionRole, bool) {
+	if project, ok := legionclaim.CutControllerToken(token); ok {
+		return legionRole{token: token, project: project}, true
+	}
+	project, issue, role, ok := legionclaim.CutClaimToken(token)
+	if !ok {
+		return legionRole{}, false
+	}
+	return legionRole{token: token, project: project, issue: issue, role: role}, true
+}
+
+func (s *server) projectOfRole(ctx context.Context, role legionRole) (string, bool, error) {
+	if role.issue == "" {
+		return legion.ControllerProject(ctx, s.deps.Store.Pool, role.project)
+	}
+	project, ok := contracts.IssueProject(role.issue)
+	if !ok {
+		return "", false, nil
+	}
+	var held bool
+	if err := s.deps.Store.Pool.QueryRow(ctx, `select exists (select 1 from projects where key = $1)`, project).Scan(&held); err != nil {
+		return "", false, fmt.Errorf("read whether Dispatch holds project %s: %w", project, err)
+	}
+	return project, held, nil
+}
+
+func (s *server) writerSeesProject(ctx context.Context, writer postWriter, roleToken, project string) bool {
+	viewer, err := access.RecordedViewer(ctx, s.deps.Store.Pool, writer.author)
+	if err != nil {
+		slog.Warn("dispatch: read what the writer of a post to a Legion role sees",
+			"role", roleToken, "writer", writer.author.ID, "error", err)
+		return false
+	}
+	if viewer.All || slices.Contains(viewer.Sees, project) {
+		return true
+	}
+	posted, err := s.postProject(ctx, writer)
+	if err != nil {
+		slog.Warn("dispatch: read the project of a post to a Legion role",
+			"role", roleToken, "writer", writer.author.ID, "error", err)
+		return false
+	}
+	return posted == project
+}
+
+func (s *server) postProject(ctx context.Context, writer postWriter) (string, error) {
+	switch {
+	case writer.issueKey != nil:
+		project, _ := contracts.IssueProject(*writer.issueKey)
+		return project, nil
+	case writer.artifactID != nil:
+		var project *string
+		if err := s.deps.Store.Pool.QueryRow(ctx, `select project_key from artifacts where id = $1`,
+			*writer.artifactID).Scan(&project); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return "", err
+		}
+		return deref(project), nil
+	}
+	return "", nil
+}
+
+func (s *server) keptForRole(ctx context.Context, role legionRole, answer deliveryTarget) deliveryTarget {
+	if !s.roleKnown(ctx, role) {
+		return answer
+	}
+	return deliveryTarget{redirect: &handoffRedirect[deliveryTarget]{keepForRole: role.token, listenerAnswer: answer}}
+}
+
+func (s *server) roleKnown(ctx context.Context, role legionRole) bool {
+	if role.issue == "" {
+		return true
+	}
+	record, err := legion.ReadClaimRecord(ctx, s.deps.Store.Pool, role.issue, role.role)
+	if err != nil {
+		slog.Warn("dispatch: read the claim of a role with no live holder", "role", role.token, "error", err)
+		return true
+	}
+	return record.IssueHeld && (!record.DaemonNamed || record.DaemonToken == role.project) &&
+		(record.Claimed || slices.Contains(legionclaim.Roles, role.role))
 }
 
 func advertisesDelivery(target dispatchenvoy.Session, delivery string) bool {

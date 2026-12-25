@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/roleholder"
 )
@@ -878,6 +879,11 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 	kept := head.cursor.Kept
 	endCopy := func(stored bus.StoredMessage, judged keptCopyVerdict) error {
 		if judged.step == keptCopyEnd {
+			if judged.takenBy != "" {
+				if err := tellDispatchForwarded(ctx, cfg, role, judged.takenBy, stored, judged.item, judged.at); err != nil {
+					return err
+				}
+			}
 			if err := lane.end(ctx, stored.Sequence); err != nil {
 				var unsettled *unsettledConfirm
 				if errors.As(err, &unsettled) {
@@ -994,6 +1000,15 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			result.unconfirmed = unconfirmed != 0
 			result.end = roleKeepDrainFailed
 			return result, lane.release(ctx, kept, unconfirmed, fmt.Errorf("forward role %s's kept message %s to %s: %w", role, item.EventID, holder, forwarded))
+		}
+		if err := tellDispatchForwarded(ctx, cfg, role, holder, stored, item, judged.at); err != nil {
+			finishRoleForward(cfg, handed, nil,
+				slog.String("role", role),
+				slog.String("source_session", item.SourceSession),
+				slog.String("dedupe_key", forward.DedupeKey),
+				slog.Int64("kept_at", keptAt))
+			result.end = roleKeepDrainFailed
+			return result, lane.release(ctx, kept, stored.Sequence, err)
 		}
 		landed, err := lane.confirm(ctx, bus.KeptRoleCursor{Kept: stored.Sequence})
 		report := func() {
@@ -1131,6 +1146,7 @@ type keptCopyVerdict struct {
 	report    func()
 	publishes bool
 	drop      keptRoleDrop
+	takenBy   string
 }
 
 func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, entry session.SessionEntry, stored bus.StoredMessage, claim keptCopyClaim, now func() time.Time, seen func(key bus.MsgKey, recipient string) bool) keptCopyVerdict {
@@ -1194,7 +1210,11 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 		return judged
 	default:
 		report := keptRoleRefusalReport(cfg, role, holder, item, stored.MsgID, verdict, keptCopyUntold{})
-		return keptCopyVerdict{step: keptCopyEnd, item: item, report: report}
+		ended := keptCopyVerdict{step: keptCopyEnd, item: item, at: at, report: report}
+		if verdict.kind == forwardRepeat && kind == bus.KeptCopyDispatchDelivery {
+			ended.takenBy = holder
+		}
+		return ended
 	}
 }
 
@@ -1603,17 +1623,27 @@ func reportKeptCopyEnd(cfg listenerDeliveryHandlerConfig, judged keptCopyVerdict
 	cfg.logger.Info(report.storedLine, report.attrs...)
 }
 
-func keptCopyExpiry(role string, stored bus.StoredMessage, item contracts.Envelope, dropped time.Time, forwardUnconfirmed bool) bus.KeptCopyExpiry {
+func noticedCopyOf(role string, stored bus.StoredMessage, item contracts.Envelope) bus.NoticedCopy {
+	return bus.NoticedCopy{
+		EventID:       item.EventID,
+		SourceEventID: item.SourceEventID,
+		Role:          role,
+		DedupeKey:     item.DedupeKey,
+		Sequence:      stored.Sequence,
+		KeptAt:        keptCopyStart(stored).UnixMilli(),
+	}
+}
+
+func keptCopyExpiry(role string, stored bus.StoredMessage, item contracts.Envelope, dropped time.Time, drop keptRoleDrop) bus.KeptCopyExpiry {
 	notice := bus.KeptCopyExpiry{
-		EventID:            item.EventID,
-		SourceEventID:      item.SourceEventID,
-		Role:               role,
+		NoticedCopy:        noticedCopyOf(role, stored, item),
 		Attempt:            bus.KeptCopyAttempt(stored.MsgID, item.DedupeKey, role),
-		DedupeKey:          item.DedupeKey,
-		Sequence:           stored.Sequence,
-		KeptAt:             keptCopyStart(stored).UnixMilli(),
 		DroppedAt:          dropped.UnixMilli(),
-		ForwardUnconfirmed: forwardUnconfirmed,
+		ForwardUnconfirmed: drop.forwarded,
+		Cause:              drop.expiryCause(),
+	}
+	if notice.Cause == listenerwire.KeptExpiryCauseDeliveryMode {
+		notice.Mode = drop.mode
 	}
 	if stored.Keep.Key != "" {
 		notice.DedupeKey = stored.Keep.Key
@@ -1624,9 +1654,36 @@ func keptCopyExpiry(role string, stored bus.StoredMessage, item contracts.Envelo
 	return notice
 }
 
+func (d keptRoleDrop) expiryCause() string {
+	switch d.reason {
+	case deadLetterDeliveryMode:
+		return listenerwire.KeptExpiryCauseDeliveryMode
+	case deadLetterKeyConflict:
+		return listenerwire.KeptExpiryCauseKeyConflict
+	}
+	return listenerwire.KeptExpiryCauseExpired
+}
+
+func tellDispatchForwarded(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, holder string, stored bus.StoredMessage, item contracts.Envelope, at time.Time) error {
+	if bus.ClassifyKeptCopyFor(item, stored.Keep.For) != bus.KeptCopyDispatchDelivery {
+		return nil
+	}
+	notice := bus.KeptCopyForwarded{NoticedCopy: noticedCopyOf(role, stored, item), Session: holder, ForwardedAt: at.UnixMilli()}
+	if err := cfg.client.PublishKeptCopyForwarded(ctx, notice); err != nil {
+		return fmt.Errorf("tell Dispatch role %s's kept message %s reached %s: %w", role, item.EventID, holder, err)
+	}
+	cfg.logger.Info("listener told Dispatch a kept role message reached the role's holder",
+		slog.String("role", role),
+		slog.String("session_id", holder),
+		slog.String("event_id", item.EventID),
+		slog.String("source_event_id", item.SourceEventID),
+		slog.Uint64("sequence", stored.Sequence))
+	return nil
+}
+
 func endKeptCopyWithExpiryNotice(ctx context.Context, lane *roleKeepLaneCursor, kept uint64, stored bus.StoredMessage, judged keptCopyVerdict) (ended, unconfirmed bool, err error) {
 	cfg, role := lane.cfg, lane.role
-	notice := keptCopyExpiry(role, stored, judged.item, judged.at, judged.drop.forwarded)
+	notice := keptCopyExpiry(role, stored, judged.item, judged.at, judged.drop)
 	return endKeptCopyWithPublish(ctx, lane, kept, stored, keptCopyPublish{
 		judged:  judged,
 		claim:   judged.drop.claimReason(),
@@ -1643,6 +1700,7 @@ func endKeptCopyWithExpiryNotice(ctx context.Context, lane *roleKeepLaneCursor, 
 				slog.Int("attempt", notice.Attempt),
 				slog.String("dedupe_key", notice.DedupeKey),
 				slog.Uint64("sequence", stored.Sequence),
+				slog.String("cause", notice.Cause),
 			},
 		},
 	})

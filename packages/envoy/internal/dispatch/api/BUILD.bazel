@@ -439,6 +439,7 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/poolguard",
+        "//packages/envoy/roleholder",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testgo",
         "//packages/envoy/testnatsstream",

@@ -66,7 +66,7 @@ func roleHolderRefusal(role string, result roles.Resolution) listenerwire.RoleRe
 	}
 	switch result.State {
 	case roles.Unclaimed:
-		response.Error = fmt.Sprintf("no holder for role %s", role)
+		response.Error = listenerwire.NoRoleHolderError(role)
 	case roles.Lapsed:
 		response.Holder = result.Holder
 		response.HolderEpoch = result.HolderEpoch

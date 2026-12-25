@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -38,21 +37,20 @@ type ResolvedMention struct {
 	title            string
 	attemptSessionID string
 	redirect         *handoffRedirect[ResolvedMention]
-	unheldRole       string
 }
 
-func (s *server) resolveMentionTarget(ctx context.Context, target, delivery string) ResolvedMention {
+func (s *server) resolveMentionTarget(ctx context.Context, writer postWriter, target, delivery string) ResolvedMention {
 	route, err := model.ParseRoute(target)
 	if err != nil {
 		return ResolvedMention{Target: target, Delivery: delivery, ResolveError: err.Error()}
 	}
-	return resolvedMention(target, delivery, s.resolveDeliveryTarget(ctx, route, delivery))
+	return resolvedMention(target, delivery, s.resolveDeliveryTarget(ctx, writer, route, delivery))
 }
 
 func resolvedMention(target, delivery string, found deliveryTarget) ResolvedMention {
 	item := ResolvedMention{
 		Target: target, Delivery: delivery, ResolveError: found.resolveError,
-		title: found.title, attemptSessionID: found.sessionID, unheldRole: found.unheldRole,
+		title: found.title, attemptSessionID: found.sessionID,
 	}
 	if found.redirect != nil {
 		item.redirect = &handoffRedirect[ResolvedMention]{
@@ -137,21 +135,6 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 		return sendOutcome{duplicate: true, queued: queued}
 	}
 	return sendOutcome{envelopeID: &send.EnvelopeID, queued: queued, kept: send.Kept}
-}
-
-func keptForIssueRole(target ResolvedMention, issueKey *string) (kept ResolvedMention, ok bool) {
-	if issueKey == nil || target.unheldRole == "" {
-		return target, false
-	}
-	project, issue, _, valid := legionclaim.CutClaimToken(target.unheldRole)
-	issueProject, _, hasNumber := strings.Cut(*issueKey, "-")
-	if !valid || !hasNumber || issue != *issueKey || !strings.EqualFold(project, issueProject) {
-		return target, false
-	}
-	return ResolvedMention{
-		Target: target.Target, Delivery: target.Delivery,
-		redirect: &handoffRedirect[ResolvedMention]{keepForRole: target.unheldRole, listenerAnswer: target},
-	}, true
 }
 
 func listenerFailureText(err error) string {
@@ -431,10 +414,10 @@ func (s *server) supersedeCommentDelivery(
 }
 
 func (s *server) mentionResolutionFor(
-	ctx context.Context, target ResolvedMention, pending *model.CommentDelivery,
+	ctx context.Context, writer postWriter, target ResolvedMention, pending *model.CommentDelivery,
 ) (ResolvedMention, *string) {
 	if pending == nil || (pending.SessionID == nil && pending.ResolveError == nil) {
-		resolved := s.resolveMentionTarget(ctx, target.Target, target.Delivery)
+		resolved := s.resolveMentionTarget(ctx, writer, target.Target, target.Delivery)
 		if resolved.ResolveError == "" {
 			return resolved, nil
 		}
@@ -445,7 +428,7 @@ func (s *server) mentionResolutionFor(
 		resumed.ResolveError = *pending.ResolveError
 	}
 	if pending.SessionID != nil {
-		recheck := s.resolveMentionTarget(ctx, "session:"+*pending.SessionID, pending.Delivery)
+		recheck := s.resolveMentionTarget(ctx, writer, "session:"+*pending.SessionID, pending.Delivery)
 		resumed.SessionID = recheck.SessionID
 		resumed.ResolveError = recheck.ResolveError
 		resumed.attemptSessionID = recheck.attemptSessionID
@@ -455,14 +438,12 @@ func (s *server) mentionResolutionFor(
 	return resumed, pending.ResolveError
 }
 
-func (s *server) commentMentionResolution(
-	ctx context.Context, target ResolvedMention, pending *model.CommentDelivery, issueKey *string,
-) (ResolvedMention, *string) {
-	resolved, resolveError := s.mentionResolutionFor(ctx, target, pending)
-	if kept, ok := keptForIssueRole(resolved, issueKey); ok {
-		return kept, nil
-	}
-	return resolved, resolveError
+func commentWriter(comment model.Comment) postWriter {
+	return postWriter{author: comment.Author, issueKey: comment.IssueKey, artifactID: comment.ArtifactID}
+}
+
+func messageWriter(message model.Message) postWriter {
+	return postWriter{author: message.Author, issueKey: message.IssueKey}
 }
 
 func refusedMentionAnswer(mention ResolvedMention, pending *model.CommentDelivery, refused *ResolvedMention) *ResolvedMention {

@@ -303,6 +303,34 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	if err != nil {
 		return nil, withdrawalCounts{}, err
 	}
+	roleTargets := []string{}
+	if s.deps.Envoy != nil {
+		pool, err := s.readyPool()
+		if err != nil {
+			return nil, withdrawalCounts{}, err
+		}
+		var roleQueued bool
+		if err := pool.QueryRow(ctx, `
+			select exists (
+				select 1 from messages m join message_deliveries d on d.message_id = m.id
+				where m.id = any($1::uuid[]) and m.target like 'role:%' and d.session_id = '' and d.state = 'queued'
+			)
+		`, valid).Scan(&roleQueued); err != nil {
+			return nil, withdrawalCounts{}, fmt.Errorf("read withdrawn messages queued for a role: %w", err)
+		}
+		if roleQueued {
+			session, err := s.deps.Envoy.Session(ctx, sessionID)
+			switch {
+			case err == nil:
+				roleTargets = make([]string, len(session.Roles))
+				for i, role := range session.Roles {
+					roleTargets[i] = "role:" + role
+				}
+			case !errors.Is(err, envoy.ErrNotFound):
+				slog.WarnContext(ctx, "dispatch: read the roles of a stopping session", "session_id", sessionID, "error", err)
+			}
+		}
+	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return nil, withdrawalCounts{}, err
@@ -332,12 +360,12 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		join messages m on m.id = wanted.id
 		cross join lateral (
 			select attempt, withdrawn_at from message_deliveries
-			where message_id = m.id and session_id = $2
+			where message_id = m.id and (session_id = $2 or (session_id = '' and state = 'queued' and m.target = any($4::text[])))
 				and created_at <= $3
 			order by attempt desc limit 1
 		) d
 		order by wanted.position
-	`, valid, sessionID, pressedAt)
+	`, valid, sessionID, pressedAt, roleTargets)
 	if err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("read attempts to stop session: %w", err)
 	}

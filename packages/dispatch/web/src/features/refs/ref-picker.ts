@@ -304,7 +304,7 @@ export const REF_PICKER_PARTS_WORDS: Record<
 
 export const REF_PICKER_INSTRUCTION = "Type to search.";
 
-const REF_PICKER_STOPPED_ROLE = "not running, not told";
+const REF_PICKER_STOPPED_ROLE = "not running";
 
 export const REF_PICKER_COMMENT_STOPPED_ROLE = "not running: a mention waits an hour for it";
 
@@ -353,8 +353,3 @@ export function pickerWordsFor(
   }
   return comment;
 }
-
-export const REF_PICKER_ASK_ANSWER_WORDS: RefPickerWords = {
-  ...REF_PICKER_DEFAULT_WORDS,
-  stoppedRole: "not running: an answer and Ask back wait for it",
-};

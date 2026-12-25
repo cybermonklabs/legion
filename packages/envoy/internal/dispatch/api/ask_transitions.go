@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -206,6 +207,7 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 	var named commentParties
 	if input.Text != nil && !approveOnly {
 		readBodyParties(&named, map[string]struct{}{}, pmdoc.ReadBodyReferences(*input.Text, s.deps.Origins))
+		named.targets = s.answerPartiesReached(r.Context(), actor, r.PathValue("id"), named.targets)
 	}
 	transition := answerTransition(actor, input.Selected, input.Text, answerOptions{
 		Revision:       &answerRevision{EditedAt: expectedEditedAt},
@@ -282,6 +284,28 @@ func approvalAnswerRefusal(ask model.Ask, actor model.Actor) error {
 			"this request's credential does not hold the approve scope, which answering an approval request requires")
 	}
 	return nil
+}
+
+func (s *server) answerPartiesReached(ctx context.Context, actor model.Actor, askID string, named []string) []string {
+	if len(named) == 0 {
+		return named
+	}
+	writer := postWriter{author: actor}
+	if ask, err := s.loadAsk(ctx, s.deps.Store.Pool, askID); err == nil {
+		writer.issueKey, writer.artifactID = ask.IssueKey, ask.ArtifactID
+	}
+	reached := slices.DeleteFunc(named, func(target string) bool {
+		route, err := model.ParseRoute(target)
+		if err != nil || route.Kind != "role" {
+			return false
+		}
+		_, _, reached := s.roleReach(ctx, writer, route.ID)
+		return !reached
+	})
+	if len(reached) == 0 {
+		return nil
+	}
+	return reached
 }
 
 type resolveAskInput struct {

@@ -7,3 +7,5 @@ func TestAFallbackCopyThePassPublishedIsADelivery(t *testing.T) { // allowed: a 
 		t.Fatal("no statement")
 	}
 }
+
+func TestAKeptDeliverysForwardSettleTakesTheStoreLockOrder(t *testing.T) {} // allowed: a driver the package's test file declares

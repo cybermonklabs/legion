@@ -1,7 +1,7 @@
 import { DELETED_POST_DELIVERY_ERROR, isEventType } from "@legion/contracts/dispatch-api-constants";
 
 import type { Actor, DispatchEvent } from "../../api/types";
-import { keptForRole, keptForRoleWait, queuedWait } from "../conversation/delivery";
+import { deferredForRole, deferredForRoleWait, queuedWait } from "../conversation/delivery";
 import {
   blockInvalidDescription,
   checkStateSentence,
@@ -176,9 +176,11 @@ function describe(
       return "answered a comment";
     case "comment.delivery":
       if (event.payload.state === "queued") {
-        return keptForRole(event.payload.target, event.payload.session_id)
-          ? `kept a comment mention for ${event.payload.target}; ${keptForRoleWait}`
-          : `queued a comment mention for ${event.payload.target}, which ${queuedWait}`;
+        return `queued a comment mention for ${event.payload.target}. ${
+          deferredForRole(event.payload.target, event.payload.session_id)
+            ? deferredForRoleWait
+            : queuedWait
+        }`;
       }
       if (event.payload.duplicate === true) {
         return `already delivered a comment mention to ${event.payload.target}`;
@@ -256,9 +258,11 @@ function describe(
     case "message.delivery": {
       const target = event.payload.target ?? `session:${event.payload.session_id}`;
       if (event.payload.state === "queued") {
-        return keptForRole(event.payload.target, event.payload.session_id)
-          ? `kept a message for ${event.payload.target}; ${keptForRoleWait}`
-          : `queued a message for ${target}, which ${queuedWait}`;
+        return `queued a message for ${target}. ${
+          deferredForRole(event.payload.target, event.payload.session_id)
+            ? deferredForRoleWait
+            : queuedWait
+        }`;
       }
       if (event.payload.state !== "failed") {
         return "delivered a message";

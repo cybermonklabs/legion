@@ -2666,7 +2666,7 @@ test.each([
     try {
       await waitFor(() =>
         expect(screen.getByRole("list", { name: "Mention deliveries" })).toHaveTextContent(
-          `${title} · Queued: ${title} is stopped; it gets the message if it runs again within 72 hours`
+          `${title} · Queued for ${title}. Its agent is not running. The listener delivers the message if the agent starts within 72 hours.`
         )
       );
     } finally {

@@ -96,7 +96,7 @@ func (l *keepingListener) copies() []bus.StoredMessage {
 // and 3 for a comment's mention of a Legion role of the comment's own issue that no session holds
 // and whose project states no answering,
 // through the API's own paths: the comment's creation resolves the mention into the kept form
-// (keptForIssueRole) and publishes it once on the role's topic for its first holder, as Dispatch's
+// (keptForRole) and publishes it once on the role's topic for its first holder, as Dispatch's
 // delivery of the comment (publishForRole), and the attempt reads queued under the kept copy's
 // envelope, naming no session. When that keep ends with no holder, the listener's expiry notice
 // settles the attempt failed through the kept delivery's expiry settlement
@@ -157,14 +157,16 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 
 	stored := copies[0]
 	if err := client.PublishKeptCopyExpiry(testwait.Context(t), bus.KeptCopyExpiry{
-		EventID: item.EventID, SourceEventID: item.SourceEventID, Role: role,
+		NoticedCopy: bus.NoticedCopy{
+			EventID: item.EventID, SourceEventID: item.SourceEventID, Role: role,
+			DedupeKey: item.DedupeKey, Sequence: stored.Sequence, KeptAt: stored.Time.UnixMilli(),
+		},
 		Attempt:   bus.KeptCopyAttempt(stored.MsgID, item.DedupeKey, role),
-		DedupeKey: item.DedupeKey, Sequence: stored.Sequence,
-		KeptAt: stored.Time.UnixMilli(), DroppedAt: stored.Time.Add(time.Hour).UnixMilli(),
+		DroppedAt: stored.Time.Add(time.Hour).UnixMilli(),
 	}); err != nil {
 		t.Fatalf("store the expiry notice of the kept copy: %v", err)
 	}
-	failure := model.KeptDeliveryExpiredError(false)
+	failure := model.KeptDeliveryFailure(role, false, "", "")
 	testwait.Until(t, "the outbox to settle the mention's attempt failed at its copy's expiry", func() ([]model.CommentDelivery, bool) {
 		settled := settledCommentDeliveries(t, database, comment.ID)
 		return settled, len(settled) == 1 && settled[0].State == model.DeliveryStateFailed && settled[0].EnvelopeID == nil &&
