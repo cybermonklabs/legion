@@ -2975,25 +2975,26 @@ unread built net/url.Error	githubapp.restCall.result built net/url.Error	1
 unread built net/url.Error	githubapp.shownErr built net/url.Error	1
 unread built time.ParseError	githubapp.shownErr built time.ParseError	1
 unread call context.Context.Err	api.server.anchorAsksV2 call context.Context.Err error	4
+unread call context.Context.Err	api.server.takeResultsRead call context.Context.Err error	2
 unread call context.Context.Err	boardrank.WaitKey call context.Context.Err error	2
 unread call context.Context.Err	clock.realClock.Sleep call context.Context.Err error	2
 unread call context.Context.Err	docs.PgVersioned.appendUpdatesTx call context.Context.Err error	15
-unread call context.Context.Err	docs.PgVersioned.foldRead call context.Context.Err error	10
-unread call context.Context.Err	docs.PgVersioned.loadStored call context.Context.Err error	10
+unread call context.Context.Err	docs.PgVersioned.foldRead call context.Context.Err error	12
+unread call context.Context.Err	docs.PgVersioned.loadStored call context.Context.Err error	12
 unread call context.Context.Err	docs.Service.AcquireConditionalEdit call context.Context.Err error	1
 unread call context.Context.Err	docs.Service.VerifyMark call context.Context.Err error	2
 unread call context.Context.Err	docs.Service.admitConditionalEdit call context.Context.Err error	1
 unread call context.Context.Err	docs.Service.awaitLiveWriter call context.Context.Err error	17
 unread call context.Context.Err	docs.Service.awaitRetirement call context.Context.Err error	15
 unread call context.Context.Err	docs.Service.awaitRoomRecovery call context.Context.Err error	17
-unread call context.Context.Err	docs.Service.coldReadAt call context.Context.Err error	3
+unread call context.Context.Err	docs.Service.coldReadAt call context.Context.Err error	5
 unread call context.Context.Err	docs.Service.openLiveWrite call context.Context.Err error	15
-unread call context.Context.Err	docs.Service.readStoredHeadAndDeletes call context.Context.Err error	10
+unread call context.Context.Err	docs.Service.readStoredHeadAndDeletes call context.Context.Err error	12
 unread call context.Context.Err	docs.roomQueries.askRead call context.Context.Err error	15
-unread call context.Context.Err	docs.roomRendering.residentRead call context.Context.Err error	3
+unread call context.Context.Err	docs.roomRendering.residentRead call context.Context.Err error	5
 unread call context.Context.Err	githubapp.ttlCache.get call context.Context.Err error	1
 unread call context.Context.Err	specform.Check call context.Context.Err error	16
-unread call context.Context.Err	the function literal #1 in docs.memoryUpdates call context.Context.Err error	10
+unread call context.Context.Err	the function literal #1 in docs.memoryUpdates call context.Context.Err error	12
 unread call crypto/rsa.SignPKCS1v15	githubappjwt.keySigner.SignRS256 call crypto/rsa.SignPKCS1v15 error	1
 unread call encoding/json.Decoder.Decode	api.replaceFieldsRefusal call encoding/json.Decoder.Decode error	1
 unread call encoding/json.Decoder.Decode	refs.interactionFrames call encoding/json.Decoder.Decode error	1
@@ -3023,10 +3024,10 @@ unread call github.com/google/go-github/v93/github.Client.Do	githubapp.Client.re
 unread call github.com/google/go-github/v93/github.Client.Do	githubapp.Client.token call github.com/google/go-github/v93/github.Client.Do (*github.Response, error)	1
 unread call github.com/google/go-github/v93/github.Client.NewRequest	githubapp.Client.newRESTRequest call github.com/google/go-github/v93/github.Client.NewRequest (*http.Request, error)	1
 unread call github.com/jackc/pgx/v5.Rows.Scan	refs.loadReasoningNodes call github.com/jackc/pgx/v5.Rows.Scan error	1
-unread call github.com/jackc/pgx/v5/pgxpool.NewWithConfig	store.Pool.openPoolLocked call github.com/jackc/pgx/v5/pgxpool.NewWithConfig error	10
+unread call github.com/jackc/pgx/v5/pgxpool.NewWithConfig	store.Pool.openPoolLocked call github.com/jackc/pgx/v5/pgxpool.NewWithConfig error	12
 unread call github.com/reearth/ygo/crdt.ApplyUpdateV1	docs.Service.mergedSinceRead call github.com/reearth/ygo/crdt.ApplyUpdateV1 error	5
 unread call github.com/reearth/ygo/crdt.ApplyUpdateV1	docs.Service.rebuildFork call github.com/reearth/ygo/crdt.ApplyUpdateV1 error	17
-unread call github.com/reearth/ygo/crdt.ApplyUpdateV1	docs.Service.storedWithUpdates call github.com/reearth/ygo/crdt.ApplyUpdateV1 error	10
+unread call github.com/reearth/ygo/crdt.ApplyUpdateV1	docs.Service.storedWithUpdates call github.com/reearth/ygo/crdt.ApplyUpdateV1 error	12
 unread call github.com/reearth/ygo/crdt.ApplyUpdateV1	docs.decodeStoredState call github.com/reearth/ygo/crdt.ApplyUpdateV1 error	17
 unread call github.com/reearth/ygo/crdt.ApplyUpdateV1	docs.lostWithSharedUpdates call github.com/reearth/ygo/crdt.ApplyUpdateV1 error	5
 unread call github.com/reearth/ygo/crdt.ApplyUpdateV1	docs.refuseUpdateItemCap call github.com/reearth/ygo/crdt.ApplyUpdateV1 error	15
@@ -3057,9 +3058,9 @@ unread call net/http.Client.Do	envoy.Client.roundTrip call net/http.Client.Do (*
 unread call net/http.Request.MultipartReader	api.v2Decoder.readUpload call net/http.Request.MultipartReader (*multipart.Reader, error)	2
 unread field docs.askedRead.err	docs.Service.askedFrom field docs.askedRead.err error	1
 unread field docs.batchTree.err	docs.batchTree.validated field docs.batchTree.err error	15
-unread field docs.coldFold.treeErr	docs.Service.coldReadAt field docs.coldFold.treeErr error	3
+unread field docs.coldFold.treeErr	docs.Service.coldReadAt field docs.coldFold.treeErr error	5
 unread field docs.renderedDocument.tokenErr	docs.Service.askedFrom field docs.renderedDocument.tokenErr error	1
-unread field docs.residentReadFlight.err	docs.roomRendering.residentRead field docs.residentReadFlight.err error	3
+unread field docs.residentReadFlight.err	docs.roomRendering.residentRead field docs.residentReadFlight.err error	5
 unread field docs.roomState.failed	docs.Service.awaitRoomRecovery field docs.roomState.failed error	17
 unread field docs.roomState.failed	docs.roomState.failureLocked field docs.roomState.failed error	15
 unread field docs.textRefusalError.error	docs.Service.ReplaceText field docs.textRefusalError.error error	2
@@ -3075,7 +3076,7 @@ unread field pmdoc.BlockReadBack.Shape	docs.blockReadBacks.shape field pmdoc.Blo
 unread field pmdoc.MarkWriter.err	pmdoc.MarkWriter.Mark field pmdoc.MarkWriter.err error	15
 unread field pmdoc.QuoteFinder.err	pmdoc.QuoteFinder.prepare field pmdoc.QuoteFinder.err error	18
 unread field pmdoc.renderer.err	pmdoc.renderDocument field pmdoc.renderer.err error	17
-unread field singleflight.Result.Err	docs.Service.coldReadAt field singleflight.Result.Err error	3
+unread field singleflight.Result.Err	docs.Service.coldReadAt field singleflight.Result.Err error	5
 unread field singleflight.Result.Err	githubapp.ttlCache.get field singleflight.Result.Err error	1
 unread field url.Error.Err	redact.printedCause field url.Error.Err error	1
 unread local err	pmdoc.markdownReader.parse local err error	21
@@ -3083,6 +3084,7 @@ unread local reason	docs.refuseBrokenAsks local reason error	15
 unread local refused pmdoc.nestingError	pmdoc.nestingRefusal local refused pmdoc.nestingError	21
 unread parameter a function literal captures	graphstore.queueRefusal parameter a function literal captures	33
 unread row scanned into destinations its call does not give inert	versions.scanVersion row scanned into destinations its call does not give inert	6
+unread row the census cannot follow	api.loadCheckResults row the census cannot follow	2
 unread row the census cannot follow	api.readIssueRows row the census cannot follow	2
 unread row the census cannot follow	api.scanAskReads row the census cannot follow	1
 unread row the census cannot follow	api.scanAskV2Rows row the census cannot follow	8
@@ -3090,6 +3092,7 @@ unread row the census cannot follow	api.scanCommentSideTables row the census can
 unread row the census cannot follow	api.server.loadMessageDeliveries row the census cannot follow	2
 unread row the census cannot follow	api.server.loadVersions row the census cannot follow	1
 unread row the census cannot follow	api.server.readReplyChain row the census cannot follow	5
+unread row the census cannot follow	delivery.CurrentDeploys row the census cannot follow	2
 unread row the census cannot follow	docs.asksOfBlocks row the census cannot follow	15
 unread row the census cannot follow	docs.loadAnchorRefreshedAsks row the census cannot follow	15
 unread row the census cannot follow	docs.loadAskBlocks row the census cannot follow	15
@@ -3416,11 +3419,10 @@ walk api.server.queueIssueComment	pmdoc.parseTypedAttributeValue 400 INVALID_MAR
 walk api.server.queueIssueComment	the function literal #1 in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
 walk api.server.readThroughPullRequests	caller api.server.recordCheckResultFrom	1
 walk api.server.readThroughPullRequests	delivery.Attributor.HeadAttributedTo writes unread	1
+walk api.server.readThroughPullRequests	delivery.Attributor.oweWindowReads writes pull_request_heads	1
 walk api.server.readThroughPullRequests	delivery.Attributor.oweWindowReads writes pull_request_link_reads	1
-walk api.server.readThroughPullRequests	delivery.Attributor.resolveAttributionCandidates writes unread	2
 walk api.server.readThroughPullRequests	delivery.claimEffect writes applied_deliveries	2
 walk api.server.readThroughPullRequests	delivery.endCommitPullReads writes commit_pull_reads	1
-walk api.server.readThroughPullRequests	delivery.leaveHeadsUnread writes pull_request_heads	1
 walk api.server.readThroughPullRequests	delivery.rekeyAndDropHead writes check_states_rekey_former_heads()	1
 walk api.server.readThroughPullRequests	delivery.rekeyAndDropHead writes pull_request_heads	1
 walk api.server.readThroughPullRequests	delivery.upsertHeadRow writes unread	1
