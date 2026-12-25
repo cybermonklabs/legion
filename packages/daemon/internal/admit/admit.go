@@ -42,6 +42,7 @@ type Admission struct {
 	experiments       []config.Experiment
 	stalledTreeNotice time.Duration
 	taskReader        func(string)
+	taskWaitFacts     sync.Map
 
 	mu                             sync.Mutex
 	pending                        map[string]heldSummary
@@ -1596,8 +1597,30 @@ func (a *Admission) releaseSlotsForWaits(ctx context.Context, tx pgx.Tx, issues 
 	var released []string
 	for _, slot := range own {
 		waits, waiting := facts.Waits[slot.Issue]
+		current, haveCurrent := currentTaskWaitFacts(ctx, slot.Issue)
+		if haveCurrent && current.WaitingOn != "" && !current.Runnable {
+			waits.WaitingOn, waiting = current.WaitingOn, true
+		}
 		if !waiting {
 			continue
+		}
+		if len(waits.Issues) == 0 {
+			typed, err := hasTaskCustody(ctx, tx, slot.Issue)
+			if err != nil {
+				return released, err
+			}
+			if typed {
+				if !haveCurrent || current.WaitingOn == "" || current.Runnable {
+					continue
+				}
+				allowed, err := taskWaitReleaseAllowed(ctx, tx, slot.Issue)
+				if err != nil {
+					return released, err
+				}
+				if !allowed {
+					continue
+				}
+			}
 		}
 		if err := a.store.ReleaseSlotForWait(ctx, tx, slot.Issue, a.now()); err != nil {
 			return released, fmt.Errorf("release the slot of %s for what it waits on: %w", slot.Issue, err)
@@ -1985,6 +2008,16 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			if candidate.WaitingOn != "" {
 				moves.pass(candidate, place, record.PassedDeclaredWait)
 				continue
+			}
+			if candidate.Kind == record.LineWaitingOnIssue && issue.ReleasedForWaitAt != nil {
+				standing, err := a.taskWaitHoldsReturn(ctx, tx, issue.Key)
+				if err != nil {
+					return admitted, released, err
+				}
+				if standing {
+					moves.pass(candidate, place, record.PassedDeclaredWait)
+					continue
+				}
 			}
 			takes := slotFor(candidate, facts)
 			if reason := a.capHold(candidate, held, facts, gate); reason != "" {

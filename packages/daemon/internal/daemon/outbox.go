@@ -1003,6 +1003,9 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	case record.CheckBound:
 		return r.checkBound(ctx, row, value)
 	case record.WaitDue:
+		if handled, err := r.taskWaitDue(ctx, row, value); handled || err != nil {
+			return err
+		}
 		if handled, err := r.retainedTaskWaitDue(ctx, row, value); handled || err != nil {
 			return err
 		}

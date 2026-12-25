@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -84,8 +85,9 @@ func workflowPeopleSession(caller model.Actor) string {
 }
 
 type workflowWaitAcknowledgement struct {
-	AnswerEvent int64  `json:"answer_event_id" required:"true" minimum:"1"`
-	Disposition string `json:"disposition" required:"true" enum:"received,superseded"`
+	AnswerEvent int64                 `json:"answer_event_id,omitempty" minimum:"1"`
+	Disposition string                `json:"disposition,omitempty" enum:"received,superseded"`
+	TaskWait    *report.TaskWaitProof `json:"task_wait,omitempty"`
 }
 
 var errWorkflowWaitAuthority = errorf(apicode.RoleHolderForbidden, "this wait can be written only by the issue's current architect using its proven session")
@@ -155,7 +157,16 @@ func (s *server) writeWorkflowWait(w http.ResponseWriter, r *http.Request, write
 }
 
 func (s *server) putWorkflowWait(w http.ResponseWriter, r *http.Request) {
-	input := v2Body[workflowstore.WorkflowWaitDeclaration](r)
+	request := v2Body[workflowWaitRequest](r)
+	if request.TaskWait != nil {
+		if request.AskID != "" || request.AskRevision != 0 || request.Deadline != nil {
+			writeError(w, r, apicode.InvalidAsk, "declare a task wait or an ask wait")
+			return
+		}
+		s.writeTaskWorkflowWait(w, r, request.TaskWait.TaskWaitProof, request.TaskWait)
+		return
+	}
+	input := workflowstore.WorkflowWaitDeclaration{AskID: request.AskID, AskRevision: request.AskRevision}
 	ask, err := uuid.Parse(input.AskID)
 	if err != nil || ask == uuid.Nil || input.AskRevision <= 0 {
 		writeError(w, r, apicode.InvalidAsk, "the wait needs a nonzero ask UUID and a positive ask revision from this issue's workflow")
@@ -217,6 +228,14 @@ func (s *server) declareWorkflowWait(writer workflowWaitWriter, input workflowst
 
 func (s *server) putWorkflowWaitAcknowledgement(w http.ResponseWriter, r *http.Request) {
 	input := v2Body[workflowWaitAcknowledgement](r)
+	if input.TaskWait != nil {
+		if input.AnswerEvent != 0 || input.Disposition != "" {
+			writeError(w, r, apicode.InvalidAsk, "settle a task wait or acknowledge an ask answer")
+			return
+		}
+		s.writeTaskWorkflowWait(w, r, *input.TaskWait, nil)
+		return
+	}
 	if input.AnswerEvent <= 0 || (input.Disposition != "received" && input.Disposition != "superseded") {
 		writeError(w, r, apicode.InvalidAsk, "the receipt needs a positive answer event id and a received or superseded disposition")
 		return

@@ -95,10 +95,20 @@ func (s *server) readIssueWorkflowFor(ctx context.Context, key string, caller *m
 				return err
 			}
 			answer.People, err = readWorkflowPeopleFor(ctx, tx, key, *caller)
-			if err == nil {
-				answer.Asks = workflowIssueAsks(answer.People)
+			if err != nil {
+				return err
 			}
-			return err
+			answer.Asks = workflowIssueAsks(answer.People)
+			waits, err := workflow.TaskWaits(ctx, tx)
+			if err != nil {
+				return err
+			}
+			for _, wait := range waits {
+				answer.People.Waits = append(answer.People.Waits, workflowstore.WorkflowWait{
+					ID: wait.ID, TaskKey: &wait.Task, Attempt: &wait.Attempt,
+					Current: wait.Current, TaskWait: &wait,
+				})
+			}
 		}
 		return nil
 	})

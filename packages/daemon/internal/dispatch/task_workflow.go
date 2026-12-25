@@ -49,29 +49,29 @@ func (c *HTTPClient) PutTaskPlan(ctx context.Context, issue, id string, plan Tas
 }
 
 type WorkflowSnapshot struct {
-	Issue              string                    `json:"issue"`
-	Project            string                    `json:"project"`
-	Revision           int64                     `json:"revision"`
-	Repository         *string                   `json:"repository,omitempty"`
-	OpeningPullRequest *report.ResultPullRequest `json:"opening_pull_request"`
+	Issue                  string                          `json:"issue"`
+	Project                string                          `json:"project"`
+	Revision               int64                           `json:"revision"`
+	Repository             *string                         `json:"repository,omitempty"`
+	OpeningPullRequest     *report.ResultPullRequest       `json:"opening_pull_request"`
 	OpeningGitHubReference *WorkflowOpeningGitHubReference `json:"opening_github_reference,omitempty"`
-	Open               bool                      `json:"open"`
-	Status             string                    `json:"status"`
-	Labeled            bool                      `json:"labeled"`
-	Approval           WorkflowApprovalBasis     `json:"approval"`
-	Parent             *WorkflowTaskReference    `json:"parent"`
-	Children           []WorkflowChild           `json:"children"`
-	Asks               []WorkflowAsk             `json:"asks"`
-	Admission          WorkflowAdmission         `json:"admission"`
-	Plan               *WorkflowPlan             `json:"plan"`
-	Tasks              []WorkflowTaskSlot        `json:"tasks"`
-	Attempts           []WorkflowAttempt         `json:"attempts"`
-	FailureRounds      []WorkflowFailureRound    `json:"failure_rounds"`
-	Checks             []WorkflowCheckSet        `json:"checks"`
-	PullRequests       []WorkflowPull            `json:"pull_requests"`
-	Defects            []WorkflowDefect          `json:"defects"`
-	CIFailures         []WorkflowCIFailure       `json:"ci_failures"`
-	People             *WorkflowPeople           `json:"people,omitempty"`
+	Open                   bool                            `json:"open"`
+	Status                 string                          `json:"status"`
+	Labeled                bool                            `json:"labeled"`
+	Approval               WorkflowApprovalBasis           `json:"approval"`
+	Parent                 *WorkflowTaskReference          `json:"parent"`
+	Children               []WorkflowChild                 `json:"children"`
+	Asks                   []WorkflowAsk                   `json:"asks"`
+	Admission              WorkflowAdmission               `json:"admission"`
+	Plan                   *WorkflowPlan                   `json:"plan"`
+	Tasks                  []WorkflowTaskSlot              `json:"tasks"`
+	Attempts               []WorkflowAttempt               `json:"attempts"`
+	FailureRounds          []WorkflowFailureRound          `json:"failure_rounds"`
+	Checks                 []WorkflowCheckSet              `json:"checks"`
+	PullRequests           []WorkflowPull                  `json:"pull_requests"`
+	Defects                []WorkflowDefect                `json:"defects"`
+	CIFailures             []WorkflowCIFailure             `json:"ci_failures"`
+	People                 *WorkflowPeople                 `json:"people,omitempty"`
 }
 
 type WorkflowOpeningGitHubReference struct {
@@ -354,6 +354,7 @@ type WorkflowWait struct {
 	Acknowledged        *WorkflowPeopleSource  `json:"acknowledged"`
 	AcknowledgedEventID *int64                 `json:"acknowledged_event_id,omitempty"`
 	Disposition         string                 `json:"disposition,omitempty"`
+	TaskWait            *report.TaskWait       `json:"task_wait,omitempty"`
 }
 
 type WorkflowNotice struct {
