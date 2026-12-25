@@ -223,9 +223,6 @@ var detachedGo = program.Ref{Path: report.ModulePath + "/internal/dispatch/duty"
 
 const detachedField = report.ModulePath + "/internal/dispatch/api.serverDeliveryState.detached"
 
-// The patterns write the space between two words as \s+, so this package's own source folds to
-// no statement a rule refuses; a statement's text has its whitespace collapsed, so \s+ matches
-// the one space it holds.
 var (
 	writeStatement = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|merge\s+into|truncate)\b|\bupdate\s+[a-z_."]+(?:\s+(?:as\s+)?[a-z_]+)?\s+set\b`)
 	writingCall    = writingCallOf(WritingSQLFunctions)

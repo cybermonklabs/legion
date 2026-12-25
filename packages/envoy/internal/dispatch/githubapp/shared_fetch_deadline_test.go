@@ -21,11 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// stalledLimits is the shared rate-limit ledger (Limits) on a database connection that stopped
-// answering: the first read of the limit on scope never answers and ends only when its own
-// context does, as a query on a dead connection ends (store's healthProbeTimeout says why nothing
-// else ends it). Every other read finds no limit. torn, closed as the row ends, frees a read still
-// stalled then, so a row that fails leaves no goroutine blocked in its bubble.
 type stalledLimits struct {
 	scope   string
 	torn    chan struct{}
@@ -60,8 +55,6 @@ func (l *stalledLimits) Strike(_ context.Context, scope string, wait time.Durati
 	return ratelimit.Limit{Scope: scope, Wait: wait}, nil
 }
 
-// memoryGitHub answers the client's calls in memory from a limitGitHub, and refuses a call whose
-// context has ended with that context's error, as net/http's own transport does.
 type memoryGitHub struct{ fake *limitGitHub }
 
 func (m memoryGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -119,8 +112,6 @@ func TestARateLimitReadThatNeverAnswersEndsAtItsBoundAndTheCallIsSent(t *testing
 				done := make(chan error, 1)
 				go func() { done <- row.call(context.Background(), client) }()
 
-				// Not a blocking receive: a read that never ends must fail the row with this
-				// message, not with the bubble's deadlock report.
 				testwait.Idle(t, LimitRecordTimeout-time.Nanosecond, "a timer of the client's own that ended the rate-limit read before its LimitRecordTimeout bound would fire inside this span, which stops a nanosecond short of that bound")
 				select {
 				case err := <-done:
@@ -158,14 +149,11 @@ func TestASharedFetchThatNeverAnswersEndsAtItsOwnDeadline(t *testing.T) {
 	t.Parallel()
 	_, pemText := githubtest.Key(t)
 	for _, row := range []struct {
-		name  string
-		calls int
-		// requestTimeout, when set, is the client's own bound on each call (WithRequestTimeout).
+		name           string
+		calls          int
 		requestTimeout time.Duration
-		// deadline, when set, is the end the client gives each call (WithRequestDeadline), that
-		// long after the row began.
-		deadline time.Duration
-		want     time.Duration
+		deadline       time.Duration
+		want           time.Duration
 	}{
 		{name: "one call", calls: installationLookupCalls, want: 30 * time.Second},
 		{name: "the App's installations", calls: installationListCalls, want: 530 * time.Second},
@@ -202,7 +190,6 @@ func TestASharedFetchThatNeverAnswersEndsAtItsOwnDeadline(t *testing.T) {
 					}
 				}
 
-				// The first caller has no deadline of its own: only the shared fetch's ends its wait.
 				first := make(chan error, 1)
 				go func() {
 					_, err := client.repositories.get(context.Background(), "acme/web", row.calls, stalled)
@@ -218,8 +205,6 @@ func TestASharedFetchThatNeverAnswersEndsAtItsOwnDeadline(t *testing.T) {
 						"DeadlineExceeded at its own deadline", early, time.Since(began), err)
 				}
 
-				// Not a blocking receive: a fetch that never ends must fail the row with this
-				// message, not with the bubble's deadlock report.
 				testwait.Idle(t, row.want-early-time.Nanosecond, "a timer of the client's own that ended the shared fetch before its own deadline would fire inside this span, which stops a nanosecond short of that deadline")
 				select {
 				case err := <-first:
