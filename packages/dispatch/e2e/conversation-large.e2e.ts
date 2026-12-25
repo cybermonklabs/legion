@@ -115,6 +115,97 @@ async function commentPage(response: Response, url: URL): Promise<CommentPage> {
 
 async function watchPage(page: Page, key: string): Promise<PageWatch> {
   await page.addInitScript(() => {
+    const probe = window as unknown as {
+      __probeArmed?: boolean;
+      __probeCommits?: unknown[];
+      __REACT_DEVTOOLS_GLOBAL_HOOK__?: unknown;
+    };
+    probe.__probeCommits = [];
+    const signature = (type: unknown): string => {
+      const inner =
+        typeof type === "object" && type !== null && "type" in type
+          ? (type as { type: unknown }).type
+          : type;
+      if (typeof inner !== "function") return String(inner);
+      const fn = inner as { displayName?: string; name?: string; toString(): string };
+      return `${fn.displayName ?? fn.name ?? "?"}{${fn.toString().slice(0, 90).replace(/\s+/g, " ")}}`;
+    };
+    type Fiber = {
+      alternate: Fiber | null;
+      child: Fiber | null;
+      sibling: Fiber | null;
+      return: Fiber | null;
+      tag: number;
+      flags: number;
+      type: unknown;
+      stateNode: unknown;
+      memoizedProps: unknown;
+      memoizedState: unknown;
+    };
+    const placeOf = (fiber: Fiber): string => {
+      for (let up: Fiber | null = fiber.return; up !== null; up = up.return) {
+        if (up.tag === 5 && (up.stateNode as Element | null)?.hasAttribute?.("data-thread-row"))
+          return "in-row";
+        if (up.tag === 5 && (up.stateNode as Element | null)?.hasAttribute?.("data-thread-record"))
+          return "in-record";
+        if (up.tag === 5 && (up.stateNode as Element | null)?.hasAttribute?.("data-thread-list"))
+          break;
+      }
+      for (let down: Fiber | null = fiber.child; down !== null; down = down.child) {
+        if (down.tag === 5) {
+          return (down.stateNode as Element | null)?.hasAttribute?.("data-thread-row")
+            ? "row-root"
+            : "other";
+        }
+      }
+      return "other";
+    };
+    const analyze = (root: Fiber) => {
+      const counts = new Map<string, number>();
+      let mounted = 0;
+      const add = (key: string) => counts.set(key, (counts.get(key) ?? 0) + 1);
+      const countMount = (fiber: Fiber | null) => {
+        for (let f = fiber; f !== null; f = f.sibling) {
+          mounted += 1;
+          countMount(f.child);
+        }
+      };
+      const walk = (fiber: Fiber | null) => {
+        for (let f = fiber; f !== null; f = f.sibling) {
+          const alt = f.alternate;
+          if (alt === null) {
+            mounted += 1;
+            if ([0, 11, 14, 15].includes(f.tag)) add(`mount ${placeOf(f)} ${signature(f.type)}`);
+            countMount(f.child);
+            continue;
+          }
+          if ([0, 11, 14, 15].includes(f.tag) && (f.flags & 1) === 1) {
+            add(
+              `render ${placeOf(f)} props=${f.memoizedProps === alt.memoizedProps ? "same" : "new"} ${signature(f.type)}`
+            );
+          }
+          if (f.child !== alt.child) walk(f.child);
+        }
+      };
+      walk(root.child);
+      return { counts: [...counts.entries()], mounted, at: performance.now() };
+    };
+    probe.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+      checkDCE() {},
+      inject() {
+        return 1;
+      },
+      isDisabled: false,
+      onCommitFiberRoot(_id: number, root: { current: Fiber }) {
+        if (probe.__probeArmed === true) probe.__probeCommits?.push(analyze(root.current));
+      },
+      onCommitFiberUnmount() {},
+      onPostCommitFiberRoot() {},
+      renderers: new Map(),
+      supportsFiber: true,
+    };
+  });
+  await page.addInitScript(() => {
     const tasks: { duration: number; startTime: number }[] = [];
     window.__threadsLongTasks = tasks;
     new PerformanceObserver((list) => {
@@ -374,6 +465,9 @@ async function drawsEveryThreadInBounds(
     await cdp.send("Profiler.enable");
     await cdp.send("Profiler.setSamplingInterval", { interval: 250 });
     await cdp.send("Profiler.start");
+    await page.evaluate(() => {
+      (window as unknown as { __probeArmed?: boolean }).__probeArmed = true;
+    });
     const openedAt = await pressAndWatch(
       threadRow(page, seed.largest.id).getByRole("link"),
       {
@@ -385,6 +479,20 @@ async function drawsEveryThreadInBounds(
     const opened = await drawnInPage(page);
     await page.evaluate(() => new Promise<void>((resolve) => setTimeout(resolve, 1_500)));
     const { profile } = await cdp.send("Profiler.stop");
+    const commits = (await page.evaluate(() => {
+      const probe = window as unknown as { __probeArmed?: boolean; __probeCommits?: unknown[] };
+      probe.__probeArmed = false;
+      return probe.__probeCommits ?? [];
+    })) as { counts: [string, number][]; mounted: number; at: number }[];
+    const summed = new Map<string, number>();
+    for (const commit of commits)
+      for (const [key, n] of commit.counts) summed.set(key, (summed.get(key) ?? 0) + n);
+    console.log(
+      `DIAG commits ${commits.length}: ${commits.map((c) => `${Math.round(c.at - openedAt)}ms/${c.counts.reduce((a, [, n]) => a + n, 0)}r/${c.mounted}m`).join(" ")}`
+    );
+    for (const [key, n] of [...summed.entries()].sort((a, b) => b[1] - a[1]).slice(0, 60)) {
+      console.log(`DIAG fiber ${n} ${key}`);
+    }
     const metricsAfter = (await cdp.send("Performance.getMetrics")).metrics;
     const metricDelta = metricsAfter
       .map((after) => {
@@ -395,14 +503,21 @@ async function drawsEveryThreadInBounds(
     console.log(`DIAG metrics delta over the record open: ${metricDelta}`);
     const byId = new Map(profile.nodes.map((node) => [node.id, node]));
     const parentOf = new Map<number, number>();
-    for (const node of profile.nodes) for (const child of node.children ?? []) parentOf.set(child, node.id);
+    for (const node of profile.nodes)
+      for (const child of node.children ?? []) parentOf.set(child, node.id);
     const tick = new Map<number, number>();
     const deltas = profile.timeDeltas ?? [];
     (profile.samples ?? []).forEach((id, index) => {
       tick.set(id, (tick.get(id) ?? 0) + (deltas[index + 1] ?? 0) / 1000);
     });
-    const self = new Map<string, { ms: number; frame: (typeof profile.nodes)[number]["callFrame"] }>();
-    const total = new Map<string, { ms: number; frame: (typeof profile.nodes)[number]["callFrame"] }>();
+    const self = new Map<
+      string,
+      { ms: number; frame: (typeof profile.nodes)[number]["callFrame"] }
+    >();
+    const total = new Map<
+      string,
+      { ms: number; frame: (typeof profile.nodes)[number]["callFrame"] }
+    >();
     for (const [id, ms] of tick) {
       const node = byId.get(id);
       if (node === undefined) continue;
@@ -439,7 +554,9 @@ async function drawsEveryThreadInBounds(
       }
       const lines = (sources.get(frame.scriptId) ?? "").split("\n");
       const line = lines[frame.lineNumber] ?? "";
-      return line.slice(Math.max(0, frame.columnNumber - 40), frame.columnNumber + 160).replace(/\s+/g, " ");
+      return line
+        .slice(Math.max(0, frame.columnNumber - 40), frame.columnNumber + 160)
+        .replace(/\s+/g, " ");
     };
     for (const [label, table] of [
       ["self", self],
