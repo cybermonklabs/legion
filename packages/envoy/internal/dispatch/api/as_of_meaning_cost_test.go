@@ -247,10 +247,15 @@ func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, wor
 			continue
 		}
 		statement := asOfMigrationIndex(t, index)
+		// No caller can read or write a fixture before its index build completes.
+		if rest, concurrent := strings.CutPrefix(statement, "create index concurrently "); concurrent {
+			statement = "create index " + rest
+		}
 		started := time.Now()
 		if _, err := conn.Exec(ctx, statement); err != nil {
 			t.Fatalf("build %s: %v", index, err)
 		}
+		fmt.Printf("CUT_INDEX %s %s %s\n", t.Name(), index, time.Since(started).Round(time.Millisecond))
 		steps = append(steps, fmt.Sprintf("%s build %v (maintenance_work_mem %s, %d parallel maintenance workers)",
 			index, time.Since(started).Round(time.Millisecond), memory, workers))
 	}
