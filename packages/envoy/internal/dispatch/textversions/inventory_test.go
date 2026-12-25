@@ -71,6 +71,34 @@ func TestEveryEventTypeIsSortedForTheKeywordFill(t *testing.T) {
 	}
 }
 
+func TestTheDeclaredTextEffectsSortEveryTypeAsTheHandKeptMapsDo(t *testing.T) {
+	t.Parallel()
+	text := make(map[string]bool, len(contracts.DispatchTextEventTypes))
+	for _, typ := range contracts.DispatchTextEventTypes {
+		text[typ] = true
+	}
+	var declared, unchanging, differ []string
+	for _, typ := range contracts.DispatchEventTypes {
+		_, starts := versionRules[typ]
+		_, unchangingType := unchangingTypes[typ]
+		if !text[typ] {
+			declared = append(declared, typ)
+		}
+		if unchangingType {
+			unchanging = append(unchanging, typ)
+		}
+		if text[typ] != starts || text[typ] == unchangingType {
+			differ = append(differ, typ)
+		}
+	}
+	t.Logf("%d types declared no_text, %d in unchangingTypes; %d declared changes_text, %d in versionRules",
+		len(declared), len(unchanging), len(contracts.DispatchTextEventTypes), len(versionRules))
+	if !slices.Equal(declared, unchanging) || len(differ) > 0 {
+		t.Errorf("the declared text effects sort %d types otherwise than versionRules and unchangingTypes: %s",
+			len(differ), strings.Join(differ, ", "))
+	}
+}
+
 func productionEventTypes(t *testing.T) []string {
 	t.Helper()
 	const path = "testdata/production_event_types.txt"
