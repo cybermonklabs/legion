@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -35,7 +34,7 @@ func TestStreamFactsApplyNothingYet(t *testing.T) {
 		HeadSHA: head, HeadUpdatedAt: readAt.Add(-time.Hour), State: record.PullRequestOpen, Failing: []string{}, Generation: 1,
 		Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateBlocked, ReviewsRequested: new(1),
 		HeadChecks: record.HeadChecksConcluded, EvidenceReadAt: readAt, StateReadAt: readAt})
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	reads := make(chan PullRequestKey, 8)
 	engine.cfg.ReadMergeState = func(read PullRequestKey) { reads <- read }
 	publish := streamPublisher(t, pool, engine)

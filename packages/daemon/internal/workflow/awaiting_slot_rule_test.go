@@ -9,31 +9,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
-
-func TestARootWhoseGateHasOpenedEntersNoWaitOnAPerson(t *testing.T) {
-	t.Parallel()
-	root := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Phase: phase.Admitted,
-		Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", HandedOver: true, DeclaredSeq: 9}
-	approved := 1
-	opened := record.DesignGate{Issue: root.Key, Step: record.DesignStepSpec, ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true}
-	rows := map[record.DesignStep]record.DesignGate{record.DesignStepSpec: opened}
-
-	decision := decideAwait(awaitView{Root: root, Slotted: true, Gates: rows})
-	if decision.Act != actStay {
-		t.Fatalf("the decision for a root whose gate has opened = %+v, want it left where it stands: its architect has no work of its own to hand over, and its children are waiting for their rows", decision)
-	}
-
-	writing := opened
-	writing.ApprovedVersion, writing.EverOpened = nil, false
-	if decision := decideAwait(awaitView{Root: root, Slotted: true, Gates: map[record.DesignStep]record.DesignGate{record.DesignStepSpec: writing}}); decision.Why == neverStarted {
-		t.Fatalf("a root whose gate has never opened and holds its row is stopped by the row rule: that root is the one the wait is for")
-	}
-}
 
 const neverStarted = "the daemon has not started it, so it holds no admission slot"
 
@@ -43,12 +22,10 @@ func TestARootReleasedForAWaitIsNotReadAsNeverStarted(t *testing.T) {
 	released := time.Date(2026, 9, 22, 22, 0, 0, 0, time.UTC)
 	view.Root.Phase, view.Root.ReleasedForWaitAt = phase.Admitted, &released
 	view.Slotted = false
-	view.Gates = specGates(record.DesignGate{Issue: view.Root.Key, Step: record.DesignStepSpec, ArtifactID: "spec",
-		LatestVersion: 1, ApprovedVersion: new(1), EverOpened: true})
 	decision := decideAwait(view)
-	const opened = "it is not an admitted root of a tree in the workflow whose spec its architect is still writing"
-	if decision.Act != actStay || decision.Why != opened {
-		t.Fatalf("the decision for a root released for a wait on its child = %+v, want it left where it stands for %q: the daemon started it", decision, opened)
+	const started = "it is not an admitted root of a tree in the workflow"
+	if decision.Act != actStay || decision.Why != started {
+		t.Fatalf("the decision for a root released for a wait on its child = %+v, want it left where it stands for %q: the daemon started it", decision, started)
 	}
 }
 
@@ -117,7 +94,7 @@ func reconcileRoots(t *testing.T, pool *pgxpool.Pool, keys ...string) []string {
 			issues = append(issues, *issue)
 		}
 		var err error
-		entered, _, err = testEngine(config.DesignGateRootIssues, nil).ReconcileAwaiting(ctx, tx, "LEGION", issues, nil)
+		entered, _, err = testEngine(nil).ReconcileAwaiting(ctx, tx, "LEGION", issues, nil)
 		return err
 	}); err != nil {
 		t.Fatalf("reconcile the roots that wait: %v", err)

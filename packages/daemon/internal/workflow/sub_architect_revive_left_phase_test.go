@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -28,7 +27,7 @@ func TestAChildsNextPhaseStartRevivesItsFailedArchitectPastAStartOfAPhaseItLeft(
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().Enqueue(t.Context(), tx, row) })
 
-	plannerCompletes.moved(t, pool, testEngine(config.DesignGateRootIssues, nil), reviveChild)
+	plannerCompletes.moved(t, pool, testEngine(nil), reviveChild)
 	got := architectStartsOf(t, pool, reviveChild)
 	if !slices.Contains(got, plainArchitectStart(1)) {
 		t.Fatalf("the child's architect starts after the planner's completion = %#v; want the plain start %#v beside the waiting start of planning, which the outbox finishes without acting once the child stands in implementing",

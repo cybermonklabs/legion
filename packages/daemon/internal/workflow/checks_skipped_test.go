@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -406,7 +405,7 @@ func TestTheStuckNoticeNamesASkippedCheckSkipped(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedMergeStateRound(t, pool, record.MergeStateDraft)
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	apply := applyFacts(t, pool, testEngine(nil))
 	apply("settled", naming(settledRunsAt(headOne, 1, []record.AttemptRun{wordedRun("unit tests", 2, "success"), skippedRun("envoy-go", 3)}),
 		status("deploy", "success", 1)))
 	apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,

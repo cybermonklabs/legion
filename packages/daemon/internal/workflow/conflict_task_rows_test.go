@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -89,7 +88,7 @@ func TestAConflictConfirmationClearsOnlyItsTasksRow(t *testing.T) {
 	read := &record.ConflictRead{Head: taskRowsHead, Base: "main", At: taskRowsFirstRead}
 	same := taskRow{head: taskRowsHead, conflict: read}
 	taskRowsIssue(t, pool, same, same)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 
 	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := engine.conflictConfirmDone(ctx, tx, intake.ConflictConfirmDone{Issue: "LEGION-209", Repo: "acme/widgets", Number: 42, Head: taskRowsHead, FirstReadAt: taskRowsFirstRead})

@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -227,7 +226,7 @@ func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 		seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
 			Project: "LEGION", Title: "root", Phase: phase.Retro, Generation: 1, Status: PhaseStatus(phase.Retro), Rank: "U", LastDispatchSeq: 1}, phase.Retro)
 		seedTreeLifecycle(t, pool, "LEGION-208")
-		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+		apply := applyFacts(t, pool, testEngine(nil))
 		mustSpend(t, "the link of #6990", apply("linked-6990", linksOf("LEGION-208", 2, PhaseStatus(phase.Retro), deploy(6990))))
 		mustSpend(t, "the read of #6990", apply("read-6990", linkRead("LEGION-208", "acme/deploy", 6990, record.PullRequestOpen, "fix/kept")))
 		assertSet(t, pool, "LEGION-208", "a link in the retro", "acme/deploy#6990")

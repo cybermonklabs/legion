@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -53,10 +52,6 @@ func (s *rangeRecords) PutPhase(_ context.Context, _ pgx.Tx, row record.PhaseRow
 
 func (s *rangeRecords) ClaimSession(context.Context, pgx.Tx, claim.Token) (string, plan.AgentID, error) {
 	return "", "", nil
-}
-
-func (s *rangeRecords) BaselineAgentTold(context.Context, pgx.Tx, string, record.ToldAgent, string, time.Time) error {
-	return nil
 }
 
 func (s *rangeRecords) AssignmentsFor(context.Context, pgx.Tx, []string) (map[string][]record.Assignment, error) {
@@ -162,14 +157,14 @@ func (r *rangeRig) reviewStarts(what, task string, place int, reviewed string, n
 	if !strings.HasSuffix(sent, round) {
 		r.t.Errorf("%s is sent a task naming %q, want %q", what, named(sent), named(round))
 	}
-	news := record.SuperviseRequest{Op: "start", Role: claim.RoleReviewer, Task: "The approved spec moved.", PlanTask: task,
-		Phase: phase.Reviewing, News: true}
-	told, err := RoundTask(context.Background(), r.records.tx, r.records, roundKey, &news)
+	unentered := record.SuperviseRequest{Op: "start", Role: claim.RoleReviewer, Task: "Look at the review again.", PlanTask: task,
+		Phase: phase.Reviewing}
+	told, err := RoundTask(context.Background(), r.records.tx, r.records, roundKey, &unentered)
 	if err != nil {
 		r.t.Fatalf("RoundTask: %v", err)
 	}
-	if want := news.Task + round; told != want {
-		r.t.Errorf("a start for news of %s's reviewer after %s names %q, want %q", task, what, named(told), named(round))
+	if want := unentered.Task + round; told != want {
+		r.t.Errorf("a start of %s's reviewer that names no entry, after %s, names %q, want %q", task, what, named(told), named(round))
 	}
 }
 

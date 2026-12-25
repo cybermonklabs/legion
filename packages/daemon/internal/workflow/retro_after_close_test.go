@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -42,7 +41,7 @@ func newRetroRig(t *testing.T) *retroRig {
 	t.Helper()
 	pool := migratedPool(t)
 	clock := &checkClock{now: retroOpened}
-	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateOff.Steps(), Linger: time.Hour,
+	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour,
 		ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
 		Clock: clock.Now}, nil, testCore)
 	return &retroRig{pool: pool, engine: engine, clock: clock, seq: 10, apply: applyFacts(t, pool, engine)}
@@ -551,7 +550,7 @@ func assertOneRetroStart(t *testing.T, pool *pgxpool.Pool, key string, run uint6
 	}
 	start := starts[0]
 	if start.Role != claim.RoleImplementer || start.RetroRun != run || start.Phase != "" || start.Entry != 0 || start.CheckLook != 0 ||
-		start.RetroWake || start.WakeKind != "" || start.News || start.NeedsSlot || start.Tree != issue.Tree || start.Generation != issue.Generation {
+		start.RetroWake || start.WakeKind != "" || start.NeedsSlot || start.Tree != issue.Tree || start.Generation != issue.Generation {
 		t.Fatalf("the start of %s's retro after its close = %+v, want the implementer's, of run %d, with no phase, entry or look, at generation %d of tree %s",
 			key, start, run, issue.Generation, issue.Tree)
 	}
@@ -665,17 +664,13 @@ func assertNeverStarted(t *testing.T, pool *pgxpool.Pool, key string) {
 	}
 }
 
-func closedInItsRetro(t *testing.T, newsQueued bool) {
+func closedInItsRetro(t *testing.T) {
 	t.Helper()
 	r := newRetroRig(t)
 	r.root(t, phase.Implementing)
 	r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 	r.runTodaysLineTo(t, "LEGION-209", phase.Retro)
 	deliverRetro(t, r.pool, "LEGION-209", 3)
-	if newsQueued {
-		seedOutboxRow(t, r.pool, "LEGION-209", record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer,
-			Generation: 3, Phase: phase.Retro, News: true})
-	}
 	started := retroStartedAt(t, r.pool, "LEGION-209")
 	r.at(2 * time.Hour)
 	mark := lastOutboxID(t, r.pool)
@@ -878,10 +873,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			}
 			assertSpared(t, r.pool, "LEGION-209", mark, claim.RoleTester, claim.RoleImplementer)
 		}},
-		row{"c13 an issue in retro, a person's done", func(t *testing.T) { closedInItsRetro(t, false) }},
-		row{"c13 an issue in retro with a start of the implementer queued for news alone, a person's done", func(t *testing.T) {
-			closedInItsRetro(t, true)
-		}},
+		row{"c13 an issue in retro, a person's done", closedInItsRetro},
 		row{"c14 an issue closed on its checks after its merge from merging", func(t *testing.T) {
 			r := newRetroRig(t)
 			r.root(t, phase.Implementing)
@@ -1180,7 +1172,7 @@ func TestTheStartOfARetroAfterACloseNamesNoPhaseAndItsRun(t *testing.T) {
 	}
 	if start.Op != "start" || start.Role != claim.RoleImplementer || start.Tree != "LEGION-208" || start.Generation != 3 || start.RetroRun != 3 ||
 		start.Phase != "" || start.Entry != 0 || start.CheckLook != 0 || !start.CheckOpenedAt.IsZero() || start.WakeKind != "" || start.RetroWake ||
-		start.News || start.NeedsSlot || start.Task == "" {
+		start.NeedsSlot || start.Task == "" {
 		t.Fatalf("the retro's start = %+v, want the implementer's of run 3 at generation 3 with its task and no phase, entry, look, wake or slot", start)
 	}
 	steps, _, _ := retroStepsSince(t, r.pool, "LEGION-209", mark)

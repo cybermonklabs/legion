@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -30,7 +29,7 @@ func TestReworkRoundAdvancesOnlyOnThatRoundsHandoff(t *testing.T) {
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, HandoffCommit: "round-0", HandoffRecord: "implement-0", HandoffVersion: 1})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, HandoffRecord: "review-1", HandoffVersion: 1})
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 
 	apply := func(eventID string, fact intake.Fact) {
 		t.Helper()
@@ -106,8 +105,7 @@ func TestIgnoredCompletionsAreRefused(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: tc.current, Generation: 1, Status: PhaseStatus(tc.current), Rank: "U"}, tc.current)
-			seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact", LatestVersion: 1, ApprovedVersion: new(1)})
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", tc.name, tc.fact, completion(pool, engine, tc.name), engine, admissionStub{})
 			if err != nil {
 				t.Fatalf("ApplyFact: %v", err)
@@ -142,7 +140,6 @@ func TestArchitectUnchangedByAWorkersCompletionAtAdmitted(t *testing.T) {
 			pool := migratedPool(t)
 			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: tc.at, Generation: 1, Status: "in_progress", Rank: "U"}, tc.at)
-			seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact", LatestVersion: 1, ApprovedVersion: new(1)})
 			token := seedPhaseWorker(t, pool, "LEGION-208", claim.RolePlanner, "")
 			if tc.at == phase.Admitted {
 				seedDefaultPlan(t, pool, "LEGION-208", 1)
@@ -151,7 +148,7 @@ func TestArchitectUnchangedByAWorkersCompletionAtAdmitted(t *testing.T) {
 			seedRunAt(t, pool, "LEGION-208", 1, record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: 1}, token,
 				record.RunEntry{Entry: 1, Task: "plan this change"}, stepClock, false)
 
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", "planner-late", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
 				Role: claim.RolePlanner, Claim: token, Commit: "late", HandoffRecord: "plan", HandoffVersion: 2},
 				completion(pool, engine, "planner-late"), engine, admissionStub{})
@@ -183,7 +180,7 @@ func TestAFurtherCompletionOfALeftPhaseWhoseTakenCompletionNamedNoCommitIsRefuse
 	t.Parallel()
 	pool := migratedPool(t)
 	seedReviewOf(t, pool, headOne, "green")
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	applyRefusingNothing(t, pool, engine,
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
 		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "rename the widget", Submitted: reviewerSubmitted(headOne)})
@@ -226,7 +223,7 @@ func TestAnApprovalBeforeTheChecksSettleAdvancesWithoutThem(t *testing.T) {
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, Failing: []string{}})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim", HandoffRecord: "review-1", HandoffVersion: 1})
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "github", "approved", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact approval: %v", err)
 	}
@@ -278,7 +275,7 @@ func TestASecondReviewRoundIsNotCompletedByTheFirstRoundsRecord(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedReviewOf(t, pool, headOne, "green")
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	toSecondReviewRound(t, pool, engine)
 	applyRefusingNothing(t, pool, engine,
 		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headTwo, HeadSHA: headTwo, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headTwo)})
@@ -304,7 +301,7 @@ func TestARerunTesterIsNotCompletedByItsLastRunsRecord(t *testing.T) {
 	implementer, tester := wakeTokenOf(t, "LEGION-208", claim.RoleImplementer), wakeTokenOf(t, "LEGION-208", claim.RoleTester)
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, HandoffRecord: "implement-1", HandoffVersion: 1})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester})
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	applyRefusingNothing(t, pool, engine,
 		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester, Summary: "two scenarios fail", Verdict: "fail", HandoffRecord: "test-1", HandoffVersion: 1})
 	assertPhase(t, pool, phase.Implementing)
@@ -322,7 +319,7 @@ func TestAnImplementerHandoffOnAPullRequestClosedWithoutMergingLeavesTheIssueInI
 	ctx := context.Background()
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestClosed, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "handoff-0", Failing: []string{}})
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "api", "implement-0", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer), Commit: "handoff-0", HandoffRecord: "implement-record-0", HandoffVersion: 1}, completion(pool, engine, "implement-0"), engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("ApplyFact handoff: %v", err)
@@ -348,7 +345,7 @@ func TestAnImplementerHandoffAtAnotherHeadThanTheMergedOneLeavesTheIssueInImplem
 	ctx := context.Background()
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "merged-0", Failing: []string{}})
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "api", "implement-0", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer), Commit: "handoff-0", HandoffRecord: "implement-record-0", HandoffVersion: 1}, completion(pool, engine, "implement-0"), engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("ApplyFact handoff: %v", err)
@@ -372,7 +369,7 @@ func TestAHeldCompletionEndsWhenItsPullRequestMergesOrCloses(t *testing.T) {
 		seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION",
 			Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
 		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer})
-		engine := testEngine(config.DesignGateRootIssues, nil)
+		engine := testEngine(nil)
 		starts := func() int {
 			t.Helper()
 			var n int
@@ -438,7 +435,7 @@ func TestAnImplementerHandoffAfterAMergeInImplementingMovesTheIssueToTesting(t *
 	ctx := context.Background()
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "handoff-0", Failing: []string{}})
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "github", "merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact merged: %v", err)
 	}
@@ -468,7 +465,7 @@ func TestACompletionFromAClaimThatDoesNotWorkTheStepIsRefused(t *testing.T) {
 	nameClaimOnRoleRuns(t, pool, "LEGION-208", claim.RoleTester, string(keyed))
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: keyed,
 		StepTask: run.Ref.Task().String(), StepPlace: run.Ref.Position()})
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	report := func(token claim.Token) intake.HandoffComplete {
 		return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: token, Summary: "tested", Verdict: "pass",
 			HandoffRecord: "test-1", HandoffVersion: 1}
@@ -506,7 +503,7 @@ func testerCompletes(t *testing.T, row record.PhaseRow, token claim.Token) intak
 	}
 	seedPhase(t, pool, row)
 	assertPhase(t, pool, phase.Testing)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "tester", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
 		Role: claim.RoleTester, Claim: token, Summary: "tested", Verdict: "pass", HandoffRecord: "test-1", HandoffVersion: 1},
 		completion(pool, engine, "tester"), engine, admissionStub{})
@@ -599,7 +596,7 @@ func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 				row.Decision = &record.ReviewDecision{State: "approved", Head: pr.HeadSHA}
 			}
 			seedPhase(t, pool, row)
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			got := complete(t, pool, engine, "completed", intake.HandoffComplete{
 				Generation: run.Ref.Generation(), Issue: key, Task: run.Ref.Task().String(), Role: tc.role, Claim: run.Claim, Entry: run.Entry.Entry,
 				Commit: pr.HeadSHA, Verdict: "pass", HandoffRecord: "handoff", HandoffVersion: 1,

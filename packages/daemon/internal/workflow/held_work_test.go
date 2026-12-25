@@ -6,7 +6,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -60,7 +59,7 @@ func TestAStoppedTaskGetsNoWork(t *testing.T) {
 				seedPhaseWorker(t, pool, key, h.role(), "")
 
 				if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:ready", intake.ClaimReady{Issue: key, Role: h.role(), Launch: 2},
-					testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+					testEngine(nil), admissionStub{}); err != nil {
 					t.Fatalf("apply the ready: %v", err)
 				}
 				want := map[string]int{key + "/" + string(h.role()): 1}
@@ -87,7 +86,7 @@ func TestAStoppedTaskGetsNoWork(t *testing.T) {
 					Tree: key, Project: "LEGION", Title: "a root", Generation: 1, Status: "in_progress", Rank: "U"})
 				seedTreeLifecycle(t, pool, key)
 				seedRuleSuspendedOwner(t, pool, project, key, h.role())
-				engine := testEngine(config.DesignGateRootIssues, nil)
+				engine := testEngine(nil)
 
 				if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 					t.Fatalf("apply the boot: %v", err)

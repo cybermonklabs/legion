@@ -20,7 +20,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -40,59 +39,14 @@ func (admissionStub) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result,
 	return intake.Result{}, nil
 }
 
-func TestGateRegistrationWithDesignGateOffStartsPlanningAndSeedsApprovalRead(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	store := record.NewStore()
-	ctx := context.Background()
-	seedIssue(t, pool, record.Issue{
-		Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "Workflow table", Phase: phase.Admitted,
-		Generation: 1, Status: "in_progress", Rank: "U",
-	})
-	seedTreeLifecycle(t, pool, "LEGION-208")
-
-	engine := New(store, Config{
-		Project: "LEGION",
-		Steps:   config.DesignGateOff.Steps(),
-		Linger:  time.Hour,
-		Clock:   func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) },
-	}, nil, testCore)
-	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "api", "gate-registration", intake.GateRegistered{
-		Issue: "LEGION-208", ArtifactID: "artifact-208", Version: 4,
-	}, engine, admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact: %v", err)
-	}
-	startUnblockedChildren(t, pool, engine)
-
-	var gotPhase string
-	if err := pool.QueryRow(ctx, "select phase from issues where key = $1", "LEGION-208").Scan(&gotPhase); err != nil {
-		t.Fatalf("read issue phase: %v", err)
-	}
-	if gotPhase != string(phase.Planning) {
-		t.Fatalf("issue phase = %q, want %q", gotPhase, phase.Planning)
-	}
-
-	var latest int
-	var approved *int
-	if err := pool.QueryRow(ctx, "select latest_version, approved_version from design_gates where issue = $1", "LEGION-208").Scan(&latest, &approved); err != nil {
-		t.Fatalf("read gate: %v", err)
-	}
-	if latest != 4 || approved == nil || *approved != 4 {
-		t.Fatalf("gate = latest %d approved %v, want version 4 open", latest, approved)
-	}
-
-	assertOutboxKinds(t, pool, []string{"design_gates_publish", "gate_seed", "notice", "plan_record", "notice", "supervise"})
-}
-
-func TestRegisteredOpenGateRecordsChildAndStartsPlanningAtItsSlot(t *testing.T) {
+func TestAChildOfAPlanningRootIsRecordedAndStartsPlanningAtItsSlot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 4, Status: "in_progress", Rank: "U"}, phase.Planning)
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3, ApprovedVersion: new(3)})
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "dispatch", "child-todo", intake.DispatchIssue{
 		Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 1, Type: "issue.updated", Status: "todo", Title: "child", Parent: "LEGION-208", Rank: "V",
 	}, engine, admissionStub{}); err != nil {
@@ -122,7 +76,7 @@ func TestAReopenedPullRequestTakesItsNewHeadAndKeepsItsReview(t *testing.T) {
 		ReviewSeen: record.ReviewOrder{ID: 91, SubmittedAt: time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC)},
 		State:      record.PullRequestOpen,
 	})
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 
 	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "github", "reopened", intake.PullRequestOpened{
 		Repo: "acme/widgets", Number: 7, Branch: "legion/LEGION-208", HeadSHA: "new",
@@ -144,35 +98,6 @@ func TestAReopenedPullRequestTakesItsNewHeadAndKeepsItsReview(t *testing.T) {
 	}
 }
 
-func TestDecisionsDocumentLeavesDesignGateOpen(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	ctx := context.Background()
-	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Planning)
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 4})
-	engine := testEngine(config.DesignGateRootIssues, nil)
-
-	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "dispatch", "approval-4", intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 4, Actor: askPerson}, engine, admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact approval 4: %v", err)
-	}
-	approved := recordedGate(t, pool)
-	if approved == nil || approved.ApprovedVersion == nil || *approved.ApprovedVersion != 4 {
-		t.Fatalf("gate after the approval = %#v, want the spec approved at version 4", approved)
-	}
-
-	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "dispatch", "decisions-version-5", intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "decisions-208", Kind: intake.DispatchArtifactVersion, Version: 5}, engine, admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact the decisions document's version: %v", err)
-	}
-
-	gate := recordedGate(t, pool)
-	if gate == nil || gate.ApprovedVersion == nil || *gate.ApprovedVersion != 4 || gate.LatestVersion != 4 {
-		t.Fatalf("gate after the decisions document's version = %#v, want it open at the spec's approved version 4", gate)
-	}
-	if gate.ArtifactID != "artifact-208" {
-		t.Fatalf("gate document = %q, want the spec's", gate.ArtifactID)
-	}
-}
-
 func TestImplementationReachesTestingWhenHandoffAndPullRequestArriveInEitherOrder(t *testing.T) {
 	t.Parallel()
 	for _, handoffFirst := range []bool{true, false} {
@@ -186,7 +111,7 @@ func TestImplementationReachesTestingWhenHandoffAndPullRequestArriveInEitherOrde
 			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
 			implementer := wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer})
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			handoff := func() {
 				if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "api", "handoff", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer, Commit: "head", HandoffRecord: "implement-1", HandoffVersion: 1, Verdict: "pass"}, completion(pool, engine, "handoff"), engine, admissionStub{}); err != nil {
 					t.Fatalf("ApplyFact handoff: %v", err)
@@ -216,34 +141,6 @@ func TestImplementationReachesTestingWhenHandoffAndPullRequestArriveInEitherOrde
 	}
 }
 
-func TestCapturedArtifactVersionAndApprovalFlowThroughConsume(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	ctx := context.Background()
-	seedIssue(t, pool, record.Issue{Key: "CAPTURE-4", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "CAPTURE-4", Project: "CAPTURE", Title: "captured gate", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"})
-	engine := New(record.NewStore(), Config{Project: "CAPTURE", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Repositories: testRepositories, Clock: func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) }}, nil, testCore)
-	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "api", "register-captured-gate", intake.GateRegistered{Issue: "CAPTURE-4", ArtifactID: "0544d460-0931-4374-b20b-790408519edd", Version: 1}, engine, admissionStub{}); err != nil {
-		t.Fatalf("register gate: %v", err)
-	}
-	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "dispatch", "approve-v1", intake.DispatchArtifact{Key: "CAPTURE-4", ArtifactID: "0544d460-0931-4374-b20b-790408519edd", Kind: intake.DispatchArtifactApproved, Version: 1, Actor: askPerson}, engine, admissionStub{}); err != nil {
-		t.Fatalf("approve v1: %v", err)
-	}
-
-	js := testJetStream(t)
-	stop := startConsume(t, js, pool, engine, nil)
-	defer stop()
-	publishCaptured(t, js, "notifications.dispatch.issue.CAPTURE-4.artifact.version", "../intake/testdata/dispatch/artifact-version.json")
-	testwait.Eventually(t, "captured version closes gate", func() bool {
-		gate := gateState(t, pool, "CAPTURE-4")
-		return gate.LatestVersion == 2 && gate.ApprovedVersion != nil && *gate.ApprovedVersion == 1
-	})
-	publishCaptured(t, js, "notifications.dispatch.issue.CAPTURE-4.artifact.approved", "../intake/testdata/dispatch/artifact-approved.json")
-	testwait.Eventually(t, "captured approval opens gate", func() bool {
-		gate := gateState(t, pool, "CAPTURE-4")
-		return gate.LatestVersion == 2 && gate.ApprovedVersion != nil && *gate.ApprovedVersion == 2
-	})
-}
-
 func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -260,7 +157,7 @@ func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 		return review.Repo == "sjawhar/legion" && review.Author == "reviewer", nil
 	}
 	js := testJetStream(t)
-	stop := startConsume(t, js, pool, testEngine(config.DesignGateRootIssues, nil), writers)
+	stop := startConsume(t, js, pool, testEngine(nil), writers)
 	defer stop()
 	publishCaptured(t, js, "notifications.github.sjawhar.legion.pr.42.review", "../intake/testdata/github/review.json")
 	testwait.Eventually(t, "captured approval reaches accepting", func() bool {
@@ -286,7 +183,7 @@ func TestAPhaseFinishedNoticeCarriesTheWorkersSummaryAndItsVerdict(t *testing.T)
 	tester := wakeTokenOf(t, "LEGION-208", claim.RoleTester)
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester})
 
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "api", "tester-passed", intake.HandoffComplete{
 		Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester, Generation: 1, Summary: "twelve scenarios pass against the head", Verdict: "pass", HandoffRecord: "test-handoff", HandoffVersion: 1,
 	}, completion(pool, engine, "tester-passed"), engine, admissionStub{})
@@ -318,7 +215,7 @@ func TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace(t *testin
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleImplementer, Claim: "child-implementer"})
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head", Failing: []string{}})
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-209", HeadSHA: "head-43", Failing: []string{}})
-	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Repositories: testRepositories, Clock: func() time.Time { return now }}, nil, testCore)
+	engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, Repositories: testRepositories, Clock: func() time.Time { return now }}, nil, testCore)
 	read := func(issue string, generation uint64) {
 		t.Helper()
 		if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "outbox", "read:"+issue, intake.CloseChecksRead{Issue: issue, Generation: generation, ReadAt: now.Add(time.Second),
@@ -488,7 +385,7 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 		{
 			name: "sign-off", current: phase.Accepting,
 			fact: func(t *testing.T, pool *pgxpool.Pool) intake.Fact {
-				return rootsSignOff(t, pool, testEngine(config.DesignGateRootIssues, nil), "LEGION-208")
+				return rootsSignOff(t, pool, testEngine(nil), "LEGION-208")
 			},
 			wantPhase: phase.Retro, wantStatus: "retro", wantOutbox: []string{"dispatch_status", "supervise"},
 		},
@@ -503,7 +400,7 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 			if tc.setup != nil {
 				tc.setup(t, pool)
 			}
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "fact", tc.name, tc.fact(t, pool), completion(pool, engine, tc.name), engine, admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact: %v", err)
 			}
@@ -553,7 +450,7 @@ func TestEveryBackwardEdgeAppliesThroughIntake(t *testing.T) {
 				role := recordtest.LineRole(from)
 				seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "backward", Phase: from, Generation: 1, Status: "in_progress", Rank: "U"}, from)
 				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: role, Claim: "claim"})
-				engine := testEngine(config.DesignGateRootIssues, nil)
+				engine := testEngine(nil)
 				move := intake.BackwardMove{Issue: "LEGION-208", Requester: role, To: to, Reason: "correct"}
 				if role == claim.RoleArchitect {
 					move = rootsMoveBack(t, pool, engine, "LEGION-208", to, "correct")
@@ -587,7 +484,7 @@ func TestAMoveBackIntoPlanningWritesInProgress(t *testing.T) {
 	pool := migratedPool(t)
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "backward", Phase: phase.Reviewing, Generation: 1, Status: PhaseStatus(phase.Reviewing), Rank: "U"}, phase.Reviewing)
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim"})
-	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "reviewing-planning", intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleReviewer, To: phase.Planning, Reason: "the plan is wrong"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "reviewing-planning", intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleReviewer, To: phase.Planning, Reason: "the plan is wrong"}, testEngine(nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact backward: %v", err)
 	}
 	var gotPhase, gotStatus string
@@ -624,7 +521,7 @@ func TestABackwardMoveNoRowServesIsRefused(t *testing.T) {
 			pool := migratedPool(t)
 			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "backward", Phase: tc.from, Generation: 1, Status: PhaseStatus(tc.from), Rank: "U"}, tc.from)
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
-			result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "backward", intake.BackwardMove{Issue: "LEGION-208", Requester: tc.requester, To: tc.to, Reason: "probe"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{})
+			result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "backward", intake.BackwardMove{Issue: "LEGION-208", Requester: tc.requester, To: tc.to, Reason: "probe"}, testEngine(nil), admissionStub{})
 			if err != nil || refusalCode(result) != "BACKWARD_REFUSED" {
 				t.Fatalf("the move = %+v, %v; want BACKWARD_REFUSED", result.Refusal, err)
 			}
@@ -649,11 +546,6 @@ func seedIssue(t *testing.T, pool *pgxpool.Pool, issue record.Issue) {
 	if err := tx.Commit(t.Context()); err != nil {
 		t.Fatalf("commit seed issue: %v", err)
 	}
-}
-
-func seedGate(t *testing.T, pool *pgxpool.Pool, gate record.DesignGate) {
-	t.Helper()
-	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().PutGate(t.Context(), tx, gate) })
 }
 
 func seedSlot(t *testing.T, pool *pgxpool.Pool, slot record.Slot) {
@@ -692,9 +584,9 @@ func seedRecord(t *testing.T, pool *pgxpool.Pool, put func(pgx.Tx) error) {
 
 const testReviewApp = "legion-reviewer[bot]"
 
-func testEngine(policy config.DesignGate, log *slog.Logger) *Engine {
+func testEngine(log *slog.Logger) *Engine {
 	return New(record.NewStore(), Config{
-		Project: "LEGION", Steps: policy.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
+		Project: "LEGION", Linger: time.Hour, ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
 		Clock: func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) },
 	}, log, testCore)
 }
@@ -721,20 +613,6 @@ func assertOutboxKinds(t *testing.T, pool *pgxpool.Pool, want []string) {
 	if !sameStrings(got, want) {
 		t.Fatalf("outbox kinds = %v, want %v", got, want)
 	}
-}
-
-func gateState(t *testing.T, pool *pgxpool.Pool, issue string) record.DesignGate {
-	t.Helper()
-	var gate *record.DesignGate
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		gates, err := record.NewStore().GatesOf(t.Context(), tx, issue)
-		gate = record.SpecGate(gates)
-		return err
-	})
-	if gate == nil {
-		t.Fatalf("gate %s is missing", issue)
-	}
-	return *gate
 }
 
 func testJetStream(t *testing.T) jetstream.JetStream {
@@ -844,7 +722,7 @@ func TestABackwardMovesTaskNamesThePullRequestAndTheReason(t *testing.T) {
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleMerger, Claim: "claim"})
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208"})
 	reason := "the head GitHub shows is not the head this merger read"
-	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "merging-reviewing", intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger, To: phase.Reviewing, Reason: reason}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "merging-reviewing", intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger, To: phase.Reviewing, Reason: reason}, testEngine(nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact backward: %v", err)
 	}
 	task := startTask(t, pool, claim.RoleReviewer)
@@ -885,7 +763,7 @@ func TestABackwardMoveOfAMergedIssueIsRefused(t *testing.T) {
 				pr.MergeSHA = "merge-42"
 			}
 			seedPR(t, pool, pr)
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			move := intake.BackwardMove{Issue: "LEGION-208", Requester: role, To: tc.to, Reason: "the spec changed"}
 			if role == claim.RoleArchitect {
 				move = rootsMoveBack(t, pool, engine, "LEGION-208", tc.to, "the spec changed")
@@ -926,7 +804,7 @@ func TestABackwardMovesNoticeNamesTheMoveAndItsReason(t *testing.T) {
 
 	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "api", "tester-back", intake.BackwardMove{
 		Issue: "LEGION-208", Requester: claim.RoleTester, To: phase.Implementing, Reason: "the harness needs a fixture the plan does not name",
-	}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	}, testEngine(nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the tester's backward move: %v", err)
 	}
 	var payload []byte

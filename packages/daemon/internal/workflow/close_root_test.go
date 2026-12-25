@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -23,7 +22,7 @@ func TestAnArchitectClosesItsAdmittedRootBeforeItsFirstPhase(t *testing.T) {
 	pool := migratedPool(t)
 	seedIssue(t, pool, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION", Title: "Root", Phase: phase.Admitted, Generation: 2, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
 	var logged bytes.Buffer
-	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logged, nil)))
+	engine := testEngine(slog.New(slog.NewTextHandler(&logged, nil)))
 	apply := func(id string, fact intake.Fact) intake.Result {
 		t.Helper()
 		result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", id, fact, engine, admissionStub{})
@@ -89,7 +88,7 @@ func TestAnArchitectClosesItsRootThatWaitsOnAPerson(t *testing.T) {
 		Rank: "U", Awaiting: &record.Awaiting{Ask: "ask-1", Since: record.EventMark{Seq: 3, At: since}}}, phase.AwaitingPerson)
 
 	result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "close",
-		intake.CloseRoot{Issue: "LEGION-1", Reason: "the person answered: close this"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{})
+		intake.CloseRoot{Issue: "LEGION-1", Reason: "the person answered: close this"}, testEngine(nil), admissionStub{})
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("close = %+v, %v; want it accepted for a root waiting on a person", result.Refusal, err)
 	}
@@ -134,7 +133,7 @@ func TestCloseRootIsRefusedOnceATreeHasStartedOrForAChild(t *testing.T) {
 			}
 			tc.issue.Project, tc.issue.Title, tc.issue.Generation, tc.issue.Rank = "LEGION", tc.issue.Key, 1, "V"
 			seedAt(t, pool, tc.issue, tc.issue.Phase)
-			result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "close", intake.CloseRoot{Issue: tc.issue.Key, Reason: "moot"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{})
+			result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "close", intake.CloseRoot{Issue: tc.issue.Key, Reason: "moot"}, testEngine(nil), admissionStub{})
 			if err != nil || result.Refusal == nil || result.Refusal.Code != tc.code {
 				t.Fatalf("close = %+v, %v; want refused %s", result.Refusal, err, tc.code)
 			}
@@ -161,7 +160,7 @@ func TestACloseRootsOwnDoneEventLeavesNothingAndItsFactDecides(t *testing.T) {
 			seedAt(t, pool, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION",
 				Title: "Root", Phase: tc.stands, Generation: 2, Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1}, tc.stands)
 			seedTreeLifecycle(t, pool, "LEGION-1")
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			apply := func(id string, fact intake.Fact) intake.Result {
 				t.Helper()
 				result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", id, fact, engine, admissionStub{})
@@ -208,10 +207,7 @@ func TestAPhaseChangeIsOneJournalLine(t *testing.T) {
 	seedIssue(t, pool, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION", Title: "Root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"})
 	seedTreeLifecycle(t, pool, "LEGION-1")
 	var logged bytes.Buffer
-	engine := testEngine(config.DesignGateOff, slog.New(slog.NewTextHandler(&logged, nil)))
-	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "gate", intake.GateRegistered{Issue: "LEGION-1", ArtifactID: "art-1", Version: 1}, engine, admissionStub{}); err != nil {
-		t.Fatalf("register the gate: %v", err)
-	}
+	engine := testEngine(slog.New(slog.NewTextHandler(&logged, nil)))
 	startUnblockedChildren(t, pool, engine)
 	var got []string
 	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
@@ -222,7 +218,7 @@ func TestAPhaseChangeIsOneJournalLine(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("phase lines %q, want one, of the move from admitted to planning", got)
 	}
-	for _, attr := range []string{" issue=LEGION-1 ", " tree=LEGION-1 ", " from=admitted ", " to=planning ", " trigger=gate_opened ", " status=in_progress "} {
+	for _, attr := range []string{" issue=LEGION-1 ", " tree=LEGION-1 ", " from=admitted ", " to=planning ", " trigger=first_phase ", " status=in_progress "} {
 		if !strings.Contains(got[0]+" ", attr) {
 			t.Fatalf("the phase line %q, want it to carry %q", got[0], strings.TrimSpace(attr))
 		}
@@ -246,7 +242,7 @@ func TestATakenCloseDropsTheSetBackItsRouteQueued(t *testing.T) {
 			seedAt(t, pool, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION",
 				Title: "Root", Phase: tc.stands, Generation: 2, Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1}, tc.stands)
 			seedTreeLifecycle(t, pool, "LEGION-1")
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 				row, err := record.NewOutboxRow("LEGION-1", record.ReassertStatusWrite("in_progress", "done", 1), time.Now().UTC())
 				if err != nil {

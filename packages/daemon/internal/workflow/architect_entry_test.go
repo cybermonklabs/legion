@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -65,7 +64,7 @@ func TestTheRootArchitectEntryIsRaisedWithItsTaskAndTheMomentItWasRaised(t *test
 	seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleImplementer, Claim: "implement-claim"})
 	seedRunAt(t, pool, entryIssue, root.Generation, record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: 2},
 		wakeToken(t, claim.RoleImplementer), record.RunEntry{Entry: seededEntry, Task: seededEntryTask, MovedBack: true}, seededRaisedAt, false)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 
 	const first = "A person answered your ask ask-1 on LEGION-208."
 	waiting := record.Awaiting{Ask: "ask-1", Since: record.EventMark{Seq: 5}, AnsweredBy: record.AnsweredByAsk, AnsweredDetail: "ask-1"}
@@ -174,7 +173,7 @@ func TestResumeAwaitedRootRaisesTheArchitectEntryForBothOfItsCallers(t *testing.
 		root := architectEntryRoot()
 		seedIssue(t, pool, root)
 		seedArchitectEntryRow(t, pool)
-		engine := testEngine(config.DesignGateRootIssues, nil)
+		engine := testEngine(nil)
 		waiting := record.Awaiting{Ask: "ask-1", Since: record.EventMark{Seq: 5}, AnsweredAt: &answeredAt,
 			AnsweredBy: record.AnsweredByAsk}
 
@@ -209,7 +208,7 @@ func TestResumeAwaitedRootRaisesTheArchitectEntryForBothOfItsCallers(t *testing.
 		if got := phaseOf(t, pool, root.Key); got != phase.Admitted {
 			t.Fatalf("the root told in place stands in %s, want it left admitted, holding its slot", got)
 		}
-		engine := testEngine(config.DesignGateRootIssues, nil)
+		engine := testEngine(nil)
 		told := engine.now()
 		assertArchitectEntryRaised(t, pool, engine, seededEntry+1, record.Awaiting{Ask: "ask-1", Since: record.EventMark{Seq: 5, At: answeredAt},
 			AnsweredAt: &told, AnsweredBy: record.AnsweredByAsk, AnsweredDetail: "ask-1"})

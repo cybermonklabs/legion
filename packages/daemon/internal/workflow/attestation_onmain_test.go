@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -209,7 +208,7 @@ func TestARequestForChangesOnMergedWorkWhoseRunNamesNoPullRequestReturnsNothing(
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim"})
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
 			seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			task := tasksOf(t, pool, engine, "LEGION-208")["default"]
 			var runs int
 			if err := pool.QueryRow(t.Context(), `select count(*) from step_starts

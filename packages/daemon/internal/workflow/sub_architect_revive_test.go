@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -32,7 +31,6 @@ func reviveIssue(key string, at phase.Phase, status string) record.Issue {
 func seedReviveTree(t *testing.T, pool *pgxpool.Pool, rootAt phase.Phase) {
 	t.Helper()
 	seedAt(t, pool, reviveIssue(reviveRoot, rootAt, PhaseStatus(rootAt)), rootAt)
-	seedGate(t, pool, record.DesignGate{Issue: reviveRoot, ArtifactID: gateDoc, LatestVersion: 1, ApprovedVersion: new(1)})
 	seedSlot(t, pool, record.Slot{Issue: reviveRoot, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 }
 
@@ -151,7 +149,7 @@ func TestAChildsNextPhaseStartRestartsItsFailedArchitect(t *testing.T) {
 					seedIssuesArchitect(t, pool, reviveChild, tc.state, tc.by)
 				}
 
-				move.moved(t, pool, testEngine(config.DesignGateRootIssues, nil), reviveChild)
+				move.moved(t, pool, testEngine(nil), reviveChild)
 				got := architectStartsOf(t, pool, reviveChild)
 				if len(got) != tc.starts {
 					t.Fatalf("the child's architect starts after %s = %#v; want %d", move.name, got, tc.starts)
@@ -174,7 +172,7 @@ func TestAChildsNextPhaseStartRestartsItsFailedArchitect(t *testing.T) {
 		plannerCompletes.seed(t, pool, reviveRoot)
 		seedIssuesArchitect(t, pool, reviveRoot, supervise.StateFailed, "")
 
-		plannerCompletes.moved(t, pool, testEngine(config.DesignGateRootIssues, nil), reviveRoot)
+		plannerCompletes.moved(t, pool, testEngine(nil), reviveRoot)
 		if got := architectStartsOf(t, pool, reviveRoot); len(got) != 0 {
 			t.Fatalf("the root's move into implementing queued its architect starts %#v; want none: admission starts a root's architect", got)
 		}
@@ -186,7 +184,7 @@ func TestAChildsNextPhaseStartRestartsItsFailedArchitect(t *testing.T) {
 		seedAt(t, pool, reviveIssue(reviveChild, phase.Planning, PhaseStatus(phase.Planning)), phase.Planning)
 		plannerCompletes.seed(t, pool, reviveChild)
 		seedIssuesArchitect(t, pool, reviveChild, supervise.StateFailed, "")
-		engine := testEngine(config.DesignGateRootIssues, nil)
+		engine := testEngine(nil)
 
 		plannerCompletes.moved(t, pool, engine, reviveChild)
 		if got := architectStartsOf(t, pool, reviveChild); len(got) != 1 {
@@ -206,11 +204,11 @@ func TestAChildsNextPhaseStartRestartsItsFailedArchitect(t *testing.T) {
 
 	t.Run("a child's first phase start", func(t *testing.T) {
 		pool := migratedPool(t)
-		seedHeldTree(t, pool, record.DesignGate{Issue: reviveRoot, ArtifactID: gateDoc, LatestVersion: 3, ApprovedVersion: new(3)})
+		seedHeldTree(t, pool)
 		seedAdmittedChild(t, pool, reviveChild)
 		seedIssuesArchitect(t, pool, reviveChild, supervise.StateFailed, "")
 
-		admissionPass(t, pool, testEngine(config.DesignGateRootIssues, nil))
+		admissionPass(t, pool, testEngine(nil))
 		if got := phaseOf(t, pool, reviveChild); got != phase.Planning {
 			t.Fatalf("the child = %s after the line reached it, want planning", got)
 		}

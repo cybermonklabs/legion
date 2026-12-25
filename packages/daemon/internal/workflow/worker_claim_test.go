@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -160,7 +159,7 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 
 	t.Run("the boot resumes it", func(t *testing.T) {
 		pool := seed(t, "suspended", "daemon")
-		engine := testEngine(config.DesignGateRootIssues, nil)
+		engine := testEngine(nil)
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 			owners, err := engine.suspendedPhaseOwners(ctx, tx)
 			if err != nil {
@@ -183,7 +182,7 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 	t.Run("the boot resumes it level with its entry", func(t *testing.T) {
 		pool := seed(t, "suspended", "daemon")
 		seedGivenEntry(t, pool, keyed, seededEntry)
-		engine := testEngine(config.DesignGateRootIssues, nil)
+		engine := testEngine(nil)
 		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 			t.Fatalf("apply the boot: %v", err)
 		}
@@ -197,7 +196,7 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 		pool := seed(t, "ready", "")
 		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester:2:ready",
 			intake.ClaimReady{Issue: entryIssue, Role: claim.RoleTester, Claim: keyed, Launch: 2},
-			testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			testEngine(nil), admissionStub{}); err != nil {
 			t.Fatalf("apply the ready: %v", err)
 		}
 		sentTheEntry(t, pool, "the ready")
@@ -207,7 +206,7 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 		pool := seed(t, "ready", "")
 		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester-own:2:ready",
 			intake.ClaimReady{Issue: entryIssue, Role: claim.RoleTester, Launch: 2},
-			testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			testEngine(nil), admissionStub{}); err != nil {
 			t.Fatalf("apply the ready: %v", err)
 		}
 		if starts := superviseRowsOf(t, pool, entryIssue, "start"); len(starts) != 0 {
@@ -379,7 +378,7 @@ func TestEveryClaimSparesTheRoleWhoseStepsWorkerIsExcepted(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			root := stepRoot(t, pool, phase.Testing)
 			if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 				state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)

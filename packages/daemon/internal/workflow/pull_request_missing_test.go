@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -47,7 +46,7 @@ func TestAMissingPullRequestIsToldOnlyWhileTheCompletionWaitsForOne(t *testing.T
 					Base: tc.base, HeadSHA: "handoff", Failing: []string{}})
 			}
 			fact := intake.PullRequestMissing{Issue: "LEGION-208", Repo: "sjawhar/legion", Branch: "legion/LEGION-208", HandoffCommit: "handoff"}
-			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", "missing", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", "missing", fact, testEngine(nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the missing pull request: %v", err)
 			}
 			if told := slices.Contains(noticeKinds(t, pool, "LEGION-208"), "pull-request-missing"); told != tc.told {
@@ -75,7 +74,7 @@ func TestAMissingPullRequestIsToldBesideALinkedOneOfAnotherRepositoryOnItsBranch
 		t.Fatalf("premise: acme/gadgets#7 is %+v, want it open on %s and linked by %s", pr, branch, key)
 	}
 	fact := intake.PullRequestMissing{Issue: key, Repo: repo, Branch: branch, HandoffCommit: "handoff"}
-	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", "missing", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", "missing", fact, testEngine(nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the missing pull request: %v", err)
 	}
 	if !slices.Contains(noticeKinds(t, pool, key), "pull-request-missing") {
@@ -114,7 +113,7 @@ func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T
 		t.Parallel()
 		implementer := wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)
 		pool := seed(t, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer})
-		engine := testEngine(config.DesignGateRootIssues, nil)
+		engine := testEngine(nil)
 		synchronized := func(before, head string, after time.Duration) intake.Fact {
 			return intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main", Before: before, HeadSHA: head, UpdatedAt: opened.Add(after)}
 		}
@@ -148,7 +147,7 @@ func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T
 		pool := seed(t, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer})
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208",
 			HeadSHA: pushed, HeadUpdatedAt: opened, Failing: []string{}})
-		applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer,
+		applyRefusingNothing(t, pool, testEngine(nil), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer,
 			Claim: implementer, Summary: "implemented", Commit: handoff, HandoffRecord: "implement-1", HandoffVersion: 1, GitHubUnread: true})
 		assertPhase(t, pool, phase.Implementing)
 		reasons := told(t, pool)
@@ -168,7 +167,7 @@ func TestAPullRequestEventPastImplementingMovesAndTellsNothing(t *testing.T) {
 		Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
 	implementer := wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: implementer})
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	told := func() []string {
 		return outboxStrings(t, pool, "select payload->>'reason' from outbox where kind = 'notice' and issue = $1 and payload->>'kind' = 'pull-request-missing' order by id", "LEGION-208")
 	}
@@ -288,7 +287,7 @@ func TestAMissingPullRequestNamesTheTopicOfTheImplementersStepWorker(t *testing.
 			}
 			seedEntry(t, pool, "LEGION-208", claim.RoleImplementer, record.RunEntry{Entry: 1}, seededRaisedAt)
 			fact := intake.PullRequestMissing{Issue: "LEGION-208", Repo: "sjawhar/legion", Branch: "legion/LEGION-208", HandoffCommit: "handoff"}
-			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", "missing", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", "missing", fact, testEngine(nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the missing pull request: %v", err)
 			}
 			var reason string

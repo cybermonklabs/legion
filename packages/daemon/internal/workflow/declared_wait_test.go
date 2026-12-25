@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -197,7 +196,7 @@ func TestDeclaredWaitSendGuardDistinguishesTakenWorkFromNewWork(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			run := seedWaitTester(t, pool)
 			run = declareWaitOn(t, pool, engine, run, "ses", "send-wait", waitTesterClock())
 			inFactTx(t, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -228,7 +227,7 @@ func TestDeclaredWaitSettlementFollowsTheStoredRunsLifecycle(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			run := seedWaitTester(t, pool)
 			run = declareWaitOn(t, pool, engine, run, "ses", "lifecycle-wait", waitTesterClock())
 			inFactTx(t, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -326,7 +325,7 @@ func TestAResumeStartKeepsTheWaitButAnOwedNewEntryEndsItAtEnqueue(t *testing.T) 
 		t.Run(map[bool]string{true: "resume", false: "new entry"}[resume], func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			run := seedWaitTester(t, pool)
 			run = declareWaitOn(t, pool, engine, run, "ses", "enqueue-wait", waitTesterClock())
 			inFactTx(t, pool, func(ctx context.Context, tx pgx.Tx) error {

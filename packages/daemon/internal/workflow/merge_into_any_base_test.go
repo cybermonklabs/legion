@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -126,7 +125,7 @@ func childInMergingOn(t *testing.T, base string) (*pgxpool.Pool, *Engine) {
 	t.Helper()
 	const root, child, repo = "ACME-0", "ACME-1", "acme/widgets"
 	pool := migratedPool(t)
-	engine := New(record.NewStore(), Config{Project: "ACME", Steps: config.DesignGateRootIssues.Steps()}, nil, testCore)
+	engine := New(record.NewStore(), Config{Project: "ACME"}, nil, testCore)
 	seedAt(t, pool, record.Issue{Key: root, Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
 		DefaultBranch: "main", Title: "root", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "A"}, phase.Implementing)
 	seedAt(t, pool, record.Issue{Key: child, Parent: new(root), Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
@@ -234,7 +233,7 @@ func TestAMergeIntoAnotherIssuesBranchIsTakenAtTheMoveIntoMerging(t *testing.T) 
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: other, Repo: "sjawhar/legion", Number: 50,
 			Branch: claim.IssueBranch(other), HeadSHA: "head-50", Failing: []string{}})
 		seedStepsPlan(t, pool, key, 1, "implementer", "reviewer")
-		move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		if w := walkOf(t, pool, engine, key); !w.RetroBesideMerge {
 			t.Fatalf("the walk of %s = %v, want the retro beside the merge", key, w.Line)

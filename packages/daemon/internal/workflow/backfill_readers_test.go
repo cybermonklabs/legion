@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -56,7 +55,7 @@ func TestTheReviewersAnswerReadsABackfilledCompletionAsTheZeroTime(t *testing.T)
 			t.Parallel()
 			pool := migratedPool(t)
 			seedReviewOf(t, pool, headOne, "green")
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			apply := applyFacts(t, pool, engine)
 			if result := complete(t, pool, engine, "complete", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
 				Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1}); result.Refusal != nil {

@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -142,7 +141,7 @@ func assertNotStranded(t *testing.T, pool *pgxpool.Pool, role claim.Role, token 
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		store := record.NewStore()
 		for _, c := range []supervise.Claim{live, suspended} {
-			stranded, err := Stranded(t.Context(), tx, store, "LEGION", nil, []supervise.Claim{c}, nil, time.Now().UTC())
+			stranded, err := Stranded(t.Context(), tx, store, "LEGION", []supervise.Claim{c}, nil, time.Now().UTC())
 			if err != nil {
 				return err
 			}
@@ -221,7 +220,7 @@ func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 			},
 			fact:   intake.BackwardMove{Issue: returnIssue, Requester: claim.RoleMerger, To: phase.Reviewing, Reason: "the packet names no migration"},
 			second: intake.BackwardMove{Issue: returnIssue, Requester: claim.RoleReviewer, To: phase.Implementing, Reason: "the migration is still to be written"},
-			engine: func() *Engine { return testEngine(config.DesignGateRootIssues, nil) },
+			engine: func() *Engine { return testEngine(nil) },
 			role:   claim.RoleImplementer, want: phase.Implementing, status: "in_progress", task: "the migration is still to be written",
 		},
 		{
@@ -233,7 +232,7 @@ func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 				seedEntry(t, pool, returnIssue, claim.RoleReviewer, record.RunEntry{Entry: servedEntry}, seededRaisedAt)
 			},
 			fact:   intake.BackwardMove{Issue: returnIssue, Requester: claim.RoleMerger, To: phase.Reviewing, Reason: "the packet names no migration"},
-			engine: func() *Engine { return testEngine(config.DesignGateRootIssues, nil) },
+			engine: func() *Engine { return testEngine(nil) },
 			role:   claim.RoleReviewer, want: phase.Reviewing, status: "needs_review", task: "the packet names no migration",
 		},
 		{
@@ -251,7 +250,7 @@ func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 				}
 			},
 			fact:   intake.RestartPhase{Issue: returnIssue, Role: claim.RoleTester, Claim: wakeTokenOf(t, returnIssue, claim.RoleTester)},
-			engine: func() *Engine { return testEngine(config.DesignGateRootIssues, nil) },
+			engine: func() *Engine { return testEngine(nil) },
 			role:   claim.RoleTester, want: phase.Testing, keeps: true, task: "Reason: the operator retried this phase's worker.",
 		},
 	} {

@@ -558,7 +558,7 @@ func TestTheGatesOpeningWritesItsRowsInOneOrderForEveryPlan(t *testing.T) {
 			assertOutboxKinds(t, pool, []string{"dispatch_status", "plan_record", "notice", "supervise"})
 			assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(1))
 			if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Status != "in_progress" {
-				t.Fatalf("%s after its gate opened stands in %s with status %q, want implementing with in_progress", root.Key, issue.Phase, issue.Status)
+				t.Fatalf("%s after its first phase started stands in %s with status %q, want implementing with in_progress", root.Key, issue.Phase, issue.Status)
 			}
 		})
 	}
@@ -580,10 +580,10 @@ func TestTheGatesOpeningStartsAPlanRoleThatIsATasksFirstStep(t *testing.T) {
 
 	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(1))
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Step || issue.Hold != nil {
-		t.Fatalf("%s after its gate opened stands in %s (hold %+v), want step, task a's first step, with no hold", root.Key, issue.Phase, issue.Hold)
+		t.Fatalf("%s after its first phase started stands in %s (hold %+v), want step, task a's first step, with no hold", root.Key, issue.Phase, issue.Hold)
 	}
 	if starts := roleStartsOf(t, pool, root.Key, critic); len(starts) != 1 || starts[0].Phase != phase.Step || starts[0].PlanTask != "a" {
-		t.Fatalf("the critic's starts after the gate opened = %+v, want one, of step, for task a", starts)
+		t.Fatalf("the critic's starts after its first phase started = %+v, want one, of step, for task a", starts)
 	}
 }
 

@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -27,7 +26,7 @@ func readmitsTheTree(t *testing.T, pool *pgxpool.Pool, engine *Engine, at time.T
 	t.Helper()
 	clockReads(engine, at)
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.ClearTreeGeneration(ctx, tx, "LEGION-207", 1, at)
+		return engine.ClearTreeGeneration(ctx, tx, "LEGION-207", 1)
 	})
 }
 
@@ -204,7 +203,7 @@ func TestOnlyAReviewOfTheEntryThatStandsMovesTheCommit(t *testing.T) {
 			seedReviewOf(t, pool, headOne, "green")
 			standsIn(t, pool, phase.Testing, "testing")
 			var logs bytes.Buffer
-			engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil)))
+			engine := testEngine(slog.New(slog.NewTextHandler(&logs, nil)))
 			apply := applyFacts(t, pool, engine)
 			if result := complete(t, pool, engine, "round-one-tester", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester),
 				Summary: "tested", Verdict: "pass", HandoffRecord: "test-1", HandoffVersion: 1}); result.Refusal != nil {

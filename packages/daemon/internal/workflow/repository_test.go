@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -42,7 +41,6 @@ var testRepositories = fixedRepositories{
 func openTree(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Planning)
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 1, ApprovedVersion: new(1)})
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 }
 
@@ -59,10 +57,10 @@ func TestAChildIsRecordedOnItsResolvedRepositoryAndItsDefaultBranch(t *testing.T
 	t.Parallel()
 	pool := migratedPool(t)
 	openTree(t, pool)
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	apply := applyFacts(t, pool, testEngine(nil))
 
 	apply("child-todo", childTodo(1, "acme/tools"))
-	startUnblockedChildren(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	startUnblockedChildren(t, pool, testEngine(nil))
 	child := issueRecord(t, pool, "LEGION-209")
 	if child == nil || child.Repo != "acme/tools" || child.DefaultBranch != "release/v7.1" || child.Phase != phase.Planning {
 		t.Fatalf("child = %#v, want it planning on acme/tools at release/v7.1", child)
@@ -84,7 +82,7 @@ func TestAChildOnARepositoryLegionDoesNotServeIsNotRecordedAndSaysWhy(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			openTree(t, pool)
-			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+			apply := applyFacts(t, pool, testEngine(nil))
 
 			apply("child-todo", childTodo(1, tc.resolved))
 			apply("child-edited", childTodo(2, tc.resolved))
@@ -111,7 +109,7 @@ func TestARecordedIssuesRepositoryFollowsDispatchToARepositoryLegionServes(t *te
 	parent := "LEGION-208"
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/tools", DefaultBranch: "release/v7.1", GitHubRepo: "acme/tools", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
 		Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "V", LastDispatchSeq: 2}, phase.Done)
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	apply := applyFacts(t, pool, testEngine(nil))
 	apply("child-back-to-todo-elsewhere", readAt(childTodo(3, "acme/widgets"), "acme/widgets", "trunk"))
 	edited := childTodo(4, "acme/widgets")
 	edited.Title = "child, renamed"
@@ -190,7 +188,7 @@ func TestARecordedIssueResolvedToNoRepositoryIsToldAndLeavesNoChangeWaiting(t *t
 	parent := "LEGION-208"
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
 		Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 2}, phase.Implementing)
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	apply := applyFacts(t, pool, testEngine(nil))
 	leftOut := childTodo(3, "acme/gadgets")
 	leftOut.Status, leftOut.RepositoryRefusal, leftOut.RepositoryRefusalKind = "in_progress", "the review App is not installed on acme/gadgets", intake.RefusedByGitHub
 	apply("left-out", leftOut)
@@ -224,7 +222,7 @@ func TestACorrectionLeavesARecordWithNoRepositoryToTheBackfill(t *testing.T) {
 	if _, err := pool.Exec(t.Context(), "update issues set repo = '', default_branch = '', github_repo = '' where key = 'LEGION-209'"); err != nil {
 		t.Fatalf("empty the repository of LEGION-209: %v", err)
 	}
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	apply := applyFacts(t, pool, testEngine(nil))
 	read := readAt(childTodo(3, "acme/widgets"), "acme/widgets", "trunk")
 	read.Status = "in_progress"
 	apply("resolved-onto-a-repository-github-read", read)
@@ -277,7 +275,7 @@ func TestARecordedIssueWhoseChangeWaitsIsToldWhatAPersonCanDo(t *testing.T) {
 				Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 2}, phase.Implementing)
 			changed := childTodo(3, tc.resolved)
 			changed.Status, changed.RepositoryRefusal, changed.RepositoryRefusalKind = "in_progress", tc.refusal, tc.kind
-			applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))("changed", changed)
+			applyFacts(t, pool, testEngine(nil))("changed", changed)
 			child := issueRecord(t, pool, "LEGION-209")
 			if child == nil || child.Repo != "sjawhar/legion" || child.RepoCorrection != nil {
 				t.Fatalf("child = %#v, want it still recorded on sjawhar/legion, corrected in nothing", child)
@@ -374,7 +372,7 @@ func TestARetainedEventIsAppliedWithTheRecordsRepositoryAndNeverRecordsAnUnreadO
 	parent := "LEGION-208"
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/tools", DefaultBranch: "release/v7.1", GitHubRepo: "acme/tools", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
 		Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "V", LastDispatchSeq: 2}, phase.Done)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	retained := childTodo(3, "")
 	retained.ResolvedRepoMissing = true
 	applyFacts(t, pool, engine)("retained-reopen", retained)

@@ -6,7 +6,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
 
@@ -17,7 +16,7 @@ func TestAPushOntoOneTasksBaseMovesOnlyThatTasksRow(t *testing.T) {
 	b := taskPullRequestOf(t, pool, "b")
 	b.Base = "release/v7.1"
 	seedPR(t, pool, b)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	moved := func(when string, wantA, wantB string) {
 		t.Helper()
 		if got := taskPullRequestOf(t, pool, "b").BaseMoved; got != wantB {

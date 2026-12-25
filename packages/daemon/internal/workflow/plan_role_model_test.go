@@ -35,7 +35,7 @@ func proberAtStep2(t *testing.T, pool *pgxpool.Pool, model string) record.Issue 
 	before := listingModels("m-a", "m-b")
 	root := stepRoot(t, pool, phase.Admitted)
 	planProbedOnModel(t, pool, before, root, model, "implementer", "prober")
-	move(t, pool, before, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, before, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 	pass := intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleImplementer,
 		Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleImplementer)), Summary: "built", Commit: stepCommitW, HandoffRecord: "impl-1", HandoffVersion: 1}
 	if result := complete(t, pool, before, "impl-1", pass); result.Refusal != nil {
@@ -55,8 +55,6 @@ dispatch_url: http://127.0.0.1:8080
 dispatch_token_file: /var/run/legion/DISPATCH_TOKEN
 projects:
   DEMO: {}
-gates:
-  design: root-issues
 github_apps:
   implement:
     app_id: "1"
@@ -136,7 +134,7 @@ func TestTheMoveIntoAStepWhosePlanRolesModelIsUnlistedStopsTheTask(t *testing.T)
 	planProbedOnModel(t, pool, listingModels("m-a", "m-b"), root, "m-b", "prober", "implementer", "tester")
 	after := listingModels("m-a")
 
-	move(t, pool, after, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, after, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 
 	if starts := roleStartsOf(t, pool, root.Key, "prober"); len(starts) != 0 {
 		t.Fatalf("the gate's opening started the prober %+v, want none: the deployment no longer lists its model", starts)

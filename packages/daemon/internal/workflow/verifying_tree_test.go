@@ -23,7 +23,7 @@ func lineOffersASlot(t *testing.T, rig *waitRig, key string) bool {
 		if err != nil {
 			return err
 		}
-		facts, err := record.ReadLineFacts(t.Context(), tx, records, "LEGION", issues, nil)
+		facts, err := record.ReadLineFacts(t.Context(), tx, records, "LEGION", issues)
 		if err != nil {
 			return err
 		}
@@ -48,7 +48,6 @@ func TestAMergedRootWaitsForAChildThatWasReadyBeforeItsMerge(t *testing.T) {
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Merging, "retro")
 	rig.seedChild(waitChild, phase.Admitted, "todo")
-	seedGate(t, rig.pool, record.DesignGate{Issue: waitRoot, ArtifactID: "spec-208", LatestVersion: 1, ApprovedVersion: new(1)})
 
 	if !lineOffersASlot(t, rig, waitChild) {
 		t.Fatalf("the line offers %s no slot before %s merges", waitChild, waitRoot)
@@ -149,8 +148,7 @@ func TestANextChangeInAClosedTreeIsNotAdopted(t *testing.T) {
 			member := rig.issue(waitChild)
 			member.Generation, member.NextChange = changeGeneration, tc.nextChange
 			seedIssue(t, rig.pool, member)
-			seedGate(t, rig.pool, record.DesignGate{Issue: waitChild, ArtifactID: "spec-209", LatestVersion: 1, ApprovedVersion: new(1)})
-			before, gates := rig.issue(waitChild), gatesOf(t, rig.pool, waitChild)
+			before := rig.issue(waitChild)
 			other := otherRoot(t, rig.pool)
 
 			var refusal *intake.Refusal
@@ -172,9 +170,6 @@ func TestANextChangeInAClosedTreeIsNotAdopted(t *testing.T) {
 			if got := rig.issue(waitChild); got.Generation != before.Generation || got.NextChange != before.NextChange {
 				t.Fatalf("%s after the refusal stands at generation %d with change %d, want %d and %d",
 					waitChild, got.Generation, got.NextChange, before.Generation, before.NextChange)
-			}
-			if got := gatesOf(t, rig.pool, waitChild); len(got) != len(gates) {
-				t.Fatalf("%s's gates after the refusal = %+v, want them as they were, %+v", waitChild, got, gates)
 			}
 		})
 	}

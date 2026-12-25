@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -116,7 +115,7 @@ func TestTheBootStartsEachClaimTheProjectReleaseStoppedOnce(t *testing.T) {
 	seedReleaseStopped(t, pool, "", claim.RoleController, 0)
 
 	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1},
-		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		testEngine(nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the boot: %v", err)
 	}
 
@@ -136,7 +135,7 @@ func TestTheBootStartsEachClaimTheProjectReleaseStoppedOnce(t *testing.T) {
 	}
 	resuming := func(t *testing.T, start record.SuperviseRequest, issue record.Issue, entry int64) {
 		t.Helper()
-		if want := phaseResumeTask(t, pool, testEngine(config.DesignGateRootIssues, nil), issue.Key); start.Task != want || !start.ResumeTask ||
+		if want := phaseResumeTask(t, pool, testEngine(nil), issue.Key); start.Task != want || !start.ResumeTask ||
 			start.Entry != entry || !start.ResendEntry || start.Phase != issue.Phase || !start.RuleResume || start.NeedsSlot || start.CheckLook != 0 {
 			t.Fatalf("the boot's start = %+v, want one of phase %q carrying the resume task %q, marked ResumeTask and ruleResume, a level resume of entry %d and no slot",
 				start, issue.Phase, want, entry)
@@ -203,7 +202,7 @@ func TestTheBootStartsAnArchitectTheProjectReleaseStoppedAtAdmittedWithNoTask(t 
 		EntryTask: "Write the root's spec.", EntryRaisedAt: seededRaisedAt})
 
 	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1},
-		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		testEngine(nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the boot: %v", err)
 	}
 
@@ -232,7 +231,7 @@ func TestTheBootStartsARootArchitectTheProjectReleaseStoppedAtTheTreesRun(t *tes
 	}
 
 	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1},
-		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		testEngine(nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the boot: %v", err)
 	}
 
@@ -493,7 +492,7 @@ func TestTheBootStartsAClaimTheProjectReleaseStoppedFromTheRowWhereItsTaskStands
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 	walksTodaysLine(t, pool, root.Key, root.Generation)
 	completes(t, pool, engine, claim.RoleImplementer, "implement", 1)
 	completes(t, pool, engine, claim.RoleReviewer, "review", 1)
@@ -553,7 +552,7 @@ func TestTheBootStartsAPlanRolesClaimTheProjectReleaseStopped(t *testing.T) {
 			token := seedReleaseStopped(t, pool, key, deploymentChecker, tc.given)
 			seedPhase(t, pool, record.PhaseRow{Issue: key, Role: deploymentChecker, Claim: token, StepTask: "a", StepPlace: 2})
 			seedEntry(t, pool, key, deploymentChecker, record.RunEntry{Entry: seededEntry, Task: work}, seededRaisedAt)
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 
 			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the boot: %v", err)
@@ -627,7 +626,7 @@ func TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBehindTheStepItWorks(t 
 		}
 		seedKeyedPlan(t, pool, worker, claim.Agent("worker-a"))
 		seedStopped(t, pool, worker, claim.RoleImplementer, seededEntry-1)
-		engine := testEngine(config.DesignGateRootIssues, nil)
+		engine := testEngine(nil)
 
 		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 			t.Fatalf("apply the boot: %v", err)
@@ -654,7 +653,7 @@ func TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBehindTheStepItWorks(t 
 		}
 		seedKeyedPlan(t, pool, worker, claim.Agent("worker-a"))
 		seedStopped(t, pool, worker, claim.RoleImplementer, seededEntry)
-		engine := testEngine(config.DesignGateRootIssues, nil)
+		engine := testEngine(nil)
 
 		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 			t.Fatalf("apply the boot: %v", err)
@@ -685,7 +684,7 @@ func TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBehindTheStepItWorks(t 
 			}
 			return record.NewStore().Enqueue(t.Context(), tx, row)
 		})
-		engine := testEngine(config.DesignGateRootIssues, nil)
+		engine := testEngine(nil)
 
 		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 			t.Fatalf("apply the boot: %v", err)
@@ -725,7 +724,7 @@ func TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBehindTheStepItWorks(t 
 		}
 		seedKeyedPlan(t, pool, worker, claim.Agent("worker-a"))
 		seedStopped(t, pool, other, claim.RoleTester, seededEntry-1)
-		engine := testEngine(config.DesignGateRootIssues, nil)
+		engine := testEngine(nil)
 
 		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 			t.Fatalf("apply the boot: %v", err)
@@ -763,7 +762,7 @@ func TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBesideAQueuedStartOfIts
 	})
 
 	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1},
-		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		testEngine(nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the boot: %v", err)
 	}
 	var own, ofKeyed []record.SuperviseRequest

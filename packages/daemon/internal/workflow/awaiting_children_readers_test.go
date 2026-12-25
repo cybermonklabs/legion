@@ -4,7 +4,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -42,7 +41,7 @@ func TestAWaitingParentThatLeavesTheWorkflowTakesItsHeldStartWithIt(t *testing.T
 		pool := migratedPool(t)
 		waiting := cwSeedWaiting(t, pool, cwParent, phase.Implementing)
 
-		applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))("moved-to-backlog",
+		applyFacts(t, pool, testEngine(nil))("moved-to-backlog",
 			intake.DispatchIssue{Key: cwParent, Seq: 2, Type: "issue.updated", Status: "backlog", Title: "parent", Rank: "U"})
 
 		got := storedIssue(t, pool, cwParent)
@@ -66,7 +65,7 @@ func TestAWaitingParentThatLeavesTheWorkflowTakesItsHeldStartWithIt(t *testing.T
 				Reason: "the implementer completed implementing, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo)", Since: waited},
 			ChildrenWaitedAt: &waited}, phase.AwaitingChildren)
 
-		applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))("closed",
+		applyFacts(t, pool, testEngine(nil))("closed",
 			intake.DispatchIssue{Key: cwParent, Seq: 2, Type: "issue.closed", Status: "done", Title: "parent", Parent: root, Rank: "V"})
 
 		got := storedIssue(t, pool, cwParent)

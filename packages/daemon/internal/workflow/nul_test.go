@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -24,7 +23,7 @@ func TestAPullRequestsChecksAndPushHoldingNULAreStoredWithReplacementCharacters(
 		Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
 	facts := testpg.ForProject(pool)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 
 	for _, step := range []struct {
 		id   string
@@ -92,7 +91,7 @@ func TestAPersonsDeclineHoldingNULIsMirroredWithReplacementCharacters(t *testing
 	decline := declineOf("ask-q", 8, "The vendor owns that date;\x00 I do not.")
 	decline.Decline.Words = "The person chose not to answer this question.\x00 Decide the next step without an answer."
 
-	result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "api", "declined", decline, testEngine(config.DesignGateRootIssues, nil), admissionStub{})
+	result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "api", "declined", decline, testEngine(nil), admissionStub{})
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("apply the decline = %+v, %v; want it applied", result.Refusal, err)
 	}

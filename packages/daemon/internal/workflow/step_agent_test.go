@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -67,7 +66,7 @@ func TestATransitionStartNamesItsStepsAgent(t *testing.T) {
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer", "tester")
 
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 	assertStartAgent(t, pool, root.Key, claim.RoleImplementer, "step:1:a")
 
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
@@ -94,7 +93,7 @@ func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 	t.Run("the send of an owed entry", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
-		engine := testEngine(config.DesignGateRootIssues, nil)
+		engine := testEngine(nil)
 		issue := stepRoot(t, pool, phase.Implementing)
 		seedRunningPlan(t, pool, issue.Key, issue.Generation, 1, "implementer", "reviewer", "tester")
 		run := seedRunAt(t, pool, issue.Key, issue.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1},
@@ -120,7 +119,7 @@ func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 		seedPhaseWorker(t, pool, "LEGION-209", claim.RoleTester, "")
 		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester:2:ready",
 			intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2},
-			testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			testEngine(nil), admissionStub{}); err != nil {
 			t.Fatalf("apply the ready: %v", err)
 		}
 		assertStartAgent(t, pool, "LEGION-209", claim.RoleTester, "step:3:a")
@@ -135,7 +134,7 @@ func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 		seedRunningPlan(t, pool, "LEGION-208", 1, 1, "implementer", "reviewer", "tester")
 		seedSuspendedClaim(t, pool, "LEGION-208", claim.RoleImplementer)
 		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1},
-			testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			testEngine(nil), admissionStub{}); err != nil {
 			t.Fatalf("apply the boot: %v", err)
 		}
 		assertStartAgent(t, pool, "LEGION-208", claim.RoleImplementer, "step:1:a")
@@ -154,7 +153,7 @@ func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 				t.Run(join.words+"/"+string(role)+"/"+path, func(t *testing.T) {
 					t.Parallel()
 					pool := migratedPool(t)
-					engine := testEngine(config.DesignGateRootIssues, nil)
+					engine := testEngine(nil)
 					issue := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 						Tree: "LEGION-209", Project: "LEGION", Title: "a joined task", Phase: join.at, Generation: 1,
 						Status: "in_progress", Rank: "U", HandedOver: true}

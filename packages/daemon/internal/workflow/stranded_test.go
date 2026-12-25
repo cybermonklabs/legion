@@ -65,10 +65,6 @@ func (s *strandedStore) TreeLifecycles(_ context.Context, _ pgx.Tx, _ string, tr
 	return open, nil
 }
 
-func (s *strandedStore) Gates(context.Context, pgx.Tx, []string) (map[string]map[record.DesignStep]record.DesignGate, error) {
-	return map[string]map[record.DesignStep]record.DesignGate{}, nil
-}
-
 func (s *strandedStore) OwedStarts(context.Context, pgx.Tx, string) ([]record.OwedStart, error) {
 	return nil, nil
 }
@@ -157,7 +153,7 @@ func TestStrandedNamesAReleasedClaimOnlyWhenItsWakeNeverBroughtThePodBack(t *tes
 		{Claim: marked.Token, ClockAt: strandedNow, Stuck: true},
 	}
 
-	got, err := Stranded(context.Background(), nil, s, "LEGION", nil, claims, resumes, strandedNow)
+	got, err := Stranded(context.Background(), nil, s, "LEGION", claims, resumes, strandedNow)
 	if err != nil {
 		t.Fatalf("Stranded: %v", err)
 	}
@@ -167,7 +163,7 @@ func TestStrandedNamesAReleasedClaimOnlyWhenItsWakeNeverBroughtThePodBack(t *tes
 	}
 
 	atTheBound := []ReleasedWake{{Claim: never.Token, ClockAt: strandedNow.Add(-StrandedReleaseWake)}}
-	got, err = Stranded(context.Background(), nil, s, "LEGION", nil, []supervise.Claim{never}, atTheBound, strandedNow)
+	got, err = Stranded(context.Background(), nil, s, "LEGION", []supervise.Claim{never}, atTheBound, strandedNow)
 	if err != nil {
 		t.Fatalf("Stranded at the bound: %v", err)
 	}
@@ -193,7 +189,7 @@ func TestStrandedNamesTheStepsWorkerAndNotAnotherClaimOfItsRole(t *testing.T) {
 		runs:   strandedRuns(t, "LEGION-1", issue.Generation, keyedToken),
 		claims: map[claim.Token]supervise.Claim{own.Token: own, keyed.Token: keyed},
 	}
-	got, err := Stranded(context.Background(), nil, s, "LEGION", nil, []supervise.Claim{own, keyed}, nil, strandedNow)
+	got, err := Stranded(context.Background(), nil, s, "LEGION", []supervise.Claim{own, keyed}, nil, strandedNow)
 	if err != nil {
 		t.Fatalf("Stranded: %v", err)
 	}
@@ -234,7 +230,7 @@ func TestStrandedReadsEachTasksStepsAgent(t *testing.T) {
 				tc.worker.Token, step, works, err, tc.task, tc.place)
 		}
 	}
-	got, err := Stranded(t.Context(), nil, s, "LEGION", nil, []supervise.Claim{own, implB, implA}, nil, strandedNow)
+	got, err := Stranded(t.Context(), nil, s, "LEGION", []supervise.Claim{own, implB, implA}, nil, strandedNow)
 	if err != nil {
 		t.Fatalf("Stranded: %v", err)
 	}
@@ -373,7 +369,7 @@ func TestStrandedNamesTheClaimsNothingWillWake(t *testing.T) {
 		},
 	}
 
-	got, err := Stranded(context.Background(), nil, s, "LEGION", nil, claims, nil, strandedNow)
+	got, err := Stranded(context.Background(), nil, s, "LEGION", claims, nil, strandedNow)
 	if err != nil {
 		t.Fatalf("Stranded: %v", err)
 	}
@@ -420,7 +416,7 @@ func TestStrandedLeavesOutTheWorkersTheRuleResumes(t *testing.T) {
 		queued: map[claim.Token][]record.QueuedSupervise{
 			unknownStarted.Token: {{ID: 21, Request: record.SuperviseRequest{Op: "start", Tree: "LEGION-5", Role: claim.RoleTester, Generation: 2, Phase: phase.Testing}}},
 		}}
-	got, err := Stranded(context.Background(), nil, store, "LEGION", nil, claims, nil, strandedNow)
+	got, err := Stranded(context.Background(), nil, store, "LEGION", claims, nil, strandedNow)
 	if err != nil {
 		t.Fatalf("Stranded: %v", err)
 	}
@@ -477,7 +473,7 @@ func TestStrandedReadsRoleRunsInBatches(t *testing.T) {
 		claims = append(claims, current)
 	}
 
-	got, err := Stranded(context.Background(), nil, store, "LEGION", nil, claims, nil, strandedNow)
+	got, err := Stranded(context.Background(), nil, store, "LEGION", claims, nil, strandedNow)
 	if err != nil {
 		t.Fatalf("Stranded: %v", err)
 	}

@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -82,7 +81,7 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 		for _, role := range roles {
 			seedRuleSuspendedOwner(t, pool, project, key, role)
 		}
-		engine := testEngine(config.DesignGateRootIssues, nil)
+		engine := testEngine(nil)
 		var owners phaseOwners
 		if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
 			var err error
@@ -126,7 +125,7 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 			t.Fatal(err)
 		}
 		seedRuleSuspendedOwner(t, pool, project, atStep, "checker")
-		engine := testEngine(config.DesignGateRootIssues, nil)
+		engine := testEngine(nil)
 		var owners phaseOwners
 		if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
 			var err error
@@ -225,7 +224,7 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 			s := aSilentImplementer()
 			s.issue.Running, s.role = stored.Running, role
 			step, _ := readyStep(s.issue, s.role)
-			if got, want := unpromptedPhaseWorker(s.issue, s.root, s.gate, s.role, step.Phase, s.run), slices.Contains(reached, role); got != want {
+			if got, want := unpromptedPhaseWorker(s.issue, s.root, s.role, step.Phase, s.run), slices.Contains(reached, role); got != want {
 				t.Errorf("the %s, up between turns with no task, is named the unprompted worker of a running step %t, want %t", role, got, want)
 			}
 		}
@@ -242,7 +241,7 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 			saved[c.Token] = c
 		}
 		s := &strandedStore{issues: []record.Issue{issue}, slots: slotsOf(key), claims: saved}
-		got, err := Stranded(t.Context(), nil, s, "LEGION", nil, claims, nil, strandedNow)
+		got, err := Stranded(t.Context(), nil, s, "LEGION", claims, nil, strandedNow)
 		if err != nil {
 			t.Fatalf("Stranded: %v", err)
 		}

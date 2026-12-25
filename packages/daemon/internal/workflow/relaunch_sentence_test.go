@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -20,7 +19,7 @@ func TestARelaunchSentenceOpensTheRootArchitectsCatchUp(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedAdmittedTree(t, pool, 1)
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	sentence := supervise.RelaunchSentence(supervise.EndedWork{Cause: "its pod was replaced", Turn: true,
 		Background: true, Kinds: []string{"subagent"}, Reported: true})
 	const tree = "the tree of LEGION-1 at generation 1 as the daemon records it now; start or resume it as your role says"

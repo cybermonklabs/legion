@@ -138,8 +138,8 @@ func TestAReviewersStartNamesTheRoundOfItsOwnTask(t *testing.T) {
 	own := record.SuperviseRequest{Op: "start", Role: claim.RoleReviewer, Task: wake}
 	second := own
 	second.Claim = reviewer2
-	news := record.SuperviseRequest{Op: "start", Role: claim.RoleReviewer, Task: "The approved spec moved.", PlanTask: "a",
-		Phase: phase.Reviewing, News: true}
+	unentered := record.SuperviseRequest{Op: "start", Role: claim.RoleReviewer, Task: "Look at the review again.", PlanTask: "a",
+		Phase: phase.Reviewing}
 	rows := []record.PhaseRow{reviewer("a", 3, 1, "head-a"), reviewer("b", 3, 2, "head-b")}
 	for _, tc := range []struct {
 		name     string
@@ -149,7 +149,7 @@ func TestAReviewersStartNamesTheRoundOfItsOwnTask(t *testing.T) {
 	}{
 		{"a wake of a's reviewer, whose entry came first", 3, 3, own, reviewround.RoundSentence("head-a")},
 		{"a wake of b's reviewer-2, whose entry came last", 3, 3, second, reviewround.RoundSentence("head-b")},
-		{"a start for news of a's reviewer's step", 3, 3, news, reviewround.RoundSentence("head-a")},
+		{"a start of a's reviewer's step that names no entry", 3, 3, unentered, reviewround.RoundSentence("head-a")},
 		{"a wake of a's reviewer while b's tester stands first", 3, 2, own, reviewround.RoundSentence("head-a")},
 		{"a wake of b's reviewer-2 while b stands at its tester's step", 3, 2, second, reviewround.RoundSentence("")},
 	} {
@@ -215,8 +215,8 @@ func TestAPlanRolesReviewNamesOnlyTheRoundOfItsSelectedRun(t *testing.T) {
 		{name: "the second claim", bAt: 3,
 			start: record.SuperviseRequest{Role: "critic", Claim: agentClaim(t, roundKey, "reviewer-2"), Task: work},
 			want:  work + reviewedPartOf(stepCommitY)},
-		{name: "news of the first task while the second tests", bAt: 2,
-			start: record.SuperviseRequest{Role: "critic", PlanTask: "a", News: true, Task: work},
+		{name: "a start of the first task that names no claim, while the second tests", bAt: 2,
+			start: record.SuperviseRequest{Role: "critic", PlanTask: "a", Task: work},
 			want:  work + reviewedPartOf(stepCommitX)},
 		{name: "the second task left its review step", bAt: 2,
 			start: record.SuperviseRequest{Role: "critic", Claim: agentClaim(t, roundKey, "reviewer-2"), Task: work},

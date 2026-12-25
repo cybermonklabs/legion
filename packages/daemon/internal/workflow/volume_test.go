@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -40,7 +39,7 @@ func newVolumeRig(t *testing.T) *volumeRig {
 	pool := migratedPool(t)
 	logged := &bytes.Buffer{}
 	clock := &checkClock{now: volumeAt}
-	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(),
+	engine := New(record.NewStore(), Config{Project: "LEGION",
 		Pods: wakePods(t, pool), Linger: time.Hour, Clock: clock.Now},
 		slog.New(slog.NewTextHandler(logged, nil)), testCore)
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -337,7 +336,7 @@ func TestTheBoundsHoldAcrossARestartOfTheDaemon(t *testing.T) {
 	}
 
 	restarted := &volumeRig{pool: rig.pool, clock: &checkClock{now: volumeAt.Add(24 * time.Hour)}, logged: &bytes.Buffer{}}
-	restarted.engine = New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(),
+	restarted.engine = New(record.NewStore(), Config{Project: "LEGION",
 		Pods: wakePods(t, rig.pool), Linger: time.Hour, Clock: restarted.clock.Now},
 		slog.New(slog.NewTextHandler(restarted.logged, nil)), testCore)
 	restarted.apply = applyFacts(t, rig.pool, restarted.engine)

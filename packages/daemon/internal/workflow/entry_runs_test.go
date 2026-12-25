@@ -163,7 +163,7 @@ func TestAWorkersSecondStartOfAStepRaisesItsEntryOneAboveItsRuns(t *testing.T) {
 		engine := stepEngine(nil)
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
-		for _, trigger := range []TriggerKind{TriggerGateOpened, TriggerImplementationReady, TriggerTesterFailed} {
+		for _, trigger := range []TriggerKind{TriggerFirstPhase, TriggerImplementationReady, TriggerTesterFailed} {
 			move(t, pool, engine, root.Key, trigger, record.TaskPlace{}, record.PhaseRow{})
 		}
 		runs := runRows(t, pool, root.Key)

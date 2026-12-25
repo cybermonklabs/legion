@@ -4,81 +4,49 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func TestRestingRootDoesNotHoldAnApprovedTask(t *testing.T) {
-	t.Parallel()
-	pool, engine := seedBasisSignOff(t, phase.Accepting, approvedBasis())
-
-	assertBasisSignOffStartsRetro(t, pool, engine)
-	if got := phaseOf(t, pool, gatedRoot); got != phase.Implementing {
-		t.Fatalf("the other root %s moved to %s; want it still implementing", gatedRoot, got)
-	}
-}
-
 func TestRootSignOffStartsRetroWithoutCrossRootBasis(t *testing.T) {
 	t.Parallel()
-	pool, engine := seedBasisSignOff(t, phase.Accepting, nil)
+	pool, engine := seedRootSignOff(t, phase.Accepting)
 
-	assertBasisSignOffStartsRetro(t, pool, engine)
+	assertRootSignOffStartsRetro(t, pool, engine)
 }
 
 func TestRootSignOffStillRefusesAnOpenChild(t *testing.T) {
 	t.Parallel()
-	pool, engine := seedBasisSignOff(t, phase.Accepting, nil)
-	seedMirrorChild(t, pool, gatedRoot, "in_progress", basisAncestor)
+	pool, engine := seedRootSignOff(t, phase.Accepting)
+	seedMirrorChild(t, pool, restingOpenChild, "in_progress", restingParent)
 
-	assertBasisSignOffRefused(t, pool, engine, "SIGNOFF_CHILD_OPEN", gatedRoot, phase.Accepting)
+	assertRootSignOffRefused(t, pool, engine, "SIGNOFF_CHILD_OPEN", restingOpenChild, phase.Accepting)
 }
 
 func TestRootSignOffStillRefusesAPendingReview(t *testing.T) {
 	t.Parallel()
-	pool, engine := seedBasisSignOff(t, phase.Reviewing, nil)
+	pool, engine := seedRootSignOff(t, phase.Reviewing)
 
-	assertBasisSignOffRefused(t, pool, engine, "SIGNOFF_OUTSIDE_ACCEPTING", "reviewing", phase.Reviewing)
-}
-
-func TestReviewAndAttestationDoNotHoldRetroOrMerge(t *testing.T) {
-	t.Parallel()
-	t.Run("review_enters_retro", func(t *testing.T) {
-		t.Parallel()
-		reviewEntersRetro(t, true)
-	})
-	t.Run("attestation_settle_enters_retro", func(t *testing.T) {
-		t.Parallel()
-		pool, engine := seedBasisSignOff(t, phase.Accepting, approvedBasis())
-		assertOtherRootRestsOnTheAncestor(t, pool)
-		assertBasisSignOffStartsRetro(t, pool, engine)
-	})
-	runBoundaryCases(t, true)
+	assertRootSignOffRefused(t, pool, engine, "SIGNOFF_OUTSIDE_ACCEPTING", "reviewing", phase.Reviewing)
 }
 
 func TestReviewEntersRetroWithNoOtherRootOnItsApproval(t *testing.T) {
 	t.Parallel()
-	reviewEntersRetro(t, false)
+	reviewEntersRetro(t)
 }
 
 func TestReviewAndAttestationBoundariesWithNoOtherRoot(t *testing.T) {
 	t.Parallel()
-	runBoundaryCases(t, false)
-}
-
-func runBoundaryCases(t *testing.T, otherRoot bool) {
-	t.Helper()
 	for _, tc := range []struct {
 		name string
-		run  func(t *testing.T, otherRoot bool)
+		run  func(t *testing.T)
 	}{
 		{"review_enters_merge_beside_the_retro", reviewEntersMerge},
-		{"request_for_changes_returns_on_the_retro_line", func(t *testing.T, otherRoot bool) { requestForChangesReturns(t, otherRoot, true) }},
-		{"request_for_changes_returns_on_the_merge_line", func(t *testing.T, otherRoot bool) { requestForChangesReturns(t, otherRoot, false) }},
+		{"request_for_changes_returns_on_the_retro_line", func(t *testing.T) { requestForChangesReturns(t, true) }},
+		{"request_for_changes_returns_on_the_merge_line", func(t *testing.T) { requestForChangesReturns(t, false) }},
 		{"completed_retro_stays_completed", completedRetroStaysCompleted},
 		{"open_child_does_not_hold_the_retro_start", openChildDoesNotHoldTheRetroStart},
 		{"open_child_holds_the_sign_off", openChildHoldsTheSignOff},
@@ -86,197 +54,146 @@ func runBoundaryCases(t *testing.T, otherRoot bool) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			tc.run(t, otherRoot)
+			tc.run(t)
 		})
 	}
 }
 
-func ancestorAtReview(t *testing.T, otherRoot, todaysLine bool) (*pgxpool.Pool, *Engine) {
+func ancestorAtReview(t *testing.T, todaysLine bool) (*pgxpool.Pool, *Engine) {
 	t.Helper()
 	pool := migratedPool(t)
-	engine := gatedStepEngine(config.DesignGateRootIssues, nil)
-	seedIssue(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: basisAncestor, Project: "LEGION", Title: "ancestor", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "T", LastDispatchSeq: 1})
-	seedTreeLifecycle(t, pool, basisAncestor)
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: basisAncestor, Repo: "sjawhar/legion", Number: 41,
-		Branch: "legion/" + basisAncestor, HeadSHA: "head", Failing: []string{}})
-	if otherRoot {
-		registerResting(t, pool, applyFacts(t, pool, engine))
-	}
+	engine := stepEngine(nil)
+	seedIssue(t, pool, record.Issue{Key: restingParent, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: restingParent, Project: "LEGION", Title: "ancestor", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "T", LastDispatchSeq: 1})
+	seedTreeLifecycle(t, pool, restingParent)
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: restingParent, Repo: "sjawhar/legion", Number: 41,
+		Branch: "legion/" + restingParent, HeadSHA: "head", Failing: []string{}})
 	if todaysLine {
-		reviewingWithoutAcceptance(t, pool, engine, basisAncestor)
+		reviewingWithoutAcceptance(t, pool, engine, restingParent)
 	} else {
-		seedStepsPlan(t, pool, basisAncestor, 1, "implementer", "reviewer")
-		move(t, pool, engine, basisAncestor, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-		move(t, pool, engine, basisAncestor, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-		assertWalksAt(t, pool, engine, basisAncestor, phase.Reviewing, stepPlace(2))
-	}
-	if otherRoot {
-		assertOtherRootRestsOnTheAncestor(t, pool)
+		seedStepsPlan(t, pool, restingParent, 1, "implementer", "reviewer")
+		move(t, pool, engine, restingParent, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
+		move(t, pool, engine, restingParent, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+		assertWalksAt(t, pool, engine, restingParent, phase.Reviewing, stepPlace(2))
 	}
 	return pool, engine
 }
 
-func reviewEntersRetro(t *testing.T, otherRoot bool) {
+func reviewEntersRetro(t *testing.T) {
 	t.Helper()
-	pool, engine := ancestorAtReview(t, otherRoot, true)
+	pool, engine := ancestorAtReview(t, true)
 
-	approvesReviewOf(t, pool, engine, basisAncestor)
+	approvesReviewOf(t, pool, engine, restingParent)
 
-	assertWalksAt(t, pool, engine, basisAncestor, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
-	if starts := startsIn(t, pool, basisAncestor, claim.RoleImplementer, phase.Retro); len(starts) != 1 {
-		t.Fatalf("the review approval queued %d starts of %s's retro, want one: %+v", len(starts), basisAncestor, starts)
+	assertWalksAt(t, pool, engine, restingParent, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
+	if starts := startsIn(t, pool, restingParent, claim.RoleImplementer, phase.Retro); len(starts) != 1 {
+		t.Fatalf("the review approval queued %d starts of %s's retro, want one: %+v", len(starts), restingParent, starts)
 	}
-	assertOtherRootStillImplementing(t, pool, otherRoot)
 }
 
-func reviewEntersMerge(t *testing.T, otherRoot bool) {
+func reviewEntersMerge(t *testing.T) {
 	t.Helper()
-	pool, engine := ancestorAtReview(t, otherRoot, false)
+	pool, engine := ancestorAtReview(t, false)
 	mark := lastOutboxID(t, pool)
 
-	approvesReviewOf(t, pool, engine, basisAncestor)
+	approvesReviewOf(t, pool, engine, restingParent)
 
-	assertWalksAt(t, pool, engine, basisAncestor, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
-	assertMergerBesideTheRetro(t, pool, basisAncestor, 1, mark)
-	assertOtherRootStillImplementing(t, pool, otherRoot)
+	assertWalksAt(t, pool, engine, restingParent, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
+	assertMergerBesideTheRetro(t, pool, restingParent, 1, mark)
 }
 
-func requestForChangesReturns(t *testing.T, otherRoot, todaysLine bool) {
+func requestForChangesReturns(t *testing.T, todaysLine bool) {
 	t.Helper()
-	pool, engine := ancestorAtReview(t, otherRoot, todaysLine)
+	pool, engine := ancestorAtReview(t, todaysLine)
 	mark := lastOutboxID(t, pool)
 
-	reviewRequestsChanges(t, pool, engine, basisAncestor)
+	reviewRequestsChanges(t, pool, engine, restingParent)
 
-	assertWalksAt(t, pool, engine, basisAncestor, phase.Implementing, stepPlace(1))
-	if counts := taskOf(t, pool, engine, basisAncestor).Counts; counts.Pass != 1 {
+	assertWalksAt(t, pool, engine, restingParent, phase.Implementing, stepPlace(1))
+	if counts := taskOf(t, pool, engine, restingParent).Counts; counts.Pass != 1 {
 		t.Fatalf("the ancestor's task counts %+v after the request for changes, want one return", counts)
 	}
-	if starts := phaseStartsOf(supervisesSince(t, pool, basisAncestor, mark), phase.Implementing); len(starts) != 1 || starts[0].Role != claim.RoleImplementer {
+	if starts := phaseStartsOf(supervisesSince(t, pool, restingParent, mark), phase.Implementing); len(starts) != 1 || starts[0].Role != claim.RoleImplementer {
 		t.Fatalf("the request for changes queued the starts of implementing %+v, want the implementer's one", starts)
 	}
-	assertNoRetroQueued(t, pool, basisAncestor, mark)
-	if rows, open := retroRunsOf(t, pool, basisAncestor); rows != 0 || open != 0 {
+	assertNoRetroQueued(t, pool, restingParent, mark)
+	if rows, open := retroRunsOf(t, pool, restingParent); rows != 0 || open != 0 {
 		t.Fatalf("the ancestor holds %d runs of its retro, %d open, after the request for changes; want none", rows, open)
 	}
-	assertOtherRootStillImplementing(t, pool, otherRoot)
 }
 
-func completedRetroStaysCompleted(t *testing.T, otherRoot bool) {
+func completedRetroStaysCompleted(t *testing.T) {
 	t.Helper()
-	pool, engine := ancestorAtReview(t, otherRoot, true)
-	approvesReviewOf(t, pool, engine, basisAncestor)
-	assertWalksAt(t, pool, engine, basisAncestor, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
-	if starts := startsIn(t, pool, basisAncestor, claim.RoleImplementer, phase.Retro); len(starts) != 1 {
-		t.Fatalf("the review approval queued %d starts of %s's retro, want one: %+v", len(starts), basisAncestor, starts)
+	pool, engine := ancestorAtReview(t, true)
+	approvesReviewOf(t, pool, engine, restingParent)
+	assertWalksAt(t, pool, engine, restingParent, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
+	if starts := startsIn(t, pool, restingParent, claim.RoleImplementer, phase.Retro); len(starts) != 1 {
+		t.Fatalf("the review approval queued %d starts of %s's retro, want one: %+v", len(starts), restingParent, starts)
 	}
 	merge := record.TaskPlace{Kind: record.PlaceMerge}
 	mark := lastOutboxID(t, pool)
 
-	move(t, pool, engine, basisAncestor, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, restingParent, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
 
-	assertWalksAt(t, pool, engine, basisAncestor, phase.Merging, merge)
-	if mergers := phaseStartsOf(supervisesSince(t, pool, basisAncestor, mark), phase.Merging); len(mergers) != 1 || mergers[0].Role != claim.RoleMerger {
+	assertWalksAt(t, pool, engine, restingParent, phase.Merging, merge)
+	if mergers := phaseStartsOf(supervisesSince(t, pool, restingParent, mark), phase.Merging); len(mergers) != 1 || mergers[0].Role != claim.RoleMerger {
 		t.Fatalf("the retro's completion queued the starts of the merge %+v, want the merger's one", mergers)
 	}
-	assertNoRetroQueued(t, pool, basisAncestor, mark)
-	assertRetroRanOnce(t, pool)
-	if !otherRoot {
-		return
-	}
-
-	left := lastOutboxID(t, pool)
-	closeIssue(t, pool, engine, gatedRoot, "", "done", 20)
-
-	assertWalksAt(t, pool, engine, basisAncestor, phase.Merging, merge)
-	if got := supervisesSince(t, pool, basisAncestor, left); len(got) != 0 {
-		t.Fatalf("the other root's leave queued %+v for the ancestor, want nothing: it held nothing of the ancestor's", got)
-	}
-	assertNoRetroQueued(t, pool, basisAncestor, left)
+	assertNoRetroQueued(t, pool, restingParent, mark)
 	assertRetroRanOnce(t, pool)
 }
 
-func openChildDoesNotHoldTheRetroStart(t *testing.T, otherRoot bool) {
+func openChildDoesNotHoldTheRetroStart(t *testing.T) {
 	t.Helper()
-	pool, engine := ancestorAtReview(t, otherRoot, true)
-	seedMirrorChild(t, pool, restingNeverLet, "backlog", basisAncestor)
+	pool, engine := ancestorAtReview(t, true)
+	seedMirrorChild(t, pool, restingNeverLet, "backlog", restingParent)
 
-	approvesReviewOf(t, pool, engine, basisAncestor)
+	approvesReviewOf(t, pool, engine, restingParent)
 
-	assertWalksAt(t, pool, engine, basisAncestor, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
-	if starts := startsIn(t, pool, basisAncestor, claim.RoleImplementer, phase.Retro); len(starts) != 1 {
+	assertWalksAt(t, pool, engine, restingParent, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
+	if starts := startsIn(t, pool, restingParent, claim.RoleImplementer, phase.Retro); len(starts) != 1 {
 		t.Fatalf("the approval queued the retro's starts %+v, want one while the child is open", starts)
 	}
-	assertOtherRootStillImplementing(t, pool, otherRoot)
 }
 
-func openChildHoldsTheSignOff(t *testing.T, otherRoot bool) {
+func openChildHoldsTheSignOff(t *testing.T) {
 	t.Helper()
-	var basis *record.GateBasis
-	if otherRoot {
-		basis = approvedBasis()
-	}
-	pool, engine := seedBasisSignOff(t, phase.Accepting, basis)
-	if otherRoot {
-		assertOtherRootRestsOnTheAncestor(t, pool)
-	}
-	seedMirrorChild(t, pool, restingNeverLet, "in_progress", basisAncestor)
+	pool, engine := seedRootSignOff(t, phase.Accepting)
+	seedMirrorChild(t, pool, restingNeverLet, "in_progress", restingParent)
 
-	held := applyFactsRaw(t, pool, engine)("signoff-held", rootsSignOff(t, pool, engine, basisAncestor))
-	if message := refusedWith(t, held, signOffChildOpen, restingNeverLet); strings.Contains(message, gatedRoot) {
-		t.Fatalf("the refusal %q names %s, which is no child of the ancestor", message, gatedRoot)
-	}
-	if got := phaseOf(t, pool, basisAncestor); got != phase.Accepting {
+	held := applyFactsRaw(t, pool, engine)("signoff-held", rootsSignOff(t, pool, engine, restingParent))
+	refusedWith(t, held, signOffChildOpen, restingNeverLet)
+	if got := phaseOf(t, pool, restingParent); got != phase.Accepting {
 		t.Fatalf("the ancestor after the refused sign-off = %s; want it still accepting", got)
 	}
-	if starts := superviseRowsOf(t, pool, basisAncestor, "start"); len(starts) != 0 {
+	if starts := superviseRowsOf(t, pool, restingParent, "start"); len(starts) != 0 {
 		t.Fatalf("the refused sign-off queued starts: %+v", starts)
 	}
 
-	mirrorChild(t, pool, restingNeverLet, basisAncestor, "done", 2)
-	assertBasisSignOffStartsRetro(t, pool, engine)
-	assertOtherRootStillImplementing(t, pool, otherRoot)
+	mirrorChild(t, pool, restingNeverLet, restingParent, "done", 2)
+	assertRootSignOffStartsRetro(t, pool, engine)
 }
 
-func openChildHoldsTheClose(t *testing.T, otherRoot bool) {
+func openChildHoldsTheClose(t *testing.T) {
 	t.Helper()
 	pool := migratedPool(t)
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	seedIssue(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: basisAncestor, Project: "LEGION", Title: "ancestor", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "T",
+	seedIssue(t, pool, record.Issue{Key: restingParent, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: restingParent, Project: "LEGION", Title: "ancestor", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "T",
 		HandedOver: true, LastDispatchSeq: 1})
-	seedTreeLifecycle(t, pool, basisAncestor)
-	if otherRoot {
-		registerResting(t, pool, applyFacts(t, pool, engine))
-		assertOtherRootRestsOnTheAncestor(t, pool)
-	}
-	seedMirrorChild(t, pool, restingNeverLet, "backlog", basisAncestor)
+	seedTreeLifecycle(t, pool, restingParent)
+	seedMirrorChild(t, pool, restingNeverLet, "backlog", restingParent)
 
-	message := refusedWith(t, closeRootNow(t, pool, "close-held-by-a-child", basisAncestor), signOffChildOpen, restingNeverLet+" (backlog)")
-	if strings.Contains(message, gatedRoot) {
-		t.Fatalf("the refusal %q names %s, which is no child of the ancestor", message, gatedRoot)
-	}
-	if got := phaseOf(t, pool, basisAncestor); got != phase.Admitted {
+	refusedWith(t, closeRootNow(t, pool, "close-held-by-a-child", restingParent), signOffChildOpen, restingNeverLet+" (backlog)")
+	if got := phaseOf(t, pool, restingParent); got != phase.Admitted {
 		t.Fatalf("the ancestor after the refused close = %s; want it still admitted", got)
 	}
 
-	mirrorChild(t, pool, restingNeverLet, basisAncestor, "icebox", 2)
-	if result := closeRootNow(t, pool, "close-accepted", basisAncestor); result.Refusal != nil {
+	mirrorChild(t, pool, restingNeverLet, restingParent, "icebox", 2)
+	if result := closeRootNow(t, pool, "close-accepted", restingParent); result.Refusal != nil {
 		t.Fatalf("the close once the child is in icebox = %+v, want it accepted", result.Refusal)
 	}
-	if got := phaseOf(t, pool, basisAncestor); got != phase.Done {
+	if got := phaseOf(t, pool, restingParent); got != phase.Done {
 		t.Fatalf("the ancestor after the close = %s, want done", got)
-	}
-}
-
-func assertOtherRootStillImplementing(t *testing.T, pool *pgxpool.Pool, otherRoot bool) {
-	t.Helper()
-	if !otherRoot {
-		return
-	}
-	if got := phaseOf(t, pool, gatedRoot); got != phase.Implementing {
-		t.Fatalf("the other root %s moved to %s; want it still implementing", gatedRoot, got)
 	}
 }
 
@@ -291,110 +208,65 @@ func retroRunsOf(t *testing.T, pool *pgxpool.Pool, key string) (rows, open int) 
 
 func assertRetroRanOnce(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	if rows, open := retroRunsOf(t, pool, basisAncestor); rows != 1 || open != 0 {
+	if rows, open := retroRunsOf(t, pool, restingParent); rows != 1 || open != 0 {
 		t.Fatalf("the ancestor holds %d runs of its retro, %d open; want its one run, ended", rows, open)
 	}
 }
 
-func assertOtherRootRestsOnTheAncestor(t *testing.T, pool *pgxpool.Pool) {
-	t.Helper()
-	var gates []record.DesignGate
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		var err error
-		gates, err = record.NewStore().GatesRestingOn(t.Context(), tx, basisAncestor)
-		return err
-	})
-	if len(gates) == 0 {
-		t.Fatalf("no gate rests on the approval of %s: the fixture registered none", basisAncestor)
-	}
-	for _, gate := range gates {
-		if gate.Issue != gatedRoot {
-			t.Fatalf("the gates resting on %s = %+v; want %s's alone", basisAncestor, gates, gatedRoot)
-		}
-	}
-	other := issueRecord(t, pool, gatedRoot)
-	if other == nil || !record.InWorkflow(*other) || other.Tree != gatedRoot || other.Parent != nil {
-		t.Fatalf("the other root = %+v; want it in the workflow on a tree of its own, with no parent", other)
-	}
-}
-
-func seedBasisSignOff(t *testing.T, at phase.Phase, basis *record.GateBasis) (*pgxpool.Pool, *Engine) {
+func seedRootSignOff(t *testing.T, at phase.Phase) (*pgxpool.Pool, *Engine) {
 	t.Helper()
 	pool := migratedPool(t)
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	seedAt(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: basisAncestor, Project: "LEGION", Title: "ancestor", Phase: at, Generation: 1, Status: "needs_review", Rank: "T",
+	engine := testEngine(nil)
+	seedAt(t, pool, record.Issue{Key: restingParent, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: restingParent, Project: "LEGION", Title: "ancestor", Phase: at, Generation: 1, Status: "needs_review", Rank: "T",
 		HandedOver: true, LastDispatchSeq: 1}, at)
-	seedTreeLifecycle(t, pool, basisAncestor)
-	seedArchitectClaim(t, pool, basisAncestor)
-	approval := approvedBasis()
-	seedGate(t, pool, record.DesignGate{Issue: basisAncestor, ArtifactID: approval.ArtifactID, LatestVersion: approval.Version,
-		ApprovedVersion: new(approval.Version), ApprovedMark: approval.Approval})
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: basisAncestor, Repo: "sjawhar/legion", Number: 41,
-		Branch: "legion/" + basisAncestor, HeadSHA: "head", CheckedHead: "head", CheckRuns: []record.AttemptRun{{Name: acceptingCheck, ID: 1}}, Failing: []string{}})
-	seedPhase(t, pool, record.PhaseRow{Issue: basisAncestor, Role: claim.RoleImplementer, Claim: "implement-claim", HandoffCommit: "implement-1"})
+	seedTreeLifecycle(t, pool, restingParent)
+	seedArchitectClaim(t, pool, restingParent)
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: restingParent, Repo: "sjawhar/legion", Number: 41,
+		Branch: "legion/" + restingParent, HeadSHA: "head", CheckedHead: "head", CheckRuns: []record.AttemptRun{{Name: acceptingCheck, ID: 1}}, Failing: []string{}})
+	seedPhase(t, pool, record.PhaseRow{Issue: restingParent, Role: claim.RoleImplementer, Claim: "implement-claim", HandoffCommit: "implement-1"})
 	if at == phase.Accepting {
-		seedPhase(t, pool, record.PhaseRow{Issue: basisAncestor, Role: claim.RoleReviewer, Claim: "review-claim", HandoffRecord: "review-1", HandoffVersion: 1,
+		seedPhase(t, pool, record.PhaseRow{Issue: restingParent, Role: claim.RoleReviewer, Claim: "review-claim", HandoffRecord: "review-1", HandoffVersion: 1,
 			Summary: "reviewed", Decision: &record.ReviewDecision{State: "approved", Head: "head"}})
 	}
-
-	seedGatedTree(t, pool)
-	registration := onBasis(basis, 6)
-	if basis == nil {
-		registration.Basis, registration.ViewOf, registration.RequestAsk = nil, "", ""
-		registration.ApprovedVersion = registration.Version
-		registration.ApprovedMark = record.EventMark{Seq: 5, At: basisApprovedAt}
-		registration.ReviewedBy = basisPerson
-	}
-	mustTake(t, "register the other root's spec", applyFactsRaw(t, pool, engine)("register-other-root", registration))
-	gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]
-	if !record.GateOpen(gate) || gate.OnBasis() != (basis != nil) || (basis != nil && gate.Basis.Issue != basisAncestor) {
-		t.Fatalf("the other root's gate = %+v; want open, on the ancestor's basis: %t", gate, basis != nil)
-	}
-	other := issueRecord(t, pool, gatedRoot)
-	if other == nil || other.Tree != gatedRoot || other.Parent != nil {
-		t.Fatalf("the other root = %+v; want its own tree, with no parent in the daemon record", other)
-	}
-	other.Phase, other.Status = phase.Implementing, "in_progress"
-	seedAt(t, pool, *other, phase.Implementing)
 	return pool, engine
 }
 
-func assertBasisSignOffStartsRetro(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
+func assertRootSignOffStartsRetro(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
-	fact := rootsSignOff(t, pool, engine, basisAncestor)
+	fact := rootsSignOff(t, pool, engine, restingParent)
 	apply := applyFactsRaw(t, pool, engine)
-	if got := superviseRowsOf(t, pool, basisAncestor, "start"); len(got) != 0 {
+	if got := superviseRowsOf(t, pool, restingParent, "start"); len(got) != 0 {
 		t.Fatalf("the ancestor already has starts before sign-off: %+v", got)
 	}
 	mustTake(t, "sign off the ancestor", apply("signoff", fact))
-	if got := phaseOf(t, pool, basisAncestor); got != phase.Retro {
+	if got := phaseOf(t, pool, restingParent); got != phase.Retro {
 		t.Fatalf("the ancestor after sign-off = %s; want retro", got)
 	}
-	start := onlyBasisSignOffStart(t, pool)
+	start := onlyRootSignOffStart(t, pool)
 	if retry := apply("signoff", fact); !retry.Duplicate || retry.Refusal != nil {
 		t.Fatalf("replay of the accepted sign-off = %+v; want a duplicate", retry)
 	}
-	if got := onlyBasisSignOffStart(t, pool); got.Entry != start.Entry {
+	if got := onlyRootSignOffStart(t, pool); got.Entry != start.Entry {
 		t.Fatalf("sign-off replay replaced retro entry %d with %d", start.Entry, got.Entry)
 	}
 }
 
-func onlyBasisSignOffStart(t *testing.T, pool *pgxpool.Pool) record.SuperviseRequest {
+func onlyRootSignOffStart(t *testing.T, pool *pgxpool.Pool) record.SuperviseRequest {
 	t.Helper()
-	starts := superviseRowsOf(t, pool, basisAncestor, "start")
+	starts := superviseRowsOf(t, pool, restingParent, "start")
 	if len(starts) != 1 {
 		t.Fatalf("the ancestor's starts = %+v; want exactly one", starts)
 	}
 	start := starts[0]
-	if start.Tree != basisAncestor || start.PlanTask != "default" || start.Role != claim.RoleImplementer ||
+	if start.Tree != restingParent || start.PlanTask != "default" || start.Role != claim.RoleImplementer ||
 		start.Phase != phase.Retro || start.Generation != 1 || start.Entry <= 0 {
 		t.Fatalf("the ancestor's start = %+v; want its generation 1 implementer on a numbered retro entry of the default task", start)
 	}
 	var runs, matching int
 	if err := pool.QueryRow(t.Context(), `select count(*),
 		count(*) filter (where run = 'open' and starts = 1 and entry = $2 and task = 'default' and role = 'implementer')
-		from step_starts where issue = $1 and generation = 1 and kind = 'retro'`, basisAncestor, start.Entry).Scan(&runs, &matching); err != nil {
+		from step_starts where issue = $1 and generation = 1 and kind = 'retro'`, restingParent, start.Entry).Scan(&runs, &matching); err != nil {
 		t.Fatalf("read the ancestor's retro runs: %v", err)
 	}
 	if runs != 1 || matching != 1 {
@@ -403,17 +275,17 @@ func onlyBasisSignOffStart(t *testing.T, pool *pgxpool.Pool) record.SuperviseReq
 	return start
 }
 
-func assertBasisSignOffRefused(t *testing.T, pool *pgxpool.Pool, engine *Engine, code, named string, at phase.Phase) {
+func assertRootSignOffRefused(t *testing.T, pool *pgxpool.Pool, engine *Engine, code, named string, at phase.Phase) {
 	t.Helper()
-	fact := rootsSignOff(t, pool, engine, basisAncestor)
+	fact := rootsSignOff(t, pool, engine, restingParent)
 	got := applyFactsRaw(t, pool, engine)("signoff", fact)
 	if got.Refusal == nil || got.Refusal.Status != 409 || got.Refusal.Code != code || !strings.Contains(got.Refusal.Message, named) {
 		t.Fatalf("sign-off refusal = %+v; want 409 %s naming %q", got.Refusal, code, named)
 	}
-	if got := phaseOf(t, pool, basisAncestor); got != at {
+	if got := phaseOf(t, pool, restingParent); got != at {
 		t.Fatalf("the ancestor after refused sign-off = %s; want it still at %s", got, at)
 	}
-	if starts := superviseRowsOf(t, pool, basisAncestor, "start"); len(starts) != 0 {
+	if starts := superviseRowsOf(t, pool, restingParent, "start"); len(starts) != 0 {
 		t.Fatalf("refused sign-off queued starts: %+v", starts)
 	}
 }

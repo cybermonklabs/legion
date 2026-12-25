@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -50,7 +49,7 @@ func TestPullRequestMergeLeavesOtherIssuesUnchanged(t *testing.T) {
 				before[key] = bystanderOf(t, pool, key)
 			}
 
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			merge := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 12, MergeSHA: "merge-12"}
 			applyMerge := func(id string) {
 				t.Helper()

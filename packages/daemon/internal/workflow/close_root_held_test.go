@@ -21,7 +21,7 @@ func heldRoot(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	seedIssue(t, pool, root)
 	seedTreeLifecycle(t, pool, root.Key)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 	mustTake(t, "the owner's stop of task a", applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")))
 	held := issueOf(t, pool, engine, root.Key)
 	if held.Phase != phase.Held || !record.HeldFor(held, record.HoldTaskStopped) || held.Hold.From != phase.Implementing {

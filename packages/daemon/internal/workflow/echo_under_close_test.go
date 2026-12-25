@@ -4,7 +4,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -37,7 +36,7 @@ func TestTheEchoOfAPhaseStatusUnderACloseKeepsTheCommittedDone(t *testing.T) {
 			if tc.move {
 				fact.StatusMoveSeq = fact.Seq
 			}
-			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "dispatch", "echo", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "dispatch", "echo", fact, testEngine(nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the event: %v", err)
 			}
 			got := *issueRecord(t, pool, "LEGION-2")

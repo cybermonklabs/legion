@@ -309,26 +309,16 @@ func mergedChild(t *testing.T, rig *waitRig) {
 	rig.mergeChild()
 }
 
-func approvedGate(t *testing.T, rig *waitRig, issue string) map[record.DesignStep]record.DesignGate {
-	t.Helper()
-	seedGate(t, rig.pool, record.DesignGate{Issue: issue, Step: record.DesignStepSpec, ArtifactID: "spec-" + issue, LatestVersion: 2, ApprovedVersion: new(2)})
-	return gatesOf(t, rig.pool, issue)
-}
-
 func TestAComputedFailStartsTheNextChangeOfAChild(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
 	mergedChild(t, rig)
-	gates := approvedGate(t, rig, waitChild)
 
 	rig.read(waitChild, answerOf(waitChild, nil, failing("c-after", waitChildMerge)))
 
 	rig.started(waitChild, changeGeneration, 1)
 	if got := rig.statusWrites(waitChild, "todo"); got != 1 {
 		t.Fatalf("%s's todo status writes = %d, want one", waitChild, got)
-	}
-	if got := gatesOf(t, rig.pool, waitChild); !reflect.DeepEqual(got, gates) {
-		t.Fatalf("%s's gates after the start = %+v, want them kept, %+v", waitChild, got, gates)
 	}
 	if got := noticesOfKind(t, rig.pool, waitChild, "check-failed"); len(got) != 1 {
 		t.Fatalf("check-failed notices = %+v, want one", got)
@@ -352,7 +342,6 @@ func TestARetryWhileTheFirstStartWaitsKeepsItsStartAtTheBranch(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
 	mergedChild(t, rig)
-	approvedGate(t, rig, waitChild)
 	rig.read(waitChild, answerOf(waitChild, nil, failing("c-after", waitChildMerge)))
 	rig.started(waitChild, changeGeneration, 1)
 	first, start := rig.nextChangeImplementation(waitChild, headTwo)
@@ -385,14 +374,10 @@ func TestAComputedFailStartsTheNextChangeOfARoot(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
 	mergedRoot(t, rig)
-	gates := approvedGate(t, rig, waitRoot)
 
 	rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
 
 	rig.started(waitRoot, changeGeneration, 1)
-	if got := gatesOf(t, rig.pool, waitRoot); !reflect.DeepEqual(got, gates) {
-		t.Fatalf("%s's gates after the start = %+v, want them kept, %+v", waitRoot, got, gates)
-	}
 	if got := noticesOfKind(t, rig.pool, waitRoot, "check-failed"); len(got) != 1 {
 		t.Fatalf("check-failed notices = %+v, want one", got)
 	}
@@ -499,7 +484,6 @@ func memberRows(t *testing.T, rig *waitRig, key string) map[string][]string {
 		"phases":        "select to_jsonb(t)::text from phases t where issue = $1 order by role, step_task, step_place",
 		"step_starts":   "select to_jsonb(t)::text from step_starts t where issue = $1 order by generation, task, kind, place, starts",
 		"pull_requests": "select to_jsonb(t)::text from pull_requests t where issue = $1",
-		"design_gates":  "select to_jsonb(t)::text from design_gates t where issue = $1 order by step",
 		"claims":        "select to_jsonb(t)::text from claims t where issue = $1 order by role",
 	} {
 		rows[table] = outboxStrings(t, rig.pool, query, key)
@@ -518,7 +502,6 @@ func TestANextChangeOfARootLeavesEachOtherMemberAsItIs(t *testing.T) {
 	seedEntry(t, rig.pool, waitChild, claim.RoleImplementer, record.RunEntry{Entry: 1, Task: "implement it"}, rig.now)
 	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitChild, Repo: waitRepo, Number: waitChildNumber,
 		Branch: claim.IssueBranch(waitChild), Base: "main", HeadSHA: headTwo, Failing: []string{}})
-	approvedGate(t, rig, waitChild)
 	st := openStore(t, rig)
 	for _, key := range []string{waitChild, done} {
 		putMemberClaim(t, st, key, supervise.StateIdle, "")
@@ -540,20 +523,11 @@ func TestANextChangeOfARootAsksNoApproval(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
 	mergedRoot(t, rig)
-	gates := approvedGate(t, rig, waitRoot)
 	rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
 	rig.started(waitRoot, changeGeneration, 1)
 
 	firstStep(t, rig.pool, rig.engine, waitRoot)
 
-	if got := gatesOf(t, rig.pool, waitRoot); !reflect.DeepEqual(got, gates) {
-		t.Fatalf("the gates after the change's first step = %+v, want them kept, %+v", got, gates)
-	}
-	for _, kind := range []record.OutboxKind{record.OutboxKindGateSeed, record.OutboxKindDesignGatesPublish} {
-		if got := rig.rows(waitRoot, string(kind)); got != 0 {
-			t.Fatalf("%s rows = %d, want none: the change asks no person", kind, got)
-		}
-	}
 	if got := rig.issue(waitRoot); got.Phase == phase.Admitted || got.Phase == phase.AwaitingPerson {
 		t.Fatalf("%s after the first step stands in %s, want its first phase", waitRoot, got.Phase)
 	}
@@ -2032,7 +2006,7 @@ func TestAPassWhileTheNextChangeIsOpenClosesNothing(t *testing.T) {
 		t.Fatalf("the stored wait's open change = %+v, want change %d carrying its one check reason", change, changeGeneration)
 	}
 	if len(stored.Checks) != 0 || stored.Production != nil || len(stored.Defects) != 0 || len(stored.Beneath) != 0 ||
-		len(stored.OpenChildren) != 0 || stored.Unread != nil || stored.Unapproved != nil {
+		len(stored.OpenChildren) != 0 || stored.Unread != nil {
 		t.Fatalf("the stored wait = %+v, want the open change alone: each other term of the close is met", stored)
 	}
 }
@@ -2041,18 +2015,13 @@ func TestTheEchoOfANextChangesTodoReentersNothing(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
 	mergedChild(t, rig)
-	approvedGate(t, rig, waitChild)
 	rig.read(waitChild, answerOf(waitChild, nil, failing("c-after", waitChildMerge)))
 	started := rig.started(waitChild, changeGeneration, 1)
-	gates := gatesOf(t, rig.pool, waitChild)
 
 	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: started.LastDispatchSeq + 1, Type: "issue.updated", Status: "todo", Title: started.Title,
 		Parent: waitRoot, Rank: started.Rank, ResolvedRepo: waitRepo, DaemonActor: true, ClaimKnown: true})
 
 	rig.started(waitChild, changeGeneration, 1)
-	if got := gatesOf(t, rig.pool, waitChild); !reflect.DeepEqual(got, gates) {
-		t.Fatalf("%s's gates after the echo = %+v, want them as the start left them, %+v", waitChild, got, gates)
-	}
 	if got := noticesOfKind(t, rig.pool, waitChild, "child-status"); len(got) != 0 {
 		t.Fatalf("child-status notices after the echo = %+v, want none: nothing re-entered", got)
 	}
@@ -2078,20 +2047,6 @@ func putMemberClaim(t *testing.T, st *store.Store, key string, state supervise.C
 		TreeEpoch: waitGeneration, Generation: waitGeneration, State: state, SuspendedBy: by}); err != nil {
 		t.Fatalf("record the claim of %s: %v", key, err)
 	}
-}
-
-func creditsCounted(t *testing.T, rig *waitRig, key string, audience record.DesignAudience, treeRun uint64) int {
-	t.Helper()
-	carried, err := json.Marshal(map[string]any{"items": []map[string]any{{"issue": key, "audience": string(audience), "step": string(record.DesignStepSpec),
-		"from": 1, "to": 2, "generation": waitGeneration, "tree_generation": treeRun}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var counted int
-	if err := rig.pool.QueryRow(t.Context(), `select count(*) from design_news_credits($1::jsonb)`, carried).Scan(&counted); err != nil {
-		t.Fatalf("read the credits of %s: %v", key, err)
-	}
-	return counted
 }
 
 func TestARootsNextChangeKeepsEachMembersFences(t *testing.T) {
@@ -2124,9 +2079,6 @@ func TestARootsNextChangeKeepsEachMembersFences(t *testing.T) {
 		if err != nil || !act {
 			t.Errorf("%s: the suspension of %s = %t, %v; want it to act", when, leftDone, act, err)
 		}
-		if counted := creditsCounted(t, rig, waitChild, record.AudienceHolder, treeRun); counted != 1 {
-			t.Errorf("%s: %d credits of %s's holder count, want its one", when, counted, waitChild)
-		}
 	}
 	fences("before the root's next change")
 	if t.Failed() {
@@ -2144,10 +2096,9 @@ func TestARootsNextChangeKeepsEachMembersFences(t *testing.T) {
 
 func TestARootsNextChangeLeavesItsArchitectsRunStanding(t *testing.T) {
 	t.Parallel()
-	const entry, ask = 2, "ask-208"
+	const entry = 2
 	rig := newWaitRig(t, "")
 	mergedRoot(t, rig)
-	seedGate(t, rig.pool, record.DesignGate{Issue: waitRoot, Step: record.DesignStepSpec, ArtifactID: "spec-208", LatestVersion: 2, ApprovedVersion: new(2)})
 	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleArchitect, Entry: entry, EntryTask: "Work the tree."})
 	treeRun := rig.issue(waitRoot).TreeRun()
 	pending := supervise.Delivery{ID: "outbox:7", Task: "Work the tree.", Generation: treeRun, Entry: entry}
@@ -2168,17 +2119,6 @@ func TestARootsNextChangeLeavesItsArchitectsRunStanding(t *testing.T) {
 	}
 	if got := noticesOfKind(t, rig.pool, waitRoot, "next-change"); len(got) != 1 {
 		t.Fatalf("next-change notices = %+v, want one", got)
-	}
-
-	rig.fact(intake.GateRequestFound{Issue: waitRoot, Generation: treeRun, ArtifactID: "spec-208", RequestAsk: ask, Since: 2})
-	var mirrored *record.RootAsk
-	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		var err error
-		mirrored, err = record.NewStore().RootAsk(t.Context(), tx, waitRoot, ask)
-		return err
-	})
-	if mirrored == nil {
-		t.Fatalf("the gate request's catch-up fact at the tree's run %d mirrored nothing, want it taken", treeRun)
 	}
 }
 

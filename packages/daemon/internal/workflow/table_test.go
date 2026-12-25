@@ -11,7 +11,7 @@ import (
 )
 
 var allWorkflowTriggers = []TriggerKind{
-	TriggerGateOpened, TriggerPlannerCompleted, TriggerImplementationReady, TriggerTesterPassed,
+	TriggerFirstPhase, TriggerPlannerCompleted, TriggerImplementationReady, TriggerTesterPassed,
 	TriggerTesterFailed, TriggerReviewApproved, TriggerReviewRejected, TriggerStepPassed, TriggerStepFailed,
 	TriggerRetroCompleted, TriggerPullRequestMerged, TriggerChecksPassed, TriggerSignOff, TriggerBackward,
 }
@@ -30,7 +30,7 @@ var testLines = [][]phase.Phase{
 
 func todaysTable() []Row {
 	rows := []Row{
-		{From: phase.Admitted, Trigger: TriggerGateOpened, Guard: allow, To: phase.Planning, Effects: []EffectKind{EffectStart, EffectNotice}},
+		{From: phase.Admitted, Trigger: TriggerFirstPhase, Guard: allow, To: phase.Planning, Effects: []EffectKind{EffectStart, EffectNotice}},
 		{From: phase.Planning, Trigger: TriggerPlannerCompleted, Guard: allow, To: phase.Implementing, Effects: []EffectKind{EffectStart, EffectNotice}},
 		{From: phase.Implementing, Trigger: TriggerImplementationReady, Guard: func(s Snapshot) bool { return s.HasOpenOrMergedPR }, To: phase.Testing, Effects: []EffectKind{EffectStart, EffectNotice}},
 		{From: phase.Testing, Trigger: TriggerTesterPassed, Guard: allow, To: phase.Reviewing, Effects: []EffectKind{EffectStart, EffectNotice}},
@@ -55,7 +55,7 @@ func TestAWalkWithNoPlanRowsMovesByTodaysTable(t *testing.T) {
 	if len(got) != len(want) {
 		t.Fatalf("the table of a walk with no plan rows has %d rows, want today's %d", len(got), len(want))
 	}
-	snapshots := []Snapshot{{}, {HasOpenOrMergedPR: true}, {GateOpen: true}, {HasOpenOrMergedPR: true, GateOpen: true}}
+	snapshots := []Snapshot{{}, {HasOpenOrMergedPR: true}}
 	for i := range want {
 		g, w := got[i], want[i]
 		if g.From != w.From || g.Trigger != w.Trigger || g.To != w.To || !slices.Equal(g.Effects, w.Effects) {
@@ -330,7 +330,7 @@ func hasBackwardRow(rows []Row, from, to phase.Phase) bool {
 func workflowTransitionRequired(line []phase.Phase, from phase.Phase, trigger TriggerKind) bool {
 	in := func(p phase.Phase) bool { return from == p && slices.Contains(line, p) }
 	switch trigger {
-	case TriggerGateOpened:
+	case TriggerFirstPhase:
 		return from == phase.Admitted
 	case TriggerPlannerCompleted:
 		return in(phase.Planning)
@@ -359,7 +359,7 @@ func workflowTransitionRequired(line []phase.Phase, from phase.Phase, trigger Tr
 
 func wantTarget(line []phase.Phase, from phase.Phase, trigger TriggerKind) (phase.Phase, bool) {
 	switch trigger {
-	case TriggerGateOpened:
+	case TriggerFirstPhase:
 		return line[0], true
 	case TriggerTesterFailed, TriggerReviewRejected, TriggerStepFailed:
 		return phase.Implementing, true
@@ -401,7 +401,7 @@ func namedIgnore(current phase.Phase, trigger TriggerKind) string {
 }
 
 var awaitingChildrenIgnores = map[TriggerKind]string{
-	TriggerGateOpened:          "a parent in awaiting_children has started its phases, so no gate's opening starts its first",
+	TriggerFirstPhase:          "a parent in awaiting_children has started its phases, so no first-phase start starts its first again",
 	TriggerPlannerCompleted:    "the planner's completion of a phase the wait stopped is refused, HANDOFF_NOT_CURRENT_PHASE",
 	TriggerImplementationReady: "the implementer's completion of a phase the wait stopped is refused, HANDOFF_NOT_CURRENT_PHASE; a push of its moves the head and nothing else",
 	TriggerTesterPassed:        "the tester's completion of a phase the wait stopped is refused, HANDOFF_NOT_CURRENT_PHASE",

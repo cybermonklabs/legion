@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -128,7 +127,7 @@ func TestALateLifecycleEventAfterTheRecordedOneChangesNothing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedLateIssue(t, pool, tc.phase, tc.status, tc.seed)
-			apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+			apply := githubFacts(t, pool, testEngine(nil))
 			apply("recorded-read", tc.recorded)
 			if got := pullRequestAt(t, pool); got.head != tc.head || got.state != tc.state {
 				t.Fatalf("after the recorded event the pull request is at %s, %s; want %s, %s", got.head, got.state, tc.head, tc.state)
@@ -148,7 +147,7 @@ func TestALateEventOfAMergedPullRequestChangesNothing(t *testing.T) {
 		{"merged early in reviewing, by the merge's webhook", func(t *testing.T) (*pgxpool.Pool, func(string, intake.Fact)) {
 			pool := migratedPool(t)
 			seedLateIssue(t, pool, phase.Reviewing, "needs_review", redRecord(record.PullRequestOpen, "head-c", merged.Add(-2*time.Hour)))
-			apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+			apply := githubFacts(t, pool, testEngine(nil))
 			apply("merged-webhook", lateMerged)
 			if got, notices := pullRequestAt(t, pool), architectNotices(t, pool); got.state != record.PullRequestMerged || len(notices) != 1 || notices[0].Kind != "pr-merged" {
 				t.Fatalf("after the merge the pull request is %+v with architect notices %+v, want it merged and one pr-merged", got, notices)
@@ -161,7 +160,7 @@ func TestALateEventOfAMergedPullRequestChangesNothing(t *testing.T) {
 			seedLateIssue(t, pool, phase.Merging, "retro", redRecord(record.PullRequestOpen, "head-c", merged.Add(-2*time.Hour)),
 				record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleMerger, Claim: "merge-claim", HandoffCommit: "head-c"})
 			seedTreeLifecycle(t, pool, "LEGION-208")
-			apply := githubFacts(t, pool, New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return now }}, nil, testCore))
+			apply := githubFacts(t, pool, New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: claim.RoleTester, Clock: func() time.Time { return now }}, nil, testCore))
 			apply("merged-read", lateMerged)
 			assertPhase(t, pool, phase.Verifying)
 			if got := len(issueOutboxOf(t, pool, "LEGION-208", "close_read")); got != 1 {
@@ -202,7 +201,7 @@ func TestAReviewDeliveredAfterALaterOneKeepsTheLaterState(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedReviewOf(t, pool, headOne, "green")
-			apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+			apply := githubFacts(t, pool, testEngine(nil))
 			apply("newest-review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12, SubmittedAt: submitted, State: "approved",
 				CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
 			if got := pullRequestAt(t, pool); got.decision != "approved" {
@@ -249,7 +248,7 @@ func TestAReviewOfAnEarlierRoundDecidesNoLaterRound(t *testing.T) {
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer})
 			seedEntry(t, pool, "LEGION-208", claim.RoleReviewer,
 				record.RunEntry{Entry: 2, Task: "Continue root. Issue: LEGION-208. Phase: reviewing. Pull request: sjawhar/legion#42."}, raised)
-			apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+			apply := githubFacts(t, pool, testEngine(nil))
 			if tc.decides == "" {
 				lateChangesNothing(t, pool, apply, "late-review", tc.review)
 				if row := reviewerRow(t, pool); row.Decision != nil {
@@ -281,7 +280,7 @@ func TestALateSettlementWithLowerRunsChangesNothing(t *testing.T) {
 			pool := migratedPool(t)
 			seedLateIssue(t, pool, phase.Testing, "testing", &record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
 				Branch: "legion/LEGION-208", HeadSHA: "head", HeadUpdatedAt: lateApplied, Failing: []string{}})
-			apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+			apply := githubFacts(t, pool, testEngine(nil))
 			apply("newest-settlement", tc.newest)
 			lateChangesNothing(t, pool, apply, "late-settlement", tc.late)
 			assertPhase(t, pool, phase.Testing)
@@ -321,7 +320,7 @@ func TestALateSettlementOfAHeadWhoseFenceWasResetChangesNothing(t *testing.T) {
 			pool := migratedPool(t)
 			seedLateIssue(t, pool, phase.Testing, "testing", &record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
 				Branch: "legion/LEGION-208", HeadSHA: "head", HeadUpdatedAt: lateApplied, Failing: []string{}})
-			apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+			apply := githubFacts(t, pool, testEngine(nil))
 			apply("head-settled", settled("head", 5, 2))
 			tc.reset(t, pool, apply)
 			if pr := latePullRequest(t, pool); pr.State != record.PullRequestOpen || pr.HeadSHA != "head" || pr.CheckedHead == "head" || pr.Run != nil {
@@ -374,7 +373,7 @@ func TestALatePushAfterTheReadRebuiltItsChainDecidesNothing(t *testing.T) {
 	pr.Moves = []record.Move{{Before: "base", SHA: "code"}}
 	pool := migratedPool(t)
 	seedLateIssue(t, pool, phase.Testing, "testing", pr)
-	apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	apply := githubFacts(t, pool, testEngine(nil))
 	tests := latePush("code", "red-tests", testReviewApp)
 	more := latePush("red-tests", "more-red-tests", testReviewApp)
 	apply("push-read:code...red-tests", tests)

@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -111,7 +110,7 @@ func TestTheReviewedHeadMigrationGivesEachStoredReviewerTaskTheRoundsSentences(t
 		t.Fatalf("the seeded reviewer's claim %q belongs to project %q (%t), want %q", entry.Claim, project, ok, wakeProjectToken(t))
 	}
 	issue := issueRecord(t, pool, "LEGION-208")
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine := testEngine(nil)
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		return engine.sendOwedOn(ctx, tx, *issue, claim.RoleReviewer, entry)
 	})

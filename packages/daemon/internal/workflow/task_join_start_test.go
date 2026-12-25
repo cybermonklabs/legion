@@ -756,7 +756,7 @@ func TestAHeldIssueBranchImplementerGetsPreparationWithoutLosingItsBrief(t *test
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "planner", "implementer")
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	move(t, pool, engine, root.Key, TriggerFirstPhase, record.TaskPlace{}, record.PhaseRow{})
 	mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
 	completes(t, pool, engine, claim.RolePlanner, "plan", 1)
 

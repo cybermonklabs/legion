@@ -83,19 +83,24 @@ func TestEachEventJudgesTheCloseAgain(t *testing.T) {
 		readsQueued(t, rig, 1)
 	})
 
-	t.Run("a version and an approval of the Verification document", func(t *testing.T) {
+	t.Run("a version of the Verification document, and not its approval", func(t *testing.T) {
 		rig := newWaitRig(t, "")
 		rig.seedRoot(phase.Merging, "retro")
 		rig.mergeRoot()
 		rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
-		for _, kind := range []intake.DispatchArtifactKind{intake.DispatchArtifactVersion, intake.DispatchArtifactApproved} {
+		for _, tc := range []struct {
+			kind     intake.DispatchArtifactKind
+			reads    int
+			artifact string
+		}{
+			{kind: intake.DispatchArtifactVersion, reads: 1, artifact: waitDocument},
+			{kind: intake.DispatchArtifactApproved, reads: 0, artifact: waitDocument},
+			{kind: intake.DispatchArtifactVersion, reads: 0, artifact: "close-wait-md-208"},
+		} {
 			rig.ranOut(waitRoot, "close_read")
-			rig.fact(intake.DispatchArtifact{Key: waitRoot, ArtifactID: waitDocument, Kind: kind, Version: 2, Actor: askPerson, Mark: record.EventMark{Seq: int64(len(kind))}})
-			readsQueued(t, rig, 1)
+			rig.fact(intake.DispatchArtifact{Key: waitRoot, ArtifactID: tc.artifact, Kind: tc.kind, Version: 2})
+			readsQueued(t, rig, tc.reads)
 		}
-		rig.ranOut(waitRoot, "close_read")
-		rig.fact(intake.DispatchArtifact{Key: waitRoot, ArtifactID: "close-wait-md-208", Kind: intake.DispatchArtifactVersion, Version: 3, Mark: record.EventMark{Seq: 30}})
-		readsQueued(t, rig, 0)
 	})
 
 	t.Run("a read that was stale, then a fresh one", func(t *testing.T) {

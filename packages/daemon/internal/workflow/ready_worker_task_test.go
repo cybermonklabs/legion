@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -52,7 +51,7 @@ func seedPhaseWorker(t *testing.T, pool *pgxpool.Pool, issue string, role claim.
 
 func loggingEngine() (*Engine, *testlog.Buffer) {
 	logged := &testlog.Buffer{}
-	return testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil))), logged
+	return testEngine(slog.New(slog.NewJSONHandler(logged, nil))), logged
 }
 
 func noTaskReasons(t *testing.T, logged *testlog.Buffer) []string {
@@ -129,7 +128,7 @@ func TestAReadyIsAnsweredFromTheRunOfTheClaimThatWorksTheStep(t *testing.T) {
 
 			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester:2:ready",
 				intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Claim: agent, Launch: 2},
-				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+				testEngine(nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the ready: %v", err)
 			}
 
@@ -166,7 +165,7 @@ func TestAReadyWorkersResumeStartNamesTheClaimThatWorksTheStep(t *testing.T) {
 			}
 
 			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester:2:ready", ready,
-				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+				testEngine(nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the ready: %v", err)
 			}
 
@@ -220,61 +219,12 @@ func TestAReadyWorkerHoldingOnlyARelaunchDeliveryIsGivenItsPhaseTask(t *testing.
 
 	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester:2:ready",
 		intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2},
-		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		testEngine(nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the ready: %v", err)
 	}
 
 	if got, want := superviseRequests(t, pool, "start"), map[string]int{"LEGION-209/tester": 1}; !sameCounts(got, want) {
 		t.Fatalf("the ready queued starts %v, want %v: the delivery of the relaunch's record is no task", got, want)
-	}
-}
-
-func TestAReadyWorkerWithOnlyANewsOnlyStartQueuedIsGivenItsPhaseTask(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	issue := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true}
-	seedAt(t, pool, issue, phase.Testing)
-	seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
-	seedPhaseWorker(t, pool, "LEGION-209", claim.RoleTester, "")
-	seedOutboxRow(t, pool, "LEGION-209", record.SuperviseRequest{Op: "start", Tree: "LEGION-209", Role: claim.RoleTester,
-		Generation: 1, Phase: phase.Testing, News: true})
-
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester:2:ready",
-		intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2},
-		engine, admissionStub{}); err != nil {
-		t.Fatalf("apply the ready: %v", err)
-	}
-
-	starts := superviseRowsOf(t, pool, "LEGION-209", "start")
-	if len(starts) != 2 || !starts[0].News || starts[1].News || !starts[1].ResumeTask || starts[1].Task != phaseResumeTask(t, pool, engine, issue.Key) {
-		t.Fatalf("the starts after the ready = %+v, want the news-only start and, beside it, the phase's resume task: a start of news alone carries no task of the phase", starts)
-	}
-}
-
-func TestAReadyWorkerHoldingOnlyANewsTaskIsGivenItsPhaseTask(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true}, phase.Testing)
-	seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
-	token := seedPhaseWorker(t, pool, "LEGION-209", claim.RoleTester, "")
-	if _, err := pool.Exec(t.Context(), `insert into pending_task_deliveries (claim_token, delivery_id, task, phase, generation,
-		queued_at, design_news, news_only) values ($1, 'outbox:7', 'The approved design changed.', 'testing', 1, now(),
-		'{"task":"","items":[{"issue":"LEGION-209","audience":"holder","step":"spec","artifact":"artifact-spec","from":3,"to":4}]}', true)`,
-		string(token)); err != nil {
-		t.Fatalf("seed the tester's news task: %v", err)
-	}
-
-	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester:2:ready",
-		intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2},
-		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-		t.Fatalf("apply the ready: %v", err)
-	}
-
-	if got, want := superviseRequests(t, pool, "start"), map[string]int{"LEGION-209/tester": 1}; !sameCounts(got, want) {
-		t.Fatalf("the ready queued starts %v, want %v: a task of news alone is no task of the phase", got, want)
 	}
 }
 
@@ -379,7 +329,7 @@ func TestArchitectUnchangedByAReadyWorkerOfAnIssueAtAdmitted(t *testing.T) {
 
 			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:"+string(role)+":2:ready",
 				intake.ClaimReady{Issue: "LEGION-209", Role: role, Launch: 2},
-				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+				testEngine(nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the ready: %v", err)
 			}
 
@@ -404,7 +354,7 @@ func TestAFailedClaimsNoticesNameTheDeathAndTheFailedStart(t *testing.T) {
 		Limits:       supervise.Limits{LaunchFailures: 3, PromptFailures: 5, PromptRetires: 2},
 		Death:        "gone: pod legion-legion-208 (uid 8a1f) ended: OOMKilled",
 		StartFailure: "launch legion-LEGION-208-tester: its init container cloned no workspace",
-	}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	}, testEngine(nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the failure: %v", err)
 	}
 

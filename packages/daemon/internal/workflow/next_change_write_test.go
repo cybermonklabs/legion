@@ -75,7 +75,6 @@ type changeStanding struct {
 	phase                  phase.Phase
 	status                 string
 	hold                   *record.Hold
-	gates                  map[record.DesignStep]record.DesignGate
 	notices, statusRows    int
 }
 
@@ -83,7 +82,7 @@ func (r *waitRig) standing(key string) changeStanding {
 	r.t.Helper()
 	issue := r.issue(key)
 	return changeStanding{generation: issue.Generation, nextChange: issue.NextChange, changes: issue.NextChanges, phase: issue.Phase,
-		status: issue.Status, hold: issue.Hold, gates: gatesOf(r.t, r.pool, key), notices: r.rows(key, string(record.OutboxKindNotice)),
+		status: issue.Status, hold: issue.Hold, notices: r.rows(key, string(record.OutboxKindNotice)),
 		statusRows: r.rows(key, string(record.OutboxKindDispatchStatus))}
 }
 
@@ -113,7 +112,6 @@ func startedChange(t *testing.T, rig *waitRig, key string) {
 	} else {
 		mergedRoot(t, rig)
 	}
-	approvedGate(t, rig, key)
 	rig.read(key, answerOf(key, nil, failing("c-after", merge)))
 	rig.started(key, changeGeneration, 1)
 }

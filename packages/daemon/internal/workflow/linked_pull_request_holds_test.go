@@ -52,7 +52,7 @@ func TestALinkWhosePullRequestMergedInAnEarlierRunHoldsNoCloseOfTheNext(t *testi
 	cleared := storedIssue(t, pool, root.Key)
 	before := newestOutboxID(t, pool)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return engine.ClearGeneration(t.Context(), tx, cleared, engine.now())
+		return engine.ClearGeneration(t.Context(), tx, cleared)
 	})
 	next := cleared
 	next.Generation++

@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"bytes"
+	"encoding/json"
 	"log/slog"
 	"reflect"
 	"strings"
@@ -11,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -24,7 +24,7 @@ func TestTheStatusRepairQueuesTheStatusWriteTheDaemonLost(t *testing.T) {
 	seedAt(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Implementing, "todo", "todo"), phase.Implementing)
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 
-	applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), intake.ControllerTick{})
+	applyRefusingNothing(t, pool, testEngine(nil), intake.ControllerTick{})
 
 	assertQueuedStatusWrites(t, pool, statusRow{"LEGION-208", "in_progress", "todo"})
 	got := issueRecord(t, pool, "LEGION-208")
@@ -39,7 +39,7 @@ func TestTheStatusRepairWritesThePhasesStatusAndNotTheRecords(t *testing.T) {
 	seedAt(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Reviewing, "in_progress", "in_progress"), phase.Reviewing)
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 
-	applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), intake.ControllerTick{})
+	applyRefusingNothing(t, pool, testEngine(nil), intake.ControllerTick{})
 
 	assertQueuedStatusWrites(t, pool, statusRow{"LEGION-208", "needs_review", "in_progress"})
 }
@@ -100,7 +100,7 @@ func TestTheStatusRepairSkipsEveryIssueItsRulesExclude(t *testing.T) {
 			pool := migratedPool(t)
 			tc.seed(t, pool)
 
-			applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), intake.ControllerTick{})
+			applyRefusingNothing(t, pool, testEngine(nil), intake.ControllerTick{})
 
 			assertQueuedStatusWrites(t, pool, tc.want...)
 		})
@@ -115,7 +115,7 @@ func TestTheStatusRepairSkipsARecordedStatusOutOfTheWorkflow(t *testing.T) {
 			seedAt(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Implementing, "in_progress", shown), phase.Implementing)
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 
-			applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), intake.ControllerTick{})
+			applyRefusingNothing(t, pool, testEngine(nil), intake.ControllerTick{})
 
 			assertQueuedStatusWrites(t, pool)
 		})
@@ -128,7 +128,7 @@ func TestTheBootQueuesTheStatusWriteTheDaemonLost(t *testing.T) {
 	seedAt(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Testing, "testing", "in_progress"), phase.Testing)
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 
-	applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), intake.DaemonBooted{Boot: 1})
+	applyRefusingNothing(t, pool, testEngine(nil), intake.DaemonBooted{Boot: 1})
 
 	assertQueuedStatusWrites(t, pool, statusRow{"LEGION-208", "testing", "in_progress"})
 }
@@ -140,13 +140,13 @@ func TestTheStatusRepairLeavesAnIssueWhoseAcceptanceIsUnderWay(t *testing.T) {
 	seedAt(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Accepting, "needs_review", "retro"), phase.Accepting)
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 	var logged bytes.Buffer
-	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logged, nil)))
+	engine := testEngine(slog.New(slog.NewTextHandler(&logged, nil)))
 	engine.cfg.IssueLocks = &issuelock.Locks{}
 
 	accepted := engine.cfg.IssueLocks.Accept("LEGION-208")
 	applyRefusingNothing(t, pool, engine, intake.ControllerTick{})
 	assertQueuedStatusWrites(t, pool)
-	if want := `msg="workflow: the status repair ran" trigger=tick queued=0 passedOver=[] pending=[] accepting=[LEGION-208] seeding=[]`; !strings.Contains(logged.String(), want) {
+	if want := `msg="workflow: the status repair ran" trigger=tick queued=0 passedOver=[] pending=[] accepting=[LEGION-208]`; !strings.Contains(logged.String(), want) {
 		t.Fatalf("the run under the acceptance logged %q, want a line with %q", logged.String(), want)
 	}
 
@@ -194,4 +194,29 @@ func assertQueuedStatusWrites(t *testing.T, pool *pgxpool.Pool, want ...statusRo
 	if !reflect.DeepEqual(got, append([]statusRow{}, want...)) {
 		t.Fatalf("queued status writes = %+v, want %+v", got, want)
 	}
+}
+
+func statusWrites(t *testing.T, pool *pgxpool.Pool, issue string) []record.StatusWrite {
+	t.Helper()
+	rows, err := pool.Query(t.Context(), "select payload from outbox where kind = 'dispatch_status' and issue = $1 order by id", issue)
+	if err != nil {
+		t.Fatalf("read status writes: %v", err)
+	}
+	defer rows.Close()
+	var writes []record.StatusWrite
+	for rows.Next() {
+		var payload []byte
+		if err := rows.Scan(&payload); err != nil {
+			t.Fatalf("scan status write: %v", err)
+		}
+		var write record.StatusWrite
+		if err := json.Unmarshal(payload, &write); err != nil {
+			t.Fatalf("decode status write %s: %v", payload, err)
+		}
+		writes = append(writes, write)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate status writes: %v", err)
+	}
+	return writes
 }

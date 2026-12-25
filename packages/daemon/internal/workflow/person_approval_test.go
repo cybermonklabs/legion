@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -43,7 +42,7 @@ func TestAPersonsApprovalEndsTheRoundOnlyOnceTheReviewerCompletes(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedReviewOf(t, pool, headOne, "green")
-			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+			apply := applyFacts(t, pool, testEngine(nil))
 			apply("a person's approval", personApprovalAt(headOne, submitted))
 			if got := issuePhase(t, pool); got != phase.Reviewing {
 				t.Fatalf("after a person's approval of the head the issue is in %s, want reviewing: the reviewer has not completed", got)
@@ -81,7 +80,7 @@ func TestAPersonsApprovalOfAHeadTheReviewerDidNotReadStaysStuck(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedReviewOf(t, pool, headOne, "green")
-			engine := testEngine(config.DesignGateRootIssues, nil)
+			engine := testEngine(nil)
 			apply := applyFacts(t, pool, engine)
 			apply("the push", intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: headTwo, Pusher: "legion-implementer[bot]"})
 			apply("the new head", intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headTwo})
@@ -113,7 +112,7 @@ func TestAPersonsApprovalAfterTheCompletionEndsTheRoundAndADraftWaits(t *testing
 	t.Run("the reviewer completed first", func(t *testing.T) {
 		pool := migratedPool(t)
 		seedReviewOf(t, pool, headOne, "green")
-		engine := testEngine(config.DesignGateRootIssues, nil)
+		engine := testEngine(nil)
 		apply := applyFacts(t, pool, engine)
 		complete(t, pool, engine, "the reviewer's completion", reviewerCompletesAt(headOne))
 		apply("a person's approval", personApprovalAt(headOne, submitted))
@@ -124,7 +123,7 @@ func TestAPersonsApprovalAfterTheCompletionEndsTheRoundAndADraftWaits(t *testing
 	t.Run("GitHub answers draft while the approval waits", func(t *testing.T) {
 		pool := migratedPool(t)
 		seedReviewOf(t, pool, headOne, "green")
-		engine := testEngine(config.DesignGateRootIssues, nil)
+		engine := testEngine(nil)
 		apply := applyFacts(t, pool, engine)
 		apply("a person's approval", personApprovalAt(headOne, submitted))
 		apply("GitHub's read of the head", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
