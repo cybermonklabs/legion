@@ -178,13 +178,10 @@ func TestAHoldThatEndsOnAQuietStreamRewritesTheCheckpointsHeldPair(t *testing.T)
 				t.Fatalf("while %s is held at %d of %s the checkpoint names the held pair %q, %v; want that hold position", held, cut, w.notifications, checkpoint.LowestHeldStreamID, checkpoint.LowestHeldSeq)
 			}
 
+			endings := w.watchHoldEnd(t, held, ctxN(1))
 			row.end(t, w, c, missing)
-			testwait.Until(t, fmt.Sprintf("the value of %s/%s to drop its hold position", held, ctxN(1)), func() (listenerwire.FanoutContextState, bool) {
-				value, ok := w.contextValue(t, held, ctxN(1))
-				return value, ok && value.HoldSeq == nil
-			})
-			if checkpoint := w.checkpointValue(t, 0); checkpoint.LowestHeldStreamID != "" || checkpoint.LowestHeldSeq != nil {
-				t.Fatalf("the batch that ended the hold left the held pair %q, %d in the checkpoint at %d", checkpoint.LowestHeldStreamID, *checkpoint.LowestHeldSeq, checkpoint.SourceSeq)
+			if checkpoint := endings.checkpoint(t); checkpoint.LowestHeldStreamID != "" || checkpoint.LowestHeldSeq != nil {
+				t.Fatalf("the batch that ended the hold carries the held pair %q, %d in its checkpoint at %d", checkpoint.LowestHeldStreamID, *checkpoint.LowestHeldSeq, checkpoint.SourceSeq)
 			}
 		})
 	}
@@ -1551,6 +1548,71 @@ func (w *holdWorld) checkpointValue(t *testing.T, partition uint32) listenerwire
 		t.Fatalf("decode partition %d's checkpoint: %v", partition, err)
 	}
 	return checkpoint
+}
+
+// holdEndWatch reads envoy_fanout's stream in stored order, from its start on, on one context's
+// value key and its partition's checkpoint key. envoy_fanout keeps one version of each key, so only
+// an ordered read sees the batch that ends a hold before a later batch replaces it.
+type holdEndWatch struct {
+	consumer                    jetstream.Consumer
+	valueSubject, checkpointKey string
+}
+
+// watchHoldEnd starts the read of session sid's context n's value and its partition's checkpoint.
+func (w *holdWorld) watchHoldEnd(t *testing.T, sid, n string) *holdEndWatch {
+	t.Helper()
+	partition := native.FanoutPartition(sid, w.partitions)
+	stream, prefix := "KV_"+topology.FanoutStateBucket, "$KV."+topology.FanoutStateBucket+"."
+	watch := &holdEndWatch{
+		valueSubject:  prefix + store.ContextPrefix(partition) + sid + "." + contextOf(t, sid, n),
+		checkpointKey: prefix + listenerwire.CheckpointKey(partition),
+	}
+	js, err := jetstream.New(w.ops.Conn(stream))
+	if err != nil {
+		t.Fatal(err)
+	}
+	watch.consumer, err = js.OrderedConsumer(testnats.Context(t), stream, jetstream.OrderedConsumerConfig{
+		FilterSubjects: []string{watch.valueSubject, watch.checkpointKey}, DeliverPolicy: jetstream.DeliverNewPolicy,
+	})
+	if err != nil {
+		t.Fatalf("read %s in order on %s and %s: %v", stream, watch.valueSubject, watch.checkpointKey, err)
+	}
+	return watch
+}
+
+// checkpoint is the checkpoint of the batch that first stores the context's value without a hold
+// position: the first checkpoint the read finds after that value, since a batch stores its
+// checkpoint after its state keys (store.Owner.Checkpoint).
+func (h *holdEndWatch) checkpoint(t *testing.T) listenerwire.FanoutCheckpoint {
+	t.Helper()
+	dropped := false
+	return testwait.Until(t, "the batch that drops the hold position", func() (listenerwire.FanoutCheckpoint, bool) {
+		msg, err := h.consumer.Next(jetstream.FetchMaxWait(time.Second))
+		if errors.Is(err, natsgo.ErrTimeout) || errors.Is(err, context.DeadlineExceeded) {
+			return listenerwire.FanoutCheckpoint{}, false
+		}
+		if err != nil {
+			t.Fatalf("read the next value or checkpoint: %v", err)
+		}
+		if len(msg.Data()) == 0 {
+			return listenerwire.FanoutCheckpoint{}, false
+		}
+		switch msg.Subject() {
+		case h.valueSubject:
+			value, err := listenerwire.DecodeFanout[listenerwire.FanoutContextState](msg.Data())
+			if err != nil {
+				t.Fatalf("decode the context's value: %v", err)
+			}
+			dropped = dropped || value.HoldSeq == nil
+		case h.checkpointKey:
+			checkpoint, err := listenerwire.DecodeFanout[listenerwire.FanoutCheckpoint](msg.Data())
+			if err != nil {
+				t.Fatalf("decode the checkpoint: %v", err)
+			}
+			return checkpoint, dropped
+		}
+		return listenerwire.FanoutCheckpoint{}, false
+	})
 }
 
 func (w *holdWorld) awaitCheckpoint(t *testing.T, partition uint32, seq uint64) {

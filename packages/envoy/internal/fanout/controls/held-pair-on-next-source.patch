@@ -1,24 +1,20 @@
-Control held-pair-on-next-source of f-resolver (8): the checkpoint's held pair is computed again only
-when a commit passes a new source, so a hold that ends on a quiet stream leaves the pair naming it.
+Control held-pair-on-next-source of f-resolver (8): a hold counts toward the checkpoint's held pair
+until dropJoined removes it after the batch that ends the hold, so that batch still names the hold
+and only the next batch drops the pair.
 It must fail TestAHoldThatEndsOnAQuietStreamRewritesTheCheckpointsHeldPair:
   go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestAHoldThatEndsOnAQuietStreamRewritesTheCheckpointsHeldPair$' ./internal/fanout/service/
 
---- a/packages/envoy/internal/fanout/scan/partition.go
-+++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -1015,7 +1015,15 @@ func (p *Partition) commitProgress(ctx context.Context) error {
- 		return err
- 	}
- 	weighed := p.positions.Weighed()
--	held, holding := p.lowestHeld(through)
-+	// Control held-pair-on-next-source: the held pair is computed again only when the commit passes
-+	// a new source.
-+	held, holding := protocol.Position{StreamID: p.checkpoint.LowestHeldStreamID}, p.checkpoint.LowestHeldSeq != nil
-+	if holding {
-+		held.Seq = *p.checkpoint.LowestHeldSeq
-+	}
-+	if !p.committed || through != p.accepted {
-+		held, holding = p.lowestHeld(through)
-+	}
- 	var heldSeq *uint64
- 	if holding {
- 		heldSeq = &held.Seq
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -682,9 +682,8 @@ func (p *Partition) lowestHeld(through uint64) (protocol.Position, bool) {
+ 	found := false
+ 	for _, sid := range slices.Sorted(maps.Keys(p.holds)) {
+ 		h := p.holds[sid]
+-		if h.caughtUp && through >= h.joinedAt {
+-			continue
+-		}
++		// Control held-pair-on-next-source: a hold counts until dropJoined removes it after the
++		// batch that ends it, so only the next batch drops the pair.
+ 		if position, ok := h.position(); ok && (!found || position.Seq < low.Seq) {
+ 			low, found = position, true
+ 		}
