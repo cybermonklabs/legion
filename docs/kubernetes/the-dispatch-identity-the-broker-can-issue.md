@@ -255,7 +255,8 @@ The Envoy listener answers a result entry's token `401`, because its verifier do
 Dispatch serves a deploy entry's token only on `POST /api/v1/deploys`, `POST /api/v2/deploys`, `GET /api/v1/whoami` and `GET /api/v2/me`.
 On either deploy endpoint, the verified workflow service and session must own the requested repository and program in `DISPATCH_DEPLOY_RECORDER_ROWS`.
 Set it to whitespace-separated `SERVICE=SESSION=REPO=PROGRAM` entries, with exactly one owner per repository and program.
-An unset list grants no deploy-only writes. A request for any other row receives `403 DEPLOYS_ONLY_TOKEN`, including a replay of a stored deploy.
+An unset list grants no deploy-only writes.
+A request for any other row receives `403 DEPLOYS_ONLY_TOKEN`, including a replay of a stored deploy.
 Other routes and `GET /ws/live` refuse it with `403 DEPLOYS_ONLY_TOKEN`.
 The Envoy listener answers a deploy entry's token `401`, because its verifier does not ask for it (`ciphertoken.Options.ServesDeploys`), and so does a Dispatch of a build that predates it.
 `dispatch://INFRA-267` is where Legion's pods and its daemon get tokens of their own, and the daemon hands none out.
