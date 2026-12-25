@@ -28,9 +28,14 @@ const olderPluginEntry int64 = 2
 
 func seedOwedPhase(t *testing.T, r *pauseDaemonRig, issue string, c supervise.Claim) {
 	t.Helper()
+	seedPhaseRun(t, r, issue, c, time.Time{})
+}
+
+func seedPhaseRun(t *testing.T, r *pauseDaemonRig, issue string, c supervise.Claim, completed time.Time) {
+	t.Helper()
 	r.seed(r.root(issue, phase.Implementing), c)
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue, Role: c.Role, Claim: c.Token}); err != nil {
+		if err := r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue, Role: c.Role, Claim: c.Token, CompletedAt: completed}); err != nil {
 			return err
 		}
 		_, err := recordtest.SeedEntry(ctx, tx, r.records, issue, c.Role,
@@ -411,11 +416,11 @@ func TestTheBootLeavesAnOlderPluginsIdleWorkerThatOwesNoStepAlone(t *testing.T) 
 	issue := r.issue(1)
 	old := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
 	old.PluginContract = floor - 1
-	r.seed(r.root(issue, phase.Reviewing), old)
+	seedPhaseRun(t, r, issue, old, r.clock.Now().UTC())
 	r.boot()
 
 	if starts := olderPluginStarts(t, r, issue, old.Role); len(starts) != 0 {
-		t.Fatalf("the boot queued %+v for %s, which owes no step of its issue's phase; want nothing", starts, old.Token)
+		t.Fatalf("the boot queued %+v for %s, whose step is completed, so it owes no work; want nothing", starts, old.Token)
 	}
 	handled := make(chan struct{})
 	r.supervisor().drained(old.Token, handled)
