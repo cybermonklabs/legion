@@ -170,6 +170,7 @@ exports_files(
         "docker/git",
     ],
     visibility = [
+        "//packages/daemon/cmd/legion:__pkg__",
         "//packages/daemon/internal/workspace:__pkg__",
     ],
 )

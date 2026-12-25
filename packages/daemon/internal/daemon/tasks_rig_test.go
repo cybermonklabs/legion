@@ -56,6 +56,7 @@ type tasksRig struct {
 	merged                    map[int]string
 	unserved                  []string
 	attestationCompareControl string
+	appReviews                githubReviews
 
 	queue           []takenPrompt
 	prompts         []string
@@ -421,10 +422,10 @@ func (r *tasksRig) serveGitHub(w http.ResponseWriter, req *http.Request) {
 	switch {
 	case req.Method == http.MethodPost && req.URL.Path == "/graphql":
 		_, _ = io.WriteString(w, `{"data":{"repository":{"pullRequest":null}}}`)
+	case ofRepo && strings.HasPrefix(rest, "/pulls/") && strings.HasSuffix(rest, "/reviews"):
+		r.appReviews.serve(w, req)
 	case req.Method == http.MethodGet && ofRepo && rest == "/collaborators/"+stepRecordsPerson+"/permission":
 		_, _ = io.WriteString(w, `{"permission":"write","user":{"login":"`+stepRecordsPerson+`"}}`)
-	case req.Method == http.MethodGet && ofRepo && strings.HasPrefix(rest, "/pulls/") && strings.HasSuffix(rest, "/reviews"):
-		_, _ = io.WriteString(w, `[]`)
 	case req.Method == http.MethodGet && ofRepo && (rest == "/pulls" || (strings.HasPrefix(rest, "/pulls/") && numbered == nil)):
 		r.pullAnswers(w, req)
 	case req.Method == http.MethodPost && ofRepo && rest == "/pulls":
@@ -1150,6 +1151,12 @@ func (r *tasksRig) review(c *stepClaimant, step taskStep) {
 	}
 	head := r.repo.Head(t, step.branch)
 	r.waitProcessed(r.personReviews(number, "APPROVED", head))
+	r.completeReview(c, step, head)
+}
+
+func (r *tasksRig) completeReview(c *stepClaimant, step taskStep, head string) {
+	t := r.t
+	t.Helper()
 	req := api.HandoffCompleteRequest{Summary: "approved task " + step.task, Commit: head}
 	req.Report = r.report(c.session, "review")
 	if status, body := r.complete(c, req); status != http.StatusOK {
