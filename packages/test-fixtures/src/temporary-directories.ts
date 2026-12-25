@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, jest } from "bun:test";
+import { afterAll, afterEach, beforeAll } from "bun:test";
 import { randomBytes } from "node:crypto";
 import {
   lstatSync,
@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { budget } from "./deadline";
+import { budget, endedBudget } from "./deadline";
 import { onHookClock, spawnWithinAsync } from "./row-clock";
 import { frameLocation } from "./timer-record";
 
@@ -163,11 +163,9 @@ function nameTemplate(prefix: string, suffix: string | undefined): string {
 async function removeEvery(directories: readonly string[]): Promise<void> {
   if (directories.length === 0) return;
   const part = `the removal of ${directories.join(", ")}`;
-  if (
-    budget !== undefined &&
-    (budget.signal.aborted || (!jest.isFakeTimers() && performance.now() >= budget.at))
-  ) {
-    throw new Error(`${part} did not run: ${budget.end}, passed before it started`);
+  const ended = endedBudget();
+  if (ended !== undefined) {
+    throw new Error(`${part} did not run: ${ended.end}, passed before it started`);
   }
   const removal = await onHookClock(() =>
     spawnWithinAsync(

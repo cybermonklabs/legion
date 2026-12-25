@@ -1,3 +1,4 @@
+import { jest } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 
 const BUN_DEFAULT_GUARD_MS = 5_000;
@@ -162,6 +163,12 @@ export const budget: Budget | undefined = (() => {
   return { at, end, alarm, signal: passed.signal };
 })();
 
+export function endedBudget(): Budget | undefined {
+  if (budget === undefined) return undefined;
+  const ended = budget.alarm.passed || (!jest.isFakeTimers() && performance.now() >= budget.at);
+  return ended ? budget : undefined;
+}
+
 const ROW_GRACE_MS = 1_000;
 
 let rowsRunning = 0;
@@ -179,9 +186,10 @@ if (budget !== undefined) {
 }
 
 export function startRow(): void {
-  if (budget?.alarm.passed === true) {
+  const ended = endedBudget();
+  if (ended !== undefined) {
     throw new Error(
-      `this row started after ${budget.end}, so it fails at once, before Bazel's TERM ends the ` +
+      `this row started after ${ended.end}, so it fails at once, before Bazel's TERM ends the ` +
         "run as a TIMEOUT that names no row"
     );
   }

@@ -17,7 +17,8 @@ With neither variable set there is no budget.
   A removal that would start after that end does not run, and its hook says so.
 
 - Under the row-deadline preload a row still running 1 s after the budget's end fails by its name, whatever it awaits; that second gives a wait that races the end the time to fail first, in its own words.
-  A row that starts after that end fails at once.
+  A row that starts after that end fails at once, by its name.
+  Where an earlier row or hook left fake timers on, the preload knows that end only from an alarm that the event loop delivers, so after a synchronous call that ran past the end, rows still start until the event loop has run.
 
 - The preload names no concurrent row (`test.concurrent`) that is still running then: its failure belongs to no row, Bun prints it as an unhandled error between tests, and each concurrent row runs on to its own timeout.
 
