@@ -1,0 +1,7 @@
+import package . sites=1 writes=
+place decl claimMetricRefresh sites=1 writes=podview_metric_cache,podview_metric_refreshes
+place decl publishMetricSnapshot sites=1 writes=podview_metric_cache,podview_metric_refreshes
+place decl readMetricSnapshot sites=1 writes=podview_metric_cache
+place decl releaseMetricRefresh sites=1 writes=podview_metric_refreshes
+place func Reader.readMetrics sites=1 writes=podview_metric_cache
+place func Reader.refreshMetric sites=3 writes=podview_metric_cache,podview_metric_refreshes

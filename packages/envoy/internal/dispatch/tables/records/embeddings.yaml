@@ -7,6 +7,40 @@ triggers:
   - name: embeddings_project_key_label
     function: embeddings_label_project_key
     owner: search
+  - name: meaning_vectors_clear
+    function: meaning_vectors_embedding_clear_stmt
+    owner: search
+    writes:
+      - meaning_vectors
+  - name: meaning_vectors_delete
+    function: meaning_vectors_embedding_delete_stmt
+    owner: search
+    writes:
+      - meaning_vectors
+      - meaning_vectors_owner_repairs
+  - name: meaning_vectors_insert
+    function: meaning_vectors_embedding_insert
+    owner: search
+    writes:
+      - meaning_vectors
+      - meaning_vectors_owner_repairs
+  - name: meaning_vectors_relabel
+    function: meaning_vectors_embedding_update
+    owner: search
+    writes:
+      - meaning_vectors
+      - meaning_vectors_owner_repairs
+  - name: meaning_vectors_truncate
+    function: meaning_vectors_embedding_truncate
+    owner: search
+    writes:
+      - meaning_vectors
+  - name: meaning_vectors_update
+    function: meaning_vectors_embedding_update
+    owner: search
+    writes:
+      - meaning_vectors
+      - meaning_vectors_owner_repairs
   - name: search_coverage_embeddings_delete
     function: search_coverage_count_embeddings
     owner: search
@@ -37,6 +71,14 @@ functions:
   - embeddings_owner_project_key
   - issue_embedding_spec
   - issue_embedding_text
+  - meaning_vectors_embedding_clear_stmt
+  - meaning_vectors_embedding_delete_stmt
+  - meaning_vectors_embedding_insert
+  - meaning_vectors_embedding_truncate
+  - meaning_vectors_embedding_update
+  - meaning_vectors_owner
+  - meaning_vectors_sync
+  - meaning_vectors_sync_owner
   - search_coverage_count_embeddings
   - search_coverage_issue_inputs
   - search_coverage_issue_refresh

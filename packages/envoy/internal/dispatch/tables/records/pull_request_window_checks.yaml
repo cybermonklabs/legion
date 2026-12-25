@@ -19,6 +19,21 @@ triggers:
     owner: deploys
     notifies:
       - dispatch_merge_window
+  - name: pull_request_window_checks_cause_insert
+    function: pull_request_window_checks_cause
+    owner: deploys
+    writes:
+      - pull_request_window_facts
+  - name: pull_request_window_checks_cause_update
+    function: pull_request_window_checks_cause
+    owner: deploys
+    writes:
+      - pull_request_window_facts
+  - name: pull_request_window_checks_version
+    function: pull_request_window_checks_version
+    owner: deploys
 functions:
   - merge_window_notify
+  - pull_request_window_checks_cause
+  - pull_request_window_checks_version
 written_by: []

@@ -1,0 +1,11 @@
+table: delivery_rank_project_revisions
+owner: issues
+class: machinery
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by:
+  - delivery_rank_advance_project
+  - delivery_rank_setting_revision
+  - delivery_rank_visibility_revision

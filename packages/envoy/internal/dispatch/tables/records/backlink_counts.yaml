@@ -1,0 +1,12 @@
+table: backlink_counts
+owner: graph
+class: projection
+lifecycle: lasting
+as_of: refused-under-cut
+triggers:
+  - name: backlink_counts_guard
+    function: backlink_counts_guard
+    owner: graph
+functions:
+  - backlink_counts_guard
+written_by: []

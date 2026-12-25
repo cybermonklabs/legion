@@ -1,6 +1,5 @@
 package catalogstore_test
 
-
 import (
 	"errors"
 	"fmt"
@@ -16,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 	"github.com/sjawhar/envoy/internal/dispatch/tables/catalogstore"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
@@ -324,7 +324,7 @@ func readMigratedSchema(t *testing.T) catalogstore.Schema {
 
 func loadRecords(t *testing.T) *tables.Set {
 	t.Helper()
-	set, err := tables.Load(os.DirFS("../../../../../.."))
+	set, err := tables.Load(os.DirFS(testcheckout.In(t, "../../../../../..")))
 	if err != nil {
 		t.Fatal(err)
 	}

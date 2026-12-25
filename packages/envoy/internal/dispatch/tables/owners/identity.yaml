@@ -1,3 +1,4 @@
 owner: identity
 functions:
   - broker_revocations_notify
+  - people_signin_epoch_advance

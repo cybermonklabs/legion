@@ -1,4 +1,10 @@
 dynamic func Loaded.readInputs sites=1 writes=
+dynamic func load sites=1 writes=
+import package . sites=3 writes=
 place func Loaded.readInputs sites=1 writes=
 place func load sites=1 writes=
+place func loadAcross sites=1 writes=
+place func loadEach sites=1 writes=
+place func rankExplanation.readDone sites=1 writes=
 place func readClosure sites=1 writes=
+place func readStackLending sites=1 writes=

@@ -466,13 +466,13 @@ readonly pins_file=packages/envoy/scripts/dispatch-build-pins.txt
 readonly pin_tag_prefix=legion-envoy-v
 
 # pin_commit_for <tag> [<run commit>]: write the commit that moves PREVIOUS_RELEASE_COMMIT of
-# $pins_file to the release commit <tag> names, on that commit, with git's plumbing alone (no
-# checkout, index or work tree of the clone is written), and set pin_commit to it. Its author is
-# github-actions[bot], both its dates are the release commit's, it is never signed, and its
-# message names the release, so one release has one pin commit wherever it is written: push-pin
-# pushes it and pin-commit prints it. With <run commit>, a tag on another commit is refused before
-# anything is written. It also sets release_commit, pinned (the commit the release's file pins)
-# and pin_message.
+# $pins_file to the release commit <tag> names, and PREVIOUS_RELEASE_TAG to <tag>, on that commit,
+# with git's plumbing alone (no checkout, index or work tree of the clone is written), and set
+# pin_commit to it. Its author is github-actions[bot], both its dates are the release commit's, it
+# is never signed, and its message names the release, so one release has one pin commit wherever it
+# is written: push-pin pushes it and pin-commit prints it. With <run commit>, a tag on another
+# commit is refused before anything is written. It also sets release_commit, pinned (the commit the
+# release's file pins) and pin_message.
 pin_commit_for() {
   local tag=$1 listed mode text blob scratch tree date
   release_commit=$(git rev-parse -q --verify "refs/tags/$tag^{commit}") ||
@@ -488,7 +488,8 @@ pin_commit_for() {
   is_commit_sha "$pinned" ||
     fail_error "$pins_file at $release_commit gives PREVIOUS_RELEASE_COMMIT no single commit of 40 lower-case hex"
   pin_message="ci(dispatch): the two-build tests' previous release is $tag"
-  blob=$(printf '%s\n' "$text" | sed "s/^PREVIOUS_RELEASE_COMMIT=.*/PREVIOUS_RELEASE_COMMIT=$release_commit/" |
+  blob=$(printf '%s\n' "$text" |
+    sed -e "s/^PREVIOUS_RELEASE_COMMIT=.*/PREVIOUS_RELEASE_COMMIT=$release_commit/" -e "s/^PREVIOUS_RELEASE_TAG=.*/PREVIOUS_RELEASE_TAG=$tag/" |
     git hash-object -w --stdin) || fail_error "writing the moved $pins_file failed"
   scratch=$(mktemp -d)
   on_exit_remove "$scratch"

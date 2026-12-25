@@ -30,9 +30,14 @@ def declarations(module):
         name = config.get("name", "")
         if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]*", name) or name in repos:
             raise ValueError(f"{module}:{stmt.lineno}: invalid or duplicate change_base name {name!r}")
-        if config.keys() - {"name", "archive", "names", "paths"} or not config.get("paths"):
+        if config.keys() - {"name", "archive", "blobs", "names", "paths", "suffixes"} or not config.get("paths"):
             raise ValueError(f"{module}:{stmt.lineno}: invalid change_base attributes for {name}")
-        repos[name] = {"archive": False, "names": [], **config}
+        if config.get("archive") and config.get("blobs"):
+            raise ValueError(f"{module}:{stmt.lineno}: blobs and archive cannot both be True")
+        for suffix in config.get("suffixes", []):
+            if not suffix or "/" in suffix or "\n" in suffix:
+                raise ValueError(f"{module}:{stmt.lineno}: invalid file-name suffix {suffix!r}")
+        repos[name] = {"archive": False, "blobs": False, "names": [], "suffixes": [], **config}
     if not repos:
         raise ValueError(f"{module}: no change_base declarations")
     return repos
@@ -90,8 +95,21 @@ def stage(root, commit, destination, fetch_missing_blobs, repository):
             args = ["bash", HERE / "change-base.sh", "--local-commit", "--list-blobs"]
             for pattern in config["names"]:
                 args.extend(["--name", pattern])
+            for suffix in config["suffixes"]:
+                args.extend(["--suffix", suffix])
+            if config["blobs"]:
+                args.append("--oids-only")
             listing = subprocess.check_output([*args, root, commit, payload, *config["paths"]], env=env)
-            materialize(root, payload / "files", listing, env)
+            if config["blobs"]:
+                rows = {}
+                for entry in listing.removesuffix(b"\0").split(b"\0") if listing else []:
+                    oid, file_name = entry.split(b"\t", 1)
+                    if b"\n" in file_name or b"\t" in file_name:
+                        raise ValueError(f"a blob-list path contains a tab or newline: {file_name!r}")
+                    rows[file_name] = oid
+                (payload / "blobs").write_bytes(b"".join(rows[file_name] + b"\t" + file_name + b"\n" for file_name in sorted(rows)))
+            else:
+                materialize(root, payload / "files", listing, env)
             if config["archive"]:
                 subprocess.run(["bash", HERE / "change-base-archive.sh", payload], check=True)
             (payload / "snapshot.json").write_text(json.dumps({"commit": commit, **config}) + "\n")

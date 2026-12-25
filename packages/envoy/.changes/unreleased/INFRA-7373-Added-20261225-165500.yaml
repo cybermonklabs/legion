@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Dispatch's table records cover every non-partition table in its migrated schema. The catalog
+  check validates each table's module, lifecycle, past-time treatment and generated trigger and
+  function effects, and each schema function, view, free sequence and type has one owner.
+  Generate a missing record with `go run ./internal/dispatch/tables/cmd/tables -new -migrate -dsn
+  "$DISPATCH_TEST_DATABASE_URL"` from packages/envoy, then fill its owner and hand-written fields.
+time: 2026-12-25T16:55:00Z
+custom:
+  Issue: INFRA-7373

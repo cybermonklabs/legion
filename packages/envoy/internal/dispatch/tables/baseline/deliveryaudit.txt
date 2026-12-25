@@ -1,2 +1,3 @@
 dynamic func runStatement sites=1 writes=
+import package . sites=1 writes=
 place func runStatement sites=1 writes=

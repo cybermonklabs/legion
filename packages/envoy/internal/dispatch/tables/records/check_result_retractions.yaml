@@ -3,8 +3,17 @@ owner: checks
 class: log
 lifecycle: lasting
 as_of: shadowed
-triggers: []
-functions: []
+triggers:
+  - name: check_states_owe_check_result_retractions
+    function: check_states_owe_retraction
+    owner: checks
+    writes:
+      - check_states_owed
+    notifies:
+      - dispatch_check_states_owed
+functions:
+  - check_states_owe
+  - check_states_owe_retraction
 readers:
   - package: packages/envoy/internal/dispatch/graphcensus
     reason: >-

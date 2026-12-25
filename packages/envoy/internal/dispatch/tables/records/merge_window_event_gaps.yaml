@@ -1,0 +1,8 @@
+table: merge_window_event_gaps
+owner: deploys
+class: log
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

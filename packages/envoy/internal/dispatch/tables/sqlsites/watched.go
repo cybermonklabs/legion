@@ -39,7 +39,7 @@ var runners = map[string]watchedArg{
 // That includes SQL calls reached via PgConn() and StartPipeline().
 var watchedTypes = map[typeName]map[string]watchedArg{
 	{storePath, "Pool"}:       runners,
-	{storePath, "WriteBatch"}: {"Queue": {statementArg, 1}, "QueueBuilt": {statementArg, 1}},
+	{storePath, "WriteBatch"}: {"Queue": {statementArg, 1}, "QueueBuilt": {statementArg, 1}, "QueueLockWait": {statementArg, 1}},
 	{pgxPath, "Tx"}:           {"Prepare": {statementArg, 2}},
 	{pgxPath, "Conn"}:         {"Prepare": {statementArg, 2}},
 	{pgxPath, "Batch"}:        {"Queue": {statementArg, 0}},
@@ -107,8 +107,7 @@ func watchedCall(info *types.Info, call *ast.CallExpr) (watchedArg, bool) {
 	}
 	sig := fn.Signature()
 	if sig.Recv() == nil {
-		// The store's helper queues its third argument on a pgx.Batch.
-		return watchedArg{statementArg, 2}, fn.Pkg() != nil && fn.Pkg().Path() == storePath && fn.Name() == "QueueExec"
+		return watchedArg{statementArg, 2}, fn.Pkg() != nil && fn.Pkg().Path() == storePath && (fn.Name() == "QueueExec" || fn.Name() == "QueueLockWait")
 	}
 	return watchedMethod(sig.Recv().Type(), fn.Name(), sig)
 }

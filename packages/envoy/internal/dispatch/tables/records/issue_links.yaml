@@ -3,8 +3,15 @@ owner: issues
 class: entity
 lifecycle: lasting
 as_of: shadowed
-triggers: []
-functions: []
+triggers:
+  - name: delivery_rank_link_revision
+    function: delivery_rank_link_revision
+    owner: issues
+    writes:
+      - delivery_rank_issue_revisions
+functions:
+  - delivery_rank_advance_issue
+  - delivery_rank_link_revision
 readers:
   - package: packages/envoy/internal/dispatch/graphcensus
     reason: >-

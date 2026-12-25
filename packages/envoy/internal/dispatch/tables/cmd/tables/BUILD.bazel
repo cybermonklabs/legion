@@ -9,7 +9,6 @@ go_library(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/tables",
         "//packages/envoy/internal/dispatch/tables/catalogstore",
-        "//packages/envoy/internal/dispatch/tables/sqltree",
     ],
 )
 

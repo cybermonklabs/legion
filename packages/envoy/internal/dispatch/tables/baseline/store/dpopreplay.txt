@@ -1,0 +1,4 @@
+owner func DPoPProofs.CheckAndSetDPoPProofUsed sites=1 writes=dpop_proofs
+owner func DPoPProofs.Sweep sites=1 writes=dpop_proofs
+place func DPoPProofs.CheckAndSetDPoPProofUsed sites=1 writes=dpop_proofs
+place func DPoPProofs.Sweep sites=1 writes=dpop_proofs

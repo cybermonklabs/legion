@@ -1,0 +1,8 @@
+table: podview_metric_refreshes
+owner: agents
+class: log
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

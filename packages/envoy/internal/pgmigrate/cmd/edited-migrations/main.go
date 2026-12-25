@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -13,6 +15,7 @@ import (
 	"strings"
 	"testing/fstest"
 
+	"github.com/sjawhar/envoy/internal/dispatch/tables/contractstore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -28,16 +31,28 @@ var stores = []struct {
 
 const forwardNames = "*.up.sql"
 
-func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
-}
+func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("edited-migrations", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	stateFile := flags.String("base-state", "", "the state file of the change-base repository that holds the base's migrations")
+	tablesState := flags.String("tables-base-state", "", "the state file of the base's table records and cutoff")
+	postgres := flags.String("postgres", "", "the PostgreSQL 18 postgres executable")
+	contractions := flags.Bool("contractions", false, "print the base, head and added migrations' schema contractions as JSON")
+	snapshotRoot := flags.String("schema-snapshot", "", "load this repository root's full schema and print its snapshot as JSON")
+	history := flags.String("history-after", "", "check migrations added after this Git commit")
 	if err := flags.Parse(args); err != nil {
 		return 2
+	}
+	if *postgres == "" && os.Getenv("PGBIN") != "" {
+		*postgres = filepath.Join(os.Getenv("PGBIN"), "postgres")
+	}
+	if *snapshotRoot != "" {
+		return schemaSnapshot(*snapshotRoot, *postgres, stdout, stderr)
+	}
+	if *history != "" {
+		return checkHistory(*history, *postgres, stdout, stderr)
 	}
 	if flags.NArg() != 0 || strings.TrimSpace(*stateFile) == "" {
 		fmt.Fprintln(stderr, "usage: edited-migrations --base-state <the change-base repository's state file>")
@@ -49,6 +64,25 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	const root = "."
+	log := stdout
+	if *contractions {
+		log = stderr
+	}
+	var head []pgmigrate.Migration
+	for _, store := range stores {
+		if store.name == "dispatch" {
+			head, err = loadHead(root, store.dir)
+			if err != nil {
+				fmt.Fprintf(stderr, "edited-migrations: dispatch: %v\n", err)
+				return 2
+			}
+		}
+	}
+	added := addedMigrations(base, head)
+	if *contractions && len(added) == 0 {
+		_ = json.NewEncoder(stdout).Encode(contractstore.Report{Migrations: []contractstore.MigrationChanges{}})
+		return 0
+	}
 	if base == nil {
 		for _, store := range stores {
 			head, err := loadHead(root, store.dir)
@@ -56,33 +90,67 @@ func run(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintf(stderr, "edited-migrations: %s: %v\n", store.name, err)
 				return 2
 			}
-			fmt.Fprintf(stdout, "edited-migrations: %s: NO BASE: this run has no base (CI_COMPARISON_KIND=none), so none of this tree's %d migrations is compared\n", store.name, len(head))
+			fmt.Fprintf(log, "edited-migrations: %s: NO BASE: this run has no base (CI_COMPARISON_KIND=none), so none of this tree's %d migrations is compared\n", store.name, len(head))
 		}
-		fmt.Fprintln(stdout, "edited-migrations: no base: nothing compared")
+		fmt.Fprintln(log, "edited-migrations: no base: nothing compared")
 		return 0
 	}
 	failed := false
-	for _, store := range stores {
-		if store.isNew {
-			fresh, err := newIn(root, base, store.dir, store.former, othersDirs(store.name))
+	if !*contractions {
+		for _, store := range stores {
+			if store.isNew {
+				fresh, err := newIn(root, base, store.dir, store.former, othersDirs(store.name))
+				if err != nil {
+					fmt.Fprintf(stderr, "edited-migrations: %s: %v\n", store.name, err)
+					return 2
+				}
+				if fresh >= 0 {
+					fmt.Fprintf(log, "edited-migrations: %s: NEW: the base has no %s, so none of this tree's %d migrations is compared\n", store.name, store.dir, fresh)
+					continue
+				}
+			}
+			check, err := checkStore(root, base, store.name, store.dir, store.former, store.rule)
 			if err != nil {
-				_, _ = fmt.Fprintf(stderr, "edited-migrations: %s: %v\n", store.name, err)
+				fmt.Fprintf(stderr, "edited-migrations: %s: %v\n", store.name, err)
 				return 2
 			}
-			if fresh >= 0 {
-				_, _ = fmt.Fprintf(stdout, "edited-migrations: %s: NEW: the base has no %s, so none of this tree's %d migrations is compared\n", store.name, store.dir, fresh)
-				continue
-			}
+			check.Write(log)
+			failed = failed || check.Compared == 0 || len(check.Refusals) > 0
 		}
-		check, err := checkStore(root, base, store.name, store.dir, store.former, store.rule)
+	}
+	var owners *ownership
+	if !*contractions && (*tablesState != "" || len(added) > 0) {
+		owners, err = loadOwnership(root, *tablesState, head)
 		if err != nil {
-			fmt.Fprintf(stderr, "edited-migrations: %s: %v\n", store.name, err)
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		numbers, err := runNumbers()
+		if err != nil {
+			fmt.Fprintln(stderr, err)
 			return 2
 		}
-		check.Write(stdout)
-		if check.Compared == 0 || len(check.Refusals) > 0 {
-			failed = true
+		if refused := owners.checkLines(head, added, numbers); len(refused) > 0 {
+			for _, text := range refused {
+				fmt.Fprintln(stderr, text)
+			}
+			return 1
 		}
+	}
+	if len(added) > 0 {
+		report, refused, err := checkAdded(context.Background(), base, head, added, owners, *postgres, *contractions, stderr)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		if *contractions {
+			_ = json.NewEncoder(stdout).Encode(report)
+			return 0
+		}
+		for _, text := range refused {
+			fmt.Fprintln(stderr, text)
+		}
+		failed = failed || len(refused) > 0
 	}
 	if failed {
 		fmt.Fprintln(stdout, "edited-migrations: NOT OK")
@@ -112,7 +180,7 @@ func readChangeBase(stateFile string) (*changeBase, error) {
 		return nil, fmt.Errorf("the change-base repository's state file %s holds %q, not base, none or unset", stateFile, state)
 	}
 	dir := filepath.Dir(stateFile)
-	lines := func(name string, separator string) ([]string, error) {
+	lines := func(name, separator string) ([]string, error) {
 		text, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
 			return nil, fmt.Errorf("read the change-base repository's %s: %w", name, err)
@@ -214,8 +282,8 @@ func newIn(root string, base *changeBase, dir, former string, others []string) (
 		return 0, err
 	}
 	names := make(map[string]bool, len(head))
-	for _, migration := range head {
-		names[path.Base(migration.Name)] = true
+	for _, m := range head {
+		names[path.Base(m.Name)] = true
 	}
 	for _, held := range base.named {
 		if names[path.Base(held)] && !slices.Contains(others, path.Dir(held)) {

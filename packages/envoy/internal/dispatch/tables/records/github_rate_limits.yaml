@@ -3,6 +3,13 @@ owner: github
 class: machinery
 lifecycle: lasting
 as_of: refused-under-cut
-triggers: []
-functions: []
-written_by: []
+triggers:
+  - name: github_rate_limits_write
+    function: github_rate_limits_write
+    owner: github
+    writes:
+      - github_rate_limits
+functions:
+  - github_rate_limits_write
+written_by:
+  - github_rate_limits_write

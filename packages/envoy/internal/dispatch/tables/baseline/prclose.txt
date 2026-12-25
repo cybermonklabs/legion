@@ -1,5 +1,6 @@
 dynamic func Closer.candidates sites=1 writes=
 dynamic func Closer.storeEligible sites=2 writes=
+import package . sites=2 writes=
 place decl idleIssueStatement sites=1 writes=
 place decl issueSelect sites=1 writes=
 place decl statusIssueStatement sites=1 writes=

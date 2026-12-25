@@ -109,6 +109,81 @@ After migrations succeed, `cmd/dispatch/extension_log.go`'s `logExtensionVersion
 Migration `20261208053027_pg_textsearch` creates the extension if absent and leaves an existing installation at its current version.
 A failed catalog read logs a warning and does not stop startup.
 
+## Table ownership and schema changes
+
+Each table has one file, `internal/dispatch/tables/records/<table>.yaml`, whose `owner` is a Dispatch module from the architecture notes.
+A partition uses its parent's record.
+Choose the module whose rule the table holds, even where code in another module also writes it.
+Each module's `owners/<owner>.yaml` lists its functions, views, free sequences and types.
+A sequence owned by a table column needs no separate entry.
+
+When adding a table, apply the migrations to a disposable database of your own, then generate its record from `packages/envoy`:
+
+```sh
+go run ./internal/dispatch/tables/cmd/tables -new -migrate -dsn "$DISPATCH_TEST_DATABASE_URL"
+```
+
+Replace `owner: TODO` and choose the hand-written fields:
+
+- `class`: `entity`, `log`, `projection`, `queue`, `cursor`, `backfill`, `cache`, `settings` or `machinery`.
+
+- `lifecycle`: `lasting`, or `one-time` with a `retire` condition that says when the table can be removed.
+
+- `as_of`: `shadowed`, `machinery`, `cut-read` or `refused-under-cut`, matching `asof`'s lists.
+
+List a new function in its owner's file before updating the derived fields of existing records:
+
+```sh
+go run ./internal/dispatch/tables/cmd/tables -update -dsn "$DISPATCH_TEST_DATABASE_URL"
+```
+
+The generator changes only `triggers`, `functions` and `written_by`.
+The catalog tests compare the records and owner files with a migrated database, including each trigger's function, writes and notifications.
+Run them with `bazel test --config=ci //packages/envoy/internal/dispatch/tables/catalogstore:catalogstore_test`.
+
+### SQL placement and ownership lint
+
+SQL statements and calls that execute SQL belong in the file owner's store packages (`store` or `...store`).
+A store may write only its module's tables, and each call's SQL must be readable as a constant.
+A package explicitly named in a table record's `readers` may hold read-only SQL for that table.
+`github.com/jackc/pgx/v5` imports belong in store packages, except in the `platform` module.
+Existing violations stay on per-package lists under `internal/dispatch/tables/baseline/`, which may only shrink.
+
+After removing or moving listed sites, lower the list from `packages/envoy`:
+
+```sh
+go run ./internal/dispatch/tables/cmd/sqllint -baseline
+```
+
+A pull request whose number is below the base's `internal/dispatch/tables/baseline/_cutoff.txt` may record sites in files it adds or changes.
+Write the files' paths from the repository root to a file, one per line, and give that file and the pull request number to the command:
+
+```sh
+go run ./internal/dispatch/tables/cmd/sqllint -baseline-add-files <file-list> -pull-request <number>
+```
+
+Run `go run ./internal/dispatch/tables/cmd/sqllint -check` to check exactness locally.
+The command checks exactness against the working tree; `bazel test --config=ci //packages/envoy/internal/dispatch/tables/sqllint:sqllint_test` also compares the list with the change base.
+CI supplies the pull request number through `LEGION_PULL_REQUESTS`; without a number, a run admits no numbered additions.
+
+### Migration owner lines and contractions
+
+Every added Dispatch migration except a baseline file needs a known `-- owner: <owner>` on line 1.
+A non-transactional file keeps `-- pgmigrate:non-transactional` on line 1 and puts its owner on line 2.
+Only a run of a pull request below the base's pull request cutoff may omit the owner, and only below its migration version cutoff too.
+Files the base already holds at or above the version cutoff also need an owner.
+`//packages/envoy:edited_migrations` runs added files with owner lines as their owners' login roles against a private PostgreSQL 18 schema.
+An owner may read and reference another owner's table and install its own trigger on it, but may not change another owner's objects.
+The check also reads deferred SQL in function bodies and expressions, refuses `CREATE RULE` and every `CASCADE` drop, and checks each new object's recorded owner.
+
+A migration that drops, renames, replaces or changes the type of a table or column (other than attaching the old table as a partition of its replacement) is a contraction.
+Every contraction requires `-- contract: legion-envoy-v<version>`, where `<version>` is no newer than `PREVIOUS_RELEASE_TAG` in `packages/envoy/scripts/dispatch-build-pins.txt`.
+A Squawk exception stays statement-local with `-- squawk-ignore <rule>` beside the statement.
+File-wide `-- squawk-ignore-file` directives are refused.
+A contraction of a table or column added after the pinned previous release (unless added by the same change) is refused until the previous-release pin moves.
+`//packages/envoy:contract_migrations` refuses any contraction still used by operational SQL, views or functions of the pinned previous release or the change base.
+`//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` boots the pinned previous release on the head schema and requires a write case in `cmd/dispatch/twobuild_previous_schema_test.go` for each contracted table that stays in the schema.
+
 ## Migration guardrails
 
 There is no pre-deploy migration census, and the loader refuses migration-census companions.

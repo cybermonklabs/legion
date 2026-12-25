@@ -4,6 +4,9 @@ class: entity
 lifecycle: lasting
 as_of: refused-under-cut
 triggers:
+  - name: delivery_forget_title_only_keys
+    function: delivery_forget_title_only_keys
+    owner: deploys
   - name: delivery_pull_requests_changed
     function: delivery_pull_requests_changed
     owner: deploys
@@ -13,5 +16,6 @@ triggers:
       - delivery_changes
 functions:
   - delivery_change_log
+  - delivery_forget_title_only_keys
   - delivery_pull_requests_changed
 written_by: []
