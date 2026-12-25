@@ -72,6 +72,9 @@ func TestAParentSubscriptionRespectsTheChildsProject(t *testing.T) {
 	}
 	parent := create("ALPHA", "Parent issue", "")
 	nextParent := create("ALPHA", "Another parent issue", "")
+	for _, issue := range []string{parent, nextParent} {
+		call(t, http.MethodPatch, "/api/v1/issues/"+issue, `{"labels_add":["legion"]}`, http.StatusOK)
+	}
 	child := create("PRIV", "Child issue", parent)
 	if result, err := database.Pool.Exec(t.Context(), `update projects set owner = $1, visibility = 'private' where key = 'PRIV'`, rigHuman); err != nil || result.RowsAffected() != 1 {
 		t.Fatalf("make the child's project private in Dispatch: %v (%v)", result, err)
@@ -103,7 +106,7 @@ func TestAParentSubscriptionRespectsTheChildsProject(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			call(t, http.MethodPatch, "/api/v1/issues/"+child, row.write, http.StatusOK)
 			seen := make(map[string]string, len(row.want))
-			published := make(map[string]int64, len(row.want))
+			published := make(map[string]struct{}, len(row.want))
 			for len(seen) < len(row.want) {
 				frame := testwait.Receive(t, "an authorized child event", allowed.frames)
 				var event struct {
@@ -125,13 +128,20 @@ func TestAParentSubscriptionRespectsTheChildsProject(t *testing.T) {
 						frame.item.Payload, row.want, child, row.status)
 				}
 				seen[event.IssueKey] = frame.item.EventID
-				published[frame.item.EventID] = event.ID
-			}
-			for _, id := range published {
-				testwait.Until(t, fmt.Sprintf("outbox publication of event %d on all subjects", id), func() (bool, bool) {
-					done := publishedEventAt(t, database, id) != nil
-					return done, done
+				topic := "notifications.dispatch.issue.ALPHA." + event.IssueKey + "." + row.want[event.IssueKey]
+				testwait.Until(t, fmt.Sprintf("outbox receipt of event %d on the subscribed subject", event.ID), func() (bool, bool) {
+					var received, unsettled bool
+					if err := database.Pool.QueryRow(t.Context(), `
+						select $2 = any(published_destinations), published_at is null from events where id = $1
+					`, event.ID, topic).Scan(&received, &unsettled); err != nil {
+						t.Fatalf("read publication of event %d to %s: %v", event.ID, topic, err)
+					}
+					if received && !unsettled {
+						t.Fatalf("event %d settled even though its Legion parent has no architect", event.ID)
+					}
+					return received, received
 				})
+				published[frame.item.EventID] = struct{}{}
 			}
 			marker, _ := rig.storeEvent(t, markerSubject)
 			for {
@@ -636,19 +646,31 @@ func TestDispatchSendsAChildsFactToTheParentsArchitectNotTheChilds(t *testing.T)
 	}
 }
 
+func TestAnOrdinaryIssueCommentSettlesWithoutAnArchitect(t *testing.T) {
+	t.Parallel()
+	rig := newArchitectRig(t, "ALPHA", "OTHER")
+	parent := rig.newIssue(t, "OTHER", "Legion issue in another project", map[string]any{"labels": []string{"legion"}}).Key
+	issue := rig.newIssue(t, "ALPHA", "Issue not handed to Legion", map[string]any{"parent": parent, "spec": architectSpec}).Key
+	from := rig.lastEventID(t)
+	rig.personComments(t, issue, "Please check this wording.")
+	comment := rig.committedFact(t, issue, "comment.created", "", from)
+	rig.awaitPublished(t, comment)
+}
+
 func TestDispatchHoldsAVacantIssuesFactForItsNextArchitectNotANearbyOne(t *testing.T) {
 	t.Parallel()
 	rig := newArchitectRig(t, "ALPHA")
-	parent := rig.newIssue(t, "ALPHA", "Parent with an architect", nil).Key
+	parent := rig.newIssue(t, "ALPHA", "Legion parent with an architect", map[string]any{"labels": []string{"LeGiOn"}}).Key
 	issue := rig.newIssue(t, "ALPHA", "Issue with no architect yet", map[string]any{
 		"parent": parent, "spec": architectSpec,
 	}).Key
-	var issues, labelled int
+	var labels []string
+	var holders int
 	if err := rig.database.Pool.QueryRow(t.Context(), `
-		select count(*), count(*) filter (where cardinality(labels) > 0)
-		from issues where key = any($1)
-	`, []string{issue, parent}).Scan(&issues, &labelled); err != nil || issues != 2 || labelled != 0 {
-		t.Fatalf("want two unlabelled issues before the vacancy control: found %d with %d labelled: %v", issues, labelled, err)
+		select i.labels, (select count(*) from issue_role_session_holders h where h.issue_key = i.key)
+		from issues i where i.key = $1
+	`, issue).Scan(&labels, &holders); err != nil || len(labels) != 0 || holders != 0 {
+		t.Fatalf("want an unlabelled child with no published holder: labels=%v holders=%d: %v", labels, holders, err)
 	}
 	const parentArchitect, successor, observer = "ses_parent_architect", "ses_successor_architect", "ses_owner_topic_observer"
 	rig.publishRoleHolders(t, parent, architectOf(parentArchitect))

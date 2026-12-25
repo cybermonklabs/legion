@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -20,6 +21,7 @@ type threadRecipient struct {
 
 type architectRoute struct {
 	session string
+	managed bool
 	primary bool
 }
 
@@ -33,27 +35,32 @@ const selectIssueArchitect = `
 const eligibleIssueArchitect = `
 	  and h.role = 'architect' and ` + model.IssueRoleHolderEligibleSQL
 
-func loadIssueArchitects(ctx context.Context, db store.Queryer, issueKeys []string) (map[string]architectRoute, error) {
-	if len(issueKeys) == 0 {
-		return nil, nil
-	}
-	rows, err := db.Query(ctx, `
+var issueArchitectRoutesSQL = `
 		select i.key, coalesce(holder.session, ''),
+		       case when holder.session is null then (` + refs.LegionManagedIssueSQL(`
+		         select i.key, i.parent_key, i.labels, i.project_key, 0 as depth
+		       `) + `) else false end,
 		       exists (select 1 from artifacts a where a.issue_key = i.key and a.is_primary)
 		from issues i
-		left join lateral (`+selectIssueArchitect+`i.key`+eligibleIssueArchitect+`
+		left join lateral (` + selectIssueArchitect + `i.key` + eligibleIssueArchitect + `
 			order by h.works_step desc, h.recorded_at desc, h.session collate "C" desc
 			limit 1
 		) holder on true
 		where i.key = any($1::text[])
-	`, issueKeys)
+	`
+
+func loadIssueArchitects(ctx context.Context, db store.Queryer, issueKeys []string) (map[string]architectRoute, error) {
+	if len(issueKeys) == 0 {
+		return nil, nil
+	}
+	rows, err := db.Query(ctx, issueArchitectRoutesSQL, issueKeys)
 	if err != nil {
 		return nil, fmt.Errorf("read the issues' architects: %w", err)
 	}
 	byIssue := make(map[string]architectRoute, len(issueKeys))
 	var issue string
 	var route architectRoute
-	if _, err := pgx.ForEachRow(rows, []any{&issue, &route.session, &route.primary}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&issue, &route.session, &route.managed, &route.primary}, func() error {
 		byIssue[issue] = route
 		return nil
 	}); err != nil {
@@ -96,7 +103,7 @@ func addIssueArchitect(item *batchEvent, look lookup, d *destinations) error {
 		}
 	}
 	if route.session == "" {
-		d.awaitingArchitect = true
+		d.awaitingArchitect = route.managed || item.architectOnly
 	} else if !event.Actor.SameAs(model.Actor{Kind: "session", ID: route.session}) {
 		d.addWorkingSession(route.session, "publish issue architect notice to", route.session)
 	}

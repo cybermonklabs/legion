@@ -794,7 +794,8 @@ func TestWriteAudienceIsUnknownWhileAChildFactWaitsForItsArchitect(t *testing.T)
 	t.Parallel()
 	listenerURL, _ := newFakeListener(t, nil, nil)
 	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour, envoyURL: listenerURL})
-	parent := rig.issue(t, brokerTestProject, "Parent awaiting an architect", nil)
+	root := rig.issue(t, brokerTestProject, "Legion workflow root", map[string]any{"labels": []string{"legion"}})
+	parent := rig.issue(t, brokerTestProject, "Parent awaiting an architect", map[string]any{"parent": root})
 	child := rig.issue(t, brokerTestProject, "Child that changes status", map[string]any{"parent": parent})
 	rig.served.deps.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: rig.database}, ids)
@@ -831,5 +832,35 @@ func TestWriteAudienceIsUnknownWhileAChildFactWaitsForItsArchitect(t *testing.T)
 		}); got != row.holder {
 			t.Errorf("write answer names the receiving architect = %v, want %v: %+v", got, row.holder, answer)
 		}
+	}
+}
+
+func TestAnOrdinaryIssueCommentHasACompleteAudienceWithoutAnArchitect(t *testing.T) {
+	t.Parallel()
+	const recipient = "ses_ordinary_issue_subscriber"
+	listenerURL, listener := newFakeListener(t, nil, nil)
+	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour, envoyURL: listenerURL})
+	issue := rig.issue(t, brokerTestProject, "A discussion not handed to Legion", nil)
+	listener.mu.Lock()
+	listener.interests[recipient] = []string{"notifications.dispatch.issue." + issue + ".comment.>"}
+	listener.mu.Unlock()
+	rig.served.deps.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: rig.database}, ids)
+	}
+	from := lastEventID(t, rig.database)
+	response := rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "Please check the wording."})
+	requireTaken(t, "write a comment on the ordinary issue", response, http.StatusCreated)
+	var event int64
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select id from events where id > $1 and issue_key = $2 and type = 'comment.created'
+	`, from, issue).Scan(&event); err != nil {
+		t.Fatalf("read the committed comment on %s: %v", issue, err)
+	}
+	answer := decodeBody[writeRecipientFields](t, response).Recipients
+	if answer == nil || !slices.Contains(answer.EventIDs, event) {
+		t.Fatalf("no write audience for committed event %d: %s", event, response.Body.String())
+	}
+	if len(answer.Items) != 1 || answer.Items[0].Kind != "session" || answer.Items[0].ID != recipient || !answer.Known {
+		t.Errorf("write audience for the ordinary issue's comment: %+v; want only %s, known", answer, recipient)
 	}
 }

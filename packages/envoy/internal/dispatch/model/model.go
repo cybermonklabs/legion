@@ -3295,6 +3295,9 @@ func MentionLiveSQL(row string) string {
 	return `(not ` + MentionResumedSQL(row) + ` and not ` + MentionAbandonedSQL(row) + `)`
 }
 
+const LegionLabel = "legion"
+const LegionLabelSQL = `lower(label collate "C") = '` + LegionLabel + `'`
+
 const IssueRoleHolderEligibleSQL = `(not p.proven_sessions or h.daemon_proven)`
 
 const (

@@ -147,12 +147,6 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 	if f.issue == "" || f.document == "" {
 		t.Fatalf("issue fixture: %#v", issue)
 	}
-	if _, err := f.db.Pool.Exec(t.Context(), `
-		insert into issue_role_session_holders (issue_key, role, session, claim, daemon_proven)
-		values ($1, 'architect', 'recipient', 'recipient-fixture-architect', true)
-	`, f.issue); err != nil {
-		t.Fatalf("publish the recipient as the issue's architect: %v", err)
-	}
 	if _, err := f.db.Pool.Exec(t.Context(), `update issues set route = 'session:recipient' where key = $1`, f.issue); err != nil {
 		t.Fatal(err)
 	}
@@ -772,10 +766,8 @@ func TestWriteRecipientsUnicodeAndLargeAudienceUseTheBody(t *testing.T) {
 	}
 	const count = 3000
 	f.mu.Lock()
-	topic := "notifications.dispatch.issue." + f.issue + ".comment.>"
-	f.interests["recipient"] = []string{topic}
-	for index := range count - 1 {
-		f.interests[fmt.Sprintf("séance-雪-%04d", index)] = []string{topic}
+	for index := range count {
+		f.interests[fmt.Sprintf("séance-雪-%04d", index)] = []string{"notifications.dispatch.issue." + f.issue + ".comment.>"}
 	}
 	f.mu.Unlock()
 	response := f.request(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments", map[string]any{"body": "Large audience."}, false, uuid.NewString(), false)
