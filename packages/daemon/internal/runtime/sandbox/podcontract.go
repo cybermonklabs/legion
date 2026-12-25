@@ -151,12 +151,6 @@ func (r *Runtime) PodLacksSHA256ReviewHeads(issue string) (string, runtime.Drift
 	return pod.Pod, reason, true
 }
 
-// mergedHeadsFor gives the merged heads that a first read of the issue's pod sends: the record's
-// merged heads, of 40 or 64 digits. The shim of a pod made below the sha256-review-heads entry
-// refuses a request that carries a 64-digit merged head as malformed, so such a pod, or a pod
-// whose contract the runtime cannot read, is sent the 40-digit heads alone, as before 64-digit
-// merged heads. pod names the pod read; "" is the issue's live pod. A read again adds the commits
-// origin holds itself (leaveOutOriginHeld), and an older pod's refusal of those is handled there.
 func (r *Runtime) mergedHeadsFor(issue, pod string, heads []string) []string {
 	if !slices.ContainsFunc(heads, isSHA256CommitID) {
 		return heads
