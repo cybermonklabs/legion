@@ -8,9 +8,6 @@ import (
 	"testing"
 )
 
-// shimGo puts a go on PATH that answers `go list` from a file while GOCACHEPROG is set, as a
-// broken cache helper makes go do, and runs the declared go once standardExports drops that
-// variable. It returns the file the shim reads, which each case fills with its own failure.
 func shimGo(t *testing.T) string {
 	t.Helper()
 	real, err := exec.LookPath("go")

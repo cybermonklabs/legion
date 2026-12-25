@@ -394,9 +394,6 @@ func snapshot(t *testing.T, root string) map[string]fileState {
 	return files
 }
 
-// goFixture prepares a seed built by the declared go, an output directory without the setgid bit
-// (go copies into one that has it, which would hide a move), and a gocmd that runs the declared go
-// with this binary as its GOCACHEPROG. cache is the GOCACHE spelling the caller wants go to use.
 func goFixture(t *testing.T, cache func(dir string) string) (dir, seed, outDir string, gocmd func(extra []string, args ...string) string) {
 	t.Helper()
 	gobin, err := exec.LookPath("go")

@@ -286,8 +286,6 @@ func decodeStandardExports(out []byte) (exports map[string]string, failed bool, 
 	}
 }
 
-// listStandardExports returns the standard packages this extraction names with their export
-// files, whether any of them reported an error, and whether the listing could not run at all.
 func (e *extraction) listStandardExports(ctx context.Context, env []string) (exports map[string]string, failed, unavailable bool) {
 	rootCmd := exec.CommandContext(ctx, "go", "env", "GOROOT")
 	rootCmd.Env = env
