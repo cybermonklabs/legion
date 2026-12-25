@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -449,6 +450,35 @@ func TestAgentReadsHoldAPrivateProjectsSessionToItsViewers(t *testing.T) {
 			if !slices.Equal(got, want) {
 				t.Errorf("GET %s as %s answered sessions %v, want %v", row.path, row.login, got, want)
 			}
+		}
+	}
+	at := func(millis int64) string {
+		return url.QueryEscape(time.UnixMilli(millis).UTC().Format(time.RFC3339Nano) + ",")
+	}
+	for _, step := range []struct {
+		query string
+		want  []string
+	}{
+		{"?limit=1", []string{seenSession}},
+		{"?limit=1&after=" + at(301), []string{seenSession}},
+		{"?limit=1&before=" + at(250), nil},
+		{"?limit=2&after=" + at(301) + "&before=" + at(150), []string{seenSession}},
+	} {
+		response := dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v2/agents"+step.query, nil, sightOutsider)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET /api/v2/agents%s as %s: %d %s", step.query, sightOutsider, response.Code, response.Body.String())
+		}
+		got := decodeBody[page[struct {
+			SessionID string `json:"session_id"`
+		}]](t, response)
+		var ids []string
+		for _, item := range got.Items {
+			ids = append(ids, item.SessionID)
+		}
+		if !slices.Equal(ids, step.want) || got.Total != 2 {
+			t.Errorf("GET /api/v2/agents%s as %s answered %v of a total %d, want %v of a total 2: "+
+				"a page drops what the viewer may not read before its limit, and its total counts only what it may read",
+				step.query, sightOutsider, ids, got.Total, step.want)
 		}
 	}
 	seedExec(t, f.rig.database, "remove the session-project backfill marker", `delete from session_projects_filled`)

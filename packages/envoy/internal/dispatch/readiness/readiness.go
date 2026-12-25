@@ -13,14 +13,17 @@ import (
 )
 
 const (
-	PassDocumentSearchFill = "document-search-fill"
-	PassSessionTitlesFill  = "session-titles-fill"
-	PassVersionCountsFill  = "version-counts-fill"
-	PassIssueSessionsFill  = "issue-sessions-fill"
-	PassDecisionsPhase1    = "decisions-phase-1"
-	PassParentStatusRepair = "parent-status-repair"
-	PassProjectOwners      = "project-owners"
-	PassDashboardAssets    = "dashboard-assets"
+	PassDocumentSearchFill         = "document-search-fill"
+	PassSessionTitlesFill          = "session-titles-fill"
+	PassVersionCountsFill          = "version-counts-fill"
+	PassIssueSessionsFill          = "issue-sessions-fill"
+	PassAgentProjectionFill        = "agent-projection-fill"
+	PassUserAgentUnreadFill        = "user-agent-unread-fill"
+	PassCommentAnchorArtifactsFill = "comment-anchor-artifacts-fill"
+	PassDecisionsPhase1            = "decisions-phase-1"
+	PassParentStatusRepair         = "parent-status-repair"
+	PassProjectOwners              = "project-owners"
+	PassDashboardAssets            = "dashboard-assets"
 )
 
 var embeddedMigrations = sync.OnceValues(store.EmbeddedVersions)
@@ -129,6 +132,15 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 			args:  []any{PassVersionCountsFill, build.ReleaseBuild}},
 		{name: PassIssueSessionsFill, table: "issue_sessions_fill",
 			query: `select not exists (select 1 from public.issue_sessions_fill)`},
+		{name: PassAgentProjectionFill, table: "release_pass_receipts",
+			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
+			args:  []any{PassAgentProjectionFill, build.ReleaseBuild}},
+		{name: PassUserAgentUnreadFill, table: "release_pass_receipts",
+			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
+			args:  []any{PassUserAgentUnreadFill, build.ReleaseBuild}},
+		{name: PassCommentAnchorArtifactsFill, table: "release_pass_receipts",
+			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
+			args:  []any{PassCommentAnchorArtifactsFill, build.ReleaseBuild}},
 		{name: PassDecisionsPhase1, table: "release_pass_receipts",
 			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
 			args:  []any{PassDecisionsPhase1, build.ReleaseBuild}, skip: build.HoldDecisionsStep},
