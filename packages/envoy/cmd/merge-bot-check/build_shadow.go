@@ -6,7 +6,9 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,10 +17,22 @@ import (
 
 const (
 	shadowRefPrefix = "automation/merge-bot-shadow/"
+	judgmentIssue   = "INFRA-7964"
 	shadowLimit     = "the census counts only the train groups that the train's own records show (d-train-stop-limit): a train attempt that wrote no record is not in it"
+	oldCIRuns       = 12217
+	oldCIMinutes    = 57.9
 )
 
-var oldCIWeek = [2]time.Time{time.Date(2026, 12, 17, 19, 11, 0, 0, time.UTC), time.Date(2026, 12, 24, 19, 11, 0, 0, time.UTC)}
+type baselineSample struct {
+	runs    int
+	minutes float64
+}
+
+var (
+	oldCIWeek        = [2]time.Time{time.Date(2026, 12, 17, 19, 11, 0, 0, time.UTC), time.Date(2026, 12, 24, 19, 11, 0, 0, time.UTC)}
+	approvedBaseline = baselineSample{runs: oldCIRuns, minutes: oldCIMinutes}
+	shadowMergePath  = regexp.MustCompile(`/pulls/(\d+)/merge(?:-async)?$`)
+)
 
 type buildShadowRecord struct {
 	Repo        string                      `json:"repo"`
@@ -121,22 +135,21 @@ type shadowPush struct {
 }
 
 type shadowBuild struct {
-	Launch struct {
-		IntendedAt time.Time  `json:"intended_at"`
-		PushedAt   *time.Time `json:"pushed_at"`
-	} `json:"launch"`
+	Jobs   []shadowJob   `json:"jobs"`
 	Result *shadowResult `json:"result"`
 }
 
-type shadowResult struct {
-	Outcome string       `json:"outcome"`
-	Reason  string       `json:"reason,omitempty"`
-	Parts   []shadowPart `json:"parts,omitempty"`
+type shadowJob struct {
+	Name    string         `json:"name"`
+	Run     string         `json:"run"`
+	Role    string         `json:"role"`
+	End     string         `json:"end"`
+	Objects []shadowObject `json:"objects"`
 }
 
-type shadowPart struct {
-	Job     string         `json:"job"`
-	Objects []shadowObject `json:"objects"`
+type shadowResult struct {
+	Outcome string `json:"outcome"`
+	Reason  string `json:"reason,omitempty"`
 }
 
 type shadowObject struct {
@@ -208,14 +221,43 @@ type reportDifference struct {
 }
 
 type shadowJudgment struct {
-	Comment string        `json:"comment"`
-	Groups  []judgedGroup `json:"groups"`
+	Comment  string           `json:"comment"`
+	Text     string           `json:"text"`
+	Recorded *recordedComment `json:"recorded"`
+	Groups   []judgedGroup    `json:"groups"`
+}
+
+type recordedComment struct {
+	ID        string     `json:"id"`
+	IssueKey  *string    `json:"issue_key"`
+	Body      string     `json:"body"`
+	DeletedAt *time.Time `json:"deleted_at"`
 }
 
 type judgedGroup struct {
 	Tree    string `json:"tree"`
 	Attempt string `json:"attempt"`
+	Staging string `json:"staging"`
 	Agreed  bool   `json:"agreed"`
+}
+
+func judgmentCommentID(ref string) (string, bool) {
+	id, ok := strings.CutPrefix(ref, "dispatch://"+judgmentIssue+"/comment/")
+	return id, ok && id != "" && !strings.ContainsAny(id, "/?#")
+}
+
+func (a trainAttempt) unjoined() string {
+	var why []string
+	if a.End.Main != a.Start.Base {
+		why = append(why, fmt.Sprintf("main= %s, not the start's base %s", a.End.Main, a.Start.Base))
+	}
+	if a.End.Tree != a.Start.Tree {
+		why = append(why, fmt.Sprintf("tree= %s, not the start's tree %s", a.End.Tree, a.Start.Tree))
+	}
+	if memberSet(a.End.Members) != memberSet(a.Start.Members) {
+		why = append(why, fmt.Sprintf("members %s, not the start's %s", memberSet(a.End.Members), memberSet(a.Start.Members)))
+	}
+	return strings.Join(why, "; ")
 }
 
 func (a trainAttempt) counted() bool {
@@ -236,6 +278,10 @@ func (st shadowStaging) outcome() string {
 func (st shadowStaging) ended() bool {
 	o := st.outcome()
 	return st.EndedAt != nil && (o == "passed" || o == "failed")
+}
+
+func (st shadowStaging) endedBy(until time.Time) bool {
+	return st.ended() && !st.EndedAt.After(until)
 }
 
 func (st shadowStaging) launchedIn(r *buildShadowRecord) bool {
@@ -260,6 +306,15 @@ func memberSet(members []goalMember) string {
 	}
 	slices.Sort(keys)
 	return strings.Join(keys, ",")
+}
+
+func memberNumbers(members []goalMember) string {
+	numbers := make([]int, len(members))
+	for i, m := range members {
+		numbers[i] = m.Number
+	}
+	slices.Sort(numbers)
+	return fmt.Sprint(numbers)
 }
 
 func trainFinal(end *trainEnd) map[string]string {
@@ -294,7 +349,7 @@ func checkBuildShadow(r *buildShadowRecord, _ options) result {
 	if r.Report == nil {
 		out.unread("the shadow's report was not read (--report)")
 	}
-	oldCI, oldRead := checkShadowBaseline(r, &out)
+	oldCI, oldRead := checkShadowBaseline(r, approvedBaseline, &out)
 	var stagings []shadowStaging
 	stagingsRead := r.Stagings != nil
 	if stagingsRead {
@@ -306,7 +361,7 @@ func checkBuildShadow(r *buildShadowRecord, _ options) result {
 	comparisons := map[string]shadowComparison{}
 	compared := false
 	if censusRead && stagingsRead {
-		compared = out.judged(func() { comparisons = compareShadow(census, stagings, &out) })
+		compared = out.judged(func() { comparisons = compareShadow(census, stagings, r.Until, &out) })
 		if compared && len(comparisons) == 0 {
 			out.unread("no comparison of a train group against the bot's full run has ended")
 			compared = false
@@ -324,10 +379,14 @@ func checkBuildShadow(r *buildShadowRecord, _ options) result {
 	return out
 }
 
-func checkShadowBaseline(r *buildShadowRecord, out *result) (float64, bool) {
+func checkShadowBaseline(r *buildShadowRecord, approved baselineSample, out *result) (float64, bool) {
 	b := r.Baseline
 	if len(b.Runs) == 0 {
 		out.unread("no recorded old CI time: the --baseline input %q holds no run", b.Name)
+		return 0, false
+	}
+	if why := baselineNotApproved(b.Runs, approved); why != "" {
+		out.unread("the --baseline input %s", why)
 		return 0, false
 	}
 	rules := []func(baselineRun) string{
@@ -363,7 +422,6 @@ func checkShadowBaseline(r *buildShadowRecord, out *result) (float64, bool) {
 		},
 	}
 	first, count := make([]string, len(rules)), make([]int, len(rules))
-	minutes := make([]float64, 0, len(b.Runs))
 	for _, run := range b.Runs {
 		for i, rule := range rules {
 			if why := rule(run); why != "" {
@@ -373,7 +431,6 @@ func checkShadowBaseline(r *buildShadowRecord, out *result) (float64, bool) {
 				count[i]++
 			}
 		}
-		minutes = append(minutes, run.UpdatedAt.Sub(run.CreatedAt).Minutes())
 	}
 	for i := range rules {
 		switch {
@@ -383,7 +440,7 @@ func checkShadowBaseline(r *buildShadowRecord, out *result) (float64, bool) {
 			out.fail("the old CI baseline holds %s (%d such runs)", first[i], count[i])
 		}
 	}
-	p90 := ninetieth(minutes)
+	p90 := ninetieth(baselineMinutes(b.Runs))
 	out.summary = append(out.summary, fmt.Sprintf("old CI baseline %q (d-old-ci-baseline): %d runs, 90th percentile %.1f min from each run's creation to its result", b.Name, len(b.Runs), p90))
 	if r.Report != nil {
 		if r.Report.Baseline != b.Name {
@@ -394,6 +451,31 @@ func checkShadowBaseline(r *buildShadowRecord, out *result) (float64, bool) {
 		}
 	}
 	return p90, true
+}
+
+func baselineMinutes(runs []baselineRun) []float64 {
+	minutes := make([]float64, len(runs))
+	for i, run := range runs {
+		minutes[i] = run.UpdatedAt.Sub(run.CreatedAt).Minutes()
+	}
+	return minutes
+}
+
+func baselineNotApproved(runs []baselineRun, approved baselineSample) string {
+	seen := map[int64]bool{}
+	for _, run := range runs {
+		if seen[run.ID] {
+			return fmt.Sprintf("lists run %d twice", run.ID)
+		}
+		seen[run.ID] = true
+	}
+	if len(runs) != approved.runs {
+		return fmt.Sprintf("is not d-old-ci-baseline's sample: its run count is %d, and the sample's is %d", len(runs), approved.runs)
+	}
+	if p90, want := fmt.Sprintf("%.1f", ninetieth(baselineMinutes(runs))), fmt.Sprintf("%.1f", approved.minutes); p90 != want {
+		return fmt.Sprintf("is not d-old-ci-baseline's sample: its 90th percentile is %s min, and the sample's is %s min", p90, want)
+	}
+	return ""
 }
 
 type shadowCensus struct {
@@ -420,6 +502,10 @@ func shadowCensusOf(r *buildShadowRecord, out *result) (shadowCensus, bool) {
 			continue
 		case a.Start == nil:
 			out.summary = append(out.summary, fmt.Sprintf("train attempt %s has no start record, so the census does not hold it", a.ID))
+			continue
+		case a.Start.At.IsZero():
+			out.unread("train attempt %s: its start record has no time (written_at)", a.ID)
+			read = false
 			continue
 		case a.Start.At.Before(r.Since) || a.Start.At.After(r.Until):
 			continue
@@ -463,16 +549,37 @@ type shadowComparison struct {
 
 func (c shadowComparison) agreed() bool { return len(c.differences) == 0 }
 
-func compareShadow(census shadowCensus, stagings []shadowStaging, out *result) map[string]shadowComparison {
+func compareShadow(census shadowCensus, stagings []shadowStaging, until time.Time, out *result) map[string]shadowComparison {
 	comparisons := map[string]shadowComparison{}
 	for _, tree := range slices.Sorted(maps.Keys(census.newest)) {
 		a := census.newest[tree]
 		if !a.counted() {
 			continue
 		}
+		if why := a.unjoined(); why != "" {
+			out.unread("train attempt %s cannot be joined to its start: its receipt names %s", a.ID, why)
+			continue
+		}
+		if len(a.End.First) == 0 {
+			out.unread("train attempt %s: its counted receipt has no first-run results", a.ID)
+			continue
+		}
+		score := func(st shadowStaging) int {
+			s := 0
+			if memberSet(st.Members) == memberSet(a.End.Members) {
+				s++
+			}
+			if st.BaseSHA == a.End.Main {
+				s++
+			}
+			return s
+		}
 		var test *shadowStaging
 		for i, st := range stagings {
-			if st.ended() && memberSet(st.Members) == memberSet(a.End.Members) && (test == nil || st.StartedAt.After(test.StartedAt)) {
+			if !st.endedBy(until) || memberNumbers(st.Members) != memberNumbers(a.End.Members) {
+				continue
+			}
+			if test == nil || score(st) > score(*test) || score(st) == score(*test) && st.StartedAt.After(test.StartedAt) {
 				test = &stagings[i]
 			}
 		}
@@ -490,6 +597,9 @@ func compareShadow(census shadowCensus, stagings []shadowStaging, out *result) m
 		}
 		if test.BaseSHA != a.End.Main {
 			c.differences = append(c.differences, "base")
+		}
+		if memberSet(test.Members) != memberSet(a.End.Members) {
+			c.differences = append(c.differences, "members")
 		}
 		final := trainFinal(a.End)
 		for _, label := range slices.Sorted(maps.Keys(final)) {
@@ -546,7 +656,7 @@ func shadowSample(r *buildShadowRecord, stagings []shadowStaging) []shadowLaunch
 		switch {
 		case !ok:
 			launch.why = "lost before its push: GitHub's activity shows no push of it"
-		case !st.ended():
+		case !st.endedBy(r.Until):
 			launch.why = "no result at the read"
 		default:
 			launch.minutes = st.EndedAt.Sub(at).Minutes()
@@ -567,7 +677,9 @@ func checkShadowTime(r *buildShadowRecord, stagings []shadowStaging, oldCI float
 		out.unread("GitHub's activity of the refs under %s was not read", shadowRefPrefix)
 		return
 	}
-	if !slices.ContainsFunc(stagings, func(st shadowStaging) bool { return st.launchedIn(r) && st.ended() && st.outcome() == "passed" }) {
+	if !slices.ContainsFunc(stagings, func(st shadowStaging) bool {
+		return st.launchedIn(r) && st.endedBy(r.Until) && st.outcome() == "passed"
+	}) {
 		out.fail("no full run of the shadow in the interval passed every test")
 	}
 	sample := shadowSample(r, stagings)
@@ -607,19 +719,38 @@ func checkShadowWrites(r *buildShadowRecord, stagings []shadowStaging, out *resu
 	if r.Outbound == nil {
 		out.unread("the bot's outbound record of GitHub calls was not read (--outbound)")
 	}
-	shadow := map[string]bool{}
+	shadow, members := map[string]bool{}, map[int]string{}
 	for _, st := range stagings {
 		shadow[st.ID] = true
+		for _, m := range st.Members {
+			members[m.Number] = st.ID
+		}
 	}
 	for _, call := range r.Outbound {
-		if call.Method != http.MethodPut || !shadow[call.Staging] || !strings.HasSuffix(call.Path, "/merge") && !strings.HasSuffix(call.Path, "/merge-async") {
+		if call.Method != http.MethodPut || !strings.HasSuffix(call.Path, "/merge") && !strings.HasSuffix(call.Path, "/merge-async") {
 			continue
 		}
 		answer := "GitHub never answered"
 		if call.Status != 0 {
 			answer = fmt.Sprintf("GitHub answered HTTP %d", call.Status)
 		}
-		out.fail("the bot's outbound record holds a merge call for shadow staging %s: %s %s, %s", call.Staging, call.Method, call.Path, answer)
+		number := 0
+		if m := shadowMergePath.FindStringSubmatch(call.Path); m != nil {
+			number, _ = strconv.Atoi(m[1])
+		}
+		member, ofMember := members[number]
+		switch {
+		case shadow[call.Staging]:
+			out.fail("the bot's outbound record holds a merge call for shadow staging %s: %s %s, %s", call.Staging, call.Method, call.Path, answer)
+		case ofMember:
+			under := "no staging"
+			if call.Staging != "" {
+				under = "staging " + call.Staging
+			}
+			out.fail("the bot's outbound record holds a merge call of #%d, a member of shadow staging %s, with %s: %s %s, %s", number, member, under, call.Method, call.Path, answer)
+		case call.Staging == "":
+			out.unread("the bot's outbound record holds merge call %s %s at %s with no staging, so the check cannot tell that no shadow staging made it", call.Method, call.Path, call.At.UTC().Format(time.RFC3339))
+		}
 	}
 	for _, head := range shadowHeads(r, stagings) {
 		runs, read := r.CheckRuns[head]
@@ -646,7 +777,14 @@ func addedLines(patch string) []string {
 }
 
 func checkShadowPlanted(r *buildShadowRecord, out *result) {
-	if r.Report == nil || len(r.Report.Planted) == 0 {
+	if r.Report == nil {
+		return
+	}
+	if r.Report.Planted == nil {
+		out.unread("the report does not list its planted pull requests (planted), so the check cannot tell that none merged")
+		return
+	}
+	if len(r.Report.Planted) == 0 {
 		return
 	}
 	if r.Planted == nil {
@@ -745,19 +883,50 @@ func checkShadowReport(r *buildShadowRecord, census shadowCensus, comparisons ma
 
 func checkShadowJudgment(r *buildShadowRecord, census shadowCensus, comparisons map[string]shadowComparison, compared bool, out *result) {
 	j := r.Judgment
-	switch {
-	case j == nil:
+	if j == nil {
 		out.unread("the merge-bot session's judgment on INFRA-7964 was not read (--judgment)")
 		return
-	case j.Comment == "":
+	}
+	if j.Comment == "" {
 		out.fail("no judgment of the merge-bot session is recorded on INFRA-7964")
+		return
+	}
+	id, ok := judgmentCommentID(j.Comment)
+	if !ok {
+		out.fail("the judgment's comment %s is not a comment on %s", j.Comment, judgmentIssue)
+		return
+	}
+	recorded := j.Recorded
+	if recorded == nil {
+		out.unread("comment %s was not read from Dispatch", id)
+		return
+	}
+	unrecorded := "no judgment of the merge-bot session is recorded on INFRA-7964: comment " + id
+	switch {
+	case recorded.ID != id:
+		out.fail("%s was answered by comment %s", unrecorded, recorded.ID)
+		return
+	case recorded.DeletedAt != nil:
+		out.fail("%s was deleted", unrecorded)
+		return
+	case recorded.IssueKey == nil || *recorded.IssueKey != judgmentIssue:
+		issue := "on no issue"
+		if recorded.IssueKey != nil {
+			issue = "on " + *recorded.IssueKey
+		}
+		out.fail("%s is %s", unrecorded, issue)
+		return
+	case recorded.Body != j.Text:
+		out.fail("the judgment's text is not the text of comment %s on Dispatch", id)
 		return
 	case !compared || r.Report == nil:
 		return
 	}
-	reported := map[string]bool{}
+	reported := map[string]string{}
 	for _, group := range r.Report.Groups {
-		reported[group.Tree] = true
+		if _, held := reported[group.Tree]; !held {
+			reported[group.Tree] = group.Attempt
+		}
 	}
 	named := map[string]string{}
 	for _, group := range j.Groups {
@@ -769,10 +938,22 @@ func checkShadowJudgment(r *buildShadowRecord, census shadowCensus, comparisons 
 			continue
 		}
 		named[group.Tree] = group.Attempt
-		if !reported[group.Tree] {
+		attempt, held := reported[group.Tree]
+		if !held {
 			out.fail("the judgment names group %s, which the report does not hold", group.Tree)
 		}
-		if c, ok := comparisons[group.Tree]; ok && group.Agreed && !c.agreed() {
+		c, ok := comparisons[group.Tree]
+		switch {
+		case held && group.Attempt != attempt:
+			out.fail("the judgment names group %s by attempt %s, where the report holds attempt %s", group.Tree, group.Attempt, attempt)
+		case !ok:
+			continue
+		case group.Attempt != c.attempt.ID || group.Staging != c.staging.ID:
+			out.fail("the judgment names group %s by attempt %s and shadow staging %s, where its comparison is attempt %s against shadow staging %s", group.Tree, group.Attempt, group.Staging, c.attempt.ID, c.staging.ID)
+		case !strings.Contains(recorded.Body, c.attempt.ID) || !strings.Contains(recorded.Body, c.staging.ID):
+			out.fail("comment %s does not name attempt %s and shadow staging %s of group %s", id, c.attempt.ID, c.staging.ID, group.Tree)
+		}
+		if ok && group.Agreed && !c.agreed() {
 			out.fail("the judgment calls group %s agreeing, where it differs in %s", group.Tree, strings.Join(c.differences, ", "))
 		}
 	}

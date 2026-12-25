@@ -1,0 +1,14 @@
+{
+ "attempt": "20261225T200000Z-t3",
+ "base": "ba03ba03ba03ba03ba03ba03ba03ba03ba03ba03",
+ "head": "4e034e034e034e034e034e034e034e034e034e03",
+ "members": [
+  {
+   "head": "a205a205a205a205a205a205a205a205a205a205",
+   "number": 205
+  }
+ ],
+ "mode": "full",
+ "tree": "7e037e037e037e037e037e037e037e037e037e03",
+ "written_at": "2026-12-25T20:00:00Z"
+}

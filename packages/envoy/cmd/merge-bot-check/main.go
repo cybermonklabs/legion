@@ -200,11 +200,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "build-shadow":
 		fs.StringVar(&o.shadowSince, "since", "", "the shadow's start, as the merge-bot session recorded it on INFRA-7964, RFC 3339")
 		fs.StringVar(&o.shadowUntil, "until", "", "the read's time, RFC 3339")
-		fs.StringVar(&o.baseline, "baseline", "", "the old CI's recorded runs that d-old-ci-baseline names: one or more of GitHub's Actions API list pages of workflow runs")
-		fs.StringVar(&o.trainRecords, "train-records", "", "the train's start, first-Job and end records of the interval, JSON; without it the census is UNKNOWN")
+		fs.StringVar(&o.baseline, "baseline", "", "the old CI's recorded runs that d-old-ci-baseline names: GitHub's Actions API list pages of workflow runs, each with its total_count")
+		fs.StringVar(&o.trainRecords, "train-records", "", "a copy of the train's records as group-ci.py writes them, one directory per attempt ID; without it the census is UNKNOWN")
 		fs.StringVar(&o.outbound, "outbound", "", "the bot's outbound record of GitHub calls, a JSON list; without it UNKNOWN")
 		fs.StringVar(&o.shadowReport, "report", "", "the shadow's report, JSON; without it UNKNOWN")
-		fs.StringVar(&o.judgment, "judgment", "", "the merge-bot session's judgment on INFRA-7964, JSON; without it UNKNOWN")
+		fs.StringVar(&o.judgment, "judgment", "", "the merge-bot session's judgment on INFRA-7964, JSON naming its Dispatch comment; without it UNKNOWN")
 	}
 	if err := fs.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

@@ -1,0 +1,4 @@
+{
+  "id": { "testSummary": { "label": "//c:c_test", "configuration": { "id": "c" } } },
+  "testSummary": { "overallStatus": "FAILED", "totalRunCount": 1 }
+}

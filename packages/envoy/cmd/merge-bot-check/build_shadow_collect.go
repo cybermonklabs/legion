@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/checknames"
 )
 
+const shadowPageLimit = 1000
+
 func collectBuildShadow(ctx context.Context, c *apiClient, o options, r *buildShadowRecord) error {
 	r.Repo = o.repo
 	since, _ := time.Parse(time.RFC3339, o.shadowSince)
@@ -33,10 +35,15 @@ func collectBuildShadow(ctx context.Context, c *apiClient, o options, r *buildSh
 		return err
 	}
 	r.Baseline.Runs = runs
+	if o.trainRecords != "" {
+		if r.Train, err = readTrainRecords(o.trainRecords); err != nil {
+			return fmt.Errorf("cannot read %s: %w", o.trainRecords, err)
+		}
+	}
 	for _, input := range []struct {
 		path string
 		into any
-	}{{o.trainRecords, &r.Train}, {o.outbound, &r.Outbound}, {o.shadowReport, &r.Report}, {o.judgment, &r.Judgment}} {
+	}{{o.outbound, &r.Outbound}, {o.shadowReport, &r.Report}, {o.judgment, &r.Judgment}} {
 		if input.path == "" {
 			continue
 		}
@@ -48,16 +55,30 @@ func collectBuildShadow(ctx context.Context, c *apiClient, o options, r *buildSh
 			return fmt.Errorf("cannot read %s: %w", input.path, err)
 		}
 	}
+	if r.Judgment != nil {
+		r.Judgment.Recorded = nil
+		if id, ok := judgmentCommentID(r.Judgment.Comment); ok {
+			var comment recordedComment
+			if err := c.dispatchRead(ctx, "comments/"+url.PathEscape(id), url.Values{}, &comment); err != nil {
+				return err
+			}
+			r.Judgment.Recorded = &comment
+		}
+	}
 	r.Stagings = []shadowStaging{}
 	seen := map[string]bool{}
 	for day := r.Since.Truncate(24 * time.Hour); !day.After(r.Until); day = day.Add(24 * time.Hour) {
 		var page struct {
-			Stagings []shadowStaging `json:"stagings"`
+			Stagings *[]shadowStaging `json:"stagings"`
 		}
 		if err := c.dispatchGet(ctx, "staging", o.repo, day.Format(time.DateOnly), &page); err != nil {
 			return err
 		}
-		for _, st := range page.Stagings {
+		if page.Stagings == nil {
+			//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
+			return fmt.Errorf("Dispatch merge-bot/staging for %s holds no stagings", day.Format(time.DateOnly))
+		}
+		for _, st := range *page.Stagings {
 			if st.shadow() && !seen[st.ID] {
 				seen[st.ID] = true
 				r.Stagings = append(r.Stagings, st)
@@ -69,7 +90,7 @@ func collectBuildShadow(ctx context.Context, c *apiClient, o options, r *buildSh
 		if !st.ended() {
 			continue
 		}
-		if st.Results, err = c.fullRunResults(ctx, st.Pushes[len(st.Pushes)-1].Build.Result.Parts); err != nil {
+		if st.Results, err = c.fullRunResults(ctx, *st); err != nil {
 			return err
 		}
 	}
@@ -119,18 +140,30 @@ func readBaselineRuns(path string) ([]baselineRun, error) {
 	}
 }
 
-func (c *apiClient) fullRunResults(ctx context.Context, parts []shadowPart) (map[string]string, error) {
+func (c *apiClient) fullRunResults(ctx context.Context, st shadowStaging) (map[string]string, error) {
+	var parts []shadowJob
+	for _, job := range st.Pushes[len(st.Pushes)-1].Build.Jobs {
+		if job.Role == "part" && job.End == "complete" {
+			parts = append(parts, job)
+		}
+	}
+	if len(parts) == 0 {
+		return nil, fmt.Errorf("shadow staging %s ended %s, and its last push holds no completed part Job", st.ID, st.outcome())
+	}
+	bucket := os.Getenv("STORAGE_BUCKET")
+	if bucket == "" {
+		return nil, errors.New("STORAGE_BUCKET names no bucket for the build service's objects")
+	}
 	results := map[string]string{}
 	for _, part := range parts {
+		if part.Name == "" || part.Run == "" {
+			return nil, fmt.Errorf("part Job %q (run %q) of shadow staging %s is complete with no server name or no run key", part.Name, part.Run, st.ID)
+		}
 		i := slices.IndexFunc(part.Objects, func(object shadowObject) bool { return object.Name == "bep.json" })
 		if i < 0 {
-			return nil, fmt.Errorf("part %s of a full run names no bep.json", part.Job)
+			return nil, fmt.Errorf("part Job %s (run %s) of shadow staging %s names no bep.json", part.Name, part.Run, st.ID)
 		}
-		bucket := os.Getenv("STORAGE_BUCKET")
-		if bucket == "" {
-			return nil, errors.New("STORAGE_BUCKET names no bucket for the build service's objects")
-		}
-		name := "out/legion/" + part.Job + "/bep.json"
+		name := "out/legion/" + part.Run + "/bep.json"
 		b, err := c.storageObject(ctx, bucket, name, part.Objects[i])
 		if err == nil {
 			err = bepTestSummaries(b, results)
@@ -201,7 +234,10 @@ func bepTestSummaries(b []byte, into map[string]string) error {
 
 func (c *apiClient) shadowActivity(ctx context.Context, r *buildShadowRecord) error {
 	r.RefPushes = []shadowRefPush{}
-	for next := "/repos/" + r.Repo + "/activity?per_page=100"; next != ""; {
+	for pages, next := 0, "/repos/"+r.Repo+"/activity?per_page=100"; next != ""; pages++ {
+		if pages == shadowPageLimit {
+			return fmt.Errorf("GitHub's activity log did not reach --since within %d pages", shadowPageLimit)
+		}
 		b, headers, err := c.request(ctx, http.MethodGet, next, nil)
 		if err != nil {
 			return err
@@ -252,12 +288,23 @@ func (c *apiClient) shadowPlanted(ctx context.Context, repo string, r *buildShad
 		return err
 	}
 	for _, commit := range listed {
-		var read shadowCommit
-		if err := c.get(ctx, "/repos/"+repo+"/commits/"+url.PathEscape(commit.SHA), &read); err != nil {
-			return err
-		}
-		if read.Files == nil {
-			read.Files = []changedFile{}
+		read := shadowCommit{SHA: commit.SHA, Files: []changedFile{}}
+		for pages, next := 0, "/repos/"+repo+"/commits/"+url.PathEscape(commit.SHA)+"?per_page=100"; next != ""; pages++ {
+			if pages == shadowPageLimit {
+				return fmt.Errorf("GitHub's commit %s gave more than %d pages of files", commit.SHA, shadowPageLimit)
+			}
+			b, headers, err := c.request(ctx, http.MethodGet, next, nil)
+			if err != nil {
+				return err
+			}
+			var page shadowCommit
+			if err := json.Unmarshal(b, &page); err != nil || page.SHA != commit.SHA {
+				return fmt.Errorf("GitHub's commit %s: invalid page", commit.SHA)
+			}
+			read.Files = append(read.Files, page.Files...)
+			if next, err = nextLink(headers.Get("Link"), c.github); err != nil {
+				return err
+			}
 		}
 		r.MainCommits = append(r.MainCommits, read)
 	}

@@ -1,0 +1,12 @@
+GROUP PASS ba01ba01ba01ba01ba01ba01ba01ba01ba01ba01 run-a1 run-a1p1 run-a1p2 run-a1r
+#201 a201a201a201a201a201a201a201a201a201a201 review cleared at a201a201a201a201a201a201a201a201a201a201
+#202 a202a202a202a202a202a202a202a202a202a202 review cleared at a202a202a202a202a202a202a202a202a202a202
+#202 ratchet review: cleared
+main=ba01ba01ba01ba01ba01ba01ba01ba01ba01ba01 merged=4e014e014e014e014e014e014e014e014e014e01 tree=7e017e017e017e017e017e017e017e017e017e01
+inventory passed run-a1
+selection passed run-a1
+test counts: selected=2, passed=2, nonpassing=0, no_result=0, cached=0
+part 1 run=run-a1p1 selected=1 passed=1 nonpassing=0 no_result=0 cached=0
+part 2 run=run-a1p2 selected=1 passed=1 nonpassing=0 no_result=0 cached=0
+RELEASE 24/24 shards passed, 96 executed cases, 0 skipped; shard 4 TestTwoBuildsPassMessagesBothWays PASS 312.4s shard=PASSED Bazel=0 previous=legion-envoy-v35.100.0/ce01ce01ce01ce01ce01ce01ce01ce01ce01ce01 run=run-a1r
+attempt=20261225T133000Z-t1b

@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "build_shadow.go",
         "build_shadow_collect.go",
+        "build_shadow_train.go",
         "cause.go",
         "cause_base.go",
         "dispatch.go",

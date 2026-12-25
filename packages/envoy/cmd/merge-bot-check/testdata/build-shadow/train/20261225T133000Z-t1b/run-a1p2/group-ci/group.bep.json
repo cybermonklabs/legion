@@ -1,0 +1,4 @@
+{
+  "id": { "testSummary": { "label": "//b:b_test", "configuration": { "id": "c" } } },
+  "testSummary": { "overallStatus": "PASSED", "totalRunCount": 1 }
+}

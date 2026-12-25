@@ -12,7 +12,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -38,10 +41,19 @@ func shadowBEP(results map[string]any) []byte {
 	return b.Bytes()
 }
 
-// The live collector reads the staging route's shadow stagings, each final push's bep.json from
-// Cloud Storage, GitHub's activity, check runs, planted pull request and main's commits, and the
-// input files; its record replays the same verdict.
-func TestBuildShadowLiveRecordsWhatItReads(t *testing.T) {
+type shadowLiveOptions struct {
+	train    string
+	stagings func([]any)
+	route    func(http.ResponseWriter, *http.Request) bool
+}
+
+func shadowJobs(st any) []any {
+	pushes := st.(map[string]any)["pushes"].([]any)
+	return pushes[len(pushes)-1].(map[string]any)["build"].(map[string]any)["jobs"].([]any)
+}
+
+func startShadowLive(t *testing.T, opts shadowLiveOptions) ([]string, func() []string) {
+	t.Helper()
 	fixture := readFixture[map[string]any](t, "build-shadow", "pass")
 	dir := t.TempDir()
 	runs := fixture["baseline"].(map[string]any)["runs"].([]any)
@@ -52,25 +64,40 @@ func TestBuildShadowLiveRecordsWhatItReads(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	objects := map[string][]byte{}
+	objects, generations := map[string][]byte{}, map[string]string{}
 	var stagings []any
 	for i, raw := range fixture["stagings"].([]any) {
 		st := raw.(map[string]any)
-		results := st["results"].(map[string]any)
+		bep := shadowBEP(st["results"].(map[string]any))
 		delete(st, "results")
-		bep := shadowBEP(results)
 		sum := sha256.Sum256(bep)
-		job := fmt.Sprintf("mbb-019b500%d-1-abc123-p1", i)
-		objects["out/legion/"+job+"/bep.json"] = bep
-		pushes := st["pushes"].([]any)
-		result := pushes[len(pushes)-1].(map[string]any)["build"].(map[string]any)["result"].(map[string]any)
-		result["parts"] = []any{map[string]any{"job": job, "manifest_digest": "d", "group_exit": 0,
-			"objects": []any{map[string]any{"name": "bep.json", "generation": "1766700000000001", "sha256": hex.EncodeToString(sum[:])}}}}
+		st["group_id"], st["half_of"], st["cancels"], st["retried"] = fmt.Sprintf("019b4f00-0000-7000-8000-%012d", i+1), nil, []any{}, []any{}
+		st["verdict"] = map[string]string{"passed": "passed", "failed": "leaves"}[shadowOutcome(st)]
+		for _, p := range st["pushes"].([]any) {
+			push := p.(map[string]any)
+			push["run"], push["run_url"], push["retry"], push["base_runs"] = 0, "", []any{}, []any{}
+		}
+		for _, j := range shadowJobs(st) {
+			job := j.(map[string]any)
+			for _, o := range job["objects"].([]any) {
+				object := o.(map[string]any)
+				if job["role"] == "part" && object["name"] == "bep.json" {
+					name := "out/legion/" + job["run"].(string) + "/bep.json"
+					object["sha256"], object["size"] = hex.EncodeToString(sum[:]), len(bep)
+					objects[name], generations[name] = bep, strconv.FormatFloat(object["generation"].(float64), 'f', -1, 64)
+				}
+			}
+		}
 		stagings = append(stagings, st)
 	}
-	stagings = append(stagings, map[string]any{"id": "019b5000-0000-7000-8000-0000000000ff", "tester": "github", "base_sha": sha("ba01"), "sha": sha("55ff"),
-		"tree": sha("7eff"), "started_at": "2026-12-25T14:00:00Z", "ended_at": nil, "members": []any{}, "left": []any{},
-		"pushes": []any{map[string]any{"n": 1, "ref": "automation/merge-bot/g-00ff/1", "reason": "first", "intended_at": "2026-12-25T14:00:00Z"}}})
+	if opts.stagings != nil {
+		opts.stagings(stagings)
+	}
+	stagings = append(stagings, map[string]any{"id": "019b5000-0000-7000-8000-0000000000ff", "group_id": "019b4f00-0000-7000-8000-0000000000ff", "half_of": nil,
+		"tester": "github", "base_sha": sha("ba01"), "sha": sha("55ff"), "tree": sha("7eff"), "started_at": "2026-12-25T14:00:00Z", "ended_at": nil, "verdict": "",
+		"members": []any{}, "left": []any{}, "cancels": []any{}, "retried": []any{},
+		"pushes": []any{map[string]any{"n": 1, "ref": "automation/merge-bot/g-00ff/1", "reason": "first", "intended_at": "2026-12-25T14:00:00Z", "sent_at": nil,
+			"run": 0, "run_url": "", "retry": []any{}, "base_runs": []any{}}}})
 
 	activity := append([]any{map[string]any{"ref": "refs/heads/main", "before": sha("c300"), "after": sha("c302"), "timestamp": "2026-12-25T23:00:00Z", "activity_type": "push"}},
 		fixture["ref_pushes"].([]any)...)
@@ -81,10 +108,19 @@ func TestBuildShadowLiveRecordsWhatItReads(t *testing.T) {
 	for _, raw := range fixture["main_commits"].([]any) {
 		commits[raw.(map[string]any)["sha"].(string)] = raw
 	}
+	judgment := fixture["judgment"].(map[string]any)
+	recorded := judgment["recorded"].(map[string]any)
+	delete(judgment, "recorded")
 
+	var mu sync.Mutex
 	var seen []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
 		seen = append(seen, r.Method+" "+r.URL.Path)
+		mu.Unlock()
+		if opts.route != nil && opts.route(w, r) {
+			return
+		}
 		answer := func(v any) { _ = json.NewEncoder(w).Encode(v) }
 		repo := "/repos/cybermonklabs/legion"
 		switch path := r.URL.EscapedPath(); {
@@ -101,10 +137,15 @@ func TestBuildShadowLiveRecordsWhatItReads(t *testing.T) {
 			default:
 				http.Error(w, "day", http.StatusBadRequest)
 			}
+		case path == "/api/v2/comments/"+recorded["id"].(string):
+			answer(map[string]any{"id": recorded["id"], "issue_key": recorded["issue_key"], "artifact_id": nil, "body": recorded["body"],
+				"author": map[string]any{"kind": "session", "id": "01a24cfd-0000-7000-8000-000000000000"}, "anchor": nil, "reply_to": nil, "answers": nil,
+				"resolved": false, "edited_at": nil, "deleted_at": recorded["deleted_at"], "created_at": "2026-12-26T12:30:00Z", "mentions": []any{},
+				"deliveries": []any{}, "reply_block": nil, "replies": []any{}})
 		case strings.HasPrefix(path, "/storage/v1/b/build-objects/o/"):
 			name := strings.ReplaceAll(strings.TrimPrefix(path, "/storage/v1/b/build-objects/o/"), "%2F", "/")
 			bep, ok := objects[name]
-			if !ok || r.URL.Query().Get("alt") != "media" || r.URL.Query().Get("generation") != "1766700000000001" {
+			if !ok || r.URL.Query().Get("alt") != "media" || r.URL.Query().Get("generation") != generations[name] {
 				http.Error(w, "no object "+name, http.StatusNotFound)
 				return
 			}
@@ -145,24 +186,55 @@ func TestBuildShadowLiveRecordsWhatItReads(t *testing.T) {
 			http.Error(w, "unexpected "+path, http.StatusNotFound)
 		}
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
 	t.Setenv("DISPATCH_URL", server.URL)
 	t.Setenv("STORAGE_API", server.URL+"/storage/v1")
 	t.Setenv("STORAGE_BUCKET", "build-objects")
 
-	record := filepath.Join(dir, "record.json")
+	train := opts.train
+	if train == "" {
+		train = filepath.Join("testdata", "build-shadow", "train")
+	}
 	args := []string{"build-shadow", "--since", "2026-12-25T13:00:00Z", "--until", "2026-12-26T13:00:00Z", "--baseline", baseline,
-		"--train-records", writeShadowInput(t, dir, "train.json", fixture["train"]),
+		"--train-records", train,
 		"--outbound", writeShadowInput(t, dir, "outbound.json", fixture["outbound"]),
 		"--report", writeShadowInput(t, dir, "report.json", fixture["report"]),
-		"--judgment", writeShadowInput(t, dir, "judgment.json", fixture["judgment"]),
-		"--github-api", server.URL, "--record", record}
+		"--judgment", writeShadowInput(t, dir, "judgment.json", judgment),
+		"--github-api", server.URL}
+	return args, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(seen)
+	}
+}
+
+func shadowOutcome(st map[string]any) string {
+	pushes := st["pushes"].([]any)
+	return pushes[len(pushes)-1].(map[string]any)["build"].(map[string]any)["result"].(map[string]any)["outcome"].(string)
+}
+
+// The live collector reads the staging route's shadow stagings as legion#13951 serves them, the
+// bep.json of each completed part Job of each ended run from Cloud Storage, the judgment's comment on
+// Dispatch, the train's native records, GitHub's activity, check runs, planted pull request and main's
+// commits, and the input files; its record replays the same verdict.
+func TestBuildShadowLiveRecordsWhatItReads(t *testing.T) {
+	args, requests := startShadowLive(t, shadowLiveOptions{})
+	record := filepath.Join(t.TempDir(), "record.json")
 	var stdout, stderr bytes.Buffer
-	if code := run(t.Context(), args, &stdout, &stderr); code != 0 {
-		t.Fatalf("live exit = %d: %s%s\nrequests: %v", code, &stdout, &stderr, seen)
+	if code := run(t.Context(), append(args, "--record", record), &stdout, &stderr); code != 0 {
+		t.Fatalf("live exit = %d: %s%s\nrequests: %v", code, &stdout, &stderr, requests())
+	}
+	var storage []string
+	for _, request := range requests() {
+		if strings.HasPrefix(request, "GET /storage/v1/b/build-objects/o/") {
+			storage = append(storage, request)
+		}
+	}
+	if len(storage) != 2 || !slices.Contains(requests(), "GET /api/v2/comments/00000000-0000-7000-8000-00000000a001") {
+		t.Fatalf("live run read Storage %v and requests %v, want one bep.json of each ended run and the judgment's comment", storage, requests())
 	}
 	replayed := readShadowRecord(t, record)
-	normal := filepath.Join(dir, "normal.json")
+	normal := filepath.Join(t.TempDir(), "normal.json")
 	if code := run(t.Context(), []string{"build-shadow", "--from-file", filepath.Join("testdata", "build-shadow", "pass.json"), "--record", normal}, &stdout, &stderr); code != 0 {
 		t.Fatalf("fixture exit = %d: %s%s", code, &stdout, &stderr)
 	}
@@ -191,6 +263,141 @@ func TestBuildShadowLiveRecordsWhatItReads(t *testing.T) {
 	stderr.Reset()
 	if code := run(t.Context(), args, &stdout, &stderr); code != 3 || !strings.Contains(stdout.String()+stderr.String(), "STORAGE_BUCKET names no bucket") {
 		t.Fatalf("live run with no STORAGE_BUCKET: exit = %d, want 3 naming STORAGE_BUCKET: %s%s", code, &stdout, &stderr)
+	}
+}
+
+// A live read that cannot establish its contents gives UNKNOWN: an ended run with no part evidence
+// to read, a Dispatch page with no stagings field, GitHub's activity that pages without end, and a
+// native start record with no time.
+func TestBuildShadowLiveUnknowns(t *testing.T) {
+	native := t.TempDir()
+	if err := os.CopyFS(native, os.DirFS(filepath.Join("testdata", "build-shadow", "train"))); err != nil {
+		t.Fatal(err)
+	}
+	start := filepath.Join(native, "20261225T133000Z-t1b", "start")
+	var record map[string]any
+	b, err := os.ReadFile(start)
+	if err == nil {
+		err = json.Unmarshal(b, &record)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(record, "written_at")
+	writeShadowInput(t, filepath.Dir(start), "start", record)
+	partless := t.TempDir()
+	if err := os.CopyFS(partless, os.DirFS(filepath.Join("testdata", "build-shadow", "train"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(partless, "20261225T133000Z-t1b", "run-a1p2", "group-ci", "group.bep.json")); err != nil {
+		t.Fatal(err)
+	}
+	const pages = 1000
+	var activityPages atomic.Int64
+	for _, tc := range []struct {
+		name string
+		opts shadowLiveOptions
+		text string
+	}{
+		{"ended-run-with-no-completed-part-job", shadowLiveOptions{stagings: func(s []any) {
+			pushes := s[0].(map[string]any)["pushes"].([]any)
+			build := pushes[len(pushes)-1].(map[string]any)["build"].(map[string]any)
+			build["jobs"] = build["jobs"].([]any)[:1]
+		}}, "shadow staging 019b5000-0000-7000-8000-000000000001 ended passed, and its last push holds no completed part Job"},
+		{"part-job-names-no-bep", shadowLiveOptions{stagings: func(s []any) {
+			job := shadowJobs(s[0])[1].(map[string]any)
+			job["objects"] = job["objects"].([]any)[1:]
+		}}, "part Job mbb-019b5000-1-a1b2c3-p1-k1bq7 (run mbb-019b5000-1-a1b2c3-p1) of shadow staging 019b5000-0000-7000-8000-000000000001 names no bep.json"},
+		{"complete-part-job-with-no-run-key", shadowLiveOptions{stagings: func(s []any) {
+			shadowJobs(s[0])[1].(map[string]any)["run"] = ""
+		}}, `part Job "mbb-019b5000-1-a1b2c3-p1-k1bq7" (run "") of shadow staging 019b5000-0000-7000-8000-000000000001 is complete with no server name or no run key`},
+		{"complete-part-job-with-no-server-name", shadowLiveOptions{stagings: func(s []any) {
+			shadowJobs(s[0])[1].(map[string]any)["name"] = ""
+		}}, `part Job "" (run "mbb-019b5000-1-a1b2c3-p1") of shadow staging 019b5000-0000-7000-8000-000000000001 is complete with no server name or no run key`},
+		{"dispatch-day-with-no-stagings-field", shadowLiveOptions{route: func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != "/api/v2/merge-bot/staging" || r.URL.Query().Get("day") != "2026-12-26" {
+				return false
+			}
+			_, _ = w.Write([]byte(`{}`))
+			return true
+		}}, "Dispatch merge-bot/staging for 2026-12-26 holds no stagings"},
+		{"activity-next-link-repeats", shadowLiveOptions{route: func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != "/repos/cybermonklabs/legion/activity" {
+				return false
+			}
+			if activityPages.Add(1) > 5*pages {
+				http.Error(w, "stop", http.StatusNotFound)
+				return true
+			}
+			w.Header().Set("Link", `<http://`+r.Host+`/repos/cybermonklabs/legion/activity?per_page=100&after=same>; rel="next"`)
+			_ = json.NewEncoder(w).Encode([]any{map[string]any{"ref": "refs/heads/main", "before": sha("c300"), "after": sha("c302"), "timestamp": "2026-12-25T23:00:00Z", "activity_type": "push"}})
+			return true
+		}}, fmt.Sprintf("GitHub's activity log did not reach --since within %d pages", pages)},
+		{"native-start-with-no-written-at", shadowLiveOptions{train: native}, "train attempt 20261225T133000Z-t1b: its start record has no time"},
+		{"native-part-run-with-no-group-bep", shadowLiveOptions{train: partless}, "train attempt 20261225T133000Z-t1b: its counted receipt has no first-run results"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			activityPages.Store(0)
+			args, requests := startShadowLive(t, tc.opts)
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), args, &stdout, &stderr)
+			if text := stdout.String() + stderr.String(); code != 3 || !strings.Contains(text, tc.text) || strings.Contains(text, "PASS") {
+				t.Fatalf("exit = %d, want 3 naming %q: %s", code, tc.text, text)
+			}
+			if n := activityPages.Load(); n > pages {
+				t.Fatalf("GitHub's activity log was read %d times, more than %d pages: %d requests", n, pages, len(requests()))
+			}
+		})
+	}
+}
+
+// A part Job's objects sit under its run key, not under the name the server gave the Job: the stub
+// serves each bep.json only at out/legion/<run key>/, so a read under the server name finds nothing.
+func TestBuildShadowLiveReadsObjectsUnderTheRunKey(t *testing.T) {
+	args, requests := startShadowLive(t, shadowLiveOptions{})
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), args, &stdout, &stderr); code != 0 {
+		t.Fatalf("live exit = %d: %s%s\nrequests: %v", code, &stdout, &stderr, requests())
+	}
+	var storage []string
+	for _, request := range requests() {
+		if strings.HasPrefix(request, "GET /storage/") {
+			storage = append(storage, request)
+		}
+	}
+	want := []string{"GET /storage/v1/b/build-objects/o/out/legion/mbb-019b5000-1-a1b2c3-p1/bep.json",
+		"GET /storage/v1/b/build-objects/o/out/legion/mbb-019b5000-2-g7h8i9-p1/bep.json"}
+	if !slices.Equal(storage, want) {
+		t.Fatalf("Storage reads %v, want %v", storage, want)
+	}
+}
+
+// A commit of main whose files run past GitHub's first page is read page by page, so a planted change
+// on a later page is found.
+func TestBuildShadowLiveReadsEveryPageOfACommit(t *testing.T) {
+	path := "/repos/cybermonklabs/legion/commits/" + sha("c302")
+	args, requests := startShadowLive(t, shadowLiveOptions{route: func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != path {
+			return false
+		}
+		if r.URL.Query().Get("page") == "2" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"sha": sha("c302"), "files": []any{map[string]any{"filename": "pkg/x/x_test.go",
+				"patch": "@@ -10,3 +10,3 @@\n \tgot := X()\n-\twant := 1\n+\twant := 2\n \tif got != want {"}}})
+			return true
+		}
+		files := make([]any, 300)
+		for i := range files {
+			files[i] = map[string]any{"filename": fmt.Sprintf("pkg/filler/f%03d.go", i), "patch": "@@ -1 +1 @@\n-a\n+b"}
+		}
+		w.Header().Set("Link", `<http://`+r.Host+path+`?per_page=100&page=2>; rel="next"`)
+		_ = json.NewEncoder(w).Encode(map[string]any{"sha": sha("c302"), "files": files})
+		return true
+	}})
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), args, &stdout, &stderr)
+	want := "commit " + sha("c302") + " of main holds the planted change of #204 to pkg/x/x_test.go"
+	if text := stdout.String() + stderr.String(); code != 1 || !strings.Contains(text, want) {
+		t.Fatalf("exit = %d, want 1 naming %q: %s\nrequests: %v", code, want, text, requests())
 	}
 }
 
