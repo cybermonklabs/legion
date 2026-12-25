@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/marks"
 	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -188,7 +187,7 @@ func TestMarksVOwner11(t *testing.T) {
 	ownerMarkApplied(t, r, ended)
 	plant(t, host, marks.EndAnswerID(nil, ended, lane, 1, marks.UnkeyedEnd{Case: marks.UnkeyedC, BindingGeneration: 1}))
 	cEnded.Retire()
-	endC := testwait.Until(t, "the end (c) answer of "+ended, func() (LaneMessage, bool) {
+	endC := within(t, "the end (c) answer of "+ended, settleWithin, func() (LaneMessage, bool) {
 		for _, m := range r.Lane(t, nativeaccounts.RigOwner) {
 			if a := m.EndAnswer; a != nil && a.Session == ended && a.Ended != nil && a.Ended.Case == native.MarkEndCaseC {
 				return m, true
@@ -212,7 +211,7 @@ func TestMarksVOwner11(t *testing.T) {
 	interval := time.Now().UnixNano()/int64(rewake) + 1
 	plant(t, host, marks.RewakeID(nil, stopped, lane, interval))
 	rewakeID := marks.RewakeID(key, stopped, lane, interval)
-	testwait.Until(t, fmt.Sprintf("the re-stored wake of %s for interval %d under %s", stopped, interval, rewakeID), func() (string, bool) {
+	within(t, fmt.Sprintf("the re-stored wake of %s for interval %d under %s", stopped, interval, rewakeID), 3*rewake, func() (string, bool) {
 		msg, ok := laneIDs(t, r, nativeaccounts.RigOwner)[rewakeID]
 		if !ok {
 			return "", false

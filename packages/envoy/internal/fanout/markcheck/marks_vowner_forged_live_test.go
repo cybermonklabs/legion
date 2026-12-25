@@ -122,12 +122,17 @@ func clientsRawPublish(t *testing.T, r *Rig, entry, subject, block string, data 
 	}
 }
 
-// awaitRefusalOf waits until fan-out has logged one more move-back refusal than before, sending
-// again meanwhile, and fails the test unless it names sid.
+// awaitRefusalOf waits up to settleWithin until fan-out has logged one more move-back refusal
+// than before, sending again each half second meanwhile, and fails the test unless it names sid.
 func awaitRefusalOf(t *testing.T, logs *logtest.Recorder, what, sid string, send func()) {
 	t.Helper()
 	before := len(moveBackRefusals(logs))
-	got := sendUntil(t, what+": fan-out's refusal", send, func() ([]string, bool) {
+	var sent time.Time
+	got := within(t, what+": fan-out's refusal", settleWithin, func() ([]string, bool) {
+		if time.Since(sent) >= 500*time.Millisecond {
+			send()
+			sent = time.Now()
+		}
 		got := moveBackRefusals(logs)
 		return got, len(got) > before
 	})
@@ -340,7 +345,7 @@ func TestMarksVOwner9(t *testing.T) {
 	if real.Applied == nil {
 		t.Fatalf("the owner's mark of %s is answered %+v, want applied", other, real.MarkAnswer)
 	}
-	refused := testwait.Until(t, "the answer to the malformed-but-matching publication_id", func() (LaneAnswer, bool) {
+	refused := within(t, "the answer to the malformed-but-matching publication_id", settleWithin, func() (LaneAnswer, bool) {
 		answers := r.AnswersTo(t, sid, "")
 		if len(answers) == 0 {
 			return LaneAnswer{}, false

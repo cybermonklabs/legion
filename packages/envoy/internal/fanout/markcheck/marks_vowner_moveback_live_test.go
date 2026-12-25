@@ -146,7 +146,7 @@ func TestMarksVOwner7(t *testing.T) {
 	if err := daemon.LastError(); err != nil {
 		t.Fatalf("the server answered %s's publish on %s with %v, want it admitted: the case tests fan-out's handler, not the grant", daemonEntry, listenerwire.MoveBackSubject, err)
 	}
-	got := testwait.Until(t, "fan-out's refusal of the forged retire", func() ([]string, bool) {
+	got := within(t, "fan-out's refusal of the forged retire", settleWithin, func() ([]string, bool) {
 		got := moveBackRefusals(&logs)
 		return got, len(got) > refused
 	})

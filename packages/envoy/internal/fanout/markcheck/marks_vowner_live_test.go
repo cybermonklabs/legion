@@ -41,11 +41,31 @@ const recordsInfo = "$JS.API.STREAM.INFO." + store.ContextRecordsStream
 // headKeysOf is what a listing request of sid's head keys holds.
 func headKeysOf(sid string) string { return native.ContextHeadKeyToken + "." + sid + "." }
 
-// answerOf waits for fan-out's answer to sid's mark under publication id id on the rig owner's
-// lane.
+// settleWithin bounds each wait for something fan-out does within seconds when it works, so a
+// control that stops it fails its case at once rather than at the test binary's deadline.
+const settleWithin = 2 * time.Minute
+
+// within polls read until it holds, failing the test with what and the last read where it does
+// not within d.
+func within[T any](t *testing.T, what string, d time.Duration, read func() (T, bool)) T {
+	t.Helper()
+	var got T
+	for until := time.Now().Add(d); ; time.Sleep(200 * time.Millisecond) {
+		var ok bool
+		if got, ok = read(); ok {
+			return got
+		}
+		if time.Now().After(until) {
+			t.Fatalf("%s: not within %v; last read: %+v", what, d, got)
+		}
+	}
+}
+
+// answerOf waits up to settleWithin for fan-out's answer to sid's mark under publication id id on
+// the rig owner's lane.
 func answerOf(t *testing.T, r *Rig, what, sid, id string) LaneAnswer {
 	t.Helper()
-	return testwait.Until(t, what+": fan-out's answer to the mark "+id+" of "+sid, func() (LaneAnswer, bool) {
+	return within(t, what+": fan-out's answer to the mark "+id+" of "+sid, settleWithin, func() (LaneAnswer, bool) {
 		answers := r.AnswersTo(t, sid, id)
 		if len(answers) == 0 {
 			return LaneAnswer{}, false
