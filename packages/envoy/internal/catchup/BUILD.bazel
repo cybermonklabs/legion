@@ -267,6 +267,7 @@ go_test(
         "readers_live_test.go",
         "readfence_export_test.go",
         "readfence_live_test.go",
+        "reads_closure_live_test.go",
         "record_index_test.go",
         "records_live_test.go",
         "refused_item_live_test.go",

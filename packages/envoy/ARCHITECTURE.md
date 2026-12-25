@@ -255,7 +255,9 @@ The four share one module, which pins their dependency versions, and one image; 
 - Catch-up admits stored reads only at the rate of the leased slots `q.0` to `q.71` of `envoy_context_records` that a replica holds inside their cutoffs, and every read and write of a slot goes on the pinned connection.
 
 - Context-history scans use positive source progress and a consistent recovery epoch to prove their end: a missing message alone authorizes no replacement or repeated change.
-  A mailbox read completes by reaching its captured tail or proving that no matching message remains through it, never from a consumer's pending count, which can lag the stream.
+  A frames read or operator replay ends at the newest item it found in the mailboxes it read, and its answer's `tail_seq` names that item, never below its start or above the captured stream tail.
+  An older newest-item answer can only hold that cursor back; a consumer's pending count, which can lag the stream, never ends a read.
+  A `retention` or `stream_replaced` gap in an answer still names the captured stream tail plus one when no frame carries its first sequence.
   A read that runs under the read bound D alone, a queued request's or the operator's replay's, asks again for each leader read that no leader answers until D (`bus.AskAgain`): a server that has lost a stream's leader can leave a request unanswered for good.
   A write is never sent again so, and a pull that no server answers ends its reader, since its consumer may have counted lost copies as delivered.
   An empty subject index proves absence, not expiry; only the context's watermark decides whether to report a retention gap.

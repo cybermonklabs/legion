@@ -581,15 +581,28 @@ func (s *Service) applyPasses(ctx context.Context, conn *bus.Client, read walkSt
 
 // followPasses applies the copies of ENVOY_CONTROL's pass subject as they come (learnPass), on the
 // replica's reconnecting storage client, since it writes no context record and sends no message
-// content: at its start and every passFollowEvery, until ctx ends. After each read it forgets the
-// visibility waits that the copy it applied decides (forgetHeldWaits). A read that fails is logged and
-// made again, and a newest copy that the position holds is logged once.
+// content: at its start and every passFollowEvery, until ctx ends. A single worker scans visibility
+// waits after the follower's own successful reads, keeping only the newest pending view, so a slow
+// scan cannot delay the next pass read. A failed read is logged and made again.
 func (s *Service) followPasses(ctx context.Context) {
 	s.mu.Lock()
 	store := s.store
 	s.mu.Unlock()
 	ticker := time.NewTicker(passFollowEvery)
 	defer ticker.Stop()
+	var workers sync.WaitGroup
+	scans := make(chan passView, 1)
+	workers.Go(func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case view := <-scans:
+				s.forgetHeldWaits(ctx, store, view)
+			}
+		}
+	})
+	defer workers.Wait()
 	var held uint64
 	for {
 		s.hooks.passReads(ctx)
@@ -598,7 +611,12 @@ func (s *Service) followPasses(ctx context.Context) {
 		}
 		walk, err := s.learnPass(ctx, store)
 		if err == nil {
-			s.forgetHeldWaits(ctx, store, s.applied())
+			view := s.applied()
+			select {
+			case <-scans:
+			default:
+			}
+			scans <- view
 		}
 		switch view := s.applied(); {
 		case err != nil:

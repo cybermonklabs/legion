@@ -868,10 +868,10 @@ func TestAReadAfterStreamReplacedEndsBeforeAGapItCannotCarry(t *testing.T) {
 			t.Errorf("%s answered the gap %+v with bound_ended %t, want stream_replaced from %d with bound_ended", what, gap, result.BoundEnded, first)
 		}
 	}
-	toldInAnswer := func(t *testing.T, what string, read linkRead, result listenerwire.CatchupFramesResult) {
+	toldInAnswer := func(t *testing.T, what string, read linkRead, result listenerwire.CatchupFramesResult, tail uint64) {
 		t.Helper()
-		if gap := result.Gap; gap == nil || gap.Kind != native.GapKindRetention || gap.FirstSeq != result.TailSeq+1 || result.BoundEnded {
-			t.Errorf("%s answered the gap %+v with bound_ended %t, want retention from %d", what, gap, result.BoundEnded, result.TailSeq+1)
+		if gap := result.Gap; gap == nil || gap.Kind != native.GapKindRetention || gap.FirstSeq != tail+1 || result.BoundEnded {
+			t.Errorf("%s answered the gap %+v with bound_ended %t, want retention from %d", what, gap, result.BoundEnded, tail+1)
 		}
 		if carried := gapFrames(read.frames); len(carried) != 0 {
 			t.Errorf("%s told a retention gap on the frames %v, want it in the answer alone", what, carried)
@@ -894,7 +894,7 @@ func TestAReadAfterStreamReplacedEndsBeforeAGapItCannotCarry(t *testing.T) {
 		lr.r.writer.Position(lc.sid, lc.n, native.NativePosition{MailboxStreamID: result.MailboxStreamID, MailboxSeq: result.LastFrameSeq, AccountedSeq: result.TailSeq, AccountedAt: time.Now()})
 		what = fmt.Sprintf("the own-mailbox read again from %d under %s", result.LastFrameSeq, result.MailboxStreamID)
 		again := lc.own(result.LastFrameSeq)
-		toldInAnswer(t, what, again, again.delivered(t, what, []uint64{marker}))
+		toldInAnswer(t, what, again, again.delivered(t, what, []uint64{marker}), marker)
 		requireMisses(t, what, lr.a.service, before, linkMisses{told: 1})
 	})
 	t.Run("merged_view", func(t *testing.T) {
@@ -918,7 +918,7 @@ func TestAReadAfterStreamReplacedEndsBeforeAGapItCannotCarry(t *testing.T) {
 		again := lc.read(func(id string) listenerwire.CatchupCatchupRequest {
 			return merged(id, result.MailboxStreamID, result.LastFrameSeq)
 		})
-		toldInAnswer(t, what, again, again.delivered(t, what, []uint64{between}))
+		toldInAnswer(t, what, again, again.delivered(t, what, []uint64{between}), marker)
 		requireMisses(t, what, lr.a.service, before, linkMisses{told: 1})
 	})
 }

@@ -596,7 +596,10 @@ func TestOnlyTheFollowerOfTheCopiesForgetsADecidedWait(t *testing.T) {
 	requireWaitGauge(t, v.replicas[0], "merged", "no_line", 60)
 	resume <- struct{}{}
 	testwait.Receive(t, "the follower's next read", held)
-	requireNoWaitGauge(t, v.replicas[0], "merged", "no_line")
+	testwait.Until(t, "the follower's wait scan to end the decided wait", func() (int64, bool) {
+		value, present := waitGauge(t, v.replicas[0], "merged", "no_line")
+		return value, !present
+	})
 	holding.Store(false)
 	resume <- struct{}{}
 }

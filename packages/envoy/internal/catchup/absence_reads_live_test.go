@@ -58,8 +58,8 @@ func TestAReaderWhosePendingIsZeroBelowItsCapturedTailKeepsReading(t *testing.T)
 			for _, frame := range c.framesOf(id, end) {
 				got = append(got, frame.frame.Sequence)
 			}
-			if !slices.Equal(got, copies) || result.LastFrameSeq != copies[len(copies)-1] || result.TailSeq != tail || result.BoundEnded {
-				t.Errorf("stale pending zero: frames %v, answer %s; want copies %v, tail %d, and a completed read without the unrelated tail's frame", got, encoded(answer), copies, tail)
+			if !slices.Equal(got, copies) || result.LastFrameSeq != copies[len(copies)-1] || result.TailSeq != copies[len(copies)-1] || result.BoundEnded {
+				t.Errorf("stale pending zero: frames %v, answer %s; want copies %v, mailbox tail %d below unrelated stream tail %d, and a completed read", got, encoded(answer), copies, copies[len(copies)-1], tail)
 			}
 			if !stale.Load() {
 				t.Fatal("the reader never met the stale pending answer")
@@ -145,8 +145,8 @@ func TestAReaderWithNoMatchingCopyEndsAtAnUnrelatedTailWithoutAFrame(t *testing.
 		v.c.send(request)
 		answer, end := v.c.answerOf(request.RequestID)
 		result := resultOf(t, "the read of an empty view", request.RequestID, answer)
-		if result.BoundEnded || result.TailSeq != tail || result.LastFrameSeq != 0 || len(v.c.framesOf(request.RequestID, end)) != 0 {
-			t.Errorf("an empty view was answered %s; want completed through %d without a frame of the unrelated subject", encoded(answer), tail)
+		if result.BoundEnded || result.TailSeq != 0 || result.LastFrameSeq != 0 || len(v.c.framesOf(request.RequestID, end)) != 0 {
+			t.Errorf("an empty view was answered %s; want mailbox tail 0 below unrelated stream tail %d and no frame", encoded(answer), tail)
 		}
 		v.r.idle(v.n)
 	}
@@ -214,7 +214,7 @@ func TestAReaderWhoseNewestItemAnswersNoMessageIsUnavailable(t *testing.T) {
 				v.c.send(q)
 				answer, end = v.c.answerOf(q.RequestID)
 				result := resultOf(t, "the read after every candidate through the tail left", q.RequestID, answer)
-				if result.BoundEnded || result.TailSeq != tail || result.LastFrameSeq != 0 || len(v.c.framesOf(q.RequestID, end)) != 0 || result.Gap == nil || result.Gap.Kind != native.GapKindRetention || result.Gap.FirstSeq != tail+1 {
+				if result.BoundEnded || result.TailSeq != 0 || result.LastFrameSeq != 0 || len(v.c.framesOf(q.RequestID, end)) != 0 || result.Gap == nil || result.Gap.Kind != native.GapKindRetention || result.Gap.FirstSeq != tail+1 {
 					t.Errorf("the read after every candidate through tail %d left was answered %s; want a completed read with no frame and the watermark's retention gap", tail, encoded(answer))
 				}
 			})
@@ -281,8 +281,8 @@ func TestAReaderRequiresAnAnchoredCompleteIndexAfterItsTailDisappears(t *testing
 			v.c.send(q)
 			answer, end := v.c.answerOf(q.RequestID)
 			result := resultOf(t, "the complete index under its captured identity", q.RequestID, answer)
-			if result.BoundEnded || result.TailSeq != tail || result.LastFrameSeq != 0 || len(v.c.framesOf(q.RequestID, end)) != 0 {
-				t.Fatalf("the anchored empty index was answered %s; want completion through %d with no frame", encoded(answer), tail)
+			if result.BoundEnded || result.TailSeq != 0 || result.LastFrameSeq != 0 || len(v.c.framesOf(q.RequestID, end)) != 0 {
+				t.Fatalf("the anchored empty index was answered %s; want mailbox tail 0 below stream tail %d with no frame", encoded(answer), tail)
 			}
 		})
 	}
@@ -315,8 +315,8 @@ func TestAReaderWhoseNewestItemExpiresBeforeDeliveryAnswersBoundEnded(t *testing
 	answer, end := c.answerOf(id)
 	result := resultOf(t, "the read whose completion witness disappeared", id, answer)
 	frames := c.framesOf(id, end)
-	if !result.BoundEnded || result.TailSeq != tail || result.LastFrameSeq != copy || len(frames) != 1 || frames[0].frame.Sequence != copy || !removed.Load() {
-		t.Errorf("the read whose newest item %d disappeared was answered %s with %d frames; want copy %d and bound_ended below %d", newest, encoded(answer), len(frames), copy, tail)
+	if !result.BoundEnded || result.TailSeq != newest || result.LastFrameSeq != copy || len(frames) != 1 || frames[0].frame.Sequence != copy || !removed.Load() {
+		t.Errorf("the read whose newest item %d disappeared was answered %s with %d frames; want copy %d and bound_ended below mailbox tail %d, not unrelated stream tail %d", newest, encoded(answer), len(frames), copy, newest, tail)
 	}
 }
 
