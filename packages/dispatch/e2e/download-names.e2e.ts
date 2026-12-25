@@ -17,7 +17,7 @@ import { connectedDot, documentEditor } from "./editor";
 import { test } from "./file-store-test";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sessionIds } from "./session-ids";
-import { expect, type Locator, type Page } from "./test";
+import { expect, type Locator, type Page, test as browserTest } from "./test";
 
 interface UploadFile {
   buffer: Buffer;
@@ -237,4 +237,18 @@ test("a project's file and a conversation's file save under their own names, an 
   await versions.getByRole("button", { name: "Show all versions" }).click();
   const older = await saveFrom(page, versions.getByRole("link", { name: "Download version 1" }));
   expect(older.suggestedFilename()).toBe("trace-v1.pdf");
+});
+
+browserTest("INFRA-9852 control: a missing fixture fails even when the spec catches the refusal", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Undeclared file upload control" });
+  const file = pdf("undeclared.pdf", "not allowed");
+  const answer = await page.request.post(`/api/v1/issues/${issue.key}/artifacts`, {
+    headers: { Origin: dashboardOrigin },
+    multipart: { file, name: file.name },
+  });
+  expect(answer.status()).toBe(503);
+  expect(await answer.text()).toContain("Import test from ./file-store-test.");
 });
