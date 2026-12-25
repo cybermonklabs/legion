@@ -881,6 +881,11 @@ func TestCollectionAnInterruptedRevisionOrHeadReadCannotDeleteACommittedFollow(t
 	}
 }
 
+// A collection of a retired head whose delete of authority part 0 is held back until a new
+// registration of the context commits loses to that registration: the registration stores each part
+// again, all older than textRestoreAge, so the held delete is refused, and the collection deletes no
+// part and not the head. The old registration's text, whose delete went before the hold, stays
+// deleted.
 func TestCollectionRetiredHeadDeleteAndAuthorityDeletesLoseToRegistration(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
@@ -902,11 +907,15 @@ func TestCollectionRetiredHeadDeleteAndAuthorityDeletesLoseToRegistration(t *tes
 	clock.advance(73 * time.Hour)
 	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAges{})
 	attempt := collectionAttempt(t, collector, c.ctx)
-	deleting := a.pinned.Withhold("", "KV-Operation: DEL")
+	part0, err := native.ContextAuthorityKeySubject(rigSession, c.ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleting := a.pinned.Withhold(part0, "KV-Operation: DEL")
 	defer deleting.Release()
 	done := make(chan error, 1)
 	go func() { done <- attempt.Collect(testnats.Context(t)) }()
-	testwait.Receive(t, "the collector's first key delete", deleting.Held())
+	testwait.Receive(t, "the collector's delete of authority part 0", deleting.Held())
 	collectionMultipartRegister(c, parts, "notifications.test.collect.new.registration")
 	registered := r.writer.Head(rigSession, c.ctx)
 	deleting.Release()
@@ -927,7 +936,7 @@ func TestCollectionRetiredHeadDeleteAndAuthorityDeletesLoseToRegistration(t *tes
 		}
 	}
 	collectionPresent(t, r, collectionTopic(t, c.ctx, "notifications.test.collect.new.registration"))
-	collectionPresent(t, r, collectionTopic(t, c.ctx, "notifications.test.collect.old.registration"))
+	collectionDeleted(t, r, collectionTopic(t, c.ctx, "notifications.test.collect.old.registration"), "72h")
 }
 
 func TestCollectionAFollowPreparedBeforeItsRecordRetriesOnTheNewHead(t *testing.T) {
@@ -2814,8 +2823,9 @@ func case26a(t *testing.T, scale time.Duration) {
 
 // A replica that wrote the collection record of an abandoned creation head and deleted its keys,
 // but stopped before its head delete, leaves a head younger than the scan's cutoff at the refresh
-// age (case 26b): the next pass, on another replica, meets it by the head-key read past that cutoff
-// and deletes it, with no wait of the refresh or the delete age.
+// age (case 26b): the next pass, on another replica whose first pass ran before the creation, so it
+// meets the head only by the head-key read past that cutoff, deletes it, with no wait of the refresh
+// or the delete age.
 func TestTheNextPassDeletesAHeadLeftWithItsCollectionRecordPastTheScanCutoff(t *testing.T) {
 	runScaledCase(t, case26b)
 }
@@ -2823,6 +2833,7 @@ func case26b(t *testing.T, scale time.Duration) {
 	r, s := newScaledCollectionRig(t, scale)
 	a := s.start("a", 0, replicaConfig{})
 	b := s.start("b", 2, replicaConfig{})
+	s.pass(b)
 	cid, key := abandonedCreation(t, r, 0)
 	headKey, err := native.ContextHeadKey(rigSession, cid)
 	if err != nil {

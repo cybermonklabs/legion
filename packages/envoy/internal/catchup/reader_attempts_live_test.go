@@ -194,7 +194,9 @@ func TestAReplayWhoseIdentityChangesDuringItStartsAgain(t *testing.T) {
 }
 
 // An inherited read whose recapture of ENVOY_MAILBOXES' identity, after its selection, draws no
-// answer fails as a catch-up read does: it answers unavailable, not its result.
+// answer fails as a catch-up read does: it answers unavailable, not its result. The recapture ends at
+// the replica's request timeout, a second into the read's 3-second bound, so a build that went on
+// past it would still answer its result in time.
 func TestAnInheritedReadWhoseIdentityRecaptureFailsIsUnavailable(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	chains := catchuptest.NewChains()
@@ -205,7 +207,7 @@ func TestAnInheritedReadWhoseIdentityRecaptureFailsIsUnavailable(t *testing.T) {
 	a := r.start("a", 0, replicaConfig{
 		chain: chains,
 		env:   []string{catchup.ReadBoundSetting + "=3s"},
-		hooks: catchup.Hooks{Captured: func(_ context.Context, request listenerwire.CatchupQueuedRequest, _ uint64) {
+		hooks: catchup.Hooks{RequestTimeout: time.Second, Captured: func(_ context.Context, request listenerwire.CatchupQueuedRequest, _ uint64) {
 			if request.Inherited != nil {
 				once.Do(func() { holds <- proxy.Load().Withhold("$JS.API.STREAM.INFO."+native.MailboxStream, "") })
 			}
