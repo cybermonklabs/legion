@@ -642,8 +642,10 @@ func startEvery(t *testing.T, r *rig, name string, member int, every time.Durati
 	pinned := testnats.StartProxy(t, r.cluster.Servers[member].URL(), testnats.ProxyRecordSubjects())
 	config.hooks.PinnedURLs = []string{pinned.URL()}
 	service := catchuptest.NewWith(t, r.cluster, func(c *catchup.Config) {
-		c.Now = config.now
 		catchup.SetHooks(c, config.hooks)
+		if config.now != nil {
+			catchup.SetClock(c, config.now)
+		}
 	}, append([]string{catchup.NATSURLsSetting + "=" + proxy.URL()}, config.env...)...)
 	catchup.SetPassEveryForTest(service, every)
 	catchuptest.StartService(t, r.cluster, service)
@@ -4222,8 +4224,10 @@ func requireDeleteAgeMaxAge(t *testing.T, r *rig, c scaledCase) {
 
 // scaledCollection is the collection of a case of (26): the case, its replicas and their
 // collections at the case's ages in its hours, on one passClock that holds every replica's time at
-// each pass's start, each, where set, run before each pass, what the case's requests, passes and
-// clock holds took, when the case reported them, and the judge of the run's schedule.
+// each pass's start, each, where set, run before each pass, oneAtATime, which runs the replicas' passes
+// of one instant in turn, since two passes that find one head due at once write its collection record
+// at one revision and the refused one arms a hold, what the case's requests, passes and clock holds
+// took, when the case reported them, and the judge of the run's schedule.
 type scaledCollection struct {
 	t          *testing.T
 	r          *rig
@@ -4934,6 +4938,7 @@ func TestARetirementAfterANotificationsRestoreIsNotCollectedEarly(t *testing.T) 
 }
 func case26f(t *testing.T, scale time.Duration) {
 	r, s := newScaledCollectionRig(t, scale)
+	s.oneAtATime = true
 	s.start("a", 0, replicaConfig{})
 	c := r.contextOf(1, rigSession, 0)
 	archive := registeredAfterAnArchive(t, r, c)
@@ -4968,6 +4973,7 @@ func TestARetiredHeadStaysUntil72HoursAfterANotificationsRestoreInItsLife(t *tes
 }
 func case26h(t *testing.T, scale time.Duration) {
 	r, s := newScaledCollectionRig(t, scale)
+	s.oneAtATime = true
 	s.start("a", 0, replicaConfig{})
 	c := r.contextOf(1, rigSession, 0)
 	archive := registeredAfterAnArchive(t, r, c)
@@ -4988,6 +4994,7 @@ func TestAPartStoredUnderARetiredHeadKeepsTheHeadUntilItIsOlderThan72Hours(t *te
 }
 func case26j(t *testing.T, scale time.Duration) {
 	r, s := newScaledCollectionRig(t, scale)
+	s.oneAtATime = true
 	s.startPair("a", 0)
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
@@ -5006,6 +5013,7 @@ func TestARestoreAndALatePartUnderARetiredHeadKeepTheHeadUntilThePartIsOlderThan
 }
 func case26l(t *testing.T, scale time.Duration) {
 	r, s := newScaledCollectionRig(t, scale)
+	s.oneAtATime = true
 	s.start("a", 0, replicaConfig{})
 	c := r.contextOf(1, rigSession, 0)
 	archive := registeredAfterAnArchive(t, r, c)

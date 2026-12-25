@@ -146,27 +146,32 @@ func TestTheRecordLandsWithinTheAttemptOverAConfirmationAndAWitnessRecord(t *tes
 			var armed atomic.Bool
 			var tried atomic.Bool
 			var c *contextClient
+			var landed uint64
+			confirmed := func() {
+				h := r.writer.Head(c.sid, c.ctx)
+				value := *h.Value
+				landed = r.writer.Landed(c.sid, c.ctx, h.Revision)
+				value.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: landed, Stream: r.writer.RegistrationStream()}
+				r.writer.Landed(c.sid, c.ctx, r.writer.WriteHead(c.sid, c.ctx, value, h.Revision))
+			}
+			witnessed := func() {
+				h := r.writer.Head(c.sid, c.ctx)
+				value := *h.Value
+				value.Registration.Witness = &listenerwire.CatchupHeadWitness{
+					Identity:              value.Registration.Identity,
+					ContextRetirementPair: native.ContextRetirementPair{Seq: landed, Stream: r.writer.RegistrationStream()},
+				}
+				r.writer.Landed(c.sid, c.ctx, r.writer.WriteHead(c.sid, c.ctx, value, h.Revision))
+			}
 			a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{CollectionRecordWriting: func(context.Context, string) error {
 				if !armed.Load() || !tried.CompareAndSwap(false, true) {
 					return nil
 				}
-				h := r.writer.Head(c.sid, c.ctx)
-				value := *h.Value
-				cut := r.writer.Landed(c.sid, c.ctx, h.Revision)
-				pair := native.ContextRetirementPair{Seq: cut, Stream: r.writer.RegistrationStream()}
-				value.Registration.ContextRetirementPair = &pair
-				revision := r.writer.WriteHead(c.sid, c.ctx, value, h.Revision)
-				if kind == "witness" {
-					r.writer.Landed(c.sid, c.ctx, revision)
-					r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{
-						RecoveryID: "test-written-before-the-witness", PreviousStreamID: r.writer.NotificationsIdentity(),
-						StreamID: "restored-before-the-witness", RestoredThrough: r.streamInfo(bus.Stream).State.LastSeq,
-					})
-					witness := native.ContextRetirementPair{Seq: cut, Stream: r.writer.RegistrationStream()}
-					value.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: value.Registration.Identity, ContextRetirementPair: witness}
-					revision = r.writer.WriteHead(c.sid, c.ctx, value, revision)
+				if kind == "confirmation" {
+					confirmed()
+				} else {
+					witnessed()
 				}
-				r.writer.Landed(c.sid, c.ctx, revision)
 				return nil
 			}}})
 			r.start("b", 2, replicaConfig{now: clock.now})
@@ -174,6 +179,15 @@ func TestTheRecordLandsWithinTheAttemptOverAConfirmationAndAWitnessRecord(t *tes
 			c.registered()
 			c.followed(alphaTopic)
 			c.unfollowed(alphaTopic)
+			if kind == "witness" {
+				// A witness record names a pair that a restore of ENVOY_NOTIFICATIONS moved. The restore comes
+				// before the pass, since a pass that one crosses decides nothing for the context.
+				confirmed()
+				r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{
+					RecoveryID: "test-written-before-the-witness", PreviousStreamID: r.writer.NotificationsIdentity(),
+					StreamID: "restored-before-the-witness", RestoredThrough: r.streamInfo(bus.Stream).State.LastSeq,
+				})
+			}
 			clock.advance(73 * time.Hour)
 			pass := collectionAttempt(t, passCollector(a), c.ctx)
 			armed.Store(true)
@@ -194,6 +208,47 @@ func TestTheRecordLandsWithinTheAttemptOverAConfirmationAndAWitnessRecord(t *tes
 			}
 		})
 	}
+}
+
+// A restore of ENVOY_NOTIFICATIONS inside an attempt, between the write whose refusal arms its hold
+// and the held re-run: the re-run reads another identity than the pass read before, so the attempt
+// decides nothing for the context, writes no collection record and deletes no key. The next pass reads
+// one identity throughout and collects the key.
+func TestAHeldAttemptAcrossANotificationsRestoreDecidesNothing(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	var armed atomic.Bool
+	var c *contextClient
+	var written uint64
+	a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{CollectionRecordWriting: func(context.Context, string) error {
+		if !armed.CompareAndSwap(true, false) {
+			return nil
+		}
+		h := r.writer.Head(c.sid, c.ctx)
+		value := *h.Value
+		value.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: r.writer.Landed(c.sid, c.ctx, h.Revision), Stream: r.writer.RegistrationStream()}
+		written = r.writer.WriteHead(c.sid, c.ctx, value, h.Revision)
+		r.writer.Landed(c.sid, c.ctx, written)
+		r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{
+			RecoveryID: "test-written-inside-the-attempt", PreviousStreamID: r.writer.NotificationsIdentity(),
+			StreamID: "restored-inside-the-attempt", RestoredThrough: r.streamInfo(bus.Stream).State.LastSeq,
+		})
+		return nil
+	}}})
+	c = unfollowedContext(r, clock)
+	text := collectionTopic(t, c.ctx, alphaTopic)
+	pass := collectionAttempt(t, passCollector(a), c.ctx)
+	armed.Store(true)
+	if err := pass.Collect(testnats.Context(t)); err == nil {
+		t.Error("the held attempt left no context, though ENVOY_NOTIFICATIONS was restored inside it")
+	}
+	holdsCounted(t, a.service, "failed")
+	collectionPresent(t, r, text)
+	if h := r.writer.Head(c.sid, c.ctx); h.Revision != written {
+		t.Fatalf("the held attempt that a restore of ENVOY_NOTIFICATIONS crossed wrote the head %+v, want the confirmation at %d", h, written)
+	}
+	collectionPass(t, passCollector(a))
+	collectionDeleted(t, r, text, "72h")
 }
 
 func TestAHoldEndsTimedOut(t *testing.T) {

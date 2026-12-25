@@ -462,7 +462,7 @@ export const CATCHUP_SHAPES = {
   },
   CatchupBucketRecoveryRecord: {
     kind: "recovery_record",
-    doc: "A restore of KV_envoy_context_records: the four stream-recovery fields plus the new source consumer's epoch and whether the replaced bucket's sync completed.",
+    doc: "A restore of KV_envoy_context_records: the four stream-recovery fields plus the new source consumer's epoch, whether the replaced bucket's sync completed and the four optional fields that date a retirement.",
     fields: [
       ...recoveryFields,
       {
@@ -476,6 +476,34 @@ export const CATCHUP_SHAPES = {
         go: "SyncCompleted",
         type: { of: "bool" },
         doc: "Whether the replaced bucket's pre-restore sync completed, required even when false.",
+      },
+      {
+        name: "replaced_stream_id",
+        go: "ReplacedStreamID",
+        type: { of: "stream_id" },
+        optional: true,
+        doc: "The identity of the stream this restore deleted, absent where that stream did not answer the restore's one read of it.",
+      },
+      {
+        name: "landed_through",
+        go: "LandedThrough",
+        type: seq(),
+        optional: true,
+        doc: "The highest revision of the replaced stream that its source's progress proves landed in ENVOY_NOTIFICATIONS, absent where the restore holds no such proof.",
+      },
+      {
+        name: "started_at",
+        go: "StartedAt",
+        type: { of: "time" },
+        optional: true,
+        doc: "ENVOY_NOTIFICATIONS's server time, read after the replaced stream's source was removed and before writers resumed.",
+      },
+      {
+        name: "chain_cut",
+        go: "ChainCut",
+        type: { of: "bool" },
+        optional: true,
+        doc: "True where the replaced stream did not answer, so records below this one may be missing; false reads as absent.",
       },
     ],
   },
