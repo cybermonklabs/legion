@@ -388,7 +388,7 @@ func Pathspecs(patterns []string) []string {
 func IsGlob(p string) bool { return strings.ContainsAny(p, "*?[") }
 
 func Select(ctx context.Context, r *gitx.Repo, patterns, paths []string) (map[string]bool, error) {
-	if len(patterns) == 0 || len(paths) == 0 {
+	if len(paths) == 0 {
 		return nil, nil
 	}
 	return r.SelectPaths(ctx, Pathspecs(patterns), paths)
