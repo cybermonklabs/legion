@@ -32,6 +32,8 @@ The driver verifies the image change itself, without changing resources or addin
 The driver observes worker-stream requests, Kubernetes operations and Dispatch asks and notices.
 It also reads the actual pod identity, Sandbox ownership and the new image from Kubernetes.
 The fixture's own `kubectl exec` uses a separate client.
+The model stand-in attributes each turn by the role topic its worker addressing names as the role's own.
+The project's controller gets no such addressing, so the final check fails on a controller launch and on every turn whose prompt names no own role topic.
 
 ## Run the proof
 

@@ -950,9 +950,14 @@ func (r *upgradeRun) resumedAfterRound(s *upgradeStep) {
 }
 
 func (r *upgradeRun) noController(s *upgradeStep) {
-	requests, launches := r.model.since(0, "controller"), r.launches(r.controller)
+	requests, launches := r.model.since(0, upgradeControllerTurns...), r.launches(r.controller)
 	if len(requests) > 0 || launches > 0 {
-		s.fail("the project's controller took %d model requests and was launched %d times", len(requests), launches)
+		files := make([]string, 0, len(requests))
+		for _, req := range requests {
+			files = append(files, filepath.Base(req.file))
+		}
+		s.fail("the project's controller, or a turn no worker addressing names, took %d model requests %v, and the controller was launched %d times",
+			len(requests), files, launches)
 	}
 	s.note("the project's controller %s sent no model request and was never launched; the person's acts the run made: %v",
 		r.controller, r.report.PersonActs)

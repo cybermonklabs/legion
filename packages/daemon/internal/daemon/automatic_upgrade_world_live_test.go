@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/modelfake"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -110,12 +112,7 @@ func (m *upgradeModel) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		r.kind = "turn"
 	}
 	if r.kind == "turn" {
-		switch ownTopic(r.req.systemText(), func(token string) bool { return token == m.implementer || token == m.controller }) {
-		case m.implementer:
-			r.who = "implementer"
-		case m.controller:
-			r.who = "controller"
-		}
+		r.who = m.turnOf(r.req.systemText())
 		r.results = lastToolResults(r.req)
 	}
 	m.mu.Lock()
@@ -141,6 +138,18 @@ func (m *upgradeModel) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	default:
 		m.answerImplementer(w, r, model)
 	}
+}
+
+func (m *upgradeModel) turnOf(system string) string {
+	switch ownTopic(system, func(string) bool { return true }) {
+	case "":
+		return "unaddressed"
+	case m.implementer:
+		return "implementer"
+	case m.controller:
+		return "controller"
+	}
+	return "worker"
 }
 
 func (m *upgradeModel) answerImplementer(w http.ResponseWriter, r *upgradeRequest, model string) {
@@ -279,12 +288,12 @@ func (m *upgradeModel) last() int {
 	return m.seq
 }
 
-func (m *upgradeModel) since(seq int, who string) []*upgradeRequest {
+func (m *upgradeModel) since(seq int, whos ...string) []*upgradeRequest {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []*upgradeRequest
 	for _, r := range m.requests {
-		if r.seq > seq && r.who == who {
+		if r.seq > seq && slices.Contains(whos, r.who) {
 			out = append(out, r)
 		}
 	}
@@ -637,7 +646,9 @@ func (a *answerStatus) WriteHeader(code int) {
 	a.ResponseWriter.WriteHeader(code)
 }
 
-func TestTheUpgradeModelCountsATurnByItsOwnRoleTopicOnly(t *testing.T) {
+var upgradeControllerTurns = []string{"controller", "unaddressed"}
+
+func TestTheUpgradeModelCountsEveryTurnNoWorkerAddressingNamesAsTheControllers(t *testing.T) {
 	t.Parallel()
 	const project, root, child = "legion", "LEGION-1", "LEGION-2"
 	token := func(issue string) claim.Token {
@@ -648,21 +659,44 @@ func TestTheUpgradeModelCountsATurnByItsOwnRoleTopicOnly(t *testing.T) {
 		}
 		return got
 	}
-	implementer, controller := token(root), claim.ControllerToken(project)
-	registered := func(got string) bool { return got == string(implementer) || got == string(controller) }
-	for _, tc := range []struct {
-		name, issue, want string
-	}{
-		{"the run's implementer", root, string(implementer)},
-		{"a child's implementer, whose addressing names the controller", child, ""},
-	} {
-		addressing, err := AddressingFragment(project, supervise.Claim{Token: token(tc.issue), Tree: root, Issue: tc.issue, Role: claim.RoleImplementer},
+	compose := func(parts runtime.PromptParts) string {
+		t.Helper()
+		text, err := runtime.ComposePrompt(parts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return text
+	}
+	worker := func(issue string) string {
+		t.Helper()
+		addressing, err := AddressingFragment(project, supervise.Claim{Token: token(issue), Tree: root, Issue: issue, Role: claim.RoleImplementer},
 			ghrepo.Repository{}, "", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := ownTopic("You are the implementer.\n\n"+addressing, registered); got != tc.want {
-			t.Errorf("%s: the turn counts as %q's, want %q's", tc.name, got, tc.want)
+		return compose(runtime.PromptParts{Addressing: addressing})
+	}
+	paths, err := roleProfileComposer(t).ControllerPromptPaths(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller := compose(runtime.PromptParts{RolePromptPaths: paths, Addressing: DesignGateFragment(nil) + " " + RepositoriesSentence([]string{"legion-e2e"})})
+	m := &upgradeModel{implementer: string(token(root)), controller: string(claim.ControllerToken(project))}
+	for _, tc := range []struct {
+		name, system, want string
+	}{
+		{"the run's implementer", worker(root), "implementer"},
+		{"a child's implementer, whose addressing names the controller's topic", worker(child), "worker"},
+		{"the project's controller, composed as the daemon composes its launch", controller, "unaddressed"},
+	} {
+		got := m.turnOf(tc.system)
+		if got != tc.want {
+			t.Errorf("%s: the turn counts as %q, want %q", tc.name, got, tc.want)
 		}
+		m.seq++
+		m.requests = append(m.requests, &upgradeRequest{seq: m.seq, kind: "turn", who: got})
+	}
+	if counted := m.since(0, upgradeControllerTurns...); len(counted) != 1 || counted[0].seq != 3 {
+		t.Errorf("no-controller-took-a-turn counts %d turns %v, want only the controller's", len(counted), counted)
 	}
 }
