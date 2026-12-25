@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
-import { HttpError } from "../http";
+import { StoreResponseError, StoreUnavailableError } from "../sources/store";
 import type { MarkerRecord, Sources } from "../sources/types";
-import { openModel, stageMarksMissingDetail, type TimeRange } from "./index";
+import { openModel, stageMarksCause, stageMarksMissingDetail, type TimeRange } from "./index";
 
 const signal = () => new AbortController().signal;
 // Observations an hour apart, so the note's minute shows which one it names.
@@ -12,8 +12,19 @@ const [firstCut, secondCut, thirdCut] = [hour, 2 * hour, 3 * hour].map((observed
   observedAt,
 })) as [TimeRange, TimeRange, TimeRange];
 // The store's answer to a read past its per-query memory limit.
-const memoryLimit = () =>
-  new HttpError(503, "unavailable", "The activity store read failed (ClickHouse 241).");
+const memoryLimit = () => new StoreResponseError(500, 241);
+const outOfMemory = stageMarksCause(memoryLimit());
+const note = (project: string, since: number) =>
+  stageMarksMissingDetail(project, since, outOfMemory);
+
+const stageMark = (project: string, id = `stage-${project}`): MarkerRecord => ({
+  issueKey: `${project}-1`,
+  id,
+  at: 20,
+  kind: "stage.review",
+  label: "done",
+  href: null,
+});
 
 /** Two projects; `failing` lists the projects whose stage marks read fails. */
 function source(failing: ReadonlySet<string>): Sources {
@@ -37,15 +48,7 @@ function source(failing: ReadonlySet<string>): Sources {
     },
     async *stageMarkers(_cut, project) {
       if (failing.has(project)) throw memoryLimit();
-      const record: MarkerRecord = {
-        issueKey: `${project}-1`,
-        id: `stage-${project}`,
-        at: 20,
-        kind: "stage.review",
-        label: "done",
-        href: null,
-      };
-      yield record;
+      yield stageMark(project);
     },
     async coverage() {
       return [];
@@ -75,9 +78,9 @@ test("a project whose stage marks read fails publishes without them, says since 
     const first = await model.refresh(source(new Set(["OPS"])), firstCut, signal());
     expect(model.current()?.id).toBe(first.id);
     expect(marks(model)).toEqual(["dispatch-1", "stage-DEMO"]);
-    expect(notes(model)).toEqual([stageMarksMissingDetail("OPS", hour)]);
+    expect(notes(model)).toEqual([note("OPS", hour)]);
     await model.refresh(source(new Set(["OPS"])), secondCut, signal());
-    expect(notes(model)).toEqual([stageMarksMissingDetail("OPS", hour)]);
+    expect(notes(model)).toEqual([note("OPS", hour)]);
     // The read works again: the next generation has the marks and no note.
     await model.refresh(source(new Set()), thirdCut, signal());
     expect(marks(model)).toEqual(["dispatch-1", "stage-DEMO", "stage-OPS"]);
@@ -108,8 +111,125 @@ test("any other source that fails keeps the last whole generation", async () => 
   }
 });
 
-test("the note says since when the stage marks of a project are missing", () => {
-  expect(stageMarksMissingDetail("OPS", Date.parse("2026-12-25T07:22:00Z"))).toBe(
-    "Stage marks of OPS are missing: the store did not answer (since 25 Dec, 07:22 UTC)."
+test("a read that fails after some rows publishes none of them, and a failure after a recovery starts a new since time", async () => {
+  const model = openModel(":memory:");
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  const midway = (failing: boolean): Sources => ({
+    ...source(new Set()),
+    async *stageMarkers(_cut, project) {
+      yield stageMark(project);
+      if (failing && project === "OPS") throw memoryLimit();
+    },
+  });
+  try {
+    await model.refresh(midway(true), firstCut, signal());
+    expect(marks(model)).toEqual(["dispatch-1", "stage-DEMO"]);
+    expect(notes(model)).toEqual([note("OPS", hour)]);
+    await model.refresh(midway(false), secondCut, signal());
+    expect(notes(model)).toEqual([]);
+    await model.refresh(midway(true), thirdCut, signal());
+    expect(notes(model)).toEqual([note("OPS", 3 * hour)]);
+  } finally {
+    errors.mockRestore();
+    model.close();
+  }
+});
+
+test("the writer reads the projects of issues known only through memberships", async () => {
+  const model = openModel(":memory:");
+  const read: string[] = [];
+  try {
+    await model.refresh(
+      {
+        ...source(new Set()),
+        async *memberships() {
+          yield {
+            host: "h",
+            sessionId: "s",
+            issueKey: "LAB-2",
+            title: null,
+            role: null,
+            startedAt: 10,
+            endedAt: 90,
+            evidence: ["title"],
+          };
+        },
+        async *stageMarkers(_cut, project) {
+          read.push(project);
+          yield stageMark(project);
+        },
+      },
+      firstCut,
+      signal()
+    );
+    expect(read).toEqual(["DEMO", "LAB", "OPS"]);
+    expect(marks(model)).toContain("stage-LAB");
+  } finally {
+    model.close();
+  }
+});
+
+test("a visit that two project reads both return is stored once", async () => {
+  const model = openModel(":memory:");
+  try {
+    await model.refresh(
+      {
+        ...source(new Set()),
+        async *stageMarkers() {
+          yield stageMark("DEMO", "stage-shared");
+        },
+      },
+      firstCut,
+      signal()
+    );
+    expect(marks(model)).toEqual(["dispatch-1", "stage-shared"]);
+  } finally {
+    model.close();
+  }
+});
+
+test("an abort during the stage marks read fails the refresh, not the project", async () => {
+  const model = openModel(":memory:");
+  try {
+    const kept = await model.refresh(source(new Set()), firstCut, signal());
+    const controller = new AbortController();
+    let readAfterAbort = false;
+    const aborting: Sources = {
+      ...source(new Set()),
+      async *stageMarkers(_cut, _project, readSignal) {
+        controller.abort();
+        readSignal.throwIfAborted();
+        yield* [];
+      },
+      async coverage() {
+        readAfterAbort = true;
+        return [];
+      },
+    };
+    await expect(model.refresh(aborting, secondCut, controller.signal)).rejects.toThrow();
+    // The refresh stops at the aborted read; it does not go on to the next source.
+    expect(readAfterAbort).toBe(false);
+    expect(model.current()?.id).toBe(kept.id);
+    expect(notes(model)).toEqual([]);
+  } finally {
+    model.close();
+  }
+});
+
+test("the note says since when and why the stage marks of a project are missing", () => {
+  expect(note("OPS", Date.parse("2026-12-25T07:22:00Z"))).toBe(
+    "Stage marks of OPS are missing since 25 Dec, 07:22 UTC: the store refused the read because it ran out of memory (ClickHouse 241)."
+  );
+  expect(stageMarksCause(new StoreUnavailableError(new Error("reset")))).toBe(
+    "the store did not answer"
+  );
+  expect(stageMarksCause(new StoreResponseError(500, 159))).toBe(
+    "the store refused the read (ClickHouse 159)"
+  );
+  expect(stageMarksCause(new StoreResponseError(403))).toBe(
+    "the store refused the read (HTTP 403)"
+  );
+  expect(stageMarksCause(new Error("The activity store returned an invalid marker row."))).toBe(
+    "the store's answer could not be read"
   );
 });

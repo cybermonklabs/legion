@@ -1,4 +1,5 @@
 import { Database, SQLiteError } from "bun:sqlite";
+import { StoreResponseError, StoreUnavailableError } from "../sources/store";
 import type { MarkerRecord, ReadCut, Sources, TranscriptSpan } from "../sources/types";
 import {
   type ActivityPointCache,
@@ -26,9 +27,22 @@ const utc = new Intl.DateTimeFormat("en-GB", {
   timeZone: "UTC",
 });
 
+/** Plain words for why the writer could not read a project's stage marks. */
+export function stageMarksCause(error: unknown) {
+  if (error instanceof StoreUnavailableError) return "the store did not answer";
+  if (error instanceof StoreResponseError) {
+    if (error.clickHouseCode === 241)
+      return "the store refused the read because it ran out of memory (ClickHouse 241)";
+    return error.clickHouseCode === undefined
+      ? `the store refused the read (HTTP ${error.status})`
+      : `the store refused the read (ClickHouse ${error.clickHouseCode})`;
+  }
+  return "the store's answer could not be read";
+}
+
 /** The coverage note for a project whose stage marks the writer could not read since `since`. */
-export function stageMarksMissingDetail(project: string, since: number) {
-  return `Stage marks of ${project} are missing: the store did not answer (since ${utc.format(since)} UTC).`;
+export function stageMarksMissingDetail(project: string, since: number, cause: string) {
+  return `Stage marks of ${project} are missing since ${utc.format(since)} UTC: ${cause}.`;
 }
 
 export interface TimeRange {
@@ -562,8 +576,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             row.sessionId ?? null
           );
         }
-        // Stage marks are marks, not measures: a project whose read fails (after the store
-        // reader's own retries) publishes without its stage marks, and the coverage says so.
+        // Stage marks are marks, not measures: a project whose read fails publishes without its
+        // stage marks, and the coverage says so. (The reader retries an unavailable store; a
+        // read the store refuses, such as one past its memory limit, fails at once.)
         // Every other read keeps the rule that a failure keeps the last whole generation.
         const stageGaps = new Map<string, { since: number; cause: string }>();
         if (sources.stageMarkers) {
@@ -576,6 +591,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           const missing = new Map(
             missingStageMarks.all().map(({ project, since }) => [project, since])
           );
+          // The view files each visit under one project, but a visit that two project reads
+          // both return must not fail the publish on the markers key.
+          const stored = new Set<string>();
           for (const project of [...projects].sort()) {
             const rows: MarkerRecord[] = [];
             try {
@@ -585,22 +603,28 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               }
             } catch (error) {
               if (signal.aborted) throw error;
-              const cause = error instanceof Error ? error.message : String(error);
-              stageGaps.set(project, { since: missing.get(project) ?? observedAt, cause });
+              stageGaps.set(project, {
+                since: missing.get(project) ?? observedAt,
+                cause: stageMarksCause(error),
+              });
               console.error(`Activity could not read the stage marks of ${project}.`, error);
               continue;
             }
-            for (const row of rows)
+            for (const row of rows) {
+              const key = `${row.issueKey}\u0000${row.id}`;
+              if (stored.has(key)) continue;
+              stored.add(key);
               marker.run(row.issueKey, row.id, row.at, row.kind, row.label, row.href, null, null);
+            }
           }
         }
-        for (const [project, { since }] of stageGaps)
+        for (const [project, { since, cause }] of stageGaps)
           coverage.run(
             "stage marks",
             null,
             null,
             "partial",
-            stageMarksMissingDetail(project, since),
+            stageMarksMissingDetail(project, since, cause),
             null
           );
         for (const { issue_key: key } of missingIssueKeys.all()) {
