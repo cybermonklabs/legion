@@ -37,7 +37,7 @@
       "added": [
         {
           "setting": "DATABASE_URL",
-          "reason": "the rig's connection: the test's database"
+          "Reason": "the rig's connection: the test's database"
         },
         {
           "setting": "DISPATCH_GITHUB_API_BASE",
