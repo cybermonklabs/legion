@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  After a session switch, the session switched to follows only its own topics: the ones its
+  session file records, the ones the listener holds for it, and those of a role it holds that
+  continues into it. It no longer follows or registers the topics of the session it left.
+  A return to a session in the same process follows that session's own topics again at once,
+  also while its first pass still waits on the listener or on a role claim, and even when its
+  transcript is empty or the first read of its listener row fails. A subscribe made just after
+  a move that no session event announced stays with the session the host moved to.
+time: 2026-12-25T00:47:47Z
+custom:
+    Issue: INFRA-9352

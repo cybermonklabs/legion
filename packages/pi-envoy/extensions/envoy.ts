@@ -1042,6 +1042,42 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     sessionID = context.sessionManager.getSessionId();
     if (previousSessionID !== sessionID) {
       undoPendingFollows();
+      const held = registrationState.heldRole();
+      const agentPrefix = legacyAgentSubject("");
+      const sessionAgents = [...followed].filter(
+        (subject) =>
+          subject.startsWith(agentPrefix) && knownSessions.has(subject.slice(agentPrefix.length))
+      );
+      if (previousSessionID !== "") {
+        visitedSessions.add(previousSessionID);
+        localOnlyFollows.set(
+          previousSessionID,
+          [...followed].filter(
+            (subject) =>
+              reachesPrivateStreamSubject(
+                legacyAgentSubject(previousSessionID),
+                subject,
+                held === undefined ? [] : [held]
+              ) &&
+              !registrationState.isRoleBound(subject) &&
+              !sessionAgents.includes(subject)
+          )
+        );
+      }
+      const opened = roleTopicFollows.role();
+      const kept = [
+        ...sessionAgents,
+        ...(opened?.role === held ? roleTopicFollows.subjects() : []),
+        ...registrationState.pluginRoleSubjects(),
+        ...(movedFollows?.sessionID === sessionID ? movedFollows.subjects : []),
+      ].filter((subject) => followed.has(subject));
+      movedFollows = undefined;
+      followed.clear();
+      for (const subject of localOnlyFollows.get(sessionID) ?? []) followed.add(subject);
+      for (const subject of kept) followed.add(subject);
+      if (opened !== undefined && opened.role !== held && opened.sessionID === sessionID) {
+        for (const subject of roleTopicFollows.subjects()) followed.add(subject);
+      }
       clearSubagentTopics();
       hasRelayedSubagentTopics = false;
       parentFollowSince.clear();
@@ -1082,6 +1118,26 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     unwritten.requeueNotices(heldReplayNotices(entries));
     markPicturesShown(shownPictures(sessionID), transcriptPictures(live));
     if (previousSessionID !== sessionID) {
+      returnFollows = undefined;
+      if (visitedSessions.has(sessionID)) {
+        const state = newestReplayState(entries);
+        const own = new Set(rememberedTopics(state?.topics).map(normalizeSubscriptionTopic));
+        const unfollowed = new Set(state?.unfollowed);
+        const snapshot = Object.keys(consumerSnapshot(entries, sessionID)?.follows ?? {});
+        const topics = new Map<string, readonly string[]>();
+        for (const topic of new Set([...own, ...snapshot])) {
+          if (topic === legacyAgentSubject(sessionID) || topic.startsWith(ROLE_TOPIC_PREFIX))
+            continue;
+          const roleOnly = roleTopics.names(topic) && !roleTopicFollows.has(topic);
+          if (!own.has(topic) && (unfollowed.has(topic) || roleOnly)) continue;
+          const wire = normalizeSubscriptionTopic(topic);
+          const base = wire.endsWith(".>") ? wire.slice(0, -2) : undefined;
+          const segments = base === undefined || /[*>]/.test(base) ? undefined : base.split(".");
+          if (segments !== undefined && (segments.length < 2 || segments.includes(""))) continue;
+          topics.set(topic, followNew(topic));
+        }
+        returnFollows = { sessionID, topics };
+      }
       forgetShownPictures(previousSessionID);
       if (notedSessionIDs.delete(previousSessionID)) forgetInjectedUserTurns(previousSessionID);
       typedPictures.dropOtherSessions(sessionID);
@@ -5167,14 +5223,19 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const registry = await handle.readInterest(sessionID);
     const slackRetired = publishedInterface?.roleClaim.slackRoleOwned === true;
     const githubRetired = publishedInterface?.roleClaim.controllerProcess === true;
-    const { topics: registered, shortKeys } = registrySubscriptionTopics(
+    const { topics: rowTopics, shortKeys } = registrySubscriptionTopics(
       registry.known ? registry.row?.topics : undefined
     );
     if (registry.known) {
       handle.check();
       shortRegistry = shortKeys === undefined ? undefined : { sessionID, keys: shortKeys };
     }
-    const state = newestReplayState(activeSessionContext?.sessionManager.getEntries() ?? []);
+    const entries = activeSessionContext?.sessionManager.getEntries() ?? [];
+    const undecided = !registry.known && visitedSessions.has(sessionID);
+    const registered = undecided
+      ? Object.keys(consumerSnapshot(entries, sessionID)?.follows ?? {})
+      : rowTopics;
+    const state = newestReplayState(entries);
     const remembered = rememberedTopics(state?.topics).map(normalizeSubscriptionTopic);
     const own = new Set(remembered);
     const agentSubject = legacyAgentSubject(sessionID);
@@ -5192,7 +5253,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const fates = new Map(
       [...new Set([...registered, ...remembered])].map((topic) => [topic, fate(topic)] as const)
     );
-    const retired = registered.filter(
+    if (returnFollows?.sessionID === sessionID) {
+      for (const [topic, subjects] of returnFollows.topics) {
+        if (fates.get(topic) === "follow") continue;
+        for (const subject of subjects) {
+          if (!roleTopicFollows.has(subject)) dropFollow(subject);
+        }
+      }
+      returnFollows = undefined;
+    }
+    const retired = rowTopics.filter(
       (topic) => fates.get(topic) === "retired" && !childTopicHeld(topic)
     );
     if (retired.length > 0) {
@@ -5220,7 +5290,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     const released = releasedOnResume(
       [
-        ...registered.filter((topic) => !retired.includes(topic)),
+        ...rowTopics.filter((topic) => !retired.includes(topic)),
         ...(shortKeys === undefined ? [] : expandSubscriptionTopics([...shortKeys.keys()])),
       ],
       state,
@@ -5288,8 +5358,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }
     }
     roleRowCheck = sessionID;
+    interestRowCheck = undecided ? sessionID : "";
   };
   let roleRowCheck = "";
+  let interestRowCheck = "";
 
   const dropRoleSubjects = async (
     handle: TaskHandle,
@@ -5464,6 +5536,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const leftSessions = new Set<string>();
 
+  const visitedSessions = new Set<string>();
+
+  const localOnlyFollows = new Map<string, readonly string[]>();
+
+  let returnFollows:
+    | { readonly sessionID: string; readonly topics: Map<string, readonly string[]> }
+    | undefined;
+
+  let movedFollows:
+    | { readonly sessionID: string; readonly subjects: readonly string[] }
+    | undefined;
+
   interface PassCause {
     readonly heartbeat?: boolean;
     readonly afterOutage?: boolean;
@@ -5531,13 +5615,23 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         await openRelay(context, host, handle.connect);
         await watchAgentStream(host, handle.connect);
         if (opening) {
-          if ((context.sessionManager.getBranch?.() ?? []).length > 0) {
+          if (
+            (context.sessionManager.getBranch?.() ?? []).length > 0 ||
+            visitedSessions.has(host)
+          ) {
             await recoverRegisteredInterests(handle);
           }
           handle.markInboundOpen(visit);
         }
       } catch (error) {
         inboundFailure = error;
+      }
+    }
+    if (!opening && interestRowCheck === host) {
+      try {
+        await recoverRegisteredInterests(handle);
+      } catch (error) {
+        inboundFailure ??= error;
       }
     }
     handle.check();
@@ -6261,7 +6355,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     lastHeard = host;
     registrationState.clearRefusal(host);
     if (relay !== undefined && relay.sessionID !== host) closeRelay();
-    if (sessionID !== host) {
+    const switched = sessionID !== host;
+    if (switched) {
       restoreLocalSessionState(context);
     } else {
       activeSessionContext = context;
@@ -6273,11 +6368,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     const held = registrationState.heldRole();
     const launchRoleRefused = held !== undefined && sessionRoleRefusal(host, held) !== undefined;
+    const carried =
+      switched && held !== undefined
+        ? roleTopicFollows.subjects().filter((subject) => followed.has(subject))
+        : [];
     registrationState.endUnwantedRole(
       host,
       launchRoleRefused ? null : recordedRole(context.sessionManager.getBranch?.() ?? []),
       continuedBy(host)
     );
+    if (registrationState.heldRole() === undefined) {
+      for (const subject of carried) dropFollow(subject);
+    }
     if (!inbound) return;
     try {
       await reconcile(context);
@@ -6792,10 +6894,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             const already: string[] = [];
             const pending: PendingFollow = { visit, subjects: new Set(), claimed: new Set() };
             for (const topic of requested) {
+              if (returnFollows?.topics.delete(topic) === true) dropFollow(topic);
               const subjects = followNew(topic);
               (subjects.length > 0 ? added : already).push(topic);
               for (const subject of subjects) pending.subjects.add(subject);
               for (const subject of roleTopicFollows.claimOwn(topic)) pending.claimed.add(subject);
+            }
+            const host = hostSessionID();
+            if (host !== sessionID) {
+              const earlier = movedFollows?.sessionID === host ? movedFollows.subjects : [];
+              movedFollows = { sessionID: host, subjects: [...earlier, ...requested] };
             }
             const claimed = pending.claimed.size > 0;
             if (pending.subjects.size > 0 || claimed) pendingFollows.add(pending);
