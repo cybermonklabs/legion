@@ -375,6 +375,7 @@ A stack's PostgreSQL comes from one of two variables. On a machine with Docker a
 `DISPATCH_E2E_PG_IMAGE` names the image digest to run. `DISPATCH_E2E_PG_BIN` names a directory containing
 `initdb` and `pg_ctl`. The sealed browser targets use the binaries Bazel declares. A run of more than one
 stack refuses to start when neither variable is set.
+The native provider keeps PostgreSQL's dynamic shared memory in its own data directory instead of the runner's shared `/dev/shm`.
 Each stack's data lives in its own `worker-<i>` directory under the run's own
 temporary directory and goes with the run. Either way the server runs with
 crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
