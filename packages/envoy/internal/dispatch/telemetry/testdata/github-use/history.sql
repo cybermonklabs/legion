@@ -76,7 +76,7 @@ FROM (
     )
     WHERE (gap_witness OR cityHash64(s, m) % 5000 != 0)
         AND NOT (s % 3 = 0 AND m >= 8000 AND m < 8003)
-        AND NOT (s % 4 = 1 AND m >= 12000 + s AND m < 12090 + s)
+        AND NOT (s % 4 = 1 AND m >= 12000 + s AND m < 12090 + s AND NOT (s = 1 AND m = 12001))
         AND NOT (leaves AND tick > leave_tick)
         AND throwIf(cadence < 2 OR hold_minutes % cadence != 0 OR day_minutes % hold_minutes != 0
             OR short_start % cadence != 0 OR short_end % cadence != 0 OR long_start % cadence != 0 OR long_end % cadence != 0,
