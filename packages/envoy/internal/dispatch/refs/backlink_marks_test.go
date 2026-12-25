@@ -334,29 +334,6 @@ func markTriggerDifferences(t *testing.T, q store.Queryer, table string, relatio
 	return differences
 }
 
-func installedFunctionSource(t *testing.T, q store.Queryer, signature string) (string, bool) {
-	t.Helper()
-	var source *string
-	if err := q.QueryRow(context.Background(), `select (select p.prosrc from pg_catalog.pg_proc p where p.oid = pg_catalog.to_regprocedure($1))`, signature).Scan(&source); err != nil {
-		t.Fatalf("read the source of %s: %v", signature, err)
-	}
-	if source == nil {
-		return "", false
-	}
-	return *source, true
-}
-
-func requireFunctionSource(t *testing.T, q store.Queryer, signature, source, renderer string) {
-	t.Helper()
-	installed, ok := installedFunctionSource(t, q, signature)
-	switch {
-	case !ok:
-		t.Errorf("no function %s is installed", signature)
-	case installed != source:
-		t.Errorf("%s is not the text %s writes:\ninstalled: %s\nwritten:   %s", signature, renderer, installed, source)
-	}
-}
-
 func partitionedRefs(t *testing.T, database *store.Store, triggered ...string) {
 	t.Helper()
 	statements := `create table public.refs_partitioned (like public.refs including defaults) partition by list (to_kind);
@@ -396,10 +373,9 @@ func backlinkFingerprint(t *testing.T, q store.Queryer) string {
 // reads, and holds them to the inventory captured at the base (backlinkCountReadsFixture) and to
 // backlinkMarkedRelations. Then, for each relation it reads, and each of the relation's
 // partitions, it requires the four triggers that mark it, each with its timing, level, event,
-// transition tables and function, and the relation's function as backlinkMarkFunction writes it
-// from the table, which holds the migration's trigger text to the Go table. No relation the
-// count reads is partitioned, so partitioned-copy makes a partitioned copy of refs to show a
-// write into a leaf and one through the parent each leave their mark; missing-trigger-fails
+// transition tables and function; what each function marks is TestEveryCountedWriteLeavesItsMark's.
+// No relation the count reads is partitioned, so partitioned-copy makes a partitioned copy of refs
+// to show a write into a leaf and one through the parent each leave their mark; missing-trigger-fails
 // drops a trigger, and leaves a leaf without its own, and requires the check to name each; and
 // fingerprint-covers-the-statement holds the build's dependency lists to the same reads and
 // shows both issue_backlink_count_fingerprint_of and G2 itself, through the function the stored read calls,
@@ -422,7 +398,6 @@ func TestTriggerInventoryFromIssueStatement(t *testing.T) {
 	if found.String() != captured.String() {
 		t.Errorf("the issue's count reads, as pg_depend names it:\n%s\nand %s holds:\n%s", found, backlinkCountReadsFixture, captured.String())
 	}
-	requireFunctionSource(t, database.Pool, "public.issue_backlink_mark_truncate()", backlinkMarkTruncateSource, "backlinkMarkTruncateSource")
 	var elsewhere string
 	elsewhereErr := database.Pool.QueryRow(ctx, `select public.issue_backlink_count_fingerprint_of($1, $2, $3)`,
 		backlinkCountRelations, backlinkCountViews, backlinkCountFunctions).Scan(&elsewhere)
@@ -454,7 +429,6 @@ func TestTriggerInventoryFromIssueStatement(t *testing.T) {
 			if differences := markTriggerDifferences(t, database.Pool, name, relation); len(differences) > 0 {
 				t.Errorf("%s's triggers differ from the four that mark it:\n%s", name, strings.Join(differences, "\n"))
 			}
-			requireFunctionSource(t, database.Pool, "public.issue_backlink_mark_"+name+"()", backlinkMarkFunction(relation), "backlinkMarkFunction")
 		})
 	}
 
@@ -992,6 +966,50 @@ func markCases(seed markSeed) map[string][]markCase {
 	return cases
 }
 
+func mixedCases(seed markSeed, relation string) []markCase {
+	const name = "a link to an issue beside another"
+	links := func(source, node, columns, values, update string) []markCase {
+		both := ` where ` + source + ` in ('linked', 'unlinked')`
+		mark := func(op string) backlinkMark {
+			return newBacklinkMark(relation, op, []string{"ACME-4"}, [2]string{node, "unlinked"})
+		}
+		return []markCase{statementCase(name, `
+			insert into `+relation+` (`+columns+`, `+source+`, to_kind, to_id)
+			values (`+values+`, 'linked', 'issue', 'ACME-4'), (`+values+`, 'unlinked', 'artifact', 'elsewhere');
+			update `+relation+` set `+update+both+`;
+			delete from `+relation+both, mark("insert"), mark("update"), mark("delete"))}
+	}
+	switch relation {
+	case "refs":
+		return links("from_id", "comment", "from_kind, kind", "'comment', 'mentions'", "kind = 'cites'")
+	case "graph_tuples":
+		return links("from_id", "block", "from_kind, kind, at, who, source_event", "'block', 'mentions', now(), '{}', 0", "kind = 'cites'")
+	case "block_refs":
+		return links("from_node", "block", "artifact_id, block_id, kind, created_version", quoted(seed.specID)+", 'b1', 'mentions', 1", "kind = 'cites'")
+	case "issue_links":
+		return []markCase{statementCase(name, `
+			alter table issue_links drop constraint issue_links_kind_check;
+			insert into issue_links (issue_key, kind, target_key) values ('ACME-4', 'blocked_by', 'ACME-2'), ('ACME-5', 'relates_to', 'ACME-3');
+			update issue_links set issue_key = 'ACME-1' where issue_key in ('ACME-4', 'ACME-5');
+			delete from issue_links where issue_key = 'ACME-1'`,
+			newBacklinkMark(relation, "insert", []string{"ACME-2"}, [2]string{"issue", "ACME-4"}, [2]string{"issue", "ACME-5"}),
+			newBacklinkMark(relation, "update", []string{"ACME-2"}, [2]string{"issue", "ACME-1"}, [2]string{"issue", "ACME-4"}, [2]string{"issue", "ACME-5"}),
+			newBacklinkMark(relation, "delete", []string{"ACME-2"}, [2]string{"issue", "ACME-1"}))}
+	}
+	for _, kind := range itemKinds {
+		if tables, _ := kind.tables(); tables.refs == relation {
+			item := seed.items[kind][0]
+			cases := links("from_node", kind.BlockKind(), tables.item+", block_id, kind", quoted(item)+", 'b1', 'mentions'", "block_id = 'b9'")
+			return append(cases, statementCase("one of two links the count reads alike", `
+				insert into `+relation+` (`+tables.item+`, block_id, from_node, to_kind, to_id, kind)
+				values (`+quoted(item)+`, 'b1', `+quoted(itemBlockNodeID(kind, item, "b1"))+`, 'issue', 'ACME-2', 'cites');
+				update `+relation+` set to_id = case kind when 'cites' then 'ACME-5' else to_id end`,
+				newBacklinkMark(relation, "insert", []string{"ACME-2"}), newBacklinkMark(relation, "update", []string{"ACME-2", "ACME-5"})))
+		}
+	}
+	return nil
+}
+
 func unchangedCases(relation backlinkMarkedRelation) []markCase {
 	table, column := "public."+relation.name, relation.counted[0]
 	cases := []markCase{
@@ -1009,12 +1027,13 @@ func unchangedCases(relation backlinkMarkedRelation) []markCase {
 	return cases
 }
 
-// TestEveryCountedWriteLeavesItsMark holds each relation's writes (markCases and unchangedCases)
-// to the marks they leave, and each write that leaves no mark to running no insert into
-// issue_backlink_marks: its mark function returns before the insert. Those writes run on a
-// connection of their own on which auto_explain sends, as a notice, the text of each statement the
-// connection runs, those a trigger function runs included, and a write that leaves a mark must be
-// seen to run an insert, so the connection's silence about the others says something.
+// TestEveryCountedWriteLeavesItsMark holds each relation's writes (markCases, mixedCases and
+// unchangedCases) to the marks they leave, each write that leaves no mark to running no insert into
+// issue_backlink_marks, since its mark function returns before the insert, and each mark to one
+// notice on BacklinkMarksChannel, which wakes the mark loops. Those writes run on a connection of
+// their own on which auto_explain sends, as a notice, the text of each statement the connection
+// runs, those a trigger function runs included, and a write that leaves a mark must be seen to run
+// an insert, so the connection's silence about the others says something.
 func TestEveryCountedWriteLeavesItsMark(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1041,7 +1060,7 @@ func TestEveryCountedWriteLeavesItsMark(t *testing.T) {
 			t.Fatalf("%s: %v", setting, err)
 		}
 	}
-	marksAndInserts := func(t *testing.T, write func(tx pgx.Tx)) ([]backlinkMark, []string) {
+	marked := func(t *testing.T, write func(tx pgx.Tx)) (marks []backlinkMark, inserts []string) {
 		t.Helper()
 		tx, err := writes.Begin(ctx)
 		if err != nil {
@@ -1051,13 +1070,19 @@ func TestEveryCountedWriteLeavesItsMark(t *testing.T) {
 		after := lastMark(t, tx)
 		ran = nil
 		write(tx)
-		var inserts []string
+		notices := 0
 		for _, statement := range ran {
 			if strings.Contains(statement, "insert into public.issue_backlink_marks ") {
 				inserts = append(inserts, statement)
 			}
+			if strings.Contains(statement, "pg_catalog.pg_notify('"+BacklinkMarksChannel+"'") {
+				notices++
+			}
 		}
-		return readMarks(t, tx, after), inserts
+		if marks = readMarks(t, tx, after); notices != len(marks) {
+			t.Errorf("the write left %d marks and sent %d notices on %s, want one for each mark:\n%s", len(marks), notices, BacklinkMarksChannel, marksText(marks))
+		}
+		return marks, inserts
 	}
 	for _, relation := range backlinkMarkedRelations {
 		t.Run(relation.name, func(t *testing.T) {
@@ -1070,10 +1095,10 @@ func TestEveryCountedWriteLeavesItsMark(t *testing.T) {
 					t.Errorf("no case writes %s of %s", want, relation.name)
 				}
 			}
-			for _, c := range append(slices.Clone(cases[relation.name]), unchangedCases(relation)...) {
+			for _, c := range slices.Concat(cases[relation.name], mixedCases(seed, relation.name), unchangedCases(relation)) {
 				t.Run(c.name, func(t *testing.T) {
 					var want []backlinkMark
-					got, inserts := marksAndInserts(t, func(tx pgx.Tx) { want = c.write(t, tx) })
+					got, inserts := marked(t, func(tx pgx.Tx) { want = c.write(t, tx) })
 					requireMarks(t, got, want)
 					if len(want) == 0 && len(inserts) > 0 {
 						t.Errorf("the write leaves no mark and ran %d inserts into issue_backlink_marks, want none:\n%s", len(inserts), strings.Join(inserts, "\n"))
@@ -1084,7 +1109,7 @@ func TestEveryCountedWriteLeavesItsMark(t *testing.T) {
 				})
 			}
 			t.Run("truncate", func(t *testing.T) {
-				got := marksOfOneWrite(t, database, func(tx pgx.Tx) {
+				got, _ := marked(t, func(tx pgx.Tx) {
 					execFixture(t, tx, "truncate "+relation.name, `truncate `+relation.name+` cascade`)
 				})
 				truncated := map[string]bool{}

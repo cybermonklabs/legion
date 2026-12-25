@@ -1178,8 +1178,8 @@ func TestAnEditToAReachedFunctionChangesTheCredentialRule(t *testing.T) {
 		"\treturn author{}, false\n", "\treturn author{Kind: authorService}, false\n")); edited == base {
 		t.Errorf("a statement changed in provedAuthor left the credential rule %s", base)
 	}
+	// Subtests run in turn, since CI's cap on a test's time counts a parallel subtest's wait for a slot.
 	t.Run("control", func(t *testing.T) {
-		t.Parallel()
 		if commented := credentialRuleOf(t, credentialRuleOverlay(t, nil, author,
 			"\treturn author{}, false\n", "\t// A comment the rule does not run.\n\treturn author{}, false\n")); commented != base {
 			t.Errorf("a comment added in provedAuthor moved the credential rule from %s to %s", base, commented)
@@ -1198,8 +1198,8 @@ func TestAnEditToAnUnreachedFunctionLeavesTheCredentialRule(t *testing.T) {
 		"\treturn proved && reads && written == read\n", "\treturn reads && proved && written == read\n")); edited != base {
 		t.Errorf("a statement changed in SameAuthor, which the rule does not reach, moved the credential rule from %s to %s", base, edited)
 	}
+	// Subtests run in turn, since CI's cap on a test's time counts a parallel subtest's wait for a slot.
 	t.Run("control", func(t *testing.T) {
-		t.Parallel()
 		if edited := credentialRuleOf(t, credentialRuleOverlay(t, nil, author,
 			"\treturn author{}, false\n", "\treturn author{Kind: authorPerson}, false\n")); edited == base {
 			t.Errorf("a statement changed in provedAuthor left the credential rule %s", base)
@@ -1217,8 +1217,8 @@ func TestAnEditToAReachedConstChangesTheCredentialRule(t *testing.T) {
 		`authorPerson  = "person"`, `authorPerson  = "human"`)); edited == base {
 		t.Errorf("authorPerson's value changed left the credential rule %s", base)
 	}
+	// Subtests run in turn, since CI's cap on a test's time counts a parallel subtest's wait for a slot.
 	t.Run("control", func(t *testing.T) {
-		t.Parallel()
 		if edited := credentialRuleOf(t, credentialRuleOverlay(t, nil, "internal/dispatch/graphstore/graphstore.go",
 			`VisibilityProject = "project"`, `VisibilityProject = "projects"`)); edited != base {
 			t.Errorf("VisibilityProject's value changed, which the rule does not read, moved the credential rule from %s to %s", base, edited)
@@ -1237,8 +1237,8 @@ func TestAnUnresolvableCallFailsTheCredentialRuleWalk(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "author.go:") || !strings.Contains(err.Error(), "a call through the function value login") {
 		t.Errorf("the walk over a provedAuthor that calls through a function value answers %v, want a failure naming the call and its place", err)
 	}
+	// Subtests run in turn, since CI's cap on a test's time counts a parallel subtest's wait for a slot.
 	t.Run("control", func(t *testing.T) {
-		t.Parallel()
 		if _, err := walkCredentialRule(nil); err != nil {
 			t.Errorf("the walk over the tree's own code fails: %v", err)
 		}
@@ -1258,8 +1258,8 @@ func TestAMethodPromotedThroughAnEmbeddedFieldFailsTheCredentialRuleWalk(t *test
 	if err == nil || !strings.Contains(err.Error(), "a call of Holds, which "+envoyModule+"/internal/dispatch/graphstore.heldCredential does not declare") {
 		t.Errorf("the walk over a call of a promoted method answers %v, want a failure naming Holds and heldCredential", err)
 	}
+	// Subtests run in turn, since CI's cap on a test's time counts a parallel subtest's wait for a slot.
 	t.Run("control", func(t *testing.T) {
-		t.Parallel()
 		text, err := walkCredentialRule(nil)
 		if err != nil {
 			t.Fatal(err)
@@ -1288,8 +1288,8 @@ func TestAnInitThatSetsAReachedVarIsInTheCredentialRule(t *testing.T) {
 	if !strings.Contains(text, header) || !strings.Contains(text, `personKind = "human"`) {
 		t.Errorf("the rule's text over an init that sets personKind, which provedAuthor reads, holds no %s:\n%s", header, text)
 	}
+	// Subtests run in turn, since CI's cap on a test's time counts a parallel subtest's wait for a slot.
 	t.Run("control", func(t *testing.T) {
-		t.Parallel()
 		unreached := map[string]string{fixture: "package graphstore\n\nvar unreachedKind string\n\nfunc init() { unreachedKind = \"human\" }\n"}
 		text, err := walkCredentialRule(unreached)
 		if err != nil {
