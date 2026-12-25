@@ -6,11 +6,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/agents/{session_id}/interrupts", Auth: authAny,
+		OwnerRules: []store.OwnerRule{store.OwnerRecordsWithdrawals},
+		Method:     http.MethodPost, Pattern: "/agents/{session_id}/interrupts", Auth: authAny,
 		Sight: sightUntilPrivate,
 		Description: "Stop the turn named by turn_id under the same caller rules as sending the session a message. " +
 			"Answers 200 with the turn_id and outcome. A stopped answer includes withdrawn, the IDs of the recorded " +

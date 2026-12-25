@@ -95,7 +95,7 @@ var (
 func claimCycleRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{
 		undeclaredKeyRefusal, issueMissingRefusal, claimHolderMovedRefusal, issueHeldByAnotherRefusal,
-		envoyUnreachableRefusal,
+		envoyUnreachableRefusal, sessionOutsideProjectRefusal,
 	}, more...)
 }
 
@@ -770,7 +770,7 @@ func (s *server) releaseIssueClaimV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !human {
-		if actor, err = bearerSessionActor(r, actor, v2Body[actorInput](r).Actor); err != nil {
+		if actor, err = s.bearerSessionActor(r, actor, v2Body[actorInput](r).Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

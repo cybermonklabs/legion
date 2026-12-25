@@ -46,6 +46,8 @@ type createMessageInput struct {
 	liveView       bool
 	mentionPeople  *[]string
 	recordWith     func(b *store.WriteBatch, messageID string)
+	undeliveredRole     string
+	undeliveredEventIDs []int64
 }
 
 type messageRead struct {
@@ -82,7 +84,7 @@ func (s *server) createMessage(w http.ResponseWriter, r *http.Request) {
 func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, human bool, input createMessageInput) {
 	var err error
 	if !human {
-		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
+		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -300,6 +302,21 @@ func (s *server) createStoredMessage(
 	connectedOnly bool,
 	actor model.Actor,
 ) (model.Message, *writeAdvice, error) {
+	target := input.Target
+	if target == nil && input.InReplyTo != nil && actor.Kind == "user" {
+		var err error
+		target, _, err = threadRootDelivery(ctx, s.deps.Store.Pool, *input.InReplyTo)
+		if err != nil {
+			return model.Message{}, nil, err
+		}
+	}
+	if target != nil {
+		var err error
+		ctx, err = s.prepareRecipientCheck(ctx, []string{*target})
+		if err != nil {
+			return model.Message{}, nil, err
+		}
+	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return model.Message{}, nil, err
@@ -444,9 +461,11 @@ func (s *server) createStoredMessage(
 		}
 		graphstore.QueueNodes(b, messageNode)
 		b.Queue("", `
-			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-		`, messageID, issueKey, author, input.Body, input.Target, input.InReplyTo, message.RepliesToBlock, quote, occurrence, createdAt)
+			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at,
+			                      undelivered_role, undelivered_event_ids)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($11, ''), $12)
+		`, messageID, issueKey, author, input.Body, input.Target, input.InReplyTo, message.RepliesToBlock, quote, occurrence, createdAt,
+			input.undeliveredRole, input.undeliveredEventIDs)
 		if len(mentionTargets) != 0 {
 			inbox.RecordMentions(b, mention, mentionTargets, nil, mentionedPeople(input.mentionPeople))
 		}
@@ -509,6 +528,11 @@ func (s *server) createStoredMessage(
 		return nil
 	}); err != nil {
 		return model.Message{}, nil, err
+	}
+	if message.Target != nil {
+		if err := s.refuseStoredRecipients(ctx, tx, "messages", message.ID, []string{*message.Target}, "receive this message"); err != nil {
+			return model.Message{}, nil, err
+		}
 	}
 	if message.Target != nil && s.beforeDeliveryCommit != nil {
 		if err := s.beforeDeliveryCommit(ctx, tx, deliveryWrite{
@@ -743,7 +767,7 @@ const messageThreadCTE = `
 			select m.id, m.target, m.in_reply_to from messages m join thread t on m.id = t.in_reply_to
 		)`
 
-func threadRootDelivery(ctx context.Context, tx pgx.Tx, inReplyTo string) (*string, string, error) {
+func threadRootDelivery(ctx context.Context, tx store.Queryer, inReplyTo string) (*string, string, error) {
 	var target *string
 	var delivery *string
 	err := tx.QueryRow(ctx, messageThreadCTE+`
@@ -1095,7 +1119,7 @@ func conversationVisibility(ctx context.Context, q store.Queryer) ([]byte, error
 	if caller.err != nil {
 		return nil, caller.err
 	}
-	viewer, err := access.Resolve(ctx, q, caller.actor)
+	_, viewer, err := snapshotViewerOf(withRequestViewer(ctx, caller.actor), q)
 	if err != nil {
 		return nil, err
 	}

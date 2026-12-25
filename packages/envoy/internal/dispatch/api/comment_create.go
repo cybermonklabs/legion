@@ -601,6 +601,10 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			return
 		}
 	}
+	checkTargets := append(append([]string{}, mentionTargets...), sessionTarget(actor)...)
+	if r, ok = s.prepareRecipientRequest(w, r, checkTargets); !ok {
+		return
+	}
 	start, err := resolveThenLock(r.Context(),
 		func(ctx context.Context) (commentResolution, error) {
 			return s.resolveCommentDeliveries(ctx, owner, input, mentionTargets, delivery)
@@ -836,6 +840,14 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			return
 		}
 	}
+	if len(mentionTargets) > 0 {
+		if err := ledger.AfterWrites(func(*store.WriteBatch) error {
+			return s.refuseStoredRecipients(r.Context(), tx, "comments", comment.ID, mentionTargets, "be mentioned on this comment")
+		}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	if s.beforeDeliveryCommit != nil {
 		if err := ledger.AfterWrites(func(*store.WriteBatch) error {
 			return s.beforeDeliveryCommit(r.Context(), tx, deliveryWrite{
@@ -1009,6 +1021,9 @@ func (s *server) queueCommentCreated(
 	}
 	var follow asks.PlannedFollow
 	if comment.AskID != nil {
+		if err := s.refuseStoredRecipients(ctx, tx, "asks", *comment.AskID, sessionTarget(comment.Author), "follow this ask"); err != nil {
+			return nil, err
+		}
 		if follow, err = asks.PlanFollowAuthor(ctx, tx, *comment.AskID, comment.Author, comment.CreatedAt); err != nil {
 			return nil, err
 		}

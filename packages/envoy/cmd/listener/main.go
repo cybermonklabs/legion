@@ -73,6 +73,7 @@ type listenerDeps struct {
 	relaySockets                 *relaySockets
 	repositories                 *edgeRepositories
 	privateProjects              *privateProjects
+	sessionAccess                *bus.DispatchSessionAccess
 	registrationBudget           time.Duration
 	afterRegistrationUnlock      func(sessionID string)
 	beforeUnsubscribeAnswer      func(sessionID string)
@@ -1352,8 +1353,34 @@ func main() {
 	if edge == nil {
 		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger}
 	}
+	var private *privateProjects
+	var stopPrivate func()
+	var privateDone chan struct{}
+	if len(cfg.EdgeProjects) == 0 {
+		private = newPrivateProjects(client.Connection, logger)
+		private.static = bus.ConnectsAsStaticUser(os.LookupEnv)
+		private.refresh(context.Background())
+		var privateCtx context.Context
+		privateCtx, stopPrivate = context.WithCancel(context.Background())
+		privateDone = make(chan struct{})
+		go func() {
+			defer close(privateDone)
+			ticker := time.NewTicker(privateProjectsRefresh)
+			defer ticker.Stop()
+			private.run(privateCtx, ticker.C)
+		}()
+		met.NewGaugeFunc("envoy_private_projects_unknown",
+			"1 while the listener holds no list of private projects it may act on - none read yet from a bucket that exists, a bucket Dispatch's writer has not finished, a refused read, a bucket missing after it existed, or its last list older than 30 s - so it answers 503 private_projects_unknown to a broker token's act for a project the token does not name and holds frames that need the list; 0 while it holds one",
+			private.unknown)
+		met.NewGaugeFunc("envoy_private_projects_absent",
+			"1 while the private projects' bucket does not exist and this listener has never seen it exist, so it reads no project as private, as before the private projects; 0 otherwise",
+			private.absent)
+	}
+	sessionAccess := bus.NewDispatchSessionAccess(client)
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
+		sessionAccess:         sessionAccess,
+		private:               private,
 		edge:                  edge,
 		repositoryRenames:     renames,
 		forwardRole:           startRoleForward(client, clock.Real()),
@@ -1458,6 +1485,7 @@ func main() {
 			os.Exit(1)
 		}
 		sockets = newRelaySockets(socketsClient, brokerTokenAuth, logger)
+		sockets.recipient = relays.recipientWithholds
 	}
 	var repositories *edgeRepositories
 	if len(cfg.EdgeProjects) > 0 {
@@ -1467,30 +1495,7 @@ func main() {
 		sockets.repositories = repositories
 		repositories.refresh(context.Background())
 	}
-	var private *privateProjects
-	var stopPrivate func()
-	var privateDone chan struct{}
-	if len(cfg.EdgeProjects) == 0 {
-		private = newPrivateProjects(client.Connection, logger)
-		private.static = bus.ConnectsAsStaticUser(os.LookupEnv)
-		private.refresh(context.Background())
-		var privateCtx context.Context
-		privateCtx, stopPrivate = context.WithCancel(context.Background())
-		privateDone = make(chan struct{})
-		go func() {
-			defer close(privateDone)
-			ticker := time.NewTicker(privateProjectsRefresh)
-			defer ticker.Stop()
-			private.run(privateCtx, ticker.C)
-		}()
-		relays.private, relays.privateWithheld = private, newPrivateWithheldCounter(met)
-		met.NewGaugeFunc("envoy_private_projects_unknown",
-			"1 while the listener holds no list of private projects it may act on - none read yet from a bucket that exists, a bucket Dispatch's writer has not finished, a refused read, a bucket missing after it existed, or its last list older than 30 s - so it answers 503 private_projects_unknown to a broker token's act for a project the token does not name and holds frames that need the list; 0 while it holds one",
-			private.unknown)
-		met.NewGaugeFunc("envoy_private_projects_absent",
-			"1 while the private projects' bucket does not exist and this listener has never seen it exist, so it reads no project as private, as before the private projects; 0 otherwise",
-			private.absent)
-	}
+	relays.private, relays.privateWithheld = private, newPrivateWithheldCounter(met)
 	parts := listenerParts{
 		server:      server,
 		profile:     profileServer,
@@ -1515,6 +1520,7 @@ func main() {
 	sessionLive, _ := sessions.Windows()
 	ready := &listenerDeps{
 		client:        client,
+		sessionAccess: sessionAccess,
 		roleLane:      lane.client,
 		consumers:     delivery,
 		registry:      registry,

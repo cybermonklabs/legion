@@ -858,6 +858,34 @@ func (c *Client) SessionIncludingStopped(ctx context.Context, sessionID string) 
 	return c.readSession(ctx, sessionID, includeUnresponsiveAndStopped)
 }
 
+// SessionAccess reads the current receiving registration on Dispatch's identity, never the roster.
+func (c *Client) SessionAccess(ctx context.Context, sessionID string) (listenerwire.SessionAccessRegistration, error) {
+	route := "/v1/registry/" + url.PathEscape(sessionID)
+	response, err := c.do(ctx, "GET "+route, true, func() (*http.Request, error) {
+		return http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+route+"?view="+listenerwire.SessionAccessView, nil)
+	}, func(err error) error {
+		return unreachable(fmt.Errorf("%w: GET %s: %v", ErrUnavailable, route, err))
+	})
+	if err != nil {
+		return listenerwire.SessionAccessRegistration{}, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusNotFound {
+		return listenerwire.SessionAccessRegistration{}, ErrNotFound
+	}
+	if response.StatusCode != http.StatusOK {
+		return listenerwire.SessionAccessRegistration{}, unavailableGetStatus(response, route)
+	}
+	var registration listenerwire.SessionAccessRegistration
+	if err := json.NewDecoder(response.Body).Decode(&registration); err != nil {
+		return listenerwire.SessionAccessRegistration{}, fmt.Errorf("%w: decode receiving registration: %v", ErrUnavailable, err)
+	}
+	if registration.SessionID != sessionID || registration.Credential != nil && registration.Registration == "" {
+		return listenerwire.SessionAccessRegistration{}, fmt.Errorf("%w: unproved receiving registration", ErrUnavailable)
+	}
+	return registration, nil
+}
+
 // LiveMoveRegistration reads the leader's evidence for a move. A 404 gives no live evidence;
 // an unanswered read is not a 404 and cannot trigger a stopped-owner lookup.
 func (c *Client) LiveMoveRegistration(ctx context.Context, sessionID string) (listenerwire.LiveMoveRegistration, error) {

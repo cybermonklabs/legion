@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
@@ -27,8 +28,9 @@ const canonicalWriteValueHeader = "Dispatch-Canonical-Write-Value"
 const storedWriteRecipients = storedSuccessorValue + "write recipients"
 
 const writeRecipientAnswerDescription = "The optional write_recipients member names receiving people, sessions and addressed roles. " +
-	"It is a write-time routing snapshot, not a delivery receipt. For a limited member the snapshot names only people visible on items in the event's project. An inbox subscription alone does not make a person visible. " +
-	"An event-bearing write by a limited member never claims the audience is complete. A known empty audience means nobody. " +
+	"It is a write-time routing snapshot, not a delivery receipt. It omits sessions and roles the caller cannot read, including hidden holders in recorded attempts. " +
+	"For a limited member the snapshot names only people visible on items in the event's project. An inbox subscription alone does not make a person visible. " +
+	"A snapshot that omits identities never claims the audience is complete. An event-bearing write by a limited member never claims completeness either. A known empty audience means nobody. " +
 	"Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. " +
 	"For an array or bodiless success, Prefer: " + recipientPreference + " requests an object with value holding the original answer and optional write_recipients beside it. " +
 	"A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. " +
@@ -214,8 +216,28 @@ func (answer recipientJSON) MarshalJSON() ([]byte, error) {
 	return slices.Concat(answer.body[:len(answer.body)-1], []byte(key), encoded, []byte("}")), nil
 }
 
+func (s *server) visibleReplayRecipients(ctx context.Context, stored *model.WriteRecipients) *model.WriteRecipients {
+	if stored == nil || len(stored.EventIDs) == 0 {
+		return stored
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, `select id from events where id = any($1::bigint[]) order by id`, stored.EventIDs)
+	if err != nil {
+		return &model.WriteRecipients{Known: false, Items: []model.WriteRecipient{}, EventIDs: []int64{}}
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return &model.WriteRecipients{Known: false, Items: []model.WriteRecipient{}, EventIDs: []int64{}}
+	}
+	projected := *stored
+	projected.EventIDs = ids
+	projected.Known = stored.Known && len(ids) == len(stored.EventIDs)
+	return &projected
+}
+
 func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
-	answer := &model.WriteRecipients{Known: true, Items: []model.WriteRecipient{}, EventIDs: ids}
+	answer := s.visibleReplayRecipients(ctx, &model.WriteRecipients{Known: true, EventIDs: ids})
+	answer.Items = []model.WriteRecipient{}
+	ids = answer.EventIDs
 	if answer.EventIDs == nil {
 		answer.EventIDs = []int64{}
 	}
@@ -226,9 +248,19 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 		answer.Known = false
 		return answer
 	}
+	viewer, err := s.requestViewer(ctx)
+	if err != nil {
+		answer.Known = false
+		return answer
+	}
+	if err := store.RequireOwnerRule(ctx, store.OwnerReadsAccess); err != nil {
+		answer.Known = false
+		return answer
+	}
+	ctx = store.WithSystemWork(ctx)
 	selected, err := s.deps.ResolveWriteDestinations(ctx, ids)
-	viewer, limited := restrictedPersonViewer(ctx)
-	answer.Known = err == nil && !limited
+	limited := !viewer.Open
+	answer.Known = answer.Known && err == nil && !limited
 	seen := map[string]int{}
 	add := func(item model.WriteRecipient) {
 		for _, attempt := range item.Attempts {
@@ -299,6 +331,11 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 			pendingPeople = pendingPeople[:0]
 		}
 	}
+	if err := s.filterWriteRecipientIdentities(ctx, viewer, answer); err != nil {
+		answer.Known = false
+		answer.Items = []model.WriteRecipient{}
+		return answer
+	}
 	holders := map[string]int{}
 	for index, item := range answer.Items {
 		if item.Kind != "role" {
@@ -330,6 +367,92 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 		return item.Kind == "session" && held
 	})
 	return answer
+}
+
+func (s *server) filterWriteRecipientIdentities(ctx context.Context, viewer model.Viewer, answer *model.WriteRecipients) error {
+	if viewerSeesEveryRow(viewer) {
+		return nil
+	}
+	visible := map[string]bool{}
+	var kinds, ids []string
+	collect := func(kind, id string) {
+		if kind != "session" && kind != "role" {
+			return
+		}
+		key := kind + ":" + id
+		if _, exists := visible[key]; exists {
+			return
+		}
+		visible[key] = false
+		kinds, ids = append(kinds, kind), append(ids, id)
+	}
+	for _, item := range answer.Items {
+		collect(item.Kind, item.ID)
+		if item.SessionID != nil {
+			collect("session", *item.SessionID)
+		}
+		for _, attempt := range item.Attempts {
+			kind, id, _ := strings.Cut(attempt.Target, ":")
+			collect(kind, id)
+			if attempt.SessionID != nil {
+				collect("session", *attempt.SessionID)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	if err := store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerReadsAccess, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `select named.kind || ':' || named.id
+			from unnest($1::text[], $2::text[]) as named(kind, id)
+			where (named.kind = 'session' and `+access.SessionClause("named.id", "$3")+`)
+				or (named.kind = 'role' and `+access.RoleClause("named.id", "$3")+`)`,
+			kinds, ids, access.VisibilityArgument(viewer))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var key string
+			if err := rows.Scan(&key); err != nil {
+				return err
+			}
+			visible[key] = true
+		}
+		return rows.Err()
+	}); err != nil {
+		return err
+	}
+	hidden := func(kind, id string) bool {
+		if kind != "session" && kind != "role" {
+			return false
+		}
+		if visible[kind+":"+id] {
+			return false
+		}
+		answer.Known = false
+		return true
+	}
+	answer.Items = slices.DeleteFunc(answer.Items, func(item model.WriteRecipient) bool {
+		return hidden(item.Kind, item.ID)
+	})
+	for index := range answer.Items {
+		item := &answer.Items[index]
+		if item.SessionID != nil && hidden("session", *item.SessionID) {
+			item.SessionID = nil
+		}
+		item.Attempts = slices.DeleteFunc(item.Attempts, func(attempt model.WriteRecipientAttempt) bool {
+			kind, id, _ := strings.Cut(attempt.Target, ":")
+			return hidden(kind, id)
+		})
+		for index := range item.Attempts {
+			attempt := &item.Attempts[index]
+			if attempt.SessionID != nil && hidden("session", *attempt.SessionID) {
+				attempt.SessionID = nil
+			}
+		}
+	}
+	return nil
 }
 
 var inboxRecipientPersonQuery = `select ` + inboxsql.AskedOfPersonExpression + ` from asks a` + inboxsql.AskedOfPersonJoins + `

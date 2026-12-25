@@ -40,6 +40,7 @@ var (
 	deleteRacedSendRefusal    = apicode.Refusal{Condition: apicode.DeleteRacedSend, Code: apicode.DeleteContended}
 	replyNotRecipientRefusal  = apicode.Refusal{Condition: apicode.ReplyNotTheRecipient, Code: apicode.ReplyForbidden}
 	correctionOfDirectRefusal = apicode.Refusal{Condition: apicode.CorrectionOfDirectMessage, Code: apicode.NotAnIssueMessage}
+	sessionOutsideProjectRefusal = apicode.Refusal{Condition: apicode.SessionCannotSeeItem, Code: apicode.SessionOutsideProject}
 )
 
 var (
@@ -52,7 +53,7 @@ func commentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(anchorRefusals([]apicode.Refusal{
 		undeclaredKeyRefusal, commentInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal,
 		anchorInvalidRefusal, artifactNotDocumentRefusal, postDeletedRefusal,
-		mentionInvalidRefusal,
+		mentionInvalidRefusal, sessionOutsideProjectRefusal, envoyUnreachableRefusal,
 		{Condition: apicode.AskIDShort, Code: apicode.AskIDInput},
 		{Condition: apicode.RouteMoved, Code: apicode.RouteChanged},
 		{Condition: apicode.TurnWithoutAsk, Code: apicode.TurnRequiresAsk},
@@ -65,6 +66,7 @@ func messageWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{
 		undeclaredKeyRefusal, messageInvalidRefusal, messageInputRefusal, valuePastBoundRefusal,
 		bodyDecisionBlockRefusal, postDeletedRefusal, targetMissingRefusal, quoteAmbiguousRefusal,
+		sessionOutsideProjectRefusal, envoyUnreachableRefusal,
 	}, more...)
 }
 
@@ -363,7 +365,7 @@ func (s *server) createCommentDeliveryV2(w http.ResponseWriter, r *http.Request)
 	}
 	input := v2Body[createCommentDeliveryInput](r)
 	if !human {
-		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
+		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -623,7 +625,7 @@ func (s *server) createMessageDeliveryV2(w http.ResponseWriter, r *http.Request)
 	}
 	input := v2Body[createDeliveryInput](r)
 	if !human {
-		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
+		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

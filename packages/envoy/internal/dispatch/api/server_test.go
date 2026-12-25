@@ -400,6 +400,10 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if options.tracer != nil {
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.tracer, nil)}
 	}
+	// Every request runs as dispatch_app under its caller's viewer, as in a deployment, so a path
+	// that loses its viewer fails here. The Deps this answers hold database as their Store, on which
+	// a test's own statements run.
+	requests := storetest.RequestClosedBy(t, database, atEnd)
 	broker := events.NewBroker()
 	var documentPersistence docs.VersionedStore
 	if options.persistence != nil {
@@ -449,7 +453,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		questionMapKeys = testSigningKey.Derive(QuestionMapETagKeyInfo)
 	}
 	deps, err := NewDeps(DepsInput{
-		Store:                    database,
+		Store:                    requests,
+		System:                   database,
 		Identity:                 people,
 		IdentityCache:            options.identityCache,
 		IdentityCacheOff:         options.identityCacheOff,
@@ -554,6 +559,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		registered.Notices = notices.hub
 	}
 	served := register(routeCounting{mux}, lifetime, registered)
+	deps.Store = database
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
 	served.referencesBound = cmp.Or(options.referencesBound, testReferencesClosureBound)

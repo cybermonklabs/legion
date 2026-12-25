@@ -127,13 +127,17 @@ func seenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]strin
 	if !held || viewerSeesEveryRow(viewer) || len(keys) == 0 {
 		return keys, nil
 	}
-	rows, err := q.Query(ctx, `select k.key from unnest($1::text[]) with ordinality k(key, ordinality)
+	var seen []string
+	err := store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `select k.key from unnest($1::text[]) with ordinality k(key, ordinality)
 		where not `+issueKeyHiddenSQL("k.key", "$2")+`
 		order by k.ordinality`, keys, access.VisibilityArgument(viewer))
-	if err != nil {
-		return nil, fmt.Errorf("read which issues the caller sees: %w", err)
-	}
-	seen, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		seen, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("read which issues the caller sees: %w", err)
 	}
@@ -345,7 +349,7 @@ func (s *server) requestViewerOf(r *http.Request) (*http.Request, model.Viewer, 
 		}
 		return r, lazy.viewer, true, nil
 	}
-	if s.deps.Store == nil || s.deps.Store.Pool == nil {
+	if s.deps.System == nil || s.deps.System.Pool == nil {
 		return r, model.Viewer{}, false, nil
 	}
 	if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
@@ -504,7 +508,7 @@ func holdForFullMembers(message string, viewerOf func(*http.Request) (*http.Requ
 
 func (s *server) documentSocketViewer(r *http.Request) (*http.Request, model.Viewer, bool, error) {
 	reader, judged := r.Context().Value(documentSocketReaderKey{}).(documentSocketReader)
-	if !judged || s.deps.Store == nil {
+	if !judged || s.deps.System == nil {
 		return r, model.Viewer{}, false, nil
 	}
 	epoch := s.socketAccess.Epoch()
@@ -529,6 +533,8 @@ var (
 	sightResultStatement   = `select ` + access.IssueProjectClause("c.issue_key", "$2") +
 		` and (c.check_issue_key is null or ` + access.IssueProjectClause("c.check_issue_key", "$2") + `)
 			from check_results c where c.id = $1`
+	sightHandoffStatement   = `select true from handoffs h where h.id = $1 and $2::jsonb is not null`
+	sightBroadcastStatement = `select true from broadcasts b where b.id = $1 and $2::jsonb is not null`
 )
 
 var sightStatements = map[projectPath]sightRow{
@@ -540,6 +546,8 @@ var sightStatements = map[projectPath]sightRow{
 	projectPathMessage:  {value: "id", kind: "message", code: apicode.MessageNotFound, noun: "message", statement: sightMessageStatement},
 	projectPathSession:  {value: "session_id", code: apicode.NotFound, noun: "session", statement: sightSessionStatement},
 	projectPathResult:   {value: "id", code: apicode.ResultNotFound, noun: "result", statement: sightResultStatement},
+	projectPathHandoff:  {value: "id", code: apicode.HandoffNotFound, noun: "handoff", statement: sightHandoffStatement},
+	projectPathBroadcast: {value: "id", code: apicode.BroadcastNotFound, noun: "broadcast", statement: sightBroadcastStatement},
 }
 
 type sightRow struct {
@@ -598,7 +606,8 @@ func sightClassRefusals(routes []apiRoute) []string {
 				", which does not hold the row its path names to its caller (sightPath)")
 		case addressed && (route.Sight == sightOwn || route.Sight == sightDeployment):
 			refused = append(refused, name+": its path names a project's row, which no "+route.Sight.String()+" route reads")
-		case addressed && (route.Sight == sightOpenOnly || route.Sight == sightFiltered):
+		case addressed && (route.Sight == sightOpenOnly || route.Sight == sightFiltered) &&
+			(route.Sight != sightOpenOnly || !slices.Contains(serviceAnswerRoutes, name)):
 			refused = append(refused, name+": its path names a row, which "+route.Sight.String()+
 				" serves without reading whether its caller sees that row (sightPath)")
 		case route.AdminsReach && !reachRow(route, adminsReachRows):
@@ -617,6 +626,7 @@ func sightClassRefusals(routes []apiRoute) []string {
 var (
 	adminsReachRows         = []string{"/projects/{key}/access", "/projects/{key}/access/persons/{email}"}
 	accessAccountsReachRows = []string{"/projects/{key}/membership"}
+	serviceAnswerRoutes     = []string{http.MethodGet + " /api/v2/projects/{key}/exclusion-roster"}
 )
 
 func reachRow(route apiRoute, paths []string) bool {

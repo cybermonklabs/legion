@@ -52,7 +52,7 @@ func askOpenRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		undeclaredKeyRefusal, valuePastBoundRefusal, anchorInvalidRefusal, artifactNotDocumentRefusal,
 		askInvalidRefusal, assigneeNotSignedInRefusal,
 		{Condition: apicode.AskKindRefused, Code: apicode.AskKindInput},
-	}...), more...)
+	}...), append([]apicode.Refusal{sessionOutsideProjectRefusal, envoyUnreachableRefusal}, more...)...)
 }
 
 var (
@@ -575,13 +575,13 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	var questions *referenceQuestions
 	var rows []askV2
 	var asOf time.Time
-	ctx := r.Context()
+	ctx := withRequestViewer(r.Context(), actor)
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
-	err = pgx.BeginTxFunc(r.Context(), s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(r.Context(), `select statement_timestamp()`).Scan(&asOf); err != nil {
+	err = pgx.BeginTxFunc(ctx, s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `select statement_timestamp()`).Scan(&asOf); err != nil {
 			return fmt.Errorf("read the asks' snapshot time: %w", err)
 		}
-		viewer, err := access.Resolve(r.Context(), tx, actor)
+		_, viewer, err := snapshotViewerOf(ctx, tx)
 		if err != nil {
 			return err
 		}

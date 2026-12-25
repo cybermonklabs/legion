@@ -623,6 +623,7 @@ var (
 	SessionGroupNameTaken          = both("SESSION_GROUP_NAME_TAKEN", http.StatusConflict)
 	SessionIDInput                 = both("SESSION_ID_INPUT", http.StatusBadRequest)
 	SessionInGroup                 = both("SESSION_IN_GROUP", http.StatusConflict)
+	SessionOutsideProject          = both("SESSION_OUTSIDE_PROJECT", http.StatusForbidden)
 	SessionRequired                = both("SESSION_REQUIRED", http.StatusBadRequest)
 	// SessionScope refuses a caller whose credential proved one session a write addressed to
 	// another session's own rows.

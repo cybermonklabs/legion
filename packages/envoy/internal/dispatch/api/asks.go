@@ -252,6 +252,9 @@ func (s *server) openAsk(
 		askedOf = &canonical
 	}
 
+	if r, ok = s.prepareRecipientRequest(w, r, sessionTarget(actor)); !ok {
+		return model.Ask{}, nil, nil, false
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -347,6 +350,12 @@ func (s *server) openAsk(
 		ThreadID: rowID, Kind: "ask", ItemKind: "ask", IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID,
 		ID: rowID, At: ask.CreatedAt, Author: actor, Question: true,
 	}, bodyPersonMentions(input.Question, s.deps.Origins), nil, people); err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, nil, nil, false
+	}
+	if err := ledger.AfterWrites(func(*store.WriteBatch) error {
+		return s.refuseStoredRecipients(r.Context(), tx, "asks", rowID, sessionTarget(actor), "follow this ask")
+	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
@@ -591,7 +600,7 @@ func (s *server) personWithAgent(w http.ResponseWriter, r *http.Request, supplie
 	if !ok {
 		return model.Actor{}, false
 	}
-	return actSessionFromBody(w, r, person, supplied)
+	return s.actSessionFromBody(w, r, person, supplied)
 }
 
 type askWording struct {

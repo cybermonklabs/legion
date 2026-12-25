@@ -60,6 +60,16 @@ func (s *server) startAgentSubscription(ctx context.Context, stream liveStreamer
 }
 
 func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer, sub, sessionID string) {
+	reader := socketAgentReader{server: s, stream: stream, session: sessionID, ctx: ctx}
+	allowed, err := reader.refresh(ctx)
+	if err != nil {
+		s.endAgentAfterFailure(ctx, stream, sub, "check access to the session's conversation", err)
+		return
+	}
+	if !allowed {
+		reader.withheld(ctx, sub)
+		return
+	}
 	source := s.deps.AgentStream
 	queue := newAgentStreamQueue()
 	lost := source.Disconnected()
@@ -104,9 +114,20 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 			skipped++
 			return true
 		}
-		return stream.SendWait(ctx, frame) == nil
+		return reader.send(ctx, frame) == nil
 	}
-	replay := s.replayAgentStream(ctx, source, sessionID)
+	replay := s.replayAgentStream(reader.ctx, source, sessionID)
+	allowed, err = reader.refresh(ctx)
+	if err != nil {
+		stopRelay()
+		s.endAgentAfterFailure(ctx, stream, sub, "check access to the session's replay", err)
+		return
+	}
+	if !allowed {
+		stopRelay()
+		_ = stream.SendWait(ctx, liveEnded(sub, liveEndedBehind))
+		return
+	}
 	state := replay.state
 	if !send(agentEventResponder, responderEvent(state != replayNoResponder)) {
 		return
@@ -170,6 +191,19 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 		select {
 		case <-ctx.Done():
 			return
+		case <-reader.epoch:
+			allowed, err := reader.refresh(ctx)
+			if err != nil {
+				stopRelay()
+				s.endAgentAfterFailure(ctx, stream, sub, "renew the socket's access to the session", err)
+				return
+			}
+			if !allowed {
+				stopRelay()
+				_ = stream.SendWait(ctx, liveEnded(sub, liveEndedBehind))
+				return
+			}
+			continue
 		case <-queue.overflow:
 		case <-lost:
 		case <-dropped:
@@ -181,6 +215,17 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 			rearm.Took()
 			if endedBy() != "" {
 				break
+			}
+			allowed, err := reader.refresh(ctx)
+			if err != nil {
+				stopRelay()
+				s.endAgentAfterFailure(ctx, stream, sub, "renew the socket's access before re-arm", err)
+				return
+			}
+			if !allowed {
+				stopRelay()
+				_ = stream.SendWait(ctx, liveEnded(sub, liveEndedBehind))
+				return
 			}
 			if err := source.Watch(sessionID); err != nil {
 				stopRelay()
@@ -211,11 +256,35 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 				s.endAgentAfterFailure(ctx, stream, sub, "renew the socket's reader before replay", reply.err)
 				return
 			}
+			allowed, err := reader.refresh(ctx)
+			if err != nil {
+				stopRelay()
+				s.endAgentAfterFailure(ctx, stream, sub, "check access to the session's replay", err)
+				return
+			}
+			if !allowed {
+				stopRelay()
+				_ = stream.SendWait(ctx, liveEnded(sub, liveEndedBehind))
+				return
+			}
 			if !answer(reply.replay) {
 				return
 			}
 			rearm.Next()
 			continue
+		}
+		allowed, err := reader.refresh(ctx)
+		if err != nil {
+			queue.release(size)
+			stopRelay()
+			s.endAgentAfterFailure(ctx, stream, sub, "check access to the session's frames", err)
+			return
+		}
+		if !allowed {
+			queue.release(size)
+			stopRelay()
+			_ = stream.SendWait(ctx, liveEnded(sub, liveEndedBehind))
+			return
 		}
 		for _, frame := range frames {
 			if !send(agentEventFrame, frame) {

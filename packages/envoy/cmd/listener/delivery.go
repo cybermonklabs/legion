@@ -52,6 +52,8 @@ type listenerDeliveryHandlerConfig struct {
 	roleForwards               *roleForwarder
 	registry                   *store.Registry
 	sessions                   *session.SessionRegistry
+	sessionAccess              *bus.DispatchSessionAccess
+	private                    *privateProjects
 	followedWakes              *followedWakeMemo
 	wakesWithoutProject        *metrics.Counter
 	known                      *session.KnownSessions
@@ -492,6 +494,22 @@ func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelo
 	})
 	if verdict.kind != forwardAllowed {
 		applyDeliveryOutcome(cfg, item, refusedRoleForwardOutcome(verdict, item, sessionID, roleLaneRefusalLines, slog.LevelWarn))
+		return roleForward{}, false
+	}
+	authCtx, cancelAuth := clock.WithShownTimeout(cfg.clk(), context.Background(), listenerSendRequestBudget)
+	allowed, authErr := cfg.recipientAllows(authCtx, sessionID, item)
+	cancelAuth()
+	if authErr != nil || !allowed {
+		if !keepRoleLaneMessage(cfg, role, item, roleRecipientWithheld, sessionID) {
+			applyDeliveryOutcome(cfg, item, deliveryOutcome{
+				sessionID:    sessionID,
+				metricStatus: "failed",
+				log: func(logger *logging.Logger) {
+					logger.DeliveryLog(slog.LevelWarn, "listener role holder may not take the message and it was not kept", sessionID, item.Topic, item.EventID, "failed")
+				},
+				exceptionReason: "delivery_failed",
+			})
+		}
 		return roleForward{}, false
 	}
 	cfg.attemptCache.Record(bus.MsgIDKey(item), sessionID)

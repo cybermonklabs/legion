@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type routeVersions int
@@ -160,7 +161,6 @@ type authorityRule struct {
 	Alternative scopeRule
 }
 
-// resolver the project check calls (withinProjectScope, projectResolver): the project of the
 type projectPath int
 
 const (
@@ -172,6 +172,8 @@ const (
 	projectPathComment
 	projectPathMessage
 	projectPathResult
+	projectPathHandoff
+	projectPathBroadcast
 	projectPathSession
 	projectPathMarkedDocument
 )
@@ -189,6 +191,7 @@ type routeRow struct {
 	Pattern      string
 	Auth         routeAuth
 	Sight        sightClass
+	OwnerRules   []store.OwnerRule
 	Description  string
 	Handler      http.HandlerFunc
 	VariesOnAsks bool
@@ -219,11 +222,9 @@ type routeRow struct {
 	AdminsReach             bool
 	AccessAccountsReach     bool
 	PrivacyStoresReach      bool
-	// (`session_id`), which withinSessionScope holds a credential that proved a session to;
 	SessionPath string
 	IDs         *idRoute
 	Read        readEntry
-	// the limited-token gate (refuseLimitedToken) lets a results-only, an approve-only, a read-only
 	CallerIntrospection bool
 	DelegationRead      bool
 
@@ -232,7 +233,6 @@ type routeRow struct {
 	DataChecks []dataCheck
 
 	BodyLimit routeBodyLimit
-	// spooled (refuseUploadToAClosedIssue).
 	RefusesClosedOwner   bool
 	NoRequestKey         bool
 	NoSession            bool
@@ -261,11 +261,8 @@ type apiRoute struct {
 	routeRow
 	Version   apiVersion
 	Successor successor
-	// /api/v2. The limited-token gate (refuseLimitedToken) refuses it on every route of both
 	ResultsScope bool
-	// (refuseLimitedToken) refuses an approve-only token on every other route of both versions
 	ApproveOnly bool
-	// past refuseLimitedToken on such a route and is held to these states once the decoder has
 	ApproveStates       []string
 	ApproveApprovalAsks bool
 	Delegation          delegationWrite
@@ -298,7 +295,7 @@ func (route apiRoute) shape() routeShape {
 
 func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) apiRoute {
 	row := routeRow{
-		Method: declaration.Method, Pattern: declaration.Pattern, Auth: declaration.Auth, Sight: declaration.Sight,
+		Method: declaration.Method, Pattern: declaration.Pattern, Auth: declaration.Auth, Sight: declaration.Sight, OwnerRules: declaration.OwnerRules,
 		Description: declaration.Description, Handler: s.bound(declaration.Handler),
 		Scope: declaration.WriteClass, WritesContent: declaration.WritesContent, OAuthScopes: declaration.OAuthScopes, OAuthAlternative: declaration.OAuthAlternative,
 		Shape: declaration.Shape, IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,

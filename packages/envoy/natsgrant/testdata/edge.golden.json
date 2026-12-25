@@ -83,12 +83,15 @@
     "$JS.API.STREAM.INFO.KV_envoy_consumer_repairs",
     "$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
     "$KV.envoy_consumer_repairs.>",
-    "envoy.private.direct_send.handled.*.*.*.*.*.*"
+    "envoy.private.direct_send.handled.*.*.*.*.*.*",
+    "dispatch.session-access.v1"
   ],
   "subscribe": [
     "_INBOX_envoy_edge_m.>",
     "notifications.envoy.deliver.*",
-    "notifications.envoy.relayreply.m.>"
+    "notifications.envoy.relayreply.m.>",
+    "_INBOX_envoy_session_access.>",
+    "dispatch.session-access.status.v1"
   ],
   "publish_deny": ["notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"]
 }

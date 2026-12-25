@@ -85,6 +85,8 @@ func (r knownRow) stored() kvchunk.Layout {
 
 type knownScopeKey struct {
 	principal, projects string
+	person, heldTo      string
+	broker, credential  bool
 	listed              bool
 }
 
@@ -93,7 +95,11 @@ func scopeKey(scope *KnownScope) knownScopeKey {
 	for _, project := range scope.projects {
 		projects = strconv.AppendQuote(projects, project)
 	}
-	return knownScopeKey{principal: scope.principal, projects: string(projects), listed: scope.projects != nil}
+	key := knownScopeKey{principal: scope.principal, projects: string(projects), listed: scope.projects != nil}
+	if scope.credential != nil {
+		key.person, key.heldTo, key.broker, key.credential = scope.credential.Person, scope.credential.HeldTo, scope.credential.Broker, true
+	}
+	return key
 }
 
 var sharedExtras sync.Map
@@ -109,7 +115,12 @@ func sharedScopeExtra(scope *KnownScope) *knownRowExtra {
 	if principal != "" {
 		principal = unique.Make(principal).Value()
 	}
-	extra := &knownRowExtra{scope: &KnownScope{projects: slices.Clone(scope.projects), principal: principal}}
+	copied := &KnownScope{projects: slices.Clone(scope.projects), principal: principal}
+	if scope.credential != nil {
+		credential := scope.credential.Clone()
+		copied.credential = &credential
+	}
+	extra := &knownRowExtra{scope: copied}
 	pointer := weak.Make(extra)
 	for {
 		held, loaded := sharedExtras.LoadOrStore(key, pointer)

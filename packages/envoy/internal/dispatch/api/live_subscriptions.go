@@ -137,6 +137,9 @@ func (stream *liveSubscriptionStream) SendWait(ctx context.Context, frame any) e
 }
 
 func (stream *liveSubscriptionStream) ended(ctx context.Context) error {
+	if stream.stopped.Load() {
+		return errLiveSocketClosed
+	}
 	select {
 	case <-stream.socket.closed:
 		return errLiveSocketClosed
@@ -194,15 +197,7 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 		var caller model.Actor
 		var readerEpoch <-chan struct{}
 		var err error
-		if kind == legionBoardView {
-			readerEpoch = s.socketAccess.Epoch()
-			caller = socket.caller
-			var viewer model.Viewer
-			viewer, err = s.viewerOf(ctx, caller)
-			caller.Viewer = &viewer
-		} else {
-			caller, readerEpoch, err = s.liveSocketReader(ctx, socket)
-		}
+		caller, readerEpoch, err = s.liveSocketReader(ctx, socket)
 		if err != nil {
 			slog.Error("dispatch: live socket could not read the projects its caller sees", "error", err)
 			socket.Send(liveRefusal(sub, apicode.InternalError.V1Name(), "the subscription could not read the projects its caller sees"))

@@ -4,11 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/broadcasts", Auth: authAny, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerStatesDerivedGraph, store.OwnerWritesTextReferences},
+		Method:     http.MethodPost, Pattern: "/broadcasts", Auth: authAny, Versions: onlyV2,
 		Sight: sightUntilPrivate,
 		Description: "Send one message to many sessions, which needs the person scope: one " +
 			"targeted message per recipient under a shared broadcast, answered 201 once it is committed while each " +
@@ -30,6 +32,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, messageInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal,
 			envoyUnreachableRefusal,
+			sessionOutsideProjectRefusal,
 			{Condition: apicode.BroadcastInputInvalid, Code: apicode.BroadcastInput},
 			{Condition: apicode.BroadcastReachesNobody, Code: apicode.BroadcastEmpty},
 		},

@@ -44,7 +44,7 @@ func (s *server) createDelivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !human {
-		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
+		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -64,6 +64,15 @@ func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 	}
 	if message.DeletedAt != nil {
 		s.writeHandlerError(w, r, deletedPostError(refs.ItemMessage))
+		return
+	}
+	if prepared, ok := s.prepareRecipientRequest(w, r, []string{*message.Target}); !ok {
+		return
+	} else {
+		r = prepared
+	}
+	if err := s.refuseStoredRecipients(r.Context(), s.deps.Store.Pool, "messages", message.ID, []string{*message.Target}, "receive this message"); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	var attempt model.MessageDelivery
@@ -533,6 +542,9 @@ func (s *server) recordPendingMessageDelivery(
 		failed = &stranded
 	}
 	if err := retry(ctx, tx, pending, failed); err != nil {
+		return err
+	}
+	if err := s.refuseStoredRecipients(ctx, tx, "messages", message.ID, []string{target}, "receive this message"); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {

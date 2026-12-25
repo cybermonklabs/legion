@@ -99,6 +99,11 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 	if target.ResolveError != "" {
 		return sendOutcome{failure: target.ResolveError}
 	}
+	if target.redirect == nil || target.redirect.keepForRole == "" {
+		if failure := s.postRecipientFailure(ctx, d.post, deref(target.SessionID)); failure != "" {
+			return sendOutcome{failure: failure}
+		}
+	}
 	session := ""
 	if routeRole(d.route) == "" && target.redirect == nil {
 		session = deref(target.SessionID)
@@ -360,6 +365,9 @@ func (s *server) claimCommentDeliveryAttempt(
 	if err := retry(ctx, tx, claimed); err != nil {
 		return claimedCommentDelivery{}, err
 	}
+	if err := s.refuseStoredRecipients(ctx, tx, "comments", stored.ID, []string{target.Target}, "receive this comment"); err != nil {
+		return claimedCommentDelivery{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return claimedCommentDelivery{}, err
 	}
@@ -568,7 +576,7 @@ func (s *server) createCommentDelivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !human {
-		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
+		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -635,6 +643,15 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 			writeError(w, r, apicode.MentionInput, "target must name one of the comment mentions")
 			return
 		}
+	}
+	if prepared, ok := s.prepareRecipientRequest(w, r, []string{target}); !ok {
+		return
+	} else {
+		r = prepared
+	}
+	if err := s.refuseStoredRecipients(r.Context(), s.deps.Store.Pool, "comments", comment.ID, []string{target}, "receive this comment"); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	created, err := s.loadCommentCreatedEvent(r.Context(), s.deps.Store.Pool, comment)
 	if err != nil {
@@ -820,6 +837,11 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if prepared, ok := s.prepareRecipientRequest(w, r, sessionTarget(actor)); !ok {
+		return
+	} else {
+		r = prepared
 	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
@@ -1013,6 +1035,10 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	}
 	var follow asks.PlannedFollow
 	if plan.thread.AskID != nil {
+		if err := s.refuseStoredRecipients(r.Context(), tx, "asks", *plan.thread.AskID, sessionTarget(actor), "follow this ask"); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		var err error
 		if follow, err = asks.PlanFollowAuthor(r.Context(), tx, *plan.thread.AskID, actor, plan.createdAt); err != nil {
 			s.writeHandlerError(w, r, err)
@@ -1135,10 +1161,12 @@ func queueAnsweredDelivery(
 	if answered.itemID == "" || model.DeliveryTaken(answered.was) || !graphstore.AddressFits(session) {
 		return nil
 	}
-	graphstore.QueueWrite(b, nil, []graphstore.Tuple{{
-		FromKind: answered.itemKind, FromID: answered.itemID, Kind: graphstore.TupleDeliveredTo,
-		ToKind: graphstore.KindSession, ToID: session,
-		At: at, Who: actor, SourceEvent: event, Asserted: true,
-	}})
+	store.QueueAsOwner(b, store.OwnerRecordsReachedSession, func(b *store.WriteBatch) {
+		graphstore.QueueWrite(b, nil, []graphstore.Tuple{{
+			FromKind: answered.itemKind, FromID: answered.itemID, Kind: graphstore.TupleDeliveredTo,
+			ToKind: graphstore.KindSession, ToID: session,
+			At: at, Who: actor, SourceEvent: event, Asserted: true,
+		}})
+	})
 	return nil
 }

@@ -10,7 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/agents/{session_id}/stream/history", Auth: authAny,
-		Sight: sightUntilPrivate,
+		Sight: sightFiltered,
 		Read:  readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory, RefuseReadOnly: true},
 		Description: "Relay one page of earlier conversation frames from the named session, oldest first. " +
 			"Send the opaque before cursor, or before=probe to check for history support without reading turns. " +

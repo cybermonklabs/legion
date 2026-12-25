@@ -609,6 +609,10 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"issue_links.kind":        {meets: "issue_links_kind_check", literal: "'blocked_by'"},
 	"issue_role_holders.role": {meets: "issue_role_holders_role_check", literal: "'implementer'"},
+	"issue_task_progress_rules.issue_key": {
+		meets:   "the stamp requires a present issue without a foreign key",
+		literal: "(select min(key) from issues)",
+	},
 	"item_person_mentions": {
 		meets: "item_person_mentions_check, a comment's mention and a message's",
 		rows: []map[string]string{
@@ -680,6 +684,14 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "messages_issue_or_target, an issue's message and a target's",
 		rows:  []map[string]string{{}, {"target": "'seed-target'"}},
 	},
+	"messages.undelivered_role": {
+		meets:   "ordinary messages carry no undelivered-summary source role",
+		literal: "null",
+	},
+	"messages.undelivered_event_ids": {
+		meets:   "ordinary messages carry no undelivered-summary event ids",
+		literal: "null",
+	},
 	"near_copy_checks": {
 		meets: "near_copy_checks_check, near_copy_checks_check1 and near_copy_checks_check2, a check that passed and made its issue, and one refused " +
 			"with its spec; near_copy_checks_check3 and near_copy_checks_read_stage_check, a read time with its stage",
@@ -691,6 +703,18 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"outbox_role_copy_expiries": {
 		meets: "outbox_role_copy_expiries_outcome_check and outbox_role_copy_expiries_check: a settled copy with its outcome, and one unsettled",
 		rows:  []map[string]string{{"outcome": "'kept'"}, {}},
+	},
+	"outbox_role_undelivered_notes.artifact_id": {
+		meets:   "the live stamp requires an existing artifact when artifact_id is set",
+		literal: "null",
+	},
+	"outbox_role_undelivered_notes.event_id": {
+		meets:   "the live stamp requires an existing source event on the note's issue",
+		literal: "(select min(id) from events where issue_key is not null)",
+	},
+	"outbox_role_undelivered_notes.issue_key": {
+		meets:   "the live stamp requires the note's issue to match its source event",
+		literal: "(select issue_key from events where issue_key is not null order by id limit 1)",
 	},
 	"outbox_role_undelivered_notes.reason": {meets: "outbox_role_undelivered_notes_reason_check", literal: "'expired'"},
 	"post_body_history": {

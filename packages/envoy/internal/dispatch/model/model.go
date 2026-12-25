@@ -278,6 +278,8 @@ type Member struct {
 // private or its person is a restricted member, as before projects could be private - and nil
 // otherwise: which projects it would see were its person to see them, which tells a read whether
 // the credential read a project before a change took it away. A later slice's whoami answers it.
+// HeldTo is the one project the credential is held to, and empty for a credential held to none: a
+// broker token that names one project, or a restricted member's token whose list names one.
 type Viewer struct {
 	Person, Session string
 	Restricted      bool
@@ -286,6 +288,7 @@ type Viewer struct {
 	Sees            []string
 	AnyPrivate      bool
 	Lists           []string
+	HeldTo          string
 }
 
 // ServerViewer is the server's own read of content that belongs to one owner, which each of its
@@ -2021,15 +2024,16 @@ func (payload CheckStateChangedEventPayload) MarshalJSON() ([]byte, error) {
 // owner's history, and a session that follows the owner's topic is sent it.
 const RoleUndeliveredEventType = "role.undelivered"
 
-// SystemMessage is a message Dispatch itself writes on an issue, as one of its own system actors
-// (api.Background.PostSystemMessage): ID is the id it is stored under, which its writer chooses so
-// that a post made again writes no second message, IssueKey the issue it is posted on, and Body
-// its markdown. Dispatch's outbox posts the message that names the events a role did not take
-// with it.
+// SystemMessage is an issue message written by a Dispatch system actor under an id chosen by its
+// writer. Reusing ID writes no second message. UndeliveredRole and UndeliveredEventIDs identify
+// every stored note whose source protection the message copies, including events counted but not
+// linked in Body. Both source fields are empty for a message that copies no undelivered notes.
 type SystemMessage struct {
-	ID       string
-	IssueKey string
-	Body     string
+	ID                  string
+	IssueKey            string
+	Body                string
+	UndeliveredRole     string
+	UndeliveredEventIDs []int64
 }
 
 // The reasons a role.undelivered event gives (RoleUndeliveredEventPayload.Reason).

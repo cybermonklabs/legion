@@ -31,71 +31,67 @@ func lockPerson(ctx context.Context, tx pgx.Tx, login string) error {
 
 type ReadWaitingIDs func(context.Context, store.Queryer, string, time.Time) ([]string, error)
 
-// Put changes the endpoint's owner, its deliveries and the caller's subscription set atomically.
-func Put(ctx context.Context, q store.Queryer, s Subscription, canonicalOrigin string, formerOrigins []string, waitingIDs ReadWaitingIDs) error {
-	beginner, ok := q.(interface {
-		BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
-	})
-	if !ok {
-		return errors.New("storing a push subscription requires a transaction")
+// Put changes the endpoint's owner, its deliveries and the caller's subscription set within tx.
+// Callers use read committed so the enrollment baseline sees the preceding LockWaits holder's writes.
+func Put(ctx context.Context, tx pgx.Tx, s Subscription, canonicalOrigin string, formerOrigins []string, waitingIDs ReadWaitingIDs) error {
+	return subscriptionDBError("store the push subscription", put(ctx, tx, s, canonicalOrigin, formerOrigins, waitingIDs))
+}
+
+func put(ctx context.Context, tx pgx.Tx, s Subscription, canonicalOrigin string, formerOrigins []string, waitingIDs ReadWaitingIDs) error {
+	if err := LockWaits(ctx, tx); err != nil {
+		return err
 	}
-	err := pgx.BeginTxFunc(ctx, beginner, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		if err := LockWaits(ctx, tx); err != nil {
-			return err
-		}
-		if err := lockPerson(ctx, tx, s.Login); err != nil {
-			return err
-		}
-		var alreadyEnrolled bool
-		if err := tx.QueryRow(ctx, `
-			select exists (select from push_subscriptions where login = $1)
-		`, s.Login).Scan(&alreadyEnrolled); err != nil {
-			return err
-		}
-		changed, err := tx.Exec(ctx, `
-			insert into push_subscriptions (endpoint, login, p256dh, auth, origin, session_generation, device_label)
-			values ($1, $2, $3, $4, $5, $6, $7)
-			on conflict (endpoint) do update set
-				login = excluded.login, p256dh = excluded.p256dh, auth = excluded.auth,
-				origin = excluded.origin, session_generation = excluded.session_generation,
-				device_label = excluded.device_label,
-				last_success_at = case when push_subscriptions.login = excluded.login then push_subscriptions.last_success_at end,
-				last_failure_at = case when push_subscriptions.login = excluded.login then push_subscriptions.last_failure_at end
-			where push_subscriptions.login <> excluded.login
-				or push_subscriptions.session_generation <= excluded.session_generation
-		`, s.Endpoint, s.Login, s.P256dh, s.Auth, s.Origin, s.SessionGeneration, s.DeviceLabel)
-		if err != nil {
-			return err
-		}
-		if changed.RowsAffected() == 0 {
-			return nil
-		}
-		if !alreadyEnrolled {
-			if err := seedWaits(ctx, tx, s.Login, waitingIDs); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.Exec(ctx, `delete from push_deliveries where endpoint = $1 and login <> $2`, s.Endpoint, s.Login); err != nil {
-			return err
-		}
-		if s.Origin == canonicalOrigin && len(formerOrigins) != 0 {
-			if _, err := tx.Exec(ctx, `
-				delete from push_subscriptions where login = $1 and device_label = $2 and origin = any($3::text[])
-			`, s.Login, s.DeviceLabel, formerOrigins); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.Exec(ctx, `
-			delete from push_subscriptions where login = $1 and endpoint in (
-				select endpoint from push_subscriptions where login = $1 and endpoint <> $2
-				order by last_success_at desc nulls last, created_at desc, endpoint offset $3
-			)
-		`, s.Login, s.Endpoint, subscriptionLimit-1); err != nil {
-			return err
-		}
+	if err := lockPerson(ctx, tx, s.Login); err != nil {
+		return err
+	}
+	var alreadyEnrolled bool
+	if err := tx.QueryRow(ctx, `
+		select exists (select from push_subscriptions where login = $1)
+	`, s.Login).Scan(&alreadyEnrolled); err != nil {
+		return err
+	}
+	changed, err := tx.Exec(ctx, `
+		insert into push_subscriptions (endpoint, login, p256dh, auth, origin, session_generation, device_label)
+		values ($1, $2, $3, $4, $5, $6, $7)
+		on conflict (endpoint) do update set
+			login = excluded.login, p256dh = excluded.p256dh, auth = excluded.auth,
+			origin = excluded.origin, session_generation = excluded.session_generation,
+			device_label = excluded.device_label,
+			last_success_at = case when push_subscriptions.login = excluded.login then push_subscriptions.last_success_at end,
+			last_failure_at = case when push_subscriptions.login = excluded.login then push_subscriptions.last_failure_at end
+		where push_subscriptions.login <> excluded.login
+			or push_subscriptions.session_generation <= excluded.session_generation
+	`, s.Endpoint, s.Login, s.P256dh, s.Auth, s.Origin, s.SessionGeneration, s.DeviceLabel)
+	if err != nil {
+		return err
+	}
+	if changed.RowsAffected() == 0 {
 		return nil
-	})
-	return subscriptionDBError("store the push subscription", err)
+	}
+	if !alreadyEnrolled {
+		if err := seedWaits(ctx, tx, s.Login, waitingIDs); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(ctx, `delete from push_deliveries where endpoint = $1 and login <> $2`, s.Endpoint, s.Login); err != nil {
+		return err
+	}
+	if s.Origin == canonicalOrigin && len(formerOrigins) != 0 {
+		if _, err := tx.Exec(ctx, `
+			delete from push_subscriptions where login = $1 and device_label = $2 and origin = any($3::text[])
+		`, s.Login, s.DeviceLabel, formerOrigins); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(ctx, `
+		delete from push_subscriptions where login = $1 and endpoint in (
+			select endpoint from push_subscriptions where login = $1 and endpoint <> $2
+			order by last_success_at desc nulls last, created_at desc, endpoint offset $3
+		)
+	`, s.Login, s.Endpoint, subscriptionLimit-1); err != nil {
+		return err
+	}
+	return nil
 }
 
 func seedWaits(ctx context.Context, tx pgx.Tx, login string, waitingIDs ReadWaitingIDs) error {

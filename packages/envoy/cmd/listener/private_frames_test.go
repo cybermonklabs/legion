@@ -368,3 +368,48 @@ func TestPrivateRelayUsesRegistrationFromAnotherReplica(t *testing.T) {
 		t.Errorf("service registration from another replica: action %v, want pass", got.action)
 	}
 }
+
+func TestAKeptRoleCopyReachesOnlyAHolderThatSeesItsProject(t *testing.T) {
+	t.Parallel()
+	const role = "kept-privacy"
+	rig := newPrivateRig(t)
+	receiver := startSessionStandIn(t, rig.url, privIntruder, answerDone)
+	requireStatus(t, rig.subscribe(t, rig.personToken(privIntruder, "INFRA"), privIntruder, infraEvent), http.StatusOK, "the receiving registration")
+	requireStatus(t, rig.claimAs(t, rig.personToken(privIntruder, "INFRA"), privIntruder, role), http.StatusOK, "the role claim")
+	rig.makePrivate(t, "PRIV")
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-private-project")
+	item.Source = "dispatch"
+	payload := issueEvent("PRIV", "comment.created", comment("PRIV-1", "private"))
+	var routedItem contracts.Envelope
+	if err := json.Unmarshal(routed(t, payload, item.Topic, ""), &routedItem); err != nil {
+		t.Fatal(err)
+	}
+	item.Payload = routedItem.Payload
+	cfg := *rig.deps.delivery
+	kept, err := keepRoleMessage(cfg, role, item, bus.Keep{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := drainKeptRole(testwait.Context(t), cfg, role, time.Now); err != nil {
+		t.Fatal(err)
+	}
+	marker, _ := rig.storeEvent(t, infraEvent)
+	receiver.noneBefore(t, marker)
+	cursor, err := rig.harness.client.ReadKeptRoleCursor(testwait.Context(t), role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cursor.Cursor.Kept >= kept.sequence || cursor.Cursor.Claiming != 0 {
+		t.Fatalf("the hidden copy was consumed or claimed: %+v, copy sequence %d", cursor.Cursor, kept.sequence)
+	}
+	if count := storedForwards(t, rig.harness.client, contracts.LegacyAgentSubject(privIntruder)); count != 0 {
+		t.Fatalf("the hidden holder's private lane holds %d forwards, want none", count)
+	}
+	requireStatus(t, rig.subscribe(t, rig.personToken(privIntruder, "INFRA", "PRIV"), privIntruder, infraEvent), http.StatusOK, "the now eligible credential")
+	if err := drainKeptRole(testwait.Context(t), cfg, role, time.Now); err != nil {
+		t.Fatal(err)
+	}
+	if got := receiveFrames(t, receiver, 1)[0].item.EventID; got != item.EventID {
+		t.Fatalf("the eligible holder received %s, want the retained copy %s", got, item.EventID)
+	}
+}

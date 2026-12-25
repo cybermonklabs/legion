@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Dispatch documents that write audiences omit unreadable session and role identities,
+  including hidden holders in delivery attempts. Project-targeted writes document
+  SESSION_OUTSIDE_PROJECT when the receiving credential cannot read the item.
+time: 2026-12-25T21:32:00Z
+custom:
+  Issue: INFRA-10021

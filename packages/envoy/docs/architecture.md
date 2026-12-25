@@ -2313,6 +2313,16 @@ document a document event is about: the first such note of a role on an issue op
 window, every later note of that role there joins it, and once the hour has ended the outbox
 posts one message naming every event of the window, through the issue message route's own writer
 (`api.Background.PostSystemMessage`) under the same system actor, so it wakes no route either.
+The writer records the role and exact source event IDs before inserting that message, so its
+stored protection includes every counted source's projects, required parties and author readers.
+The note and the `role.undelivered` event retain their copied source protection too.
+A retry that attaches verified source identities to an existing message accumulates protection
+without removing projects or readers already copied, or broadening its required parties.
+An unresolved summary from the outbox's system author retains unknown source protection until
+verified source identities are attached; it cannot satisfy the canonical completeness check.
+Full members retain the approved unfilled-row read behavior before privacy can be activated.
+An older build's later `message_id` mark appends durable repair work without locking a message or
+a fill cursor, and the existing outbox expiry pass repairs only verified marked identities.
 The window is kept in Postgres, and its message is written under an id derived from the issue,
 the role, the moment the window opened and the events it names. So a restart does not lose the
 window, and a post made again after a crash between the post and its mark writes no second

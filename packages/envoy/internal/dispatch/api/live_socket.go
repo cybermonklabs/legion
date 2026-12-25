@@ -68,6 +68,8 @@ type liveSocket struct {
 	subs         map[string]*liveSub
 	ending       sync.WaitGroup
 	beforePick   func(socket *liveSocket, takesStream bool)
+
+	deliveryDiscard map[string]bool
 }
 
 func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Credential, deadlines clock.Clock) *liveSocket {
@@ -108,19 +110,35 @@ func (s *server) liveSocketViewerOf(r *http.Request) (*http.Request, model.Viewe
 }
 
 func (s *server) liveSocketReader(ctx context.Context, socket *liveSocket) (model.Actor, <-chan struct{}, error) {
-	socket.readMu.Lock()
-	defer socket.readMu.Unlock()
-	epoch := s.socketAccess.Epoch()
+	ctx, cancel := s.socketReadContext(ctx)
+	defer cancel()
 	caller := socket.caller
-	if socket.read.epoch != epoch {
-		viewer, err := s.viewerOf(ctx, caller)
+	for {
+		epoch := s.socketAccess.Epoch()
+		socket.readMu.Lock()
+		read := socket.read
+		socket.readMu.Unlock()
+		if read.epoch == epoch && read.viewer != nil {
+			caller.Viewer = read.viewer
+			return caller, epoch, nil
+		}
+		viewer, err := s.socketViewer(ctx, caller, epoch)
 		if err != nil {
 			return model.Actor{}, nil, err
 		}
-		socket.read = liveSocketRead{epoch, &viewer}
+		if epochEnded(epoch) {
+			if ctx.Err() != nil {
+				return model.Actor{}, nil, ctx.Err()
+			}
+			continue
+		}
+		read = liveSocketRead{epoch, &viewer}
+		socket.readMu.Lock()
+		socket.read = read
+		socket.readMu.Unlock()
+		caller.Viewer = read.viewer
+		return caller, epoch, nil
 	}
-	caller.Viewer = socket.read.viewer
-	return caller, epoch, nil
 }
 
 func (s *server) socketViewContext(ctx context.Context, stream liveStreamer) (context.Context, <-chan struct{}, error) {
@@ -132,7 +150,7 @@ func (s *server) socketViewContext(ctx context.Context, stream liveStreamer) (co
 	if err != nil {
 		return ctx, nil, err
 	}
-	return model.WithSocketReader(ctx, reader), epoch, nil
+	return socketReaderContext(ctx, reader), epoch, nil
 }
 
 func withSocketRequestReader(ctx context.Context, reader model.Actor) context.Context {
@@ -382,6 +400,8 @@ func (socket *liveSocket) writeStreamFrame(ctx context.Context, queued liveStrea
 		}
 		queued.from.progress.written = frame.position
 		return true
+	case queuedAgentFrame:
+		return socket.writeAgentFrame(ctx, queued.from, frame)
 	default:
 		return socket.writeFrame(ctx, queued.frame)
 	}
@@ -396,6 +416,9 @@ func (socket *liveSocket) closeForCaller(ctx context.Context) {
 }
 
 func (socket *liveSocket) writeFrame(ctx context.Context, frame any) bool {
+	if queued, ok := frame.(queuedDeliveryFrame); ok {
+		return socket.writeDeliveryFrame(ctx, queued)
+	}
 	if ctx.Err() != nil {
 		socket.closeForCaller(ctx)
 		return false
@@ -587,6 +610,7 @@ type liveSocketSet struct {
 	mu      sync.Mutex
 	open    map[*liveSocket]struct{}
 	serving duty.Work
+	viewers socketViewerReads
 }
 
 func (set *liveSocketSet) add(socket *liveSocket) bool {

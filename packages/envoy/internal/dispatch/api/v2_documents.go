@@ -417,7 +417,7 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var list artifactList
-	list.where("project_key = " + list.argument(key))
+	list.where("artifacts.project_key = " + list.argument(key))
 	list.where("not is_primary")
 	switch {
 	case query.Issue.None:
@@ -799,7 +799,7 @@ func (s *server) createArtifactReviewV2(w http.ResponseWriter, r *http.Request) 
 	if !ok || !s.requireArtifactV2(w, r, r.PathValue("id")) {
 		return
 	}
-	actor, ok = actSessionFromBody(w, r, actor, input.Actor)
+	actor, ok = s.actSessionFromBody(w, r, actor, input.Actor)
 	if !ok {
 		return
 	}

@@ -206,7 +206,7 @@ func refuseRetractionOfUncoveredCheck(ctx context.Context, q queryer, caller, ch
 }
 
 // (scanProjectKey). withinProjectScope asks it of the retraction route beside the result's own
-func projectOfRetractedCheck(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
+func projectOfRetractedCheck(ctx context.Context, q store.Queryer, r *http.Request) (string, bool, error) {
 	return scanProjectKey(q.QueryRow(ctx, `
 		select i.project_key, p.visibility = 'private'
 		from check_results c

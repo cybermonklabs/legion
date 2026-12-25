@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func (h *deliveryHub) work(g *hubGeneration) {
@@ -27,6 +26,8 @@ func (h *deliveryHub) work(g *hubGeneration) {
 		}
 	}()
 	for {
+		accessEpoch := h.server.socketAccess.Epoch()
+		h.refreshSocketReaders(g)
 		for h.runDue(g) {
 		}
 		now := h.clock.Now()
@@ -44,6 +45,7 @@ func (h *deliveryHub) work(g *hubGeneration) {
 		select {
 		case <-g.ctx.Done():
 			return
+		case <-accessEpoch:
 		case <-g.wakeWork:
 		}
 	}
@@ -227,18 +229,6 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	classes := spec.classes()
 	var read deliveryViewRead
 	started := time.Now()
-	if spec.reader != nil {
-		if current := h.server.socketAccess.Epoch(); spec.readerEpoch != current {
-			reader := *spec.reader
-			viewer, err := h.server.viewerOf(ctx, reader)
-			if err != nil {
-				return read, err
-			}
-			reader.Viewer = &viewer
-			spec.reader, spec.readerEpoch = &reader, current
-		}
-		ctx = model.WithSocketReader(ctx, *spec.reader)
-	}
 	head, err := delivery.ChangesHead(ctx, pool)
 	read.times.read = time.Since(started)
 	if err != nil {
@@ -264,6 +254,9 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 		if err != nil {
 			return read, err
 		}
+	}
+	if spec.reader != nil && spec.reader.Viewer != nil {
+		ctx = socketReaderContext(ctx, *spec.reader)
 	}
 	now := h.clock.Now()
 	started = time.Now()
@@ -509,7 +502,7 @@ func (h *deliveryHub) answerBodyLocked(sub *deliverySub) bool {
 	view := sub.view
 	sub.told = false
 	if sub.needsSnapshot {
-		sub.conn.Send(view.body.snapshot(sub.id, view.seq, view.changedAt))
+		h.sendForViewer(sub, view.body.snapshot(sub.id, view.seq, view.changedAt))
 		sub.revs, sub.needsSnapshot = view.body.revs, false
 		return true
 	}
@@ -518,7 +511,7 @@ func (h *deliveryHub) answerBodyLocked(sub *deliverySub) bool {
 		return false
 	}
 	delta.Sub, delta.Seq, delta.ChangedAt = sub.id, strconv.FormatInt(view.seq, 10), view.changedAt
-	sub.conn.Send(delta)
+	h.sendForViewer(sub, delta)
 	sub.revs = view.body.revs
 	return true
 }

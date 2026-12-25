@@ -138,7 +138,8 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 		from `+table+` item
 		left join issues issue on issue.key = item.issue_key
 		left join artifacts doc on doc.id = item.artifact_id
-		where item.id >= `+low+`::uuid and item.id <= `+high+`::uuid`+scoped+visible+` order by item.id limit `+prefixLimit,
+		where item.id >= `+low+`::uuid and item.id <= `+high+`::uuid
+		  and (item.issue_key is null or issue.project_key is not null)`+scoped+visible+` order by item.id limit `+prefixLimit,
 		args.values...)
 	if err != nil {
 		return nil, fmt.Errorf("read the %s an id prefix names: %w", table, err)
@@ -173,6 +174,7 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 	if scope.IssueKey != "" {
 		candidates += ` and m.issue_key = ` + args.param(scope.IssueKey)
 	}
+	candidates += ` and (m.issue_key is null or exists (select 1 from issues i where i.key = m.issue_key))`
 	candidates += args.andVisible(who, "message", `m.id::text`) + args.andReads(viewer.Projects, func(bound string) string {
 		return access.MessageClause("m", bound)
 	}) + ` order by m.id limit ` + prefixLimit

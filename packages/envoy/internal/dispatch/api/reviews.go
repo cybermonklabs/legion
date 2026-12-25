@@ -316,7 +316,7 @@ func (s *server) recordArtifactReview(w http.ResponseWriter, r *http.Request, ve
 	if !ok {
 		return
 	}
-	actor, ok = actSessionFromBody(w, r, actor, input.Actor)
+	actor, ok = s.actSessionFromBody(w, r, actor, input.Actor)
 	if !ok {
 		return
 	}
@@ -536,6 +536,9 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		return
 	}
 
+	if r, ok = s.prepareRecipientRequest(w, r, sessionTarget(actor)); !ok {
+		return
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -797,6 +800,11 @@ func (s *server) openApprovalAsk(
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := ledger.AfterWrites(func(*store.WriteBatch) error {
+		return s.refuseStoredRecipients(ctx, tx, "asks", ask.ID, sessionTarget(actor), "follow this ask")
+	}); err != nil {
+		return nil, nil, err
+	}
 	follow := asks.PlanFollowNewAsk(ask.ID, actor, ask.CreatedAt)
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueCaused(b, askNode, graphstore.LatestEvent)
@@ -850,6 +858,9 @@ func (s *server) renewApprovalAsk(
 			return nil, err
 		}
 		appended = append(appended, handedBack)
+	}
+	if err := s.refuseStoredRecipients(ctx, tx, "asks", open.ID, sessionTarget(actor), "follow this ask"); err != nil {
+		return nil, err
 	}
 	follow, err := asks.PlanFollowAuthor(ctx, tx, open.ID, actor, now)
 	if err != nil {

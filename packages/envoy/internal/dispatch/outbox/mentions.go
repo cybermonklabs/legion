@@ -1682,6 +1682,13 @@ func decideFallbackCopy(
 	} else if withdrawn {
 		return fallbackWithdrawn, fallbackSend{}, nil
 	}
+	allowed, err := recipientDestination(ctx, deps, item, forward)
+	if err != nil {
+		return 0, fallbackSend{}, err
+	}
+	if !allowed {
+		return fallbackSettles, fallbackSend{}, nil
+	}
 	return fallbackPublishes, fallbackSend{item: item, forward: forward}, nil
 }
 

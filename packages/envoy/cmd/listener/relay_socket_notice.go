@@ -19,6 +19,8 @@ const withheldNoticeUnread = "notice_unread"
 
 const withheldNoticeNotCanonical = "notice_not_canonical"
 
+const withheldNoticeRecipient = "notice_recipient_withheld"
+
 func noticeHold(reason string) frameVerdict {
 	return frameVerdict{action: frameHold, reason: reason}
 }
@@ -49,6 +51,12 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg) (frameVerdict, error) {
 	}
 	if err != nil {
 		return noticeHold(withheldNoticeUnread), err
+	}
+	if socket.sockets.recipient != nil {
+		message := bus.SessionMessage{Subject: original.Subject, Data: original.Data, StreamSeq: original.Sequence, StoredAt: original.Time}
+		if verdict := socket.sockets.recipient(ctx, socket.session, message); verdict.action != framePass {
+			return noticeHold(withheldNoticeRecipient), nil
+		}
 	}
 	if bytes.Equal(msg.Data, original.Data) {
 		return edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, subject, msg.Data), nil

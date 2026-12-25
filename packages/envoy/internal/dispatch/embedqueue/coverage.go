@@ -920,10 +920,10 @@ var coverageStatementTimeout = 10 * time.Second
 // take, so no caller is held by one.
 const coverageRollbackTimeout = 2 * time.Second
 
-// ErrCoverageTimedOut is what Coverage answers, wrapped around Postgres's own error, when Postgres
-// ended the coverage statement at its bound (coverageStatementTimeout) while the caller still
-// waited for it: the statement did not finish, so the counts are unknown, and a later call may
-// answer.
+// ErrCoverageOutOfReach refuses the global report under an incomplete project viewer.
+var ErrCoverageOutOfReach = errors.New("the search coverage report counts projects outside this viewer")
+
+// ErrCoverageTimedOut is what Coverage answers when its bounded statement does not finish.
 var ErrCoverageTimedOut = errors.New("the coverage statement ran past its statement_timeout")
 
 // CoverageStatementTimeout is the bound Coverage holds its statement to, as Go writes a duration
@@ -938,6 +938,9 @@ func CoverageStatementTimeout() string {
 // coverageStatementTimeout's doing, or an operator's pg_cancel_backend, which counted nothing
 // either. A caller whose own context ended gets the error of that, not a timeout of the server's.
 func coverageFailed(ctx context.Context, err error) error {
+	if store.ReadSQLState(err).Is("P0002") {
+		return ErrCoverageOutOfReach
+	}
 	if store.ReadCancellation(ctx, err) == store.TimedOut {
 		return fmt.Errorf("search coverage: %w: %w", ErrCoverageTimedOut, err)
 	}
@@ -1079,7 +1082,11 @@ func Coverage(ctx context.Context, database *store.Store, identity string) (mode
 	if err := planCoverage(ctx, tx); err != nil {
 		return model.SearchCoverage{}, err
 	}
-	return coverageRead(ctx, tx, identity)
+	statement := coverageReadStatement
+	if database.Pool.IsRequest() {
+		statement = `select * from public.dispatch_search_coverage($1)`
+	}
+	return coverageReadWith(ctx, tx, identity, statement)
 }
 
 // coverageRead runs the report's one statement (coverageReadStatement) for identity in tx, a
@@ -1091,6 +1098,10 @@ func Coverage(ctx context.Context, database *store.Store, identity string) (mode
 // covered kind's counts with lacking computed here, an oldest lacking age past the statement's
 // now() read as 0, each not-indexed kind's items, and the totals.
 func coverageRead(ctx context.Context, tx pgx.Tx, identity string) (model.SearchCoverage, error) {
+	return coverageReadWith(ctx, tx, identity, coverageReadStatement)
+}
+
+func coverageReadWith(ctx context.Context, tx pgx.Tx, identity, statement string) (model.SearchCoverage, error) {
 	var report model.SearchCoverage
 	if identity != "" {
 		place, name := embed.IdentityPlace(identity)
@@ -1107,7 +1118,7 @@ func coverageRead(ctx context.Context, tx pgx.Tx, identity string) (model.Search
 	for position, kind := range notIndexedKinds {
 		report.NotIndexed[position].Kind = kind.kind
 	}
-	rows, err := tx.Query(ctx, coverageReadStatement, identity)
+	rows, err := tx.Query(ctx, statement, identity)
 	if err != nil {
 		return model.SearchCoverage{}, coverageFailed(ctx, err)
 	}

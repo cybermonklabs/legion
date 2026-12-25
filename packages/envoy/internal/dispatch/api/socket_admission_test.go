@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -97,7 +96,6 @@ const (
 	signedInLogin = "alice@d.example"
 )
 
-// If this test fails because it is brittle, delete it.
 func TestASocketOpenReadsTheIssueAndTheCallerOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -153,49 +151,69 @@ func TestASocketOpenReadsTheIssueAndTheCallerOnce(t *testing.T) {
 	}
 }
 
-func TestARestrictedMemberIsRefusedEitherSocket(t *testing.T) {
+func TestALimitedMemberOpensOnlyTheSocketsContentTheyMayRead(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	handler, sessions, cookie, request, _ := newCookieServerOn(t, database, 0)
-	if response := request(http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "Test"}); response.Code != http.StatusCreated {
-		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
+	create := func(project string) (string, string) {
+		t.Helper()
+		if response := request(http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": project}); response.Code != http.StatusCreated {
+			t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
+		}
+		response := request(http.MethodPost, "/api/v1/issues", map[string]string{"project": project, "title": project + " socket"})
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create issue: status=%d body=%s", response.Code, response.Body.String())
+		}
+		issue := decodeBody[struct {
+			Key string `json:"key"`
+			Room string `json:"primary_artifact_id"`
+		}](t, response)
+		return issue.Key, issue.Room
 	}
-	created := request(http.MethodPost, "/api/v1/issues", map[string]string{"project": "TEST", "title": "A restricted socket"})
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create issue: status=%d body=%s", created.Code, created.Body.String())
-	}
-	room := decodeBody[struct {
-		PrimaryArtifactID string `json:"primary_artifact_id"`
-	}](t, created).PrimaryArtifactID
-	const restricted = "rita@d.example"
-	seedMember(t, database, Deps{Events: events.NewBroker()}, restricted, "restricted", "TEST")
-	generation, err := sessions.EnsureSession(context.Background(), restricted)
+	public, room := create("TEST")
+	hidden, hiddenRoom := create("HIDE")
+	const limited = "rita@d.example"
+	seedMember(t, database, Deps{Events: events.NewBroker()}, limited, "restricted", "TEST")
+	generation, err := sessions.EnsureSession(t.Context(), limited)
 	if err != nil {
-		t.Fatalf("establish %s's session: %v", restricted, err)
+		t.Fatal(err)
 	}
-	restrictedCookie, err := http.ParseSetCookie(auth.IssueSessionCookie(restricted, generation, testSigningKey, true))
+	limitedCookie, err := http.ParseSetCookie(auth.IssueSessionCookie(limited, generation, testSigningKey, true))
 	if err != nil {
-		t.Fatalf("parse %s's session cookie: %v", restricted, err)
+		t.Fatal(err)
 	}
 	server := httptest.NewServer(handler)
 	testcleanup.Add(t, server.Close)
 	base := "ws" + strings.TrimPrefix(server.URL, "http")
-	for _, path := range []string{"/ws/live?" + contracts.LiveSocketWebBuildParam + "=dev", "/ws/doc/" + room + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())} {
-		opened, answered, err := dialLive(t, gws.DefaultDialer, base+path, http.Header{"Cookie": []string{cookie.Name + "=" + cookie.Value}})
+	header := http.Header{"Cookie": {limitedCookie.Name + "=" + limitedCookie.Value}}
+	for _, credential := range []http.Header{
+		{"Cookie": {cookie.Name + "=" + cookie.Value}}, header,
+	} {
+		path := "/ws/doc/" + room + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
+		connection, answer, err := dialLive(t, gws.DefaultDialer, base+path, credential)
 		if err != nil {
-			t.Fatalf("GET %s as the full member: response=%#v err=%v, want the socket open", path, answered, err)
+			t.Fatalf("permitted document socket: response=%+v error=%v", answer, err)
 		}
-		_ = opened.Close()
-		connection, response, err := dialLive(t, gws.DefaultDialer, base+path, http.Header{"Cookie": []string{restrictedCookie.Name + "=" + restrictedCookie.Value}})
-		if connection != nil {
-			_ = connection.Close()
+		_ = connection.Close()
+	}
+	for _, target := range []string{hiddenRoom, missingDocument} {
+		status, _, _ := documentSocketAnswer(t, base+"/ws/doc/"+target, header)
+		if status != http.StatusNotFound {
+			t.Fatalf("limited reader's document %s answered %d, want 404", target, status)
 		}
-		if err == nil || response == nil || response.StatusCode != http.StatusForbidden {
-			t.Fatalf("GET %s as a restricted member: response=%#v err=%v, want the handshake refused 403", path, response, err)
+	}
+	client := openLiveSocketAt(t, gws.DefaultDialer, base+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", header).servedBy(database).read()
+	since := eventHead(t, database)
+	subscribeEvents(t, client, "events", &since)
+	privateID := seedEvents(t, database, hidden, 1, 0)
+	publicID := seedEvents(t, database, public, 1, 0)
+	for {
+		_, event := nextEvent(t, client, "events")
+		if event.ID == privateID || event.IssueKey != nil && *event.IssueKey == hidden {
+			t.Fatalf("limited member received hidden event %+v", event)
 		}
-		body, readErr := io.ReadAll(response.Body)
-		if readErr != nil || !strings.Contains(string(body), `"code":"RESTRICTED_MEMBER"`) {
-			t.Errorf("GET %s as a restricted member answered %s (%v), want RESTRICTED_MEMBER", path, body, readErr)
+		if event.ID == publicID {
+			break
 		}
 	}
 }

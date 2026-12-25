@@ -313,6 +313,9 @@ func (state *startupState) serve() {
 	waitBackground := func() {
 		background.Wait()
 		repairWorkers.Wait()
+		if state.stopListenerAccess != nil {
+			state.stopListenerAccess()
+		}
 		appCtx.Architecture().Close()
 		waitFill()
 		waitCounts()
