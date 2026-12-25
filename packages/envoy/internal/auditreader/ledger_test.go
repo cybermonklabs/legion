@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -81,15 +83,19 @@ func newLedger(t *testing.T) (*ledger, *written) {
 	return &ledger{out: out, replica: "reader-0", makers: makers, minute: time.Minute}, out
 }
 
-var events int
+var events atomic.Uint64
 
 func anEvent() jsaudit.Event {
-	events++
-	event, err := jsaudit.Read(fmt.Appendf(nil, `{"type":"io.nats.jetstream.advisory.v1.api_audit","id":"event-%d","subject":"$JS.API.INFO","response":"{}"}`, events))
+	event, err := jsaudit.Read(fmt.Appendf(nil, `{"type":"io.nats.jetstream.advisory.v1.api_audit","id":"event-%d","subject":"$JS.API.INFO","response":"{}"}`, events.Add(1)))
 	if err != nil {
 		panic(err)
 	}
 	return event
+}
+
+func (l *ledger) readsAt(clock string) {
+	l.roll(at(clock))
+	l.event(at(clock), anEvent())
 }
 
 func TestAReaderStartedMidMinuteWritesNoHeartbeatForThatMinute(t *testing.T) {
@@ -109,11 +115,11 @@ func TestAMinuteWithNoConnectionHasItsHeartbeatToo(t *testing.T) {
 	t.Parallel()
 	l, out := newLedger(t)
 	l.reading(at("52s"))
-	l.event(at("70s"), anEvent())
+	l.readsAt("70s")
 	l.lost(at("80s"))
 	l.roll(at("240s"))
 	l.reading(at("250s"))
-	l.event(at("251s"), anEvent())
+	l.readsAt("251s")
 	l.roll(at("300s"))
 	require.Equal(t, []string{
 		"12:01:00 to 12:02:00 read 1 dropped 0",
@@ -144,39 +150,39 @@ func TestReadinessFollowsTheHeartbeats(t *testing.T) {
 		require.NoError(t, l.ready(at(when)), "at %s", when)
 	}
 	unready("0s", "not reading")
-	l.event(at("10s"), anEvent())
+	l.readsAt("10s")
 	unready("65s", "not reading")
 
 	l.reading(at("70s"))
-	l.event(at("70s"), anEvent())
+	l.readsAt("70s")
 	unready("71s", "whole minute")
-	l.event(at("119s"), anEvent())
+	l.readsAt("119s")
 	unready("121s", "whole minute")
-	l.event(at("130s"), anEvent())
+	l.readsAt("130s")
 	ready("180s")
 	unready("191s", "no audit event")
-	l.event(at("192s"), anEvent())
+	l.readsAt("192s")
 	ready("193s")
-	l.event(at("239s"), anEvent())
+	l.readsAt("239s")
 	ready("299s")
 	unready("300s", "no audit event")
-	l.event(at("301s"), anEvent())
+	l.readsAt("301s")
 	unready("302s", "whole minute")
-	l.event(at("359s"), anEvent())
+	l.readsAt("359s")
 	ready("360s")
 
 	l.lost(at("370s"))
 	unready("371s", "not reading")
 	l.reading(at("380s"))
-	l.event(at("381s"), anEvent())
+	l.readsAt("381s")
 	unready("421s", "whole minute")
-	l.event(at("430s"), anEvent())
+	l.readsAt("430s")
 	ready("480s")
 
 	l.dropped(at("481s"), at("482s"), 4)
-	l.event(at("483s"), anEvent())
+	l.readsAt("483s")
 	unready("484s", "whole minute")
-	l.event(at("541s"), anEvent())
+	l.readsAt("541s")
 	unready("542s", "whole minute")
 	ready("600s")
 }
@@ -206,14 +212,9 @@ func TestEachMinuteThatMayHaveLostAnEventCountsOne(t *testing.T) {
 		l, out := newLedger(t)
 		l.reading(at("0s"))
 		l.event(at("5s"), anEvent())
-		read := false
-		l.readDrops = func(now time.Time) {
-			if !read {
-				read = true
-				l.dropped(at("59s"), now, row.events)
-			}
-		}
-		l.event(at("121s"), anEvent())
+		l.dropped(at("59s"), at("121s"), row.events)
+		l.roll(at("121s"))
+		l.event(at("122s"), anEvent())
 		l.roll(at("180s"))
 		beats := out.heartbeats(t)
 		require.Len(t, beats, 3)
@@ -298,6 +299,30 @@ func TestAReaderThatStopsWritesItsGapsAndNoHeartbeatForTheMinute(t *testing.T) {
 	l.stopped(at("30s"))
 	require.Equal(t, []string{"drop 12:00:06 to 12:00:07 dropped 1", "disconnect 12:00:20 to 12:00:30"}, out.gaps(t))
 	require.Empty(t, out.heartbeats(t), "the reader writes a heartbeat for a minute that it did not end")
+	t.Run("the stop has one time", func(t *testing.T) {
+		d := drive(t)
+		d.current = d.link(t, "0s")
+		d.reads(d.current, "10s", "first")
+		d.tends(t, "60s")
+		d.reads(d.current, "119s", "read in the last whole minute")
+		d.current.events <- audited("waiting at the stop", "$JS.API.STREAM.DELETE.ONE")
+		d.ledger.out = advancingOutput{written: d.out, before: func() { d.at = at("121s") }}
+		require.NoError(t, d.stop())
+		require.Empty(t, d.out.heartbeats(t), "the minute to 12:02:00 ended after the stop")
+		require.Len(t, d.out.lines(t, "write"), 1)
+	})
+	t.Run("a close waits before the stop", func(t *testing.T) {
+		d := drive(t)
+		d.current = d.link(t, "0s")
+		d.reads(d.current, "10s", "first")
+		d.reads(d.current, "17s", "last")
+		d.current.closed = make(chan closure, 1)
+		d.current.closed <- closure{at: at("19s"), err: io.EOF}
+		d.at = at("30s")
+		require.NoError(t, d.stop())
+		require.Equal(t, []string{"disconnect 12:00:19 to 12:00:30"}, d.out.gaps(t))
+		require.Empty(t, d.out.heartbeats(t))
+	})
 }
 
 func TestAWriteLineNamesTheAnswerAndTheRequesterAndNoBody(t *testing.T) {

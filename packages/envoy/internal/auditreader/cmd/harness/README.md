@@ -32,6 +32,8 @@ Each reader connects to a server of its own first, and can read on through the o
    Three are the callout's services `webhook-listener`, `dispatch` and `listener`, and three are the static users of `keys`.
 
 3. As each drill, the control first, it sends that drill's delete.
+   Before the first stop, both reader files must contain each write event that the hub's independent observer read.
+   A client receiving its answer is not proof that either reader received the event.
 
 4. It stops the server of the reader `a`, creates a stream as the `dispatch` service, and starts the server again.
 
@@ -70,3 +72,5 @@ A stop is stamped before its server goes down, so a reader's gap starts after it
 `identity` is the client's `client.user` as the hub gives it: the callout's name for a service, and the test key for a static user.
 So a write line and its request agree on `client.user` and `identity`, on `verb`, and on `stream_name` and `stream`.
 The harness asks again after an error or no answer to a snapshot or a restore, and after no answer to any other request, with a step for each time.
+An unsuccessful restore is followed by a cleanup delete before another attempt.
+Each operation and readiness wait has a deadline; a failure names the request or reader that did not finish.

@@ -56,7 +56,7 @@ One for each audit event that answers a stream's create, update, delete or resto
 One request can give several events: a cluster answers a restore at its start and at its end, and more than one server can answer a create that is sent twice.
 The hub also answers for itself, when it moves a stream to another server or when a user of its system account purges the account.
 Such an answer names the stream's last writer, with that client's `client.start`, or nobody, with an empty `client.user` and no `client.start`.
-It names nobody once the hub's servers have started again from their stored state.
+It names nobody once the hub's meta layer has restarted from a snapshot.
 
 | Key | Value |
 | --- | --- |
@@ -81,6 +81,7 @@ Each of the other texts is cut at 1 KiB of JSON.
 ### `heartbeat`
 
 One for each clock minute, from the first that the reader reads whole, also for a minute without a connection.
+A minute that would count as read is omitted if the reader cannot establish its connection's progress as described below.
 
 | Key | Value |
 | --- | --- |
@@ -90,10 +91,35 @@ One for each clock minute, from the first that the reader reads whole, also for 
 | `makers_digest` | the digest of the reader's makers |
 
 A minute counts as read when `events_read` is above 0 and `events_dropped` is 0.
+An event is counted in the oldest minute not yet decided when the reader takes it from the channel, not by its `event_time`, also during catch-up or on a replacement connection.
 
 The reader reads its buffer's count of drops several times a second.
 Where it could not, as while its output takes no line, it cannot tell which of the minutes since its last look lost the events.
 Then it shares them out over those minutes, at least one to each, so none of them counts as read.
+
+Before closing a minute, the reader accounts for each connection that was current during it, also one that delivered no event.
+For the connection that is still current, it sends a new PING after the minute's end and waits at most 2 seconds for the matching PONG, then reads the finite snapshot of queued events and the cumulative drop count.
+A replacement that is not yet current has no coverage obligation, so a failed or rejected replacement withholds nothing.
+A connection that the reader retires stops its subscription, waits at most 2 seconds for a matching PONG, and accounts its queued events and drops before it closes.
+A terminal flush that times out or loses its connection before that matching PONG fails, whoever closed the connection; its failed evidence stays for its minute, and retirement writes no disconnect gap.
+When the hub or the client closes the current connection before retirement starts, the reader writes its disconnect gap and still writes the heartbeat, with any gap part that starts before the minute's end written before the heartbeat.
+A live flush that finds such an independent close follows the same rule, and an earlier gap does not excuse a failed flush of the connection that is current at the minute's end.
+
+The fence accounts for the connection's messages ordered before its matching PONG.
+It does not fence events still awaiting server publication or route delivery.
+No server-to-reader clock synchronization is assumed.
+
+If the fence fails, a zero-read or dropped-event heartbeat still reports its actual counts.
+Only a heartbeat that would claim positive, zero-drop coverage is withheld.
+The reader logs the affected minute, connection and failed fence on stderr and clears readiness.
+Quiet traffic alone creates neither a disconnect nor a dropped event.
+Readiness returns after a subsequent whole reading minute has successful fence evidence, actual events and no drops.
+
+Both replicas can withhold the same minute, even when the hub is healthy.
+The stop alert can therefore mean that coverage is not established, rather than that a reader stopped.
+Both replicas can remain not ready and prevent the reader rollout and its dependent deployments from completing.
+A disruption policy with `AlwaysAllow` can evict such an unready replica while it is still receiving events.
+An omitted minute is not coverage, and a later healthy minute does not repair an earlier observation window.
 
 ### `gap`
 
@@ -108,6 +134,7 @@ One or more for each disconnect, and one for each minute and cause in which even
 A disconnect's gap starts when the connection closed.
 Where the connection had gone silent, or the last event read was sent more than 5 seconds before the close, the gap starts at that event's time.
 It ends at the first event read 2 seconds or more after the hub confirmed the new subscription, which gives the hub's other servers time to learn of it.
+Where a replacement already counts as reading when the old connection closes independently, the gap ends no earlier than that close.
 
 A gap that lasts over a minute's end has a line for each part.
 The reader writes the part up to a minute's end before that minute's heartbeat, and the next part starts at the time at which that one ends.
@@ -118,7 +145,7 @@ A connection that the reader replaces before its user ends, or because its serve
 
 ### Losses that no line shows
 
-A deployment runs two readers or more, so that one covers these losses of another:
+A deployment runs two readers or more, so that one covers losses within these limits: a running reader loses only seconds at a gap's start, after a new subscription or at a handover, and a killed or stopped reader loses at most the 10 seconds at the end of its last counted minute.
 
 1. A connection is silent for less than 5 seconds and then closes, whatever closed it.
    Those seconds come before the gap's start.
@@ -126,13 +153,10 @@ A deployment runs two readers or more, so that one covers these losses of anothe
 2. The hub cuts a reader that is too slow, whose last event is at most 5 seconds old.
    Up to 5 seconds come before the gap's start.
 
-3. A reader is killed before it notices that its connection went silent, which takes up to 10 seconds.
-   They are at the end of its last minute that counts.
-
-4. A server of the hub learns of the new subscription more than 2 seconds after the hub confirmed it.
+3. A server of the hub learns of the new subscription more than 2 seconds after the hub confirmed it.
    Its answers from then until it does are lost after the gap's end, or after the first heartbeat's start.
 
-5. The same happens at a renewal, and that server answers nothing in the last 2 seconds in which both connections stand, so the reader does not see that the new one lacks its events.
+4. The same happens at a renewal, and that server answers nothing in the compared 2 seconds in which both connections stand, so the reader does not see that the new one lacks its events.
 
 The minute in which a reader dies has no heartbeat, and neither has a minute in which no process runs.
 A route that breaks between two servers of the hub hides each one's events from the readers on the other.

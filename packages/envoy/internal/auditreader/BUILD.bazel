@@ -29,8 +29,11 @@ go_test(
     srcs = [
         "handover_test.go",
         "ledger_test.go",
+        "minute_fence_test.go",
         "reader_live_test.go",
+        "stall_process_test.go",
     ],
+    args = ["-test.parallel=8"],  # keep
     embed = [":auditreader"],
     deps = [
         "//packages/envoy/internal/auditreader/audithub",

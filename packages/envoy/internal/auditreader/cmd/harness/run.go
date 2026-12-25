@@ -31,9 +31,11 @@ type run struct {
 	reader        []string
 	timing        auditreader.Timing
 	stores        string
+	limit         time.Duration
 
-	steps *stepLog
-	hub   *audithub.Hub
+	steps    *stepLog
+	hub      *audithub.Hub
+	observer *audithub.Observer
 }
 
 var kinds = []config.NATSServiceKind{
@@ -106,7 +108,7 @@ func (r *run) do(ctx context.Context, stdout io.Writer) (err error) {
 	r.steps.keys()
 
 	var writers []identity
-	settings := audithub.Settings{Services: r.services, Granted: map[string]natsgrant.Permissions{}, Static: []testnats.StaticUser{audithub.Flow()}}
+	settings := audithub.Settings{Services: r.services, Granted: map[string]natsgrant.Permissions{}, Static: []testnats.StaticUser{audithub.Flow(), audithub.ObserverUser()}}
 	for i, kind := range []config.NATSServiceKind{config.NATSWebhookListener, config.NATSDispatch, config.NATSListener} {
 		service := r.service(kind)
 		of := writer(service.Name(), string(kind), func(o *nats.Options) error { return r.hub.AsService(service)(o) })
@@ -123,20 +125,30 @@ func (r *run) do(ctx context.Context, stdout io.Writer) (err error) {
 	for i := range audithub.Servers {
 		r.steps.write(step{Step: "start", Server: audithub.Name(i)})
 	}
-	if r.hub, err = audithub.Start(ctx, settings); err != nil {
+	if err := r.within(ctx, startLimits, func(ctx context.Context) error {
+		r.hub, err = audithub.Start(ctx, settings)
+		return err
+	}); err != nil {
 		return err
 	}
-	defer r.hub.Close()
+	defer func() { err = errors.Join(err, r.ends("the hub", r.hub.Close)) }()
 	stopAsking, err := r.hub.KeepAsking()
 	if err != nil {
 		return err
 	}
 	defer stopAsking()
+	if err := r.within(ctx, 1, func(ctx context.Context) error {
+		r.observer, err = r.hub.Observe(ctx)
+		return err
+	}); err != nil {
+		return err
+	}
+	defer r.observer.Close()
 
 	var readers []*instance
 	defer func() {
 		for _, reader := range readers {
-			err = errors.Join(err, reader.stop())
+			err = errors.Join(err, r.stop(reader))
 		}
 	}()
 	for i, name := range []string{"a", "b"} {
@@ -158,6 +170,9 @@ func (r *run) do(ctx context.Context, stdout io.Writer) (err error) {
 		if err := r.drill(ctx, kind); err != nil {
 			return err
 		}
+	}
+	if err := r.awaitWrites(ctx, readers); err != nil {
+		return err
 	}
 	if err := r.oneServerDown(ctx, readers); err != nil {
 		return err
@@ -212,10 +227,39 @@ func (r *run) startReader(ctx context.Context, name string, server int, dir stri
 	}
 }
 
-func (i *instance) stop() error {
+const (
+	startLimits = 3
+	readyLimits = 6
+)
+
+func (r *run) within(ctx context.Context, limits int, do func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(limits)*r.limit)
+	defer cancel()
+	return do(ctx)
+}
+
+func (r *run) ends(what string, do func()) error {
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		do()
+	}()
+	select {
+	case <-ended:
+		return nil
+	case <-time.After(r.limit):
+		return fmt.Errorf("%s did not stop within %s", what, r.limit)
+	}
+}
+
+func (r *run) stop(i *instance) error {
 	i.cancel()
+	var code int
+	if err := r.ends("the reader "+i.name, func() { code = <-i.exited }); err != nil {
+		return err
+	}
 	var err error
-	if code := <-i.exited; code != 0 {
+	if code != 0 {
 		err = fmt.Errorf("the reader %s exited with %d", i.name, code)
 	}
 	for _, file := range i.files {
@@ -239,26 +283,121 @@ func (l *lineFile) Write(line []byte) (int, error) {
 }
 
 func (r *run) await(ctx context.Context, readers []*instance) error {
-	for _, reader := range readers {
-		for {
-			request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+reader.address+"/readyz", nil)
-			if err != nil {
-				return err
-			}
-			answer, err := http.DefaultClient.Do(request)
-			if err == nil {
-				_ = answer.Body.Close()
-				if answer.StatusCode == http.StatusOK {
+	return r.within(ctx, readyLimits, func(ctx context.Context) error {
+		for _, reader := range readers {
+			for {
+				why := r.unready(ctx, reader)
+				if why == "" {
 					break
 				}
+				if err := sleep(ctx, 100*time.Millisecond); err != nil {
+					return fmt.Errorf("the reader %s did not get ready within %s, and said last: %s: %w", reader.name, readyLimits*r.limit, why, err)
+				}
 			}
-			if err := sleep(ctx, 100*time.Millisecond); err != nil {
-				return fmt.Errorf("wait for the reader %s to be ready: %w", reader.name, err)
+			r.steps.write(step{Step: "ready", Instances: []string{reader.name}, Server: strings.Join(r.hub.ClientsOf(connectionOf(reader.name)), ",")})
+		}
+		return nil
+	})
+}
+
+type write struct{ user, verb, stream string }
+
+func writeOf(event natsserver.JSAPIAudit) (of write, refusal *natsserver.ApiError, err error) {
+	var answer struct {
+		natsserver.ApiResponse
+		DeliverSubject string `json:"deliver_subject"`
+	}
+	if err := json.Unmarshal([]byte(event.Response), &answer); err != nil {
+		return write{}, nil, fmt.Errorf("read the hub's answer %s: %w", event.ID, err)
+	}
+	request, named := strings.CutPrefix(event.Subject, "$JS.API.STREAM.")
+	verb, stream, _ := strings.Cut(request, ".")
+	if !named && event.Subject == "" && answer.Type == natsserver.JSApiStreamRestoreResponseType {
+		chunks, _ := strings.CutPrefix(answer.DeliverSubject, "$JS.SNAPSHOT.RESTORE.")
+		stream, _, _ = strings.Cut(chunks, ".")
+		verb = "restore"
+	}
+	if event.Client == nil {
+		return write{}, answer.Error, nil
+	}
+	return write{event.Client.User, strings.ToLower(verb), stream}, answer.Error, nil
+}
+
+func (r *run) awaitWrites(ctx context.Context, readers []*instance) error {
+	asked := map[write]int{}
+	for _, s := range r.steps.steps {
+		if s.Step != "request" || s.Verb == "snapshot" {
+			continue
+		}
+		of := write{s.Identity, s.Verb, s.Stream}
+		switch {
+		case s.Verb == "restore" && s.Answer == "success":
+			asked[of] += 2
+		case s.Verb != "restore" && s.Answer != "none":
+			asked[of]++
+		}
+	}
+	return r.within(ctx, 1, func(ctx context.Context) error {
+		for {
+			missing, err := r.missing(asked, readers)
+			if err != nil || len(missing) == 0 {
+				return err
+			}
+			if err := sleep(ctx, 20*time.Millisecond); err != nil {
+				return fmt.Errorf("within %s, not every write before the first stop was read: %s: %w", r.limit, strings.Join(missing, "; "), err)
 			}
 		}
-		r.steps.write(step{Step: "ready", Instances: []string{reader.name}, Server: strings.Join(r.hub.ClientsOf(connectionOf(reader.name)), ",")})
+	})
+}
+
+func (r *run) missing(asked map[write]int, readers []*instance) (missing []string, err error) {
+	answers := map[write][]string{}
+	for _, event := range r.observer.Events() {
+		of, _, err := writeOf(event)
+		if err != nil {
+			return nil, err
+		}
+		answers[of] = append(answers[of], event.ID)
 	}
-	return nil
+	for of, count := range asked {
+		if len(answers[of]) < count {
+			missing = append(missing, fmt.Sprintf("the observer has %d of %d answers to the %s of %s by %s", len(answers[of]), count, of.verb, of.stream, of.user))
+		}
+	}
+	for _, reader := range readers {
+		read, err := os.ReadFile(filepath.Join(r.out, reader.name+".jsonl"))
+		if err != nil {
+			return nil, err
+		}
+		for of := range asked {
+			for _, id := range answers[of] {
+				if !strings.Contains(string(read), id) {
+					missing = append(missing, fmt.Sprintf("the reader %s has no line of the answer %s to the %s of %s by %s", reader.name, id, of.verb, of.stream, of.user))
+				}
+			}
+		}
+	}
+	return missing, nil
+}
+
+func (r *run) unready(ctx context.Context, reader *instance) string {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+reader.address+"/readyz", nil)
+	if err != nil {
+		return err.Error()
+	}
+	answer, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return err.Error()
+	}
+	defer func() { _ = answer.Body.Close() }()
+	if answer.StatusCode == http.StatusOK {
+		return ""
+	}
+	why, err := io.ReadAll(answer.Body)
+	if err != nil {
+		return err.Error()
+	}
+	return strings.TrimSpace(string(why))
 }
 
 func sleep(ctx context.Context, d time.Duration) error {
@@ -294,9 +433,13 @@ func (r *run) connect(of identity, server int, options ...nats.Option) (*nats.Co
 const answerWithin = 5 * time.Second
 
 func (r *run) ask(ctx context.Context, conn *nats.Conn, of identity, verb, stream string, body []byte) error {
+	ctx, cancel := context.WithTimeout(ctx, r.limit)
+	defer cancel()
 	for {
 		began := step{At: time.Now(), Step: "request", Identity: of.user, Verb: verb, Stream: stream, ClientServer: conn.ConnectedServerName()}
-		msg, err := conn.Request("$JS.API.STREAM."+strings.ToUpper(verb)+"."+stream, body, answerWithin)
+		once, done := context.WithTimeout(ctx, answerWithin)
+		msg, err := conn.RequestWithContext(once, "$JS.API.STREAM."+strings.ToUpper(verb)+"."+stream, body)
+		done()
 		if err == nil {
 			var answer struct {
 				Error *nats.APIError `json:"error"`
@@ -314,9 +457,13 @@ func (r *run) ask(ctx context.Context, conn *nats.Conn, of identity, verb, strea
 		began.Answer, began.Error = "none", err.Error()
 		r.steps.write(began)
 		if err := sleep(ctx, 100*time.Millisecond); err != nil {
-			return err
+			return r.gaveUp(began, err)
 		}
 	}
+}
+
+func (r *run) gaveUp(last step, err error) error {
+	return fmt.Errorf("the %s of %s as %s did not succeed within %s, and its last try ended with: %s: %w", last.Verb, last.Stream, last.Identity, r.limit, last.Error, err)
 }
 
 func configuration(stream string, replicas, messages int) []byte {
@@ -343,24 +490,36 @@ func (r *run) writes(ctx context.Context, of identity, server int) error {
 	if err := r.transfer(ctx, conn, of, "snapshot", func(ctx context.Context) (err error) {
 		snapshot, err = testnats.SnapshotStream(ctx, conn, of.stream)
 		return err
-	}); err != nil {
+	}, nil); err != nil {
 		return err
 	}
-	if err := r.ask(ctx, conn, of, "delete", of.stream, nil); err != nil {
+	remove := func(ctx context.Context) error {
+		if err := r.ask(ctx, conn, of, "delete", of.stream, nil); err != nil {
+			return err
+		}
+		return r.within(ctx, 1, func(ctx context.Context) error { return r.hub.AwaitDeleted(ctx, of.stream) })
+	}
+	if err := remove(ctx); err != nil {
 		return err
 	}
-	if err := r.hub.AwaitDeleted(ctx, of.stream); err != nil {
-		return err
-	}
+	var restored int
 	if err := r.transfer(ctx, conn, of, "restore", func(ctx context.Context) error {
+		restored = r.observer.Restored(of.stream)
 		return testnats.RestoreStream(ctx, conn, of.stream, snapshot)
+	}, remove); err != nil {
+		return err
+	}
+	if err := r.within(ctx, 1, func(ctx context.Context) error {
+		return r.hub.AwaitRestored(ctx, r.observer, of.stream, restored)
 	}); err != nil {
 		return err
 	}
 	return r.ask(ctx, conn, of, "delete", of.stream, nil)
 }
 
-func (r *run) transfer(ctx context.Context, conn *nats.Conn, of identity, verb string, whole func(context.Context) error) error {
+func (r *run) transfer(ctx context.Context, conn *nats.Conn, of identity, verb string, whole, undo func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, r.limit)
+	defer cancel()
 	for {
 		began := step{At: time.Now(), Step: "request", Identity: of.user, Verb: verb, Stream: of.stream, ClientServer: conn.ConnectedServerName(), Answer: "success"}
 		once, cancel := context.WithTimeout(ctx, 2*answerWithin)
@@ -373,8 +532,14 @@ func (r *run) transfer(ctx context.Context, conn *nats.Conn, of identity, verb s
 		if err == nil {
 			return nil
 		}
-		if err := sleep(ctx, time.Second); err != nil {
-			return err
+		if err := sleep(ctx, 100*time.Millisecond); err != nil {
+			return r.gaveUp(began, err)
+		}
+		if undo == nil {
+			continue
+		}
+		if err := undo(ctx); err != nil {
+			return fmt.Errorf("%w, after the %s of %s ended with: %s", err, verb, of.stream, began.Error)
 		}
 	}
 }
@@ -408,12 +573,14 @@ func (r *run) oneServerDown(ctx context.Context, readers []*instance) error {
 	}
 	defer conn.Close()
 	r.steps.write(step{Step: "stop", Server: names[server], Instances: r.on(names[server], readers)})
-	r.hub.StopServers(server)
+	if err := r.ends("the server "+names[server], func() { r.hub.StopServers(server) }); err != nil {
+		return err
+	}
 	if err := r.ask(ctx, conn, of, "create", outageStream, configuration(outageStream, 1, 10)); err != nil {
 		return err
 	}
 	r.steps.write(step{Step: "start", Server: names[server]})
-	return r.hub.StartServers(ctx, server)
+	return r.within(ctx, startLimits, func(ctx context.Context) error { return r.hub.StartServers(ctx, server) })
 }
 
 func (r *run) allServersDown(ctx context.Context, readers []*instance) error {
@@ -425,7 +592,9 @@ func (r *run) allServersDown(ctx context.Context, readers []*instance) error {
 	for i := range on {
 		r.steps.write(step{At: began, Step: "stop", Server: audithub.Name(i), Instances: on[i]})
 	}
-	r.hub.StopServers(0, 1, 2)
+	if err := r.ends("the hub's servers", func() { r.hub.StopServers(0, 1, 2) }); err != nil {
+		return err
+	}
 	if err := sleep(ctx, r.outage); err != nil {
 		return err
 	}
@@ -433,5 +602,5 @@ func (r *run) allServersDown(ctx context.Context, readers []*instance) error {
 	for i := range on {
 		r.steps.write(step{At: began, Step: "start", Server: audithub.Name(i)})
 	}
-	return r.hub.StartServers(ctx, 0, 1, 2)
+	return r.within(ctx, startLimits, func(ctx context.Context) error { return r.hub.StartServers(ctx, 0, 1, 2) })
 }

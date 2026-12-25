@@ -68,6 +68,7 @@ type Reader struct {
 	failures      int
 	complainedAt  time.Time
 	buffer        int
+	now           func() time.Time
 
 	asks chan chan error
 }
@@ -84,8 +85,9 @@ func New(config Config) *Reader {
 		dialled: make(chan dialled),
 		asks:    make(chan chan error),
 		buffer:  eventBuffer,
+		now:     time.Now,
 	}
-	r.ledger.readDrops = r.readDrops
+	r.ledger.fence = r.fence
 	return r
 }
 
@@ -106,16 +108,15 @@ func (r *Reader) Run(ctx context.Context) error {
 		r.next.close()
 	}()
 	for r.ledger.err == nil {
-		r.tend(ctx, time.Now())
+		r.tend(ctx)
 		select {
 		case <-ctx.Done():
-			r.retire(r.current, time.Now())
-			r.ledger.stopped(time.Now())
-			return r.ledger.err
+			return r.stop()
 		case msg := <-r.current.messages():
-			r.take(r.current, msg, time.Now())
+			r.read(r.current, msg)
+			r.resume()
 		case msg := <-r.next.messages():
-			r.take(r.next, msg, time.Now())
+			r.read(r.next, msg)
 		case closed := <-r.current.closures():
 			r.lose(closed)
 		case closed := <-r.next.closures():
@@ -130,10 +131,22 @@ func (r *Reader) Run(ctx context.Context) error {
 			r.dialling = false
 			r.adopt(made)
 		case ask := <-r.asks:
-			ask <- r.ledger.ready(time.Now())
+			r.ledger.roll(r.now())
+			ask <- r.ledger.ready(r.now())
 		case <-beats.C:
 		}
 	}
+	return r.ledger.err
+}
+
+func (r *Reader) stop() error {
+	at := r.now()
+	for r.loseClosed() {
+	}
+	r.ledger.roll(at)
+	r.retire(r.current)
+	r.retire(r.next)
+	r.ledger.stopped(at)
 	return r.ledger.err
 }
 
@@ -152,17 +165,19 @@ func (r *Reader) Ready(ctx context.Context) error {
 	}
 }
 
-func (r *Reader) tend(ctx context.Context, now time.Time) {
+func (r *Reader) tend(ctx context.Context) {
+	r.ledger.roll(r.now())
+	now := r.now()
 	r.readDrops(now)
-	r.ledger.roll(now)
 	if r.next != nil {
 		overlap := 2 * r.config.Timing.Settle
+		compared := now.Sub(r.next.comparing)
 		switch open := now.Sub(r.next.confirmed); {
-		case open >= overlap && r.next.reads && len(r.next.missing) == 0:
-			r.handOver(now)
-		case open >= overlap+r.config.Timing.Retry:
+		case open >= overlap && compared >= r.config.Timing.Settle && r.next.reads && r.next.shared && len(r.next.missing) == 0:
+			r.handOver()
+		case !r.next.comparing.IsZero() && compared >= r.config.Timing.Settle+r.config.Timing.Retry && len(r.next.missing) != 0:
 			r.complain("the audit reader's new connection does not read every event the old one reads", nil)
-			r.retire(r.next, now)
+			r.retire(r.next)
 			r.next = nil
 		}
 	}
@@ -212,13 +227,13 @@ func (r *Reader) adopt(made dialled) {
 	if made.err != nil {
 		r.complain("the audit reader did not connect to the hub", made.err)
 		if r.current == nil {
-			r.dialNext = time.Now().Add(min(beat<<r.failures, r.config.Timing.Retry))
+			r.dialNext = r.now().Add(min(beat<<r.failures, r.config.Timing.Retry))
 			r.failures = min(r.failures+1, 10)
 		}
 		return
 	}
 	r.failures, r.complainedAt = 0, time.Time{}
-	r.config.Log.Info("the audit reader connected to the hub", "server", made.link.conn.ConnectedServerName())
+	r.config.Log.Info("the audit reader connected to the hub", "server", made.link.server)
 	if r.current == nil {
 		r.current = made.link
 		return
@@ -226,7 +241,14 @@ func (r *Reader) adopt(made dialled) {
 	r.next = made.link
 }
 
-func (r *Reader) take(l *link, msg *nats.Msg, now time.Time) {
+func (r *Reader) readWaiting(l *link) {
+	for range len(l.messages()) {
+		r.read(l, <-l.messages())
+	}
+}
+
+func (r *Reader) read(l *link, msg *nats.Msg) {
+	now := r.now()
 	l.taken++
 	event, ok := r.ledger.message(now, msg.Data)
 	if !ok {
@@ -240,26 +262,40 @@ func (r *Reader) take(l *link, msg *nats.Msg, now time.Time) {
 	switch {
 	case l == r.next:
 		l.ids[event.ID] = struct{}{}
-		delete(l.missing, event.ID)
-	case r.next != nil && r.next.settled(now, settle) && !r.next.settled(now, 2*settle):
-		if _, read := r.next.ids[event.ID]; !read {
+		if _, lacked := l.missing[event.ID]; lacked {
+			delete(l.missing, event.ID)
+			l.shared = true
+		}
+	case r.next != nil && r.next.settled(now, settle) && (r.next.comparing.IsZero() || now.Sub(r.next.comparing) < settle):
+		if r.next.comparing.IsZero() {
+			r.next.comparing = now
+		}
+		if _, read := r.next.ids[event.ID]; read {
+			r.next.shared = true
+		} else {
 			r.next.missing[event.ID] = struct{}{}
 		}
 	}
-	r.resume(now)
 }
 
-func (r *Reader) resume(now time.Time) {
-	if r.current != nil && r.current.reads && !r.ledger.isReading() {
+func (r *Reader) resume() {
+	for r.current != nil && r.current.reads && !r.ledger.isReading() {
+		now := r.now()
+		if r.ledger.isOver(now) {
+			r.ledger.roll(now)
+			continue
+		}
 		r.ledger.reading(now)
 	}
 }
 
-func (r *Reader) handOver(now time.Time) {
-	r.retire(r.current, now)
-	r.current, r.next = r.next, nil
+func (r *Reader) handOver() {
+	if !r.loseClosed() {
+		r.retire(r.current)
+		r.current, r.next = r.next, nil
+	}
 	r.current.ids, r.current.missing = nil, nil
-	r.resume(now)
+	r.resume()
 }
 
 func (r *Reader) lose(closed closure) {
@@ -271,26 +307,41 @@ func (r *Reader) lose(closed closure) {
 	r.dialNext = lost.started.Add(connectEvery)
 }
 
-func (r *Reader) retire(l *link, now time.Time) {
-	r.countDrops(l, now)
+func (r *Reader) loseClosed() bool {
+	if r.current == nil {
+		return false
+	}
+	select {
+	case closed := <-r.current.closed:
+		r.lose(closed)
+	default:
+		if !r.current.conn.IsClosed() {
+			return false
+		}
+		r.lose(closure{at: r.now(), err: r.current.conn.LastError()})
+	}
+	return true
+}
+
+func (r *Reader) retire(l *link) {
+	if l == nil {
+		return
+	}
+	at := r.now()
+	err := l.sub.Drain()
+	if err == nil {
+		err = l.flush()
+	}
+	r.finish(l)
 	l.close()
-	r.drain(l)
+	if err != nil && l == r.current {
+		r.unfenced(l, r.ledger.unfenced(at), "terminal", err)
+	}
 }
 
 func (r *Reader) finish(l *link) {
-	r.drain(l)
-	r.countDrops(l, time.Now())
-}
-
-func (r *Reader) drain(l *link) {
-	for {
-		select {
-		case msg := <-l.messages():
-			r.take(l, msg, time.Now())
-		default:
-			return
-		}
-	}
+	r.readWaiting(l)
+	r.countDrops(l, r.now())
 }
 
 func (r *Reader) readDrops(now time.Time) {
@@ -311,6 +362,39 @@ func (r *Reader) countDrops(l *link, now time.Time) {
 		l.dropped = dropped
 	}
 	l.checked = now
+}
+
+func (r *Reader) fence(end time.Time) bool {
+	fenced := true
+	for r.current != nil {
+		if r.loseClosed() {
+			continue
+		}
+		l := r.current
+		err := l.flush()
+		if err != nil && r.loseClosed() {
+			continue
+		}
+		if err != nil {
+			r.unfenced(l, end, "minute", err)
+			fenced = false
+		}
+		r.finish(l)
+		r.finish(r.next)
+		if !r.loseClosed() {
+			break
+		}
+	}
+	return fenced
+}
+
+func (r *Reader) unfenced(l *link, end time.Time, phase string, err error) {
+	outcome := natsconn.ConnectionClass(err)
+	if errors.Is(err, context.DeadlineExceeded) {
+		outcome = "timeout"
+	}
+	r.config.Log.Warn("the audit reader could not account for a connection's events, and withholds a heartbeat that would count their minute",
+		"minute_end", end.UTC(), "server", l.server, "connection_started", l.started.UTC(), "phase", phase, "outcome", outcome)
 }
 
 func (r *Reader) complain(message string, err error) {

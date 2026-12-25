@@ -3,6 +3,7 @@ package auditreader
 import (
 	"errors"
 	"io"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/jsaudit"
@@ -14,19 +15,20 @@ type ledger struct {
 	makers  Makers
 	minute  time.Duration
 	err     error
+	fence   func(time.Time) bool
 
 	heartbeatFrom time.Time
 	counting      time.Time
 	eventsRead    int
 	losses        map[int64]*[2]loss
-	readDrops     func(at time.Time)
 
 	seen, seenBefore map[string]struct{}
 	lastRead         time.Time
 
-	readingSince time.Time
-	lostSince    time.Time
-	counted      bool
+	readingSince  time.Time
+	lostSince     time.Time
+	counted       bool
+	unfencedUntil time.Time
 }
 
 type loss struct {
@@ -51,28 +53,39 @@ func (l *ledger) write(line any) {
 	}
 }
 
+func (l *ledger) isOver(at time.Time) bool {
+	return !l.counting.IsZero() && !l.counting.Add(l.minute).After(at)
+}
+
+func (l *ledger) unfenced(at time.Time) (until time.Time) {
+	until = at.Truncate(l.minute).Add(l.minute)
+	if end := l.counting.Add(l.minute); until.Before(end) {
+		until = end
+	}
+	l.unfencedUntil, l.counted = until, false
+	return until
+}
+
 func (l *ledger) roll(at time.Time) {
 	if l.counting.IsZero() {
 		l.counting = at.Truncate(l.minute)
 	}
-	if l.counting.Add(l.minute).After(at) {
-		return
-	}
-	if l.readDrops != nil {
-		l.readDrops(at)
-	}
-	for end := l.counting.Add(l.minute); !end.After(at); end = l.counting.Add(l.minute) {
+	for l.isOver(at) {
+		end := l.counting.Add(l.minute)
+		fenced := (l.fence == nil || l.fence(end)) && !l.counting.Before(l.unfencedUntil)
 		if !l.lostSince.IsZero() && l.lostSince.Before(end) {
 			l.writeDisconnect(end)
 			l.lostSince = end
 		}
 		lost := l.writeLosses(l.counting)
-		if !l.heartbeatFrom.IsZero() && !l.counting.Before(l.heartbeatFrom) {
+		covered := l.eventsRead > 0 && lost == 0
+		l.counted = false
+		if !l.heartbeatFrom.IsZero() && !l.counting.Before(l.heartbeatFrom) && (fenced || !covered) {
 			l.write(heartbeatLine{
 				head: l.line(kindHeartbeat), Start: l.counting.UTC(), End: end.UTC(),
 				EventsRead: l.eventsRead, EventsDropped: lost, MakersDigest: l.makers.Digest(),
 			})
-			l.counted = l.eventsRead > 0 && lost == 0 && l.isReading() && !l.counting.Before(l.readingSince)
+			l.counted = covered && l.isReading() && !l.counting.Before(l.readingSince)
 		}
 		l.counting, l.eventsRead = end, 0
 		l.seen, l.seenBefore = nil, l.seen
@@ -109,7 +122,6 @@ func (l *ledger) message(at time.Time, data []byte) (jsaudit.Event, bool) {
 }
 
 func (l *ledger) event(at time.Time, event jsaudit.Event) {
-	l.roll(at)
 	if l.has(event.ID) {
 		return
 	}
@@ -136,7 +148,6 @@ func (l *ledger) has(id string) bool {
 }
 
 func (l *ledger) undecoded(at time.Time) {
-	l.roll(at)
 	from := l.lastRead
 	if from.IsZero() {
 		from = at
@@ -221,7 +232,14 @@ func (l *ledger) lost(from time.Time) {
 
 func (l *ledger) stopped(at time.Time) {
 	l.roll(at)
-	l.writeLosses(l.counting)
+	minutes := make([]int64, 0, len(l.losses))
+	for minute := range l.losses {
+		minutes = append(minutes, minute)
+	}
+	slices.Sort(minutes)
+	for _, minute := range minutes {
+		l.writeLosses(time.Unix(0, minute))
+	}
 	if !l.lostSince.IsZero() {
 		l.reading(at)
 	}
@@ -230,7 +248,6 @@ func (l *ledger) stopped(at time.Time) {
 func (l *ledger) isReading() bool { return !l.readingSince.IsZero() && l.lostSince.IsZero() }
 
 func (l *ledger) ready(at time.Time) error {
-	l.roll(at)
 	switch {
 	case l.err != nil:
 		return l.err

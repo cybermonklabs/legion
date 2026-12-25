@@ -416,7 +416,89 @@ const FlowUser = "flow"
 
 // Flow is the static user that KeepAsking connects as, for Settings.Static.
 func Flow() testnats.StaticUser {
-	return testnats.StaticUser{NKey: StaticPublic(FlowUser), Publish: []string{"$JS.API.INFO", "$JS.API.STREAM.NAMES"}, Subscribe: []string{"_INBOX.>"}}
+	return testnats.StaticUser{NKey: StaticPublic(FlowUser), Publish: []string{flowSubject, "$JS.API.STREAM.NAMES"}, Subscribe: []string{"_INBOX.>"}}
+}
+
+const observerUser = "observer"
+
+// ObserverUser is the static user that Observe connects as, for Settings.Static.
+func ObserverUser() testnats.StaticUser {
+	return testnats.StaticUser{NKey: StaticPublic(observerUser), Publish: []string{"_INBOX.>"}, Subscribe: []string{natsgrant.AuditSubject}}
+}
+
+// Observer reads the hub's audit events on a connection of its own, so what a reader wrote is
+// compared with what the hub sent.
+type Observer struct {
+	conn   *nats.Conn
+	mu     sync.Mutex
+	events []natsserver.JSAPIAudit
+	read   int
+}
+
+// Observe starts an observer, which outlives any stop of the servers.
+func (h *Hub) Observe(ctx context.Context) (*Observer, error) {
+	conn, err := nats.Connect(strings.Join(h.URLs(0), ","), AsStatic(observerUser), nats.Name("audithub "+observerUser),
+		nats.MaxReconnects(-1), nats.ReconnectWait(askEvery), nats.IgnoreAuthErrorAbort(),
+		nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {}))
+	if err != nil {
+		return nil, err
+	}
+	o := &Observer{conn: conn}
+	_, err = conn.Subscribe(natsgrant.AuditSubject, func(msg *nats.Msg) {
+		var event natsserver.JSAPIAudit
+		if err := json.Unmarshal(msg.Data, &event); err != nil {
+			return
+		}
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		o.read++
+		if event.Subject != flowSubject {
+			o.events = append(o.events, event)
+		}
+	})
+	if err == nil {
+		err = conn.FlushWithContext(ctx)
+	}
+	if err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("observe the hub's audit events: %w", err)
+	}
+	return o, nil
+}
+
+func (o *Observer) Close() { o.conn.Close() }
+
+// Events are the events read so far, but for the answers to KeepAsking.
+func (o *Observer) Events() []natsserver.JSAPIAudit {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return slices.Clone(o.events)
+}
+
+// Read is how many events the observer read so far, the answers to KeepAsking included.
+func (o *Observer) Read() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.read
+}
+
+// Restored is how many times the hub answered that a restore of stream is done.
+func (o *Observer) Restored(stream string) int {
+	done := 0
+	for _, event := range o.Events() {
+		var answer natsserver.ApiResponse
+		if event.Subject == "$JS.API.STREAM.RESTORE."+stream && json.Unmarshal([]byte(event.Response), &answer) == nil && answer.Error == nil {
+			done++
+		}
+	}
+	return done
+}
+
+// AwaitRestored returns once the hub answered more than before times that a restore of stream is
+// done. A cluster tells the client so in a reply that it does not audit, and the stream's leader gives
+// the audited answer after that, or never where the stream is deleted first.
+func (h *Hub) AwaitRestored(ctx context.Context, o *Observer, stream string, before int) error {
+	return h.until(ctx, "the hub's audited answer to the end of the restore of "+stream, func() bool { return o.Restored(stream) > before })
 }
 
 // AwaitDeleted returns once the hub's JetStream leader holds no stream of the name given. A delete
@@ -437,7 +519,10 @@ func (h *Hub) AwaitDeleted(ctx context.Context, stream string) error {
 	})
 }
 
-const askEvery = 50 * time.Millisecond
+const (
+	askEvery    = 50 * time.Millisecond
+	flowSubject = "$JS.API.INFO"
+)
 
 // KeepAsking sends the hub a JetStream API request every 50 ms until the function it returns is
 // called, so there is always an audit event to read while the hub has a leader. It outlives any
@@ -459,7 +544,7 @@ func (h *Hub) KeepAsking() (stop func(), err error) {
 			case <-stopped:
 				return
 			case <-ticker.C:
-				_ = conn.PublishRequest("$JS.API.INFO", nats.NewInbox(), nil)
+				_ = conn.PublishRequest(flowSubject, nats.NewInbox(), nil)
 			}
 		}
 	}()

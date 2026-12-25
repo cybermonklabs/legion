@@ -2,6 +2,7 @@ package auditreader
 
 import (
 	"cmp"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ type link struct {
 	closed chan closure
 	lame   chan struct{}
 
+	server      string
 	started     time.Time
 	confirmed   time.Time
 	tokenExpiry time.Time
@@ -34,6 +36,8 @@ type link struct {
 	checked   time.Time
 
 	ids, missing map[string]struct{}
+	shared       bool
+	comparing    time.Time
 }
 
 type closure struct {
@@ -45,6 +49,7 @@ const (
 	connectTimeout = 5 * time.Second
 	eventBuffer    = 1 << 15
 	pingsOut       = 2
+	fenceTimeout   = 2 * time.Second
 )
 
 func (r *Reader) dial() (*link, error) {
@@ -59,7 +64,7 @@ func (r *Reader) dial() (*link, error) {
 	l.tokenExpiry = tokenEnd(token)
 	l.conn, err = nats.Connect(strings.Join(r.config.Servers, ","),
 		nats.UserInfo(natscred.ServiceUser, token), nats.Name("envoy-audit-reader "+r.config.Replica),
-		nats.Timeout(connectTimeout), nats.NoReconnect(), nats.DontRandomize(),
+		nats.Timeout(connectTimeout), nats.FlusherTimeout(fenceTimeout), nats.NoReconnect(), nats.DontRandomize(),
 		nats.PingInterval(r.config.Timing.Ping), nats.MaxPingsOutstanding(pingsOut),
 		nats.NoCallbacksAfterClientClose(),
 		nats.ClosedHandler(func(conn *nats.Conn) { l.closed <- closure{at: time.Now(), err: conn.LastError()} }),
@@ -73,6 +78,7 @@ func (r *Reader) dial() (*link, error) {
 	if err != nil {
 		return nil, err
 	}
+	l.server = l.conn.ConnectedServerName()
 	if l.sub, err = l.conn.ChanSubscribe(natsgrant.AuditSubject, l.events); err == nil {
 		err = l.conn.FlushTimeout(connectTimeout)
 	}
@@ -139,6 +145,12 @@ func (l *link) lameDucks() <-chan struct{} {
 		return nil
 	}
 	return l.lame
+}
+
+func (l *link) flush() error {
+	ctx, cancel := context.WithTimeout(context.Background(), fenceTimeout)
+	defer cancel()
+	return l.conn.FlushWithContext(ctx)
 }
 
 func (l *link) close() {
