@@ -42,7 +42,7 @@ def load(db, paths, through):
                 if at > through:
                     counts["past_cutoff"] += 1
                     continue
-                db.execute("INSERT INTO events VALUES (?, ?, ?, ?, ?)", (at, op, key, size, meta["run"]))
+                db.execute("INSERT INTO events VALUES (?, ?, ?, ?, ?, ?)", (at, op, key, size, *identity))
     db.commit()
     return counts
 
@@ -67,12 +67,12 @@ def report(db, start, through, counts, coverage_complete):
             SELECT 1 FROM events AS r WHERE r.key=w.key AND r.op='read'
               AND r.at>w.first_write AND r.at<=w.first_write+:followup
               AND NOT EXISTS (SELECT 1 FROM events AS p WHERE p.key=w.key AND p.op='put'
-                AND p.at=w.first_write AND p.run=r.run)
+                AND p.at=w.first_write AND (p.run,p.job)=(r.run,r.job))
           ) THEN 'read' WHEN EXISTS (
             SELECT 1 FROM events AS r WHERE r.key=w.key AND r.op IN ('read','get')
               AND r.at>=w.first_write AND r.at<=w.first_write+:followup
               AND EXISTS (SELECT 1 FROM events AS p WHERE p.key=w.key AND p.op='put'
-                AND p.at=w.first_write AND p.run<>r.run)
+                AND p.at=w.first_write AND (p.run,p.job)<>(r.run,r.job))
           ) THEN 'possible' ELSE 'unread' END AS readership
           FROM writes AS w LEFT JOIN sizes AS s ON s.key=w.key
         )
@@ -111,6 +111,7 @@ def report(db, start, through, counts, coverage_complete):
         GROUP BY p.run ORDER BY 3 DESC,p.run LIMIT 10
     """, (start, end)).fetchall()
     return {
+        "scope": "github_ci_only",
         "cohort_start_utc": datetime.fromtimestamp(start, timezone.utc).isoformat(),
         "observed_through_utc": datetime.fromtimestamp(through, timezone.utc).isoformat(),
         "complete_and_mature": mature,
@@ -138,7 +139,7 @@ def main():
     parser = argparse.ArgumentParser(description="Join Bazel cache trace keys to later reads of the same content.")
     parser.add_argument("--day", type=date.fromisoformat, required=True, help="UTC write cohort date")
     parser.add_argument("--observed-through", type=datetime.fromisoformat, required=True)
-    parser.add_argument("--complete", action="store_true", help="the independently enumerated job list has complete coverage through the cutoff")
+    parser.add_argument("--complete", action="store_true", help="the independently enumerated GitHub CI job list has complete coverage through the cutoff")
     parser.add_argument("traces", nargs="+", type=Path)
     args = parser.parse_args()
     if args.observed_through.utcoffset() is None:
@@ -149,7 +150,7 @@ def main():
         parser.error("--observed-through is before the cohort")
     with tempfile.TemporaryDirectory(prefix="bazel-cache-reuse-") as work, sqlite3.connect(Path(work, "trace.db")) as db:
         db.executescript("""
-            CREATE TABLE events(at INTEGER, op TEXT, key TEXT, bytes INTEGER, run TEXT);
+            CREATE TABLE events(at INTEGER, op TEXT, key TEXT, bytes INTEGER, run TEXT, job TEXT);
             CREATE INDEX key_time ON events(key, at);
         """)
         counts = load(db, args.traces, through)
