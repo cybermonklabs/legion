@@ -106,6 +106,7 @@ _CONFIG = [
     "tsconfig.json",
     "vite.config.ts",
     "//packages/design:srcs",
+    "//packages/envoy-client:srcs",
     "//packages/test-fixtures:srcs",
 ]
 
@@ -173,7 +174,7 @@ bun_test(
 bun_script_test(
     name = "typecheck",
     size = "small",
-    data = _APP,
+    data = _APP + ["//packages/contracts:api_documents"],
     tools = ["node"],
 )
 

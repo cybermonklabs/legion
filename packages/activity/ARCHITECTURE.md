@@ -11,6 +11,7 @@ Source readers bind query parameters and decode store rows.
 The reader uses one store identity according to deployment configuration.
 A caller's scope is a filter within that identity's data, not a grant to use a different identity.
 All preview callers must be authorized for the team reader's visibility.
+Live fleet's refresh also reads two sources outside the store: the Envoy listener's sessions, with the Envoy settings a Legion command uses on the writer's host (`@legion/envoy-client`), and the session pods of each configured Kubernetes context, with `kubectl` and that host's credentials.
 
 The SQLite read model separates source latency from user requests.
 The service runs each surface's `routes` handlers in a read worker process with its own read-only connection.
