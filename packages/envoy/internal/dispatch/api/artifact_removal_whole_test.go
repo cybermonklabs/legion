@@ -116,6 +116,7 @@ func everyArtifactIDColumn(t *testing.T, database *store.Store) []artifactColumn
 var censusExempt = []artifactColumn{
 	{table: "document_search_backfill", column: "artifact_id"},
 	{table: "question_document_revisions", column: "artifact_id"},
+	{table: "question_document_removals", column: "artifact_id"},
 	{table: "question_owner_revisions", column: "artifact_id"},
 	{table: "question_version_revisions", column: "artifact_id"},
 }

@@ -216,7 +216,9 @@ func (answer recipientJSON) MarshalJSON() ([]byte, error) {
 }
 
 func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
-	answer := &model.WriteRecipients{Known: true, Items: []model.WriteRecipient{}, EventIDs: ids}
+	answer := s.visibleReplayRecipients(ctx, &model.WriteRecipients{Known: true, EventIDs: ids})
+	answer.Items = []model.WriteRecipient{}
+	ids = answer.EventIDs
 	if answer.EventIDs == nil {
 		answer.EventIDs = []int64{}
 	}
@@ -230,7 +232,7 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 	ctx = store.WithSystemWork(ctx)
 	selected, err := s.deps.ResolveWriteDestinations(ctx, ids)
 	viewer, limited := restrictedPersonViewer(ctx)
-	answer.Known = err == nil && !limited
+	answer.Known = answer.Known && err == nil && !limited
 	seen := map[string]int{}
 	add := func(item model.WriteRecipient) {
 		for _, attempt := range item.Attempts {

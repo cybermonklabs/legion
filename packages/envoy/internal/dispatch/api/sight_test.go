@@ -245,7 +245,7 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 		t.Errorf("%s's refused upload wrote into HIDDEN's session's conversation: %s files, %s before", sightOutsider, after, before)
 	}
 	for session, owner := range map[string]string{"session-of-SEEN-tied-hidden": sightControl, "session-of-SEEN-tied-outsider": sightOutsider} {
-		seedExec(t, fixture.rig.database, "place "+session+" in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, session, sightSeen)
+		seedExec(t, fixture.rig.database, "place "+session+" in SEEN", `insert into agent_sessions (id, project_key, placed_by_broker, person) values ($1, $2, true, $3)`, session, sightSeen, owner)
 		seedExec(t, fixture.rig.database, "tie "+session+" to "+owner, `insert into session_owners (session_id, login) values ($1, $2)`, session, owner)
 	}
 	if tied, missing := upload("session-of-SEEN-tied-hidden", sightOutsider), upload("session-nobody-has-used-0002", sightOutsider); tied.Code != http.StatusNotFound || tied.Body.String() != missing.Body.String() {
@@ -398,10 +398,12 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 			row(http.MethodPost, "/issues/{key}/widgets", authAny, scopeProject, sightPath), "a project's write states sightUntilPrivate"},
 		{"an own row reads no project's row", row(http.MethodGet, "/comments/{id}/widgets", authAny, "", sightOwn),
 			row(http.MethodGet, "/me/widgets", authAny, "", sightOwn), "its path names a project's row"},
-		{"an open-only row names no row", row(http.MethodPost, "/agents/{session_id}/artifacts", authAny, scopeSession, sightOpenOnly),
-			row(http.MethodPost, "/agents/{session_id}/artifacts", authAny, scopeSession, sightPath), "which sightOpenOnly serves"},
+		{"an open-only row names no row", row(http.MethodGet, "/comments/{id}/widgets", authAny, "", sightOpenOnly),
+			row(http.MethodGet, "/comments/{id}/widgets", authAny, "", sightPath), "which sightOpenOnly serves"},
 		{"a filtered row names no row", row(http.MethodGet, "/comments/{id}/widgets", authAny, "", sightFiltered),
 			row(http.MethodGet, "/comments/{id}/widgets", authAny, "", sightPath), "which sightFiltered serves"},
+		{"a service report keeps admission before its project lookup", row(http.MethodGet, "/projects/{key}/issues", authAny, "", sightOpenOnly),
+			row(http.MethodGet, "/projects/{key}/exclusion-roster", authAny, "", sightOpenOnly), "which sightOpenOnly serves"},
 		{"an administrator reaches a project's access record alone", reach("/projects/{key}/issues", true),
 			reach("/projects/{key}/access", true), "this route is not a project's access record"},
 		{"an access account reaches a project's membership answer alone", reach("/projects/{key}/issues", false),
@@ -418,21 +420,73 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 	}
 }
 
-// TestTheListAnswerKeyNamesTheViewersSight: a kept list answer's key names no sight for a viewer
-// that sees every row, one hash for two viewers that see the same projects, and another for a
-// viewer that sees others, and keys a request that carries no viewer apart from all of them.
 func TestTheListAnswerKeyNamesTheViewersSight(t *testing.T) {
 	t.Parallel()
-	with := func(viewer model.Viewer) context.Context {
-		return withHeldViewer(context.Background(), viewer)
+	viewer := model.Viewer{
+		Person: "alice", Session: "session", Open: true, AnyPrivate: true,
+		Sees: []string{"A"}, Lists: []string{"A"}, HeldTo: "A",
 	}
-	open := listAnswerSight(with(model.Viewer{Open: true, Sees: []string{"A"}}))
-	one := listAnswerSight(with(model.Viewer{Restricted: true, Sees: []string{"A", "B"}}))
-	same := listAnswerSight(with(model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"A", "B"}}))
-	other := listAnswerSight(with(model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"A"}}))
+	caller := model.BrowserActor("alice")
+	with := func(viewer model.Viewer, caller model.Actor) context.Context {
+		return withReadViewer(context.Background(), &lazyViewer{viewer: viewer, caller: caller, held: true})
+	}
+	base := listAnswerSight(with(viewer, caller))
+	same := listAnswerSight(with(model.Viewer{
+		Person: "alice", Session: "session", Open: true, AnyPrivate: true,
+		Sees: []string{"A"}, Lists: []string{"A"}, HeldTo: "A",
+	}, model.BrowserActor("alice")))
+	if base == "" || same != base {
+		t.Fatalf("identical effective visibility has different cache keys: first=%q same=%q", base, same)
+	}
+	for _, change := range []struct {
+		name string
+		set  func(*model.Viewer)
+	}{
+		{"person", func(v *model.Viewer) { v.Person = "bob" }},
+		{"session", func(v *model.Viewer) { v.Session = "other-session" }},
+		{"full membership", func(v *model.Viewer) { v.Open = false }},
+		{"restricted membership", func(v *model.Viewer) { v.Restricted = true }},
+		{"server visibility", func(v *model.Viewer) { v.All = true }},
+		{"projects", func(v *model.Viewer) { v.Sees = []string{"A", "B"} }},
+		{"listed projects", func(v *model.Viewer) { v.Lists = []string{"A", "B"} }},
+		{"held project", func(v *model.Viewer) { v.HeldTo = "B" }},
+		{"private projects", func(v *model.Viewer) { v.AnyPrivate = false }},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			other := viewer
+			change.set(&other)
+			if got := listAnswerSight(with(other, caller)); got == base || got == "" {
+				t.Fatalf("different %s shares cache identity %q", change.name, got)
+			}
+		})
+	}
+	for _, other := range []model.Actor{
+		model.BrowserActor("bob"),
+		{Kind: "session", ID: "writer", Proven: true},
+		{Service: new("example-workload")},
+		{},
+	} {
+		if got := listAnswerSight(with(viewer, other)); got == base || got == "" {
+			t.Fatalf("different author credential %+v shares cache identity %q", other, got)
+		}
+	}
+	session := model.Actor{Kind: "session", ID: "writer", Proven: true}
+	for _, pair := range []struct {
+		name        string
+		left, right model.Actor
+	}{
+		{"session proof", session, model.Actor{Kind: "session", ID: "writer"}},
+		{"credential owner", model.Actor{Kind: "agent", Owner: new("alice")}, model.Actor{Kind: "agent", Owner: new("bob")}},
+		{"workload", model.Actor{Service: new("first")}, model.Actor{Service: new("second")}},
+		{"person scope", caller, model.Actor{Kind: "user", ID: "alice"}},
+	} {
+		if left, right := listAnswerSight(with(viewer, pair.left)), listAnswerSight(with(viewer, pair.right)); left == right {
+			t.Fatalf("different %s shares cache identity %q", pair.name, left)
+		}
+	}
 	none := listAnswerSight(context.Background())
-	if open != "" || one == "" || one != same || one == other || none == "" || none == one || none == other {
-		t.Fatalf("sights: open %q, restricted A,B %q, open A,B %q, open A %q, no viewer %q", open, one, same, other, none)
+	if none == "" || none == base {
+		t.Fatalf("unresolved viewer shares resolved cache identity: none=%q resolved=%q", none, base)
 	}
 }
 

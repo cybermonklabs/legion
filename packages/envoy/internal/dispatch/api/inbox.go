@@ -86,14 +86,9 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	credential, err := s.requestCredentialArgument(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	trees := wantsDisplayTrees(r)
 	reader := s.readDisplayTrees(r.Context(), trees)
-	reads, err := s.readInboxAsks(r.Context(), caller, credential, project, assigneeMode, assigneeLogin, reader)
+	reads, err := s.readInboxAsks(r.Context(), caller, project, assigneeMode, assigneeLogin, reader)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -133,9 +128,9 @@ func shapeInboxAsks(reads []inboxAskRead, resolveRoute func(*askReach), reader *
 	return asks
 }
 
-func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credential []byte, project, assigneeMode, assigneeLogin string, reader *displayTreeReader) ([]inboxAskRead, error) {
+func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project, assigneeMode, assigneeLogin string, reader *displayTreeReader) ([]inboxAskRead, error) {
 	_, atCut := asof.CutFrom(ctx)
-	args := []any{project, assigneeMode, assigneeLogin, credential}
+	args := []any{project, assigneeMode, assigneeLogin, nil}
 	snoozeColumn, snoozeJoin := `null::timestamptz`, ``
 	if !atCut {
 		args = append(args, caller.ID)
@@ -148,8 +143,13 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
+	ctx, viewer, err := snapshotViewerOf(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	args[3] = access.VisibilityArgument(viewer)
 	rows, err := tx.Query(ctx, `
-		with recursive ask_visibility as materialized (select `+access.ResolveArgumentSQL("$4")+` as arg), subjects as (
+		with recursive ask_visibility as materialized (select $4::jsonb as arg), subjects as (
 			select distinct i.key
 			from asks a
 			join issues i on i.key = a.issue_key

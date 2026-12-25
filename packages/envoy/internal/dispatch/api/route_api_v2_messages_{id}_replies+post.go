@@ -10,7 +10,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerWritesTextReferences},
+		OwnerRules: []store.OwnerRule{store.OwnerRecordsReachedSession, store.OwnerStatesDerivedGraph, store.OwnerWritesTextReferences},
 		Method:     http.MethodPost, Pattern: "/messages/{id}/replies", Auth: authBearer, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "The targeted session's answer to one delivery attempt of a message, " +
