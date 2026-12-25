@@ -102,8 +102,8 @@ func TestTheReportSummarizesLockWaitsAndHoldsByName(t *testing.T) {
 // a lock's waits on both sides of the restart count, a lock taken only before it keeps its waits,
 // and the restarted Dispatch's boot counts its own take of the migration lock, though that series
 // reads 1 as the first Dispatch's did. A restart that ends before the second scrape that worked
-// counts the new Dispatch's first scrape whole too, not as the window's baseline, and a scrape
-// taken while the restart runs, which either Dispatch may have answered, counts nothing.
+// counts the new Dispatch's first scrape whole too, not as the window's baseline. A scrape taken
+// while the restart runs, or one kept after a restart boundary that it began before, counts nothing.
 func TestTheReportCountsLockWaitsOnBothSidesOfARestart(t *testing.T) {
 	t.Parallel()
 	waits := func(lock string, fast, slow int) string {
@@ -122,7 +122,7 @@ func TestTheReportCountsLockWaitsOnBothSidesOfARestart(t *testing.T) {
 		if err != nil {
 			t.Fatalf("scrape %d: %v", len(s.samples)+1, err)
 		}
-		s.keep(sample{At: at.Add(time.Duration(len(s.samples)) * 5 * time.Second), InWindow: true, Metrics: m})
+		s.keep(sample{At: at.Add(time.Duration(len(s.samples)) * 5 * time.Second), InWindow: true, Metrics: m, lockGeneration: s.lockScrapeGeneration()})
 	}
 	ms := func(v float64) *float64 { return &v }
 	read := func(what string, s *sampler, want map[string]advisoryLockTimes) {
@@ -169,6 +169,19 @@ func TestTheReportCountsLockWaitsOnBothSidesOfARestart(t *testing.T) {
 	keep(during, waits("owner-lock/project", 3, 1)+waits("migration", 1, 0))
 	keep(during, waits("owner-lock/project", 5, 1)+waits("migration", 1, 0)+waits("issue-rank", 2, 0))
 	read("with a scrape of the new Dispatch while the restart runs", during, afterTheNew)
+
+	late := &sampler{}
+	oldMetrics, err := parseMetrics(strings.NewReader(waits("owner-lock/project", 10, 0)), metricsPrefixes...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldSample := sample{At: at, InWindow: true, Metrics: oldMetrics}
+	late.setRestarting("dispatch")
+	late.endRestart(true)
+	late.keep(oldSample)
+	keep(late, waits("owner-lock/project", 3, 1)+waits("migration", 1, 0))
+	keep(late, waits("owner-lock/project", 5, 1)+waits("migration", 1, 0)+waits("issue-rank", 2, 0))
+	read("with a pre-restart scrape kept after the restart", late, afterTheNew)
 }
 
 // A wait past the last finite bound reads as above it, never as a bound it did not reach.

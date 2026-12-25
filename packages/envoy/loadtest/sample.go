@@ -45,6 +45,7 @@ type sample struct {
 	NATS              map[string]float64 `json:"nats"`
 	InWindow          bool               `json:"in_window"`
 	FailedReads       []string           `json:"failed_reads,omitempty"`
+	lockGeneration    uint64
 }
 
 const (
@@ -58,21 +59,22 @@ const (
 const sampleInterval = 5 * time.Second
 
 type sampler struct {
-	pids        map[string]int
-	stackPath   string
-	pprof       string
-	metrics     string
-	natsMon     string
-	pgURL       string
-	stitch      map[string]*cpuStitch
-	kick        chan struct{}
-	heapSamples bool
-	pulls       *pullSpy
-	mu          sync.Mutex
-	samples     []sample
-	locks       lockScrapes
-	exits       map[string]stackExit
-	restarting  string
+	pids           map[string]int
+	stackPath      string
+	pprof          string
+	metrics        string
+	natsMon        string
+	pgURL          string
+	stitch         map[string]*cpuStitch
+	kick           chan struct{}
+	heapSamples    bool
+	pulls          *pullSpy
+	mu             sync.Mutex
+	samples        []sample
+	locks          lockScrapes
+	exits          map[string]stackExit
+	restarting     string
+	lockGeneration uint64
 }
 
 type stackExit struct {
@@ -160,14 +162,22 @@ func (s *sampler) currentPIDs() map[string]int {
 func (s *sampler) setRestarting(name string) {
 	s.mu.Lock()
 	s.restarting = name
+	s.lockGeneration++
 	s.mu.Unlock()
 }
 
 func (s *sampler) endRestart(newProcess bool) {
 	s.mu.Lock()
 	s.restarting = ""
+	s.lockGeneration++
 	s.locks.restarted = s.locks.restarted || newProcess
 	s.mu.Unlock()
+}
+
+func (s *sampler) lockScrapeGeneration() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lockGeneration
 }
 
 func (s *sampler) sampleNow() {
@@ -432,6 +442,7 @@ func (s *sampler) loop(ctx context.Context, winStart, winEnd time.Time, lg *log.
 			}
 		default:
 		}
+		sm.lockGeneration = s.lockScrapeGeneration()
 		if s.metrics == "" {
 			sm.FailedReads = append(sm.FailedReads, readMetrics)
 		} else if sm.Metrics, err = scrapeMetrics(s.metrics); err != nil {
@@ -517,7 +528,7 @@ func (s *sampler) all() []sample {
 
 func (s *sampler) keep(sm sample) {
 	locks := takeLockSeries(sm.Metrics)
-	if sm.InWindow && sm.Metrics != nil && s.restarting == "" {
+	if sm.InWindow && sm.Metrics != nil && s.restarting == "" && sm.lockGeneration == s.lockGeneration {
 		s.locks.add(locks)
 	}
 	s.samples = append(s.samples, sm)

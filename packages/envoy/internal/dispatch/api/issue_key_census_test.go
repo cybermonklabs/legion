@@ -334,7 +334,11 @@ func readIssueKeyCensus(t *testing.T) map[string]map[string]string {
 	if err != nil {
 		t.Fatalf("open the census: %v", err)
 	}
-	defer file.Close()
+	defer func() {
+		if err := file.Close(); err != nil {
+			t.Errorf("close the census: %v", err)
+		}
+	}()
 	census := map[string]map[string]string{}
 	lines := bufio.NewScanner(file)
 	for number := 1; lines.Scan(); number++ {

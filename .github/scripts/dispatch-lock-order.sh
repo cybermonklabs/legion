@@ -9,6 +9,8 @@ events=$outputs/go-test-logs
 LOCK_ORDER_TESTS=(
   internal/dispatch/access/group_delete_race_test.go
   internal/dispatch/access/project_lock_test.go
+  internal/dispatch/api/access_reads_under_locks_close_authority_test.go
+  internal/dispatch/api/access_reads_under_locks_close_open_test.go
   internal/dispatch/api/access_reads_under_locks_inbox_test.go
   internal/dispatch/api/access_reads_under_locks_parent_status_test.go
   internal/dispatch/api/access_reads_under_locks_pointers_test.go
