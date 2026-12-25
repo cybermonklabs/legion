@@ -5,7 +5,8 @@ lib=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 e2e=$(cd -- "$lib/.." && pwd -P)
 scratch=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/daemon-go-job-bucket.XXXXXXXX")
 scratch=$(cd -- "$scratch" && pwd -P)
-trap 'rm -rf -- "$scratch"' EXIT
+other_server=''
+trap 'if [ -n "$other_server" ]; then kill -- "$other_server" 2>/dev/null || true; fi; rm -rf -- "$scratch"' EXIT
 mkdir "$scratch/bin" "$scratch/tmp" "$scratch/gcs"
 failed=0
 
@@ -46,6 +47,26 @@ case "${args[0]} ${args[1]:-}" in
       [ -f "$file" ] || missing "$src"
       [[ $src != *#* || ${src#*#} = "$(cat "$file.generation")" ]] || missing "$src"
       src=$file
+      if [[ ${FAKE_STALL_COPY:-} = true && $src = */step-1.log && ! -e "$FAKE_GCS/copy-started" ]]; then
+        bash -c '
+          finish_after_term() {
+            trap "" TERM
+            /bin/sleep 4
+            touch "$FAKE_GCS/copy-outlived-timeout"
+          }
+          trap finish_after_term TERM
+          printf "%s\n" "$BASHPID" >"$FAKE_GCS/copy-worker-pid"
+          date +%s%3N >"$FAKE_GCS/copy-started"
+          /bin/sleep 20
+        ' &
+        wait
+      elif [[ ${FAKE_STALL_COPY:-} = true && $src = */step-1.log ]]; then
+        touch "$FAKE_GCS/copy-retried"
+        worker=$(<"$FAKE_GCS/copy-worker-pid")
+        if read -r worker_stat 2>/dev/null <"/proc/$worker/stat" && [[ $worker_stat != *') Z '* ]]; then
+          touch "$FAKE_GCS/retry-overlapped-copy-worker"
+        fi
+      fi
     fi
     if [[ $dst = gs://* ]]; then
       file=$(path "$dst")
@@ -109,8 +130,34 @@ print(env["INPUT"]); print(env["OUTPUT"]); print(env["CONFIG_GENERATION"])' "$fi
     : >"$output/step-2.stderr.log"
     tar -C "$FAKE_GCS/pod" -cf "$output/artifacts.tar" artifacts
     for object in verdict.tsv run.json step-{1,2}{,.stderr}.log artifacts.tar; do echo 1 >"$output/$object.generation"; done
+    if [[ ${FAKE_CANCEL_DURING_CREATE:-} = true ]]; then
+      touch "$FAKE_GCS/cancelled-job-created" "$FAKE_GCS/unfinished-job"
+      kill -TERM -- "$(<"$FAKE_GCS/launcher-pid")"
+    fi
     printf daemon-go-fake ;;
-  *' get job '*) printf '{"spec": {"suspend": false}, "status": {"startTime": "2026-01-01T00:00:00Z", "failed": 0, "conditions": [{"type": "Complete", "status": "True"}]}}' ;;
+  *' get job '*)
+    if [[ ${FAKE_CANCEL_DURING_CREATE:-} = true ]]; then
+      [ ! -f "$FAKE_GCS/unfinished-job" ] || printf '{"metadata":{"uid":"fixture-uid","resourceVersion":"7"},"status":{"active":1}}'
+      exit 0
+    fi
+    if [[ ${FAKE_STALL_GET:-} = true && ! -e "$FAKE_GCS/first-get-started" ]]; then
+      touch "$FAKE_GCS/first-get-started"
+      /bin/sleep 6
+      touch "$FAKE_GCS/first-get-finished"
+    fi
+    if [[ ${FAKE_STALL_FINAL_GET:-} = true ]]; then
+      if [ -e "$FAKE_GCS/complete-seen" ]; then
+        touch "$FAKE_GCS/reopened-complete-job"
+        /bin/sleep 8
+      else
+        date +%s%3N >"$FAKE_GCS/complete-seen"
+      fi
+    fi
+    printf '{"spec": {"suspend": false}, "status": {"startTime": "2026-01-01T00:00:00Z", "failed": 0, "conditions": [{"type": "Complete", "status": "True"}]}}' ;;
+  *' delete --raw /apis/batch/v1/namespaces/builds/jobs/daemon-go-fake '*)
+    [[ ${FAKE_CANCEL_DURING_CREATE:-} = true && -f "$FAKE_GCS/unfinished-job" ]]
+    jq -e '.preconditions == {uid:"fixture-uid", resourceVersion:"7"}' "$file" >/dev/null
+    rm -- "$FAKE_GCS/unfinished-job" ;;
   *' delete job '*) ;;
   *) exit 1 ;;
 esac
@@ -128,6 +175,17 @@ for arg in "$@"; do
   if [[ $arg == --query_file=* ]]; then query=${arg#*=}; fi
 done
 [[ $(<"$query") == *'//mod:*'*'labels(service,'*'//bazel/postgres:server_pg_stat'* ]]
+if [[ ${FAKE_STALL_STDERR:-} = true ]]; then
+  printf '%s\n' "$1" >"$FAKE_GCS/bazel-first-arg"
+  (
+    exec </dev/null >/dev/null 2>&1
+    printf '%s\n' "$BASHPID" >"$FAKE_GCS/bazel-server-pid"
+    end=$((SECONDS + 30))
+    until [[ -e "$FAKE_GCS/verdict-seen" || $SECONDS -ge $end ]]; do /bin/sleep 0.05; done
+    /bin/sleep 4
+    touch "$FAKE_GCS/bazel-released-output"
+  ) &
+fi
 jq -cn --arg service "${FIXTURE_SERVICE_LABEL:-//mod:stats_service}" '{
   type:"RULE", rule:{name:"//mod:stats", ruleClass:"timed_service_test", attribute:[
     {name:"args",type:"STRING_LIST",stringListValue:["300","$(rootpath :stats_service)","-test.run","^(TestStats)$$"]},
@@ -139,6 +197,26 @@ cat <<'JSONL'
 {"type":"RULE","rule":{"name":"//bazel/postgres:server_pg_stat","attribute":[{"name":"args","type":"STRING_LIST","stringListValue":["-c","shared_preload_libraries=pg_stat_statements"]}]}}
 JSONL
 BASH
+fixture_python=$(python3 -c 'import sys; print(sys.executable)')
+export FIXTURE_PYTHON="$fixture_python"
+cat >"$scratch/bin/python3" <<'BASH'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ ${1:-} = -S && ${2:-} = -c && ${5:-} = kubectl && " ${*:5} " = *' get job daemon-go-fake '* ]]; then
+  if [[ ${FAKE_STALL_GET:-} = true && $4 = 45 ]]; then
+    set -- "$1" "$2" "$3" 2 "${@:5}"
+  fi
+  if [[ ${FAKE_IGNORE_SIGCHLD:-} = true ]]; then
+    exec "$FIXTURE_PYTHON" -c '
+import os, signal, sys
+signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
+' "$@"
+  fi
+fi
+exec "$FIXTURE_PYTHON" "$@"
+BASH
+chmod +x "$scratch/bin/python3"
 chmod +x "$scratch/bin/gcloud" "$scratch/bin/kubectl" "$scratch/bin/go" "$scratch/bin/bazel"
 export FAKE_GCS="$scratch/gcs"
 export PATH="$scratch/bin:$PATH"
@@ -200,9 +278,21 @@ submit() {
     '{bucket: "example-west", labelDomain: "example.test", managerKubeconfig: $kube, nodeSelector: {pool: "build"}, owner: "o", project: "p"}
       + (if $worker == null then {} else {worker: $worker} end) + ($extra // {})' >"$scratch/$name.json"
   status=0
+  # shellcheck disable=SC2016 # The child records its own PID before exec.
   "${git_env[@]}" LEGION_BUILD_JOB_SETTINGS="$scratch/$name.json" TMPDIR="$scratch/tmp" \
-    bash "$repo/scripts/e2e/daemon-go-job.sh" "$@" --no-nats --ref HEAD --step 'mod:.:TestA,TestStats' \
-    --session s --session-title "$title" --out "$scratch/$name" >"$scratch/$name.log" 2>&1 || status=$?
+    bash -c '
+      if [[ ${FAKE_CANCEL_DURING_CREATE:-} = true ]]; then
+        printf "%s\n" "$$" >"$FAKE_GCS/launcher-pid"
+      fi
+      exec bash "$@"
+    ' _ "$repo/scripts/e2e/daemon-go-job.sh" "$@" --no-nats --ref HEAD --step 'mod:.:TestA,TestStats' \
+    --session s --session-title "$title" --out "$scratch/$name" 2>&1 |
+    while IFS= read -r line; do
+      printf '%s\n' "$line"
+      if [[ ${FAKE_STALL_STDERR:-} = true && $line = 'VERDICT pass' ]]; then
+        date +%s%3N >"$FAKE_GCS/verdict-seen"
+      fi
+    done >"$scratch/$name.log" || status=$?
 }
 render() { submit "$1" "$2" "${3-t}" --dry-run; }
 
@@ -296,10 +386,82 @@ expect 'a worker run: no call on the settings bucket impersonates' \
 expect 'a worker run: the client keeps the run record' "$(jq -r .job "$scratch/run-worker/run.json")" daemon-go-fake
 
 : >"$FAKE_GCS/calls"
-submit run-unimpersonated '{"cluster": "worker-a", "bucket": "example-central"}'
-expect 'a worker run without an account: the client reports a pass' "$status" 0
+FAKE_IGNORE_SIGCHLD=true submit run-unimpersonated '{"cluster": "worker-a", "bucket": "example-central"}'
+expect 'a worker run without an account passes when the caller ignores SIGCHLD' "$status" 0
+if [ "$status" != 0 ]; then cat "$scratch/run-unimpersonated.log" >&2; fi
 expect 'a worker run without an account: no call impersonates' \
   "$(grep -c -- '--impersonate-service-account' "$FAKE_GCS/calls" || true)" 0
+
+cat >"$scratch/bin/sleep" <<'BASH'
+#!/usr/bin/env bash
+if [[ $* = 15 && ( ${FAKE_STALL_COPY:-} = true || ${FAKE_STALL_GET:-} = true ) ]]; then exit 0; fi
+exec /bin/sleep "$@"
+BASH
+chmod +x "$scratch/bin/sleep"
+"$FIXTURE_PYTHON" -c '
+import os, sys, time
+from pathlib import Path
+os.setsid()
+Path(sys.argv[1]).write_text(str(os.getpid()))
+time.sleep(120)
+' "$FAKE_GCS/other-server" &
+other_server=$!
+ready_end=$((SECONDS + 5))
+until [ -s "$FAKE_GCS/other-server" ] || [ "$SECONDS" -ge "$ready_end" ]; do /bin/sleep 0.02; done
+if [ ! -s "$FAKE_GCS/other-server" ] || [ "$(<"$FAKE_GCS/other-server")" != "$other_server" ]; then
+  echo 'FAIL control: the other server did not start in its own process group' >&2
+  exit 1
+fi
+FAKE_STALL_COPY=true LEGION_DAEMON_GO_JOB_GCLOUD_TIMEOUT=4 submit stalled-copy null
+expect 'a timed-out copy can be retried to a pass' "$status" 0
+if [ "$status" != 0 ]; then cat "$scratch/stalled-copy.log" >&2; fi
+expect 'the stalled copy was retried' "$(test -e "$FAKE_GCS/copy-retried" && echo retried || echo missing)" retried
+expect 'the timeout stopped the first copy worker' "$(test ! -e "$FAKE_GCS/copy-outlived-timeout" && echo stopped || echo alive)" stopped
+expect 'the retry did not overlap the first copy worker' "$(test ! -e "$FAKE_GCS/retry-overlapped-copy-worker" && echo stopped || echo alive)" stopped
+other_state=stopped
+if read -r other_stat 2>/dev/null <"/proc/$other_server/stat" && [[ $other_stat != *') Z '* ]]; then
+  other_state=running
+fi
+expect 'copy cleanup leaves the other invocation running' "$other_state" running
+kill -- "$other_server" 2>/dev/null || true
+wait "$other_server" 2>/dev/null || true
+other_server=''
+printf 'Copy stall to wrapper exit: %s ms\n' "$(($(date +%s%3N) - $(<"$FAKE_GCS/copy-started")))"
+
+: >"$FAKE_GCS/kubectl"
+FAKE_STALL_GET=true FAKE_STALL_FINAL_GET=true submit completed-job null
+expect 'the completed Job yields a pass' "$status" 0
+if [ "$status" != 0 ]; then cat "$scratch/completed-job.log" >&2; fi
+expect 'the retained Job read started before hitting its deadline' "$(test -e "$FAKE_GCS/first-get-started" && echo started || echo missing)" started
+expect 'the process deadline stopped the retained Job read' "$(test ! -e "$FAKE_GCS/first-get-finished" && echo stopped || echo finished)" stopped
+expect 'the timed-out Job read was retried' \
+  "$(grep -c '^daemon-go-job: try 2 of 5: kubectl .* get job daemon-go-fake -o json$' "$scratch/completed-job.log" || true)" 1
+expect 'all Kubernetes calls carry the 30-second request timeout' \
+  "$(awk '$0 !~ /(^| )--request-timeout=30s( |$)/ {bad++} END {if (NR) print bad+0; else print "empty"}' "$FAKE_GCS/kubectl")" 0
+expect 'the client uses the terminal Job status it already read' "$(test ! -e "$FAKE_GCS/reopened-complete-job" && echo reused || echo reread)" reused
+expect 'the client reports which Kubernetes attempt is running' \
+  "$(grep -c '^daemon-go-job: try 1 of 5: kubectl .* get job daemon-go-fake -o json$' "$scratch/completed-job.log" || true)" 1
+printf 'Complete observation to wrapper exit: %s ms\n' "$(($(date +%s%3N) - $(<"$FAKE_GCS/complete-seen")))"
+
+FAKE_STALL_STDERR=true submit inherited-stderr null
+expect 'the wrapper passed with a Bazel server still running' "$status" 0
+expect 'the caller reached EOF after the wrapper published its verdict' "$(grep -c '^VERDICT pass$' "$scratch/inherited-stderr.log")" 1
+expect 'the Bazel server did not hold open the caller output' "$(test ! -e "$FAKE_GCS/bazel-released-output" && echo closed || echo held)" closed
+expect 'the clean-checkout query uses Bazel server mode' "$(<"$FAKE_GCS/bazel-first-arg")" query
+printf 'Printed verdict to caller EOF: %s ms\n' "$(($(date +%s%3N) - $(<"$FAKE_GCS/verdict-seen")))"
+server_pid=$(<"$FAKE_GCS/bazel-server-pid")
+server_state=stopped
+if read -r server_stat 2>/dev/null <"/proc/$server_pid/stat" && [[ $server_stat != *') Z '* ]]; then
+  server_state=running
+fi
+expect 'the Bazel server is still alive after caller EOF' "$server_state" running
+kill -- "$server_pid" 2>/dev/null || true
+
+FAKE_CANCEL_DURING_CREATE=true submit cancelled-create null
+expect 'TERM during creation preserves the launcher exit status' "$status" 143
+expect 'the cancelled invocation submitted a Job' "$(test -f "$FAKE_GCS/cancelled-job-created" && echo created || echo missing)" created
+expect 'cancelling creation deletes the unfinished Job with matching preconditions' \
+  "$(test ! -e "$FAKE_GCS/unfinished-job" && echo deleted || echo running)" deleted
 
 cat >"$scratch/bin/envoy" <<'BASH'
 #!/usr/bin/env bash
