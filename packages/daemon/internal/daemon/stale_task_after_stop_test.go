@@ -62,7 +62,7 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sender := &workflowRuntime{pool: pool, records: records}
 	sup.deps.Store, sup.deps.StepStands, sup.deps.TaskText = trees, sender.stepStands, sender.taskText
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", dispatch: &outboxDispatch{}, records: records, supervisor: sup,
 		trees: trees, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + issue.Key}, nil
