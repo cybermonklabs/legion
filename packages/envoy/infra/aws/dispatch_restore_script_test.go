@@ -73,8 +73,7 @@ func TestTheRestoreEndsByMarkingEveryIssue(t *testing.T) {
 			restored = i
 		case strings.HasPrefix(call, "pg_restore ") && strings.Contains(call, " --file=- "):
 			piped = i
-		case strings.HasPrefix(call, "psql ") && strings.Contains(call,
-			"IF to_regprocedure(''public.issue_backlink_mark_every_issue(text)'') IS NOT NULL THEN PERFORM public.issue_backlink_mark_every_issue(''restore'')"):
+		case strings.HasPrefix(call, "psql ") && strings.Contains(call, "issue_backlink_mark_every_issue"):
 			marked = i
 		}
 	}

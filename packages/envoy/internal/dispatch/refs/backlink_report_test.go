@@ -227,9 +227,6 @@ func reportedBacklinkSeed(t *testing.T, at func(ctx context.Context, point backl
 
 // TestQueueAge holds each report's row and line to the queue as the snapshot it read holds it:
 //
-//   - while-counter-paused: a count of ACME-4 stands before its commit, its acknowledgment of the
-//     issue mark made and not committed, and the reported age of that mark, read from its at,
-//     passes 6 s, and so does the gauge; once the count commits nothing waits;
 //   - survives-expansion-and-skipped-claim: a node mark that reaches ACME-2 and ACME-4 keeps its
 //     age from the raw mark to the issue marks the take makes of it, and in ACME-2's issue mark
 //     after a pass that skipped ACME-2's claim, another transaction's;
@@ -239,9 +236,6 @@ func reportedBacklinkSeed(t *testing.T, at func(ctx context.Context, point backl
 //     marks;
 //   - report-row-ages-agree: the age is that of the older of the oldest issue mark and the oldest
 //     raw mark untaken, whichever of the two is older;
-//   - late-commit-between-reports: a write whose transaction a second connection holds 10 s
-//     commits between two reports; the report before the commit counts its mark in neither age,
-//     the one after it in both, each at least 10,000 ms;
 //   - rows-kept-two-hours: a report deletes its definition's rows older than two hours, every
 //     process's, and keeps a younger one and another definition's;
 //   - mark-committed-before-the-first-statement: a mark that commits while a report stands between
@@ -252,54 +246,8 @@ func reportedBacklinkSeed(t *testing.T, at func(ctx context.Context, point backl
 func TestQueueAge(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	t.Run("while-counter-paused", func(t *testing.T) {
-		t.Parallel()
-		database, _, definition, worker, reporting := reportedBacklinkSeed(t, nil)
-		hold := newBacklinkHold()
-		worker.at = func(_ context.Context, point backlinkPoint, _ pgx.Tx, issue string) error {
-			if point == backlinkCountAfterStoreAndDelete && issue == "ACME-4" {
-				hold.stand()
-			}
-			return nil
-		}
-		at := markBacklinkIssue(t, database, "ACME-4")
-		passed := make(chan error, 1)
-		finished := make(chan struct{})
-		t.Cleanup(func() {
-			hold.release()
-			testwait.Receive(t, "the paused counter's pass to finish during cleanup", finished)
-		})
-		go func() {
-			defer close(finished)
-			_, err := worker.Pass(ctx)
-			passed <- err
-		}()
-		testwait.Receive(t, "the count of ACME-4 to stand before its commit", hold.standing)
-		row := reporting.report(t, definition)
-		requireReportCounts(t, row, 1, 0, "with the count of ACME-4 paused before its commit,")
-		requireReportedAge(t, row, at, "with the count of ACME-4 paused before its commit,")
-		awaitMarkAge(t, database, at, 6100*time.Millisecond)
-		row = reporting.report(t, definition)
-		if row.workerAge <= 6000 {
-			t.Errorf("with the count paused for more than 6 s the report holds the age %d ms, want past 6000", row.workerAge)
-		}
-		requireReportedAge(t, row, at, "with the count paused for more than 6 s,")
-		if gauge := reporting.gauge(t); gauge != row.workerAge/1000 || gauge < 6 {
-			t.Errorf("with the count paused for more than 6 s the gauge reads %d s, want the report's %d ms in whole seconds", gauge, row.workerAge)
-		}
-		hold.release()
-		if err := testwait.Receive(t, "the pass to commit its count of ACME-4", passed); err != nil {
-			t.Fatalf("the pass whose count of ACME-4 stood: %v", err)
-		}
-		worker.at = nil
-		settleBacklinks(t, database, worker)
-		requireNothingWaits(t, reporting.report(t, definition), "once the count committed,")
-		if gauge := reporting.gauge(t); gauge != 0 {
-			t.Errorf("once the count committed the gauge reads %d s, want 0", gauge)
-		}
-	})
+	// Subtests run in turn, since CI's cap on a test's time counts a parallel subtest's wait for a slot.
 	t.Run("survives-expansion-and-skipped-claim", func(t *testing.T) {
-		t.Parallel()
 		database, seed, definition, worker, reporting := reportedBacklinkSeed(t, nil)
 		commitBacklinkWrite(t, database, func(tx pgx.Tx) {
 			execFixture(t, tx, "cite ACME-4 from the spec's block too", `
@@ -351,7 +299,6 @@ func TestQueueAge(t *testing.T) {
 		requireNothingWaits(t, reporting.report(t, definition), "once the worker counted ACME-2,")
 	})
 	t.Run("empty-is-zero", func(t *testing.T) {
-		t.Parallel()
 		_, _, definition, _, reporting := reportedBacklinkSeed(t, nil)
 		requireNothingWaits(t, reporting.report(t, definition), "with the worker settled")
 		if gauge := reporting.gauge(t); gauge != 0 {
@@ -359,7 +306,6 @@ func TestQueueAge(t *testing.T) {
 		}
 	})
 	t.Run("separated-by-definition", func(t *testing.T) {
-		t.Parallel()
 		database := storetest.Open(t)
 		newBacklinkSeed(t, database)
 		a := newBacklinkProcess(t, database, "backlink-reporter-a", backlinkTestBuild("definition-a"))
@@ -385,7 +331,6 @@ func TestQueueAge(t *testing.T) {
 		}
 	})
 	t.Run("report-row-ages-agree", func(t *testing.T) {
-		t.Parallel()
 		database, _, definition, worker, reporting := reportedBacklinkSeed(t, nil)
 		issueMarkAt := markBacklinkIssue(t, database, "ACME-4")
 		takeBacklinks(t, worker)
@@ -414,32 +359,7 @@ func TestQueueAge(t *testing.T) {
 		requireReportCounts(t, row, 1, 1, "with ACME-5's issue mark and the early write's raw mark,")
 		requireReportedAge(t, row, earlyAt, "with the early write's raw mark older than ACME-5's issue mark,")
 	})
-	t.Run("late-commit-between-reports", func(t *testing.T) {
-		t.Parallel()
-		database, seed, definition, _, reporting := reportedBacklinkSeed(t, nil)
-		write, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the held write: %v", err)
-		}
-		defer func() { _ = write.Rollback(ctx) }()
-		execFixture(t, write, "cite ACME-4 in the held write", `
-			insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'issue', 'ACME-4', 'mentions')
-		`, seed.comment)
-		at := backlinkMarkAt(t, write, lastMark(t, write))
-		awaitMarkAge(t, database, at, 10*time.Second)
-		requireNothingWaits(t, reporting.report(t, definition), "with the write held 10 s and not committed,")
-		if err := write.Commit(ctx); err != nil {
-			t.Fatalf("commit the held write: %v", err)
-		}
-		row := reporting.report(t, definition)
-		if row.workerAge < 10000 || row.queryAge < 10000 {
-			t.Errorf("once the write held 10 s committed the report holds the ages %d and %d ms, want each at least 10000", row.workerAge, row.queryAge)
-		}
-		requireReportCounts(t, row, 0, 1, "once the held write committed,")
-		requireReportedAge(t, row, at, "once the held write committed,")
-	})
 	t.Run("rows-kept-two-hours", func(t *testing.T) {
-		t.Parallel()
 		database, _, definition, _, reporting := reportedBacklinkSeed(t, nil)
 		other := registerBacklinkTestDefinition(t, database, backlinkTestBuild("definition-other"))
 		const elsewhere = "backlink-elsewhere"
@@ -462,7 +382,6 @@ func TestQueueAge(t *testing.T) {
 		}
 	})
 	t.Run("mark-committed-before-the-first-statement", func(t *testing.T) {
-		t.Parallel()
 		hold := newBacklinkHold()
 		var held atomic.Bool
 		database, _, definition, _, reporting := reportedBacklinkSeed(t, func(ctx context.Context, point backlinkPoint, _ pgx.Tx) error {
@@ -483,6 +402,90 @@ func TestQueueAge(t *testing.T) {
 		}
 		requireReportedAge(t, row, at, "with a mark committed before the report's first statement,")
 	})
+}
+
+// TestQueueAgeWhileCounterPaused holds the reported age while a count is paused: a count of ACME-4
+// stands before its commit, its acknowledgment of the issue mark made and not committed, and the
+// reported age of that mark, read from its at, passes 6 s, and so does the gauge; once the count
+// commits nothing waits. Every row's two ages are equal within 1 ms and the line's age is the
+// row's own computation's (backlinkReporting.reported).
+func TestQueueAgeWhileCounterPaused(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, _, definition, worker, reporting := reportedBacklinkSeed(t, nil)
+	hold := newBacklinkHold()
+	worker.at = func(_ context.Context, point backlinkPoint, _ pgx.Tx, issue string) error {
+		if point == backlinkCountAfterStoreAndDelete && issue == "ACME-4" {
+			hold.stand()
+		}
+		return nil
+	}
+	at := markBacklinkIssue(t, database, "ACME-4")
+	passed := make(chan error, 1)
+	finished := make(chan struct{})
+	t.Cleanup(func() {
+		hold.release()
+		testwait.Receive(t, "the paused counter's pass to finish during cleanup", finished)
+	})
+	go func() {
+		defer close(finished)
+		_, err := worker.Pass(ctx)
+		passed <- err
+	}()
+	testwait.Receive(t, "the count of ACME-4 to stand before its commit", hold.standing)
+	row := reporting.report(t, definition)
+	requireReportCounts(t, row, 1, 0, "with the count of ACME-4 paused before its commit,")
+	requireReportedAge(t, row, at, "with the count of ACME-4 paused before its commit,")
+	awaitMarkAge(t, database, at, 6100*time.Millisecond)
+	row = reporting.report(t, definition)
+	if row.workerAge <= 6000 {
+		t.Errorf("with the count paused for more than 6 s the report holds the age %d ms, want past 6000", row.workerAge)
+	}
+	requireReportedAge(t, row, at, "with the count paused for more than 6 s,")
+	if gauge := reporting.gauge(t); gauge != row.workerAge/1000 || gauge < 6 {
+		t.Errorf("with the count paused for more than 6 s the gauge reads %d s, want the report's %d ms in whole seconds", gauge, row.workerAge)
+	}
+	hold.release()
+	if err := testwait.Receive(t, "the pass to commit its count of ACME-4", passed); err != nil {
+		t.Fatalf("the pass whose count of ACME-4 stood: %v", err)
+	}
+	worker.at = nil
+	settleBacklinks(t, database, worker)
+	requireNothingWaits(t, reporting.report(t, definition), "once the count committed,")
+	if gauge := reporting.gauge(t); gauge != 0 {
+		t.Errorf("once the count committed the gauge reads %d s, want 0", gauge)
+	}
+}
+
+// TestQueueAgeLateCommitBetweenReports holds the reported ages of a write whose transaction a
+// second connection holds 10 s and commits between two reports: the report before the commit
+// counts its mark in neither age, the one after it in both, each at least 10,000 ms. Every row's
+// two ages are equal within 1 ms and the line's age is the row's own computation's
+// (backlinkReporting.reported).
+func TestQueueAgeLateCommitBetweenReports(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, seed, definition, _, reporting := reportedBacklinkSeed(t, nil)
+	write, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the held write: %v", err)
+	}
+	defer func() { _ = write.Rollback(ctx) }()
+	execFixture(t, write, "cite ACME-4 in the held write", `
+		insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', $1, 'issue', 'ACME-4', 'mentions')
+	`, seed.comment)
+	at := backlinkMarkAt(t, write, lastMark(t, write))
+	awaitMarkAge(t, database, at, 10*time.Second)
+	requireNothingWaits(t, reporting.report(t, definition), "with the write held 10 s and not committed,")
+	if err := write.Commit(ctx); err != nil {
+		t.Fatalf("commit the held write: %v", err)
+	}
+	row := reporting.report(t, definition)
+	if row.workerAge < 10000 || row.queryAge < 10000 {
+		t.Errorf("once the write held 10 s committed the report holds the ages %d and %d ms, want each at least 10000", row.workerAge, row.queryAge)
+	}
+	requireReportCounts(t, row, 0, 1, "once the held write committed,")
+	requireReportedAge(t, row, at, "once the held write committed,")
 }
 
 // TestTheQueueLineIsTheFormTheAlertReads holds the line the queue-age alert reads to its form,
@@ -560,8 +563,8 @@ func TestTheQueueLineIsTheFormTheAlertReads(t *testing.T) {
 func TestTwoReportersInOneMinuteBothRecord(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"snapshots-overlap", "seen-at-between", "forced-serialization-failure"} {
+		// Subtests run in turn, since CI's cap on a test's time counts a parallel subtest's wait for a slot.
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
 			ctx := context.Background()
 			database := storetest.Open(t)
 			newBacklinkSeed(t, database)

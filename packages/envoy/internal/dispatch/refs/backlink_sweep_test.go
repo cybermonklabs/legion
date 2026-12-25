@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -60,7 +61,9 @@ func backlinkSweepLines(t *testing.T, logs *logtest.Buffer, msg string) []map[st
 //   - missing-part: a block of that comment reserved for alice that cites ACME-4, whose count had
 //     no part of alice, so alice's part is counted and not stored;
 //   - extra-part: the removal of the link of alice's block into ACME-2, so alice's part of ACME-2
-//     is stored and no longer counted.
+//     is stored and no longer counted;
+//   - missing-credential-part: an interaction of alice's session that cites ACME-4, which only that
+//     credential reads, so the session's own part is counted and not stored.
 //
 // In each the write's raw marks are lost, the worker settles and leaves the stored count off Q;
 // the sweep compares every issue, marks that one issue alone (op sweep) and logs exactly the part
@@ -109,9 +112,15 @@ func TestSweep(t *testing.T) {
 				`, seed.items[ItemComment][0])
 			}
 		}},
+		{"missing-credential-part", "ACME-4", func(t *testing.T, q store.Queryer) string {
+			_, credential := refstest.BacklinkReaderParts(t, q, VisibilityArg(backlinkAliceSession))
+			return credential.Key
+		}, func(t *testing.T, _ markSeed) func(tx pgx.Tx) {
+			return func(tx pgx.Tx) { insertLinkedInteraction(t, tx, backlinkAliceSessionMadeBy, "ACME-4") }
+		}},
 	} {
+		// Subtests run in turn, since CI's cap on a test's time counts a parallel subtest's wait for a slot.
 		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
 			database, seed, worker := backlinkSettledSeed(t, "definition")
 			fillToTheEnd(t, worker)
 			logs := &logtest.Buffer{}
@@ -155,9 +164,101 @@ func TestSweep(t *testing.T) {
 			}
 
 			settleBacklinks(t, database, worker)
-			requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
+			requireBacklinkCountsAreQ(t, database, worker.Definition, append(slices.Clone(backlinkReaders), backlinkAliceSession))
 		})
 	}
+}
+
+// TestTheSweepsOrderAndTheIssueItLeaves holds the order a sweep takes the issues in, that it reaches
+// a stored count no issue holds, and that it leaves an issue the definition owes a count, over one
+// correctness seed, filled and settled:
+//
+//   - most-linked-first: ACME-5 is cited three times and ACME-3 twice, more than ACME-2's once and
+//     the others' none, so the order by links is not the order of the keys, and a part is planted
+//     for ACME-0, a key no issue holds. The sweep claims the most linked issue first, issues of as
+//     many links by their keys, and ACME-0, whose key comes before every other, last; it marks
+//     ACME-0 alone; and the worker, settled again, leaves ACME-0 no part.
+//   - mark-taken: a comment then cites ACME-4 and the definition takes the write's mark, so no raw
+//     mark of ACME-4 is left and its stored count is off Q. The sweep compares the other issues and
+//     marks and logs nothing of ACME-4, whose count the mark loop will make, and its release of
+//     ACME-4's claim sends the one release notice of the sweep, since that mark waits on it. The
+//     worker, settled, stores Q.
+func TestTheSweepsOrderAndTheIssueItLeaves(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, seed, worker := backlinkSettledSeed(t, "definition")
+	commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+		execFixture(t, tx, "cite ACME-5 three times and ACME-3 once more", `
+			insert into refs (from_kind, from_id, to_kind, to_id, kind)
+			values ('ask', 'first', 'issue', 'ACME-5', 'mentions'), ('ask', 'second', 'issue', 'ACME-5', 'mentions'),
+			       ('ask', 'third', 'issue', 'ACME-5', 'mentions'), ('ask', 'first', 'issue', 'ACME-3', 'mentions')
+		`)
+	})
+	fillToTheEnd(t, worker)
+	settleBacklinks(t, database, worker)
+	t.Run("most-linked-first", func(t *testing.T) {
+		if _, err := database.Pool.Exec(ctx, `
+			insert into issue_backlink_counts (issue_key, definition_id, part, count, counted_at, first_counted_at, generation)
+			values ('ACME-0', $1, '', 3, now(), now(), 1)
+		`, worker.Definition); err != nil {
+			t.Fatalf("plant a stored part of ACME-0: %v", err)
+		}
+		var claimed []string
+		worker.at = func(_ context.Context, point backlinkPoint, _ pgx.Tx, issue string) error {
+			if point == backlinkSweepAfterClaim {
+				claimed = append(claimed, issue)
+			}
+			return nil
+		}
+		before := lastMark(t, database.Pool)
+		swept, err := worker.sweep(ctx)
+		worker.at = nil
+		if err != nil {
+			t.Fatalf("the sweep: %v", err)
+		}
+		if want := []string{"ACME-5", "ACME-3", "ACME-2", "ACME-1", "ACME-4", "ACME-0"}; !slices.Equal(claimed, want) {
+			t.Errorf("the sweep claimed %q, want %q: the most linked first, then by key, and the key no issue holds last", claimed, want)
+		}
+		if swept.compared != 6 || swept.marked != 1 {
+			t.Errorf("the sweep compared %d issues and marked %d, want the seed's 5 and ACME-0 compared and ACME-0 alone marked", swept.compared, swept.marked)
+		}
+		requireMarks(t, readMarks(t, database.Pool, before), []backlinkMark{newBacklinkMark("", backlinkSweepReason, []string{"ACME-0"})})
+		settleBacklinks(t, database, worker)
+		if parts := storedBacklinkParts(t, database.Pool, "ACME-0", worker.Definition); len(parts) != 0 {
+			t.Errorf("once the worker settled after the sweep ACME-0, which no issue holds, has the parts %v, want none", parts)
+		}
+	})
+	t.Run("mark-taken", func(t *testing.T) {
+		if _, err := database.Pool.Exec(ctx, `delete from issue_backlink_counts where issue_key = 'ACME-0'`); err != nil {
+			t.Fatalf("leave no stored part of ACME-0: %v", err)
+		}
+		logs := &logtest.Buffer{}
+		worker.Logger = slog.New(slog.NewJSONHandler(logs, nil))
+		citeFromTheComment(t, database, seed, "ACME-4")
+		takeBacklinks(t, worker)
+		if owing := backlinkIssuesOwing(t, database.Pool, worker.Definition); !slices.Equal(owing, []string{"ACME-4"}) {
+			t.Fatalf("with the write's mark taken the definition owes %q a count, want ACME-4 alone", owing)
+		}
+		requireStoredOffQ(t, database.Pool, "ACME-4", worker.Definition, "with the write's mark taken and not counted")
+		noticesBefore := backlinkNotices(t, database)
+		before := lastMark(t, database.Pool)
+		swept, err := worker.sweep(ctx)
+		if err != nil {
+			t.Fatalf("the sweep: %v", err)
+		}
+		if swept.compared != 4 || swept.marked != 0 {
+			t.Errorf("the sweep compared %d issues and marked %d, want the seed's 4 besides ACME-4 compared and none marked", swept.compared, swept.marked)
+		}
+		requireMarks(t, readMarks(t, database.Pool, before), nil)
+		if lines := backlinkSweepLines(t, logs, "dispatch: backlink count differs"); len(lines) != 0 {
+			t.Errorf("the sweep logged %v, want no difference: ACME-4's count is owed and the others' are Q", lines)
+		}
+		if notices := noticesBefore("after the sweep"); !maps.Equal(notices, map[string]int{BacklinkClaimsChannel: 1}) {
+			t.Errorf("the sweep sent the notices %v, want one on %s, of ACME-4's claim", notices, BacklinkClaimsChannel)
+		}
+		settleBacklinks(t, database, worker)
+		requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
+	})
 }
 
 type backlinkSweepRecord struct {
