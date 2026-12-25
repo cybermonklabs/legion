@@ -2045,6 +2045,45 @@ func TestAWaitingReadAnswersAtOnceOrAsItsWaitEnds(t *testing.T) {
 	}
 }
 
+// A read whose first read of the store outlasts its wait reads the store once more before it says
+// that its bound ended. The first read, which finds nothing, is held after it took the stream's last
+// sequence until its wait has ended, and a message stored meanwhile is answered, the bound not
+// ended. A read of no wait that finds nothing reads the store once.
+func TestAReadWhoseFirstReadOutlastsItsWaitReadsOnceMore(t *testing.T) {
+	stored := make(chan storedSeq, 1)
+	var held atomic.Bool
+	var unwaited atomic.Int64
+	var rc *readCase
+	rc = newReadCase(t, catchup.Hooks{PagePassed: func(ctx context.Context, subject string, _ uint64, _ int, _ bool) {
+		if subject == gammaTopic {
+			unwaited.Add(1)
+		}
+		if subject != alphaTopic || !held.CompareAndSwap(false, true) {
+			return
+		}
+		ended := time.NewTimer(waitedMs * time.Millisecond)
+		defer ended.Stop()
+		stored <- rc.publish(ctx, alphaTopic, []byte(`{"crossed":1}`))
+		select {
+		case <-ended.C:
+		case <-ctx.Done():
+		}
+	}})
+	c := rc.reader(catchuptest.CopyProject)
+	page := pageOf(t, "the read whose first read outlasts its wait", c.storedRead(waiting(readAfter(alphaTopic, rc.identity, 0, 10), waitedMs)))
+	message := testwait.Receive(t, "the message stored after the first read took the stream's last sequence", stored)
+	if message.err != nil {
+		t.Fatalf("store a message while the first read is held: %v", message.err)
+	}
+	if !slices.Equal(seqsOf(page), []uint64{message.seq}) || page.BoundEnded {
+		t.Errorf("the read whose first read outlasts its wait read %v with its bound ended %v, want %d, stored before the wait's end, its bound not ended", seqsOf(page), page.BoundEnded, message.seq)
+	}
+	page = pageOf(t, "a read of no wait", c.storedRead(readAfter(gammaTopic, rc.identity, 0, 10)))
+	if len(page.Messages) != 0 || !page.BoundEnded || unwaited.Load() != 1 {
+		t.Errorf("a read of no wait of a subject that holds nothing read %v with its bound ended %v in %d reads of the store, want no message and its bound ended in one", seqsOf(page), page.BoundEnded, unwaited.Load())
+	}
+}
+
 // A read whose wait reaches its bound answers a page, never a refusal: request_time is at least the
 // wait bound plus landing_wait (the start rule), so the read made as the wait ends and the read
 // fence after it fit inside request_time. At the bounds and request_time of shortRequestTimes, in

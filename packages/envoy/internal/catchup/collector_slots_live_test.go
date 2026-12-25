@@ -122,6 +122,139 @@ func TestARegistrationDuringTheCollectorsSessionReadsKeepsItsSlot(t *testing.T) 
 	listsExactly(t, r, "after the session's last head went", c.sid, late)
 }
 
+// An answer older than the slot record frees no slot of it. A context registers once the collector,
+// having deleted the session's last head, has read the session's read-fence key, so the slot record
+// that the collector then reads lists that context. Where both listings of the session's head keys
+// come from before the registration, as a deposed leader answers them, the collector leaves the
+// session. So it does where the listing is current and the read of the context's head key answers
+// the delete marker that stood before the context registered again.
+func TestAnAnswerOlderThanTheSlotRecordFreesNoSlot(t *testing.T) {
+	for _, older := range []string{"listing", "marker"} {
+		t.Run(older, func(t *testing.T) {
+			r := newRig(t, rigConfig{})
+			clock := &collectionClock{}
+			fence := "$KV." + native.ContextRecordsBucket + "." + fenceKeyOf(t, rigSession)
+			var armed atomic.Bool
+			var register func()
+			var listings atomic.Pointer[olderListing]
+			a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{
+				HeadsListing: olderListings(&listings),
+				EvidenceStatus: func(_ context.Context, subject string, status bus.StreamStatus) (bus.StreamStatus, error) {
+					if subject == fence && armed.Swap(false) {
+						register()
+					}
+					return status, nil
+				},
+			}})
+			gone, _ := collectableRetirement(t, r)
+			clock.advance(73 * time.Hour)
+			c := gone
+			if older == "listing" {
+				c = r.contextOf(1, rigSession, 1)
+			}
+			headKey, err := native.ContextHeadKey(c.sid, c.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var marker atomic.Pointer[bus.SubjectMessage]
+			answered, restore := keySeam(t, a, catchuptest.ContextRecordsStream, catchuptest.HeadKey(t, c.sid, c.ctx),
+				func() bool { return marker.Load() != nil },
+				func(int64, func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+					return *marker.Load(), nil
+				})
+			before := &olderListing{omit: catchuptest.HeadKey(t, c.sid, c.ctx)}
+			before.left.Store(2)
+			var slotted uint64
+			register = func() {
+				var stood bus.SubjectMessage
+				if older == "marker" {
+					stood = collectionDeleted(t, r, headKey, "72h")
+				}
+				c.registered(betaTopic)
+				_, slotted = slotMessage(t, r, rigSession)
+				if older == "marker" {
+					marker.Store(&stood)
+					return
+				}
+				before.below = slotted - 1
+				listings.Store(before)
+			}
+			p := collectionAttempt(t, passCollector(a), gone.ctx)
+			if err := p.Collect(testnats.Context(t)); err != nil {
+				t.Fatal(err)
+			}
+			if err := purgeKey(testnats.Context(t), r, catchuptest.ContextRecordsStream, fence); err != nil {
+				t.Fatal(err)
+			}
+			armed.Store(true)
+			left := p.DeleteHeads(testnats.Context(t))
+			restore()
+			listings.Store(nil)
+			if slotted == 0 {
+				t.Fatal("the collector read no read-fence key of the session after the session's last head went")
+			}
+			if _, now := slotMessage(t, r, rigSession); now != slotted {
+				t.Fatalf("the collector, answered by an older %s, wrote the slot record that lists the registered %s: it moved from %d to %d", older, c.ctx, slotted, now)
+			}
+			listsExactly(t, r, "after the session's last head went", rigSession, c)
+			if older == "marker" {
+				if left != nil || answered.Load() == 0 {
+					t.Errorf("the pass left the session with %v after %d older markers, want no error after one or more", left, answered.Load())
+				}
+				return
+			}
+			if left == nil || before.listed.Load() != 2 || before.answered.Load() != 2 {
+				t.Errorf("the pass left the session with %v after %d listings, %d of them older, want an error after one listing read again once", left, before.listed.Load(), before.answered.Load())
+			}
+		})
+	}
+}
+
+// A slot record that still lists a context whose head is gone goes at a later pass. The record is
+// newer than the delete marker of the context's head, as the registration of another context makes
+// it, so a pass cannot tell that marker from one of before the context's registration and keeps the
+// record while the marker stands. Once the marker has expired, a pass over the session, which holds
+// no head, deletes the record; the first listing it takes is older than the record, and it reads the
+// listing once more.
+func TestASlotRecordThatListsAGoneContextGoesOnceItsMarkerExpired(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	var listings atomic.Pointer[olderListing]
+	a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{HeadsListing: olderListings(&listings)}})
+	c := r.contextOf(1, rigSession, 0)
+	head := catchuptest.HeadKey(t, c.sid, c.ctx)
+	marker, err := (&bus.Client{Conn: r.operator}).PublishIfLastSubjectSequence(testnats.Context(t), catchuptest.ContextRecordsStream,
+		bus.SubjectWrite{Subject: head, Header: map[string][]string{"KV-Operation": {"DEL"}}}, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := native.ContextSlotKey(rigSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slotted := r.writer.WriteKey(key, encode(t, listenerwire.CatchupSlotRecord{Slots: []listenerwire.CatchupSlot{{Context: c.ctx, Change: newChangeID()}}}), 0)
+	if slotted <= marker {
+		t.Fatalf("the slot record stands at %d, want it above the head's marker at %d", slotted, marker)
+	}
+	clock.advance(73 * time.Hour)
+	collector := passCollector(a)
+	collectionPass(t, collector)
+	if now := collectionPresent(t, r, key).Sequence; now != slotted {
+		t.Fatalf("a pass moved the slot record from %d to %d while the older marker of the context it lists stood", slotted, now)
+	}
+	if err := purgeKey(testnats.Context(t), r, catchuptest.ContextRecordsStream, head); err != nil {
+		t.Fatal(err)
+	}
+	once := &olderListing{below: slotted - 1}
+	once.left.Store(1)
+	listings.Store(once)
+	collectionPass(t, collector)
+	collectionDeleted(t, r, key, "72h")
+	if once.answered.Load() != 1 || once.listed.Load() < 2 {
+		t.Errorf("the pass took %d listings of the session's heads, %d of them older than the slot record, want the older one read again", once.listed.Load(), once.answered.Load())
+	}
+}
+
 var latchChanges = []string{"wall_clock", "identity", "transfer", "revision", "restart", "activated", "purge", "no_message"}
 
 func TestALatchStaysUntilTwoReadsAnHourApartOnOneReplicaPart1Of3(t *testing.T) {

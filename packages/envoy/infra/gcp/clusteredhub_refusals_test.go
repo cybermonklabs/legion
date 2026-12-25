@@ -336,6 +336,12 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 			[]string{`catchup.identity "catchup\vrig" must be one NATS subject token`}},
 		{"a catch-up identity holding a control character", func(a *A) { withCatchup(a).Identity = "catchup\x7frig" }, "catchup.identity",
 			[]string{`catchup.identity "catchup\x7frig" must be one NATS subject token`}},
+		{"a catch-up identity holding a slash", func(a *A) { withCatchup(a).Identity = "a/b" }, "catchup.identity",
+			[]string{`catchup.identity "a/b" holds '/' or '=', or is '-', which no BROKER_NATS_SERVICES entry can name`}},
+		{"a catch-up identity holding an equals sign", func(a *A) { withCatchup(a).Identity = "a=b" }, "catchup.identity",
+			[]string{`catchup.identity "a=b" holds '/' or '=', or is '-', which no BROKER_NATS_SERVICES entry can name`}},
+		{"the catch-up identity '-'", func(a *A) { withCatchup(a).Identity = "-" }, "catchup.identity",
+			[]string{`catchup.identity "-" holds '/' or '=', or is '-', which no BROKER_NATS_SERVICES entry can name`}},
 		{"a user named after the listener's machine id", func(a *A) { a.Users[1].Name = "envoy-hub" }, "tailnet.listener",
 			[]string{`listener "envoy-hub": name repeats users[1]`}},
 	})

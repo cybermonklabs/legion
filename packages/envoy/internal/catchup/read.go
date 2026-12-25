@@ -533,21 +533,25 @@ type pageRead struct {
 // readPage reads r into a page, under ctx, which readBounds bounds, and returns it with the count
 // of items it held back. A read that returns no item, holds none back and reports no gap waits
 // until r.waitEnds, holding no subscription and reading nothing meanwhile, then reads the store once
-// more and answers what that read finds: a page it finds nothing for says its bound ended. A since
-// start that found nothing waits from the cursor it found, under the identity it read. A stop
-// (Service.Stop) ends the wait as its bound would: the read answers the page of the read the wait
-// follows, which holds nothing, with its bound ended, so its next_seq keeps every item after it for
-// the read the library asks for next, which another replica answers. A stop while the read reads the
-// store again ends the wait the same way.
+// more and answers what that read finds: a page it finds nothing for says its bound ended. A first
+// read that began before r.waitEnds and ended at or after it is followed by that last read at once,
+// since the first took the stream's last sequence before the wait's end; one that began at or after
+// r.waitEnds, as a read of no wait does, is itself the last. A since start that found nothing waits
+// from the cursor it found, under the identity it read. A stop (Service.Stop) ends the wait as its
+// bound would: the read answers the page of the read the wait follows, which holds nothing, with its
+// bound ended, so its next_seq keeps every item after it for the read the library asks for next,
+// which another replica answers. A stop while the read reads the store again ends the wait the same
+// way.
 func (s *Service) readPage(ctx context.Context, r pageRead) (native.StoredReadPage, uint64, error) {
 	s.mu.Lock()
 	budget := s.pageBytes
 	s.mu.Unlock()
+	began := time.Now()
 	page, heldBack, err := s.readOnce(ctx, r, budget)
 	if err != nil {
 		return native.StoredReadPage{}, 0, err
 	}
-	if pageFound(page, heldBack) || s.stopped() || !time.Now().Before(r.waitEnds) {
+	if pageFound(page, heldBack) || s.stopped() || !began.Before(r.waitEnds) {
 		page.BoundEnded = !pageFound(page, heldBack)
 		return page, heldBack, nil
 	}

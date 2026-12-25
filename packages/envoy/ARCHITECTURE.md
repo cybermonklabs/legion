@@ -249,7 +249,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A replica applies the copies in stream order under one identity of ENVOY_CONTROL, and starts again from the newest copy when that identity changes, so a witness or a confirmation record names only a copy that the replica has applied.
   The confirmation writer observes a copy only after matching identity reads and application, and ages each read on the process-monotonic clock.
   It stores the newest eligible copy after L + M on the pinned connection, independently of serving and renewals; an unreadable confirmation record permanently stops serving, sending and record stores.
-  The record confirms to Dispatch's switch to private that every replica applies the copy it names: each sending connection that could have sent under an earlier copy has ended, since its user expired within L of its admission and its server stopped reading it within M after that.
+  The record states to Dispatch's switch to private that, once it exists, catch-up hands NATS no frame or stored-read answer that it decided under an earlier copy of the same identity: each sending connection that could have sent under one has ended, since its user expired within L of its admission and its server stopped reading it within M after that.
 
 - Catch-up admits stored reads only at the rate of the leased slots `q.0` to `q.71` of `envoy_context_records` that a replica holds inside their cutoffs, and every read and write of a slot goes on the pinned connection.
 

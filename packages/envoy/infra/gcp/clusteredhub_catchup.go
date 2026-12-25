@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // The rows of envoy-catchup's settings table (packages/envoy/internal/catchup/settings.go,
@@ -121,7 +122,8 @@ type ClusteredHubCatchupArgs struct {
 	// ENVOY_CATCHUP_IDENTITY: the answering connection takes the answers to its own requests under
 	// _INBOX_envoy.catchup.<identity>, the one inbox family that grant lets it subscribe, and a
 	// replica whose identity the grant does not name serves nothing. Required, one NATS subject
-	// token; the deployment that first runs catch-up gives it the identity its grant names.
+	// token that an entry of BROKER_NATS_SERVICES can name; the deployment that first runs catch-up
+	// gives it the identity its grant names.
 	Identity string `pulumi:"identity"`
 	// The cap must be from 2 to listenerwire.CatchupSlotsMax, as envoy-catchup requires.
 	ContextCap int `pulumi:"contextCap"`
@@ -222,8 +224,9 @@ func catchupSeedFields(c *ClusteredHubCatchupArgs) []struct{ path, value string 
 // core.InputError naming the input, an empty or absent builds, an image not pinned by digest, an
 // image whose digest no entry of builds names, so that no pin goes below catch-up's first
 // production build, fewer than two replicas, no natsAudience, one without authCallout or one
-// checkNatsAudience refuses, no identity or one the role chain's builder refuses
-// (native.RoleChainReplyPrefix), as envoy-catchup does at its start, a context cap below two
+// checkNatsAudience refuses, no identity, one the role chain's builder refuses
+// (native.RoleChainReplyPrefix), as envoy-catchup does at its start, or one that no entry of
+// BROKER_NATS_SERVICES can name (natsgrant.ServiceMachineID), a context cap below two
 // or above listenerwire.CatchupSlotsMax, a duration that is not a Go duration at or above its row's
 // minimum, a page bound below one byte, the sender limit core.CheckSenderLimit refuses, and a
 // dispatchHealthUrl that is not an absolute http or https URL with a host and no user. The rule
@@ -270,6 +273,10 @@ func newClusteredHubCatchup(args *ClusteredNatsHubArgs, s clusteredHubSettings) 
 	if _, err := native.RoleChainReplyPrefix(native.RoleChainCallerCatchup, c.Identity); err != nil {
 		return nil, core.InputErrorf("catchup.identity", "catchup.identity %q must be one NATS subject token of at most %d bytes, with no dot, wildcard, white space or control character: envoy-catchup builds its reply prefix from %s with the role chain's builder and refuses to start on any identity that builder refuses",
 			c.Identity, native.RoleChainIdentityMaxBytes, catchupIdentitySetting)
+	}
+	if !natsgrant.ServiceMachineID(c.Identity) {
+		return nil, core.InputErrorf("catchup.identity", "catchup.identity %q holds '/' or '=', or is '-', which no BROKER_NATS_SERVICES entry can name: "+
+			"the auth service admits catch-up's answering connections by its entry catchup-answer/<identity>", c.Identity)
 	}
 	if c.ContextCap < clusteredHubCatchupMinContextCap {
 		return nil, core.InputErrorf("catchup.contextCap", "catchup.contextCap %d must be at least %d: %s, the most contexts one session holds at once, which envoy-catchup requires",
