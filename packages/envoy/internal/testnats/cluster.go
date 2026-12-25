@@ -751,7 +751,7 @@ func (c *Cluster) campaignMeta(t testing.TB) {
 		return
 	}
 	i := votes.mostVoted()
-	node, err := metaNode(c.Servers[i].natsServer())
+	node, err := raftNode(c.Servers[i].natsServer(), metaGroupName)
 	if err != nil {
 		t.Fatalf("make member %s campaign for the JetStream meta group: %v", c.Name(i), err)
 	}
@@ -762,7 +762,7 @@ func (c *Cluster) campaignMeta(t testing.TB) {
 	}
 }
 
-func metaNode(srv *natsserver.Server) (natsserver.RaftNode, error) {
+func raftNode(srv *natsserver.Server, group string) (natsserver.RaftNode, error) {
 	server := reflect.ValueOf(srv).Elem()
 	lock, groups := server.FieldByName("rnMu"), server.FieldByName("raftNodes")
 	if !lock.IsValid() || lock.Type() != reflect.TypeFor[sync.RWMutex]() || !groups.IsValid() || groups.Type() != reflect.TypeFor[map[string]natsserver.RaftNode]() {
@@ -771,9 +771,9 @@ func metaNode(srv *natsserver.Server) (natsserver.RaftNode, error) {
 	mu := (*sync.RWMutex)(unsafe.Pointer(lock.UnsafeAddr()))
 	mu.RLock()
 	defer mu.RUnlock()
-	node := reflect.NewAt(groups.Type(), unsafe.Pointer(groups.UnsafeAddr())).Elem().Interface().(map[string]natsserver.RaftNode)[metaGroupName]
+	node := reflect.NewAt(groups.Type(), unsafe.Pointer(groups.UnsafeAddr())).Elem().Interface().(map[string]natsserver.RaftNode)[group]
 	if node == nil {
-		return nil, fmt.Errorf("nats-server %s runs no Raft group %s on this member", natsserver.VERSION, metaGroupName)
+		return nil, fmt.Errorf("nats-server %s runs no Raft group %s on this member", natsserver.VERSION, group)
 	}
 	return node, nil
 }
