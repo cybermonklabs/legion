@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+stage() {
+  printf 'dashboard-stage %s %s\n' "$EPOCHREALTIME" "$1" >&2
+}
+stage enter
+
 bun="$TEST_SRCDIR/$1"
 install=$2
 directory=$3
@@ -147,16 +152,19 @@ else
     esac
   done
   for relative in "${overlays[@]}"; do excludes+=("--exclude=./$relative"); done
+  stage source-copy-begin
   if [ "${#excludes[@]}" = 0 ]; then
     cp -RL "$TEST_SRCDIR/_main/." "$ws/"
   else
     tar --dereference --no-wildcards "${excludes[@]}" -C "$TEST_SRCDIR/_main" -cf - . |
       tar -C "$ws" -xf -
   fi
+  stage source-copy-end
   for relative in "${overlays[@]}"; do
     cp -RLf --no-preserve=mode "$TEST_SRCDIR/_main/$relative/." "$ws/"
   done
 fi
+stage overlays-ready
 
 if [ -n "$git_index" ]; then
   [ -f "$git_index" ] || { echo "runner.sh: --git-index: no list at $git_index" >&2; exit 2; }
@@ -176,6 +184,7 @@ if [ -n "$git_index" ]; then
     fi
 fi
 
+stage dependency-copy-begin
 if [ "$install" != - ]; then
   if [ "$store_in_copy" = true ]; then
     LC_ALL=C TAR_OPTIONS= tar -xf "$TEST_SRCDIR/$install" -C "$ws"
@@ -203,6 +212,7 @@ if [ "$install" != - ]; then
     done < "$TEST_SRCDIR/$install"
   fi
 fi
+stage dependency-copy-end
 
 export HOME="$TEST_TMPDIR/home"
 mkdir -p "$HOME"
@@ -279,11 +289,13 @@ fi
 
 trap '' TERM INT HUP
 status=0
+stage command-begin
 if [ "$junit" = true ]; then
   XML_OUTPUT_FILE="$report" env --default-signal=TERM,INT,HUP "${command[@]}" || status=$?
 else
   env --default-signal=TERM,INT,HUP "${command[@]}" || status=$?
 fi
+stage command-end
 trap - TERM INT HUP
 if [ "$junit" = true ]; then
   if [ "$status" -eq 0 ]; then
