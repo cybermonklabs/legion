@@ -240,7 +240,7 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	testEnd := t.Context()
 	var mu sync.Mutex
 	var pausing *pausedWork
-	if err := conflicts.PauseConflictWork(worker, func(req conflicts.Request, _ int) {
+	if err := conflicts.PauseConflictWork(worker, func(req conflicts.Request) {
 		mu.Lock()
 		p := pausing
 		if p == nil || req.Base != p.base {

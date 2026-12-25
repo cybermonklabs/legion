@@ -154,14 +154,14 @@ func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.
 	numbers := verdictTimeNumbers()
 	t.Run("cold_without_statistics", func(t *testing.T) {
 		cold := append(slices.Clone(numbers[:51]), 100, 150, 200, 250, 300, 350)
-		runVerdictTime(t, cold, true, steadyBound, steadyPace)
+		runVerdictTime(t, cold, true, steadyBound, steadyPace, true)
 	})
 	t.Run("warm_700", func(t *testing.T) {
-		runVerdictTime(t, numbers, false, steadyBound, steadyPace)
+		runVerdictTime(t, numbers, false, steadyBound, steadyPace, true)
 	})
 }
 
-func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay time.Duration) {
+func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay time.Duration, withEvaluationHook bool) {
 	const wantHolders = "50,100,150,200,250,300"
 	open := len(numbers)
 	beforePush := fmt.Sprintf("%040x", 350)
@@ -220,15 +220,33 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 		referencing old table as previously_decided new table as newly_decided
 		for each statement execute function verdict_time_notify_decided()`)
 
-	firstDecision := make(chan struct{})
-	signalFirstDecision := sync.OnceFunc(func() { close(firstDecision) })
-	r.h.Evaluator.OnEvaluation = func(context.Context, string, mergewindow.Snapshot, mergewindow.Evaluation) {
-		signalFirstDecision()
+	r.h.Evaluator.OnEvaluation = nil
+	var firstDecision <-chan struct{}
+	if withEvaluationHook {
+		evaluated := make(chan struct{})
+		firstDecision = evaluated
+		signalFirstDecision := sync.OnceFunc(func() { close(evaluated) })
+		r.h.Evaluator.OnEvaluation = func(context.Context, string, mergewindow.Snapshot, mergewindow.Evaluation) {
+			signalFirstDecision()
+		}
+	} else {
+		r.h.Exec(`create function verdict_time_notify_initial() returns trigger language plpgsql as $$
+			begin
+				perform pg_notify('verdict_time_initial', '');
+				return null;
+			end;
+			$$;
+			create trigger verdict_time_notify_initial after insert on merge_window_decision_inputs
+			for each statement execute function verdict_time_notify_initial()`)
 	}
+	t.Logf("merge-window evaluation callback installed: %t", r.h.Evaluator.OnEvaluation != nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	hub := &pglisten.Hub{Owner: "verdict-time-test", Dial: r.h.Store.Pool.Listener}
 	wake := hub.Wake(mergewindow.MergeWindowChannel)
 	journalChanged := hub.Wake("verdict_time_decided")
+	if !withEvaluationHook {
+		firstDecision = hub.Wake("verdict_time_initial")
+	}
 	connected := make(chan struct{})
 	hub.OnConnected(sync.OnceFunc(func() { close(connected) }))
 	hubDone, runDone := make(chan struct{}), make(chan struct{})
@@ -238,7 +256,17 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	began = time.Now()
 	go func() { defer close(runDone); mergewindow.Run(ctx, r.h.Evaluator, r.h.Store.Pool, wake) }()
 	testcleanup.Add(t, func() { cancel(); <-runDone })
-	testwait.Receive(t, "the window's first evaluation", firstDecision)
+	if withEvaluationHook {
+		testwait.Receive(t, "the window's first evaluation", firstDecision)
+	} else {
+		testwait.UntilChanged(t, "the window's first persisted decisions", func() (bool, bool, <-chan struct{}) {
+			var recorded bool
+			if err := r.h.Store.Pool.QueryRow(t.Context(), `select exists (select from merge_window_decision_inputs where repo = $1)`, mergewindowtest.Repo).Scan(&recorded); err != nil {
+				t.Fatal(err)
+			}
+			return recorded, recorded, firstDecision
+		})
+	}
 	var decided int
 	if err := r.h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_decisions where repo = $1`, mergewindowtest.Repo).Scan(&decided); err != nil {
 		t.Fatal(err)
@@ -331,7 +359,7 @@ func requireDecidedWithin(t *testing.T, r *verdictRig, journalChanged <-chan str
 		kind, sourceID  string
 		event, decision *time.Time
 	}
-	journal := testwait.UntilChanged(t, "a pass to decide each journal row of "+what, func() ([]row, bool, <-chan struct{}) {
+	readJournal := func() ([]row, bool) {
 		rows, err := r.h.Store.Pool.Query(t.Context(), `select id, number, kind, source_id, event_at, decided_at from merge_window_events
 			where repo = $1 and id > $2 order by id`, mergewindowtest.Repo, since)
 		if err != nil {
@@ -352,12 +380,40 @@ func requireDecidedWithin(t *testing.T, r *verdictRig, journalChanged <-chan str
 		found := false
 		for _, x := range read {
 			if x.decision == nil {
-				return read, false, journalChanged
+				return read, false
 			}
 			found = found || x.kind == kind && x.sourceID == sourceID
 		}
-		return read, found, journalChanged
-	})
+		return read, found
+	}
+	timer := time.NewTimer(bound)
+	defer timer.Stop()
+	var journal []row
+	expired := false
+	for {
+		var decided bool
+		journal, decided = readJournal()
+		if decided {
+			break
+		}
+		if expired {
+			for _, x := range journal {
+				if x.kind == kind && x.sourceID == sourceID && x.decision == nil {
+					t.Errorf("%s: journal row %d (#%d %s) was still undecided after %s", what, x.id, x.number, x.kind, bound)
+					return
+				}
+			}
+			t.Errorf("%s: want a decided journal row for %s/%s within %s; read %d rows", what, kind, sourceID, bound, len(journal))
+			return
+		}
+		select {
+		case <-journalChanged:
+		case <-timer.C:
+			expired = true
+		case <-t.Context().Done():
+			t.Fatalf("%s: waiting for a decided journal row: %v", what, t.Context().Err())
+		}
+	}
 	for _, x := range journal {
 		took := x.decision.Sub(*x.event)
 		t.Logf("%s: row %d (#%d %s) decided %s after its event", what, x.id, x.number, x.kind, took)
