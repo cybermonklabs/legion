@@ -1,10 +1,11 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import { type Coverage, pageSize, type Selection } from "../shared/contract";
-import { openModel, openReadModel } from "./model";
+import { openModel, openReadModel, readFailureCause, stageMarksMissingDetail } from "./model";
+import { StaleSessionSpansError } from "./model/session-spans";
 import { withPage } from "./pages";
 import {
   experimentScopeSql,
@@ -13,6 +14,7 @@ import {
   scopeFilter,
   withSelection,
 } from "./selection";
+import { StoreResponseError } from "./sources/store";
 import { TimelineRead } from "./surfaces/timeline/read";
 
 // Each row migrates and publishes a SQLite file, so a busy shared disk would set its time;
@@ -200,7 +202,8 @@ test("a host interval receipt counts each member session once, by cause, activit
   const model = openModel(":memory:");
   try {
     model.db.exec(`
-      UPDATE generation SET id = 'g', uncounted_work_generation_id = 'g';
+      UPDATE generation SET id = 'g', uncounted_work_generation_id = 'g',
+        session_spans_generation_id = 'g';
       INSERT INTO coverage VALUES ('intervals', 'covered', 100, 'complete', NULL, 100),
         ('transcripts', 'covered', 100, 'complete', NULL, 100);
       INSERT INTO uncounted_work VALUES ('covered', 'waiting', 'waiting'),
@@ -256,7 +259,10 @@ test("a host interval receipt counts each member session once, by cause, activit
       },
       ...transcripts,
     ]);
-    model.db.run("UPDATE generation SET id = 'from-a-rolled-back-writer'");
+    // A writer from before counted work stamps its spans but not the counted work.
+    model.db.run(
+      "UPDATE generation SET id = 'from-a-rolled-back-writer', session_spans_generation_id = 'from-a-rolled-back-writer'"
+    );
     const unknown = "Sessions without counted work are not known for this generation.";
     expect(read()).toEqual([
       { source: "intervals", host: "bare", through: null, state: "unknown", detail: unknown },
@@ -269,6 +275,9 @@ test("a host interval receipt counts each member session once, by cause, activit
       },
       ...transcripts,
     ]);
+    // Spans that describe another generation are refused, not read for the idle-host rule.
+    model.db.run("UPDATE generation SET session_spans_generation_id = 'older'");
+    expect(read).toThrow(StaleSessionSpansError);
   } finally {
     model.close();
   }
@@ -441,5 +450,67 @@ test("scopeFilter applies the selection's scope rule to a surface's own rows", a
     expect(keys({ kind: "all" })).toEqual(["DEMO-1", "DEMO-2", "DEMO-3", "DEMO-9", "OTHER-1"]);
   } finally {
     close();
+  }
+});
+
+test("a project's missing stage marks show only in a selection that can hold its issues", async () => {
+  const model = openModel(":memory:");
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  // The store's answer to a read past its per-query memory limit.
+  const refused = () => new StoreResponseError(500, 241);
+  try {
+    // INFRA's and DEMO's stage marks reads fail; OPS's works.
+    await model.refresh(
+      {
+        async *issues() {
+          yield { key: "INFRA-1", project: "INFRA", title: null, status: null, ancestors: [] };
+          yield {
+            key: "INFRA-2",
+            project: "INFRA",
+            title: null,
+            status: null,
+            ancestors: ["INFRA-1"],
+          };
+          yield { key: "DEMO-1", project: "DEMO", title: null, status: null, ancestors: [] };
+          yield { key: "OPS-1", project: "OPS", title: null, status: null, ancestors: [] };
+        },
+        async *memberships() {},
+        async *activity() {},
+        async *intervals() {},
+        async *markers() {},
+        async *stageMarkers(_cut, project) {
+          if (project !== "OPS") throw refused();
+          yield* [];
+        },
+        async coverage() {
+          return [];
+        },
+        async transcript() {
+          return [];
+        },
+      },
+      { from: 0, to: 100, observedAt: 100 },
+      new AbortController().signal
+    );
+    const notes = (scope: Selection["scope"]) =>
+      withSelection(model, { ...selection, scope }, ({ receipt }) =>
+        receipt.coverage
+          .filter(({ source }) => source === "stage marks")
+          .map(({ detail }) => detail)
+          .sort()
+      );
+    const cause = readFailureCause(refused());
+    const demo = stageMarksMissingDetail("DEMO", 100, cause);
+    const infra = stageMarksMissingDetail("INFRA", 100, cause);
+    expect(notes({ kind: "project", project: "INFRA" })).toEqual([infra]);
+    expect(notes({ kind: "roots", roots: ["INFRA-2"] })).toEqual([infra]);
+    expect(notes({ kind: "roots", roots: ["INFRA-1", "OPS-1"] })).toEqual([infra]);
+    expect(notes({ kind: "all" })).toEqual([demo, infra]);
+    expect(notes({ kind: "project", project: "OPS" })).toEqual([]);
+    expect(notes({ kind: "roots", roots: ["OPS-1"] })).toEqual([]);
+    expect(notes(experimentScope)).toEqual([]);
+  } finally {
+    errors.mockRestore();
+    model.close();
   }
 });

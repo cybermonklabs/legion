@@ -359,8 +359,43 @@ h1 {
 }
 .timeline-grid {
   min-width: 0;
-  /* The effort column fits "2,170 h", "21,700 h unknown" and "1.2K/2.7K incomplete" in full. */
-  --lane-columns: minmax(190px, 0.9fr) minmax(0, 1.8fr) 128px;
+  /* The effort column fits "2,170 h", "21,700 h unknown" and "1.2K/2.7K incomplete" in full,
+     with room for a wider fallback font. */
+  --lane-columns: minmax(190px, 0.9fr) minmax(0, 1.8fr) 140px;
+}
+/* The order sentence, and on its right what the lane marks mean. Its inline padding is the
+   table's, so it lines up with the first column and the effort column. */
+.lane-order {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 15px;
+  margin: 0 0 6px;
+  padding-inline: 13px 10px;
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+.lane-order p {
+  margin: 0;
+}
+.mark-legend {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 11px;
+}
+.mark-legend > span {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+}
+.mark-legend i {
+  display: inline-block;
+  background: var(--marker-ink);
+  width: 3px;
+  height: 10px;
+  border-radius: 2px;
 }
 .timeline-grid :is(.lane-head, .activity-lane) {
   display: grid;
@@ -538,26 +573,28 @@ h1 {
   border-inline-start: 1px solid var(--color-border-strong);
   pointer-events: none;
 }
+/* A mark stands above the activity bar, never across it: at 7 days a lane holds a mark in most
+   hours, and marks drawn over the bar hid the activity under them. */
 .marker-tick {
   position: absolute;
   pointer-events: none;
   left: clamp(6px, var(--marker-x), calc(100% - 6px));
   transform: translateX(-50%);
+  top: 2px;
+  bottom: calc(50% + 8px);
   width: 12px;
-  height: 28px;
   display: grid;
   place-items: center;
-  border-radius: 3px;
 }
 .marker-tick::after {
   content: "";
   pointer-events: none;
   display: block;
   width: 2px;
-  height: 22px;
+  height: 100%;
+  min-height: 6px;
   background: var(--marker-ink);
-  border-radius: 2px;
-  box-shadow: 0 0 0 1px var(--color-surface);
+  border-radius: 1px;
 }
 [data-tone="alert"] {
   --marker-ink: var(--color-danger);
@@ -851,8 +888,10 @@ h1 {
     margin: 0;
   }
   .timeline-grid {
-    /* Fits "21,700 h", "Unknown" and "1.2K/2.7K" in full. */
-    --lane-columns: minmax(108px, 34%) minmax(0, 1fr) 64px;
+    /* Fits a whole 15-character issue key such as "BACKENDS-712345" beside its fold and status,
+       and "21,700 h", "Unknown" and "1.2K/2.7K" in full. A longer experiment ID ends in an
+       ellipsis. */
+    --lane-columns: minmax(176px, 38%) minmax(0, 1fr) 64px;
   }
   .row-description,
   .row-effort small:not(.row-work-coverage),
@@ -867,9 +906,6 @@ h1 {
   }
   .row-label[data-level="session"] {
     padding-inline-start: 24px;
-  }
-  .row-label[data-level="issue"] .row-key {
-    flex: 0 1 auto;
   }
   .row-label svg[data-status-glyph] {
     width: 13px;
@@ -891,6 +927,9 @@ h1 {
   }
   .lane-head > div:last-child {
     padding-right: 6px;
+  }
+  .lane-order {
+    padding-inline: 5px 6px;
   }
   .ruler span:nth-child(even) {
     display: none;

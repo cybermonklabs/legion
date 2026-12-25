@@ -20,12 +20,19 @@ import {
 import {
   type Bindings,
   experimentScopeSql,
+  idleHostMs,
   iso,
   readHostCoverage,
   type SelectionRead,
 } from "../../selection";
 import { preparedIssueDensity, timelineBucketMs } from "./prepared-density";
-import { preparedTargets, type TargetKind, targetWork } from "./target-work";
+import {
+  effortByKey,
+  preparedTargets,
+  storedEffort,
+  type TargetKind,
+  targetWork,
+} from "./target-work";
 
 /** The rule that every Timeline count, density and work sum follows, for a person to read. */
 export const workRule =
@@ -57,9 +64,24 @@ type Issue = {
   key: string;
   title: string | null;
   status: string | null;
-  activityRank: number;
-  sessionRank: number;
+  /** Active effort (model and tools) in the window, in milliseconds: the page's order. */
+  effort: number;
 };
+
+/** The rows after `after` in effort order (highest first, then the key), at most `limit`. */
+function afterPosition<T extends { key: string; effort: number }>(
+  rows: readonly T[],
+  after: readonly [number, string] | null,
+  limit: number
+): T[] {
+  const start =
+    after === null
+      ? 0
+      : rows.findIndex(
+          ({ effort, key }) => effort < after[0] || (effort === after[0] && key > after[1])
+        );
+  return start < 0 ? [] : rows.slice(start, start + limit);
+}
 export type Mark = {
   id: string;
   at: number;
@@ -265,13 +287,27 @@ export class TimelineRead {
         FROM present p LEFT JOIN verified_work_coverage w USING (host, session_id)
           LEFT JOIN ${this.spans} s USING (host, session_id)
         GROUP BY p.rowKey, p.host
+      ), idle_hosts AS MATERIALIZED (
+        -- An idle host (no record and no import in the last idleHostMs of the window) has
+        -- imports that find nothing newer, so its import time does not bound the row's
+        -- "measured through". A host that still imports is not idle, even if none of its new
+        -- records is linked to an issue. Only a host whose import is that old can be idle, so
+        -- only its records are read, once per host and apart from the scope's rows.
+        SELECT h.host FROM transcript_coverage h
+        WHERE CASE WHEN h.transcript_through < $to - ${idleHostMs}
+          THEN (SELECT max(sp.to_at) FROM ${this.spans} sp WHERE sp.host = h.host) < $to - ${idleHostMs}
+        END
       )
       -- Counted per host first, so each host's transcript cut joins once, not once per session.
       -- A host with no transcript import marks each of its sessions incomplete.
       SELECT rowKey, sum(sessions) AS sessions,
         sum(CASE WHEN h.transcript_through IS NULL THEN sessions ELSE unmeasured END) AS partialWorkSessions,
-        CASE WHEN count(*) = count(h.transcript_through) THEN min(h.transcript_through) END AS activityThrough
-      FROM hosts LEFT JOIN transcript_coverage h USING (host)
+        -- When every host is idle, none bounds it: it is the window's end, and the page states no
+        -- lag. (Null means that a host has no confirmed cutoff.)
+        CASE WHEN count(*) = count(h.transcript_through)
+          THEN coalesce(min(h.transcript_through) FILTER (WHERE i.host IS NULL), $to)
+        END AS activityThrough
+      FROM hosts LEFT JOIN transcript_coverage h USING (host) LEFT JOIN idle_hosts i USING (host)
       GROUP BY rowKey`,
       values
     )) {
@@ -376,34 +412,70 @@ export class TimelineRead {
     };
   }
 
-  issues(after: [number, number, string] | null, limit: number): Issue[] {
-    const [activity, sessions, key] = after ?? [
-      Number.MIN_SAFE_INTEGER,
-      Number.MIN_SAFE_INTEGER,
-      "",
-    ];
-    // The stored ranks are the Timeline step's. If its write was not kept in this generation, they
-    // lack the issues added since: those rank 0 until the next kept write, so none is hidden and
-    // no request scans the activity to rank them.
-    return this.all<Issue>(
-      `WITH ${this.scoped}, ranked AS (
-        SELECT issue_key, title, status, coalesce(activity_rank, 0) AS activity_rank,
-          coalesce(session_rank, 0) AS session_rank
-        FROM scoped LEFT JOIN issue_ranks USING (issue_key)
-      )
-      SELECT issue_key AS key, title, status, activity_rank AS activityRank, session_rank AS sessionRank
-      FROM ranked
-      WHERE (activity_rank, session_rank, issue_key) > ($activity, $sessions, $key)
-      ORDER BY activity_rank, session_rank, issue_key LIMIT $limit`,
-      { activity, sessions, key, limit }
+  /**
+   * Active effort (model and tools) in the window of each row key, in milliseconds. A key with
+   * no counted work is left out (zero).
+   */
+  private effortByRow(keys: readonly string[]): Map<string, number> {
+    const kind = this.memberKey === "issue_key" ? "issue" : "experiment";
+    const stored =
+      this.prepared &&
+      storedEffort(
+        this.db,
+        this.receipt.generation,
+        kind,
+        keys,
+        this.selection.from,
+        this.selection.to
+      );
+    if (stored) return stored;
+    const population = this.rowPopulation(keys);
+    return effortByKey(
+      (population.target &&
+        targetWork(
+          this.db,
+          this.receipt.generation,
+          population.target.kind,
+          population.target.targets,
+          this.selection.from,
+          this.selection.to
+        )) ??
+        readWork(this.db, `WITH RECURSIVE ${this.scoped}, population AS (${population.sql})`, {
+          ...this.bindings,
+          ...population.values,
+        })
     );
   }
 
-  experiments(after: [string] | null, limit: number): string[] {
-    return this.all<{ experiment_id: string }>(
-      `WITH ${this.scoped} SELECT experiment_id FROM scoped WHERE experiment_id > $after ORDER BY experiment_id LIMIT $limit`,
-      { after: after?.[0] ?? "", limit }
-    ).map(({ experiment_id }) => experiment_id);
+  /** Rows ordered by active effort in the window, highest first, then by key. */
+  private byEffort<T extends { key: string }>(rows: readonly T[]): (T & { effort: number })[] {
+    const effort = this.effortByRow(rows.map(({ key }) => key));
+    return rows
+      .map((row) => ({ ...row, effort: Math.round(effort.get(row.key) ?? 0) }))
+      .sort((a, b) => b.effort - a.effort || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  }
+
+  /**
+   * The scope's issues by active effort in the window, highest first, after `after`. Every issue
+   * in the scope is listed: none waits for the Timeline step's own tables, which a failed write
+   * leaves behind the generation.
+   */
+  issues(after: readonly [number, string] | null, limit: number): Issue[] {
+    const all = this.all<Omit<Issue, "effort">>(
+      `WITH ${this.scoped} SELECT issue_key AS key, title, status FROM scoped`
+    );
+    return afterPosition(this.byEffort(all), after, limit);
+  }
+
+  /** The scope's experiments by active effort in the window, highest first, after `after`. */
+  experiments(
+    after: readonly [number, string] | null,
+    limit: number
+  ): { key: string; effort: number }[] {
+    const all = this.all<{ key: string }>(
+      `WITH ${this.scoped} SELECT experiment_id AS key FROM scoped`
+    );
+    return afterPosition(this.byEffort(all), after, limit);
   }
 
   issueMeasures(keys: string[]): Map<string, Measures> {

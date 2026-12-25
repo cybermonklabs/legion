@@ -53,6 +53,7 @@ The steps of one surface are kept or dropped together: when one fails, the other
 A first fill larger than the budget goes in parts, one UTC day at a time, newest first; a part is no failure.
 Stage marks are the one exception, because they are marks, not measures: the writer reads stage visits one project at a time (the store's view reaches its stored key only through a project predicate), and a project whose read fails publishes without its stage marks.
 The coverage then says "Stage marks of <project> are missing since <time> UTC: <cause>", with the time of the first refresh that failed and the cause of the last one, such as "the store refused the read because it ran out of memory (ClickHouse 241)"; the next refresh whose read works has the marks again.
+The note shows only in a selection that can hold that project's issues: that project, an issue scope with one of its issues, or all projects; the reader finds the note's project from `stage_marks_missing`, not from the sentence.
 The reader retries only an unavailable store, so a read the store refuses costs one try; after a read finds the store not answering (past those retries), the other projects are marked missing without a read, so an outage does not hold the writer for each project in turn.
 A missing measure would make numbers wrong, so every other core read keeps the rule above.
 The writer repeats a store read that the store's door refused with 502, 503 or 504, or whose connection closed, before it returned a row: for the core's reads, five tries over about two minutes, at the same pinned cut; for a surface step's reads, four tries over 17 s at most, so a refusal fails only that surface inside its budget.
@@ -133,9 +134,15 @@ The receipt is complete only with no such session, no held load, and no import o
 Rows and totals mark a session incomplete after a failed recovery read or when it has no certified time.
 They also mark it incomplete when the window ends after certification and its last record is later than or within an hour of that time.
 The import's lag marks no session: the page states it once, as the time activity is measured through.
+A host whose newest record and import time are both more than 12 hours before the window's end leaves "measured through": its imports run and find nothing newer, and the store keeps no record of an import that loaded nothing, so this is inferred.
+A host whose import time is recent still imports and is not idle, even when none of its new records is linked to an issue.
+When every host of a scope is idle, none bounds "measured through": it is the window's end, so the page states no lag and shades nothing.
+An idle host's transcript line in the coverage panel says since when it has no new records.
 Transcript coverage has its own cutoff because imports and interval classification advance separately.
 A missing interval read does not mean zero work.
-The browser plots pull request and alert marks, and keeps ordinary events in the inspector.
+The browser plots pull request and alert marks above each lane's activity bar, never across it, one per bucket, and keeps ordinary events in the inspector; the route sends only those marks.
+Issues and experiments are ordered by their active effort in the window.
+At each publish, the writer stores every issue's and experiment's effort for the last day and the last 7 days (`timeline_target_ranks`; each window is stamped with the generation in `timeline_rank_windows`), so a page of those rolling windows ranks its rows without reading every target's work; another window ranks them from the work sums.
 A pointer can open the events near a mark without overlapping click targets.
 On a narrow screen, the inspector opens as a dialog so the selected issue stays in place.
 A session's inspector starts reading the first transcript page when it opens, and the Transcript tab shows that same read.
@@ -188,7 +195,6 @@ A session's inspector starts reading the first transcript page when it opens, an
    Do not call a source or retain the writer connection in that function; change state outside the database only in the step's `published(generation)`, which runs after the commit when the write was kept.
    A surface page calls `markSurfaceAge(receipt, surfacePreparation(db, name))` so its coverage notice says when its data is older or still loading.
    A page that joins its tables with the core's checks that the surface's last kept write is in the receipt's generation; otherwise it computes from the current core tables (as the Timeline's prepared periods and sums do) or says that it is behind.
-   A page may join older rows that only lack what was added since: the Timeline left-joins its stored issue ranks, and an issue that they lack ranks 0 until the next kept write.
    A fill in parts that a page joins with the core's tables stores what each part needs with the part, or joins at read time against the current core tables, so a page never mixes generations.
 
 5. Export `mainRoutes(deps)` from the server surface entry for routes that keep state between requests, such as a job.
