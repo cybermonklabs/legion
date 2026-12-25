@@ -42,6 +42,7 @@ _HOLD_PARTS = {
     "buckets_hold_restore_cut_once_test": ["TestHoldARestoreCutOnceCompletesOnItsRerun"],
     "buckets_hold_restore_cut_twice_test": ["TestHoldARestoreCutTwiceStopsNamingBothRuns"],
     "buckets_hold_restore_placement_test": ["TestHoldARestoreJetStreamNeverPlacesStopsAtOneLimit"],
+    "buckets_hold_restore_stop_aborted_test": ["TestHoldARestoreStoppedWithItsBucketDeletedIsAborted"],
     "buckets_hold_stopped_restore_test": ["TestHoldAStoppedRestoreThatChangedNothingReleases"],
     "buckets_hold_unheld_restore_test": ["TestHoldBypassUnheldRestore"],
     "buckets_hold_unlisted_machine_test": ["TestHoldBypassUnlistedMachine"],
