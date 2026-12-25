@@ -85,10 +85,29 @@ Only the held phase allows the stream's stored-message get and its purge; outsid
 That command records one closed gap row, from the first CI message above `dispatch-ci`'s acknowledgement floor to the last sequence it purges, with the server's time, before it sends the purge request, and marks the row as a purge once the purge succeeded;
 the span can include messages acknowledged out of order.
 A command that fails after it records the row leaves the row unmarked, and exits 1 naming the cause.
-Mark an unmarked row only after you identify it as the row for that purge and independently confirm that the purge succeeded.
-The database does not distinguish a purge's unmarked row from an intake gap.
 Do not replace the stream or change `dispatch-ci` while the command runs: its recheck and purge are not atomic.
 The ordinary Dispatch NATS user cannot purge the stream or delete `dispatch-ci`.
+
+To recover an unmarked row, confirm that the purge succeeded and identify the exact row. These two lines from the same invocation are sufficient:
+
+- Standard output: `ci-purge: purged stream messages before sequence <n>`.
+- Standard error: `ci-purge: the purge succeeded, but its gap row <id> is not marked as purged, so the intake counts the loss again: <error>`.
+
+In the database used by that invocation, set the `psql` variable `purge_gap_id` to `<id>` and inspect only that row:
+
+```sql
+select id, stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at
+from ci_event_gaps
+where id = :'purge_gap_id'::bigint and not operator_purge;
+```
+
+Do not use `where not operator_purge` alone. It also selects intake gaps and failed purges.
+The stream's current first sequence is not proof of a purge. Retention or stream recreation can also remove those messages.
+Mark the row only after you confirm both its ID and the purge's success. Otherwise, leave it unmarked.
+
+A wrong mark makes `uncoveredCIGaps` (`packages/envoy/internal/dispatch/delivery/ci_event_intake_gaps.go`) treat the range as already covered.
+If those sequences later leave the prefix of the same stream epoch, the intake writes no new gap row for that range.
+`uncapturedPurgeGaps` (`packages/envoy/internal/dispatch/cievents/repair_loss.go`) also makes the wrongly marked range eligible for loss recovery once it leaves the prefix.
 
 A window in which the listener's CI copies are off (the listener setting `ENVOY_GITHUB_CI_COPIES` off, or its pin moved back) is no gap of the stream:
 the stream lost nothing, so no gap row records it, and none is written by hand.
