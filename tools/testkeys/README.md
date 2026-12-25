@@ -30,15 +30,19 @@ The analysis reads the files the go command lists for the test binary and type-c
 It stores one summary for each package, under the hash of the package's files and of the summaries of what it imports, so an unchanged package costs a lookup.
 A key covers:
 
-- the build settings of the binary (`GOOS`, `GOARCH`, `GOFLAGS`, `GOEXPERIMENT`, the tags, the Go version of each package's module, the binary's default `GODEBUG`, the workspace and module versions), and the files of the checkout that decide how Bazel builds and runs Go tests;
+- the build settings of the binary (`GOOS`, `GOARCH`, `GOFLAGS`, `GOEXPERIMENT`, the C compilers and `CGO_*` flags, the tags, the Go version of each package's module, the binary's default `GODEBUG`, the workspace and module versions), and the files of the checkout that decide how Bazel builds and runs Go tests;
+- the platform: `LEGION_PLATFORM`, the digest that `setup-bazel` records of the system programs and libraries a test can read outside its declared inputs, libc and the dynamic loader among them;
 - the order in which the binary's packages initialize, with the initializers that can do more than build a value, an initializer that can panic included;
 - each declaration the test reaches, by the hash of its syntax without comments or positions, with the compiler directives that apply to it and the bytes of the files it embeds;
 - each type whose values reach an interface, with the hash of its value and pointer method sets;
 - the code the test can call through an interface, and, when it reaches a call of a method chosen by reflection, every exported method of each type that reaches an interface and the types of their signatures, as Go's linker keeps them;
 - for a subtest, its parent's own code and the subtests that run before it;
-- the bytes of each package's non-Go source files, and what its assembly names: the package's own functions, the symbols of other packages outside the standard library (the Go version decides the standard library's), and, when it includes `go_asm.h`, the package's types and constants.
+- the bytes of each package's non-Go source files, and what its assembly names: the package's own functions, the symbols of other packages outside the standard library (the Go version decides the standard library's), and, when it includes `go_asm.h`, the package's types and constants;
+- a package that compiles other Go files with cgo than without, as one unit: it is read as a cgo build compiles it, and a test that reaches any part of it reaches all of it, with the bytes of its cgo files (their C preambles included), C, header, assembly and `.syso` files.
 
-A test has no key, and so is never reusable, when the binary or a declaration it reaches is outside what the analysis can follow: Go files only a cgo build compiles, a `//go:linkname` or an assembly reference to a declaration no package of the binary has, a package that does not type-check, or a package whose files differ from the files Bazel compiles.
+A test has no key, and so is never reusable, when the binary or a declaration it reaches is outside what the analysis can follow: a cgo package that links a library outside its files (`-l` other than the C library's own, `-L`, a `.a`, `.so` or `.o` file, `pkg-config`, or in `ci` a Bazel `cdeps`), a cgo package of our own modules that reads headers from another directory (`-I`; a module dependency's headers are its module's, whose version is in the key), a `//go:linkname` or an assembly reference to a declaration no package of the binary has, a package that does not type-check, or a package whose files differ from the files Bazel compiles.
+
+Without `LEGION_PLATFORM`, on a developer's machine for one, the keys are local: `keys`, `explain` and `check` work and say so, and `ci` compares no key and writes no pass. A local key is never equal to a CI key, since the platform is part of every key.
 
 ## Tests that share state
 

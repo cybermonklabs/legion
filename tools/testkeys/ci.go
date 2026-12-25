@@ -77,7 +77,7 @@ func ciCommand(ctx context.Context, root string, args []string, stdout, stderr i
 	if err != nil {
 		return err
 	}
-	rep := &report{target: *target, store: c.store}
+	rep := &report{target: *target, store: c.store, local: platform() == localPlatform}
 	rep.err = rep.run(ctx, &c, st, root, pkg, *bazelQuery, *bep, *reports, *commit)
 	text := rep.markdown()
 	fmt.Fprint(stdout, text)
@@ -145,6 +145,7 @@ type report struct {
 	covered  []string
 	wrong    []string
 	written  int
+	local    bool
 	failures int
 	err      error
 }
@@ -291,6 +292,9 @@ func readJUnit(path string) (map[string]string, error) {
 }
 
 func (r *report) compare(ctx context.Context, st store.Store, target, commit string) {
+	if r.local {
+		return
+	}
 	run := strings.Join([]string{os.Getenv("GITHUB_REPOSITORY"), os.Getenv("GITHUB_RUN_ID"), os.Getenv("GITHUB_RUN_ATTEMPT")}, "/")
 	for _, t := range r.keys.Tests {
 		if t.Key == "" {
@@ -387,6 +391,9 @@ func (r *report) markdown() string {
 	keysFrom := "computed"
 	if s.KeysFromStore {
 		keysFrom = "read from the store"
+	}
+	if r.local {
+		keysFrom += "; local, as the job has no LEGION_PLATFORM, so no key was compared and no pass written"
 	}
 	fmt.Fprintf(&b, "| Test keys | %s |\n", keysFrom)
 	fmt.Fprintf(&b, "| Store | %s |\n", r.storeKind())

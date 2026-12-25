@@ -20,7 +20,10 @@
 // Every key also covers the files of the checkout that decide how Bazel builds and runs every Go
 // test binary and that no package's files show: the module graph with rules_go's version, the
 // patches to rules_go's test main and runner, the Bazel configuration, and the repository's Go test
-// macro and wrapper.
+// macro and wrapper, and the platform: CI's LEGION_PLATFORM digest of the system programs and
+// libraries a test can read outside its declared inputs, libc and the dynamic loader among them.
+// Without that digest the keys are local, a developer's own: keys, explain and check say so, and
+// ci compares no key and writes no pass.
 package main
 
 import (
@@ -71,7 +74,22 @@ func (c *common) engine(st store.Store) (*keys.Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &keys.Engine{Store: st, Analyser: version, Settings: c.settings}, nil
+	return &keys.Engine{Store: st, Analyser: version, Settings: append(slices.Clone(c.settings), "platform "+platform())}, nil
+}
+
+func platform() string {
+	if p := os.Getenv("LEGION_PLATFORM"); p != "" {
+		return p
+	}
+	return localPlatform
+}
+
+const localPlatform = "local"
+
+func printLocal(w io.Writer) {
+	if platform() == localPlatform {
+		fmt.Fprintln(w, "testkeys: no LEGION_PLATFORM, so these keys are local: never compare them with CI's")
+	}
 }
 
 func (c *common) tagList() []string {
@@ -236,6 +254,7 @@ func keysCommand(ctx context.Context, root string, args []string, stdout, stderr
 		}
 	}
 	printStats(stderr, res.Stats)
+	printLocal(stderr)
 	inGroups, largest := 0, 0
 	for _, g := range res.Groups {
 		inGroups += len(g.Tests)
@@ -292,6 +311,7 @@ func explainCommand(ctx context.Context, root string, args []string, stdout, std
 		return err
 	}
 	printStats(stderr, after.Stats)
+	printLocal(stderr)
 	return explain(stdout, before, after, only)
 }
 
@@ -390,6 +410,7 @@ func checkCommand(ctx context.Context, root string, args []string, stdout, stder
 		return err
 	}
 	printStats(stderr, scratch.Stats)
+	printLocal(stderr)
 	differ := compare(stdout, stored, scratch)
 	if differ > 0 {
 		return fmt.Errorf("%d differences between the keys from the store and the keys from nothing", differ)

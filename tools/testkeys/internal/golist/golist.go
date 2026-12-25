@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,8 +25,13 @@ import (
 // package compiled for the test, such as "p [p.test]", apart from the plain one; Path is the path
 // it compiles under. GoFiles and Others (assembly, C, .syso) are absolute paths; Ignored are the
 // names of the source files of Dir that the build leaves out; Embeds are slash paths from Dir. Imports
-// maps each import path the package's files write to the ID of the package it names. Unknown says
-// why the package cannot be analysed as the binary compiles it.
+// maps each import path the package's files write to the ID of the package it names. Cgo says the
+// package compiles other Go files with cgo than without: it is read as a cgo build compiles it, its
+// Others then also hold its cgo files with their C preambles, and its tests' keys take it as one
+// unit; it is Unknown when its C code links a library outside its files other than the C
+// library's own (-l, -L, a .a, .so or .o file, pkg-config) or, in the repository's own modules,
+// reads headers from another directory (-I), as a module dependency's headers are in its pinned
+// module. Unknown says why the package cannot be analysed as the binary compiles it.
 type Package struct {
 	ID        string
 	Path      string
@@ -39,6 +45,7 @@ type Package struct {
 	Imports   map[string]string
 	Module    string
 	GoVersion string
+	Cgo       bool
 	Unknown   string
 }
 
@@ -55,8 +62,10 @@ type Binary struct {
 	GODEBUG   string
 }
 
-// EnvNames are the go command settings that change what a test binary compiles to.
-var EnvNames = []string{"GOVERSION", "GOOS", "GOARCH", "GOEXPERIMENT", "GOAMD64", "GOARM64", "GOARM", "GO386", "GOWORK", "GOFLAGS"}
+// EnvNames are the go command settings that change what a test binary compiles to, the C
+// compilers and flags of its cgo packages included.
+var EnvNames = []string{"GOVERSION", "GOOS", "GOARCH", "GOEXPERIMENT", "GOAMD64", "GOARM64", "GOARM", "GO386", "GOWORK", "GOFLAGS",
+	"CGO_ENABLED", "CC", "CXX", "CGO_CFLAGS", "CGO_CPPFLAGS", "CGO_CXXFLAGS", "CGO_FFLAGS", "CGO_LDFLAGS"}
 
 type listed struct {
 	ImportPath        string
@@ -99,8 +108,8 @@ type listed struct {
 const fields = "ImportPath,Name,Dir,Standard,ForTest,GoFiles,IgnoredGoFiles,IgnoredOtherFiles,CgoFiles,SFiles,CFiles,CXXFiles,HFiles,MFiles,FFiles,SysoFiles,SwigFiles,SwigCXXFiles,EmbedFiles,TestEmbedFiles,Imports,ImportMap,Deps,DefaultGODEBUG,Module,Error"
 
 // Load lists the test binary of the one package pattern names, run from dir. The analysis reads
-// the files a build without cgo compiles; a package outside the standard library that a cgo build
-// compiles from other files is marked Unknown.
+// the files a build without cgo compiles, except for a package outside the standard library that a
+// cgo build compiles from other files: that one is read as the cgo build lists it, and marked Cgo.
 func Load(ctx context.Context, dir, pattern string, tags []string) (*Binary, error) {
 	var env map[string]string
 	var pure, withCgo []*listed
@@ -113,9 +122,9 @@ func Load(ctx context.Context, dir, pattern string, tags []string) (*Binary, err
 	if err := errors.Join(envErr, pureErr, cgoErr); err != nil {
 		return nil, err
 	}
-	cgoFiles := map[string][]string{}
+	cgoByID := map[string]*listed{}
 	for _, p := range withCgo {
-		cgoFiles[p.ImportPath] = append(slices.Clone(p.GoFiles), p.CgoFiles...)
+		cgoByID[p.ImportPath] = p
 	}
 	byID := map[string]*listed{}
 	var main *listed
@@ -145,10 +154,10 @@ func Load(ctx context.Context, dir, pattern string, tags []string) (*Binary, err
 			return nil, fmt.Errorf("list %s: %s", p.ImportPath, p.Error.Err)
 		}
 		pkg := convert(p)
-		if !p.Standard {
-			if want := cgoFiles[p.ImportPath]; !sameBase(want, p.GoFiles) {
-				pkg.Unknown = "a build with cgo compiles other Go files of " + pkg.Path
-			}
+		if c := cgoByID[p.ImportPath]; !p.Standard && c == nil {
+			pkg.Unknown = "a build with cgo lists no package " + pkg.Path
+		} else if !p.Standard && !sameBase(append(slices.Clone(c.GoFiles), c.CgoFiles...), p.GoFiles) {
+			pkg = cgoPackage(c)
 		}
 		b.Packages = append(b.Packages, pkg)
 		if p.ForTest == target && (pkg.Path == target || pkg.Path == target+"_test") {
@@ -158,12 +167,123 @@ func Load(ctx context.Context, dir, pattern string, tags []string) (*Binary, err
 	if len(b.Tests) == 0 {
 		return nil, fmt.Errorf("%s has no test package in its binary", pattern)
 	}
+	b.Packages = importsFirst(withCgoImports(b.Packages, cgoByID))
 	workspace, err := workspaceLines(env["GOWORK"])
 	if err != nil {
 		return nil, err
 	}
 	b.Workspace = workspace
 	return b, nil
+}
+
+func cgoPackage(c *listed) *Package {
+	pkg := convert(c)
+	pkg.Cgo = true
+	for _, f := range c.CgoFiles {
+		pkg.GoFiles = append(pkg.GoFiles, filepath.Join(c.Dir, f))
+	}
+	delete(pkg.Imports, "C")
+	if !c.Standard {
+		pkg.Unknown = outsideFiles(pkg, c.Module == nil || c.Module.Main)
+	}
+	return pkg
+}
+
+var systemLibraries = map[string]bool{"c": true, "m": true, "dl": true, "pthread": true, "rt": true, "util": true, "resolv": true}
+
+func outsideFiles(pkg *Package, own bool) string {
+	for _, f := range pkg.GoFiles {
+		src, err := os.ReadFile(f)
+		if err != nil {
+			return err.Error()
+		}
+		for _, line := range strings.Split(string(src), "\n") {
+			line = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), "/*"))
+			rest, ok := strings.CutPrefix(line, "#cgo ")
+			if !ok {
+				continue
+			}
+			head, flags, ok := strings.Cut(rest, ":")
+			if !ok {
+				continue
+			}
+			kind := head
+			if i := strings.LastIndexByte(head, ' '); i >= 0 {
+				kind = head[i+1:]
+			}
+			if kind == "pkg-config" {
+				return pkg.Path + " links libraries through pkg-config, which are outside its files"
+			}
+			for _, flag := range strings.Fields(flags) {
+				name, isLib := strings.CutPrefix(flag, "-l")
+				switch {
+				case kind == "LDFLAGS" && isLib && !systemLibraries[name],
+					kind == "LDFLAGS" && strings.HasPrefix(flag, "-L"),
+					kind == "LDFLAGS" && (strings.HasSuffix(flag, ".a") || strings.HasSuffix(flag, ".so") || strings.HasSuffix(flag, ".o")):
+					return pkg.Path + " links " + flag + ", a library outside its files"
+				case own && strings.HasPrefix(flag, "-I"):
+					return pkg.Path + " reads C headers from " + flag + ", outside its files"
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func withCgoImports(pkgs []*Package, cgoByID map[string]*listed) []*Package {
+	have := map[string]bool{"unsafe": true}
+	for _, p := range pkgs {
+		have[p.ID] = true
+	}
+	queue := slices.Clone(pkgs)
+	for len(queue) > 0 {
+		p := queue[0]
+		queue = queue[1:]
+		if !p.Cgo {
+			continue
+		}
+		for _, id := range p.Imports {
+			if have[id] {
+				continue
+			}
+			have[id] = true
+			c := cgoByID[id]
+			if c == nil {
+				p.Unknown = "a build with cgo makes " + p.Path + " import " + id + ", which it does not list"
+				continue
+			}
+			dep := cgoPackage(c)
+			pkgs = append(pkgs, dep)
+			queue = append(queue, dep)
+		}
+	}
+	return pkgs
+}
+
+func importsFirst(pkgs []*Package) []*Package {
+	byID := map[string]*Package{}
+	for _, p := range pkgs {
+		byID[p.ID] = p
+	}
+	done := map[string]bool{}
+	out := make([]*Package, 0, len(pkgs))
+	var visit func(*Package)
+	visit = func(p *Package) {
+		if done[p.ID] {
+			return
+		}
+		done[p.ID] = true
+		for _, path := range slices.Sorted(maps.Keys(p.Imports)) {
+			if dep := byID[p.Imports[path]]; dep != nil {
+				visit(dep)
+			}
+		}
+		out = append(out, p)
+	}
+	for _, p := range pkgs {
+		visit(p)
+	}
+	return out
 }
 
 func convert(p *listed) *Package {

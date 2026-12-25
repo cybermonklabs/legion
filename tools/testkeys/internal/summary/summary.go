@@ -58,7 +58,9 @@ type Summary struct {
 // The declaration $files hashes the package's other source files, and refers to what its assembly
 // names: the package's own symbols, the symbols of other packages outside the standard library
 // (whose code the Go version, a setting of every key, decides), and, when it includes go_asm.h,
-// the package's types and constants.
+// the package's types and constants. In a package that compiles cgo files, whose other files then
+// hold those cgo files whole with their C preambles, $files and every declaration refer to each
+// other, so a test that reaches any part of the package reaches all of it.
 //
 // Always marks a declaration that runs in every binary that links the package. Provides names the
 // declarations whose body this one is, through //go:linkname.

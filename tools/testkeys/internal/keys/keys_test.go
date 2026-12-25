@@ -553,3 +553,65 @@ func TestTheLanguageVersionOfEachPackageIsASetting(t *testing.T) {
 		t.Fatal("a dependency's language version left the settings as they were")
 	}
 }
+
+var cgoFixture = map[string]string{
+	"cg/cg.go":      "//go:build cgo\n\npackage cg\n\n// static int three(void) { return 3; }\nimport \"C\"\n\nfunc Three() int { return int(C.three()) }\n",
+	"cg/cg_pure.go": "//go:build !cgo\n\npackage cg\n\nfunc Three() int { return 3 }\n",
+	"cg/helper.c":   "int helper(void) { return 1; }\n",
+	"user/user.go":  "package user\n\nimport \"example.com/fixture/cg\"\n\nfunc Uses() int { return cg.Three() }\n\nfunc Plain() int { return 1 }\n",
+	"user/user_test.go": `package user
+
+import "testing"
+
+func TestUses(t *testing.T) {
+	if Uses() != 3 {
+		t.Fatal(Uses())
+	}
+}
+
+func TestPlain(t *testing.T) {
+	if Plain() != 1 {
+		t.Fatal(Plain())
+	}
+}
+`,
+}
+
+func TestACgoPackageIsOneUnitOfTheKeysOfTheTestsThatReachIt(t *testing.T) {
+	c := newCheckout(t, cgoFixture)
+	c.pkg = "./user"
+	e := &Engine{Store: store.NewMemory(), Analyser: "test", NeedGraph: true}
+	prev := c.run(e)
+	for name, key := range byName(prev) {
+		if strings.HasPrefix(key, "unknown: ") {
+			t.Fatalf("%s has no key: %s", name, key)
+		}
+	}
+	for _, step := range []struct {
+		name    string
+		edit    func()
+		changed []string
+	}{
+		{"the C preamble of a cgo file", func() { c.edit("cg/cg.go", "return 3;", "return 4;") }, []string{"TestUses"}},
+		{"a C file of the package", func() { c.write("cg/helper.c", "int helper(void) { return 2; }\n") }, []string{"TestUses"}},
+		{"the file only a build without cgo compiles", func() { c.edit("cg/cg_pure.go", "return 3", "return 5") }, nil},
+	} {
+		step.edit()
+		next := c.run(e)
+		if got := changedTests(prev, next); !slices.Equal(got, step.changed) {
+			t.Fatalf("an edit to %s changed the keys of %v, want %v", step.name, got, step.changed)
+		}
+		prev = next
+	}
+	fresh := *e
+	fresh.Fresh = true
+	if got := changedTests(prev, c.run(&fresh)); len(got) != 0 {
+		t.Fatalf("the keys from stored summaries differ from the keys from nothing for %v", got)
+	}
+	c.edit("cg/cg.go", "import \"C\"", "// #cgo LDFLAGS: -lprebuilt\nimport \"C\"")
+	for name, key := range byName(c.run(e)) {
+		if !strings.Contains(key, "-lprebuilt, a library outside its files") {
+			t.Fatalf("%s has the key %q, though its binary links a prebuilt library the key cannot read", name, key)
+		}
+	}
+}

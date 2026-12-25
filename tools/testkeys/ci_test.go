@@ -279,3 +279,28 @@ func TestOnlyACutLastLineOfTheBuildEventFileIsSkipped(t *testing.T) {
 		t.Fatal("a line that is not JSON before the last was read without an error")
 	}
 }
+
+func TestKeysWithoutThePlatformAreLocalAndNeverCompared(t *testing.T) {
+	t.Setenv("LEGION_PLATFORM", "")
+	if platform() != localPlatform {
+		t.Fatalf("with no LEGION_PLATFORM the platform is %q, want %q", platform(), localPlatform)
+	}
+	st := store.NewMemory()
+	tests := []keys.TestKey{{Name: "TestRan", Key: "k1"}}
+	bep, dir := writeRun(t, shard{number: 1, cases: map[string]string{"TestRan": "passed"}})
+	r := &report{target: target, keys: &keys.Result{Tests: tests}, local: true}
+	if err := r.outcomes(bep, dir, target); err != nil {
+		t.Fatal(err)
+	}
+	r.compare(context.Background(), st, target, "abc123")
+	if _, ok, _ := st.Get(context.Background(), passKey(target, "TestRan", "k1")); ok || r.written != 0 {
+		t.Fatal("a job with local keys stored a pass")
+	}
+	if text := r.markdown(); !strings.Contains(text, "local, as the job has no LEGION_PLATFORM") {
+		t.Fatalf("the report does not say its keys are local:\n%s", text)
+	}
+	t.Setenv("LEGION_PLATFORM", "digest")
+	if platform() != "digest" {
+		t.Fatalf("the platform is %q, want the LEGION_PLATFORM digest", platform())
+	}
+}

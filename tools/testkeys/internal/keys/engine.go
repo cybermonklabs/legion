@@ -251,7 +251,7 @@ func (r *run) inputs() error {
 			}
 		}
 		parts := []string{"analyser", r.e.Analyser, "env", r.bin.Env["GOOS"], r.bin.Env["GOARCH"],
-			"package", p.Path, p.Name, fmt.Sprint(p.Std), p.GoVersion, p.Unknown, "files"}
+			"package", p.Path, p.Name, fmt.Sprint(p.Std), fmt.Sprint(p.Cgo), p.GoVersion, p.Unknown, "files"}
 		for _, f := range p.GoFiles {
 			sum, err := fileHash(f)
 			if err != nil {
@@ -527,8 +527,9 @@ func (r *run) analyse(st *pkgState, byID map[string]*pkgState) (*types.Package, 
 			}
 			return dep.types, nil
 		}),
-		Sizes: types.SizesFor("gc", r.bin.Env["GOARCH"]),
-		Error: func(err error) { errs = append(errs, err) },
+		Sizes:       types.SizesFor("gc", r.bin.Env["GOARCH"]),
+		Error:       func(err error) { errs = append(errs, err) },
+		FakeImportC: p.Cgo,
 	}
 	if p.GoVersion != "" {
 		conf.GoVersion = "go" + p.GoVersion
@@ -546,7 +547,7 @@ func (r *run) analyse(st *pkgState, byID map[string]*pkgState) (*types.Package, 
 		unknown = fmt.Sprintf("%s does not type-check: %v", p.Path, errs[0])
 	}
 	sum := summary.Analyze(&summary.Package{
-		Path: p.Path, Name: p.Name, Std: p.Std, Fset: r.fset, Files: files, FileNames: names,
+		Path: p.Path, Name: p.Name, Std: p.Std, Cgo: p.Cgo, Fset: r.fset, Files: files, FileNames: names,
 		Types: tpkg, Info: info, Embeds: st.embeds, Others: st.others, Unknown: unknown,
 	})
 	export, err := writeExport(tpkg)

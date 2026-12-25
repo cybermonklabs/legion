@@ -17,11 +17,13 @@ import (
 // Package is one package as a test binary compiles it, parsed with comments and type-checked.
 // Embeds maps each file the package embeds, by its slash path from the package's directory, to
 // the hash of its bytes; Others maps each non-Go source file (assembly, C, .syso) to its bytes.
-// Unknown, when set, says why the analysis cannot be trusted, and the summary carries it.
+// Cgo marks a package that compiles cgo files: its tests' keys take it as one unit. Unknown, when
+// set, says why the analysis cannot be trusted, and the summary carries it.
 type Package struct {
 	Path      string
 	Name      string
 	Std       bool
+	Cgo       bool
 	Fset      *token.FileSet
 	Files     []*ast.File
 	FileNames []string
@@ -129,7 +131,16 @@ func (a *analysis) otherFiles() {
 			}
 		}
 	}
-	a.s.Decls = append(a.s.Decls, Decl{ID: a.id("$files"), Kind: "files", Local: hashStrings(parts...), Refs: sorted(refs)})
+	files := Decl{ID: a.id("$files"), Kind: "files", Local: hashStrings(parts...)}
+	if a.p.Cgo {
+		for i := range a.s.Decls {
+			refs[a.s.Decls[i].ID] = true
+			a.s.Decls[i].Refs = append(a.s.Decls[i].Refs, files.ID)
+			sort.Strings(a.s.Decls[i].Refs)
+		}
+	}
+	files.Refs = sorted(refs)
+	a.s.Decls = append(a.s.Decls, files)
 }
 
 func asmSymbols(src string) (local, foreign []string) {
