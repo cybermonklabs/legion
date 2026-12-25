@@ -541,12 +541,37 @@ export async function codexCases(rig: Rig): Promise<Case[]> {
           const offset = runtime.wire.terminal.length;
           await tui.send("/new");
           const second = await runtime.thread("thread/start", offset);
+          await waitFor(
+            "Envoy on the refreshed Codex thread",
+            async () => {
+              const update = runtime.wire.terminal.findLast(({ direction, packet }) => {
+                const params = fields(packet.params);
+                return (
+                  direction === "server" &&
+                  packet.method === "mcpServer/startupStatus/updated" &&
+                  params.threadId === second &&
+                  params.name === "envoy"
+                );
+              });
+              const params = fields(update?.packet.params);
+              requireCase(
+                params.status !== "failed",
+                `Envoy failed to start on ${second}: ${text(params.error)}`
+              );
+              return params.status === "ready" || undefined;
+            },
+            20_000
+          );
           const turn = runtime.model.turn("after cloud policy refresh", "", {
             dispatch: true,
             shell: true,
           });
           await runtime.play(tui, turn, false);
           assertOffer(turn, [asyncMessage]);
+          requireCase(
+            runtime.turnThread(turn.prompt) === second,
+            "The refreshed turn ran on a different thread"
+          );
           requireCase(
             first !== second &&
               runtime.record().pid === pid &&
@@ -561,7 +586,7 @@ export async function codexCases(rig: Rig): Promise<Case[]> {
             ),
             "The policy was changed by a new sign-in"
           );
-          return `first=${first} second=${second} ${await inbox(rig, prior.ask, true)} ${await inbox(rig, turn.ask, control)}`;
+          return `first=${first} second=${second} policy=refreshed envoy=ready (permissions line is the terminal header) ${await inbox(rig, prior.ask, true)} ${await inbox(rig, turn.ask, control)}`;
         } finally {
           await policy.close();
         }

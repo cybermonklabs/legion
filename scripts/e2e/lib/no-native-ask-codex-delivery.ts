@@ -11,7 +11,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { connect, StringCodec } from "nats";
 import { createCodexDelivery } from "../../../packages/claude-envoy/src/codex/codex-delivery";
-import { currentOwner } from "../../../packages/claude-envoy/src/codex/codex-owner";
+import { acceptingCodexOwner } from "../../../packages/claude-envoy/src/codex/codex-owner";
 import { codexStandbyLogFile } from "../../../packages/claude-envoy/src/codex/codex-standby";
 import { readTakenMessages } from "../../../packages/claude-envoy/src/taken-messages";
 import { legacyAgentSubject } from "../../../packages/contracts/src/subject";
@@ -19,6 +19,7 @@ import {
   codexLaunchForPid,
   codexThreadAdmission,
 } from "../../../packages/envoy-client/src/codex-dispatch";
+import { hasErrnoCode } from "../../../packages/envoy-client/src/errors";
 import { RelayHeader } from "../../../packages/envoy-client/src/relay-frame";
 import { createEnvoyClient } from "../../../packages/envoy-client/src/transport";
 import { blocks, type Fields, fields, Journal, text } from "./live-conversation-runtime";
@@ -894,6 +895,10 @@ export function deliveryCases(rig: Rig): Case[] {
               !runtime.rollout(thread).includes(queued),
             "Dispatch already recorded a take before the release"
           );
+          writeFileSync(
+            join(runtime.evidence, "private-queue-before-release.json"),
+            JSON.stringify({ thread, send: stored.id, row })
+          );
           const staged = await send(rig, thread, `PostToolUse stage ${crypto.randomUUID()}`);
           const waiting = join(runtime.pluginData, "codex-inbox", thread, "waiting");
           const stagedFile = await waitFor(
@@ -987,13 +992,37 @@ export function deliveryCases(rig: Rig): Case[] {
             "A waiting message entered the plain resumed thread"
           );
           const stagedAttempt = await attempt(rig, staged, thread);
-          requireCase(
-            (killed ? queueRows(sqlite, thread).some((row) => row.id === id) : true) &&
-              stagedAttempt.state &&
-              (await hasTaken(runtime, thread, staged.id)) === control,
-            "Dispatch recorded the wrong take outcome for the staged Send"
+          const stagedTaken = await hasTaken(runtime, thread, staged.id);
+          const ordinaryQueue = queueRows(runtime.home, thread);
+          writeFileSync(
+            join(runtime.evidence, "staged-send-after-resume.json"),
+            JSON.stringify({
+              staged: staged.id,
+              attempt: stagedAttempt,
+              taken: stagedTaken,
+              visible: seen.includes(staged.body),
+            })
           );
-          return `thread=${thread} send=${stored.id} queue=${id} staged=${staged.id}${killed ? "" : " thread_unload_delay_secs=1"} ${dispatchReceipt}`;
+          requireCase(stagedAttempt.state, "Dispatch returned no attempt for the staged Send");
+          requireCase(
+            stagedTaken === control,
+            `Staged Send ${staged.id}: Dispatch state=${text(stagedAttempt.state)} take marker=${stagedTaken}, expected ${control}`
+          );
+          requireCase(
+            !ordinaryQueue.some(({ payload_json }) =>
+              [queued, held, staged.body].some((marker) => payload_json.includes(marker))
+            ),
+            "An ordinary Codex queue exposed a session-only message"
+          );
+          const queueState = killed
+            ? "launcher removed the private SQLite directory after disconnect"
+            : "ordinary queue isolated from the session";
+          if (killed)
+            requireCase(
+              !existsSync(sqlite),
+              "The disconnected launcher kept its private SQLite directory"
+            );
+          return `thread=${thread} send=${stored.id} queue=${id} staged=${staged.id} staged-taken=${stagedTaken} (${queueState})${killed ? "" : " thread_unload_delay_secs=1"} ${dispatchReceipt}`;
         } finally {
           heldSignal.abort();
           handoff.resolve();
@@ -1333,12 +1362,11 @@ export function deliveryCases(rig: Rig): Case[] {
       control ? "control-standby-admission" : "delivery-standby-admission",
       async (runtime) => {
         const tui = await runtime.pane("served", [runtime.dispatch, "codex"]);
-        await runtime.thread("thread/start");
-        await runtime.trust();
-        const start = runtime.wire.terminal.length;
-        await tui.send("/new");
-        const thread = await runtime.thread("thread/start", start);
-        await retainedTurn(runtime, tui, "registered thread for standby");
+        const thread = await runtime.thread("thread/start");
+        requireCase(
+          (await retainedTurn(runtime, tui, "registered thread for standby")) === thread,
+          "The standby Send target was not the initial thread"
+        );
         await waitUntilRegistered(rig, thread);
         const launch = runtime.record();
         const owners = join(runtime.pluginData, "codex-servers", String(launch.pid));
@@ -1346,43 +1374,72 @@ export function deliveryCases(rig: Rig): Case[] {
           existsSync(owners)
             ? readdirSync(owners)
                 .filter((name) => /^\d+\.json$/u.test(name))
-                .map((name) => fields(JSON.parse(readFileSync(join(owners, name), "utf8"))))
+                .flatMap((name) => {
+                  try {
+                    return [fields(JSON.parse(readFileSync(join(owners, name), "utf8")))];
+                  } catch (error) {
+                    if (hasErrnoCode(error, "ENOENT")) return [];
+                    throw error;
+                  }
+                })
             : [];
-        const pair = await waitFor(
-          "MCP owner and delivery standby registrations",
-          async () => {
-            const rows = entries();
-            const owner = rows.find((row) => row.standby !== true && typeof row.pid === "number");
-            const standby = rows.find((row) => row.standby === true && typeof row.pid === "number");
-            return owner && standby
-              ? { owner: Number(owner.pid), standby: Number(standby.pid) }
-              : undefined;
-          },
-          30_000
-        );
-        requireCase(
-          pair.owner !== pair.standby &&
-            readFileSync(`/proc/${pair.standby}/cmdline`, "utf8").includes("--codex-standby") &&
-            readFileSync(`/proc/${pair.owner}/cmdline`, "utf8").includes("envoy-channel"),
-          "The process records do not identify the matching MCP owner and standby"
-        );
-        process.kill(pair.owner, "SIGTERM");
-        await waitFor(
-          "the old MCP process to exit",
-          async () => !existsSync(`/proc/${pair.owner}`) || undefined,
-          30_000
-        );
-        await waitFor(
-          "the standby to own delivery",
-          async () => (await currentOwner(owners))?.pid === pair.standby || undefined,
-          15_000
-        );
-        const working = await sendAndTake(rig, runtime, thread, tui);
+        const electionLog = join(runtime.evidence, "standby-election.jsonl");
         const path = codexStandbyLogFile(owners);
-        const priorLog = existsSync(path) ? readFileSync(path, "utf8") : "";
-        writeFileSync(join(launch.directory, thread), "refused");
-        const refused = await send(rig, thread, `Standby refused Send ${crypto.randomUUID()}`);
+        const election = async (phase: "before" | "after") => {
+          const owner = await acceptingCodexOwner(owners);
+          const rows = entries();
+          appendFileSync(electionLog, `${JSON.stringify({ phase, owner, rows })}\n`);
+          return { owner, rows };
+        };
         try {
+          const previous = await waitFor(
+            "the elected MCP owner and a separate standby",
+            async () => {
+              const { owner, rows } = await election("before");
+              return owner &&
+                owner.standby !== true &&
+                rows.some(
+                  (row) =>
+                    row.standby === true &&
+                    typeof row.pid === "number" &&
+                    existsSync(`/proc/${row.pid}/cmdline`)
+                )
+                ? owner
+                : undefined;
+            },
+            30_000
+          );
+          const command = readFileSync(`/proc/${previous.pid}/cmdline`, "utf8");
+          requireCase(
+            command.includes("envoy-channel") && !command.includes("--codex-standby"),
+            "The elected MCP owner has no native channel process"
+          );
+          process.kill(previous.pid, "SIGTERM");
+          appendFileSync(
+            electionLog,
+            `${JSON.stringify({ phase: "signalled", pid: previous.pid, signal: "SIGTERM" })}\n`
+          );
+          await waitFor(
+            `elected MCP owner ${previous.pid} to exit after SIGTERM`,
+            async () => !existsSync(`/proc/${previous.pid}`) || undefined,
+            30_000
+          );
+          const successor = await waitFor(
+            "a standby to be elected and accept delivery",
+            async () => {
+              const { owner } = await election("after");
+              return owner?.standby === true && owner.pid !== previous.pid ? owner : undefined;
+            },
+            20_000
+          );
+          requireCase(
+            readFileSync(`/proc/${successor.pid}/cmdline`, "utf8").includes("--codex-standby"),
+            "The elected successor is not a native standby process"
+          );
+          const working = await sendAndTake(rig, runtime, thread, tui);
+          const priorLog = existsSync(path) ? readFileSync(path, "utf8") : "";
+          writeFileSync(join(launch.directory, thread), "refused");
+          const refused = await send(rig, thread, `Standby refused Send ${crypto.randomUUID()}`);
           const row = await waitFor(
             "the standby's refused-thread decision",
             async () => {
@@ -1402,7 +1459,7 @@ export function deliveryCases(rig: Rig): Case[] {
               runtime.rollout(thread).includes(refused.body) === control,
             "Wrong standby delivery outcome on the refused thread"
           );
-          return `standby=${pair.standby} admitted=${working.id} refused-thread-send=${refused.id} taken=${control} delivery=${text(row.state)}`;
+          return `elected-mcp=${previous.pid} signalled=${previous.pid} signal=SIGTERM standby=${successor.pid} admitted=${working.id} refused-thread-send=${refused.id} taken=${control} delivery=${text(row.state)}`;
         } finally {
           if (existsSync(path))
             writeFileSync(join(runtime.evidence, "standby.log"), readFileSync(path));
@@ -1500,17 +1557,28 @@ export function deliveryCases(rig: Rig): Case[] {
           result(side, "native"),
           "The side question model did not receive a result for its native call"
         );
-        const answer = await fetch(`${rig.stack.url}/api/v1/messages/${text(receipt.reply_id)}`, {
+        const replyId = text(receipt.reply_id);
+        const answer = await fetch(`${rig.stack.url}/api/v1/messages/${replyId}`, {
           headers: { "X-Dispatch-User": rig.stack.person },
           signal: AbortSignal.timeout(15_000),
         });
         requireCase(answer.ok, "Dispatch side reply was unreadable");
-        const body = text(fields(fields(await answer.json()).message).body);
+        const conversation = fields(await answer.json());
+        const reply = blocks(conversation.replies).find(({ id }) => id === replyId);
+        requireCase(
+          reply?.in_reply_to === question.id && fields(reply.author).id === thread,
+          `Dispatch conversation did not contain its side reply ${replyId}`
+        );
+        const body = text(reply.body);
+        writeFileSync(
+          join(runtime.evidence, "side-reply.json"),
+          JSON.stringify({ trigger: "btw", send: question.id, replyId, body })
+        );
         requireCase(
           body.includes(side.finish) && body.includes(side.question) === control,
-          "The side reply has the wrong async message or lacks the final answer"
+          `Side reply ${replyId} carried ${JSON.stringify(body)}`
         );
-        return `trigger=btw send=${question.id} reply=${text(receipt.reply_id)}`;
+        return `trigger=btw send=${question.id} reply=${replyId} body=${JSON.stringify(body)}`;
       },
       mode === "control-side-catalog"
         ? {
