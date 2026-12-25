@@ -39,6 +39,8 @@ import (
 
 const bootReadsWait = 90 * time.Second
 
+const bootReadsWindowInterval = 2 * time.Second
+
 const bootReadsBaseAhead = 20 * time.Minute
 
 var bootReadsActivationReasons = []string{cievents.GapBeforeActivation, cievents.GapHeadBeforeActivation, cievents.GapLaneNotActive, cievents.GapLaneSuspended}
@@ -71,6 +73,7 @@ func bootReadsTestSettings() map[string]string {
 	settings := map[string]string{}
 	settings["DISPATCH_TEST_HOOKS"] = "1"
 	settings["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = "5s"
+	settings["DISPATCH_TEST_WINDOW_RECONCILE_INTERVAL"] = bootReadsWindowInterval.String()
 	settings["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "2s"
 	settings["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
 	settings["DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START"] = "1"
@@ -78,10 +81,15 @@ func bootReadsTestSettings() map[string]string {
 	return settings
 }
 
-func TestTheServerAtBootReadsNoCIOfTwoHeadsNoEventReached(t *testing.T) {
+func bootReadsNeedPostgres(t *testing.T) {
+	t.Helper()
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		t.Fatalf("%s names no Postgres server: this test runs envoy-dispatch on databases of its own there", storetest.DatabaseURLEnv)
 	}
+}
+
+func TestTheServerAtBootReadsNoCIOfTwoHeadsNoEventReached(t *testing.T) {
+	bootReadsNeedPostgres(t)
 	t.Parallel()
 	for _, row := range []struct {
 		name  string
@@ -95,10 +103,12 @@ func TestTheServerAtBootReadsNoCIOfTwoHeadsNoEventReached(t *testing.T) {
 			bootReadsMainStep(t, len(row.files) > 1, row.files)
 		})
 	}
-	t.Run("backfill-step", func(t *testing.T) {
-		t.Parallel()
-		bootReadsBackfillStep(t)
-	})
+}
+
+func TestTheCIBackfillReadsOnlyTheCIThatNoEventReached(t *testing.T) {
+	bootReadsNeedPostgres(t)
+	t.Parallel()
+	bootReadsBackfillStep(t)
 }
 
 func bootReadsMainStep(t *testing.T, approvalCheck bool, files []string) {
@@ -551,7 +561,7 @@ func (s *bootReadsServer) readResultsAndWindow() {
 		t.Logf("GET %s: %.1500s", path, s.process.call(t, http.MethodGet, path, "", http.StatusOK))
 	}
 	passes := strings.Count(s.process.Output.String(), bootReadsWindowPassLine)
-	bootReadsAwaitFor(t, delivery.WindowReconcileInterval+bootReadsWait, "one more merge window reconcile pass", func() (string, bool) {
+	bootReadsAwaitFor(t, bootReadsWindowInterval+bootReadsWait, "one more merge window reconcile pass", func() (string, bool) {
 		now := strings.Count(s.process.Output.String(), bootReadsWindowPassLine)
 		return fmt.Sprintf("%d passes, %d after the results reads", now, passes), now > passes
 	})
@@ -563,7 +573,7 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 	requests := s.github.counter.Requests()
 	t.Logf("the fake's requests by kind and caller: %s", s.github.counter.Summary())
 
-	t.Run("the server runs the hooks and the five test settings, and no other", func(t *testing.T) {
+	t.Run("the server runs the hooks and the six test settings, and no other", func(t *testing.T) {
 		want := bootReadsTestSettings()
 		var unwanted []string
 		for _, entry := range s.process.Cmd.Env {
