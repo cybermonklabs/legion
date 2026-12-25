@@ -308,7 +308,7 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		releasedAt := time.Now()
 		hold.Release()
 		if releaseDone := time.Now(); !releaseDone.Add(releaseMargin).Before(second.sendDeadline) {
-			t.Fatalf("the second writer's send gives up %s after the write's start, and its held write was released %s after it, less than %s before, so the write's own answer could miss the give-up and the answer be Envoy's read-back of the record",
+			t.Fatalf("the second writer's send gives up %s after the write's start, and its held write was released %s after it, %s or less before, so the write's own answer could miss the give-up and the answer be Envoy's read-back of the record",
 				second.sendDeadline.Sub(second.start).Round(time.Millisecond), releaseDone.Sub(second.start).Round(time.Millisecond), releaseMargin)
 		}
 		check := rig.Hooks.Await(t, testnats.LastSeqCheck, testnats.After(released), testnats.Subject(c.Subject), testnats.Stream(c.Stream))

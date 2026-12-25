@@ -353,8 +353,8 @@ type Contender struct {
 	// of the record in place of the write, given the write's start and its context's deadline, as
 	// the code that arms that bound computes it from the write's start. The trial takes the
 	// earlier of it and the context's deadline, and the context's deadline alone where it is nil.
-	// A trial fails by name unless its release of a held send ends more than 100 ms
-	// (releaseMargin) before the moment it takes.
+	// A trial fails by name unless its release of a held send ends more than releaseMargin before
+	// the moment it takes.
 	SendDeadline func(start, deadline time.Time) time.Time
 	// MayDecline reports that the contender's write reads first and may, by what it read, answer
 	// without writing. A write that always publishes and answers before reaching the seam fails
