@@ -415,7 +415,7 @@ func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller
 		}
 		if found && c.State == supervise.StateRetired {
 			if generation != launch.Generation {
-				s.refuseStaleGeneration(w, r, name, launch, generation)
+				s.refuseStaleGeneration(w, r, name, launch.Claim, launch.Generation, generation)
 				return "", nil, false
 			}
 			if c.Generation == launch.Generation {
@@ -427,7 +427,7 @@ func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller
 		return "", nil, false
 	}
 	if generation != launch.Generation {
-		s.refuseStaleGeneration(w, r, name, launch, generation)
+		s.refuseStaleGeneration(w, r, name, launch.Claim, launch.Generation, generation)
 		return "", nil, false
 	}
 	if held := m.View(); held.State == supervise.StateRetired {
@@ -447,9 +447,9 @@ func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller
 	return launch.Claim, m, true
 }
 
-func (s *server) refuseStaleGeneration(w http.ResponseWriter, r *http.Request, name string, launch BootToken, generation uint64) {
-	s.log.Warn("api: refused a "+name+" reported for another generation", "claim", launch.Claim,
-		"launch", launch.Generation, "reported", generation)
+func (s *server) refuseStaleGeneration(w http.ResponseWriter, r *http.Request, name string, token claim.Token, launchGeneration, generation uint64) {
+	s.log.Warn("api: refused a "+name+" reported for another generation", "claim", token,
+		"launch", launchGeneration, "reported", generation)
 	s.writeAnswer(w, r, AnswerRefusal, claim.StaleGeneration.Status, claim.StaleGeneration)
 }
 
@@ -459,7 +459,7 @@ func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, cal
 	) {
 		return "", nil, false
 	}
-	m, _, ok := s.authenticated(caller.ClaimToken, caller.Secret)
+	m, held, ok := s.authenticated(caller.ClaimToken, caller.Secret)
 	if !ok {
 		s.answerTerminalReport(w, r, caller.ClaimToken, caller.Secret, func(c supervise.Claim) bool {
 			if !c.HoldsSession(caller.SessionID) && !(c.Session == "" && c.Abandoned.Session == caller.SessionID) {
@@ -471,6 +471,10 @@ func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, cal
 			}
 			return found
 		})
+		return "", nil, false
+	}
+	if generation != held.Generation {
+		s.refuseStaleGeneration(w, r, string(bootTurnOutcome), held.Token, held.Generation, generation)
 		return "", nil, false
 	}
 	if s.refuseIfStaleClaim(w, r, m.Claim()) {
