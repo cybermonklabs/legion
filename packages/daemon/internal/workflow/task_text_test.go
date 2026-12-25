@@ -492,6 +492,7 @@ func TestSavedBriefsBeforeTheImplementerReplaceOnlyTheirBranchInstructions(t *te
 				taskCopy + tc.oldOffer + "An opaque brief." + kept,
 				strings.Replace(saved, "Task: b.", "Task: other.", 1),
 				strings.Replace(saved, tc.opening, "Phase: reviewing. Task: b. Step 4 of 4: reviewer.", 1),
+				strings.Replace(saved, tc.opening, strings.TrimSuffix(tc.opening, ".")+".old.", 1),
 			} {
 				if got := startTaskOf(record.WaitedStart{StartTask: unchanged}, issue, at); got != unchanged {
 					t.Errorf("rewrote a current or unrecognized brief: got %q, want %q", got, unchanged)
