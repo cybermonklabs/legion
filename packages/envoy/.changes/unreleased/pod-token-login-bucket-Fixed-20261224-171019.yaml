@@ -1,0 +1,21 @@
+kind: Fixed
+body: |-
+  A token login (`POST /v1/launcher-credentials/token`) whose token is bound to a pod now spends a
+  bucket of that pod's own, keyed by its account and the verified `kubernetes.io` pod uid, at the
+  limit its account's bucket had: five logins, then one a minute. Pods that share one
+  ServiceAccount, such as a fleet of session pods, no longer spend one bucket among them: a roll of
+  the fleet or a node's drain is no longer refused while its logins stay within each pod's bucket,
+  its address's and the account's ceiling. A pod past its own bucket is refused `too many token
+  logins for this pod`. Every token login of an account also spends the account's ceiling,
+  `LauncherLimits.PerAccount`: 120 logins, then one every two seconds, per broker process, refused
+  `too many token logins for this ServiceAccount`. A login its own bucket refuses spends nothing of
+  the ceiling, and one the ceiling refuses gives its own bucket's request back. A token bound to no
+  pod spends its account's own bucket, as before, and the ceiling.
+
+  A token login whose token check or login fails after its caller hung up (the request's context
+  was cancelled) now keeps every request it spent and is answered `503 REQUEST_ENDED`, counted
+  cancelled. Before, such a login was given its requests back, so a caller that hung up mid-login
+  could try again without limit.
+time: 2026-12-24T17:10:19Z
+custom:
+    Issue: pod-token-login-bucket

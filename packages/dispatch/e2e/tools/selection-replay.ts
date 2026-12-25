@@ -814,7 +814,7 @@ async function main(argv: readonly string[]): Promise<number> {
       {
         cacheFlags: ["--cache", cache, "--cache-read-only"],
         name: "witness",
-        path: "e2e/witness/run.ts",
+        path: "e2e/witness/shadow.ts",
       },
       { cacheFlags: ["--cache", cache, "--cache-read-only"], name: "test", path: "e2e/test.ts" },
       { cacheFlags: ["--cache", cache, "--cache-read-only"], name: "spec", path: controlSpec },
@@ -859,12 +859,12 @@ async function main(argv: readonly string[]): Promise<number> {
         .map((target) => target.label);
     const runSpecs = [...new Set(population.flatMap((target) => target.specs))];
     const witnessTargets = targetsHolding(
-      importersOf(dispatchRoot, "e2e/witness/run.ts", runSpecs)
+      importersOf(dispatchRoot, "e2e/witness/shadow.ts", runSpecs)
     );
     const specTargets = targetsHolding([controlSpec]);
     const judged: [string, ChangeResult, string[]][] = [
       [
-        "the e2e/witness/run.ts edit",
+        "the e2e/witness/shadow.ts edit",
         witness,
         testSelected === undefined
           ? [

@@ -4,6 +4,7 @@ load("@bazel_skylib//lib:unittest.bzl", "asserts", "unittest")
 load("//bazel/go:defs.bzl", "go_test", "go_test_part", "shared_deadline_refusal")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 load("//bazel/sh:defs.bzl", "docker_refusal")
+load("//bazel/tools:defs.bzl", "tools_refusal")
 
 _DOCKER_IMAGE = "//bazel/images:ci_busybox"
 _LINUX = ["@platforms//os:linux"]
@@ -32,6 +33,16 @@ def _declaration_test_impl(ctx):
         (["deadline:45"], 0, False),
     ]:
         asserts.equals(env, accepted, not shared_deadline_refusal("base", {"tags": tags}, deadline), "shared deadline %r %r" % (tags, deadline))
+    for tools, accepted in [
+        (["cc", "go", "go_stdlib_cgo"], True),
+        (["go_stdlib_cgo", "go", "cc"], True),
+        (["go", "go_stdlib_cgo"], False),
+        (["cc", "go_stdlib_cgo"], False),
+        (["cc", "go_module_graph", "go_stdlib_cgo"], False),
+        (["go_stdlib"], True),
+        (["go", "go_stdlib"], True),
+    ]:
+        asserts.equals(env, accepted, not tools_refusal(tools), "tools %r" % tools)
     return unittest.end(env)
 
 _declaration_test = unittest.make(_declaration_test_impl)

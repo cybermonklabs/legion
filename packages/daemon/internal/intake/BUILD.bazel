@@ -24,6 +24,7 @@ go_library(
         "facts.go",
         "fixed_names.go",
         "giveup.go",
+        "goal_check.go",
         "handoff.go",
         "kept.go",
         "label_setter.go",

@@ -97,7 +97,7 @@ func openReleaseDB(t *testing.T, dsn string) *store.Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(db.Pool.Close)
-	return db
+	return storetest.WithTestDeadline(t, db)
 }
 
 func releaseDSN(t *testing.T, dsn, parameter, value string) string {

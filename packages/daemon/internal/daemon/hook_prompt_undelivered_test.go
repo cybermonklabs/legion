@@ -122,7 +122,7 @@ func requireSays(t *testing.T, body string, words ...string) {
 	t.Helper()
 	for _, word := range words {
 		if !strings.Contains(body, word) {
-			t.Fatalf("the message on the issue is\n\t%s\nwant it to say %q", body, word)
+			t.Fatalf("the comment on the issue is\n\t%s\nwant it to say %q", body, word)
 		}
 	}
 }
@@ -150,7 +150,7 @@ func TestAHookPromptNoSessionHoldsWaitsForTheRoleInsideTheHour(t *testing.T) {
 		t.Fatalf("the row's last error is %q, want the wait for a session to hold the role", waited)
 	}
 	if posted := issueMessages(t, pool); len(posted) != 0 {
-		t.Fatalf("messages on the issue = %q, want none inside the hour", posted)
+		t.Fatalf("comments on the issue = %q, want none inside the hour", posted)
 	}
 }
 
@@ -169,9 +169,9 @@ func TestAHookPromptNoSessionHeldForAnHourEndsWithAMessageOnTheIssue(t *testing.
 	}
 	held := heldMessages(t, pool)
 	if len(held) != 1 {
-		t.Fatalf("messages on the issue = %+v, want one", held)
+		t.Fatalf("comments on the issue = %+v, want one", held)
 	}
-	t.Logf("the message on the issue: %s", held[0].body)
+	t.Logf("the comment on the issue: %s", held[0].body)
 	requireSays(t, held[0].body, "Legion hook prompts to the implementer of LEGION-208 were not delivered.",
 		"Legion hook back-to-implementing fired at 3 moves back: reviewing to implementing.",
 		"the hour after the hook fired passed and no session of the implementer took it", firedHook.Prompt,
@@ -215,7 +215,7 @@ func TestAHookPromptToARoleThatIsNotComingEndsAtOnceWithAMessageOnTheIssue(t *te
 			}
 			posted := issueMessages(t, pool)
 			if len(posted) != 1 {
-				t.Fatalf("messages on the issue = %q, want one", posted)
+				t.Fatalf("comments on the issue = %q, want one", posted)
 			}
 			requireSays(t, issueMessages(t, pool)[0], "Legion hook back-to-implementing", "LEGION-208",
 				"the implementer's claim is "+string(state)+", so no session of it will hold the role again", firedHook.Prompt)
@@ -272,9 +272,9 @@ func TestTheHookPromptsOfOneRoleThatEndWithinAnHourShareOneMessage(t *testing.T)
 
 	drainAt(t, restarted, 61*time.Minute, "the end of the implementer's hour")
 	if len(posted.messages) != 1 {
-		t.Fatalf("Dispatch was posted %d messages at the end of the implementer's hour, want one: %q", len(posted.messages), posted.messages)
+		t.Fatalf("Dispatch was posted %d comments at the end of the implementer's hour, want one: %q", len(posted.messages), posted.messages)
 	}
-	t.Logf("the message posted on the issue: %s", posted.messages[0])
+	t.Logf("the comment posted on the issue: %s", posted.messages[0])
 	requireSays(t, posted.messages[0], "Legion hook prompts to the implementer of LEGION-208 were not delivered.",
 		"Legion hook back-to-implementing fired", firedHook.Prompt, "Legion hook review-loop fired", loopHook.Prompt)
 	if held = heldMessages(t, pool); len(held) != 1 || !strings.Contains(held[0].body, testerHook.Prompt) {
@@ -329,7 +329,7 @@ func TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries(t *testin
 		t.Fatalf("hook-prompt rows left = %d, want the row finished", left)
 	}
 	if posted := issueMessages(t, pool); len(posted) != 0 {
-		t.Fatalf("messages on the issue = %q, want none: the prompt was delivered", posted)
+		t.Fatalf("comments on the issue = %q, want none: the prompt was delivered", posted)
 	}
 	if resumes := podResumes(t, pool, "LEGION-208"); resumes != 1 {
 		t.Fatalf("recorded resumes = %d, want the one wake the row's first attempt took", resumes)

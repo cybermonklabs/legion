@@ -25,10 +25,10 @@ workspace_sources(name = "tree")
 # gazelle:exclude proof_failover_test.go
 
 # keep
-EVENT_STORE = [
-    "TestDispatchAppliesTheEventStoreAtBoot",
-    "TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository",
-    "TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot",
+_EVENT_STORE_PARTS = [
+    ("event_store_boot_test", "TestDispatchAppliesTheEventStoreAtBoot", "clickhouse_before_starting_state"),
+    ("event_store_late_repository_test", "TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot", "clickhouse_migrated"),
+    ("event_store_reader_filter_test", "TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository", "clickhouse_migrated"),
 ]
 
 # keep
@@ -466,7 +466,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(EVENT_STORE + [case for part in _DISPATCH_TEST_PARTS for case in part["cases"]]),
+        anchored([case for _, case, _ in _EVENT_STORE_PARTS] + [case for part in _DISPATCH_TEST_PARTS for case in part["cases"]]),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test.tsv",
     data = _DISPATCH_TEST_DATA,  # keep
@@ -631,6 +631,7 @@ go_test(
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsurl",
+        "//packages/envoy/oplimit",
         "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
@@ -887,25 +888,34 @@ go_tagged_test(
 dispatch_test_parts(_DISPATCH_TEST_PARTS)
 
 # keep
-go_test_part(
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "dispatch_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        data = _DISPATCH_TEST_DATA,
+        deadline = 60,
+        env = {
+            "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+            "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
+        },
+        services = [
+            clickhouse,
+            "nats_event_store",
+            "postgres",
+        ],
+    )
+    for name, case, clickhouse in _EVENT_STORE_PARTS
+]
+
+test_suite(
     name = "event_store_containers_test",
-    size = "medium",
-    timeout = "moderate",
-    of = "dispatch_test",
-    args = [
-        "-test.run",
-        anchored(EVENT_STORE),
-    ],
-    data = _DISPATCH_TEST_DATA,
-    deadline = 180,
-    env = {
-        "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
-    },
-    services = [
-        "clickhouse_before_starting_state",
-        "nats_event_store",
-        "postgres",
-    ],
+    tests = [":" + name for name, _, _ in _EVENT_STORE_PARTS],
 )
 
 # keep

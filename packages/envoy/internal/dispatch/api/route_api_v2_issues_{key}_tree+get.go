@@ -22,6 +22,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"Use the response's comments_before to request the next older window. " +
 			"To continue paging within that window, send its cursor and the same comments_before. " +
 			"Do not send comments_before with branch. " +
+			"view=plan lists tasks in dependency order using each task's issue and plan document, " +
+			"and names cycles and issue start and done positions. It holds at most 50 rows per page " +
+			"and cannot go with branch, kind or comments_before. " +
 			"An invisible node answers as missing.",
 		Handler:  s.getIssueTreeV2,
 		Resource: "issues", Kind: kindItem, Key: "{key}",
