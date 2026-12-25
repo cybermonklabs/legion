@@ -584,12 +584,22 @@ func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 	if facts.Commit != "" && !commitid.Valid(facts.Commit) || a.Definition.ProducesWork() && facts.Commit == "" {
 		return "", 0, nil, errorf(apicode.RunReportInput, "the task requires an exact commit")
 	}
-	if delivery, production := workflow.ProductionMerge(a); production {
+	if source, production := workflow.ProductionSource(a); production {
+		if source == nil {
+			return "", 0, nil, errReportStale
+		}
+		delivery := workflow.ReportedPull(source)
 		if delivery == nil || placement.Revision != delivery.Merge || facts.Commit != delivery.Merge {
 			return "", 0, nil, errReportStale
 		}
 		if facts.Verdict == "" {
 			return "", 0, nil, errorf(apicode.RunReportInput, "the production check requires its verdict")
+		}
+		if facts.Verdict == "fail" {
+			if len(facts.FailedTasks) != 0 && !slices.Equal(facts.FailedTasks, []string{source.Task}) {
+				return "", 0, nil, errorf(apicode.RunReportInput, "the production check must name the task it checked")
+			}
+			return "fail", 0, []string{source.ID}, nil
 		}
 		return facts.Verdict, 0, nil, nil
 	}

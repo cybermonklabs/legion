@@ -171,6 +171,15 @@ func (w *TaskWorkflow) HeldRetro(attempt *TaskAttempt) bool {
 
 // ProductionMerge gives the recorded delivery that the production attempt was taken to check.
 func (w *TaskWorkflow) ProductionMerge(attempt *TaskAttempt) (*TaskPull, bool) {
+	source, production := w.ProductionSource(attempt)
+	if source == nil {
+		return nil, production
+	}
+	return w.ReportedPull(source), production
+}
+
+// ProductionSource returns the delivered attempt a generated production check serves.
+func (w *TaskWorkflow) ProductionSource(attempt *TaskAttempt) (*TaskAttempt, bool) {
 	duty, generated := generatedTaskOf(attempt.TaskKey)
 	if !generated || duty.role != generatedProduction {
 		return nil, false
@@ -178,7 +187,7 @@ func (w *TaskWorkflow) ProductionMerge(attempt *TaskAttempt) (*TaskPull, bool) {
 	for _, edge := range attempt.Inputs {
 		source := w.Attempt(edge.Attempt)
 		if source != nil && source.TaskKey == duty.serves && source.Delivered {
-			return w.ReportedPull(source), true
+			return source, true
 		}
 	}
 	return nil, true

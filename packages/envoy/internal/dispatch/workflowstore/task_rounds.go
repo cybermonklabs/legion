@@ -53,6 +53,7 @@ func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *Tas
 	a.Report, a.Decision, a.CheckSerial = &r, decision, serial
 	a.storedDecision = decision
 	if decision == "fail" {
+		_, production := w.ProductionSource(a)
 		unmerged := make([]string, 0, len(failed))
 		for _, target := range failed {
 			input := w.Attempt(target)
@@ -74,7 +75,7 @@ func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *Tas
 			if err := w.captureFailureRound(ctx, tx, a, r.ID, unmerged); err != nil {
 				return err
 			}
-		} else if len(failed) > 0 && len(unmerged) == 0 {
+		} else if !production && len(failed) > 0 && len(unmerged) == 0 {
 			delivered := slices.ContainsFunc(failed, func(id string) bool { return w.Attempt(id).Delivered })
 			if delivered && a.Current && w.InputsCurrent(a) {
 				if _, err := tx.Exec(ctx, `update workflow_run_reports set task_decision = 'pass' where id = $1`, r.ID); err != nil {
