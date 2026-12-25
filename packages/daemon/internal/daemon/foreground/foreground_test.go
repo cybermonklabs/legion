@@ -1,4 +1,4 @@
-package daemon
+package foreground
 
 import (
 	"errors"
@@ -83,13 +83,13 @@ func terminalAttempt(t *testing.T) (*terminalJob, *exec.Cmd) {
 	return &terminalJob{fd: int(devNull.Fd()), owner: syscall.Getpgrp()}, attempt
 }
 
-//nolint:paralleltest // it changes the whole process's SIGTTOU disposition (terminalJob.attach, release).
+//nolint:paralleltest // it changes the whole process's SIGTTOU disposition (terminalJob.Attach, Release).
 func TestATerminalAttemptLeavesLaterChildrenSIGTTOUsDefault(t *testing.T) {
 	requireStartedAtDefault(t, "TTOU")
 	job, attempt := terminalAttempt(t)
-	job.attach(attempt)
+	job.Attach(attempt)
 	during := startsIgnoring(t, bare, "TTOU")
-	job.release()
+	job.Release()
 	if !during {
 		t.Fatal("while the attempt holds the terminal, a child's shell can trap SIGTTOU: SIGTTOU is not ignored")
 	}
@@ -100,9 +100,9 @@ func TestATerminalAttemptLeavesLaterChildrenSIGTTOUsDefault(t *testing.T) {
 		testkernel.RequireSignalMasks(t, "SigIgn")
 		before := ignoredBy(t, bare)
 		job, attempt := terminalAttempt(t)
-		job.attach(attempt)
+		job.Attach(attempt)
 		during := ignoredBy(t, bare)
-		job.release()
+		job.Release()
 		if during&bit(syscall.SIGTTOU) == 0 {
 			t.Fatalf("while the attempt holds the terminal, SigIgn = %#x: SIGTTOU is not ignored", during)
 		}
@@ -116,7 +116,7 @@ func TestATerminalAttemptIgnoresSIGTSTP(t *testing.T) {
 	t.Parallel()
 	requireStartedAtDefault(t, "TSTP")
 	job := &terminalJob{}
-	if !startsIgnoring(t, job.script, "TSTP") {
+	if !startsIgnoring(t, job.Script, "TSTP") {
 		t.Fatal("a terminal attempt's launch can trap SIGTSTP: SIGTSTP is not ignored")
 	}
 	if startsIgnoring(t, bare, "TSTP") {
@@ -124,7 +124,7 @@ func TestATerminalAttemptIgnoresSIGTSTP(t *testing.T) {
 	}
 	t.Run("a terminal attempt's SigIgn holds SIGTSTP and this process's does not", func(t *testing.T) {
 		testkernel.RequireSignalMasks(t, "SigIgn")
-		if mask := ignoredBy(t, job.script); mask&bit(syscall.SIGTSTP) == 0 {
+		if mask := ignoredBy(t, job.Script); mask&bit(syscall.SIGTSTP) == 0 {
 			t.Fatalf("a terminal attempt's SigIgn = %#x: SIGTSTP is not ignored", mask)
 		}
 		if mask := ignoredBy(t, bare); mask&bit(syscall.SIGTSTP) != 0 {
@@ -153,12 +153,12 @@ func TestATerminalAttemptEndedByCtrlCIsInterrupted(t *testing.T) {
 		{"died of SIGTERM", "kill -TERM $$", false},
 		{"exited 0", "exit 0", false},
 	} {
-		if got := job.interrupted(ended(tc.script)); got != tc.want {
+		if got := job.Interrupted(ended(tc.script)); got != tc.want {
 			t.Errorf("%s: interrupted = %v, want %v", tc.name, got, tc.want)
 		}
 	}
 	var background *terminalJob
-	if background.interrupted(ended("exit 130")) {
+	if background.Interrupted(ended("exit 130")) {
 		t.Error("an attempt away from a terminal that exited 130 counts as interrupted")
 	}
 }
@@ -172,7 +172,7 @@ func TestATerminalAttemptRecordsACtrlCTheLaunchExitsZeroOn(t *testing.T) {
 		release, ready := filepath.Join(dir, "release"), filepath.Join(dir, "ready")
 		launch := `exec sh -c 'trap "" INT; : > "$3"; while [ ! -e "$1" ] && kill -0 "$2" 2>/dev/null; do sleep 0.01; done; exit 0' sh ` +
 			shellprefix.Literal(release) + " " + shellprefix.Literal(strconv.Itoa(os.Getpid())) + " " + shellprefix.Literal(ready)
-		cmd := exec.Command("sh", "-c", job.script(launch))
+		cmd := exec.Command("sh", "-c", job.Script(launch))
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
@@ -211,11 +211,11 @@ func TestATerminalAttemptRecordsACtrlCTheLaunchExitsZeroOn(t *testing.T) {
 		testwait.Receive(t, "the attempt's shell to exit after the release", exited)
 		return cmd.ProcessState
 	}
-	if state := run(true); state.ExitCode() != 130 || !job.interrupted(state) {
-		t.Fatalf("a Ctrl-C the launch answered with exit 0: exit %d, interrupted %v; want 130 and interrupted", state.ExitCode(), job.interrupted(state))
+	if state := run(true); state.ExitCode() != 130 || !job.Interrupted(state) {
+		t.Fatalf("a Ctrl-C the launch answered with exit 0: exit %d, interrupted %v; want 130 and interrupted", state.ExitCode(), job.Interrupted(state))
 	}
-	if state := run(false); state.ExitCode() != 0 || job.interrupted(state) {
-		t.Fatalf("no Ctrl-C: exit %d, interrupted %v; want the launch's 0 and not interrupted", state.ExitCode(), job.interrupted(state))
+	if state := run(false); state.ExitCode() != 0 || job.Interrupted(state) {
+		t.Fatalf("no Ctrl-C: exit %d, interrupted %v; want the launch's 0 and not interrupted", state.ExitCode(), job.Interrupted(state))
 	}
 }
 

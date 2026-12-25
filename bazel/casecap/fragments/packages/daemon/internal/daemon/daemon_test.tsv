@@ -817,8 +817,6 @@
 ["TestATeardownTheRuntimeFindsUnauthorizedCancelsTheRelease"]	120
 ["TestATeardownWaitsForTheReleasesWorkspaceCheck"]	120
 ["TestATeardownWhoseRuntimeFailsAfterItTookThePodFinishesOnItsNextAttempt"]	120
-["TestATerminalAttemptEndedByCtrlCIsInterrupted"]	120
-["TestATerminalAttemptLeavesLaterChildrenSIGTTOUsDefault"]	120
 ["TestATickAndATreeStalledNoticeGoToTheControllersRoleTopic"]	120
 ["TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken"]	120
 ["TestATodoReadingUsesItsNewestBoundedSourceWithoutLosingLinks"]	120
@@ -1382,7 +1380,6 @@
 ["TestStallNoticeBasePushDebtIgnoresEqualButNotOlderCommits"]	120
 ["TestStallNoticeSynchronizeBurstReadsTheNewestHead"]	120
 ["TestStartAgentHandsTheStepsAgentOnlyToANeverLaunchedClaimRecordingNone"]	120
-["TestStartFailureRetryDoesNotBlockANewerLaunch"]	120
 ["TestStartWaitsDecidesEachWait"]	120
 ["TestStateEventsArePublishedOnTheProjectsStateSubjectInSequence"]	120
 ["TestStatusRoutesAgainstScratchDispatch"]	120
@@ -1592,7 +1589,6 @@
 ["TestTheReadyOfAClaimOfAnotherProjectsIssueQueuesNoRolePublication"]	120
 ["TestTheReadysQueueOfTheRolePublicationKeepsOneRowAnIssue"]	120
 ["TestTheRecordOfALaunchsOwnReplacementRefusesAPodAPauseStopCovers"]	120
-["TestTheRecreatedWorkspaceSentenceNamesTheClaimsOwnBranch"]	120
 ["TestTheRefreshGateAdmitsTheRateAtEachSweepAndPostsTheControllerWhateverItHolds"]	120
 ["TestTheRefresherCountsUnderItsOwnKind"]	120
 ["TestTheReleaseAsksAndWaitsForEachAgentOfOneRole"]	120

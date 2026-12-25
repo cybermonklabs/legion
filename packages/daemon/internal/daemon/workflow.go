@@ -26,6 +26,7 @@ import (
 	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/sjawhar/legion/daemon/internal/daemon/startfailure"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -51,7 +52,7 @@ type workflowRuntime struct {
 	handlers                                                           []intake.Handler
 	dispatch                                                           dispatch.Client
 	runner                                                             *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]
-	startFailures                                                      *startFailureQueue
+	startFailures                                                      *startfailure.Queue
 	alerts                                                             *alertline.Route
 	putProjectController                                               func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
 	controllerP0                                                       bool
@@ -308,7 +309,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, log: log, catchUps: w.catchUps,
 		gateSteps: cfg.Gates.Steps(), publishGates: true}
 	w.pool = st.Pool()
-	w.startFailures = newStartFailureQueue(func(ctx context.Context, token claim.Token, identity supervise.StartObligation, launch uint64, text string) (bool, error) {
+	w.startFailures = startfailure.New(func(ctx context.Context, token claim.Token, identity supervise.StartObligation, launch uint64, text string) (bool, error) {
 		if identity.Project != w.dispatchProject {
 			return false, fmt.Errorf("the start failure names project %s, not this daemon's project", identity.Project)
 		}

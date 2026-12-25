@@ -1,4 +1,4 @@
-package daemon
+package foreground
 
 import (
 	"bytes"
@@ -18,7 +18,7 @@ type terminalJob struct {
 	ignored   bool
 }
 
-func foregroundOf(stdin io.Reader, echo io.Writer) *terminalJob {
+func Of(stdin io.Reader, echo io.Writer) *terminalJob {
 	file, ok := stdin.(*os.File)
 	if !ok {
 		return nil
@@ -34,14 +34,14 @@ func foregroundOf(stdin io.Reader, echo io.Writer) *terminalJob {
 	return &terminalJob{fd: fd, owner: owner, echo: echo}
 }
 
-func (j *terminalJob) script(script string) string {
+func (j *terminalJob) Script(script string) string {
 	if j == nil {
 		return script
 	}
 	return "trap '' TSTP; trap 'interrupted=1' INT; (\n" + script + "\n); status=$?; [ -z \"${interrupted:-}\" ] || exit 130; exit $status"
 }
 
-func (j *terminalJob) attach(cmd *exec.Cmd) {
+func (j *terminalJob) Attach(cmd *exec.Cmd) {
 	if j == nil {
 		return
 	}
@@ -55,7 +55,7 @@ func (j *terminalJob) attach(cmd *exec.Cmd) {
 	}
 }
 
-func (j *terminalJob) release() {
+func (j *terminalJob) Release() {
 	if j == nil {
 		return
 	}
@@ -67,7 +67,7 @@ func (j *terminalJob) release() {
 	}
 }
 
-func (j *terminalJob) interrupted(state *os.ProcessState) bool {
+func (j *terminalJob) Interrupted(state *os.ProcessState) bool {
 	if j == nil || state == nil {
 		return false
 	}

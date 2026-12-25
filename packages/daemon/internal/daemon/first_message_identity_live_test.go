@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/daemon/testsupport"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testport"
@@ -26,7 +27,7 @@ import (
 func startFirstMessageRig(t *testing.T, script, name string, more func(*rigOptions)) *rig {
 	t.Helper()
 	issuer, identity := firstMessageIdentity(t)
-	opts := rigOptions{script: script, model: rigModelStandin, dispatch: true,
+	opts := rigOptions{script: script, model: testsupport.RigModelStandin, dispatch: true,
 		listenerBinary: testbuild.EnvoyBinary(t, "./cmd/listener"), dispatchTokenFile: identity,
 		listenerEnv: []string{"ENVOY_OIDC_ISSUER=" + issuer, "ENVOY_OIDC_AUDIENCE=" + firstMessageAudience,
 			"ENVOY_OIDC_ACCOUNTS=" + firstMessageDispatchPrincipal, "ENVOY_DISPATCH_PRINCIPAL=" + firstMessageDispatchPrincipal}}

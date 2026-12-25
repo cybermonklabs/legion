@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clikit"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
+	"github.com/sjawhar/legion/daemon/internal/daemon/intakelimit"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -114,7 +115,7 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	if setting, unavailable := pause.Unavailable(cfg); unavailable {
 		_, _ = fmt.Fprintln(stdout, "pause unavailable: "+string(setting))
 	}
-	if line, derived := daemon.IntakeHandlerLimitLine(cfg); derived {
+	if line, derived := intakelimit.IntakeHandlerLimitLine(cfg); derived {
 		_, _ = fmt.Fprintln(stdout, line)
 	}
 	if cfg.Runtime.Name == "kubernetes" {

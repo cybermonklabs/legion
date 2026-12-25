@@ -1,4 +1,4 @@
-package daemon
+package intakelimit
 
 import (
 	"encoding/json"
@@ -104,7 +104,7 @@ func TestIntakeHandlerLimitBootLineWarnsOnlyAboveTheCeiling(t *testing.T) {
 			cfg := config.Config{WorkerRPCTimeout: row.window}
 			logged := &strings.Builder{}
 
-			logIntakeHandlerLimit(t.Context(),
+			LogIntakeHandlerLimit(t.Context(),
 				slog.New(slog.NewJSONHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug})), cfg)
 
 			written := logged.String()

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/daemon/foreground"
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
@@ -696,22 +697,22 @@ func (r ran) killed(launch string, budget time.Duration) string {
 func (g pluginGate) run(ctx context.Context, script string, args ...string) (ran, error) {
 	attempt, cancel := g.budget(ctx)
 	defer cancel()
-	job := foregroundOf(g.stdin, g.echo)
-	cmd := exec.CommandContext(attempt, "sh", append([]string{"-c", job.script(script), "sh"}, args...)...)
+	job := foreground.Of(g.stdin, g.echo)
+	cmd := exec.CommandContext(attempt, "sh", append([]string{"-c", job.Script(script), "sh"}, args...)...)
 	cmd.Env = environPairs(g.env)
 	cmd.Dir = g.workDir
 	cmd.Stdin = g.stdin
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	killed := procgroup.Configure(cmd)
-	job.attach(cmd)
+	job.Attach(cmd)
 	started := time.Now()
 	err := cmd.Run()
-	job.release()
+	job.Release()
 	if ctx.Err() != nil {
 		return ran{}, ctx.Err()
 	}
-	if job.interrupted(cmd.ProcessState) {
+	if job.Interrupted(cmd.ProcessState) {
 		return ran{}, errors.New("the probe was interrupted at the terminal")
 	}
 	timedOut := killed()

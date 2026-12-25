@@ -1,4 +1,4 @@
-package daemon
+package intakelimit
 
 import (
 	"context"
@@ -32,7 +32,7 @@ func intakeHandlerLimitLine(cfg config.Config) (line string, aboveCeiling, deriv
 		int(limit.Seconds()), reads, above), aboveCeiling, derived
 }
 
-func logIntakeHandlerLimit(ctx context.Context, log *slog.Logger, cfg config.Config) {
+func LogIntakeHandlerLimit(ctx context.Context, log *slog.Logger, cfg config.Config) {
 	line, aboveCeiling, _ := intakeHandlerLimitLine(cfg)
 	level := slog.LevelInfo
 	if aboveCeiling {

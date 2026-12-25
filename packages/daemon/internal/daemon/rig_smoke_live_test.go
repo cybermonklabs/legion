@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/daemon/testsupport"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -36,7 +37,7 @@ const rigSmokeTask = "Reply with the one word READY and nothing else. Call no to
 
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestTheRigBootsAndItsPartsWorkTogetherLive(t *testing.T) {
-	r := startRig(t, rigOptions{script: "scripts/e2e/live-rig-smoke.sh", model: rigModelEither, dispatch: true})
+	r := startRig(t, rigOptions{script: "scripts/e2e/live-rig-smoke.sh", model: testsupport.RigModelEither, dispatch: true})
 	key := r.cfg.Project + "-1"
 	token := r.token(key, claim.RoleImplementer)
 	r.seed(rigSeed{issue: key, phase: phase.Implementing, role: claim.RoleImplementer, task: rigSmokeTask})
@@ -223,7 +224,7 @@ func (r *rig) smokeReady(token claim.Token) {
 	}
 	var answered string
 	switch r.choice {
-	case rigModelStandin:
+	case testsupport.RigModelStandin:
 		if !testwait.Holds(2*time.Minute, time.Second, func() bool { return r.standin.turnsHolding(rigSmokeTask) > 0 }) {
 			r.fails("model", "the stand-in answered no turn of %s's task %q within 2m", token, rigSmokeTask)
 		}
@@ -294,18 +295,18 @@ func (r *rig) smokeRoleMessage(token claim.Token) {
 		r.fails("delivery", "60s on, %d Envoy cards of %s's transcript hold %s, want one:\n%s", len(cards), token, marker, strings.Join(cards, "\n---\n"))
 	}
 	r.note("the transcript holds the message once:\n%s", indentOutput(cards[0]))
-	var ours []rigNotice
+	var ours []testsupport.RigNotice
 	for _, notice := range r.roleNotices(token, "rig-smoke") {
-		if notice.reason == marker {
+		if notice.Reason == marker {
 			ours = append(ours, notice)
 		}
 	}
-	if len(ours) != 1 || ours[0].claim != string(token) {
+	if len(ours) != 1 || ours[0].Claim != string(token) {
 		r.fails("stored-notice", "the listener stored %d rig-smoke notices with reason %s for %s's holder, want one naming the claim: %+v", len(ours), marker, token, ours)
 	}
-	writeProofFile(r.t, filepath.Join(r.evidence, "stored-role-message.json"), string(ours[0].data))
+	writeProofFile(r.t, filepath.Join(r.evidence, "stored-role-message.json"), string(ours[0].Data))
 	r.note("the listener stored it once for session %s, at sequence %d at %s: kind %s, claim %s, reason %s",
-		held.Session, ours[0].seq, clockAt(ours[0].at), ours[0].kind, ours[0].claim, ours[0].reason)
+		held.Session, ours[0].Seq, clockAt(ours[0].At), ours[0].Kind, ours[0].Claim, ours[0].Reason)
 }
 
 func (r *rig) smokeDispatch() {
@@ -428,32 +429,32 @@ func (r *rig) smokeController(token claim.Token) {
 		r.fails("controller-registration", "the daemon records %s's session as %s, which the listener lists, not %s, the session that held its role",
 			token, registered, session)
 	}
-	var ticks []rigNotice
+	var ticks []testsupport.RigNotice
 	if !testwait.Holds(5*time.Minute, 5*time.Second, func() bool {
 		ticks = r.noticesFor(session, string(record.TickNotice))
 		return len(ticks) > 0
 	}) {
 		r.fails("tick-notice", "the listener stored no %s notice for %s's session %s within 5m", record.TickNotice, token, session)
 	}
-	first := rigEventID(ticks[0].data)
+	first := rigEventID(ticks[0].Data)
 	if first == "" {
-		r.fails("tick-notice", "the first tick stored for %s (sequence %d) names no event id", session, ticks[0].seq)
+		r.fails("tick-notice", "the first tick stored for %s (sequence %d) names no event id", session, ticks[0].Seq)
 	}
 	copies := 0
 	for _, tick := range ticks {
-		if rigEventID(tick.data) == first {
+		if rigEventID(tick.Data) == first {
 			copies++
 		}
 	}
 	if copies != 1 {
 		r.fails("tick-notice", "the listener stored %d copies of the first tick, event %s, for %s", copies, first, session)
 	}
-	key := ticks[0].key
+	key := ticks[0].Key
 	if _, createdAt, ok := record.ParseOutboxKey(key); !ok || createdAt.IsZero() {
 		r.fails("tick-notice", "the first tick stored for %s, event %s, names the outbox key %q, want the daemon's key legion-outbox:<row>:<created_at>", session, first, key)
 	}
 	r.note("the first tick is event %s under %s, stored once for %s at sequence %d at %s, of %d ticks stored so far",
-		first, key, session, ticks[0].seq, clockAt(ticks[0].at), len(ticks))
+		first, key, session, ticks[0].Seq, clockAt(ticks[0].At), len(ticks))
 	var (
 		cards []string
 		moved bool

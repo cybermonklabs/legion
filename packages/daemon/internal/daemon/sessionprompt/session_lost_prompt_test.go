@@ -1,10 +1,11 @@
-package daemon
+package sessionprompt
 
 import (
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -17,7 +18,7 @@ func TestTheAddressingTellsAFreshAgentThatItsSessionWasLost(t *testing.T) {
 	}
 	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleTester}
 
-	kept, err := AddressingFragment("legion", c, ghrepo.Repository{}, "", nil)
+	kept, err := daemon.AddressingFragment("legion", c, ghrepo.Repository{}, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,7 +27,7 @@ func TestTheAddressingTellsAFreshAgentThatItsSessionWasLost(t *testing.T) {
 	}
 
 	c.SessionLost = supervise.SessionLossGone
-	lost, err := AddressingFragment("legion", c, ghrepo.Repository{}, "", nil)
+	lost, err := daemon.AddressingFragment("legion", c, ghrepo.Repository{}, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +58,7 @@ func TestTheRecreatedWorkspaceSentenceNamesTheClaimsOwnBranch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := resumed
 			c.Pending = tc.pending
-			told, err := AddressingFragment("legion", c, ghrepo.Repository{}, "", nil)
+			told, err := daemon.AddressingFragment("legion", c, ghrepo.Repository{}, "", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
