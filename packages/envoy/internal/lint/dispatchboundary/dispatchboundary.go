@@ -71,7 +71,7 @@ func allowsImport(path string) bool {
 	}
 	switch strings.TrimPrefix(path, internal) {
 	case "contracts", "ciphertoken", "cipherclient",
-		"buildversion", "nettimeout", "metrics", "pglisten", "pgmigrate", "pgmigrate/columnsource", "redact", "fold",
+		"buildversion", "nettimeout", "metrics", "pglisten", "pgmigrate", "redact", "fold",
 		"oidc", "principal", "redirects", "weborigin", "githubappjwt", "googleidentity", "serverwait",
 		"legionclaim", "ratelimit", "logging",
 		"testwait", "testcleanup", "logtest", "testpg/testdb", "explaintest",

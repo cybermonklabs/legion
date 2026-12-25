@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestTheTypedReaderRefusesATextThatIsNotUTF8(t *testing.T) {
+func TestTheReaderRefusesATextThatIsNotUTF8(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, sql string }{
 		{"in a string literal", "select 'a\xffb'"},
@@ -35,7 +35,7 @@ func TestTheTypedReaderRefusesATextThatIsNotUTF8(t *testing.T) {
 	}
 }
 
-func TestTheTypedReaderRefusesEveryTextAfterATrap(t *testing.T) {
+func TestTheReaderRefusesEveryTextAfterATrap(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "trapchild", Target: "./testdata/trapchild"})
 	child := exec.CommandContext(testwait.Context(t), binary)

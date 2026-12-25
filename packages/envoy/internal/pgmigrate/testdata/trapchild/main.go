@@ -1,5 +1,5 @@
 // Command trapchild makes go-pgquery's parser trap in a process of its own, for
-// TestTheTypedReaderRefusesEveryTextAfterATrap (internal/pgmigrate/parse_tree_test.go). It loads
+// TestTheReaderRefusesEveryTextAfterATrap (internal/pgmigrate/parse_tree_test.go). It loads
 // four sets with pgmigrate.Load, each of one non-transactional migration: a concurrent index
 // build; a SELECT nested 2,500 levels deep, whose tree is deeper than encoding/json decodes; a
 // SELECT of one sum of 10,001 terms, on which the parser traps; and the index build again.

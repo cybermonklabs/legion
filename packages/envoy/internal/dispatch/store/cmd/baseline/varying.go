@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/pgmigrate/columnsource dispatch://INFRA-9656
 package main
 
 import (
