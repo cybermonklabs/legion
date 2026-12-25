@@ -186,7 +186,8 @@ function pullsStep(failing: () => boolean): RefreshStep {
       if (failing()) throw new Error("The fixture pull request read failed.");
       return (db, generation) => {
         db.run("DELETE FROM pulls_credit; DELETE FROM pulls_snapshot;");
-        const credit = db.query("INSERT INTO pulls_credit VALUES (?, ?, ?, 'DEMO', ?, ?)");
+        const credit = db.query(`INSERT INTO pulls_credit
+          (repo, number, issue_key, project, terminal, terminal_at) VALUES (?, ?, ?, 'DEMO', ?, ?)`);
         credit.run(repo, 11, "DEMO-3", "merged", to - hour);
         credit.run(repo, 12, "DEMO-2", null, null);
         const pull = db.query(`INSERT INTO pulls_snapshot
@@ -208,11 +209,7 @@ function pullsStep(failing: () => boolean): RefreshStep {
             updated + 5_000
           );
         const observed = cut.observedAt ?? cut.to;
-        preparePulls(
-          db,
-          { generation, captured: observed, to: cut.to, observedAt: observed },
-          "all"
-        );
+        preparePulls(db, { generation, captured: observed, observedAt: observed }, "all");
         return undefined;
       };
     },
@@ -328,12 +325,16 @@ export async function overviewFixture(path = ":memory:") {
           "UPDATE surface_preparations SET complete_from = ? WHERE surface = 'overview'",
           completeFrom
         ),
-      /** S5: the Pulls surface has no write for this generation, so its reader refuses. */
-      pullsMissing() {
+      /** S5: the Pulls surface was never prepared, so its reader refuses. */
+      pullsMissing: () =>
+        preparation("pulls", "DELETE FROM surface_preparations WHERE surface = 'pulls'"),
+      /** S5: the Pulls tables hold an earlier preparation, as after a failed Pulls refresh. */
+      pullsBehind() {
         const cut = changing(db, "pulls_cut", "1", "UPDATE pulls_cut SET generation = 'older'");
         const stamp = preparation(
           "pulls",
-          "UPDATE surface_preparations SET generation_id = 'older' WHERE surface = 'pulls'"
+          `UPDATE surface_preparations SET generation_id = 'older',
+            reason = 'its refresh failed: the read failed' WHERE surface = 'pulls'`
         );
         return () => {
           stamp();

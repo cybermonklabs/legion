@@ -305,13 +305,30 @@ test("S5 missing while S3 is current: the Pulls figures are unknown with no numb
     await recovers(f);
   }));
 
-test("S5 missing after a real failed Pulls refresh: its reader's refusal reads as missing", () =>
+test("S5 behind after a real failed Pulls refresh: the Pulls figures keep the last good rows, partial, with that data's time and the reason", () =>
   withFixture(async (f) => {
     await f.republish({ pulls: true });
     const failed = await read(f);
-    expect(failed.states).toMatchObject({ merged: "unknown", openPulls: "unknown" });
-    expect(failed.values.pulls).toBeNull();
+    expect(failed.states).toMatchObject({
+      merged: "partial",
+      openPulls: "partial",
+      doneThrough: "partial",
+      notMergedThrough: "partial",
+    });
+    expect(failed.values.merged).toEqual(baseline.merged);
+    expect(failed.values.open).toEqual(baseline.open);
+    expect(failed.claims.merged.detail).toContain("its refresh failed");
     await f.republish();
+    await recovers(f);
+  }));
+
+test("S5 behind on the same generation's tables: partial with the older data's time, never complete", () =>
+  withFixture(async (f) => {
+    const restore = f.flip.pullsBehind();
+    const behind = await read(f);
+    expect(behind.states).toMatchObject({ merged: "partial", openPulls: "partial" });
+    expect(behind.claims.merged.detail).toContain("Pull request data is from");
+    restore();
     await recovers(f);
   }));
 
