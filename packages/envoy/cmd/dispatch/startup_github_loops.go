@@ -187,6 +187,12 @@ func (startup *startupState) startGitHubLoops() func() {
 	go architecture.Run(ctx, appCtx.Architecture(), architectureImportLeases, boot.ArchitectureImportAtStart)
 
 	if gitHub := appCtx.GitHub(); gitHub != nil {
+		go duty.RunWoken(ctx, duty.WokenLoop{Pass: func(passCtx context.Context) time.Time {
+			if err := delivery.RefreshRepositoryBranches(passCtx, database.Pool, broker, gitHub); err != nil && passCtx.Err() == nil {
+				slog.Warn("dispatch: refresh repository default branches", "error", err)
+			}
+			return time.Now().Add(duty.Jittered(delivery.BranchCommitStaleAfter))
+		}})
 		slog.Info("dispatch: reading the GitHub rate counters of each installation of the App", "client_id", appCfg.ClientID, "interval", githubrate.Interval)
 		go runRateReading(ctx, gitHub, slog.New(slog.NewJSONHandler(os.Stderr, nil)),
 			cmp.Or(boot.RateReadingBeforeReset, githubrate.BeforeReset), rateScopes)

@@ -200,6 +200,9 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 	if len(repos) == 0 {
 		return nil
 	}
+	if err := lockRepositoryHeadWrites(ctx, tx, repos); err != nil {
+		return fmt.Errorf("serialize finalization of the stored pull requests the pass writes: %w", err)
+	}
 	if err := lockStoredPullRequestHeads(ctx, tx, repos, numbers); err != nil {
 		return fmt.Errorf("lock the stored pull requests the pass writes: %w", err)
 	}

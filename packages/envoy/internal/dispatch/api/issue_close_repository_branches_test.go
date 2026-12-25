@@ -1,0 +1,168 @@
+package api
+
+import (
+	"fmt"
+	"net/http"
+	"slices"
+	"sync/atomic"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+func TestVerifiedCloseUsesDiscoveredRepositoryBranches(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, projectRepo, issueRepo, mergeRepo string
+		status                                  int
+		mergeFirst, window, results, changes    bool
+	}{
+		{name: "new project", projectRepo: "acme/project", mergeRepo: "acme/project", status: http.StatusOK},
+		{name: "issue override", projectRepo: "acme/project", issueRepo: "acme/override", mergeRepo: "acme/override", status: http.StatusOK},
+		{name: "attributed pull request", mergeRepo: "acme/attributed", status: http.StatusOK, mergeFirst: true},
+		{name: "first read after merge", projectRepo: "acme/project", mergeRepo: "acme/project", status: http.StatusOK, mergeFirst: true},
+		{name: "results writer reads the branch", projectRepo: "acme/project", mergeRepo: "acme/project", status: http.StatusOK, mergeFirst: true, results: true},
+		{name: "default branch changes twice", projectRepo: "acme/project", mergeRepo: "acme/project", status: http.StatusOK, changes: true},
+		{name: "not found", projectRepo: "acme/project", mergeRepo: "acme/project", status: http.StatusNotFound, mergeFirst: true},
+		{name: "forbidden", projectRepo: "acme/project", mergeRepo: "acme/project", status: http.StatusForbidden, mergeFirst: true},
+		{name: "merge window fallback", projectRepo: "acme/window", mergeRepo: "acme/window", status: http.StatusNotFound, window: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var reads atomic.Int32
+			var alternateBranch atomic.Bool
+			options := resultsGitHubOptions(t, map[string]bool{tc.projectRepo: true, tc.mergeRepo: true}, nil, "main",
+				func(string, string) (int, string) { return http.StatusOK, "behind" },
+				gitHubRoute{"GET /repos/" + tc.mergeRepo, func(w http.ResponseWriter, _ *http.Request) {
+					reads.Add(1)
+					if tc.status != http.StatusOK {
+						w.WriteHeader(tc.status)
+						fmt.Fprintf(w, `{"message":%q}`, http.StatusText(tc.status))
+						return
+					}
+					branch := "main"
+					if alternateBranch.Load() {
+						branch = "trunk"
+					}
+					fmt.Fprintf(w, `{"full_name":%q,"default_branch":%q}`, tc.mergeRepo, branch)
+				}})
+			options.mergeWindowRepos = []string{"acme/window"}
+			handler, database, _, served := newRegisteredTestServer(t, options)
+			const project = "REPO"
+			const title = "Verify a merge into a repository's default branch"
+			var issue string
+			if tc.projectRepo == "" {
+				issue = createTestIssue(t, handler, project, title)
+			} else {
+				issue = issueInRepository(t, handler, project, tc.projectRepo, title).Key
+			}
+			if tc.issueRepo != "" {
+				response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+					map[string]any{"project": project, "title": "Deliver the repository override", "spec": "Override the repository\n", "repo": tc.issueRepo}, "alice")
+				issue = decodeBody[model.Issue](t, wantStatus(t, "create an issue naming its own repository", response, http.StatusCreated)).Key
+			}
+			rig := closeRig{routeTour: &routeTour{handler: handler, database: database, served: served}, project: project, issue: issue}
+			if tc.window {
+				seedExec(t, database, "the merge window's existing default branch record",
+					`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+					values ($1, 'main', 'base', '{}', now())`, tc.mergeRepo)
+			}
+			write := func() {
+				t.Helper()
+				if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, served.deps.Events, delivery.PullRequestHead{
+					Repo: tc.mergeRepo, Number: 71, HeadSHA: headCommit, HeadRef: "legion/work", BaseRef: "main",
+					State: "merged", MergeCommitSHA: mergeCommit, IssueKey: &rig.issue, AttributionComplete: true,
+					AttributionSource: "title", URL: "https://github.com/" + tc.mergeRepo + "/pull/71",
+				}); err != nil {
+					t.Fatalf("record the attributed merge: %v", err)
+				}
+			}
+			wantFinalized := func(want ...bool) {
+				t.Helper()
+				rows, err := database.Pool.Query(t.Context(), `select payload from events where issue_key = $1 and type = $2 order by seq`, rig.issue, delivery.FinalizedEventType)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer rows.Close()
+				var got []bool
+				for rows.Next() {
+					var p delivery.PullRequestFinalizedEventPayload
+					if err := rows.Scan(&p); err != nil {
+						t.Fatal(err)
+					}
+					if p.Repository != tc.mergeRepo || p.Number != 71 || p.Head != headCommit || p.Merge != mergeCommit || p.State != "merged" || p.Base != "main" {
+						t.Errorf("finalized payload = %+v, want the attributed merge", p)
+					}
+					got = append(got, p.Protected)
+				}
+				if err := rows.Err(); err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("finalized protected values = %v, want %v", got, want)
+				}
+				t.Logf("%s finalized protected values = %v", tc.mergeRepo, got)
+			}
+			var resultsIssue string
+			if tc.results {
+				response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+					map[string]any{"project": project, "title": "Read the standing checks", "spec": "Read the checks\n"}, "alice")
+				resultsIssue = decodeBody[model.Issue](t, wantStatus(t, "create the issue whose results read GitHub", response, http.StatusCreated)).Key
+				uploadDocument(t, handler, "/api/v1/issues/"+resultsIssue, "verification.md", parityDefaultBranchCheck)
+			}
+			pass := func() {
+				t.Helper()
+				if tc.results {
+					readResults(t, handler, resultsIssue)
+					return
+				}
+				if err := delivery.RefreshRepositoryBranches(t.Context(), database.Pool, served.deps.Events, served.deps.GitHub); err != nil {
+					t.Fatalf("refresh repository default branches: %v", err)
+				}
+			}
+			if tc.mergeFirst {
+				write()
+				wantFinalized(false)
+			}
+			before := reads.Load()
+			pass()
+			if !tc.window && reads.Load() == before {
+				t.Errorf("the pass did not read %s from GitHub", tc.mergeRepo)
+			}
+			if !tc.mergeFirst {
+				write()
+			}
+			want := []bool{tc.status == http.StatusOK || tc.window}
+			if tc.mergeFirst && tc.status == http.StatusOK {
+				want = []bool{false, true}
+			}
+			wantFinalized(want...)
+			pass()
+			wantFinalized(want...)
+			if tc.changes {
+				alternateBranch.Store(true)
+				pass()
+				wantFinalized(true, false)
+				wantCloseRefused(t, rig.close(t, tourPerson("alice"), uuid.NewString(), rig.revision(t)), apicode.CloseDeliveryMissing, tc.mergeRepo+"#71")
+				pass()
+				wantFinalized(true, false)
+				alternateBranch.Store(false)
+				pass()
+				wantFinalized(true, false, true)
+				pass()
+				wantFinalized(true, false, true)
+			}
+			response := rig.close(t, tourPerson("alice"), uuid.NewString(), rig.revision(t))
+			if tc.status == http.StatusOK || tc.window {
+				wantClosed(t, response, closeOutcomeClosed)
+			} else {
+				wantCloseRefused(t, response, apicode.CloseDeliveryMissing, "no default branch is recorded for "+tc.mergeRepo)
+			}
+			t.Logf("%s verified close answered HTTP %d", tc.mergeRepo, response.Code)
+		})
+	}
+}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -56,8 +57,14 @@ const BranchCommitStaleAfter = 5 * time.Minute
 // answers are stored separately in branch_commits. Read-only callers can read the cache,
 // but keep new metadata in their own BranchCarry instead of changing it.
 type Branches struct {
-	mu    sync.Mutex
-	known map[string]cachedBranch
+	mu     sync.Mutex
+	known  map[string]cachedBranch
+	pool   *store.Pool
+	broker *events.Broker
+}
+
+func NewBranches(pool *store.Pool, broker *events.Broker) Branches {
+	return Branches{pool: pool, broker: broker}
 }
 
 // BranchCarry keeps repository metadata learned by one read-only request. Its entries take
@@ -234,10 +241,16 @@ func (c *Branches) branchOf(
 	var answer githubapp.RepositoryAnswer
 	read := RepositoryUnseen
 	if client != nil {
+		readAt := time.Now()
 		named, err := readRepository(ctx, client, repoFull)
 		switch {
 		case err == nil:
 			answer, read = named, RepositoryReadable
+			if carry == nil && c.pool != nil && c.broker != nil {
+				if err := recordRepositoryBranch(ctx, c.pool, c.broker, repoFull, answer.DefaultBranch, readAt); err != nil {
+					slog.Warn("dispatch: save repository default branch", "error", err)
+				}
+			}
 		case !cannotSeeRepository(err):
 			slog.Warn("dispatch: read the default branch of a repository", "repo", repoFull, "error", err)
 			read = RepositoryReadFailed

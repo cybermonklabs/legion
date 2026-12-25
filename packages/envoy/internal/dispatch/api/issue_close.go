@@ -413,7 +413,8 @@ func closeProductionChecks(workflow *workflowstore.TaskWorkflow, failed, pending
 func closeUnknownDefaultBranches(ctx context.Context, q queryer, repositories []string) ([]string, error) {
 	rows, err := q.Query(ctx, `select distinct named.repo from unnest($1::text[]) named(repo)
 		left join merge_window_repositories r on named.repo = r.repo
-		where coalesce(r.default_branch, '') = '' order by named.repo`, repositories)
+		left join repository_default_branches b on named.repo = b.repo
+		where coalesce(`+store.RepositoryDefaultBranch+`, '') = '' order by named.repo`, repositories)
 	if err != nil {
 		return nil, fmt.Errorf("read the default branches of the issue's merged pull requests: %w", err)
 	}
