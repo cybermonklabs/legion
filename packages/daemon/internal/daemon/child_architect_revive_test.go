@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -37,13 +36,13 @@ func TestAFailedSubArchitectIsRetriedWithFreshBudgetsAtTheChildsNextPhaseStart(t
 		t.Fatalf("the child's architect after its boot = %+v, want it ready on the session it registered", booted)
 	}
 
-	rig.rt.ScriptResume(fake.SpawnResult{Err: errors.New("the pod did not start")})
+	rig.rt.ScriptResume(fake.SpawnResult{Err: &runtime.PromptTooLarge{Role: claim.RoleArchitect, Bytes: 1 << 24, Frame: 1 << 24}})
 	if err := machine.Handle(rig.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *booted.Locator, Kind: runtime.Gone, At: time.Now()}}); err == nil {
 		t.Fatal("the death whose relaunch the runtime refused answered nil, want the refusal")
 	}
 	failed := machine.Claim()
-	if failed.State != supervise.StateFailed || failed.Budgets.LaunchFailures == 0 || failed.Session != booted.Session || failed.SessionFile != booted.SessionFile {
-		t.Fatalf("the child's architect after its relaunches ran out = %+v, want it failed with launch failures counted and its session kept", failed)
+	if failed.State != supervise.StateFailed || failed.Session != booted.Session || failed.SessionFile != booted.SessionFile {
+		t.Fatalf("the child's architect after the refusal of its relaunch = %+v, want it failed with its session kept", failed)
 	}
 	rig.drain()
 	if root := rig.noticesTo(doorRoot); !holdsNotice(root, "worker-died", claim.RoleArchitect) {

@@ -996,7 +996,8 @@ failures is an hour old (the line `supervise: this claim's launches failed launc
 times within the hour`), and that hold tells no one more. The daemon logs JSON lines, and the one
 to look for is the error whose `msg` is `supervise: claim failed`, whose `why` says which budget ran
 out (`launch failures ran out`, `deaths with work outstanding ran out`, `prompt retirements ran
-out`):
+out`). An architect's claim never fails this way: past each budget it is launched again, and only
+the hour of failed launches spaces its tries:
 
 ```text
 {"level":"ERROR","msg":"supervise: claim failed","why":"launch failures ran out","launchFailures":3,"deaths":0,…}

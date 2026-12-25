@@ -270,7 +270,7 @@ func TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession(t *testing.T)
 	}
 
 	client, _ := r.daemonClient(subject)
-	if err := client.PutRoleHolders(ctx, root, []dispatch.RoleHolder{{Role: string(claim.RoleArchitect), Session: sessionA, Claim: string(paneA.token)}}); err != nil {
+	if err := client.PutRoleHolders(ctx, root, []dispatch.RoleHolder{{Role: string(claim.RoleArchitect), Session: sessionA, Claim: string(paneA.token)}}, nil); err != nil {
 		t.Fatalf("publish pane A's session %s as the architect of %s: %v", sessionA, root, err)
 	}
 	host := []string{"DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=" + sessionA, "HOME=" + home}

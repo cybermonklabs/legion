@@ -27,8 +27,9 @@ import (
 )
 
 type roleHoldersPublished struct {
-	Issue   string
-	Holders []dispatch.RoleHolder
+	Issue    string
+	Holders  []dispatch.RoleHolder
+	Failures []dispatch.RoleFailure
 }
 
 type roleHoldersDispatch struct {
@@ -38,10 +39,14 @@ type roleHoldersDispatch struct {
 	answers []error
 }
 
-func (d *roleHoldersDispatch) PutRoleHolders(_ context.Context, key string, holders []dispatch.RoleHolder) error {
+func (d *roleHoldersDispatch) PutRoleHolders(_ context.Context, key string, holders []dispatch.RoleHolder, failures []dispatch.RoleFailure) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.sent = append(d.sent, roleHoldersPublished{Issue: key, Holders: append(make([]dispatch.RoleHolder, 0, len(holders)), holders...)})
+	sent := roleHoldersPublished{Issue: key, Holders: append(make([]dispatch.RoleHolder, 0, len(holders)), holders...)}
+	if len(failures) > 0 {
+		sent.Failures = slices.Clone(failures)
+	}
+	d.sent = append(d.sent, sent)
 	if len(d.answers) == 0 {
 		return nil
 	}
@@ -178,6 +183,43 @@ func TestTheExecutorPublishesTheHeldSetAtRunTime(t *testing.T) {
 	want = []roleHoldersPublished{{Issue: issue, Holders: []dispatch.RoleHolder{}}}
 	if got := r.published(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the tester failed, published %+v, want %+v", got, want)
+	}
+}
+
+func TestTheExecutorPublishesEachRolesLastStartFailureAndDeath(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	r := newRoleHoldersRig(t)
+	tester := r.seedClaim(issue, claim.RoleTester, "ses-1", supervise.StateReady, time.Minute)
+	implementer := r.seedClaim(issue, claim.RoleImplementer, "ses-2", supervise.StateFailed, time.Minute)
+	started := time.Date(2026, 12, 24, 10, 0, 0, 123456000, time.UTC)
+	died := started.Add(time.Hour)
+	if _, err := r.pool.Exec(r.ctx, `update claims set last_start_failure = $2, last_start_failure_at = $3 where token = $1`,
+		string(implementer), "launch: the pod never became ready", started); err != nil {
+		t.Fatalf("record the implementer's start failure: %v", err)
+	}
+	if _, err := r.pool.Exec(r.ctx, `update claims set last_death_cause = $2, last_death_at = $3 where token = $1`,
+		string(tester), strings.Repeat("é", 1500), died); err != nil {
+		t.Fatalf("record the tester's death: %v", err)
+	}
+	want := []dispatch.RoleFailure{
+		{ID: string(implementer) + ":start:2026-12-24T10:00:00.123456Z", Role: "implementer", Session: "ses-2",
+			Cause: "launch: the pod never became ready", At: started},
+		{ID: string(tester) + ":death:2026-12-24T11:00:00.123456Z", Role: "tester", Session: "ses-1",
+			Cause: strings.Repeat("é", 1000), At: died},
+	}
+	for _, publish := range []string{"the first publication", "a later publication"} {
+		r.enqueue(issue)
+		got := r.published()
+		if len(got) != 1 || len(got[0].Failures) != len(want) {
+			t.Fatalf("%s sent %+v, want one write carrying %d failures", publish, got, len(want))
+		}
+		for i, failure := range got[0].Failures {
+			if failure.ID != want[i].ID || failure.Role != want[i].Role || failure.Session != want[i].Session ||
+				failure.Cause != want[i].Cause || !failure.At.Equal(want[i].At) {
+				t.Fatalf("%s sent failure %d as %+v, want %+v", publish, i, failure, want[i])
+			}
+		}
 	}
 }
 
@@ -818,7 +860,7 @@ type heldSendDispatch struct {
 	held     bool
 }
 
-func (d *heldSendDispatch) PutRoleHolders(ctx context.Context, _ string, holders []dispatch.RoleHolder) error {
+func (d *heldSendDispatch) PutRoleHolders(ctx context.Context, _ string, holders []dispatch.RoleHolder, _ []dispatch.RoleFailure) error {
 	arrival := roleHoldersArrival{holders: append(make([]dispatch.RoleHolder, 0, len(holders)), holders...), at: time.Now()}
 	select {
 	case d.arrived <- arrival:

@@ -88,6 +88,10 @@ The daemon is one pipeline, and each stage has one home:
 
 - Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.
   `admission_cap` caps the counted slot holders, roots and children alike; under the main admission rule, P0 issues hold slots outside it, under a bound of their own.
+  Admission takes eligibility and order from Dispatch, not from its own reads: an issue starts only when Dispatch reports its blockers finished (`unmet_blockers` on the issue, and `issue.eligibility_changed` when a blocker closes or reopens), and the issues that have not started wait in Dispatch's committed delivery-rank order (`rank_order` on `project.updated`).
+  The daemon keeps both in its copy of Dispatch's issues, reads the order again at boot and at a whole relist, and re-reads no blocker and asks for no rank on a timer; an issue Dispatch has not yet reported on waits.
+  An admitted issue keeps its slot through every wait (a blocker, an open child, a declared wait, a person); while the wait stands, the worker-silence bound and the released pod's backstop do not judge its workers.
+  An architect's claim does not exhaust its retry budgets while its issue runs; the hour of failed launches spaces its tries, and each failed start and death goes to Dispatch as a failure record on the issue.
 
 - The design gate is the tree root's, and decisions are nodes of the spec.
   A closed gate holds a merger's start; closing it over a merger already running sends a notice and moves no phase.

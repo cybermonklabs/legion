@@ -640,7 +640,7 @@ func (r *statusRecorder) UploadArtifactOver(_ context.Context, key, name, _ stri
 	return name, nil
 }
 
-func (r *statusRecorder) PutRoleHolders(_ context.Context, key string, _ []dispatch.RoleHolder) error {
+func (r *statusRecorder) PutRoleHolders(_ context.Context, key string, _ []dispatch.RoleHolder, _ []dispatch.RoleFailure) error {
 	r.taken = append(r.taken, "PutRoleHolders "+key)
 	return nil
 }

@@ -687,24 +687,39 @@ func TestAMachineRefusesLimitsOrTimeoutsThatCannotWork(t *testing.T) {
 	}
 }
 
+func failByARefusedPrompt(h *harness) {
+	h.t.Helper()
+	h.rt.ScriptResume(fake.SpawnResult{Err: &runtime.PromptTooLarge{Role: h.claim().Role, Bytes: 1 << 24, Frame: 1 << 24}})
+	if err := h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}}); err == nil {
+		h.t.Fatal("the death whose relaunch the runtime refused for its prompt answered nil, want the refusal")
+	}
+	h.wantState(StateFailed)
+}
+
+func dieThrice(h *harness) {
+	h.t.Helper()
+	for range 3 {
+		h.observe(runtime.Gone)
+	}
+	h.wantState(StateFailed)
+}
+
 func TestRetryRelaunchesAFailedClaimOnItsSessionWithFreshBudgets(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		claim Claim
+		fail  func(*harness)
 		retry Event
 	}{
-		{"the architect's retry of a worker", queuedClaim(), RequestRetry{Claim: testToken}},
-		{"the operator's retry of an architect", rootClaim(), RequestAskedRetry{Claim: rootToken, By: SuspendedByOperator}},
-		{"the operator's retry of a phase worker", queuedClaim(), RequestAskedRetry{Claim: testToken, By: SuspendedByOperator}},
+		{"the architect's retry of a worker", queuedClaim(), dieThrice, RequestRetry{Claim: testToken}},
+		{"the operator's retry of an architect", rootClaim(), failByARefusedPrompt, RequestAskedRetry{Claim: rootToken, By: SuspendedByOperator}},
+		{"the operator's retry of a phase worker", queuedClaim(), dieThrice, RequestAskedRetry{Claim: testToken, By: SuspendedByOperator}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarnessOf(t, tc.claim)
 			h.reach(StateReady)
-			for range 3 {
-				h.observe(runtime.Gone)
-			}
-			h.wantState(StateFailed)
+			tc.fail(h)
 			if _, workflow := tc.retry.(RequestRetry); workflow {
 				h.advance(time.Hour)
 			}
@@ -821,5 +836,60 @@ func TestRetryWaitsOutTheProcessTheClaimLastRan(t *testing.T) {
 		h.advance(deadline)
 		h.wantState(StateFailed)
 		wantRetryWaitsOut(t, h, last)
+	})
+}
+
+func TestAnArchitectOutlastsTheBudgetsAWorkerFailsAt(t *testing.T) {
+	t.Parallel()
+	limits := testLimits()
+	t.Run("deaths with work outstanding", func(t *testing.T) {
+		h := newHarnessOf(t, rootClaim())
+		h.reach(StateReady)
+		h.must(RequestDeliver{Claim: h.token, Task: "the task"})
+		h.must(StreamTurnStart{Claim: h.token})
+		for death := 1; death < limits.LaunchFailures; death++ {
+			h.observe(runtime.Gone)
+			h.relaunched()
+			h.must(StreamTurnStart{Claim: h.token})
+			h.wantState(StateWorking)
+		}
+		resumed := len(h.calls("Resume"))
+
+		h.observe(runtime.Gone)
+		h.advance(time.Hour)
+
+		h.wantState(StateLaunching)
+		if deaths := h.budgets().Deaths; deaths != limits.LaunchFailures {
+			t.Fatalf("the architect counts %d deaths, want the %d it died", deaths, limits.LaunchFailures)
+		}
+		if stored := h.store.load(h.token); stored.State == StateFailed || stored.Pending == nil {
+			t.Fatalf("stored architect %s with pending %+v, want it launched again with its task kept", stored.State, stored.Pending)
+		}
+		if again := len(h.calls("Resume")); again <= resumed {
+			t.Fatalf("the architect was launched %d times after its last death, want it launched again", again-resumed)
+		}
+	})
+	t.Run("prompt retirements", func(t *testing.T) {
+		h := newHarnessOf(t, rootClaim())
+		h.reach(StateReady)
+		h.must(RequestDeliver{Claim: h.token, Task: "the task"})
+		for retire := 1; retire <= limits.PromptRetires; retire++ {
+			if retire > 1 {
+				h.relaunched()
+			}
+			for prompt := 1; prompt < limits.PromptFailures; prompt++ {
+				h.advance(testRPC)
+				h.observe(runtime.Alive)
+			}
+			h.advance(testRPC)
+			h.wantState(StateLaunching)
+		}
+
+		h.wantBudgets(Budgets{PromptRetires: limits.PromptRetires})
+		h.wantCalls("Suspend", limits.PromptRetires)
+		h.wantCalls("Resume", limits.PromptRetires)
+		if h.pending().Task != "the task" {
+			t.Errorf("pending %+v, want the task kept for the relaunched architect", h.pending())
+		}
 	})
 }

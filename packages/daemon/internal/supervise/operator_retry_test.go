@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 func subArchitectClaim() Claim {
@@ -56,10 +55,7 @@ func TestTheOperatorsRetryStartsTheSessionTheClaimRecords(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarnessOf(t, rootClaim())
 			h.reach(StateReady)
-			for range 3 {
-				h.observe(runtime.Gone)
-			}
-			h.wantState(StateFailed)
+			failByARefusedPrompt(h)
 			spawns, resumes := len(h.calls("Spawn")), len(h.calls("Resume"))
 			if tc.fresh {
 				h.must(RequestForgetSession{Claim: h.token, Session: session, By: SuspendedByOperator})

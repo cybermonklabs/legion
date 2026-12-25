@@ -409,6 +409,47 @@ func (s *Postgres) RoleHolders(ctx context.Context, tx pgx.Tx, issue string) ([]
 	return holders, nil
 }
 
+type RoleFailureKind string
+
+const (
+	RoleFailedToStart RoleFailureKind = "start"
+	RoleDied          RoleFailureKind = "death"
+)
+
+type RoleFailure struct {
+	Claim   claim.Token
+	Role    claim.Role
+	Session string
+	Kind    RoleFailureKind
+	Cause   string
+	At      time.Time
+}
+
+func (f RoleFailure) ID() string {
+	return fmt.Sprintf("%s:%s:%s", f.Claim, f.Kind, f.At.UTC().Format(time.RFC3339Nano))
+}
+
+func (s *Postgres) RoleFailures(ctx context.Context, tx pgx.Tx, issue string) ([]RoleFailure, error) {
+	rows, err := tx.Query(ctx, `select c.token, c.role, c.session, f.kind, f.cause, f.at from claims c
+		cross join lateral (values ('start', c.last_start_failure, c.last_start_failure_at),
+			('death', c.last_death_cause, c.last_death_at)) as f(kind, cause, at)
+		where c.issue = $1 and f.cause <> '' and f.at is not null
+		order by f.at, c.token, f.kind`, issue)
+	if err != nil {
+		return nil, fmt.Errorf("read the failures of %s's roles: %w", issue, err)
+	}
+	failures, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (RoleFailure, error) {
+		var f RoleFailure
+		err := row.Scan(&f.Claim, &f.Role, &f.Session, &f.Kind, &f.Cause, &f.At)
+		f.At = f.At.UTC()
+		return f, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the failures of %s's roles: %w", issue, err)
+	}
+	return failures, nil
+}
+
 func ClaimWorksStep(runs []Run, issue, project string, role claim.Role, token claim.Token) bool {
 	ran := false
 	for _, run := range runs {

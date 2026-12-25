@@ -242,7 +242,8 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) erro
 	if err := upsertClaimAndWork(ctx, tx, c); err != nil {
 		return err
 	}
-	if holders && roleHolder(c.State, c.SuspendedBy, c.Session) != roleHolder(stored.state, stored.suspendedBy, stored.session) {
+	if holders && (roleHolder(c.State, c.SuspendedBy, c.Session) != roleHolder(stored.state, stored.suspendedBy, stored.session) ||
+		failedAgain(c.LastStartFailureAt, stored.startFailureAt) || failedAgain(c.LastDeathAt, stored.deathAt)) {
 		queued, err := EnqueueRoleHolders(ctx, tx, c.Project, c.Issue, time.Now().UTC())
 		if err != nil {
 			return fmt.Errorf("put claim %s: %w", c.Token, err)
@@ -275,18 +276,26 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) erro
 }
 
 type storedClaim struct {
-	state       supervise.ClaimState
-	suspendedBy supervise.SuspendSource
-	session     string
-	hasProcess  bool
-	unlisted    bool
+	state          supervise.ClaimState
+	suspendedBy    supervise.SuspendSource
+	session        string
+	hasProcess     bool
+	unlisted       bool
+	startFailureAt time.Time
+	deathAt        time.Time
+}
+
+func failedAgain(at, stored time.Time) bool {
+	return !at.IsZero() && !at.Truncate(time.Microsecond).Equal(stored)
 }
 
 func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, state *statePublication) (storedClaim, error) {
 	var stored storedClaim
 	var storedState, by, session *string
-	err := tx.QueryRow(ctx, `select state, suspended_by, session, locator is not null from claims where token = $1 for update`,
-		string(c.Token)).Scan(&storedState, &by, &session, &stored.hasProcess)
+	var startFailureAt, deathAt *time.Time
+	err := tx.QueryRow(ctx, `select state, suspended_by, session, locator is not null, last_start_failure_at, last_death_at
+		from claims where token = $1 for update`,
+		string(c.Token)).Scan(&storedState, &by, &session, &stored.hasProcess, &startFailureAt, &deathAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if state == nil {
 			return stored, nil
@@ -310,6 +319,7 @@ func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, state *state
 	if session != nil {
 		stored.session = *session
 	}
+	stored.startFailureAt, stored.deathAt = orZero(startFailureAt), orZero(deathAt)
 	return stored, nil
 }
 

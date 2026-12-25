@@ -31,7 +31,7 @@ func newHeldRoleHoldersPublish(client dispatch.Client) *heldRoleHoldersPublish {
 	return &heldRoleHoldersPublish{Client: client, entered: make(chan []dispatch.RoleHolder, 1), release: make(chan struct{})}
 }
 
-func (d *heldRoleHoldersPublish) PutRoleHolders(ctx context.Context, key string, holders []dispatch.RoleHolder) error {
+func (d *heldRoleHoldersPublish) PutRoleHolders(ctx context.Context, key string, holders []dispatch.RoleHolder, failures []dispatch.RoleFailure) error {
 	if d.held.CompareAndSwap(false, true) {
 		d.entered <- append([]dispatch.RoleHolder{}, holders...)
 		select {
@@ -40,7 +40,7 @@ func (d *heldRoleHoldersPublish) PutRoleHolders(ctx context.Context, key string,
 			return ctx.Err()
 		}
 	}
-	return d.Client.PutRoleHolders(ctx, key, holders)
+	return d.Client.PutRoleHolders(ctx, key, holders, failures)
 }
 
 func (d *heldRoleHoldersPublish) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {

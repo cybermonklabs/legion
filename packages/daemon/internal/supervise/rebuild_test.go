@@ -436,6 +436,7 @@ var rebuildFields = map[string]string{
 	"credentialSince":       built,
 	"wake":                  built,
 	"pluginRelaunch":        built,
+	"reportRelaunch":        "kept: the relaunch that waits for the bound report's retirement, which the rebuild drops once the row names another generation, session or state",
 	"heldNames":             built,
 	"unheldDelivery":        built,
 	"refusalLogged":         built,
