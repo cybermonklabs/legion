@@ -583,7 +583,7 @@ func BuildSchedule(resolved ResolvedProfile, seed int64, duration time.Duration)
 	}
 	values, shares := topicShares(a.TopicsPerSession.Value)
 	topics := profileBucketDraws(values, shares, n, profileRNG(seed, "session-topics"))
-	answers := [...]string{"received", "progress", "done", "nak"}
+	answers := [...]string{"done", "done", "done", "done"}
 	answerRNG := profileRNG(seed, "answers")
 	s.Sessions = make([]ProfileSession, n)
 	for i := range s.Sessions {
