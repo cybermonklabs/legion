@@ -14,6 +14,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -173,7 +174,8 @@ func TestADeleteClosesAnEarlierPagesSocketWith4412(t *testing.T) {
 	t.Parallel()
 	flag := filepath.Join(t.TempDir(), "document-delete")
 	writeFlagForDocumentTest(t, flag, "on")
-	handler, _, _ := newTestServer(t, testServerOptions{documentDeleteFile: flag, documentSocket: true, settle: pastTheRun})
+	handler, database, deps := newTestServer(t, testServerOptions{documentDeleteFile: flag, documentSocket: true, settle: pastTheRun})
+	runDocumentRoomSync(t, database, deps.Docs.(*docs.Service))
 	issue := createInteractionIssue(t, handler, "SDCHECK", "Open document room", "The spec.\n").Key
 	id := flagTestDocument(t, handler, issue, "Notes.md")
 	server := httptest.NewServer(handler)

@@ -275,6 +275,7 @@ func TestADeletedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	localClock, holdingClock := clocktest.New(time.Now()), clocktest.New(time.Now())
 	handler, database, deps := newTestServer(t, testServerOptions{documentDeleteFile: flag, documentSocket: true, documentClock: localClock})
 	local := deps.Docs.(*docs.Service)
+	runDocumentRoomSync(t, database, local)
 	second := storetest.SecondProcess(t, database)
 	holding := docs.New(docs.Deps{Store: second, Identity: headerIdentity(second), DocumentDeleteFile: flag,
 		Clock: holdingClock, RoomIdleTimeout: repairRoomsNeverIdleOut})
@@ -329,49 +330,134 @@ func TestADeletedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	requireDeletedBy(t, database, offlineDoc, "user", "alice")
 }
 
-type heldDeleteClose struct {
-	*docs.Service
-	reached chan struct{}
-	release chan struct{}
+type markedDeleteCommitKey struct{}
+
+type markedDeleteCommitGate struct {
+	once      sync.Once
+	committed chan struct{}
+	release   chan struct{}
 }
 
-func (held *heldDeleteClose) CloseDeletedRoom(ctx context.Context, artifactID string) error {
-	close(held.reached)
-	<-held.release
-	return held.Service.CloseDeletedRoom(ctx, artifactID)
+func (*markedDeleteCommitGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (gate *markedDeleteCommitGate) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if ctx.Value(markedDeleteCommitKey{}) != gate || data.Err != nil || data.CommandTag.String() != "COMMIT" {
+		return
+	}
+	gate.once.Do(func() {
+		close(gate.committed)
+		<-gate.release
+	})
+}
+
+func TestAMarkedDeleteAnswersWhileTheRoomCloseWaitsForTheOwnerLock(t *testing.T) {
+	t.Parallel()
+	gate := &markedDeleteCommitGate{committed: make(chan struct{}), release: make(chan struct{})}
+	handler, database, deps := newTestServer(t, testServerOptions{
+		documentDeleteFile: documentDeleteOn(t), documentSocket: true, settle: time.Hour, tracer: gate,
+	})
+	service := deps.Docs.(*docs.Service)
+	issue := createInteractionIssue(t, handler, "ROOM", "A deleted document whose room close must wait", "# Spec\n").Key
+	doc := uploadDocument(t, handler, "/api/v1/issues/"+issue, "notes.md", "# Notes\n\nWritten in.\n").Artifact.ID
+	sockets := []struct {
+		peer *docstest.Peer
+		code int
+	}{
+		{openMarkedDeletePeer(t, handler, doc, "0", true), 4410},
+		{openMarkedDeletePeer(t, handler, doc, "0", false), 4412},
+	}
+
+	request := newDispatchRequest(t, http.MethodDelete, "/api/v1/artifacts/"+doc, nil, "alice")
+	request = request.WithContext(context.WithValue(request.Context(), markedDeleteCommitKey{}, gate))
+	resume := sync.OnceFunc(func() { close(gate.release) })
+	const limit = 5*time.Second + 500*time.Millisecond
+	started := time.Now()
+	by := started.Add(limit)
+	var answeredAt time.Time
+	deleted := startRequest(func() *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		answeredAt = time.Now()
+		return response
+	})
+	defer func() {
+		resume()
+		testwait.ReceiveInCleanup(t, "the DELETE to return after releasing the fixture", deleted.done)
+	}()
+	if _, ok := testwait.Within(gate.committed, time.Until(by)); !ok {
+		t.Fatalf("DELETE did not reach its mark's COMMIT within %s: %s", limit, deleted)
+	}
+	requireDeletedBy(t, database, doc, "user", "alice")
+
+	ctx, cancel := context.WithDeadline(t.Context(), by)
+	defer cancel()
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction holding the issue's owner lock: %v", err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if err := store.LockOwner(ctx, holder, store.IssueOwner(issue)); err != nil {
+		t.Fatalf("hold the issue's owner lock after the mark committed: %v", err)
+	}
+
+	runDocumentRoomSync(t, database, service)
+	holderPID := holder.Conn().PgConn().PID()
+	closePID := testwait.Until(t, "the reconnect sweep to queue on the held owner lock (its PostgreSQL backend)", func() (int, bool) {
+		var pid int
+		if err := database.Pool.QueryRow(ctx, `
+			select coalesce(min(pid), 0) from pg_locks
+			where locktype = 'advisory' and not granted
+			  and database = (select oid from pg_database where datname = current_database())
+			  and $1::integer = any(pg_blocking_pids(pid))
+		`, holderPID).Scan(&pid); err != nil {
+			t.Fatalf("read the close waiting behind PostgreSQL backend %d: %v", holderPID, err)
+		}
+		return pid, pid != 0
+	})
+
+	resume()
+	if _, ok := testwait.Within(deleted.done, time.Until(by)); !ok {
+		waiters, err := storetest.LockWaiters(t.Context(), holder)
+		t.Fatalf("DELETE did not answer within %s while the owner lock was held: sweep backend %d, blocked backends=%d (read error: %v)",
+			limit, closePID, waiters, err)
+	}
+	if took := answeredAt.Sub(started); took > limit {
+		t.Fatalf("DELETE answered after %s while the owner lock was held, want within %s", took, limit)
+	}
+	if deleted.response.Code != http.StatusNoContent || deleted.response.Body.Len() != 0 {
+		t.Fatalf("delete %s returned %s, want 204 and no body", doc, deleted)
+	}
+	if err := holder.Rollback(t.Context()); err != nil {
+		t.Fatalf("let the issue's owner lock go: %v", err)
+	}
+	for _, socket := range sockets {
+		testwait.Receive(t, "the reconnect sweep to close the socket after taking the owner lock", socket.peer.Ended)
+		if got := socket.peer.CloseFrame(); got != socket.code {
+			t.Fatalf("close frame after reconnect = %d (%s), want %d", got, socket.peer.Ending(), socket.code)
+		}
+	}
+	testwait.Eventually(t, "the reconnect sweep to evict the deleted room", func() bool {
+		return !slices.Contains(service.ResidentRooms(), doc)
+	})
 }
 
 func TestADeletesLateCloseLeavesTheRestoredDocumentsRoomOpen(t *testing.T) {
 	t.Parallel()
-	flag := documentDeleteOn(t)
-	held := &heldDeleteClose{reached: make(chan struct{}), release: make(chan struct{})}
-	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		held.Service = docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: time.Hour, DocumentDeleteFile: flag})
-		shutDownAtEnd(t, held.Service)
-		return held
-	}, func(input *DepsInput) {
-		input.DocumentDeleteFile = flag
+	handler, database, deps := newTestServer(t, testServerOptions{
+		documentDeleteFile: documentDeleteOn(t), documentSocket: true, settle: time.Hour,
 	})
-	let := sync.OnceFunc(func() { close(held.release) })
-	testcleanup.Add(t, let)
 	issue := createInteractionIssue(t, handler, "LATE", "A document restored before its delete closes the room", "# Spec\n").Key
 	doc := uploadDocument(t, handler, "/api/v1/issues/"+issue, "late.md", "# Late\n\nWritten in.\n").Artifact.ID
 
-	deleteRequest := newDispatchRequest(t, http.MethodDelete, "/api/v1/artifacts/"+doc, nil, "alice")
-	deleted := startRequest(func() *httptest.ResponseRecorder {
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, deleteRequest)
-		return response
-	})
-	testwait.Receive(t, "the delete to commit and reach the room close", held.reached)
+	removedDocument(t, handler, doc)
 	requireDeletedBy(t, database, doc, "user", "alice")
 	restoredDocument(t, handler, doc)
-	peer := openMarkedDeletePeer(t, http.HandlerFunc(held.ServeHTTP), doc, "1", true)
+	peer := openMarkedDeletePeer(t, handler, doc, "1", true)
 
-	let()
-	testwait.Receive(t, "the delete to answer once its late close returns", deleted.done)
-	if deleted.response.Code != http.StatusNoContent {
-		t.Fatalf("delete %s returned %s, want 204", doc, deleted)
+	if err := deps.Docs.CloseDeletedRoom(t.Context(), doc); err != nil {
+		t.Fatalf("late close for the delete of %s: %v", doc, err)
 	}
 	requireMarkedDeletePeerAnswers(t, peer)
 }
