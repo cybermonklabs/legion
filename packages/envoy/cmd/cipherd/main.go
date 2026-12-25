@@ -468,17 +468,13 @@ func main() {
 	if cfg.EnvoyURL != "" {
 		w := wake.Envoy{URL: cfg.EnvoyURL, Account: ciphertoken.NewAccountToken("BROKER_ENVOY_ACCOUNT_TOKEN_FILE", cfg.EnvoyAccountTokenFile), HTTP: &http.Client{Timeout: 10 * time.Second}}
 		waker = func(ctx context.Context, enrollmentID, requestID, state string) {
-			sid, _ := reqMachine.SessionID(ctx, requestID)
+			sid, _ := enr.SessionID(ctx, enrollmentID)
 			if sid == "" {
-				sid, _ = enr.SessionID(ctx, enrollmentID)
+				sid, _ = reqMachine.SessionID(ctx, requestID)
 			}
-			if sid == "" {
-				return
+			if sid != "" {
+				w.Notify(ctx, sid, requestID, state)
 			}
-			if claims, _ := enr.SessionClaims(ctx, sid); slices.ContainsFunc(claims, wake.ControllerClaim) {
-				return
-			}
-			w.Notify(ctx, sid, requestID, state)
 		}
 	}
 	sweeper := newBrokerSweeper(cfg, enr, reqMachine, mach, oauthStore, waker)

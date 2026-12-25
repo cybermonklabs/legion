@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The broker sends a pending request's expiry or denial receipt to the session that made the
+  request: the live session of its enrollment, or, where that enrollment names none, the session
+  the request names. A session that another session's request names gets no receipt.
+time: 2026-12-25T18:45:30Z
+custom:
+    Issue: INFRA-9487

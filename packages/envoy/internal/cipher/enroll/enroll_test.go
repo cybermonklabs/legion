@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -675,28 +674,6 @@ func TestSessionID(t *testing.T) {
 
 	if got, err := svc.SessionID(ctx, uuid.NewString()); err != nil || got != "" {
 		t.Fatalf("SessionID(nonexistent) = %q, %v, want empty, nil", got, err)
-	}
-}
-
-func TestSessionClaimsNamesTheClaimsOfTheSessionsLiveEnrollments(t *testing.T) {
-	ctx := context.Background()
-	r := newPodRig(t)
-	launcher := r.login(t, launcherAccount, "pod-uid-daemon")
-	const controllerClaim = "legion-acme-controller"
-	controller := claimPod(t, r, launcher, controllerClaim, "controller-session", "pod-uid-controller")
-	claimPod(t, r, launcher, plannerClaim, "planner-session", "pod-uid-planner")
-
-	if got, err := r.svc.SessionClaims(ctx, "controller-session"); err != nil || !slices.Equal(got, []string{controllerClaim}) {
-		t.Fatalf("SessionClaims(controller-session) = %q, %v, want [%s]", got, err, controllerClaim)
-	}
-	if got, err := r.svc.SessionClaims(ctx, "no-such-session"); err != nil || len(got) != 0 {
-		t.Fatalf("SessionClaims(no-such-session) = %q, %v, want none", got, err)
-	}
-	if err := r.svc.Revoke(ctx, launcher, controller.ID.String(), record.LauncherActor(launcher.ID.String())); err != nil {
-		t.Fatalf("Revoke(controller): %v", err)
-	}
-	if got, err := r.svc.SessionClaims(ctx, "controller-session"); err != nil || len(got) != 0 {
-		t.Fatalf("SessionClaims(revoked controller) = %q, %v, want none", got, err)
 	}
 }
 

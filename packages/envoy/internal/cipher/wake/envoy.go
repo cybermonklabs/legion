@@ -7,10 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -25,11 +23,6 @@ type secretRequestPayload struct {
 	Type      string `json:"type"`
 	RequestID string `json:"request_id"`
 	State     string `json:"state"`
-}
-
-func ControllerClaim(claim string) bool {
-	project := contracts.RoleProject(claim)
-	return project != contracts.NoProject && claim == contracts.ControllerRoleToken(strings.ToLower(project))
 }
 
 func (e Envoy) Notify(ctx context.Context, sessionID, requestID, state string) {

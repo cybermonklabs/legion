@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -17,92 +18,117 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-func TestBrokerSweepSendsNoReceiptToAControllerOrARevokedEnrollmentsSession(t *testing.T) {
-	t.Parallel()
-	const (
-		headless = "live-pod-controller"
-		fallback = "fallback-reviewer"
-		revoked  = "revoked-reviewer"
-		worker   = "ops-legion-acme-controller"
-		bearer   = "wake-listener-test-account"
-	)
-	var sends []listenerwire.SendRequest
-	var mu sync.Mutex
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+bearer {
-			t.Errorf("unauthenticated wake listener call: %s %s", r.Method, r.URL.Path)
+type receiptListener struct {
+	env   []string
+	mu    sync.Mutex
+	sends []listenerwire.SendRequest
+}
+
+func newReceiptListener(t *testing.T) *receiptListener {
+	t.Helper()
+	const bearer = "wake-listener-test-account"
+	r := &receiptListener{}
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Header.Get("Authorization") != "Bearer "+bearer {
+			t.Errorf("unauthenticated wake listener call: %s %s", req.Method, req.URL.Path)
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
-			t.Errorf("unexpected wake listener call: %s %s", r.Method, r.URL.Path)
+		if req.Method != http.MethodPost || req.URL.Path != "/v1/messages/send" {
+			t.Errorf("unexpected wake listener call: %s %s", req.Method, req.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
 		var send listenerwire.SendRequest
-		if err := json.NewDecoder(r.Body).Decode(&send); err != nil {
+		if err := json.NewDecoder(req.Body).Decode(&send); err != nil {
 			t.Errorf("decode wake: %v", err)
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		mu.Lock()
-		sends = append(sends, send)
-		mu.Unlock()
+		r.mu.Lock()
+		r.sends = append(r.sends, send)
+		r.mu.Unlock()
 		w.WriteHeader(http.StatusOK)
 	}))
-	defer listener.Close()
+	t.Cleanup(listener.Close)
 	file := filepath.Join(t.TempDir(), "envoy-account-token")
 	if err := os.WriteFile(file, []byte(bearer), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	r.env = []string{"BROKER_ENVOY_URL=" + listener.URL, "BROKER_ENVOY_ACCOUNT_TOKEN_FILE=" + file}
+	return r
+}
+
+func (r *receiptListener) received() []listenerwire.SendRequest {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.sends)
+}
+
+func askAsPod(t *testing.T, pods podclient.Pods, launcher podclient.Launcher, base, runtimeID, enrolledSession, claim, target string) (podclient.Pod, string) {
+	t.Helper()
+	key := proofKey(t)
+	thumbprint, err := proof.Thumbprint(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := proof.SignLauncher(launcher.Key, launcher.CredentialID, http.MethodPost, base+"/v1/enrollments", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	enrollment := map[string]any{
+		"kind": "pod", "runtime_id": runtimeID, "thumbprint": thumbprint,
+		"pod_token": pods.Token(approvalPodAccount, runtimeID), "claim": claim,
+	}
+	if enrolledSession != "" {
+		enrollment["session_id"] = enrolledSession
+	}
+	status, answer := accountCall(t, base, http.MethodPost, "/v1/enrollments", map[string]string{"Proof": signed}, enrollment)
+	var enrolled struct {
+		ID string `json:"enrollment_id"`
+	}
+	if status != http.StatusCreated || json.Unmarshal(answer, &enrolled) != nil || enrolled.ID == "" {
+		t.Fatalf("enroll %s: %d %s", runtimeID, status, answer)
+	}
+	pod := podclient.Pod{RuntimeID: runtimeID, EnrollmentID: enrolled.ID, Key: key}
+	body := pods.Body(pod, podclient.Request{Names: []string{signInOffHumanSecret}})
+	if target != "" {
+		body["session_id"] = target
+	}
+	status, answer = pods.Signed(pod, http.MethodPost, "/v1/requests", body)
+	var reply podclient.RequestReply
+	if status != http.StatusOK || json.Unmarshal(answer, &reply) != nil || reply.State != "pending" || reply.RequestID == "" {
+		t.Fatalf("the broker did not create a pending request for %s: %d %s", runtimeID, status, answer)
+	}
+	return pod, reply.RequestID
+}
+
+func TestBrokerSweepSendsEachExpiryReceiptToTheSessionThatMadeTheRequest(t *testing.T) {
+	t.Parallel()
+	const (
+		controller       = "live-pod-controller"
+		otherController  = "another-controller-session"
+		planner          = "planner-session"
+		namedWorker      = "ops-worker-session"
+		sessionlessNamed = "tester-session"
+		fallback         = "fallback-reviewer"
+		revoked          = "revoked-reviewer"
+	)
+	receipts := newReceiptListener(t)
 	f := newApprovalFixture(t)
 	f.secrets = signInOffSecrets(t)
 	public := newFront(t)
 	databaseURL := storetest.URL(t)
-	broker := f.start(t, databaseURL, public.URL, append(f.signInEnv(),
-		"BROKER_ENVOY_URL="+listener.URL, "BROKER_ENVOY_ACCOUNT_TOKEN_FILE="+file, "BROKER_SWEEP_SECONDS=1")...)
+	broker := f.start(t, databaseURL, public.URL, append(append(f.signInEnv(), receipts.env...), "BROKER_SWEEP_SECONDS=1")...)
 	public.route(t, broker)
 	pods := f.pods(t, public.URL)
 	launcher := pods.LogIn(approvalLauncherService, approvalLauncherAccount)
 	db := connectToBroker(t, databaseURL)
 	ctx := testwait.Context(t)
-
 	ask := func(runtimeID, enrolledSession, claim, target string) string {
 		t.Helper()
-		key := proofKey(t)
-		thumbprint, err := proof.Thumbprint(&key.PublicKey)
-		if err != nil {
-			t.Fatal(err)
-		}
-		signed, err := proof.SignLauncher(launcher.Key, launcher.CredentialID, http.MethodPost, public.URL+"/v1/enrollments", time.Now())
-		if err != nil {
-			t.Fatal(err)
-		}
-		enrollment := map[string]any{
-			"kind": "pod", "runtime_id": runtimeID, "thumbprint": thumbprint,
-			"pod_token": pods.Token(approvalPodAccount, runtimeID), "claim": claim,
-		}
-		if enrolledSession != "" {
-			enrollment["session_id"] = enrolledSession
-		}
-		status, answer := accountCall(t, public.URL, http.MethodPost, "/v1/enrollments", map[string]string{"Proof": signed}, enrollment)
-		var enrolled struct {
-			ID string `json:"enrollment_id"`
-		}
-		if status != http.StatusCreated || json.Unmarshal(answer, &enrolled) != nil || enrolled.ID == "" {
-			t.Fatalf("enroll %s: %d %s", runtimeID, status, answer)
-		}
-		pod := podclient.Pod{RuntimeID: runtimeID, EnrollmentID: enrolled.ID, Key: key}
-		body := pods.Body(pod, podclient.Request{Names: []string{signInOffHumanSecret}})
-		if target != "" {
-			body["session_id"] = target
-		}
-		status, answer = pods.Signed(pod, http.MethodPost, "/v1/requests", body)
-		var reply podclient.RequestReply
-		if status != http.StatusOK || json.Unmarshal(answer, &reply) != nil || reply.State != "pending" || reply.RequestID == "" {
-			t.Fatalf("the broker did not create a pending request: %d %s", status, answer)
-		}
-		return reply.RequestID
+		_, id := askAsPod(t, pods, launcher, public.URL, runtimeID, enrolledSession, claim, target)
+		return id
 	}
 	expire := func(ids ...string) {
 		t.Helper()
@@ -123,45 +149,85 @@ func TestBrokerSweepSendsNoReceiptToAControllerOrARevokedEnrollmentsSession(t *t
 		})
 	}
 
-	headlessRequest := ask("headless-controller-pod", headless, "legion-demo-controller", "")
-	explicitRequest := ask("requesting-controller-pod", "another-controller-session", "legion-acme-controller", worker)
-	fallbackRequest := ask("fallback-receipt-pod", fallback, "legion-acme-acme-8-reviewer", "")
-	namesControllerRequest := ask("controller-naming-pod", "planner-session", "legion-demo-demo-7-planner", headless)
+	controllersOwn := ask("headless-controller-pod", controller, "legion-demo-controller", "")
+	controllerNamesWorker := ask("requesting-controller-pod", otherController, "legion-acme-controller", namedWorker)
+	workerNamesController := ask("controller-naming-pod", planner, "legion-demo-demo-7-planner", controller)
+	sessionless := ask("sessionless-pod", "", "legion-acme-acme-5-tester", sessionlessNamed)
 	revokedRequest := ask("revoked-receipt-pod", revoked, "legion-acme-acme-9-reviewer", "")
+	fallbackRequest := ask("fallback-receipt-pod", fallback, "legion-acme-acme-8-reviewer", "")
 	if tag, err := db.Exec(ctx, `update enrollments set revoked_at=now() where id=(select enrollment_id from requests where id=$1)`, revokedRequest); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("cannot revoke the enrollment of request %s: %v (%d rows)", revokedRequest, err, tag.RowsAffected())
 	}
-	first := []string{headlessRequest, explicitRequest, revokedRequest, namesControllerRequest}
+	first := []string{controllersOwn, controllerNamesWorker, workerNamesController, sessionless, revokedRequest}
 	expire(first...)
 	for _, id := range first {
 		awaitExpired(id)
 	}
 	expire(fallbackRequest)
 	seen := testwait.UntilPolling(t, 100*time.Millisecond, "the fallback worker's receipt after its request expires", func() ([]listenerwire.SendRequest, bool) {
-		mu.Lock()
-		defer mu.Unlock()
-		for _, send := range sends {
-			if send.TargetSession == fallback {
-				return append([]listenerwire.SendRequest(nil), sends...), true
-			}
-		}
-		return nil, false
+		sends := receipts.received()
+		return sends, slices.ContainsFunc(sends, func(send listenerwire.SendRequest) bool { return send.TargetSession == fallback })
 	})
 	awaitExpired(fallbackRequest)
-	if len(seen) != 2 {
-		var targets []string
-		for _, send := range seen {
-			targets = append(targets, send.TargetSession)
-		}
-		t.Fatalf("broker sent automatic expiry receipts to %v, want only the explicit worker %s and fallback worker %s, none to the controller %s (as the enrollment's session or a request's named session) or the revoked enrollment's session %s", targets, worker, fallback, headless, revoked)
+
+	wants := map[string]string{
+		controller:       controllersOwn,
+		otherController:  controllerNamesWorker,
+		planner:          workerNamesController,
+		sessionlessNamed: sessionless,
+		fallback:         fallbackRequest,
 	}
-	wants := map[string]string{worker: explicitRequest, fallback: fallbackRequest}
+	var targets []string
+	for _, send := range seen {
+		targets = append(targets, send.TargetSession)
+	}
+	if len(seen) != len(wants) {
+		t.Fatalf("broker sent automatic expiry receipts to %v, want one to each session that made a request: %s (its own), %s (not %s, which its request named), %s (not %s, which its request named), %s (named by a request of an enrollment with no session) and %s; none to the revoked enrollment's %s",
+			targets, controller, otherController, namedWorker, planner, controller, sessionlessNamed, fallback, revoked)
+	}
 	for _, send := range seen {
 		id, ok := wants[send.TargetSession]
 		want := `{"type":"secret-request","request_id":"` + id + `","state":"expired"}`
 		if !ok || send.Source != "envoy" || send.Message != "secret request expired" || send.Payload == nil || *send.Payload != want {
-			t.Fatalf("receipt = %+v, want one Envoy expiry notice for %s's request %s", send, send.TargetSession, id)
+			t.Fatalf("receipt = %+v among %v, want one Envoy expiry notice for %s's request %s", send, targets, send.TargetSession, id)
 		}
 		delete(wants, send.TargetSession)
+	}
+}
+
+func TestASignInOffBrokerDeniesAControllersOwnRequestAndTellsTheController(t *testing.T) {
+	t.Parallel()
+	const controller = "denied-pod-controller"
+	receipts := newReceiptListener(t)
+	f := newApprovalFixture(t)
+	f.secrets = signInOffSecrets(t)
+	public := newFront(t)
+	databaseURL := storetest.URL(t)
+	on := f.start(t, databaseURL, public.URL, append(f.signInEnv(), receipts.env...)...)
+	public.route(t, on)
+	pods := f.pods(t, public.URL)
+	launcher := pods.LogIn(approvalLauncherService, approvalLauncherAccount)
+	pod, requestID := askAsPod(t, pods, launcher, public.URL, "denied-controller-pod", controller, "legion-demo-controller", "")
+	on.Terminate(t)
+	if err := on.AwaitExit(t); err != nil {
+		t.Fatalf("the sign-in-on broker exited with %v, want 0:\n%s", err, on.Log())
+	}
+
+	off := f.start(t, databaseURL, public.URL, append(append(signInOffEnv(), emptyProfilesAt(t, 1)), receipts.env...)...)
+	public.route(t, off)
+	reply := testwait.UntilPolling(t, 100*time.Millisecond, "the sign-in-off sweep to deny the controller's request", func() (podclient.RequestReply, bool) {
+		reply := pods.State(pod, requestID)
+		return reply, reply.State != "pending"
+	})
+	if reply.State != "denied" {
+		t.Fatalf("the controller's request after the sign-in-off sweep = %+v, want denied", reply)
+	}
+	want := `{"type":"secret-request","request_id":"` + requestID + `","state":"denied"}`
+	sends := testwait.UntilPolling(t, 100*time.Millisecond, "the controller's denial receipt", func() ([]listenerwire.SendRequest, bool) {
+		sends := receipts.received()
+		return sends, len(sends) > 0
+	})
+	if len(sends) != 1 || sends[0].TargetSession != controller || sends[0].Message != "secret request denied" || sends[0].Payload == nil || *sends[0].Payload != want {
+		t.Fatalf("receipts = %+v, want one Envoy denial notice to the controller %s for its own request %s", sends, controller, requestID)
 	}
 }

@@ -1744,14 +1744,6 @@ func (s *Service) SessionID(ctx context.Context, id string) (string, error) {
 	return *sessionID, nil
 }
 
-func (s *Service) SessionClaims(ctx context.Context, sessionID string) ([]string, error) {
-	rows, err := s.Store.Pool.Query(ctx, `select claim from enrollments where session_id=$1 and revoked_at is null and claim is not null`, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
-}
-
 const jtiPruneEvery = time.Minute
 
 func (s *Service) Replay(ctx context.Context, jti string, expires time.Time) (bool, error) {
