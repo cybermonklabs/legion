@@ -85,12 +85,11 @@ func TestReadFloorNowBoundsTheReadsByTimeAndByBytes(t *testing.T) {
 }
 
 // TestAReadBySubjectBelowTheFloorIsRefusedUnsent stores a copy on a lane, then about 27 MB of
-// filler on another subject, closes every block but the first and the last, and reads the lane
-// with a floor at the stream's end. The control sends the read by subject from past the copy and
-// must fail on a closed block. Through NextStoredMessageAbove the same start must be refused with
-// ErrBelowFloor, which no sent read could answer; a start at the floor must find the copy stored
-// after it, and a start at the stream's first sequence must find the first copy through the
-// server's per-subject index, past the closed blocks.
+// filler on another subject, closes every block but the first and the last, reads the floor at the
+// stream's end and stores a second copy there. The control sends the read by subject from past the
+// first copy and must fail on a closed block. Through NextStoredMessageAbove the same start, and
+// a start at the stream's first sequence, must be refused with ErrBelowFloor, which no sent read
+// could answer; a start at the floor must find the second copy.
 func TestAReadBySubjectBelowTheFloorIsRefusedUnsent(t *testing.T) {
 	server, uri := testnats.Start(t)
 	client, err := ConnectOwningStream([]string{uri}, WithReplicas(1), WithName(t.Name()))
@@ -120,6 +119,15 @@ func TestAReadBySubjectBelowTheFloorIsRefusedUnsent(t *testing.T) {
 	testwait.Until(t, "the client to reconnect once its server started again", func() (string, bool) {
 		return client.Connection().Status().String(), client.Connected()
 	})
+	floor, err := client.ReadFloorNow(ctx, streamfloor.Bounds{Window: time.Hour, Bytes: 1})
+	if err != nil {
+		t.Fatalf("read the floor: %v", err)
+	}
+	later, err := client.JS().Publish(lane, []byte(`{"copy":2}`), nats.Context(ctx))
+	if err != nil {
+		t.Fatalf("store the lane's copy past the floor: %v", err)
+	}
+	t.Logf("the lane's copies are at %d and %d; the floor is %+v", first.Sequence, later.Sequence, floor)
 
 	t.Run("control: a read by subject from past the copy walks the closed blocks", func(t *testing.T) {
 		body, err := json.Marshal(struct {
@@ -141,16 +149,6 @@ func TestAReadBySubjectBelowTheFloorIsRefusedUnsent(t *testing.T) {
 		}
 	})
 
-	floor, err := client.ReadFloorNow(ctx, streamfloor.Bounds{Window: time.Hour, Bytes: 1})
-	if err != nil {
-		t.Fatalf("read the floor: %v", err)
-	}
-	later, err := client.JS().Publish(lane, []byte(`{"copy":2}`), nats.Context(ctx))
-	if err != nil {
-		t.Fatalf("store the lane's copy past the floor: %v", err)
-	}
-	t.Logf("the lane's copies are at %d and %d; the floor is %+v", first.Sequence, later.Sequence, floor)
-
 	below, err := client.NextStoredMessageAbove(ctx, floor, lane, first.Sequence+1)
 	var refused *BelowFloorError
 	if !errors.Is(err, ErrBelowFloor) || !errors.As(err, &refused) || refused.Start != first.Sequence+1 || refused.Floor != floor || refused.Subject != lane {
@@ -159,8 +157,8 @@ func TestAReadBySubjectBelowTheFloorIsRefusedUnsent(t *testing.T) {
 	if above, err := client.NextStoredMessageAbove(ctx, floor, lane, floor.Seq); err != nil || above.Sequence != later.Sequence {
 		t.Fatalf("a read from the floor %d answered %d (%v), want the copy at %d", floor.Seq, above.Sequence, err, later.Sequence)
 	}
-	if fromFirst, err := client.NextStoredMessageAbove(ctx, floor, lane, floor.First); err != nil || fromFirst.Sequence != first.Sequence {
-		t.Fatalf("a read from the stream's first sequence %d answered %d (%v), want the copy at %d", floor.First, fromFirst.Sequence, err, first.Sequence)
+	if _, err := client.NextStoredMessageAbove(ctx, floor, lane, floor.First); !errors.Is(err, ErrBelowFloor) {
+		t.Fatalf("a read from the stream's first sequence %d answered %v, want a refusal", floor.First, err)
 	}
 }
 
