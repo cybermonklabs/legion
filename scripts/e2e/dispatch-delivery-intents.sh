@@ -79,6 +79,9 @@
 #                                      names it
 #   DELIVERY_INTENTS_E2E_CASE          every case: one case's name above runs the setup and that
 #                                      case alone; a name that is no case runs nothing and fails
+#   DELIVERY_INTENTS_E2E_DECLARED_CASES unset: when set, the case names Bazel declares a target
+#                                      for (DELIVERY_INTENTS_CASES in scripts/BUILD.bazel), and
+#                                      the run fails unless they are exactly the driver's cases
 #   DELIVERY_INTENTS_E2E_EVIDENCE_DIR  TEST_UNDECLARED_OUTPUTS_DIR under bazel test, else unset:
 #                                      when set, the directory the Dispatch server log is saved
 #                                      to as dispatch.log, on a pass or a failure

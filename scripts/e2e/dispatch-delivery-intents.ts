@@ -10,7 +10,7 @@
 //     DELIVERY_INTENTS_E2E_DISPATCH_SOCKET=<keeper socket> DELIVERY_INTENTS_E2E_HELD_PORT=<held-port.py> \
 //     DELIVERY_INTENTS_E2E_PYTHON=<python3> \
 //     [DELIVERY_INTENTS_E2E_MODE=cases|timing] [DELIVERY_INTENTS_E2E_TIMING_BOUNDS=1] \
-//     [DELIVERY_INTENTS_E2E_CASE=<case>] \
+//     [DELIVERY_INTENTS_E2E_CASE=<case>] [DELIVERY_INTENTS_E2E_DECLARED_CASES=<cases>] \
 //     bun scripts/e2e/dispatch-delivery-intents.ts <dispatch-url> <nats-url> <listener-url>
 //
 // The script holds every other process - NATS, the listener, the OIDC issuer - and hands this
@@ -27,8 +27,11 @@
 // Each case prints `== <case>`, what it read, then `ok <case>` or `FAIL <case>: <why>`; every case
 // runs, a summary line follows, and the exit status is 1 when any case failed. With
 // DELIVERY_INTENTS_E2E_CASE set, the setup runs and then that one case alone, and a name that is no
-// case runs nothing and exits 1, so a misspelled name never passes. A step outside the cases that
-// fails (a registration, the project, a process that will not start) exits 2 naming it.
+// case runs nothing and exits 1, so a misspelled name never passes. With
+// DELIVERY_INTENTS_E2E_DECLARED_CASES set, the run exits 1 unless it names exactly the driver's
+// cases, in order, so a case that Bazel declares no target for fails every target. A step
+// outside the cases that fails (a registration, the project, a process that will not start)
+// exits 2 naming it.
 import { openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 
 import { connect, StringCodec } from "nats";
@@ -47,6 +50,7 @@ const listenerToken = process.env.DELIVERY_INTENTS_E2E_LISTENER_TOKEN ?? "";
 const mode = process.env.DELIVERY_INTENTS_E2E_MODE ?? "cases";
 const judgeTiming = process.env.DELIVERY_INTENTS_E2E_TIMING_BOUNDS === "1";
 const onlyCase = process.env.DELIVERY_INTENTS_E2E_CASE ?? "";
+const declaredCases = process.env.DELIVERY_INTENTS_E2E_DECLARED_CASES;
 if (
   dispatchUrl === undefined ||
   natsUrl === undefined ||
@@ -76,9 +80,6 @@ const copyWaitMs = 60_000;
 /** How long the run keeps listening once every copy it expects has arrived: the window a second
  *  copy of the same write would show in. */
 const repeatWaitMs = 4_000;
-/** How long a case that expects no copy at all listens, with a server up and its outbox holding
- *  the publisher hold throughout. */
-const noCopyWaitMs = 25_000;
 /** How long the server has to log that it holds a delivery write before its commit. */
 const holdLineWaitMs = 30_000;
 /** How long the run gives the server to report that it no longer publishes the outbox once the
@@ -595,7 +596,7 @@ const registeredLine = "dispatch: registered this server process";
 
 /** Adds a live server process whose signing keys no server of this run holds, so the next server
  *  to start is refused and waits at admission until this row's heartbeat lapses (processes'
- *  LiveWindow, 15 s, by the database's now()). It registers at this build's owner lock protocol
+ *  LiveWindow, by the database's now()). It registers at this build's owner lock protocol
  *  (store.OwnerLockProtocol), so only the keys refuse. Answers the row's instance. */
 function addRefusingPeer(): string {
   return psql(
@@ -607,9 +608,14 @@ function addRefusingPeer(): string {
   );
 }
 
+/** The heartbeat of the server the start-order case refuses: its LiveWindow is three of them
+ *  (6 s), and it waits a LiveWindow and a HeartbeatInterval (8 s) after its first refusal,
+ *  retrying every heartbeat (cmd/dispatch's startup_preflight). */
+const refusedHeartbeat = "2s";
+
 /** Stamps the refusing peer's heartbeat `age` before the database's now(): 0 s keeps it live
- *  however slowly the server boots, and 10 s lets it lapse about 5 s later, well inside the wait
- *  of a LiveWindow and a HeartbeatInterval (20 s) that a refused server gives it. */
+ *  however slowly the server boots, and 4 s lets it lapse about 2 s later, well inside the 8 s
+ *  that a server booted with refusedHeartbeat waits for it. */
 function stampRefusingPeer(peer: string, age: string): void {
   psql(
     `update server_processes set heartbeat_at = now() - interval '${age}' where instance = '${peer}'`,
@@ -678,8 +684,10 @@ function deliveryState(answer: unknown): string {
 // --- the cases -----------------------------------------------------------------------------------
 
 const results: { name: string; ok: boolean }[] = [];
+const caseNames: string[] = [];
 
 async function runCase(name: string, body: () => Promise<string | undefined>): Promise<void> {
+  caseNames.push(name);
   if (onlyCase !== "" && name !== onlyCase) return;
   console.log(`== ${name}`);
   let failure: string | undefined;
@@ -941,7 +949,10 @@ await runCase("message-direct-during-registration", async () => {
   let earlyHold = false;
   let create: Promise<PromiseSettledResult<unknown>[]>;
   try {
-    const restarted = spawnDispatch({});
+    const restarted = spawnDispatch({
+      DISPATCH_TEST_HOOKS: "1",
+      DISPATCH_TEST_PROCESS_HEARTBEAT: refusedHeartbeat,
+    });
     // The refusal is the case's precondition: a boot that reaches admission another way leaves
     // the reads below nothing to watch, and fails here rather than passing.
     const refusedBy = Date.now() + healthyWaitMs;
@@ -953,7 +964,7 @@ await runCase("message-direct-during-registration", async () => {
       }
       await Bun.sleep(200);
     }
-    stampRefusingPeer(peer, "10 seconds");
+    stampRefusingPeer(peer, "4 seconds");
     create = Promise.allSettled([agentMessage(sessionA, marker)]);
     // The row is read before the log, so a row seen while the log still holds no registration
     // stood before it; the log line catches a hold taken and lost between two polls.
@@ -1138,7 +1149,8 @@ await runCase("rolled-back", async () => {
   note(`with DISPATCH_TEST_DELIVERY_COMMIT=rollback the comment answered: ${answered}`);
   await restartDispatch();
   note("envoy-dispatch is up again with no hook");
-  await settledCopies(marker, { [sessionA]: 0, [sessionB]: 0 }, noCopyWaitMs);
+  await awaitPublisher(true);
+  await settledCopies(marker, { [sessionA]: 0, [sessionB]: 0 });
   const after = intentsHeld();
   const left = writeRowsOf(marker);
   note(
@@ -1177,7 +1189,8 @@ await runCase("killed-before-the-commit", async () => {
   await held;
   await startDispatch();
   note("envoy-dispatch is up again with no hook");
-  await settledCopies(marker, { [sessionA]: 0, [sessionB]: 0 }, noCopyWaitMs);
+  await awaitPublisher(true);
+  await settledCopies(marker, { [sessionA]: 0, [sessionB]: 0 });
   const after = intentsHeld();
   const left = writeRowsOf(marker);
   note(
@@ -1195,6 +1208,12 @@ const failed = results.filter((result) => !result.ok).map((result) => result.nam
 if (onlyCase !== "" && results.length === 0) {
   failed.push(onlyCase);
   console.log(`FAIL ${onlyCase}: DELIVERY_INTENTS_E2E_CASE names no case of this driver`);
+}
+if (declaredCases !== undefined && declaredCases !== caseNames.join(" ")) {
+  failed.push("declared-cases");
+  console.log(
+    `FAIL declared-cases: Bazel declares the cases "${declaredCases}" (DELIVERY_INTENTS_CASES in scripts/BUILD.bazel) and this driver runs "${caseNames.join(" ")}": make the two lists the same`
+  );
 }
 console.log(
   `summary: ${results.filter((result) => result.ok).length} ok, ${failed.length} FAIL${failed.length === 0 ? "" : ` (${failed.join(", ")})`}`

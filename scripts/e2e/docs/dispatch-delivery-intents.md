@@ -6,7 +6,9 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 # → "dispatch delivery intents e2e: PASS in <n>s", exit 0
 ```
 
-`bazel test //scripts:dispatch_delivery_intents_test` runs it sealed: the target hands it the five programs of `//packages/envoy:delivery_intents_binaries` in `DELIVERY_INTENTS_E2E_BINARIES`, a PostgreSQL server of its own (the `postgres` service, which sets `LEGION_TEST_PG_DSN`), Bun and the checkout's install, so the run builds nothing, and the Dispatch server log goes to the test's undeclared outputs.
+Bazel runs it sealed, one `small` test per case: `//scripts:dispatch_delivery_intents_<case>_test`, with the case's `-` as `_`, generated from `DELIVERY_INTENTS_CASES` in `scripts/BUILD.bazel`.
+Each target sets `DELIVERY_INTENTS_E2E_CASE` to its case and hands the run the five programs of `//packages/envoy:delivery_intents_binaries` in `DELIVERY_INTENTS_E2E_BINARIES`, a PostgreSQL server of its own (the `postgres` service, which sets `LEGION_TEST_PG_DSN`), Bun and the checkout's install, so the run builds nothing, and the Dispatch server log goes to the test's undeclared outputs.
+A new case needs its own name in `DELIVERY_INTENTS_CASES`, and the case must pass alone within the 60 s deadline, the setup and the Postgres service included.
 
 Runs on any Linux host with `bun`, `curl`, `psql` and `python3` (for [`lib/held-port.py`](lib/held-port.md) and [`lib/loopback-dsn.py`](lib/loopback-dsn.md)), and `go` where it builds the programs — no Docker.
 It is the live proof of Dispatch's delivery intents:
@@ -39,6 +41,11 @@ Each item below names an input and its default, then what it means.
 
   one case's name below: the run does its setup and then that case alone.
   A name that is no case runs nothing and fails the run, so a misspelled name never passes
+
+- `DELIVERY_INTENTS_E2E_DECLARED_CASES` — unset
+
+  the case names Bazel declares a target for, in the driver's order and separated by spaces, as each target sets it from `DELIVERY_INTENTS_CASES`.
+  When set, the run fails unless it names exactly the driver's cases, so a case with no target fails every target
 
 Neither port is an input.
 The listener serves on a port the kernel chose, held from that choice until it serves on it (`lib/rig.sh`'s `start_held`), and the server's port is one keeper's for the whole run (`keep_port`):
@@ -81,7 +88,7 @@ Each item below names a case and how it is driven, then what each session's cons
 
   one copy for `dintents-a`, none for `dintents-b`, and the create answers its attempt `sent` rather than `pending`
 
-- `message-direct-during-registration` — the driver leaves a direct message pending, adds a live row to `server_processes` whose signing keys no server of the run holds, restarts Dispatch, keeps that row's heartbeat fresh until the server logs `a live server process refuses this one's signing keys`, then sets it 10 s old, so it lapses about 5 s later inside the server's 20 s wait, and sends a second direct message to the retained listening socket while the server waits at admission
+- `message-direct-during-registration` — the driver leaves a direct message pending, adds a live row to `server_processes` whose signing keys no server of the run holds, restarts Dispatch with `DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_PROCESS_HEARTBEAT=2s` (a live window of three heartbeats, 6 s, and a wait of 8 s after the first refusal), keeps that row's heartbeat fresh until the server logs `a live server process refuses this one's signing keys`, then sets it 4 s old, so it lapses about 2 s later inside that wait, and sends a second direct message to the retained listening socket while the server waits at admission
 
   no publisher hold and no send before admission: the refusal line comes first (a server that reaches admission without waiting there fails the case); until the server logs `dispatch: registered this server process`, the outbox's `dispatch-outbox` row in `duty_holds` does not appear (none stands when the server starts) and the log holds no `dispatch outbox: took the publisher hold` line before it; after it both appear, the second create answers `sent` within its normal wait, and `dintents-a` gets one copy of each message, `dintents-b` none.
   The server is held where its outbox already stands built, so the case does not rest on which boot step takes the registry lock first.
@@ -123,7 +130,7 @@ Each item below names a case and how it is driven, then what each session's cons
   The rows are read because the copies alone would not see a comment and an attempt that did commit without their intents: nothing of this build sends such an attempt until the relay's adoption takes it, a claim lease after the write
 
 A case that expects a copy waits up to 60 s for it and 4 s more, in which a second copy of the same write would show;
-one that expects none listens 25 s with the server up and its outbox holding the publisher hold throughout.
+one that expects none waits until the restarted server reports that it holds the outbox's publisher hold (`/healthz`'s `outbox_publisher`), whose first intent pass runs at once, and listens 4 s more.
 The 60 s is for the kill cases:
 a process that is killed holds its outbox hold until its successor reports it lost, which is within six seconds of its last renewal, and the successor relays the intent on the pass after that.
 
