@@ -719,11 +719,7 @@ _E2E_READERS = {
         name = "e2e_%s_closure" % group["id"],
         testonly = True,
         srcs = [":e2e_closure_srcs"],
-        reads = {
-            path: modules
-            for path, modules in _E2E_READERS.items()
-            if group["split"] or path != "e2e/shard-weights.json"
-        },
+        reads = _E2E_READERS,
         specs = group["specs"],
         stack = group["mode"],
     )
@@ -808,6 +804,8 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
         ) + (
             (_BUILT_DATA + _REAL_BROWSER_DATA) if group["mode"] == "real" else [":web_dist"]
         ) + (
+            ["e2e/shard-weights.json"] if group["split"] else []
+        ) + (
             ["legacy-web-dist.tgz"] if "e2e/live-socket.e2e.ts" in group["specs"] else []
         ),
         env = {
@@ -874,7 +872,7 @@ _STUB_ENGINE_SPECS = {
         name = project.replace("-", "_") + "_closure",
         testonly = True,
         srcs = [":e2e_closure_srcs"],
-        reads = {path: modules for path, modules in _E2E_READERS.items() if path != "e2e/shard-weights.json"},
+        reads = _E2E_READERS,
         specs = specs,
         stack = "stub",
     )
