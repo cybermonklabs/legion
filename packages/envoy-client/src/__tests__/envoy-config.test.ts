@@ -25,7 +25,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { processEnded, processRunning } from "@legion/test-fixtures/process-end";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { settled } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import {
   type ActiveDispatchConfig,
   type DispatchConfigResolution,
@@ -1620,10 +1620,13 @@ ${end === "release" ? exit : ""}
       });
       let pid = 0;
       try {
-        while (pid === 0) {
-          if (existsSync(pidFile)) pid = Number(readFileSync(pidFile, "utf-8").trim()) || 0;
-          if (pid === 0) await Bun.sleep(20);
-        }
+        pid = await until("the command to write its child's pid", () => {
+          if (child.exitCode !== null || child.signalCode !== null) {
+            throw new Error("the reader exited before its command wrote its child's pid");
+          }
+          if (!existsSync(pidFile)) return 0;
+          return Number(readFileSync(pidFile, "utf-8").trim()) || 0;
+        });
         expect(processRunning(pid)).toBe(true);
         expect(readdirSync(scratch)).toEqual([]);
         if (end === "release") writeFileSync(release, "");
