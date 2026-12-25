@@ -32,10 +32,10 @@ var resultsHeadsReads = []resultsHeadsRead{
 }
 
 var answeredReads = []string{
-	"headsStatement.query",
 	"readMerged",
 	"Attributor.ReadPullRequestHead",
 	"Branches.PrefetchDefaultBranchCommit",
+	"Branches.ObserveCommitOnBranch",
 	"Branches.ApplyCommitOnBranch",
 	"Branches.readCommitOnBranch",
 	"mergeLearnedOnBranch",
@@ -560,7 +560,7 @@ func foldRead(ctx context.Context, q store.Queryer, attributor *Attributor, answ
 	args := question.args
 	switch question.read {
 	case "headsAttributedQuery":
-		heads, err := attributor.HeadsAttributedTo(ctx, q, args[0], answers)
+		heads, err := attributor.HeadsAttributedTo(ctx, q, args[0], answers, nil)
 		return describeAttributedHeads(heads), err
 	case "HeadStoredAt":
 		stored, unattributed, err := HeadStoredAt(ctx, q, args[0], args[1], args[2], answers)

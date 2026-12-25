@@ -16,28 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
-func (r *Registry) deleteInterest(ctx context.Context, sessionID string, sent kvchunk.Sent) error {
-	r.mu.RLock()
-	kv, epoch := r.watcher.Handle()
-	revision := r.cache.FenceFor(epoch, sessionID)
-	held, _ := r.cache.Get(sessionID)
-	r.mu.RUnlock()
-	read, answered, err := bus.BoundedOn(ctx, kv, func() (bus.LeaderEntry, error) {
-		return kv.CountingSends(sent).DeleteAtRead(ctx, sessionID)
-	})
-	if !answered {
-		return fmt.Errorf("delete %s's interest record: %w", sessionID, err)
-	}
-	if err != nil {
-		return err
-	}
-	if layout, err := kvchunk.ReadLayout(read.Value); err == nil && layout.Chunked() && layout.Generation == held.layout.Generation {
-		r.deleteChunks(ctx, kv, sessionID, held.layout, sent)
-	}
-	r.reconcileDeleted(ctx, kv, epoch, sessionID, max(revision, read.Revision), read.Kind != bus.LeaderAbsent)
-	return nil
-}
-
 func rowOf(sessionID string) func(value []byte) bool {
 	return func(value []byte) bool {
 		_, err := boundInterest(sessionID, value)
@@ -63,17 +41,14 @@ func (r *Registry) deleteInterestAt(ctx context.Context, sessionID string, revis
 		return false, err
 	}
 	r.deleteChunks(ctx, kv, sessionID, layout, sent)
-	r.reconcileDeleted(ctx, kv, epoch, sessionID, revision, true)
+	r.reconcileDeleted(ctx, kv, epoch, sessionID, revision)
 	return true, nil
 }
 
-func (r *Registry) reconcileDeleted(ctx context.Context, kv bus.KeyValue, epoch uint64, sessionID string, revision uint64, deleted bool) {
+func (r *Registry) reconcileDeleted(ctx context.Context, kv bus.KeyValue, epoch uint64, sessionID string, revision uint64) {
 	newestCtx, cancel := clock.WithShownTimeout(r.timerClock(), ctx, bus.RequestTimeout)
 	newest, err := kv.NewestFromLeader(newestCtx, sessionID)
 	cancel()
-	if err != nil && !deleted {
-		return
-	}
 	r.mu.Lock()
 	var latest kvwatch.Entry
 	if err == nil {
@@ -104,12 +79,46 @@ func (r *Registry) Upsert(item Interest, topics []string) (Interest, error) {
 }
 
 func (r *Registry) UpsertWithin(ctx context.Context, item Interest, topics []string, sent kvchunk.Sent) (Interest, error) {
+	plan, err := r.PlanInterest(ctx, item.SessionID, topics)
+	for attempt := 1; ; attempt++ {
+		if err != nil {
+			return Interest{}, err
+		}
+		var row Interest
+		row, _, err = r.UpsertPlanned(ctx, item, plan, sent)
+		if !errors.Is(err, ErrInterestPlanConflict) {
+			return row, err
+		}
+		if attempt == interestWriteAttempts {
+			return Interest{}, fmt.Errorf("store %s's interest row: %w after %d plans", item.SessionID, err, interestWriteAttempts)
+		}
+		plan, err = r.PlanInterestAfterConflict(ctx, item.SessionID, topics)
+	}
+}
+
+func (r *Registry) mergeStoredRow(ctx context.Context, item Interest, topics []string, sent kvchunk.Sent) (Interest, error) {
 	for attempt := range interestWriteAttempts {
 		read := readBucket
 		if attempt > 0 {
 			read = readLeader
 		}
 		cur, revision, getErr := r.getLatest(ctx, item.SessionID, read)
+		absent := errors.Is(getErr, nats.ErrKeyNotFound)
+		if absent && read != readLeader {
+			continue
+		}
+		if absent || errors.Is(getErr, ErrMalformedInterest) {
+			row := "absent"
+			if !absent {
+				row = "undecodable"
+			}
+			r.logger().Warn("registry merged no topic into a session's interest row it holds none of or cannot decode; only the session's registration writes that row",
+				slog.String("session_id", item.SessionID),
+				slog.String("row", row),
+				slog.Any("topics", topics),
+			)
+			return Interest{SessionID: item.SessionID, MachineID: item.MachineID, Topics: []string{}}, nil
+		}
 		roles, err := r.controllerLaneRoles(ctx, item.SessionID, cur.Topics, item.Topics, topics)
 		if err != nil {
 			return Interest{}, err
@@ -155,16 +164,31 @@ func (r *Registry) planInterest(ctx context.Context, sessionID string, requested
 
 // ErrInterestPlanConflict is a write whose interest row was rewritten under the plan it was made
 // for: another writer stored the row between the plan and the write, so the compare-and-swap
-// found a revision that is not the plan's. Its caller plans again (PlanInterestAfterConflict),
-// filters the session's consumer on the new plan and writes again, a bounded number of times
-// (registrationPlanAttempts in cmd/listener, whose loop this error belongs to); past that the
-// listener answers the bus-unavailable 503 and the plugin's next heartbeat registers again.
+// found a revision that is not the plan's. The registration route plans again
+// (PlanInterestAfterConflict), filters the session's consumer on the new plan and writes again,
+// registrationPlanAttempts times at most (cmd/listener); past that the listener answers the
+// bus-unavailable 503 and the plugin's next heartbeat registers again. UpsertWithin plans again
+// without a filter, interestWriteAttempts times at most, and then returns this error.
 // Nothing is stored for a refused write, so the row keeps whatever the write that won it holds.
 var ErrInterestPlanConflict = errors.New("the interest record changed under the plan of this registration")
 
-// UpsertPlanned is UpsertWithin for a caller holding a plan (PlanInterest): it writes the row
-// that plan decided, under the roles that decided it, rather than reading the session's roles
-// again.
+// UpsertPlanned writes the interest row a registration's plan decided (PlanInterest), stamped with
+// the registry's clock, under the roles that decided it rather than reading the session's roles
+// again, and returns the row as it now stands. It is the one write that creates a session's row,
+// or replaces one this build cannot decode, which the registry logs at WARN naming the session.
+//
+// A full registration usually re-sends the topics its session's row holds, so it returns the
+// current row without writing when the encoding of the merged row equals that of the row it read,
+// apart from UpdatedAt, and the row is younger than InterestRefreshAge (interestRow), as a role
+// claim's merge does (mergeStoredRow). An unchanged row is thus rewritten at most once per
+// InterestRefreshAge by these writes, and by no heartbeat that changes nothing: such a heartbeat
+// takes the listener's unchanged path, which writes no row, so a live row's UpdatedAt lags the
+// session's last heartbeat with no bound while the session changes nothing. Reap counts a row's
+// age from the later of its UpdatedAt and the session's last heartbeat, so that lag never shortens
+// a paused session's grace where the listener knows the heartbeat, and where it knows none Reap
+// stops a row with subscriptions to keep rather than delete it. The session row
+// (session.SessionRegistry.Put) is written on every heartbeat: its bucket's MaxAge is the liveness
+// clock, and NATS connect notices ($SYS) are not available to replace it.
 //
 // The write is one compare-and-swap at the revision the plan read (putInterestAt), because
 // seconds pass between the plan and this call - the listener's registration route creates or
@@ -435,7 +459,10 @@ func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string
 		if err != nil {
 			return InterestRemoval{}, err
 		}
-		return InterestRemoval{Superseded: superseded}, r.deregisterInterests(ctx, sessionID, record.Topics, superseded, sent)
+		if err := r.deregisterInterests(ctx, sessionID, record.Topics, superseded, sent); err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
+			return InterestRemoval{}, err
+		}
+		return InterestRemoval{Superseded: superseded}, nil
 	}
 	release.handsBack = release.ClientInstanceID == "" && !release.Force
 	kept, superseded, err := r.releaseRoleClaims(ctx, sessionID, topics, release)
@@ -523,23 +550,30 @@ var ErrInterestTopicsNotRemoved = errors.New("the interest record changed under 
 var ErrInterestTopicsNotMerged = errors.New("the interest record changed under every attempt to merge topics into it")
 
 func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, topics []string, sent kvchunk.Sent) error {
-	if len(topics) == 0 {
-		return r.deleteInterest(ctx, sessionID, sent)
-	}
 	for attempt := range interestWriteAttempts {
 		from := readCache
 		if attempt > 0 {
 			from = readLeader
 		}
 		read, revision, err := r.readRow(ctx, sessionID, from)
-		if errors.Is(err, ErrMalformedInterest) {
+		switch {
+		case errors.Is(err, nats.ErrKeyNotFound) && from != readLeader:
+			continue
+		case err == nil && from == readCache && revision == 0:
+			continue
+		case errors.Is(err, ErrMalformedInterest) && len(topics) == 0:
+			deleted, err := r.deleteInterestAt(ctx, sessionID, revision, read.layout, sent)
+			if err != nil || deleted {
+				return err
+			}
+			continue
+		case errors.Is(err, ErrMalformedInterest):
 			r.logger().Warn("registry left an interest record it cannot decode unchanged",
 				slog.String("session_id", sessionID),
 				slog.Any("topics", topics),
 			)
 			return nil
-		}
-		if err != nil {
+		case err != nil:
 			return err
 		}
 		item := Remove(read.Interest, topics)
@@ -548,13 +582,6 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 			return err
 		}
 		item.Topics = dropPrivateStreamTopics(sessionID, roles, item.Topics)
-		if len(item.Topics) == 0 {
-			deleted, err := r.deleteInterestAt(ctx, sessionID, revision, read.layout, sent)
-			if err != nil || deleted {
-				return err
-			}
-			continue
-		}
 		if !item.Stopped {
 			item.UpdatedAt = r.now().UnixMilli()
 		}
@@ -569,9 +596,7 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 		if !written.Stored {
 			continue
 		}
-		r.mu.Lock()
-		r.cache.Put(r.watcher, epoch, sessionID, storedRow{Interest: item, layout: written.Layout}, written.Revision)
-		r.mu.Unlock()
+		r.recordInterest(storedRow{Interest: item, layout: written.Layout}, written.Revision, epoch, nil)
 		return nil
 	}
 	return fmt.Errorf("remove topics from %s's interest record: %w after %d attempts",

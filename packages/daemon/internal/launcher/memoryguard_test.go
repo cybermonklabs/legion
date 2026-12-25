@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -249,10 +251,11 @@ func (c *guardClock) advance(d time.Duration) time.Time {
 }
 
 type guardSignal struct {
-	proc      string
-	mu        sync.Mutex
-	killed    []int
-	afterKill func(pid int)
+	proc       string
+	mu         sync.Mutex
+	killed     []int
+	terminated []int
+	afterKill  func(pid int)
 }
 
 type guardHandle struct {
@@ -271,15 +274,22 @@ func (s *guardSignal) kills() []int {
 	return slices.Clone(s.killed)
 }
 
-func (h *guardHandle) Kill() error {
+func (h *guardHandle) Signal(signal syscall.Signal) error {
 	h.s.mu.Lock()
 	defer h.s.mu.Unlock()
 	if err := os.RemoveAll(filepath.Join(h.s.proc, strconv.Itoa(h.pid))); err != nil {
 		return err
 	}
-	h.s.killed = append(h.s.killed, h.pid)
+	switch signal {
+	case syscall.SIGKILL:
+		h.s.killed = append(h.s.killed, h.pid)
+	case syscall.SIGTERM:
+		h.s.terminated = append(h.s.terminated, h.pid)
+	default:
+		return fmt.Errorf("unexpected signal %v", signal)
+	}
 	h.exited = true
-	if h.s.afterKill != nil {
+	if signal == syscall.SIGKILL && h.s.afterKill != nil {
 		h.s.afterKill(h.pid)
 	}
 	return nil
@@ -643,6 +653,81 @@ func TestMemoryGuardSparesTheLaunchersAndTheAgentsOwnProcessesByTheirPlaceInTheT
 		if got := classes[tc.pid].Session; got != tc.session {
 			t.Errorf("%s (pid %d): session = %v, want %v", tc.what, tc.pid, got, tc.session)
 		}
+	}
+}
+
+func TestIssueGuardTerminatesTheGrowingTestPostgresClient(t *testing.T) {
+	t.Parallel()
+	account, err := exec.CommandContext(t.Context(), "id", "-un").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, client, protected string
+	}{
+		{"ordinary loopback client", "postgres: legion_test test_db 127.0.0.1(40001) SELECT", "postgres: autovacuum worker [local]"},
+		{"ordinary socket client beside launcher setup", "postgres: legion_test test_db [local] SELECT", "postgres: " + strings.TrimSpace(string(account)) + " template1 [local] CREATE EXTENSION"},
+		{"user name with a space", "postgres: legion_test test_db 127.0.0.1(40001) SELECT", "postgres: test user test_db [local] SELECT"},
+		{"database name with a space", "postgres: legion_test test_db [local] SELECT", "postgres: legion_test test db 127.0.0.1(40001) SELECT"},
+		{"database name contains a socket host", "postgres: legion_test test_db 127.0.0.1(40001) SELECT", "postgres: legion_test sales [local] 127.0.0.1(40002) SELECT"},
+		{"database name contains a loopback host", "postgres: legion_test test_db 127.0.0.1(40001) SELECT", "postgres: legion_test sales 127.0.0.1(5432) 127.0.0.1(40002) SELECT"},
+		{"user name with a space and host-shaped database", "postgres: legion_test test_db 127.0.0.1(40001) SELECT", "postgres: test user [local] 127.0.0.1(40002) SELECT"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testGuardTerminatesGrowingTestPostgresClient(t, tc.client, tc.protected)
+		})
+	}
+}
+
+func testGuardTerminatesGrowingTestPostgresClient(t *testing.T, clientTitle, protectedTitle string) {
+	t.Helper()
+	pod := newGuardPod(t)
+	pod.addLauncher(launcherExe(t), 0)
+	rolesDir := t.TempDir()
+	data := filepath.Join(rolesDir, TestPGDirName, "data")
+	const server, grower, idle, protected, command = 811, 812, 813, 814, 815
+	const postgres = "/usr/lib/postgresql/18/bin/postgres"
+	growing := guardProcess{pid: grower, ppid: server, exe: postgres, args: []string{clientTitle}, anon: 300 * guardMiB}
+	maintenance := guardProcess{pid: protected, ppid: server, exe: postgres, args: []string{protectedTitle}, anon: 50 * guardMiB}
+	pod.add(
+		guardProcess{pid: server, ppid: os.Getpid(), exe: postgres, cwd: data, args: []string{postgres, "-D", data}, anon: 100 * guardMiB},
+		growing,
+		guardProcess{pid: idle, ppid: server, exe: postgres, args: []string{"postgres: other_user test_db 127.0.0.1(40002) idle"}, anon: 600 * guardMiB},
+		maintenance,
+		guardProcess{pid: command, ppid: os.Getpid(), exe: "/bin/sleep", args: []string{"sleep", "60"}, anon: 1150 * guardMiB},
+	)
+	rig := &guardRig{t: t, pod: pod, clock: newGuardClock(), signal: &guardSignal{proc: pod.proc}}
+	guard := memoryguard.New(memoryguard.Config{
+		Proc: pod.proc, Cgroup: pod.cgroup, Clock: rig.clock, Signal: rig.signal,
+		Start: memoryguard.Defaults(), IssuePod: true,
+		Classify: newPodClassifier(rolesDir, nil, &pidGuard{}).classify,
+		Logf:     rig.keep(func(string, ...any) {}),
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		guard.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		testwait.Receive(t, "guard return", done)
+	}()
+	rig.started()
+	pod.setAnon(70 * guardLimit / 100)
+	rig.tick()
+	growing.anon = 700 * guardMiB
+	maintenance.anon = 550 * guardMiB
+	pod.add(growing, maintenance)
+	pod.setAnon(73 * guardLimit / 100)
+	rig.tick()
+	pod.setAnon(guardLimit * 76 / 100)
+	rig.tick()
+	if got := rig.signal.kills(); len(got) != 0 {
+		t.Errorf("the guard hard-killed PIDs %v", got)
+	}
+	if got := rig.signal.terminated; !slices.Equal(got, []int{grower}) {
+		t.Errorf("the guard sent SIGTERM to %v, want only the growing session PID %d\n%s", got, grower, rig.log())
 	}
 }
 

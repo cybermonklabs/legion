@@ -13,7 +13,7 @@ Where the digest is published:
 - `docker buildx imagetools inspect ghcr.io/cybermonklabs/legion-worker:<tag>` for the `sha-<12 hex of commit>` production tag, the Legion version tag, or a `test-` tag.
 
 The production worker build exports an image without registry write access.
-The publisher in `worker-image.yaml` publishes the npm packages first, then attests the worker digest and adds the commit tag.
+The publisher in `worker-image.yaml` requires Pi Envoy and Pi Legion publication and any required Claude Envoy content scan before attesting the worker digest and adding the commit tag.
 It reuses that tag only when the expected digest and source attestation match.
 The same job adds the Legion version tag, attests the Legion archives, and names the image in the release.
 It refuses to replace an existing tag with a different digest.

@@ -71,7 +71,8 @@ func (in *Intake) handBackOrOweDelivery(ctx context.Context, msg *nats.Msg, enve
 		handBack = "dispatch delivery: a pull request's head row was not stored; handing the envelope back"
 	}
 	_, limited := githubapp.AsRateLimit(cause)
-	refused := errors.Is(cause, githubapp.ErrRepositoryUnreadable) || errors.Is(cause, ErrRunRefused) || errors.Is(cause, errDeployNotInstalled)
+	refused := errors.Is(cause, githubapp.ErrRepositoryUnreadable) || errors.Is(cause, ErrRunRefused) || errors.Is(cause, errDeployNotInstalled) ||
+		errors.Is(cause, errUnclassifiedPullRequest)
 	if !limited && !refused && in.notStoredHandBack(msg, cause,
 		"dispatch delivery: the delivery could not be applied in the attempts allowed; retaining the envelope for reconcile",
 		handBack) {

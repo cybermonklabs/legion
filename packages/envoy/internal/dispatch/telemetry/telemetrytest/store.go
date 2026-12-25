@@ -60,7 +60,7 @@ type Options struct {
 	NATSURL                                 string
 	ReaderBinary                            string
 	ClickHouseImage, NATSImage, ReaderImage string
-	WithoutCI                               bool
+	WithoutCI, KeepStore                    bool
 	NotificationLanes                       []string
 	Replicas                                int
 	ClickHouseMemory                        int64
@@ -213,11 +213,8 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 		t.Fatalf("provision the event store's notification stream on %s: %v", natsURL, err)
 	}
 	admin := telemetry.NewClient(clickHouse, Admin)
-	if !options.prebuilt || started.ID != "" || prebuiltLeased.Swap(true) {
-		if err := ResetStore(ctx, admin, servers); err != nil {
-			t.Fatal(err)
-		}
-	} else {
+	if options.prebuilt && started.ID == "" && (options.KeepStore || !prebuiltLeased.Swap(true)) {
+		prebuiltLeased.Store(true)
 		testwait.Until(t, "the prebuilt store's events database to take statements", func() (string, bool) {
 			ready, err := PrebuiltStoreReady(ctx, admin)
 			if err != nil {
@@ -225,6 +222,8 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 			}
 			return fmt.Sprint(ready), ready
 		})
+	} else if err := ResetStore(ctx, admin, servers); err != nil {
+		t.Fatal(err)
 	}
 	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
 		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable},

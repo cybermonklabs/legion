@@ -246,7 +246,8 @@ func routedIn(ctx context.Context, database *store.Store, eventID int64, role st
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	return routedToRole(ctx, tx, eventID, role)
+	_, routed, err := routedEventToRole(ctx, tx, eventID, role)
+	return routed, err
 }
 
 type namedComment struct {
