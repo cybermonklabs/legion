@@ -1,0 +1,655 @@
+name: INFRA-8350 tester c-native-clock head proof
+# The tester's own run of Verification v51's c-native-clock head proof at
+# H = 52a719633be58224c744abe2fff02f1390024d0b. One commit whose only parent is H adds only this
+# file; its push to this branch starts it, and no other workflow of the tree starts on a push to a
+# branch other than main. Nothing reads or writes a remote cache.
+on:
+  push:
+    branches:
+      - scratch/INFRA-8350-tester-clock-52a719633be5
+permissions:
+  contents: read
+env:
+  T1: //tools/moves/cmd/legion-carry:native_clock_test
+  T2: //tools/moves/cmd/legion-carry:native_clock_build_test
+  H: 52a719633be58224c744abe2fff02f1390024d0b
+  MB: 31eb94859d3e46a299ec8107754579ab74e92c3c
+  TARGETS_BZL: tools/moves/cmd/legion-carry/native_clock_targets.bzl
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      # ci.yaml's ci job has TESTED_SHA in its environment when setup-bazel runs; home-rc.sh then gives
+      # the server ci's heap (-Xmx4g) and ci's GOPROXY, as for a pull request's run.
+      TESTED_SHA: ${{ github.sha }}
+    steps:
+      - name: Free disk space (as ci.yaml's ci job)
+        run: |
+          df -h /
+          sudo rm -rf -- \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      # As ci.yaml's ci job: host-go and export-go-env, and no remote-cache input.
+      - uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+      - name: Write the tester's checks
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          cat > "$RUNNER_TEMP/clock.py" <<'TESTER_PY'
+          """Tester's checks for INFRA-8350 c-native-clock (Verification v51). Each subcommand prints its
+          findings and exits 1 when the condition it checks does not hold."""
+          import collections
+          import hashlib
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          import time
+
+          FORBIDDEN = {"external", "no-cache", "no-remote-cache", "no-remote-cache-upload", "no-sandbox", "local",
+                       "requires-network", "manual", "merge-group-excluded", "ci-excluded", "ci-step", "graph-audit",
+                       "ci-shared-image", "ci-inner", "ci-service-inner"}
+          FLAGGED = {"requires-network", "no-sandbox", "local", "no-cache"}
+          CARRIED = "native_clock_carried//"
+          TESTS = ("//tools/moves/cmd/legion-carry:native_clock_test", "//tools/moves/cmd/legion-carry:native_clock_build_test")
+          PASSES = ("TestNativeClockCarriedIsPinned", "TestNativeClockResults", "TestNativeClockBuildIsSandboxed",
+                    "TestNativeClockCompatibilityPatch", "TestNativeClockLeftOutParts")
+
+
+          def iter_json(path):
+              """Yields each JSON object of a file of concatenated objects (one per line or pretty-printed); '-' reads stdin."""
+              dec = json.JSONDecoder()
+              f = sys.stdin if path == "-" else open(path, encoding="utf-8")
+              buf, eof = "", False
+              while True:
+                  chunk = f.read(1 << 22)
+                  if not chunk:
+                      eof = True
+                  buf += chunk
+                  pos = 0
+                  while True:
+                      while pos < len(buf) and buf[pos] in " \t\r\n":
+                          pos += 1
+                      if pos >= len(buf):
+                          break
+                      try:
+                          obj, end = dec.raw_decode(buf, pos)
+                      except json.JSONDecodeError:
+                          if eof:
+                              raise
+                          break
+                      yield obj
+                      pos = end
+                  buf = buf[pos:]
+                  if eof:
+                      return
+
+
+          def carried_name(label):
+              """'@@+_repo_rules+native_clock_carried//a/b:c' -> '//a/b:c'; None for another repository."""
+              if not label or CARRIED not in label:
+                  return None
+              return "//" + label.split(CARRIED, 1)[1]
+
+
+          def bzl_list(path, name):
+              text = open(path).read()
+              m = re.search(r"^%s = \[(.*?)^\]" % name, text, re.M | re.S)
+              if not m:
+                  sys.exit("%s holds no %s" % (path, name))
+              return re.findall(r'"([^"]+)"', m.group(1))
+
+
+          def declarations(path):
+              """bazel query --config=ci --output=build of the two tests: size small, timeout short, deadline <= 60, one shard, no forbidden tag."""
+              text = open(path).read()
+              bad = False
+              blocks = [b for b in re.split(r"\n\s*\n", text) if re.search(r'^\s*name = "', b, re.M)]
+              if len(blocks) != 2:
+                  print("expected two rules, found %d" % len(blocks))
+                  bad = True
+              for b in blocks:
+                  name = re.search(r'^\s*name = "([^"]+)"', b, re.M).group(1)
+                  kind = re.search(r"^(\w+)\(", b, re.M)
+                  size = re.search(r'^\s*size = "([^"]+)"', b, re.M)
+                  timeout = re.search(r'^\s*timeout = "([^"]+)"', b, re.M)
+                  shards = re.search(r"^\s*shard_count = (\d+)", b, re.M)
+                  tm = re.search(r"^\s*tags = \[(.*?)\]", b, re.M | re.S)
+                  tags = re.findall(r'"([^"]*)"', tm.group(1)) if tm else []
+                  deadlines = [int(t.split(":", 1)[1]) for t in tags if re.fullmatch(r"deadline:\d+", t)]
+                  size_v = size.group(1) if size else "(unset: medium)"
+                  # A test with no timeout attribute takes its size's: small -> short.
+                  timeout_v = timeout.group(1) if timeout else ("short (from size small)" if size and size.group(1) == "small" else "(from size)")
+                  problems = []
+                  if size_v != "small":
+                      problems.append("size " + size_v)
+                  if not timeout_v.startswith("short"):
+                      problems.append("timeout " + timeout_v)
+                  if not deadlines or max(deadlines) > 60:
+                      problems.append("deadline tags %s" % deadlines)
+                  if shards and int(shards.group(1)) != 1:
+                      problems.append("shard_count " + shards.group(1))
+                  problems += ["forbidden tag " + t for t in tags if t in FORBIDDEN]
+                  print("%s %s: size %s, timeout %s, deadline %s, shard_count %s, tags %s -> %s" % (
+                      kind.group(1) if kind else "?", name, size_v, timeout_v, deadlines, shards.group(1) if shards else "(unset: 1)", tags,
+                      "REFUSED: " + "; ".join(problems) if problems else "ok"))
+                  bad |= bool(problems)
+              return 1 if bad else 0
+
+
+          def deps(path, label):
+              rx = re.compile(r"^(@@)?//tools/(bazelci|models|quality)[/:]")
+              lines = [l.strip() for l in open(path) if l.strip()]
+              hits = [l for l in lines if rx.match(l)]
+              by = collections.Counter(rx.match(l).group(2) for l in hits)
+              print("%s: %d sources and BUILD files; under tools/bazelci %d, tools/models %d, tools/quality %d" % (
+                  label, len(lines), by["bazelci"], by["models"], by["quality"]))
+              for l in hits[:15]:
+                  print("  " + l)
+              return 1 if hits else 0
+
+
+          def added(mb, h, out):
+              """The targets this change adds: names new at H in each BUILD file the change touches, and repositories its module files add."""
+              def git(*a):
+                  return subprocess.run(["git"] + list(a), capture_output=True, text=True)
+              files = git("diff", "--name-only", mb, h, "--", "*BUILD.bazel", "*BUILD").stdout.split()
+              labels = set()
+              for f in files:
+                  pkg = os.path.dirname(f)
+                  new = git("show", "%s:%s" % (h, f))
+                  old = git("show", "%s:%s" % (mb, f))
+                  names_new = set(re.findall(r'^\s*name = "([^"]+)"', new.stdout, re.M)) if new.returncode == 0 else set()
+                  names_old = set(re.findall(r'^\s*name = "([^"]+)"', old.stdout, re.M)) if old.returncode == 0 else set()
+                  for n in sorted(names_new - names_old):
+                      labels.add("//%s:%s" % (pkg, n))
+              repos = set()
+              mod = git("diff", "-U0", mb, h, "--", "MODULE.bazel", "*.MODULE.bazel").stdout
+              for line in mod.splitlines():
+                  if line.startswith("+") and not line.startswith("+++"):
+                      repos.update(re.findall(r'\bname = "([^"]+)"', line))
+                      m = re.match(r"\+\s*use_repo\((.*)\)", line)
+                      if m:
+                          repos.update(re.findall(r'"([^"]+)"', m.group(1)))
+              with open(out, "w") as o:
+                  for l in sorted(labels):
+                      o.write(l + "\n")
+                  for r in sorted(repos):
+                      o.write("@" + r + "\n")
+              print("this change adds %d targets in %d BUILD files it touches, and %d repositories: %s" % (len(labels), len(files), len(repos), " ".join(sorted(repos))))
+              return 0
+
+
+          def is_added(label, added_set):
+              if "native_clock" in label:
+                  return True
+              if label.startswith("@"):
+                  repo = label.lstrip("@").split("//", 1)[0]
+                  repo = re.split(r"[+~]", repo)[-1]
+                  return "@" + repo in added_set
+              return label in added_set
+
+
+          def aquery(path, added_path, tag):
+              added_set = {l.strip() for l in open(added_path) if l.strip()}
+              data = json.load(open(path))
+              labels = {t["id"]: t["label"] for t in data.get("targets", [])}
+              acts = data.get("actions", [])
+              flagged = collections.Counter()
+              mine = set()
+              n_added = 0
+              for a in acts:
+                  label = labels.get(a.get("targetId"), "?")
+                  add = is_added(label, added_set)
+                  n_added += add
+                  keys = sorted({e.get("key") for e in a.get("executionInfo", [])} & FLAGGED)
+                  if keys:
+                      k = (label, a.get("mnemonic"), ",".join(keys))
+                      flagged[k] += 1
+                      if add:
+                          mine.add(k)
+              print("%s: aquery over deps of both tests: %d actions of %d targets; %d actions of targets this change adds; %d actions with requires-network/no-sandbox/local/no-cache, %d of them of a target this change adds" % (
+                  tag, len(acts), len(labels), n_added, sum(flagged.values()), sum(flagged[k] for k in mine)))
+              for k, n in sorted(flagged.items()):
+                  print("  %s %s [%s] x%d%s" % (k[0], k[1], k[2], n, "   <-- A TARGET THIS CHANGE ADDS" if k in mine else ""))
+              return 1 if mine else 0
+
+
+          def execlog(path, want):
+              entries, total = [], 0
+              runners = collections.Counter()
+              for e in iter_json(path):
+                  total += 1
+                  runners[e.get("runner", "?")] += 1
+                  if e.get("mnemonic") == "NativeClockCarry":
+                      entries.append(e)
+              print("%s: %d spawns; runners %s" % (os.path.basename(path), total, dict(runners)))
+              for e in entries:
+                  m = e.get("metrics", {})
+                  print("  NativeClockCarry: target %s, runner %s, cacheHit %s, exitCode %s, remotable %s, cacheable %s, totalTime %s, executionWallTime %s, startTime %s" % (
+                      e.get("targetLabel"), e.get("runner"), e.get("cacheHit", False), e.get("exitCode", 0), e.get("remotable"), e.get("cacheable"),
+                      m.get("totalTime"), m.get("executionWallTime"), m.get("startTime")))
+              if want == "none":
+                  ok = not entries
+              else:
+                  ok = len(entries) == 1 and entries[0].get("runner") == want and not entries[0].get("cacheHit", False) and not entries[0].get("exitCode", 0)
+              print("  verdict: %s" % ("as required (%s)" % want if ok else "NOT as required (%s): %d NativeClockCarry entries" % (want, len(entries))))
+              return 0 if ok else 1
+
+
+          def carried(path, targets_bzl):
+              targets = [t.replace("@native_clock_carried", "", 1) for t in bzl_list(targets_bzl, "NATIVE_CLOCK_TARGETS")]
+              left = [t.replace("@native_clock_carried", "", 1) for t in bzl_list(targets_bzl, "NATIVE_CLOCK_LEFT_OUT")]
+              compiles = collections.Counter()
+              by_mn = collections.Counter()
+              links = []
+              cache_hits = 0
+              for e in iter_json(path):
+                  name = carried_name(e.get("targetLabel"))
+                  if not name:
+                      continue
+                  mn = e.get("mnemonic")
+                  by_mn[mn] += 1
+                  if mn in ("GoCompilePkg", "GoCompilePkgExternal"):
+                      compiles[name] += 1
+                      cache_hits += bool(e.get("cacheHit"))
+                  if mn == "GoLink":
+                      links.append(name)
+              built = [t for t in targets if t not in left]
+              not_compiled = [t for t in built if not compiles[t]]
+              left_compiled = [t for t in left if compiles[t]]
+              noinline = "//packages/envoy/internal/dispatch/pmdoc:pmdoc_tables_noinline_test"
+              print("carried spawns by mnemonic: %s" % ", ".join("%s %d" % kv for kv in sorted(by_mn.items())))
+              print("targets.bzl: %d targets, %d left out, %d to build; carried compile spawns %d, from a cache %d" % (
+                  len(targets), len(left), len(built), sum(compiles.values()), cache_hits))
+              print("listed targets to build with no compile spawn: %d %s" % (len(not_compiled), not_compiled[:20]))
+              print("left-out parts with a compile spawn: %d %s" % (len(left_compiled), left_compiled))
+              print("%s: in NATIVE_CLOCK_LEFT_OUT %s, compile spawns %d" % (noinline, noinline in left, compiles[noinline]))
+              print("GoLink spawns of carried targets: %d %s" % (len(links), links[:10]))
+              ok = not not_compiled and not left_compiled and compiles[noinline] > 0 and noinline not in left and not links and len(left) == 33
+              print("  verdict: %s" % ("as required" if ok else "NOT as required"))
+              return 0 if ok else 1
+
+
+          def bep(path, expect=None):
+              """Each test's result in a run's build events; with expect, both tests passed, executed (cachedLocally false, under 60 s) or cached."""
+              out, results = [], {}
+              for e in iter_json(path):
+                  r = e.get("testResult")
+                  if r:
+                      label = e["id"]["testResult"]["label"]
+                      results[label] = r
+                      out.append("  %s: status %s, attempt %s ms, cachedLocally %s, strategy %s, cachedRemotely %s" % (
+                          label, r.get("status"), r.get("testAttemptDurationMillis"), r.get("cachedLocally", False),
+                          r.get("executionInfo", {}).get("strategy"), r.get("executionInfo", {}).get("cachedRemotely", False)))
+                  s = e.get("testSummary")
+                  if s:
+                      out.append("  summary %s: %s, runs %s, cached %s" % (e["id"]["testSummary"]["label"], s.get("overallStatus"), s.get("totalRunCount"), s.get("totalNumCached")))
+                  m = e.get("buildMetrics")
+                  if m:
+                      a = m.get("actionSummary", {})
+                      out.append("  buildMetrics: actionsCreated %s, actionsExecuted %s, wallTimeInMs %s" % (a.get("actionsCreated"), a.get("actionsExecuted"), m.get("timingMetrics", {}).get("wallTimeInMs")))
+                  f = e.get("finished")
+                  if f:
+                      out.append("  finished: exitCode %s" % f.get("exitCode"))
+              print(os.path.basename(path))
+              print("\n".join(out))
+              if not expect:
+                  return 0
+              ok = True
+              for label in TESTS:
+                  r = results.get(label)
+                  good = r is not None and r.get("status") == "PASSED" and bool(r.get("cachedLocally", False)) == (expect == "cached")
+                  if good and expect == "executed":
+                      good = int(r.get("testAttemptDurationMillis", 10 ** 9)) < 60000
+                  ok &= good
+              print("  verdict: %s" % ("both tests passed, %s" % expect if ok else "NOT both passed and %s" % expect))
+              return 0 if ok else 1
+
+
+          def testlog(path):
+              """native_clock_test's log: a --- PASS: line for each of its five tests, matched anywhere on the line, and no --- FAIL: or --- SKIP: line."""
+              try:
+                  text = open(path, errors="replace").read()
+              except OSError as err:
+                  print("%s: %s" % (path, err))
+                  return 1
+              lines = [l for l in text.splitlines() if re.search(r"--- (PASS|FAIL|SKIP):", l)]
+              print(path)
+              for l in lines:
+                  print("  " + l.strip()[:300])
+              missing = [n for n in PASSES if not re.search(r"--- PASS: %s\b" % n, text)]
+              bad = [l for l in lines if re.search(r"--- (FAIL|SKIP):", l)]
+              ok = not missing and not bad
+              print("  verdict: %s" % ("five PASS lines, no FAIL or SKIP" if ok else "NOT as required: missing PASS %s, FAIL/SKIP lines %d" % (missing, len(bad))))
+              return 0 if ok else 1
+
+
+          def treehash(path):
+              """A digest of every file under path: its relative path and content digest, or a symlink's target."""
+              h = hashlib.sha256()
+              n = 0
+              for root, dirs, files in os.walk(path):
+                  dirs.sort()
+                  for f in sorted(files) + sorted(d for d in dirs if os.path.islink(os.path.join(root, d))):
+                      p = os.path.join(root, f)
+                      rel = os.path.relpath(p, path)
+                      if os.path.islink(p):
+                          h.update(b"L %s %s\n" % (rel.encode(), os.readlink(p).encode()))
+                      else:
+                          fh = hashlib.sha256()
+                          with open(p, "rb") as fp:
+                              for blk in iter(lambda: fp.read(1 << 20), b""):
+                                  fh.update(blk)
+                          h.update(b"F %s %s\n" % (rel.encode(), fh.hexdigest().encode()))
+                      n += 1
+              print("%s %d" % (h.hexdigest()[:20], n))
+              return 0
+
+
+          def sample(out, stop):
+              """Samples the processes of the NativeClockCarry action each 0.5 s: the test binary's sandbox subtree and every process in its PID namespace."""
+              tick = os.sysconf("SC_CLK_TCK")
+              pat = ("TestNativeClock" + "Carry$").encode()
+              me = os.readlink("/proc/self/ns/pid")
+
+              def stat(pid):
+                  s = open("/proc/%d/stat" % pid).read()
+                  comm = s[s.index("(") + 1:s.rindex(")")]
+                  f = s[s.rindex(")") + 2:].split()
+                  return comm, int(f[1]), sum(int(x) for x in f[11:15])
+
+              rows = []
+              with open(out, "w") as o:
+                  o.write("t,procs,pss_mib,rss_mib,cpu_s\n")
+                  t0 = time.time()
+                  while not os.path.exists(stop):
+                      procs = {}
+                      for d in os.listdir("/proc"):
+                          if d.isdigit():
+                              try:
+                                  procs[int(d)] = stat(int(d))
+                              except Exception:
+                                  pass
+                      tests = []
+                      for pid in procs:
+                          try:
+                              if pat in open("/proc/%d/cmdline" % pid, "rb").read():
+                                  tests.append(pid)
+                          except Exception:
+                              pass
+                      members = set()
+                      if tests:
+                          kids = collections.defaultdict(list)
+                          for pid, (_, ppid, _) in procs.items():
+                              kids[ppid].append(pid)
+                          for t in tests:
+                              root = t
+                              q = procs.get(t, (None, 0, 0))[1]
+                              while q in procs and procs[q][0] in ("linux-sandbox", "process-wrapper"):
+                                  root, q = q, procs[q][1]
+                              stack = [root]
+                              while stack:
+                                  p = stack.pop()
+                                  members.add(p)
+                                  stack.extend(kids.get(p, []))
+                              try:
+                                  ns = os.readlink("/proc/%d/ns/pid" % t)
+                                  if ns != me:
+                                      for pid in procs:
+                                          try:
+                                              if os.readlink("/proc/%d/ns/pid" % pid) == ns:
+                                                  members.add(pid)
+                                          except Exception:
+                                              pass
+                              except Exception:
+                                  pass
+                      pss = rss = cpu = 0
+                      for pid in members:
+                          try:
+                              cpu += procs[pid][2]
+                              for line in open("/proc/%d/status" % pid):
+                                  if line.startswith("VmRSS:"):
+                                      rss += int(line.split()[1])
+                              try:
+                                  for line in open("/proc/%d/smaps_rollup" % pid):
+                                      if line.startswith("Pss:"):
+                                          pss += int(line.split()[1])
+                              except Exception:
+                                  pass
+                          except Exception:
+                              pass
+                      if members:
+                          row = (round(time.time() - t0, 1), len(members), round(pss / 1024), round(rss / 1024), round(cpu / tick, 2))
+                          rows.append(row)
+                          o.write("%s,%d,%d,%d,%s\n" % row)
+                          o.flush()
+                      time.sleep(0.5)
+              if not rows:
+                  print("sampler: never saw the NativeClockCarry process")
+                  return 0
+              wall = rows[-1][0] - rows[0][0]
+              cpu = rows[-1][4] - rows[0][4]
+              best = 0.0
+              j = 0
+              for i in range(len(rows)):
+                  while rows[i][0] - rows[j][0] > 10:
+                      j += 1
+                  if rows[i][0] - rows[j][0] >= 5:
+                      best = max(best, (rows[i][4] - rows[j][4]) / (rows[i][0] - rows[j][0]))
+              print("sampler: NativeClockCarry seen for %.0f s in %d samples; peak PSS %d MiB, peak RSS %d MiB, peak processes %d; CPU %.1f s, mean %.2f CPUs, highest 5-10 s window %.2f CPUs" % (
+                  wall, len(rows), max(r[2] for r in rows), max(r[3] for r in rows), max(r[1] for r in rows), cpu, cpu / wall if wall else 0, best))
+              return 0
+
+
+          def results(path, targets_bzl):
+              r = json.load(open(path))
+              targets = [t.replace("@native_clock_carried", "", 1) for t in bzl_list(targets_bzl, "NATIVE_CLOCK_TARGETS")]
+              left = [t.replace("@native_clock_carried", "", 1) for t in bzl_list(targets_bzl, "NATIVE_CLOCK_LEFT_OUT")]
+              ok = True
+              for stage in ("source", "root-module", "clock-move"):
+                  g = r.get("gazelle", {}).get(stage)
+                  good = g is not None and g.get("exit") == 0 and g.get("stdout") == ""
+                  ok &= good
+                  print("gazelle %s: %s" % (stage, "exit 0, empty diff" if good else "NOT empty: %s" % (None if g is None else (g.get("exit"), g.get("stdout", "")[:300]))))
+              mt = r.get("mod_tidy", {})
+              good = mt.get("exit") == 0 and mt.get("stdout") == ""
+              ok &= good
+              print("bazel mod tidy: %s" % ("exit 0, no module file changed" if good else "NOT clean: exit %s %s" % (mt.get("exit"), mt.get("stdout", "")[:300])))
+              print("derivation error: %r" % r.get("derivation", ""))
+              ok &= not r.get("derivation")
+              eq_t = sorted(r.get("targets") or []) == sorted(targets)
+              eq_l = sorted(r.get("left_out") or []) == sorted(left)
+              ok &= eq_t and eq_l
+              print("targets: results %d, targets.bzl %d, equal %s; left_out: results %d, targets.bzl %d, equal %s" % (
+                  len(r.get("targets") or []), len(targets), eq_t, len(r.get("left_out") or []), len(left), eq_l))
+              for stage in ("base", "head", "fresh"):
+                  print("rules[%s]: %s" % (stage, sorted((r.get("rules") or {}).get(stage, {}).keys())))
+              print("  verdict: %s" % ("as required" if ok else "NOT as required"))
+              return 0 if ok else 1
+
+
+          def grep(path, *needles):
+              """Prints the lines of path that hold any needle; exits 1 unless every needle is found."""
+              try:
+                  text = open(path, errors="replace").read()
+              except OSError as err:
+                  print("%s: %s" % (path, err))
+                  return 1
+              found = []
+              for n in needles:
+                  hits = [l for l in text.splitlines() if n in l]
+                  found.append(bool(hits))
+                  print("%r: %d lines" % (n, len(hits)))
+                  for l in hits[:5]:
+                      print("  " + l.strip()[:400])
+              return 0 if all(found) else 1
+
+
+          if __name__ == "__main__":
+              cmd, args = sys.argv[1], sys.argv[2:]
+              sys.exit({"declarations": declarations, "deps": deps, "added": added, "aquery": aquery, "execlog": execlog,
+                        "carried": carried, "bep": bep, "testlog": testlog, "treehash": treehash, "sample": sample,
+                        "results": results, "grep": grep}[cmd](*args))
+          TESTER_PY
+          python3 -m py_compile "$RUNNER_TEMP"/*.py
+          sha256sum "$RUNNER_TEMP"/*.py
+      - name: Machine, tested commit and CI files
+        run: |
+          set -uo pipefail
+          out=$RUNNER_TEMP/out
+          {
+            echo "nproc: $(nproc)"
+            lscpu | grep -E '^(Model name|CPU\(s\)|Thread|Core)' || true
+            free -m
+            df -h /
+            echo "tested commit: $(git rev-list --parents -n1 HEAD) (commit, then its parents)"
+            echo "its diff from H:"; git diff --name-status "$H" HEAD
+            echo "origin/main $(git rev-parse origin/main), merge base with H $(git merge-base origin/main "$H")"
+            echo "git diff --name-only origin/main...$H -- .github: [$(git diff --name-only "origin/main...$H" -- .github)]"
+            echo "git diff --name-only $MB...$H -- .github: [$(git diff --name-only "$MB...$H" -- .github)]"
+            bazel version
+            cat "$HOME/.bazelrc"
+          } 2>&1 | tee "$out/machine.txt"
+          [ "$(git rev-list --parents -n1 HEAD | wc -w)" = 2 ] && [ "$(git rev-parse HEAD^)" = "$H" ] &&
+            [ "$(git diff --name-only "$H" HEAD)" = .github/workflows/infra-8350-tester-clock.yaml ] &&
+            [ -z "$(git diff --name-only "origin/main...$H" -- .github)" ]
+
+      - name: Queries (declarations, sources and BUILD files, action requirements)
+        if: ${{ !cancelled() }}
+        run: |
+          set -uo pipefail
+          out=$RUNNER_TEMP/out; status=0
+          start=$(date +%s)
+          bazel query --config=ci --output=build "$T1 + $T2" > "$out/query-build.txt" 2> "$out/query-build.err" || { echo "::error::query --output=build failed"; tail -30 "$out/query-build.err"; status=1; }
+          echo "query --output=build: $(( $(date +%s) - start )) s"
+          cat "$out/query-build.txt"
+          python3 "$RUNNER_TEMP/clock.py" declarations "$out/query-build.txt" | tee "$out/declarations.txt" || status=1
+          for t in "$T1" "$T2"; do
+            n=${t##*:}; start=$(date +%s)
+            bazel query --config=ci "kind(source, deps($t)) + buildfiles(deps($t))" > "$out/deps-$n.txt" 2> "$out/deps-$n.err" || { echo "::error::deps query of $t failed"; tail -30 "$out/deps-$n.err"; status=1; }
+            echo "deps query of $t: $(( $(date +%s) - start )) s"
+            python3 "$RUNNER_TEMP/clock.py" deps "$out/deps-$n.txt" "$t" | tee -a "$out/deps-check.txt" || status=1
+          done
+          python3 "$RUNNER_TEMP/clock.py" added "$MB" "$H" "$out/added.txt" | tee "$out/added-summary.txt"
+          cat "$out/added.txt"
+          start=$(date +%s)
+          bazel aquery --config=ci --output=jsonproto --include_commandline=false --include_artifacts=false "deps($T1) + deps($T2)" > "$out/aquery.json" 2> "$out/aquery.err" || { echo "::error::aquery failed"; tail -30 "$out/aquery.err"; status=1; }
+          echo "aquery: $(( $(date +%s) - start )) s"
+          python3 "$RUNNER_TEMP/clock.py" aquery "$out/aquery.json" "$out/added.txt" proof | tee "$out/aquery-check.txt" || status=1
+          echo "git status after the queries:"; git status --porcelain | tee "$out/git-status-queries.txt"
+          exit $status
+
+      - name: Cold run (execution log, unsorted)
+        if: ${{ !cancelled() }}
+        run: |
+          set -uo pipefail
+          out=$RUNNER_TEMP/out; rc=0
+          rm -f "$out/sampler.stop"
+          python3 "$RUNNER_TEMP/clock.py" sample "$out/carry-resources.csv" "$out/sampler.stop" > "$out/carry-resources.txt" 2>&1 &
+          sampler=$!
+          touch "$out/.before-cold"; sleep 1
+          start=$(date +%s)
+          bazel test --config=ci --nocache_test_results --build_event_json_file="$out/cold.bep.json" \
+            --execution_log_json_file="$out/cold.exec.json" --noexecution_log_sort "$T1" "$T2" > "$out/cold.log" 2>&1 || rc=$?
+          echo "cold: bazel test exit $rc, $(( $(date +%s) - start )) s wall" | tee "$out/cold.time"
+          touch "$out/sampler.stop"; wait "$sampler"; cat "$out/carry-resources.txt"
+          cat "$out/cold.log"
+          # Only the test logs this run wrote (a cached test's log is the earlier run's).
+          tl=$(bazel info --config=ci bazel-testlogs); mkdir -p "$out/cold-testlogs"
+          for n in native_clock_test native_clock_build_test; do for f in test.log test.xml; do
+            if [ "$tl/tools/moves/cmd/legion-carry/$n/$f" -nt "$out/.before-cold" ]; then cp "$tl/tools/moves/cmd/legion-carry/$n/$f" "$out/cold-testlogs/$n.$f"
+            else echo "cold: no $n/$f written by this run" | tee -a "$out/cold-testlogs/not-written.txt"; cp "$tl/tools/moves/cmd/legion-carry/$n/$f" "$out/cold-testlogs/$n.earlier.$f" 2>/dev/null || true; fi
+          done; done
+          exit $rc
+
+      - name: Warm run
+        if: ${{ !cancelled() }}
+        run: |
+          set -uo pipefail
+          out=$RUNNER_TEMP/out; rc=0
+          touch "$out/.before-warm"; sleep 1
+          start=$(date +%s)
+          bazel test --config=ci --nocache_test_results --build_event_json_file="$out/warm.bep.json" "$T1" "$T2" > "$out/warm.log" 2>&1 || rc=$?
+          echo "warm: bazel test exit $rc, $(( $(date +%s) - start )) s wall" | tee "$out/warm.time"
+          cat "$out/warm.log"
+          # Only the test logs this run wrote (a cached test's log is the earlier run's).
+          tl=$(bazel info --config=ci bazel-testlogs); mkdir -p "$out/warm-testlogs"
+          for n in native_clock_test native_clock_build_test; do for f in test.log test.xml; do
+            if [ "$tl/tools/moves/cmd/legion-carry/$n/$f" -nt "$out/.before-warm" ]; then cp "$tl/tools/moves/cmd/legion-carry/$n/$f" "$out/warm-testlogs/$n.$f"
+            else echo "warm: no $n/$f written by this run" | tee -a "$out/warm-testlogs/not-written.txt"; cp "$tl/tools/moves/cmd/legion-carry/$n/$f" "$out/warm-testlogs/$n.earlier.$f" 2>/dev/null || true; fi
+          done; done
+          exit $rc
+
+      - name: Third run (cached; execution log, unsorted)
+        if: ${{ !cancelled() }}
+        run: |
+          set -uo pipefail
+          out=$RUNNER_TEMP/out; rc=0
+          touch "$out/.before-third"; sleep 1
+          start=$(date +%s)
+          bazel test --config=ci --build_event_json_file="$out/third.bep.json" \
+            --execution_log_json_file="$out/third.exec.json" --noexecution_log_sort "$T1" "$T2" > "$out/third.log" 2>&1 || rc=$?
+          echo "third: bazel test exit $rc, $(( $(date +%s) - start )) s wall" | tee "$out/third.time"
+          cat "$out/third.log"
+          # Only the test logs this run wrote (a cached test's log is the earlier run's).
+          tl=$(bazel info --config=ci bazel-testlogs); mkdir -p "$out/third-testlogs"
+          for n in native_clock_test native_clock_build_test; do for f in test.log test.xml; do
+            if [ "$tl/tools/moves/cmd/legion-carry/$n/$f" -nt "$out/.before-third" ]; then cp "$tl/tools/moves/cmd/legion-carry/$n/$f" "$out/third-testlogs/$n.$f"
+            else echo "third: no $n/$f written by this run" | tee -a "$out/third-testlogs/not-written.txt"; cp "$tl/tools/moves/cmd/legion-carry/$n/$f" "$out/third-testlogs/$n.earlier.$f" 2>/dev/null || true; fi
+          done; done
+          exit $rc
+
+      - name: Check the three runs
+        if: ${{ !cancelled() }}
+        run: |
+          set -uo pipefail
+          out=$RUNNER_TEMP/out; status=0
+          c() { python3 "$RUNNER_TEMP/clock.py" "$@" 2>&1 | tee -a "$out/verdicts.txt" || status=1; }
+          c bep "$out/cold.bep.json" executed
+          c bep "$out/warm.bep.json" executed
+          c bep "$out/third.bep.json" cached
+          for r in cold warm; do c testlog "$out/$r-testlogs/native_clock_test.test.log"; done
+          c execlog "$out/cold.exec.json" linux-sandbox
+          c execlog "$out/third.exec.json" none
+          c carried "$out/cold.exec.json" "$TARGETS_BZL"
+          echo "The carry action's own output in the cold run:" | tee -a "$out/verdicts.txt"
+          awk '/INFO: From Carrying/{p=1} p{print} /--- (PASS|FAIL): TestNativeClockCarry /{p=0}' "$out/cold.log" | cut -c1-400 | tee "$out/carry-output.txt" | tee -a "$out/verdicts.txt"
+          grep -q "the nested Bazel downloaded nothing" "$out/carry-output.txt" || { echo "::error::no 'downloaded nothing' line"; status=1; }
+          grep -q "moved-and-model: the carried tree derives 10 Go targets" "$out/carry-output.txt" || { echo "::error::moved-and-model is not 10"; status=1; }
+          grep -q "importers: the carried tree derives 300 Go targets" "$out/carry-output.txt" || { echo "::error::importers is not 300"; status=1; }
+          root=$(bazel info --config=ci execution_root)
+          for f in $(bazel cquery --config=ci --output=files //tools/moves/cmd/legion-carry:native_clock_carried 2>/dev/null); do
+            case "$f" in
+              *.results.json) cp "$root/$f" "$out/native_clock_carried.results.json" ;;
+              *.tar) sha256sum "$root/$f" | tee -a "$out/verdicts.txt"
+                     d=$(mktemp -d); tar -xf "$root/$f" -C "$d"
+                     echo "carried tar: base tree $(git --git-dir="$d/carried.git" rev-parse 'refs/heads/base^{tree}'), head tree $(git --git-dir="$d/carried.git" rev-parse 'refs/heads/head^{tree}')" | tee -a "$out/verdicts.txt" ;;
+            esac
+          done
+          c results "$out/native_clock_carried.results.json" "$TARGETS_BZL"
+          echo "git status at the end:"; git status --porcelain | tee "$out/git-status-end.txt"
+          for f in cold third; do sha256sum "$out/$f.exec.json"; ls -l "$out/$f.exec.json"; zstd -q -T0 -10 --rm "$out/$f.exec.json"; done
+          ls -l "$out"
+          exit $status
+
+      - name: Upload the run's files
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: tester-clock-proof
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
