@@ -2546,6 +2546,26 @@ func crcAnswered(t *testing.T, r *Rig, sid string) (native.EndAnswered, bool) {
 	return decoded(t, "the answered key of "+sid, msg, native.DecodeEndAnswered), true
 }
 
+// crcRawOwnerEnd puts the rig owner's end of sid at n of binding on its end key, on the owner's
+// connection as the owner stand-in puts one, but outside the stand-in, which so holds no intent of
+// sid to put again at a restore wake, and answers the put's sequence.
+func crcRawOwnerEnd(t *testing.T, r *Rig, sid, kind string, binding, n uint64) uint64 {
+	t.Helper()
+	value, err := native.EncodeMarkEnd(native.MarkEnd{Kind: kind, N: n, Actor: fanouttest.OwnerActor, BindingGeneration: binding})
+	if err != nil {
+		t.Fatalf("encode the end of %s: %v", sid, err)
+	}
+	js, err := jetstream.New(r.Owner.Conn())
+	if err != nil {
+		t.Fatalf("open JetStream on the owner's connection: %v", err)
+	}
+	ack, err := js.PublishMsg(testnats.Context(t), &natsgo.Msg{Subject: "$KV." + native.EndsBucket + "." + crcEndKey(t, sid, false), Header: natsgo.Header{jetstream.MsgIDHeader: []string{id.New()}}, Data: value})
+	if err != nil {
+		t.Fatalf("put the owner's end of %s: %v", sid, err)
+	}
+	return ack.Sequence
+}
+
 // crcEndKeyStands reports whether the end key of sid stands at seq.
 func crcEndKeyStands(t *testing.T, r *Rig, sid string, seq uint64) bool {
 	t.Helper()
@@ -2905,7 +2925,9 @@ func (s *crcWalkSignal) Release() { s.once.Do(func() { close(s.release) }) }
 // interval and a half, so a walk falls within each answered key's keep. In the first run a mark
 // stands before the empty start, so the never-on test fails: on a stack where it finds nothing,
 // partition 0's never-on settle writes the four identity records with no restore wake (copy rules,
-// "No gate on a never-on stack").
+// "No gate on a never-on stack"). In the second and third runs the owner's end key is put outside
+// the owner stand-in (crcRawOwnerEnd): the stand-in puts its ends again at each restore wake, as an
+// owner does, which would supersede the put at end_seq the rule watches.
 func TestMarksVCopy15CR52(t *testing.T) {
 	t.Parallel()
 	t.Run("an empty envoy_fanout while envoy_session_ends was recovered too", func(t *testing.T) {
@@ -2955,7 +2977,7 @@ func TestMarksVCopy15CR52(t *testing.T) {
 		const sid = "ses_cr52_recovered"
 		crcContext(t, r, sid)
 		backup := fanouttest.SnapshotBucket(t, r.Ops, native.EndsBucket)
-		first := crcOwnerEnd(t, r, sid, native.MarkEndCaseA, 1, 1).Seq
+		first := crcRawOwnerEnd(t, r, sid, native.MarkEndCaseA, 1, 1)
 		crcAwaitEndAnswer(t, r, "the end answered under the earlier identity", sid, crcEndKey(t, sid, false), 1)
 		answeredKey := crcAnsweredKey(t, sid)
 		testwait.Until(t, "the end's answered key", func() (bool, bool) {
@@ -2966,7 +2988,7 @@ func TestMarksVCopy15CR52(t *testing.T) {
 		ends := id.New()
 		fanouttest.RestoreBucket(t, r.Ops, native.EndsBucket, backup, r.partitions, ends, "recover-ends-"+ends)
 		testwait.Pause(keep + time.Second)
-		again := crcOwnerEnd(t, r, sid, native.MarkEndCaseA, 1, 1).Seq
+		again := crcRawOwnerEnd(t, r, sid, native.MarkEndCaseA, 1, 1)
 		if again != first {
 			t.Fatalf("the recovered stream stored the end key at %d, want %d, the earlier answered key's end_seq", again, first)
 		}
@@ -3001,7 +3023,7 @@ func TestMarksVCopy15CR52(t *testing.T) {
 		const sid = "ses_cr52_walked"
 		crcContext(t, r, sid)
 		backup := fanouttest.SnapshotBucket(t, r.Ops, native.EndsBucket)
-		first := crcOwnerEnd(t, r, sid, native.MarkEndCaseA, 1, 1).Seq
+		first := crcRawOwnerEnd(t, r, sid, native.MarkEndCaseA, 1, 1)
 		crcAwaitEndAnswer(t, r, "the end answered", sid, crcEndKey(t, sid, false), 1)
 		for len(walks.walks) > 0 {
 			<-walks.walks
@@ -3009,7 +3031,7 @@ func TestMarksVCopy15CR52(t *testing.T) {
 		testwait.Receive(t, "a periodic walk after the answer", walks.walks)
 		ends := id.New()
 		fanouttest.RestoreBucket(t, r.Ops, native.EndsBucket, backup, r.partitions, ends, "recover-ends-"+ends)
-		again := crcOwnerEnd(t, r, sid, native.MarkEndCaseA, 1, 1).Seq
+		again := crcRawOwnerEnd(t, r, sid, native.MarkEndCaseA, 1, 1)
 		if again != first {
 			t.Fatalf("the recovered stream stored the end key at %d, want %d, the answered key's end_seq", again, first)
 		}
