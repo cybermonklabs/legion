@@ -1,7 +1,8 @@
 // -*- mode: Bluespec; -*-
 /// INFRA-3570's engine design: issue I, whose plan is A and B (implement, in parallel), J (join,
-/// needs A and B), T and R (test and review, each needs J), and M (merge, needs T and R); and issue
-/// X, whose plan is Y and its merge MX. A in I waits for task Y or for the whole issue X. The daemon
+/// needs A and B), T and R (test and review, each needs J), and M (merge, needs T and R); issue
+/// X, whose plan is Y and its merge MX; and issue Z, whose plan is its merge Z1 alone. A in I waits
+/// for task Y or for the whole issue X; Z may be X's child, so X is done only when Z is. The daemon
 /// owns task status and its agents; agents report to Dispatch; the daemon reads the current plans
 /// and reports from Dispatch and starts the agents that should exist. Rule 13 (brief version 28):
 /// it learns of each change from Dispatch's events, decides from a snapshot that holds every change
@@ -10,16 +11,17 @@
 /// (WAKE); the receiver finds a gap from the stream's consecutive numbers (GAP), and acknowledges an
 /// event only after it has applied it, so the stream delivers a lost event again (ACKAFTER, the
 /// owner, 04:42Z, 25 December); an issue that becomes eligible after the boot is listed when its
-/// event arrives (ELIGIBLE). README.md names each rule, fault and property. RULES holds the rules
-/// in force: a mutant leaves one out.
+/// event arrives (ELIGIBLE). Brief version 36: a change of a child that completes a parent another
+/// issue waits for also makes each waiting issue read again (PARENTWAKE). README.md names each rule,
+/// fault and property. RULES holds the rules in force: a mutant leaves one out.
 module task_graph {
   const RULES: Set[str]
   const MAX_FAULTS: int
 
   def on(rule: str): bool = RULES.contains(rule)
 
-  pure val TASK_LIST = ["Y", "MX", "A", "B", "J", "T", "U", "R", "M"]
-  pure val ALL_TASKS = Set("Y", "MX", "A", "B", "J", "T", "U", "R", "M")
+  pure val TASK_LIST = ["Y", "MX", "Z1", "A", "B", "J", "T", "U", "R", "M"]
+  pure val ALL_TASKS = Set("Y", "MX", "Z1", "A", "B", "J", "T", "U", "R", "M")
   pure val IMPLS = Set("A", "B")
   /// The checks of J's work, and the task attempts each attests: T attests A, U attests B, R both.
   pure val CHECKS = Set("T", "U", "R")
@@ -28,13 +30,16 @@ module task_graph {
     if (c == "T" or c == "C") Set("A") else if (c == "U") Set("B") else Set("A", "B")
   pure val NO_TASKS: Set[str] = Set()
   /// The issues, each named by itself in a need, and the merge task that finishes each.
-  pure val ISSUES = Set("I", "X")
-  pure def mergeOf(i: str): str = if (i == "I") "M" else "MX"
-  pure def issueOf(t: str): str = if (t == "Y" or t == "MX") "X" else "I"
+  pure val ISSUES = Set("I", "X", "Z")
+  pure def mergeOf(i: str): str = if (i == "I") "M" else if (i == "X") "MX" else "Z1"
+  pure def issueOf(t: str): str = if (t == "Y" or t == "MX") "X" else if (t == "Z1") "Z" else "I"
+  /// The task that names each issue's worker in the daemon's list, deliver and read moves: A names
+  /// I, Y names X and Z1 names Z.
+  pure val NAMES = Set("A", "Y", "Z1")
 
-  /// Version 1 of both plans, in one map from task to needs. ref is what A waits for: the task "Y"
-  /// or the issue "X".
-  pure def plan1(ref: str): str -> Set[str] = Map("Y" -> NO_TASKS, "MX" -> Set("Y"),
+  /// Version 1 of the three plans, in one map from task to needs. ref is what A waits for: the task
+  /// "Y" or the issue "X".
+  pure def plan1(ref: str): str -> Set[str] = Map("Y" -> NO_TASKS, "MX" -> Set("Y"), "Z1" -> NO_TASKS,
     "A" -> Set(ref), "B" -> NO_TASKS, "J" -> Set("A", "B"), "T" -> Set("J"), "U" -> Set("J"),
     "R" -> Set("J"), "M" -> Set("T", "U", "R"))
 
@@ -49,7 +54,7 @@ module task_graph {
 
   type State = {
     // Dispatch
-    needs: str -> Set[str],        // the current plan versions of I and X: their tasks and needs
+    needs: str -> Set[str],        // the current plan versions of I, X and Z: their tasks and needs
     version: int,
     reports: Set[Report],          // the reports Dispatch keeps readable
     voided: Set[Key],              // passes Dispatch says no longer count (R4)
@@ -120,9 +125,15 @@ module task_graph {
   /// decisions about w's tasks read.
   pure def readsOfIssue(st: State, w: str): Set[str] =
     Set(w).union(st.needs.keys().filter(t => issueOf(t) == w).map(t => readsOf(st, t)).flatten())
+  /// The same without the children of the issues w's tasks wait for.
+  pure def directReadsOfIssue(st: State, w: str): Set[str] =
+    Set(w).union(st.needs.keys().filter(t => issueOf(t) == w).map(t => directReadsOf(st, t)).flatten())
   /// The other issues whose worker reads issue i: the issues whose tasks wait for a task of i or for
-  /// i, that are blocked by i, or that wait for i's parent.
-  pure def waitersOf(st: State, i: str): Set[str] = ISSUES.filter(w => w != i and readsOfIssue(st, w).contains(i))
+  /// i, or that are blocked by i (WAKE), and (PARENTWAKE, brief version 36) the issues that wait for
+  /// i's parent. Without PARENTWAKE a change of a child reaches only the child's worker.
+  def waitersOf(st: State, i: str): Set[str] =
+    ISSUES.filter(w => w != i and
+      (if (on("PARENTWAKE")) readsOfIssue(st, w) else directReadsOfIssue(st, w)).contains(i))
   /// Rule 13: a change of issue i that Dispatch commits raises i's own revision and the project's
   /// event number; a subscribed daemon receives the event and hands it to i's worker. WAKE (brief
   /// version 34): also to the worker of each issue that waits for i. Without WAKE only a change of
@@ -150,14 +161,18 @@ module task_graph {
   /// snapshots, and subscribes and lists every eligible issue again.
   pure def resynced(st: State): State =
     { ...st, subscribed: false, listed: Set(), inbox: Set(), dropNext: false, lostTail: false, bootSet: st.eligible }
-  /// The issues whose state the daemon's decision about t reads: t's own issue, the issue of each
-  /// task t needs, each issue t waits for and that issue's children, and the issues t's issue is
-  /// blocked by.
-  pure def readsOf(st: State, t: str): Set[str] = {
-    val direct = Set(issueOf(t)).union(getOr(st.needs, t, NO_TASKS).map(n => if (ISSUES.contains(n)) n else issueOf(n)))
+  /// The issues that t waits for as a whole: the issues t needs, and the issues t's issue is blocked by.
+  pure def waitedOf(st: State, t: str): Set[str] =
+    getOr(st.needs, t, NO_TASKS).filter(n => ISSUES.contains(n))
       .union(st.blockedBy.filter(b => b._1 == issueOf(t)).map(b => b._2))
-    direct.union(st.parents.filter(p => direct.contains(p._2)).map(p => p._1))
-  }
+  /// t's own issue, the issue of each task t needs, and the issues t waits for as a whole.
+  pure def directReadsOf(st: State, t: str): Set[str] =
+    Set(issueOf(t)).union(getOr(st.needs, t, NO_TASKS).map(n => if (ISSUES.contains(n)) n else issueOf(n)))
+      .union(waitedOf(st, t))
+  /// The issues whose state the daemon's decision about t reads: those above, and the children of
+  /// each issue t waits for as a whole (an issue is done only when its children are).
+  pure def readsOf(st: State, t: str): Set[str] =
+    directReadsOf(st, t).union(st.parents.filter(p => waitedOf(st, t).contains(p._2)).map(p => p._1))
   /// Rule 7 and 13: the worker of t's issue decides about t only from a snapshot that holds every
   /// change of the issues it reads. A change it never learns of leaves it waiting for good (P3 fails).
   pure def currentFor(st: State, t: str): bool =
@@ -187,7 +202,7 @@ module task_graph {
     ups(st, t).exists(u => getOr(st.saved.get(cur(st, t)), u, -1) != rnd(st, u))
   def doneD(st: State, t: str): bool = passedD(st, t) and not(staleD(st, t))
   /// An issue is done when its merge task merged, and (parent links) its child issues are done.
-  def baseDone(st: State, i: str): bool = if (i == "I") st.merged else passedD(st, "MX")
+  def baseDone(st: State, i: str): bool = if (i == "I") st.merged else passedD(st, mergeOf(i))
   def issueDone(st: State, i: str): bool =
     baseDone(st, i) and st.parents.forall(p => p._2 != i or baseDone(st, p._1))
   /// A need is met by a done task of a plan or a done issue; a need on a task another issue's plan
@@ -270,15 +285,15 @@ module task_graph {
     // version 34, rule 13: "also for issues that have only now become eligible"): it also lists an
     // eligible issue whose event arrives later. Without ELIGIBLE it lists only at the boot.
     else if (mv.kind == "list")
-      st.up and (t == "A" or t == "Y") and not(st.listed.contains(issueOf(t))) and st.eligible.contains(issueOf(t)) and
+      st.up and NAMES.contains(t) and not(st.listed.contains(issueOf(t))) and st.eligible.contains(issueOf(t)) and
       (st.bootSet.contains(issueOf(t)) or (on("ELIGIBLE") and st.inbox.exists(e => e.reader == issueOf(t)))) and
       (if (on("SUBFIRST")) st.subscribed else not(st.subscribed))
     // The events that arrive while the daemon lists an issue wait until that issue is listed.
     else if (mv.kind == "deliver")
-      st.up and (t == "A" or t == "Y") and st.listed.contains(issueOf(t)) and st.inbox.exists(e => e.reader == issueOf(t))
-    // Rule 13: one read per issue; A names issue I and Y names issue X.
+      st.up and NAMES.contains(t) and st.listed.contains(issueOf(t)) and st.inbox.exists(e => e.reader == issueOf(t))
+    // Rule 13: one read per issue; A names issue I, Y names issue X and Z1 names issue Z.
     else if (mv.kind == "read")
-      st.up and (t == "A" or t == "Y") and currentIssue(st, issueOf(t)) and freshOf(st, issueOf(t)) != Set()
+      st.up and NAMES.contains(t) and currentIssue(st, issueOf(t)) and freshOf(st, issueOf(t)) != Set()
     else if (mv.kind == "settle")
       st.up and not(on("R3")) and CHECKS.contains(t) and inPlan(st, t) and currentFor(st, t) and
       not(st.settled.contains(cur(st, t))) and failsOf(st, t) != Set()
@@ -469,15 +484,17 @@ module task_graph {
   /// For the scripted runs written before rule 13's boot: each worker takes the events handed to it
   /// at once.
   def drained(st: State): State =
-    ["A", "Y"].foldl(st, (x, t) => if (canMove(x, { kind: "deliver", task: t })) applyMove(x, { kind: "deliver", task: t }) else x)
+    ["A", "Y", "Z1"].foldl(st, (x, t) => if (canMove(x, { kind: "deliver", task: t })) applyMove(x, { kind: "deliver", task: t }) else x)
   action drain: bool = s' = drained(s)
 
   // ---- P3: a pure bounded run with no more faults ----
 
   pure val MOVE_LIST: List[Move] =
     [{ kind: "architect", task: "A" }, { kind: "admit", task: "Y" }, { kind: "boot", task: "A" }, { kind: "subscribe", task: "A" },
-     { kind: "list", task: "A" }, { kind: "list", task: "Y" }, { kind: "deliver", task: "A" }, { kind: "deliver", task: "Y" },
-     { kind: "tail", task: "A" }, { kind: "resend", task: "A" }, { kind: "read", task: "A" }, { kind: "read", task: "Y" },
+     { kind: "list", task: "A" }, { kind: "list", task: "Y" }, { kind: "list", task: "Z1" },
+     { kind: "deliver", task: "A" }, { kind: "deliver", task: "Y" }, { kind: "deliver", task: "Z1" },
+     { kind: "tail", task: "A" }, { kind: "resend", task: "A" },
+     { kind: "read", task: "A" }, { kind: "read", task: "Y" }, { kind: "read", task: "Z1" },
      { kind: "settle", task: "T" }, { kind: "settle", task: "U" }, { kind: "settle", task: "R" },
      { kind: "open", task: "T" }, { kind: "open", task: "U" }, { kind: "open", task: "R" },
      { kind: "close", task: "T" }, { kind: "close", task: "U" }, { kind: "close", task: "R" },
@@ -485,8 +502,10 @@ module task_graph {
       .concat(TASK_LIST.foldl([], (acc, t) => acc.concat([
         { kind: "advance", task: t }, { kind: "saveAfter", task: t }, { kind: "save", task: t },
         { kind: "launch", task: t }, { kind: "pass", task: t }])))
-  /// The fault-free run from the start takes 43 steps (35 before the deliveries of rule 13's boot).
-  pure val FINISH_STEPS = 90
+  /// The fault-free run from the start takes 50 steps with every rule of brief version 36 (54 when
+  /// X becomes eligible only after the boot, 55 when Z is also X's child); the bound is 1.8 times
+  /// the longest.
+  pure val FINISH_STEPS = 100
 
   /// The first enabled move of MOVE_LIST; the state unchanged when none is.
   def nextNoFault(st: State): State =
@@ -681,19 +700,24 @@ module task_graph {
     known: ISSUES.mapBy(i => ISSUES.mapBy(j => 0)),
     maxSeen: 0, dropNext: false, lostTail: false, unacked: Set(), eligible: ISSUES, bootSet: ISSUES, faults: 0,
   }
-  /// ELIGIBLE: issue X becomes eligible only after the boot. The daemon has listed I; X's worker
-  /// has no snapshot.
+  /// ELIGIBLE: issue X becomes eligible only after the boot. The daemon has listed I and Z; X's
+  /// worker has no snapshot.
   pure def initLate(ref: str): State = {
     val st = initState(ref)
-    { ...st, eligible: Set("I"), bootSet: Set("I"), listed: Set("I"), known: st.known.set("X", ISSUES.mapBy(j => -1)) }
+    val early = ISSUES.exclude(Set("X"))
+    { ...st, eligible: early, bootSet: early, listed: early, known: st.known.set("X", ISSUES.mapBy(j => -1)) }
   }
+  /// PARENTWAKE: Z is X's child, so X is done only when Z1 has passed.
+  pure def withChild(st: State): State = { ...st, parents: Set(("Z", "X")) }
 
   /// A waits for task Y of issue X, or for the whole issue X; X is eligible from the start or only
-  /// after the boot.
+  /// after the boot; Z is X's child or a separate issue.
   action init = {
     nondet ref = Set("Y", "X").oneOf()
     nondet late = Set(false, true).oneOf()
-    s' = if (late) initLate(ref) else initState(ref)
+    nondet child = Set(false, true).oneOf()
+    val st = if (late) initLate(ref) else initState(ref)
+    s' = if (child) withChild(st) else st
   }
 
   action step = any {
@@ -721,6 +745,7 @@ module task_graph {
   }
   action initWith(ref: str): bool = s' = initState(ref)
   action initLateWith(ref: str): bool = s' = initLate(ref)
+  action initWithChild(ref: str): bool = s' = withChild(initState(ref))
 
   /// Brief rule 5: A's CI fails on A's finished attempt a. The failure goes to the implementing
   /// agent at once: A reopens (the CI fix), with the CI finding. The checks running on attempt a go
