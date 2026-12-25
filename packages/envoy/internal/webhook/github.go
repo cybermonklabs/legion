@@ -298,7 +298,9 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			EventID:  id.New(),
 			TraceID:  id.New(),
 		}
+		var repair repairDeclaration
 		if options.bodies {
+			repair = githubRepairFromDelivery(event, payload, body)
 			projection, err := githubbody.Project(event, body)
 			if err != nil {
 				failures.deliveryFailed(w, githubPublishAction, fmt.Errorf("project GitHub body: %w", err), failedOn{delivery: delivery, event: event})
@@ -318,7 +320,13 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				fields = mergeGroupFields(item.Payload)
 			}
 			item = carried.prepare(answer, publisher, item)
+			withoutRepair := item
+			item = repair.withinPayload(answer, publisher, item)
 			err := publisher.PublishEachWithin(answer, item, publishedLine(item.DedupeKey, fields+carried.fields(item)))
+			if errors.Is(err, bus.ErrTooLarge) && item.RepairDeclarationVersion != nil {
+				item = withoutRepair
+				err = publisher.PublishEachWithin(answer, item, publishedLine(item.DedupeKey, fields+carried.fields(item)))
+			}
 			if errors.Is(err, bus.ErrTooLarge) && item.GithubBody != "" {
 				item = carried.omit(item, err.Error())
 				err = publisher.PublishEachWithin(answer, item, publishedLine(item.DedupeKey, fields+carried.fields(item)))

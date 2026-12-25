@@ -91,6 +91,13 @@
     },
     "github_event": { "type": "string", "minLength": 1 },
     "github_body": { "type": "string", "minLength": 2 },
+    "repair_declaration_version": { "type": "integer", "minimum": 1 },
+    "repair_declaration_kind": { "type": "string", "enum": ["fix", "revert"] },
+    "repair_declaration_pr_number": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
     "github_body_omitted": {
       "type": "object",
       "required": ["body_omitted", "body_bytes", "event", "delivery", "repository"],

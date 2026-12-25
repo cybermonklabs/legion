@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import dedupeKeys from "../fixtures/dedupe-keys.json";
-import { dedupeKeyNamesItsEvent, EnvelopeSchema } from "./envelope";
+import { decodeEnvelope, dedupeKeyNamesItsEvent, EnvelopeSchema } from "./envelope";
 import {
   dispatchDocumentSubject,
   ghostWisprSubject,
@@ -93,6 +93,47 @@ describe("EnvelopeSchema", () => {
     expectInvalidFields({ ...github, github_body_omitted: { ...omitted, repository: "" } }, [
       "github_body_omitted.repository",
     ]);
+  });
+
+  test("decodes old GitHub envelopes and retains a repair declaration beside the body", () => {
+    const github = buildEnvelope({
+      source: "github",
+      topic: githubSubject("example", "sample", "pr.20"),
+      dedupe_key: "github.repair-delivery",
+      payload: '{"kind":"pr","number":"20"}',
+    });
+    const githubBody = '{ "number": 20, "pull_request": { "number": 20 } }';
+    const withBody = { ...github, github_event: "pull_request", github_body: githubBody };
+    expect(decodeEnvelope(JSON.stringify(github))).toEqual({ ...github, format: 1 });
+    expect(decodeEnvelope(JSON.stringify({ ...withBody, old_extension: "ignored" }))).toEqual({
+      ...withBody,
+      format: 1,
+    });
+    const repair = {
+      ...withBody,
+      repair_declaration_version: 1,
+      repair_declaration_kind: "revert",
+      repair_declaration_pr_number: 9007199254740991,
+    };
+    expect(decodeEnvelope(JSON.stringify(repair))).toEqual({ ...repair, format: 1 });
+  });
+
+  test("refuses malformed repair declaration scalars on the envelope decoder", () => {
+    for (const [field, values] of [
+      ["repair_declaration_version", [null, "1", true, 0, -1, 1.5]],
+      ["repair_declaration_kind", [null, 1, "Fix", "repair"]],
+      ["repair_declaration_pr_number", [null, "1", true, 0, -1, 1.5, 9007199254740992]],
+    ] as const) {
+      for (const value of values) {
+        const item = buildEnvelope({
+          repair_declaration_version: 1,
+          repair_declaration_kind: "fix",
+          repair_declaration_pr_number: 2,
+          [field]: value,
+        });
+        expect(() => decodeEnvelope(JSON.stringify(item))).toThrow();
+      }
+    }
   });
 
   test("reads a role frame's holder epoch as a positive whole number, and an envelope without one as before", () => {
