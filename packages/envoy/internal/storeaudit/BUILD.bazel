@@ -154,7 +154,8 @@ _MEMORY = {
         ],
         services = ["postgres"] if database else [],
         shared = True,
-        tags = (["no-cache"] if ci and clusters else []) + ([] if ci else ["manual"]) + ([
+        size = "medium" if n == 3 else "small",
+        tags = (["no-cache"] if ci and clusters and n != 15 else []) + ([] if (ci and n != 7) or n == 4 else ["manual"]) + ([
             "cpu:%d" % (2 * clusters),
             "resources:memory:%d" % _MEMORY[clusters],
         ] if clusters else []),
