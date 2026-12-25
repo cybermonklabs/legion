@@ -569,6 +569,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		scannedHeaders.Del(name)
 	}
 	scannedHeaders.Del(proxyrules.CipherRepositoryHeader)
+	if s.writeCheck != nil && writes(r, info.host, s.gitHubAPIHost) && s.writeRefused(w, r, info.callFor(chosen)) {
+		return
+	}
 	// A placeholder the command still carries after the swap would leave the proxy with it: an
 	// ended grant's, another session's, a grant's beside the one this request is handled for, or
 	// one outside the headers its kind names. The body is not read. Trailers are scanned where the
@@ -577,11 +580,6 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		refused := info.callFor(chosen)
 		refused.placeholderGrant = s.placeholderGrant(r.Context(), left)
 		s.refuse(w, r, refused, http.StatusForbidden, codePlaceholderLeft, placeholderLeft)
-		return
-	}
-	// A write to the GitHub API host goes to the shared public leak check before it leaves, which
-	// refuses it for a finding alone (writeRefused).
-	if s.writeCheck != nil && writes(r, info.host, s.gitHubAPIHost) && s.writeRefused(w, r, info.callFor(chosen)) {
 		return
 	}
 

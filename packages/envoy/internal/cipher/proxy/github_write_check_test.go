@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bytes"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // writePath is a GitHub write the rows send: a comment on an issue.
@@ -31,7 +34,7 @@ func standInLegion(t *testing.T, script string) (legion, seen string) {
 		"env > \"$SEEN/env\"\n" +
 		"cat > \"$SEEN/stdin\"\n" +
 		script + "\n"
-	if err := os.WriteFile(legion, []byte(body), 0o755); err != nil {
+	if err := testexec.WriteFile(legion, []byte(body), 0o755); err != nil {
 		t.Fatalf("write the stand-in legion: %v", err)
 	}
 	return legion, seen
@@ -254,5 +257,49 @@ func TestGitHubReadsAreNotChecked(t *testing.T) {
 	}
 	if sent := r.requests(); len(sent) != 2 {
 		t.Errorf("GitHub was sent %d requests; want the two reads and not the mutation", len(sent))
+	}
+}
+
+// TestAPlaceholderInATrailerOfACheckedGitHubWriteIsRefused: the check reads a write's body to its
+// end, which brings the write's trailers to the proxy before anything goes upstream, so a
+// placeholder in one is refused 403 PLACEHOLDER_NOT_SWAPPED and GitHub is sent nothing, as where
+// the proxy reads an upload's body to hash it (TestAPlaceholderInATrailerIsRefusedWhereTheBodyIsRead).
+// The control, in the same run: the same write whose trailer holds no placeholder reaches GitHub.
+func TestAPlaceholderInATrailerOfACheckedGitHubWriteIsRefused(t *testing.T) {
+	legion, _ := standInLegion(t, "exit 0")
+	r, _ := newWriteCheckRig(t, legion, 2*time.Second)
+	client := r.client(workerPlaceholder)
+	send := func(note string) (*http.Response, string) {
+		t.Helper()
+		request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, "https://"+boundHost+writePath, io.NopCloser(strings.NewReader(`{"body":"x"}`)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer "+workerPlaceholder)
+		request.Trailer = http.Header{"X-Note": []string{note}}
+		request.ContentLength = -1
+		request.TransferEncoding = []string{"chunked"}
+		answer, err := client.Do(request)
+		if err != nil {
+			t.Fatalf("the write through the proxy: %v", err)
+		}
+		defer answer.Body.Close()
+		body, err := io.ReadAll(answer.Body)
+		if err != nil {
+			t.Fatalf("read the answer: %v", err)
+		}
+		return answer, string(body)
+	}
+	if answer, text := send("carried: " + workerPlaceholder); answer.StatusCode != http.StatusForbidden || answer.Header.Get(codeHeader) != codePlaceholderLeft {
+		t.Fatalf("the write carrying a placeholder in a trailer answered %d %s %q; want 403 %s", answer.StatusCode, answer.Header.Get(codeHeader), text, codePlaceholderLeft)
+	}
+	if sent := r.requests(); len(sent) != 0 {
+		t.Fatalf("GitHub was sent %d write(s) carrying a placeholder in a trailer; want none", len(sent))
+	}
+	if answer, text := send("nothing of a grant"); answer.StatusCode != http.StatusCreated {
+		t.Fatalf("the control write answered %d %q; want GitHub's 201, since its trailer holds no placeholder", answer.StatusCode, text)
+	}
+	if sent := r.requests(); len(sent) != 1 {
+		t.Fatalf("GitHub was sent %d writes; want the control alone", len(sent))
 	}
 }
