@@ -36,7 +36,7 @@ import { ConnectionDot } from "../doc/ConnectionDot";
 import { createEditor } from "../doc/editor";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
 import { KeptEditsLine, KeptEditsNotFound, KeptEditsPanel, KeptEditsView } from "./KeptEdits";
-import { type DocumentAnswer, entryChanges, keptGroups, recordShownDocument } from "./kept-rows";
+import { type DocumentAnswer, keptGroups, recordShownDocument } from "./kept-rows";
 
 let next = 0;
 function documentId(): string {
@@ -253,30 +253,25 @@ test.each(["deleted", "removed"] as const)(
         copies: within(entry).queryByRole("button", { name: "Copy text" }) !== null,
         text: entry.textContent?.includes("inserted"),
       }));
-    const unknown = {
-      alreadyHeld: false,
-      changesFormatting: false,
-      deletesText: false,
-      exact: false,
-      insertedText: "",
-      insertsText: false,
-    };
     expect(entries).toHaveLength(3);
     expect(entries).toEqual(
       expect.arrayContaining([
         {
-          changes: entryChanges({ ...unknown, changesFormatting: true }),
+          changes: expect.stringContaining("changes formatting"),
           copies: false,
           text: false,
         },
-        { changes: entryChanges({ ...unknown, deletesText: true }), copies: false, text: false },
+        { changes: expect.stringContaining("deletes text"), copies: false, text: false },
         {
-          changes: entryChanges({ ...unknown, insertsText: true, insertedText: " inserted" }),
+          changes: expect.stringContaining("inserts text"),
           copies: true,
           text: true,
         },
       ])
     );
+    for (const { changes } of entries) {
+      expect(changes).toContain("exact effect shows only against the live document");
+    }
   }
 );
 

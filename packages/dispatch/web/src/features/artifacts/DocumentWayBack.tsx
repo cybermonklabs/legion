@@ -151,6 +151,8 @@ interface DeletePress {
   readonly artifact: Artifact;
   readonly decision: DocumentDeleteDecision;
   readonly attempt: DocumentDeleteAttempt;
+  check?: AbortController | undefined;
+  readonly replaces?: { readonly id: number; readonly key: string } | undefined;
 }
 
 type DeletePrompt =
@@ -184,6 +186,11 @@ export function RemoveDocument({
   const confirming = prompt?.kind === "confirm";
   const modeRead = useRef<AbortController | undefined>(undefined);
   const activeDecision = useRef<DocumentDeleteDecision | undefined>(undefined);
+  const finishCheck = (press: DeletePress, check = press.check) => {
+    if (check === undefined || press.check !== check) return;
+    press.check = undefined;
+    if (modeRead.current === check) modeRead.current = undefined;
+  };
   const takeClaim = useCallback(() => {
     const decision = activeDecision.current;
     activeDecision.current = undefined;
@@ -191,17 +198,20 @@ export function RemoveDocument({
       ? undefined
       : writes
           .rows()
-          .find((row) => row.detail === decision && row.status === "refused" && row.claimed)?.id;
+          .find((row) => row.detail === decision && row.status === "refused" && row.claimed);
   }, [writes]);
+  const releaseClaim = useCallback(() => {
+    const claimed = takeClaim();
+    if (claimed !== undefined) writes.unclaim(claimed.id);
+  }, [takeClaim, writes]);
   const deleteHost = useCallback(
     (node: HTMLDivElement | null) => {
       if (node !== null) return;
-      const claimed = takeClaim();
-      if (claimed !== undefined) writes.unclaim(claimed);
+      releaseClaim();
       modeRead.current?.abort();
       modeRead.current = undefined;
     },
-    [takeClaim, writes]
+    [releaseClaim]
   );
   const permanentRefusal =
     artifact.issue_key === null
@@ -215,23 +225,25 @@ export function RemoveDocument({
       : ["artifacts", artifact.issue_key]
   );
   const remove = useKeyedWrite({
-    inline: (press) =>
-      !press.attempt.attempted || (activeDecision.current === press.decision ? "claim" : false),
+    inline: (press) => {
+      finishCheck(press);
+      return (
+        !press.attempt.attempted || (activeDecision.current === press.decision ? "claim" : false)
+      );
+    },
     label: ({ artifact: document }: DeletePress) => `Delete ${document.name}`,
     method: "DELETE",
     kind: documentDeleteWrite,
     detail: ({ decision }: DeletePress) => decision,
     write: (press, bounds) => {
-      const check = activeDecision.current === press.decision ? modeRead.current : undefined;
+      const check = press.check;
       if (check === undefined)
         return deleteConfirmedDocument(press.decision, bounds, press.attempt);
-      const doneChecking = () => {
-        if (modeRead.current === check) modeRead.current = undefined;
-      };
+      // A held turn can be rejoined. Only sending or a terminal outcome ends this check.
       return deleteConfirmedDocument(press.decision, bounds, press.attempt, {
         cancelled: check.signal,
-        beforeSend: doneChecking,
-      }).finally(doneChecking);
+        beforeSend: () => finishCheck(press, check),
+      });
     },
     onMutate: () => {
       onDeleteHoldChange?.(true);
@@ -264,11 +276,19 @@ export function RemoveDocument({
         return { kind: "refused", problem: `${message}${prior}` };
       });
     },
-    onSettled: () => {
+    onSettled: (_answer, _error, press) => {
+      finishCheck(press);
       onDeleteHoldChange?.(false);
       submitGuard.release();
     },
-    onSuccess: (_result, { artifact: removed, decision }, press: WritePress) => {
+    onSuccess: (result, { artifact: removed, decision, replaces }, press: WritePress) => {
+      if (result === null) return;
+      if (
+        replaces !== undefined &&
+        writes.rows().some((row) => row.id === replaces.id && row.key === replaces.key)
+      ) {
+        writes.supersede(replaces.id);
+      }
       if (activeDecision.current === decision) activeDecision.current = undefined;
       const list = waitingForPausedReads(queryClient, () => refreshArtifact(queryClient, removed));
       onRemoved?.(removed);
@@ -288,12 +308,16 @@ export function RemoveDocument({
       modeRead.current = check;
       setPrompt({ kind: "reading" });
       const refuse = (problem: string): DeletePrompt => ({ kind: "refused", problem });
+      const show = (next: DeletePrompt) => {
+        if (next.kind === "refused") releaseClaim();
+        setPrompt(next);
+      };
       void api.getArtifactDeleteMode(artifact.id, check.signal).then(
         (mode) => {
           if (check.signal.aborted) return;
           modeRead.current = undefined;
           submitGuard.release();
-          setPrompt(
+          show(
             mode === undefined ? refuse(DELETE_MODE_UNAVAILABLE) : confirmationFor(mode.recoverable)
           );
         },
@@ -301,7 +325,7 @@ export function RemoveDocument({
           if (check.signal.aborted) return;
           modeRead.current = undefined;
           submitGuard.release();
-          setPrompt(refuse(apiErrorMessage(error, DELETE_MODE_UNAVAILABLE)));
+          show(refuse(apiErrorMessage(error, DELETE_MODE_UNAVAILABLE)));
         }
       );
     });
@@ -316,10 +340,12 @@ export function RemoveDocument({
         activeDecision.current === previous.decision &&
         retriesUnderItsKey(remove.error ?? undefined);
       const claimed = takeClaim();
-      if (!reuse && claimed !== undefined) writes.settle(claimed);
-      modeRead.current = new AbortController();
+      if (!reuse && claimed !== undefined) writes.unclaim(claimed.id);
+      const check = new AbortController();
+      modeRead.current = check;
       if (reuse) {
         activeDecision.current = previous.decision;
+        previous.check = check;
         remove.retry();
         return;
       }
@@ -333,7 +359,8 @@ export function RemoveDocument({
       };
       activeDecision.current = decision;
       setPrompt({ ...confirmation, decision });
-      remove.mutate({ artifact, decision, attempt: { attempted: false } });
+      const replaces = claimed === undefined ? undefined : { id: claimed.id, key: claimed.key };
+      remove.mutate({ artifact, decision, attempt: { attempted: false }, check, replaces });
     });
   }
 
@@ -344,8 +371,7 @@ export function RemoveDocument({
       if (prompt?.kind === "reading") {
         submitGuard.release();
       } else {
-        const claimed = takeClaim();
-        if (claimed !== undefined) writes.unclaim(claimed);
+        releaseClaim();
       }
     }
     // Closing the dialog leaves its refusal on this document until the view goes away.

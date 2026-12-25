@@ -738,18 +738,40 @@ test.each([
 });
 
 test.each([
-  { label: "recoverable", mode: true, count: 0, stopping: false, trace: ["GET"] },
-  { label: "permanent", mode: false, count: 0, stopping: false, trace: ["GET", "DELETE"] },
-  { label: "previously deleted", mode: false, count: 1, stopping: false, trace: ["GET"] },
+  {
+    label: "recoverable",
+    mode: true,
+    count: 0,
+    stopping: false,
+    result: "reconfirm",
+    trace: ["GET"],
+  },
+  {
+    label: "permanent",
+    mode: false,
+    count: 0,
+    stopping: false,
+    result: "complete",
+    trace: ["GET", "DELETE"],
+  },
+  {
+    label: "previously deleted",
+    mode: false,
+    count: 1,
+    stopping: false,
+    result: "reconfirm",
+    trace: ["GET"],
+  },
   {
     label: "hidden or absent",
     mode: false,
     count: 0,
     stopping: false,
     missing: true,
+    result: "unconfirmed",
     trace: ["GET"],
   },
-  { label: "stopping", mode: false, count: 0, stopping: true, trace: [] },
+  { label: "stopping", mode: false, count: 0, stopping: true, result: "stopped", trace: [] },
 ])("a legacy saved delete replays with a $label answer", async (row) => {
   const key = "legacy-delete";
   const request = writeRequest("delete", "/api/v1/artifacts/{id}", { id: notes.id });
@@ -819,21 +841,19 @@ test.each([
   );
   try {
     act(() => writes.resume("alice", normalizeSavedDocumentDelete));
-    const needsConfirmation = row.mode || row.count > 0;
-    const refused = row.stopping || needsConfirmation || row.missing;
     await waitFor(() => {
       expect(trace).toEqual([...row.trace]);
       expect(otherTrace).toEqual(row.stopping ? ["DELETE"] : []);
-      if (refused) expect(writes.rows()[0]).toMatchObject({ status: "refused" });
-      else expect(writes.rows()).toEqual([]);
+      if (row.result === "complete") expect(writes.rows()).toEqual([]);
+      else expect(writes.rows()[0]).toMatchObject({ status: "refused" });
     });
-    if (row.missing) {
+    if (row.result === "unconfirmed") {
       const write = writes.rows()[0];
       expect(write?.status === "refused" && write.refusal).toBeInstanceOf(
         DocumentDeleteUnconfirmed
       );
     }
-    if (needsConfirmation) {
+    if (row.result === "reconfirm") {
       const write = writes.rows()[0];
       expect(write?.status === "refused" && write.refusal).toBeInstanceOf(DeleteModeRefused);
       expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();

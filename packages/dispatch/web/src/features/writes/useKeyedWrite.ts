@@ -339,7 +339,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
       setUnanswered(undefined);
       const replaced = writes
         .picked({ pressedKey: key })
-        .find((row) => row.key === key && isStoppedRow(row));
+        .find((row) => isStoppedRow(row) && (row.key === key || !row.claimed));
       const spec = {
         detail: (detail === undefined ? null : detail(variables)) as D,
         endsWithSession,
