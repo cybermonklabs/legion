@@ -46,6 +46,26 @@ case "${args[0]} ${args[1]:-}" in
       [ -f "$file" ] || missing "$src"
       [[ $src != *#* || ${src#*#} = "$(cat "$file.generation")" ]] || missing "$src"
       src=$file
+      if [[ ${FAKE_STALL_COPY:-} = true && $src = */step-1.log && ! -e "$FAKE_GCS/copy-started" ]]; then
+        bash -c '
+          finish_after_term() {
+            trap "" TERM
+            /bin/sleep 4
+            touch "$FAKE_GCS/copy-outlived-timeout"
+          }
+          trap finish_after_term TERM
+          printf "%s\n" "$BASHPID" >"$FAKE_GCS/copy-worker-pid"
+          date +%s%3N >"$FAKE_GCS/copy-started"
+          /bin/sleep 20
+        ' &
+        wait
+      elif [[ ${FAKE_STALL_COPY:-} = true && $src = */step-1.log ]]; then
+        touch "$FAKE_GCS/copy-retried"
+        worker=$(<"$FAKE_GCS/copy-worker-pid")
+        if read -r worker_stat 2>/dev/null <"/proc/$worker/stat" && [[ $worker_stat != *') Z '* ]]; then
+          touch "$FAKE_GCS/retry-overlapped-copy-worker"
+        fi
+      fi
     fi
     if [[ $dst = gs://* ]]; then
       file=$(path "$dst")
@@ -110,7 +130,16 @@ print(env["INPUT"]); print(env["OUTPUT"]); print(env["CONFIG_GENERATION"])' "$fi
     tar -C "$FAKE_GCS/pod" -cf "$output/artifacts.tar" artifacts
     for object in verdict.tsv run.json step-{1,2}{,.stderr}.log artifacts.tar; do echo 1 >"$output/$object.generation"; done
     printf daemon-go-fake ;;
-  *' get job '*) printf '{"spec": {"suspend": false}, "status": {"startTime": "2026-01-01T00:00:00Z", "failed": 0, "conditions": [{"type": "Complete", "status": "True"}]}}' ;;
+  *' get job '*)
+    if [[ ${FAKE_STALL_FINAL_GET:-} = true ]]; then
+      if [ -e "$FAKE_GCS/complete-seen" ]; then
+        touch "$FAKE_GCS/reopened-complete-job"
+        /bin/sleep 8
+      else
+        date +%s%3N >"$FAKE_GCS/complete-seen"
+      fi
+    fi
+    printf '{"spec": {"suspend": false}, "status": {"startTime": "2026-01-01T00:00:00Z", "failed": 0, "conditions": [{"type": "Complete", "status": "True"}]}}' ;;
   *' delete job '*) ;;
   *) exit 1 ;;
 esac
@@ -128,6 +157,17 @@ for arg in "$@"; do
   if [[ $arg == --query_file=* ]]; then query=${arg#*=}; fi
 done
 [[ $(<"$query") == *'//mod:*'*'labels(service,'*'//bazel/postgres:server_pg_stat'* ]]
+if [[ ${FAKE_STALL_STDERR:-} = true ]]; then
+  printf '%s\n' "$1" >"$FAKE_GCS/bazel-first-arg"
+  (
+    exec </dev/null >/dev/null 2>&1
+    printf '%s\n' "$BASHPID" >"$FAKE_GCS/bazel-server-pid"
+    end=$((SECONDS + 30))
+    until [[ -e "$FAKE_GCS/verdict-seen" || $SECONDS -ge $end ]]; do /bin/sleep 0.05; done
+    /bin/sleep 4
+    touch "$FAKE_GCS/bazel-released-output"
+  ) &
+fi
 jq -cn --arg service "${FIXTURE_SERVICE_LABEL:-//mod:stats_service}" '{
   type:"RULE", rule:{name:"//mod:stats", ruleClass:"timed_service_test", attribute:[
     {name:"args",type:"STRING_LIST",stringListValue:["300","$(rootpath :stats_service)","-test.run","^(TestStats)$$"]},
@@ -202,7 +242,13 @@ submit() {
   status=0
   "${git_env[@]}" LEGION_BUILD_JOB_SETTINGS="$scratch/$name.json" TMPDIR="$scratch/tmp" \
     bash "$repo/scripts/e2e/daemon-go-job.sh" "$@" --no-nats --ref HEAD --step 'mod:.:TestA,TestStats' \
-    --session s --session-title "$title" --out "$scratch/$name" >"$scratch/$name.log" 2>&1 || status=$?
+    --session s --session-title "$title" --out "$scratch/$name" 2>&1 |
+    while IFS= read -r line; do
+      printf '%s\n' "$line"
+      if [[ ${FAKE_STALL_STDERR:-} = true && $line = 'VERDICT pass' ]]; then
+        date +%s%3N >"$FAKE_GCS/verdict-seen"
+      fi
+    done >"$scratch/$name.log" || status=$?
 }
 render() { submit "$1" "$2" "${3-t}" --dry-run; }
 
@@ -300,6 +346,35 @@ submit run-unimpersonated '{"cluster": "worker-a", "bucket": "example-central"}'
 expect 'a worker run without an account: the client reports a pass' "$status" 0
 expect 'a worker run without an account: no call impersonates' \
   "$(grep -c -- '--impersonate-service-account' "$FAKE_GCS/calls" || true)" 0
+
+cat >"$scratch/bin/sleep" <<'BASH'
+#!/usr/bin/env bash
+if [[ ${FAKE_STALL_COPY:-} = true && $* = 15 ]]; then exit 0; fi
+exec /bin/sleep "$@"
+BASH
+chmod +x "$scratch/bin/sleep"
+FAKE_STALL_COPY=true LEGION_DAEMON_GO_JOB_GCLOUD_TIMEOUT=4 submit stalled-copy null
+expect 'a timed-out copy can be retried to a pass' "$status" 0
+if [ "$status" != 0 ]; then cat "$scratch/stalled-copy.log" >&2; fi
+expect 'the stalled copy was retried' "$(test -e "$FAKE_GCS/copy-retried" && echo retried || echo missing)" retried
+expect 'the timeout stopped the first copy worker' "$(test ! -e "$FAKE_GCS/copy-outlived-timeout" && echo stopped || echo alive)" stopped
+expect 'the retry did not overlap the first copy worker' "$(test ! -e "$FAKE_GCS/retry-overlapped-copy-worker" && echo stopped || echo alive)" stopped
+printf 'Copy stall to wrapper exit: %s ms\n' "$(($(date +%s%3N) - $(<"$FAKE_GCS/copy-started")))"
+
+FAKE_STALL_FINAL_GET=true submit completed-job null
+expect 'the completed Job yields a pass' "$status" 0
+expect 'the client uses the terminal Job status it already read' "$(test ! -e "$FAKE_GCS/reopened-complete-job" && echo reused || echo reread)" reused
+expect 'the client reports which Kubernetes attempt is running' \
+  "$(grep -c '^daemon-go-job: try 1 of 5: kubectl .* get job daemon-go-fake -o json$' "$scratch/completed-job.log" || true)" 1
+printf 'Complete observation to wrapper exit: %s ms\n' "$(($(date +%s%3N) - $(<"$FAKE_GCS/complete-seen")))"
+
+FAKE_STALL_STDERR=true submit inherited-stderr null
+expect 'the wrapper passed with a Bazel server still running' "$status" 0
+expect 'the caller reached EOF after the wrapper published its verdict' "$(grep -c '^VERDICT pass$' "$scratch/inherited-stderr.log")" 1
+expect 'the Bazel server did not hold open the caller output' "$(test ! -e "$FAKE_GCS/bazel-released-output" && echo closed || echo held)" closed
+expect 'the clean-checkout query uses Bazel batch mode' "$(<"$FAKE_GCS/bazel-first-arg")" --batch
+printf 'Printed verdict to caller EOF: %s ms\n' "$(($(date +%s%3N) - $(<"$FAKE_GCS/verdict-seen")))"
+kill -- "$(<"$FAKE_GCS/bazel-server-pid")" 2>/dev/null || true
 
 cat >"$scratch/bin/envoy" <<'BASH'
 #!/usr/bin/env bash

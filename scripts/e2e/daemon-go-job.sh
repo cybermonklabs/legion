@@ -5,14 +5,72 @@ timeout=60m deadline=7200 cpu=8 memory=32Gi disk=20Gi race=false nats=true dry=f
 wait_slack=${LEGION_DAEMON_GO_JOB_WAIT_SLACK:-3600}
 gcloud_timeout=${LEGION_DAEMON_GO_JOB_GCLOUD_TIMEOUT:-120}
 gcloud_transfer_timeout=1200
+result_timeout=300 result_deadline=''
 session=${OMP_SESSION_ID:-} title=''
 steps=() envs=()
 refuse() { echo "daemon-go-job: $*" >&2; exit 2; }
+# shellcheck disable=SC2329 # Used by the retry and exit helpers.
+daemon_go_bounded() {
+  local limit=$1 remaining
+  shift
+  if [ -n "$result_deadline" ]; then
+    remaining=$((result_deadline - SECONDS))
+    if [ "$remaining" -le 0 ]; then
+      echo "daemon-go-job: completed Job collection reached its ${result_timeout}s limit" >&2
+      return 124
+    fi
+    [ "$limit" -le "$remaining" ] || limit=$remaining
+  fi
+  python3 -S -c '
+import os
+import signal
+import subprocess
+import sys
+
+limit, *args = sys.argv[1:]
+
+class Interrupted(Exception):
+    pass
+
+def interrupt(signum, _):
+    raise Interrupted(signum)
+
+child = subprocess.Popen(args, start_new_session=True)
+for signum in (signal.SIGALRM, signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    if signum == signal.SIGALRM or signal.getsignal(signum) != signal.SIG_IGN:
+        signal.signal(signum, interrupt)
+
+interrupted_by = None
+try:
+    signal.setitimer(signal.ITIMER_REAL, int(limit))
+    os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+except Interrupted as error:
+    interrupted_by = error.args[0]
+finally:
+    signal.setitimer(signal.ITIMER_REAL, 0)
+    try:
+        os.killpg(child.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    try:
+        status = child.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        print(f"daemon-go-job: {args[0]} did not exit after SIGKILL", file=sys.stderr)
+        sys.exit(125)
+
+if interrupted_by == signal.SIGALRM:
+    print(f"daemon-go-job: {args[0]} exceeded its {limit}s limit", file=sys.stderr)
+    sys.exit(124)
+if interrupted_by is not None:
+    sys.exit(128 + interrupted_by)
+sys.exit(status if status >= 0 else 128 - status)
+' "$limit" "$@"
+}
 # shellcheck disable=SC2329 # run by retry
 daemon_go_gcloud() {
   local limit=$1
   shift
-  timeout -k 10 --verbose "$limit" gcloud "$@" || return
+  daemon_go_bounded "$limit" gcloud "$@"
 }
 # shellcheck disable=SC2329 # run by retry
 daemon_go_io() {
@@ -21,24 +79,48 @@ daemon_go_io() {
   [ -z "$io_account" ] || set -- "$@" "--impersonate-service-account=$io_account" --verbosity=error
   daemon_go_gcloud "$limit" "$@" || return
 }
+# shellcheck disable=SC2329 # run by retry
+daemon_go_kubectl() {
+  daemon_go_bounded 45 kubectl --request-timeout=30s "$@"
+}
+collect() {
+  local remaining=$((result_deadline - SECONDS))
+  if [ "$remaining" -le 0 ]; then
+    echo "daemon-go-job: completed Job collection reached its ${result_timeout}s limit" >&2
+    return 124
+  fi
+  timeout --signal=KILL --verbose "$remaining" "$@"
+}
 retry() {
-  local mode=any try result call
+  local mode=any try rc call errors max_tries=5 delay=15
   case "$1" in --snap | --once) mode=${1#--}; shift ;; esac
+  [ "$mode" != once ] || max_tries=1
   call=$*
-  case "$1" in daemon_go_gcloud | daemon_go_io) call="gcloud ${*:3}" ;; esac
+  case "$1" in
+    daemon_go_gcloud | daemon_go_io) call="gcloud ${*:3}" ;;
+    daemon_go_kubectl) call="kubectl ${*:2}" ;;
+  esac
   for ((try = 1; ; try++)); do
-    if result=$({ "$@" 2>&1 1>&3 3>&- | tee "$work/retry.err" >&2; } 3>&1); then
-      printf '%s' "$result"
-      return 0
+    printf 'daemon-go-job: try %s of %s: %s\n' "$try" "$max_tries" "$call" >&2
+    rc=0
+    "$@" >"$work/retry.out" 2>"$work/retry.err" || rc=$?
+    errors=$(<"$work/retry.err") || return 1
+    [ -z "$errors" ] || printf '%s\n' "$errors" >&2
+    if [ "$rc" = 0 ]; then
+      printf '%s' "$(<"$work/retry.out")"
+      return
     fi
-    if [ "$mode" = once ]; then return 1; fi
-    if [ "$mode" = snap ] && ! grep -q 'transient scope' "$work/retry.err"; then return 1; fi
-    if [ "$try" -ge 5 ]; then
+    if [ "$rc" = 125 ] || [ "$rc" -ge 128 ] || [ "$mode" = once ]; then return 1; fi
+    if [[ $mode = snap && $errors != *'transient scope'* ]]; then return 1; fi
+    if [ "$try" -ge "$max_tries" ]; then
       echo "daemon-go-job: giving up after $try tries: $call" >&2
       return 1
     fi
-    echo "daemon-go-job: try $try of 5 failed: $call" >&2
-    sleep 15
+    if [ -n "$result_deadline" ] && [ "$((SECONDS + delay))" -ge "$result_deadline" ]; then
+      echo "daemon-go-job: no time to retry within the completed Job collection limit: $call" >&2
+      return 1
+    fi
+    sleep "$delay"
   done
 }
 while [ "$#" -gt 0 ]; do
@@ -153,12 +235,11 @@ if [ -z "$title" ] && command -v envoy >/dev/null && sessions=$(timeout 5s envoy
 fi
 title=${title:-Daemon Go test Job}
 trap 'echo "daemon-go-job: could not obtain a verdict" >&2; exit 3' ERR
-exec 4>&2
 mkdir -p "$out"
-job='' finished=false create_started=false ended=false
+job='' complete=false finished=false create_started=false ended=false
 run_jobs() {
   local found
-  found=$(retry kubectl --kubeconfig "$kube" -n "$namespace" --request-timeout=30s get jobs -l "$label_domain/run=$run" -o json) || return 1
+  found=$(retry daemon_go_kubectl --kubeconfig "$kube" -n "$namespace" get jobs -l "$label_domain/run=$run" -o json) || return 1
   jq -r --arg key "$label_domain/run" --arg run "$run" '.items[] | select(.metadata.labels[$key] == $run) | .metadata.name' <<<"$found"
 }
 adopt_job() {
@@ -182,7 +263,7 @@ adopt_job() {
 cancel_job() {
   local try current last=false why='no read of it succeeded'
   for ((try = 1; try <= 3; try++)); do
-    if ! current=$(retry kubectl --kubeconfig "$kube" -n "$namespace" --request-timeout=30s get job "$job" --ignore-not-found -o json); then
+    if ! current=$(retry daemon_go_kubectl --kubeconfig "$kube" -n "$namespace" get job "$job" --ignore-not-found -o json); then
       current=${state:-} last=true
     elif [ -z "$current" ]; then
       return 0
@@ -192,7 +273,7 @@ cancel_job() {
       return 0
     fi
     jq -e 'select((.metadata.uid | type) == "string" and (.metadata.resourceVersion | type) == "string") | {apiVersion: "v1", kind: "DeleteOptions", propagationPolicy: "Background", preconditions: {uid: .metadata.uid, resourceVersion: .metadata.resourceVersion}}' <<<"$current" > "$work/delete.json" 2>/dev/null || break
-    if retry --snap kubectl --kubeconfig "$kube" --request-timeout=30s delete --raw "/apis/batch/v1/namespaces/$namespace/jobs/$job" -f "$work/delete.json" >/dev/null; then
+    if retry --snap daemon_go_kubectl --kubeconfig "$kube" delete --raw "/apis/batch/v1/namespaces/$namespace/jobs/$job" -f "$work/delete.json" >/dev/null; then
       echo "daemon-go-job: deleted unfinished Job $job" >&2
       return 0
     fi
@@ -206,7 +287,6 @@ cleanup() {
   local status=$? jobs by_label
   trap '' INT TERM HUP
   trap - EXIT
-  exec 2>&4
   if [ "$create_started" = true ] && [ -z "$job" ]; then
     wait 2>/dev/null || true
     if [ -s "$work/job-name" ]; then
@@ -226,6 +306,7 @@ cleanup() {
   fi
   if [ -n "$job" ] && [ "$finished" != true ]; then
     for ((n=1; n<=job_steps; n++)); do
+      [ ! -f "$out/step-$n.log" ] || continue
       retry --snap daemon_go_io "$gcloud_timeout" storage cp "$output/step-$n.log" "$out/step-$n.log" 2>/dev/null || true
     done
     if [ "$ended" = true ]; then
@@ -234,8 +315,11 @@ cleanup() {
       cancel_job
     fi
   fi
-  chmod -R u+w "$work" 2>/dev/null || true
-  rm -rf "$work"
+  result_deadline=''
+  # shellcheck disable=SC2016 # The nested shell expands its own $1.
+  if ! daemon_go_bounded 30 bash -c 'chmod -R u+w -- "$1" 2>/dev/null || true; exec rm -rf -- "$1"' _ "$work"; then
+    echo "daemon-go-job: temporary directory cleanup did not finish: $work" >&2
+  fi
   exit "$status"
 }
 trap cleanup EXIT
@@ -255,17 +339,13 @@ if ! command -v "$bazel" >/dev/null; then
   bazel=bazelisk
   command -v "$bazel" >/dev/null || refuse 'Bazel or Bazelisk is required to read the test and PostgreSQL targets'
 fi
-query_flags=()
-if [ "$query_root" != "$root" ]; then
-  query_flags=(--batch "--output_base=$work/bazel")
-fi
 printf '%s\n' "$step_json" > "$work/requested.json"
 python3 "$here/lib/daemon-go-job-bazel.py" query "$query_root" "$work/requested.json" \
   "$work/resolved.json" "$root" "$ref" "${patch:+true}" > "$work/bazel.query" ||
   refuse 'cannot resolve the requested Go packages'
 (
   cd "$query_root"
-  "$bazel" "${query_flags[@]}" query --query_file="$work/bazel.query" \
+  "$bazel" --batch "--output_base=$work/bazel" query --query_file="$work/bazel.query" \
     --output=streamed_jsonproto --noproto:locations --noproto:rule_inputs_and_outputs \
     --noproto:flatten_selects --proto:output_rule_attrs=env,args,service,services > "$work/rules.jsonl"
 ) || {
@@ -575,7 +655,7 @@ entries = "\n".join("            - name: " + json.dumps(k) + "\n              va
 print(s.replace("            # Caller-provided environment\n", entries + "\n", 1), end="")
 ' "$work/daemon-go-job.yaml" > "$work/job.yaml" || exit 3
   cp "$work/job.yaml" "$out/job.yaml" || exit 3
-  managed=$(retry kubectl --kubeconfig "$kube" -n "$namespace" create --dry-run=server -f "$work/job.yaml" -o 'jsonpath={.spec.managedBy}') || exit 3
+  managed=$(retry daemon_go_kubectl --kubeconfig "$kube" -n "$namespace" create --dry-run=server -f "$work/job.yaml" -o 'jsonpath={.spec.managedBy}') || exit 3
   [ "$managed" = kueue.x-k8s.io/multikueue ] || { echo "manager did not admit MultiKueue: $managed" >&2; exit 3; }
   [ "$dry" = false ] || { echo "rendered $out/job.yaml"; exit 0; }
   : > "$work/job-name" || exit 3
@@ -584,7 +664,7 @@ print(s.replace("            # Caller-provided environment\n", entries + "\n", 1
     exit 3
   fi
   create_started=true
-  (trap '' INT TERM HUP; retry --once kubectl --kubeconfig "$kube" -n "$namespace" --request-timeout=30s create -f "$work/job.yaml" -o 'jsonpath={.metadata.name}' > "$work/job-name") &
+  (trap '' INT TERM HUP; retry --once daemon_go_kubectl --kubeconfig "$kube" -n "$namespace" create -f "$work/job.yaml" -o 'jsonpath={.metadata.name}' > "$work/job-name") &
   if wait "$!"; then
     job=$(cat "$work/job-name") || exit 3
   else
@@ -606,12 +686,11 @@ daemon_go_cache_miss_pod() {
 }
 replayed=false
 daemon_go_submit
-complete=false
 wait_end=$((SECONDS + deadline + wait_slack))
 admission='' past_cutoff=false
 while :; do
   [ "$SECONDS" -lt "$wait_end" ] || past_cutoff=true
-  latest=$(retry kubectl --kubeconfig "$kube" -n "$namespace" get job "$job" -o json) || { echo 'cannot read Job state' >&2; exit 3; }
+  latest=$(retry daemon_go_kubectl --kubeconfig "$kube" -n "$namespace" get job "$job" -o json) || { echo 'cannot read Job state' >&2; exit 3; }
   state=$latest
   current_admission=$(jq -r '"suspended=\(.spec.suspend // false) start=\(.status.startTime // "not-started")"' <<<"$state")
   if [ "$current_admission" != "$admission" ]; then
@@ -627,7 +706,7 @@ while :; do
       retry --snap daemon_go_io "$gcloud_timeout" storage cp "$output/shared-cache-miss-$failed_pod" "$work/shared-cache-miss" &&
       printf '%s %s\n' "$job" "$failed_pod" | cmp -s - "$work/shared-cache-miss"; then
       echo "Shared cache changed before Job $job could read it; resolving the inputs again." >&2
-      retry --snap kubectl --kubeconfig "$kube" -n "$namespace" delete job "$job" --ignore-not-found --wait=true --timeout=30s || exit 3
+      retry --snap daemon_go_kubectl --kubeconfig "$kube" -n "$namespace" delete job "$job" --ignore-not-found --wait=true --timeout=30s || exit 3
       job='' create_started=false ended=false state=''
       daemon_go_pin_snapshot || exit 3
       daemon_go_pin_modules || exit 3
@@ -640,8 +719,9 @@ while :; do
   fi
   if jq -e '[.status.conditions[]? | select(.type == "Complete" and .status == "True")] | length > 0' <<<"$state" >/dev/null; then
     ended=true
+    result_deadline=$((SECONDS + result_timeout))
     if retry daemon_go_io "$gcloud_timeout" storage cp "$output/verdict.tsv" "$work/verdict.tsv"; then complete=true; break; fi
-    if retry --snap daemon_go_io "$gcloud_timeout" storage cp "$output/bootstrap.log" "$work/bootstrap.log" && [ -f "$work/bootstrap.log" ]; then cat "$work/bootstrap.log" >&2 || true; fi
+    if retry --snap daemon_go_io "$gcloud_timeout" storage cp "$output/bootstrap.log" "$work/bootstrap.log" && [ -f "$work/bootstrap.log" ]; then collect cat "$work/bootstrap.log" >&2 || true; fi
     echo 'cannot read verdict.tsv of the completed Job' >&2
     exit 3
   fi
@@ -650,10 +730,11 @@ while :; do
 done
 [[ $complete = true && -s "$work/verdict.tsv" ]] || { echo 'no completed verdict' >&2; exit 3; }
 retry daemon_go_io "$gcloud_timeout" storage cp "$output/run.json" "$out/run.json" || exit 3
-if jq -e 'any(.[]; .whole_package)' <<<"$step_json" >/dev/null; then
-  step_json=$(jq -ce --slurpfile requested <(printf '%s' "$step_json") '
+if collect jq -e 'any(.[]; .whole_package)' <<<"$step_json" >/dev/null; then
+  # shellcheck disable=SC2016 # jq expands its own variables.
+  step_json=$(collect jq -ce --slurpfile config "$work/config.json" '
     .steps as $steps |
-    if ([$steps[] | if .whole_package then .tests = [] else . end] != $requested[0])
+    if ([$steps[] | if .whole_package then .tests = [] else . end] != $config[0].steps)
       then error("Job changed a requested step")
     elif any($steps[] | select(.whole_package); .tests |
         (type != "array" or length == 0 or length != (unique | length) or
@@ -661,10 +742,11 @@ if jq -e 'any(.[]; .whole_package)' <<<"$step_json" >/dev/null; then
       then error("whole-package step has no valid Go test inventory")
     else $steps end' "$out/run.json") || exit 3
 fi
-jq -r 'to_entries[] as $s | $s.value.tests[] | "\($s.key + 1)\t\(.)"' <<<"$step_json" > "$work/expected"
-awk -F '\t' 'NF != 4 { exit 1 }' "$work/verdict.tsv" || { echo 'malformed verdict' >&2; exit 3; }
-cut -f 1,2 "$work/verdict.tsv" > "$work/actual"
-diff -u "$work/expected" "$work/actual" || { echo 'verdict does not match the requested tests' >&2; exit 3; }
+# shellcheck disable=SC2016 # jq expands its own variables.
+collect jq -r 'to_entries[] as $s | $s.value.tests[] | "\($s.key + 1)\t\(.)"' <<<"$step_json" > "$work/expected"
+collect awk -F '\t' 'NF != 4 { exit 1 }' "$work/verdict.tsv" || { echo 'malformed verdict' >&2; exit 3; }
+collect cut -f 1,2 "$work/verdict.tsv" > "$work/actual"
+collect diff -u "$work/expected" "$work/actual" || { echo 'verdict does not match the requested tests' >&2; exit 3; }
 for ((n=1; n<=job_steps; n++)); do
   retry daemon_go_io "$gcloud_timeout" storage cp "$output/step-$n.log" "$out/step-$n.log" || exit 3
   retry daemon_go_io "$gcloud_timeout" storage cp "$output/step-$n.stderr.log" "$out/step-$n.stderr.log" || exit 3
@@ -672,32 +754,35 @@ done
 remote_archive_size=$(retry daemon_go_io "$gcloud_timeout" storage objects describe "$output/artifacts.tar" --format='value(size)') || exit 3
 [[ $remote_archive_size =~ ^[0-9]+$ ]] && [ "$remote_archive_size" -le 1073741824 ] || { echo 'artifact archive exceeds 1 GiB or has invalid size' >&2; exit 3; }
 retry daemon_go_io "$gcloud_transfer_timeout" storage cp "$output/artifacts.tar" "$work/artifacts.tar" || exit 3
-archive_size=$(stat -c %s "$work/artifacts.tar")
+archive_size=$(collect stat -c %s "$work/artifacts.tar")
 [[ $archive_size =~ ^[0-9]+$ ]] && [ "$archive_size" -le 1073741824 ] || { echo 'artifact archive exceeds 1 GiB' >&2; exit 3; }
-mkdir -p "$out/artifacts"
-tar -xf "$work/artifacts.tar" -C "$out/artifacts" --strip-components=1 || exit 3
-state=$(retry kubectl --kubeconfig "$kube" -n "$namespace" get job "$job" -o json) || exit 3
-failed_pods=$(jq -er '(.status.failed // 0) | select(type == "number" and . >= 0 and floor == .)' <<<"$state") || exit 3
+collect mkdir -p "$out/artifacts"
+collect tar -xf "$work/artifacts.tar" -C "$out/artifacts" --strip-components=1 || exit 3
+failed_pods=$(collect jq -er '(.status.failed // 0) | select(type == "number" and . >= 0 and floor == .)' <<<"$state") || exit 3
 echo "Job failed pods: $failed_pods"
-jq -e --argjson count "$job_steps" '.step_exit_codes | type == "array" and length == $count and all(.[]; type == "number" and . >= 0 and floor == .)' "$out/run.json" >/dev/null || exit 3
-jq --arg job "$job" --argjson failed "$failed_pods" '.job=$job | .job_failed_pods=$failed' "$out/run.json" > "$work/run.json"
-mv "$work/run.json" "$out/run.json"
+# shellcheck disable=SC2016 # jq expands its own variables.
+collect jq -e --argjson count "$job_steps" '.step_exit_codes | type == "array" and length == $count and all(.[]; type == "number" and . >= 0 and floor == .)' "$out/run.json" >/dev/null || exit 3
+# shellcheck disable=SC2016 # jq expands its own variables.
+collect jq --arg job "$job" --argjson failed "$failed_pods" '.job=$job | .job_failed_pods=$failed' "$out/run.json" > "$work/run.json"
+collect mv "$work/run.json" "$out/run.json"
 retry daemon_go_io "$gcloud_timeout" storage cp "$out/run.json" "$output/run.json" || exit 3
 result=0 skipped=()
 declare -A subtest_skips=()
+skip_counts=$(collect jq -r '.skipped_subtests[]? | [.step, .test, .count] | @tsv' "$out/run.json") || exit 3
 while IFS=$'\t' read -r number name count; do
+  [ -n "$number" ] || continue
   subtest_skips["$number:$name"]=$count
-done < <(jq -r '.skipped_subtests[]? | [.step, .test, .count] | @tsv' "$out/run.json")
-if jq -e 'any(.step_exit_codes[]; . != 0)' "$out/run.json" >/dev/null; then result=1; fi
+done <<<"$skip_counts"
+if collect jq -e 'any(.step_exit_codes[]; . != 0)' "$out/run.json" >/dev/null; then result=1; fi
 declare -A checked_envoy_steps=() envoy_skips=()
-check_steps=$(jq -c --slurpfile steps <(printf '%s' "$step_json") '
-  . as $run |
-  $steps[0] | to_entries[] | select(.value.dir == "packages/envoy") |
-  {index: .key, whole: (.value.whole_package // false), check: $run.database_skip_checks[.key]}
-' "$out/run.json") || exit 3
+# shellcheck disable=SC2016 # jq expands its own variables.
+check_steps=$(collect jq -c --slurpfile run "$out/run.json" '
+  to_entries[] | select(.value.dir == "packages/envoy") |
+  {index: .key, whole: (.value.whole_package // false), check: $run[0].database_skip_checks[.key]}
+' <<<"$step_json") || exit 3
 if [ -n "$check_steps" ]; then
   checker=packages/envoy/scripts/database-skips.sh
-  tested_checker=$(GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files -- "$checker") || exit 3
+  tested_checker=$(GIT_INDEX_FILE="$work/tree.index" collect git -C "$root" ls-files -- "$checker") || exit 3
   if [ -z "$tested_checker" ]; then
     printf 'The tested tree has no %s; the Envoy database skip rule is not applied.\n' "$checker"
     check_steps=''
@@ -705,18 +790,18 @@ if [ -n "$check_steps" ]; then
 fi
 while IFS= read -r step; do
   [ -n "$step" ] || continue
-  number=$(jq -er '.index + 1' <<<"$step") || exit 3
-  whole=$(jq -r '.whole' <<<"$step") || exit 3
-  check=$(jq -c '.check' <<<"$step") || exit 3
+  number=$(collect jq -er '.index + 1' <<<"$step") || exit 3
+  whole=$(collect jq -r '.whole' <<<"$step") || exit 3
+  check=$(collect jq -c '.check' <<<"$step") || exit 3
   checked_envoy_steps["$number"]=1
-  projected=$(jq -cen -L "$here/lib" --slurpfile report <(printf '%s' "$check") --argjson whole "$whole" \
-    -f "$here/lib/daemon-go-skip-report.jq" "$out/step-$number.log") || exit 3
-  if jq -e '.status != 0' <<<"$projected" >/dev/null; then
+  projected=$(collect jq -cen -L "$here/lib" --argjson whole "$whole" \
+    --slurpfile report /dev/stdin -f "$here/lib/daemon-go-skip-report.jq" "$out/step-$number.log" <<<"$check") || exit 3
+  if collect jq -e '.status != 0' <<<"$projected" >/dev/null; then
     echo "step $number: Envoy database skip check failed" >&2
-    cat "$out/step-$number.stderr.log" >&2
+    collect cat "$out/step-$number.stderr.log" >&2
     result=1
   fi
-  skip_details=$(jq -r '.tests[] | [.disposition, .blocking, .test, .message] | @tsv' <<<"$projected") || exit 3
+  skip_details=$(collect jq -r '.tests[] | [.disposition, .blocking, .test, .message] | @tsv' <<<"$projected") || exit 3
   while IFS=$'\t' read -r disposition blocking test_name message; do
     [ -n "$disposition" ] || continue
     printf '%s\n' "$message"
@@ -728,8 +813,9 @@ while IFS= read -r step; do
     fi
   done <<<"$skip_details"
 done <<<"$check_steps"
-jq -r '.fixture_notice // empty' "$out/run.json"
-ci_only_details=$(jq -r '
+collect jq -r '.fixture_notice // empty' "$out/run.json"
+# shellcheck disable=SC2016 # jq expands its own variables.
+ci_only_details=$(collect jq -r '
   (.ci_only // [])[] |
   ([
     (.targets[].requires.tags[] |
@@ -773,7 +859,8 @@ while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
   esac
 done < "$work/verdict.tsv"
 if [ "$result" = 0 ] && { [ "${#skipped[@]}" -gt 0 ] || [ "$not_run_count" -gt 0 ]; }; then result=4; fi
-cache_report=$(jq -er '
+# shellcheck disable=SC2016 # jq expands its own variables.
+cache_report=$(collect jq -er '
   .go_module_cache_misses as $misses |
   if $misses == null and .go_module_cache_miss_count == null then "Go module cache misses: not reported"
   elif ($misses | type) == "array" and all($misses[]; type == "string") and .go_module_cache_miss_count == ($misses | length)
@@ -784,7 +871,7 @@ cache_report=$(jq -er '
   cache_report='Go module cache misses: not reported'
 }
 printf '%s\n' "$cache_report"
-mv "$work/verdict.tsv" "$out/verdict.tsv"
+collect mv "$work/verdict.tsv" "$out/verdict.tsv"
 case "$result" in
   0) echo 'VERDICT pass' ;;
   4)
