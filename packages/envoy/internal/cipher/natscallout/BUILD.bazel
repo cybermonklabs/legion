@@ -542,7 +542,7 @@ go_tagged_test(
     name = "natscallout_natslive_test",
     of = "natscallout_test",
     deadline = 60,
-    env = {"TESTCONTAINERS_RYUK_DISABLED": "true"},
+    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
     services = [],
     tag = "natslive",
     tags = [

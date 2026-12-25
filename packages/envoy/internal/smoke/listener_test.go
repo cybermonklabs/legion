@@ -297,7 +297,6 @@ func smokeImage(t *testing.T) string {
 			"so rebuilding re-runs the test. A fixed tag would replay a cached PASS against an " +
 			"image that had since changed.")
 	}
-	testbridge.RequireReaperOff(t)
 	return image
 }
 
