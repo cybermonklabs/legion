@@ -125,7 +125,7 @@ func TestAFieldPreservingWriterSettlesEachVerifiedClaimOnOneAnswer(t *testing.T)
 				if changed, err := writer.MarkVerified(t.Context(), request.Head, request.Revision, request.Stream); err != nil || !changed {
 					t.Fatalf("answer the captured request: changed %v, %v", changed, err)
 				}
-				if err := writer.DoneVerifying(t.Context(), request.Head, request.Revision); err != nil {
+				if err := writer.DoneVerifying(t.Context(), request); err != nil {
 					t.Fatalf("finish the captured request: %v", err)
 				}
 				afterWriter()
@@ -227,7 +227,7 @@ func TestAFieldPreservingWriterSettlesEachVerifiedClaimOnOneAnswer(t *testing.T)
 			if changed, err := writer.MarkVerified(t.Context(), first.Head, first.Revision, first.Stream); err != nil || changed {
 				t.Fatalf("replay the earlier answer: changed %v, %v", changed, err)
 			}
-			if err := writer.DoneVerifying(t.Context(), first.Head, first.Revision); err != nil {
+			if err := writer.DoneVerifying(t.Context(), first); err != nil {
 				t.Fatalf("finish the earlier request again: %v", err)
 			}
 			afterWriter()

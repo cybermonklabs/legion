@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -362,19 +363,14 @@ func TestVerifyPassLeavesReplenishedRequestsForItsSuccessor(t *testing.T) {
 	bound.AwaitArmed(t, "the pass's bound and the deadline of each answer it runs", verifyAnswerConcurrency+1)
 	asked := h.askVerify(kv, open)[0]
 	bound.Set(passEnd)
-	timedOutAt := time.Now()
 	held.release()
-	due := testwait.Receive(t, "the verify pass whose bound fell", pass)
-	returnedAt := time.Now()
+	testwait.Receive(t, "the verify pass whose bound fell", pass)
 
 	if late := taken.since(passEnd); len(late) != 0 {
 		t.Errorf("the verify pass took up %v after its bound fell; want nothing taken up after it", late)
 	}
 	if held, err := duty.LeaseHeld(h.ctx, h.pool, VerifyLease); err != nil || held {
 		t.Fatalf("verify lease held after the deadline = %t, %v; want false", held, err)
-	}
-	if due.Before(timedOutAt.Add(5*time.Second)) || due.After(returnedAt.Add(5*time.Second)) {
-		t.Fatalf("next pass due at %s; want one five-second poll interval after releasing the timed-out pass", due)
 	}
 	lines := h.lines("ci verify reached its pass deadline; unfinished requests stay queued")
 	if len(lines) != 1 || lines[0]["elapsed"] != float64(30*time.Second) {
@@ -501,15 +497,10 @@ func TestVerifyAnswersInFlightAtThePassBoundEndWithinTheirOwnBudgets(t *testing.
 		t.Fatal("the verify pass returned before the stalled answer's own deadline")
 	default:
 	}
-	stalledAt := time.Now()
 	bound.Set(budgetEnd)
-	due := testwait.Receive(t, "the verify pass whose bound fell", pass)
-	returnedAt := time.Now()
+	testwait.Receive(t, "the verify pass whose bound fell", pass)
 	if late := taken.since(passEnd); len(late) != 0 {
 		t.Errorf("the verify pass took up %v after its bound fell; want nothing taken up after it", late)
-	}
-	if due.Before(stalledAt.Add(5*time.Second)) || due.After(returnedAt.Add(5*time.Second)) {
-		t.Errorf("next pass due at %s; want one five-second poll interval after the pass released its lease, between %s and %s", due, stalledAt, returnedAt)
 	}
 
 	reads := h.github.countPath(runsOf(stalled))
@@ -531,6 +522,179 @@ func TestVerifyAnswersInFlightAtThePassBoundEndWithinTheirOwnBudgets(t *testing.
 	h.waitListed(ciHeadOf(stalled), revisions[verifyAnswerConcurrency-1])
 }
 
+func TestVerifyWokenLoopStartsQueuedWorkAsSoonAsTimedOutAnswersJoin(t *testing.T) {
+	t.Parallel()
+	h := newVerifyHarness(t, verdictAppID)
+	pulls := make([]fakePull, verifyAnswerConcurrency+1)
+	for i := range pulls {
+		pulls[i] = head(int64(71000 + i))
+		h.seedHead(gitHubRepository, pulls[i].number, pulls[i].sha, "open", longAgo)
+	}
+	answered, stalled, left := pulls[:verifyAnswerConcurrency-1], pulls[verifyAnswerConcurrency-1], pulls[verifyAnswerConcurrency]
+	revisions := h.askVerify(h.ciBucket(), pulls...)
+	bound := clocktest.New(harnessStart)
+	passEnd, admitAt := bound.Now().Add(30*time.Second), bound.Now().Add(6*time.Second)
+	budgetEnd := admitAt.Add(25 * time.Second)
+	h.reconciler.passClock = bound
+	h.reconciler.VerifyLeases = storetest.Leases(t, h.pool)
+	taken := h.admitTakeUps(bound, admitAt)
+	held := h.holdRuns(answered...)
+	h.github.stall(runsOf(stalled))
+	run := dutytest.RunWoken(t, dutytest.Loop{
+		Name: "the CI verify loop",
+		Build: func(context.Context) duty.WokenLoop {
+			return duty.WokenLoop{MinGap: VerifyInterval, Clock: bound, Pass: h.reconciler.Verify}
+		},
+		Register: t.Cleanup,
+	})
+	if boot := run.Next(t, "the verify loop's boot wait"); boot.Passes != 0 {
+		t.Fatalf("the boot wait follows %d verify passes, want none", boot.Passes)
+	}
+	run.Release(t)
+	testwait.Until(t, "all eight first-pass answers waiting at GitHub", func() (int, bool) {
+		started := held.waiting() + h.github.countPath(runsOf(stalled))
+		return started, started == verifyAnswerConcurrency
+	})
+	bound.AwaitArmed(t, "the admission bound and every answer's own deadline", verifyAnswerConcurrency+1)
+	if held, err := duty.LeaseHeld(h.ctx, h.pool, VerifyLease); err != nil || !held {
+		t.Fatalf("verify lease held while answers run = %t, %v; want true", held, err)
+	}
+	bound.Set(passEnd)
+	held.release()
+	bound.AwaitArmedWhere(t, "only the stalled answer's own budget remaining", func(armed []time.Time) bool {
+		return len(armed) == 1 && armed[0].Equal(budgetEnd)
+	})
+	if held, err := duty.LeaseHeld(h.ctx, h.pool, VerifyLease); err != nil || !held {
+		t.Fatalf("verify lease held before the last answer joins = %t, %v; want true", held, err)
+	}
+	if reads := h.github.countPath(runsOf(left)); reads != 0 {
+		t.Fatalf("the queued head was read %d times before the timed-out pass joined its last answer, want none", reads)
+	}
+	bound.Set(budgetEnd)
+	wait := run.Next(t, "the schedule after the timed-out verify pass joins its answers")
+	if held, err := duty.LeaseHeld(h.ctx, h.pool, VerifyLease); err != nil || held {
+		t.Fatalf("verify lease held after all timed-out answers join = %t, %v; want false", held, err)
+	}
+	if late := taken.since(passEnd); len(late) != 0 {
+		t.Fatalf("the timed-out pass took up %v after its admission bound", late)
+	}
+	if !wait.OK || wait.Passes != 1 || wait.At.After(bound.Now()) {
+		t.Fatalf("queued head #%d waits until %s after one timed-out pass joined and released its lease at %s (due: %t, passes: %d); want the next attempt already due",
+			left.number, wait.At, bound.Now(), wait.OK, wait.Passes)
+	}
+	next := run.Next(t, "the next verify pass answering the queued head without advancing the clock")
+	if next.Passes != 2 || !bound.Now().Equal(budgetEnd) {
+		t.Fatalf("queued work progressed after %d passes at %s, want two passes at the first pass's join time %s", next.Passes, bound.Now(), budgetEnd)
+	}
+	if state := h.stateAt(gitHubRepository, left.number, left.sha); state == nil || state.VerifiedRev != revisions[len(revisions)-1] {
+		t.Fatalf("the immediately following pass did not answer queued head #%d at revision %d: %+v", left.number, revisions[len(revisions)-1], state)
+	}
+	if held, err := duty.LeaseHeld(h.ctx, h.pool, VerifyLease); err != nil || held {
+		t.Fatalf("verify lease held after the queued head's answer = %t, %v; want false", held, err)
+	}
+}
+
+type failedWokenVerifyListing struct {
+	Writer
+	err error
+}
+
+func (w failedWokenVerifyListing) VerifyRequests(context.Context) ([]contracts.CIVerifyRequest, error) {
+	return nil, w.err
+}
+
+func TestVerifyWokenLoopKeepsItsCadenceWithoutWork(t *testing.T) {
+	t.Parallel()
+	for _, outcome := range []string{"empty listing", "writer unavailable", "listing failed", "lease held elsewhere"} {
+		t.Run(outcome, func(t *testing.T) {
+			t.Parallel()
+			h := newVerifyHarness(t, verdictAppID)
+			bound := clocktest.New(harnessStart)
+			h.reconciler.passClock = bound
+			h.reconciler.VerifyLeases = storetest.Leases(t, h.pool)
+			if outcome == "lease held elsewhere" {
+				theirs := storetest.Leases(t, h.pool)
+				holderCtx := testwait.Context(t)
+				took, release, returned := make(chan struct{}), make(chan struct{}), make(chan bool, 1)
+				go func() {
+					returned <- duty.Exclusive(holderCtx, nil, theirs, VerifyLease, time.Time{}, 0, func(context.Context) {
+						close(took)
+						<-release
+					})
+				}()
+				t.Cleanup(func() {
+					close(release)
+					if !testwait.Receive(t, "the other holder's verify pass", returned) {
+						t.Error("the other holder did not run under the verify lease")
+					}
+				})
+				testwait.Receive(t, "the other holder taking the verify lease", took)
+			}
+			listings := h.countReadListings()
+			opened := h.reconciler.Open
+			var opens atomic.Int64
+			unavailable := errors.New("the CI request store is unavailable")
+			h.reconciler.Open = func() (Writer, error) {
+				opens.Add(1)
+				if outcome == "writer unavailable" {
+					return nil, unavailable
+				}
+				writer, err := opened()
+				if err == nil && outcome == "listing failed" {
+					writer = failedWokenVerifyListing{Writer: writer, err: unavailable}
+				}
+				return writer, err
+			}
+			wake := make(chan struct{}, 1)
+			var stop func()
+			run := dutytest.RunWoken(t, dutytest.Loop{
+				Name: "the CI verify loop",
+				Build: func(context.Context) duty.WokenLoop {
+					return duty.WokenLoop{MinGap: VerifyInterval, Clock: bound, Wake: wake, Pass: h.reconciler.Verify}
+				},
+				Register: func(end func()) {
+					stop = end
+					t.Cleanup(end)
+				},
+			})
+			run.Next(t, "the verify loop's boot wait")
+			wait := run.Next(t, "the ordinary retry after a verify pass with no work")
+			want := harnessStart.Add(5 * time.Second)
+			if !wait.OK || wait.Passes != 1 || !wait.At.Equal(want) || opens.Load() != 1 {
+				t.Fatalf("after %s: wait %+v, writer opens %d; want one pass and one open followed by a retry at %s", outcome, wait, opens.Load(), want)
+			}
+			bound.Advance(time.Second)
+			wake <- struct{}{}
+			wait = run.Next(t, "the wake waiting out the verify loop's minimum gap")
+			if !wait.OK || wait.Passes != 1 || !wait.At.Equal(want) || opens.Load() != 1 {
+				t.Fatalf("a wake one second after %s produced wait %+v and %d opens; want no second pass before %s", outcome, wait, opens.Load(), want)
+			}
+			bound.Set(want)
+			wait = run.Next(t, "the next ordinary verify retry")
+			want = harnessStart.Add(10 * time.Second)
+			if !wait.OK || wait.Passes != 2 || !wait.At.Equal(want) || opens.Load() != 2 {
+				t.Fatalf("after the retry of %s: wait %+v, writer opens %d; want two passes and two opens followed by a retry at %s", outcome, wait, opens.Load(), want)
+			}
+			wantListings := int64(0)
+			if outcome == "empty listing" {
+				wantListings = 2
+			}
+			if got := listings.Load(); got != wantListings {
+				t.Fatalf("%s reached %d leased read listings, want %d", outcome, got, wantListings)
+			}
+			stop()
+			wake <- struct{}{}
+			bound.Advance(time.Hour)
+			if got := opens.Load(); got != 2 {
+				t.Fatalf("the cancelled verify loop reopened the writer %d times, want its two completed passes only", got)
+			}
+			if armed := bound.Armed(); len(armed) != 0 {
+				t.Fatalf("the cancelled verify loop left timers armed at %v", armed)
+			}
+		})
+	}
+}
+
 func TestVerifyDeadlineDuringDeleteDoesNotDelayANewerRequest(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, verdictAppID)
@@ -547,20 +711,20 @@ func TestVerifyDeadlineDuringDeleteDoesNotDelayANewerRequest(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		return &proofWriter{Writer: w, deleteRequest: func(ctx context.Context, head contracts.CIHead, revision uint64) error {
-			if revision == first {
+		return &proofWriter{Writer: w, deleteRequest: func(ctx context.Context, request contracts.CIVerifyRequest) error {
+			if request.Revision == first {
 				if state := h.stateAt(gitHubRepository, pull.number, pull.sha); state == nil || state.VerifiedRev != first {
 					t.Fatalf("the delete began before the answer was written at revision %d: %+v", first, state)
 				}
-				newer = h.mustPutVerifyRequest(kv, head, 1)
-				h.waitListed(head, newer)
+				newer = h.mustPutVerifyRequest(kv, request.Head, 1)
+				h.waitListed(request.Head, newer)
 				armed := deadline.Armed()
 				if len(armed) != 2 {
 					t.Fatalf("the request and pass deadlines were not both armed: %v", armed)
 				}
 				deadline.Set(armed[0])
 			}
-			return w.DoneVerifying(ctx, head, revision)
+			return w.DoneVerifying(ctx, request)
 		}}, nil
 	}
 
@@ -1005,6 +1169,56 @@ func TestARecreatedBucketsReadAtTheSameRevisionIsNotLimited(t *testing.T) {
 	}
 	if left := h.readRequests(); len(left) != 0 {
 		t.Fatalf("the answered fresh reads remain queued: %+v", left)
+	}
+}
+
+func TestAReadGiveUpKeepsAReplacementCreatedWhileGitHubAnswers(t *testing.T) {
+	t.Parallel()
+	h := newVerifyHarness(t, verdictAppID)
+	pull := head(761)
+	h.askRead(pull)
+	old := h.readRequests()[0]
+	h.github.answerStatus(runsOf(pull), http.StatusNotFound)
+	var fresh contracts.CIReadRequest
+
+	h.duringProofRead(runsOf(pull), h.verifyPass, func() {
+		fresh = h.recreateReadAtRevision(pull, old.Revision)
+		if fresh.Head != old.Head || fresh.Revision != old.Revision || fresh.Created.Equal(old.Created) {
+			t.Fatalf("the replacement did not preserve only the old request's head and numeric revision: old %+v, fresh %+v", old, fresh)
+		}
+	})
+
+	if got := h.github.countPath(runsOf(pull)); got != 1 {
+		t.Fatalf("the original request's refused whole reads = %d, want 1", got)
+	}
+	if got := len(h.lines(readGaveUp)); got != 1 {
+		t.Fatalf("the original request's permanent give-ups = %d, want 1", got)
+	}
+	entry, err := h.ci.Get(readRequestKey(fresh.Head))
+	if err != nil {
+		t.Fatalf("giving up the old read deleted the replacement's unread request at revision %d: %v", fresh.Revision, err)
+	}
+	if entry.Revision() != fresh.Revision || !entry.Created().Equal(fresh.Created) {
+		t.Fatalf("the replacement request changed during old cleanup: revision %d created %s, want %+v", entry.Revision(), entry.Created(), fresh)
+	}
+	if left := h.readRequests(); len(left) != 1 || left[0].Head != fresh.Head || left[0].Revision != fresh.Revision || !left[0].Created.Equal(fresh.Created) {
+		t.Fatalf("the replacement request is not queued for its own whole read: %+v, want %+v", left, fresh)
+	}
+	if state := h.stateAt(gitHubRepository, pull.number, pull.sha); state != nil {
+		t.Fatalf("the refused original read wrote a replacement record: %+v", state)
+	}
+	h.github.answerStatus(runsOf(pull), 0)
+
+	h.verifyPass()
+
+	if got := h.github.countPath(runsOf(pull)); got != 2 {
+		t.Fatalf("the original refusal and replacement's own whole reads = %d, want 2", got)
+	}
+	if left := h.readRequests(); len(left) != 0 {
+		t.Fatalf("the replacement's answered request remains queued: %+v", left)
+	}
+	if state := h.stateAt(gitHubRepository, pull.number, pull.sha); state == nil || state.Checks["ci-ok"].Conclusion != "success" {
+		t.Fatalf("the replacement's own whole read recorded no successful answer: %+v", state)
 	}
 }
 

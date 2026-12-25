@@ -164,7 +164,8 @@ var errVerifyRequestTimeout = errors.New("the request reached its own deadline")
 var errVerifyStartLate = errors.New("a limited request's budget would end after its pass")
 
 func (r *Reconciler) Verify(ctx context.Context) time.Time {
-	next := time.Now().Add(VerifyInterval)
+	clock := r.deadlineClock()
+	next := clock.Now().Add(VerifyInterval)
 	writer, err := r.Open()
 	if err != nil {
 		// NATS is not connected, or the listener has not made the bucket: no request can be
@@ -178,7 +179,6 @@ func (r *Reconciler) Verify(ctx context.Context) time.Time {
 	}
 	r.forgetVerifyFailures(requests)
 	r.forgetVerifyCurrentness(requests)
-	clock := r.deadlineClock()
 	var began time.Time
 	var timedOut bool
 	answer := func(ctx context.Context) {
@@ -204,7 +204,6 @@ func (r *Reconciler) Verify(ctx context.Context) time.Time {
 	if timedOut {
 		r.Logger.Warn("ci verify reached its pass deadline; unfinished requests stay queued",
 			"timeout", verifyPassTimeout, "request_timeout", verifyRequestTimeout, "elapsed", clock.Now().Sub(began))
-		return time.Now().Add(VerifyInterval)
 	}
 	return next
 }
@@ -1221,19 +1220,17 @@ func (r *Reconciler) openHead(ctx context.Context, q rowQuerier, head contracts.
 	return headStanding{current: !newer}, nil
 }
 
-// doneVerifying deletes request where the key still holds it at its revision.
 func (r *Reconciler) doneVerifying(ctx context.Context, writer Writer, request contracts.CIVerifyRequest) {
 	head := request.Head
-	if err := writer.DoneVerifying(ctx, head, request.Revision); err != nil {
+	if err := writer.DoneVerifying(ctx, request); err != nil {
 		r.Logger.Warn("ci verify did not delete a verify request",
 			"repository", head.Owner+"/"+head.Repo, "pr", head.Number, "sha", head.SHA, "request", request.Revision, "error", err)
 	}
 }
 
-// doneReading deletes request where the key still holds it at its revision.
 func (r *Reconciler) doneReading(ctx context.Context, writer Writer, request contracts.CIReadRequest) {
 	head := request.Head
-	if err := writer.DoneReading(ctx, head, request.Revision); err != nil {
+	if err := writer.DoneReading(ctx, request); err != nil {
 		r.Logger.Warn("ci verify did not delete a read request",
 			"repository", head.Owner+"/"+head.Repo, "pr", head.Number, "sha", head.SHA, "request", request.Revision, "error", err)
 	}

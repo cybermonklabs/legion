@@ -2530,22 +2530,31 @@ func crActualKExitControl(t *testing.T, second, catchup bool) {
 	}
 }
 
-func TestCIRequestedAFailedAtomicWarmSealCannotGiveALaterTickItsFinalityMargin(t *testing.T) {
-	t.Parallel()
-	const head, afterW = 1_000_096, 1_000_097
+func crFailedAtomicWarmTick(t *testing.T, head, afterW int, margin time.Duration) (string, time.Time, crSeal) {
+	t.Helper()
 	e := crSmallEvidence("fixed")
 	implied := e.run.WarmEnd
 	w := implied.Add(time.Millisecond)
 	e.run.WarmEnd = w
-	e.request(head, implied.Add(-crAnswerBound-20*time.Second))
+	e.request(head, implied.Add(-crAnswerBound-margin))
 	e.rewrite(afterW, 1, w.Add(time.Millisecond))
 	e.record(head+2, implied.Add(29*time.Second))
 	dir := e.write(t)
 	crAppendRows(t, filepath.Join(dir, crFileRecord), e.recordRows())
+	previous := implied.Add(-time.Minute)
+	snapshot := crRunAt(e.run, previous)
+	crAppendRows(t, filepath.Join(dir, crFileRecord), []crRecordRow{{T: previous, Record: &snapshot}})
+	sealer, err := newCrSealer(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := crSealAt(sealer, crSealKindTick, previous, e.tick(dir, previous), ""); err != nil {
+		t.Fatal(err)
+	}
 	before := crRunAt(e.run, implied.Add(-2*time.Second))
 	crAppendRows(t, filepath.Join(dir, crFileRecord), []crRecordRow{{T: implied.Add(-2 * time.Second), Record: &before}})
 	rows, release := crStallRecordSave(t, dir, implied.Add(-time.Second))
-	sealer, err := newCrSealer(dir, map[string]*crJSONL{crFileRecord: rows})
+	sealer, err = newCrSealer(dir, map[string]*crJSONL{crFileRecord: rows})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2604,9 +2613,18 @@ func TestCIRequestedAFailedAtomicWarmSealCannotGiveALaterTickItsFinalityMargin(t
 		}
 		return tickAt.Add(crCatchUpBound + time.Millisecond)
 	}
-	_, _ = sealer.boundary(crSealKindTick, nil, nil, "")
-	crSealOf(t, dir, crSealKindTick)
-	final, err := crSealFinal(dir, tickAt.Add(time.Second))
+	tick, err := crSealAt(sealer, crSealKindTick, tickAt, e.tick(dir, tickAt), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir, w, tick
+}
+
+func TestCIRequestedAFailedAtomicWarmSealCannotGiveALaterTickItsFinalityMargin(t *testing.T) {
+	t.Parallel()
+	const head, afterW = 1_000_096, 1_000_097
+	dir, w, tick := crFailedAtomicWarmTick(t, head, afterW, 20*time.Second)
+	final, err := crSealFinal(dir, tick.At.Add(time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2632,6 +2650,41 @@ func TestCIRequestedAFailedAtomicWarmSealCannotGiveALaterTickItsFinalityMargin(t
 	}
 	if slices.ContainsFunc(j.Warm.Entries, func(entry crCensusEntry) bool { return entry.Head == crFixtureKey(afterW) }) {
 		t.Error("the warm census includes a request written after actual W")
+	}
+}
+
+func TestCIRequestedAQueuedPostWTickKeepsItsStandingFailureWhenTheFinalSuffixIsDamaged(t *testing.T) {
+	t.Parallel()
+	const head, afterW = 1_000_102, 1_000_103
+	dir, w, tick := crFailedAtomicWarmTick(t, head, afterW, 40*time.Second)
+	tickOnly := crJudged(t, dir)
+	crRequireVerdict(t, tickOnly, "FIXED_FAIL", "no W seal")
+	want := crEntryOf(t, tickOnly.Warm, crKeyVerify, head)
+	if !want.Stands || !want.Final || len(want.Excluded) != 0 || !tickOnly.Warm.End.Equal(w) {
+		t.Fatalf("tick-only warm entry %+v at %s; want the queued tick cut at actual W %s to prove the failure", want, tickOnly.Warm.End, w)
+	}
+	listener := filepath.Join(dir, crLogFile("listener"))
+	crAppendLine(t, listener, "time="+tick.At.Add(time.Millisecond).Format(time.RFC3339Nano)+" level=INFO msg=after-queued-tick")
+	final, err := crSealFinal(dir, tick.At.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	crFlipAt(t, listener, tick.source(crLogFile("listener")).Bytes+2)
+	if !crReadSealed(dir, &tick, nil, nil).holds(crOfKind(crKeyVerify)) || crReadSealed(dir, &final, nil, nil).holds(crOfKind(crKeyVerify)) {
+		t.Fatal("the queued tick must still hold every verify source while the final seal's later listener suffix mismatches")
+	}
+	j := crJudged(t, dir)
+	crRequireVerdict(t, j, "FIXED_FAIL", "no W seal", "the verify requests are judged from")
+	if got := crEntryOf(t, j.Warm, crKeyVerify, head); !reflect.DeepEqual(got, want) {
+		t.Errorf("warm entry after the damaged final suffix %+v; want the identical tick-only final failure %+v", got, want)
+	}
+	if !j.Warm.End.Equal(w) {
+		t.Errorf("warm end %s, want actual W %s", j.Warm.End, w)
+	}
+	for _, phase := range []*crJudgment{tickOnly.Warm, j.Warm} {
+		if slices.ContainsFunc(phase.Entries, func(entry crCensusEntry) bool { return entry.Head == crFixtureKey(afterW) }) {
+			t.Error("the warm census includes a request written after actual W")
+		}
 	}
 }
 
@@ -2981,5 +3034,228 @@ func TestCIRequestedAFailedAtomicColdSealKeepsItsAttemptInLaterSeals(t *testing.
 		if seal.Boundaries == nil || !seal.Boundaries.Warm.Equal(base) || !seal.Boundaries.Cold.Equal(o) {
 			t.Errorf("%s boundary attempts %+v; want W %s and failed O %s", seal.describe(), seal.Boundaries, base, o)
 		}
+	}
+}
+
+func TestCIRequestedAnUnknownOUsesOnlyPositivelyInPhaseFaultsToExcludeAStandingFailure(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		afterO   bool
+		excluded bool
+	}{
+		{name: "a post-O 500 cannot erase the earlier failure", afterO: true},
+		{name: "a 500 before the producer horizon still excludes", excluded: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const stood = crColdArrivalBase + 94
+			e := crSmallEvidence("fixed")
+			w, k, o := e.run.WarmEnd, e.run.Cold.SignalAt, e.run.ObservationEnd
+			intact, horizon := k.Add(-time.Second), o.Add(-time.Second)
+			e.sent(crColdArrivalBase, crKindSettled, k, &e.coldArrivals)
+			e.request(stood, w.Add(15*time.Second))
+			at := horizon.Add(-time.Second)
+			if row.afterO {
+				at = o.Add(5 * time.Second)
+			}
+			e.calls = append(e.calls, crGitHubRequest{T: at.Add(-time.Second), Done: at, Method: "GET", Route: crRouteCheckRuns, Status: 500, SHA: crHeadSHA(stood), Number: stood, Page: 1, PerPage: 100})
+			e.ticks = append(e.ticks, intact, k.Add(15*time.Minute))
+			e.endBefore(horizon)
+			e.final, e.lostSave = o.Add(10*time.Second), true
+			e.run.Ended = e.final
+			dir := e.sealed(t)
+			seals, problems := crReadSeals(dir)
+			if len(problems) != 0 {
+				t.Fatal(problems)
+			}
+			i := slices.IndexFunc(seals, func(s crSeal) bool { return s.Kind == crSealKindTick && s.At.Equal(intact) })
+			if i < 0 {
+				t.Fatalf("no pre-K tick at %s among %+v", intact, seals)
+			}
+			earlier := seals[i]
+			producer, _ := crSealOf(t, dir, crSealKindTick)
+			final, _ := crSealOf(t, dir, crSealKindFinal)
+			if !producer.At.Equal(horizon) || producer.Boundaries == nil || !producer.Boundaries.Cold.IsZero() ||
+				final.Boundaries == nil || !final.Boundaries.Cold.IsZero() {
+				t.Fatalf("producer %+v and final %+v; want a producer before O and only its inherited zero in the final", producer, final)
+			}
+			crFlipAt(t, filepath.Join(dir, crFileRecord), earlier.source(crFileRecord).Bytes+2)
+			if err := os.Remove(filepath.Join(dir, crFileColdArrivals)); err != nil {
+				t.Fatal(err)
+			}
+			r := newCrSealReader(dir, seals)
+			if got := r.actualK(seals, time.Time{}); !got.IsZero() {
+				t.Fatalf("actual K %s; no signal record or cold-arrival source survives", got)
+			}
+			if !r.evidence(&earlier).holds(crOfKind(crKeyVerify)) || r.evidence(&final).holds(crOfKind(crKeyVerify)) {
+				t.Fatal("only the earlier pre-K tick must retain a matching record for the verify census")
+			}
+			j := crJudged(t, dir)
+			if row.excluded {
+				crRequireVerdict(t, j, "INVALID", "no O seal", "missing cold signal")
+			} else {
+				crRequireVerdict(t, j, "FIXED_FAIL", "no O seal", "missing cold signal")
+			}
+			if !j.Cold.End.Equal(horizon) {
+				t.Errorf("cold evidence horizon %s; want the latest producer's positive before-O stamp %s, not nominal O %s or wrapper final %s", j.Cold.End, horizon, o, final.At)
+			}
+			entry := crEntryOf(t, j.Cold, crKeyVerify, stood)
+			if crExcludedBy(entry, "GitHub 500") != row.excluded || entry.Stands == row.excluded || entry.Final == row.excluded {
+				t.Errorf("cold entry %+v; want harness-500 exclusion %t and independent final standing failure %t", entry, row.excluded, !row.excluded)
+			}
+			if !row.excluded && len(entry.Excluded) != 0 {
+				t.Errorf("cold entry %+v; no positively in-phase fault excludes it", entry)
+			}
+		})
+	}
+}
+
+func crLegacySeal8a64(t *testing.T, sealer *crSealer, kind string, at time.Time, observers []crBoundaryObserver, archive string) crSeal {
+	t.Helper()
+	seal := crSeal{Kind: kind, At: at, Archive: archive, Observers: observers}
+	seal.Sources = sealer.sources(at, at.Add(sealer.bound), observers)
+	seal, err := sealer.write(seal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return seal
+}
+
+func crLegacyWarm8a64(t *testing.T, dir string, warm crSeal, seals []crSeal) crWarmCensus {
+	t.Helper()
+	view := filepath.Join(dir, crWarmDir)
+	if err := os.MkdirAll(filepath.Join(view, "logs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ev := crReadSealed(dir, &warm, seals, nil)
+	if !ev.holds(crOfKind(crKeyVerify)) || !ev.holds(crOfKind(crKeyRead)) || !ev.holds(crOfKind(crEntryGiveUp)) {
+		t.Fatal("the legacy producer requires matching W sources")
+	}
+	ev.run = crWarmView(ev.run, warm.At)
+	j, invalid := crJudgeWarmSeal(ev)
+	j.Invalid = crSettle(j, invalid)
+	crDecide(j, ev.run.Mode, len(j.Invalid) == 0)
+	if len(j.Invalid) != 0 {
+		t.Fatalf("the legacy W census must freeze valid evidence: %q", j.Invalid)
+	}
+	cut := crCutOf(warm.At, ev.observers)
+	var manifest []crManifestFile
+	for _, src := range crSources {
+		if src.cold {
+			continue
+		}
+		sealed := warm.source(src.file)
+		raw, err := os.ReadFile(filepath.Join(dir, src.file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw = raw[:sealed.Bytes]
+		if int64(bytes.Count(raw, []byte("\n"))) != sealed.Lines || sha256Hex(raw) != sealed.SHA256 {
+			t.Fatalf("the legacy producer's %s bytes no longer match W", src.file)
+		}
+		if err := os.WriteFile(filepath.Join(view, src.file), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		m := crManifestFile{File: src.file, Cutoff: warm.At, Lines: int(sealed.Lines), Size: sealed.Bytes, SHA256: sealed.SHA256, Sealed: &sealed}
+		switch src.file {
+		case crFileKV:
+			m.ObserverTarget = cut.KV
+		case crFileNotifications:
+			m.ObserverTarget = cut.Notes
+		}
+		manifest = append(manifest, m)
+	}
+	run, err := crWriteManifested(view, "run.json", warm.At, ev.run, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	phase, err := crSavePhase(view, j, warm.At)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest = append(append(manifest, run), phase...)
+	if err := crWriteJSON(filepath.Join(view, "manifest.json"), manifest); err != nil {
+		t.Fatal(err)
+	}
+	archive, err := crPackWarm(view, warm.At)
+	if err != nil {
+		t.Fatal(err)
+	}
+	census := crWarmCensus{Dir: crWarmDir, Archive: crWarmArchive, SHA256: sha256Hex(archive)}
+	if err := writeFileAtomic(filepath.Join(dir, crWarmArchive), archive, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(filepath.Join(dir, crWarmDigest), []byte(census.SHA256+"  "+crWarmArchive+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return census
+}
+
+func TestCIRequestedAFrozenLegacyOpenAtEndFailureSurvivesALostLiveWMarker(t *testing.T) {
+	t.Parallel()
+	const head = 1_000_104
+	e := crValidEvidence("fixed")
+	implied := e.run.WarmEnd
+	w, previous := implied.Add(7*time.Millisecond), implied.Add(-time.Minute)
+	e.run.WarmEnd = w
+	request := e.request(head, w.Add(-4*time.Minute))
+	e.answer(head, request, w.Add(time.Minute))
+	dir := e.write(t)
+	writeRecord := func(row crRecordRow) { crAppendRows(t, filepath.Join(dir, crFileRecord), []crRecordRow{row}) }
+	rows := e.appendRecord(writeRecord, e.recordRows(), previous, previous)
+	sealer, err := newCrSealer(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	earlier := crLegacySeal8a64(t, sealer, crSealKindTick, previous, e.tick(dir, previous), "")
+	rows = e.appendRecord(writeRecord, rows, w, w.Add(crCatchUpBound))
+	warm := crLegacySeal8a64(t, sealer, crSealKindWarm, w, e.catchUp(dir, e.warmObservers, w), "")
+	census := crLegacyWarm8a64(t, dir, warm, []crSeal{earlier, warm})
+	census.Retain = e.run.WarmCensus.Retain
+	e.run.WarmCensus = census
+	retainAt := census.Retain.Started
+	rows = e.appendRecord(writeRecord, rows, retainAt, retainAt)
+	retain := crLegacySeal8a64(t, sealer, crSealKindRetain, retainAt, e.tick(dir, retainAt), census.SHA256)
+	finalAt := w.Add(3 * time.Minute)
+	e.appendRecord(writeRecord, rows, finalAt, finalAt)
+	crLegacySeal8a64(t, sealer, crSealKindFinal, finalAt, e.tick(dir, finalAt), "")
+	seals, problems := crReadSeals(dir)
+	if len(problems) != 0 {
+		t.Fatal(problems)
+	}
+	for _, seal := range seals {
+		if seal.Boundaries != nil {
+			t.Fatalf("the pinned legacy producer wrote boundary state in %s", seal.describe())
+		}
+	}
+	frozen, _, problems := crFrozenWarm(dir, retain.Archive, &warm)
+	if frozen == nil || len(problems) != 0 {
+		t.Fatalf("the genuine legacy archive does not match its retained digest and W prefixes: %q", problems)
+	}
+	want := crEntryOf(t, frozen, crKeyVerify, head)
+	if want.Outcome != "open_at_end" || !want.Final || want.Stands || want.PastBound || !want.AnsweredAt.IsZero() {
+		t.Fatalf("frozen legacy entry %+v; want a valid final open-at-end failure that is too young to stand", want)
+	}
+	intact := crJudged(t, dir)
+	crRequireVerdict(t, intact, "FIXED_FAIL", "legacy absence is unknown")
+	if got := crEntryOf(t, intact.Warm, crKeyVerify, head); !reflect.DeepEqual(got, want) {
+		t.Fatalf("intact legacy warm entry %+v, want frozen entry %+v", got, want)
+	}
+	crFlipAt(t, filepath.Join(dir, crFileRecord), earlier.source(crFileRecord).Bytes+2)
+	r := newCrSealReader(dir, seals)
+	if !r.evidence(&earlier).holds(crOfFiles(crFileRecord)) || r.evidence(&warm).holds(crOfFiles(crFileRecord)) {
+		t.Fatal("the earlier record prefix must stay intact while the live W marker's prefix mismatches")
+	}
+	if end, _ := r.phaseEnd(seals, false, e.run.MeasuredEnd, e.run.Timing.Drain); !end.Equal(implied) {
+		t.Fatalf("live fallback W %s; the legacy record with its W marker lost must fall back to implied U %s", end, implied)
+	}
+	j := crJudged(t, dir)
+	crRequireVerdict(t, j, "FIXED_FAIL", "legacy absence is unknown")
+	if got := crEntryOf(t, j.Warm, crKeyVerify, head); !reflect.DeepEqual(got, want) {
+		t.Errorf("warm entry after the live W marker was lost %+v; want the identical independent frozen failure %+v", got, want)
+	}
+	if !j.Warm.End.Equal(w) || j.OK {
+		t.Errorf("warm end %s and arm OK %t; want frozen W %s and no pass despite the preserved failure", j.Warm.End, j.OK, w)
 	}
 }

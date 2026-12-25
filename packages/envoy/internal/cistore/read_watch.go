@@ -89,23 +89,11 @@ func (v *ReadWatch) list(ctx context.Context, kv bus.KeyValue) ([]contracts.CIRe
 		if err := watcher.WaitFollowing(ctx); err != nil {
 			return nil, fmt.Errorf("%w yet: %w", errReadWatchDown, err)
 		}
-		stream, err := streamIdentity(ctx, kv)
-		if err != nil {
-			return nil, fmt.Errorf("cistore: read the storage incarnation of the read requests: %w", err)
-		}
 		_, watched := watcher.StreamHandle()
-		if watched.UnixNano() != stream {
-			if err := v.repair(ctx, watcher, kv, stream); err != nil {
-				return nil, err
-			}
-			continue
-		}
+		stream := watched.UnixNano()
 		newest, err := kv.LastRevisionFromLeader(ctx, readRequestKeys)
 		if err != nil {
 			return nil, fmt.Errorf("cistore: read the newest revision of the read requests: %w", err)
-		}
-		if err := v.waitApplied(ctx, stream, newest); err != nil {
-			return nil, err
 		}
 		current, err := streamIdentity(ctx, kv)
 		if err != nil {
@@ -116,6 +104,9 @@ func (v *ReadWatch) list(ctx context.Context, kv bus.KeyValue) ([]contracts.CIRe
 				return nil, err
 			}
 			continue
+		}
+		if err := v.waitApplied(ctx, stream, newest); err != nil {
+			return nil, err
 		}
 		v.mu.Lock()
 		defer v.mu.Unlock()

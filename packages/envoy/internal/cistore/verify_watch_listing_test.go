@@ -1,7 +1,10 @@
 package cistore
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -131,5 +134,91 @@ func TestALookupOfAVerifyRequestAnswersTheWatchsCopyAsItIsNow(t *testing.T) {
 	writer.requests.now = func() time.Time { return stored.Add(bucketMaxAge(t, conn) + time.Minute) }
 	if request, _, held := lookup(); held {
 		t.Fatalf("the lookup of a request the bucket stored longer ago than its MaxAge answered %+v, want none", request)
+	}
+}
+
+type afterVerifyDelete struct {
+	jetstream.KeyValue
+	after func()
+}
+
+func (kv afterVerifyDelete) Delete(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
+	if err := kv.KeyValue.Delete(ctx, key, opts...); err != nil {
+		return err
+	}
+	kv.after()
+	return nil
+}
+
+func TestDoneVerifyingKeepsAReplacementCopiedBeforeItsDeleteReturns(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	store := openVerifyingStore(t, conn, verifyFake())
+	revision, err := store.requestVerify(t.Context(), verifyHead, 1, "old-claim")
+	if err != nil {
+		t.Fatalf("write the old claim's request: %v", err)
+	}
+	writer := dispatchWriter(t, conn)
+	old := listedRequest(t, writer, revision)
+	base := writer.store.kv()
+	var fresh contracts.CIVerifyRequest
+	wrapped := afterVerifyDelete{KeyValue: base.WatchHandle(), after: func() {
+		js, err := conn.JetStream(testnats.MaxWait(t))
+		if err != nil {
+			t.Fatalf("bind JetStream: %v", err)
+		}
+		if err := js.DeleteKeyValue(bus.CIStateBucket); err != nil {
+			t.Fatalf("delete the old request's bucket after its delete committed: %v", err)
+		}
+		testnats.RecreateKeyValue(t, js, &natsgo.KeyValueConfig{
+			Bucket: bus.CIStateBucket, Replicas: 1, Storage: natsgo.FileStorage, TTL: time.Hour,
+		})
+		kv, err := js.KeyValue(bus.CIStateBucket)
+		if err != nil {
+			t.Fatalf("bind the replacement bucket: %v", err)
+		}
+		for next := uint64(1); next < old.Revision; next++ {
+			if _, err := kv.Put(fmt.Sprintf("pad.%d", next), []byte("{}")); err != nil {
+				t.Fatalf("pad the replacement bucket before revision %d: %v", old.Revision, err)
+			}
+		}
+		value, err := json.Marshal(verifyRequest{
+			Kind: verifyKeyPrefix, Owner: verifyHead.Owner, Repo: verifyHead.Repo,
+			Number: verifyHead.Number, SHA: verifyHead.SHA, Generation: old.Episode, ClaimID: "new-claim",
+		})
+		if err != nil {
+			t.Fatalf("encode the new claim's request: %v", err)
+		}
+		repeated, err := kv.Put(verifyKey(verifyHead.Owner, verifyHead.Repo, verifyHead.Number, verifyHead.SHA), value)
+		if err != nil || repeated != old.Revision {
+			t.Fatalf("write the replacement request at revision %d: got %d (%v)", old.Revision, repeated, err)
+		}
+		if err := writer.requests.watcher.Rewatch(testwait.Context(t), conn); err != nil {
+			t.Fatalf("refresh the process watch before the old delete returns: %v", err)
+		}
+		fresh = listedRequest(t, writer, repeated)
+		if fresh.Stream == old.Stream || fresh.ClaimID == old.ClaimID || fresh.Revision != old.Revision {
+			t.Fatalf("the replacement did not preserve only the numeric revision: old %+v, fresh %+v", old, fresh)
+		}
+	}}
+	writer.store.kv = func() bus.KeyValue {
+		return bus.NewKeyValue(base.Legacy(), wrapped, base.Streams())
+	}
+
+	if err := writer.DoneVerifying(t.Context(), old); err != nil {
+		t.Fatalf("finish the old stream's committed request deletion: %v", err)
+	}
+
+	held, _, queued, err := writer.VerifyRequest(fresh.Head)
+	if err != nil || !queued || held != fresh {
+		t.Fatalf("the old deletion removed the new incarnation from the local watch: %+v, queued %v (%v), want %+v", held, queued, err, fresh)
+	}
+	entry, err := base.Get(verifyKey(fresh.Head.Owner, fresh.Head.Repo, fresh.Head.Number, fresh.Head.SHA))
+	if err != nil || entry.Revision() != fresh.Revision {
+		t.Fatalf("the replacement request no longer exists in storage: %v (%v), want revision %d", entry, err, fresh.Revision)
+	}
+	if requests, err := writer.VerifyRequests(testwait.Context(t)); err != nil || len(requests) != 1 || requests[0] != fresh {
+		t.Fatalf("the replacement request is not queued for its own read: %+v (%v)", requests, err)
 	}
 }

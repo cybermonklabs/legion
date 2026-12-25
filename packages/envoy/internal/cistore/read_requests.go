@@ -72,13 +72,29 @@ func (w *Writer) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest, e
 	return w.requests.reads.list(ctx, w.store.kv())
 }
 
-func (w *Writer) DoneReading(ctx context.Context, head contracts.CIHead, revision uint64) error {
+func (w *Writer) DoneReading(ctx context.Context, request contracts.CIReadRequest) error {
 	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	kv := w.store.kv()
+	head := request.Head
 	key := readKey(head.Owner, head.Repo, head.Number, head.SHA)
-	_, err := kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (struct{}, error) {
-		return struct{}{}, kv.DeleteWithin(ctx, key, jetstream.LastRevision(revision))
+	entry, err := kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (nats.KeyValueEntry, error) {
+		return kv.GetFromLeader(ctx, key)
+	})
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var held readRequest
+	want := readRequest{Kind: readKeyPrefix, Owner: head.Owner, Repo: head.Repo, Number: head.Number, SHA: head.SHA}
+	if entry.Key() != key || entry.Revision() != request.Revision || !entry.Created().Equal(request.Created) ||
+		json.Unmarshal(entry.Value(), &held) != nil || held != want {
+		return nil
+	}
+	_, err = kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (struct{}, error) {
+		return struct{}{}, kv.DeleteWithin(ctx, key, jetstream.LastRevision(request.Revision))
 	})
 	if err == nil || bus.IsCASConflict(err) || errors.Is(err, nats.ErrKeyNotFound) {
 		return nil

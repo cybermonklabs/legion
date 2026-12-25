@@ -23,14 +23,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// proofWriter interposes at completed real reads and writes. Every operation still goes through
-// the real CI writer; the callbacks arrange another writer or a cancellation at that boundary.
 type proofWriter struct {
 	Writer
 	afterRuns     func()
 	afterRequests func()
 	afterLookup   func()
-	deleteRequest func(context.Context, contracts.CIHead, uint64) error
+	deleteRequest func(context.Context, contracts.CIVerifyRequest) error
 	afterCarriage func(cistore.Carriage)
 	afterCarries  func(cistore.Carriage)
 	afterClear    func(bool)
@@ -60,11 +58,11 @@ func (w *proofWriter) VerifyRequest(head contracts.CIHead) (contracts.CIVerifyRe
 	return request, written, held, err
 }
 
-func (w *proofWriter) DoneVerifying(ctx context.Context, head contracts.CIHead, revision uint64) error {
+func (w *proofWriter) DoneVerifying(ctx context.Context, request contracts.CIVerifyRequest) error {
 	if w.deleteRequest != nil {
-		return w.deleteRequest(ctx, head, revision)
+		return w.deleteRequest(ctx, request)
 	}
-	return w.Writer.DoneVerifying(ctx, head, revision)
+	return w.Writer.DoneVerifying(ctx, request)
 }
 
 func (w *proofWriter) CarriesHead(owner, repo, number, sha string) (cistore.Carriage, error) {

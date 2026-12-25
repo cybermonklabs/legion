@@ -211,11 +211,17 @@ func (v *VerifyWatch) watcherOn(kv bus.KeyValue) (*kvwatch.Watcher, error) {
 	return v.watcher, nil
 }
 
-func (v *VerifyWatch) drop(key string, revision uint64) {
+func (v *VerifyWatch) drop(request contracts.CIVerifyRequest) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if held, ok := v.requests.Get(key); ok && held.request.Revision == revision {
-		v.requests.Forget(key)
+	head := request.Head
+	key := verifyKey(head.Owner, head.Repo, head.Number, head.SHA)
+	if entry, ok := v.requests.Get(key); ok {
+		held := entry.request
+		held.Stream = v.stream.UnixNano()
+		if held == request {
+			v.requests.Forget(key)
+		}
 	}
 }
 

@@ -514,23 +514,35 @@ A source the seal holds at length 0, or that did not exist yet (the cold files i
 A missing source, a prefix whose sha256 is not the seal's (the file changed after the seal) or a line inside the prefix that does not decode makes the phase `INVALID`.
 A source whose writer failed before the seal holds its rows up to that failure: the phase is `INVALID`, and no request of a kind it decides whose ten minutes reach the failure is judged.
 
-Each request is judged from the latest seal, at or before its phase's end seal, whose hashes match for every source that decides its kind.
-A warm request is never judged from a seal after W.
+Each request is judged from the latest eligible seal whose hashes match for every source that decides its kind.
+Before that per-kind choice, every candidate is cut at the known phase end; a seal captured after W can supply its verified pre-W prefix, but no post-W evidence enters the warm census.
 When the end seal does not match for a kind, the requests of that kind are judged from the latest earlier seal that matches for it, and the phase is `INVALID`; a request that no matching seal holds is not judged.
 Each exclusion a later seal of the same phase records, where that seal matches for the exclusion's own source, is applied to such a request: a KV observer gap (where the run-record and KV sources match), a missed harness bound (where the run-record source matches) and a harness-made GitHub error (where the GitHub request source matches).
 For a seal with no catch-up, the 30 seconds bound only whether a failure stands: such a seal makes a request's failure stand only when its ten-minute deadline is at least 30 seconds before that seal's `at`, since every kind is decided by a child's log, whose last lines may not be flushed yet. Exclusions use the seal's whole moment: a harness-made GitHub error on a head excludes its requests whatever the error's time, one in those last 30 seconds included.
 A kind judged from an earlier seal takes its whole census from that seal: its requests, episodes, reads, give-ups, reports and window totals, each judged against that seal's end and margin. A seal holds a source for this choice only when its prefix's sha256 matches and every line in it decodes.
 Dependency is per kind, an accepted limit: a source that does not match moves every request of its kinds to an earlier seal, even one whose outcome it could not change.
 
-The warm phase is judged from the retained archive when its sha256 is the one the `retain` seal records and, when a W seal exists, every source it holds is byte for byte the prefix the W seal holds; otherwise the archive decides nothing, its standing failures included, and the warm phase is judged from the seals up to W, bounded by the W seal's number and time, over the run's files. The frozen warm judgment in the archive was itself made by that rule at W, and `warm/` holds each source's whole prefix of the W seal.
-When W or O is recorded and its seal is absent (a hard kill during that boundary's catch-up), the newest seal after it is cut at W or O with the 30-second margin of a seal with no catch-up, for that phase's census and for the exclusions later seals record, so a failure that came to stand after the last tick and before the boundary stays final, an `open_at_end` at the boundary stays one, and no evidence after the boundary decides the phase.
+The warm phase is judged from the retained archive when its sha256 is the one the `retain` seal records and, when a W seal exists, every source it holds is byte for byte the prefix the W seal holds.
+The archive is validated independently of live W-marker recovery, so damage confined to the live record cannot discard its frozen final failures, including legacy `open_at_end` failures too young to satisfy the standing-failure margin.
+Otherwise the archive decides nothing, its standing failures included, and the warm phase is judged from the seals up to W, bounded by the W seal's number and phase cut, over the run's files.
+The frozen warm judgment in the archive was itself made by that rule at W, and `warm/` holds each source's whole prefix of the W seal.
+When W or O is recorded and its seal is absent (a hard kill during that boundary's catch-up), every candidate captured after it is cut at W or O with the 30-second margin of a seal with no catch-up, before choosing the newest matching source for the census or later exclusions.
+So a matching queued tick remains usable after damage to a later final suffix, an `open_at_end` at the boundary stays one, and no evidence after the boundary decides the phase.
 A verified run record and an explicit nonzero boundary stamp name the same actual W/O moment.
 When neither records it, the initial cut is the implied end: `measured_end` plus the drain for W, and `cold_traffic_end` plus the drain for O, or recovered K plus the cold traffic and drain when `cold_traffic_end` is missing.
 Only a loadgen tick with an explicit zero for that boundary can extend the implied cut to its own `at`; a `retain`, `exit` or wrapper `final` cannot extend it at its own time.
 The wrapper carries the newest available explicit state without treating legacy absence as zero.
+When neither actual O nor an implied cold end is recoverable, the latest producer seal that positively precedes the O attempt supplies a conservative in-phase evidence horizon, not O.
+A wrapper's copied zero cannot extend that horizon.
+Request evidence and each ordinary exclusion's own source prefix are bounded by that horizon, so a final-only post-O error cannot erase an earlier proven failure, while a positively in-phase error can still exclude it.
+K remains unknown: appended requests can still be judged after W, but K-dependent timing and windows stay invalid, and no pass or negative control qualifies.
+With O unknown, a separately verified process pair can still establish a missed replacement-start bound: the expected exit event of the original survivor identified by the hour-one kill, and the fresh replacement's explicit start event after that exit.
+Their exact names, PIDs, tested binary and start identities must agree without conflicting lifetimes; the survivor's exit and replacement's start must follow W, and their event stamps must equal their exit and start stamps.
+Only the interval from that exit plus five seconds through replacement start excludes overlapping request windows; neither K nor a cold-exit bound is inferred.
+This process-only evidence does not extend the census horizon or admit other record, GitHub or KV rows, and a replacement exit or expected cleanup exit without a fresh replacement start proves no such interval.
 An absent `boundaries` object is unknown: it cannot extend a phase cut or qualify a pass or negative control, but preserves failures whose earlier verified phase evidence already establishes finality.
 Conflicting stamps, a stamp before the scheduled end, or inconsistent before/after ordering make the arm `INVALID` and never extend the implied cut; a claimed earlier stamp caps it further so no later evidence enters the phase.
-One resolver sets the cut for both each kind's census and later exclusions, retaining source mismatches as invalid evidence.
+One resolver sets the cut for each kind's census and the ordinary later exclusions, retaining source mismatches as invalid evidence.
 Its KV observer covers the cut by the same test as a catch-up, on the one position above, which that seal's own state of the `kv.jsonl` writer, reached by its own `at` + 30 s, gives: its written position reached a target read after the cut, the revision in flight one past that position was stored after the cut, or the row at that position was stored at or after the cut; how long after the cut its catch-up or capture ended decides nothing.
 The cold phase is judged from the seals up to the O seal.
 A record with no O seal is judged the same way from the seals it holds, picked by number, never by file time: the arm is `INVALID`, and each failure that stands in them stays final, beside each final failure of the frozen warm census.

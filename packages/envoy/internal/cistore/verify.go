@@ -222,18 +222,42 @@ func (w *Writer) casHead(ctx context.Context, kv bus.KeyValue, head contracts.CI
 	return w.store.casRecord(ctx, kv, Key(head.Owner, head.Repo, head.Number, head.SHA), update, apply)
 }
 
-func (w *Writer) DoneVerifying(ctx context.Context, head contracts.CIHead, revision uint64) error {
+func (w *Writer) DoneVerifying(ctx context.Context, request contracts.CIVerifyRequest) error {
 	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	kv := w.store.kv()
-	key := verifyKey(head.Owner, head.Repo, head.Number, head.SHA)
-	_, err := kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (struct{}, error) {
-		return struct{}{}, kv.DeleteWithin(ctx, key, jetstream.LastRevision(revision))
-	})
-	if err != nil && !bus.IsCASConflict(err) && !errors.Is(err, nats.ErrKeyNotFound) {
+	if _, err := w.checkStream(ctx, kv, request.Stream); err != nil {
 		return err
 	}
-	w.requests.drop(key, revision)
+	head := request.Head
+	key := verifyKey(head.Owner, head.Repo, head.Number, head.SHA)
+	entry, err := kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (nats.KeyValueEntry, error) {
+		return kv.GetFromLeader(ctx, key)
+	})
+	if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
+		return err
+	}
+	if _, err := w.checkStream(ctx, kv, request.Stream); err != nil {
+		return err
+	}
+	if err == nil {
+		var held verifyRequest
+		want := verifyRequest{
+			Kind: verifyKeyPrefix, Owner: head.Owner, Repo: head.Repo, Number: head.Number, SHA: head.SHA,
+			Generation: request.Episode, ClaimID: request.ClaimID,
+		}
+		if entry.Key() != key || entry.Revision() != request.Revision || json.Unmarshal(entry.Value(), &held) != nil || held != want {
+			w.requests.drop(request)
+			return nil
+		}
+		_, err = kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (struct{}, error) {
+			return struct{}{}, kv.DeleteWithin(ctx, key, jetstream.LastRevision(request.Revision))
+		})
+		if err != nil && !bus.IsCASConflict(err) && !errors.Is(err, nats.ErrKeyNotFound) {
+			return err
+		}
+	}
+	w.requests.drop(request)
 	return nil
 }
 

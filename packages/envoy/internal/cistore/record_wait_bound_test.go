@@ -203,17 +203,29 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 
 	t.Run("DoneReading", func(t *testing.T) {
 		r := newBoundRig(t)
+		if _, err := r.writer.store.requestRead(t.Context(), ciHead); err != nil {
+			t.Fatalf("write the read request: %v", err)
+		}
+		requests, err := r.writer.ReadRequests(testnats.Context(t))
+		if err != nil || len(requests) != 1 {
+			t.Fatalf("list the read request: %+v (%v)", requests, err)
+		}
 		held := r.withhold(kvSubject(readKey(h.owner, h.repo, h.number, h.sha)), "")
 		r.bound("DoneReading", held, func() error {
-			return r.writer.DoneReading(context.Background(), ciHead, 1)
+			return r.writer.DoneReading(context.Background(), requests[0])
 		})
 	})
 
 	t.Run("DoneVerifying", func(t *testing.T) {
 		r := newBoundRig(t)
+		revision, err := r.writer.store.requestVerify(t.Context(), ciHead, 1, "")
+		if err != nil {
+			t.Fatalf("write the verify request: %v", err)
+		}
+		request := listedRequest(t, r.writer, revision)
 		held := r.withhold(kvSubject(verifyKey(h.owner, h.repo, h.number, h.sha)), "")
 		r.bound("DoneVerifying", held, func() error {
-			return r.writer.DoneVerifying(context.Background(), ciHead, 1)
+			return r.writer.DoneVerifying(context.Background(), request)
 		})
 	})
 

@@ -1368,9 +1368,6 @@ func crJudgePhase(r *crSealReader, seals []crSeal, end time.Time, sealed *crSeal
 		return nil, nil, nil
 	}
 	held := crSealsUpTo(seals, bound)
-	if !bound.cutFrom.IsZero() {
-		held = append(held, *bound)
-	}
 	if len(held) == 0 {
 		return nil, nil, nil
 	}
@@ -1506,9 +1503,13 @@ func (r *crSealReader) exclusions(later []crSeal, end, k time.Time) []crPhaseFau
 func crSealsUpTo(seals []crSeal, bound *crSeal) []crSeal {
 	var held []crSeal
 	for _, s := range seals {
-		if s.Number <= bound.Number && !s.At.After(bound.At) {
-			held = append(held, s)
+		if s.Number > bound.Number {
+			continue
 		}
+		if s.At.After(bound.At) {
+			s.At, s.cutFrom = bound.At, s.At
+		}
+		held = append(held, s)
 	}
 	return held
 }
@@ -1519,24 +1520,16 @@ func crJudgeWarmSeal(ev *crEvidenceSet) (*crJudgment, []string) {
 	return crJudgeWarm(&view)
 }
 
-func crWarmPhase(r *crSealReader, seals []crSeal, w time.Time, warm, retain *crSeal, mode string) (*crJudgment, *crRunRecord, []string) {
-	var arm []string
-	if retain != nil {
-		j, archived, problems := crFrozenWarm(r.dir, retain.Archive, warm)
-		if j != nil {
-			return j, archived, problems
-		}
-		arm = problems
-	}
+func crWarmPhase(r *crSealReader, seals []crSeal, w time.Time, warm *crSeal, mode string) *crJudgment {
 	j, invalid, held := crJudgePhase(r, seals, w, warm, crJudgeWarmSeal)
 	if j == nil {
 		j := &crJudgment{Phase: "warm", Invalid: []string{"no seal at or before W holds the warm phase"}}
 		crDecide(j, mode, false)
-		return j, nil, arm
+		return j
 	}
 	j.Invalid = crSettle(j, append([]string{fmt.Sprintf("no retained warm census matches the digest a seal recorded before its copy and the W seal's bytes: the warm phase is judged from the seals up to %s over the run's files, and only its failures that stand are final", held[len(held)-1].describe())}, invalid...))
 	crDecide(j, mode, false)
-	return j, nil, arm
+	return j
 }
 
 func (r *crSealReader) phaseEnd(seals []crSeal, cold bool, trafficEnd time.Time, drain time.Duration) (time.Time, []string) {
@@ -1623,6 +1616,122 @@ func (r *crSealReader) phaseEnd(seals []crSeal, cold bool, trafficEnd time.Time,
 	return extended, nil
 }
 
+func crBeforeBoundary(seals []crSeal, cold bool) time.Time {
+	var horizon time.Time
+	for _, s := range seals {
+		if s.Kind == crSealKindFinal || s.Boundaries == nil {
+			continue
+		}
+		at := s.Boundaries.Warm
+		if cold {
+			at = s.Boundaries.Cold
+		}
+		if at.IsZero() && s.At.After(horizon) {
+			horizon = s.At
+		}
+	}
+	return horizon
+}
+
+func (r *crSealReader) coldStartFaults(seals []crSeal, w time.Time) crPhaseFaults {
+	if w.IsZero() {
+		return crPhaseFaults{}
+	}
+	for i := len(seals) - 1; i >= 0; i-- {
+		rows, ok := crWitnessRows(r, &seals[i], time.Time{}, crFileRecord, crRecordKept)
+		if !ok {
+			continue
+		}
+		var run crRunRecord
+		for _, row := range rows {
+			if row.Record != nil {
+				run = *row.Record
+			}
+		}
+		binary := run.Options.Binaries.Dispatch
+		var a, b, c, aExit, bExit, cExit crProcessRecord
+		bad := false
+		for _, row := range rows {
+			p := row.Process
+			if p == nil || p.Name != crDispatchA && p.Name != crDispatchB && p.Name != crDispatchC {
+				continue
+			}
+			if p.PID <= 0 || binary == "" || p.Binary != binary || p.Started.IsZero() {
+				bad = true
+				break
+			}
+			start, exit := &a, &aExit
+			switch p.Name {
+			case crDispatchB:
+				start, exit = &b, &bExit
+			case crDispatchC:
+				start, exit = &c, &cExit
+			}
+			if p.Exited.IsZero() {
+				if !row.T.Equal(p.Started) || start.PID != 0 && *start != *p {
+					bad = true
+					break
+				}
+				*start = *p
+			} else {
+				if !row.T.Equal(p.Exited) || !p.Exited.After(p.Started) || exit.PID != 0 && *exit != *p {
+					bad = true
+					break
+				}
+				*exit = *p
+			}
+		}
+		if bad {
+			return crPhaseFaults{}
+		}
+		if a.PID == 0 || b.PID == 0 || c.PID == 0 {
+			continue
+		}
+		if !a.Started.Before(w) || !b.Started.Before(w) || !c.Started.After(w) ||
+			a.PID == b.PID || a.PID == c.PID || b.PID == c.PID {
+			return crPhaseFaults{}
+		}
+		for _, pair := range [3][2]crProcessRecord{{a, aExit}, {b, bExit}, {c, cExit}} {
+			start, exit := pair[0], pair[1]
+			if exit.PID != 0 && (exit.Name != start.Name || exit.PID != start.PID ||
+				exit.Binary != start.Binary || !exit.Started.Equal(start.Started)) {
+				bad = true
+			}
+		}
+		for _, row := range rows {
+			if p := row.Process; p != nil && p.Name != crDispatchA && p.Name != crDispatchB && p.Name != crDispatchC &&
+				(p.PID == a.PID || p.PID == b.PID || p.PID == c.PID) {
+				bad = true
+			}
+		}
+		killed, killedExit, survivorExit := a, aExit, bExit
+		if run.Kill.Name == crDispatchB {
+			killed, killedExit, survivorExit = b, bExit, aExit
+		}
+		kill := run.Kill
+		if bad || kill.Name != killed.Name || kill.PID != killed.PID || kill.Signal != "SIGKILL" ||
+			kill.Sample.Holders != 1 || kill.Sample.Holder != kill.Name ||
+			kill.SignalAt.IsZero() || kill.SignalAt.Before(killed.Started) || !kill.SignalAt.Before(w) ||
+			killedExit.Exited.IsZero() || killedExit.Exited.Before(kill.SignalAt) || !killedExit.Exited.Before(w) {
+			return crPhaseFaults{}
+		}
+		if survivorExit.Exited.IsZero() {
+			continue
+		}
+		if survivorExit.Unexpected || !survivorExit.Exited.After(w) || c.Started.Before(survivorExit.Exited) {
+			return crPhaseFaults{}
+		}
+		if delay := c.Started.Sub(survivorExit.Exited); delay > crStartBound {
+			return crPhaseFaults{end: c.Started, intervals: []crInterval{{
+				From: survivorExit.Exited.Add(crStartBound), Until: c.Started,
+				Reason: fmt.Sprintf("the replacement started %s after the cold exit, past %s", delay, crStartBound),
+			}}}
+		}
+		return crPhaseFaults{}
+	}
+	return crPhaseFaults{}
+}
+
 func crJudgeArm(dir string) *crJudgment {
 	seals, arm := crReadSeals(dir)
 	var warm, retain, o *crSeal
@@ -1637,28 +1746,38 @@ func crJudgeArm(dir string) *crJudgment {
 		}
 	}
 	r := newCrSealReader(dir, seals)
+	var warmPhase *crJudgment
+	var archived *crRunRecord
+	var problems []string
+	if warm != nil && retain != nil {
+		warmPhase, archived, problems = crFrozenWarm(dir, retain.Archive, warm)
+	}
 	upTo := seals
 	if o != nil {
 		upTo = crSealsUpTo(seals, o)
 	}
 	run, recorded := r.run(upTo)
 	w, warmProblems := r.phaseEnd(seals, false, run.MeasuredEnd, run.Timing.Drain)
-	warmBound, retainBound := warm, retain
 	for _, s := range upTo {
 		if s.Boundaries == nil {
 			arm = append(arm, "a seal has no explicit boundary-attempt witness: legacy absence is unknown and cannot qualify a pass or negative control")
 			break
 		}
 	}
-	if warm != nil && !w.IsZero() && !warm.At.Equal(w) {
-		warmBound, retainBound = nil, nil
+	if warmPhase == nil {
+		warmBound := warm
+		if warm != nil && !w.IsZero() && !warm.At.Equal(w) {
+			warmBound = nil
+		}
+		warmPhase = crWarmPhase(r, seals, w, warmBound, run.Mode)
+		if len(warmProblems) > 0 {
+			warmPhase.Invalid = append(warmPhase.Invalid, warmProblems...)
+			crDecide(warmPhase, run.Mode, false)
+		}
+	} else {
+		w = warmPhase.End
 	}
-	warmPhase, archived, problems := crWarmPhase(r, seals, w, warmBound, retainBound, run.Mode)
-	if len(warmProblems) > 0 {
-		warmPhase.Invalid = append(warmPhase.Invalid, warmProblems...)
-		crDecide(warmPhase, run.Mode, false)
-		arm = append(arm, warmProblems...)
-	}
+	arm = append(arm, warmProblems...)
 	switch {
 	case len(seals) == 0:
 		arm = append(arm, "no seal: nothing of the run is recorded")
@@ -1714,9 +1833,27 @@ func crJudgeArm(dir string) *crJudgment {
 	if o != nil && !end.IsZero() && !o.At.Equal(end) {
 		coldBound = nil
 	}
+	horizon := end
+	if horizon.IsZero() {
+		horizon = crBeforeBoundary(seals, true)
+		coldProblems = append(coldProblems, "the observation end O is unknown: only positively before-O producer evidence may be judged, and no pass or negative control qualifies")
+	}
 	coldPhase, invalid := &crJudgment{Phase: "cold"}, []string{"the appended phase never began: no seal holds evidence after W"}
-	if j, inv, _ := crJudgePhase(r, seals, end, coldBound, crJudgeCold); j != nil {
-		coldPhase, invalid = j, inv
+	if !horizon.IsZero() {
+		if j, inv, _ := crJudgePhase(r, seals, horizon, coldBound, crJudgeCold); j != nil {
+			coldPhase, invalid = j, inv
+		}
+	}
+	if end.IsZero() {
+		faults := r.coldStartFaults(seals, w)
+		for i := range coldPhase.Entries {
+			e := &coldPhase.Entries[i]
+			for _, why := range faults.exclusions(e.Kind, e.Head, e.Written) {
+				if !slices.Contains(e.Excluded, why) {
+					e.Excluded = append(e.Excluded, why)
+				}
+			}
+		}
 	}
 	invalid = append(invalid, coldProblems...)
 	arm = append(arm, coldProblems...)

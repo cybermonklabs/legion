@@ -1895,6 +1895,321 @@ func TestCIRequestedALostSaveAfterTheColdSignalStillShowsALateReplacement(t *tes
 	}
 }
 
+func crLostColdStartEvidence(t *testing.T) (*crEvidence, time.Time) {
+	t.Helper()
+	e := crSmallEvidence("fixed")
+	k := e.run.Cold.SignalAt
+	exited, started := k.Add(15*time.Millisecond), k.Add(8*time.Second)
+	e.process(t, crDispatchB).Exited = exited
+	e.process(t, crDispatchC).Started = started
+	e.run.Cold.ExitedAt = exited
+	e.run.Replacement.Started, e.run.Replacement.StartedWithinBound = started, false
+	e.run.NoDispatch = crInterval{From: exited, Until: started}
+	e.endBefore(k.Add(-30 * time.Second))
+	e.final, e.lostSave = k.Add(42*time.Second), true
+	return e, k
+}
+
+func TestCIRequestedALostColdSaveRequiresAnExactCausalProcessPair(t *testing.T) {
+	t.Parallel()
+	survivorExit := func(change func(*crRecordRow)) func([]crRecordRow) []crRecordRow {
+		return func(rows []crRecordRow) []crRecordRow {
+			for i := range rows {
+				if p := rows[i].Process; p != nil && p.Name == crDispatchB && !p.Exited.IsZero() {
+					change(&rows[i])
+				}
+			}
+			return rows
+		}
+	}
+	replacementStart := func(change func(*crRecordRow)) func([]crRecordRow) []crRecordRow {
+		return func(rows []crRecordRow) []crRecordRow {
+			for i := range rows {
+				if p := rows[i].Process; p != nil && p.Name == crDispatchC && p.Exited.IsZero() {
+					change(&rows[i])
+				}
+			}
+			return rows
+		}
+	}
+	for _, row := range []struct {
+		name     string
+		prepare  func(*crEvidence)
+		change   func([]crRecordRow) []crRecordRow
+		excluded bool
+		ordinary string
+		overlap  bool
+		damaged  bool
+	}{
+		{name: "the verified original survivor and fresh C start", excluded: true},
+		{name: "the same witness in overlapping seals", excluded: true, overlap: true},
+		{name: "identical repeated event rows", excluded: true, change: func(rows []crRecordRow) []crRecordRow {
+			for _, r := range slices.Clone(rows) {
+				if p := r.Process; p != nil && (p.Name == crDispatchB && !p.Exited.IsZero() || p.Name == crDispatchC && p.Exited.IsZero()) {
+					rows = append(rows, r)
+				}
+			}
+			return rows
+		}},
+		{name: "the expected survivor exit text is not a witness constraint", excluded: true, change: survivorExit(func(r *crRecordRow) { r.Process.Exit = "exit status 0" })},
+		{name: "the survivor exit has another PID", change: survivorExit(func(r *crRecordRow) { r.Process.PID = 104 })},
+		{name: "the survivor exit has another binary", change: survivorExit(func(r *crRecordRow) { r.Process.Binary = "/fixture/bin/other-dispatch" })},
+		{name: "the survivor exit has another start lifetime", change: survivorExit(func(r *crRecordRow) { r.Process.Started = r.Process.Started.Add(time.Millisecond) })},
+		{name: "the survivor exit is unexpected", change: survivorExit(func(r *crRecordRow) { r.Process.Unexpected = true })},
+		{name: "the survivor exit is not its event stamp", change: survivorExit(func(r *crRecordRow) { r.T = r.T.Add(time.Millisecond) })},
+		{name: "the survivor exit equals its start", change: survivorExit(func(r *crRecordRow) { r.Process.Started = r.Process.Exited })},
+		{name: "the survivor exit precedes W", change: survivorExit(func(r *crRecordRow) {
+			r.Process.Exited = r.Process.Started.Add(time.Hour)
+			r.T = r.Process.Exited
+		}), ordinary: "no replacement started after the cold exit"},
+		{name: "the hour-one kill names another PID", prepare: func(e *crEvidence) { e.run.Kill.PID = 104 }},
+		{name: "the hour-one holder does not name the killed original", prepare: func(e *crEvidence) { e.run.Kill.Sample.Holder = crDispatchB }},
+		{name: "the hour-one signal was not SIGKILL", prepare: func(e *crEvidence) { e.run.Kill.Signal = "SIGTERM" }},
+		{name: "the hour-one killed original cannot be the survivor", change: survivorExit(func(r *crRecordRow) {
+			r.Process.Name, r.Process.PID = crDispatchA, 101
+			r.Process.Started = r.Process.Started.Add(-2 * time.Millisecond)
+		})},
+		{name: "C has another binary", change: replacementStart(func(r *crRecordRow) { r.Process.Binary = "/fixture/bin/other-dispatch" })},
+		{name: "C has no positive PID", change: replacementStart(func(r *crRecordRow) { r.Process.PID = 0 })},
+		{name: "C has a negative PID", change: replacementStart(func(r *crRecordRow) { r.Process.PID = -1 })},
+		{name: "C reuses the survivor PID", change: replacementStart(func(r *crRecordRow) { r.Process.PID = 102 })},
+		{name: "C reuses the killed original PID", change: replacementStart(func(r *crRecordRow) { r.Process.PID = 101 })},
+		{name: "C has another name", change: replacementStart(func(r *crRecordRow) { r.Process.Name = "other-dispatch" })},
+		{name: "C start is not its event stamp", change: replacementStart(func(r *crRecordRow) { r.T = r.T.Add(time.Millisecond) })},
+		{name: "C starts before the survivor exit", change: replacementStart(func(r *crRecordRow) {
+			r.T, r.Process.Started = r.T.Add(-8*time.Second), r.Process.Started.Add(-8*time.Second)
+		})},
+		{name: "C starts before W", change: replacementStart(func(r *crRecordRow) {
+			r.T, r.Process.Started = r.T.Add(-time.Hour), r.Process.Started.Add(-time.Hour)
+		})},
+		{name: "C starts within the five-second bound", change: replacementStart(func(r *crRecordRow) {
+			r.T, r.Process.Started = r.T.Add(-4*time.Second), r.Process.Started.Add(-4*time.Second)
+		})},
+		{name: "C exit repeats Started without a start event", change: replacementStart(func(r *crRecordRow) {
+			r.Process.Exited = r.Process.Started.Add(time.Second)
+			r.T, r.Process.Exit = r.Process.Exited, "exit status 0"
+		})},
+		{name: "an expected original cleanup exit without C", change: func(rows []crRecordRow) []crRecordRow {
+			return slices.DeleteFunc(rows, func(r crRecordRow) bool { return r.Process != nil && r.Process.Name == crDispatchC })
+		}},
+		{name: "distinct conflicting C starts", change: func(rows []crRecordRow) []crRecordRow {
+			for _, r := range rows {
+				if p := r.Process; p != nil && p.Name == crDispatchC && p.Exited.IsZero() {
+					other := *p
+					other.PID, other.Started = 104, other.Started.Add(time.Millisecond)
+					return append(rows, crRecordRow{T: other.Started, Process: &other})
+				}
+			}
+			return rows
+		}},
+		{name: "the same C PID has conflicting lifetimes", change: func(rows []crRecordRow) []crRecordRow {
+			for _, r := range rows {
+				if p := r.Process; p != nil && p.Name == crDispatchC && p.Exited.IsZero() {
+					other := *p
+					other.Started = other.Started.Add(time.Millisecond)
+					return append(rows, crRecordRow{T: other.Started, Process: &other})
+				}
+			}
+			return rows
+		}},
+		{name: "distinct conflicting survivor exits", change: func(rows []crRecordRow) []crRecordRow {
+			for _, r := range rows {
+				if p := r.Process; p != nil && p.Name == crDispatchB && !p.Exited.IsZero() {
+					other := *p
+					other.Exited = other.Exited.Add(time.Millisecond)
+					return append(rows, crRecordRow{T: other.Exited, Process: &other})
+				}
+			}
+			return rows
+		}},
+		{name: "a damaged record prefix supplies no witness", damaged: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const due = crColdArrivalBase + 96
+			e, k := crLostColdStartEvidence(t)
+			e.request(due, k.Add(6*time.Second-crAnswerBound))
+			if row.prepare != nil {
+				row.prepare(e)
+			}
+			if row.change != nil {
+				e.beforeFinal = func(t *testing.T, dir string) {
+					producer, _ := crSealOf(t, dir, crSealKindTick)
+					path := filepath.Join(dir, crFileRecord)
+					raw, err := os.ReadFile(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					prefix := raw[:producer.source(crFileRecord).Bytes]
+					var rows []crRecordRow
+					for _, line := range bytes.Split(bytes.TrimSuffix(raw[len(prefix):], []byte("\n")), []byte("\n")) {
+						var r crRecordRow
+						if err := json.Unmarshal(line, &r); err != nil {
+							t.Fatal(err)
+						}
+						rows = append(rows, r)
+					}
+					for _, r := range row.change(rows) {
+						prefix = append(prefix, crMarshal(t, r)...)
+						prefix = append(prefix, '\n')
+					}
+					if err := os.WriteFile(path, prefix, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			dir := e.sealed(t)
+			producer, _ := crSealOf(t, dir, crSealKindTick)
+			final, _ := crSealOf(t, dir, crSealKindFinal)
+			if row.damaged {
+				crFlipAt(t, filepath.Join(dir, crFileRecord), producer.source(crFileRecord).Bytes+2)
+			}
+			if row.overlap {
+				later, err := crSealFinal(dir, final.At.Add(time.Second))
+				if err != nil {
+					t.Fatal(err)
+				}
+				old, next := final.source(crFileRecord), later.source(crFileRecord)
+				if old.Bytes != next.Bytes || old.Lines != next.Lines || old.SHA256 != next.SHA256 {
+					t.Fatal("the overlapping captures must hold exactly the same process record prefix")
+				}
+			}
+			seals, problems := crReadSeals(dir)
+			if len(problems) != 0 {
+				t.Fatal(problems)
+			}
+			r := newCrSealReader(dir, seals)
+			if _, ok := crWitnessRows(r, &final, time.Time{}, crFileRecord, crRecordKept); ok == row.damaged {
+				t.Fatalf("final process prefix verification = %t, want damaged = %t", ok, row.damaged)
+			}
+			if got := r.actualK(seals, time.Time{}); !got.IsZero() {
+				t.Fatalf("actual K %s; the cold save and zero-offset cold arrival are absent", got)
+			}
+			if !r.evidence(&producer).holds(crOfKind(crKeyVerify)) {
+				t.Fatal("the exact-row mutation must leave the positive producer census prefix intact")
+			}
+			j := crJudged(t, dir)
+			crRequireVerdict(t, j, "INVALID", "no O seal", "missing cold signal")
+			if !j.Cold.End.Equal(producer.At) {
+				t.Errorf("cold horizon %s, want unchanged positive producer stamp %s", j.Cold.End, producer.At)
+			}
+			entry := crEntryOf(t, j.Cold, crKeyVerify, due)
+			if got := crExcludedBy(entry, "the replacement started 7.985s after the cold exit, past 5s"); got != row.excluded {
+				t.Errorf("cold entry %+v; want causal replacement-start exclusion %t", entry, row.excluded)
+			}
+			if !row.excluded {
+				var want []string
+				if row.ordinary != "" {
+					want = []string{row.ordinary}
+				}
+				if !slices.Equal(entry.Excluded, want) {
+					t.Errorf("cold entry %+v; want only existing in-phase exclusions %q and no causal recovery", entry, want)
+				}
+			}
+			if entry.Stands || entry.Final {
+				t.Errorf("cold entry %+v; its deadline beyond the conservative census horizon cannot establish a final failure", entry)
+			}
+		})
+	}
+}
+
+func TestCIRequestedALostColdSaveRecoversOnlyTheProcessStartFault(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		github   bool
+		inPhase  bool
+		excluded bool
+	}{
+		{name: "a final-only post-O 500 preserves the earlier standing failure", github: true},
+		{name: "a final-only post-O C exit preserves the earlier standing failure"},
+		{name: "a positively in-phase 500 still excludes its head", github: true, inPhase: true, excluded: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const due, stood, later = crColdArrivalBase + 97, crColdArrivalBase + 98, crColdArrivalBase + 99
+			e, k := crLostColdStartEvidence(t)
+			w := e.run.WarmEnd
+			o := k.Add(e.run.Timing.ColdTraffic + e.run.Timing.Drain)
+			horizon := k.Add(-time.Second)
+			e.endBefore(horizon)
+			e.final, e.run.Ended = o.Add(30*time.Second), o.Add(30*time.Second)
+			e.request(due, k.Add(6*time.Second-crAnswerBound))
+			e.request(stood, w.Add(time.Second))
+			e.record(later, k.Add(40*time.Second))
+			if row.github {
+				at := o.Add(5 * time.Second)
+				if row.inPhase {
+					at = horizon.Add(-time.Second)
+				}
+				e.calls = append(e.calls, crGitHubRequest{T: at.Add(-time.Second), Done: at, Method: "GET", Route: crRouteCheckRuns, Status: 500, SHA: crHeadSHA(stood), Number: stood, Page: 1, PerPage: 100})
+			}
+			dir := e.sealed(t)
+			final, _ := crSealOf(t, dir, crSealKindFinal)
+			seals, problems := crReadSeals(dir)
+			if len(problems) != 0 {
+				t.Fatal(problems)
+			}
+			r := newCrSealReader(dir, seals)
+			rows, ok := crWitnessRows(r, &final, time.Time{}, crFileRecord, crRecordKept)
+			if !ok || !slices.ContainsFunc(rows, func(r crRecordRow) bool {
+				return r.Process != nil && r.Process.Name == crDispatchC && r.Process.Exited.After(o) && r.T.Equal(r.Process.Exited)
+			}) {
+				t.Fatal("the independently verified final prefix must hold C's actual post-O exit event")
+			}
+			if got := r.actualK(seals, time.Time{}); !got.IsZero() {
+				t.Fatalf("actual K %s; a process pair must not recover the lost cold signal", got)
+			}
+			j := crJudged(t, dir)
+			verdict := "FIXED_FAIL"
+			if row.excluded {
+				verdict = "INVALID"
+			}
+			crRequireVerdict(t, j, verdict, "no O seal", "missing cold signal")
+			if !j.Cold.End.Equal(horizon) {
+				t.Errorf("cold horizon %s, want the positive producer's %s, not C start or final %s", j.Cold.End, horizon, final.At)
+			}
+			if entry := crEntryOf(t, j.Cold, crKeyVerify, due); !crExcludedBy(entry, "the replacement started 7.985s after the cold exit, past 5s") || entry.Stands || entry.Final {
+				t.Errorf("cold entry %+v; only the verified process pair excludes the overlapping request beyond the census horizon", entry)
+			}
+			entry := crEntryOf(t, j.Cold, crKeyVerify, stood)
+			if crExcludedBy(entry, "GitHub 500") != row.excluded || entry.Stands == row.excluded || entry.Final == row.excluded {
+				t.Errorf("independent cold entry %+v; want in-phase GitHub exclusion %t and standing final failure %t", entry, row.excluded, !row.excluded)
+			}
+			if !row.excluded && len(entry.Excluded) != 0 {
+				t.Errorf("independent cold entry %+v; neither the later start interval nor final-only sources may exclude it", entry)
+			}
+		})
+	}
+}
+
+func TestCIRequestedALostColdSaveDoesNotRaiseTheCensusToCStart(t *testing.T) {
+	t.Parallel()
+	const due, after = crColdArrivalBase + 100, crColdArrivalBase + 101
+	e, k := crLostColdStartEvidence(t)
+	started, horizon := k.Add(50*time.Second), k.Add(-time.Second)
+	e.process(t, crDispatchC).Started = started
+	e.run.Replacement.Started, e.run.NoDispatch.Until = started, started
+	e.endBefore(horizon)
+	e.final = k.Add(52 * time.Second)
+	request := e.request(due, k.Add(6*time.Second-crAnswerBound))
+	e.request(after, k.Add(40*time.Second))
+	e.answer(due, request, k.Add(40*time.Second))
+	dir := e.sealed(t)
+	j := crJudged(t, dir)
+	crRequireVerdict(t, j, "INVALID", "no O seal", "missing cold signal")
+	if !j.Cold.End.Equal(horizon) {
+		t.Errorf("cold horizon %s, want positive producer %s, not replacement start %s", j.Cold.End, horizon, started)
+	}
+	entry := crEntryOf(t, j.Cold, crKeyVerify, due)
+	if !entry.AnsweredAt.IsZero() || !entry.Fails || !crExcludedBy(entry, "the replacement started 49.985s after the cold exit, past 5s") {
+		t.Errorf("cold entry %+v; its K+40s head record stays outside the census even though the process-only fault ends at K+50s", entry)
+	}
+	if slices.ContainsFunc(j.Cold.Entries, func(entry crCensusEntry) bool { return entry.Head == crFixtureKey(after) }) {
+		t.Error("the cold census admitted a K+40s request through the later C start")
+	}
+}
+
 func TestCIRequestedALostSaveAfterTheColdSignalStillShowsALateColdExit(t *testing.T) {
 	t.Parallel()
 	const due, later = crColdArrivalBase + 62, crColdArrivalBase + 65

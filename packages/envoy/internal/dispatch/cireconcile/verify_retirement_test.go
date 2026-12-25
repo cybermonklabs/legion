@@ -10,11 +10,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestObsoleteRunningSuiteStaysRetiredWithoutAnotherRead(t *testing.T) {
@@ -248,8 +255,8 @@ func TestARetirementCommitsBeforeDeletingItsRequest(t *testing.T) {
 	request := h.waitForRequest(0)
 	started := h.ciClock.Now()
 	writer := h.interposeProofWriter()
-	writer.deleteRequest = func(ctx context.Context, head contracts.CIHead, revision uint64) error {
-		if err := writer.Writer.DoneVerifying(ctx, head, revision); err != nil {
+	writer.deleteRequest = func(ctx context.Context, request contracts.CIVerifyRequest) error {
+		if err := writer.Writer.DoneVerifying(ctx, request); err != nil {
 			return err
 		}
 		h.advanceSummaryTo(started.Add(2 * time.Minute))
@@ -288,9 +295,9 @@ func TestRetireVerifyRefusedOrAnsweredKeepsTheRequest(t *testing.T) {
 			request := h.waitForRequest(0)
 			writer := h.interposeProofWriter()
 			deletes := 0
-			writer.deleteRequest = func(ctx context.Context, head contracts.CIHead, revision uint64) error {
+			writer.deleteRequest = func(ctx context.Context, request contracts.CIVerifyRequest) error {
 				deletes++
-				return writer.Writer.DoneVerifying(ctx, head, revision)
+				return writer.Writer.DoneVerifying(ctx, request)
 			}
 			h.duringProofRead(namedPullPath, h.verifyPass, func() {
 				if row.outcome == cistore.RetirementAnswered {
@@ -340,18 +347,18 @@ func TestDispatchRestartsAndRetriesBetweenTheStopAndTheDelete(t *testing.T) {
 	h.makeProofTTLOld()
 	writer := h.interposeProofWriter()
 	failures := 3
-	writer.deleteRequest = func(ctx context.Context, head contracts.CIHead, revision uint64) error {
+	writer.deleteRequest = func(ctx context.Context, request contracts.CIVerifyRequest) error {
 		if failures > 0 {
 			failures--
 			ended, cancel := context.WithCancel(ctx)
 			cancel()
-			err := writer.Writer.DoneVerifying(ended, head, revision)
+			err := writer.Writer.DoneVerifying(ended, request)
 			if !errors.Is(err, context.Canceled) {
 				t.Fatalf("the canceled delete answered %v, want context.Canceled", err)
 			}
 			return err
 		}
-		return writer.Writer.DoneVerifying(ctx, head, revision)
+		return writer.Writer.DoneVerifying(ctx, request)
 	}
 	h.verifyPass()
 	stopped := h.requireProofStop(request)
@@ -570,18 +577,18 @@ func TestACachedRetirementRetryKeepsARecreatedBucketsRequest(t *testing.T) {
 	before, _, _ := h.record()
 	writer := h.interposeProofWriter()
 	deletes := 0
-	writer.deleteRequest = func(ctx context.Context, head contracts.CIHead, revision uint64) error {
+	writer.deleteRequest = func(ctx context.Context, request contracts.CIVerifyRequest) error {
 		deletes++
 		if deletes == 1 {
 			ended, cancel := context.WithCancel(ctx)
 			cancel()
-			err := writer.Writer.DoneVerifying(ended, head, revision)
+			err := writer.Writer.DoneVerifying(ended, request)
 			if !errors.Is(err, context.Canceled) {
 				t.Fatalf("the canceled delete answered %v, want context.Canceled", err)
 			}
 			return err
 		}
-		return writer.Writer.DoneVerifying(ctx, head, revision)
+		return writer.Writer.DoneVerifying(ctx, request)
 	}
 	h.verifyPass()
 	h.requireProofStop(old)
@@ -687,6 +694,164 @@ func TestACachedRetirementRetryKeepsARecreatedBucketsRequest(t *testing.T) {
 	h.requireNoProofErrors()
 	if got := h.verifyRequestWrites(writes); got != 2 {
 		t.Fatalf("request puts = %d, want one episode in each stream", got)
+	}
+}
+
+func TestACachedGiveUpKeepsARecreatedBucketsUnreadRequestWhileItsProbeIsInFlight(t *testing.T) {
+	t.Parallel()
+	const ttl = 7 * 24 * time.Hour
+	h, settlements, _ := runningSuiteHarness(t, cistore.WithTTL(ttl))
+	var waits watchWaits
+	requests := cistore.NewVerifyWatch(logging.New("writer"), append(waits.options(), kvwatch.WithNow(h.ciClock.Now))...)
+	t.Cleanup(func() { requests.End(h.natsGiveUp) })
+	var probe *kvwatchtest.HeldStreamRead
+	h.reconciler.Open = func() (Writer, error) {
+		return cistore.OpenWriter(h.bus.Connection(), h.bus.JS(), logging.New("writer"), requests,
+			cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clocktest.WithNow(clock.Real(), h.ciClock.Now))),
+			cistore.WithWriterBucketWrap(func(kv bus.KeyValue) bus.KeyValue {
+				if probe == nil {
+					probe = kvwatchtest.NewHeldStreamRead(t, kv.Streams())
+				}
+				return bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), probe)
+			}))
+	}
+	old := h.waitForRequest(0)
+	before, _, _ := h.record()
+	issue := h.issueInRepository(gitHubRepository, 7)
+	mark := h.lastMark()
+	h.failMarkOnce(issue)
+	h.github.answerStatus(checkRunsPath, http.StatusNotFound)
+
+	h.verifyPass()
+
+	h.requireMarks(mark, map[string]int{}, "the permanent failure whose issue mark failed")
+	if !h.listing().holds(old.Head, old.Revision) {
+		t.Fatal("the failed issue mark did not keep the given-up request queued")
+	}
+	if failed, held := h.reconciler.heldVerifyFailure(old); !held || !failed.gaveUp || !failed.unmarked {
+		t.Fatalf("the failed issue mark left failure %+v (held %v), want a pending permanent give-up", failed, held)
+	}
+	if got := len(h.lines(verifyGaveUp)); got != 1 {
+		t.Fatalf("permanent give-ups = %d, want 1", got)
+	}
+	reads := h.github.countPath(checkRunsPath)
+	h.advanceSummaryTo(h.ciClock.Now().Add(61 * time.Minute))
+	if got := h.ciStreamInfo().Config.MaxAge; got != ttl {
+		t.Fatalf("the pending request's bucket TTL = %s, want %s", got, ttl)
+	}
+	if !h.listing().holds(old.Head, old.Revision) {
+		t.Fatal("the pending permanent give-up disappeared during the sixty-one-minute lease absence")
+	}
+
+	probe.Hold()
+	probeWait := waits.armed(t, "stream probe", 2*time.Second)
+	probed := make(chan struct{})
+	go func() {
+		defer close(probed)
+		probeWait.fire()
+	}()
+	testwait.Receive(t, "the real verify watch's in-flight stream probe", probe.Reached())
+	defer probe.Let()
+	replacedAt := h.ciClock.Now()
+	if err := h.bus.JS().DeleteKeyValue(bus.CIStateBucket); err != nil {
+		t.Fatalf("delete the old CI bucket: %v", err)
+	}
+	testnats.RecreateKeyValue(t, h.bus.JS(), &nats.KeyValueConfig{
+		Bucket: bus.CIStateBucket, Replicas: 1, Storage: nats.FileStorage, TTL: ttl,
+	})
+	ci, err := bus.OpenKeyValue(h.ctx, h.bus.Conn, h.bus.JS(), bus.CIStateBucket)
+	if err != nil {
+		t.Fatalf("bind the replacement CI bucket: %v", err)
+	}
+	h.ci = ci
+	if err := h.listener.Rewatch(h.ctx, h.bus.Conn); err != nil {
+		t.Fatalf("move the real listener to the replacement bucket: %v", err)
+	}
+	for next := h.ciStreamInfo().State.LastSeq + 1; next+2 < old.Revision; next++ {
+		if _, err := h.ci.Put("pad."+strconv.FormatUint(next, 10), []byte("{}")); err != nil {
+			t.Fatalf("pad the replacement bucket before revision %d: %v", old.Revision, err)
+		}
+	}
+	before.Claim = nil
+	before.LastEventAt = replacedAt.UnixMilli()
+	h.putProofRecord(before)
+	freshReader, err := h.openWriter(h.ciClock.Now)()
+	if err != nil {
+		t.Fatalf("bind a fresh request reader: %v", err)
+	}
+	fresh := drivenUntil(h, "the replacement bucket's real listener claim and request", func() (contracts.CIVerifyRequest, bool) {
+		listed, err := freshReader.VerifyRequests(h.ctx)
+		if err != nil {
+			t.Fatalf("list the replacement bucket's requests: %v", err)
+		}
+		for _, request := range listed {
+			if request.Head == old.Head && request.Stream != old.Stream {
+				return request, true
+			}
+		}
+		return contracts.CIVerifyRequest{}, false
+	})
+	if h.ciClock.Now().Sub(replacedAt) < listenerDebounce {
+		t.Fatalf("the listener's replacement claim bypassed its %s debounce", listenerDebounce)
+	}
+	select {
+	case <-probed:
+		t.Fatal("the old watch's stream probe returned before the replacement listener's debounce")
+	default:
+	}
+	if fresh.Revision != old.Revision || fresh.Stream == old.Stream || fresh.ClaimID == old.ClaimID || fresh.ClaimID == "" {
+		t.Fatalf("the replacement request did not reuse only the numeric revision: old %+v, fresh %+v", old, fresh)
+	}
+	freshRecord, freshRevision, ok := h.record()
+	if !ok || freshRecord.Claim == nil || freshRecord.Claim.ID != fresh.ClaimID {
+		t.Fatalf("the real replacement listener did not keep its new claim: %+v", freshRecord)
+	}
+	stale, err := h.reconciler.Open()
+	if err != nil {
+		t.Fatalf("rebind the writer against the replacement bucket: %v", err)
+	}
+	if held, _, current, err := stale.VerifyRequest(old.Head); err != nil || !current || held != old {
+		t.Fatalf("the delayed probe did not leave the old watch following its cached request: %+v, held %v, %v", held, current, err)
+	}
+
+	h.verifyPass()
+
+	h.requireMarks(mark, map[string]int{issue: 1}, "the cached give-up's retried issue mark")
+	entry, err := h.ci.Get(verifyRequestKey(fresh.Head))
+	if err != nil {
+		t.Fatalf("the cached give-up deleted the replacement stream's unread request at revision %d: %v", fresh.Revision, err)
+	}
+	if entry.Revision() != fresh.Revision {
+		t.Fatalf("the cached give-up rewrote the replacement request to revision %d, want %d", entry.Revision(), fresh.Revision)
+	}
+	if after, revision, ok := h.record(); !ok || revision != freshRevision || !reflect.DeepEqual(after, freshRecord) {
+		t.Fatalf("the cached give-up changed the replacement claim: before %+v at %d, after %+v at %d", freshRecord, freshRevision, after, revision)
+	}
+	if got := h.github.countPath(checkRunsPath); got != reads {
+		t.Fatalf("the cached give-up sent %d extra reads before cleanup, want none", got-reads)
+	}
+	if listed, err := freshReader.VerifyRequests(h.ctx); err != nil || len(listed) != 1 || listed[0] != fresh {
+		t.Fatalf("the fresh watch no longer queues the unread replacement request: %+v (%v)", listed, err)
+	}
+	h.noSettlement(settlements, "after rejecting cleanup of the replacement stream's unread request")
+
+	probe.Let()
+	testwait.Receive(t, "the delayed stream probe to return", probed)
+	h.reconciler.Open = func() (Writer, error) { return freshReader, nil }
+	h.github.answerStatus(checkRunsPath, 0)
+	h.github.setCheckSuites(gitHubRepository, headSHA)
+	h.verifyPass()
+	if got := h.github.countPath(checkRunsPath); got != reads+1 {
+		t.Fatalf("the fresh claim's full reads = %d, want one after the original refusal", got-reads)
+	}
+	if state, _, _ := h.record(); state.VerifiedRev != fresh.Revision || state.VerifiedStream != fresh.Stream {
+		t.Fatalf("the fresh claim received no answer after its full read: %+v", state)
+	}
+	if h.listing().holds(fresh.Head, fresh.Revision) {
+		t.Fatal("the fresh request remains queued after its own full read answered it")
+	}
+	if settled := h.settlement(settlements, "after the replacement request's own full read"); settled.Passed.Count != 1 {
+		t.Fatalf("the replacement claim's settlement = %+v, want ci-ok passed", settled)
 	}
 }
 

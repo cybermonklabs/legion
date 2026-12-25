@@ -178,7 +178,7 @@ func TestALaterReadListingAnswersTheBucketWithoutOpeningAnotherWatch(t *testing.
 	states.reads.Store(0)
 	newest.reads.Store(0)
 	second := askRead(t, s, head{"example-org", "example-repo", "62", "5e1d000000000000000000000000000000000062"})
-	if err := writer.DoneReading(t.Context(), first.Head, first.Revision); err != nil {
+	if err := writer.DoneReading(t.Context(), first); err != nil {
 		t.Fatalf("delete the first request: %v", err)
 	}
 	if listed := list(); !sameReads(listed, []contracts.CIReadRequest{second}) {
@@ -193,8 +193,8 @@ func TestALaterReadListingAnswersTheBucketWithoutOpeningAnotherWatch(t *testing.
 	if got := newest.reads.Load(); got != 2 {
 		t.Fatalf("two same-stream listings read the leader barrier %d times, want one per listing", got)
 	}
-	if got := states.reads.Load(); got != 4 {
-		t.Fatalf("two same-stream listings read stream metadata %d times, want only the two storage-identity checks per listing", got)
+	if got := states.reads.Load(); got != 2 {
+		t.Fatalf("two same-stream listings read stream metadata %d times, want one storage-identity confirmation per listing", got)
 	}
 }
 
@@ -233,7 +233,7 @@ func TestPassBoundWritersShareTheReadWatch(t *testing.T) {
 	list(open(), []contracts.CIReadRequest{first})
 	second := askRead(t, s, head{"example-org", "example-repo", "68", "5e1d000000000000000000000000000000000068"})
 	next := open()
-	if err := next.DoneReading(t.Context(), first.Head, first.Revision); err != nil {
+	if err := next.DoneReading(t.Context(), first); err != nil {
 		t.Fatalf("delete the first pass's request through the next writer: %v", err)
 	}
 	list(next, []contracts.CIReadRequest{second})
@@ -484,11 +484,17 @@ func replaceReadWatchRequests(t *testing.T, conn *natsgo.Conn, heads ...head) []
 
 type replacingNewestRead struct {
 	natsgo.KeyValue
-	kv    bus.KeyValue
-	after func()
+	kv     bus.KeyValue
+	before func()
+	after  func()
 }
 
 func (k *replacingNewestRead) LastRevisionFromLeader(ctx context.Context, keys string) (uint64, error) {
+	if k.before != nil {
+		before := k.before
+		k.before = nil
+		before()
+	}
 	revision, err := k.kv.LastRevisionFromLeader(ctx, keys)
 	if k.after != nil {
 		after := k.after
@@ -499,12 +505,8 @@ func (k *replacingNewestRead) LastRevisionFromLeader(ctx context.Context, keys s
 }
 
 func TestAReadListingDoesNotUseAnotherStorageIncarnationsAppliedRevision(t *testing.T) {
-	for _, during := range []bool{false, true} {
-		name := "before the leader barrier"
-		if during {
-			name = "after the leader barrier"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, when := range []string{"before the leader barrier", "during the leader barrier", "after the leader barrier"} {
+		t.Run(when, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
 			s := openStore(t, conn)
@@ -530,8 +532,13 @@ func TestAReadListingDoesNotUseAnotherStorageIncarnationsAppliedRevision(t *test
 				want = replaceReadWatchRequests(t, conn, h,
 					head{"example-org", "example-repo", "73", "5e1d000000000000000000000000000000000073"})
 			}
-			if during {
-				newest := &replacingNewestRead{KeyValue: base.Legacy(), kv: base, after: replace}
+			if when != "before the leader barrier" {
+				newest := &replacingNewestRead{KeyValue: base.Legacy(), kv: base}
+				if when == "during the leader barrier" {
+					newest.before = replace
+				} else {
+					newest.after = replace
+				}
 				writer.store.kv = func() bus.KeyValue {
 					return bus.NewKeyValue(newest, base.WatchHandle(), base.Streams())
 				}

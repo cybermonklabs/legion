@@ -378,12 +378,14 @@ func TestDoneVerifyingLeavesANewerRequest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("write the request: %v", err)
 	}
+	answeredRequest := listedRequest(t, writer, answered)
 	newer, err := s.requestVerify(context.Background(), st.head(), st.Generation, claimID)
 	if err != nil {
 		t.Fatalf("write the newer request: %v", err)
 	}
+	newerRequest := listedRequest(t, writer, newer)
 
-	if err := writer.DoneVerifying(context.Background(), verifyHead, answered); err != nil {
+	if err := writer.DoneVerifying(context.Background(), answeredRequest); err != nil {
 		t.Fatalf("done verifying the answered request: %v", err)
 	}
 	requests, err := writer.VerifyRequests(context.Background())
@@ -394,7 +396,7 @@ func TestDoneVerifyingLeavesANewerRequest(t *testing.T) {
 		t.Fatalf("the requests after the answered one's delete are %+v, want the newer one at %d", requests, newer)
 	}
 
-	if err := writer.DoneVerifying(context.Background(), verifyHead, newer); err != nil {
+	if err := writer.DoneVerifying(context.Background(), newerRequest); err != nil {
 		t.Fatalf("done verifying the newer request: %v", err)
 	}
 	if requests, err = writer.VerifyRequests(context.Background()); err != nil || len(requests) != 0 {
@@ -471,7 +473,7 @@ func TestAGivenUpEpisodeIsNotAnnouncedAndANewObservationAsksAgainAtOnce(t *testi
 	requested := asked(t, z)
 	for i := 1; i <= 3; i++ {
 		if i == 3 {
-			if err := writer.DoneVerifying(context.Background(), verifyHead, requested); err != nil {
+			if err := writer.DoneVerifying(context.Background(), listedRequest(t, writer, requested)); err != nil {
 				t.Fatalf("delete the request unanswered: %v", err)
 			}
 		}
@@ -791,7 +793,7 @@ func (run *verifyRun) until(offset time.Duration) {
 			run.seen[wait.generation] = true
 			run.claims = append(run.claims, at.Sub(run.start))
 			if run.dispatch != nil && len(run.claims) <= run.giveUps {
-				if err := run.dispatch.DoneVerifying(context.Background(), verifyHead, asked(run.t, run.z)); err != nil {
+				if err := run.dispatch.DoneVerifying(context.Background(), listedRequest(run.t, run.dispatch, asked(run.t, run.z))); err != nil {
 					run.t.Fatalf("delete the request of the episode that began at %v unanswered: %v", at.Sub(run.start), err)
 				}
 			}
@@ -980,7 +982,7 @@ func TestARequestDispatchGaveUpGivesTheEpisodeUp(t *testing.T) {
 	z.pass(t.Context(), pub, logger, start.UnixMilli())
 	requested := asked(t, z)
 	claimed, _ := recordRunsStored(t, s)
-	if err := writer.DoneVerifying(context.Background(), verifyHead, requested); err != nil {
+	if err := writer.DoneVerifying(context.Background(), listedRequest(t, writer, requested)); err != nil {
 		t.Fatalf("delete the request unanswered: %v", err)
 	}
 
@@ -1042,7 +1044,7 @@ func TestADeletedAnsweredRequestPublishesWhileTheCacheLags(t *testing.T) {
 	if changed, err := writer.MarkVerified(t.Context(), verifyHead, requested, stream); err != nil || !changed {
 		t.Fatalf("answer the request while the cache is stopped: changed %v, %v", changed, err)
 	}
-	if err := writer.DoneVerifying(t.Context(), verifyHead, requested); err != nil {
+	if err := writer.DoneVerifying(t.Context(), listedRequest(t, writer, requested)); err != nil {
 		t.Fatalf("delete the answered request: %v", err)
 	}
 	if cached, ok := s.cached(verifyRecordKey); !ok || cached.VerifiedRev >= requested {

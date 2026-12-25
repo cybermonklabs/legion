@@ -219,11 +219,11 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A record held for another reason — one that holds no check, overflowed, or holds finished checks with no run id — asks no read, since a read of GitHub mends none of those.
   Nor does a head-gated listener's leftover the loop holds back (`verdictHeld`, `legacy` on the held line), which only a change to the record settles.
   A record without the webhook mark asks no read either, a fork head's waiting for approval among them: Dispatch's pass reads its head on its own wait (above).
-  The verify loop (below) lists the read requests beside the verify requests and answers each: where Dispatch's own row of the pull request says it closed or merged, names the head one of its former heads (A former head, above), or holds another head it learned after the listener wrote the request (`event_at` after the request's own time), it deletes the request unread; otherwise it reads the head whole, writes what it read by the record's own rules, and deletes the request at the revision it listed (`cistore.Writer.DoneReading`).
+  The verify loop (below) lists the read requests beside the verify requests and answers each: where Dispatch's own row of the pull request says it closed or merged, names the head one of its former heads (A former head, above), or holds another head it learned after the listener wrote the request (`event_at` after the request's own time), it deletes the request unread; otherwise it reads the head whole, writes what it read by the record's own rules, and deletes the request only where the leader still holds that head, revision and write time (`cistore.Writer.DoneReading`).
   A row that holds another head it learned before the request may be the older one, as when that head's `synchronize` delivery was lost, so that head is read.
   A run GitHub finished then reaches the record and the head settles; one GitHub still runs leaves the record as it was, and the listener asks again after its wait.
   A read that fails is read again after the verify loop's own backoff; one no later read mends deletes the request and logs `ci verify gave up a read request`.
-  The caller attribution and per-answer log fields of a read request are documented on `cireconcile.Reconciler.Verify` in `packages/envoy/internal/dispatch/cireconcile/verify.go`.
+  Read cleanup compares the request's server-created timestamp as well as its head and revision before the revision-CAS delete; replacement between that comparison and the write remains a check-then-write window.
 
 - **A fork's workflow run waiting for approval.**
   A suite that holds its head is GitHub Actions' or one whose record names no App (`contracts.GithubSuiteCanHold`), and either has not completed, or has completed with the conclusion `action_required` while GitHub lists no pull request on it: a workflow run waiting for a person to approve it, as GitHub holds the runs of a fork's pull request from a first-time contributor and lists no pull request on a fork's suite (`suiteHolds`, `packages/envoy/internal/cistore/cistore.go`; the record keeps that fact as the suite's `no_pull_request`, from the `pull_requests` list of the webhook body or of Dispatch's read).
@@ -288,8 +288,10 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
 - Each Dispatch process keeps a second watch, of the `read.*.*.*.*` keys (`cistore.ReadWatch`), for its life.
   The process's `VerifyWatch` creates this separate watch and ends both under the caller's shutdown deadline; pass-bound writers share it through that owner, while each watch keeps its own copy, repair and revision barrier.
   Its first listing, or a listing after the watch broke, reads the bucket's read requests once; between them it follows each put and delete.
-  A listing reads the newest revision of those keys from the stream's leader and waits, within the same 4 seconds, until the watch has delivered it, so it includes acknowledged writes and excludes acknowledged deletes without walking the bucket (`cistore.Writer.ReadRequests`).
-  It checks the storage incarnation before and after that barrier, and returns no copy whose watch or applied position belongs to a replaced stream.
+  A listing captures its watch's storage incarnation, reads the newest revision of those keys from the stream's leader, and confirms the live storage incarnation against that watch.
+  It then waits, within the same 4 seconds, until the watch has delivered that revision and returns no copy whose watch or applied position belongs to a replaced stream (`cistore.Writer.ReadRequests`).
+  The copy covers the leader barrier, not later writes that precede the identity confirmation.
+  These two remote reads include acknowledged writes and exclude acknowledged deletes without walking the bucket.
   Listings share one process-owned repair, bounded separately from their 4-second waits, so one caller's deadline does not abandon setup that a later caller needs.
   The repair's bound is five request allowances plus the 8-second scan-idle allowance, 58 seconds with the default request waits; shutdown cancels it and joins it within the caller's deadline.
   The loop lists them at every pass, so a read request written while the loop answers a backlog waits for no listing behind the work it already holds.
@@ -304,7 +306,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A request the pass did not start does not back off.
   A head whose full read still takes more than 25 seconds keeps retrying on that schedule; no partial read counts as an answer.
   The lock can therefore cover the read listing, which `cistore.RecordWait` bounds, then the reads of the verify requests' records (below), which `cistore.RecordWait` bounds too and which the pass's 30 seconds do not count, then up to 80 seconds of work (30 seconds of take-ups, up to 25 seconds from a take-up to the answer's first REST request and 25 seconds after it), plus separately bounded cleanup such as rolling back a head transaction and unlocking the lease.
-  When the pass reaches 30 seconds, the holder waits five seconds after releasing the lease before polling again.
+  Pass starts are at least five seconds apart; a pass that reaches its admission deadline is due again after releasing the lease, without another five-second wait.
   If verify was disabled for a rollout, re-enable `ENVOY_CI_VERIFY` after Dispatch runs the new release.
   With pending requests, check that `ci verify reached its pass deadline` reports `elapsed` through cleanup, another pass takes the lease, and waiting requests receive answers.
 
@@ -358,7 +360,10 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   It logs one ERROR, `ci verify gave up an episode: no later read of the head mends its failure`, marks the issues that hold the head's pull request where the head is still that pull request's open head (`check_states_owe_pull_request`), so the check states settler publishes the state the record holds, which the listener will not settle, then deletes the request at its revision, and deletes later rewrites of that same claim and episode in that stream unread.
   A mark that fails is logged, and the request stays for the next pass.
   A write of what GitHub answered past the record's bound is no failure: the store writes the record marked Overflowed, which never settles, and the listener lets its claim go when it sees that.
-  The loop deletes an answered request only where the key still holds it at that revision (`cistore.Writer.DoneVerifying`), so a request written during the read stays for its next read; a request it deleted, or found gone, leaves the watch at once, so one removed with no delete marker, by a purge of its key, is not listed again.
+  Before deleting an answered or given-up request, the loop checks its stream and compares the leader's head, revision, episode and claim ID (`cistore.Writer.DoneVerifying`), so a request written during the read or recreated at the same revision stays for its next read.
+  KV delete itself guards only `LastRevision`, leaving the same check-then-write replacement window as `MarkVerified` and `RetireVerify`.
+  A deleted or missing request leaves the watch only when the cached copy still holds that full request identity.
+  So a request removed with no delete marker, by a purge of its key, is not listed again, and old cleanup does not evict a newer incarnation.
 
 - **A running-suite request whose head is no longer current.**
   This path requires a running-suite hold; Dispatch also retires requests for recorded former heads without reading GitHub.

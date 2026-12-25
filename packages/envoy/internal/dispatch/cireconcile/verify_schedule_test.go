@@ -292,8 +292,9 @@ func (a *simAnswers) serve(process int, at time.Time) {
 
 type simWriter struct {
 	Writer
-	answers *simAnswers
-	process int
+	answers      *simAnswers
+	process      int
+	readRequests map[readFailureKey]contracts.CIReadRequest
 }
 
 func (w simWriter) VerifyRequest(head contracts.CIHead) (contracts.CIVerifyRequest, time.Time, bool, error) {
@@ -304,16 +305,20 @@ func (w simWriter) VerifyRequest(head contracts.CIHead) (contracts.CIVerifyReque
 	return request, written, held, err
 }
 
+type simReadListing struct{}
+
 func (w simWriter) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest, error) {
-	reads, err := w.Writer.ReadRequests(ctx)
+	reads, err := w.Writer.ReadRequests(context.WithValue(ctx, simReadListing{}, true))
 	now := w.answers.clock.Now()
 	w.answers.mu.Lock()
 	defer w.answers.mu.Unlock()
 	w.answers.listings = append(w.answers.listings, now)
 	for i := range reads {
+		original := reads[i]
 		if at, ok := w.answers.readAsked[reads[i].Head]; ok {
 			reads[i].Created = at
 		}
+		w.readRequests[readFailureIdentity(reads[i])] = original
 	}
 	return reads, err
 }
@@ -366,13 +371,19 @@ func (w simWriter) MarkHeld(ctx context.Context, head contracts.CIHead, revision
 	return marked, err
 }
 
-func (w simWriter) DoneReading(ctx context.Context, head contracts.CIHead, revision uint64) error {
-	err := w.Writer.DoneReading(ctx, head, revision)
+func (w simWriter) DoneReading(ctx context.Context, request contracts.CIReadRequest) error {
+	w.answers.mu.Lock()
+	original, captured := w.readRequests[readFailureIdentity(request)]
+	w.answers.mu.Unlock()
+	if !captured {
+		return fmt.Errorf("the simulated writer did not capture read request %+v", request)
+	}
+	err := w.Writer.DoneReading(ctx, original)
 	if err == nil {
 		now := w.answers.clock.Now()
 		w.answers.mu.Lock()
-		if _, answered := w.answers.read[head]; !answered {
-			w.answers.read[head] = now
+		if _, answered := w.answers.read[request.Head]; !answered {
+			w.answers.read[request.Head] = now
 		}
 		w.answers.serve(w.process, now)
 		w.answers.mu.Unlock()
@@ -411,25 +422,28 @@ type simArrival struct {
 }
 
 type verifySim struct {
-	t             *testing.T
-	h             *harness
-	clock         *simClock
-	gitHub        *fakeGitHubLatency
-	gitHubAt      string
-	sends         *simSends
-	answers       *simAnswers
-	processes     []*Reconciler
-	kv            nats.KeyValue
-	turn          int
-	lead          int
-	start         time.Time
-	arrivals      []*simArrival
-	arrivalsUntil time.Time
-	unlisted      map[*Reconciler]simRequest
-	tested        []simRequest
-	passes        []time.Time
-	passProcess   []int
-	readWatches   atomic.Int64
+	t                *testing.T
+	h                *harness
+	clock            *simClock
+	gitHub           *fakeGitHubLatency
+	gitHubAt         string
+	sends            *simSends
+	answers          *simAnswers
+	processes        []*Reconciler
+	kv               nats.KeyValue
+	turn             int
+	lead             int
+	start            time.Time
+	arrivals         []*simArrival
+	arrivalsUntil    time.Time
+	unlisted         map[*Reconciler]simRequest
+	tested           []simRequest
+	passes           []time.Time
+	passProcess      []int
+	readWatches      atomic.Int64
+	readListingDelay time.Duration
+	readMetadata     atomic.Int64
+	readBarriers     atomic.Int64
 }
 
 type slowReadWatches struct {
@@ -447,17 +461,52 @@ func (k slowReadWatches) Watch(ctx context.Context, keys string, opts ...jetstre
 	return k.KeyValue.Watch(ctx, keys, opts...)
 }
 
+type simSlowReadListing struct {
+	nats.KeyValue
+	kv  bus.KeyValue
+	sim *verifySim
+}
+
+func (k simSlowReadListing) LastRevisionFromLeader(ctx context.Context, keys string) (uint64, error) {
+	if ctx.Value(simReadListing{}) == true {
+		k.sim.readBarriers.Add(1)
+		k.sim.clock.Advance(k.sim.readListingDelay)
+	}
+	return k.kv.LastRevisionFromLeader(ctx, keys)
+}
+
+type slowReadStreamStates struct {
+	jetstream.JetStream
+	sim *verifySim
+}
+
+func (s slowReadStreamStates) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	if ctx.Value(simReadListing{}) == true {
+		s.sim.readMetadata.Add(1)
+		s.sim.clock.Advance(s.sim.readListingDelay)
+	}
+	return s.JetStream.Stream(ctx, name)
+}
+
 func (s *verifySim) openWriter(readWatchOpens time.Duration) func() (Writer, error) {
 	h := s.h
 	requests := cistore.NewVerifyWatch(logging.New("writer"))
 	h.t.Cleanup(func() { requests.End(h.natsGiveUp) })
 	options := []cistore.WriterOption{cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(h.t, clocktest.WithNow(clock.Real(), s.clock.Now)))}
-	if readWatchOpens > 0 {
-		options = append(options, cistore.WithWriterBucketWrap(func(kv bus.KeyValue) bus.KeyValue {
-			slow := slowReadWatches{KeyValue: kv.WatchHandle(), clock: s.clock.Fake, by: readWatchOpens, opened: &s.readWatches}
-			return bus.NewKeyValue(kv.Legacy(), slow, kv.Streams())
-		}))
-	}
+	options = append(options, cistore.WithWriterBucketWrap(func(kv bus.KeyValue) bus.KeyValue {
+		if readWatchOpens == 0 && s.readListingDelay == 0 {
+			return kv
+		}
+		legacy, watch, streams := kv.Legacy(), kv.WatchHandle(), kv.Streams()
+		if readWatchOpens > 0 {
+			watch = slowReadWatches{KeyValue: watch, clock: s.clock.Fake, by: readWatchOpens, opened: &s.readWatches}
+		}
+		if s.readListingDelay > 0 {
+			legacy = simSlowReadListing{KeyValue: legacy, kv: kv, sim: s}
+			streams = slowReadStreamStates{JetStream: streams, sim: s}
+		}
+		return bus.NewKeyValue(legacy, watch, streams)
+	}))
 	return func() (Writer, error) {
 		writer, err := cistore.OpenWriter(h.bus.Connection(), h.bus.JS(), logging.New("writer"), requests, options...)
 		if err != nil {
@@ -513,7 +562,10 @@ func newVerifySimWhereAReadWatchOpensIn(t *testing.T, processes int, readWatchOp
 			if err != nil {
 				return nil, err
 			}
-			return simWriter{Writer: writer, answers: s.answers, process: i}, nil
+			return simWriter{
+				Writer: writer, answers: s.answers, process: i,
+				readRequests: map[readFailureKey]contracts.CIReadRequest{},
+			}, nil
 		}
 		r.GitHub = h.github.clientAt(server.URL, nil, githubapp.WithHTTPClient(&http.Client{Transport: s.sends}))
 		r.VerifyLeases, r.Limits = leases, nil
@@ -694,10 +746,10 @@ func (s *verifySim) passOf(process int) {
 	started := s.clock.Now()
 	s.passes = append(s.passes, started)
 	s.passProcess = append(s.passProcess, process)
-	s.clock.run(s.t, func() { r.Verify(s.h.ctx) }, s.arrive)
-	next := started.Add(VerifyInterval)
-	if ended := s.clock.Now(); !ended.Before(started.Add(verifyPassTimeout)) {
-		next = ended.Add(VerifyInterval)
+	var next time.Time
+	s.clock.run(s.t, func() { next = r.Verify(s.h.ctx) }, s.arrive)
+	if floor := started.Add(VerifyInterval); next.Before(floor) {
+		next = floor
 	}
 	if s.clock.Now().Before(next) {
 		s.clock.Set(next)
@@ -932,14 +984,35 @@ func TestAReadBurstJustAfterAnEmptyListingIsAnsweredWithinTenMinutesWhenOpeningA
 	}
 }
 
+func TestAReadBurstJustAfterAnEmptyListingIsAnsweredWithinTenMinutesWhenEveryReadListingCallTakesASecond(t *testing.T) {
+	t.Parallel()
+	s := newVerifySim(t, 1)
+	s.readListingDelay = time.Second
+	s.answerAReadBurstJustAfterAnEmptyListing()
+	if barriers, metadata := s.readBarriers.Load(), s.readMetadata.Load(); barriers < int64(s.turn) || metadata < int64(s.turn) {
+		t.Fatalf("%d passes delayed %d leader barriers and %d stream metadata reads, want both recurring paths delayed on every listing", s.turn, barriers, metadata)
+	}
+	if failed := len(s.h.lines("ci verify did not list the read requests")); failed != 0 {
+		t.Fatalf("%d read listings failed, want successful one-second remote reads within the listing's four-second bound", failed)
+	}
+}
+
 func (s *verifySim) answerAReadBurstJustAfterAnEmptyListing() {
 	s.t.Helper()
+	for process, r := range s.processes {
+		if _, _, err := r.GitHub.RepositoryTokenWithStatuses(s.h.ctx, gitHubOwner, gitHubName); err != nil {
+			s.t.Fatalf("mint the installation token process %d's answers share: %v", process, err)
+		}
+	}
 	s.pass()
 	if len(s.answers.listings) != 1 {
 		s.t.Fatalf("the first pass listed the read requests %d times, want one empty listing", len(s.answers.listings))
 	}
 	reads := s.quietHeads(30000, 831)
 	s.untilAnswered(reads, nil)
+	if calls := s.h.github.byRoute(); calls[checkRunsRoute] != 831 || calls[checkSuitesRoute] != 831 || calls[statusRoute] != 831 {
+		s.t.Fatalf("the 831 current heads used %d check-run, %d check-suite and %d status GETs, want one of each per head", calls[checkRunsRoute], calls[checkSuitesRoute], calls[statusRoute])
+	}
 	s.longestWaits()
 }
 

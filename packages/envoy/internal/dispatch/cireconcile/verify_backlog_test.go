@@ -157,11 +157,11 @@ func (w *backlogWriter) MarkVerified(ctx context.Context, head contracts.CIHead,
 	return changed, err
 }
 
-func (w *backlogWriter) DoneVerifying(ctx context.Context, head contracts.CIHead, revision uint64) error {
-	err := w.Writer.DoneVerifying(ctx, head, revision)
+func (w *backlogWriter) DoneVerifying(ctx context.Context, request contracts.CIVerifyRequest) error {
+	err := w.Writer.DoneVerifying(ctx, request)
 	w.pass.mu.Lock()
-	delete(w.pass.answering, head)
-	w.pass.ended[head] = true
+	delete(w.pass.answering, request.Head)
+	w.pass.ended[request.Head] = true
 	w.pass.mu.Unlock()
 	return err
 }
@@ -271,9 +271,10 @@ func TestAVerifyRequestWrittenDuringALongPassIsAnsweredWithinTheBound(t *testing
 		}
 		started := paced.Now()
 		returned := make(chan struct{})
+		var next time.Time
 		go func() {
 			defer close(returned)
-			h.reconciler.Verify(h.ctx)
+			next = h.reconciler.Verify(h.ctx)
 		}()
 		t.Cleanup(func() { testwait.Receive(t, "the end of the backlog's verify pass", returned) })
 		if number == 1 {
@@ -334,9 +335,8 @@ func TestAVerifyRequestWrittenDuringALongPassIsAnsweredWithinTheBound(t *testing
 					number, len(answered), len(requests), request.Head, request.Revision, state, failed, h.ciClock.Now(), h.logs.String())
 			}
 		}
-		next := started.Add(VerifyInterval)
-		if !paced.Now().Before(pass.bound) {
-			next = paced.Now().Add(VerifyInterval)
+		if floor := started.Add(VerifyInterval); next.Before(floor) {
+			next = floor
 		}
 		if paced.Now().Before(next) {
 			paced.Set(next)

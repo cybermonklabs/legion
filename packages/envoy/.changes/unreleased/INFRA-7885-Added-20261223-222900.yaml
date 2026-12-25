@@ -10,9 +10,12 @@ body: |-
   The run seals every boundary when it happens (each minute, W, O and every exit), and the judge
   reads only what a seal holds; `loadgen ci-requested-seal` seals a run whose loadgen exited without
   one. Boundary-attempt stamps survive stalled record writes and failed atomic seals in later
-  evidence. The judge recovers the actual cold signal from verified prefixes and applies one phase
-  cutoff to outcomes and exclusions. Legacy seals retain established failures but cannot qualify
-  a pass or negative control.
+  evidence. The judge recovers the actual cold signal from verified prefixes, cuts every candidate
+  before source fallback, and validates the frozen archive independently of live marker damage.
+  When the cold end is unknown, only positively in-phase evidence can exclude an earlier failure.
+  Verified survivor-exit and fresh replacement-start events can establish only a missed-start
+  exclusion without extending that evidence horizon or reconstructing the cold signal.
+  Legacy seals retain established failures but cannot qualify a pass or negative control.
 time: 2026-12-23T22:29:00Z
 custom:
     Issue: INFRA-7885

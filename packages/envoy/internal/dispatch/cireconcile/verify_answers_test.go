@@ -70,9 +70,9 @@ func (w *listingWriter) MarkVerified(ctx context.Context, head contracts.CIHead,
 	return w.Writer.MarkVerified(ctx, head, revision, stream)
 }
 
-func (w *listingWriter) DoneVerifying(ctx context.Context, head contracts.CIHead, revision uint64) error {
-	w.log.add(&w.log.done, head, revision)
-	return w.Writer.DoneVerifying(ctx, head, revision)
+func (w *listingWriter) DoneVerifying(ctx context.Context, request contracts.CIVerifyRequest) error {
+	w.log.add(&w.log.done, request.Head, request.Revision)
+	return w.Writer.DoneVerifying(ctx, request)
 }
 
 func (h *harness) betweenListingAndAnswers(between func(inner Writer)) *answerLog {

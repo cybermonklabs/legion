@@ -3,9 +3,12 @@ body: |-
   Dispatch's CI verify loop answers verify and read requests from one oldest-first queue across
   its 8 concurrent answers. Each process keeps a watch of read requests across passes instead of
   opening and walking a new watch for each listing. A listing waits for acknowledged writes and
-  deletes in the same storage incarnation; shared bounded repair survives a listing's deadline.
-  Recreated requests inherit no earlier claim's backoff or limit, while rewrites of a surviving
-  verify claim keep their failure state. Older read requests no longer wait behind a backlog.
+  deletes in the same storage incarnation with two remote reads; shared bounded repair survives
+  a listing's deadline. Cleanup preserves each request's identity when storage repeats revisions,
+  including the verify watch's local copy. Recreated requests inherit no earlier claim's backoff
+  or limit, while rewrites of a surviving verify claim keep their failure state. A timed-out
+  pass releases its lease and is due again without another cooldown; starts remain at least
+  five seconds apart. Older read requests no longer wait behind a backlog.
 time: 2026-12-23T13:30:00Z
 custom:
     Issue: INFRA-7885
