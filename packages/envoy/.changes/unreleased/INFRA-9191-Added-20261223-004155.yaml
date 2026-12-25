@@ -1,7 +1,0 @@
-kind: Added
-body: |-
-  A stopped legacy pod session can keep its session ID when it moves to a person's attested Sandbox, including in another cluster. The trusted watch passes `legacy_source_sandbox_uid` to `POST /api/v2/session-moves/assign` and reads back the exact assignment and, for a keyed registration, the prior principal and key thumbprint. The broker can transfer a live session name held by the configured legacy account, and the listener can replace that account's exact registration key without changing the session's inbox.
-  Leave `DISPATCH_SESSION_MOVE_LEGACY_WATCH`, `DISPATCH_SESSION_MOVE_LEGACY_ACCOUNT` and `BROKER_SESSION_MOVE_LEGACY_ACCOUNT` unset until Dispatch, the broker, every listener that writes known-session records, and the watch's Sandbox admission policy support the handoff. Box moves and assignments that do not name a legacy source keep their existing behavior.
-time: 2026-12-23T00:41:55Z
-custom:
-  Issue: INFRA-9191

@@ -326,7 +326,7 @@ func newLeftRig(t *testing.T) *leftRig {
 	sup.deps.StepStands = w.stepStands
 	sup.deps.RootHears = w.rootHears
 	sup.deps.RootTask = w.rootTask
-	sup.OnDurableState(w.claimDurableState)
+	sup.OnDurableState(w.terminal)
 	logs := &syncBuffer{}
 	client := newLeftDispatch(t)
 	r := &leftRig{t: t, ctx: ctx, pool: pool, records: records, st: st, engine: engine, admission: admission, sup: sup, rt: rt,

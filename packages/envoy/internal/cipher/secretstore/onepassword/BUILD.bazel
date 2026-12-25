@@ -1,11 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-
-# keep
-SIMULATIONS = [
-    "TestOneDayStaysInTheBudget",
-    "TestOneDayStaysInTheBudgetInSteadyState",
-    "TestOneDayStaysInTheBudgetWithRereads",
-]
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "onepassword",
@@ -78,10 +71,6 @@ go_test(
         "store_test.go",
         "writer_test.go",
     ],
-    args = [
-        "-test.skip",
-        anchored(SIMULATIONS),
-    ],  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]),
     embed = [":onepassword"],
@@ -122,16 +111,4 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-)
-
-# keep
-go_test_part(
-    name = "onepassword_simulation_test",
-    size = "small",
-    of = "onepassword_test",
-    args = [
-        "-test.run",
-        anchored(SIMULATIONS),
-    ],
-    check = "//packages/envoy/scripts:database_skips_check",
 )

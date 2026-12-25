@@ -44,7 +44,9 @@ func TestASecretFormSignsItsRereadAsThisProcesssSession(t *testing.T) {
 // no broker identity at all still asks for the reread, with no proof, so the broker rereads the
 // secret after answering. It answers that 202 and says nothing of what it serves, so the form says
 // in one line that the broker's view was not checked, why, what its exit 0 then says, and the
-// command that checks it, and exits 0: the write stands and nothing contradicts it.
+// command that checks it, and exits 0: the write stands and nothing contradicts it. A type
+// secret's write reads its type tag back from the store, finds it, and exits 0 too, the one line
+// naming the retag to run where the command has an identity before any key is stored.
 //
 //nolint:paralleltest // it sets environment variables of the whole process (main.withNoBrokerIdentity, t.Setenv at secret_test.go:341); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 func TestASecretFormWithNoBrokerIdentitySendsItsRereadUnsigned(t *testing.T) {
@@ -62,6 +64,17 @@ func TestASecretFormWithNoBrokerIdentitySendsItsRereadUnsigned(t *testing.T) {
 			}
 			if unsigned, signers := broker.rereadUnsigned(), broker.rereadSigners(); !slices.Equal(unsigned, []string{"NEW_KEY"}) || len(signers) != 0 {
 				t.Fatalf("the rereads %v went with no proof and %v were signed; want NEW_KEY's alone, with no proof", unsigned, signers)
+			}
+		})
+	})
+	t.Run("a type secret whose tag the store kept", func(t *testing.T) {
+		onEachStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
+			withNoBrokerIdentity(t)
+			useStdin(t, policytest.TypeValue(policy.TypeGoogleLogin))
+			stdout, stderr, code := runSecretOn(t, store.stores(), "create", "LOGIN_KEY", "--owner", "ada@example.com", "--tier", "agent", "--type", policy.TypeGoogleLogin)
+			requireTypeUnchecked(t, "create", stdout, stderr, code, errNoBrokerIdentity.Error())
+			if unsigned := broker.rereadUnsigned(); !slices.Equal(unsigned, []string{"LOGIN_KEY"}) {
+				t.Fatalf("the rereads %v went with no proof; want LOGIN_KEY's", unsigned)
 			}
 		})
 	})

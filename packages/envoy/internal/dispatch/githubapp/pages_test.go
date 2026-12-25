@@ -120,10 +120,10 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 			return len(items), err
 		}},
 		{"workflow runs", repoPath + "/actions/workflows/deploy.yml/runs", `{"items":[1],"total_count":2}`, `{"items":[2],"total_count":2}`, func(c *Client) (int, error) {
-			return c.ListWorkflowRuns(ctx, "acme", "widgets", "deploy.yml", "", now, now, 0, -1, nil, nil, actions)
+			return c.ListWorkflowRuns(ctx, "acme", "widgets", "deploy.yml", "", now, now, -1, nil, nil, actions)
 		}},
 		{"workflow runs of one event", repoPath + "/actions/workflows/ci.yaml/runs", `{"items":[1],"total_count":2}`, `{"items":[2],"total_count":2}`, func(c *Client) (int, error) {
-			return c.ListWorkflowRuns(ctx, "acme", "widgets", "ci.yaml", "merge_group", now, now, 0, -1, nil, nil, actions)
+			return c.ListWorkflowRuns(ctx, "acme", "widgets", "ci.yaml", "merge_group", now, now, -1, nil, nil, actions)
 		}},
 		{"workflow runs at a head", repoPath + "/actions/workflows/ci.yaml/runs", `{"items":[1],"total_count":2}`, `{"items":[2],"total_count":2}`, func(c *Client) (int, error) {
 			return countActionsItems(func(decode ActionsPageDecode) error {
@@ -417,7 +417,7 @@ func TestAnActionsListingEndsAtGitHubsCountOrAnEmptyPage(t *testing.T) {
 	}{
 		{"workflow runs", repoPath + "/actions/workflows/deploy.yml/runs", false, func(c *Client) (int, error) {
 			return count(func(decode ActionsPageDecode) error {
-				_, err := c.ListWorkflowRuns(ctx, "acme", "widgets", "deploy.yml", "", now, now, 0, -1, nil, nil, decode)
+				_, err := c.ListWorkflowRuns(ctx, "acme", "widgets", "deploy.yml", "", now, now, -1, nil, nil, decode)
 				return err
 			})
 		}},

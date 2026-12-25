@@ -192,6 +192,8 @@
 ["TestADrainingDriftOpensNoRound"]	120
 ["TestADueBackstopWakesNoMergerWhileItsDeclaredWaitStands"]	120
 ["TestADueBackstopWakesTheStepWorkerNotTheRolesFirstReleasedClaim"]	120
+["TestADueWorkPointTellsTheOwnerInARunningDaemon"]	120
+["TestADueWorkPointTellsTheOwnerWithinTheRunnersAllowance"]	120
 ["TestADuplicatedMergeEventRecordsOneMerge"]	120
 ["TestAFactMarksALiveLaunchWhoseFinalTotalsAreOnTheWay"]	120
 ["TestAFactNakedBehindItsOpenedIsKeptAndApplied"]	120
@@ -845,6 +847,7 @@
 ["TestAWokenReleasedRoleSuspendedBeforeAnyPodIsNamedWhereThePodWent"]	120
 ["TestAWokenRootArchitectComesBackOnTheTreesRunAfterItsRootsNextChange"]	120
 ["TestAWorkFoundBeforeANoReaderReadHoldsItsPodForThatWork"]	120
+["TestAWorkPointDueAcrossARestartTellsTheOwnerWithinRAfterTheOutboxsFirstSweep"]	120
 ["TestAWorkerDownAtItsWaitsTimeIsWokenInItsSessionWithItsNextCheck"]	120
 ["TestAWorkerLaunchCarriesTheMergedHeadsItsRecordNames"]	120
 ["TestAWorkerStartRunsOnItsLaneWithoutASweep"]	120
@@ -1031,6 +1034,7 @@
 ["TestControllerTickOfABootedWorkflowNamesTheBackgroundStalledWorker"]	120
 ["TestControllerTickOfABootedWorkflowNamesTheSilentWorker"]	120
 ["TestControllerTickReadsChildrenOfAnotherProject"]	120
+["TestCoreObligationNoticeKeepsItsOriginalOwner"]	120
 ["TestCoreOutageRowWaitsForTheRouteAndEndsOnARefusalForGood"]	120
 ["TestCountingLateFinalsWaitsForTheFactGateWithoutHoldingAPoolConnection"]	120
 ["TestCustomReviewWorkKeepsTheWorkspaceUntilItsClaimRetires"]	120
@@ -1372,6 +1376,7 @@
 ["TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick"]	120
 ["TestSlotAndRoleWaitsAreDatedAndNamed"]	120
 ["TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds"]	120
+["TestSpawnSpecPluginsCoversTheDaemonsControllerToo"]	120
 ["TestSpawnSpecPluginsSkipsAClaudeClaimAndNoOther"]	120
 ["TestStalePluginLeavesAClaudeWorkerBelowTheContractToItsRound"]	120
 ["TestStallNoticeBasePushDebtIgnoresEqualButNotOlderCommits"]	120
@@ -1551,6 +1556,7 @@
 ["TestTheOutboxKeepsNothingForTheRoleOfAClaimThatDoesNotHoldItsSession"]	120
 ["TestTheOutboxStartsATaskWhileItsSiblingWaitsForChildren"]	120
 ["TestTheOutboxWritesTheWakeLineWhenItRunsAPacedNoticeRow"]	120
+["TestTheOutboxsFirstSweepFiresTheDuePointsOfItsProjectsObligations"]	120
 ["TestTheOwedPassTimer"]	120
 ["TestTheOwedReportsReachTheDaemonOnceTheRepairLands"]	120
 ["TestTheOwnersAcceptanceAfterAMergeDuringTheWaitTellsTheLaterText"]	120
@@ -1569,6 +1575,7 @@
 ["TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch"]	120
 ["TestThePlansSlotDriftOpensARoundThroughTheSweep"]	120
 ["TestThePodWentMessageStatesTheRestatedTerms"]	120
+["TestThePointLaneTellsTheOwnerAtTheWorkPointAndNotBefore"]	120
 ["TestThePostPauseSweepKeepsAPodStillNeededByAClaim"]	120
 ["TestThePostPauseTeardownKeepsARoundOpenedAfterItsWorkspaceCheck"]	120
 ["TestThePrivateNameRulesAreALaunchSecretWhereTheDeploymentNamesAFile"]	120

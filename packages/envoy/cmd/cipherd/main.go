@@ -12,7 +12,6 @@ package main
 import (
 	"cmp"
 	"context"
-	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -303,9 +302,6 @@ func main() {
 	pod := identities.Pods
 	edgeListeners := cfg.NATS.EdgeListeners()
 
-	airlockTLS, err := airlockTLSBind(cfg, proxied)
-	fatal(err)
-
 	senderID := uuid.NewString()
 	started, err := boot(ctx, brokerBoot{
 		LoadPolicy: func(serving context.Context) (*policy.Current, error) {
@@ -319,14 +315,13 @@ func main() {
 				Refresh:     peerReread(current, dropAirlockName),
 			}).Run(serving)
 		},
-		Listen:           listenTCP(cfg.ListenAddr),
-		ListenAirlock:    airlockListen(cfg, proxied),
-		ListenAirlockTLS: airlockTLS,
-		ListenEdge:       edgeListen(cfg),
-		ListenMetrics:    listenTCP(cfg.MetricsListenAddr),
-		ListenWait:       rereadListenWait,
-		Catchup:          func(serving context.Context, current *policy.Current) error { return current.Refresh(serving) },
-		Log:              slog.Default(),
+		Listen:        listenTCP(cfg.ListenAddr),
+		ListenAirlock: airlockListen(cfg, proxied),
+		ListenEdge:    edgeListen(cfg),
+		ListenMetrics: listenTCP(cfg.MetricsListenAddr),
+		ListenWait:    rereadListenWait,
+		Catchup:       func(serving context.Context, current *policy.Current) error { return current.Refresh(serving) },
+		Log:           slog.Default(),
 	})
 	fatal(err)
 	if started.Serving == nil {
@@ -344,9 +339,6 @@ func main() {
 	slog.Info("broker listening", "addr", listener.Addr().String())
 	if started.AirlockListener != nil {
 		slog.Info("airlock proxy listening", "addr", started.AirlockListener.Addr().String())
-	}
-	if started.AirlockTLSListener != nil {
-		slog.Info("airlock TLS proxy listening", "addr", started.AirlockTLSListener.Addr().String())
 	}
 	if started.EdgeListener != nil {
 		logEdgeListening(started.EdgeListener.Addr().String(), &cfg)
@@ -390,7 +382,7 @@ func main() {
 	fatal(err)
 	exchangeConfig := oauth.ExchangeConfig{Registry: identities.Registry, MachineCredentials: enr.MachineCredentials(),
 		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors,
-		PaneRegistrars: cfg.PaneRegistrars, SessionMoveLegacyAccount: cfg.SessionMoveLegacyAccount}
+		PaneRegistrars: cfg.PaneRegistrars}
 	logIntrospectors(cfg)
 	slog.Info("pane-session registrars", "entries", len(cfg.PaneRegistrars))
 	var holdGate *hold.Gate
@@ -658,18 +650,12 @@ func main() {
 	go replica.HandOver(ctx, listener.Addr().String())
 	context.AfterFunc(ctx, func() { replica.Draining(serving) })
 	if proxyServer != nil {
-		serves := []func() error{func() error { return proxyServer.Serve(started.AirlockListener) }}
-		if started.AirlockTLSListener != nil {
-			serves = append(serves, func() error { return proxyServer.ServeBoundOnly(started.AirlockTLSListener) })
-		}
-		for _, serve := range serves {
-			go func() {
-				if err := serve(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-					slog.Error("broker: airlock proxy serve", "error", err)
-					stopNotify()
-				}
-			}()
-		}
+		go func() {
+			if err := proxyServer.Serve(started.AirlockListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				slog.Error("broker: airlock proxy serve", "error", err)
+				stopNotify()
+			}
+		}()
 	}
 	if edgeServer != nil {
 		go func() {
@@ -1277,20 +1263,6 @@ func airlockListen(cfg config.Config, proxied []string) func() (net.Listener, er
 	return listenTCP(cfg.AirlockListenAddr)
 }
 
-func airlockTLSBind(cfg config.Config, proxied []string) (func() (net.Listener, error), error) {
-	if cfg.AirlockTLSListenAddr == "" && cfg.AirlockTLSCertFile == "" && cfg.AirlockTLSKeyFile == "" {
-		return nil, nil
-	}
-	if len(proxied) == 0 || cfg.AirlockTLSListenAddr == "" || cfg.AirlockTLSCertFile == "" || cfg.AirlockTLSKeyFile == "" {
-		return nil, errors.New("airlock TLS needs proxy profiles and all BROKER_AIRLOCK_TLS_* listener settings")
-	}
-	cert, err := tls.LoadX509KeyPair(cfg.AirlockTLSCertFile, cfg.AirlockTLSKeyFile)
-	if err != nil {
-		return nil, fmt.Errorf("load airlock TLS key pair: %w", err)
-	}
-	return func() (net.Listener, error) { return listenAirlockTLS(cfg.AirlockTLSListenAddr, cert) }, nil
-}
-
 // edgeListen is brokerBoot.ListenEdge in production: the bind on BROKER_EDGE_LISTEN_ADDR, and nil
 // for a deployment that names no edge, which binds nothing for one.
 func edgeListen(cfg config.Config) func() (net.Listener, error) {
@@ -1384,7 +1356,7 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		githubApp,
 		secrets.GoogleLogin{TokenURL: cfg.AirlockTestGoogleTokenURL, Retry: retry},
 		secrets.AzureLogin{TokenFile: cfg.AzureTokenFile, SecretName: cfg.PolicyConfiguration.AzureLoginSecret, Issuer: cfg.AzureIssuer, Kubernetes: azureKubernetes(cfg), Retry: retry},
-		&secrets.GoogleServiceAccount{Accounts: cfg.PolicyConfiguration.ServiceAccounts, MintSources: cfg.GoogleMintSources, Retry: retry},
+		&secrets.GoogleServiceAccount{Accounts: cfg.PolicyConfiguration.ServiceAccounts, Retry: retry},
 		&secrets.AnthropicFederation{
 			Accounts:      cfg.PolicyConfiguration.ServiceAccounts,
 			IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: cfg.AirlockTestIAMCredentialsURL}).Read,

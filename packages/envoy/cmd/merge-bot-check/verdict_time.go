@@ -2,7 +2,6 @@ package main
 
 import (
 	"cmp"
-	"encoding/json"
 	"fmt"
 	"math"
 	"slices"
@@ -44,8 +43,6 @@ type verdictTimeRecord struct {
 	DesignGateChanges []designGateChange        `json:"design_gate_changes"`
 	WorkflowChanges   []workflowChange          `json:"workflow_changes"`
 	Events            []dispatchEvent           `json:"events"`
-	IssueAssociations map[string][]issuePull    `json:"issue_associations"`
-	SourceManifest    []verdictManifestEvent    `json:"source_manifest"`
 	IssuePulls        map[string]*issuePull     `json:"issue_pulls"`
 	StagingsStarted   []stagingSpan             `json:"stagings_started"`
 	StagingsEnded     []stagingSpan             `json:"stagings_ended"`
@@ -131,12 +128,10 @@ type dispatchEvent struct {
 	Type      string    `json:"type"`
 	CreatedAt time.Time `json:"created_at"`
 	Payload   struct {
-		Changed []string        `json:"changed,omitempty"`
-		Issue   string          `json:"issue,omitempty"`
-		Repo    string          `json:"repo,omitempty"`
-		Number  int             `json:"number,omitempty"`
-		From    json.RawMessage `json:"from,omitempty"`
-		To      json.RawMessage `json:"to,omitempty"`
+		Changed []string `json:"changed,omitempty"`
+		Issue   string   `json:"issue,omitempty"`
+		Repo    string   `json:"repo,omitempty"`
+		Number  int      `json:"number,omitempty"`
 	} `json:"payload"`
 }
 
@@ -374,13 +369,7 @@ func checkVerdictTime(r *verdictTimeRecord, _ options) result {
 		p := &r.PullRequests[i]
 		pulls[p.Number], pushes[p.Number] = p, p.pushes(r.activityOf(*p))
 	}
-	dispatch, err := r.dispatchEvents(day, end, pulls, pushes)
-	if err != nil {
-		out.unread("%v", err)
-		return out
-	}
-	events := append(r.githubEvents(day, end, pushes), dispatch...)
-	r.checkManifest(events, day, end, &out)
+	events := append(r.githubEvents(day, end, pushes), r.dispatchEvents(day, end, pulls, pushes)...)
 	if len(events) == 0 {
 		out.unread("no event on %s", r.Day)
 	}
@@ -445,7 +434,7 @@ func (r *verdictTimeRecord) unread() []string {
 	}{
 		{"decision journal", r.Decisions != nil},
 		{"design-gate changes", r.DesignGateChanges != nil}, {"workflow changes", r.WorkflowChanges != nil}, {"event log", r.Events != nil},
-		{"issue pull requests", r.IssueAssociations != nil || r.IssuePulls != nil}, {"stagings by start day", r.StagingsStarted != nil},
+		{"issue pull requests", r.IssuePulls != nil}, {"stagings by start day", r.StagingsStarted != nil},
 		{"stagings by end day", r.StagingsEnded != nil}, {"repository activity", r.Activity != nil},
 		{"rulesets", r.Rulesets != nil}, {"pull requests", r.PullRequests != nil},
 	} {
@@ -467,14 +456,8 @@ func (r *verdictTimeRecord) unread() []string {
 		}
 	}
 	for _, issue := range r.namedIssues() {
-		var read bool
-		if r.IssueAssociations == nil {
-			_, read = r.IssuePulls[issue]
-		} else {
-			read = r.IssueAssociations[issue] != nil
-		}
-		if !read {
-			unread = append(unread, "the pull requests of "+issue)
+		if _, read := r.IssuePulls[issue]; !read {
+			unread = append(unread, "the pull request of "+issue)
 		}
 	}
 	return unread
@@ -537,7 +520,7 @@ func (r *verdictTimeRecord) githubEvents(day, end time.Time, pushes map[int][]re
 	return events
 }
 
-func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*dayPull, pushes map[int][]repoActivity) ([]sourceEvent, error) {
+func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*dayPull, pushes map[int][]repoActivity) []sourceEvent {
 	inDay := func(t time.Time) bool { return within(t, day, end) }
 	var events []sourceEvent
 	on := func(kind, id string, numbers []int, at time.Time, lag time.Duration) {
@@ -548,23 +531,21 @@ func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*da
 			}
 		}
 	}
-	moves := r.associationMoves()
-	pullsOf := func(at time.Time, issues ...string) ([]int, error) {
-		numbers, read := r.issuesAt(moves, at, issues)
-		if !read {
-			return nil, fmt.Errorf("issue associations for %v at %s are unread", issues, at.Format(time.RFC3339Nano))
+	pullsOf := func(issues ...string) []int {
+		var numbers []int
+		for _, issue := range issues {
+			if pull := r.IssuePulls[issue]; pull != nil && strings.EqualFold(pull.Repo, r.Repo) {
+				numbers = append(numbers, pull.Number)
+			}
 		}
-		return numbers, nil
+		return numbers
 	}
 	for _, e := range r.Events {
 		kinds := e.journalKinds()
 		if len(kinds) == 0 || !inDay(e.CreatedAt) {
 			continue
 		}
-		numbers, err := pullsOf(e.CreatedAt, e.issues()...)
-		if err != nil {
-			return nil, err
-		}
+		numbers := pullsOf(e.issues()...)
 		if e.Type == attributionEvent && strings.EqualFold(e.Payload.Repo, r.Repo) {
 			numbers = []int{e.Payload.Number}
 		}
@@ -574,20 +555,12 @@ func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*da
 	}
 	for _, change := range r.DesignGateChanges {
 		if inDay(change.ChangedAt) {
-			numbers, err := pullsOf(change.ChangedAt, change.Issue)
-			if err != nil {
-				return nil, err
-			}
-			on("design_gate", strconv.FormatInt(change.ID, 10), numbers, change.ChangedAt, 0)
+			on("design_gate", strconv.FormatInt(change.ID, 10), pullsOf(change.Issue), change.ChangedAt, 0)
 		}
 	}
 	for _, change := range r.WorkflowChanges {
 		if inDay(change.ChangedAt) {
-			numbers, err := pullsOf(change.ChangedAt, change.Issue)
-			if err != nil {
-				return nil, err
-			}
-			on("result", change.Node, numbers, change.ChangedAt, workflowWriteLag)
+			on("result", change.Node, pullsOf(change.Issue), change.ChangedAt, workflowWriteLag)
 		}
 	}
 	group := func(kind string, staging stagingSpan, at time.Time) {
@@ -605,7 +578,7 @@ func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*da
 			group("group_ended", staging, *staging.EndedAt)
 		}
 	}
-	return events, nil
+	return events
 }
 
 func joinRow(event sourceEvent, rows []journalRow, used []bool) int {

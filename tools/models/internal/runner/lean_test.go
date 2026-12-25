@@ -34,8 +34,7 @@ func leanFixture(t *testing.T) (Runner, selection.Model, *bytes.Buffer) {
 	return r, m, &stdout
 }
 
-func linkedLeanFixture(t *testing.T) (Runner, selection.Model, *bytes.Buffer, *bool) {
-	t.Helper()
+func TestLeanGoCheckCompilesAgainstLakeOutput(t *testing.T) {
 	r, m, out := leanFixture(t)
 	m.Lean.Cgo = true
 	m.Properties = []manifest.Property{{Name: "agrees", GoTest: "comparison"}}
@@ -48,12 +47,9 @@ func linkedLeanFixture(t *testing.T) (Runner, selection.Model, *bytes.Buffer, *b
 
 package model
 // #cgo CFLAGS: -I${SRCDIR}/.lake/build/cgo/include
-// #cgo LDFLAGS: -L${SRCDIR}/.lake/build/cgo -lmodel -lanswer
 // #include "answer.h"
-// extern int legion_named_answer;
-// extern int legion_direct_answer;
 import "C"
-func answer() int { return int(C.ANSWER) + int(C.legion_named_answer) + int(C.legion_direct_answer) - 84 }
+func answer() int { return C.ANSWER }
 `)
 	file(t, r.Root, "lean/link_test.go", `package model
 import "testing"
@@ -75,36 +71,23 @@ func TestComparison(t *testing.T) {
 		}
 		file(t, c.Dir, ".lake/build/bin/airlock-model", "")
 		if !omitFaultLibrary || string(b) == "#define ANSWER 42\n" {
-			writeLakeCgo(t, c.Dir, string(b))
+			file(t, c.Dir, ".lake/build/cgo/include/answer.h", string(b))
 		}
 		return checker.Output{Text: "Build completed successfully.\n"}
 	}
-	return r, m, out, &omitFaultLibrary
-}
-
-func TestLinkedLeanBuildGoLinksTheLakeOutput(t *testing.T) {
-	r, m, _, _ := linkedLeanFixture(t)
-	if err := r.BuildGo(t.Context(), []manifest.Model{m.Model}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestLeanGoCheckCompilesAgainstLakeOutput(t *testing.T) {
-	r, m, out, omitFaultLibrary := linkedLeanFixture(t)
 	t.Run("run", func(t *testing.T) {
-		two := m
-		two.GoTests = append(slices.Clone(m.GoTests), manifest.GoTest{Name: "again", Module: "lean", Package: ".", Run: "^TestComparison$", Tags: []string{"leanlink"}})
-		two.Properties = append(slices.Clone(m.Properties), manifest.Property{Name: "againAgrees", GoTest: "again"})
-		run(t, r, []selection.Model{two}, Options{Depth: "ci"}, 0)
-		if !strings.Contains(out.String(), "PASS airlock agrees go-tests") || !strings.Contains(out.String(), "PASS airlock againAgrees go-tests") {
-			t.Fatalf("two entries of one linked package in one tree: %s", out)
-		}
+		run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 0)
 		file(t, r.Root, "wire/answer.h", "#define ANSWER 43\n")
 		run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 1)
 		if !strings.Contains(out.String(), "FAIL airlock agrees go-tests") {
 			t.Fatal(out)
 		}
 		file(t, r.Root, "wire/answer.h", "#define ANSWER 42\n")
+	})
+	t.Run("build-go", func(t *testing.T) {
+		if err := r.BuildGo(t.Context(), []manifest.Model{m.Model}); err != nil {
+			t.Fatal(err)
+		}
 	})
 	t.Run("fault", func(t *testing.T) {
 		file(t, r.Root, "fault.patch", `--- a/wire/answer.h
@@ -116,37 +99,14 @@ func TestLeanGoCheckCompilesAgainstLakeOutput(t *testing.T) {
 		m.Faults = []manifest.Fault{{Name: "changed-library", Patch: "fault.patch", Violates: "agrees"}}
 		run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 0)
 		out.Reset()
-		*omitFaultLibrary = true
+		omitFaultLibrary = true
 		run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 1)
 		if !strings.Contains(out.String(), "lake build did not produce .lake/build/cgo") {
 			t.Fatal(out)
 		}
 	})
-}
-
-func TestAFailedCgoHandOffFailsEveryEntryOfItsTree(t *testing.T) {
-	r, m, out, _ := linkedLeanFixture(t)
-	capture := r.Capture
-	r.Capture = func(ctx context.Context, c checker.Command) checker.Output {
-		got := capture(ctx, c)
-		if slices.Equal(c.Args, []string{"lake", "build"}) {
-			file(t, c.Dir, ".lake/build/cgo/libzz.a", "!<arch>\nbad")
-		}
-		return got
-	}
-	m.GoTests = append(slices.Clone(m.GoTests), manifest.GoTest{Name: "again", Module: "lean", Package: ".", Run: "^TestComparison$", Tags: []string{"leanlink"}})
-	m.Properties = append(slices.Clone(m.Properties), manifest.Property{Name: "againAgrees", GoTest: "again"})
-	run(t, r, []selection.Model{m}, Options{Depth: "ci"}, 1)
-	for _, property := range []string{"agrees", "againAgrees"} {
-		if !strings.Contains(out.String(), "NORESULT airlock "+property+" go-tests: hand Lake's cgo output") {
-			t.Errorf("%s: want NORESULT naming the failed hand-off\n%s", property, out)
-		}
-	}
-}
-
-func TestLinkedLeanFaultsStayWithinTheirInputs(t *testing.T) {
-	r, m, out, _ := linkedLeanFixture(t)
 	t.Run("fast fault cannot see deep inputs", func(t *testing.T) {
+		omitFaultLibrary = false
 		out.Reset()
 		file(t, r.Root, "wire/deep.h", "#define ANSWER 43\n")
 		file(t, r.Root, "lean/Proofs.lean", "theorem T1 : True := by trivial\n")
@@ -198,7 +158,7 @@ func TestLinkedLeanFaultsStayWithinTheirInputs(t *testing.T) {
 					return checker.Output{Code: 1, Text: err.Error()}
 				}
 				file(t, c.Dir, ".lake/build/bin/airlock-model", "")
-				writeLakeCgo(t, c.Dir, string(b))
+				file(t, c.Dir, ".lake/build/cgo/include/answer.h", string(b))
 				return checker.Output{Text: "Build completed successfully.\n"}
 			}
 			loaded := loadLeanCgoFixture(t, r.Root, source, `--- a/shared/answer.h
@@ -258,15 +218,6 @@ func lakeOutput(t *testing.T, c checker.Command) checker.Output {
 		t.Fatalf("unexpected axioms command: %+v", c)
 	}
 	return checker.Output{Text: "'Airlock.T1' depends on axioms: [sorryAx]\n", Code: 1}
-}
-
-func writeLakeCgo(t *testing.T, dir, header string) {
-	t.Helper()
-	file(t, dir, ".lake/build/cgo/include/answer.h", header)
-	named := filepath.Join(dir, ".lake", "toolchain", "libnamed.a")
-	file(t, dir, ".lake/toolchain/libnamed.a", string(archive(t, member{"named.o", "legion_named_answer", dataObject(t, "legion_named_answer", 42, "legion_lean_missing_named")})))
-	file(t, dir, ".lake/build/cgo/libanswer.a", string(archive(t, member{"answer.o", "legion_direct_answer", dataObject(t, "legion_direct_answer", 42, "legion_lean_missing_direct")})))
-	file(t, dir, ".lake/build/cgo/libmodel.a", "GROUP ( "+named+" )\n")
 }
 
 func run(t *testing.T, r Runner, models []selection.Model, o Options, want int) {

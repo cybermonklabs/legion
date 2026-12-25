@@ -46,12 +46,12 @@ func (r *rig) scripted(mutate func(*workflow.State), effects ...workflow.Effect)
 
 func opens(o workflow.Owe) workflow.Effect {
 	return workflow.Effect{Kind: workflow.EffectOpen, Open: core.Open{Kind: workflow.ObligationStep,
-		Subject: fmt.Sprintf("%s/%s/%d/%s/%d", issueKey, o.Task, o.Place, o.Role, o.Entry)}}
+		Subject: fmt.Sprintf("%s/%s/%d/%s/%d", issueKey, o.Task, o.Place, o.Role, o.Entry), WorkLimit: core.DeliverBound}}
 }
 
 func waitOpens(o workflow.Owe) workflow.Effect {
 	return workflow.Effect{Kind: workflow.EffectOpen, Open: core.Open{Kind: "start",
-		Subject: fmt.Sprintf("%s/%s/%d/%s/agent-wait", issueKey, o.Task, o.Place, o.Role)}}
+		Subject: fmt.Sprintf("%s/%s/%d/%s/agent-wait", issueKey, o.Task, o.Place, o.Role), WorkLimit: core.StartBound}}
 }
 
 func (r *rig) carry(key string, mutate func(*workflow.State), effects ...workflow.Effect) {

@@ -120,8 +120,8 @@ func TestFullDeadline(t *testing.T) {
 	switch {
 	case timeout > 44:
 		t.Fatalf("TEST_TIMEOUT = %d, want at most 44, the 45 s budget of the part's 50 s deadline less one", timeout)
-	case timeout < 41:
-		t.Fatalf("TEST_TIMEOUT = %d, want 41 or more, which only the part's own 50 s deadline leaves: its base's 45 s deadline leaves at most 40", timeout)
+	case timeout < 40:
+		t.Fatalf("TEST_TIMEOUT = %d, want 40 or more, which only the part's own 50 s deadline leaves: its base's 45 s deadline leaves at most 39", timeout)
 	case timeout < left:
 		t.Fatalf("TEST_TIMEOUT = %d, want at least %d, the whole seconds left until LEGION_DEADLINE_END less one", timeout, left)
 	}

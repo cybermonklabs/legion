@@ -8,7 +8,6 @@ import (
 	"github.com/yuin/goldmark/ast"
 	extensionast "github.com/yuin/goldmark/extension/ast"
 
-	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -20,7 +19,7 @@ type TaskProgress struct {
 func CountTasksMarkdown(markdown string) (progress TaskProgress, err error) {
 	defer recoverPanic(&progress, &err, "counting task items")
 	unmarked, _ := text.WithoutLeadingMark(markdown)
-	source := []byte(lineending.ToLF(unmarked))
+	source := []byte(LineFeeds(unmarked))
 	_, rest, unclosed := parseFrontmatterBlock(source)
 	root, _, _, err := blockReader.read(source[rest:], unclosed, readBackBudget(), 0)
 	if err != nil {

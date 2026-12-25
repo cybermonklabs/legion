@@ -2,7 +2,6 @@ package oauthwire
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -24,8 +23,6 @@ const (
 	ClaimPersonPod = "person_pod"
 	// ClaimSandboxUID is the controller Sandbox the broker attested a person's pod token to.
 	ClaimSandboxUID = "sandbox_uid"
-	// ClaimPriorRegistration is the stopped Envoy registration an attested pod token may replace.
-	ClaimPriorRegistration = "prior_registration"
 	// ClaimService is the service a token that names no person is.
 	ClaimService = "service"
 	// ClaimMachine is the machine account a person signed in on acted through.
@@ -93,8 +90,7 @@ const (
 //   - Introspectors is a []string here and its names joined by one space when stored, in the order
 //     the setting names them. A nil Introspectors is a token bound to no account, which holds no
 //     claim.
-//   - PersonPod is stored only when true; every other string only when set, CI, Act and
-//     PriorRegistration only when non-nil.
+//   - PersonPod is stored only when true; every other string only when set, CI and Act only when non-nil.
 //
 // WriteExtra is the one writer and ReadClaims the one reader. No code reads a claim by its key or
 // by a type assertion past them. MarshalJSON and UnmarshalJSON write and read the same stored form,
@@ -111,9 +107,6 @@ type Claims struct {
 	// SandboxUID is the controller Sandbox the broker attested a person's pod token to, "" for every
 	// other token.
 	SandboxUID string `json:"sandbox_uid,omitempty"`
-	// PriorRegistration is the legacy Envoy registration the attested Sandbox may replace, set only
-	// on a write token for the session that Sandbox records; nil for every other token.
-	PriorRegistration *PriorRegistration `json:"prior_registration,omitempty"`
 	// Service is the service a token naming no person is, "" for one that names a person.
 	Service string `json:"service"`
 	// Machine is the machine account a person's sign-in acted through, "" for every other token.
@@ -222,13 +215,6 @@ func (c Claims) WriteExtra(extra map[string]any) {
 		delete(extra, ClaimPersonPod)
 	}
 	putString(extra, ClaimSandboxUID, c.SandboxUID, false)
-	if c.PriorRegistration == nil {
-		delete(extra, ClaimPriorRegistration)
-	} else {
-		extra[ClaimPriorRegistration] = map[string]any{
-			"principal": c.PriorRegistration.Principal, "key_thumbprint": c.PriorRegistration.KeyThumbprint,
-		}
-	}
 	putString(extra, ClaimService, c.Service, decided)
 	putString(extra, ClaimMachine, c.Machine, false)
 	putString(extra, ClaimProjectScope, c.ProjectScope, false)
@@ -304,13 +290,6 @@ func ReadClaims(extra map[string]any) (Claims, error) {
 		}
 	}
 	readString(extra, ClaimSandboxUID, &c.SandboxUID, &bad)
-	if value, held := extra[ClaimPriorRegistration]; held && value != nil {
-		prior, err := readPriorRegistration(value)
-		if err != nil {
-			bad.add(ClaimPriorRegistration, err)
-		}
-		c.PriorRegistration = prior
-	}
 	readString(extra, ClaimService, &c.Service, &bad)
 	readString(extra, ClaimMachine, &c.Machine, &bad)
 	readString(extra, ClaimProjectScope, &c.ProjectScope, &bad)
@@ -494,19 +473,6 @@ func readRun(value any) (*CIRun, error) {
 		return nil, fmt.Errorf("is not a run: %w", err)
 	}
 	return &run, nil
-}
-
-func readPriorRegistration(value any) (*PriorRegistration, error) {
-	object, ok := value.(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("is a %T, not an object", value)
-	}
-	principal, principalOK := object["principal"].(string)
-	key, keyOK := object["key_thumbprint"].(string)
-	if len(object) != 2 || !principalOK || !keyOK || principal == "" || key == "" {
-		return nil, errors.New("is not exactly a principal and a key thumbprint")
-	}
-	return &PriorRegistration{Principal: principal, KeyThumbprint: key}, nil
 }
 
 // readScopes reads a Dispatch sign-in's scopes: a list of strings, as the approval wrote it or as

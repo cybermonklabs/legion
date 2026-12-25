@@ -18,6 +18,7 @@
 ["TestListenerSenderMessageLimit"]	900
 ["TestListenerWaitForHealthy"]	900
 ["TestListenerWatchdogOnAnotherPortMovesOnlyItsTwoPortLines"]	900
+["TestListenerWatchdogTextsAreTheDockerHostProgramsByteForByte"]	900
 ["TestLiveAdoptionPreviewsClean"]	900
 ["TestLiveGoConsumersCanUseTheSDK"]	900
 ["TestLiveListenerRunsAHealthyListenerWithTheExplicitProvider"]	900

@@ -130,13 +130,8 @@ func TestAClaimNamingAnIDNoConsumerCanBeNamedForIsRefused400(t *testing.T) {
 				}
 				return
 			}
-			var landed roleSetResponse
-			if err := json.Unmarshal(recorder.Body.Bytes(), &landed); recorder.Code != http.StatusOK || err != nil ||
-				!slices.ContainsFunc(landed.Warnings, func(warning string) bool { return strings.Contains(warning, row.replaced) }) {
-				t.Errorf("a claim naming %q answered %d %s; want 200 with the rule's warning naming it", row.replaced, recorder.Code, recorder.Body.String())
-			}
-			if n := rig.handoverRecords(t, handoverRole, row.replaced, handoverNew); n != 1 {
-				t.Errorf("role %s holds %d handover records from %s to %s; want exactly one, pending", handoverRole, n, row.replaced, handoverNew)
+			if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "no message of "+row.replaced+" is handed over") {
+				t.Errorf("a claim naming %q answered %d %s; want 200 with the rule's refusal as its warning", row.replaced, recorder.Code, recorder.Body.String())
 			}
 			if err != nil || claim.HolderSessionID != handoverNew {
 				t.Errorf("role %s's claim names %q (%v); want %s", handoverRole, claim.HolderSessionID, err, handoverNew)

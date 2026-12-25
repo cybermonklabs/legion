@@ -411,14 +411,16 @@ test("a settle is answered by the next layout's report, which a resize alone is 
 
 test("a queued timer does not answer a settle before the next layout", async () => {
   const { places, reports, root } = editor();
+  const requestFrame = window.requestAnimationFrame;
+  window.requestAnimationFrame = () => 0;
   try {
     resized([root, 600, 400]);
     expect(places.read().get("last")).toBe(120);
     places.settle();
 
-    const afterTheNextFrame = Promise.withResolvers<void>();
-    window.requestAnimationFrame(() => window.setTimeout(afterTheNextFrame.resolve, 0));
-    await afterTheNextFrame.promise;
+    const nextTask = Promise.withResolvers<void>();
+    window.setTimeout(nextTask.resolve, 0);
+    await nextTask.promise;
     expect(reports.laidOut, "no layout has reported").toBe(0);
 
     resized([root, 600, 400]);
@@ -427,6 +429,7 @@ test("a queued timer does not answer a settle before the next layout", async () 
     expect(places.reads).toBe(1);
   } finally {
     places.dispose();
+    window.requestAnimationFrame = requestFrame;
   }
 });
 
@@ -439,24 +442,6 @@ test("a settle with no layout report reads every block after the next frame", as
     expect(reports.laidOut).toBe(0);
     await waitFor(() => expect(reports.laidOut).toBe(1));
     expect(places.read().get("last")).toBe(140);
-  } finally {
-    places.dispose();
-  }
-});
-
-test("a settle whose root is skipped before its layout report ends with the places it keeps", async () => {
-  const { places, reports, root } = editor();
-  try {
-    resized([root, 600, 400]);
-    expect(places.read().get("last")).toBe(120);
-    places.settle();
-    root.checkVisibility = () => false;
-    await waitFor(() => expect(reports.laidOut).toBe(1));
-    expect(places.read().get("last")).toBe(120);
-    expect(places.reads).toBe(1);
-
-    places.settle();
-    await waitFor(() => expect(reports.laidOut).toBe(2));
   } finally {
     places.dispose();
   }

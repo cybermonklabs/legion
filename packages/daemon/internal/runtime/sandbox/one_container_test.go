@@ -64,16 +64,25 @@ func TestAnIssuePodRunsEveryRoleInOneContainer(t *testing.T) {
 		byName[m.Name]++
 	}
 	for _, role := range claim.Roles {
-		for path := range byPath {
-			if strings.HasPrefix(path, "/var/run/legion/roles/"+string(role)+"/") {
-				t.Errorf("the roles container has a Kubernetes mount under slot %s: %s", role, path)
+		dir := "/var/run/legion/roles/" + string(role)
+		for _, mount := range []struct {
+			path, volume string
+			readOnly     bool
+		}{
+			{dir + "/launcher", "launcher-" + string(role), true},
+			{dir + "/gh", "gh-" + string(role), true},
+			{dir + "/private", "private-" + string(role), false},
+			{dir + "/state", "state-" + string(role), false},
+			{dir + "/agent-secrets", "agent-secrets-key-" + string(role), false},
+		} {
+			if got, ok := byPath[mount.path]; !ok || got.Name != mount.volume || got.ReadOnly != mount.readOnly || got.SubPath != "" {
+				t.Errorf("the roles container mounts %+v at %s, want volume %s read-only %t", got, mount.path, mount.volume, mount.readOnly)
 			}
 		}
 	}
 	for path, volume := range map[string]string{
 		"/var/run/legion/roles/.homes": "role-homes", TreeRoot: issueVolume,
 		"/var/run/legion/home/.config": configVolume, AgentSecretsTokenDir: agentSecretsTokenVolume,
-		"/var/run/legion/roles": roleRuntimeVolume, "/var/run/legion/roles/.credentials": roleSecretsVolume,
 	} {
 		if got, ok := byPath[path]; !ok || got.Name != volume {
 			t.Errorf("the roles container mounts %+v at %s, want volume %s", got, path, volume)
@@ -160,11 +169,8 @@ func TestAnIssuePodServesItsOwnTestPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	plain := off.podTemplate(launchOf(t, off, rootSpec(t))).Spec
-	unused := plain.Containers[0]
-	if slices.Contains(unused.Command, "--test-postgres") || slices.ContainsFunc(unused.VolumeMounts, func(m corev1.VolumeMount) bool {
-		return m.Name == testPGVolume || m.MountPath == TestPGDir
-	}) {
-		t.Errorf("a deployment that serves no test database renders %q and mounts %+v", unused.Command, unused.VolumeMounts)
+	if slices.Contains(plain.Containers[0].Command, "--test-postgres") || mountHolding(plain.Containers[0], TestPGDir) != nil {
+		t.Errorf("a deployment that serves no test database renders %q and the mount %+v", plain.Containers[0].Command, mountHolding(plain.Containers[0], TestPGDir))
 	}
 	if value := envValue(off.mainEnvironment(launchOf(t, off, rootSpec(t))), launcher.TestPGVariable); value != "" {
 		t.Errorf("a deployment that serves no test database tells its roles %s=%q", launcher.TestPGVariable, value)

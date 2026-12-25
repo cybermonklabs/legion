@@ -1340,12 +1340,8 @@ func TestAnEdgePruneLogsTheEndOfARunWhenTheSessionsRecordIsGone(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_edge_prune_gone"
 	rig := startFailedRemovalRun(t, sessionID)
-	interests, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
-	if err != nil {
-		t.Fatalf("open the interest bucket: %v", err)
-	}
-	if err := interests.Delete(sessionID); err != nil {
-		t.Fatalf("delete %s's interest record: %v", sessionID, err)
+	if _, err := rig.deps.registry.Remove(t.Context(), sessionID, nil, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
+		t.Fatalf("deregister %s: %v", sessionID, err)
 	}
 	testwait.Eventually(t, "the listener's copy of the interests to lose the session", func() bool {
 		items, err := rig.deps.registry.List()

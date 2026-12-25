@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -688,14 +687,12 @@ func TestTheVerifyLoopAnswersPastAGitHubActionsSuiteLeftOpenOnlyOnceItsRunsAreQu
 }
 
 const (
-	verifyRetired          = "ci verify retired an obsolete episode"
-	verifyFoundEnded       = "ci verify found an obsolete episode already ended"
-	verifyFormerEnded      = "ci verify ended the episode of a former head"
-	verifyFormerFoundEnded = "ci verify found the episode of a former head already ended"
-	verifyStillWaiting     = "checks verify still unanswered; the listener keeps the head's claim until Dispatch answers"
-	listenerVerifyHeld     = "checks verify request held; Dispatch read that GitHub still runs a check suite of the head"
-	listenerVerifyGaveUp   = "checks verify gave up; the head is not announced until Dispatch answers a later episode"
-	namedPullPath          = "/repos/" + gitHubRepository + "/pulls/" + pullNumber
+	verifyRetired        = "ci verify retired an obsolete episode"
+	verifyFormerEnded    = "ci verify ended the episode of a former head"
+	verifyStillWaiting   = "checks verify still unanswered; the listener keeps the head's claim until Dispatch answers"
+	listenerVerifyHeld   = "checks verify request held; Dispatch read that GitHub still runs a check suite of the head"
+	listenerVerifyGaveUp = "checks verify gave up; the head is not announced until Dispatch answers a later episode"
+	namedPullPath        = "/repos/" + gitHubRepository + "/pulls/" + pullNumber
 )
 
 func runningSuiteHarness(t *testing.T, options ...cistore.Option) (h *harness, settlements, requests *nats.Subscription) {
@@ -872,125 +869,6 @@ func TestAVerifyRequestOfAFormerHeadEndsItsEpisodeWithNoGiveUp(t *testing.T) {
 	}
 	if strings.Contains(h.loopLogs.String(), listenerVerifyGaveUp) || strings.Contains(h.loopLogs.String(), "ERROR") {
 		t.Fatalf("the listener gave the former head's episode up with an ERROR:\n%s", h.loopLogs.String())
-	}
-}
-
-// Two Dispatch processes handle one verify request of a former head, as a pass that answers a
-// request another process's pass has just answered does (INFRA-7964). Only the handling whose stop
-// commits logs the retirement; the other finds the episode ended, writes no stop, and says so on
-// a line of its own.
-func TestASecondHandlingOfAFormerHeadsRequestLogsNoSecondRetirement(t *testing.T) {
-	t.Parallel()
-	h, _, _ := runningSuiteHarness(t)
-	request := h.waitForRequest(0)
-	h.push(gitHubRepository, 7, headSHA, head(8).sha)
-	other := h.replica()
-	other.Logger = h.reconciler.Logger
-	writer, err := other.Open()
-	if err != nil {
-		t.Fatalf("bind the other process's writer: %v", err)
-	}
-
-	h.verifyPass()
-	h.requireProofStop(request)
-	h.requireProofRequestGone(request)
-	other.verify(h.ctx, writer, request)
-
-	if ended := h.lines(verifyFormerEnded); len(ended) != 1 || number(t, ended[0], "stop_revision") == 0 {
-		t.Fatalf("two handlings of one request logged the retirement %v, want once, naming its stop's revision", ended)
-	}
-	found := h.lines(verifyFormerFoundEnded)
-	if len(found) != 1 || found[0]["level"] != "INFO" || number(t, found[0], "request") != int(request.Revision) {
-		t.Fatalf("the second handling logged %v, want one INFO naming the request it found ended", found)
-	}
-	if _, ok := found[0]["stop_revision"]; ok {
-		t.Fatalf("the handling that wrote no stop named a stop revision: %v", found[0])
-	}
-}
-
-type listingsWriter struct {
-	Writer
-	listings  [][]contracts.CIVerifyRequest
-	leased    []bool
-	leaseHeld func() bool
-	first     func()
-}
-
-func (w *listingsWriter) VerifyRequests(ctx context.Context) ([]contracts.CIVerifyRequest, error) {
-	listed, err := w.Writer.VerifyRequests(ctx)
-	if err != nil {
-		return listed, err
-	}
-	w.listings = append(w.listings, slices.Clone(listed))
-	w.leased = append(w.leased, w.leaseHeld())
-	if len(w.listings) == 1 && w.first != nil {
-		w.first()
-	}
-	return listed, nil
-}
-
-func holdsRequest(listed []contracts.CIVerifyRequest, request contracts.CIVerifyRequest) bool {
-	return slices.ContainsFunc(listed, func(listed contracts.CIVerifyRequest) bool {
-		return listed.Head == request.Head && listed.Revision == request.Revision
-	})
-}
-
-// Two Dispatch processes run the verify loop under the ci-verify lease. The other process lists a
-// former head's request before it takes the lease, and this process's pass ends the episode and
-// deletes the request in between. Once the other process holds the lease it must not handle the
-// request again: Dispatch pods did, and logged one request's retirement twice, 0.03 to 1.1 seconds
-// apart (INFRA-7964).
-func TestAVerifyPassAnswersOnlyTheRequestsItListsUnderTheLease(t *testing.T) {
-	t.Parallel()
-	h, _, _ := runningSuiteHarness(t)
-	h.issueInRepository(gitHubRepository, 7)
-	request := h.waitForRequest(0)
-	h.push(gitHubRepository, 7, headSHA, head(8).sha)
-	h.reconciler.VerifyLeases = storetest.Leases(t, h.pool)
-	other := h.replica()
-	other.Logger = h.reconciler.Logger
-	other.VerifyLeases = storetest.Leases(t, h.pool)
-	bound, err := other.Open()
-	if err != nil {
-		t.Fatalf("bind the other process's writer: %v", err)
-	}
-	writer := &listingsWriter{Writer: bound, leaseHeld: func() bool {
-		held, err := duty.LeaseHeld(h.ctx, h.pool, VerifyLease)
-		if err != nil {
-			t.Errorf("read whether the ci-verify lease is held: %v", err)
-		}
-		return held
-	}}
-	other.Open = func() (Writer, error) { return writer, nil }
-	var mark int64
-	writer.first = func() {
-		h.verifyPass()
-		h.requireProofStop(request)
-		h.requireProofRequestGone(request)
-		mark = h.lastMark()
-		testwait.Until(t, "the other process's watch without the request this pass deleted", func() ([]contracts.CIVerifyRequest, bool) {
-			listed, err := bound.VerifyRequests(h.ctx)
-			return listed, err == nil && !holdsRequest(listed, request)
-		})
-	}
-
-	other.Verify(h.ctx)
-
-	if len(writer.listings) == 0 || !holdsRequest(writer.listings[0], request) {
-		t.Fatalf("the other process's first listing was %v, want it to hold request %d", writer.listings, request.Revision)
-	}
-	if ended := h.lines(verifyFormerEnded); len(ended) != 1 {
-		t.Fatalf("the two passes logged the retirement %v, want once", ended)
-	}
-	if found := h.lines(verifyFormerFoundEnded); len(found) != 0 {
-		t.Fatalf("the other process handled the request this pass had deleted before its lease: %v", found)
-	}
-	h.requireMarks(mark, map[string]int{}, "the other process's pass, after this pass ended the episode")
-	if len(writer.listings) != 2 || holdsRequest(writer.listings[1], request) {
-		t.Fatalf("the other process listed %v, want a second listing without request %d", writer.listings, request.Revision)
-	}
-	if len(writer.leased) != 2 || writer.leased[0] || !writer.leased[1] {
-		t.Fatalf("the ci-verify lease was held at the other process's listings %v, want [false true]: free at the first, held by that pass at the second", writer.leased)
 	}
 }
 

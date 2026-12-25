@@ -217,7 +217,6 @@ function stubIssuePage(
   const originalGetIssueEvents = api.getIssueEvents;
   const originalListIssueAsks = api.listIssueAsks;
   const originalListIssueAskThreads = api.listIssueAskThreads;
-  const originalListAskThreads = api.listAskThreads;
   const originalListComments = api.listComments;
   const originalListCommentThreads = api.listCommentThreads;
   const originalListIssueMessages = api.listIssueMessages;
@@ -233,7 +232,6 @@ function stubIssuePage(
   api.getIssueEvents = async () => [];
   api.listIssueAsks = async () => asks;
   api.listIssueAskThreads = async () => [];
-  api.listAskThreads = async () => ({ before: null, remaining: 0, threads: [] });
   api.listComments = async () => [];
   api.listCommentThreads = async () => commentThreadPage([]);
   api.listIssueMessages = async () => [];
@@ -248,7 +246,6 @@ function stubIssuePage(
     api.getIssueEvents = originalGetIssueEvents;
     api.listIssueAsks = originalListIssueAsks;
     api.listIssueAskThreads = originalListIssueAskThreads;
-    api.listAskThreads = originalListAskThreads;
     api.listComments = originalListComments;
     api.listCommentThreads = originalListCommentThreads;
     api.listIssueMessages = originalListIssueMessages;
@@ -1812,6 +1809,35 @@ test("IssuePage renders a not-found view for an unrecognized tab suffix without 
     expect(getMyStateSpy).not.toHaveBeenCalled();
   } finally {
     view.unmount();
+    getIssueSpy.mockRestore();
+    getMyStateSpy.mockRestore();
+  }
+});
+
+test("IssuePage renders a not-found view for Threads' addresses without fetching the issue", async () => {
+  const getIssueSpy = spyOn(api, "getIssue").mockResolvedValue(issue);
+  const getMyStateSpy = spyOn(api, "getMyState").mockResolvedValue({
+    "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
+  });
+  try {
+    for (const path of [
+      "/issues/CORE-1/threads",
+      "/issues/CORE-1/threads/0b6f3c1e-58a4-4d6e-9c41-7f2d8e1a9b30",
+    ]) {
+      const view = renderIssuePage(path);
+      try {
+        await screen.findByRole("heading", { name: "Page not found" });
+        expect(
+          screen.queryByRole("tablist", { name: "Issue detail" }),
+          `today's page draws its tabs at ${path}`
+        ).not.toBeInTheDocument();
+      } finally {
+        view.unmount();
+      }
+    }
+    expect(getIssueSpy, "today's page read the issue at a Threads address").not.toHaveBeenCalled();
+    expect(getMyStateSpy).not.toHaveBeenCalled();
+  } finally {
     getIssueSpy.mockRestore();
     getMyStateSpy.mockRestore();
   }

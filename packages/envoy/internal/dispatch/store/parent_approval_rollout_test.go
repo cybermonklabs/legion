@@ -10,8 +10,7 @@ func TestParentApprovalRolloutOwesPublishedChecksForUngatedChildren(t *testing.T
 	t.Parallel()
 	ctx := t.Context()
 	var before, through int
-	migrations := migratedTemplates.migrations(t)
-	for _, migration := range migrations {
+	for _, migration := range shippedMigrations(t) {
 		switch {
 		case strings.HasSuffix(migration.Name, "_parent_approval_reparent_basis.up.sql"):
 			before = migration.Version - 1
@@ -101,6 +100,6 @@ func TestParentApprovalRolloutOwesPublishedChecksForUngatedChildren(t *testing.T
 	}
 
 	assertPublication("before upgrade")
-	applyAbove(t, db, migrations, before, through)
+	migrateAbove(t, db, before, through)
 	assertPublication("after upgrade", "PAUG-2")
 }

@@ -378,7 +378,7 @@ func TestARoomRequestAcrossAConnectionEvent(t *testing.T) {
 			require.NoError(t, err)
 			flushRoomConnection(t, rig.admin)
 
-			ctx := testnats.Context(t)
+			ctx := testwait.Context(t)
 			type result struct {
 				replies bus.RoomReplies
 				err     error

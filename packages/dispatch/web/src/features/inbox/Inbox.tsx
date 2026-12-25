@@ -92,7 +92,6 @@ import { useAgentRegistry } from "../refs/agent-registry";
 import { COPY_REF_SELECTOR, CopyRefButton } from "../refs/CopyRefButton";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
-import { IndependentReadTogether } from "../refs/reference-reads-together";
 import {
   buildReferencePath,
   INBOX_ANSWERED_BY,
@@ -673,7 +672,7 @@ function AskShortRow({
     /** The signed-in person's lowercase email; "Assign to me" writes it. */
     viewer: string;
   }): ReactNode {
-  const { name, reads, questionTitle } = useControlName(ask, ordinal);
+  const { name, reads } = useControlName(ask, ordinal);
   const snoozes = useInboxWrites(AskSnoozeContext);
   const snooze = useAskSnooze(ask.id);
   const assign = useAskAssign(ask.id);
@@ -703,7 +702,7 @@ function AskShortRow({
     <MarkdownPreview
       taskComments={WHOLE_TEXT}
       className={phone ? "" : "inline"}
-      fullTitle={questionTitle ?? false}
+      fullTitle
       lines={phone ? 2 : 1}
       markdown={ask.question}
       source={textSourceOf("ask", ask.id, ask.issue_key)}
@@ -5344,7 +5343,7 @@ function InboxBody({
   return (
     <>
       {headerLineOf(mode === "reading" && selectedRow !== undefined)}
-      {page(<IndependentReadTogether>{list}</IndependentReadTogether>, selectedRow)}
+      {page(list, selectedRow)}
     </>
   );
 }

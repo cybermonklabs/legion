@@ -7,14 +7,7 @@
 #     [--heap-samples] [--schedule <factor>x:<duration>,...] [--recovery-ref-p99 <ms>]
 #     [--out <dir>] [--live-resume 0|1] [--live-stale <n>] [--restart-at <duration>]
 #     [--mention-frac <0..1>] [--mentions <n>] [--envoy-rtt <duration>]
-#     [--editors 0] [--editor-rate 2] [--editor-docs 10] [--probe] [--before-window <script>]
-#
-# --probe runs `loadgen probe` after the step's reset and before its --before-window script and its
-# `loadgen run`, on the clone the step measures: one write of each kind of the step's --event-mix,
-# each with a marker, and one read with each identity (a person's header, the shared token, a
-# personal token from tokens.json, which `stack.sh seed --corpus dispatch-seed` mints). A write or a
-# read not answered 2xx, or a marked write with no row in public.loadtest_event_commits, refuses the
-# step before its window opens (README.md, "The probe").
+#     [--editors 0] [--editor-rate 2] [--editor-docs 10] [--before-window <script>]
 #
 # --schedule varies the load over the window: each factor multiplies --events and --requests for its
 # duration, and the window is the schedule's total (a --duration given must equal it). Both flags go
@@ -130,7 +123,7 @@ done
 out=$ROOT/runs/$name
 for ((i = 1; i <= $#; i++)); do
   case ${!i} in
-    --replay | --heap-samples | --probe) ;;
+    --replay | --heap-samples) ;;
     --out)
       i=$((i + 1))
       if ((i <= $#)) && [ -n "${!i}" ]; then out=${!i}; fi
@@ -189,7 +182,7 @@ trap finish EXIT
 
 args=()
 have_events=false have_sessions=false have_requests=false
-manifest="" gomaxprocs="" dispatch_rev="" probe=false event_mix=""
+manifest="" gomaxprocs="" dispatch_rev=""
 before_window=""
 while [ $# -gt 0 ]; do
   flag=$1
@@ -199,12 +192,6 @@ while [ $# -gt 0 ]; do
   fi
   if [ "$flag" = --heap-samples ]; then
     args+=(-heap-samples)
-    shift
-    continue
-  fi
-  if [ "$flag" = --probe ]; then
-    $replay && die "--probe is not a replay flag: a --replay step sends the bundle's logged writes"
-    probe=true
     shift
     continue
   fi
@@ -251,8 +238,7 @@ while [ $# -gt 0 ]; do
       --events) have_events=true ;;
       --sessions) have_sessions=true ;;
       --requests) have_requests=true ;;
-      --duration | --warmup | --grace | --human | --live | --rng-seed | --xact-interval | --schedule | --recovery-ref-p99 | --live-stale | --restart-at | --mention-frac | --mentions) ;;
-      --event-mix) event_mix=$value ;;
+      --duration | --warmup | --grace | --event-mix | --human | --live | --rng-seed | --xact-interval | --schedule | --recovery-ref-p99 | --live-stale | --restart-at | --mention-frac | --mentions) ;;
       --editors | --editor-rate | --editor-docs) ;;
       --live-resume)
         case $value in
@@ -327,12 +313,6 @@ if $replay; then
   args=(-source replay -events 0 -requests 0 -replay-inputs "$ROOT/replay/bundle" "${args[@]}")
 else
   "$stack" reset "$out/dispatch.log"
-  if $probe; then
-    probe_args=()
-    [ -z "$event_mix" ] || probe_args=(-event-mix "$event_mix")
-    "$stack" loadgen probe "${probe_args[@]}" ||
-      die "step $name: the probe failed before the window (loadgen probe, above): a write of the step's mix or a read with one of its identities was not answered 2xx, or a marked write left no commit row, so the step could not drive and time its workload"
-  fi
 fi
 if [ -n "$before_window" ]; then
   bw_rc=0

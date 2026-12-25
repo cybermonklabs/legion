@@ -3,8 +3,12 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
+import { buildBundles } from "../scripts/build"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
+const packageRoot = resolve(import.meta.dir, "..")
+const channelEntry = join(packageRoot, "bin", "envoy-channel.ts")
+const dispatchEntry = resolve(packageRoot, "..", "envoy-client", "bin", "dispatch.ts")
 const THREAD = "delivery-rank-clients-thread"
 const SESSION = "delivery-rank-clients-session"
 const CONNECT_MS = 120_000
@@ -22,19 +26,12 @@ interface Send {
   readonly failure?: string
 }
 
-const [pluginRoot, dispatchEntry, project, ...keys] = process.argv.slice(2)
+const [project, ...keys] = process.argv.slice(2)
 const url = process.env["DISPATCH_URL"] ?? ""
 const token = process.env["DISPATCH_TOKEN"] ?? ""
-if (
-  !pluginRoot ||
-  !dispatchEntry ||
-  !project ||
-  keys.length === 0 ||
-  url === "" ||
-  token === ""
-) {
+if (project === undefined || keys[0] === undefined || url === "" || token === "") {
   process.stderr.write(
-    "usage: DISPATCH_URL=<base> DISPATCH_TOKEN=<token> bun delivery-rank-clients.js <codex-root> <dispatch.js> <project> <key>...\n",
+    "usage: DISPATCH_URL=<base> DISPATCH_TOKEN=<token> bun tests/delivery-rank-clients.ts <project> <key>...\n",
   )
   process.exit(2)
 }
@@ -92,15 +89,17 @@ function failedCodexSend(form: string, args: readonly string[], why: string): Se
   return { args, client: "codex", exit: null, failure: why, form, is_error: false, output: "" }
 }
 
-async function codexSends(root: string, pluginRoot: string): Promise<Send[]> {
+async function codexSends(root: string): Promise<Send[]> {
+  const pluginRoot = join(root, "codex-plugin")
   const home = join(root, "codex-person")
   await mkdir(join(home, ".config", "legion"), { recursive: true })
+  await buildBundles(join(pluginRoot, "dist"))
   await writeFile(
     join(home, ".config", "legion", "envoy.json"),
     JSON.stringify({ dispatch: { enabled: true }, envoy: { enabled: false } }),
   )
   const transport = new StdioClientTransport({
-    args: [join(pluginRoot, "dist", "envoy-channel.js"), "--host", "codex"],
+    args: [channelEntry, "--host", "codex"],
     command: process.execPath,
     cwd: pluginRoot,
     env: {
@@ -153,7 +152,6 @@ async function codexSends(root: string, pluginRoot: string): Promise<Send[]> {
 
 async function sessionSend(
   root: string,
-  dispatchEntry: string,
   home: string,
   form: string,
   args: readonly string[],
@@ -191,22 +189,17 @@ async function sessionSend(
     : send
 }
 
-async function cliSends(root: string, dispatchEntry: string): Promise<Send[]> {
+async function cliSends(root: string): Promise<Send[]> {
   const home = join(root, "cli-session")
   await mkdir(home, { recursive: true })
   const sends: Send[] = []
-  for (const { form, args } of FORMS) {
-    sends.push(await sessionSend(root, dispatchEntry, home, form, args))
-  }
+  for (const { form, args } of FORMS) sends.push(await sessionSend(root, home, form, args))
   return sends
 }
 
 const root = resolve(await mkdtemp(join(tmpdir(), "delivery-rank-clients-")))
 try {
-  const [codex, session] = await Promise.all([
-    codexSends(root, pluginRoot),
-    cliSends(root, dispatchEntry),
-  ])
+  const [codex, session] = await Promise.all([codexSends(root), cliSends(root)])
   await Bun.write(Bun.stdout, `${JSON.stringify({ sends: [...codex, ...session] })}\n`)
 } finally {
   await rm(root, { force: true, recursive: true })

@@ -89,20 +89,6 @@ Submit only the request rows with `ReviewGateway.create_batch(list(read_rows(req
 After `gateway.batch_status(batch_id)` returns `ended`, save the bound replies with `write_rows(replies_path, collect(gateway, batch_id, read_rows(requests_path), read_rows(key_path)))`. Import `collect` from `pairwise_measure`, `read_rows` and `write_rows` from `sources`, and construct the gateway with `ReviewGateway.from_environment(trace_path)`.
 Run `pairwise report --requests <requests.jsonl> --key <key.jsonl> --replies <replies.jsonl>` to print the validation in JSON. The controls use identical answers. An incomplete or failing validation does not qualify a judge for causal scoring.
 
-## Test one instruction edit
-
-These modules compare the current and a revised instruction text on the same recorded requests. Keep cases, requests and replies in a private directory outside the checkout.
-
-- **Cases.** `edit_cases.build_case` reads a journal from a session SQL store and rebuilds the decisive request with the native bridge. Two opt-in flags change the bridge's behaviour, and each case records them:
-  - `allow_sensitive` redacts known credential patterns instead of refusing.
-  - `transplant` rebuilds another provider's history as an Anthropic request.
-
-  A subagent journal records no system prompt, so use `edit_cases.build_captured_case` with its verified capture instead. A Responses capture is carried to Anthropic by `transplant`.
-- **Arms.** An edit names `region` (the opening words of the passage's first and last lines), `current` (the live text), `revised` and optional `extra` substitutions. `edit_trial.edit_substitutions` gives an older recorded version the live text in both arms. `build_arms` refuses a pair that differs outside the instruction text. A constructed case adds `case_substitutions` with `scope: messages` to both arms.
-- **Runs.** `plan_run` writes both arms and N samples per arm, and each current/revised pair of samples goes in one batch. `submit_run` writes a claim, named by its first sample, before each Message Batch and keeps the batch ID in it. A definite rejection (HTTP 400, 413 or 422) removes its claim. Any other failure leaves an ambiguous claim, which is never resubmitted. `collect_run` reads each ended batch once. Use `ReplayGateway(..., account=...)` to tag the gateway account. Under `allow_sensitive`, the bridge replaces each message line Oh My Pi's credential detector flags, and each value under a secret-named key, and still refuses a request that stays flagged.
-- **Scoring.** The mechanical measures are in `edit_measures`: `asked_owner`, `acts_on`, `committed`, `ran_check`, `claims_pass`, `over_length`, `mentions` and `is_final`. A turn they cannot read is unmeasured, not clean. `OUTCOME_JUDGE` scores a report's first sentence; validate it on confirmed examples before use.
-- **Report.** `paired_summary` gives per-arm rates and the mean per-case difference with a two-stage bootstrap interval. `decide` applies the adopt, reject and inconclusive rule against a preservation margin.
-
 ## Check claims against tool results
 
 Run `instruction_analysis.py claims --start <UTC time> --end <UTC time> --transcript-store <events.jsonl> --legion-postgres <events.jsonl> --words <words.jsonl> --out-dir <new directory>`.
@@ -218,6 +204,43 @@ Within a kind, one broadcast counts as one correction even when several sessions
 Use `report-check.json` to see how many report rows and example links were checked against the saved labels and episodes.
 Publish the report only after the run exits successfully and the episode links open from the private result directory.
 The first diagnosis does not attribute causes to instruction passages.
+
+## Run the weekly analysis
+
+`weekly` classifies corrections in a closed Monday-to-Sunday UTC week.
+Pass `--week-start`, an output prefix unique to the week, the versioned
+codebook and Jev trust table with their SHA-256 digests, the review dataset,
+the draw seed, and the reviewer login.
+The scheduled job supplies these arguments and uses a separate pod account.
+It reads transcripts and submits model calls; it cannot write passages.
+The pod sends its projected identity to the model gateway for Jev. It does
+not receive the TypeSafe key.
+
+The command keeps Jev answers only for the approved direction of an exact
+model, definition and question. It uses Anthropic Message Batches for the
+rest and records missing decisions as unknown. Resuming a week reuses its
+sealed inputs, Jev vectors and accepted batch IDs. If a process died during
+submission and no accepted ID was saved, do not delete the submission claim
+or submit a replacement. Recover the provider batch by its request IDs first.
+A definite provider rejection closes the claim so a later invocation can
+retry. An expired or cancelled result stays unknown.
+
+`--prepare-review` exports the draw and receipt without producing an audit.
+Run the same command without that flag to read matching signed page labels.
+Without accepted page labels, two separate providers read the sampled
+episodes and a third reader handles disagreements. A later human audit uses
+the same draw, with a separate report for that set of page labels.
+Resume with the same packaged source commit, input digests, and dataset.
+To process the same week with a different commit, use a new output prefix
+and dataset so the existing review cases stay unchanged.
+An audited point rate describes the linked episodes; the all-episode bounds
+also include any episodes without linked evidence. Neither proves why the
+failures happened.
+
+Run `python3 testdata/weekly_acceptance.py` from this directory in the weekly
+image to exercise the actual command and Inspect AI packet format with
+20, 10, and zero labelled episodes. It uses local synthetic inputs and
+cannot publish to the production page or Dispatch.
 
 ## Export a weekly review packet
 

@@ -31,6 +31,8 @@ func TestNatsHubWithoutAListenerGrantsNoSeedSecret(t *testing.T) {
 		}
 	}
 	require.Equal(t, []string{"example-hub-tailnet-auth-key-accessor"}, accessors)
+	deps := m.One(t, groupType).RPC.GetDependencies()
+	require.NotContains(t, strings.Join(deps, "\n"), "listener-seed-accessor")
 }
 
 func TestNatsHubWithoutAListenerNeedsNoTailnetDnsName(t *testing.T) {

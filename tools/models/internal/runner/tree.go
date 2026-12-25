@@ -60,14 +60,15 @@ func (s *session) linkLeanBuild(ctx context.Context, m manifest.Model, exe, tree
 	if info, err := os.Stat(source); err != nil || !info.IsDir() {
 		return errors.New("lake build did not produce .lake/build/cgo")
 	}
-	dest := filepath.Join(tree, m.Dir, ".lake", "build", "cgo")
-	if _, err := os.Lstat(dest); errors.Is(err, fs.ErrNotExist) {
-		if err := linkableCgo(source, dest); err != nil {
-			os.RemoveAll(dest)
-			return fmt.Errorf("hand Lake's cgo output to the Go link: %w", err)
+	rel := filepath.Join(m.Dir, ".lake", "build", "cgo")
+	dest := filepath.Join(tree, rel)
+	if filepath.Clean(dest) != filepath.Clean(source) {
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+			return err
 		}
-	} else if err != nil {
-		return err
+		if err := os.Symlink(source, dest); err != nil {
+			return err
+		}
 	}
 	hash := sha256.New()
 	add := func(path, name string) error {

@@ -810,9 +810,6 @@ func newCIResultsGitHub(reset func() int64) *ciResultsGitHub {
 		strconv.Itoa(ciResultsScheduledRun): run(ciResultsScheduledRun, contracts.CIResultsPath, "schedule", "main", []any{}),
 	}
 	repo := "/repos/" + ciResultsRepo
-	g.mux.HandleFunc("GET "+repo+"/actions/workflows/{file}", func(w http.ResponseWriter, r *http.Request) {
-		encode(w, map[string]any{"path": r.PathValue("file"), "state": "active"})
-	})
 	g.mux.HandleFunc("GET "+repo+"/actions/workflows/{file}/runs", func(w http.ResponseWriter, r *http.Request) {
 		listed, total := []any{}, 0
 		if r.PathValue("file") == contracts.CIResultsPath {

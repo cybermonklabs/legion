@@ -173,11 +173,7 @@ select count(*) from ` + source
 			fixture.embedder.vectors["quokka"], fixture.embedder.Identity())
 		statement := parameters.kinds.statements().meaningScoped
 		var raw []byte
-		planStatement := strings.Replace(statement, searchStatusCommentBodySQL("c.body", "c.author", searchViewer), "c.body", 1)
-		if planStatement == statement {
-			t.Fatal("the exact-scope EXPLAIN did not replace the status-comment rendering")
-		}
-		runSearchStatement(t, ctx, fixture.database, "explain (analyze, verbose, format json) "+planStatement, arguments, exactPlanSettings,
+		runSearchStatement(t, ctx, fixture.database, "explain (analyze, verbose, format json) "+statement, arguments, exactPlanSettings,
 			func(row pgx.CollectableRow) error { return row.Scan(&raw) })
 		nodes := explaintest.Nodes(t, explaintest.OnePlan(t, raw))
 		computingReads := countMeaningDistanceReads(t, nodes)

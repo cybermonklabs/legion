@@ -147,9 +147,9 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 	}
 	top, workflowErr := readWorkflow(r.CIWorkflow.Text)
 	var triggers []string
-	var triggerConfig map[string]*yaml.Node
+	var pushTrigger *yaml.Node
 	if workflowErr == nil {
-		triggers, triggerConfig, workflowErr = workflowTriggers(top)
+		triggers, pushTrigger, workflowErr = workflowTriggers(top)
 	}
 	var jobs mapping
 	if workflowErr == nil {
@@ -187,7 +187,7 @@ func checkRequiredSet(r *requiredSetRecord, _ options) result {
 	}
 	out.summary = append(out.summary, fmt.Sprintf("%s at %s (blob %s) triggers: %s", ciWorkflowPath, r.CIWorkflow.Ref, r.CIWorkflow.SHA, strings.Join(triggers, ", ")))
 	if hasCIJob {
-		checkPullRequestWorkflow(&out, jobs, triggers, triggerConfig)
+		checkPullRequestWorkflow(&out, jobs, triggers, pushTrigger)
 	} else if !slices.Contains(triggers, "merge_group") {
 		out.fail("%s has no merge_group trigger for the recorded split workflow", ciWorkflowPath)
 	}
@@ -345,29 +345,28 @@ func workflowJobs(top mapping) (mapping, error) {
 	return jobs, nil
 }
 
-const stagingBranches = "automation/merge-bot/**"
-
-func checkPullRequestWorkflow(out *result, jobs mapping, triggers []string, triggerConfig map[string]*yaml.Node) {
-	var hasPullRequest, hasStagingPush bool
+func checkPullRequestWorkflow(out *result, jobs mapping, triggers []string, pushTrigger *yaml.Node) {
+	var hasPullRequest, hasPush bool
 	for _, event := range triggers {
 		switch event {
 		case "pull_request":
 			hasPullRequest = true
 		case "push":
-			var alone bool
-			hasStagingPush, alone = stagingPushFilter(triggerConfig["push"])
-			if !alone {
-				out.fail("%s has a push trigger other than branches: ['%s'] alone", ciWorkflowPath, stagingBranches)
+			hasPush = true
+			if !pushOnMainOnly(pushTrigger) {
+				out.fail("%s has a push trigger not restricted to main", ciWorkflowPath)
 			}
 		default:
-			out.fail("%s has a %s trigger; the pull-request workflow permits only pull_request and pushes to %s", ciWorkflowPath, event, stagingBranches)
+			out.fail("%s has a %s trigger; the pull-request workflow permits only pull_request and main pushes", ciWorkflowPath, event)
 		}
 	}
 	if !hasPullRequest {
 		out.fail("%s has no pull_request trigger", ciWorkflowPath)
 	}
-	if !hasStagingPush {
-		out.fail("%s has no push trigger for %s, so no merge bot staging push starts its run", ciWorkflowPath, stagingBranches)
+
+	const mainCache = "main-cache"
+	if hasPush && jobs.values[mainCache] == nil {
+		out.fail("%s has a push trigger but no %s job", ciWorkflowPath, mainCache)
 	}
 	for _, key := range jobs.keys {
 		job := key.Value
@@ -379,117 +378,46 @@ func checkPullRequestWorkflow(out *result, jobs mapping, triggers []string, trig
 		if fields.values["needs"] != nil {
 			out.fail("%s job %q must not depend on other jobs", ciWorkflowPath, job)
 		}
-		if job != mergebot.CICheck {
-			out.fail("%s has unexpected job %q; a staging push's run must list ci alone, since GitHub lists a skipped job too", ciWorkflowPath, job)
-			continue
-		}
-		checkCIJob(out, job, fields, triggerConfig["pull_request"])
-	}
-}
-
-const (
-	ciReadyCondition = "github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft"
-	ciReadyName      = "${{ (" + ciReadyCondition + ") && 'ci' || 'ci (not run)' }}"
-)
-
-var defaultPullRequestTypes = []string{"opened", "synchronize", "reopened"}
-
-func checkCIJob(out *result, job string, fields mapping, pullRequest *yaml.Node) {
-	name, condition := fields.values["name"], fields.values["if"]
-	draftName := yamlStringIs(name, ciReadyName)
-	switch {
-	case draftName:
-		if !yamlStringIs(condition, ciReadyCondition) {
-			out.fail("%s job %q is named %s only on a staging push or a pull request that is not a draft, so it must run with if: %s", ciWorkflowPath, job, mergebot.CICheck, ciReadyCondition)
-		}
-	case name != nil && !yamlStringIs(name, mergebot.CICheck):
-		out.fail("%s job %q must keep the check name %q, or skip only a draft under the name %s", ciWorkflowPath, job, mergebot.CICheck, ciReadyName)
-	case yamlStringIs(condition, ciReadyCondition):
-		out.fail("%s job %q skips a draft under the check name %q, which GitHub reports as a passing check; name it %s", ciWorkflowPath, job, mergebot.CICheck, ciReadyName)
-	case condition != nil:
-		out.fail("%s job %q must run on every pull request and every push to %s, with no if, or skip only a draft with if: %s", ciWorkflowPath, job, stagingBranches, ciReadyCondition)
-	}
-	want := slices.Clone(defaultPullRequestTypes)
-	if draftName {
-		want = append(want, "ready_for_review")
-	}
-	checkPullRequestTrigger(out, job, pullRequest, want)
-}
-
-func checkPullRequestTrigger(out *result, job string, trigger *yaml.Node, want []string) {
-	var filters mapping
-	if trigger != nil && (trigger.Kind != yaml.ScalarNode || trigger.ShortTag() != "!!null") {
-		var err error
-		if filters, err = mappingPairs(trigger); err != nil {
-			out.unread("%s's pull_request trigger: %v", ciWorkflowPath, err)
-			return
-		}
-	}
-	for _, key := range filters.keys {
-		switch key.Value {
-		case "types":
-		case "branches", "branches-ignore", "paths", "paths-ignore":
-			out.fail("%s's pull_request trigger has a %s filter, but job %q must run for every pull request into main, so the trigger takes no branch or path filter", ciWorkflowPath, key.Value, job)
+		switch job {
+		case mergebot.CICheck:
+			if name := fields.values["name"]; name != nil && !yamlStringIs(name, mergebot.CICheck) {
+				out.fail("%s job %q must keep the check name %q", ciWorkflowPath, job, mergebot.CICheck)
+			}
+			if hasPush && !yamlStringIs(fields.values["if"], "github.event_name == 'pull_request'") {
+				out.fail("%s job %q must run only on pull_request", ciWorkflowPath, job)
+			}
+		case mainCache:
+			const condition = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+			if !hasPush || !yamlStringIs(fields.values["if"], condition) {
+				out.fail("%s job %q must run only on main push with if: %s", ciWorkflowPath, job, condition)
+			}
+			if name := fields.values["name"]; name != nil && !yamlStringIs(name, mainCache) {
+				out.fail("%s job %q must keep the check name %q", ciWorkflowPath, job, mainCache)
+			}
 		default:
-			out.unread("%s's pull_request trigger has the key %q, which this check does not read", ciWorkflowPath, key.Value)
+			out.fail("%s has unexpected job %q; only ci may run on pull_request", ciWorkflowPath, job)
 		}
-	}
-	types, ok := defaultPullRequestTypes, true
-	if node := filters.values["types"]; node != nil {
-		types, ok = yamlStrings(node)
-	}
-	var missing []string
-	for _, kind := range want {
-		if !slices.Contains(types, kind) {
-			missing = append(missing, kind)
-		}
-	}
-	switch {
-	case !ok:
-		out.unread("%s's pull_request trigger: its types are not a string or a list of strings", ciWorkflowPath)
-	case len(missing) > 0:
-		out.fail("%s job %q must run on the pull_request types %s, but the trigger leaves out %s", ciWorkflowPath, job, strings.Join(want, ", "), strings.Join(missing, ", "))
 	}
 }
 
-func yamlStrings(node *yaml.Node) ([]string, bool) {
-	if node.Kind == yaml.ScalarNode && node.ShortTag() == "!!str" {
-		return []string{node.Value}, true
-	}
-	if node.Kind != yaml.SequenceNode {
-		return nil, false
-	}
-	values := make([]string, 0, len(node.Content))
-	for _, item := range node.Content {
-		if item = resolved(item); item.Kind != yaml.ScalarNode || item.ShortTag() != "!!str" {
-			return nil, false
-		}
-		values = append(values, item.Value)
-	}
-	return values, true
-}
-
-func stagingPushFilter(push *yaml.Node) (staging, alone bool) {
-	if push == nil || push.Kind == yaml.ScalarNode && push.ShortTag() == "!!null" {
-		return true, false
+func pushOnMainOnly(push *yaml.Node) bool {
+	if push == nil {
+		return false
 	}
 	filters, err := mappingPairs(push)
-	if err != nil {
-		return false, false
+	if err != nil || len(filters.keys) != 1 {
+		return false
 	}
-	branches, ok := []string(nil), false
-	if node := filters.values["branches"]; node != nil && node.Kind == yaml.SequenceNode {
-		branches, ok = yamlStrings(node)
-	}
-	staging = ok && slices.Contains(branches, stagingBranches)
-	return staging, staging && len(filters.keys) == 1 && len(branches) == 1
+	branches := filters.values["branches"]
+	return branches != nil && branches.Kind == yaml.SequenceNode && len(branches.Content) == 1 &&
+		yamlStringIs(resolved(branches.Content[0]), "main")
 }
 
 func yamlStringIs(node *yaml.Node, want string) bool {
 	return node != nil && node.Kind == yaml.ScalarNode && node.ShortTag() == "!!str" && node.Value == want
 }
 
-func workflowTriggers(top mapping) (triggers []string, config map[string]*yaml.Node, err error) {
+func workflowTriggers(top mapping) (triggers []string, push *yaml.Node, err error) {
 	on, found := top.values["on"]
 	if !found {
 		return nil, nil, errors.New("it has no on: key")
@@ -506,7 +434,7 @@ func workflowTriggers(top mapping) (triggers []string, config map[string]*yaml.N
 			return nil, nil, fmt.Errorf("its on: key %w", err)
 		}
 		events = pairs.keys
-		config = pairs.values
+		push = pairs.values["push"]
 	}
 	if len(events) == 0 {
 		return nil, nil, errors.New("its on: key names no event")
@@ -522,7 +450,7 @@ func workflowTriggers(top mapping) (triggers []string, config map[string]*yaml.N
 		}
 		triggers = append(triggers, event.Value)
 	}
-	return triggers, config, nil
+	return triggers, push, nil
 }
 
 type mapping struct {

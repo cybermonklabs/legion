@@ -235,8 +235,8 @@ func heldJoinedGroup(t *testing.T, testerClaim, reviewerClaim joinedClaim, repor
 			joinedKey, subject).Scan(&episode, &points); err != nil {
 			t.Fatalf("read the held start %s: %v", subject, err)
 		}
-		if !slices.Equal(subjects, []string{subject}) || len(starts) != 0 || wait != "agent" || effect <= 0 || effect != episode || points != 0 {
-			t.Fatalf("after the migration, %s has obligations %v, %d starts, and task %s waits for %q with mark %d (held start at episode %d, %d of its points); want only the lead's held start %s, no point and no queued start",
+		if !slices.Equal(subjects, []string{subject}) || len(starts) != 0 || wait != "agent" || effect <= 0 || effect != episode || points != 3 {
+			t.Fatalf("after the migration, %s has obligations %v, %d starts, and task %s waits for %q with mark %d (held start at episode %d, %d of its points); want only the lead's held start %s, its three points and no queued start",
 				joinedKey, subjects, len(starts), joinedTask, wait, effect, episode, points, subject)
 		}
 		return
@@ -564,8 +564,8 @@ func obsoleteHoldOwedEpisode(t *testing.T, pool *store.Pool, key string, owe obs
 		key, subject, episode).Scan(&points); err != nil {
 		t.Fatalf("read the points of %s/%d: %v", subject, episode, err)
 	}
-	if points != 0 {
-		t.Fatalf("%s/%d has %d points; want none: an obligation asks for no time", subject, episode, points)
+	if points != 3 {
+		t.Fatalf("%s/%d has %d points; want its work, alert and outage points", subject, episode, points)
 	}
 	return episode
 }
@@ -584,17 +584,11 @@ func obsoleteHoldDebt(t *testing.T, pool *store.Pool) string {
 	t.Helper()
 	var debt string
 	if err := pool.QueryRow(t.Context(), `select jsonb_build_object(
-		'tables', (select coalesce(jsonb_agg(jsonb_set(to_jsonb(x), '{state,Table}',
-			((x.state->'Table') - 'Outage' - 'LastOutage') || jsonb_build_object('Entries', (
-				select coalesce(jsonb_agg(e - 'WorkPoint' - 'AlertPoint' - 'OutagePoint' - 'Deadline' - 'WorkDue' - 'OwnerTold' - 'Alerted' - 'Outage' order by n), '[]'::jsonb)
-				from jsonb_array_elements(case when jsonb_typeof(x.state->'Table'->'Entries') = 'array' then x.state->'Table'->'Entries' else '[]'::jsonb end)
-					with ordinality as y(e, n)))) order by x.project), '[]'::jsonb)
-			from core_obligation_tables x where x.core='workflow'),
+		'tables', (select coalesce(jsonb_agg(to_jsonb(x) order by x.project), '[]'::jsonb) from core_obligation_tables x where x.core='workflow'),
 		'live', (select coalesce(jsonb_agg(to_jsonb(x) order by x.subject, x.episode), '[]'::jsonb) from core_live_obligations x where x.core='workflow'),
 		'effects', (select coalesce(jsonb_agg(to_jsonb(x) order by x.subject, x.id), '[]'::jsonb) from core_effects x where x.core='workflow'),
 		'subjects', (select coalesce(jsonb_agg(to_jsonb(x) order by x.subject), '[]'::jsonb) from core_subjects x where x.core='workflow'),
-		'points', (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]'::jsonb) from outbox x where x.kind='core_point'
-			and x.payload->>'point' not in ('work', 'alert', 'outage')))::text`).Scan(&debt); err != nil {
+		'points', (select coalesce(jsonb_agg(to_jsonb(x) order by x.id), '[]'::jsonb) from outbox x where x.kind='core_point'))::text`).Scan(&debt); err != nil {
 		t.Fatalf("read the workflow obligations: %v", err)
 	}
 	return debt

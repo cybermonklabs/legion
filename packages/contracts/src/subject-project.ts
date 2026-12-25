@@ -19,12 +19,9 @@ import { DISPATCH_KEY_PATTERN } from "./legion-roles";
 import {
   AGENT_TOPIC_PREFIX,
   DISPATCH_ISSUE_TOPIC_PREFIX,
-  LEGION_NOTICE_TOPIC_PREFIX,
   NO_PROJECT,
   ROLE_TOPIC_PREFIX,
 } from "./subject";
-
-export const PRIVATE_LEGION_WAKE_SUBJECTS = `private.*.${LEGION_NOTICE_TOPIC_PREFIX}*.wake`;
 
 const NOTIFICATIONS = "notifications.";
 const EXCEPTION_PREFIX = "notifications.envoy.exceptions.";
@@ -97,7 +94,6 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
     family: "notifications.legion.>",
     read: (rest) => ({ project: rest.length >= 2 ? projectOfLegionToken(rest[0]) : NO_PROJECT }),
   },
-  { family: PRIVATE_LEGION_WAKE_SUBJECTS, read: (rest) => ({ project: projectOfToken(rest[0]) }) },
   {
     family: "notifications.github.>",
     read: (rest) => ({
@@ -156,9 +152,6 @@ export function subjectProjectFamilies(): string[] {
 }
 
 function familyRest(family: string, subject: string): string | undefined {
-  if (family === PRIVATE_LEGION_WAKE_SUBJECTS) {
-    return /^private\.([^.]+)\.notifications\.legion\.[^.]+\.wake$/.exec(subject)?.[1];
-  }
   if (!family.endsWith(">")) return subject === family ? "" : undefined;
   const prefix = family.slice(0, -1);
   return subject.length > prefix.length && subject.startsWith(prefix)

@@ -9,12 +9,10 @@ package main
 //
 // The token's projects are read from the session's replicated entry (session.SessionEntry.Projects,
 // BrokerToken and CredentialAt), which every registration and every role claim that lands with a
-// broker token writes, and which a registration refused for a private project's topic over a
-// missing interest row narrows to the projects its token names (dropRefusedStored), never from
-// memory of this replica: one task relays every session consumer of a machine id, and the
-// registration may have reached another replica, or this one before a restart. The replica reads
-// that entry from its session cache, so a credential another replica writes takes effect here once
-// the cache's watcher delivers it.
+// broker token writes, never from memory of this replica: one task relays every session consumer of
+// a machine id, and the registration may have reached another replica, or this one before a
+// restart. The replica reads that entry from its session cache, so a credential another replica
+// writes takes effect here once the cache's watcher delivers it.
 
 import (
 	"encoding/json"

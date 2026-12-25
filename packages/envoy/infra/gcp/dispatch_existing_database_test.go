@@ -1,6 +1,8 @@
 package gcp_test
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -15,6 +17,7 @@ const (
 	replicaConnectionName      = "example-project:us-central1:example-replica"
 	domainScopedConnectionName = "example.com:example-project:us-central1:example-replica"
 	randomPasswordType         = "random:index/randomPassword:RandomPassword"
+	databaseInstanceURNPart    = "$" + sqlInstanceType + "::"
 )
 
 func existingDatabaseInstanceArgs() *gcp.DispatchArgs {
@@ -65,6 +68,21 @@ func TestDispatchExistingDatabaseInstanceIsWhatTheProxyConnectsTo(t *testing.T) 
 	m, err := runDispatch(t, existingDatabaseInstanceArgs(), true)
 	require.NoError(t, err)
 	require.Equal(t, replicaConnectionName, proxyConnectionName(t, m))
+
+	defaults, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+	waitsForAnInstance := func(dependencies []string) bool {
+		return slices.ContainsFunc(dependencies, func(urn string) bool { return strings.Contains(urn, databaseInstanceURNPart) })
+	}
+	for _, frontDoor := range []dispatchResourceName{
+		{"tailscale:index/service:Service", "example-dispatch"},
+		{deploymentType, "example-dispatch-tailnet"},
+	} {
+		require.False(t, waitsForAnInstance(m.Named(t, frontDoor.typ, frontDoor.name).RPC.GetDependencies()),
+			"%s %s waits for a DatabaseInstance beside existingDatabaseInstance", frontDoor.typ, frontDoor.name)
+		require.True(t, waitsForAnInstance(defaults.Named(t, frontDoor.typ, frontDoor.name).RPC.GetDependencies()),
+			"%s %s waits for the component's own instance in the default path", frontDoor.typ, frontDoor.name)
+	}
 }
 
 func TestDispatchResolverRefusesADatabaseInputBesideAnExistingInstance(t *testing.T) {

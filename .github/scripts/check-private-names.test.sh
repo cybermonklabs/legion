@@ -478,26 +478,5 @@ check "and its stdout still says the list was not checked" \
   "$(contains "$out" "^check-private-names: $unchecked")"
 check "with the command that checks it by hand" "$(contains "$out" "$by_hand")"
 
-echo "case: public rules still reject separate content and path findings"
-root=$(fixture public-rules)
-printf 'Ask the %s team.\n' "$company_proper" > "$root/docs/people.md"
-printf 'See %s-%s-example for context.\n' "$company" "$labs" > "$root/docs/team.md"
-printf 'Use listener.%s.%s for the service.\n' "$internal" "$private_host_suffix" > "$root/docs/service.md"
-printf 'See %s for context.\n' "$repo_en_dash" > "$root/docs/project.md"
-printf 'Clean contents.\n' > "$root/docs/$key-8.md"
-printf 'See %s for context.\n' "$repo_en_dash" > "$root/docs/bun.lock"
-printf 'See %s for context.\n' "$repo_en_dash" > "$root/outside.md"
-ln -s ../outside.md "$root/docs/linked.md"
-PRIVATE_NAME_PUBLIC_ONLY=yes run_check_as pull_request '' "$root" docs
-check "exits 1" "$(is "$status" 1)"
-check "keeps the case-sensitive content finding" "$(contains "$out" 'docs/people.md:1: names the company')"
-check "keeps the two-word content finding" "$(contains "$out" 'docs/team.md:1: names the company')"
-check "keeps the internal host finding" "$(contains "$out" 'docs/service.md:1: names')"
-check "keeps the repository content finding" "$(contains "$out" 'docs/project.md:1: names the private deployment repository')"
-check "checks the path of a file with clean contents" \
-  "$(contains "$out" '::error::docs/<name>[^:]*: names the private deployment repository or its Dispatch project key in its path')"
-check "does not read lockfile contents" "$(is "$(contains "$out" 'docs/bun\.lock')" false)"
-check "does not follow a named tree's file symlink" "$(is "$(contains "$out" 'docs/linked\.md')" false)"
-
 finish_self_log
 summary "check-private-names.sh"

@@ -63,12 +63,6 @@ var _ = declareSettingGroup(settingGroup{
 				"Keep the list empty until every Envoy listener that writes known-session records runs this build. The source must register " +
 				"through an upgraded listener before reserving a move. A listed token is admitted on these two routes and on no other route " +
 				"unless another list also names it."},
-		{Name: sessionMoveLegacyWatchSetting, Required: "when `DISPATCH_SESSION_MOVE_LEGACY_ACCOUNT` is set",
-			Description: "One `<subject>=<issuer name>` entry from `DISPATCH_SESSION_MOVE_CONSUMERS`. Only its token can " +
-				"assign a move with a legacy source Sandbox UID. Leave both legacy settings unset to disable legacy moves."},
-		{Name: sessionMoveLegacyAccountSetting, Required: "when `DISPATCH_SESSION_MOVE_LEGACY_WATCH` is set",
-			Description: "The exact legacy Kubernetes account, `system:serviceaccount:<namespace>:<name>`. Dispatch returns " +
-				"prior key evidence only when the stopped registration names this account as its service principal."},
 		{Name: "DISPATCH_EXCLUSION_ROSTER_READERS", Required: "no",
 			Description: "Whitespace-separated `PROJECT=service` entries authorizing only `GET /api/v2/projects/{key}/exclusion-roster` for their exact project. The broker must verify a read-only credential naming that service and a session of the same name, no person and no project scope. Wildcards, duplicate projects and malformed entries refuse startup. Unset, no caller may read a roster."},
 		{Name: "DISPATCH_AGENT_SECRETS_URL", Required: "no",

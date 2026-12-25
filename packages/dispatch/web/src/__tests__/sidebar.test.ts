@@ -150,7 +150,7 @@ function renderSidebar(
       createElement(
         QueryClientProvider,
         { client: queryClient },
-        createElement(WorkspaceSidebar, { user: { kind: "user", login: "alice" } })
+        createElement(WorkspaceSidebar, { user: { event_head: "0", kind: "user", login: "alice" } })
       )
     )
   );
@@ -390,7 +390,7 @@ test("sidebar keeps its hide control available while navigation loads", async ()
           onHide: () => {
             hideCount += 1;
           },
-          user: { kind: "user", login: "alice" },
+          user: { event_head: "0", kind: "user", login: "alice" },
         })
       )
     )

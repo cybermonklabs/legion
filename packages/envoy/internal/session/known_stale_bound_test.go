@@ -37,7 +37,7 @@ func TestAStaleStoreLeavesTheCountsOutPastItsBound(t *testing.T) {
 	}
 	const stale = "ses_stale_store"
 	const topic = "notifications.team.stale-store"
-	if err := register(t, known, KnownSession{SessionID: stale, Topics: []string{topic}}); err != nil {
+	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: stale, Topics: []string{topic}}, nil); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 

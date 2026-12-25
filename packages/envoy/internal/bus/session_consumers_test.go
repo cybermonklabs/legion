@@ -2245,7 +2245,7 @@ func serveConsumerList(t *testing.T, uri string, shapes consumerListShapes, sing
 	}); err != nil {
 		t.Fatalf("subscribe the stand-in list: %v", err)
 	}
-	if err := stand.FlushWithContext(testnats.Context(t)); err != nil {
+	if err := stand.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatalf("flush the stand-in list's subscription: %v", err)
 	}
 	return func() []int {
@@ -3025,7 +3025,7 @@ func TestAPassedOverCountKeepsAnUnsentConnectionLoss(t *testing.T) {
 				if _, err := observer.ChanSubscribe("$JS.API.STREAM.INFO."+Stream, streamRequests); err != nil {
 					t.Fatal(err)
 				}
-				if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
+				if err := observer.FlushWithContext(ctx); err != nil {
 					t.Fatal(err)
 				}
 				consumers.SetInfoFault(func(string) error {

@@ -11,19 +11,32 @@ die() {
   exit 1
 }
 
-manual_promtool() {
-  if command -v promtool >/dev/null; then
-    answered=$(promtool --version 2>/dev/null || true)
-    if [[ $answered == "promtool, version $PROMTOOL_VERSION "* ]]; then
-      promtool=$(command -v promtool)
-      case "$promtool" in
-        /*) ;;
-        *) promtool=$PWD/$promtool ;;
-      esac
-      return
-    fi
-  fi
+alerts=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+envoy=$(dirname -- "$alerts")
 
+command -v go >/dev/null || die "needs go on PATH"
+
+promtool=""
+if [ -n "${PROMTOOL_RUNFILE:-}" ]; then
+  promtool=${TEST_SRCDIR:?"PROMTOOL_RUNFILE names a runfile, and TEST_SRCDIR, the runfiles' root, is unset"}/$PROMTOOL_RUNFILE
+  [ -x "$promtool" ] || die "PROMTOOL_RUNFILE names $promtool, which is no executable file"
+  answered=$("$promtool" --version 2>/dev/null || true)
+  first=${answered%%$'\n'*}
+  [[ $answered == "promtool, version $PROMTOOL_VERSION "* ]] ||
+    die "$promtool answers '$first', not promtool $PROMTOOL_VERSION: the promtool row of .github/ci-tools.yaml and PROMTOOL_VERSION move together"
+  echo "test-rules.sh: running $promtool, the promtool row's release, which answers version $PROMTOOL_VERSION"
+elif command -v promtool >/dev/null; then
+  answered=$(promtool --version 2>/dev/null || true)
+  if [[ $answered == "promtool, version $PROMTOOL_VERSION "* ]]; then
+    promtool=$(command -v promtool)
+    case "$promtool" in
+      /*) ;;
+      *) promtool=$PWD/$promtool ;;
+    esac
+    echo "test-rules.sh: running $promtool, which answers version $PROMTOOL_VERSION"
+  fi
+fi
+if [ -z "$promtool" ]; then
   [ "$(uname -s)/$(uname -m)" = Linux/x86_64 ] ||
     die "the pinned archive is built for linux-amd64, and this machine is $(uname -s)/$(uname -m): put promtool $PROMTOOL_VERSION on PATH"
   for tool in curl sha256sum tar; do
@@ -43,37 +56,13 @@ manual_promtool() {
     die "$url is not the archive PROMTOOL_SHA256 pins; refusing it"
   tar -xzf "$work/p.tgz" -C "$work" "prometheus-$PROMTOOL_VERSION.linux-amd64/promtool"
   promtool=$work/prometheus-$PROMTOOL_VERSION.linux-amd64/promtool
-}
-
-if [ "${1:-}" = --bazel ]; then
-  runfiles=${TEST_SRCDIR:?"Bazel must provide the runfiles root"}
-  alerts=$runfiles/_main/packages/envoy/alerts
-  promtool=$runfiles/${PROMTOOL_RUNFILE:?"Bazel must provide the promtool runfile"}
-  check=$runfiles/${RULES_CHECK_RUNFILE:?"Bazel must provide the expression check binary"}
-  [ -x "$check" ] || die "RULES_CHECK_RUNFILE names $check, which is no executable file"
-else
-  alerts=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-  command -v go >/dev/null || die "needs go on PATH"
-  manual_promtool
 fi
 
-[ -x "$promtool" ] || die "$promtool is no executable file"
-answered=$("$promtool" --version 2>/dev/null || true)
-first=${answered%%$'\n'*}
-[[ $answered == "promtool, version $PROMTOOL_VERSION "* ]] ||
-  die "$promtool answers '$first', not promtool $PROMTOOL_VERSION: the promtool row of .github/ci-tools.yaml and PROMTOOL_VERSION move together"
-echo "test-rules.sh: running $promtool, which answers version $PROMTOOL_VERSION"
+echo "test-rules.sh: the committed render is a fresh render"
+go -C "$envoy" test -count=1 -run '^TestTheCommittedRenderIsAFreshRender$' ./alertrules/
 
-if [ "${1:-}" = --bazel ]; then
-  echo "test-rules.sh: the check module's four tests"
-  (cd -- "$alerts/check" && "$check" -test.v -test.run "$CHECKS")
-else
-  echo "test-rules.sh: the committed render is a fresh render"
-  go -C "$(dirname -- "$alerts")" test -count=1 -run '^TestTheCommittedRenderIsAFreshRender$' ./alertrules/
-
-  echo "test-rules.sh: the check module's four tests"
-  GOWORK=off go -C "$alerts/check" test -count=1 -run "$CHECKS" .
-fi
+echo "test-rules.sh: the check module's four tests"
+GOWORK=off go -C "$alerts/check" test -count=1 -run "$CHECKS" .
 
 echo "test-rules.sh: promtool check rules and promtool test rules"
 (cd -- "$alerts" && "$promtool" check rules delivery.rules.rendered.yaml && "$promtool" test rules delivery.rules.test.yaml)

@@ -10,30 +10,20 @@ import (
 
 func linkedPullRequestTerms() string {
 	return `subjects as (select $1::text as key), ` + refs.IssueRepoTerms + `,
-	` + linkedPullsTerm(storedIssueLinkURLs,
-		"join issues i on i.key = $1 "+refs.IssueRepoJoin,
-		"not "+attributionHeld("link.repo"))
-}
-
-func linkedPullsTerm(urls, repoJoin, otherRepo string) string {
-	return `linked_pulls as materialized (
+	linked_pulls as materialized (
 		select link.repo as repo, link.number, link.url
-		from (` + pullRequestLinksBegin + urls + pullRequestLinksEnd + `) link
-		` + repoJoin + `
-		where ` + otherRepo + `
+		from (` + pullRequestLinksQuery + `) link
+		join issues i on i.key = $1
+		` + refs.IssueRepoJoin + `
+		where not ` + attributionHeld("link.repo") + `
 	)`
 }
 
-const storedIssueLinkURLs = `select url from issue_external_links where issue_key = $1`
-
-const pullRequestLinksQuery = pullRequestLinksBegin + storedIssueLinkURLs + pullRequestLinksEnd
-
-const pullRequestLinksBegin = `
+const pullRequestLinksQuery = `
 	select parsed.url, lower(parsed.part[1] || '/' || parsed.part[2]) as repo, parsed.part[3]::int as number
 	from (
 		select l.url, regexp_match(l.url, '` + pullRequestURLPattern + `') as part
-		from (`
-const pullRequestLinksEnd = `) l
+		from issue_external_links l where l.issue_key = $1
 	) parsed
 	where parsed.part is not null and parsed.part[2] not in ('.', '..')`
 
@@ -100,6 +90,10 @@ func (a *Attributor) HeadAttributedTo(ctx context.Context, pool *store.Pool, iss
 		return false, fmt.Errorf("read the pull request heads of %s at %s: %w", issueKey, sha, err)
 	}
 	return found, nil
+}
+
+func mergeInRead() headsStatement {
+	return newHeadsStatement(linkedPullRequestTerms(), mergeInQuery, 2, "")
 }
 
 var mergeInQuery = `

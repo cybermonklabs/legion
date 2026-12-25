@@ -40,8 +40,7 @@ type GoogleServiceAccount struct {
 	HTTP    *http.Client
 	Source  oauth2.TokenSource
 
-	Accounts    map[string]string
-	MintSources map[string]string
+	Accounts map[string]string
 
 	Retry *Retry
 
@@ -129,22 +128,14 @@ func (m *GoogleServiceAccount) Mint(ctx context.Context, req MintRequest) (Minte
 	if err != nil {
 		return Minted{}, err
 	}
-	mint := m.Retry.start(req.Type)
-	if account := m.MintSources[req.Name]; account != "" {
-		credential, err := generateAccessToken(ctx, mint, m.HTTP, m.BaseURL, source, account, []string{GoogleCloudPlatformScope}, "300s")
-		if err != nil {
-			return Minted{}, fmt.Errorf("obtain the configured Google minting source: %w", err)
-		}
-		source = oauth2.StaticTokenSource(&oauth2.Token{AccessToken: credential.Value, Expiry: credential.Expires})
-	}
 	scopes := req.GoogleScopes
 	if len(scopes) == 0 {
 		scopes = []string{GoogleCloudPlatformScope}
 	}
-	return generateAccessToken(ctx, mint, m.HTTP, m.BaseURL, source, secret.ServiceAccount, scopes, GoogleAccessTokenLifetime)
+	return generateAccessToken(ctx, m.Retry.start(req.Type), m.HTTP, m.BaseURL, source, secret.ServiceAccount, scopes)
 }
 
-func generateAccessToken(ctx context.Context, mint *mintRetry, client *http.Client, base string, source oauth2.TokenSource, account string, scopes []string, lifetime string) (Minted, error) {
+func generateAccessToken(ctx context.Context, mint *mintRetry, client *http.Client, base string, source oauth2.TokenSource, account string, scopes []string) (Minted, error) {
 	const what = "mint Google service account token"
 	own, err := source.Token()
 	if err != nil {
@@ -152,7 +143,7 @@ func generateAccessToken(ctx context.Context, mint *mintRetry, client *http.Clie
 	}
 	endpoint := cmp.Or(base, GoogleIAMCredentialsURL) +
 		"/v1/projects/-/serviceAccounts/" + url.PathEscape(account) + ":generateAccessToken"
-	body, _ := json.Marshal(GenerateAccessTokenRequest{Scope: scopes, Lifetime: lifetime})
+	body, _ := json.Marshal(GenerateAccessTokenRequest{Scope: scopes, Lifetime: GoogleAccessTokenLifetime})
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return Minted{}, fmt.Errorf("%w: create Google service account token request: %w", ErrMintUpstream, err)
@@ -198,9 +189,6 @@ func (m *GoogleServiceAccount) serviceAccount(req MintRequest) (GoogleServiceAcc
 	}
 	if _, err := boundAccount(m.Accounts, req, parsed.GoogleServiceAccount.ServiceAccount); err != nil {
 		return GoogleServiceAccountValue{}, err
-	}
-	if m.MintSources[req.Name] != "" && m.Accounts[req.Name] != parsed.GoogleServiceAccount.ServiceAccount {
-		return GoogleServiceAccountValue{}, fmt.Errorf("%w: the profile's minting source is not configured for its target", ErrMintNotBound)
 	}
 	return parsed.GoogleServiceAccount, nil
 }

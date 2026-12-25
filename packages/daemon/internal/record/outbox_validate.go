@@ -111,7 +111,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !validNoticeKind(value.Kind) {
 			return fmt.Errorf("unknown notice kind %q", value.Kind)
 		}
-		if err := value.validateObligation(); err != nil {
+		if err := value.validateObligation(issue); err != nil {
 			return err
 		}
 		if (value.Kind == "catch-up") != (value.CatchUp != nil) {

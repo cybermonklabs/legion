@@ -8,7 +8,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/sjawhar/envoy/internal/contracts/topicprefix"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
@@ -131,5 +131,5 @@ func buildsAgentSubject(pass *analysis.Pass, node ast.Node) bool {
 
 func constantStartsWithPrefix(pass *analysis.Pass, expr ast.Expr) bool {
 	value, ok := astread.StringValue(pass, expr)
-	return ok && strings.HasPrefix(value, topicprefix.Agent)
+	return ok && strings.HasPrefix(value, contracts.AgentTopicPrefix)
 }

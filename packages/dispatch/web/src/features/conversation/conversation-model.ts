@@ -244,15 +244,6 @@ export function handoffFields(body: string): HandoffField[] | undefined {
   );
 }
 
-export type ConversationPosition = Pick<ConversationBase, "at" | "id">;
-
-export function compareConversationPositions(
-  left: ConversationPosition,
-  right: ConversationPosition
-) {
-  return compareTimestamps(right.at, left.at) || left.id.localeCompare(right.id);
-}
-
 export function buildConversations({
   asks,
   comments,
@@ -265,7 +256,9 @@ export function buildConversations({
     ...messages.map(messageConversation),
     ...handoffs.map(handoffConversation),
   ];
-  return conversations.sort(compareConversationPositions);
+  return conversations.sort(
+    (left, right) => compareTimestamps(right.at, left.at) || left.id.localeCompare(right.id)
+  );
 }
 
 export function sameObjects<T>(left: readonly T[] | null, right: readonly T[] | null): boolean {

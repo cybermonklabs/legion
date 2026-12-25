@@ -100,12 +100,6 @@ import type {
   UserIssueState,
 } from "./types";
 
-type IssueReferenceRoute = "/api/v1/issues/{key}/references";
-export type IssueReferenceShape = Omit<Query<IssueReferenceRoute, "get">, "versions">;
-export type IssueReferencePresentation =
-  | IssueReferencesAnswer
-  | Json200<Op<IssueReferenceRoute, "get">>;
-
 export type FetchImplementation = (
   input: RequestInfo | URL,
   init?: RequestInit
@@ -455,7 +449,7 @@ export function isNotOfferedYet(error: unknown): boolean {
   );
 }
 
-type ThreadPageQuery<P extends PathsOf<"get">> = Query<P, "get">;
+type ThreadPageQuery<P extends PathsOf<"get">> = Omit<Query<P, "get">, "order">;
 
 type AskThreadPageWithThreads = Omit<AskThreadPage, "threads"> & {
   threads: (AskThreadRow & IssueAskThreadRow)[] | null;
@@ -1694,7 +1688,7 @@ export class DispatchApiClient {
     const answer = await this.read(
       "/api/v1/issues/{key}/asks",
       { key },
-      { order: "activity", ...query }
+      { ...query, order: "activity" }
     );
     if (Array.isArray(answer)) throw notOfferedYetError();
     return answer;
@@ -1790,7 +1784,7 @@ export class DispatchApiClient {
     const answer = await this.read(
       "/api/v1/issues/{key}/comments",
       { key },
-      { order: "activity", ...query },
+      { ...query, order: "activity" },
       { signal }
     );
     if (!Array.isArray(answer)) return answer;
@@ -2178,11 +2172,8 @@ export class DispatchApiClient {
     );
   }
 
-  getIssueReferences(
-    key: string,
-    shape?: IssueReferenceShape
-  ): Promise<IssueReferencePresentation> {
-    return this.read("/api/v1/issues/{key}/references", { key }, { ...shape, versions: "latest" });
+  getIssueReferences(key: string): Promise<IssueReferencesAnswer> {
+    return this.read("/api/v1/issues/{key}/references", { key }, { versions: "latest" });
   }
 
   getIssueCollaborators(key: string) {

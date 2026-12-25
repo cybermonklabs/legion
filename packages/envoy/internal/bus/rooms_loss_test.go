@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -25,7 +24,7 @@ func TestARoomRequestWhoseConnectionIsReplacedOrClosedEndsAtTheLoss(t *testing.T
 			require.NoError(t, err)
 			flushRoomConnection(t, rig.admin)
 
-			ctx := testnats.Context(t)
+			ctx := testwait.Context(t)
 			type answer struct {
 				replies bus.RoomReplies
 				err     error

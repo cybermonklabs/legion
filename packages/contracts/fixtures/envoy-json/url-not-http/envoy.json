@@ -1,6 +1,0 @@
-{
-  "envoy": {
-    "url": "ftp://listener.internal.example",
-    "natsUrls": ["nats://one.internal.example:4222"]
-  }
-}

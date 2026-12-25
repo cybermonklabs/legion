@@ -39,15 +39,11 @@ type Target struct {
 type Opener func(target Target) (Source, error)
 
 func OpenKubectl(target Target) (Source, error) {
-	return openKubectl(target, nil, serviceAccountCA)
-}
-
-func openKubectl(target Target, env []string, caFile string) (Source, error) {
 	path, err := exec.LookPath(target.Kubectl)
 	if err != nil {
 		return nil, fmt.Errorf("find %s: %w", target.Kubectl, err)
 	}
-	return &kubectlSource{Target: target, path: path, env: env, caFile: caFile, forwards: map[string]*forward{}}, nil
+	return &kubectlSource{Target: target, path: path, forwards: map[string]*forward{}}, nil
 }
 
 var ErrClusterNotRead = errors.New("kubectl's Source reads the cluster first, to learn what kubectl's errors must not show, " +
@@ -56,8 +52,6 @@ var ErrClusterNotRead = errors.New("kubectl's Source reads the cluster first, to
 type kubectlSource struct {
 	Target
 	path        string
-	env         []string
-	caFile      string
 	mu          sync.Mutex
 	forwards    map[string]*forward
 	clusterRead bool
@@ -98,17 +92,8 @@ func (k *kubectlSource) redact(stderr string) string {
 
 func (k *kubectlSource) command(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, k.path, k.args(args...)...)
-	cmd.Env = append(append(os.Environ(), k.env...), "KUBERC=off")
+	cmd.Env = append(os.Environ(), "KUBERC=off")
 	return cmd
-}
-
-func (k *kubectlSource) getenv(key string) string {
-	for _, entry := range slices.Backward(k.env) {
-		if name, value, ok := strings.Cut(entry, "="); ok && name == key {
-			return value
-		}
-	}
-	return os.Getenv(key)
 }
 
 func (k *kubectlSource) args(args ...string) []string {
@@ -139,20 +124,20 @@ func (k *kubectlSource) clusterCA(ctx context.Context) ([]byte, error) {
 
 const inClusterContext = "in-cluster"
 
-const serviceAccountCA = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+var serviceAccountCA = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
 
 func (k *kubectlSource) Cluster(ctx context.Context) (Cluster, error) {
 	out, err := k.run(ctx, "config", "view", "--minify", "--output", "json")
 	if err != nil {
-		host, port := k.getenv("KUBERNETES_SERVICE_HOST"), k.getenv("KUBERNETES_SERVICE_PORT")
+		host, port := os.Getenv("KUBERNETES_SERVICE_HOST"), os.Getenv("KUBERNETES_SERVICE_PORT")
 		if k.Context == "" && host != "" && port != "" {
-			bundle, caErr := os.ReadFile(k.caFile)
+			bundle, caErr := os.ReadFile(serviceAccountCA)
 			if caErr != nil && !errors.Is(caErr, os.ErrNotExist) {
 				return Cluster{}, fmt.Errorf("read the pod's ServiceAccount CA certificate: %w", caErr)
 			}
 			ca, caErr := caCertificates(bundle)
 			if caErr != nil {
-				return Cluster{}, fmt.Errorf("the pod's ServiceAccount CA, %s, %w", k.caFile, caErr)
+				return Cluster{}, fmt.Errorf("the pod's ServiceAccount CA, %s, %w", serviceAccountCA, caErr)
 			}
 			k.clusterRead = true
 			return Cluster{Context: inClusterContext, Server: "https://" + net.JoinHostPort(host, port), CA: ca}, nil

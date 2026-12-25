@@ -19,7 +19,4 @@ It has the same PostgreSQL, tool and broker requirements as [`conflict-merger.sh
 | `step4-the-tester-completes-at-the-head-it-tested` | The daemon takes the report, advances to reviewing, and does not request a base merge. |
 
 The driver uses the daemon's HTTP routes, worker stream and GitHub event handlers with test stand-ins for external services.
-The driver checks that the first read leaves one scheduled confirmation and does not take over the tester's turn.
-It moves the first-read time and the scheduled confirmation's due time back together only after those checks, so the live executor runs the second GitHub read without a one-minute wall-clock wait.
-The driver counts role messages after their outbox rows finish and separately watches the worker stream for unexpected frames.
 `CONFLICT_NO_TAKEOVER_EVIDENCE_DIR` keeps the driver transcript, NATS log and daemon log.

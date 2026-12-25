@@ -4,7 +4,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 func innerCommand(prefix []string, invocation string, spec runtime.SpawnSpec, session, promptFile string) string {
@@ -54,6 +53,6 @@ func shimShellCommand(c shimCommand) string {
 	return marker + export + "exec " + switchUser + shellprefix.Word(c.legion) +
 		" worker-shim" + pathFlag + " --dir " + shellprefix.Word(c.workspace) +
 		" --connect " + shellprefix.Word(c.streamAddress) +
-		" --boot-token-file " + shellprefix.Word(c.bootTokenFile) + providerEnv + " --" + shimwire.FreezeWritersFlag +
+		" --boot-token-file " + shellprefix.Word(c.bootTokenFile) + providerEnv +
 		" -- " + c.inner
 }

@@ -1416,6 +1416,7 @@
 ["TestAStopRecordsEachWithdrawnMessageOnItsAttemptToThisSession"]	300
 ["TestAStopRecordsNothingForAMessageToAnotherSessionOrNoMessage"]	300
 ["TestAStopUsesTheDatabasePressTimeDespiteHostClockSkew"]	300
+["TestAStopWithdrawsTheNewestAttemptAtThePressDespiteAnAcceptedRetry"]	300
 ["TestAStoppedEventsSubscriptionLeavesTheRelayWhileItsSocketStaysOpen"]	300
 ["TestAStoredSizeInEitherSpellingReadsAsOneNumber"]	300
 ["TestAStoredUnitFormSizeReadsAsTheCountItSpells"]	300
@@ -3859,6 +3860,8 @@
 ["TestTheAPIAdmitsAProofAtAnOriginTheVerifierLists"]	300
 ["TestTheAcceptanceCarryUsesOnlyARepositoryContentsToken"]	300
 ["TestTheActivityFeedsETagChangesWithItsPagingQuery"]	300
+["TestTheAgentsLastActivityAnswersWhatMainsStatementDid"]	300
+["TestTheAgentsLastActivityReadsEventsThroughTheSessionActorIndex"]	300
 ["TestTheAgentsListStillAnswersAsBefore"]	300
 ["TestTheAnswerCarryApprovesNoVersionThatBreaksTheFormForEachFixture"]	300
 ["TestTheAnswerCarryApprovesNoVersionThatDefinesATermTwice"]	300

@@ -556,22 +556,8 @@ By default the test unpacks `packages/dispatch/legacy-web-dist.tgz` into a tempo
 To use an existing build instead, set `DISPATCH_E2E_LEGACY_WEB_DIST=<dir>/web`. Its sibling `COMMIT` must hold the pinned commit above.
 `packages/dispatch/scripts/build-legacy-web-dist.sh` rebuilds the checked-in archive and checks its digest. It uses Bun 1.4.4.
 
-The cross-build comparison runs in these targets under `//packages/dispatch`:
-
-| Target | Rows |
-| --- | --- |
-| `e2e_cross_build_previous` | Rollback, saved-edit Pages, and the unknown event type |
-| `e2e_cross_build_previous_compatibility` | Lazy loads, comments, references, and the other saved-edit compatibility rows |
-| `e2e_cross_build_previous_earlier_input` | An earlier page typing through a delete and restore |
-| `e2e_cross_build_previous_stale_reconnect` | The earlier page reconnecting after restore with its pre-delete count |
-| `e2e_cross_build_previous_returning_tab` | A tab returning after a delete and restore |
-| `e2e_cross_build_previous_safe_delete` | Deleted on return, count 0, and other callers |
-| `e2e_cross_build_previous_reload` | Kept writes and the retired tab |
-| `e2e_cross_build_previous_transport` | Both cross-build page and server walks |
-| `e2e_cross_build_previous_store` | A lock held during a write and the cross-process store ordering rows |
-
-All take the earlier server and web app from
-`//packages/envoy/scripts:dispatch_previous_release` and check its `COMMIT` before starting Playwright.
+`//packages/dispatch:e2e_cross_build_previous` takes the earlier server and web app from
+`//packages/envoy/scripts:dispatch_previous_release` and checks its `COMMIT` before starting Playwright.
 Bazel uses `PREVIOUS_RELEASE_COMMIT` from `packages/envoy/scripts/dispatch-build-pins.txt` unless
 you pass `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>`.
 To supply B yourself outside Bazel:
@@ -1219,7 +1205,7 @@ its own workers at one.
 Run wall-clock tests with one worker so that other rows do not affect the readings.
 `e2e/main-thread-hold.ts` fails a measuring row of `e2e/heavy-bodies.e2e.ts` or
 `e2e/nested-directive.e2e.ts` if the run uses more than one worker.
-`e2e/agent-workspace-budget.e2e.ts`, `e2e/agent-workspace-timing.e2e.ts`, `e2e/code-highlighting-timing.e2e.ts`, `e2e/deep-documents.e2e.ts`, `e2e/model-aid-latency.e2e.ts`, and `e2e/textarea-list-newline-timing.e2e.ts` read their own clocks and take the one worker from the command that runs them.
+`e2e/agent-workspace-budget.e2e.ts`, `e2e/agent-workspace-timing.e2e.ts`, `e2e/deep-documents.e2e.ts`, `e2e/model-aid-latency.e2e.ts`, and `e2e/textarea-list-newline-timing.e2e.ts` read their own clocks and take the one worker from the command that runs them.
 Run `bun run e2e:clock` to select all three projects with `--workers=1`. To run just the
 workspace budget check, use
 `bun run e2e -- --project=chromium-alone e2e/agent-workspace-budget.e2e.ts --workers=1`.
@@ -2039,7 +2025,7 @@ What gives these rows the quiet machine is no longer the order they run in: it i
 worker wide. For the rows that measure through `e2e/main-thread-hold.ts` the row itself holds
 the run to that: its guard fails a measuring row in a run of more than one worker rather than
 reporting timing contaminated by those workers.
-`agent-workspace-budget.e2e.ts`, `e2e/code-highlighting-timing.e2e.ts`, `e2e/deep-documents.e2e.ts`, and `e2e/model-aid-latency.e2e.ts` read their own clocks.
+`agent-workspace-budget.e2e.ts`, `e2e/deep-documents.e2e.ts`, and `e2e/model-aid-latency.e2e.ts` read their own clocks.
 For those files, the refusal at the top of `e2e/playwright.config.ts` (`timingFile`) prints `--workers=1`, and
 `bun run e2e:clock` names it too.
 Each still caps its own workers at one, which holds a project's own rows to one at a time
@@ -2068,9 +2054,6 @@ the editor call bounds and records the first-screen and key-to-display p90s, and
 `textarea-list-newline-timing.e2e.ts` also runs only in `chromium-alone`: it times the newline
 key in each writing box on a text of the boxes' size, and the key's other rows run in `chromium`,
 in `textarea-list-continue.e2e.ts`.
-`code-highlighting-timing.e2e.ts` also runs only in `chromium-alone`: it times the first draw of
-a version of 20 Go code blocks against the same blocks with no info string, and the highlighting
-rows themselves run in `chromium`, in `code-highlighting.e2e.ts`.
 The clock projects select by `testMatch` alone, where `webkit` and `firefox` select by an engine tag:
 their axis is the file, not a behaviour. Every row of a clock-read file runs here whatever it
 asserts, because what puts it here is that its claim is a wall-clock time, and

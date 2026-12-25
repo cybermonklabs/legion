@@ -369,12 +369,12 @@ const ciLaneActivatedAt = "2000-01-01T00:00:00Z";
 
 async function feedCIRecord(stack: Stack, manifest: Manifest): Promise<string> {
   if (stack.listener_url === "") throw new Error("a head stack runs no listener");
-  await awaitFact("the CI intake to record its position dispatch-ci-copies", 60_000, async () =>
+  await awaitFact("the CI intake to bind dispatch-ci", 60_000, async () =>
     (await psql(
       databaseUrl,
-      "select count(*) from ci_event_positions where durable = 'dispatch-ci-copies'"
+      "select count(*) from ci_event_positions where durable = 'dispatch-ci'"
     )) === "0"
-      ? "ci_event_positions holds no such row"
+      ? "it holds no position"
       : ""
   );
   await psql(

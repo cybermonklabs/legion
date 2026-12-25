@@ -52,12 +52,6 @@
         "$ref": "#/components/schemas/IssueTreeTuple"
       },
       "type": "array"
-    },
-    "view": {
-      "enum": [
-        "plan"
-      ],
-      "type": "string"
     }
   },
   "required": [

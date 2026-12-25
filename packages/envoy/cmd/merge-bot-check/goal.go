@@ -498,25 +498,11 @@ func knownFailedCI(e runEvidence) bool {
 	return j.ID > 0 && j.Status == "completed" && cievidence.Conclusion(j.Conclusion).IsExactFailure()
 }
 
-const (
-	mainCacheWorkflowPath = ".github/workflows/main-cache.yaml"
-	mainCacheJob          = "main-cache"
-)
-
-func knownFailedMainCache(e runEvidence) bool {
-	if len(e.Jobs) != 1 || e.Jobs[0].Name != mainCacheJob || e.Run.Path != mainCacheWorkflowPath ||
-		e.Run.Status != "completed" || !cievidence.Conclusion(e.Run.Conclusion).IsExactFailure() {
-		return false
-	}
-	j := e.Jobs[0]
-	return j.ID > 0 && j.Status == "completed" && cievidence.Conclusion(j.Conclusion).IsExactFailure()
-}
-
 func (c *apiClient) mainBazelContext(ctx context.Context, repo string, staged workflowRun, targets []mergebot.FailedTarget) (*mainBazelContext, error) {
 	var listing struct {
 		Runs []workflowRun `json:"workflow_runs"`
 	}
-	path := fmt.Sprintf("/repos/%s/actions/workflows/main-cache.yaml/runs?branch=main&event=push&per_page=10&created=%s", repo,
+	path := fmt.Sprintf("/repos/%s/actions/workflows/ci.yaml/runs?branch=main&event=push&per_page=10&created=%s", repo,
 		url.QueryEscape("<="+staged.CreatedAt.UTC().Format(time.RFC3339)))
 	if err := c.get(ctx, path, &listing); err != nil {
 		return nil, err
@@ -525,7 +511,7 @@ func (c *apiClient) mainBazelContext(ctx context.Context, repo string, staged wo
 		return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), cmp.Compare(b.ID, a.ID))
 	})
 	for _, run := range listing.Runs {
-		if run.ID <= 0 || run.HeadSHA == "" || run.Path != mainCacheWorkflowPath || run.HeadRepository.FullName != repo ||
+		if run.ID <= 0 || run.HeadSHA == "" || run.Path != ciWorkflowPath || run.HeadRepository.FullName != repo ||
 			run.Event != "push" || run.HeadBranch != "main" || run.Attempt != 1 || run.Status != "completed" ||
 			run.UpdatedAt.IsZero() || run.UpdatedAt.After(staged.CreatedAt) || !cievidence.Conclusion(run.Conclusion).IsExactFailure() {
 			continue
@@ -534,7 +520,7 @@ func (c *apiClient) mainBazelContext(ctx context.Context, repo string, staged wo
 		if err != nil {
 			return nil, err
 		}
-		if !knownFailedMainCache(runEvidence{Run: run, Jobs: jobs}) {
+		if !knownFailedCI(runEvidence{Run: run, Jobs: jobs}) {
 			continue
 		}
 		file, err := c.goalBazelEvidence(ctx, repo, run)

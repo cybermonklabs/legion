@@ -69,12 +69,7 @@ export function ThreadRow({
       >
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs">
-            <span
-              className={`font-medium ${pageMutedText}`}
-              data-thread-kind=""
-              {...{ elementtiming: "issue-panel-content" }}
-              {...pageChrome}
-            >
+            <span className={`font-medium ${pageMutedText}`} data-thread-kind="" {...pageChrome}>
               <KindWords text={text} />
             </span>
             {}

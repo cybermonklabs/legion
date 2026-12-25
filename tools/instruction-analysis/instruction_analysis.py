@@ -6,6 +6,7 @@ import importlib.util
 
 COMMANDS = {
     'diagnose': ('report', 'Diagnose corrected failures in a window'),
+    'weekly': ('weekly', 'Review a week with a frozen codebook'),
     'scorer': ('scorer', 'Build and validate an action scorer'),
     'rerun': ('rerun', 'Compare actions after changing an instruction'),
     'clarity': ('clarity_measure', 'Validate a density measure of unexplained references'),

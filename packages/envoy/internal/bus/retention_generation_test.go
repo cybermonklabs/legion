@@ -157,53 +157,6 @@ func TestEventStreamsRetentionUpgradeKeepsBacklogAndTheReaderFloor(t *testing.T)
 	}
 }
 
-func TestReadinessRetentionKeepsReadinessAfterDispatchAcknowledges(t *testing.T) {
-	t.Parallel()
-	const subject = "notifications.github.example.repo.readiness"
-	for _, keep := range []bool{false, true} {
-		t.Run(fmt.Sprintf("keeper=%v", keep), func(t *testing.T) {
-			_, js := startClusterJetStream(t)
-			cfg := *streamCfg
-			cfg.Retention = nats.InterestPolicy
-			cfg.Replicas = 1
-			if _, err := js.AddStream(&cfg); err != nil {
-				t.Fatal(err)
-			}
-			durable := RetentionDurableConfig()
-			if !keep {
-				durable.FilterSubjects = slices.DeleteFunc(durable.FilterSubjects, func(filter string) bool {
-					return strings.HasPrefix(filter, "notifications.github.")
-				})
-			}
-			if _, err := js.AddConsumer(Stream, &durable); err != nil {
-				t.Fatal(err)
-			}
-			sub, err := js.PullSubscribe(subject, DispatchDeliveryDurable, nats.BindStream(Stream), nats.ManualAck())
-			if err != nil {
-				t.Fatal(err)
-			}
-			ack, err := js.Publish(subject, []byte(subject))
-			if err != nil {
-				t.Fatal(err)
-			}
-			msgs, err := sub.Fetch(1, nats.Context(testwait.Context(t)))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := msgs[0].AckSync(); err != nil {
-				t.Fatal(err)
-			}
-			if keep {
-				requireStored(t, js, []uint64{ack.Sequence})
-				return
-			}
-			if _, err := js.GetMsg(Stream, ack.Sequence); !errors.Is(err, nats.ErrMsgNotFound) {
-				t.Fatalf("readiness without retention interest after acknowledgement: %v, want message not found", err)
-			}
-		})
-	}
-}
-
 func TestAStartCreatesItsRetentionDurableBeforeItWritesTheStream(t *testing.T) {
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
@@ -221,7 +174,7 @@ func TestAStartCreatesItsRetentionDurableBeforeItWritesTheStream(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := sniffer.FlushWithContext(testnats.Context(t)); err != nil {
+	if err := sniffer.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	startOnCluster(t, cluster, answered(t, withRetentionDurable(), WithInterestRetention(true))...)

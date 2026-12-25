@@ -1,8 +1,7 @@
 // Command natstail writes Dispatch and Envoy envelopes from a NATS subject to stdout. It reads the
-// NATS servers from envoy.natsUrls in ${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json, or from
-// NATS_URLS where it is set (natsServers), and connects as the nkey user NATS_NKEY_SEED_FILE (or
-// NATS_NKEY_SEED) names. It runs no `!` command, so it never reads envoy.natsSeed: a run against a
-// NATS that requires a user needs NATS_NKEY_SEED_FILE.
+// NATS servers from envoy.natsUrls in ${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json and connects
+// as the nkey user NATS_NKEY_SEED_FILE (or NATS_NKEY_SEED) names. It runs no `!` command, so it
+// never reads envoy.natsSeed: a run against a NATS that requires a user needs NATS_NKEY_SEED_FILE.
 //
 // It is an operator tool: no image or release ships it.
 package main
@@ -20,6 +19,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/config"
 )
 
 func main() {
@@ -46,20 +46,18 @@ func main() {
 		os.Exit(2)
 	}
 
-	home, err := os.UserHomeDir()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "natstail: load envoy config: get home: %v\n", err)
-		os.Exit(1)
-	}
-	urls, err := natsServers(os.LookupEnv, home, statDevice)
+	cfg, err := config.Load(os.LookupEnv, config.LoadOptions{})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "natstail: load envoy config: %v\n", err)
 		os.Exit(1)
 	}
+	for _, warning := range cfg.Warnings {
+		fmt.Fprintf(os.Stderr, "natstail: %s\n", warning.Fix)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
-	if err := tail(ctx, urls, *subject, *count, os.Stdout); err != nil {
+	if err := tail(ctx, cfg.Envoy.NatsURLs, *subject, *count, os.Stdout); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			fmt.Fprintln(os.Stderr, "natstail: timed out waiting for envelopes")
 		} else {

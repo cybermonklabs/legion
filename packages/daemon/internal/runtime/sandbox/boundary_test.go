@@ -163,6 +163,9 @@ func (rig *initRig) delete(pod *rigPod) {
 func (rig *initRig) initialize(pod *rigPod) error {
 	rig.t.Helper()
 	for _, volume := range pod.spec.Volumes {
+		if volume.Projected != nil && slices.ContainsFunc(volume.Projected.Sources, func(source corev1.VolumeProjection) bool { return source.Secret != nil }) {
+			rig.t.Fatalf("volume %s projects a Secret, which the rig does not model", volume.Name)
+		}
 		if volume.Secret != nil && len(volume.Secret.Items) == 0 {
 			rig.t.Fatalf("volume %s mounts every key of Secret %s, which the rig does not model", volume.Name, volume.Secret.SecretName)
 		}
@@ -198,19 +201,20 @@ func (rig *initRig) initialize(pod *rigPod) error {
 			}
 		}
 		if volume.Secret != nil {
-			if err := projectRigSecret(dir, volume.Secret.Items); err != nil {
-				return err
-			}
-		}
-		if volume.Projected != nil {
-			for _, source := range volume.Projected.Sources {
-				if source.Secret != nil {
-					if len(source.Secret.Items) == 0 {
-						return fmt.Errorf("volume %s projects every key of Secret %s", volume.Name, source.Secret.Name)
-					}
-					if err := projectRigSecret(dir, source.Secret.Items); err != nil {
-						return err
-					}
+			for _, item := range volume.Secret.Items {
+				value := "not-the-provisioning-token"
+				switch item.Key {
+				case provisionTokenKey:
+					value = canaryToken
+				case cacheTokenKey:
+					value = boundaryCacheToken
+				}
+				path := filepath.Join(dir, item.Path)
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					return err
+				}
+				if err := os.WriteFile(path, []byte(value), 0o600); err != nil {
+					return err
 				}
 			}
 		}
@@ -218,26 +222,6 @@ func (rig *initRig) initialize(pod *rigPod) error {
 	}
 	for _, c := range pod.spec.InitContainers {
 		if err := rig.runContainer(pod.dir, volumes, c); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func projectRigSecret(dir string, items []corev1.KeyToPath) error {
-	for _, item := range items {
-		value := "not-the-provisioning-token"
-		switch item.Key {
-		case provisionTokenKey:
-			value = canaryToken
-		case cacheTokenKey:
-			value = boundaryCacheToken
-		}
-		path := filepath.Join(dir, item.Path)
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			return err
-		}
-		if err := os.WriteFile(path, []byte(value), 0o600); err != nil {
 			return err
 		}
 	}

@@ -359,9 +359,7 @@ var (
 	InvalidMarkdown      = both("INVALID_MARKDOWN", http.StatusBadRequest)
 	InvalidMessage       = both("INVALID_MESSAGE", http.StatusBadRequest)
 	InvalidNumberProject = both("INVALID_NUMBER_PROJECT", http.StatusBadRequest)
-	// InvalidOffset refuses a query offset that is not one nonnegative integer (apiRoute.decoded),
-	// and an offset above 0 on a list whose rows move between two reads (positionField.Moves),
-	// GET /api/v2/agents, whose OpenAPI entry states offset's maximum 0, naming after.
+	// InvalidOffset refuses a query offset that is not one nonnegative integer (apiRoute.decoded).
 	InvalidOffset = both("INVALID_OFFSET", http.StatusBadRequest)
 	// InvalidOp refuses a malformed document edit operation, including an invalid replacement
 	// or a pointer with a disallowed target type (on attributes). It also refuses accepting
@@ -405,14 +403,6 @@ var (
 	IssueChanged   = both("ISSUE_CHANGED", http.StatusConflict)
 	IssueClaimed   = both("ISSUE_CLAIMED", http.StatusConflict)
 	IssueClosed    = both("ISSUE_CLOSED", http.StatusConflict)
-	// IssueChecksNotPassing refuses a close while a merged issue has a check that does not pass.
-	IssueChecksNotPassing = both("ISSUE_CHECKS_NOT_PASSING", http.StatusConflict)
-	// IssueChecksUnreadable asks the client to retry when failed reads are the only reason to refuse the close.
-	IssueChecksUnreadable = both("ISSUE_CHECKS_UNREADABLE", http.StatusServiceUnavailable)
-	// IssueChecksChanged asks for a retry when the stored inputs to the close keep changing.
-	IssueChecksChanged = both("ISSUE_CHECKS_CHANGED", http.StatusServiceUnavailable)
-	// IssueCloseBasisChanged asks the caller to save a change of comparison basis separately.
-	IssueCloseBasisChanged = both("ISSUE_CLOSE_BASIS_CHANGED", http.StatusConflict)
 	// IssueNotFound also answers a caller that cannot see an issue, as AskNotFound (NotFound under
 	// /api/v1) and ThreadNotFound answer one that cannot see an ask: the status, body and headers
 	// of a row that does not exist, with nothing written (withinSeenTarget in api's

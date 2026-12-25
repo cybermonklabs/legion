@@ -46,6 +46,7 @@ var errNoticeRowGone = errors.New("the notice row was deleted under its lease")
 
 var errDesignGateReminderObsolete = errors.New("the design-gate reminder no longer applies")
 
+// Leaving admitted differs from other ways a reminder goes stale: the same run can become overdue again.
 type designGateReminderLeftAdmitted struct{ generation uint64 }
 
 func (designGateReminderLeftAdmitted) Error() string {
@@ -251,6 +252,14 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 }
 
 func noticeArchitect(project string, tree map[string]record.Issue, issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {
+	if notice.Kind == record.CoreObligationOwnerNotice {
+		ownerProject, ok := notice.Claim.Project()
+		_, _, valid := notice.Claim.Cut()
+		if !ok || !valid || ownerProject != project {
+			return "", fmt.Errorf("obligation notice has no owner claim in project %s", project)
+		}
+		return notice.Claim, nil
+	}
 	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice {
 		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
 	}

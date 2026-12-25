@@ -8,7 +8,6 @@ import {
   type BodyRead,
   commentA,
   endAsAReload,
-  everyTurnMounted,
   HELD,
   type Held,
   listTurn,
@@ -110,12 +109,8 @@ async function openConversation(
   if (stopped) await stopTheEditSave(queryClient, editComment, conversationComment, revision);
   const restoreViewport = stubViewport(phone ? PHONE_WIDTH : DESKTOP_WIDTH);
   let view = render(tab(NOTHING_READ, true, queryClient));
-  const listed = async () => {
-    await waitFor(() =>
-      expect(document.querySelector('[data-turn="comment:comment-a"]')).not.toBe(null)
-    );
-    await everyTurnMounted();
-  };
+  const listed = () =>
+    waitFor(() => expect(document.querySelector('[data-turn="comment:comment-a"]')).not.toBe(null));
   await listed();
   return {
     answerRead: (answer) => {

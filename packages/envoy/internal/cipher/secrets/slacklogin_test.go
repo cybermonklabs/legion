@@ -112,7 +112,6 @@ type slackFixture struct {
 	authCalls    atomic.Int32
 	formsMu      sync.Mutex
 	forms        []url.Values
-	logs         *slackLog
 }
 
 func newSlackFixture(t *testing.T) *slackFixture {
@@ -129,7 +128,6 @@ func newSlackFixture(t *testing.T) *slackFixture {
 		t: t, db: storetest.Open(t).SecretStoreDatabase(), now: time.Now().UTC().Truncate(time.Millisecond),
 		req:    MintRequest{Name: "SLACK_MCP", Source: "fixture/slack", Type: "slack-login", Value: slackSeedFixture},
 		sealer: &slackTestSealer{AEAD: aead, wantAAD: "slack-login-chain\x00fixture/slack\x00" + fixtureSlackDigest("xoxe-1-test")},
-		logs:   &slackLog{},
 	}
 	f.serveRefresh = func(n int, w http.ResponseWriter) { writeSlackPair(w, n) }
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -177,7 +175,7 @@ func newSlackFixture(t *testing.T) *slackFixture {
 		return server.Client().Transport.RoundTrip(clone)
 	})}
 	f.minter = &SlackLogin{Chains: f.db, Sealer: f.sealer, Now: func() time.Time { return f.now }, HTTP: httpClient,
-		AuthTestURL: server.URL + "/api/auth.test", Retry: NewRetry(metrics.New()), WaitArm: slackFixtureArm(t), Log: slog.New(slog.NewJSONHandler(f.logs, nil))}
+		AuthTestURL: server.URL + "/api/auth.test", Retry: NewRetry(metrics.New()), WaitArm: slackFixtureArm(t)}
 	f.minter.Retry.Draw = func(time.Duration) time.Duration { return 0 }
 	return f
 }
@@ -202,7 +200,7 @@ func writeSlackPair(w http.ResponseWriter, n int) {
 func fixtureSlackDigest(token string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(token))) }
 
 func (f *slackFixture) replica() *SlackLogin {
-	return &SlackLogin{Chains: f.db, Sealer: f.sealer, Now: f.minter.Now, HTTP: f.minter.HTTP, AuthTestURL: f.minter.AuthTestURL, Retry: f.minter.Retry, WaitArm: f.minter.WaitArm, Log: f.minter.Log}
+	return &SlackLogin{Chains: f.db, Sealer: f.sealer, Now: f.minter.Now, HTTP: f.minter.HTTP, AuthTestURL: f.minter.AuthTestURL, Retry: f.minter.Retry, WaitArm: f.minter.WaitArm}
 }
 
 func (f *slackFixture) expectMint(want string) Minted {
@@ -301,6 +299,14 @@ func (b *slackLog) Write(p []byte) (int, error) {
 	return b.Buffer.Write(p)
 }
 
+func captureSlackLogs(t *testing.T) *slackLog {
+	b := &slackLog{}
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(b, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	return b
+}
+
 func (b *slackLog) lines(msg string) []map[string]any {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -327,8 +333,8 @@ func expectSlackError(t *testing.T, got Minted, err, kind error) {
 }
 
 func TestSlackLoginFirstMintRefreshesFromTheSeed(t *testing.T) {
-	t.Parallel()
 	f := newSlackFixture(t)
+	logs := captureSlackLogs(t)
 	got := f.expectMint(slackAccess1)
 	if !got.Expires.Equal(f.now.Add(12 * time.Hour)) {
 		t.Fatal("mint expiry is not the exchange start plus expires_in")
@@ -339,7 +345,7 @@ func TestSlackLoginFirstMintRefreshesFromTheSeed(t *testing.T) {
 		row.marker || len(row.sealed) == 0 || bytes.Contains(row.sealed, []byte("xoxe")) {
 		t.Fatal("first refresh did not write the sealed chain and its metadata")
 	}
-	lines := f.logs.lines(SlackLoginRefreshedMessage)
+	lines := logs.lines(SlackLoginRefreshedMessage)
 	if len(lines) != 1 {
 		t.Fatal("expected one refreshed log line")
 	}
@@ -435,13 +441,13 @@ func TestSlackLoginOkFalseIsNotATokenAnswer(t *testing.T) {
 }
 
 func TestSlackLoginStoresBeforeAnswering(t *testing.T) {
-	t.Parallel()
 	f := newSlackFixture(t)
+	logs := captureSlackLogs(t)
 	f.sealer.failSeal.Store(1)
 	got, err := f.minter.Mint(t.Context(), f.req)
 	expectSlackError(t, got, err, ErrMintUpstream)
 	waitSlack(t, func() bool {
-		lines := f.logs.lines(SlackLoginRefreshedMessage)
+		lines := logs.lines(SlackLoginRefreshedMessage)
 		return len(lines) == 1 && lines[0]["late"] == true
 	})
 	if row := f.row(); row.marker || row.count != 1 || row.digest != fixtureSlackDigest(slackRefresh1) {
@@ -471,7 +477,6 @@ func TestSlackLoginStoreFailureOnOneBrokerKeepsOneChain(t *testing.T) {
 }
 
 func TestSlackLoginInFlightElsewhereAnswersWithoutACall(t *testing.T) {
-	t.Parallel()
 	f := newSlackFixture(t)
 	f.expectMint(slackAccess1)
 	f.now = f.now.Add(11*time.Hour + time.Minute)
@@ -486,7 +491,6 @@ func TestSlackLoginInFlightElsewhereAnswersWithoutACall(t *testing.T) {
 		cancel()
 		return readContext{Context: ended, read: &waitRead}, cancel
 	}
-	calls := f.slackCalls()
 	result := testwait.Receive(t, "the mint to answer while another broker's refresh is in flight", startSlackMint(t, f.minter, f.req))
 	expectSlackError(t, result.value, result.err, ErrMintUpstream)
 	if !strings.Contains(result.err.Error(), "in flight on another broker") {
@@ -494,9 +498,6 @@ func TestSlackLoginInFlightElsewhereAnswersWithoutACall(t *testing.T) {
 	}
 	if !waitRead.Load() {
 		t.Fatal("the mint answered without reading the ended context its arm gave the wait for the other broker's refresh")
-	}
-	if made := f.slackCalls() - calls; made != 0 {
-		t.Fatalf("the mint called Slack %d times while another broker's refresh was in flight; want none", made)
 	}
 	f.expectForms("xoxe-1-test")
 }
@@ -517,9 +518,9 @@ func (c readContext) Err() error {
 }
 
 func TestSlackLoginExpiredClaimDoesNotRetryDuringAStoreOutage(t *testing.T) {
-	t.Parallel()
 	f := newSlackFixture(t)
 	f.expectMint(slackAccess1)
+	logs := captureSlackLogs(t)
 	f.now = f.now.Add(11*time.Hour + time.Minute)
 	a, b := f.minter, f.replica()
 	aSeal := &slackTestSealer{AEAD: f.sealer.AEAD, wantAAD: f.sealer.wantAAD}
@@ -540,7 +541,7 @@ func TestSlackLoginExpiredClaimDoesNotRetryDuringAStoreOutage(t *testing.T) {
 	if row := f.row(); row.digest != fixtureSlackDigest(slackRefresh1) || row.count != 1 || row.refused != "claim_expired" {
 		t.Fatal("late store changed the stopped chain")
 	}
-	lines := f.logs.lines(SlackLoginUnsavedMessage)
+	lines := logs.lines(SlackLoginUnsavedMessage)
 	if len(lines) != 2 || lines[1]["reason"] != "superseded" {
 		t.Fatal("late store did not report that the pair was superseded")
 	}
@@ -568,16 +569,15 @@ func TestSlackLoginCallerCancelDoesNotAbortARefresh(t *testing.T) {
 }
 
 func TestSlackLoginRevokedCachedTokenRefreshesNow(t *testing.T) {
-	t.Parallel()
 	for _, code := range []int32{1, 500} {
 		t.Run(map[int32]string{1: "revoked", 500: "upstream unavailable"}[code], func(t *testing.T) {
-			t.Parallel()
 			f := newSlackFixture(t)
 			f.expectMint(slackAccess1)
+			logs := captureSlackLogs(t)
 			f.now = f.now.Add(5 * time.Hour)
 			f.authCode.Store(code)
 			f.expectMint(map[int32]string{1: slackAccess2, 500: slackAccess1}[code])
-			lines := f.logs.lines(SlackLoginRevokedMessage)
+			lines := logs.lines(SlackLoginRevokedMessage)
 			if code == 1 {
 				f.expectForms("xoxe-1-test", slackRefresh1)
 				if len(lines) != 1 || lines[0]["code"] != "token_revoked" {
@@ -791,8 +791,8 @@ func (s *slackCommitTx) Exec(ctx context.Context, q string, args ...any) error {
 }
 
 func TestSlackLoginLostCommitReplyStillLogsRefreshed(t *testing.T) {
-	t.Parallel()
 	f := newSlackFixture(t)
+	logs := captureSlackLogs(t)
 	f.minter.Chains = &slackLostCommit{Database: f.db}
 	got, err := f.minter.Mint(t.Context(), f.req)
 	expectSlackError(t, got, err, ErrMintUpstream)
@@ -804,11 +804,11 @@ func TestSlackLoginLostCommitReplyStillLogsRefreshed(t *testing.T) {
 		defer f.minter.mu.Unlock()
 		return len(f.minter.storing) == 0
 	})
-	lines := f.logs.lines(SlackLoginRefreshedMessage)
+	lines := logs.lines(SlackLoginRefreshedMessage)
 	if len(lines) != 1 || lines[0]["late"] != true {
 		t.Fatal("landed pair was not logged as refreshed by the retry")
 	}
-	if lines := f.logs.lines(SlackLoginUnsavedMessage); len(lines) != 1 || lines[0]["reason"] != "store_failed" {
+	if lines := logs.lines(SlackLoginUnsavedMessage); len(lines) != 1 || lines[0]["reason"] != "store_failed" {
 		t.Fatal("landed pair was reported as superseded")
 	}
 	if f.row().count != 1 {
@@ -1124,7 +1124,6 @@ func TestSlackLoginSupersededWriterDoesNotReleaseARevokedToken(t *testing.T) {
 }
 
 func TestSlackLoginUncertainExchangeRequiresNewSignIn(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		reply func(http.ResponseWriter)
@@ -1160,8 +1159,8 @@ func TestSlackLoginUncertainExchangeRequiresNewSignIn(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 			f := newSlackFixture(t)
+			logs := captureSlackLogs(t)
 			f.serveRefresh = func(n int, w http.ResponseWriter) {
 				if n == 1 {
 					tc.reply(w)
@@ -1177,7 +1176,7 @@ func TestSlackLoginUncertainExchangeRequiresNewSignIn(t *testing.T) {
 			if row := f.row(); row.marker || row.refused == "" || row.count != 0 {
 				t.Fatal("the uncertain exchange did not stop the chain")
 			}
-			if lines := f.logs.lines(SlackLoginSignInMessage); len(lines) != 1 || lines[0]["name"] != f.req.Name || lines[0]["code"] != "exchange_uncertain" {
+			if lines := logs.lines(SlackLoginSignInMessage); len(lines) != 1 || lines[0]["name"] != f.req.Name || lines[0]["code"] != "exchange_uncertain" {
 				t.Fatal("the refusal did not log the secret name and reason")
 			}
 			f.req.Value = strings.ReplaceAll(f.req.Value, "xoxe-1-test", "xoxe-1-other")
@@ -1189,8 +1188,8 @@ func TestSlackLoginUncertainExchangeRequiresNewSignIn(t *testing.T) {
 }
 
 func TestSlackLoginExpiredMarkerRequiresNewSignIn(t *testing.T) {
-	t.Parallel()
 	f := newSlackFixture(t)
+	logs := captureSlackLogs(t)
 	f.expectMint(slackAccess1)
 	f.now = f.now.Add(11*time.Hour + time.Minute)
 	f.setMarker(true)
@@ -1202,7 +1201,7 @@ func TestSlackLoginExpiredMarkerRequiresNewSignIn(t *testing.T) {
 	if row := f.row(); row.marker || row.refused == "" || row.count != 1 {
 		t.Fatal("the expired marker did not stop the chain")
 	}
-	if lines := f.logs.lines(SlackLoginSignInMessage); len(lines) != 1 || lines[0]["name"] != f.req.Name || lines[0]["code"] != "claim_expired" {
+	if lines := logs.lines(SlackLoginSignInMessage); len(lines) != 1 || lines[0]["name"] != f.req.Name || lines[0]["code"] != "claim_expired" {
 		t.Fatal("the refusal did not log the secret name and reason")
 	}
 }

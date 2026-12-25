@@ -243,9 +243,6 @@ export const CheckResultEventPayloadSchema = z
     verdict: z.enum(["pass", "fail"]),
     role: z.string(),
     commit_sha: z.string(),
-    request_id: z.string().optional(),
-    attempt_id: z.string().optional(),
-    ran: z.boolean().optional(),
   })
   .readonly();
 

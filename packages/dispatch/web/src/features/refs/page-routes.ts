@@ -75,7 +75,6 @@ export const ISSUE_TABS = [
   "plan",
   "steps",
   "conversation",
-  "threads",
   "children",
   "artifacts",
   "activity",
@@ -123,8 +122,11 @@ export function issueTabForRoute(
   if (isPlainIssueRoute(route)) {
     return route.kind;
   }
-  if (route.kind === "conversation" || route.kind === "threads" || route.kind === "dashboard") {
-    return route.kind;
+  if (route.kind === "conversation") {
+    return "conversation";
+  }
+  if (route.kind === "dashboard") {
+    return "dashboard";
   }
   if (route.kind === "artifact") {
     return isPrimaryDocumentArtifactRoute(route, artifact) ? "spec" : "artifacts";
@@ -247,6 +249,10 @@ export function parseIssuePath(pathname: string, search = ""): IssueRoute | unde
   };
 }
 
+export function unknownToShell(pathname: string, newPage = false): boolean {
+  return !newPage && parseIssuePath(pathname)?.kind === "threads";
+}
+
 export function parseProjectPath(pathname: string, search = ""): ProjectRoute | undefined {
   const match = pathname.match(projectPathPattern);
   if (match === null) {
@@ -352,6 +358,7 @@ export function buildProjectPath(route: ProjectRoute): string {
 }
 
 export function routeHasMargin(pathname: string, search = ""): boolean {
+  if (unknownToShell(pathname)) return false;
   return (
     parseIssuePath(pathname, search) !== undefined ||
     parseProjectPath(pathname, search)?.kind === "document"

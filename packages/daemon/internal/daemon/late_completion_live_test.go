@@ -39,7 +39,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -114,40 +113,9 @@ func TestLateCompletionsThroughTheRealClaudeLegionToolLive(t *testing.T) {
 	if os.Getenv("LEGION_TEST_BUILD_BAZEL") == "" {
 		fixtureenv.Live(t)
 	}
-	runOwnedOmpProof(t, lateProofTemplates, func(homeRoot string) {
+	runOwnedOmpProof(t, func(homeRoot string) {
 		proveLateCompletionPairing(t, runtime.BackendClaude, homeRoot)
 	})
-}
-
-func lateProofTemplates(t *testing.T) []string {
-	t.Helper()
-	scratchTemplateMade := startScratchDispatchTemplate(t, proofCheckoutRoot(t))
-	daemonTemplate := testpg.PreparedName(t)
-	return []string{
-		"LEGION_E2E_PARENT_WAITS_TEMPLATE=" + daemonTemplate,
-		scratchDispatchTemplateEnv + "=" + scratchTemplateMade(),
-	}
-}
-
-func startScratchDispatchTemplate(t *testing.T, root string) func() string {
-	t.Helper()
-	server, binary := scratchDispatchInputs(t)
-	var name string
-	var err error
-	built := make(chan struct{})
-	go func() {
-		defer close(built)
-		name, err = scratchTemplate.ready(t, server, binary, root)
-	}()
-	t.Cleanup(func() { <-built })
-	return func() string {
-		t.Helper()
-		<-built
-		if err != nil {
-			t.Fatal(err)
-		}
-		return name
-	}
 }
 
 func proveLateCompletionPairing(t *testing.T, backend runtime.Backend, homeRoot string) {
@@ -220,8 +188,6 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 			t.Fatal(err)
 		}
 	}
-	root := proofCheckoutRoot(t)
-	scratchTemplateMade := startScratchDispatchTemplate(t, root)
 	var proof liveProof
 	if inputs != nil {
 		proof = newLiveProofWith(t, os.Getenv(liveNATSURLEnv), true, false)
@@ -280,7 +246,7 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 			strings.TrimSpace(string(version)), omp)
 	}
 
-	scratchTemplateMade()
+	root := proofCheckoutRoot(t)
 	r.dispatch = startHandoffDispatch(t, root)
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
@@ -718,8 +684,9 @@ func (r *lateCompletionLive) repeatCompletion(role claim.Role, marker string, in
 	t := r.t
 	t.Helper()
 	token := r.token(role)
-	r.await(fmt.Sprintf("the %s to stand between turns holding no task its agent has not taken", role), time.Minute, func() bool {
-		return freeForAnOperatorTask(r.claim(token))
+	r.await(fmt.Sprintf("the %s's last turn to end", role), time.Minute, func() bool {
+		state := r.claim(token).State
+		return state == string(supervise.StateIdle) || state == string(supervise.StateReady)
 	})
 	call := r.panes[token].arm(marker, input, false)
 	task := lateRepeatTask(marker)

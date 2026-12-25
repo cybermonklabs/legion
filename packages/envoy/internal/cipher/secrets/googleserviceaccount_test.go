@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -90,96 +89,6 @@ func TestGoogleServiceAccountMintImpersonatesTheStoredAccount(t *testing.T) {
 	}
 	if len(sent.Scope) != 1 || sent.Scope[0] != "https://www.googleapis.com/auth/cloud-platform" || sent.Lifetime != "3600s" {
 		t.Fatalf("the request body named scope %v and lifetime %q, want the cloud-platform scope and 3600s", sent.Scope, sent.Lifetime)
-	}
-}
-
-func TestGoogleServiceAccountMintUsesOnlyTheProfilesSource(t *testing.T) {
-	const source = "broker-source@example-project.iam.gserviceaccount.com"
-	const sourcePath = "/v1/projects/-/serviceAccounts/" + source + ":generateAccessToken"
-	const sourceToken = "intermediate-fixture-token"
-	const targetToken = "target-fixture-token"
-	const emailScope = "https://www.googleapis.com/auth/userinfo.email"
-	for _, tc := range []struct {
-		name          string
-		profile       string
-		sourceAllowed bool
-		paths         []string
-	}{
-		{"unset profile uses the broker", "OTHER", true, []string{serviceAccountPath}},
-		{"configured profile uses the named source", "DELEGATED", true, []string{sourcePath, serviceAccountPath}},
-		{"source denied with no fallback to the broker", "DELEGATED", false, []string{sourcePath}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var mu sync.Mutex
-			var paths []string
-			server, calls := iamServer(t, func(w http.ResponseWriter, r *http.Request) {
-				mu.Lock()
-				paths = append(paths, r.URL.Path)
-				mu.Unlock()
-				var body secrets.GenerateAccessTokenRequest
-				if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&body) != nil {
-					t.Error("IAM request was not a JSON POST")
-					w.WriteHeader(http.StatusBadRequest)
-					return
-				}
-				token, caller, scope, lifetime := targetToken, brokerOwnToken, emailScope, "3600s"
-				if r.URL.Path == sourcePath {
-					token, scope, lifetime = sourceToken, secrets.GoogleCloudPlatformScope, "300s"
-				} else if tc.profile == "DELEGATED" {
-					caller = sourceToken
-				}
-				if r.Header.Get("Authorization") != "Bearer "+caller || !slices.Equal(body.Scope, []string{scope}) || body.Lifetime != lifetime {
-					t.Error("IAM request used the wrong caller, scopes or lifetime")
-					w.WriteHeader(http.StatusBadRequest)
-					return
-				}
-				if r.URL.Path == sourcePath && !tc.sourceAllowed {
-					w.WriteHeader(http.StatusForbidden)
-					_, _ = io.WriteString(w, `{"error":{"status":"PERMISSION_DENIED","message":"refusal-body-fixture"}}`)
-					return
-				}
-				_ = json.NewEncoder(w).Encode(secrets.GenerateAccessTokenAnswer{AccessToken: token})
-			})
-			minter := &secrets.GoogleServiceAccount{
-				BaseURL: server.URL, HTTP: server.Client(), Source: brokerSource(),
-				Accounts:    map[string]string{"DELEGATED": serviceAccountEmail},
-				MintSources: map[string]string{"DELEGATED": source},
-			}
-			got, err := minter.Mint(t.Context(), secrets.MintRequest{
-				Name: tc.profile, Source: "DELEGATED", Value: serviceAccountValue, GoogleScopes: []string{emailScope},
-			})
-			if tc.sourceAllowed {
-				if err != nil || got.Value != targetToken {
-					t.Fatalf("Mint did not release exactly the target token: %v", err)
-				}
-			} else if !errors.Is(err, secrets.ErrMintRefused) || got.Value != "" || strings.Contains(err.Error(), "refusal-body-fixture") {
-				t.Fatalf("Mint did not refuse without revealing Google's response: %v", err)
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			if calls.Load() != int64(len(tc.paths)) || !slices.Equal(paths, tc.paths) {
-				t.Fatalf("IAM requests = %q, want %q", paths, tc.paths)
-			}
-		})
-	}
-}
-
-func TestGoogleServiceAccountMintSourceCannotMintAnotherTarget(t *testing.T) {
-	server, calls := iamServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		t.Error("a mismatched target reached IAM")
-		w.WriteHeader(http.StatusBadRequest)
-	})
-	minter := &secrets.GoogleServiceAccount{
-		BaseURL: server.URL, HTTP: server.Client(), Source: brokerSource(),
-		Accounts: map[string]string{
-			"PROFILE": "other-target@example-project.iam.gserviceaccount.com",
-			"STORED":  serviceAccountEmail,
-		},
-		MintSources: map[string]string{"PROFILE": "broker-source@example-project.iam.gserviceaccount.com"},
-	}
-	req := secrets.MintRequest{Name: "PROFILE", Source: "STORED", Value: serviceAccountValue}
-	if _, err := minter.Mint(t.Context(), req); !errors.Is(err, secrets.ErrMintNotBound) || calls.Load() != 0 {
-		t.Fatalf("Mint for a mismatched target = %v with %d IAM requests, want binding refusal without a request", err, calls.Load())
 	}
 }
 

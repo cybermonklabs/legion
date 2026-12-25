@@ -1,39 +1,12 @@
 load("//bazel/go:defs.bzl", "all_files")
-load("//bazel/go:module_proxy.bzl", "go_module_proxy")
-load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")
-load(":build.bzl", "alert_check_binary")
 
 all_files()
 
-go_srcs(
-    name = "renderer_sources",
-    deps = ["//packages/envoy/alertrules"],
-)
-
-go_source_tree(
-    name = "sources",
+filegroup(
+    name = "srcs",
     srcs = glob(["*.go"]) + [
         "go.mod",
         "go.sum",
-        ":renderer_sources",
-        "//packages/envoy:go.mod",
-    ],
-)
-
-go_module_proxy(
-    name = "modules",
-    mode = "sums",
-    srcs = ["go.sum"],
-)
-
-alert_check_binary(
-    name = "check_binary",
-    testonly = True,
-    proxy = ":modules",
-    sources = ":sources",
-    target_compatible_with = [
-        "@platforms//cpu:x86_64",
-        "@platforms//os:linux",
     ],
     visibility = ["//packages/envoy/alerts:__pkg__"],
 )

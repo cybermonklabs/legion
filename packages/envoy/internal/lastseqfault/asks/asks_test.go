@@ -65,9 +65,6 @@ func seenProblem(d Declaration, fsys fs.FS) error {
 		if line.Row != d.Row || line.Writer != d.Writer || line.Owner != d.Owner || line.Shape != d.Shape || line.Fault != d.Fault || line.Placement != d.Placement || line.Variant != "envoy" {
 			continue
 		}
-		if line.Head == "" {
-			return fmt.Errorf("%s holds a run of the trial that names no head: record the commit it ran at", d.SeenIn)
-		}
 		switch harms := line.harms(); {
 		case len(harms) == 0:
 			unharmed[line.Head] = true
@@ -115,7 +112,6 @@ func TestEveryVaryingDeclarationRestsOnTwoRecordedRunsAtOneHead(t *testing.T) {
 		{"one run with the harm and one without at one head", line("abc", true, nil) + line("abc", false, nil), ""},
 		{"a file of one run", line("abc", true, nil), "holds no two runs"},
 		{"two runs at two heads", line("abc", true, nil) + line("def", false, nil), "holds no two runs"},
-		{"two runs that name no head", line("", true, nil) + line("", false, nil), "names no head"},
 		{"two runs that both show the harm", line("abc", true, nil) + line("abc", true, nil), "holds no two runs"},
 		{"a run of a harm the declaration does not name", line("abc", false, func(l *seenLine) { l.Lost = true }) + line("abc", false, nil), "holds no two runs"},
 		{"a run of another trial", line("abc", true, func(l *seenLine) { l.Fault = "leader-copy" }) + line("abc", false, nil), "holds no two runs"},

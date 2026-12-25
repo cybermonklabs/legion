@@ -28,8 +28,7 @@ const phasedRows = new WeakSet<TestInfo>();
 export async function phase<T>(
   browser: Browser,
   seed: () => Promise<T>,
-  body: (page: Page, seeded: T) => Promise<void>,
-  issuePage: "outline" | "today" = "outline"
+  body: (page: Page, seeded: T) => Promise<void>
 ): Promise<void> {
   const row = test.info();
   if (phasedRows.has(row)) {
@@ -39,7 +38,7 @@ export async function phase<T>(
   const seeded = await seed();
   const context = await asUser(browser, "alice");
   try {
-    if (issuePage === "outline") await withIssuePage(context, "alice");
+    await withIssuePage(context, "alice");
     const page = await context.newPage();
     await page.setViewportSize(DESKTOP);
     await body(page, seeded);

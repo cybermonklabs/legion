@@ -37,7 +37,6 @@ func newAPI(base, token string, maxIdle int) *api {
 
 type who struct {
 	person string
-	token  string
 }
 
 type callResult struct {
@@ -242,12 +241,9 @@ func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, cont
 	if payload != nil && contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	switch {
-	case w.person != "":
+	if w.person != "" {
 		req.Header.Set("X-Dispatch-User", w.person)
-	case w.token != "":
-		req.Header.Set("Authorization", "Bearer "+w.token)
-	default:
+	} else {
 		req.Header.Set("Authorization", "Bearer "+a.token)
 	}
 	if key != "" {

@@ -6,13 +6,13 @@ import { expect, test } from "./test";
 import { asUser } from "./users";
 
 // SLOW(>=2s): fills more than one page, then delivers a live event during a held first-page read.
-test("a root created during the first comments read remains reachable after paging", async ({
+test("a root created during the first comments read remains reachable after automatic paging", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
   await createProject({ key: "RACE", name: "Live comment paging" });
   const issue = await createIssue({ project: "RACE", title: "A root arrives while comments load" });
-  await tenAtATime(25, (index) => createComment(issue.key, { body: `Standing root ${index}` }));
+  await tenAtATime(101, (index) => createComment(issue.key, { body: `Standing root ${index}` }));
   const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1_440 } });
   const captured = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
@@ -27,7 +27,7 @@ test("a root created during the first comments read remains reachable after pagi
     await page.route(
       (url) =>
         url.pathname === `/api/v1/issues/${issue.key}/comments` &&
-        url.searchParams.get("order") === "conversation" &&
+        url.searchParams.get("order") === "activity" &&
         !url.searchParams.has("before"),
       async (route) => {
         if (!first) return route.continue();
@@ -58,8 +58,7 @@ test("a root created during the first comments read remains reachable after pagi
     release.resolve();
     const addedCard = page.locator(`[data-turn="comment:${added.id}"]`);
     await expect(addedCard).toHaveCount(1, { timeout: 10_000 });
-    await page.getByRole("button", { name: "Load older conversations" }).click();
-    await expect(page.locator('ol[aria-label="Conversation turns"] > li')).toHaveCount(26);
+    await expect(page.locator('ol[aria-label="Conversation turns"] > li')).toHaveCount(102);
     await expect(page.getByText("Loading older comments…", { exact: true })).toHaveCount(0);
   } finally {
     release.resolve();
@@ -67,7 +66,7 @@ test("a root created during the first comments read remains reachable after pagi
   }
 });
 
-// SLOW(>=2s): fills one comment page, then waits for a live refresh after a new root lands.
+// SLOW(>=2s): writes 100 comment threads, then waits for a live refresh after a new root lands.
 test("an open thread keeps its reply's field and focus while a new root pushes it onto the next page of comments", async ({
   browser,
 }) => {
@@ -77,7 +76,7 @@ test("an open thread keeps its reply's field and focus while a new root pushes i
   const oldest = await createComment(issue.key, {
     body: "The oldest thread stays under the reader's hand.",
   });
-  await tenAtATime(24, (index) => createComment(issue.key, { body: `Newer thread ${index}` }));
+  await tenAtATime(99, (index) => createComment(issue.key, { body: `Newer thread ${index}` }));
   const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1_440 } });
   const nextPageAsked = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
@@ -86,7 +85,7 @@ test("an open thread keeps its reply's field and focus while a new root pushes i
     await page.route(
       (url) =>
         url.pathname === `/api/v1/issues/${issue.key}/comments` &&
-        url.searchParams.get("order") === "conversation" &&
+        url.searchParams.get("order") === "activity" &&
         url.searchParams.has("before"),
       async (route) => {
         nextPageAsked.resolve();
@@ -96,7 +95,7 @@ test("an open thread keeps its reply's field and focus while a new root pushes i
     );
     await page.goto(`/issues/${issue.key}/conversation`);
     const cards = page.getByRole("list", { name: "Conversation turns" }).locator(":scope > li");
-    await expect(cards).toHaveCount(25);
+    await expect(cards).toHaveCount(100);
     const card = page.locator(`[data-turn="comment:${oldest.id}"]`);
     await card.getByRole("button", { name: "Expand thread" }).click();
     const field = card.getByRole("textbox", { name: "Reply" });
@@ -110,8 +109,6 @@ test("an open thread keeps its reply's field and focus while a new root pushes i
       { body: "A new root arrives from another person." },
       { login: "bob" }
     );
-    const older = page.getByRole("button", { name: "Load older conversations" });
-    await older.evaluate((button: HTMLButtonElement) => button.click());
     await nextPageAsked.promise;
     expect(
       await typedInto?.evaluate((node) => node.isConnected),
@@ -122,7 +119,7 @@ test("an open thread keeps its reply's field and focus while a new root pushes i
     await expect(field).toHaveValue("Do not move this reply while I type and keep typing");
 
     release.resolve();
-    await expect(cards).toHaveCount(26);
+    await expect(cards).toHaveCount(101);
     expect(await typedInto?.evaluate((node) => node.isConnected)).toBe(true);
     await expect(field).toBeFocused();
     await expect(field).toHaveValue("Do not move this reply while I type and keep typing");

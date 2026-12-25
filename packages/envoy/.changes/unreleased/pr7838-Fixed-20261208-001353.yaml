@@ -15,15 +15,13 @@ body: |-
   Every settlement still requires a ready record. The listener refuses overflowed records and
   unfinished runs, including the window's. A run of that name from another App re-arms as before.
   Only the listener may first mark a run. Unset, the listener marks no run.
-  A head's newest run of the name keeps the stored mark for the same CheckRunID, including an
-  absent mark. An older run the record keeps beside it takes the mark from any copy that carries
-  one. A window run first found by Dispatch after a lost webhook is ordinary while it is the newest
-  run of its name, and can re-arm once.
+  Every writer preserves the stored mark for the same CheckRunID, including an absent mark.
+  A window run first found by Dispatch after a lost webhook is ordinary and can re-arm once.
   An otherwise unchanged observation of that run from a later webhook preserves the absent mark
   and does not re-arm the record merely to restore it. Changes to its timestamp, status, conclusion
   or URL still re-arm the record as ordinary observations.
-  An earlier-release writer drops a mark. That run then stays ordinary while it is the newest run
-  of its name, costing at most one more verify round per run that loses its mark.
+  An earlier-release writer drops a mark. That run then remains ordinary, costing at most one
+  more verify round per run that loses its mark.
   A verify claim that runs out keeps its request while its random ID survives.
   The listener writes one verify request per claim ID and generation. Refresh and takeover
   preserve that ID. A restarted listener adopts only a request naming that ID and generation.

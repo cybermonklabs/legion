@@ -2,7 +2,7 @@
 (internal/lastseqfault's Run) through forced-order.sh -binaries, each target a slice of one case's
 trials, and the census target that checks the slices hold each trial of each case once."""
 
-load("//bazel/tools:defs.bzl", "with_tools_test")
+load("//bazel/sh:defs.bzl", "harness_test")
 
 def _words(text):
     out = ""
@@ -14,33 +14,38 @@ def _words(text):
     return out
 
 def _fault_test(name, binaries, package, data, tests, env):
-    with_tools_test(
+    harness_test(
         name = name,
         size = "small",
+        src = "forced-order.sh",
         args = [
+            "-C",
+            "packages/envoy",
             "-binaries",
             "$(rootpath %s)" % binaries,
             "-tests",
             tests,
+            "-timeout",
+            "$${TEST_TIMEOUT}s",
             package,
         ],
-        data = [binaries] + data,
+        checkout = True,
+        data = [":all_files", binaries] + data,
         env = env,
         tags = [
-            "block-network",
             "merge-group-placement",
+            "no-sandbox",
         ],
-        test = ":forced-order.sh",
-        tools = ["jq"],
     )
 
-def lastseqfault_tests(name, binaries, package, data, cases):
+def lastseqfault_tests(name, binaries, package, data, cases, outside = []):
     """One target per slice of a case's trials, and `<name>_census_test`.
 
     A slice target runs `forced-order.sh -tests <case>/<slice>`; it is named for the case, without
-    its TestLastSeqFaultThe prefix, and the slice: `<name>_role_claim_leader_copy_after_reads_envoy_test`.
-    The census target runs every case with LASTSEQFAULT_SLICES naming every slice.
-    It fails unless exactly one slice holds each trial.
+    its TestLastSeqFaultThe prefix, and the slice: `<name>_role_claim_leader_copy_after_reads_test`.
+    The census target runs every case with LASTSEQFAULT_SLICES naming every slice and
+    LASTSEQFAULT_OUTSIDE naming lastseqfault-outside.txt, the trials lastseqfault-outside.sh runs,
+    so a trial that none of them holds, or two hold, fails it.
 
     Args:
       name: the prefix of the targets' names.
@@ -49,23 +54,31 @@ def lastseqfault_tests(name, binaries, package, data, cases):
       data: the files the trials read beside the binaries and this package's files.
       cases: each TestLastSeqFault test of the package mapped to its slices, each the path of a
         fault, a fault and placement, or a trial under it (leader-copy/before-reads/envoy).
+      outside: the trials, as <case>/<trial>, of lastseqfault-outside.txt, which
+        lastseqfault-outside.sh runs in place of a target, since one alone takes longer than a
+        small target allows; a slice of cases that names one makes no target.
     """
-    slices = []
+    slices = {}
     for case, paths in cases.items():
         for path in paths:
+            if case + "/" + path in outside:
+                continue
             target = "%s_%s_%s_test" % (
                 name,
                 _words(case.removeprefix("TestLastSeqFault").removeprefix("The")),
                 path.replace("-", "_").replace("/", "_"),
             )
-            slices.append((target, case + "/" + path))
+            slices[target] = case + "/" + path
     _fault_test(
         name + "_census_test",
         binaries,
         package,
-        data,
+        data + [":lastseqfault-outside.txt"],
         "TestLastSeqFault",
-        {"LASTSEQFAULT_SLICES": " ".join([tests for _, tests in slices])},
+        {
+            "LASTSEQFAULT_OUTSIDE": "$(rootpath :lastseqfault-outside.txt)",
+            "LASTSEQFAULT_SLICES": " ".join(slices.values()),
+        },
     )
-    for target, tests in slices:
+    for target, tests in slices.items():
         _fault_test(target, binaries, package, data, tests, {"LASTSEQFAULT_REQUIRE": "1"})

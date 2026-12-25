@@ -17,7 +17,6 @@
   { "id": "issue:plan", "route": "issue", "path": "/issues/{issue}/plan" },
   { "id": "issue:steps", "route": "issue", "path": "/issues/{issue}/steps" },
   { "id": "issue:conversation", "route": "issue", "path": "/issues/{issue}/conversation" },
-  { "id": "issue:threads", "route": "issue", "path": "/issues/{issue}/threads" },
   { "id": "issue:children", "route": "issue", "path": "/issues/{issue}/children" },
   { "id": "issue:artifacts", "route": "issue", "path": "/issues/{issue}/artifacts" },
   { "id": "issue:activity", "route": "issue", "path": "/issues/{issue}/activity" },

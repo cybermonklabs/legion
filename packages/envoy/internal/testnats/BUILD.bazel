@@ -166,10 +166,7 @@ filegroup(
 go_test(
     name = "testnats_test",
     size = "small",
-    srcs = [
-        "duplicate_window_test.go",
-        "stream_copies_test.go",
-    ],
+    srcs = ["duplicate_window_test.go"],
     data = [],  # keep
     race = "on",  # keep
     deps = [

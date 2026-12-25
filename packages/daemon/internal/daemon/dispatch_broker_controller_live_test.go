@@ -25,14 +25,7 @@ import (
 
 func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	t.Parallel()
-	r := prepareDaemonTemplateAlongside(t, func() *dispatchBrokerRig {
-		return newDispatchBrokerRigWith(t, 15*time.Minute, func(r *dispatchBrokerRig) {
-			r.createProject(rigP, "The controller's project")
-			r.createProject(rigQ, "The other project")
-			r.pIssue = r.createIssue(rigP, "Initial controller can set P0", "")
-			r.pDaemon = r.createIssue(rigP, "Replacement controller can set P0", "")
-		})
-	})
+	r := newDispatchBrokerRig(t, 15*time.Minute)
 	ctx := t.Context()
 	pool := isolatedOutboxPool(t)
 	project, err := claim.ProjectToken(rigP)

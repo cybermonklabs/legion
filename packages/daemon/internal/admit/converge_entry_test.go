@@ -519,7 +519,8 @@ func seedOpenStepObligation(t *testing.T, pool *pgxpool.Pool, run record.Run, su
 		at := fixedNow.UnixMilli()
 		if _, err := tx.Exec(ctx, `insert into core_obligation_tables(core, project, now, state)
 			select 'workflow', $1, $4, jsonb_build_object('Table', jsonb_build_object(
-				'Entries', jsonb_build_array(jsonb_build_object('ID', ref, 'Created', $4::bigint)),
+				'Entries', jsonb_build_array(jsonb_build_object('ID', ref, 'Created', $4::bigint,
+					'WorkPoint', $4 + 120000, 'AlertPoint', $4 + 2000000, 'OutagePoint', $4 + 2010000, 'Deadline', $4 + 2020000)),
 				'Highest', jsonb_build_array(ref), 'LastEffect', 3))
 			from (select jsonb_build_object('Kind', 'step', 'Subject', $2::text, 'Episode', $3::bigint) as ref) id
 			on conflict (core, project) do update set state = jsonb_set(

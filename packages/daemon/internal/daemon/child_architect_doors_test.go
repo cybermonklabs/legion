@@ -94,7 +94,7 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 	sup.deps.StepStands = answers.stepStands
 	sup.deps.RootHears = answers.rootHears
 	sup.deps.RootTask = answers.rootTask
-	sup.OnDurableState(answers.claimDurableState)
+	sup.OnDurableState(answers.terminal)
 	published := &outboxPublisher{}
 	client := &outboxDispatch{issue: dispatch.Issue{Key: doorChild, Status: "todo"}, statusApplied: true}
 	return &childArchitectRig{

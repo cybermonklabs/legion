@@ -419,7 +419,7 @@ export function proofDocument(): ReactNode {
           owner={{ key: "CORE-1", kind: "issue" }}
           showDiff={false}
           surface="page"
-          user={{ kind: "user", login: "alice" }}
+          user={{ event_head: "0", kind: "user", login: "alice" }}
           version={undefined}
         />
       </MarginProvider>

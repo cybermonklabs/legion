@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -12,9 +13,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/core"
-	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
-	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -43,7 +41,7 @@ func openHeldUpgradePredecessor(t *testing.T) *store.Store {
 	if at < 1 {
 		t.Fatal("the obsolete-holds migration and its predecessor schema must both be embedded")
 	}
-	applyMigrationsByHand(t, st, withPlanColumns(all[:at], all))
+	applyMigrationsByHand(t, st, all[:at])
 	return st
 }
 
@@ -152,7 +150,7 @@ func seedHeldEntryForUpgrade(t *testing.T, st *store.Store) record.Run {
 	return held
 }
 
-func bootAndHandOnAgents(t *testing.T, pool *store.Pool, key string, later time.Time) {
+func bootAndDeliverPointsDueBy(t *testing.T, pool *store.Pool, key string, later time.Time) int {
 	t.Helper()
 	ctx := t.Context()
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: "LEGION", Repositories: testRepositories,
@@ -161,12 +159,31 @@ func bootAndHandOnAgents(t *testing.T, pool *store.Pool, key string, later time.
 	if err := w.booted(ctx, 1); err != nil {
 		t.Fatalf("apply the boot: %v", err)
 	}
-	var generation int64
-	if err := pool.QueryRow(ctx, `select generation from issues where key = $1`, key).Scan(&generation); err != nil {
-		t.Fatalf("read the generation of %s: %v", key, err)
+	rows, err := pool.Query(ctx, `select payload from outbox where kind='core_point' and issue=$1
+		and (payload->>'due')::bigint <= $2 order by id`, key, later.UnixMilli())
+	if err != nil {
+		t.Fatalf("read the points of %s due by %v: %v", key, later, err)
 	}
-	if _, err := w.runner.Apply(ctx, key, "agent_available:"+key,
-		workflowcore.Event(key, coreworkflow.NewAgentAvailable(core.Time(later.UnixMilli()), generation))); err != nil {
-		t.Fatalf("hand on the free agents of %s: %v", key, err)
+	var due []record.CorePoint
+	for rows.Next() {
+		var payload []byte
+		var p record.CorePoint
+		if err := rows.Scan(&payload); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(payload, &p); err != nil {
+			t.Fatalf("decode a point of %s: %v", key, err)
+		}
+		due = append(due, p)
 	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range due {
+		if err := w.deliverCorePoint(ctx, key, p); err != nil {
+			t.Fatalf("deliver the %s point %d of %s: %v", p.Point, p.ID, key, err)
+		}
+	}
+	return len(due)
 }

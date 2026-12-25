@@ -947,38 +947,6 @@ describe("a bare - given to a text flag", () => {
     });
   });
 
-  test("every advertised text flag with a file alternative refuses a bare dash", () => {
-    let commands = 0;
-    let flags = 0;
-    for (const spec of dispatchToolSpecs) {
-      const command = commandName(spec.name);
-      const rows = new Map(
-        commandHelp(spec.name).split("\n").flatMap((line) => {
-          const row = /^ {2}(--[a-z0-9-]+)(?: (<[^>]*>))?$/.exec(line);
-          return row === null ? [] : [[String(row[1]), row[2] ?? ""] as const];
-        })
-      );
-      let checked = 0;
-      for (const [fileFlag, placeholder] of rows) {
-        if (placeholder !== "<path>" || !fileFlag.endsWith("-file")) continue;
-        const flag = fileFlag.slice(0, -"-file".length);
-        const value = rows.get(flag);
-        if (value === undefined || value === "<json>") continue;
-        if (command === "artifact" && flag === "--path") continue;
-        const parsed = parseCommand([...command.split(" "), flag, "-", "--dry-run"], noFiles);
-        expect(parsed, `${command} ${flag}`).toMatchObject({
-          kind: "refused",
-          problems: expect.arrayContaining([bareDash(flag)]),
-        });
-        checked++;
-      }
-      if (checked > 0) commands++;
-      flags += checked;
-    }
-    expect(commands).toBeGreaterThanOrEqual(28);
-    expect(flags).toBeGreaterThanOrEqual(112);
-  });
-
   test("--run=- reads as --run -", () => {
     expect(parseCommand(result("--run=-"), noFiles)).toEqual({
       kind: "refused",

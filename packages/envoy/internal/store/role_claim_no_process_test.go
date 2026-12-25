@@ -251,7 +251,7 @@ func TestARoleClaimThatNamesNoProcess(t *testing.T) {
 					if stood := storedRoleClaim(t, reg, role); !reflect.DeepEqual(stood, seeded) {
 						t.Fatalf("the claim after the deregistration is %+v, want it exactly as it stood, %+v: a deregistration that states no process frees nothing, and marks nothing", stood, seeded)
 					}
-					assertInterestTopicsForSession(t, reg, holder)
+					assertInterestMissing(t, reg, holder)
 				})
 			}
 

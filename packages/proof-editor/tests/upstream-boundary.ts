@@ -37,6 +37,12 @@ import type { placeholderPlugin } from "proof-sdk-upstream/src/editor/plugins/pl
 import type { suggestionsPlugins } from "proof-sdk-upstream/src/editor/plugins/suggestions";
 import type { tableKeyboardPlugin } from "proof-sdk-upstream/src/editor/plugins/table-keyboard";
 import type { taskCheckboxesPlugin } from "proof-sdk-upstream/src/editor/plugins/task-checkboxes";
+import type {
+  codeBlockExtPlugins,
+  codeBlockSchemaExt,
+} from "proof-sdk-upstream/src/editor/schema/code-block-ext";
+import type { frontmatterSchema } from "proof-sdk-upstream/src/editor/schema/frontmatter";
+import type { proofMarkPlugins } from "proof-sdk-upstream/src/editor/schema/proof-marks";
 import type { generateMarkId } from "proof-sdk-upstream/src/formats/marks";
 import type {
   proofMarkHandler,
@@ -81,6 +87,10 @@ export type UpstreamBoundaryIsTyped = [
   Assert<NotAny<typeof suggestionsPlugins>>,
   Assert<NotAny<typeof tableKeyboardPlugin>>,
   Assert<NotAny<typeof taskCheckboxesPlugin>>,
+  Assert<NotAny<typeof codeBlockExtPlugins>>,
+  Assert<NotAny<typeof codeBlockSchemaExt>>,
+  Assert<NotAny<typeof frontmatterSchema>>,
+  Assert<NotAny<typeof proofMarkPlugins>>,
   Assert<NotAny<typeof generateMarkId>>,
   Assert<NotAny<typeof proofMarkHandler>>,
   Assert<NotAny<typeof remarkProofMarks>>,

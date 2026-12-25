@@ -217,7 +217,7 @@ export function renderProofDocument({
                 onVersionChange={onVersionChange}
                 showDiff={next.showDiff ?? showDiff}
                 surface={surface}
-                user={{ kind: "user", login: "alice" }}
+                user={{ event_head: "0", kind: "user", login: "alice" }}
                 version={next.version ?? version}
               />
             )}

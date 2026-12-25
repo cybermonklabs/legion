@@ -182,7 +182,7 @@ function renderNamingSpec() {
           onVersionChange={() => {}}
           owner={{ key: "CORE-1", kind: "issue" }}
           showDiff={false}
-          user={{ kind: "user", login: "alice" }}
+          user={{ event_head: "0", kind: "user", login: "alice" }}
         />
       </>
     );

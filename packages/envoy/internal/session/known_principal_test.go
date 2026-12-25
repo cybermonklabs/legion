@@ -12,7 +12,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -123,128 +122,6 @@ func TestKnownSessionsKeepThePrincipalAWriteDoesNotCarry(t *testing.T) {
 			t.Fatalf("record the registration: %v", err)
 		}
 		requirePrincipal(t, "a registration that proves no principal", "")
-	})
-}
-
-// Only a registration creates a known-session record. A write that is no registration's - an
-// interest change (RecordWithin), a clean stop (TouchWithin) - knows no principal, so a record it
-// created would name none recorded, which the handover gate reads as a principal nobody recorded
-// and refuses the handover over, where a handover from a session with no record waits for that
-// session's registration to record one. So such a write over a session whose record the bucket's
-// leader does not hold - a key the stream holds no message for, or a delete marker - writes nothing
-// and answers nil, even where this listener's copy still holds the record. Each case fails where
-// the write creates the record; the control is the same writes over a record the leader holds,
-// which they update keeping its principal.
-func TestOnlyARegistrationCreatesAKnownSessionRecord(t *testing.T) {
-	t.Parallel()
-	const person = "ada@example.com"
-	known := openKnown(t, stillNow())
-	ctx := context.Background()
-	leader := func(t *testing.T, sessionID string) bus.LeaderEntry {
-		t.Helper()
-		stored, err := known.watch().KV().ReadFromLeader(ctx, sessionID)
-		if err != nil {
-			t.Fatalf("read %s's record from the bucket's leader: %v", sessionID, err)
-		}
-		return stored
-	}
-	read := func(t *testing.T, sessionID string) (KnownSession, bool) {
-		t.Helper()
-		record, found, err := known.Read(ctx, sessionID)
-		if err != nil {
-			t.Fatalf("read %s from the bucket's leader: %v", sessionID, err)
-		}
-		return record, found
-	}
-	deleted := func(t *testing.T, sessionID string) uint64 {
-		t.Helper()
-		if err := register(t, known, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.deleted"}, Principal: person}); err != nil {
-			t.Fatalf("record the registration: %v", err)
-		}
-		if err := known.watch().KV().Legacy().Delete(sessionID); err != nil {
-			t.Fatalf("delete %s's record: %v", sessionID, err)
-		}
-		marker := leader(t, sessionID)
-		if marker.Kind != bus.LeaderMarker {
-			t.Fatalf("control: the leader holds a message of kind %d for %s after the delete; the case needs its delete marker", marker.Kind, sessionID)
-		}
-		return marker.Revision
-	}
-	holdInCopy := func(t *testing.T, sessionID string, revision uint64) {
-		t.Helper()
-		watcher := known.watch()
-		_, epoch := watcher.Handle()
-		known.mu.Lock()
-		known.records.Put(watcher, epoch, sessionID, newKnownRow(KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.held"}, LastSeen: time.Now().UnixMilli(), Principal: person, PrincipalRecorded: true}, kvchunk.Layout{}), revision+1000)
-		known.mu.Unlock()
-		if _, ok := known.Get(sessionID); !ok {
-			t.Fatalf("control: the copy holds no record of %s; the case needs it held", sessionID)
-		}
-	}
-	for _, row := range []struct {
-		name, sessionID string
-		prepare         func(t *testing.T, sessionID string)
-		write           func(sessionID string) error
-	}{
-		{"case: an interest change of a session that never registered writes nothing", "ses_create_never",
-			func(*testing.T, string) {},
-			func(sessionID string) error {
-				return known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.never"}}, nil)
-			}},
-		{"case: an interest change of a session whose record was deleted writes nothing", "ses_create_deleted",
-			func(t *testing.T, sessionID string) { deleted(t, sessionID) },
-			func(sessionID string) error {
-				return known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.deleted-changed"}}, nil)
-			}},
-		{"case: a clean stop of a session the copy holds and the stream holds no message for writes nothing", "ses_create_touch_absent",
-			func(t *testing.T, sessionID string) { holdInCopy(t, sessionID, 0) },
-			func(sessionID string) error { return known.TouchWithin(ctx, sessionID, nil) }},
-		{"case: a clean stop of a session the copy holds and whose record was deleted writes nothing", "ses_create_touch_deleted",
-			func(t *testing.T, sessionID string) { holdInCopy(t, sessionID, deleted(t, sessionID)) },
-			func(sessionID string) error { return known.TouchWithin(ctx, sessionID, nil) }},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			row.prepare(t, row.sessionID)
-			before := leader(t, row.sessionID)
-			if err := row.write(row.sessionID); err != nil {
-				t.Errorf("the write answered %v; want nil", err)
-			}
-			if record, found := read(t, row.sessionID); found {
-				t.Errorf("the bucket's leader holds %+v after the write; want no record", record)
-			}
-			if after := leader(t, row.sessionID); after.Kind != before.Kind || after.Revision != before.Revision {
-				t.Errorf("the leader holds a message of kind %d at revision %d after the write; want the one before it, of kind %d at %d", after.Kind, after.Revision, before.Kind, before.Revision)
-			}
-		})
-	}
-
-	t.Run("control: an interest change and a clean stop of a session whose record the leader holds update it, keeping its principal", func(t *testing.T) {
-		const sessionID = "ses_create_held"
-		if err := register(t, known, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.held"}, Principal: person}); err != nil {
-			t.Fatalf("record the registration: %v", err)
-		}
-		registered := leader(t, sessionID).Revision
-		changed := []string{"notifications.team.held-changed"}
-		if err := known.RecordWithin(ctx, KnownSession{SessionID: sessionID, Topics: changed}, nil); err != nil {
-			t.Fatalf("record the interest change: %v", err)
-		}
-		record, found := read(t, sessionID)
-		if !found || !slices.Equal(record.Topics, changed) || record.Principal != person || !record.PrincipalRecorded {
-			t.Errorf("after the interest change Read = %+v, %t; want the record naming %v and %q, recorded", record, found, changed, person)
-		}
-		changedAt := leader(t, sessionID).Revision
-		if changedAt <= registered {
-			t.Errorf("the interest change left the record at revision %d; want it written past the registration's %d", changedAt, registered)
-		}
-		if err := known.TouchWithin(ctx, sessionID, nil); err != nil {
-			t.Fatalf("touch: %v", err)
-		}
-		if record, found := read(t, sessionID); !found || record.Principal != person || !record.PrincipalRecorded {
-			t.Errorf("after the clean stop Read = %+v, %t; want the record naming %q, recorded", record, found, person)
-		}
-		if touchedAt := leader(t, sessionID).Revision; touchedAt <= changedAt {
-			t.Errorf("the clean stop left the record at revision %d; want it written past the interest change's %d", touchedAt, changedAt)
-		}
 	})
 }
 

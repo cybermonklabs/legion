@@ -95,9 +95,6 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 	pids := &pidGuard{}
-	if err := prepareRoleFiles(cfg, AgentSecretsTokenDir+"/"+AgentSecretsTokenFile); err != nil {
-		return err
-	}
 	// A warm pod's launcher holds no role's token until the daemon adopts the pod for an issue:
 	// it serves the pool connection first, and builds its managers from the tokens the adoption
 	// wrote, once the adoption's workspace provision has succeeded (servePool). The pool connection
@@ -360,8 +357,6 @@ func (m *manager) serve(ctx context.Context, address string) (acknowledged bool,
 			commands.answered(command.Generation, next.mark)
 		case shimwire.LauncherStop:
 			answer = m.stop(command)
-		case shimwire.LauncherRefreshGitHub:
-			answer = m.refreshGitHub(command)
 		case shimwire.LauncherLeakCheck:
 			answer = m.check.receive(ctx, command, m.logf)
 		case shimwire.WorkspaceWork:

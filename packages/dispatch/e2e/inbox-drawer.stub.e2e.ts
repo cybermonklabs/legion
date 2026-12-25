@@ -54,12 +54,6 @@ test("over an issue page the drawer opens from the header, keeps its page, and E
     page.getByTestId("issue-header").getByRole("heading", { level: 1, name: "Drawer issue" })
   ).toBeVisible();
   const trigger = peekTrigger(page);
-  const loaded = page.waitForResponse((response) =>
-    /\/assets\/inbox-surface-[\w-]+\.js$/.test(new URL(response.url()).pathname)
-  );
-  await trigger.hover();
-  expect((await loaded).ok()).toBe(true);
-  await expect(drawer(page)).toHaveCount(0);
   await trigger.click();
   await expect(drawer(page).getByTestId(`ask-${scene.askId}`)).toBeVisible();
   await expect(page).toHaveURL(new RegExp(`/issues/${scene.issueKey}$`));
@@ -99,7 +93,7 @@ shortcutTest(
     await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
     await page.locator("body").focus();
     await page.keyboard.press("i");
-    await expect(drawer(page).getByTestId(`ask-${scene.askId}`)).toBeVisible();
+    await expect(drawer(page)).toBeVisible();
     await attachShot(page, testInfo, "inbox-drawer-over-agents-list");
     await page.getByRole("button", { name: "Close" }).click();
     await expect(drawer(page)).toHaveCount(0);

@@ -1998,15 +1998,16 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	for {
 		rule := facts.Rule.OrMain()
 		held := record.HoldersOf(issues, slots)
-		opened, resumed := false, false
+		stopped, opened, resumed := false, false, false
 		moves.round()
 		for at, candidate := range line {
 			issue := candidate.Issue
 			place := at + 1
 			if heldKeys(issue.Key) {
 				moves.pass(candidate, place, record.PassedHeldKey)
-				waits.stop(line[at : at+1])
-				continue
+				waits.stop(line[at:])
+				stopped = true
+				break
 			}
 			on := blockers.LineWaitsOn(rows, candidate)
 			waits.reach(issue.Key, on)
@@ -2146,7 +2147,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			}
 			admitted++
 		}
-		if !opened && !resumed {
+		if stopped || (!opened && !resumed) {
 			break
 		}
 		if err := refreshLine(); err != nil {

@@ -123,28 +123,11 @@ func TestAVerifiedAccountSpendsItsOwnBucketToo(t *testing.T) {
 		d.LauncherLimits = &api.LauncherLimits{
 			PerAddress: ratelimit.Limit{Every: time.Hour, Burst: 100},
 			PerLogin:   ratelimit.Limit{Every: time.Hour, Burst: 2},
-			PerAccount: ratelimit.Limit{Every: time.Hour, Burst: 100},
 		}
 	})
 	for i, want := range []int{http.StatusOK, http.StatusOK, http.StatusTooManyRequests} {
 		if status, body := ts.tokenLogin(t, ts.accountToken(t, daemonAccount, "", time.Hour), ts.daemonRequest(t, newSigningKey(t))); status != want {
 			t.Fatalf("the daemon's login %d = %d %s, want %d", i, status, body, want)
-		}
-	}
-}
-
-func TestALoginBoundToNoPodSpendsItsAccountsCeilingToo(t *testing.T) {
-	t.Parallel()
-	ts := newTestServerWith(t, func(d *api.Deps) {
-		d.LauncherLimits = &api.LauncherLimits{
-			PerAddress: ratelimit.Limit{Every: time.Hour, Burst: 100},
-			PerLogin:   ratelimit.Limit{Every: time.Hour, Burst: 100},
-			PerAccount: ratelimit.Limit{Every: time.Hour, Burst: 2},
-		}
-	})
-	for i, want := range []int{http.StatusOK, http.StatusOK, http.StatusTooManyRequests} {
-		if status, body := ts.tokenLogin(t, ts.accountToken(t, daemonAccount, "", time.Hour), ts.daemonRequest(t, newSigningKey(t))); status != want {
-			t.Fatalf("the daemon's login %d with a token bound to no pod = %d %s, want %d: it spends its account's ceiling of 2 too", i+1, status, body, want)
 		}
 	}
 }
@@ -156,14 +139,13 @@ func TestATokenLoginTheBrokerCouldNotCompleteSpendsNoAccountBucket(t *testing.T)
 		d.LauncherLimits = &api.LauncherLimits{
 			PerAddress: ratelimit.Limit{Every: time.Hour, Burst: 100},
 			PerLogin:   ratelimit.Limit{Every: time.Hour, Burst: 2},
-			PerAccount: ratelimit.Limit{Every: time.Hour, Burst: 2},
 		}
 	})
 	ts.Store.Close()
 	for i := range 4 {
 		status, body := ts.tokenLogin(t, ts.accountToken(t, daemonAccount, "", time.Hour), ts.daemonRequest(t, newSigningKey(t)))
 		if status < 500 || status > 599 {
-			t.Fatalf("the daemon's login %d with the database away = %d %s, want a 5xx: a login the broker could not complete spends none of its account's bucket of 2 or of its ceiling of 2", i, status, body)
+			t.Fatalf("the daemon's login %d with the database away = %d %s, want a 5xx: a login the broker could not complete spends none of its account's bucket of 2", i, status, body)
 		}
 	}
 }
@@ -175,7 +157,6 @@ func TestATokenLoginTheBrokerCouldNotCompleteSpendsNoAddressBucket(t *testing.T)
 		d.LauncherLimits = &api.LauncherLimits{
 			PerAddress: ratelimit.Limit{Every: time.Hour, Burst: 2},
 			PerLogin:   ratelimit.Limit{Every: time.Hour, Burst: 100},
-			PerAccount: ratelimit.Limit{Every: time.Hour, Burst: 100},
 		}
 	})
 	ts.Store.Close()
@@ -193,7 +174,6 @@ func TestATokenThatDoesNotVerifySpendsItsAddressBucketWhileTheDatabaseIsAway(t *
 		d.LauncherLimits = &api.LauncherLimits{
 			PerAddress: ratelimit.Limit{Every: time.Hour, Burst: 2},
 			PerLogin:   ratelimit.Limit{Every: time.Hour, Burst: 100},
-			PerAccount: ratelimit.Limit{Every: time.Hour, Burst: 100},
 		}
 	})
 	ts.Store.Close()
@@ -214,7 +194,6 @@ func TestARefusedTokenLoginStillSpendsItsAccountBucket(t *testing.T) {
 		d.LauncherLimits = &api.LauncherLimits{
 			PerAddress: ratelimit.Limit{Every: time.Hour, Burst: 100},
 			PerLogin:   ratelimit.Limit{Every: time.Hour, Burst: 5},
-			PerAccount: ratelimit.Limit{Every: time.Hour, Burst: 100},
 		}
 	})
 	for i := range 5 {

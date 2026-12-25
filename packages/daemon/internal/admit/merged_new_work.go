@@ -50,14 +50,11 @@ func requestOn(stored record.Issue, observation intake.DispatchIssue) workflow.R
 }
 
 func (a *Admission) continueChange(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed, request workflow.Request) error {
-	carry, err := a.engine.ChangeCarry(ctx, tx, stored)
-	if err != nil {
-		return err
-	}
 	oldTree, oldGeneration := stored.Tree, stored.Generation
 	orphan := !claim.IsTreeRoot(stored.Key, oldTree)
 	var gates map[record.DesignStep]record.DesignGate
 	if orphan {
+		var err error
 		if gates, err = a.leaveTree(ctx, tx, &stored, true); err != nil {
 			return err
 		}
@@ -83,7 +80,7 @@ func (a *Admission) continueChange(ctx context.Context, tx pgx.Tx, stored record
 	} else if err := a.endTreeGeneration(ctx, tx, oldTree, oldGeneration); err != nil {
 		return err
 	}
-	started, err := a.engine.StartRequestedChange(ctx, tx, stored.Key, request, workflow.ChangePlace{Tree: stored.Key, Parent: stored.Parent, Carry: carry})
+	started, err := a.engine.StartRequestedChange(ctx, tx, stored.Key, request, workflow.ChangePlace{Tree: stored.Key, Parent: stored.Parent})
 	if err != nil {
 		return fmt.Errorf("start the next change of %s: %w", stored.Key, err)
 	}

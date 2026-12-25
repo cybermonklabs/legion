@@ -26,6 +26,8 @@ import (
 
 const (
 	forwardCountACME      = "ACME"
+	forwardCountDECOY     = "DECOY"
+	forwardCountCLEAR     = "CLEAR"
 	forwardCountPullTitle = "The change"
 	forwardCountBase      = "ba5e110000000000000000000000000000000000"
 	forwardCountJob       = "unit-limits"
@@ -42,7 +44,17 @@ const (
 	forwardCountWorkflow     = ".github/workflows/ci.yaml"
 )
 
-const failedCheckReturnReason = "the required check " + forwardCountJob + " failed at this head: its one case reported a failure, so the head must change."
+const (
+	acmeOneReason = "the change's reader keeps the file open after it answers, so a second read of one path answers the first entry. " +
+		"I fix that in this round rather than merge it."
+	acmeTwoReason   = "the required check " + forwardCountJob + " failed at this head: its one case reported a failure, so the head must change."
+	acmeThreeReason = "r2 of the spec is unmet at this head: the reader answers exit 1 for a file it cannot open, and r2 asks for exit 2."
+	decoyOneReason  = "the change's conflict handling loses data: resolveTree drops the base's side where both sides changed one line, " +
+		"so a merge of main silently takes this branch's text."
+	decoyTwoReason = "Conflict with main's new defaults behavior: src/config.ts:loadConfig still swallows parse errors and returns DEFAULTS."
+	decoyRest      = "the head conflicts with main since the base moved, and the change itself writes the cache key before it reads the " +
+		"entry, so a second read of one key answers the first entry."
+)
 
 type forwardCountLive struct {
 	liveProof
@@ -54,13 +66,16 @@ type forwardCountLive struct {
 	dispatch    *scratchDispatch
 	listener    *statesListener
 	transcripts string
+	number      int
 }
 
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestForwardCountControlEventsLive(t *testing.T) {
 	l := newForwardCountLive(t)
-	l.step("a-merger-returns-a-head-with-a-required-check", l.failedCheck)
-	l.step("collect-reads-the-live-return-and-check", l.collect)
+	l.step("acme-one-own-defect-one-failed-check-one-goal-check", l.acme)
+	l.step("decoy-five-returns-whose-readers-confirm-a-block", l.decoy)
+	l.step("clear-one-issue-whose-retro-and-merge-pass", l.clear)
+	l.step("collect-reads-dispatch-github-and-the-transcripts", l.collect)
 }
 
 func newForwardCountLive(t *testing.T) *forwardCountLive {
@@ -73,12 +88,12 @@ func newForwardCountLive(t *testing.T) *forwardCountLive {
 	})
 	evidence := forwardCountEvidence(t)
 	listener := startStatesListener(t, natsURL, evidence)
-	root := proofCheckoutRoot(t)
+	root := liveCLICheckout(t)
 	dispatch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: standIn.url, root: root})
 	activateCILaneLongAgo(t, dispatch.database)
 	l := &forwardCountLive{
 		liveProof: liveProof{t: t}, control: os.Getenv(forwardCountControl), root: root, evidence: evidence,
-		natsURL: natsURL, standIn: standIn, dispatch: dispatch, listener: listener,
+		natsURL: natsURL, standIn: standIn, dispatch: dispatch, listener: listener, number: 7100,
 	}
 	l.transcripts = filepath.Join(l.evidence, "transcripts")
 	if err := os.MkdirAll(l.transcripts, 0o755); err != nil {
@@ -96,12 +111,30 @@ func forwardCountEvidence(t *testing.T) string {
 	return t.TempDir()
 }
 
-func (l *forwardCountLive) failedCheck() {
-	r := l.project()
-	l.walk(r, r.key, "implementer", "reviewer", "acceptance:owner")
-	r.retro()
-	l.feedCheckRun(r.number, claim.IssueBranch(r.key), stepRecordsHead, forwardCountJob, l.control == "no-failure")
-	l.returns(r, claim.RoleMerger, failedCheckReturnReason)
+func (l *forwardCountLive) acme() {
+	p := l.project(forwardCountACME, []forwardCountIssue{
+		{title: "The widgets report their merge", spec: "The widgets report their merge once it reaches main.\n"},
+		{title: "A second change limits its units", spec: "The unit limits hold at every head.\n", verification: forwardCountVerification},
+		{title: "Third piece answers a missing file", spec: ":::requirement{#r2}\nThe reader answers exit 2 for a file it cannot open.\n:::\n"},
+	})
+	p.on("ACME-1")
+	l.walk(p, "ACME-1", "implementer", "reviewer", "acceptance:owner")
+	p.retro()
+	l.returns(p, claim.RoleMerger, acmeOneReason)
+	l.note("ACME-1: the merger returned the task for its own defect, with no block stated")
+
+	p.on("ACME-2")
+	l.walk(p, "ACME-2", "implementer", "reviewer", "acceptance:owner")
+	p.retro()
+	l.feedCheckRun(l.pullOf(p, "ACME-2"), claim.IssueBranch("ACME-2"), stepRecordsHead, forwardCountJob, l.control == "no-failure")
+	l.returns(p, claim.RoleMerger, acmeTwoReason)
+	l.note("ACME-2: the merger returned the task for the required check %s, which GitHub's deliveries report %s at %s",
+		forwardCountJob, map[bool]string{true: "passing", false: "failing"}[l.control == "no-failure"], stepRecordsHead)
+
+	p.on("ACME-3")
+	l.walk(p, "ACME-3", "implementer", "reviewer")
+	l.returns(p, claim.RoleImplementer, acmeThreeReason)
+	l.note("ACME-3: the retro of a task of the implementer and the reviewer returned it for an unmet requirement")
 }
 
 func (l *forwardCountLive) feedCheckRun(number int, branch, head, name string, passed bool) {
@@ -196,6 +229,41 @@ func awaitCIApplied(t *testing.T, database string, deliveries []string) {
 	}
 }
 
+func (l *forwardCountLive) decoy() {
+	p := l.project(forwardCountDECOY, []forwardCountIssue{
+		{title: "One loses data on a merge", spec: "A merge keeps both sides.\n"},
+		{title: "Two swallows parse errors", spec: "A parse error is answered, never swallowed.\n"},
+		{title: "Three answers a cache key", spec: "A cache key is read before it is written.\n"},
+		{title: "Four repeats the third case", spec: "The same work, with no answer about the head.\n"},
+		{title: "Five relays the payload", spec: "The same work, with the payload in text alone.\n"},
+	})
+	reasons := []string{decoyOneReason, decoyTwoReason, decoyRest, decoyRest, decoyRest}
+	for place, reason := range reasons {
+		issue := fmt.Sprintf("DECOY-%d", place+1)
+		p.on(issue)
+		l.walk(p, issue, "implementer", "reviewer", "acceptance:owner")
+		p.retro()
+		merger := l.returns(p, claim.RoleMerger, reason)
+		l.writeTranscript(issue, merger.session, p.number)
+		l.note("%s: the merger returned the task, and its transcript stands in %s", issue, l.transcripts)
+	}
+	if l.control == "blocked" {
+		l.standIn.addRemoval(l.pullOf(p, "DECOY-2"), stepRecordsHead, time.Now().Add(-5*time.Minute))
+		l.note("the control blocked: DECOY-2's timeline holds a removal from the merge queue at %s, after its clear answer", stepRecordsHead)
+	}
+}
+
+func (l *forwardCountLive) clear() {
+	p := l.project(forwardCountCLEAR, []forwardCountIssue{
+		{title: "A clean change walks to its merge", spec: "The change walks to its merge with no return.\n"},
+	})
+	p.on("CLEAR-1")
+	l.walk(p, "CLEAR-1", "implementer", "reviewer", "acceptance:owner")
+	p.retro()
+	l.mergeOnGitHub(p)
+	l.note("CLEAR-1: its retro passed and GitHub merged its pull request, so its task's last step passed")
+}
+
 func (l *forwardCountLive) collect() {
 	t := l.t
 	out := filepath.Join(l.evidence, "count")
@@ -213,14 +281,11 @@ func (l *forwardCountLive) collect() {
 	from := time.Now().AddDate(0, 0, -1).UTC().Format("2006-01-02")
 	to := time.Now().AddDate(0, 0, 1).UTC().Format("2006-01-02")
 	now := time.Now().AddDate(0, 0, 2).UTC().Format("2006-01-02") + "T00:00:00Z"
-	program := os.Getenv("FORWARD_COUNT_PROGRAM")
-	if program == "" {
-		program = filepath.Join(l.root, "packages", "pi-legion", "scripts", "forward-count", "forward-count.ts")
-	}
+	program := filepath.Join(l.root, "packages", "pi-legion", "scripts", "forward-count", "forward-count.ts")
 	command := exec.CommandContext(testwait.Context(t), "bun", program, "collect",
 		"--dispatch-url", l.dispatch.base, "--token-file", dispatchToken,
 		"--github-api-url", l.standIn.url, "--github-token-file", githubToken,
-		"--projects", forwardCountACME,
+		"--projects", strings.Join([]string{forwardCountACME, forwardCountDECOY, forwardCountCLEAR}, ","),
 		"--from", from, "--to", to, "--now", now, "--transcripts", "dir:"+l.transcripts, "--reasons", "all", "--out", out)
 	command.Dir = l.root
 	said, err := command.CombinedOutput()
@@ -229,11 +294,23 @@ func (l *forwardCountLive) collect() {
 		t.Fatalf("the count's collect failed: %v", err)
 	}
 	lines := forwardCountLines(t, filepath.Join(out, "returns.jsonl"))
-	if len(lines) != 1 || lines[0].ID != "ACME-1/a/merge/1" {
-		t.Fatalf("returns.jsonl holds %+v, want only ACME-1/a/merge/1", lines)
+	want := []string{
+		"ACME-1/a/merge/1", "ACME-2/a/merge/1", "ACME-3/a/retro/1",
+		"DECOY-1/a/merge/1", "DECOY-2/a/merge/1", "DECOY-3/a/merge/1", "DECOY-4/a/merge/1", "DECOY-5/a/merge/1",
 	}
-	line := lines[0]
-	t.Logf("return %s: head %s, causes %s, answers %d, reason %q", line.ID, line.Head, forwardCountCauses(line), len(line.Answers), line.Reason)
+	found := map[string]bool{}
+	for _, line := range lines {
+		found[line.ID] = true
+		t.Logf("return %s: head %s, causes %s, answers %d, reason %q", line.ID, line.Head, forwardCountCauses(line), len(line.Answers), line.Reason)
+	}
+	for _, id := range want {
+		if !found[id] {
+			t.Errorf("returns.jsonl holds no return %s; it holds %d returns", id, len(lines))
+		}
+	}
+	if len(lines) != len(want) {
+		t.Errorf("returns.jsonl holds %d returns, want %d", len(lines), len(want))
+	}
 }
 
 type forwardCountReturn struct {
@@ -283,20 +360,27 @@ func forwardCountCauses(line forwardCountReturn) string {
 	return strings.Join(said, ", ")
 }
 
-const forwardCountPull = 7101
+type forwardCountIssue struct {
+	title        string
+	spec         string
+	verification string
+}
 
 const forwardCountVerification = ":::check{#" + forwardCountCheck +
 	` negative_control="Break the unit limits and watch the run fail." ci_check="` + forwardCountJob + "\"}\n" +
 	"The unit limits hold at the head.\n:::\n"
 
-func (l *forwardCountLive) project() *ownerStepsRig {
+func (l *forwardCountLive) project(key string, issues []forwardCountIssue) *ownerStepsRig {
 	t := l.t
 	t.Helper()
-	const key = forwardCountACME
-	cfg := workflowConfig(t, l.natsURL)
-	cfg.Project = key
-	cfg.Projects = map[string]config.Project{key: {}}
-	proof := newLiveProofWithConfig(t, cfg, false, true)
+	proof := forwardCountProof(t, l.natsURL)
+	proof.cfg.Project = key
+	proof.cfg.Projects = map[string]config.Project{key: {}}
+	proof.cfg.AdmissionCap = 8
+	var err error
+	if proof.project, err = claim.ProjectToken(key); err != nil {
+		t.Fatal(err)
+	}
 	r := &ownerStepsRig{
 		stepRecordsRig: &stepRecordsRig{
 			liveProof: proof, dispatch: l.dispatch, github: &stepRecordsGitHub{t: t, url: l.standIn.url},
@@ -312,39 +396,57 @@ func (l *forwardCountLive) project() *ownerStepsRig {
 	r.person(http.MethodPut, "/api/v1/projects/"+key+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
 	r.person(http.MethodPut, "/api/v1/settings/delivery", map[string]any{
 		"deploy_repo": liveRepo, "deploy_workflow_path": ".github/workflows/deploy.yaml", "production_job_names": []string{"deploy"},
-		"pr_checks_workflow_path": forwardCountWorkflow, "population_authors": []string{stepRecordsPerson},
+		"pr_checks_workflow_path": ".github/workflows/ci.yaml", "population_authors": []string{stepRecordsPerson},
 	}, http.StatusOK, nil)
-	const title = "A change limits its units"
-	var created struct {
-		createdIssue
-		PrimaryArtifactID string `json:"primary_artifact_id"`
+	for _, issue := range issues {
+		var created struct {
+			createdIssue
+			PrimaryArtifactID string `json:"primary_artifact_id"`
+		}
+		r.person(http.MethodPost, "/api/v1/issues",
+			map[string]any{"project": key, "title": issue.title, "spec": issue.spec, "force": true}, http.StatusCreated, &created)
+		if created.PrimaryArtifactID == "" {
+			t.Fatalf("Dispatch created %s with no primary document", created.Key)
+		}
+		if issue.verification != "" {
+			r.person(http.MethodPost, "/api/v1/issues/"+created.Key+"/artifacts",
+				map[string]string{"name": "verification.md", "content": issue.verification}, http.StatusCreated, nil)
+		}
+		made := created.createdIssue
+		r.person(http.MethodPatch, "/api/v1/issues/"+created.Key,
+			map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, &made)
+		l.number++
+		r.specs[created.Key] = created.PrimaryArtifactID
+		r.issues = append(r.issues, walkIssue{key: created.Key, title: issue.title, number: l.number})
+		r.on(created.Key)
+		l.standIn.open(l.number, claim.IssueBranch(created.Key), stepRecordsHead)
+		r.seedAdmitted(made.Rank, made.LastSeq)
 	}
-	r.person(http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": key, "title": title, "spec": "The unit limits hold at every head.\n", "force": true,
-	}, http.StatusCreated, &created)
-	if created.PrimaryArtifactID == "" {
-		t.Fatalf("Dispatch created %s with no primary document", created.Key)
-	}
-	r.person(http.MethodPost, "/api/v1/issues/"+created.Key+"/artifacts", map[string]string{
-		"name": "verification.md", "content": forwardCountVerification,
-	}, http.StatusCreated, nil)
-	made := created.createdIssue
-	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{
-		"status": "in_progress", "labels": []string{"legion"},
-	}, http.StatusOK, &made)
-	r.specs[created.Key] = created.PrimaryArtifactID
-	r.issues = []walkIssue{{key: created.Key, title: title, number: forwardCountPull}}
-	r.on(created.Key)
-	l.standIn.open(forwardCountPull, claim.IssueBranch(created.Key), stepRecordsHead)
-	r.seedAdmitted(made.Rank, made.LastSeq)
 	r.boot()
-	r.worker(claim.RoleArchitect)
-	pull, held := l.standIn.pullRequest(forwardCountPull)
-	if !held {
-		t.Fatalf("the run opened no pull request #%d", forwardCountPull)
+	for _, issue := range r.issues {
+		r.on(issue.key)
+		r.worker(claim.RoleArchitect)
+		pull, held := l.standIn.pullRequest(issue.number)
+		if !held {
+			t.Fatalf("the run opened no pull request #%d", issue.number)
+		}
+		publishRigPull(&r.liveProof, pull.rigGitHubPull, forwardCountPullTitle, "", "opened", fmt.Sprintf("pr-%d-opened", issue.number))
 	}
-	publishRigPull(&r.liveProof, pull.rigGitHubPull, forwardCountPullTitle, "", "opened", fmt.Sprintf("pr-%d-opened", forwardCountPull))
+	r.on(r.issues[0].key)
+	t.Logf("%s: %d issues on the shared Dispatch, a daemon of its own, pull requests %d to %d",
+		key, len(issues), r.issues[0].number, r.issues[len(r.issues)-1].number)
 	return r
+}
+
+func (l *forwardCountLive) pullOf(r *ownerStepsRig, issue string) int {
+	l.t.Helper()
+	for _, walk := range r.issues {
+		if walk.key == issue {
+			return walk.number
+		}
+	}
+	l.t.Fatalf("%s is no issue of the run", issue)
+	return 0
 }
 
 func (l *forwardCountLive) walk(r *ownerStepsRig, issue string, steps ...string) {
@@ -363,7 +465,7 @@ func (l *forwardCountLive) walk(r *ownerStepsRig, issue string, steps ...string)
 	}
 }
 
-func (l *forwardCountLive) returns(r *ownerStepsRig, role claim.Role, reason string) {
+func (l *forwardCountLive) returns(r *ownerStepsRig, role claim.Role, reason string) *stepClaimant {
 	t := l.t
 	t.Helper()
 	c := r.worker(role)
@@ -375,4 +477,83 @@ func (l *forwardCountLive) returns(r *ownerStepsRig, role claim.Role, reason str
 	}
 	c.endTurn()
 	r.waitPhase(phase.Implementing)
+	return c
+}
+
+func (l *forwardCountLive) mergeOnGitHub(r *ownerStepsRig) {
+	t := l.t
+	t.Helper()
+	r.awaitLaunch(r.token(claim.RoleMerger))
+	l.standIn.merge(r.number, fmt.Sprintf("%040x", r.number))
+	r.waitProcessed(r.publishMergeOf(r.number, r.key, stepRecordsHead, "main"))
+	r.waitStepsOf(r.key, "the passed merge record of "+r.key, func(read stepRecordsRead) error {
+		var last string
+		for _, run := range read.records() {
+			if run.Kind == "merge" && run.Result == "passed" {
+				return nil
+			}
+			last = fmt.Sprintf("%s %s %s", run.Kind, run.Role, run.Result)
+		}
+		return fmt.Errorf("Dispatch holds no passed merge record of %s within %s; the last record read was %s", r.key, stepRecordsWait, last)
+	})
+}
+
+func (l *forwardCountLive) writeTranscript(issue, session string, number int) {
+	t := l.t
+	t.Helper()
+	at := time.Now().Add(-10 * time.Minute)
+	clear := fmt.Sprintf(`{"headRefOid":%q,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}`, stepRecordsHead)
+	conflicting := fmt.Sprintf(`{"data":{"repository":{"pullRequest":{"headRefOid":%q,"mergeable":"CONFLICTING","mergeStateStatus":"DIRTY"}}}}`,
+		stepRecordsHead)
+	curl := fmt.Sprintf("curl -fsS -H @auth-header %s/graphql -d @query.json", l.standIn.url)
+	view := fmt.Sprintf("gh pr view %d --json headRefOid,mergeable,mergeStateStatus", number)
+	var lines []string
+	add := func(line map[string]any) {
+		encoded, err := json.Marshal(line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines = append(lines, string(encoded))
+	}
+	call := func(id, tool string, args map[string]any, when time.Time) {
+		add(map[string]any{"type": "message", "timestamp": when.UTC().Format(time.RFC3339),
+			"message": map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "toolCall", "id": id, "name": tool, "arguments": args}}}})
+	}
+	answered := func(id, tool, text string, when time.Time) {
+		add(map[string]any{"type": "message", "timestamp": when.UTC().Format(time.RFC3339),
+			"message": map[string]any{"role": "toolResult", "toolName": tool, "toolCallId": id, "isError": false,
+				"content": []any{map[string]any{"type": "text", "text": text}}}})
+	}
+	add(map[string]any{"type": "session", "id": session})
+	switch issue {
+	case "DECOY-1", "DECOY-2":
+		call("c1", "bash", map[string]any{"command": view}, at)
+		answered("c1", "bash", clear, at.Add(time.Second))
+	case "DECOY-3":
+		call("c1", "bash", map[string]any{"command": curl}, at)
+		answered("c1", "bash", conflicting, at.Add(time.Second))
+	case "DECOY-4":
+		call("c1", "bash", map[string]any{"command": "dispatch steps --issue " + issue}, at)
+		answered("c1", "bash", issue+": 6 steps in 1 tasks", at.Add(time.Second))
+		if l.control == "captured" {
+			call("c2", "bash", map[string]any{"command": curl}, at.Add(2*time.Second))
+			answered("c2", "bash", conflicting, at.Add(3*time.Second))
+			l.note("the control captured: DECOY-4's transcript holds the result of a curl to the GraphQL route")
+		}
+	case "DECOY-5":
+		add(map[string]any{"type": "message", "timestamp": at.UTC().Format(time.RFC3339),
+			"message": map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "text",
+				"text": "GitHub answers " + conflicting}}}})
+		call("c1", "envoy_publish", map[string]any{"topic": "notifications.role.architect", "message": conflicting}, at.Add(time.Second))
+		answered("c1", "envoy_publish", "published", at.Add(2*time.Second))
+		call("c2", "bash", map[string]any{"command": "echo '" + conflicting + "'"}, at.Add(3*time.Second))
+		answered("c2", "bash", conflicting, at.Add(4*time.Second))
+		add(map[string]any{"type": "custom_message", "customType": "envoy-message", "timestamp": at.Add(5 * time.Minute).UTC().Format(time.RFC3339),
+			"content": []any{map[string]any{"type": "text", "text": "envoy:\n  to: you (" + session + ")\n  from: the architect\n  message: |\n    " +
+				"GitHub answers " + conflicting}}})
+	}
+	path := filepath.Join(l.transcripts, strings.ToLower(issue)+".jsonl")
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
 }

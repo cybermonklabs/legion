@@ -56,38 +56,6 @@ func GithubEnvelope(input GithubEnvelopeInput) Envelope {
 	}
 }
 
-// GithubReadinessEnvelope normalizes an invalidation from the configured readiness App's
-// webhook. The ordinary GitHub event normalizer never emits this readiness envelope.
-func GithubReadinessEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
-	if input.Event != "status" && input.Event != "repository_ruleset" && input.Event != "check_run" {
-		return Envelope{}, false
-	}
-	owner, repo := githubRepo(input.Body)
-	item := GithubEnvelope(input)
-	if input.Event == "check_run" {
-		run, _ := input.Body["check_run"].(map[string]any)
-		o, ok := GithubCIObservation(input.Event, run, owner, repo, "")
-		if !ok || o.AppID == "" || o.Status == "" {
-			return Envelope{}, false
-		}
-		payload, _ := json.Marshal(map[string]string{
-			"kind": "readiness_check_run", "repo": owner + "/" + repo, "sha": o.SHA,
-			"context": o.CheckName, "state": o.Status, "conclusion": o.Conclusion,
-			"created_at": o.ObservedAt, "run": strconv.FormatUint(o.CheckRunID, 10), "app": o.AppID,
-			"action": stringValue(input.Body["action"]),
-		})
-		item.Payload = string(payload)
-	}
-	if item.Payload == "" || owner == "unknown" || repo == "unknown" {
-		return Envelope{}, false
-	}
-	item.Topic = GithubSubject(owner, repo, GithubReadinessKind)
-	if input.Event == "repository_ruleset" && input.BodyProjection != "" {
-		item.GithubEvent, item.GithubBody = input.Event, input.BodyProjection
-	}
-	return item, true
-}
-
 // The two workflow files whose runs Dispatch records the results of, as GitHub's path names each
 // (workflow_run.path): CIResultsPath is the reusable workflow whose jobs run the checks and upload
 // their reports, run on a schedule at main or called, and CIResultsPushPath is its caller on a push
@@ -214,25 +182,9 @@ type CIReadRequest struct {
 	Created  time.Time
 }
 
-// RepositoryIDs is GitHub's ids of the repository a delivery names (githubRepositoryIDs): its
-// numeric id in decimal and its GraphQL node id, each empty where the delivery gives none. A
-// renamed repository keeps both under its new name, and a repository made later under an old name
-// has ids of its own, so the ids tell apart two repositories that held one name.
-type RepositoryIDs struct {
-	ID     string
-	NodeID string
-}
-
-func githubRepositoryIDsOf(body map[string]any) RepositoryIDs {
-	id, nodeID := githubRepositoryIDs(body)
-	return RepositoryIDs{ID: id, NodeID: nodeID}
-}
-
 // CIObservation is a per-PR check_run or check_suite fact for the CI state
-// aggregator. Repository is the ids of the repository of the webhook delivery it came from, empty
-// for one a read of GitHub's check runs or suites made, which names no repository's ids.
+// aggregator.
 type CIObservation struct {
-	Repository              RepositoryIDs
 	Owner                   string
 	Repo                    string
 	Number                  string
@@ -323,7 +275,6 @@ func githubCIObservationOf(event string, body map[string]any, verdictAppID strin
 	if !ok {
 		return CIObservation{}, false
 	}
-	obs.Repository = githubRepositoryIDsOf(body)
 	if VerdictAppsOwnSuite(obs, verdictAppID) {
 		log.Printf("ci: left out the verdict App's own check suite suite=%s app_id=%s action=%s repo=%s/%s sha=%s pr=%s",
 			obs.SuiteID, obs.AppID, stringValue(body["action"]), owner, repo, obs.SHA, strings.Join(numbers, ","))
@@ -461,10 +412,8 @@ func CheckNameKey(name string) string {
 
 // StatusObservation is one commit status of a head for the CI state aggregator, in any state: the
 // CI store keeps one in a terminal state alone (TerminalStatusState). A status is an entry of its
-// own kind in the record, apart from any check run of the same name. Repository is the ids of the
-// repository of the `status` delivery, empty for a status a read of GitHub made.
+// own kind in the record, apart from any check run of the same name.
 type StatusObservation struct {
-	Repository   RepositoryIDs
 	Owner        string
 	Repo         string
 	Number       string
@@ -525,10 +474,8 @@ func normalizeStatus(obs StatusObservation) (StatusObservation, bool) {
 // SuiteEventObservation is what one workflow_run delivery says of its GitHub Actions check suite
 // at one pull request's head: the event that started the suite's workflow run, which decides
 // whether GitHub counts the suite's check runs for the pull request (CountedWorkflowEvent), the
-// workflow file, the run's id, the attempt with its start, and the ids of the delivery's
-// repository.
+// workflow file, the run's id, and the attempt with its start.
 type SuiteEventObservation struct {
-	Repository               RepositoryIDs
 	Owner, Repo, Number, SHA string
 	SuiteID                  string
 	Event                    string
@@ -562,7 +509,6 @@ func GithubSuiteEventObservations(event string, body map[string]any) []SuiteEven
 		observation.Attempt = attempt
 	}
 	observation.Owner, observation.Repo = githubRepo(body)
-	observation.Repository = githubRepositoryIDsOf(body)
 	var out []SuiteEventObservation
 	pullRequests := sliceValue(run["pull_requests"])
 	if len(pullRequests) == 0 {
@@ -615,7 +561,6 @@ func GithubStatusEventObservation(body map[string]any) (StatusObservation, bool)
 		URL:         stringValue(body["target_url"]),
 		Description: stringValue(body["description"]),
 		Webhook:     true,
-		Repository:  githubRepositoryIDsOf(body),
 	})
 	if !ok {
 		return StatusObservation{}, false
@@ -904,7 +849,7 @@ const GithubEventStreamsKind = "stream"
 var GithubTopicKinds = githubTopicKinds()
 
 func githubTopicKinds() []string {
-	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind, GithubEventStreamsKind, GithubReadinessKind}
+	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind, GithubEventStreamsKind}
 	for _, kind := range githubEventKinds {
 		kinds = append(kinds, kind)
 	}
@@ -921,8 +866,8 @@ func GithubFiltersWithoutCI(prefix string) []string {
 	return githubFiltersWithout(prefix, []string{GithubCIKind})
 }
 
-// GithubFiltersWithoutNamedOnly keeps webhook and settlement topics without raw CI
-// copies, Event Streams events, or merge window readiness deliveries.
+// GithubFiltersWithoutNamedOnly keeps webhook and settlement topics without the CI copies
+// or Event Streams kinds that sessions must name explicitly.
 func GithubFiltersWithoutNamedOnly(prefix string) []string {
 	return githubFiltersWithout(prefix, githubKindsNamedOnly)
 }
@@ -1290,28 +1235,8 @@ func githubPayload(event string, body map[string]any) string {
 			"commit_id":    nestedString(body, "review", "commit_id"),
 			"head_sha":     nestedString(body, "pull_request", "head", "sha"),
 		}
-		if node := nestedString(body, "review", "node_id"); node != "" {
-			data["review_node_id"] = node
-		}
-		if node := nestedString(body, "review", "user", "node_id"); node != "" {
-			data["review_author_node_id"] = node
-		}
 		markLegionFooter(data, reviewBody)
 		addCappedBody(data, reviewBody, maxEnvelopeBodyRunes)
-	case "repository_ruleset":
-		if nestedString(body, "repository_ruleset", "target") != "branch" {
-			return ""
-		}
-		data = map[string]string{"kind": "policy", "repo": repo, "action": action,
-			"ruleset_id":         nestedNumberString(body, "repository_ruleset", "id"),
-			"ruleset_updated_at": nestedString(body, "repository_ruleset", "updated_at")}
-	case "status":
-		sha, name, state := stringValue(body["sha"]), stringValue(body["context"]), stringValue(body["state"])
-		if sha == "" || name == "" || state == "" {
-			return ""
-		}
-		data = map[string]string{"kind": "readiness_status", "repo": repo, "sha": sha,
-			"context": name, "state": state, "created_at": stringValue(body["created_at"])}
 	case "pull_request":
 		data = map[string]string{
 			"kind":             "pr",
@@ -1621,42 +1546,23 @@ func slackPayload(body map[string]any, text string) string {
 	files := slackEventSlice(event, message, "files")
 	if len(files) > 0 {
 		data["file_count"] = strconv.Itoa(len(files))
+		var filePairs []string
+		for _, file := range files {
+			if len(filePairs) == 10 {
+				break
+			}
+			fileData := mapValue(file)
+			if fileData == nil {
+				continue
+			}
+			filePairs = append(filePairs, stringValue(fileData["name"])+"|"+stringValue(fileData["filetype"]))
+		}
+		data["files"] = strings.Join(filePairs, ",")
 	}
 	if attachments := slackEventSlice(event, message, "attachments"); len(attachments) > 0 {
 		data["attachment_count"] = strconv.Itoa(len(attachments))
 	}
-	payload := make(map[string]any, len(data)+1)
-	for key, value := range payloadStrings(data) {
-		payload[key] = value
-	}
-	if listed := slackFiles(files); len(listed) > 0 {
-		payload["files"] = listed
-	}
-	out, _ := json.Marshal(payload)
-	return string(out)
-}
-
-func slackFiles(files []any) []map[string]string {
-	var listed []map[string]string
-	for _, file := range files {
-		if len(listed) == 10 {
-			break
-		}
-		fileData := mapValue(file)
-		if fileData == nil {
-			continue
-		}
-		entry := payloadStrings(map[string]string{
-			"id":          stringValue(fileData["id"]),
-			"name":        stringValue(fileData["name"]),
-			"mimetype":    stringValue(fileData["mimetype"]),
-			"url_private": stringValue(fileData["url_private"]),
-		})
-		if len(entry) > 0 {
-			listed = append(listed, entry)
-		}
-	}
-	return listed
+	return payloadJSON(data)
 }
 
 func slackMessage(event map[string]any) map[string]any {
@@ -1868,11 +1774,6 @@ func slackFilesSuffix(files []any) string {
 }
 
 func payloadJSON(data map[string]string) string {
-	out, _ := json.Marshal(payloadStrings(data))
-	return string(out)
-}
-
-func payloadStrings(data map[string]string) map[string]string {
 	for key, value := range data {
 		if value == "" {
 			delete(data, key)
@@ -1884,7 +1785,8 @@ func payloadStrings(data map[string]string) map[string]string {
 		}
 		data[key] = truncateWithEllipsis(value, limit)
 	}
-	return data
+	out, _ := json.Marshal(data)
+	return string(out)
 }
 
 func nested(body map[string]any, keys ...string) any {

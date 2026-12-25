@@ -947,7 +947,9 @@ func TestAMessageTheStreamDidNotTakeIsSentAgainUnderItsID(t *testing.T) {
 	}
 }
 
-func largestMinute(at time.Time) ([]githubrate.Window, []githubrate.CallerCalls, []githubrate.Hold) {
+func TestAGithubRateMessageTakesItsSizeOnTheStream(t *testing.T) {
+	conn, legacy := notificationStream(t)
+	at := time.Date(2026, 12, 19, 3, 42, 0, 0, time.UTC)
 	var callers []githubrate.CallerCalls
 	for i := range 60 {
 		var calls []githubrate.CallCount
@@ -969,341 +971,34 @@ func largestMinute(at time.Time) ([]githubrate.Window, []githubrate.CallerCalls,
 			ScopeID: "171974194", Stops: githubrate.StopsResource, StopsName: "core", StartedAt: at, Until: until, Cause: githubrate.CauseSecondaryLimit,
 			Detail: "You have exceeded a secondary rate limit; Retry-After 330"})
 	}
-	return windows, callers, holds
-}
-
-func storedBytesOf(msg *natsgo.RawStreamMsg) int {
-	header := len("NATS/1.0\r\n") + len("\r\n")
-	for key, values := range msg.Header {
-		for _, value := range values {
-			header += len(key) + len(": ") + len(value) + len("\r\n")
-		}
-	}
-	return 22 + len(msg.Subject) + 4 + header + len(msg.Data) + 8
-}
-
-func payloadOf(t *testing.T, envelope listenerwire.Envelope) Payload {
-	t.Helper()
-	var payload Payload
-	if err := json.Unmarshal([]byte(envelope.Payload), &payload); err != nil {
+	identity := Identity{Program: ProgramDaemon, Deployment: "box-lnx-7", Project: "LINUX", Process: "box-lnx-7/4242", StartedAt: at.Add(-time.Hour)}
+	previous := at.Add(-time.Minute)
+	envelope, err := Envelope(identity, InstallationScope(5341305, 171974194, "octo-org"), 99999, at, &previous, false, windows, callers, holds)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return payload
-}
-
-func cellsOf(payloads ...Payload) map[string]int {
-	cells := map[string]int{}
-	for _, payload := range payloads {
-		for _, caller := range payload.Callers {
-			cells[caller.Caller] += len(caller.Calls)
-			for _, call := range caller.Calls {
-				cells[caller.Caller+" "+call.Resource+" "+call.StatusClass] += call.Count
-			}
-		}
+	encoded, err := json.Marshal(envelope)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return cells
-}
-
-func TestEveryStoredMessageOfTheLargestMinuteTakesAtMost64KiB(t *testing.T) {
-	const storedCap = 65536
-	conn, legacy := notificationStream(t)
+	if max := conn.MaxPayload(); int64(len(encoded)) >= max {
+		t.Fatalf("the largest message is %d bytes, at or past the hub's max payload of %d", len(encoded), max)
+	}
 	js, err := jetstream.New(conn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	at := time.Date(2026, 12, 19, 3, 42, 0, 0, time.UTC)
-	scope := InstallationScope(5341305, 171974194, "octo-org")
-	var kinds []string
-	for i := range 60 {
-		kinds = append(kinds, fmt.Sprintf("a_long_caller_kind_name_%02d", i))
+	if err := JetStreamPublish(js)(t.Context(), envelope); err != nil {
+		t.Fatalf("publish the largest message: %v", err)
 	}
-	accumulator := githubrate.NewAccumulator(kinds...)
-	for _, caller := range kinds {
-		for _, resource := range []string{"core", "graphql", "search"} {
-			for _, class := range []string{"2xx", "304", "3xx", "4xx", "5xx", "error", "refused"} {
-				accumulator.Record(githubrate.Call{Installation: scope.ID, Caller: caller, Resource: resource, StatusClass: class})
-			}
-		}
-	}
-	for i := range 20 {
-		name := "resource_" + strconv.Itoa(i)
-		accumulator.AddHold(scope.ID, githubrate.Hold{HoldID: githubrate.HoldID("installation:171974194/"+name, at), ScopeKind: githubrate.ScopeInstallation,
-			ScopeID: scope.ID, Stops: githubrate.StopsResource, StopsName: name, StartedAt: at, Until: at.Add(time.Duration(i+1) * time.Minute),
-			Cause: githubrate.CauseSecondaryLimit, Detail: "You have exceeded a secondary rate limit; Retry-After 330"})
-	}
-	counter := githubrate.NewCounterWithClock(func() time.Time { return at })
-	for _, resource := range []string{githubrate.Core, githubrate.GraphQL} {
-		if _, err := counter.Observe(scope.ID, resource, githubrate.Bucket{Used: 3766, Limit: 15000, Reset: at.Add(30 * time.Minute)}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	identity := Identity{Program: ProgramDaemon, Deployment: "box-lnx-7", Project: "LINUX", Process: "box-lnx-7/4242", StartedAt: at.Add(-time.Hour)}
-	pass := NewPass(Config{Identity: identity, Counter: counter, Accumulator: accumulator, Scopes: func() []Scope { return []Scope{scope} },
-		Publish: JetStreamPublish(js), Log: slog.New(slog.DiscardHandler)})
-	pass.Once(t.Context(), at)
-	info, err := legacy.StreamInfo(Stream, testnats.MaxWait(t))
+	msg, err := legacy.GetLastMsg(Stream, envelope.Topic, testnats.MaxWait(t))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("read the stream's copy on %s: %v", envelope.Topic, err)
 	}
-	total, calls, withWindows, windows := 0, 0, 0, 0
-	holds := map[string]bool{}
-	var payloads []Payload
-	for seq := info.State.FirstSeq; seq <= info.State.LastSeq; seq++ {
-		msg, err := legacy.GetMsg(Stream, seq, testnats.MaxWait(t))
-		if err != nil {
-			t.Fatal(err)
-		}
-		stored := storedBytesOf(msg)
-		total += stored
-		var envelope listenerwire.Envelope
-		if err := json.Unmarshal(msg.Data, &envelope); err != nil {
-			t.Fatal(err)
-		}
-		payload := payloadOf(t, envelope)
-		if stored > storedCap {
-			t.Errorf("message %s takes %d bytes in the stream, past the cap of %d", envelope.SourceEventID, stored, storedCap)
-		}
-		if want := MessageID(identity, scope, payload.Seq); envelope.SourceEventID != want || msg.Header.Get(natsgo.MsgIdHdr) != want {
-			t.Errorf("message seq %d has id %q and Nats-Msg-Id %q, want %q", payload.Seq, envelope.SourceEventID, msg.Header.Get(natsgo.MsgIdHdr), want)
-		}
-		if !payload.ReadAt.Equal(at) || payload.Leaving {
-			t.Errorf("message seq %d is read at %v, leaving %v; want the minute's %v, not leaving", payload.Seq, payload.ReadAt, payload.Leaving, at)
-		}
-		for _, count := range cellsOf(payload) {
-			calls += count
-		}
-		if len(payload.Windows) > 0 {
-			withWindows++
-			windows += len(payload.Windows)
-		}
-		for _, hold := range payload.HoldsSet {
-			holds[hold.HoldID] = true
-		}
-		payloads = append(payloads, payload)
+	if got := msg.Header.Get(natsgo.MsgIdHdr); got != envelope.SourceEventID {
+		t.Fatalf("the stream's copy has id %q, want %q", got, envelope.SourceEventID)
 	}
-	if uint64(total) != info.State.Bytes {
-		t.Fatalf("the messages take %d bytes as counted here, the stream counts %d", total, info.State.Bytes)
-	}
-	if gaps := seqGaps(payloads); len(gaps) != 0 {
-		t.Errorf("seq gaps %v, want the minute's messages numbered from 1", gaps)
-	}
-	if calls != 2*60*3*7 {
-		t.Errorf("the messages hold %d calls and listed cells, want the minute's 1,260 calls in 1,260 cells", calls)
-	}
-	if len(holds) != 20 || withWindows != 1 || windows != 2 {
-		t.Errorf("the messages hold %d holds and %d windows in %d messages, want 20 holds and the 2 windows in one message", len(holds), windows, withWindows)
-	}
-	t.Logf("the largest minute: %d messages, %d bytes in the stream", len(payloads), total)
-}
-
-func TestTheLargestMinuteIsPartedUnderTheCapAndAddsUpToItsOneMessage(t *testing.T) {
-	if MaxStoredBytes != 65536 {
-		t.Fatalf("MaxStoredBytes = %d, want the stated cap of 65,536", MaxStoredBytes)
-	}
-	conn, legacy := notificationStream(t)
-	js, err := jetstream.New(conn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	at := time.Date(2026, 12, 19, 3, 42, 0, 0, time.UTC)
-	windows, callers, holds := largestMinute(at)
-	identity := Identity{Program: ProgramDaemon, Deployment: "box-lnx-7", Project: "LINUX", Process: "box-lnx-7/4242", StartedAt: at.Add(-time.Hour)}
-	scope := InstallationScope(5341305, 171974194, "octo-org")
-	previous := at.Add(-time.Minute)
-	stored := func(envelope listenerwire.Envelope) int {
-		t.Helper()
-		before, err := legacy.StreamInfo(Stream, testnats.MaxWait(t))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := JetStreamPublish(js)(t.Context(), envelope); err != nil {
-			t.Fatalf("publish %s: %v", envelope.SourceEventID, err)
-		}
-		after, err := legacy.StreamInfo(Stream, testnats.MaxWait(t))
-		if err != nil {
-			t.Fatal(err)
-		}
-		charged := int(after.State.Bytes - before.State.Bytes)
-		if computed, err := StoredBytes(envelope); err != nil || computed != charged {
-			t.Fatalf("StoredBytes gives %d (%v) for %s, the stream charged %d", computed, err, envelope.SourceEventID, charged)
-		}
-		return charged
-	}
-	whole, err := Envelope(identity, scope, 99999, at, &previous, false, windows, callers, holds)
-	if err != nil {
-		t.Fatal(err)
-	}
-	size := stored(whole)
-	if size <= MaxStoredBytes {
-		t.Fatalf("control: the minute as one message takes %d bytes, within the cap of %d, so its parts prove nothing", size, MaxStoredBytes)
-	}
-	t.Logf("control: the minute as one message takes %d bytes in the stream, past the cap of %d", size, MaxStoredBytes)
-	one := payloadOf(t, whole)
-	for first, leaving := range map[int64]bool{100000: false, 200000: true} {
-		parts, err := Envelopes(identity, scope, first, at, &previous, leaving, windows, callers, holds)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(parts) < 2 {
-			t.Fatalf("Envelopes made %d message of the minute, want parts", len(parts))
-		}
-		var payloads []Payload
-		var held []githubrate.Hold
-		for i, part := range parts {
-			seq := first + int64(i)
-			if size := stored(part); size > MaxStoredBytes {
-				t.Errorf("part seq %d takes %d bytes in the stream, past the cap of %d", seq, size, MaxStoredBytes)
-			}
-			payload := payloadOf(t, part)
-			wantPrevious, wantWindows := at, 0
-			if i == 0 {
-				wantPrevious, wantWindows = previous, len(windows)
-			}
-			if payload.Seq != seq || part.SourceEventID != MessageID(identity, scope, seq) {
-				t.Errorf("part %d is seq %d under id %q, want seq %d under its own id", i, payload.Seq, part.SourceEventID, seq)
-			}
-			if !payload.ReadAt.Equal(at) || payload.Leaving != leaving || payload.PreviousReadAt == nil || !payload.PreviousReadAt.Equal(wantPrevious) {
-				t.Errorf("part seq %d: read_at %v, leaving %v, previous_read_at %v; want %v, %v, %v", seq, payload.ReadAt, payload.Leaving, payload.PreviousReadAt, at, leaving, wantPrevious)
-			}
-			if len(payload.Windows) != wantWindows {
-				t.Errorf("part seq %d holds %d windows, want %d: the windows in the first part alone", seq, len(payload.Windows), wantWindows)
-			}
-			if payload.Part != i+1 || payload.Parts != len(parts) {
-				t.Errorf("part seq %d is part %d of %d, want %d of %d", seq, payload.Part, payload.Parts, i+1, len(parts))
-			}
-			payloads = append(payloads, payload)
-			held = append(held, payload.HoldsSet...)
-		}
-		if got, want := cellsOf(payloads...), cellsOf(one); !maps.Equal(got, want) {
-			t.Errorf("the parts hold the calls %v, want the one message's %v", got, want)
-		}
-		if !slices.EqualFunc(held, one.HoldsSet, func(a, b githubrate.Hold) bool { return a.HoldID == b.HoldID && a.Until.Equal(b.Until) }) {
-			t.Errorf("the parts hold the holds %v, want the one message's %v, each once", held, one.HoldsSet)
-		}
-		t.Logf("leaving %v: the minute in %d parts", leaving, len(parts))
-	}
-}
-
-func TestAStopThatLosesItsLeavingMinutesLastPartSendsNoMessageThatClosesTheMinute(t *testing.T) {
-	at := time.Date(2026, 12, 19, 3, 42, 0, 0, time.UTC)
-	identity := Identity{Program: ProgramDispatch, Deployment: "dispatch", Process: "dispatch-0/1", StartedAt: at.Add(-time.Hour)}
-	scope := InstallationScope(5341305, 171974194, "octo-org")
-	closes := func(payload map[string]any) bool {
-		return payload["leaving"] == true && payload["part"] == payload["parts"]
-	}
-	for _, refused := range []bool{false, true} {
-		accumulator := githubrate.NewAccumulator()
-		for i := range 60 {
-			for _, resource := range []string{"core", "graphql", "search"} {
-				for _, class := range []string{"2xx", "304", "3xx", "4xx", "5xx", "error", "refused"} {
-					accumulator.Record(githubrate.Call{Installation: scope.ID, Caller: fmt.Sprintf("a_long_caller_kind_name_%02d", i), Resource: resource, StatusClass: class})
-				}
-			}
-		}
-		var taken []map[string]any
-		sent := 0
-		pass := NewPass(Config{Identity: identity, Accumulator: accumulator, Clock: clocktest.New(at), Scopes: func() []Scope { return []Scope{scope} },
-			Log: slog.New(slog.DiscardHandler), StopBy: func() time.Time { return time.Now().Add(150 * time.Millisecond) },
-			Publish: func(_ context.Context, envelope listenerwire.Envelope) error {
-				sent++
-				if refused && envelope.SourceEventID != MessageID(identity, scope, 1) {
-					return errors.New("the stream refused the stop's last part")
-				}
-				var payload map[string]any
-				if err := json.Unmarshal([]byte(envelope.Payload), &payload); err != nil {
-					return err
-				}
-				taken = append(taken, payload)
-				return nil
-			}})
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		pass.Run(ctx)
-		var closing []bool
-		for _, payload := range taken {
-			closing = append(closing, closes(payload))
-		}
-		switch {
-		case !refused && (len(taken) < 2 || slices.Index(closing, true) != len(taken)-1):
-			t.Errorf("control: the stop's %d messages close the minute %v, want parts of which the last alone closes it", len(taken), closing)
-		case refused && (len(taken) != 1 || sent < 2 || closing[0]):
-			t.Errorf("the stream took %d of the stop's messages, closing the minute %v, after %d sends; want the first part alone, not closing it", len(taken), closing, sent)
-		}
-		t.Logf("refused %v: the stream took %d messages, closing the minute %v", refused, len(taken), closing)
-	}
-}
-
-func TestAQuietMinuteIsOneMessageAsBefore(t *testing.T) {
-	at := time.Date(2026, 12, 19, 3, 42, 0, 0, time.UTC)
-	identity := Identity{Program: ProgramDispatch, Deployment: "dispatch", Process: "dispatch-0/1", StartedAt: at.Add(-time.Hour)}
-	scope := InstallationScope(5341305, 171974194, "octo-org")
-	callers, holds := githubrate.NewAccumulator("api", "ci_reconcile").Take(scope.ID)
-	previous := at.Add(-time.Minute)
-	one, err := Envelope(identity, scope, 7, at, &previous, false, []githubrate.Window{}, callers, holds)
-	if err != nil {
-		t.Fatal(err)
-	}
-	quiet, err := Envelopes(identity, scope, 7, at, &previous, false, []githubrate.Window{}, callers, holds)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(quiet) != 1 || quiet[0].Payload != one.Payload || quiet[0].SourceEventID != one.SourceEventID ||
-		quiet[0].Topic != one.Topic || quiet[0].PayloadSummary != one.PayloadSummary {
-		t.Fatalf("Envelopes made %v, want the one message Envelope makes, %v", quiet, one)
-	}
-}
-
-func TestACallerOrHoldPastAPartIsSplitOrCut(t *testing.T) {
-	at := time.Date(2026, 12, 19, 3, 42, 0, 0, time.UTC)
-	identity := Identity{Program: ProgramDispatch, Deployment: "dispatch", Process: "dispatch-0/1", StartedAt: at.Add(-time.Hour)}
-	scope := NoneScope(ProgramDispatch)
-	var calls []githubrate.CallCount
-	for i := range 2000 {
-		for _, class := range []string{"2xx", "304", "3xx", "4xx", "5xx", "error", "refused"} {
-			calls = append(calls, githubrate.CallCount{Resource: fmt.Sprintf("resource_%04d", i), StatusClass: class, Count: i + 1})
-		}
-	}
-	long := strings.Repeat("\x01<", 100_000)
-	callers := []githubrate.CallerCalls{{Caller: "api", Calls: calls}, {Caller: long, Calls: []githubrate.CallCount{{Resource: long, StatusClass: "2xx", Count: 3}}}}
-	holds := []githubrate.Hold{{HoldID: long, ScopeKind: githubrate.ScopeUser, ScopeID: long, Stops: githubrate.StopsAll, StopsName: long,
-		StartedAt: at, Until: at.Add(time.Minute), Cause: githubrate.CausePrimaryLimit, Detail: long}}
-	alone, err := Envelope(identity, scope, 1, at, nil, false, nil, nil, holds)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if size, err := StoredBytes(alone); err != nil || size <= MaxStoredBytes {
-		t.Fatalf("control: the hold uncut takes %d bytes (%v), within the cap, so its cut proves nothing", size, err)
-	}
-	parts, err := Envelopes(identity, scope, 1, at, nil, false, nil, callers, holds)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var payloads []Payload
-	var held []githubrate.Hold
-	for i, part := range parts {
-		size, err := StoredBytes(part)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if size > MaxStoredBytes {
-			t.Errorf("part %d takes %d bytes in the stream, past the cap of %d", i, size, MaxStoredBytes)
-		}
-		payload := payloadOf(t, part)
-		payloads = append(payloads, payload)
-		held = append(held, payload.HoldsSet...)
-	}
-	cut := githubrate.Clip(long)
-	if len(cut) > githubrate.ErrorLimit {
-		t.Fatalf("the cut string is %d bytes, past githubrate.ErrorLimit", len(cut))
-	}
-	want := cellsOf(Payload{Callers: []githubrate.CallerCalls{callers[0], {Caller: cut, Calls: []githubrate.CallCount{{Resource: cut, StatusClass: "2xx", Count: 3}}}}})
-	if got := cellsOf(payloads...); !maps.Equal(got, want) {
-		t.Errorf("the parts hold %d cells and callers, want the %d of api's calls split across parts and the long caller's cut", len(got), len(want))
-	}
-	if len(held) != 1 || held[0].HoldID != cut || held[0].ScopeID != cut || held[0].StopsName != cut || held[0].Detail != cut {
-		t.Errorf("the parts hold %d holds, want the one hold with each long string cut to %d bytes", len(held), githubrate.ErrorLimit)
-	}
-	t.Logf("api's %d calls and the long caller and hold in %d parts", len(calls), len(parts))
+	t.Logf("the largest message: %d bytes of the hub's %d", len(encoded), conn.MaxPayload())
 }
 
 func TestAPodsDeploymentIsItsNameLessItsGeneratedSuffixes(t *testing.T) {

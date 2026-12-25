@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -212,7 +211,7 @@ func (s *server) openAsk(
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
-	input.Question = lineending.ToLF(input.Question)
+	input.Question = pmdoc.LineFeeds(input.Question)
 	if err := validateAskQuestion(input.Question); err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
@@ -955,7 +954,7 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	page, err := parseThreadPage(r.URL.Query(), true)
+	page, err := parseThreadPage(r.URL.Query())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

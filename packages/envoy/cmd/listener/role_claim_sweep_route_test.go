@@ -263,8 +263,8 @@ func TestBothDeregistrationRoutesAnswerInsideTheRouteBudgetOverARoleBucketOfFive
 			}
 			readBack := httptest.NewRecorder()
 			mux.ServeHTTP(readBack, httptest.NewRequest(http.MethodGet, "/v1/interests/"+testCase.sessionID, nil))
-			if readBack.Code != http.StatusOK || !strings.Contains(readBack.Body.String(), `"topics":[]`) {
-				t.Fatalf("GET /v1/interests/%s after the deregistration: status %d, body %s; want 200 with topics [], the record emptied",
+			if readBack.Code != http.StatusNotFound {
+				t.Fatalf("GET /v1/interests/%s after the deregistration: status %d, body %s; want 404, the record removed",
 					testCase.sessionID, readBack.Code, readBack.Body.String())
 			}
 		})
@@ -364,8 +364,8 @@ func TestADeregistrationOnARoleClaimViewThatCannotBeServedCostsOneScanAndNotARea
 	}
 	readBack := httptest.NewRecorder()
 	mux.ServeHTTP(readBack, httptest.NewRequest(http.MethodGet, "/v1/interests/"+sessionID, nil))
-	if readBack.Code != http.StatusOK || !strings.Contains(readBack.Body.String(), `"topics":[]`) {
-		t.Fatalf("GET /v1/interests/%s after the deregistration: status %d, body %s; want 200 with topics [], the record emptied",
+	if readBack.Code != http.StatusNotFound {
+		t.Fatalf("GET /v1/interests/%s after the deregistration: status %d, body %s; want 404, the record removed",
 			sessionID, readBack.Code, readBack.Body.String())
 	}
 }

@@ -25,10 +25,7 @@ IMAGE_TAGS = {
     "//bazel/images:ci_ubuntu_24_04": "ghcr.io/cybermonklabs/legion/ci:ubuntu-534baea6",
 }
 
-POSTGRES_FIXTURE_LOADER = "//bazel/images/postgres:postgres_built_load"
-
 BUILT_IMAGE_LOADERS = [
-    POSTGRES_FIXTURE_LOADER,
     "//packages/envoy:intake_receiver_image_built_load",
     "//packages/envoy:smoke_image_built_load",
     "//packages/envoy/infra/host/heldportwrapper:heldport_loader_built_load",

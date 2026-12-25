@@ -287,25 +287,19 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			received += " at commit " + req.Commit
 		}
 	}
-	completionKey := func(pass int) string {
-		counted := fmt.Sprint(pass)
-		if position.task != "" {
-			counted = position.task + ":" + counted
-		}
-		key := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%d:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, completionWho(grant), of, counted,
-			entry, req.Commit, req.Verdict)
-		if req.ReturnTo != nil {
-			key += fmt.Sprintf(":%d", *req.ReturnTo)
-		}
-		if len(req.FailedTasks) > 0 {
-			key += failedTasksKey(req.FailedTasks)
-		}
-		return key
+	counted := fmt.Sprint(pass)
+	if position.task != "" {
+		counted = position.task + ":" + counted
 	}
-	eventID := completionKey(pass)
+	eventID := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%d:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, completionWho(grant), of, counted,
+		entry, req.Commit, req.Verdict)
 	returnTo := 0
 	if req.ReturnTo != nil {
 		returnTo = *req.ReturnTo
+		eventID += fmt.Sprintf(":%d", returnTo)
+	}
+	if len(req.FailedTasks) > 0 {
+		eventID += failedTasksKey(req.FailedTasks)
 	}
 	applied, err := intake.Applied(r.Context(), s.pool, "api", []string{eventID})
 	if err != nil {
@@ -334,7 +328,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	githubUnread := false
 	if works {
 		var goesOn bool
-		if proof, goesOn = s.readAttestation(w, r, position, req, role, entry, completionKey); !goesOn {
+		if proof, goesOn = s.readAttestation(w, r, position, req, role, entry); !goesOn {
 			return
 		}
 		if role == claim.RoleImplementer && stands == phase.Implementing && !position.lingers && req.Report != "" {

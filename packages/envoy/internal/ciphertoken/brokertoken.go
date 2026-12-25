@@ -89,15 +89,14 @@ type Caller struct {
 	// answer's validity no later than it, and an answer whose not-held deadline the broker's hold
 	// gate judged passed (oauthwire.NotHeldUntilPassed) holds for no time, which every check
 	// answers ErrStandingLapsed (Exhausted).
-	NotHeldUntil      time.Time
-	ApproveOnly       bool
-	Delegated         bool
-	PriorRegistration *oauthwire.PriorRegistration
-	ActingSession     string
-	Approve           bool
-	Cut               time.Time
-	LegionStatus      bool
-	IssueCreate       bool
+	NotHeldUntil  time.Time
+	ApproveOnly   bool
+	Delegated     bool
+	ActingSession string
+	Approve       bool
+	Cut           time.Time
+	LegionStatus  bool
+	IssueCreate   bool
 }
 
 type Options struct {

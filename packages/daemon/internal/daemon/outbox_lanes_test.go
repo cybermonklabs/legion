@@ -1283,7 +1283,7 @@ func TestTheDaemonsOutboxListsTheCorePointLaneOnItsClockAndEveryOtherLaneOnTheWa
 	}
 	point := func(id int64, due time.Time) record.OutboxRow {
 		return mustOutboxRow(t, issue, record.CorePoint{Core: workflowcore.Name, Project: "LEGION", ID: id, Due: due.UnixMilli(),
-			Obligation: record.ObligationRef{Kind: "step", Subject: issue + "/default/1/implementer/1", Episode: 1}, Point: "until"}, due)
+			Obligation: record.ObligationRef{Kind: "step", Subject: issue + "/default/1/implementer/1", Episode: 1}, Point: "work"}, due)
 	}
 	enqueueOutbox(t, pool, records, point(1, behind.Add(-time.Minute)))
 	enqueueOutbox(t, pool, records, point(2, time.Now().UTC()))

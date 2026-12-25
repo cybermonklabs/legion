@@ -150,11 +150,7 @@ type eventLogQuery struct {
 }
 
 type issueReferencesQuery struct {
-	Versions  string `query:"versions"`
-	Counts    string `query:"counts" enum:"only"`
-	Direction string `query:"direction" enum:"out,in"`
-	Limit     int    `query:"limit"`
-	Offset    int    `query:"offset"`
+	Versions string `query:"versions"`
 }
 
 type referenceTargetsQuery struct {
@@ -271,7 +267,7 @@ type handoffBodiesQuery struct {
 type issueAsksQuery struct {
 	State            string `query:"state"`
 	Thread           string `query:"thread" enum:"1"`
-	Order            string `query:"order" enum:"activity,conversation"`
+	Order            string `query:"order" enum:"activity"`
 	Limit            int    `query:"limit"`
 	Before           string `query:"before"`
 	Author           string `query:"author"`
@@ -322,7 +318,7 @@ type openAsksQuery struct {
 
 type issueCommentsQuery struct {
 	Artifact string `query:"artifact"`
-	Order    string `query:"order" enum:"activity,conversation"`
+	Order    string `query:"order" enum:"activity"`
 	Limit    int    `query:"limit"`
 	Before   string `query:"before"`
 	Author   string `query:"author"`

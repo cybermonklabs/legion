@@ -13,19 +13,14 @@ import { statesOf } from "../../__tests__/registry-states";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import {
-  ApiError,
-  api,
-  type IssueReferencePresentation,
-  type IssueReferenceShape,
-  REQUEST_DEADLINE_MS,
-} from "../../api/client";
+import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Artifact,
   ArtifactUploadResponse,
   DisplayTree,
   IssueReferences,
+  IssueReferencesAnswer,
   ReferenceLink,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -92,10 +87,7 @@ function Location() {
 
 function renderTab(
   artifacts: Artifact[],
-  references:
-    | IssueReferencePresentation
-    | Error
-    | ((shape: IssueReferenceShape) => Promise<IssueReferencePresentation>) = noReferences,
+  references: IssueReferencesAnswer | Error = noReferences,
   {
     isClosed = false,
     queryClient = new QueryClient({
@@ -112,8 +104,6 @@ function renderTab(
   const getIssueReferences = spyOn(api, "getIssueReferences");
   if (references instanceof Error) {
     getIssueReferences.mockRejectedValue(references);
-  } else if (typeof references === "function") {
-    getIssueReferences.mockImplementation((_key, shape) => references(shape ?? {}));
   } else {
     getIssueReferences.mockResolvedValue(references);
   }
@@ -129,68 +119,6 @@ function renderTab(
   );
   return { getIssueReferences, listArtifacts, view };
 }
-
-test("the tab reads only counts until a disclosure opens", async () => {
-  const { getIssueReferences, listArtifacts, view } = renderTab([artifact]);
-  try {
-    await screen.findByTestId("artifact-diagram-png");
-    expect(getIssueReferences.mock.calls).toEqual([["CORE-1", { counts: "only" }]]);
-  } finally {
-    view.unmount();
-    listArtifacts.mockRestore();
-    getIssueReferences.mockRestore();
-  }
-});
-
-test("opening References reads its first page and leaves Referenced by closed", async () => {
-  const user = userEvent.setup();
-  const { getIssueReferences, listArtifacts, view } = renderTab([artifact], async (shape) => {
-    if (shape.counts === "only") {
-      return { references_count: 51, referenced_by_count: 1, truncated: false };
-    }
-    const offset = shape.offset ?? 0;
-    return {
-      items: Array.from({ length: offset === 0 ? 50 : 1 }, (_, i) => ({
-        also_references: false,
-        row: {
-          node: graphNode({ id: `link-${offset + i}`, kind: "issue" }),
-          name: `Linked issue ${offset + i}`,
-          kinds: ["mentions"],
-          via: { id: "CORE-1", kind: "issue" },
-        },
-      })),
-      limit: 50,
-      offset,
-      total: 51,
-    };
-  });
-
-  try {
-    const summary = await screen.findByText("References (51)");
-    expect(screen.queryByText("Linked issue 0")).not.toBeInTheDocument();
-    expect(getIssueReferences.mock.calls).toEqual([["CORE-1", { counts: "only" }]]);
-    await user.click(summary);
-    await screen.findByText("Linked issue 0");
-    expect(getIssueReferences).toHaveBeenLastCalledWith("CORE-1", {
-      direction: "out",
-      limit: 50,
-      offset: 0,
-    });
-    await user.click(screen.getByRole("button", { name: "Show more references" }));
-    await screen.findByText("Linked issue 50");
-    expect(screen.getByText("Linked issue 0")).toBeInTheDocument();
-    expect(getIssueReferences).toHaveBeenLastCalledWith("CORE-1", {
-      direction: "out",
-      limit: 50,
-      offset: 50,
-    });
-    expect(getIssueReferences).toHaveBeenCalledTimes(3);
-  } finally {
-    view.unmount();
-    listArtifacts.mockRestore();
-    getIssueReferences.mockRestore();
-  }
-});
 
 test("a closed issue's Artifacts tab refuses a new document and an upload before a file is picked", async () => {
   const user = userEvent.setup();
@@ -867,7 +795,7 @@ test("References lists the issue's links and Referenced by the nodes that link t
     expect(view.container).not.toHaveTextContent("more references beyond 8 hops");
 
     expect(getIssueReferences).toHaveBeenCalledTimes(1);
-    expect(getIssueReferences).toHaveBeenCalledWith("CORE-1", { counts: "only" });
+    expect(getIssueReferences).toHaveBeenCalledWith("CORE-1");
     expect(
       fetches.mock.calls.map(([input]) => (input instanceof Request ? input.url : String(input)))
     ).toEqual([]);

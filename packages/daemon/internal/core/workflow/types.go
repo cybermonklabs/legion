@@ -162,7 +162,6 @@ type Task struct {
 	AgentHeldByChildren bool
 
 	PassedHeadOnMain  bool
-	EndedUnmerged     bool
 	ReadCompared      []Input
 	ReadComparedKnown bool
 	PullRepo          string

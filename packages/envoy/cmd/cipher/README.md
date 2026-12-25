@@ -705,17 +705,6 @@ declares and in the variable of its own name where that name is a shell name. An
 fills `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, with a session slot, `AWS_SESSION_TOKEN`
 from its slots and takes no `=VARIABLE`.
 
-Such a run points the command's `HTTPS_PROXY` at the proxy URL the broker's release names. In an
-Agent Substrate actor, whose first process sets `CIPHER_AIRLOCK_TLS_URL` to the airlock's TLS port
-(`https://HOST` or `https://HOST:PORT`), it points there instead, a proxy the command speaks TLS
-to, and sets `GIT_PROXY_SSL_CAINFO` and `CURL_HOME` (whose `.curlrc` the run writes, so curl reads
-no curlrc of the command's own there) so that curl verifies that port by the release's airlock roots
-alone and git by those and the machine's CA directory, since git has no proxy CA directory setting
-(a Go program verifies it by those, its own trusted roots and its CA directories, since Go has one
-root set for the proxy and the origin); any other value of the
-variable refuses the release before the command starts (exit 2; `result-grant` exits 1). Python's
-`urllib` and GNU Wget cannot use a TLS proxy, so they do not reach the airlock from an actor.
-
 `agent-secrets status` shows an invalid stored session name as a Go-quoted ASCII string.
 Its JSON response marks that case with `session_id_escaped: true`.
 If you compare session IDs, decode the string only when that flag is present; a valid ID can

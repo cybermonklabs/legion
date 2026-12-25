@@ -1094,7 +1094,7 @@ func TestARelayRestartWithUnacknowledgedFramesIsCountedRedeliver(t *testing.T) {
 	}
 	answerCopies.Store(true)
 	s.standIn.Reply(probe, bus.RelayReplyReceived)
-	if err := s.standIn.Flush(testnats.Context(t)); err != nil {
+	if err := s.standIn.Flush(testwait.Context(t)); err != nil {
 		t.Fatalf("flush the stand-in's answer: %v", err)
 	}
 	if again := s.standIn.Next(t); again.Msg.Reply == first.Msg.Reply {

@@ -42,45 +42,36 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 	}
 	artifactReads := func(statement explaintest.Statement, scan []string, label string) (float64, float64) {
 		t.Helper()
-		plan, _ := explainSearchSamples(t, database, statement, scan, "analyze, buffers", label, 1, 2)
-		tree := newSearchPlanTree(t, plan)
-		arms := map[int]struct{}{}
-		for at, node := range tree.nodes {
-			if node.Relation != "document_search" {
+		plan, _ := explainSearchSamples(t, database, statement, scan, "analyze, buffers, verbose", label, 1, 2)
+		nodes := explaintest.Nodes(t, plan)
+		var artifacts float64
+		for at, node := range nodes {
+			if node.Relation != "artifacts" {
 				continue
 			}
-			for arm, input := at, at; tree.nodes[arm].Parent >= 0 && tree.nodes[arm].SubplanName == ""; arm, input = tree.nodes[arm].Parent, arm {
-				parent := tree.nodes[tree.nodes[arm].Parent].Type
-				if parent == "Append" || parent == "Merge Append" {
-					if tree.nodes[arm].Type == "Subquery Scan" {
-						arm = input
-					}
-					arms[arm] = struct{}{}
+			keyword := false
+			for parent := at; parent >= 0; parent = nodes[parent].Parent {
+				output := nodes[parent].Output
+				if len(output) >= 2 && output[0] == "'document'::text" && output[1] == "'keyword'::text" {
+					keyword = true
 					break
 				}
 			}
-		}
-		var artifacts float64
-		for arm := range arms {
-			for _, at := range explaintest.Subtree(tree.nodes, arm) {
-				node := tree.nodes[at]
-				if node.Relation != "artifacts" {
-					continue
-				}
-				own := node.SharedHitBlocks + node.SharedReadBlocks
-				for _, child := range tree.children[at] {
-					node := tree.nodes[child]
-					if !strings.HasPrefix(node.SubplanName, "CTE ") {
-						own -= node.SharedHitBlocks + node.SharedReadBlocks
-					}
-				}
-				artifacts += own
+			if !keyword {
+				continue
 			}
+			own := node.SharedHitBlocks + node.SharedReadBlocks
+			for _, child := range nodes {
+				if child.Parent == at && !strings.HasPrefix(child.SubplanName, "CTE ") {
+					own -= child.SharedHitBlocks + child.SharedReadBlocks
+				}
+			}
+			artifacts += own
 		}
 		if artifacts == 0 {
 			t.Fatalf("%s reads no document candidate artifacts, so the comparison is empty", label)
 		}
-		return artifacts, tree.nodes[0].SharedHitBlocks + tree.nodes[0].SharedReadBlocks
+		return artifacts, nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks
 	}
 
 	for _, project := range []string{"", fixture.project} {
@@ -135,11 +126,8 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 					if explicit {
 						artifactBound, totalBound = oldArtifacts, oldTotal
 					}
-					if artifacts > artifactBound {
-						t.Errorf("%s reads %.0f artifact buffers, over its unchanged baseline %.0f", target, artifacts, artifactBound)
-					}
-					if total > totalBound {
-						t.Errorf("%s reads %.0f total buffers, over its unchanged baseline %.0f", target, total, totalBound)
+					if artifacts > artifactBound || total > totalBound {
+						t.Errorf("%s reads artifact/total buffers %.0f/%.0f, over its unchanged baseline %.0f/%.0f", target, artifacts, total, artifactBound, totalBound)
 					}
 				}
 			})

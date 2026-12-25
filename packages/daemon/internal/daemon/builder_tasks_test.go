@@ -72,7 +72,7 @@ func newBuilderRig(t *testing.T) *builderRig {
 	sup.deps.StepStands = answers.stepStands
 	sup.deps.RootHears = answers.rootHears
 	sup.deps.RootTask = answers.rootTask
-	sup.OnDurableState(answers.claimDurableState)
+	sup.OnDurableState(answers.terminal)
 	return &builderRig{
 		t: t, ctx: ctx, pool: pool, records: records, st: st, engine: engine, admission: admission, sup: sup, rt: rt,
 		workers: map[claim.Token]*fake.Conn{},
@@ -380,8 +380,8 @@ func aReadmissionSendsThePhaseOwnerAlone(r *builderRig) {
 
 	want := resumeTaskOf(r.t, r.pool, r.engine, builderMember)
 	resume := r.heldTask(builderMember, claim.RoleImplementer)
-	if !implementerStartHolds(resume.Task, want, claim.IssueBranch(builderMember)) {
-		r.t.Fatalf("the child's implementer holds %+v, want its phase's resume task %q with its branch preparation", resume, want)
+	if resume.Task != want {
+		r.t.Fatalf("the child's implementer holds %+v, want its phase's resume task %q", resume, want)
 	}
 	r.wantSent(builderMember, claim.RoleImplementer, resume.ID)
 	for _, role := range others {

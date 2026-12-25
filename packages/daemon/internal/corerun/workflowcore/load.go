@@ -79,7 +79,6 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		}
 		s.Tasks = append(s.Tasks, task)
 	}
-	verifyUnnamedSinks(*issue, lines, s.Tasks)
 	if err := mergeContract(s.Tasks); err != nil {
 		return workflow.State{}, fmt.Errorf("load the workflow state of %s: the contract on the tasks that merge: %w", subject, err)
 	}
@@ -305,20 +304,17 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	if err != nil {
 		return workflow.Task{}, err
 	}
-	var pr *record.PullRequest
-	if l.planned {
-		if pr, err = c.store.PullRequestRowOfTask(ctx, tx, l.task.ID); err != nil {
-			return workflow.Task{}, err
-		}
-	}
-	merged := pr != nil && pr.State == record.PullRequestMerged
-	t := l.inputTask(issue, merged)
+	t := l.inputTask(issue)
 	t.Line = steps
 	if !l.planned {
 		return t, nil
 	}
 	t.OwnersRetro = record.OwnersRetro(l.steps)
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
+	pr, err := c.store.PullRequestRowOfTask(ctx, tx, l.task.ID)
+	if err != nil {
+		return workflow.Task{}, err
+	}
 	if pr != nil {
 		t.PullState, t.PullHead = string(pr.State), pr.HeadSHA
 		t.PullRepo, t.PullNumber = pr.Repo, int64(pr.Number)

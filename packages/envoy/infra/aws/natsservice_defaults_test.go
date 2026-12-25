@@ -260,6 +260,7 @@ func TestNatsServiceWithoutASecurityGroupMakesItsOwn(t *testing.T) {
 		inputsOf(t, children, "example-nats-service")["networkConfiguration"].(map[string]any)["securityGroups"])
 	require.Equal(t, "example-nats-sg-id", inputsOf(t, children, "example-nats-efs-ingress")["sourceSecurityGroupId"])
 	require.Equal(t, "example-nats-sg-id", inputsOf(t, children, "example-nats-nfs-egress")["securityGroupId"])
+	requireWaitsFor(t, children, "example-nats-service", "example-nats-sg-ingress-4222", "example-nats-sg-egress")
 }
 
 func TestNatsServiceWithoutAClusterMakesItsOwn(t *testing.T) {
@@ -293,6 +294,12 @@ func TestNatsServiceWithoutRolesMakesItsOwn(t *testing.T) {
 	task := inputsOf(t, children, "example-nats-task")
 	require.Equal(t, "arn:example:role/example-nats-execution-role", task["executionRoleArn"])
 	require.Equal(t, "arn:example:role/example-nats-task-role", task["taskRoleArn"])
+	deps := children["example-nats-task"].RPC.GetDependencies()
+	for _, policy := range []string{"rolePolicyAttachment:RolePolicyAttachment::example-nats-execution-role-policy-0",
+		"rolePolicy:RolePolicy::example-nats-execution-tailnet-oauth-read", "rolePolicy:RolePolicy::example-nats-task-efs-write",
+		"rolePolicy:RolePolicy::example-nats-task-ecs-exec"} {
+		require.Contains(t, deps, "urn:pulumi:s::p::"+natsServiceType+"$aws:iam/"+policy)
+	}
 }
 
 // If this test fails because it is brittle, delete it.
@@ -527,6 +534,8 @@ func TestNatsServiceNetworkOutputsFeedAListener(t *testing.T) {
 	requireWaitsForNetwork(t, children, "example-listener-service", "example-nats")
 	clientRule := children["example-listener-sg-ingress-client-nats"]
 	require.Equal(t, "example-nats-sg-id", clientRule.Inputs["sourceSecurityGroupId"].StringValue())
+	require.Contains(t, clientRule.RPC.GetPropertyDependencies()["sourceSecurityGroupId"].GetUrns(),
+		"urn:pulumi:s::p::"+natsServiceType+"$aws:ec2/securityGroup:SecurityGroup::example-nats-sg")
 }
 
 func newAWSProvider(ctx *pulumi.Context) (*aws.Provider, error) {

@@ -15,16 +15,12 @@ type Job = {
   headers: Record<string, string>;
   body: Data;
   proof: { prompt_sha256: string; loaded_passages: string[]; prompt_digest?: string };
-  allow_sensitive?: boolean;
-  transplant?: boolean;
 };
 
 type Tool = Data & { name: string; description: string; parameters: Data };
 
 const MAX_PREFIX_BYTES = 128 * 1024 * 1024;
 const MASKED = /\[redacted(?::| credential\]| oversized field\])/i;
-const SECRET_KEY =
-  /^(?:credentials?|authorization|sig|signature|token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key)$/i;
 const TOOL_KEYS: Record<string, true> = {
   name: true,
   description: true,
@@ -201,10 +197,9 @@ function onBranch(native: Native, raw: string, job: Job) {
     "decisive_not_completed"
   );
   need(
-    job.transplant === true ||
-      (action.provider === "anthropic" &&
-        action.api === "anthropic-messages" &&
-        action.model === job.model),
+    action.provider === "anthropic" &&
+      action.api === "anthropic-messages" &&
+      action.model === job.model,
     "route_unsupported"
   );
   return { path: path.slice(0, -1), action };
@@ -314,17 +309,7 @@ function retained(path: Entry[]) {
   return { entries: [summaryEntry, ...path.slice(cut + 1)], summary };
 }
 
-const anthropicId = (value: unknown) =>
-  typeof value === "string" ? value.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64) : value;
-
-function portable(input: Data, transplant: boolean): Data {
-  let message = input;
-  if (transplant) {
-    const { providerPayload: _payload, providerMetadata: _metadata, ...rest } = message;
-    message = rest;
-    if (message.role === "toolResult")
-      message = { ...message, toolCallId: anthropicId(message.toolCallId) };
-  }
+function portable(message: Data): Data {
   need(!message.providerPayload && !message.providerMetadata, "provider_history_unsupported");
   if (message.role !== "assistant") {
     need(
@@ -356,23 +341,17 @@ function portable(input: Data, transplant: boolean): Data {
         need(typeof block.text === "string", "content_unsupported");
         content.push(block);
         break;
-      case "toolCall": {
-        let call = block;
-        if (transplant) {
-          const { rawBlock: _raw, providerMetadata: _metadata, ...rest } = block;
-          call = { ...rest, id: anthropicId(block.id) };
-        }
+      case "toolCall":
         need(
-          identifier(call.id) &&
-            identifier(call.name) &&
-            object(call.arguments) &&
-            !call.rawBlock &&
-            !call.providerMetadata,
+          identifier(block.id) &&
+            identifier(block.name) &&
+            object(block.arguments) &&
+            !block.rawBlock &&
+            !block.providerMetadata,
           "tool_history_invalid"
         );
-        content.push(call);
+        content.push(block);
         break;
-      }
       default:
         throw new Refused("provider_history_unsupported");
     }
@@ -423,9 +402,7 @@ async function reconstruct(native: Native, job: Job) {
   const context = native.context.buildSessionContext(entries, entries.at(-1)?.id, undefined, {
     model: effectiveModel,
   });
-  const messages = native.messages
-    .convertToLlm(context.messages)
-    .map((message: Data) => portable(message, job.transplant === true));
+  const messages = native.messages.convertToLlm(context.messages).map(portable);
   need(messages.length, "history_context_unknown");
   const wire: Data[] = native.anthropic.convertAnthropicMessages(messages, effectiveModel, false, {
     dropAllThinking: true,
@@ -436,45 +413,26 @@ async function reconstruct(native: Native, job: Job) {
       "summary_not_retained"
     );
   need(wire.length && wire.at(-1)?.role !== "assistant", "history_context_unknown");
-  const { decodedCaptureRefusal, requestCaptureSecretKind } = native.capture;
-  const redact = (value: unknown): unknown => {
-    if (typeof value === "string")
-      return requestCaptureSecretKind(value)
-        ? value
-            .split("\n")
-            .map((line) => (requestCaptureSecretKind(line) ? "[redacted credential]" : line))
-            .join("\n")
-        : value;
-    if (Array.isArray(value)) return value.map(redact);
-    if (!object(value)) return value;
-    return Object.fromEntries(
-      Object.entries(value).map(([key, entry]) => [
-        key,
-        SECRET_KEY.test(key) ? "[REDACTED:named_secret]" : redact(entry),
-      ])
-    );
-  };
   const body = {
     model: job.model,
     system,
-    messages: job.allow_sensitive === true ? redact(wire) : wire,
+    messages: wire,
     ...(wireTools.length ? { tools: wireTools } : {}),
     ...job.body,
   };
   const serialized = JSON.stringify(body);
-  const safe = (value: unknown, masked = true): boolean => {
-    if (typeof value === "string")
-      return !(masked && MASKED.test(value)) && !requestCaptureSecretKind(value);
-    if (Array.isArray(value)) return value.every((entry) => safe(entry, masked));
+  const { decodedCaptureRefusal, requestCaptureSecretKind } = native.capture;
+  const safe = (value: unknown): boolean => {
+    if (typeof value === "string") return !MASKED.test(value) && !requestCaptureSecretKind(value);
+    if (Array.isArray(value)) return value.every(safe);
     return (
-      !object(value) ||
-      Object.entries(value).every(([key, entry]) => safe(key, masked) && safe(entry, masked))
+      !object(value) || Object.entries(value).every(([key, entry]) => safe(key) && safe(entry))
     );
   };
   need(
-    safe(job.headers) &&
+    safe(body) &&
+      safe(job.headers) &&
       safe(job.proof.loaded_passages) &&
-      safe(body, job.allow_sensitive !== true) &&
       !decodedCaptureRefusal(body, []) &&
       !requestCaptureSecretKind(serialized),
     "content_sensitive"

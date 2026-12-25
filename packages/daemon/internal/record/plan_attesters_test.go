@@ -65,21 +65,3 @@ func TestPlanAttestersAgreeWithTheEnginesAttestedInputs(t *testing.T) {
 		t.Fatalf("a nil plan's attesters = %v, want nil", got)
 	}
 }
-
-func TestCurrentAttestationPassReadsThePlanWithoutTheCarriedMark(t *testing.T) {
-	t.Parallel()
-	p := attestersPlan(true)
-	p.Tasks[0].EndedUnmerged = true
-	if got := p.AttestedInputs("c", 1); !slices.Equal(got, []string{"b"}) {
-		t.Fatalf("c's runtime attested inputs = %v, want b alone", got)
-	}
-
-	pass := Attestation{Task: "a", Attester: "c", Position: 1, SourceHead: "h1", Verdict: "pass"}
-	if !p.CurrentAttestationPass(pass, "h1") {
-		t.Error("c's pass for a no longer applies because a is marked carried, though c's plan still names a")
-	}
-	p.Tasks[2].Needs = []string{"b"}
-	if p.CurrentAttestationPass(pass, "h1") {
-		t.Error("c's pass for a still applies after c's plan no longer names a")
-	}
-}

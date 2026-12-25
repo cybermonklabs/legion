@@ -7,6 +7,8 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -27,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns))
@@ -750,4 +753,24 @@ func readStrings(ctx context.Context, q store.Queryer, sql string, args ...any) 
 		answers = append(answers, answer)
 	}
 	return answers, rows.Err()
+}
+
+func repositoryRoot(t *testing.T) string {
+	t.Helper()
+	if runfiles := testcheckout.Runfile(""); runfiles != "" {
+		return runfiles
+	}
+	here := testcheckout.Dir(t)
+	for directory := here; ; {
+		for _, marker := range []string{".git", ".jj"} {
+			if _, err := os.Stat(filepath.Join(directory, marker)); err == nil {
+				return directory
+			}
+		}
+		parent := filepath.Dir(directory)
+		if parent == directory {
+			t.Fatalf("no repository root above %s", here)
+		}
+		directory = parent
+	}
 }

@@ -51,6 +51,10 @@ type rankWindow struct {
 	ci     jetstream.KeyValue
 }
 
+func (p *deliveryRankProof) windowBoard() (*rankBoardRig, *rankWindow) {
+	return p.windowBoardOf("", nil)
+}
+
 func (p *deliveryRankProof) windowBoardOf(binary string, env []string) (*rankBoardRig, *rankWindow) {
 	w := p.windowFixture()
 	w.board = p.withBoard(startScratchDispatchOn(p.t, scratchDispatchOptions{root: p.root, binary: binary, natsURL: p.broker, log: p.dispatchLog, github: w.github.url, env: env}))
@@ -68,6 +72,17 @@ func (p *deliveryRankProof) windowFixture() *rankWindow {
 	return w
 }
 
+func (w *rankWindow) otherRepository(repo string) *rankWindow {
+	other := &rankWindow{t: w.t, board: w.board, repo: repo, server: w.server, worker: w.worker, ci: w.ci}
+	other.origin()
+	other.github = newRankWindowGitHub(w.t, repo, other.base)
+	w.github.mu.Lock()
+	other.github.repoID = len(w.github.others) + 2
+	w.github.others = append(w.github.others, other.github)
+	w.github.mu.Unlock()
+	return other
+}
+
 func (w *rankWindow) on(env ...string) {
 	w.t.Helper()
 	w.turnOn(w.board.server, env...)
@@ -77,7 +92,12 @@ func (w *rankWindow) turnOn(server *scratchDispatch, env ...string) []string {
 	w.t.Helper()
 	server.stop()
 	repos := []string{w.repo}
-	server.env = append(append(server.env, "DISPATCH_MERGE_WINDOW_REPOS="+w.repo, "DISPATCH_MERGE_WINDOW_WORKER_URL="+w.worker), env...)
+	w.github.mu.Lock()
+	for _, other := range w.github.others {
+		repos = append(repos, other.repo)
+	}
+	w.github.mu.Unlock()
+	server.env = append(append(server.env, "DISPATCH_MERGE_WINDOW_REPOS="+strings.Join(repos, ","), "DISPATCH_MERGE_WINDOW_WORKER_URL="+w.worker), env...)
 	server.start()
 	w.board.note("started Dispatch at %s again on the step's database with its merge window on over %v", server.base, repos)
 	return repos
@@ -232,17 +252,24 @@ func rankCIRecords(t *testing.T, broker string) jetstream.KeyValue {
 	return kv
 }
 
+type rankWindowStack struct {
+	Number int
+	Trunk  string
+}
+
 type rankWindowPull struct {
 	Number                        int
 	Head, HeadRef, BaseRef, Title string
 	Body                          string
+	Stack                         *rankWindowStack
 	ApprovedAt                    time.Time
+	ChangesRequestedAt            time.Time
 }
 
-func (w *rankWindow) open(number int, issue scratchIssue, head, baseRef string) rankWindowPull {
+func (w *rankWindow) open(number int, issue scratchIssue, head, baseRef string, stack *rankWindowStack) rankWindowPull {
 	w.t.Helper()
 	pull := rankWindowPull{Number: number, Head: head, HeadRef: "legion/" + issue.Key, BaseRef: baseRef,
-		Title: issue.Key + ": the change of " + issue.Key, Body: statesClaim(issue.Key), ApprovedAt: time.Now().UTC()}
+		Title: issue.Key + ": the change of " + issue.Key, Body: statesClaim(issue.Key), Stack: stack, ApprovedAt: time.Now().UTC()}
 	w.github.put(pull)
 	w.passed(number, head)
 	w.board.note("opened #%d of %s at %s, %s into %s, approved and %s passed at its head", number, issue.Key, head[:7], pull.HeadRef, baseRef, rankWindowRequired)
@@ -292,6 +319,18 @@ func (v rankVerdict) held(holders ...int) bool {
 
 func (v rankVerdict) free() bool { return v.Posted && v.Conclusion == "success" }
 
+func (v rankVerdict) waitsForCap(number, cap, above int) bool {
+	waits := fmt.Sprintf("%d pull requests wait", above)
+	if above == 0 {
+		waits = "no pull request waits"
+	} else if above == 1 {
+		waits = "1 pull request waits"
+	}
+	return v.Posted && v.Conclusion == "failure" &&
+		v.Title == fmt.Sprintf("Waiting for the queue cap: #%d waits for a place in a queue capped at %d", number, cap) &&
+		strings.Contains(v.Summary, fmt.Sprintf(", and %s above it", waits))
+}
+
 func (w *rankWindow) verdicts(what string, want func(map[int]rankVerdict) bool, pulls ...rankWindowPull) map[int]rankVerdict {
 	w.t.Helper()
 	read := func() map[int]rankVerdict {
@@ -307,6 +346,52 @@ func (w *rankWindow) verdicts(what string, want func(map[int]rankVerdict) bool, 
 	}
 	w.board.note("%s: the window posted %s", what, rankVerdictsText(got))
 	return got
+}
+
+func (w *rankWindow) judgeAgain() int64 {
+	w.t.Helper()
+	release := w.board.holdWindowLease()
+	var issued int64
+	if err := w.board.pool.QueryRow(w.t.Context(), `select case when is_called then last_value else 0 end
+		from merge_window_judgements`).Scan(&issued); err != nil {
+		w.t.Fatal(err)
+	}
+	tag, err := w.board.pool.Exec(w.t.Context(), `update merge_window_passes
+		set completed = '', pending = '', retry_at = null where repo = $1`, w.repo)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if tag.RowsAffected() != 1 {
+		w.t.Fatalf("no completed window pass for %s to judge again", w.repo)
+	}
+	release()
+	if _, err := w.board.pool.Exec(w.t.Context(), `select pg_notify('dispatch_merge_window', '')`); err != nil {
+		w.t.Fatal(err)
+	}
+	testwait.WithinPolling(w.t, rankWindowWait, 50*time.Millisecond, "a new completed window judgement after the edit", func() bool {
+		var complete bool
+		if err := w.board.pool.QueryRow(w.t.Context(), `select completed <> '' and pending = ''
+			from merge_window_passes where repo = $1`, w.repo).Scan(&complete); err != nil {
+			w.t.Fatal(err)
+		}
+		return complete
+	})
+	w.board.note("the window completed a new judgement after the edit")
+	return issued
+}
+
+func (w *rankWindow) botJudgesAgain() {
+	w.t.Helper()
+	issued := w.judgeAgain()
+	var judged int64
+	testwait.WithinPolling(w.t, rankWindowWait, 50*time.Millisecond, "the merge bot's judgement of a pass after the edit", func() bool {
+		if err := w.board.pool.QueryRow(w.t.Context(), `select coalesce(max(judgement), 0) from merge_bot_judgements
+			where repo = $1`, w.repo).Scan(&judged); err != nil {
+			w.t.Fatal(err)
+		}
+		return judged > issued
+	})
+	w.board.note("the merge bot took judgement %d, above %d, the last the window issued before the edit's pass", judged, issued)
 }
 
 func rankVerdictsText(verdicts map[int]rankVerdict) string {
@@ -537,17 +622,36 @@ func (g *rankWindowGitHub) pull(w http.ResponseWriter, rest string) {
 }
 
 func (p rankWindowPull) node() map[string]any {
+	var stack any
+	if p.Stack != nil {
+		stack = map[string]any{"number": p.Stack.Number, "baseRefName": p.Stack.Trunk}
+	}
 	review := map[string]any{"databaseId": 100*p.Number + 1, "state": "APPROVED", "submittedAt": p.ApprovedAt.Format(time.RFC3339Nano),
 		"author": map[string]any{"login": "alice"}, "commit": map[string]any{"oid": p.Head}}
 	history := maps.Clone(review)
 	history["authorCanPushToRepository"] = true
-	return map[string]any{"number": p.Number, "state": "OPEN", "updatedAt": p.ApprovedAt.Format(time.RFC3339Nano),
+	opinion := review
+	histories := []any{history}
+	updatedAt := p.ApprovedAt
+	reviewDecision := "APPROVED"
+	if !p.ChangesRequestedAt.IsZero() {
+		updatedAt = p.ChangesRequestedAt
+		reviewDecision = "CHANGES_REQUESTED"
+		opinion = maps.Clone(review)
+		opinion["databaseId"] = 100*p.Number + 2
+		opinion["state"] = "CHANGES_REQUESTED"
+		opinion["submittedAt"] = p.ChangesRequestedAt.Format(time.RFC3339Nano)
+		changed := maps.Clone(opinion)
+		changed["authorCanPushToRepository"] = true
+		histories = append(histories, changed)
+	}
+	return map[string]any{"number": p.Number, "state": "OPEN", "updatedAt": updatedAt.Format(time.RFC3339Nano),
 		"headRefOid": p.Head, "headRefName": p.HeadRef, "baseRefName": p.BaseRef,
 		"isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "mergeable": "MERGEABLE",
-		"reviewDecision": "APPROVED", "stack": nil, "title": p.Title,
+		"reviewDecision": reviewDecision, "stack": stack, "title": p.Title,
 		"labels":                   map[string]any{"nodes": []any{}},
-		"latestOpinionatedReviews": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{review}},
-		"reviews":                  map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{history}}}
+		"latestOpinionatedReviews": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{opinion}},
+		"reviews":                  map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": histories}}
 }
 
 type rankWindowQuery struct {

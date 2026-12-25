@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 const premortemCapturePath = "packages/dispatch/e2e/fixtures/acme-1098-premortem.json"
@@ -34,7 +33,7 @@ type premortemCapture struct {
 
 func readPremortemCapture(t *testing.T) premortemCapture {
 	t.Helper()
-	raw := readRepositoryFile(t, testcheckout.RepositoryRoot(t), premortemCapturePath)
+	raw := readRepositoryFile(t, repositoryRoot(t), premortemCapturePath)
 	var capture premortemCapture
 	if err := json.Unmarshal([]byte(raw), &capture); err != nil {
 		t.Fatalf("decode the capture: %v", err)

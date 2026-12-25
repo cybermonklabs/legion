@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-    The `stop_task` description says that a later plan version or a person's `todo` does not restart a stopped task while a task of its issue verifies.
-time: 2026-12-20T22:29:04Z
-custom:
-    Issue: INFRA-3570

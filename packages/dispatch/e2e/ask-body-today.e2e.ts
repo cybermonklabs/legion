@@ -1191,22 +1191,8 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
       const scope = where === "spec" ? margin(page) : page.locator("#issue-decisions-panel");
       const card = scope.locator(CARD).filter({ hasText: data.decisions.second.heading });
       await expectNothingLater(page, traffic, () => expect(card).toBeVisible());
-      expectReads(traffic, data, where);
-      if (where === "spec") {
-        const allAsks = `/api/v1/issues/${data.key}/asks?state=all`;
-        const cold = new Set(getPaths(traffic));
-        const before = traffic.requests.length;
-        await scope.getByRole("tab", { exact: true, name: "Comments" }).click();
-        await expectNothingLater(page, traffic, () => expect(card).toBeVisible());
-        expect(
-          traffic.requests
-            .slice(before)
-            .filter(({ method, path }) => method === "GET" && !cold.has(path))
-            .map(({ path }) => path),
-          "reaching the margin reads every ask once and nothing else new"
-        ).toEqual([allAsks]);
-      }
       const reads = getPaths(traffic);
+      expectReads(traffic, data, where);
       const text = `/api/v1/artifacts/${data.decisionsDocumentId}/text`;
       if (where !== "spec") expect(reads).not.toContain(text);
       await button(card, "Change").click();
@@ -1289,11 +1275,10 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     `${issue}/subscribers`,
   ]);
   const project = data.key.split("-")[0];
-  const issueRead = `${issue}?artifacts=documents&versions=latest`;
   const issuePage = new Set([
-    issueRead,
-    `${issue}/asks?state=all&document=${data.specArtifactId}&include_issue_open=1`,
-    `${issue}/comments?artifact=${data.specArtifactId}&limit=100&order=activity`,
+    issue,
+    `${issue}/asks?state=all`,
+    `${issue}/comments`,
     `${api}/me/state`,
     `${api}/projects/${project}/architecture-sources`,
   ]);
@@ -1313,7 +1298,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       data.asks.approval.id,
     ].map(askRead)
   );
-  const replyPaneReads = new Set([askRead(data.records.thread), issueRead, `${issue}/messages`]);
+  const replyPaneReads = new Set([askRead(data.records.thread), issue, `${issue}/messages`]);
   const commentThreadRead = `${api}/comments/${data.threads.comment}`;
   const inbox =
     surface.startsWith("Inbox") || surface.startsWith("reading pane") || surface === "ThreadBody";
@@ -1322,11 +1307,6 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const specSurface =
     surface === "document ask block" || surface === "comments margin" || surface === "spec";
   const decisionsTab = surface === "decisions";
-  const decisionsRead = specSurface
-    ? `${issue}/decisions?view=spec-marks`
-    : decisionsTab
-      ? `${issue}/decisions`
-      : undefined;
   const citedByPersonAnswer = (sent: URL, path: string) =>
     path === askRead(data.asks.answered) ||
     (sent.pathname === `${api}/references` &&
@@ -1370,8 +1350,8 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     if (askReads.has(path)) return true;
     if (specSurface && document.has(path)) return true;
     if (specSurface && path === askRead(data.decisions.person)) return true;
-    if (decisionsRead !== undefined) {
-      if (path === decisionsRead) return true;
+    if (specSurface || decisionsTab) {
+      if (path === `${issue}/decisions`) return true;
       if (sent.pathname === `${api}/reference-targets`) return true;
       const target = sent.searchParams.get("to");
       if (
@@ -1388,15 +1368,15 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     if (conversationTab && citedByPersonAnswer(sent, path)) return true;
     return (
       conversationTab &&
-      (path === `${issue}/asks?order=conversation&limit=25&state=all&thread=1` ||
-        path === `${issue}/comments?order=conversation&limit=25` ||
+      (path === `${issue}/asks?state=all&thread=1` ||
+        path === `${issue}/comments?limit=100&order=activity` ||
         [`${issue}/messages`, `${issue}/handoffs`, picture].includes(path) ||
         (sent.pathname === `${issue}/events` && sent.searchParams.get("limit") === "1"))
     );
   };
   expect(
     paths.filter((path) => !allowed(path)),
-    `${surface} sent reads outside its allowed request set`
+    `${surface} sent reads absent on main`
   ).toEqual([]);
   if (surface === "Inbox drawer") {
     const threadReads = traffic.requests.flatMap(({ method, path }) => {
@@ -1422,7 +1402,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   }
   if (surface === "ThreadBody") expect(paths).toContain(askRead(data.records.thread));
   if (done) expect(paths).toContain(askRead(data.records.changed));
-  if (decisionsRead !== undefined) expect(paths).toContain(decisionsRead);
+  if (decisionsTab || specSurface) expect(paths).toContain(`${issue}/decisions`);
 }
 
 interface Control {

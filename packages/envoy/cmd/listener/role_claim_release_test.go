@@ -2,12 +2,15 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+
+	nats "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -88,6 +91,13 @@ func (r *roleClaimReleaseRig) assertTopics(t *testing.T, want ...string) {
 	}
 }
 
+func (r *roleClaimReleaseRig) assertNoRecord(t *testing.T) {
+	t.Helper()
+	if _, err := r.registry.Get(testwait.Context(t), r.session); !errors.Is(err, nats.ErrKeyNotFound) {
+		t.Fatalf("read %s's interest record after its removal: %v, want it gone", r.session, err)
+	}
+}
+
 func (r *roleClaimReleaseRig) assertRemoved(t *testing.T, recorder *httptest.ResponseRecorder, want ...string) {
 	t.Helper()
 	body := recorder.Body.String()
@@ -158,7 +168,7 @@ func TestAnUnsubscribeThatDoesNotNameTheClaimsProcessFreesNoRole(t *testing.T) {
 					t.Fatalf("status = %d, body %s; want 200", recorder.Code, recorder.Body.String())
 				}
 				rig.assertHolder(t, "ses_release_other_all")
-				rig.assertTopics(t)
+				rig.assertNoRecord(t)
 			})
 		})
 	}
@@ -205,6 +215,10 @@ func TestUnsubscribeAnswersTheTopicsItRemoved(t *testing.T) {
 			}
 			rig.assertRemoved(t, recorder, tc.wantRemoved...)
 			rig.assertHolder(t, tc.wantHolder)
+			if len(tc.wantTopics) == 0 {
+				rig.assertNoRecord(t)
+				return
+			}
 			rig.assertTopics(t, tc.wantTopics...)
 		})
 	}
@@ -230,7 +244,7 @@ func TestTheAdministratorsDeleteFreesTheRoleClaimWhoeverHoldsIt(t *testing.T) {
 				t.Fatalf("status = %d, body %s; want 204", recorder.Code, recorder.Body.String())
 			}
 			rig.assertHolder(t, "")
-			rig.assertTopics(t)
+			rig.assertNoRecord(t)
 		})
 	}
 }

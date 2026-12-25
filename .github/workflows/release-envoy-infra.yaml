@@ -14,9 +14,6 @@ on:
       nats_digest:
         type: string
         default: ''
-      postgres_digest:
-        type: string
-        default: ''
 
 permissions: {}
 
@@ -39,8 +36,6 @@ jobs:
       AWS_IDENTITY: ${{ inputs.provider_identity }}
       NATS_IMAGE: ghcr.io/cybermonklabs/legion/ci
       NATS_DIGEST: ${{ inputs.nats_digest }}
-      POSTGRES_IMAGE: ghcr.io/cybermonklabs/legion/ci
-      POSTGRES_DIGEST: ${{ inputs.postgres_digest }}
     steps:
       - name: Check the caller
         run: |
@@ -144,62 +139,3 @@ jobs:
         run: |
           printf 'Patched Pulumi AWS provider `%s`.\n' "$AWS_VERSION" > notes.md
           "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --provider "envoy-infra-aws-v$AWS_VERSION" "$GITHUB_WORKSPACE/notes.md" provider-assets/*
-      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
-        if: inputs.postgres_digest != '' && inputs.nats_digest == ''
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
-      - name: Check the existing PostgreSQL fixture
-        if: inputs.postgres_digest != ''
-        id: postgres
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/release.yaml@refs/heads/main"
-          [[ $POSTGRES_DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
-          held=$("$GITHUB_WORKSPACE/.github/scripts/release-registry-image.sh" \
-            "$POSTGRES_IMAGE:postgres-fixture-sha-$GITHUB_SHA" release-envoy-infra.yaml "$POSTGRES_DIGEST" --allow-unsigned)
-          if [ -n "$held" ]; then
-            echo 'held=true' >> "$GITHUB_OUTPUT"
-          fi
-          # A prior release may already have attested these bytes, even when this tag is absent.
-          if grep -qx 'signed=true' <<< "$held" ||
-            gh attestation verify "oci://$POSTGRES_IMAGE@$POSTGRES_DIGEST" --repo "$GITHUB_REPOSITORY" \
-              --cert-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/release-envoy-infra.yaml@refs/heads/main" \
-              --source-ref refs/heads/main --deny-self-hosted-runners; then
-            echo 'signed=true' >> "$GITHUB_OUTPUT"
-          fi
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        if: inputs.postgres_digest != '' && steps.postgres.outputs.held != 'true'
-        with:
-          name: postgres-fixture-oci
-      - name: Push the PostgreSQL fixture image
-        if: inputs.postgres_digest != '' && steps.postgres.outputs.held != 'true'
-        run: |
-          archive=oci-archive:postgres-fixture.oci.tar
-          manifest="$RUNNER_TEMP/postgres-fixture-manifest.json"
-          skopeo inspect --raw "$archive" > "$manifest"
-          archived=$(sha256sum < "$manifest")
-          if [ "sha256:${archived%% *}" != "$POSTGRES_DIGEST" ]; then
-            echo "::error::Archive holds sha256:${archived%% *}, expected $POSTGRES_DIGEST"
-            exit 1
-          fi
-          skopeo copy --all --preserve-digests "$archive" "docker://$POSTGRES_IMAGE:postgres-fixture-sha-$GITHUB_SHA"
-          for ref in "$POSTGRES_IMAGE:postgres-fixture-sha-$GITHUB_SHA" "$POSTGRES_IMAGE@$POSTGRES_DIGEST"; do
-            skopeo inspect --raw "docker://$ref" > "$manifest"
-            stored=$(sha256sum < "$manifest")
-            if [ "sha256:${stored%% *}" != "$POSTGRES_DIGEST" ]; then
-              echo "::error::$ref holds sha256:${stored%% *}, expected $POSTGRES_DIGEST"
-              exit 1
-            fi
-          done
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        if: inputs.postgres_digest != '' && steps.postgres.outputs.signed != 'true'
-        with:
-          subject-name: ${{ env.POSTGRES_IMAGE }}
-          subject-digest: ${{ inputs.postgres_digest }}
-      - name: Report the published PostgreSQL fixture
-        if: inputs.postgres_digest != ''
-        run: |
-          printf 'PostgreSQL fixture: `%s@%s`\n' "$POSTGRES_IMAGE" "$POSTGRES_DIGEST" >> "$GITHUB_STEP_SUMMARY"

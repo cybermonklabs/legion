@@ -102,7 +102,7 @@ func (st *stepping) waitAgent(t Task, step LineStep, start Owe, since core.Time)
 	t.Wait = WaitAgent
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: "start", Subject: agentWaitSubject(st.s.Issue, w),
-		Episode: int64(id), Owner: st.s.Owner}})
+		Episode: int64(id), Owner: st.s.Owner, WorkLimit: core.StartBound}})
 }
 
 func (st *stepping) setAgentWaitFailure(episode core.EffectID, failed FailedInput) {

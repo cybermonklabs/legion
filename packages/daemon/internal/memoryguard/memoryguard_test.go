@@ -476,7 +476,7 @@ func (s *fakeSignal) exit(pid int) {
 	}
 }
 
-func (h *fakeHandle) Signal(_ syscall.Signal) error {
+func (h *fakeHandle) Kill() error {
 	h.s.mu.Lock()
 	defer h.s.mu.Unlock()
 	h.s.tried = append(h.s.tried, h.pid)
@@ -5934,7 +5934,7 @@ func TestMemoryGuardPidfdKillEndsTheProcessItHolds(t *testing.T) {
 	if h.Exited() {
 		t.Fatal("a running process reads as exited")
 	}
-	if err := h.Signal(syscall.SIGKILL); err != nil {
+	if err := h.Kill(); err != nil {
 		t.Fatalf("pidfd_send_signal: %v", err)
 	}
 	testwait.Eventually(t, "the pidfd to read as exited", h.Exited)

@@ -2,10 +2,8 @@ package intake
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
@@ -35,17 +33,4 @@ func ReadFirst(ctx context.Context, pool store.TxPool, fact Fact, handlers ...Ha
 func readAlready(ctx context.Context) bool {
 	read, _ := ctx.Value(readFirstKey{}).(bool)
 	return read
-}
-
-type ReadsNeeded struct {
-	Keys []record.LaunchKey
-	read func(ctx context.Context, keys []record.LaunchKey) context.Context
-}
-
-func NeedReads(keys []record.LaunchKey, read func(ctx context.Context, keys []record.LaunchKey) context.Context) *ReadsNeeded {
-	return &ReadsNeeded{Keys: keys, read: read}
-}
-
-func (e *ReadsNeeded) Error() string {
-	return fmt.Sprintf("a step of the fact needs the reads of launches %v, which the fact skipped while their agents were starting", e.Keys)
 }

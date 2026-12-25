@@ -60,14 +60,14 @@ intake_bound() {
   local deadline=$((SECONDS + 60))
   while :; do
     sql setup "read the CI intake's position" <<'SQL'
-select count(*) from ci_event_positions where durable = 'dispatch-ci-copies';
+select count(*) from ci_event_positions where durable = 'dispatch-ci';
 SQL
     [[ "$(<"$work/sql")" == 0 ]] || break
     ((SECONDS < deadline)) ||
-      fail setup "the server's CI intake records its position dispatch-ci-copies" "ci_event_positions holds no such row after 60 s: start the server with DISPATCH_E2E_NATS_URLS=$nats_urls"
+      fail setup "the server's CI intake binds dispatch-ci" "it holds no position after 60 s: start the server with DISPATCH_E2E_NATS_URLS=$nats_urls"
     sleep 0.2
   done
-  pass setup "the server's CI intake has recorded its position dispatch-ci-copies in ci_event_positions"
+  pass setup "the server's CI intake has bound its durable dispatch-ci"
 }
 
 readonly suite_created_at="2026-11-12T09:00:00Z"

@@ -9,7 +9,7 @@ tags:
   - retro
   - skip-checks
 date: 2026-11-01
-status: superseded in part — An issue's steps now run in any order the plan validator allows, and a task may leave out any step but the implementer's, so a fixed order of steps here holds only for the default steps.; superseded in part by INFRA-3570's one-call completion — a worker no longer writes its handoff with `dispatch handoff-write` or names a record: `handoff_complete` carries the report and the daemon writes the record (no `handoffId`/`handoffVersion`, no `LastHandoff`, no `HANDOFF_NOT_NEW`); no reply line `WAITING` holds a reminder, a worker calls `declare_wait`; and the reviewer writes no footer, since it submits through `submit_review` and the daemon ends the review with the footer
+status: superseded in part — An issue's steps now run in any order the plan validator allows, and a task may leave out any step but the implementer's, so a fixed order of steps here holds only for the default steps.; superseded in part by INFRA-3570's one-call completion — a worker no longer writes its handoff with `dispatch handoff-write` or names a record: `handoff_complete` carries the report and the daemon writes the record (no `handoffId`/`handoffVersion`, no `LastHandoff`, no `HANDOFF_NOT_NEW`); no reply line `WAITING` holds a reminder, a worker calls `declare_wait`; and a review carries no footer, the reviewer submits through `submit_review`
 module: skills/legion-worker
 related_issues:
   - "sjawhar/legion#2619"

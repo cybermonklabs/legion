@@ -62,7 +62,7 @@ type Config struct {
 	ExperimentSource     func(uint64) (uint64, error)
 	StepAgent            func(ctx context.Context, tx pgx.Tx, agent claim.Token) StepAgent
 	SlotRule             record.SlotRule
-	ReadTotals           func(ctx context.Context, agents []claim.Token, readBooting bool) (FactReads, FactPendingFinals, FactSkippedReads)
+	ReadTotals           func(ctx context.Context, agents []claim.Token) (FactReads, FactPendingFinals)
 	WorkspaceDir         WorkspaceDir
 }
 

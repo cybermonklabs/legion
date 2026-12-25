@@ -233,6 +233,27 @@ func TestEventStoreBackupObjectsHoldWhatEventstoreRenders(t *testing.T) {
 		map[string]any{"name": "BACKUP_PREFIX", "value": "events/"},
 		map[string]any{"name": "BACKUP_KEEP", "value": "14"},
 	}, env)
+
+	grants := []string{
+		"gcp:storage/bucketIAMMember:BucketIAMMember::event-store-backups-object-user",
+		"gcp:serviceaccount/iAMMember:IAMMember::event-store-workload-identity",
+		"gcp:serviceaccount/iAMMember:IAMMember::event-store-backup-workload-identity",
+	}
+	for _, typ := range []struct{ typ, name string }{{cronJobType, "event-store-backup"}, {eventStoreStateful, "event-store"}} {
+		deps := m.Named(t, typ.typ, typ.name).RPC.GetDependencies()
+		for _, grant := range grants {
+			require.True(t, containsSuffix(deps, "$"+grant), "%s waits on %s: %v", typ.name, grant, deps)
+		}
+	}
+}
+
+func containsSuffix(urns []string, suffix string) bool {
+	for _, urn := range urns {
+		if strings.HasSuffix(urn, suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 func TestEventStoreBackupGrantsTheBucketToItsOwnAccountAlone(t *testing.T) {

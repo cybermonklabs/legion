@@ -167,6 +167,7 @@ jobs:
           (fromJSON(inputs.builds).claude_envoy_build.outputs.notes != 'true' || steps.claude_notes.outcome == 'success')
         run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/codex-envoy "$CLAUDE" "$RUNNER_TEMP"/packages/codex-envoy-tarball/*.tgz'
       - name: Publish the Claude and Codex Envoy release
+        id: claude_release
         if: >-
           !cancelled() && steps.claude.outcome == 'success' && steps.codex.outcome == 'success'
         env: *release_token
@@ -182,7 +183,7 @@ jobs:
           fromJSON(inputs.builds).pi_envoy_build.result == 'success' && fromJSON(inputs.builds).pi_legion_build.result == 'success' &&
           (env.PI_ENVOY == '' || steps.pi_envoy.outcome == 'success') &&
           (env.PI_LEGION == '' || steps.pi_legion.outcome == 'success') &&
-          (env.CLAUDE == '' || steps.claude_names.outcome == 'success')
+          (env.CLAUDE == '' || steps.claude_release.outcome == 'success')
         env:
           WORKER_PI_ENVOY: ${{ fromJSON(inputs.builds).worker_image.outputs.pi_envoy_version }}
           WORKER_PI_LEGION: ${{ fromJSON(inputs.builds).worker_image.outputs.pi_legion_version }}

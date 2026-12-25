@@ -84,7 +84,7 @@ func TestIntrospectionAnswerMapsEveryMalformedClaim(t *testing.T) {
 			req := oauth2.NewAccessRequest(session)
 			req.Client = &oauth2.DefaultClient{ID: oauthwire.ExchangeClientID}
 
-			_, _, _, err := introspectionAnswer(req, identity.Account{Kind: "kubernetes", Address: "system:serviceaccount:example-ns:example-dispatch"}, "")
+			_, _, _, err := introspectionAnswer(req, identity.Account{Kind: "kubernetes", Address: "system:serviceaccount:example-ns:example-dispatch"})
 			if !errors.Is(err, ErrStoredClaimMalformed) {
 				t.Fatalf("introspectionAnswer(%s) err = %v, want ErrStoredClaimMalformed", tc.name, err)
 			}
@@ -118,7 +118,7 @@ func TestABindingClaimThatDoesNotReadIsNotLiveToAListedCaller(t *testing.T) {
 		session.Extra = extra
 		req := oauth2.NewAccessRequest(session)
 		req.Client = &oauth2.DefaultClient{ID: oauthwire.ExchangeClientID}
-		got, _, elsewhere, err := introspectionAnswer(req, reader, "")
+		got, _, elsewhere, err := introspectionAnswer(req, reader)
 		return got, elsewhere, err
 	}
 	answer := func(introspectors any, reader identity.Account) (oauthwire.Introspection, *boundElsewhere, error) {
@@ -143,55 +143,5 @@ func TestABindingClaimThatDoesNotReadIsNotLiveToAListedCaller(t *testing.T) {
 	}
 	if got, elsewhere, err := answer("kubernetes:system:serviceaccount:example-ns:other", reader); err != nil || got.Active || elsewhere == nil || elsewhere.malformed != "" {
 		t.Errorf("a token bound to another caller = %+v, %+v, %v; want not live, refused as bound elsewhere with a binding that reads", got, elsewhere, err)
-	}
-}
-
-// A stored prior registration is answered only on an attested pod's person token, and only while
-// BROKER_SESSION_MOVE_LEGACY_ACCOUNT still names its principal: an operator who unsets or changes
-// the setting withdraws the evidence from tokens minted before.
-func TestIntrospectionAnswersAPriorRegistrationOnlyOnAnAttestedPodWhileItsAccountIsConfigured(t *testing.T) {
-	t.Parallel()
-	const legacy = "system:serviceaccount:example-sessions:example-session"
-	reader := identity.Account{Kind: "kubernetes", Address: "system:serviceaccount:example-ns:example-dispatch"}
-	stored := func(change func(*oauthwire.Claims)) oauthwire.Claims {
-		claims := oauthwire.Claims{
-			Session: "moved-session", Person: "ada@example.com", PersonPod: true, SandboxUID: "target-sandbox",
-			ProjectScope: oauthwire.ProjectScopePerson, Projects: []string{},
-			PriorRegistration: &oauthwire.PriorRegistration{Principal: "service:" + legacy, KeyThumbprint: "old-key"},
-		}
-		if change != nil {
-			change(&claims)
-		}
-		return claims
-	}
-	for _, row := range []struct {
-		name    string
-		claims  oauthwire.Claims
-		account string
-		want    bool
-	}{
-		{"attested pod under the configured account", stored(nil), legacy, true},
-		{"setting unset since the mint", stored(nil), "", false},
-		{"setting names another account since the mint", stored(nil), "system:serviceaccount:example-sessions:other", false},
-		{"unattested pod", stored(func(c *oauthwire.Claims) { c.SandboxUID = "" }), legacy, false},
-		{"read token", stored(func(c *oauthwire.Claims) { c.ProjectScope = oauthwire.ProjectScopeReadPerson }), legacy, false},
-		{"person's own token", stored(func(c *oauthwire.Claims) { c.PersonPod, c.SandboxUID = false, "" }), legacy, false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			session := oauthstore.NewExchangeSession()
-			session.SetClaims(row.claims)
-			req := oauth2.NewAccessRequest(session)
-			req.Client = &oauth2.DefaultClient{ID: oauthwire.ExchangeClientID}
-			got, _, _, err := introspectionAnswer(req, reader, row.account)
-			if err != nil || !got.Active {
-				t.Fatalf("introspectionAnswer = %+v, %v; want a live answer", got, err)
-			}
-			if row.want != (got.PriorRegistration != nil) {
-				t.Fatalf("prior registration = %+v; want present=%t", got.PriorRegistration, row.want)
-			}
-			if row.want && *got.PriorRegistration != *row.claims.PriorRegistration {
-				t.Fatalf("prior registration = %+v; want %+v", got.PriorRegistration, row.claims.PriorRegistration)
-			}
-		})
 	}
 }

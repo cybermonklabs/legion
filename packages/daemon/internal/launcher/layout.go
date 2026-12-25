@@ -6,9 +6,7 @@ const (
 	RolePrivateDir      = "private"
 	RoleStateDir        = "state"
 	RoleAgentSecretsDir = "agent-secrets"
-	RoleBrokerKeysDir   = ".broker-keys"
 	RoleHomesDir        = ".homes"
-	RoleCredentialsDir  = ".credentials"
 	RoleConfigHomeDir   = "config"
 	LauncherTokenFile   = "LAUNCHER_TOKEN"
 )
@@ -16,8 +14,6 @@ const (
 const (
 	SessionWriterDirName   = "session-writer"
 	SessionWriterTokenFile = "token"
-	AgentSecretsTokenDir   = FixedRoot + "/agent-secrets-token"
-	AgentSecretsTokenFile  = "token"
 )
 
 const (

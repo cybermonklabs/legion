@@ -46,33 +46,37 @@ func TestAnInterestWriteOverACopiedMarkerLandsOnOneRetryFromTheLeader(t *testing
 	}
 	counted := &countedUpdates{KeyValue: kv}
 	useKV(t, reg, counted)
-	victim := "ses_copied_marker_retry_planned"
-	source := victim + "_source"
-	if _, err := reg.UpsertWithin(ctx, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic}, nil); err != nil {
-		t.Fatalf("register %s: %v", victim, err)
-	}
-	putInterest(t, kv, Interest{SessionID: source, MachineID: "shared-a", Topics: []string{bindingPubTopic}}, reg.now)
-	if err := kv.Delete(source); err != nil {
-		t.Fatalf("delete %s: %v", source, err)
-	}
-	reported := testnats.LastSequence(t, conn, bus.InterestBucket, source)
-	stored := testnats.ServerCopiesKey(t, conn, bus.InterestBucket, victim, bus.InterestBucket, source)
-	awaitInterestApplied(t, reg, victim, stored)
+	for _, write := range rowWrites {
+		t.Run(write.name, func(t *testing.T) {
+			victim := "ses_copied_marker_retry_" + write.suffix
+			source := victim + "_source"
+			if _, err := write.write(ctx, reg, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic}); err != nil {
+				t.Fatalf("register %s: %v", victim, err)
+			}
+			putInterest(t, kv, Interest{SessionID: source, MachineID: "shared-a", Topics: []string{bindingPubTopic}}, reg.now)
+			if err := kv.Delete(source); err != nil {
+				t.Fatalf("delete %s: %v", source, err)
+			}
+			reported := testnats.LastSequence(t, conn, bus.InterestBucket, source)
+			stored := testnats.ServerCopiesKey(t, conn, bus.InterestBucket, victim, bus.InterestBucket, source)
+			awaitInterestApplied(t, reg, victim, stored)
 
-	before := len(counted.fences())
-	row, err := reg.UpsertWithin(ctx, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic}, nil)
-	if err != nil {
-		t.Fatalf("%s for %s over the marker copied at %d: %v (writes fenced on %v)", plannedWrite, victim, stored, err, counted.fences()[before:])
+			before := len(counted.fences())
+			row, err := write.write(ctx, reg, Interest{SessionID: victim, MachineID: "edge-a", Dir: "/priv"}, []string{bindingPrivTopic})
+			if err != nil {
+				t.Fatalf("%s for %s over the marker copied at %d: %v (writes fenced on %v)", write.name, victim, stored, err, counted.fences()[before:])
+			}
+			requireOwnRow(t, row, victim, write.name)
+			fences := counted.fences()[before:]
+			if len(fences) != 2 || fences[0] != reported || fences[1] != stored {
+				t.Fatalf("%s for %s sent writes fenced on %v, want two: one at the source's sequence %d a direct get reports for the copy, which the bucket refused, then one at the marker's own sequence %d read from the stream's leader",
+					write.name, victim, fences, reported, stored)
+			}
+			own, revision, err := reg.RefreshAt(ctx, victim)
+			if err != nil || revision <= stored {
+				t.Fatalf("the bucket's row of %s is %+v at revision %d (%v), want one written after the marker copied at %d", victim, own, revision, err, stored)
+			}
+			requireOwnRow(t, own, victim, "the bucket's row of "+victim)
+		})
 	}
-	requireOwnRow(t, row, victim, plannedWrite)
-	fences := counted.fences()[before:]
-	if len(fences) != 2 || fences[0] != reported || fences[1] != stored {
-		t.Fatalf("%s for %s sent writes fenced on %v, want two: one at the source's sequence %d a direct get reports for the copy, which the bucket refused, then one at the marker's own sequence %d read from the stream's leader",
-			plannedWrite, victim, fences, reported, stored)
-	}
-	own, revision, err := reg.RefreshAt(ctx, victim)
-	if err != nil || revision <= stored {
-		t.Fatalf("the bucket's row of %s is %+v at revision %d (%v), want one written after the marker copied at %d", victim, own, revision, err, stored)
-	}
-	requireOwnRow(t, own, victim, "the bucket's row of "+victim)
 }

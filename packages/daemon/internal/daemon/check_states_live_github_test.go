@@ -497,9 +497,6 @@ func (g *statesGitHub) installationAnswer(method, path string, query url.Values)
 		}
 		return http.StatusNotFound, map[string]any{"message": "Not Found"}
 	}
-	if path == "/repos/"+liveRepo {
-		return http.StatusOK, statesRepository(liveRepo)
-	}
 	rest, ours := strings.CutPrefix(path, "/repos/"+liveRepo+"/pulls/")
 	if ours {
 		number, tail, _ := strings.Cut(rest, "/")

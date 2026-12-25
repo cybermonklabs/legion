@@ -9,7 +9,15 @@ import (
 
 type NoticeKind string
 
-const CoreObligationControllerNotice NoticeKind = "core-obligation-controller"
+const (
+	CoreObligationOwnerNotice      NoticeKind = "core-obligation-owner"
+	CoreObligationControllerNotice NoticeKind = "core-obligation-controller"
+	CoreObligationAlertNotice      NoticeKind = "core-obligation-alert"
+)
+
+func ObligationAlert(text string, ref ObligationRef) (MessagePost, ControllerNotice) {
+	return MessagePost{Body: text}, ControllerNotice{Kind: CoreObligationAlertNotice, Reason: text, Obligation: &ref}
+}
 
 type ObligationRef struct {
 	Kind    string `json:"kind"`
@@ -32,7 +40,7 @@ func (n ControllerNotice) validateObligation() error {
 	if err := n.Obligation.validate(); err != nil {
 		return err
 	}
-	if n.Kind == CoreObligationControllerNotice && n.Obligation == nil {
+	if (n.Kind == CoreObligationControllerNotice || n.Kind == CoreObligationAlertNotice) && n.Obligation == nil {
 		return fmt.Errorf("a core obligation %s notice requires its obligation", n.Kind)
 	}
 	return nil

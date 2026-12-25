@@ -316,8 +316,7 @@ func (r *rig) connects(t *testing.T, role, password, db string) (bool, string) {
 }
 
 // The database bootstrap, run as rendered against PostgreSQL 16 by a master that is no
-// superuser: it creates the login, the read role dispatch_reader that the login cannot create and
-// Dispatch's migrations grant, and a database the login owns, installs pgvector there, keeps
+// superuser: it creates the login and a database the login owns, installs pgvector there, keeps
 // CONNECT from PUBLIC and grants it to the two people's roles, and runs again cleanly. It
 // completes from the state a failed first run left (the role made, the database not), refuses a
 // database another role owns without changing it, and fails naming a connect role that is gone.
@@ -336,8 +335,6 @@ func TestTheDatabaseBootstrapAsRendered(t *testing.T) {
 		require.Zero(t, code, out)
 		require.Equal(t, login.username, owner("dispatch"))
 		require.Equal(t, "vector", r.sql(t, "dispatch", "SELECT extname FROM pg_extension WHERE extname = 'vector'"))
-		require.Equal(t, "f", r.sql(t, "postgres", "SELECT rolcanlogin FROM pg_roles WHERE rolname = 'dispatch_reader'"),
-			"the bootstrap makes the read role, which cannot log in")
 		acl := r.sql(t, "postgres", "SELECT datacl::text FROM pg_database WHERE datname = 'dispatch'")
 		require.NotRegexp(t, `(^|[{,])=[A-Za-z]*[cT]`, acl, "PUBLIC keeps no CONNECT or TEMPORARY")
 		for _, role := range connectRoles {

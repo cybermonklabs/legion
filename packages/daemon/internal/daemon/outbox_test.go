@@ -3990,17 +3990,24 @@ func (outboxActs) PrepareReview(context.Context, string, reviewObjects, reviewOr
 	return nil
 }
 
-func (a outboxActs) RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, _ paneuser.Lines) error {
+func (a outboxActs) Remove(ctx context.Context, working workspace.Workspace, store sync.Locker, _ paneuser.Lines) error {
+	if a.remove == nil {
+		return nil
+	}
+	return a.remove(ctx, working, store)
+}
+
+func (a outboxActs) RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, log paneuser.Lines) error {
 	copies, err := workspace.TaskCopies(working)
-	if err != nil || a.remove == nil {
+	if err != nil {
 		return err
 	}
 	for _, task := range copies {
-		if err := a.remove(ctx, task, store); err != nil {
+		if err := a.Remove(ctx, task, store, log); err != nil {
 			return err
 		}
 	}
-	return a.remove(ctx, working, store)
+	return a.Remove(ctx, working, store, log)
 }
 
 func (a outboxActs) Unprovisioned(ctx context.Context, working workspace.Workspace) (string, error) {

@@ -35,7 +35,6 @@ def _workspace_packages_repository_impl(ctx):
     deleted = _deleted_packages(ctx)
     packages = {}
     gazelle_paths = []
-    envoy_go_names = []
     level = [(ctx.workspace_root.realpath, "", "", False)]
     for _ in range(128):
         if not level:
@@ -58,8 +57,6 @@ def _workspace_packages_repository_impl(ctx):
                 child = relative + "/" + name if relative else name
                 if child in ignored or name in ignored_basenames:
                     continue
-                if not entry.is_dir and child.startswith("packages/envoy/") and (name.endswith(".go") or name == "go.mod"):
-                    envoy_go_names.append(child)
                 if entry.is_dir and entry == entry.realpath:
                     below.append((entry, child, module, embed_scope))
                 elif embed_scope:
@@ -70,6 +67,5 @@ def _workspace_packages_repository_impl(ctx):
     ctx.file("BUILD.bazel", "")
     ctx.file("packages.bzl", "PACKAGES = " + repr(sorted(packages.items())) + "\n")
     ctx.file("gazelle_paths.bzl", "GAZELLE_PATHS = " + repr(sorted(gazelle_paths)) + "\n")
-    ctx.file("envoy_go_names.bzl", "ENVOY_GO_NAMES = " + repr(sorted(envoy_go_names)) + "\n")
 
 workspace_packages_repository = repository_rule(implementation = _workspace_packages_repository_impl)

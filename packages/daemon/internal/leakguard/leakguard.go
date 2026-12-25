@@ -52,7 +52,6 @@ type Guard struct {
 	numstatBound                                                               int
 	tipInventoryPacks                                                          int
 	directTipReadBound                                                         time.Duration
-	ghAssetScanBound                                                           time.Duration
 }
 
 func New(opts Options) *Guard {
@@ -98,7 +97,6 @@ type Record struct {
 	Text      string
 	Path      string
 	FirstLine int
-	Masked    bool
 }
 
 func RefRecord(ref string) Record {
@@ -137,7 +135,6 @@ func (g *Guard) Text(ctx context.Context, req TextRequest) error {
 	if check.path != "" {
 		if err := g.shared(ctx, what, child{
 			argv:  modeArgv(check.path, "check-public-text", "-"),
-			env:   check.env(),
 			stdin: strings.NewReader(req.Text),
 		}); err != nil {
 			return err

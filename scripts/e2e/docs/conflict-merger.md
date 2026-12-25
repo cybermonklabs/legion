@@ -22,7 +22,4 @@ It starts its own NATS broker, or uses the binary named by `LEGION_E2E_NATS_BIN`
 | `step5-githubs-merge-moves-the-issue-to-verifying-and-its-checks-close-it-which-never-entered-implementing` | GitHub reports the merge. The issue moves to verifying and then done. It does not return to implementing. |
 
 The driver uses the daemon's HTTP routes, worker stream and GitHub event handlers with test stand-ins for external services.
-The driver checks that the daemon schedules confirmation one minute after the first GitHub read.
-It then moves the recorded first-read time and that confirmation's due time back together, and lets the live executor reread GitHub.
-After the move into merging and after the failed check, the driver counts role messages once their outbox rows finish.
 `CONFLICT_MERGER_EVIDENCE_DIR` keeps the driver transcript, NATS log and daemon log.

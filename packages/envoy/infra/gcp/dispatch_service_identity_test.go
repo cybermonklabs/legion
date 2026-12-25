@@ -101,6 +101,20 @@ func TestDispatchRunsByItsServiceIdentity(t *testing.T) {
 				require.Len(t, seedNames, len(seed), "control: the seed's resources are these five alone")
 			}
 
+			for _, deployment := range []string{"example-dispatch", "example-dispatch-listener"} {
+				var grants []string
+				for _, dependency := range m.Named(t, "kubernetes:apps/v1:Deployment", deployment).RPC.GetDependencies() {
+					if strings.Contains(dependency, "$"+accessorType+"::") {
+						grants = append(grants, dependency)
+					}
+				}
+				if row.token {
+					require.Empty(t, grants, "%s waits on no grant: its pods read no secret", deployment)
+				} else {
+					require.Len(t, grants, 2, "control: %s waits on its own account's two seed grants", deployment)
+				}
+			}
+
 			noUID := withServiceAccountsAnsweringNoUID(newMocks(), "example-dispatch-listener")
 			err = runDispatchOnMocks(t, noUID, "example-dispatch", row.args(), newGCPProvider, newRandomProvider, newTailscaleProvider)
 			if row.token {

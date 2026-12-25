@@ -17,7 +17,6 @@ import {
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
   retryAfterDelayMs,
 } from "../../api/client";
-import { buildIssuePath, parseIssuePath } from "./page-routes";
 
 type ReadSeveralPage = Awaited<ReturnType<typeof api.getReferenceReads>>;
 
@@ -297,14 +296,9 @@ export function PageReadTogether({
   children: ReactNode;
   page: string;
 }): ReactNode {
-  const issue = parseIssuePath(page);
-  const opened = issue === undefined ? page : buildIssuePath({ key: issue.key, kind: "issue" });
-  const [current, setCurrent] = useState(() => ({
-    page: opened,
-    together: new ReadsTogether(),
-  }));
-  if (current.page !== opened) {
-    setCurrent({ page: opened, together: new ReadsTogether() });
+  const [current, setCurrent] = useState(() => ({ page, together: new ReadsTogether() }));
+  if (current.page !== page) {
+    setCurrent({ page, together: new ReadsTogether() });
   }
   const { together } = current;
   useEffect(() => {
@@ -385,13 +379,5 @@ export function ReadTogether({
     ReadsTogetherContext.Provider,
     { value: together },
     createElement(FirstWaveMountedContext.Provider, { value: firstWaveMounted }, children)
-  );
-}
-
-export function IndependentReadTogether({ children }: { children: ReactNode }): ReactNode {
-  return createElement(
-    PageReadsTogetherContext.Provider,
-    { value: undefined },
-    createElement(ReadTogether, { children, waiting: false })
   );
 }

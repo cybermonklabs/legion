@@ -214,9 +214,9 @@ func (p *Provider) pod(ctx context.Context, raw string, token map[string]any, se
 // (person:<email>), the principal it reads the person's dev box token as. So a session resumed in
 // another of the person's pods, or moved from the person's dev box into a pod, keeps its Dispatch
 // name and its Envoy principal, and with it the listener's message handover and Dispatch's
-// routing of its replies, which compare that principal. The claims are marked PersonPod, for
-// which the exchange asks Dispatch the person's member kind. A restricted member's pod never
-// acts as its person.
+// routing of its replies, which compare that principal; no other principal's name is taken. The
+// claims are marked PersonPod, for which the exchange asks Dispatch the person's member kind and
+// refuses a restricted member's, whose token never acts as its person.
 //
 // podEntry has already refused a token bound to no pod. A token of an issuer the exchange does not
 // take, and an account the decision calls no person's pod's, are refused as podEntry refused them.
@@ -249,7 +249,6 @@ func (p *Provider) personPod(ctx context.Context, raw string, token map[string]a
 	// evidence on its token.
 	if sandbox.Attested(name) {
 		claims.SandboxUID = sandbox.UID
-		claims.PriorRegistrationAnnotation = sandbox.PriorRegistrationAnnotation
 	}
 	return claims, nil
 }

@@ -22,11 +22,6 @@ func promptListenerBinary(t testing.TB) string {
 	return listenerTestBinary(t, "")
 }
 
-func armedListenerBinary(t testing.TB) string {
-	t.Helper()
-	return listenerTestBinary(t, " -X main.identityGiveUpBuild=none")
-}
-
 func silentCutListenerBinary(t testing.TB) string {
 	t.Helper()
 	return listenerTestBinary(t, " -X main.silentCutPingIntervalBuild=250ms")

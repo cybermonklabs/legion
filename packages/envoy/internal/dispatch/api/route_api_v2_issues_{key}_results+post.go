@@ -24,14 +24,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"If the pin matches but the block index still holds different words after one retry, the request " +
 			"returns 409 BLOCK_INDEX_OWED and records nothing. " +
 			"A role the request names is at most 32 characters of a-z, 0-9 and -, " +
-			"verdict pass or fail, commit " + commitid.Words + ", request_id, where named, step/<Legion step record id> " +
-			"or delivery/<delivery id> with an id of 1 to 128 characters of A-Z, a-z, 0-9, ., _, : and - " +
-			"(400 RESULT_INPUT otherwise), and the counts default " +
+			"verdict pass or fail, commit " + commitid.Words + " (400 RESULT_INPUT otherwise), and the counts default " +
 			"to 0; a pass counting any failed, skipped or " +
-			"excluded case, or a pass with ran false, is 400 RESULT_CONTRADICTS. request_id names the request the attempt " +
-			"answered; Dispatch sets attempt_id, <request_id>/<check issue>/<check block id>/<n>, n counting that " +
-			"request's results of the check, this one included; ran false records an attempt that did not run, whose " +
-			"verdict is fail. The result and result.recorded carry each where it is set. The commit must be held by the repository the check's issue " +
+			"excluded case is 400 RESULT_CONTRADICTS. The commit must be held by the repository the check's issue " +
 			"resolves to, by the repository of a pull request attributed to the issue (an open or merged head Dispatch " +
 			"stores at the commit decides with no read), or by one in which the issue's external links name an open or " +
 			"merged GitHub pull request " +

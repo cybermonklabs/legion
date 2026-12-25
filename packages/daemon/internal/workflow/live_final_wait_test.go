@@ -137,9 +137,9 @@ func TestAnEndFactKeepsTheLiveFinalMarkedByItsRead(t *testing.T) {
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	key := record.LaunchKey{Claim: agent, Generation: 2}
 	called := false
-	engine.cfg.ReadTotals = func(_ context.Context, agents []claim.Token, _ bool) (FactReads, FactPendingFinals, FactSkippedReads) {
+	engine.cfg.ReadTotals = func(_ context.Context, agents []claim.Token) (FactReads, FactPendingFinals) {
 		called = slices.Contains(agents, agent)
-		return nil, FactPendingFinals{key: true}, nil
+		return nil, FactPendingFinals{key: true}
 	}
 	fact := intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: agent, Reason: "the harness exited"}
 	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "test", "pending-final-end", fact, pendingFinalEnd{Engine: engine, agent: agent}); err != nil {

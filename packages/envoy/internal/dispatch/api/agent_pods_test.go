@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -54,6 +53,7 @@ func (f *fakePodReader) Read(_ context.Context, sessions []podview.Session) ([]p
 	return readings, nil
 }
 
+// podsListener lists a session in a pod, one in the same pod's name with no label, and one on a box.
 func podsListener(t *testing.T) string {
 	t.Helper()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -419,6 +419,7 @@ func TestAgentReadsHoldAPrivateProjectsSessionToItsViewers(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s as %s: %d %s", path, login, response.Code, response.Body.String())
 		}
+		// The v1 full list is an array; every other read here is a page.
 		var items []map[string]any
 		if err := json.Unmarshal(response.Body.Bytes(), &items); err != nil {
 			items = decodeBody[page[map[string]any]](t, response).Items
@@ -434,6 +435,7 @@ func TestAgentReadsHoldAPrivateProjectsSessionToItsViewers(t *testing.T) {
 			path, login string
 			want        []string
 		}{
+			// The full list, which a client from before the states route reads instead.
 			{prefix + "/agents", sightOutsider, []string{seenSession, impostorSession}},
 			{prefix + "/agents", sightControl, []string{sightHiddenSession, seenSession, impostorSession}},
 			{prefix + "/agents/states", sightOutsider, []string{seenSession, impostorSession}},
@@ -447,35 +449,6 @@ func TestAgentReadsHoldAPrivateProjectsSessionToItsViewers(t *testing.T) {
 			if !slices.Equal(got, want) {
 				t.Errorf("GET %s as %s answered sessions %v, want %v", row.path, row.login, got, want)
 			}
-		}
-	}
-	at := func(millis int64) string {
-		return url.QueryEscape(time.UnixMilli(millis).UTC().Format(time.RFC3339Nano) + ",")
-	}
-	for _, step := range []struct {
-		query string
-		want  []string
-	}{
-		{"?limit=1", []string{seenSession}},
-		{"?limit=1&after=" + at(301), []string{seenSession}},
-		{"?limit=1&before=" + at(250), nil},
-		{"?limit=2&after=" + at(301) + "&before=" + at(150), []string{seenSession}},
-	} {
-		response := dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v2/agents"+step.query, nil, sightOutsider)
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET /api/v2/agents%s as %s: %d %s", step.query, sightOutsider, response.Code, response.Body.String())
-		}
-		got := decodeBody[page[struct {
-			SessionID string `json:"session_id"`
-		}]](t, response)
-		var ids []string
-		for _, item := range got.Items {
-			ids = append(ids, item.SessionID)
-		}
-		if !slices.Equal(ids, step.want) || got.Total != 2 {
-			t.Errorf("GET /api/v2/agents%s as %s answered %v of a total %d, want %v of a total 2: "+
-				"a page drops what the viewer may not read before its limit, and its total counts only what it may read",
-				step.query, sightOutsider, ids, got.Total, step.want)
 		}
 	}
 	seedExec(t, f.rig.database, "remove the session-project backfill marker", `delete from session_projects_filled`)
@@ -498,6 +471,8 @@ func TestAgentReadsHoldAPrivateProjectsSessionToItsViewers(t *testing.T) {
 				prefix, hidden.Code, hidden.Body, gone.Code, gone.Body)
 		}
 	}
+	// Monitoring is asked for HIDDEN's pod only beside HIDDEN's own session: never for the
+	// outsider, who reads only SEEN's own pod.
 	reader.mu.Lock()
 	defer reader.mu.Unlock()
 	for _, asked := range reader.asked {

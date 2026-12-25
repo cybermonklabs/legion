@@ -459,9 +459,9 @@ def bun_script_test(
       data: every file the step reads.
       script: the package.json script; the target's name when None.
       bun_args: arguments after the script's name.
-      command: the step's own command, in place of `bun run <script>`: `bun x --no-install tsgo ...`
-        for a step that is no script of a manifest, `bash <script>` for one of several commands. A
-        first word `bun` runs the pinned Bun.
+      command: the step's own command, in place of `bun run <script>`: `bun x tsc ...` for a step
+        that is no script of a manifest, `bash <script>` for one of several commands. A first
+        word `bun` runs the pinned Bun.
       install: False for a step that runs with no node_modules.
       directory: the directory, from the root, the step runs in; this package's when None.
       before: a bash script that runs from the copy's root before the step.
@@ -486,11 +486,15 @@ def bun_script_test(
 def _bun_build_memory_2300(_os, _inputs_size):
     return {"cpu": 1, "memory": 2300}
 
+def _bun_build_memory_2700(_os, _inputs_size):
+    return {"cpu": 1, "memory": 2700}
+
 def _bun_build_memory_5600(_os, _inputs_size):
     return {"cpu": 1, "memory": 5600}
 
 _BUN_BUILD_MEMORY = {
     2300: _bun_build_memory_2300,
+    2700: _bun_build_memory_2700,
     5600: _bun_build_memory_5600,
 }
 

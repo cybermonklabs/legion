@@ -5,7 +5,8 @@ import type {
   Node as ProseMirrorNode,
 } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import type { MarkSchema, ParserState } from "@milkdown/kit/transformer";
+import type { ParserState } from "@milkdown/kit/transformer";
+import { $markAttr, $markSchema } from "@milkdown/kit/utils";
 import type { Info, State } from "mdast-util-to-markdown";
 import type { MarkRange } from "proof-sdk-upstream/src/editor/plugins/marks";
 
@@ -50,6 +51,8 @@ type DispatchMarkNode = {
   children?: unknown[];
 };
 
+export const dispatchAskAttr = $markAttr("dispatchAsk", () => ({}));
+
 interface OpenAsks {
   readonly distinct: Attrs[];
   readonly counts: Map<string, number>;
@@ -85,7 +88,7 @@ function openAsksOf(state: ParserState, markType: MarkType): OpenAsks {
   return asks;
 }
 
-export const dispatchAskSpec: MarkSchema = {
+export const dispatchAskSchema = $markSchema("dispatchAsk", (ctx) => ({
   attrs: {
     id: { default: null },
     by: { default: "unknown" },
@@ -100,8 +103,10 @@ export const dispatchAskSpec: MarkSchema = {
     },
   ],
   toDOM: (mark) => {
+    const extra = ctx.get(dispatchAskAttr.key)(mark);
     const domAttrs: Record<string, string> = {
       "data-dispatch": "ask",
+      ...extra,
     };
     if (mark.attrs.id) domAttrs["data-id"] = String(mark.attrs.id);
     if (mark.attrs.by) domAttrs["data-by"] = String(mark.attrs.by);
@@ -153,7 +158,9 @@ export const dispatchAskSpec: MarkSchema = {
       });
     },
   },
-};
+}));
+
+export const dispatchMarkPlugins = [dispatchAskAttr, dispatchAskSchema];
 
 type MdastNode = {
   type: string;

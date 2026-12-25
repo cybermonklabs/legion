@@ -224,3 +224,34 @@ func TestPrivateProjectsRefuseAnOpenTokenListener(t *testing.T) {
 	_, err = gcp.ResolveClusteredNatsHub(args)
 	require.NoError(t, err, "the same hub without privateProjects")
 }
+
+// If this test fails because it is brittle, delete it.
+func TestAPrivateClusteredHubsChartWaitsForItsNetworkPolicy(t *testing.T) {
+	t.Parallel()
+	policy := clusteredChildURN(networkPolicyType, "envoy-nats")
+	chartDependencies := func(t *testing.T, args *gcp.ClusteredNatsHubArgs) []string {
+		t.Helper()
+		m := runClusteredHub(t, args)
+		m.Named(t, networkPolicyType, "envoy-nats")
+		return m.Named(t, chartType, "envoy-nats").RPC.GetDependencies()
+	}
+	require.Contains(t, chartDependencies(t, privateClusteredHub()), policy,
+		"the private hub's chart registers before the NetworkPolicy that closes 8222")
+
+	public := privateClusteredHub()
+	public.PrivateProjects = false
+	monitored := privateClusteredHub()
+	monitored.PrivateProjects, monitored.MonitorNamespaces = false, []string{"legion"}
+	for _, row := range []struct {
+		name string
+		args *gcp.ClusteredNatsHubArgs
+	}{
+		{"the same hub without privateProjects", public},
+		{"that hub with 8222 open to legion", monitored},
+		{"the default hub", clusteredArgs()},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			require.NotContains(t, chartDependencies(t, row.args), policy, "the chart waits on the NetworkPolicy without privateProjects")
+		})
+	}
+}

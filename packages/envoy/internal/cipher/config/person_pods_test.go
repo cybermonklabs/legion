@@ -66,24 +66,6 @@ func TestPersonPodAttestationCutoffs(t *testing.T) {
 	}
 }
 
-func TestSessionMoveLegacyAccountMustBeABareSubject(t *testing.T) {
-	t.Parallel()
-	const setting = "BROKER_SESSION_MOVE_LEGACY_ACCOUNT"
-	const account = "system:serviceaccount:example-legacy:example-session"
-	for _, value := range []string{"", account, "account:" + account, "service:" + account, account + " ", account + " " + account} {
-		e := personPodsEnv()
-		e[setting] = value
-		_, err := Load(env(e))
-		if value == "" || value == account {
-			if err != nil {
-				t.Errorf("Load(%s=%q): %v; want it accepted", setting, value, err)
-			}
-		} else if err == nil || !strings.Contains(err.Error(), setting) {
-			t.Errorf("Load(%s=%q): %v; want a refusal naming %s", setting, value, err, setting)
-		}
-	}
-}
-
 // If this test fails because it is brittle, delete it.
 func TestPersonPodSettingsRefuseWhatTheyCannotServe(t *testing.T) {
 	for _, row := range []struct {

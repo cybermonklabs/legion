@@ -118,14 +118,11 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, li
 	var projectKey string
 	var claimedSeq int64
 	switch {
-	case subject == legionWakeSubject || ownProjectWake(subject, project):
+	case subject == legionWakeSubject:
 		if envelope.Source != "envoy" {
 			return decodedMessage{}, fmt.Errorf("the listener wake subject has envelope source %q", envelope.Source)
 		}
 		fact, err = decodeListenerWake(envelope.EventID, project, envelope.Payload)
-		if wake, ok := fact.(ListenerWake); ok && wake.Kind == ListenerWakeReady && subject != legionWakeSubject {
-			fact = nil
-		}
 	case strings.HasPrefix(subject, subjectforms.IssueTopicPrefix):
 		if envelope.Source != "dispatch" {
 			return decodedMessage{}, fmt.Errorf("Dispatch subject has envelope source %q", envelope.Source)

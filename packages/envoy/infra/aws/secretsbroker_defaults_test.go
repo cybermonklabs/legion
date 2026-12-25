@@ -103,6 +103,7 @@ func TestSecretsBrokerDefaultsMakeWhatItRunsOn(t *testing.T) {
 	require.Contains(t, children["agent-secrets-broker-task"].Inputs["containerDefinitions"].StringValue(), `"name": "BROKER_SIGNIN", "value": "off"`)
 	require.Contains(t, children["agent-secrets-broker-task"].Inputs["containerDefinitions"].StringValue(), "https://secrets.example-tailnet.ts.net")
 	require.Len(t, children["agent-secrets-db-bootstrap"].Inputs["triggers"].ArrayValue(), 3)
+	require.Contains(t, strings.Join(children["agent-secrets-broker-service"].RPC.GetDependencies(), " "), "agent-secrets-private-routes")
 
 	t.Run("persistent tailnet identity", func(t *testing.T) {
 		require.Equal(t, "aws:efs/fileSystem:FileSystem", children["agent-secrets-tsnet-efs"].Type)
@@ -116,6 +117,7 @@ func TestSecretsBrokerDefaultsMakeWhatItRunsOn(t *testing.T) {
 		service := children["agent-secrets-broker-service"]
 		require.Equal(t, 100.0, service.Inputs["deploymentMaximumPercent"].NumberValue())
 		require.Equal(t, 0.0, service.Inputs["deploymentMinimumHealthyPercent"].NumberValue())
+		require.Contains(t, strings.Join(service.RPC.GetDependencies(), " "), "agent-secrets-tsnet-efs-mt-0")
 	})
 }
 

@@ -1,8 +1,0 @@
-load("//bazel/go:defs.bzl", "go_library")
-
-go_library(
-    name = "callerheadertest",
-    srcs = ["callerheadertest.go"],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest",
-    visibility = ["//packages/envoy:__subpackages__"],
-)

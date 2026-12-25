@@ -71,9 +71,6 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   An edit below a file's imports does not invalidate its result.
   It and `go` both set the proxy's variable, so a target names one of them.
 
-The Go analyzer for agent subjects imports the generated prefix in `internal/contracts/topicprefix`, not the full wire contract.
-Keeping the prefix in a separate package prevents changes to the wire types from invalidating the analyzer.
-
 - `gofmt` declares `//bazel/tools:gofmt`, built from the source of the SDK `go.work` selects (`bazel/go/sdk_command.bzl`), which a formatting check runs in place of the runner's gofmt.
 
 - `patch` and `tar` declare Ubuntu 24.04's tools from `bazel/deb/patch.lock.json` and `bazel/deb/tar.lock.json`.

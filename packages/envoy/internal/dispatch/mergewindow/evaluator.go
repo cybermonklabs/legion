@@ -662,7 +662,6 @@ func (e *Evaluator) noChecksWrite(log *slog.Logger, repo string) {
 
 func fingerprintOf(build string, s Snapshot) string {
 	s.readAt = nil
-	s.GitHubReadinessCompleteAt = nil
 	if s.QueueCap == 0 {
 		s.Queue, s.QueueUnread = nil, ""
 	} else {
@@ -675,7 +674,6 @@ func fingerprintOf(build string, s Snapshot) string {
 	s.PullRequests = slices.Clone(s.PullRequests)
 	for k := range s.PullRequests {
 		s.PullRequests[k].Rank.Priority = nil
-		s.PullRequests[k].GitHubReadiness = nil
 		s.PullRequests[k].Labels = nil
 	}
 	encoded, err := json.Marshal(struct {

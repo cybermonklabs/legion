@@ -15,7 +15,7 @@ import (
 // workflow run so, which tells a record an attempt whose workflow_run delivery it missed.
 func (s *Store) RecordSuiteEventHeld(ctx context.Context, observation contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
 	return s.recordHeld(ctx, observation.Owner, observation.Repo, observation.SHA, "", func(contracts.CIHead) func(*State) bool {
-		return identified(observation.Repository, func(st *State) bool { return applySuiteEvent(st, observation) })
+		return func(st *State) bool { return applySuiteEvent(st, observation) }
 	})
 }
 
@@ -82,7 +82,7 @@ func (s *Store) NoteDroppedRun(ctx context.Context, observation contracts.CIObse
 	}
 	id := checkRunID(observation.CheckRunID)
 	note := fmt.Sprintf("dropped run %d of suite %s", id, observation.SuiteID)
-	mutate := identified(observation.Repository, func(st *State) bool {
+	mutate := func(st *State) bool {
 		ids := st.DroppedRuns[observation.SuiteID]
 		i, found := slices.BinarySearch(ids, id)
 		if found {
@@ -93,7 +93,7 @@ func (s *Store) NoteDroppedRun(ctx context.Context, observation contracts.CIObse
 		}
 		st.DroppedRuns[observation.SuiteID] = slices.Insert(slices.Clip(ids), i, id)
 		return true
-	})
+	}
 	if observation.Number != "" {
 		_, err := s.updateWith(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA,
 			&pendingMutation{mutate: s.marked(byHeld, mutate), note: note, done: make(chan combineOutcome, 1)})

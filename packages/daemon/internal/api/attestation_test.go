@@ -774,10 +774,8 @@ func TestAnUncountedRunsCompletionIsTakenWhileItsClaimServesTheEntryBefore(t *te
 
 func TestTheAttestationWaitingRefusalNamesTheVerifying(t *testing.T) {
 	t.Parallel()
-	merge, step := record.TaskPlace{Kind: record.PlaceMerge}, record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 	stored := &record.StoredPlan{Tasks: []record.PlanTask{
-		{Task: "x", State: record.TaskDone, Place: step}, {Task: "t", Needs: []string{"x"}},
-		{Task: "m", Needs: []string{"t"}, Merges: true, State: record.TaskDone, Place: merge}}}
+		{Task: "x"}, {Task: "t", Needs: []string{"x"}}, {Task: "m", Needs: []string{"t"}, Merges: true}}}
 	for _, state := range []record.TaskState{record.TaskPassed, record.TaskRunning} {
 		held := record.PlanTask{Task: "t", State: state, StepWait: record.StepWaitVerifying}
 		if got := attestationWaitingMessage(stored, held); !strings.Contains(got, "verifying of task m") ||
@@ -788,25 +786,5 @@ func TestTheAttestationWaitingRefusalNamesTheVerifying(t *testing.T) {
 	waiting := record.PlanTask{Task: "t", State: record.TaskRunning, StepWait: record.StepWaitAttestation}
 	if got := attestationWaitingMessage(stored, waiting); !strings.Contains(got, "inputs or its gate") {
 		t.Errorf("the refusal of t waiting for attestation = %q, want its inputs or its gate", got)
-	}
-
-	held := record.PlanTask{Task: "t", State: record.TaskPassed, StepWait: record.StepWaitVerifying}
-	for _, tc := range []struct {
-		name string
-		m    record.PlanTask
-		want string
-	}{
-		{"m named at its step, x the sink", record.PlanTask{Task: "m", State: record.TaskDone, Place: step, VerifyingOver: true}, "verifying of task m,"},
-		{"unnamed rows, m done at its merge, x the sink", record.PlanTask{Task: "m", State: record.TaskDone, Place: merge}, "verifying of task m,"},
-		{"unnamed rows, m done at its step, x the sink", record.PlanTask{Task: "m", State: record.TaskDone, Place: step}, "verifying of its issue,"},
-	} {
-		moved := &record.StoredPlan{Tasks: []record.PlanTask{tc.m, held, {Task: "x", Needs: []string{"m"}, State: record.TaskWaiting}}}
-		if got := attestationWaitingMessage(moved, held); !strings.Contains(got, tc.want) {
-			t.Errorf("%s: the refusal of t = %q, want %q", tc.name, got, tc.want)
-		}
-	}
-	sink := &record.StoredPlan{Tasks: []record.PlanTask{{Task: "m", Needs: []string{"t"}, State: record.TaskDone, Place: step}, held}}
-	if got := attestationWaitingMessage(sink, held); !strings.Contains(got, "verifying of task m,") {
-		t.Errorf("unnamed rows, m the done sink at its step: the refusal of t = %q, want it to name m's verifying", got)
 	}
 }

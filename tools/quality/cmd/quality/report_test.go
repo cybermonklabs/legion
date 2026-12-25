@@ -397,6 +397,19 @@ func TestReportDeadlineFailsTheToolStillRunning(t *testing.T) {
 	})
 }
 
+func TestReportRemovesTheBaseWorktree(t *testing.T) {
+	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}})
+	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n"})
+	if _, _, r, err := reportIn(t, repo, reportFlags{}, noEnv, nil); err != nil {
+		t.Fatal(err)
+	} else if row := rowOf(t, r, census.Golangci); row.Status != run.StatusRan {
+		t.Fatalf("row %+v, want ran", row)
+	}
+	if list := testgit.Git(t, repo, "worktree", "list", "--porcelain"); strings.Count(list, "worktree ") != 1 {
+		t.Fatalf("worktree list %q, want the repository's own work tree alone", list)
+	}
+}
+
 func useWorktreeRemoval(t *testing.T, remove func(context.Context, string, string) error) {
 	t.Helper()
 	saved := removeWorktree

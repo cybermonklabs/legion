@@ -326,11 +326,7 @@ use_repo(webkit, "playwright_webkit_linux_amd64")
 
 bun_checkout = use_repo_rule("//bazel/tools:repositories.bzl", "bun_checkout")
 
-bun_checkout(
-    name = "bun_checkout",
-    # Extracting the pinned archive is cheaper than checking every output blob in the remote cache.
-    remote_cache_store = False,
-)
+bun_checkout(name = "bun_checkout")
 
 bun_checkout(
     name = "codegraph_plugin_checkout",
@@ -563,10 +559,6 @@ use_repo(
 workspace_packages_repository = use_repo_rule("//bazel/go:workspace_packages_repository.bzl", "workspace_packages_repository")
 
 workspace_packages_repository(name = "legion_workspace_packages")
-
-dispatch_lint_roots_repository = use_repo_rule("//bazel/go:dispatch_lint_roots_repository.bzl", "dispatch_lint_roots_repository")
-
-dispatch_lint_roots_repository(name = "dispatch_lint_roots")
 
 owner_order = use_repo_rule("//packages/daemon/internal/daemon:owner_order.bzl", "owner_order")
 

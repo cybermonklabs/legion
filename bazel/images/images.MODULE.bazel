@@ -125,15 +125,6 @@ oci.pull(
         "linux/arm64/v8",
     ],
 )
-oci.pull(
-    name = "postgres_entrypoint_source",
-    digest = "sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11",
-    image = "docker.io/pgvector/pgvector",
-    platforms = [
-        "linux/amd64",
-        "linux/arm64",
-    ],
-)
 use_repo(
     oci,
     "base_debian_bookworm_slim",
@@ -178,69 +169,6 @@ use_repo(
     "ci_ubuntu_24_04",
     "ci_ubuntu_24_04_linux_amd64",
     "ci_ubuntu_24_04_linux_arm64_v8",
-    "postgres_entrypoint_source",
-    "postgres_entrypoint_source_linux_amd64",
-    "postgres_entrypoint_source_linux_arm64",
-)
-
-http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
-
-http_file(
-    name = "postgres_entrypoint_license",
-    downloaded_file_path = "docker-entrypoint.LICENSE",
-    sha256 = "87ffd2c45e3f90cfa3407b5c40ef8333e87c3e875e4895f8b64df758198deafc",
-    urls = ["https://raw.githubusercontent.com/docker-library/postgres/5f4fd2610c1a678ef1bc7ec2962e39f32d895387/LICENSE"],
-)
-
-http_file(
-    name = "postgres_entrypoint_authors",
-    downloaded_file_path = "AUTHORS",
-    sha256 = "a016549e5373f5fd36b698ac4d73a894e7818b50a0c0837f18788cccd6a6da1a",
-    urls = ["https://raw.githubusercontent.com/docker-library/postgres/5f4fd2610c1a678ef1bc7ec2962e39f32d895387/AUTHORS"],
-)
-
-http_file(
-    name = "postgres_gosu_license",
-    downloaded_file_path = "gosu-and-moby-sys-user.LICENSE",
-    sha256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-    urls = ["https://raw.githubusercontent.com/tianon/gosu/6456aaa0f3c854d199d0f037f068eb97515b7513/LICENSE"],
-)
-
-http_file(
-    name = "postgres_gosu_x_sys_license",
-    downloaded_file_path = "golang-x-sys.LICENSE",
-    sha256 = "2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067",
-    urls = ["https://raw.githubusercontent.com/golang/sys/95e765b1cc43ac521bd4fd501e00774e34401449/LICENSE"],
-)
-
-http_file(
-    name = "postgres_archive_license",
-    downloaded_file_path = "theseus-postgresql-binaries.LICENSE",
-    sha256 = "4566087334ddb7b09c646223790543cf64c4a9aa1b2a2f934b842bef070e6068",
-    urls = ["https://raw.githubusercontent.com/theseus-rs/postgresql-binaries/37a2683dfc8293d6a82df271a2edc8a0e78c57cf/LICENSE"],
-)
-
-http_file(
-    name = "postgres_server_copyright",
-    downloaded_file_path = "postgresql.COPYRIGHT",
-    sha256 = "3d6af92ff8a4c2cdf69afb1cf44edea727922f5cd0cf8b5f72b11cdecac8fdfd",
-    urls = ["https://raw.githubusercontent.com/postgres/postgres/f5c41f6681c910b3f69951bf6fb97c6d74605d25/COPYRIGHT"],
-)
-
-nss_wrapper = use_repo_rule("//bazel/images/postgres:nss_wrapper.bzl", "nss_wrapper")
-
-nss_wrapper(
-    name = "postgres_nss_wrapper_amd64",
-    cpu = "x86_64",
-    sha256 = "51ed4f32caa32a4b62d59f34cd1aa836b56077f8e0199c5f9a6421abc452e3cb",
-    url = "https://archive.ubuntu.com/ubuntu/pool/universe/n/nss-wrapper/libnss-wrapper_1.1.15-2_amd64.deb",
-)
-
-nss_wrapper(
-    name = "postgres_nss_wrapper_arm64",
-    cpu = "aarch64",
-    sha256 = "ae932f3d99cebd9a037b5859cc0df6825513d50d96c024d0ee568729811e7bb7",
-    url = "https://ports.ubuntu.com/ubuntu-ports/pool/universe/n/nss-wrapper/libnss-wrapper_1.1.15-2_arm64.deb",
 )
 
 debian_image_debs = use_repo_rule("//bazel/images:debian.bzl", "debian_image_debs")

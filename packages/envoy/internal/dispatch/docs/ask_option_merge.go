@@ -5,7 +5,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -227,7 +226,7 @@ func optionOfItem(item *pmdoc.Node) model.AskOption {
 	if len(item.Children) == 0 {
 		return model.AskOption{}
 	}
-	label, description, found := strings.Cut(strings.TrimSpace(lineending.ToLF(pmdoc.TextContent(item.Children[0]))), ": ")
+	label, description, found := strings.Cut(strings.TrimSpace(pmdoc.LineFeeds(pmdoc.TextContent(item.Children[0]))), ": ")
 	if !found {
 		description = ""
 	}

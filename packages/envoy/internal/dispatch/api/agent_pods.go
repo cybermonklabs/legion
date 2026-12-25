@@ -20,23 +20,38 @@ type PodReader interface {
 	Read(ctx context.Context, sessions []podview.Session) ([]podview.Reading, error)
 }
 
+// agentPodRow is what the Agents page shows of the pod one session runs in. A null figure is one
+// its source did not give; a null read time is a source not read yet, or one the deployment does
+// not read.
 type agentPodRow struct {
-	SessionID        string   `json:"session_id"`
-	Pod              string   `json:"pod"`
-	State            string   `json:"state" enum:"running,restarting,killed_for_memory,evicted,pending,ended,unknown"`
-	Restarts         *int64   `json:"restarts"`
-	CPUCores         *float64 `json:"cpu_cores"`
-	CPULimitCores    *float64 `json:"cpu_limit_cores"`
+	SessionID string `json:"session_id"`
+	Pod       string `json:"pod"`
+	State     string `json:"state" enum:"running,restarting,killed_for_memory,evicted,pending,ended,unknown"`
+	// Restarts is the restarts of the pod's containers.
+	Restarts *int64 `json:"restarts"`
+	// CPUCores is the cores the pod's containers used over the last five minutes, and
+	// CPULimitCores the sum of their limits.
+	CPUCores      *float64 `json:"cpu_cores"`
+	CPULimitCores *float64 `json:"cpu_limit_cores"`
+	// MemoryBytes is the memory the pod's containers hold that the kernel cannot evict, and
+	// MemoryLimitBytes the sum of their limits.
 	MemoryBytes      *float64 `json:"memory_bytes"`
 	MemoryLimitBytes *float64 `json:"memory_limit_bytes"`
-	DiskBytes        *float64 `json:"disk_bytes"`
-	DiskLimitBytes   *float64 `json:"disk_limit_bytes"`
-	MeasuredAt       *string  `json:"measured_at"`
-	LastTurnAt       *string  `json:"last_turn_at"`
-	TurnsReadAt      *string  `json:"turns_read_at"`
-	SpendUSD         *float64 `json:"spend_usd"`
-	SpendReadAt      *string  `json:"spend_read_at"`
-	LogsURL          *string  `json:"logs_url"`
+	// DiskBytes is what the pod's claims hold, and DiskLimitBytes their size.
+	DiskBytes      *float64 `json:"disk_bytes"`
+	DiskLimitBytes *float64 `json:"disk_limit_bytes"`
+	// MeasuredAt is when Cloud Monitoring's series were read.
+	MeasuredAt *string `json:"measured_at"`
+	// LastTurnAt is the session's newest model call in the model gateway's calls of the last
+	// seven days, null for none; TurnsReadAt is when those were read.
+	LastTurnAt  *string `json:"last_turn_at"`
+	TurnsReadAt *string `json:"turns_read_at"`
+	// SpendUSD is the session's model spend as the spend table holds it by root session, 0 for
+	// none; SpendReadAt is when that was read.
+	SpendUSD    *float64 `json:"spend_usd"`
+	SpendReadAt *string  `json:"spend_read_at"`
+	// LogsURL opens the pod's logs in Cloud Logging.
+	LogsURL *string `json:"logs_url"`
 }
 
 type agentPodsQuery struct {
@@ -57,7 +72,7 @@ func (s *server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusOK, pageOf([]agentPodRow{}, query.pageQuery))
 		return
 	}
-	roster, ok := s.readAgentsRoster(w, r, false)
+	listed, ok := s.rosterSessions(w, r)
 	if !ok {
 		return
 	}
@@ -66,7 +81,7 @@ func (s *server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		named[id] = struct{}{}
 	}
 	ids := make([]string, 0, len(named))
-	for _, session := range roster.sessions {
+	for _, session := range listed {
 		if _, ok := named[session.SessionID]; ok {
 			ids = append(ids, session.SessionID)
 			delete(named, session.SessionID)
@@ -77,6 +92,7 @@ func (s *server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// A failed ownership lookup cannot reveal whether an otherwise hidden session was listed.
 	if visibility.bindingErr != nil && len(visibility.seen) > 0 {
 		message := podSeriesUnavailable
 		if errors.Is(visibility.bindingErr, podview.ErrNoLocations) {

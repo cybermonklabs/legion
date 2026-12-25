@@ -156,29 +156,6 @@ func TestTheEvaluatorRanksByTheLoadersEffectiveRank(t *testing.T) {
 	w.require(t, "K's rank past the loader's bound", retitle(l, unread), create(k, "failure", unread))
 }
 
-func TestTheEvaluatorRanksAChildByItsOwnPlace(t *testing.T) {
-	t.Parallel()
-	requireDatabaseInCI(t)
-	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	h.Issue("ACME-10", "ACME", 2, "0010")
-	h.Issue("ACME-50", "ACME", 2, "0050")
-	h.Issue("ACME-90", "ACME", 2, "0090")
-	h.Exec(`update issues set parent_key = 'ACME-10' where key = 'ACME-90'`)
-
-	base := h.Origin.SHA("main")
-	child := h.Commit(base, "child edits s", map[string]string{"s.txt": "child\n"})
-	other := h.Commit(base, "other edits s", map[string]string{"s.txt": "other\n"})
-	h.Open(1, "ACME-90", child, "child", "main")
-	h.Open(2, "ACME-50", other, "other", "main")
-	h.Approve(1, child)
-	h.Approve(2, other)
-	h.Settle(1, child)
-	h.Settle(2, other)
-	h.Pass()
-	w := &writes{h: h}
-	w.require(t, "the child keeps its own place", create(child, "failure", "Held by #2"), create(other, "success", freeTitle(2)))
-}
-
 // On a private repository the check run GitHub shows every reader of the repository names nothing
 // of an issue of a private project: neither the key nor the board rank of a pull request's own
 // issue of a private project, nor an issue of a private project whose rank it inherits, nor that

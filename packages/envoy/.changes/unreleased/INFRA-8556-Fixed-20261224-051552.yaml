@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Search at a past time lists issues named by key in the order the keys appear in the query, just like present-day search.
-time: 2026-12-24T05:15:52Z
-custom:
-  Issue: INFRA-8556

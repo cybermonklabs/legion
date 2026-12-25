@@ -983,13 +983,14 @@ if [ -z "$t5_problem" ]; then
 fi
 
 if [ -z "$public_problem" ] && [ -n "$run_id" ]; then
-  say "waiting for run $run_id, reading its status every 2 minutes"
-  run_deadline=$(($(now) + 7200))
-  while public_running && [ "$(now)" -lt "$run_deadline" ]; do
-    sleep 120
-  done
+  say "waiting for run $run_id"
+  gh run watch "$run_id" -R "$OUTSIDE_WORKFLOW_REPO" --interval 30 >/dev/null 2>&1 </dev/null &
+  watch_pid=$!
+  background="$background $watch_pid"
+  await_child "$watch_pid" 7200
+  [ -n "$child_exit" ] || stop_child "$watch_pid"
   if public_running; then
-    public_problem="run $run_id had not ended within two hours"
+    public_problem="run $run_id had not ended within two hours, or its watch ended before it did"
   else
     artifacts='outside-agent-public outside-edge-revocations restricted-sweep'
     [ "$outside_gate" != browser ] ||

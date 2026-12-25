@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,10 +12,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -23,10 +26,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 type deliveryRankProof struct {
@@ -49,52 +54,84 @@ type rankStep struct {
 func TestDeliveryRankLive(t *testing.T) {
 	broker := os.Getenv(liveNATSURLEnv)
 	if broker == "" {
-		t.Skip("scripts/e2e/delivery-rank.sh supplies the proof's broker")
+		t.Skip("scripts/e2e/delivery-rank.sh starts the proof's broker")
 	}
 	root := os.Getenv(testbuild.RootEnv)
-	if os.Getenv("LEGION_TEST_BUILD_BAZEL") != "" {
-		root = proofCheckoutRoot(t)
-	}
 	if root == "" {
 		t.Fatal("the script must name its repository root")
 	}
-	p := deliveryRankProof{liveProof: liveProof{t: t}, root: root, broker: broker}
+	p := deliveryRankProof{liveProof: liveProof{t: t}, root: root, broker: broker, builds: &rankBuilds{root: root, work: t.TempDir()}, archives: newRankArchives(t, root)}
 	if log := os.Getenv(liveDaemonLogEnv); log != "" {
 		p.daemonLog = evidenceFile(t, log)
 		p.dispatchLog = evidenceFile(t, filepath.Join(filepath.Dir(log), "dispatch.log"))
 	}
 	steps := []rankStep{
 		{"c-one-order-admission", false, true, (*deliveryRankProof).oneOrderAdmission},
+		{"c-one-order-window", false, false, (*deliveryRankProof).oneOrderWindow},
+		{"c-returned-new-work", false, true, (*deliveryRankProof).returnedNewWork},
+		{"c-returned-oldest-first", false, true, (*deliveryRankProof).returnedOldestFirst},
+		{"c-own-place-admission", false, false, (*deliveryRankProof).ownPlaceAdmission},
+		{"c-own-place-window", false, false, (*deliveryRankProof).ownPlaceWindow},
+		{"c-dependencies-chain", false, false, (*deliveryRankProof).chain},
 		{"c-dependencies-other-project", false, false, (*deliveryRankProof).prerequisiteInOtherProject},
+		{"c-dependencies-window", false, false, (*deliveryRankProof).dependenciesWindow},
+		{"c-dependencies-stack", false, false, (*deliveryRankProof).dependenciesStack},
+		{"c-dependencies-dependant", false, false, (*deliveryRankProof).dependenciesDependant},
+		{"c-dependencies-holders", false, true, (*deliveryRankProof).orderHolders},
+		{"c-dependencies-p0", false, false, (*deliveryRankProof).p0},
+		{"c-across-order", false, false, (*deliveryRankProof).acrossOrder},
+		{"c-across-tie", false, false, (*deliveryRankProof).acrossTie},
+		{"c-across-inheritance", false, false, (*deliveryRankProof).acrossInheritance},
+		{"c-across-scope", false, false, (*deliveryRankProof).acrossScope},
+		{"c-rank-readers-levels", false, true, (*deliveryRankProof).readersLevels},
+		{"c-rank-readers-cap", false, false, (*deliveryRankProof).readersCap},
+		{"c-rank-readers-tie", false, false, (*deliveryRankProof).readersTie},
+		{"c-rank-readers-edit", false, true, (*deliveryRankProof).readersEdit},
+		{"c-rank-readers-chain", false, false, (*deliveryRankProof).readersChain},
+		{"c-rank-readers-bot", false, false, (*deliveryRankProof).readersBot},
 		{"c-clients", false, false, (*deliveryRankProof).clients},
-	}
-	if os.Getenv("DELIVERY_RANK_ROLLBACK") == "1" {
-		p.builds = &rankBuilds{root: root, work: t.TempDir()}
-		p.archives = newRankArchives(t, root)
-		steps = []rankStep{
-			{"c-no-setting-reader", false, false, (*deliveryRankProof).noSettingReader},
-			{"c-no-setting-upgrade", false, false, (*deliveryRankProof).noSettingUpgrade},
-			{"c-no-setting-rolling", false, false, (*deliveryRankProof).noSettingRolling},
-			{"c-no-setting-no-legion-setting", false, false, (*deliveryRankProof).noSettingNoLegionSetting},
-			{"c-no-setting-early-read", false, false, (*deliveryRankProof).noSettingEarlyRead},
-			{"c-no-setting-commit-read", false, false, (*deliveryRankProof).noSettingCommitRead},
-			{"c-no-setting-lapse", false, false, (*deliveryRankProof).noSettingLapse},
-			{"c-no-setting-new-project-earlier", false, false, (*deliveryRankProof).noSettingNewProjectEarlier},
-			{"c-no-setting-new-project-of-this-change", false, false, (*deliveryRankProof).noSettingNewProjectOfThisChange},
-			{"c-no-setting-old-project", false, false, (*deliveryRankProof).noSettingOldProject},
-			{"c-no-setting-window-stand-down", false, false, (*deliveryRankProof).noSettingWindowStandDown},
-			{"c-no-setting-window-in-flight", false, false, (*deliveryRankProof).noSettingWindowInFlight},
-			{"c-no-setting-two-builds", false, false, (*deliveryRankProof).noSettingTwoBuilds},
-			{"c-event-upgrade", true, false, (*deliveryRankProof).upgrade},
-			{"c-event-legacy-during-read", false, false, (*deliveryRankProof).legacyDuringRead},
-			{"c-compat-mixed", true, false, (*deliveryRankProof).mixed},
-			{"c-scope-expiry", false, true, (*deliveryRankProof).scopeExpiry},
-			{"c-release-read-mixed", true, true, func(p *deliveryRankProof) { p.releaseRead("mixed") }},
-			{"c-release-read-omitted", true, true, func(p *deliveryRankProof) { p.releaseRead("omitted") }},
-			{"c-release-read-stale", false, true, func(p *deliveryRankProof) { p.releaseRead("stale") }},
-			{"c-release-read-clear", false, true, func(p *deliveryRankProof) { p.releaseRead("clear") }},
-			{"c-release-read-no-list", false, true, func(p *deliveryRankProof) { p.releaseRead("no-list") }},
-		}
+		{"c-rank-source-chain", false, false, (*deliveryRankProof).sourceChain},
+		{"c-rank-source-private-boundary", false, false, (*deliveryRankProof).sourcePrivateBoundary},
+		{"c-rank-source-stack", false, false, (*deliveryRankProof).sourceStack},
+		{"c-rank-source-two-repositories", false, false, (*deliveryRankProof).sourceTwoRepositories},
+		{"c-rank-source-hidden-stack-lending", false, false, (*deliveryRankProof).sourceHiddenStackLending},
+		{"c-unread-window", false, false, (*deliveryRankProof).unreadWindow},
+		{"c-no-setting-reader", false, false, (*deliveryRankProof).noSettingReader},
+		{"c-no-setting-project", false, false, (*deliveryRankProof).noSettingProject},
+		{"c-no-setting-upgrade", false, false, (*deliveryRankProof).noSettingUpgrade},
+		{"c-no-setting-rolling", false, false, (*deliveryRankProof).noSettingRolling},
+		{"c-no-setting-no-legion-setting", false, false, (*deliveryRankProof).noSettingNoLegionSetting},
+		{"c-no-setting-early-read", false, false, (*deliveryRankProof).noSettingEarlyRead},
+		{"c-no-setting-commit-read", false, false, (*deliveryRankProof).noSettingCommitRead},
+		{"c-no-setting-lapse", false, false, (*deliveryRankProof).noSettingLapse},
+		{"c-no-setting-new-project-earlier", false, false, (*deliveryRankProof).noSettingNewProjectEarlier},
+		{"c-no-setting-new-project-of-this-change", false, false, (*deliveryRankProof).noSettingNewProjectOfThisChange},
+		{"c-no-setting-old-project", false, false, (*deliveryRankProof).noSettingOldProject},
+		{"c-no-setting-window-stand-down", false, false, (*deliveryRankProof).noSettingWindowStandDown},
+		{"c-no-setting-window-in-flight", false, false, (*deliveryRankProof).noSettingWindowInFlight},
+		{"c-no-setting-two-builds", false, false, (*deliveryRankProof).noSettingTwoBuilds},
+		{"c-event-upgrade", true, false, (*deliveryRankProof).upgrade},
+		{"c-event-unrelated-during-read", false, false, (*deliveryRankProof).unrelatedDuringRead},
+		{"c-event-legacy-during-read", false, false, (*deliveryRankProof).legacyDuringRead},
+		{"c-event-ancestor-during-read", false, false, (*deliveryRankProof).ancestorDuringRead},
+		{"c-unread-refusal", false, true, (*deliveryRankProof).refusal},
+		{"c-unread-move", false, false, (*deliveryRankProof).moveDuringRead},
+		{"c-unread-return", false, false, (*deliveryRankProof).returnDuringRead},
+		{"c-unread-link", false, true, (*deliveryRankProof).linkDuringRead},
+		{"c-unread-holder", false, true, (*deliveryRankProof).holderDuringRead},
+		{"c-unread-waiting", false, true, (*deliveryRankProof).waitingDuringRead},
+		{"c-compat-mixed", true, false, (*deliveryRankProof).mixed},
+		{"c-compat-first-read", false, true, (*deliveryRankProof).firstRead},
+		{"c-compat-old-dispatch", true, false, (*deliveryRankProof).oldDispatch},
+		{"c-compat-write", false, false, (*deliveryRankProof).projectWrite},
+		{"c-scope-refused", false, false, (*deliveryRankProof).scopeRefused},
+		{"c-scope-hidden", false, false, (*deliveryRankProof).scopeHidden},
+		{"c-scope-expiry", false, true, (*deliveryRankProof).scopeExpiry},
+		{"c-release-read-mixed", true, true, func(p *deliveryRankProof) { p.releaseRead("mixed") }},
+		{"c-release-read-omitted", true, true, func(p *deliveryRankProof) { p.releaseRead("omitted") }},
+		{"c-release-read-stale", false, true, func(p *deliveryRankProof) { p.releaseRead("stale") }},
+		{"c-release-read-clear", false, true, func(p *deliveryRankProof) { p.releaseRead("clear") }},
+		{"c-release-read-no-list", false, true, func(p *deliveryRankProof) { p.releaseRead("no-list") }},
 	}
 	if filter := os.Getenv("DELIVERY_RANK_STEPS"); filter != "" {
 		picks := strings.Split(filter, ",")
@@ -115,14 +152,8 @@ func TestDeliveryRankLive(t *testing.T) {
 		p.archives.start(p.resolveBase(dispatchWithoutRankRevisions))
 	}
 	if slices.ContainsFunc(steps, func(s rankStep) bool { return s.cli }) {
-		p.legion = os.Getenv("DELIVERY_RANK_LEGION")
-		if p.legion == "" {
-			if os.Getenv("LEGION_TEST_BUILD_BAZEL") != "" {
-				t.Fatal("the Bazel admission proof requires the declared legion binary")
-			}
-			p.legion = filepath.Join(t.TempDir(), "legion")
-			rankGo(t, filepath.Join(root, "packages/daemon"), []string{"GOFLAGS="}, "build", "-p=1", "-o", p.legion, "./cmd/legion")
-		}
+		p.legion = filepath.Join(t.TempDir(), "legion")
+		rankGo(t, filepath.Join(root, "packages/daemon"), []string{"GOFLAGS="}, "build", "-p=1", "-o", p.legion, "./cmd/legion")
 	}
 	if slices.ContainsFunc(steps, func(s rankStep) bool { return s.base }) {
 		p.buildBase()
@@ -146,12 +177,8 @@ type rankBoardRig struct {
 	projects map[string]*rankProject
 }
 
-func (p *deliveryRankProof) board() *rankBoardRig {
-	options := scratchDispatchOptions{root: p.root, natsURL: p.broker, log: p.dispatchLog}
-	if os.Getenv("LEGION_TEST_BUILD_BAZEL") != "" {
-		options.binary = testbuild.EnvoyBinary(p.t, "./cmd/dispatch")
-	}
-	return p.withBoard(startScratchDispatchOn(p.t, options))
+func (p *deliveryRankProof) board(env ...string) *rankBoardRig {
+	return p.withBoard(startScratchDispatchOn(p.t, scratchDispatchOptions{root: p.root, natsURL: p.broker, log: p.dispatchLog, env: env}))
 }
 
 func (p *deliveryRankProof) withBoard(server *scratchDispatch) *rankBoardRig {
@@ -176,9 +203,8 @@ func (b *rankBoardRig) project(letter string, cap int) *rankProject {
 
 func (b *rankBoardRig) projectOn(server *scratchDispatch, letter string, cap int) *rankProject {
 	t := b.t
-	r := b.createProject(server, letter)
 	cfg := workflowConfigOn(t, b.broker, func(*testing.T, string) string { return server.base })
-	cfg.Project = r.cfg.Project
+	cfg.Project = letter + randomSuffix(t)[:8]
 	cfg.Projects = map[string]config.Project{cfg.Project: {}}
 	cfg.AdmissionCap = cap
 	cfg.ControllerWakeInterval = time.Hour
@@ -189,21 +215,12 @@ func (b *rankBoardRig) projectOn(server *scratchDispatch, letter string, cap int
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(server.token+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	r.cfg = cfg
-	r.logs, r.github = &syncBuffer{}, admissionIssuesGitHub(t)
-	r.architects, r.daemonLog = map[string]rigArchitect{}, b.daemonLog
+	dispatchCall(t, server.base, http.MethodPost, "/api/v1/projects", map[string]any{"key": cfg.Project, "name": "Delivery rank " + letter}, nil)
+	dispatchCall(t, server.base, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository", map[string]string{"repo": "acme/widgets"}, nil)
+	r := &rankProject{personHandoverRig: &personHandoverRig{t: t, baseURL: server.base, cfg: cfg, logs: &syncBuffer{}, github: admissionIssuesGitHub(t), architects: map[string]rigArchitect{}, daemonLog: b.daemonLog}, board: b}
 	r.useDatabase(blockersDatabase(t))
+	b.projects[cfg.Project] = r
 	b.note("project %s: cap %d, its own daemon database", cfg.Project, cap)
-	return r
-}
-
-func (b *rankBoardRig) createProject(server *scratchDispatch, letter string) *rankProject {
-	t := b.t
-	key := letter + randomSuffix(t)[:8]
-	dispatchCall(t, server.base, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": "Delivery rank " + letter}, nil)
-	dispatchCall(t, server.base, http.MethodPut, "/api/v1/projects/"+key+"/default-repository", map[string]string{"repo": "acme/widgets"}, nil)
-	r := &rankProject{personHandoverRig: &personHandoverRig{t: t, baseURL: server.base, cfg: config.Config{Project: key}}, board: b}
-	b.projects[key] = r
 	return r
 }
 
@@ -411,6 +428,79 @@ func (r *rankProject) newWinner(issue scratchIssue, other ...string) {
 	r.board.note("Dispatch shows %s in_progress", issue.Key)
 }
 
+func (r *rankProject) seedTree(issue scratchIssue, at phase.Phase) {
+	t := r.t
+	t.Helper()
+	status := "in_progress"
+	if at == phase.Accepting {
+		status = "needs_review"
+	}
+	shown := r.setStatus(issue.Key, status)
+	var dispatchRow struct {
+		Rank     string `json:"rank"`
+		Priority *int   `json:"priority"`
+	}
+	dispatchCall(t, r.baseURL, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, &dispatchRow)
+	priority, _ := record.DispatchPriority(dispatchRow.Priority)
+	if at == phase.Admitted {
+		r.approve(issue.PrimaryArtifactID)
+	}
+	st, err := testpg.OpenStore(t.Context(), r.cfg.PostgresDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if r.ownMigrations {
+		if _, err := st.Migrate(t.Context()); err != nil {
+			t.Fatalf("migrate the daemon store before seeding: %v", err)
+		}
+	}
+	p, err := claim.ProjectToken(r.cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records := record.NewStore()
+	ctx := t.Context()
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: issue.Key, Tree: issue.Key, Project: r.cfg.Project, Title: issue.Key, Repo: liveRepo, GitHubRepo: liveRepo, DefaultBranch: "main", Phase: at, Generation: 1, Status: status, DispatchStatus: status, Rank: dispatchRow.Rank, Priority: priority, LastDispatchSeq: shown.LastSeq, HandedOver: true}, at); err != nil {
+			return err
+		}
+		if at == phase.Admitted {
+			approved := 1
+			return records.PutGate(ctx, tx, record.DesignGate{
+				Issue: issue.Key, ArtifactID: issue.PrimaryArtifactID,
+				LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
+			})
+		}
+		if at != phase.Accepting {
+			return nil
+		}
+		_, suffix, _ := strings.Cut(issue.Key, "-")
+		number, err := strconv.Atoi(suffix)
+		if err != nil {
+			return err
+		}
+		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: liveRepo, Number: number, Branch: "legion/" + issue.Key, HeadSHA: admissionIssuesHead, CheckedHead: admissionIssuesHead, CheckRuns: []record.AttemptRun{{Name: admissionIssuesCheck, ID: 1}}}); err != nil {
+			return err
+		}
+		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "seeded-implementer", HandoffCommit: "implement-1"}); err != nil {
+			return err
+		}
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleReviewer, Claim: "seeded-reviewer", HandoffRecord: "review-1", HandoffVersion: 1, Summary: "reviewed", Decision: &record.ReviewDecision{State: "approved", Head: admissionIssuesHead}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.OpenTreeLifecycle(ctx, p, issue.Key, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatal(err)
+	}
+	token := r.architectToken(issue.Key)
+	if _, err := st.AdmitClaim(ctx, supervise.Claim{Token: token, Project: p, Tree: issue.Key, Issue: issue.Key, Role: claim.RoleArchitect, Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t))}); err != nil {
+		t.Fatal(err)
+	}
+	writePrompt(t, r.cfg, token)
+	r.board.note("seeded %s at %s through the daemon's store, with no slot", issue.Key, at)
+}
+
 func (r *rankProject) launch(key string, role claim.Role) (string, string) {
 	token := r.roleToken(key, role)
 	r.wait("launch of "+string(token), func(api.State) bool {
@@ -424,6 +514,28 @@ func (r *rankProject) launch(key string, role claim.Role) (string, string) {
 		r.t.Fatalf("ready %s: %d %s", token, status, body)
 	}
 	return session, secret
+}
+
+func (r *rankProject) sendBack(issue scratchIssue) {
+	r.wait(issue.Key+" at accepting without a slot", func(s api.State) bool {
+		return s.Issues[issue.Key].Phase == phase.Accepting && s.Issues[issue.Key].Slot == nil
+	})
+	session, secret := r.launch(issue.Key, claim.RoleArchitect)
+	grant := sessionGrants(r.t, r.d, session, secret, issue.Key)
+	code, body := r.d.request(http.MethodPost, "/legion/v1/phase/backward", api.PhaseBackwardRequest{GrantID: grant(), Issue: issue.Key, To: phase.Implementing, Reason: "Acceptance asks for one more change"}, false)
+	if code != http.StatusOK {
+		r.t.Fatalf("return %s: %d %s", issue.Key, code, body)
+	}
+	r.wait(issue.Key+" returned to implementing without a slot", func(s api.State) bool {
+		issue := s.Issues[issue.Key]
+		return issue.Phase == phase.Implementing && issue.Slot == nil && issue.WaitingLine != nil && issue.WaitingLine.Kind == "returning"
+	})
+	r.board.note("architect's backward request for %s answered 200; waitingLine.kind=returning", issue.Key)
+}
+
+func (r *rankProject) returnedWinner(issue scratchIssue, rivals ...scratchIssue) {
+	r.takesSlot(issue, rivals)
+	r.workerTask(issue, claim.RoleImplementer, phase.Implementing)
 }
 
 func (r *rankProject) workerTask(issue scratchIssue, role claim.Role, at phase.Phase) {
@@ -447,6 +559,11 @@ func (p *deliveryRankProof) cliStateOf(legion string, r *rankProject) api.State 
 		p.t.Fatalf("legion state --json: %v", err)
 	}
 	return state
+}
+
+func (p *deliveryRankProof) cliText(r *rankProject) string {
+	p.t.Helper()
+	return p.cliTextOf(p.legion, r)
 }
 
 func (p *deliveryRankProof) cliTextOf(legion string, r *rankProject) string {
@@ -530,4 +647,101 @@ func (p *deliveryRankProof) cliLineOf(legion string, r *rankProject, setting rec
 	if !saying || !slices.Equal(listed, keys) {
 		p.t.Fatalf("legion state did not say %q and list %v in that order (listed %v):\n%s", said, keys, listed, text)
 	}
+}
+
+func (p *deliveryRankProof) orderHolders() {
+	board := p.board()
+	r := board.project("A", 2)
+	proxy := board.dispatchProxy(nil)
+	r.cfg.DispatchURL = proxy.url
+	r.boot()
+	h := r.putHolder("H: prerequisite holding a slot")
+	g := r.file("G: independent holder", 2, nil)
+	r.before(h.Key, g.Key)
+	r.todo(g)
+	r.newWinner(g, h.Key)
+
+	z := r.file("Z: P0 blocked by H", 0, map[string]any{"blocked_by": []string{h.Key}})
+	w := r.file("W: first issue waiting for a slot", 1, nil)
+	r.before(w.Key, h.Key)
+	r.before(z.Key, w.Key)
+	r.todo(z, w)
+	r.line(z, w)
+	cli := p.checkHolderSlots(r, w.Key, 1, h.Key, g.Key)
+	if !slices.Equal(blockedBy(cli, z.Key), []string{h.Key}) {
+		p.t.Fatalf("Z (%s) does not wait on H (%s): %v", z.Key, h.Key, cli.Admission.Blocked)
+	}
+	board.places(z, w, h, g)
+	decision := p.rankAt(proxy, *cli.Admission.Rank.ReadAt)
+	if decision.First != w.Key || !belowFirst(decision, g.Key) || belowFirst(decision, h.Key) {
+		p.t.Fatalf("Dispatch answers first %q and holders %+v, want first W (%s), G (%s) below it and H (%s) not",
+			decision.First, decision.Holders, w.Key, g.Key, h.Key)
+	}
+	p.note("Dispatch's answer at %s names %s first, %s below it, and %s not below it", decision.ReadAt, w.Key, g.Key, h.Key)
+}
+
+func belowFirst(decision record.RankDecision, holder string) bool {
+	i := slices.IndexFunc(decision.Holders, func(h record.RankHolder) bool { return h.Issue == holder })
+	return i >= 0 && decision.Holders[i].BelowFirst
+}
+
+func (p *deliveryRankProof) checkHolderSlots(r *rankProject, first string, below int, holding ...string) api.State {
+	p.t.Helper()
+	state := p.cliState(r)
+	slots := state.Admission.Slots
+	want := record.BelowFirstWaiting{Count: below, First: first}
+	if slots == nil || slots.BelowFirstWaiting == nil || *slots.BelowFirstWaiting != want || slots.P0 != 0 ||
+		slots.Cap != len(holding) || slots.InUse != len(holding) {
+		p.t.Fatalf("legion state --json slots = %+v, want %+v and %d of %d in use (0 P0)", slots, want, len(holding), len(holding))
+	}
+	if got := holders(state); !slices.Equal(got, slices.Sorted(slices.Values(holding))) {
+		p.t.Fatalf("legion state --json active = %v, want %v", got, holding)
+	}
+	for _, key := range holding {
+		if slot := state.Issues[key].Slot; slot == nil || slot.State == "" {
+			p.t.Fatalf("legion state --json: %s has no slot entry with a state: %+v", key, slot)
+		}
+	}
+	if issue := state.Issues[first]; issue.Slot != nil || issue.WaitingLine == nil ||
+		!strings.Contains(issue.WaitingLine.Reason, "in Dispatch's delivery rank") {
+		p.t.Fatalf("legion state --json: %s's slot = %+v and waiting line = %+v, want a slotless start in Dispatch's delivery rank", first, issue.Slot, issue.WaitingLine)
+	}
+	reason := fmt.Sprintf("%d holders rank below %s, which waits for a slot.", below, first)
+	if below == 1 {
+		reason = fmt.Sprintf("1 holder ranks below %s, which waits for a slot.", first)
+	}
+	text := p.cliText(r)
+	prefix := fmt.Sprintf("slots: %d of %d in use (0 P0): ", len(holding), len(holding))
+	for line := range strings.SplitSeq(text, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, prefix) && strings.HasSuffix(line, reason) && line == slots.Line {
+			p.note("legion state: %s", line)
+			p.note("legion state --json: %s: %q", first, state.Issues[first].WaitingLine.Reason)
+			return state
+		}
+	}
+	p.t.Fatalf("legion state did not print the JSON slots line with prefix %q and reason %q:\n%s", prefix, reason, text)
+	return api.State{}
+}
+
+func (p *deliveryRankProof) checkUncountedSlots(r *rankProject) {
+	p.t.Helper()
+	state := p.cliState(r)
+	slots := state.Admission.Slots
+	if slots == nil || slots.BelowFirstWaiting != nil {
+		p.t.Fatalf("legion state --json slots = %+v, want no first waiter and no count without a current decision", slots)
+	}
+	const waits = "The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
+	text := p.cliText(r)
+	for line := range strings.SplitSeq(text, "\n") {
+		if line = strings.TrimSpace(line); !strings.HasPrefix(line, "slots: ") {
+			continue
+		}
+		if line != slots.Line || !strings.HasSuffix(line, ". "+waits) || strings.Contains(line, "which waits for a slot") {
+			p.t.Fatalf("legion state slots line = %q, want the JSON line %q, with no count and ending %q", line, slots.Line, waits)
+		}
+		p.note("legion state: %s", line)
+		return
+	}
+	p.t.Fatalf("legion state printed no slots line:\n%s", text)
 }

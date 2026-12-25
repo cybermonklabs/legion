@@ -8,8 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -32,8 +32,9 @@ import (
 // wrote nothing, and the faulted read's unless the check did not. It fails t at once where c is a
 // case its expectations refuse (Case.expectations). It skips t where no report is named
 // (reportPath) and as root; with LASTSEQFAULT_REQUIRE=1 each skip fails t. With LASTSEQFAULT_SLICES
-// set, it runs no trial: it fails t unless exactly one of the slices it names holds each trial of
-// c, and each slice that names t's test holds a trial (census).
+// set, it runs no trial: it fails t unless exactly one of the slices it names, with the trials of
+// the runfile LASTSEQFAULT_OUTSIDE names, holds each trial of c, and each of them that names t's
+// test holds one (census).
 func Run(t *testing.T, c Case) {
 	t.Helper()
 	expect, err := c.expectations(asks.Declared)
@@ -41,7 +42,15 @@ func Run(t *testing.T, c Case) {
 		t.Fatal(err)
 	}
 	if given, ok := os.LookupEnv(slicesEnv); ok {
-		census(t, c, strings.Fields(given))
+		targets := strings.Fields(given)
+		if list := os.Getenv(outsideEnv); list != "" {
+			outside, err := os.ReadFile(filepath.Join(os.Getenv("TEST_SRCDIR"), "_main", list))
+			if err != nil {
+				t.Fatal(err)
+			}
+			targets = append(targets, strings.Fields(string(outside))...)
+		}
+		census(t, c, targets)
 		return
 	}
 	if reportPath() == "" {
@@ -58,7 +67,10 @@ func Run(t *testing.T, c Case) {
 	}
 }
 
-const slicesEnv = "LASTSEQFAULT_SLICES"
+const (
+	slicesEnv  = "LASTSEQFAULT_SLICES"
+	outsideEnv = "LASTSEQFAULT_OUTSIDE"
+)
 
 func census(t *testing.T, c Case, targets []string) {
 	t.Helper()
@@ -155,7 +167,7 @@ func (r *Rig) ContenderURL(contender int) string {
 }
 
 // start starts a run's three servers and installs the hooks. It skips t as root.
-func start(t *testing.T, memoryStore bool) *Rig {
+func start(t *testing.T) *Rig {
 	t.Helper()
 	if os.Geteuid() == 0 {
 		skip(t, "root reads a file whatever its mode, so no block can be made unreadable: run as another user")
@@ -163,23 +175,14 @@ func start(t *testing.T, memoryStore bool) *Rig {
 	if natsserver.VERSION != "2.15.4" {
 		t.Fatalf("the fault is nats-server 2.15.4's, and this build links %s", natsserver.VERSION)
 	}
-	var cluster *testnats.Cluster
-	if memoryStore && runtime.GOOS == "linux" && os.Getenv("TEST_TMPDIR") == "" {
-		cluster = testnats.StartClusterOnMemoryFilesystem(t, 3)
-	} else {
-		cluster = testnats.StartCluster(t, 3)
-	}
+	cluster := testnats.StartCluster(t, 3)
 	return &Rig{Cluster: cluster, Hooks: testnats.Hook(t)}
 }
 
 // runOnce runs c once under run on servers of its own and answers what it recorded.
 func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	t.Helper()
-	var shortWait time.Duration
-	if run.Fault == EveryCopy && (run.Placement == BeforeReads || c.Shape == BeforeLanding) {
-		shortWait = c.EveryCopyWriteWait
-	}
-	rig := start(t, shortWait > 0)
+	rig := start(t)
 	c.Provision(t, rig)
 	rig.Cluster.MoveStreamLeader(t, c.Stream, leaderMember)
 	a, b := c.Contenders(t, rig, run)
@@ -188,19 +191,16 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	mark := rig.Hooks.Mark()
 	var failure *testnats.Failure
 
-	write := func(wctx context.Context, who *entrant) {
+	write := func(who *entrant) {
+		wctx, cancel := context.WithTimeout(ctx, writeWait)
+		defer cancel()
 		who.answer = who.Write(wctx)
 		who.answered = true
 		if who == second && run.Variant == PlantedSuccess && who.answer != nil {
 			who.planted = true
 		}
 	}
-	writeWithin := func(who *entrant, wait time.Duration) {
-		wctx, cancel := context.WithTimeout(ctx, wait)
-		defer cancel()
-		write(wctx, who)
-	}
-	out := c.outcome(run, os.Getenv(headEnv))
+	out := c.outcome(run, reportHead(t))
 	var readings []string
 	read := func(point string) {
 		if c.Read == nil {
@@ -250,31 +250,12 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		hold = rig.Hooks.Hold(testnats.ClientPublish, testnats.Subject(c.Subject), testnats.ClientNamed(second.Name))
 		reached := make(chan struct{})
 		testnats.SetOnReached(hold, func() { close(reached) })
-		writeSecond := func() { writeWithin(second, writeWait) }
-		var cancelHeld context.CancelFunc
-		if shortWait > 0 {
-			wctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-			stop := context.AfterFunc(ctx, cancel)
-			cancelHeld = func() {
-				stop()
-				cancel()
-			}
-			t.Cleanup(cancelHeld)
-			writeSecond = func() {
-				defer cancelHeld()
-				write(wctx, second)
-			}
-		}
 		go func() {
 			defer close(done)
-			writeSecond()
+			write(second)
 		}()
 		select {
 		case <-reached:
-			if cancelHeld != nil {
-				timer := time.AfterFunc(shortWait, cancelHeld)
-				t.Cleanup(func() { timer.Stop() })
-			}
 		case <-done:
 			// In an AfterLanding case a writer that reads first can find the first record and
 			// write nothing: that answer is the trial's outcome. Before the landing it must write.
@@ -288,7 +269,7 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		}
 	}
 	land := func() {
-		writeWithin(first, writeWait)
+		write(first)
 		requireLanded(t, first)
 		acked = rig.Hooks.Mark()
 	}
@@ -297,11 +278,7 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		land()
 		breakFor()
 		started = rig.Hooks.Mark()
-		wait := writeWait
-		if shortWait > 0 {
-			wait = shortWait
-		}
-		writeWithin(second, wait)
+		write(second)
 		close(done)
 	case c.Shape == AfterLanding:
 		land()
@@ -585,6 +562,9 @@ func interpret(out Outcome) string {
 	return strings.Join(harms, "; ") + "; outage: " + strings.Join(out.Outage, "; ")
 }
 
+// The environment that names the report's file and the commit the run is at. Under Bazel, where
+// neither is set, the report goes to the test's outputs directory and the commit is the
+// checkout's HEAD.
 const (
 	reportEnv = "LASTSEQFAULT_REPORT"
 	headEnv   = "LASTSEQFAULT_HEAD"
@@ -602,9 +582,36 @@ func reportPath() string {
 	return ""
 }
 
+var (
+	headOnce sync.Once
+	head     string
+	headErr  error
+)
+
+// reportHead is the commit the run is at: LASTSEQFAULT_HEAD, else, under Bazel, the checkout's
+// HEAD.
+func reportHead(t *testing.T) string {
+	t.Helper()
+	headOnce.Do(func() {
+		head = os.Getenv(headEnv)
+		if head != "" || os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR") == "" {
+			return
+		}
+		var out []byte
+		out, headErr = exec.Command("git", "rev-parse", "HEAD").Output()
+		head = strings.TrimSpace(string(out))
+	})
+	if headErr != nil {
+		t.Fatalf("read the checkout's HEAD for the report: %v", headErr)
+	}
+	return head
+}
+
 // reportMu serializes the appends of one process's runs to the report.
 var reportMu sync.Mutex
 
+// report logs out and appends it as one JSON line to the report's file (reportPath), which then
+// also needs the commit the run is at (reportHead).
 func report(t *testing.T, out Outcome) {
 	t.Helper()
 	line, err := json.Marshal(out)
@@ -616,7 +623,7 @@ func report(t *testing.T, out Outcome) {
 	if path == "" {
 		return
 	}
-	if out.Head == "" && os.Getenv("TEST_SRCDIR") == "" {
+	if out.Head == "" {
 		t.Fatalf("the report %s needs the commit the run is at: set %s", path, headEnv)
 	}
 	reportMu.Lock()

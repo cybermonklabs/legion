@@ -117,13 +117,13 @@ func (h *harness) boundEndsAtTheStall() {
 
 func (h *harness) endBound() {
 	armed, moved := h.bound.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-		if len(armed) == 0 {
+		if len(armed) != 1 {
 			return now, false
 		}
 		return armed[0], true
 	})
 	if !moved {
-		h.t.Errorf("the test ended the pass's bound with %d deadlines pending, want the pass's own and any probe's inside it: %v", len(armed), armed)
+		h.t.Errorf("the test ended the pass's bound with %d deadlines pending, want the one its pass armed: %v", len(armed), armed)
 	}
 }
 
@@ -456,12 +456,6 @@ func (f *repairGitHub) rateLimitNext(path string) {
 	f.limitOnce[path]++
 }
 
-func (f *repairGitHub) unstall(path string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	delete(f.stalls, path)
-}
-
 func (f *repairGitHub) stall(path string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -603,7 +597,6 @@ type ciResultsRuns struct {
 	mu      sync.Mutex
 	runs    map[int64]map[string]any
 	jobless map[int64]bool
-	states  map[string]string
 	asked   []window
 	now     func() time.Time
 }
@@ -612,7 +605,7 @@ type window struct{ since, until time.Time }
 
 func newCIResultsRuns(t *testing.T, h *harness) *ciResultsRuns {
 	t.Helper()
-	g := &ciResultsRuns{runs: map[int64]map[string]any{}, jobless: map[int64]bool{}, states: map[string]string{}, now: h.reconciler.clock}
+	g := &ciResultsRuns{runs: map[int64]map[string]any{}, jobless: map[int64]bool{}, now: h.reconciler.clock}
 	h.github.setGrant(map[string]string{"actions": "read", "checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read"})
 	h.github.setRepository(rowRepository, gitHubRepository, repositoryID)
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
@@ -628,15 +621,6 @@ func newCIResultsRuns(t *testing.T, h *harness) *ciResultsRuns {
 		w.Write(zipped)
 	}})
 	mux := h.github.mux
-	mux.HandleFunc("GET /repos/{owner}/{repo}/actions/workflows/{file}", func(w http.ResponseWriter, r *http.Request) {
-		g.mu.Lock()
-		state, set := g.states[r.PathValue("file")]
-		g.mu.Unlock()
-		if !set {
-			state = "active"
-		}
-		h.github.encode(w, map[string]any{"id": 7001, "name": "CI results", "path": r.PathValue("file"), "state": state})
-	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/actions/workflows/{file}/runs", func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
@@ -747,12 +731,6 @@ func (g *ciResultsRuns) addAt(id int64, status string, created time.Time) {
 		"head_branch": "main", "head_sha": runsHead, "created_at": at, "updated_at": at,
 		"repository": map[string]any{"full_name": gitHubRepository}, "referenced_workflows": []any{},
 	}
-}
-
-func (g *ciResultsRuns) setWorkflowState(path, state string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.states[path] = state
 }
 
 func (g *ciResultsRuns) setStatus(id int64, status string) {

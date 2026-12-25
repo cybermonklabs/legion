@@ -1,5 +1,5 @@
+import { extendListItemSchemaForTask } from "@milkdown/preset-gfm";
 import type { Node as ProseMirrorNode } from "@milkdown/prose/model";
-import type { NodeSchema } from "@milkdown/transformer";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
 
 import { withBlockIdSpec } from "./editor/schema/block-ids";
@@ -73,22 +73,24 @@ function withSpreadSubItemsOnMarkerLine(item: ProseMirrorNode): ProseMirrorNode 
   return content === item.content ? item : item.copy(content);
 }
 
-export function sublistOnMarkerLine(base: NodeSchema): NodeSchema {
-  const spec = withBlockIdSpec(base);
-  return {
-    ...spec,
-    toMarkdown: {
-      ...spec.toMarkdown,
-      runner(state, node) {
-        const item = isEmptiedTaskOverSublistOrHeading(node)
-          ? node.type.create({ ...node.attrs, checked: null }, node.content, node.marks)
-          : node;
-        const written = writesSecondBlockOnMarkerLine(item) ? withoutEmptyParagraph(item) : item;
-        spec.toMarkdown.runner(state, withSpreadSubItemsOnMarkerLine(written));
+export const sublistOnMarkerLineSchema = extendListItemSchemaForTask.extendSchema(
+  (previous) => (ctx) => {
+    const spec = withBlockIdSpec(previous(ctx));
+    return {
+      ...spec,
+      toMarkdown: {
+        ...spec.toMarkdown,
+        runner(state, node) {
+          const item = isEmptiedTaskOverSublistOrHeading(node)
+            ? node.type.create({ ...node.attrs, checked: null }, node.content, node.marks)
+            : node;
+          const written = writesSecondBlockOnMarkerLine(item) ? withoutEmptyParagraph(item) : item;
+          spec.toMarkdown.runner(state, withSpreadSubItemsOnMarkerLine(written));
+        },
       },
-    },
-  };
-}
+    };
+  }
+);
 
 export const nonInterruptingSublistJoin: NonNullable<RemarkStringifyOptions["join"]>[number] = (
   left,

@@ -1,6 +1,0 @@
-{
-  "natsUrls": ["nats://old.internal.example:4222"],
-  "envoy": {
-    "natsUrls": ["nats://new.internal.example:4222"]
-  }
-}

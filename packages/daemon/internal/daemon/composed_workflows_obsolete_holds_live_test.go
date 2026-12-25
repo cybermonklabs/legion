@@ -597,11 +597,11 @@ func assertObsoleteHoldsEpisode(t *testing.T, pool *store.Pool, f obsoleteHoldsF
 			opened++
 		}
 	}
-	if opened != 1 || projections != 1 || points != 0 || effect.Part != composed.PartWorkflow || effect.Issue != f.Issue ||
+	if opened != 1 || projections != 1 || points != 3 || effect.Part != composed.PartWorkflow || effect.Issue != f.Issue ||
 		int64(effect.Workflow.ID) != episode || effect.Workflow.Kind != coreworkflow.EffectOweEntry ||
 		effect.Workflow.Owe.Task != f.Task || effect.Workflow.Owe.Role != string(e.Role) ||
 		effect.Workflow.Owe.Entry != e.Entry || int(effect.Workflow.Owe.Place) != e.Place || effect.Workflow.Owe.Claim != string(e.Claim) {
-		t.Fatalf("obsolete-holds durable start needs one exact table entry, one projection, one kept owe-entry effect and no point; got %d/%d/%d", opened, projections, points)
+		t.Fatalf("obsolete-holds durable start needs one exact table entry, one projection, one kept owe-entry effect and three points; got %d/%d/%d", opened, projections, points)
 	}
 }
 

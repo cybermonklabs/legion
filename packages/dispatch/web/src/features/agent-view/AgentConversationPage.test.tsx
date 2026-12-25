@@ -274,7 +274,7 @@ function ConversationFixture({
   );
   return (
     <AgentWorkspaceNavigation.Provider value={workspace.navigation}>
-      {sidebar ? <Sidebar user={{ kind: "user", login: "sami" }} /> : null}
+      {sidebar ? <Sidebar user={{ event_head: "0", kind: "user", login: "sami" }} /> : null}
       {links ? <SessionLinks /> : null}
       {inMain ? <main>{routes}</main> : routes}
     </AgentWorkspaceNavigation.Provider>

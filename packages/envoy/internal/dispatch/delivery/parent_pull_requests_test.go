@@ -318,7 +318,7 @@ func TestAParentsMergeIsNoMergeOfTheForkAndNoLinkedHead(t *testing.T) {
 	if err != nil || len(merges) != 0 {
 		t.Fatalf("the merges of %s = %+v, %v; want none: the merge is the parent's", holder, merges, err)
 	}
-	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, linker, HeadAnswers{}, nil)
+	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, linker, HeadAnswers{})
 	if err != nil {
 		t.Fatalf("read the heads of %s: %v", linker, err)
 	}
@@ -703,7 +703,7 @@ func TestAParentsPullRequestAndTheForksOwnOfOneNumberAreTwoHeadsInOneOrder(t *te
 				t.Fatalf("%s: store (%s, %d): %v", tc.name, row.repo, tc.number, err)
 			}
 		}
-		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil)
+		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
 		if err != nil {
 			t.Fatalf("%s: read the heads of %s: %v", tc.name, issue, err)
 		}

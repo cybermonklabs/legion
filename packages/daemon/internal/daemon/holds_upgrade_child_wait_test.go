@@ -194,18 +194,19 @@ func childrenHoldAfterEndedRun(t *testing.T, kind string, marked bool) {
 		key, subject, episode).Scan(&points); err != nil {
 		t.Fatalf("read the points of %s: %v", subject, err)
 	}
-	if wait != "agent" || !since.Equal(holdAt) || effect <= 0 || effect != episode || obligations != 1 || points != 0 ||
+	if wait != "agent" || !since.Equal(holdAt) || effect <= 0 || effect != episode || obligations != 1 || points != 3 ||
 		!strings.HasPrefix(subject, key+"/"+task+"/") || !strings.HasSuffix(subject, "/"+string(role)+"/agent-wait") {
-		t.Fatalf("after the migration, task %s waits for %q since %v with mark %d; %s has %d obligations, the start %q at episode %d with %d points; want the %s's start of its %s waiting for its agent since %v on that one start obligation, with no point",
+		t.Fatalf("after the migration, task %s waits for %q since %v with mark %d; %s has %d obligations, the start %q at episode %d with %d points; want the %s's start of its %s waiting for its agent since %v on that one start obligation, with its three points",
 			task, wait, since, effect, key, obligations, subject, episode, points, role, kind, holdAt)
 	}
 	if starts := entryStartRows(t, pool, key); len(starts) != 0 {
-		t.Fatalf("after the migration, %s has %d ordinary queued starts, the first %+v; want none before its agent is handed on", key, len(starts), starts[0].request)
+		t.Fatalf("after the migration, %s has %d ordinary queued starts, the first %+v; want none before the start's work point", key, len(starts), starts[0].request)
 	}
-	bootAndHandOnAgents(t, pool, key, time.Now().UTC())
+	later := time.Now().Add(20 * time.Minute).UTC()
+	due := bootAndDeliverPointsDueBy(t, pool, key, later)
 	starts := entryStartRows(t, pool, key)
 	if len(starts) != 1 {
-		t.Fatalf("after the boot and the hand-on of its free agent, %s has %d ordinary queued starts; want one start of its %s", key, len(starts), kind)
+		t.Fatalf("after the boot and the %d points due by %v, %s has %d ordinary queued starts; want one start of its %s", due, later, key, len(starts), kind)
 	}
 	if start := starts[0].request; start.Role != role || start.PlanTask != task || start.Phase != at {
 		t.Fatalf("the queued start is %+v; want the %s's start of task %s's %s", start, role, task, kind)

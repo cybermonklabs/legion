@@ -145,10 +145,9 @@ func checkStaleBacklog(ctx context.Context, pgURL string) error {
 }
 
 type refetcher struct {
-	a         *api
-	routes    []route
-	issues    []seedIssue
-	eventHead string
+	a      *api
+	routes []route
+	issues []seedIssue
 }
 
 func (r refetcher) do(ctx context.Context, socket int) *refetchRec {
@@ -158,7 +157,7 @@ func (r refetcher) do(ctx context.Context, socket int) *refetchRec {
 	var wg sync.WaitGroup
 	for _, rt := range r.routes {
 		wg.Go(func() {
-			res := r.a.call(ctx, "GET", rt.render(is, is.Project, r.eventHead), who{person: viewerName(socket)}, nil)
+			res := r.a.call(ctx, "GET", rt.render(is, is.Project), who{person: viewerName(socket)}, nil)
 			mu.Lock()
 			defer mu.Unlock()
 			out.Bytes += int64(len(res.body))

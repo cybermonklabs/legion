@@ -267,9 +267,14 @@ func (s *Store) MigrateSet(ctx context.Context, set fs.FS) error {
 
 func (s *Store) MigrateSetWithAppliedTexts(ctx context.Context, set fs.FS, applied map[int]string) error {
 	return s.migrateSet(ctx, func() ([]pgmigrate.Migration, error) {
-		return loadMigrationsWithTexts(set, "migrations", func([]pgmigrate.Migration) pgmigrate.EarlierTexts {
-			return pgmigrate.EarlierTexts{Versions: applied}
-		})
+		migrations, err := pgmigrate.LoadBuilt(set, "migrations")
+		if err != nil {
+			return nil, err
+		}
+		if err := pgmigrate.RecordEarlierTexts(migrations, pgmigrate.EarlierTexts{Versions: applied}); err != nil {
+			return nil, err
+		}
+		return migrations, nil
 	}, math.MaxInt)
 }
 
@@ -278,40 +283,20 @@ func Migrations() fs.FS {
 }
 
 var embeddedMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
-	return loadMigrationsWithTexts(migrationFiles, "migrations", func([]pgmigrate.Migration) pgmigrate.EarlierTexts {
-		return earlierTexts
-	})
-})
-
-func loadMigrationsWithTexts(fsys fs.FS, dir string, texts func([]pgmigrate.Migration) pgmigrate.EarlierTexts) ([]pgmigrate.Migration, error) {
-	set, err := pgmigrate.LoadBuilt(fsys, dir)
+	set, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
 	if err != nil {
 		return nil, err
 	}
-	if err := pgmigrate.RecordEarlierTexts(set, texts(set)); err != nil {
+	if err := pgmigrate.RecordEarlierTexts(set, earlierTexts); err != nil {
 		return nil, err
 	}
 	return set, nil
-}
-
-func loadDirectoryMigrations(fsys fs.FS) ([]pgmigrate.Migration, error) {
-	return loadMigrationsWithTexts(fsys, ".", func(set []pgmigrate.Migration) pgmigrate.EarlierTexts {
-		texts := earlierTexts
-		texts.Versions = map[int]string{}
-		for i := range set {
-			version := set[i].Version
-			if checksum, ok := earlierTexts.Versions[version]; ok {
-				texts.Versions[version] = checksum
-			}
-		}
-		return texts
-	})
-}
+})
 
 func (s *Store) MigrateVersions(ctx context.Context, fsys fs.FS, versions []int) error {
 	load := embeddedMigrations
 	if fsys != nil {
-		load = func() ([]pgmigrate.Migration, error) { return loadDirectoryMigrations(fsys) }
+		load = func() ([]pgmigrate.Migration, error) { return pgmigrate.LoadBuilt(fsys, ".") }
 	}
 	migrations, err := s.loadSet(load)
 	if err != nil {
@@ -474,7 +459,7 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 			return fmt.Errorf("apply migration %d: %w", migration.Version, err)
 		}
 	}
-	return s.grantVersionTable(ctx, run)
+	return nil
 }
 
 func (s *Store) executeBaselineWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, baseline pgmigrate.Migration) (rewritten []pgx.Identifier, err error) {

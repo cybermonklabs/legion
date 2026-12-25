@@ -3,7 +3,6 @@
 E2E_CLOCK_SPECS = [
     "e2e/agent-workspace-budget.e2e.ts",
     "e2e/agent-workspace-timing.e2e.ts",
-    "e2e/code-highlighting-timing.e2e.ts",
     "e2e/conversation-large.e2e.ts",
     "e2e/deep-documents.e2e.ts",
     "e2e/heavy-bodies.e2e.ts",

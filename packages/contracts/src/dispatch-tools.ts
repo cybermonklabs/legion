@@ -636,9 +636,6 @@ const READ_MESSAGE_RULE =
   "message stands alone: it names the conversation, so name no issue, project, artifact, or ref with it.";
 const READ_HISTORY_RULE =
   "history reads each body an edit or the delete of one post replaced, so it needs a ref naming one comment or one issue message: message stands alone and names a whole conversation, which keeps no history of its own.";
-const READ_VIEWS = ["plan"] as const;
-const READ_VIEW_RULE =
-  "view reads one issue's Plan, so name it with issue alone: no project, artifact, ref, message, history, events, all_events or as_of.";
 
 const DISPATCH_OWNER_RULES: readonly string[] = [
   DOCUMENT_OWNER_RULE,
@@ -655,28 +652,12 @@ function readProblem(value: unknown): string | undefined {
     readonly artifact?: unknown;
     readonly ref?: unknown;
     readonly history?: unknown;
-    readonly view?: unknown;
-    readonly events?: unknown;
-    readonly all_events?: unknown;
-    readonly as_of?: unknown;
   };
   const historyKept = input.history !== true || typeof input.ref === "string";
-  const viewKept =
-    input.view === undefined ||
-    (typeof input.issue === "string" &&
-      input.project === undefined &&
-      input.artifact === undefined &&
-      input.ref === undefined &&
-      input.message === undefined &&
-      input.history === undefined &&
-      input.events === undefined &&
-      input.all_events === undefined &&
-      input.as_of === undefined);
   if (typeof input.message !== "string") {
     return brokenParts([
       [readOwner.check(value), READ_OWNER_RULE],
       [historyKept, READ_HISTORY_RULE],
-      [viewKept, READ_VIEW_RULE],
     ]);
   }
   const alone =
@@ -687,16 +668,14 @@ function readProblem(value: unknown): string | undefined {
   return brokenParts([
     [alone, READ_MESSAGE_RULE],
     [historyKept, READ_HISTORY_RULE],
-    [viewKept, READ_VIEW_RULE],
   ]);
 }
 
 const readValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => readProblem(value) === undefined,
-  message: `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE}`,
+  message: `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE}`,
   refusal: (value) =>
-    readProblem(value) ??
-    `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE}`,
+    readProblem(value) ?? `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE}`,
 };
 
 const COMPONENTS_RULE = "components mode explicit names ids, and mode none names a reason.";
@@ -953,8 +932,6 @@ const RESULT_RECORD_FIELDS = [
   "skipped",
   "excluded",
   "screenshots",
-  "request_id",
-  "ran",
 ] as const;
 
 const RESULT_PROJECT_FIELDS: readonly string[] = ["check", "verdict", "commit", "observed"];
@@ -1049,9 +1026,6 @@ function resultProblem(value: unknown): string | undefined {
   }
   if (verdict === "could_not_run") {
     return "verdict could_not_run goes with project alone: a role's result of a check of a Verification document is pass or fail.";
-  }
-  if (input.ran === false && verdict === "pass") {
-    return "ran false records an attempt that did not run, which proves nothing: its verdict is fail.";
   }
   const carried = RESULT_RECORD_FIELDS.filter((field) => input[field] !== undefined);
   if (typeof input.retract === "string") {
@@ -2472,9 +2446,6 @@ export const dispatchToolSpecs = [
       "check appears under that check. A closed issue takes a result only for a check whose " +
       "when is after_merge or default_branch, the production check after the merge. It refuses " +
       "every other record with 409 ISSUE_CLOSED. " +
-      "request_id names the request the attempt answered, step/<id> or delivery/<id>, and Dispatch " +
-      "numbers the attempt under it (attempt_id); ran false (--no-ran) records an attempt that " +
-      "did not run, whose verdict is fail. " +
       "A pass of a before_merge check requires a negative_control that breaks the behaviour proved: " +
       "remove its rule or property, or give an input that rule must refuse. Merely wrong, empty or missing input is insufficient. " +
       "For that pass, an absent, empty or whitespace-only negative_control is 400 NEGATIVE_CONTROL_REQUIRED, " +
@@ -2576,18 +2547,6 @@ export const dispatchToolSpecs = [
         .array(z.string())
         .describe(
           "dispatch:// references to image documents of this issue or of the check's issue."
-        )
-        .optional(),
-      request_id: z
-        .string()
-        .describe(
-          "The request the attempt answered: step/<Legion step record id> or delivery/<delivery id>, the id 1 to 128 characters of A-Z, a-z, 0-9, ., _, : and -."
-        )
-        .optional(),
-      ran: z
-        .boolean()
-        .describe(
-          "Whether the check ran. false records an attempt that did not run, whose verdict is fail; leave it out where the check ran."
         )
         .optional(),
       retract: z
@@ -3076,8 +3035,6 @@ export const dispatchToolSpecs = [
       "and 10 MiB of them per read, each a PNG, JPEG, GIF or WebP of at most 3,750,000 bytes (5 MB of base64); a `Pictures:` section names each " +
       "one shown, in order, and the rest by reference, for dispatch doc-read. A picture this session was already shown is named, not sent again " +
       "(every request carries the session's history, and the provider refuses one over 32 MB); dispatch doc-read shows it again. " +
-      "--view plan, with issue alone, reads every page of the issue's Plan in place of the issue: one line for each plan task, its issue, block and words, " +
-      "after the tasks it needs, and one line for each issue's start and done positions. " +
       OWNER_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
@@ -3127,12 +3084,6 @@ export const dispatchToolSpecs = [
             "the actor that replaced it and the time. A post nobody edited or deleted lists " +
             "nothing; a deleted post is marked deleted, and each of its entries gives its " +
             "actor and time and no body. Name it with ref alone."
-        )
-        .optional(),
-      view: z
-        .enum(READ_VIEWS)
-        .describe(
-          "plan: read the Plan of the issue and of every issue under it in place of the issue: each plan task once, with its issue, in an order where a task follows the tasks it needs; each issue's start and done positions; the tasks of a cycle together and named as a cycle; and unscheduled tasks without a position. Name it with issue alone."
         )
         .optional(),
       as_of: asOfArgument(

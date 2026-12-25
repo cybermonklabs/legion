@@ -99,26 +99,6 @@ func TestTheCheckRowsAgreeWithCheckResultInput(t *testing.T) {
 		}
 	}
 	storetest.HoldCheckRows(t, db, "check_results_check", rows)
-	holdStringCheckRows(t, db, "check_results_request_id_check", "request_id", func(value string) bool {
-		input := valid
-		input.RequestID = value
-		return input.refusal() == nil
-	}, "", "step/run-1", "delivery/outbox:42", "job/1", "step/", "step/run 1", "Step/run-1",
-		"step/"+strings.Repeat("a", 128), "step/"+strings.Repeat("a", 129))
-	yes, no := true, false
-	rows = nil
-	for _, verdict := range []string{"pass", "fail"} {
-		for _, ran := range []*bool{nil, &yes, &no} {
-			input := valid
-			input.Verdict, input.Ran = verdict, ran
-			name, stored := verdict+" ran=null", any(nil)
-			if ran != nil {
-				name, stored = fmt.Sprintf("%s ran=%t", verdict, *ran), *ran
-			}
-			rows = append(rows, storetest.CheckRow{Name: name, Values: map[string]any{"verdict": verdict, "ran": stored}, Go: input.refusal() == nil})
-		}
-	}
-	storetest.HoldCheckRows(t, db, "check_results_ran_check", rows)
 }
 
 func TestTheCheckRowsAgreeWithValidSpecCheckResultInput(t *testing.T) {

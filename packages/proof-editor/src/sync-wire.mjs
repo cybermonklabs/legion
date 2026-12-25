@@ -27,6 +27,8 @@ export function derivesAttribute(nodeName, key) {
   return Object.hasOwn(DERIVED_ATTRIBUTES, nodeName) && DERIVED_ATTRIBUTES[nodeName].includes(key);
 }
 
+/**
+ */
 const STAMPED_ATTRIBUTE = "blockId";
 
 /**

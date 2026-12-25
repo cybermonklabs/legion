@@ -14,9 +14,9 @@ import { dirname, join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
 const repository = join(import.meta.dir, "../../..");
-const shortChildSeconds = 15;
+const shortChildSeconds = 60;
 const rowLimit = (...children: readonly "short"[]) =>
-  (children.length * shortChildSeconds + 5) * 1_000;
+  (children.length * shortChildSeconds + 30) * 1_000;
 
 async function runSmokeChild(argv: string[], cwd: string, env: Record<string, string | undefined>) {
   const child = Bun.spawn(["timeout", "--kill-after=5s", `${shortChildSeconds}s`, ...argv], {
@@ -120,7 +120,7 @@ stop() { kill "\${children[@]}" 2>/dev/null; wait 2>/dev/null; rm -rf "$stack"; 
 give_up() { echo "stand-in bun: $1" >&2; kill "\${children[@]}" 2>/dev/null; rm -rf "$stack"; exit 1; }
 trap stop TERM INT
 # Each stand-in server binds port 0 and the port is read from what it prints, so no other program
-# can take a port found free first.
+# can take a port found free first. Each wait gives up after 30 s.
 serve() {
   local name=$1 binary=$2 web=$3 root commit log
   local binary_of=STUB_\${name}_BINARY web_of=STUB_\${name}_WEB commit_of=STUB_\${name}_COMMIT
@@ -133,18 +133,18 @@ serve() {
   python3 -u -m http.server 0 --bind 127.0.0.1 --directory "$root" > "$log" 2>&1 &
   children+=($!)
   port=""
-  for _ in $(seq 100); do
+  for _ in $(seq 300); do
     [[ $(< "$log") =~ port\\ ([0-9]+) ]] && { port=\${BASH_REMATCH[1]}; break; }
     sleep 0.1
   done
-  [ -n "$port" ] || give_up "the stand-in server of $name named no port within 10 s: $(< "$log")"
+  [ -n "$port" ] || give_up "the stand-in server of $name named no port within 30 s: $(< "$log")"
   DISPATCH_PORT=$port DISPATCH_WEB_DIST=$web "\${!binary_of:-$binary}" 600 &
   children+=($!)
-  for _ in $(seq 100); do
+  for _ in $(seq 300); do
     curl -fsS -o /dev/null "http://127.0.0.1:$port/healthz" 2>/dev/null && return 0
     sleep 0.1
   done
-  give_up "the stand-in server of $name did not answer /healthz within 10 s"
+  give_up "the stand-in server of $name did not answer /healthz within 30 s"
 }
 if [ "\${DISPATCH_E2E_PROCESSES:-1}" = 2 ]; then
   serve B "$DISPATCH_E2E_BINARY_B" "\${DISPATCH_E2E_WEB_DIST_B:-$DISPATCH_E2E_WEB_DIST}"

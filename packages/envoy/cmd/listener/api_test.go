@@ -3013,7 +3013,9 @@ func TestV1RoutesAnswerAKeyNATSWouldRefuseWith4xx(t *testing.T) {
 			if recorder.Code != tc.want {
 				t.Fatalf("status = %d, want %d; body = %.300s", recorder.Code, tc.want, recorder.Body.String())
 			}
-			if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil || !client.Conn.IsConnected() {
+			flushCtx, cancel := clock.WithShownDeadline(testwait.Context(t))
+			defer cancel()
+			if err := client.Conn.FlushWithContext(flushCtx); err != nil || !client.Conn.IsConnected() {
 				t.Fatalf("the refusal left the connection %v (its round trip after the request: %v), want it connected", client.Conn.Status(), err)
 			}
 		})

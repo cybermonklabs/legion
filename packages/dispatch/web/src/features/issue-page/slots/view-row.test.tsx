@@ -18,13 +18,13 @@ import type {
   MyReplyRow,
   ReferenceTarget,
 } from "../../../api/types";
+import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
 import { parseIssuePath } from "../../refs/page-routes";
 import { buildDispatchReference } from "../../refs/routes";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { replyRow } from "../../threads/replies-fixture";
-import { issueUnreadRepliesQuery } from "../../threads/waiting-rows";
 import { decisionsRead, issueDetails, SPEC_SLUG } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
 import { TWO_THREADS } from "../outline-fixtures";
@@ -328,7 +328,7 @@ test("the Threads control carries its count in R1's words while a read of the tr
       if (answer === undefined) {
         reads.replies.mockReturnValue(Promise.withResolvers<never>().promise);
       } else {
-        client.setQueryData(issueUnreadRepliesQuery(KEY).queryKey, answer);
+        client.setQueryData(dashboardRepliesQuery(KEY).queryKey, answer);
       }
       const view = renderViewRow(client);
       try {
@@ -339,7 +339,7 @@ test("the Threads control carries its count in R1's words while a read of the tr
           ).toEqual(ANSWERED_COUNTS)
         );
         expect(
-          client.getQueryState(issueUnreadRepliesQuery(KEY).queryKey)?.status,
+          client.getQueryState(dashboardRepliesQuery(KEY).queryKey)?.status,
           `the replies read is not ${status} with the Threads count ${count}`
         ).toBe(status);
         expect(

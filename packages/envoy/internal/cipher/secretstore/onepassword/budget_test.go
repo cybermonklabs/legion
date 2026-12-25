@@ -159,7 +159,6 @@ func (r *budgetRig) runDay(t *testing.T, replicas [2]*onepassword.Store, enrollm
 
 // If this test fails because it is brittle, delete it.
 func TestOneDayStaysInTheBudget(t *testing.T) {
-	t.Parallel()
 	for _, enrollments := range []int{0, 1, 20} {
 		t.Run(fmt.Sprintf("%d enrollments asking", enrollments), func(t *testing.T) {
 			r := newBudgetRig(t, 900)

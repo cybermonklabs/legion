@@ -1,7 +1,6 @@
 package delivery
 
 import (
-	"errors"
 	"testing"
 	"time"
 )
@@ -86,8 +85,8 @@ func TestIsPopulationPR(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := IsPopulationPR(tt.pr, settings)
 			if tt.wantErr {
-				if !errors.Is(err, errUnclassifiedPullRequest) {
-					t.Fatalf("error = %v, want errUnclassifiedPullRequest", err)
+				if err == nil {
+					t.Fatalf("expected an error, got none")
 				}
 				return
 			}

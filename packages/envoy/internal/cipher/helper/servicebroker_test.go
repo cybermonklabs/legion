@@ -157,12 +157,9 @@ func zombie(t *testing.T) (int, uint64) {
 		t.Fatal(err)
 	}
 	_ = stdin.Close()
-	testwait.Until(t, fmt.Sprintf("pid %d to exit and be left a zombie", pid), func() (string, bool) {
+	testwait.Until(t, fmt.Sprintf("pid %d a zombie", pid), func() (struct{}, bool) {
 		fields, err := statFields(pid)
-		if err != nil {
-			return err.Error(), false
-		}
-		return "state " + fields[0], fields[0] == "Z"
+		return struct{}{}, err == nil && fields[0] == "Z"
 	})
 	return pid, ticks
 }
@@ -437,12 +434,9 @@ func TestProcServiceBrokerIsOmpsBinaryWithTheArgumentAlone(t *testing.T) {
 	withExtra := start(omp, serviceBrokerArg, "extra")
 	plainSh := start(sh, serviceBrokerArg)
 	for pid, says := range map[int]string{withExtra: "an omp copy with one more argument", plainSh: "sh whose argv0 reads omp"} {
-		testwait.Until(t, fmt.Sprintf("pid %d's argv in its /proc cmdline", pid), func() (string, bool) {
+		testwait.Until(t, fmt.Sprintf("pid %d's argv in its /proc cmdline", pid), func() (struct{}, bool) {
 			cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
-			if err != nil {
-				return err.Error(), false
-			}
-			return strings.ReplaceAll(string(cmdline), "\x00", " "), strings.Contains(string(cmdline), serviceBrokerArg)
+			return struct{}{}, err == nil && strings.Contains(string(cmdline), serviceBrokerArg)
 		})
 		if broker, err := procServiceBroker(pid); broker || err != nil {
 			t.Fatalf("procServiceBroker(%d), %s = %v, %v; want no broker and no error", pid, says, broker, err)

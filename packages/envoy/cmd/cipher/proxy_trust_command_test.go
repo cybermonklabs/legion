@@ -302,7 +302,7 @@ func TestTidyAirlockDirsSweepsAnEndedGrantByItsName(t *testing.T) {
 	root := t.TempDir()
 	leave := func(grant, trust, expires string) string {
 		t.Helper()
-		dir := filepath.Join(root, proxyTrustDirName([]byte("a key"), grant, []byte(trust), nil, nil, nil))
+		dir := filepath.Join(root, proxyTrustDirName([]byte("a key"), grant, []byte(trust), nil))
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -334,7 +334,7 @@ func TestTidyAirlockDirsSweepsAnEndedGrantByItsName(t *testing.T) {
 func TestProxyTrustDirGrantReadsTheNameProxyTrustDirNameGives(t *testing.T) {
 	t.Parallel()
 	for _, grant := range []string{"grant-one", "grant.with.dots", "0193f6a2-7d1e-7c3b-9a4f-2b1c0d9e8f7a"} {
-		if got, ok := proxyTrustDirGrant(proxyTrustDirName([]byte("a key"), grant, []byte("a bundle"), []byte("a wgetrc"), nil, nil)); !ok || got != grant {
+		if got, ok := proxyTrustDirGrant(proxyTrustDirName([]byte("a key"), grant, []byte("a bundle"), []byte("a wgetrc"))); !ok || got != grant {
 			t.Errorf("proxyTrustDirGrant(proxyTrustDirName(%q)) = %q, %v; want %q, true", grant, got, ok, grant)
 		}
 	}

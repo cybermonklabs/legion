@@ -3595,56 +3595,6 @@ describe("executeDispatchTool", () => {
     });
   });
 
-  test("dispatch read --view plan follows Plan cursors and keeps each task's owning issue", async () => {
-    const requests: string[] = [];
-    const fetchImpl = async (input: RequestInfo | URL): Promise<Response> => {
-      const url = new URL(String(input));
-      if (
-        url.pathname !== "/api/v2/issues/DSP-42/tree" ||
-        url.searchParams.get("view") !== "plan"
-      ) {
-        throw new Error(`unexpected Plan request: ${url.pathname}${url.search}`);
-      }
-      const cursor = url.searchParams.get("cursor");
-      requests.push(cursor ?? "first");
-      if (cursor !== null && cursor !== "second-page") throw new Error("wrong Plan cursor");
-      const child = cursor === null;
-      return response({
-        issue: "DSP-42",
-        view: "plan",
-        cursor: child ? "second-page" : null,
-        nodes: [
-          {
-            id: child ? "DSP-43/plan-md#same" : "DSP-42/plan-md#same",
-            issue: child ? "DSP-43" : "DSP-42",
-            kind: "block",
-            plan_position: child ? 2 : 4,
-            supertag: "plan_task",
-            block_id: "same",
-            text: child ? "Child task first." : "Root task follows.",
-          },
-        ],
-        tuples: [],
-      });
-    };
-    const result = await executeDispatchTool({
-      tool: "dispatch_read",
-      args: { issue: "DSP-42", view: "plan" },
-      cwd: "/workspace",
-      host: "omp",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as typeof fetch,
-    });
-    expect(requests).toEqual(["first", "second-page"]);
-    expect(result.text.indexOf("DSP-43")).toBeGreaterThanOrEqual(0);
-    expect(result.text).toContain("DSP-42");
-    expect(result.text).toMatch(
-      /DSP-43.*same[\s\S]+Child task first\.[\s\S]+DSP-42.*same[\s\S]+Root task follows\./
-    );
-  });
-
   // If this test fails because it is brittle, delete it.
   test("dispatch_read says whether the issue's route reaches anyone", async () => {
     const read = async (reach: Record<string, unknown>) => {

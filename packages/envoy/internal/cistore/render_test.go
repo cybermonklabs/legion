@@ -8,8 +8,6 @@ import (
 	"sort"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 func mkChecks(spec map[string][2]string) map[string]Check {
@@ -198,36 +196,6 @@ func TestRenderSummaryCarriesSnapshot(t *testing.T) {
 	}
 	if payload.Snapshot != state.Hash() {
 		t.Fatalf("snapshot = %q, want state hash %q", payload.Snapshot, state.Hash())
-	}
-}
-
-func TestARecordKeepsTheRepositoryIDsOfTheNewestDeliveryThatChangedIt(t *testing.T) {
-	state := State{Owner: "example-org", Repo: "example-repo", Number: "42", SHA: "abcdef"}
-	delivered := contracts.RepositoryIDs{ID: "1296269", NodeID: "MDEwOlJlcG9zaXRvcnkxMjk2MjY5"}
-	before := state.Hash()
-	if !identified(delivered, func(*State) bool { return true })(&state) {
-		t.Fatal("a delivery that changed the record answers no change")
-	}
-	if state.RepositoryID != delivered.ID || state.RepositoryNodeID != delivered.NodeID || state.Hash() != before {
-		t.Fatalf("after a delivery's write the record holds the ids %q %q and the snapshot %s, want %q %q and the snapshot %s",
-			state.RepositoryID, state.RepositoryNodeID, state.Hash(), delivered.ID, delivered.NodeID, before)
-	}
-	if !identified(contracts.RepositoryIDs{}, func(*State) bool { return true })(&state) || state.RepositoryID != delivered.ID ||
-		state.RepositoryNodeID != delivered.NodeID {
-		t.Fatalf("a read's write, which names no ids, left the ids %q %q, want the delivery's", state.RepositoryID, state.RepositoryNodeID)
-	}
-	other := contracts.RepositoryIDs{ID: "7", NodeID: "R_other"}
-	if identified(other, func(*State) bool { return false })(&state) || state.RepositoryID != delivered.ID {
-		t.Fatalf("a delivery that changed nothing wrote the ids %q %q", state.RepositoryID, state.RepositoryNodeID)
-	}
-	sum := SummaryOf(state)
-	if sum.RepositoryID != delivered.ID || sum.RepositoryNodeID != delivered.NodeID {
-		t.Fatalf("the settlement names the ids %q %q, want %q %q", sum.RepositoryID, sum.RepositoryNodeID, delivered.ID, delivered.NodeID)
-	}
-	unnamed := State{Owner: "example-org", Repo: "example-repo", Number: "42", SHA: "abcdef"}
-	merged := MergeStates(unnamed, state)
-	if merged.RepositoryID != delivered.ID || merged.RepositoryNodeID != delivered.NodeID {
-		t.Fatalf("two records of one head, one with the ids, merge to the ids %q %q, want the delivery's", merged.RepositoryID, merged.RepositoryNodeID)
 	}
 }
 

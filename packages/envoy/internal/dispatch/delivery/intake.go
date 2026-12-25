@@ -402,8 +402,7 @@ func flatPayload(fields map[string]json.RawMessage) map[string]string {
 }
 
 var githubIntakeSubjects = append(contracts.GithubFiltersWithoutNamedOnly(contracts.GithubTopicPrefix+"*.*"),
-	contracts.GithubTopicPrefix+"*.*.stream.*.merge_conflict",
-	contracts.GithubTopicPrefix+"*.*."+contracts.GithubReadinessKind)
+	contracts.GithubTopicPrefix+"*.*.stream.*.merge_conflict")
 
 const intakeMessageTimeout = time.Minute
 
@@ -437,7 +436,7 @@ func deliveryFallbackConfig(config natsgo.ConsumerConfig) natsgo.ConsumerConfig 
 	return config
 }
 
-const consumerConfigGeneration = 5
+const consumerConfigGeneration = 4
 
 const consumerGenerationKey = "dispatch.consumer-generation"
 

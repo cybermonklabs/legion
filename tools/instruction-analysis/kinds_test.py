@@ -291,47 +291,6 @@ class KindsTest(unittest.TestCase):
         self.assertEqual({row['item']: row['kind'] for row in receipt['assignments']},
                          {i: 'old_74' if i % 2 == 0 else 'new_kind' for i in range(70)})
 
-    def test_wide_groups_do_not_rematch_novel_descriptions_to_frozen_kinds(self):
-        from kinds import Kind, _merge
-
-        frozen = {'check': Kind('check', 'Skipped a required check.', 'A required check was skipped.',
-                                 'Release receipts are not checks.', ())}
-        frozen.update((f'old_{i}', Kind(f'old_{i}', f'Old failure {i}.', 'Matches the description.', 'Other failures.', ()))
-                      for i in range(57))
-        raw = 'Skipped a required release receipt.'
-        records = [{'episode_id': f'e{i}', 'supported': [0], 'proposals': [{'description': raw}]}
-                   for i in range(3)]
-
-        def read(purpose, prompt, state):
-            if state['match_only']:
-                catalog = {k['id'] for k in state['existing']}
-                def match(item):
-                    return 'check' if item['description'] == 'Skipped a required check.' and 'check' in catalog else None
-                return {'new_kinds': [], 'assignments': [{'item': item['id'], 'kind': match(item)}
-                                                         for item in state['failures']]}
-            return {'new_kinds': [{'id': 'release_receipt', 'definition': 'Skipped a required check.',
-                                   'include': 'A required release receipt was skipped.',
-                                   'exclude': 'The release needed no receipt.'}],
-                    'assignments': [{'item': item['id'], 'kind': 'release_receipt'} for item in state['failures']]}
-
-        merged, receipt = _merge(frozen, records, read)
-        self.assertIn('release_receipt', merged)
-        self.assertEqual([row['kind'] for row in receipt['assignments']], ['release_receipt'] * 3)
-
-    def test_a_merge_read_by_two_models_records_both(self):
-        from kinds import _merge
-
-        calls = []
-
-        def adjudicate(_, __, state):
-            calls.append(state)
-            return {**_synthetic_merge(state), '_model': f'model-{len(calls) % 2}'}
-
-        _, receipt = _merge({}, _records([f'kind_{i}' for i in range(70)]), adjudicate)
-        self.assertGreater(len(calls), 1)
-        self.assertNotIn('_model', receipt)
-        self.assertEqual(receipt['served_models'], ['model-0', 'model-1'])
-
     def test_incomplete_merge_retries_only_at_half_candidate_width(self):
         from kinds import _merge
         from sources import MergeIncomplete, SourceError

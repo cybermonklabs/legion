@@ -25,7 +25,7 @@ func TestConflictNoticeWaitsForThePhaseOwner(t *testing.T) {
 	publisher := &holderPublisher{}
 	runner, sup, pool, _ := conflictNoticeRunner(t, publisher)
 	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-	sup.OnDurableState((&workflowRuntime{pool: pool, records: runner.records, handlers: []intake.Handler{engine}, log: quietLogger()}).claimDurableState)
+	sup.OnDurableState((&workflowRuntime{pool: pool, records: runner.records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
 	topic := notify.RoleTopicPrefix + string(mustClaimToken(t, key, claim.RoleTester))
 	publisher.setAbsent(topic)
 	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",

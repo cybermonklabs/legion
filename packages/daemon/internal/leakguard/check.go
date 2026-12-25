@@ -132,13 +132,6 @@ func (r sharedRun) remove() {
 	}
 }
 
-func (r sharedRun) env(extra ...string) []string {
-	if r.dir == "" {
-		return extra
-	}
-	return append(slices.Clip(extra), "TMPDIR="+r.dir)
-}
-
 func (g *Guard) sharedCheck(what string) (sharedRun, error) {
 	base := g.base()
 	checker := value(base, CheckerVar)

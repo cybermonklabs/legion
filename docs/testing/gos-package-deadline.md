@@ -19,20 +19,6 @@ A command that runs one of its tests by name (`-run`) needs no deadline of its o
 Run it alone rather than beside the module's other Postgres-backed packages:
 together they share one database service and the machine's CPU, and on a small machine `api` and `docs` then each overran the default (`docs/solutions/testing/the-dispatch-servers-go-suites-in-an-issue-pod-run-api-and-docs-alone-with-a-timeout-and-read-the-c-collation-docker-and-bun-failures-as-the-environment-LEGION-752.md`).
 
-To run a named Dispatch API test on the build service, send one Bazel label to the launcher:
-
-```sh
-"$LEGION_REMOTE_TEST" --ref "$sha" --owner "$owner" --project "$project" \
-  --bazel //packages/envoy/internal/dispatch/api:api_test \
-  --test-arg '-test.run=^TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader$'
-```
-
-Set `sha` to the full pushed commit ID, `owner` to the responsible team or login, and `project` to the lowercase Dispatch project key.
-On `api_test`, the name filter selects tests from the whole binary, not just the first shard.
-The target still applies its configured exclusions and starts its own PostgreSQL.
-Bazel's `--test_filter` selects the same test when you run Bazel directly on `api_test`.
-A name filter that matches no test in `api_test` fails rather than returning a pass.
-
 `packages/envoy/internal/dispatch/legion`, the Legion state intake, waits rather than computes:
 while its tests waited on the real clock, the whole package used 2 % of one core over the 913 s it took alone on a four-CPU CI runner (`/usr/bin/time -v`, job 140689032093).
 So a test here waits on an event or on a fake clock, but for the few waits through a span of real time named below, and the tests run beside each other, `storetest.DefaultParallel` of them at once (the package's `TestMain` calls `storetest.SetDefaultParallel`).

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -82,18 +81,33 @@ func (c composedCore) bindOwedIdentities(ctx context.Context, tx pgx.Tx, subject
 				return fmt.Errorf("read original generation of resent effect %d: %w", effect.ID, err)
 			}
 		} else {
-			for _, entry := range next.Table.Entries {
-				if entry.ID.Kind != kind || entry.ID.Episode != int64(effect.ID) || !strings.HasPrefix(entry.ID.Subject, subject+"/") ||
-					slices.ContainsFunc(before.Table.Entries, func(old composed.Entry) bool { return old.ID == entry.ID }) {
+			points := map[composed.Point]bool{}
+			for _, candidate := range effects {
+				if candidate.Part != composed.PartTable || candidate.Table.Kind != composed.AskPoint {
 					continue
 				}
-				if ref.Kind != "" {
-					return fmt.Errorf("owed effect %d matches multiple live obligations", effect.ID)
+				point := candidate.Table
+				if point.Ref.Kind != kind || point.Ref.Episode != int64(effect.ID) || !strings.HasPrefix(point.Ref.Subject, subject+"/") {
+					continue
 				}
-				ref = entry.ID
+				if ref.Kind != "" && ref != point.Ref || points[point.Point] {
+					return fmt.Errorf("owed effect %d has inconsistent table points", effect.ID)
+				}
+				ref = point.Ref
+				points[point.Point] = true
 			}
-			if ref.Kind == "" {
+			if ref.Kind == "" || !points[composed.PointWork] || !points[composed.PointAlert] || !points[composed.PointOutage] {
 				return fmt.Errorf("owed effect %d did not open its original obligation", effect.ID)
+			}
+			found := false
+			for _, entry := range next.Table.Entries {
+				if entry.ID == ref {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return fmt.Errorf("owed effect %d's original obligation is not live", effect.ID)
 			}
 			if before.Issues[0].Generation <= 0 {
 				return fmt.Errorf("owed effect %d has no original generation", effect.ID)

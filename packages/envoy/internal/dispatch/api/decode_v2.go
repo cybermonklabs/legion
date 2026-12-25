@@ -541,7 +541,7 @@ func (d *v2Decoder) readQuery(r *http.Request) (*http.Request, error) {
 		value := reflect.New(d.query.typ).Elem()
 		for _, field := range d.query.fields {
 			values, present := given[field.key]
-			accepted, err := field.decode(values, present, value.FieldByIndex(field.index), d.route)
+			accepted, err := field.decode(values, present, value.FieldByIndex(field.index), d.route.List)
 			if err != nil {
 				return r, err
 			}
@@ -557,10 +557,10 @@ func (d *v2Decoder) readQuery(r *http.Request) (*http.Request, error) {
 	return withDecodedV2(r, decoded), nil
 }
 
-func (field queryField) decode(values []string, present bool, into reflect.Value, route apiRoute) ([]string, error) {
+func (field queryField) decode(values []string, present bool, into reflect.Value, bounds listBounds) ([]string, error) {
 	switch field.kind {
 	case queryLimit:
-		return values, field.decodeLimit(values, present, into, route.List)
+		return values, field.decodeLimit(values, present, into, bounds)
 	case queryOffset:
 		if !present {
 			return nil, nil
@@ -568,11 +568,6 @@ func (field queryField) decode(values []string, present bool, into reflect.Value
 		offset, err := strconv.ParseInt(soleValue(values), 10, 0)
 		if len(values) != 1 || err != nil || offset < 0 {
 			return nil, errorf(apicode.InvalidOffset, "offset must be one integer of 0 or more")
-		}
-		if offset > 0 && route.Position.Moves {
-			return nil, errorf(apicode.InvalidOffset,
-				"offset reads only 0 on this list; page by after=<%s>, the position of the last row a page answered",
-				strings.ReplaceAll(route.Position.Field, ",", ">,<"))
 		}
 		into.SetInt(offset)
 		return values, nil

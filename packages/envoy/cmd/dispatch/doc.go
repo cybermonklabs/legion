@@ -645,15 +645,12 @@
 //   - In delivery: a program's deploys, the session groups, the change log's lock, a merged head's
 //     kept CI runs (lockMergedHeadCI), the heads of the stored pull requests a pass writes
 //     (lockStoredPullRequestHeads), a pull request's facts row, which a settlement holding its
-//     approval check ask holds to its commit (lockWindowFacts), a repository's merge-window
-//     base, which a base move's mark holds to its commit (lockWindowBase), a commit's GitHub
-//     readiness check runs (lockReadinessChecks), and a repository's readiness policy, which a
-//     policy write holds exclusive and a readiness write holds shared (lockReadinessPolicy,
-//     lockReadinessPolicyShared). In mergebotstore: a repository's staging starts
-//     (lockStagingStarts) and a staging half's pull requests (lockStagingPullRequests). In
-//     prioritystore: the priority order's rank allocation. In pushstore: the push waits' lock,
-//     which the sender's comparison and a subscription write take (LockWaits), and the
-//     subscription write's lock on its person's row (lockPerson).
+//     approval check ask holds to its commit (lockWindowFacts), and a repository's merge-window
+//     base, which a base move's mark holds to its commit (lockWindowBase). In mergebotstore: a
+//     repository's staging starts (lockStagingStarts) and a staging half's pull requests
+//     (lockStagingPullRequests). In prioritystore: the priority order's rank allocation. In
+//     pushstore: the push waits' lock, which the sender's comparison and a subscription write take
+//     (LockWaits), and the subscription write's lock on its person's row (lockPerson).
 //   - In store: the search items lock of the worker and the fills (lockSearchItems); the share
 //     lock the BM25 counts fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
 //     lock that the priority_members and issue_resolved boot fills' batches take
