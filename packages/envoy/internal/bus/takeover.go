@@ -70,14 +70,19 @@ func (c *Client) HandoverSuccessors(ctx context.Context, previous string) ([]str
 	return slices.Compact(successors), nil
 }
 
+// TakeoverRecord is one takeover's progress through Previous's messages. GivenUpFrom through
+// GivenUpThrough is the last stretch of them a pass gave up unread because a read by subject there
+// would start below the read floor; the write that stored it moved Next past it.
 type TakeoverRecord struct {
-	Role         string `json:"role"`
-	Previous     string `json:"previous"`
-	ClaimedAt    int64  `json:"claimed_at"`
-	Next         uint64 `json:"next,omitempty"`
-	FloorMissed  bool   `json:"floor_missed,omitempty"`
-	Finished     bool   `json:"finished,omitempty"`
-	HolderSeenAt int64  `json:"holder_seen_at,omitempty"`
+	Role           string `json:"role"`
+	Previous       string `json:"previous"`
+	ClaimedAt      int64  `json:"claimed_at"`
+	Next           uint64 `json:"next,omitempty"`
+	FloorMissed    bool   `json:"floor_missed,omitempty"`
+	Finished       bool   `json:"finished,omitempty"`
+	HolderSeenAt   int64  `json:"holder_seen_at,omitempty"`
+	GivenUpFrom    uint64 `json:"given_up_from,omitempty"`
+	GivenUpThrough uint64 `json:"given_up_through,omitempty"`
 }
 
 type StoredTakeoverRecord struct {

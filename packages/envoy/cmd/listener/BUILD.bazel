@@ -880,6 +880,7 @@ go_test(
         "role_takeover_crash_test.go",
         "role_takeover_dormant_test.go",
         "role_takeover_faults_test.go",
+        "role_takeover_floor_test.go",
         "role_takeover_grant_test.go",
         "role_takeover_handover_gate_test.go",
         "role_takeover_handover_record_test.go",
