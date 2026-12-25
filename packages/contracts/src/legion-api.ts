@@ -654,7 +654,6 @@ const legionIssue = z.object({
   repoChangeReason: nonEmptyString.optional(),
   holdReason: z.enum(["escalated", "task-stopped", "children", "plan-sinks"]).optional(),
   heldFrom: z.enum(LEGION_WORKFLOW_PHASES).optional(),
-  lingerUntil: timestamp.optional(),
   ancestry: z.array(issueKey).optional(),
   waits: z.array(legionWaitView).optional(),
   submittedReviews: z.array(legionSubmittedReview).optional(),

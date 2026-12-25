@@ -1271,6 +1271,13 @@ const roundsStandIn = 0
 
 const reviewRoundCapStandIn = 3
 
+const lingerHoursStandIn = 72.0
+
+func withLingerHours(state State) State {
+	state.Settings.lingerHoursShown = true
+	return state
+}
+
 func withRounds(issue Issue) Issue {
 	if len(issue.Workers) > 0 {
 		workers := make(map[claim.Role]PhaseView, len(issue.Workers))

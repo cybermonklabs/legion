@@ -80,14 +80,16 @@ type Settings struct {
 	RoleTypes                               []string                   `json:"role_types,omitempty"`
 	maxFixAttemptsShown                     bool
 	reviewRoundCapShown                     bool
+	lingerHoursShown                        bool
 }
 
 func (s Settings) MarshalJSON() ([]byte, error) {
 	type wire Settings
 	type standIn struct {
 		wire
-		MaxFixAttempts *int `json:"max_fix_attempts,omitempty"`
-		ReviewRoundCap *int `json:"review_round_cap,omitempty"`
+		MaxFixAttempts *int     `json:"max_fix_attempts,omitempty"`
+		ReviewRoundCap *int     `json:"review_round_cap,omitempty"`
+		LingerHours    *float64 `json:"linger_hours,omitempty"`
 	}
 	out := standIn{wire: wire(s)}
 	if s.maxFixAttemptsShown {
@@ -97,6 +99,10 @@ func (s Settings) MarshalJSON() ([]byte, error) {
 	if s.reviewRoundCapShown {
 		reviewRoundCap := reviewRoundCapStandIn
 		out.ReviewRoundCap = &reviewRoundCap
+	}
+	if s.lingerHoursShown {
+		lingerHours := lingerHoursStandIn
+		out.LingerHours = &lingerHours
 	}
 	return json.Marshal(out)
 }
