@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -553,6 +555,15 @@ func (p *Partition) serveMarks() {
 // setView keeps v as sid's view, and publishes the standing marks again where it changes sid's;
 // l.mu is held.
 func (l *marksLoop) setView(sid string, v protocol.MarkView) {
+	{
+		kind := ""
+		if pv, ok := v.(protocol.PendingView); ok {
+			kind = fmt.Sprintf("%T", pv.Kind)
+		}
+		_, f1, n1, _ := runtime.Caller(1)
+		_, f2, n2, _ := runtime.Caller(2)
+		l.p.log.Warn("PROBE setView", "sid", sid, "view", fmt.Sprintf("%T", v), "kind", kind, "at", fmt.Sprintf("%s:%d<%s:%d", filepath.Base(f1), n1, filepath.Base(f2), n2))
+	}
 	l.noteView(sid, v)
 	before, wasStanding := standingRecord(l.views[sid])
 	if v == nil {

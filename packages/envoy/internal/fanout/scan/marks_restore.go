@@ -185,6 +185,7 @@ func (p *Partition) serveRestore(sid string, c *restoreChange) []PendingCall {
 	l := p.marks
 	r := &l.restore
 	var seam []PendingCall
+	p.log.Warn("PROBE serveRestore", "sid", sid, "listed", c.listed, "listing", c.listing, "hold", c.hold, "setView", c.setView, "inflight", ownPutInFlight(l.views[sid]), "settle", c.settle, "unhold", c.unhold)
 	if c.listed {
 		r.listed = true
 		for _, s := range c.listing {

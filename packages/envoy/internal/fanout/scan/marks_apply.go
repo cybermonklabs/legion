@@ -638,6 +638,7 @@ func (l *marksLoop) writeEnd(ctx context.Context, s MarkStore, key []byte, job *
 func (l *marksLoop) writePendingEnd(ctx context.Context, s MarkStore, key []byte, job *markJob, read markRead, d marks.WritePendingEnd) bool {
 	p := l.p
 	rec := l.dropGoneEntries(ctx, s, job.sid, d.Write)
+	p.log.Warn("PROBE writePendingEnd put", "sid", job.sid, "revision", d.Revision, "seq", job.src.Seq)
 	copyValue, err := native.EncodeMarkCopy(native.MarkCopy{Record: &rec})
 	var record []byte
 	if err == nil {
