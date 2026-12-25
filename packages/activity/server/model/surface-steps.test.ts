@@ -1,12 +1,13 @@
 import type { Database } from "bun:sqlite";
 import { expect, spyOn, test } from "bun:test";
-import { StoreResponseError } from "../sources/store";
+import { refreshRetryDelaysMs, StoreResponseError, surfaceRetryDelaysMs } from "../sources/store";
 import type { Sources } from "../sources/types";
 import {
   type Generation,
   openModel,
   type RefreshStep,
   surfacePreparation,
+  surfaceStepBudgetMs,
   type TimeRange,
 } from "./index";
 
@@ -325,4 +326,11 @@ test("an abort of the refresh still stops it while surfaces prepare", async () =
   } finally {
     model.close();
   }
+});
+
+test("a surface step's read retries wait well inside its budget, unlike the core's", () => {
+  const total = (delays: readonly number[]) => delays.reduce((sum, delay) => sum + delay, 0);
+  expect(total(surfaceRetryDelaysMs)).toBeLessThanOrEqual(surfaceStepBudgetMs / 3);
+  // The core's reads wait about two minutes, which would pass any surface's budget.
+  expect(total(refreshRetryDelaysMs)).toBeGreaterThan(surfaceStepBudgetMs);
 });

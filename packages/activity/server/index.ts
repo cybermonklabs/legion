@@ -9,7 +9,7 @@ import { openReadModel } from "./model";
 import { serveReads, startReadPool } from "./read-pool";
 import { selfCommand } from "./self-command";
 import { createSources } from "./sources";
-import { createReader, refreshRetryDelaysMs } from "./sources/store";
+import { createReader, refreshRetryDelaysMs, surfaceRetryDelaysMs } from "./sources/store";
 import { spawnSurfaceChild } from "./surface-child";
 import { loadSurfaceModules, type SurfaceChild, type SurfaceModule } from "./surface-modules";
 import { registerSurfaces } from "./surface-registry";
@@ -176,17 +176,18 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
 
 async function refresh(env: NodeJS.ProcessEnv, surfaces: readonly SurfaceModule[]) {
   const settings = config.parse(env);
-  const store = createReader(env, {
-    retry: {
-      delaysMs: refreshRetryDelaysMs,
-      onRetry: (cause, attempt, attempts, delayMs) =>
-        console.warn(
-          `Activity store read failed (${(cause as Error).message}); try ${attempt + 1} of ${attempts} in ${delayMs / 1000} s at the same cut`
-        ),
-    },
-  });
+  const warn = (cause: unknown, attempt: number, attempts: number, delayMs: number) =>
+    console.warn(
+      `Activity store read failed (${(cause as Error).message}); try ${attempt + 1} of ${attempts} in ${delayMs / 1000} s at the same cut`
+    );
+  const store = createReader(env, { retry: { delaysMs: refreshRetryDelaysMs, onRetry: warn } });
   const sources = createSources(env, store);
-  const registry = registerSurfaces(surfaces, store);
+  // A surface step has a 60 s budget for its preparation and its write, so its reads wait
+  // less between tries than the core's; a refused read past them fails only that surface.
+  const surfaceStore = createReader(env, {
+    retry: { delaysMs: surfaceRetryDelaysMs, onRetry: warn },
+  });
+  const registry = registerSurfaces(surfaces, surfaceStore);
   const model = registry.openWriter(resolve(settings.ACTIVITY_DB_PATH));
   const lifetime = new AbortController();
   const stop = () => lifetime.abort();
