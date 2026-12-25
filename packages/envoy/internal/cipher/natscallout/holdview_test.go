@@ -68,29 +68,22 @@ type holdAnswer struct {
 func rowOf(reading natshold.Reading) holdAnswer { return holdAnswer{reading: reading, found: true} }
 
 type holdStub struct {
-	mu      sync.Mutex
-	answers []holdAnswer
-	calls   int
+	mu     sync.Mutex
+	answer holdAnswer
+	calls  int
 }
 
-func (s *holdStub) set(answers ...holdAnswer) {
+func (s *holdStub) set(answer holdAnswer) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.answers = answers
+	s.answer = answer
 }
 
 func (s *holdStub) read(context.Context) (natshold.Reading, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls++
-	if len(s.answers) == 0 {
-		return natshold.Reading{}, false, nil
-	}
-	answer := s.answers[0]
-	if len(s.answers) > 1 {
-		s.answers = s.answers[1:]
-	}
-	return answer.reading, answer.found, answer.err
+	return s.answer.reading, s.answer.found, s.answer.err
 }
 
 func (s *holdStub) called() int {
