@@ -49,14 +49,9 @@ cleanup() {
 trap cleanup EXIT
 
 load_worker_image() {
-  local ref=$1 target=$2 digest found
+  local ref=$1 target=$2 found
   if [[ $ref != *@sha256:* ]]; then
-    "$kind_bin" load docker-image "$ref" --name "$kind_cluster" || fail "kind could not load $ref from Docker"
-    digest=$(docker exec "$kind_node" ctr -n k8s.io images ls | awk -v ref="$ref" '$1 == ref { print $3 }') ||
-      fail "could not list the images of $kind_node's containerd"
-    [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || fail "$kind_node did not name $ref by one digest"
-    docker exec "$kind_node" ctr -n k8s.io images tag "$ref" "${ref%:*}@$digest" || fail "could not tag $ref by digest"
-    ref=${ref%:*}@$digest
+    ref=$(kind_sandbox_load_local_image "$ref")
   else
     kind_sandbox_load_image "$ref"
   fi
@@ -85,7 +80,7 @@ run_arm() {
 
   begin "$arm-driver"
   # shellcheck disable=SC2016 # expanded inside the driver container
-  kind_sandbox_on_kind driver "$work" -v "$(realpath "$(command -v kubectl)"):/usr/local/bin/kubectl:ro" \
+  kind_sandbox_on_kind driver "$work" -v "$(kind_sandbox_kubectl):/usr/local/bin/kubectl:ro" \
     -e LEGION_E2E_KUBECONFIG="$arm_work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
     -e LEGION_E2E_IMAGE="$loaded_image" -e LEGION_E2E_WORK="$arm_work" -e LEGION_E2E_RESULT="$result" \
     -e LEGION_E2E_PLACEMENT_ARM="$arm" -- \
@@ -120,9 +115,7 @@ if [[ -z $image ]]; then
 fi
 if [[ ! $image =~ @sha256:[0-9a-f]{64}$ ]]; then
   [[ $image != *@* && ${image##*/} == *:* ]] || fail "set LEGION_E2E_IMAGE to a worker image digest or a local tag"
-  if [[ $image != */* ]]; then
-    image=docker.io/library/$image
-  fi
+  image=$(kind_sandbox_docker_name "$image")
   docker image inspect "$image" >/dev/null || fail "Docker does not hold the local worker image $image"
 fi
 note "source $revision; worker image $image"

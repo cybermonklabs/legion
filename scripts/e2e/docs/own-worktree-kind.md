@@ -16,7 +16,29 @@ The first command runs the judge's tests, with no Docker or Kubernetes.
 The live run needs amd64 Linux with Docker, kubectl, curl, jq, zstd, tar with zstd support, Git, bun, openssl, Python 3 and a worker image.
 Without `LEGION_E2E_IMAGE`, the script names the published worker image of the checkout's commit.
 `LEGION_E2E_IMAGE` names a registry digest or a local Docker tag; the script loads a tag into kind and gives the pods the node's digest of it, as [`task-placement-kind.sh`](./task-placement-kind.md#task-placement-kindsh) does.
-The proof runs in a container of that image on the kind network, beside the run's PostgreSQL, and builds its driver and listener there.
+The driver container runs the kubectl that `command -v kubectl` finds, with its links resolved, mounted read-only; `LEGION_E2E_KUBECTL` names another binary.
+A Legion pod needs it: its `kubectl` on `PATH` is a wrapper script, which does not run as kubectl in the container, and its Docker daemon, in another container, sees only the shared `/work`, so copy the static `/usr/local/bin/kubectl` to a directory on `/work` and name the copy in `LEGION_E2E_KUBECTL`.
+The run's work and evidence directories are made under `TMPDIR`, or `/tmp`.
+If `DOCKER_HOST` names a different filesystem namespace, set `TMPDIR` to an absolute path that the caller and the Docker daemon share at the same location: the driver container and the kind node bind-mount those directories.
+The proof runs in a container of that image on the kind network, beside the run's PostgreSQL, and builds its driver and the rig's binaries there.
+
+Where the Docker daemon has too little memory to compile the driver beside the cluster, build a kit from the same commit on a Go build machine, copy its directory to the kind host, and name that directory in `LIVE_RIG_PREBUILT`.
+The script mounts it read-only at `/legion-kit` in the driver container, points `LEGION_E2E_PREBUILT_ENVOY`, `LEGION_E2E_LEGION_BINARY` and `LEGION_E2E_NATS_BIN` at it, and names the checkout in `LEGION_E2E_CHECKOUT_ROOT`, so the container builds no Go; the rig still packs its two plugins with Bun.
+The kit holds the files [`lib/live-rig.sh`](./lib/live-rig.md#liblive-rigsh) takes from it (`driver`, `envoy-listener`, `grants.json`), the ones `internal/testbuild` takes (`listener`, `dispatch`, `fixturebuckets`), `legion` with `legiond` beside it, and `nats-server`.
+`envoy-listener` and `grants.json` are the pinned listener and grants, made as the `pinned-listener` check makes them; their build information and revision must match the pins.
+Keep the kit in a directory of its own, apart from the evidence directory, which the run writes into.
+Build the rest from the checkout's root, one compile at a time:
+
+```sh
+export CGO_ENABLED=0 GOFLAGS=-p=1
+go -C packages/daemon test -c -tags e2e -o "$KIT/driver" ./internal/daemon
+go -C packages/daemon build -o "$KIT/legion" ./cmd/legion
+go -C packages/daemon build -o "$KIT/legiond" ./cmd/legiond
+go -C packages/envoy build -o "$KIT/listener" ./cmd/listener
+go -C packages/envoy build -tags testhooks -o "$KIT/dispatch" ./cmd/dispatch
+go -C packages/envoy build -o "$KIT/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+GOWORK=off GOFLAGS='-mod=readonly -p=1' go -C packages/envoy build -o "$KIT/nats-server" github.com/nats-io/nats-server/v2
+```
 
 ## The plan
 

@@ -101,6 +101,38 @@ kind_sandbox_load_image() {
   note "the node's containerd holds $1: $(docker exec "$kind_node" crictl inspecti -o go-template --template '{{.status.size}}' "$1") bytes"
 }
 
+# containerd lists a local tag by Docker's full name: a first part with no dot or colon that is not
+# localhost is no registry, so the name is Docker Hub's, whose names of one part are in its library.
+kind_sandbox_docker_name() {
+  local domain=docker.io path=$1 first=${1%%/*}
+  if [[ $1 == */* && ($first == *.* || $first == *:* || $first == localhost) ]]; then
+    domain=$first path=${1#*/}
+  fi
+  if [[ $domain == docker.io && $path != */* ]]; then
+    path=library/$path
+  fi
+  printf '%s/%s\n' "$domain" "$path"
+}
+
+# kind_sandbox_load_local_image TAG loads a local Docker tag into the node and prints the
+# node's digest name of it, which pods can pull by.
+kind_sandbox_load_local_image() {
+  local ref digest
+  ref=$(kind_sandbox_docker_name "$1")
+  "$kind_bin" load docker-image "$ref" --name "$kind_cluster" >&2 || fail "kind could not load $ref from Docker"
+  digest=$(docker exec "$kind_node" ctr -n k8s.io images ls | awk -v ref="$ref" '$1 == ref { print $3 }') ||
+    fail "could not list the images of $kind_node's containerd"
+  [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || fail "$kind_node did not name $ref by one digest"
+  docker exec "$kind_node" ctr -n k8s.io images tag "$ref" "${ref%:*}@$digest" >/dev/null || fail "could not tag $ref by digest"
+  printf '%s@%s\n' "${ref%:*}" "$digest"
+}
+
+# The Docker daemon resolves a link in its own filesystem, and a wrapper script around kubectl does not run as
+# kubectl in a container, so callers mount LEGION_E2E_KUBECTL, else the kubectl on PATH, its links resolved here.
+kind_sandbox_kubectl() {
+  realpath "${LEGION_E2E_KUBECTL:-$(command -v kubectl)}"
+}
+
 kind_sandbox_internal_kubeconfig() {
   "$kind_bin" get kubeconfig --internal --name "$kind_cluster" >"$1"
 }

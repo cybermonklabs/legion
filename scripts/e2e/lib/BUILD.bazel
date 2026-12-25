@@ -101,6 +101,20 @@ harness_test(
     ],
 )
 
+harness_test(
+    name = "kind_driver_test",
+    size = "small",
+    src = "kind-driver.test.sh",
+    data = [
+        "go-tests-passed.sh",
+        "kind-sandbox.sh",
+        "run-verdict.sh",
+        "transcript.sh",
+        "//scripts:e2e/own-worktree-kind.sh",
+        "//scripts:e2e/task-placement-kind.sh",
+    ],
+)
+
 bun_script_test(
     name = "typecheck",
     size = "small",

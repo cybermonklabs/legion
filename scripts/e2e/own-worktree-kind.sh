@@ -37,10 +37,9 @@ python3 -B "$lib/own-worktree-judge-test.py" || fail 'the judge failed its own t
 [[ $(uname -s)-$(uname -m) == Linux-x86_64 ]] || fail 'kind, gVisor and the worker image need amd64 Linux'
 image=${LEGION_E2E_IMAGE:-$(kind_sandbox_worker_image "$(git -C "$root" rev-parse HEAD)")}
 [[ -n $image ]] || fail 'no published worker image for this checkout; set LEGION_E2E_IMAGE to its digest or a local Docker tag'
-base=${RUNNER_TEMP:-${XDG_RUNTIME_DIR:-$HOME/.cache}}
-mkdir -p "$base"
-work=$(mktemp -d "$base/own-worktree.XXXXXXXX")
-evidence=${OWN_WORKTREE_KIND_EVIDENCE_DIR:-$(mktemp -d "$base/own-worktree-evidence.XXXXXXXX")}
+work=$(mktemp -d "${TMPDIR:-/tmp}/own-worktree.XXXXXXXX")
+work=$(cd "$work" && pwd)
+evidence=${OWN_WORKTREE_KIND_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/own-worktree-evidence.XXXXXXXX")}
 mkdir -p "$evidence" "$work/tmp" "$work/storage"
 evidence=$(cd "$evidence" && pwd)
 git -C "$root" rev-parse HEAD >"$evidence/source-revision"
@@ -78,11 +77,7 @@ if [[ $image == *@sha256:* ]]; then
   kind_sandbox_load_image "$image"
   pod_image=$image
 else
-  "$kind_bin" load docker-image "$image" --name "$kind_cluster" || fail "kind could not load $image from Docker"
-  digest=$(docker exec "$kind_node" ctr -n k8s.io images ls | awk -v ref="$image" '$1 == ref { print $3 }')
-  [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || fail "$kind_node did not name $image by one digest"
-  docker exec "$kind_node" ctr -n k8s.io images tag "$image" "${image%:*}@$digest" >/dev/null || fail "could not tag $image by digest"
-  pod_image=${image%:*}@$digest
+  pod_image=$(kind_sandbox_load_local_image "$image")
 fi
 docker exec "$kind_node" crictl inspecti -o json "$pod_image" >"$evidence/worker-image.json" || fail "the node cannot resolve $pod_image"
 note "worker image $pod_image, built from $(jq -r '.info.imageSpec.config.Labels["org.opencontainers.image.revision"] // "an unlabelled tree"' "$evidence/worker-image.json")"
@@ -98,10 +93,17 @@ done
 docker exec "$pg" pg_isready -U postgres >/dev/null
 host=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$pg")
 [ -n "$host" ] || fail 'the isolated PostgreSQL container has no kind-network address'
-kubectl_bin=$(command -v kubectl)
+kubectl_bin=$(kind_sandbox_kubectl)
+# With a kit, the driver container builds no Go: the driver and each Go binary the rig would build come
+# from it, mounted at a path of its own so that it meets no other mount.
+kit=()
+if [[ -n ${LIVE_RIG_PREBUILT:-} ]]; then
+  kit=(-v "$(realpath -- "$LIVE_RIG_PREBUILT"):/legion-kit:ro" -e LIVE_RIG_PREBUILT=/legion-kit -e LEGION_E2E_PREBUILT_ENVOY=/legion-kit
+    -e LEGION_E2E_LEGION_BINARY=/legion-kit/legion -e LEGION_E2E_NATS_BIN=/legion-kit/nats-server -e LEGION_E2E_CHECKOUT_ROOT="$root")
+fi
 status=0
 docker run --rm --name "$kind_cluster-driver" --network "container:$pg" --user "$(id -u):$(id -g)" \
-  --cpus 4 --memory 8g -v "$root:$root" -v "$work:$work" -v "$evidence:$evidence" \
+  --cpus 4 --memory 8g -v "$root:$root" -v "$work:$work" -v "$evidence:$evidence" "${kit[@]}" \
   -v "$kubectl_bin:/usr/local/bin/kubectl:ro" -w "$root" \
   -e HOME="$work" -e TMPDIR="$work/tmp" \
   -e OWN_WORKTREE_KIND_EVIDENCE_DIR="$evidence" -e OWN_WORKTREE_KIND_ARMS="${arms[*]}" -e LEGION_OMP_PATH=/opt/omp/bin/omp \

@@ -1,7 +1,7 @@
 # lib/kind-sandbox.sh
 
 A throwaway kind cluster running Agent Sandbox's controller under gVisor, for a live proof of the Sandbox runtime on an amd64 Linux host.
-`burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `task-placement-kind.sh`, `shared-review-kind.sh`, `sandbox-patch-answers-kind.sh`, `gateway-class-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `role-profile-kind.sh`, `claude-plugin-layout-kind.sh` and `automatic-upgrade-kind.sh` source it.
+`burstable-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `task-placement-kind.sh`, `own-worktree-kind.sh`, `shared-review-kind.sh`, `sandbox-patch-answers-kind.sh`, `gateway-class-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `role-profile-kind.sh`, `claude-plugin-layout-kind.sh` and `automatic-upgrade-kind.sh` source it.
 
 ```sh
 . "$root/scripts/e2e/lib/kind-sandbox.sh"     # sourced, never run
@@ -42,6 +42,22 @@ Each item below names a function, then what it does.
 - `kind_sandbox_load_image IMAGE`
 
   pulls `IMAGE`, which must be named by digest, into the node's containerd, so a pod's start never waits on a registry
+
+- `kind_sandbox_docker_name IMAGE`
+
+  prints `IMAGE` by the full name containerd lists it under, as Docker names it: a first part that has no `.` or `:` and is not `localhost` is no registry, so the name is Docker Hub's, `docker.io/` goes before it, and a Docker Hub name of one part is `docker.io/library/<name>`
+
+- `kind_sandbox_load_local_image TAG`
+
+  loads the local Docker tag `TAG` into the node under that full name, tags it there by its digest, and prints the digest name a pod pulls it by.
+  `own-worktree-kind.sh` and `task-placement-kind.sh` load a tagged `LEGION_E2E_IMAGE` with it
+
+- `kind_sandbox_kubectl`
+
+  prints the kubectl binary a container mounts: `LEGION_E2E_KUBECTL`, else the one on `PATH`, with its links resolved.
+  The Docker daemon resolves the path, and a link in it, in its own filesystem, and a wrapper script around kubectl does not run as kubectl in a container.
+  In a Legion pod, whose `kubectl` on `PATH` is such a wrapper and whose Docker daemon runs in another container, copy the static `/usr/local/bin/kubectl` to a directory the two containers share, such as one on `/work`, and name the copy in `LEGION_E2E_KUBECTL`.
+  `own-worktree-kind.sh` and `task-placement-kind.sh` mount it in their driver containers
 
 - `kind_sandbox_internal_kubeconfig FILE`
 
