@@ -5,8 +5,7 @@ type Class int
 
 const (
 	// ChangesWithTheFormat is a read that changes in the change that makes the server write the
-	// Cloud form: a reader of packages/daemon/internal/daemon/outbox_scratch_dispatch_test.go, one
-	// that main added after a159b46f, or a writer test that asserts the text form.
+	// Cloud form: one that main added after a159b46f, or a writer test that asserts the text form.
 	ChangesWithTheFormat Class = iota + 1
 	// OlderBuilds is a reader of older builds' logs, which hold text lines.
 	OlderBuilds

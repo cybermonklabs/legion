@@ -1,8 +1,9 @@
 kind: Changed
 body: >-
-  The daemon's live test of role holders over real sessions reads Dispatch's request lines through
-  the public `dispatchlog` reader, which takes every form of a Dispatch server's line: slog's text,
-  slog's JSON and the Cloud form.
+  The daemon's live role-holder proof and scratch Dispatch helpers read server lines through the
+  public `dispatchlog` reader in slog's text, slog's JSON and the Cloud form. Scratch startup
+  retains support for older text-writing builds and checks the exact listening address before
+  HTTP readiness; access checks retain exact request matching and the daemon's user agent.
 time: 2026-12-20T00:10:00Z
 custom:
   Issue: pr10477

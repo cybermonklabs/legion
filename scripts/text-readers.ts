@@ -62,13 +62,6 @@ export interface Entry {
   reads: number;
 }
 
-const OUTBOX_SCRATCH_DISPATCH: Entry = {
-  class: CLASSES.changesWithTheFormat,
-  evidence:
-    "a read of packages/daemon/internal/daemon/outbox_scratch_dispatch_test.go, whose readers of the scratch server's lines change with the server's format",
-  reads: 1,
-};
-
 const MAIN_WORKFLOW_PRODUCTION_READS: Entry = {
   class: CLASSES.changesWithTheFormat,
   evidence:
@@ -91,10 +84,6 @@ export const TEXT_READERS: Record<string, Record<string, Entry>> = {
         "main added it after e4fb31751faf: the file is not in e4fb31751faf's tree, and git log -S of the text names 71281fa095, the workflow core keeping no obsolete hold (#11699), which git merge-base --is-ancestor finds on origin/main",
       reads: 1,
     },
-  },
-  "packages/daemon/internal/daemon/outbox_scratch_dispatch_test.go": {
-    'msg="dispatch: listening" addr=127.0.0.1:%d': OUTBOX_SCRATCH_DISPATCH,
-    'msg="dispatch: request"': OUTBOX_SCRATCH_DISPATCH,
   },
   "packages/daemon/internal/daemon/role_holders_real_sessions_live_test.go": {
     'msg="dispatch: request"': ROLE_HOLDER_FIXTURE,
