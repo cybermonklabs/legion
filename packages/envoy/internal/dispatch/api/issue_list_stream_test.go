@@ -1823,9 +1823,9 @@ func TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction(t *te
 	}))
 	defer func() {
 		cancel()
-		unlock()
 		ts.CloseClientConnections()
 		ts.Close()
+		unlock()
 	}()
 	client := ts.Client()
 	target := "/api/v1/issues?project=FINAL"

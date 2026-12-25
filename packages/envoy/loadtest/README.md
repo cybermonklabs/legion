@@ -4943,30 +4943,49 @@ mode, which the script's header describes in full:
   `ISSUE_LIST_BASE_COMMIT` set, it runs the same three runs in a tree of the base into which each
   named test's file that the base lacks is copied, and records each verdict beside the one the
   test's doc comment names (`Base verdict:`).
-- `v1-same`, c-v1-same: the base server built from a `git archive` of the base's `packages/envoy`,
-  and `TestEveryChangedV1IssueListFormAnswersTheBaseBytes` and
-  `TestTheV1CompareMatrixCoversEveryIssueListQueryKey` of `cmd/dispatch` run at the head with
-  `DISPATCH_BASE_SERVER` at that server and `ISSUE_LIST_V1_SCALE=1`,
-  under `go test -timeout` of 3 h 20 min where `ISSUE_LIST_TEST_TIMEOUT` is unset (2 h for the other modes' test runs),
-  which one pod's run fits under, inside the mode's deadline,
-  so a test that hangs prints its panic and its log reaches the bucket.
 
-  The issue list's tests that read these variables skip, or read less, without them, and CI sets none of them.
-  `TestEveryChangedV1IssueListFormAnswersTheBaseBytes` boots this tree's `envoy-dispatch` and then the one `DISPATCH_BASE_SERVER` names on one seeded database.
-  It holds each changed form of `GET /api/v1/issues` to the same status and bytes from both, without and with `Dispatch-Trees: 1`, in identity and gzip, at the present and at a cut.
-  Each build's first listing compares a unique cold component-reason tree on the final row of a nonempty final block, before any matrix read can cache it.
-  It skips, naming how to build the base, where `DISPATCH_BASE_SERVER` is unset.
-  `ISSUE_LIST_V1_CORPUS` chooses `production`, the default, or `access-tree`, the small corpus an issue pod can seed; any other value fails the test.
-  `ISSUE_LIST_V1_SCALE=1` adds the unpaged listings of 7,558 and 75,580 issues, each on a database of its own.
-  `TestTheV2IssueFiltersAnswerOnABuiltServer` reads the same `DISPATCH_BASE_SERVER`, where it is set, for the base's refusal of each new filter.
-  With `ISSUE_LIST_CAPTURE_DIR`, it writes each `changed_after` page it reads there, as the load client's fixtures in `testdata/changedafter`.
+- `v1-same`, c-v1-same: both source revisions are exported into isolated evidence build trees.
+  `job/v1-evidence-build.sh` injects identical clock-input wiring at `routes.mount`,
+  immediately before `api.Register`, after `api.NewDeps` has built the listener client.
+  It uses `clocktest.WithNow(clock.Real(), fixedNow)` at the UTC instant `v1CompareNow`.
+  Only `Now()` is fixed: listener time, duration timers, context/connection deadlines and PostgreSQL limits stay real.
+  These are evidence builds, not untouched release binaries; the deployed server gains no clock setting.
+
+  `DISPATCH_HEAD_SERVER` and `DISPATCH_BASE_SERVER` name these binaries.
+  `DISPATCH_LATER_SERVER` names a third head build at the fixed instant plus 1 ns.
+  Before the full corpora, `TestTheV1RawByteComparisonRejectsAOneNanosecondClockChange` runs on AccessTree.
+  Its real HTTP responses must give a known omitted gone holder null `last_seen` and exact fixed `takeable_at`.
+  It checks the title-mutation control, rejects the one-sided timestamp change and restores equal clock inputs.
+
+  The full comparison retains trees/no-trees, identity/gzip, present/cut, filters, roster partitions and refused rows.
+  Decoded bodies are compared without rewriting any byte.
+  `ISSUE_LIST_V1_CORPUS` chooses `production` (default) or `access-tree`.
+  `ISSUE_LIST_V1_SCALE=1` adds 7,558- and 75,580-issue corpora.
+  Logs separate projects, named cases and raw-identical bodies; Production has 25 projects.
+  `v1-evidence.tgz` records source SHAs, exports, the complete overlay, changed paths, build commands and executable digests.
+  `v1-same.txt` gives clock inputs and digests; `v1-small.test.log` and `v1-same.test.log` hold results.
+  The Job stops if the small proof fails; full tests use a 3 h 20 min timeout unless `ISSUE_LIST_TEST_TIMEOUT` is set.
+  CI sets no evidence paths, so these opt-in proofs skip there.
+  `TestTheV2IssueFiltersAnswerOnABuiltServer` also uses `DISPATCH_BASE_SERVER` for the base's refusal of new filters.
+  `ISSUE_LIST_CAPTURE_DIR` records its `changed_after` pages for the client's `testdata/changedafter` fixtures.
+
+- Reproduce the v1 byte comparison on the build route, from the repository root, with `base` and `head` at the source SHAs
+  and `DISPATCH_TEST_DATABASE_URL` at an isolated test database:
 
   ```sh
-  b=$(mktemp -d "$TMPDIR/base.XXXXXX") && git -C ../.. archive <base commit> packages/envoy | tar -x -C "$b" &&
-    GOWORK=off go -C "$b/packages/envoy" build -o "$b/envoy-dispatch" ./cmd/dispatch
-  DISPATCH_BASE_SERVER="$b/envoy-dispatch" ISSUE_LIST_V1_CORPUS=access-tree \
-    go test -count=1 -run '^TestEveryChangedV1IssueListFormAnswersTheBaseBytes$' ./cmd/dispatch
+  b=$(mktemp -d) && h=$(mktemp -d) && e=$(mktemp -d)
+  git archive "$base" packages/envoy | tar -x -C "$b"
+  git archive "$head" packages/envoy | tar -x -C "$h"
+  now=$(sed -nE 's/^const v1CompareNow = "([^"]+)"$/\1/p' packages/envoy/cmd/dispatch/issue_list_v1_compare_test.go)
+  bash packages/envoy/loadtest/job/v1-evidence-build.sh "$b" "$base" "$now" "$e/base" "$b/envoy-dispatch"
+  bash packages/envoy/loadtest/job/v1-evidence-build.sh "$h" "$head" "$now" "$e/head" "$h/envoy-dispatch" "$h/envoy-dispatch-plus-1ns"
+  export DISPATCH_HEAD_SERVER="$h/envoy-dispatch" DISPATCH_BASE_SERVER="$b/envoy-dispatch"
+  export DISPATCH_LATER_SERVER="$h/envoy-dispatch-plus-1ns"
+  GOWORK=off go -C packages/envoy test -count=1 -v -run '^TestTheV1RawByteComparisonRejectsAOneNanosecondClockChange$' ./cmd/dispatch/ &&
+    ISSUE_LIST_V1_CORPUS=production ISSUE_LIST_V1_SCALE=1 GOWORK=off go -C packages/envoy test -count=1 -v -timeout 3h20m \
+      -run '^(TestEveryChangedV1IssueListFormAnswersTheBaseBytes|TestTheV1CompareMatrixCoversEveryIssueListQueryKey)$' ./cmd/dispatch/
   ```
+
 - `lint-counts`, c-quality's counts: golangci-lint at the quality adapter's pin, with the base's
   `.golangci.yml`, over `./internal/dispatch/...` and `./cmd/dispatch/...` at the base and at the
   head, each count by linter, and each head finding that the base has fewer of; with

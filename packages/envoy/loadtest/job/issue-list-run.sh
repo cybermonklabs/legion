@@ -315,15 +315,15 @@
 #                 of issue_list_stream_seams_test.go whose functions set nothing and answer false; it
 #                 records each verdict beside the one the test's doc comment names ("Base verdict:"),
 #                 or passes where it names none (the priority-list harness tests).
-#   v1-same       c-v1-same. Builds the base server from a git archive of the base's packages/envoy,
-#                 records both commits and the server's sha256, and runs TestEveryChanged
-#                 V1IssueListFormAnswersTheBaseBytes and TestTheV1CompareMatrixCoversEveryIssueList
-#                 QueryKey in cmd/dispatch at the head with DISPATCH_BASE_SERVER at that server,
-#                 DISPATCH_TEST_DATABASE_URL at the Job's own Postgres and ISSUE_LIST_V1_SCALE=1,
-#                 which turns on the Scale(7558) and Scale(75580) part, under go test -timeout of
-#                 3 h 20 min (ISSUE_LIST_TEST_TIMEOUT), which one pod's run fits under, inside the
-#                 mode's deadline, so a test that hangs prints its panic and its log reaches the
-#                 bucket.
+#   v1-same       c-v1-same. Builds both source revisions in isolated exports with an identical
+#                 evidence-only Now input at routes.mount, after listener construction and before
+#                 api.Register. Timers and deadlines remain real. A third head binary advances
+#                 Now by 1 ns for the small real-HTTP comparator control, which must pass before
+#                 Production and Scale(7558)/Scale(75580) run. It archives every overlay file,
+#                 source SHA, fixed instant, build command and executable digest. These are
+#                 evidence builds, not untouched release binaries. Full comparisons retain
+#                 identity/gzip, trees/no-trees, present/cut, filters, roster partitions and
+#                 refused rows; decoded response bodies are never rewritten.
 #   lint-counts   c-quality's counts. golangci-lint at the quality adapter's pin
 #                 (tools/quality/internal/tools/golangci.go, GolangciVersion), installed as the
 #                 adapter installs it, with the base's .golangci.yml, over ./internal/dispatch/... and
@@ -525,6 +525,7 @@ harness_tests=(
   TestNoListingShapeReadsMoreThanMainsText
 )
 v1_tests=(TestEveryChangedV1IssueListFormAnswersTheBaseBytes TestTheV1CompareMatrixCoversEveryIssueListQueryKey)
+v1_small_test=TestTheV1RawByteComparisonRejectsAOneNanosecondClockChange
 seed_scale_tests=(TestTheProductionProfileHoldsProductionsShape TestTheScaleProfileHoldsOneProjectOfItsSize)
 loadtest_scale_tests=(TestTheIssueListSeedWritesProductionsShape TestTheV2TenfoldCountsCountWhatTheFormsKeep)
 blocks=(250 500 1000)
@@ -1245,18 +1246,59 @@ run_check_stream() {
 
 
 run_v1_same() {
-  local b=$work/v1base t v rc=0 failed=() skipped=() mismatched=() lines=() compare=packages/envoy/cmd/dispatch/issue_list_v1_compare_test.go
+  local b h t v instant rc=0 failed=() skipped=() mismatched=() lines=() compare=packages/envoy/cmd/dispatch/issue_list_v1_compare_test.go
+  local evidence=$out/v1-evidence helper=$job_dir/v1-evidence-build.sh
   verdicts=$out/verdicts.tsv
   : >"$verdicts"
   fetch_commit "$base_commit"
   [ -f "$src/$compare" ] || fail "the head $head_commit holds no $compare"
+  instant=$(sed -nE 's/^const v1CompareNow = "([^"]+)"$/\1/p' "$src/$compare")
+  [ -n "$instant" ] || fail "$compare names no fixed v1CompareNow instant"
   start_test_pg
+  b=$(mktemp -d "$work/v1base.XXXXXX")
+  h=$(mktemp -d "$work/v1head.XXXXXX")
+  mkdir -p -- "$evidence"
+  {
+    printf 'git -C %q archive %q packages/envoy | tar -x -C %q\n' "$src" "$base_commit" "$b"
+    printf 'git -C %q archive %q packages/envoy | tar -x -C %q\n' "$src" "$head_commit" "$h"
+  } >"$evidence/exports.sh"
   export_base "$b"
-  logged v1-base-build env GOWORK=off go -C "$b/packages/envoy" build -o "$b/envoy-dispatch" ./cmd/dispatch ||
-    fail "the base server did not build at $base_commit (v1-base-build.log)"
-  printf 'head=%s\nbase=%s\nbase_server_sha256=%s\n' "$head_commit" "$base_commit" "$(sha256sum "$b/envoy-dispatch" | awk '{ print $1 }')" >"$out/v1-same.txt"
-  upload "$out/v1-same.txt" "$out/v1-base-build.log"
-  (cd -- "$src/packages/envoy" && DISPATCH_BASE_SERVER=$b/envoy-dispatch DISPATCH_TEST_DATABASE_URL=$test_db ISSUE_LIST_V1_SCALE=1 \
+  git -C "$src" archive "$head_commit" packages/envoy | tar -x -C "$h" || fail "could not export the head at $head_commit"
+  logged v1-base-build bash "$helper" "$b" "$base_commit" "$instant" "$evidence/base" "$b/envoy-dispatch" ||
+    fail "the base evidence server did not build at $base_commit (v1-base-build.log)"
+  logged v1-head-build bash "$helper" "$h" "$head_commit" "$instant" "$evidence/head" "$h/envoy-dispatch" "$h/envoy-dispatch-plus-1ns" ||
+    fail "the head evidence servers did not build at $head_commit (v1-head-build.log)"
+  cmp -- "$evidence/base/zz_v1_evidence_clock.go" "$evidence/head/zz_v1_evidence_clock.go" ||
+    fail "the base and head evidence clocks have different generated source"
+  printf 'head=%s\nbase=%s\nfixed_now=%s\ncontrol_now=%s\nmethod=both source revisions with an identical evidence-only clock-input overlay; no response rewriting\n' \
+    "$head_commit" "$base_commit" "$instant" "${instant%Z}.000000001Z" >"$out/v1-same.txt"
+  cat -- "$evidence/base/executables.sha256" "$evidence/head/executables.sha256" >>"$out/v1-same.txt"
+  cp -- "$src/$compare" "$evidence/issue_list_v1_compare_test.go"
+  {
+    printf 'cd %q\n' "$src/packages/envoy"
+    printf 'DISPATCH_HEAD_SERVER=%q DISPATCH_BASE_SERVER=%q DISPATCH_LATER_SERVER=%q DISPATCH_TEST_DATABASE_URL=%q GOWORK=off go test -count=1 -v -timeout %q -run %q ./cmd/dispatch/\n' \
+      "$h/envoy-dispatch" "$b/envoy-dispatch" "$h/envoy-dispatch-plus-1ns" "$test_db" "$test_timeout" "^${v1_small_test}\$"
+    printf 'DISPATCH_HEAD_SERVER=%q DISPATCH_BASE_SERVER=%q DISPATCH_TEST_DATABASE_URL=%q ISSUE_LIST_V1_CORPUS=production ISSUE_LIST_V1_SCALE=1 GOWORK=off go test -count=1 -v -timeout %q -run %q ./cmd/dispatch/\n' \
+      "$h/envoy-dispatch" "$b/envoy-dispatch" "$test_db" "$test_timeout" '^(TestEveryChangedV1IssueListFormAnswersTheBaseBytes|TestTheV1CompareMatrixCoversEveryIssueListQueryKey)$'
+  } >"$evidence/test-commands.sh"
+  tar -C "$out" -czf "$out/v1-evidence.tgz" v1-evidence || fail "could not archive the complete evidence overlay"
+  upload "$out/v1-same.txt" "$out/v1-evidence.tgz" "$out/v1-base-build.log" "$out/v1-head-build.log"
+  (cd -- "$src/packages/envoy" && DISPATCH_HEAD_SERVER=$h/envoy-dispatch DISPATCH_BASE_SERVER=$b/envoy-dispatch \
+    DISPATCH_LATER_SERVER=$h/envoy-dispatch-plus-1ns DISPATCH_TEST_DATABASE_URL=$test_db \
+    GOWORK=off go test -count=1 -v -timeout "$test_timeout" -run "^${v1_small_test}\$" ./cmd/dispatch/) \
+    >"$out/v1-small.test.log" 2>&1 || rc=$?
+  upload "$out/v1-small.test.log"
+  v=$(test_verdict "$out/v1-small.test.log" "$v1_small_test")
+  printf 'v1-small\t%s\t%s\n' "$v1_small_test" "$v" >>"$verdicts"
+  lines+=("- $v1_small_test: $v (go test exit $rc)")
+  case $v in
+    PASS) ((rc == 0)) || finish 3 "the small HTTP proof's go test exited $rc; full corpora were not started (v1-small.test.log)" ;;
+    FAIL) finish 3 "the small HTTP proof failed; full corpora were not started (v1-small.test.log)" ;;
+    *) finish 4 "the small HTTP proof gave $v; full corpora were not started (v1-small.test.log)" ;;
+  esac
+  rc=0
+  (cd -- "$src/packages/envoy" && DISPATCH_HEAD_SERVER=$h/envoy-dispatch DISPATCH_BASE_SERVER=$b/envoy-dispatch \
+    DISPATCH_TEST_DATABASE_URL=$test_db ISSUE_LIST_V1_CORPUS=production ISSUE_LIST_V1_SCALE=1 \
     GOWORK=off go test -count=1 -v -timeout "$test_timeout" -run "^($(
       IFS='|'
       echo "${v1_tests[*]}"
@@ -1269,17 +1311,20 @@ run_v1_same() {
       FAIL) failed+=("$t") ;;
       *) skipped+=("$t $v") ;;
     esac
+    printf 'v1-same\t%s\t%s\n' "$t" "$v" >>"$verdicts"
     lines+=("- $t: $v")
   done
+  ((rc == 0)) || failed+=("go test exited $rc")
   {
-    printf '# c-v1-same run %s\n\nHead %s, base %s (its server %s); the Job'"'"'s Postgres: %s; go test exited %s.\n\n' \
-      "$run" "$head_commit" "$base_commit" "$(sed -n 3p "$out/v1-same.txt")" "$(sed -n 1p "$out/testpg.txt")" "$rc"
+    printf '# c-v1-same run %s\n\nHead %s and base %s, both with the identical evidence-only clock-input overlay at Now=%s; the control head alone reads Now+1ns. These are not untouched release binaries. The Job'"'"'s Postgres: %s; full go test exited %s.\n\n' \
+      "$run" "$head_commit" "$base_commit" "$instant" "$(sed -n 1p "$out/testpg.txt")" "$rc"
     printf '%s\n' "${lines[@]}"
-    printf '\nWhat the compare test logged:\n\n```\n'
-    grep -E '^[[:space:]]+issue_list_v1_compare_test\.go:[0-9]+:' "$out/v1-same.test.log" || true
+    printf '\nSource exports, every changed evidence-tree file, complete generated overlay, build commands and executable digests: v1-evidence.tgz. Digests and fixed inputs: v1-same.txt.\n'
+    printf '\nSmall HTTP proof and full comparison logs (corpus projects, named cases and raw-identical bodies are separate counts):\n\n```\n'
+    grep -E '^[[:space:]]+issue_list_v1_compare_test\.go:[0-9]+:' "$out/v1-small.test.log" "$out/v1-same.test.log" || true
     printf '```\n'
   } >"$out/v1-same.md"
-  upload "$out/v1-same.md"
+  upload "$out/v1-same.md" "$verdicts"
   printf '\n========== v1-same ==========\n' >&2
   cat -- "$out/v1-same.md" >&2
   finish_tests v1-same.md ""

@@ -30,15 +30,19 @@ import (
 )
 
 const (
-	v1CompareBaseServerEnv = "DISPATCH_BASE_SERVER"
-	v1CompareCorpusEnv     = "ISSUE_LIST_V1_CORPUS"
-	v1CompareScaleEnv      = "ISSUE_LIST_V1_SCALE"
+	v1CompareBaseServerEnv  = "DISPATCH_BASE_SERVER"
+	v1CompareHeadServerEnv  = "DISPATCH_HEAD_SERVER"
+	v1CompareLaterServerEnv = "DISPATCH_LATER_SERVER"
+	v1CompareCorpusEnv      = "ISSUE_LIST_V1_CORPUS"
+	v1CompareScaleEnv       = "ISSUE_LIST_V1_SCALE"
 )
 
 const v1CompareStreamBlock = 500
 const v1CompareStreamCap = 1000
 
 const v1CompareSigningKey = "issue-list-v1-compare-signing-key"
+
+const v1CompareNow = "2026-12-25T00:00:00Z"
 
 var v1CompareCut = issuelistseed.Epoch.Add(150 * 24 * time.Hour).UTC().Format(time.RFC3339)
 
@@ -337,6 +341,7 @@ func v1CompareMatrix(f v1Fixture) []v1CompareCase {
 type v1Roster struct {
 	server   *httptest.Server
 	sessions []byte
+	holders  []string
 	down     atomic.Bool
 }
 
@@ -363,6 +368,9 @@ func startV1Roster(t *testing.T, sessionRoutes []string) *v1Roster {
 		t.Fatalf("encode the roster: %v", err)
 	}
 	roster := &v1Roster{sessions: encoded}
+	for _, session := range sessions {
+		roster.holders = append(roster.holders, session.SessionID)
+	}
 	roster.server = httptest.NewServer(http.HandlerFunc(roster.serve))
 	t.Cleanup(roster.server.Close)
 	return roster
@@ -385,28 +393,27 @@ func (r *v1Roster) serve(w http.ResponseWriter, request *http.Request) {
 }
 
 type v1Answer struct {
-	status         int
-	header         http.Header
-	body           []byte
-	gzipped        bool
-	agent          string
-	cut            error
-	sent, received time.Time
+	status  int
+	header  http.Header
+	body    []byte
+	gzipped bool
+	agent   string
+	cut     error
 }
 
-var v1TakeableFromRead = regexp.MustCompile(`"holder_state":"gone","last_seen":null,"takeable_at":"([^"]+)"`)
+var v1GoneTakeable = regexp.MustCompile(`"holder_state":"gone","last_seen":null,"takeable_at":"([^"]+)"`)
 
-func (a v1Answer) momentless() ([]byte, error) {
-	var err error
-	body := v1TakeableFromRead.ReplaceAllFunc(a.body, func(match []byte) []byte {
-		at, parsed := time.Parse(time.RFC3339Nano, string(v1TakeableFromRead.FindSubmatch(match)[1]))
-		if parsed != nil || at.Before(a.sent.Add(-time.Second)) || at.After(a.received.Add(time.Second)) {
-			err = errors.Join(err, fmt.Errorf("%s falls outside the read, %s to %s", match, a.sent.Format(time.RFC3339Nano), a.received.Format(time.RFC3339Nano)))
-			return match
+func (a v1Answer) requireGoneTakeable(t *testing.T, what, want string) {
+	t.Helper()
+	matches := v1GoneTakeable.FindAllSubmatch(a.body, -1)
+	if gone := bytes.Count(a.body, []byte(`"holder_state":"gone"`)); a.cut == nil && gone != len(matches) {
+		t.Errorf("%s: %d gone holders, but only %d have null last_seen and a takeable_at timestamp", what, gone, len(matches))
+	}
+	for _, match := range matches {
+		if string(match[1]) != want {
+			t.Errorf("%s: a gone holder with null last_seen has takeable_at=%s, want %s", what, match[1], want)
 		}
-		return []byte(`"holder_state":"gone","last_seen":null,"takeable_at":"<the read's moment>"`)
-	})
-	return body, err
+	}
 }
 
 type v1Reader struct {
@@ -444,7 +451,6 @@ func (r *v1Reader) read(t *testing.T, p *dispatchProcess, read v1CompareRead) v1
 	if read.ifNoneMatch != "" {
 		request.Header.Set("If-None-Match", read.ifNoneMatch)
 	}
-	answer.sent = time.Now()
 	response, err := r.client.Do(request)
 	if err != nil {
 		t.Fatalf("%s: GET %s as %s: %v", read.name, read.path, login, err)
@@ -452,7 +458,6 @@ func (r *v1Reader) read(t *testing.T, p *dispatchProcess, read v1CompareRead) v1
 	defer func() { _ = response.Body.Close() }()
 	answer.status, answer.header = response.StatusCode, response.Header
 	answer.body, answer.cut = io.ReadAll(response.Body)
-	answer.received = time.Now()
 	answer.gzipped = response.Header.Get("Content-Encoding") == "gzip"
 	if !answer.gzipped {
 		return answer
@@ -499,11 +504,7 @@ func (c v1Comparison) difference() string {
 			return fmt.Sprintf("%s: %s: the head sent %q and the base %q", c.read.name, name, inHead, inBase)
 		}
 	}
-	head, headErr := c.head.momentless()
-	base, baseErr := c.base.momentless()
-	if err := errors.Join(headErr, baseErr); err != nil {
-		return fmt.Sprintf("%s: %v", c.read.name, err)
-	}
+	head, base := c.head.body, c.base.body
 	if bytes.Equal(head, base) {
 		return ""
 	}
@@ -517,8 +518,9 @@ func (c v1Comparison) difference() string {
 
 type v1Tally struct {
 	expected, read, identical int
+	identicalBodies           int
 	gzippedHead, gzippedBase  int
-	takeableFromRead          int
+	goneHead, goneBase        int
 	differences               []string
 }
 
@@ -526,13 +528,17 @@ func (tally *v1Tally) add(c v1Comparison) {
 	if c.completed() {
 		tally.read++
 	}
+	if c.completed() && bytes.Equal(c.head.body, c.base.body) {
+		tally.identicalBodies++
+	}
 	if c.head.gzipped {
 		tally.gzippedHead++
 	}
 	if c.base.gzipped {
 		tally.gzippedBase++
 	}
-	tally.takeableFromRead += len(v1TakeableFromRead.FindAllIndex(c.head.body, -1))
+	tally.goneHead += len(v1GoneTakeable.FindAllIndex(c.head.body, -1))
+	tally.goneBase += len(v1GoneTakeable.FindAllIndex(c.base.body, -1))
 	if difference := c.difference(); difference == "" {
 		tally.identical++
 	} else {
@@ -542,8 +548,8 @@ func (tally *v1Tally) add(c v1Comparison) {
 
 func (tally *v1Tally) report(t *testing.T, what string) {
 	t.Helper()
-	t.Logf("%s: %d comparisons expected, %d read whole from both builds, %d identical (%d of the head's answers and %d of the base's came in gzip; the head's answers held %d claims takeable from the read's own moment)",
-		what, tally.expected, tally.read, tally.identical, tally.gzippedHead, tally.gzippedBase, tally.takeableFromRead)
+	t.Logf("%s: %d comparisons expected, %d read whole from both builds, %d raw-identical decoded bodies, %d matching status/header/body comparisons (%d of the head's answers and %d of the base's came in gzip; %d head and %d base gone-holder timestamps checked against %s)",
+		what, tally.expected, tally.read, tally.identicalBodies, tally.identical, tally.gzippedHead, tally.gzippedBase, tally.goneHead, tally.goneBase, v1CompareNow)
 	if len(tally.differences) == 0 {
 		return
 	}
@@ -560,7 +566,10 @@ type v1Pair struct {
 
 func startV1Pair(t *testing.T, databaseURL, baseServer string, roster *v1Roster, login string) *v1Pair {
 	t.Helper()
-	options := dispatchOptions{SigningKey: v1CompareSigningKey, Env: map[string]string{"ENVOY_URL": roster.server.URL}}
+	options := dispatchOptions{Binary: os.Getenv(v1CompareHeadServerEnv), SigningKey: v1CompareSigningKey, Env: map[string]string{"ENVOY_URL": roster.server.URL}}
+	if options.Binary == "" {
+		t.Fatalf("%s must name the head's evidence build with the same clock-input overlay as %s", v1CompareHeadServerEnv, v1CompareBaseServerEnv)
+	}
 	pair := &v1Pair{head: startDispatchProcessWith(t, databaseURL, options), reader: newV1Reader(t, login)}
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -586,6 +595,8 @@ func (pair *v1Pair) compare(t *testing.T, read v1CompareRead, between func(head 
 		between(c.head)
 	}
 	c.base = pair.reader.read(t, pair.base, read)
+	c.head.requireGoneTakeable(t, read.name+" (head)", v1CompareNow)
+	c.base.requireGoneTakeable(t, read.name+" (base)", v1CompareNow)
 	return c
 }
 
@@ -609,21 +620,118 @@ func v1Listed(t *testing.T, what string, body []byte) []struct{ Key, Title strin
 	return listed
 }
 
-// TestEveryChangedV1IssueListFormAnswersTheBaseBytes is c-v1-same, and c-stream's fourth term: on
-// one seeded database a process of this tree's envoy-dispatch, which boots first, and one of the
-// envoy-dispatch built at the base commit that DISPATCH_BASE_SERVER names, booted second on the
-// same database, answer each read of the matrix (v1CompareMatrix) with the same status, the same
-// headers that carry the answer (v1AnswerHeaders) and the same bytes, gzip answers compared once
-// decoded: each case without and with `Dispatch-Trees: 1`, in identity and in gzip, at the present
-// and at the fixed cut v1CompareCut, where the base's refusal of pinned and route_status at a cut
-// is compared as a body. The corpus is issuelistseed.Production, or AccessTree where
-// ISSUE_LIST_V1_CORPUS=access-tree, with components of mode none (writeV1NoneComponents). Each
-// build's first list response carries trees and a unique reason on the final row of a rank-ordered
-// project listing, in its verified nonempty final block. storetest.Open migrates the database
-// with this tree's migrations, so the base serves the head's schema. Both builds read their
-// route roster from v1Roster, which is down for cases that read a judged route_status with no
-// roster. It logs the comparisons it expected, those it read and those that were identical,
-// and fails naming the first case and the header or byte that differ.
+func TestTheV1RawByteComparisonRejectsAOneNanosecondClockChange(t *testing.T) {
+	t.Parallel()
+	baseServer, laterServer := os.Getenv(v1CompareBaseServerEnv), os.Getenv(v1CompareLaterServerEnv)
+	if baseServer == "" && os.Getenv(v1CompareHeadServerEnv) == "" && laterServer == "" {
+		t.Skip("the v1 evidence binaries are unset; issue-list-run.sh v1-same builds them before this small HTTP proof")
+	}
+	if baseServer == "" || os.Getenv(v1CompareHeadServerEnv) == "" || laterServer == "" {
+		t.Fatalf("%s, %s and %s must name the base, head and head-plus-1ns evidence builds", v1CompareBaseServerEnv, v1CompareHeadServerEnv, v1CompareLaterServerEnv)
+	}
+	dispatchSlots.reserve(t, 2)
+	database := storetest.Open(t)
+	corpus, err := issuelistseed.Seed(t.Context(), database.Pool, issuelistseed.AccessTree)
+	if err != nil {
+		t.Fatalf("seed the small HTTP proof: %v", err)
+	}
+	roster := startV1Roster(t, v1SessionRoutes(t, database))
+	var knownGone string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select key from issues
+		where project_key = $1 and claimed_by->>'kind' = 'session'
+		  and not (claimed_by->>'id' = any($2::text[]))
+		order by key collate "C" limit 1
+	`, corpus.LargestProject, roster.holders).Scan(&knownGone); err != nil {
+		t.Fatalf("find a known claimed session omitted from the roster: %v", err)
+	}
+	reads := v1CompareCase{name: "the small HTTP clock proof", query: v1Query("project", corpus.LargestProject)}.readsAt("")
+	fixed, err := time.Parse(time.RFC3339Nano, v1CompareNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := fixed.Add(time.Nanosecond).Format(time.RFC3339Nano)
+	requireKnownGone := func(t *testing.T, what string, answer v1Answer, want string) {
+		t.Helper()
+		if answer.status != http.StatusOK || answer.cut != nil {
+			t.Fatalf("%s: status=%d cut=%v body=%.300s", what, answer.status, answer.cut, answer.body)
+		}
+		var listed []struct {
+			Key      string
+			Liveness struct {
+				HolderState string  `json:"holder_state"`
+				LastSeen    *string `json:"last_seen"`
+				TakeableAt  string  `json:"takeable_at"`
+			} `json:"claim_liveness"`
+		}
+		if err := json.Unmarshal(answer.body, &listed); err != nil {
+			t.Fatalf("%s: decode the response: %v", what, err)
+		}
+		for _, issue := range listed {
+			if issue.Key == knownGone {
+				live := issue.Liveness
+				if live.HolderState != "gone" || live.LastSeen != nil || live.TakeableAt != want {
+					t.Fatalf("%s: known gone holder at %s: %+v, want gone, null last_seen and takeable_at=%s", what, knownGone, live, want)
+				}
+				return
+			}
+		}
+		t.Fatalf("%s: the response omitted known gone-holder issue %s", what, knownGone)
+	}
+	equal := func(t *testing.T, titleControl bool) {
+		t.Helper()
+		pair := startV1Pair(t, database.Pool.Config().ConnString(), baseServer, roster, corpus.PinnedBy)
+		var tally v1Tally
+		tally.expected = len(reads)
+		for _, read := range reads {
+			comparison := pair.compare(t, read, nil)
+			requireKnownGone(t, read.name+" (head)", comparison.head, v1CompareNow)
+			requireKnownGone(t, read.name+" (base)", comparison.base, v1CompareNow)
+			tally.add(comparison)
+		}
+		tally.report(t, "small HTTP proof with equal clock inputs")
+		if titleControl {
+			v1NegativeControl(t, pair, database, corpus)
+		}
+	}
+	if !t.Run("equal clocks and title mutation", func(t *testing.T) { equal(t, true) }) {
+		return
+	}
+	if !t.Run("one-sided clock advanced 1ns", func(t *testing.T) {
+		pair := startV1Pair(t, database.Pool.Config().ConnString(), laterServer, roster, corpus.PinnedBy)
+		for _, read := range reads {
+			comparison := v1Comparison{read: read, head: pair.reader.read(t, pair.head, read), base: pair.reader.read(t, pair.base, read)}
+			requireKnownGone(t, read.name+" (fixed head)", comparison.head, v1CompareNow)
+			requireKnownGone(t, read.name+" (head plus 1ns)", comparison.base, later)
+			comparison.head.requireGoneTakeable(t, read.name+" (fixed head)", v1CompareNow)
+			comparison.base.requireGoneTakeable(t, read.name+" (head plus 1ns)", later)
+			difference := comparison.difference()
+			for _, want := range []string{read.name, "takeable_at", v1CompareNow, later} {
+				if !strings.Contains(difference, want) {
+					t.Fatalf("the raw comparator did not identify %q after a one-sided 1ns clock change: %s", want, difference)
+				}
+			}
+			t.Logf("the raw comparator rejected the one-sided 1ns timestamp change: %s", difference)
+		}
+	}) {
+		return
+	}
+	t.Run("equal clocks restored for acceptance", func(t *testing.T) { equal(t, false) })
+	t.Logf("small HTTP proof: %d corpus projects, %d seeded issues, known gone-holder issue %s, fixed Now %s and control Now %s",
+		len(corpus.Projects), corpus.Issues, knownGone, v1CompareNow, later)
+}
+
+// TestEveryChangedV1IssueListFormAnswersTheBaseBytes is c-v1-same, and c-stream's fourth term.
+// DISPATCH_HEAD_SERVER and DISPATCH_BASE_SERVER name builds of their respective source revisions
+// with the identical evidence-only clock-input overlay at routes.mount, after listener construction.
+// Both serve one seeded database, with the head booting first on its own migrations. Each read of
+// v1CompareMatrix must have matching status, v1AnswerHeaders and unchanged response bytes after
+// gzip decoding: trees/no-trees, identity/gzip, present/cut, including refusals at the cut.
+// Production is the default corpus; ISSUE_LIST_V1_CORPUS=access-tree selects AccessTree.
+// Each build's first list response must carry a unique cold reason tree on the final row of a
+// verified nonempty final block. v1Roster preserves live, unresponsive and omitted holders and
+// becomes unavailable for the roster-down cases. Gone-holder takeable_at values must equal the
+// fixed input v1CompareNow, without replacing any output.
 //
 // Then it writes in the database each stored state the listing refuses while it resolves a row,
 // a parent chain past refs.IssueDepthCap and a claim that does not decode as an actor, once with
@@ -641,9 +749,8 @@ func TestEveryChangedV1IssueListFormAnswersTheBaseBytes(t *testing.T) {
 	t.Parallel()
 	baseServer := os.Getenv(v1CompareBaseServerEnv)
 	if baseServer == "" {
-		t.Skip(v1CompareBaseServerEnv + " is unset: it must name an envoy-dispatch built at the base commit, as " +
-			`b=$(mktemp -d) && git archive <base commit> packages/envoy | tar -x -C "$b" && go -C "$b/packages/envoy" build -o "$b/envoy-dispatch" ./cmd/dispatch ` +
-			"builds one and packages/envoy/loadtest/job/issue-list-run.sh v1-same runs it; CI never sets it")
+		t.Skip(v1CompareBaseServerEnv + " is unset: it must name the base's evidence build; " +
+			"packages/envoy/loadtest/job/issue-list-run.sh v1-same builds both revisions with the identical clock-input overlay; CI leaves it unset")
 	}
 	profile := issuelistseed.Production
 	switch corpus := os.Getenv(v1CompareCorpusEnv); corpus {
@@ -693,8 +800,8 @@ func compareV1Corpus(t *testing.T, baseServer string, profile issuelistseed.Prof
 			up = append(up, c)
 		}
 	}
-	t.Logf("%s: %d issues; the head is this tree's build, the base %s; %d cases, %d with the roster down, each read 8 ways at the present and at %s",
-		profile, f.issues, baseServer, len(cases), len(down), v1CompareCut)
+	t.Logf("%s: %d corpus projects, %d issues; head evidence binary %s, base evidence binary %s, fixed Now %s; %d named cases, %d with the roster down, each read 8 ways at the present and at %s",
+		profile, len(corpus.Projects), f.issues, os.Getenv(v1CompareHeadServerEnv), baseServer, v1CompareNow, len(cases), len(down), v1CompareCut)
 
 	pair.compareAll(t, up, &tally)
 	streamed := v1StreamedAnswers(pair.head)
@@ -916,12 +1023,8 @@ func compareV1Refused(t *testing.T, pair *v1Pair, database *store.Store, row v1R
 	for _, c := range cuts {
 		repaired := pair.reader.read(t, pair.base, c.read)
 		rows := v1WholeIssues(c.head.body)
-		head, headErr := c.head.momentless()
-		base, baseErr := repaired.momentless()
-		if err := errors.Join(headErr, baseErr); err != nil {
-			t.Errorf("%s: %v", c.read.name, err)
-			continue
-		}
+		repaired.requireGoneTakeable(t, c.read.name+" (repaired base)", v1CompareNow)
+		head, base := c.head.body, repaired.body
 		if repaired.status != http.StatusOK || repaired.cut != nil || !bytes.HasPrefix(base, head) || rows < v1CompareStreamBlock {
 			at := 0
 			for at < min(len(head), len(base)) && head[at] == base[at] {
@@ -982,6 +1085,8 @@ func compareV1Scale(t *testing.T, baseServer string, issues int) {
 		{name: profile.String() + ": every issue", query: ""},
 		{name: profile.String() + ": project " + corpus.LargestProject, query: v1Query("project", corpus.LargestProject)},
 	}, &tally)
+	t.Logf("%s: %d corpus projects, %d seeded issues, 2 named cases and the cold-final-reason read, fixed Now %s",
+		profile, len(corpus.Projects), corpus.Issues, v1CompareNow)
 	t.Logf("%s: the head streamed %d of its answers (their request lines carry stream_fetches)", profile, v1StreamedAnswers(pair.head))
 	tally.report(t, "c-v1-same over "+profile.String())
 }
