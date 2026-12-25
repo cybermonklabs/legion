@@ -51,29 +51,23 @@ FAULTS = {
         "answered ended",
         "endedIsTrue", "refusedRetryAnsweredRefusedTest",
         [("wb: fromPrior(priorOf(c), NOPEND), msg: true", "wb: tombOf(nr, ver + 1, w.fo.term, now), msg: true")]),
-    "reconcile-leaves-limit": (
-        "a reconcile that deletes only the record, which leaves limit.<sid> with no mark and breaks R2-G5 (fan-out's "
-        "answer on v89, point 1)",
-        "limitHasMark", "limitRemovedWithRecordTest",
-        [('emit(A("reconDeletesRecord", s, r.n), { ...w, mk: delRec(w.mk, s), fo: done },',
-          'emit(A("reconDeletesRecord", s, r.n), { ...w, mk: { ...w.mk, recs: w.mk.recs.set(s, NOREC) }, fo: done },')]),
+    "fanout-alone-tombstone-deletes": (
+        "a reconcile that deletes the record beside a newer tombstone after a new identity of envoy_fanout alone, which "
+        "copy rules v7 line 55 forbids, so a later mark's standing record goes",
+        "believedMarkStands", "tombstoneFanoutAloneTest",
+        [('        if (c.key == "tomb") (if (fc and not(mc) and not(plain)) "copy" else "delete")\n',
+          '        if (c.key == "tomb") "delete"\n')]),
 }
 
-VARIANTS = {
-    "copy-replay-before-settle": (
-        "the replay at P of a session's mark at a start or a takeover before the reconcile has settled that session "
-        "(the design states the wait for ends and retire's end (m) only)",
-        [("      canAct(s), not(w.fo.pendv.get(s).has),\n",
-          "      w.fo.up, not(gated), w.fo.recon != \"del\", w.fo.recon != \"fwd\", not(w.fo.pendv.get(s).has),\n")]),
-}
+VARIANTS = {}
 
 FAULTS["claims-end-by-n-alone"] = (
     "a role service that matches an end by N alone: it takes the ended state of binding 1's mark N, which it read, as "
     "the end of binding 2's standing mark of the same N (contract v3's case for F2's history)",
     "claimsKeptWhileStanding", "otherBindingReturnTest",
-    [("    val stands = r.has and not(r.ended) and r.g == c.g\n",
-      "    val stands = r.has and not(r.ended) and r.g == c.g\n"
-      "      and not(w.rs.seenEnd.get(s).has and w.rs.seenEnd.get(s).n == r.n)\n")])
+    [("    val release = (r.has and r.ended and r.g == c.g) or not(r.has)\n",
+      "    val release = (r.has and r.ended and r.g == c.g) or not(r.has)\n"
+      "      or (w.rs.seenEnd.get(s).has and w.rs.seenEnd.get(s).n == r.n)\n")])
 
 
 def patch(name, rule, reps, src, sub):

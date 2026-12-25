@@ -42,10 +42,10 @@
   "run": "refusedRetryAnsweredRefusedTest"
  },
  {
-  "name": "reconcile-leaves-limit",
-  "control": "a reconcile that deletes only the record, which leaves limit.<sid> with no mark and breaks R2-G5 (fan-out's answer on v89, point 1)",
-  "violates": "limitHasMark",
-  "run": "limitRemovedWithRecordTest"
+  "name": "fanout-alone-tombstone-deletes",
+  "control": "a reconcile that deletes the record beside a newer tombstone after a new identity of envoy_fanout alone, which copy rules v7 line 55 forbids, so a later mark's standing record goes",
+  "violates": "believedMarkStands",
+  "run": "tombstoneFanoutAloneTest"
  },
  {
   "name": "claims-end-by-n-alone",

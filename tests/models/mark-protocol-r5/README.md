@@ -1,4 +1,104 @@
-# The mark: mail of an agent that suspends (round 5a)
+# The mark core's records and fan-out's copies (round 5b): `mark_copy.qnt`
+
+`mark_copy.qnt` checks the mark core of root R18 as INFRA-7055's mark contract v3, INFRA-9512's spec v19 and
+INFRA-9512's copy rules v7 state it (the copy rules replace the copy design for every core rule; spec v19 governs where
+they differ). `r5b-differences.md` names the source line of each rule that round 5b took, changed or left out. Contract
+v3 removed rows 4, 6, 8, 9, 11 and 13 (INFRA-6725 v30), so the model holds no `limit.<sid>`, `taken.<sid>`, charge,
+flag, anchor or gate marker. The role service is a minimal reader of `mark.<sid>` for contract v3's new-binding case;
+the full role-service model of INFRA-7055's spec v88 "A marked holder (R11)" is INFRA-9604's (task mark-model).
+
+## Actors and state
+
+- Two sessions, S and T, of one partition. Each has an owner with one last intent (a mark of N, or an end), which
+  suspends, retries, resumes or abandons (end (a)), deletes its actor (end (b)), and republishes its last intent at its
+  own restart or on the restore wake; a session can come back under a new binding, whose suspend numbers start at 1.
+- An operator that reads `mark.<sid>` and puts (b) under the `.op` key; a move back of a session (`retire`).
+- The heads view: a live head names the session's binding; the session can retire its own contexts.
+- `envoy_session_marks`: `mark.<sid>` with its version, the writer's term and its revision; `fanout-identity`.
+  `envoy_fanout`: `markcopy.<sid>` (absent, a live copy with `prior`, `pending` and a held end, a tombstone, or a key
+  that holds only `pending`); `marks-identity`; `marks-reconciled`; the partition's owner key (its revision and term
+  counter, which every activation raises); the checkpoint. `envoy_session_ends`: the owner's key and the `.op` key.
+- Fan-out's partition owner: one write sequence at a time (copy batch with the owner key, then the record, then the
+  answer); a refused create or raise writes its copy back before it answers; ends retried until they land; the
+  reconcile at a start, a takeover or a new identity, beside the core, with its gate; the pending view and its fenced
+  decision; the three sources of case m (a move back, a mark that meets no live head over a standing record, and the
+  fenced decision over a write-back's pending view with no record); end (c) from the session's own retirement; the
+  `not_owner` refusal; the record's delete (tombstone first) and the tombstone's purge after 96 hours.
+- The deposed or old process: a record put or a copy batch issued before a takeover or a stop can still land later,
+  be refused, or be lost.
+- The role service's minimal reader: claims under a binding, released only on a read of `mark.<sid>` under a current
+  `marks-reconciled` that shows that binding's mark ended, or the record absent.
+- The environment: time (a tick is 24 hours), a full marks bucket, backups, a repair of either bucket from a backup
+  (the marks bucket's at most 72 hours old), an empty marks bucket, forced recoveries of either or both buckets to a
+  lagging replica's point, the whole-store restore, and a restore of `envoy_session_ends`.
+
+## Properties
+
+| Property | Kind | Meaning |
+| --- | --- | --- |
+| `settledAgree` | hold | Outside every write in progress, a record and its copy agree. |
+| `appliedOnlyLive` | hold | A mark is answered applied, and a fenced decision applies it, only where a live head names its owner and binding and no end of that N stands. |
+| `endedIsTrue` | hold | A mark answered ended names an end a record took, an end key of that N, or a record or tombstone of a newer binding. |
+| `believedMarkStands` | hold | A mark the owner was told applied, and has not ended, stands while the marks are current. |
+| `clearedEndHolds` | hold | An end the owner saw answered leaves no standing mark of its N or below. |
+| `refusedNeverStands` | hold | A mark answered refused or `not_owner` stands only while the owner's end of its N is still to apply, or after a new marks identity. |
+| `tombstoneHolds` | hold | A record fan-out deleted does not come back, but where a recovery of `envoy_fanout` lost the copy's writes. |
+| `claimsKeptWhileStanding` | hold | Contract v3 row 10: the role service never takes another state as the end of a standing mark of the claims' binding. |
+| `recordAfterKey` | hold | A record ended by (a) or (b) never goes before its end key. |
+| `versionRises` | hold | No write lowers a record's version. |
+| `noDeposedCopy` | hold | A copy batch of a process that no longer holds the owner key never lands. |
+| `caseMOnlyWithoutHead` | hold | A fenced decision writes case m only where no live head names the owner and binding. |
+| `refusedNotForward` | hold | A refused mark's copy is written forward only after a new marks identity. |
+
+Witnesses: `deposedWriteCopied`, `fencedEndLanded`, `fencedApplyLanded`, `createWrittenBack`, `raiseWrittenBack`,
+`refusedWriteBack`, `forwardUnderGate`, `reconDeletedRecord`, `tombstoneGone`, `restoreWakeRepublished`,
+`pendingSetAgain`, `endRetryLanded`, `deposedLanded`, `mEndNoHead`, `notOwner`, `refusedFullUnderGate`,
+`otherBindingReleased`.
+
+## Runs, faults and focused starts
+
+- `mark_copy_test.qnt` (from `tools/mkcopyruns.py`): the check cases that still apply, rewritten where the sources
+  change them, among them the deposed-owner cases (`deposedCreateAppliedTest`, `deposedCreateAfterEndTest`,
+  `fencedEndBeatsDeposedRaiseTest`, `noLiveHeadCaseMTest`, `plainStartEndWaitsTest`, `crashRaiseBeforeRecordTest`) and
+  the new rules (`activationTermCopyTest`, `notOwnerTest`, `mEndNoHeadTest`, `moveBackCaseMTest`,
+  `sessionEndsCaseCTest`, `endBOverATest`, `refusedFullUnderGateTest`, `tombstoneFanoutAloneTest`); one run for each
+  fault; and contract v3's case for F2's history, `otherBindingReturnTest`: binding 1's mark ends and its claims go;
+  binding 2, whose suspend numbers start again at 1, takes the kept record again with N=1; its claims stay while that
+  mark stands; its end releases them; the record goes. Every run checks every invariant after every step.
+- `faults/*.patch` named in `tools/copy-faults.json` (from `tools/mkcopyfaults.py`): each plants one control of the
+  sources, with the property it violates and the run that fails on it; `claims-end-by-n-alone` is the v3 case's control.
+  `tools/runcopyfaults.sh` applies each in a copy and runs its run.
+- `mark_copy_focus.qnt` (from `tools/mkcopyfocus.py` and the runs' ITF traces): init actions inside the deposed-owner,
+  refusal and recovery paths; `tools/focuscopy.sh` simulates from each.
+
+## Commands (in this directory; the pinned Quint in `QUINT`, `QUINT_HOME` set)
+
+```
+$QUINT typecheck mark_copy.qnt
+$QUINT test mark_copy_test.qnt --main mark_copy_test --max-samples 1 --seed 0x51a7
+tools/simcopy.sh . sim 7 800 60 <out dir>
+tools/focuscopy.sh . <out dir> 31 200 40
+(cd ../../.. && tests/models/mark-protocol-r5/tools/runcopyfaults.sh <out dir>)
+```
+
+## What this model leaves out
+
+- `held.<sid>` and `markheld.<sid>`, unreadable keys, `reconcile-gen` and the fence F, `wake-key` and
+  `first_wake_owed`, the repair's counts and the copy's `restored` field, the first turn-on and the marks-off setting,
+  the end key's raw-block checks, the contexts' absence rules and the wakes (r5b-differences.md, B13).
+- One partition: partition 0's gate records collapse into one reconcile.
+- Presence: the role service's minimal reader releases claims on the read alone.
+- Exhaustive checking: simulation, focused simulation and scripted runs only.
+
+# Round 5a (history): `mark_protocol.qnt`
+
+> Round 5a modelled mechanism v13's booking design (the `limit.<sid>` charge, `taken.<sid>`, the lease's flag and
+> anchor, the gate markers and M4.6), which INFRA-6725 v30 removed (dispatch://INFRA-8633/comment/92ab55f5-f067-4b33-a618-10a2d87d0222).
+> Its results are history and govern nothing. After contract v3's cut, what is left of `mark_protocol.qnt` (the record,
+> the ends and the owner) is what `mark_copy.qnt` already models on the governing sources, so it is not rebuilt. The
+> sections below describe round 5a as it was.
+
+## The mark: mail of an agent that suspends (round 5a)
 
 This model checks the mark protocol of root R18: the mark contract's rows as round 4's model drew them at contract
 version 88 (dispatch://INFRA-7053/artifact/mark-contract-md, content token
@@ -117,9 +217,3 @@ and witnesses from the model. `tools/tracediff.py` prints an ITF trace as each s
 - Legacy actions (M1.6), the open-key read's bound (M1.7), byte sizes, alerts, and more than two sessions, roles,
   projects or role messages.
 - Exhaustive checking: `quint run` draws random traces, so a pass proves nothing about traces it did not draw.
-
-> **History.** The sections above describe round 5a, which modelled mechanism v13's booking design (the
-> `limit.<sid>` charge, `taken.<sid>`, the lease's flag and anchor, the gate markers and M4.6). INFRA-6725 v30 removed
-> that design, so `mark_protocol.qnt`'s round-5a results are history (dispatch://INFRA-8633/comment/92ab55f5-f067-4b33-a618-10a2d87d0222).
-> Round 5b governs, on INFRA-7055's mark contract v3, INFRA-9512's spec v19 and copy rules v7, and INFRA-7055's spec
-> v88 (R11).

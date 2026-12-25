@@ -1,12 +1,12 @@
 # missing-record-forward-whatever-changed: a reconcile that writes a missing record forward whatever store changed, which brings M5 back after the envoy_fanout repair.
 --- a/tests/models/mark-protocol-r5/mark_copy.qnt
 +++ b/tests/models/mark-protocol-r5/mark_copy.qnt
-@@ -680,7 +680,7 @@
-       else if (c.term > r.term) (if (c.key == "tomb") "delete" else "forward")
+@@ -716,7 +716,7 @@
        else "copy"
      else if (c.key == "live")
--      if (plain or (fc and not(mc))) (if (c.hasPrior) "back" else "tomb")
-+      if (plain) (if (c.hasPrior) "back" else "tomb")
+       if (plain and c.term == t and not(c.ended)) ""
+-      else if (plain or (fc and not(mc))) (if (c.hasPrior) "back" else "tomb")
++      else if (plain) (if (c.hasPrior) "back" else "tomb")
        else "forward"
      else if (r.has)
        if (mc and not(fc) and not(plain)) "delete" else "copy"

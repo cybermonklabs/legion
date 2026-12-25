@@ -1,16 +1,14 @@
 // -*- mode: Bluespec; -*-
-/// Fan-out's copy of each mark record (round 5b): the design "Fan-out's part: fan-out keeps its own copy of each mark
-/// record" (marks-repair-fanout-copy.txt, file version 89, token
-/// sha256:7df0f5120bb7bc67eb452020a034fc93daf282531175e28d9281e86ec96dfe8d) with fan-out's answers on mark contract v89
-/// (marks-v89-answers.txt, token sha256:ca9d9fdcd75fe2162e5604a6c3225486866a08c14d4b08f9bbc12004ffefe3f0). It models
-/// fan-out's two stores, `envoy_session_marks` (the records) and `envoy_fanout` (the copies, the owner key and
-/// `marks-reconciled`), and `envoy_session_ends`: the copy written before its record with the version and the
-/// writer's term (section 1), the tombstone, the refused write's write-back to `prior`, the reconcile's table
-/// (section 2), the gate (section 3), the pending view and its fenced decision, the restore wake (section 4), and
-/// INFRA-9512's deposed partition owner, whose record put lands after a takeover or a restart. The role service is
-/// cut down to `limit.<sid>`, its claims (contract v3 row 10: claims free once `mark.<sid>` reads ended or absent) and its
-/// move's re-read of `mark.*`; `taken.<sid>` is cut, as contract v3 has none. README.md names the actors, the
-/// invariants and what this module leaves out.
+/// The mark core's records and fan-out's copies (round 5b), on INFRA-7055's mark contract v3, INFRA-9512's spec v19
+/// and INFRA-9512's copy rules v7, which replace the copy design for every core rule (spec v19 governs where they
+/// differ). It models fan-out's two stores, `envoy_session_marks` (the records) and `envoy_fanout` (the copies, the
+/// owner key and `marks-reconciled`), and `envoy_session_ends`: the copy written before its record with the version and
+/// the writer's term, the tombstone, the refused write's write-back to `prior`, the reconcile's branches, the gate, the
+/// pending view and its fenced decision, the restore wake, the three sources of case m, and INFRA-9512's deposed
+/// partition owner, whose writes land after a takeover or a restart. Contract v3 removed rows 4, 6, 8, 9, 11 and 13
+/// (INFRA-6725 v30), so no `limit.<sid>`, `taken.<sid>`, flag or anchor is modelled; the role service is a minimal reader
+/// of `mark.<sid>` that releases a binding's claims (contract v3 row 10). README.md names the actors, the invariants and
+/// what this module leaves out; r5b-differences.md names each rule's source line.
 module mark_copy {
   // ===== Bounds =====
   pure val SESSIONS = Set("S", "T")
@@ -43,9 +41,8 @@ module mark_copy {
   }
   /// end.<owner>.<sid> and end.<owner>.<sid>.op: `at` when written, `ans` the time of fan-out's answer (-1 none).
   type EndKey = { has: bool, g: int, n: int, at: int, ans: int, kind: str }
-  type Limit = { has: bool, charges: int }
   /// envoy_session_marks. `prev` is each record before its last write, which a forced recovery can fall back to.
-  type Marks = { recs: str -> MarkRec, prev: str -> MarkRec, limits: str -> Limit, fidSeen: int, seq: int, id: int }
+  type Marks = { recs: str -> MarkRec, prev: str -> MarkRec, fidSeen: int, seq: int, id: int }
   /// envoy_fanout: the copies, `marks-identity` (midSeen), `marks-reconciled` (recMid, recFid), the ends identity it
   /// last saw, the partition's owner key (its revision `okRev`, its takeover counter `ctr`) and its checkpoint `cp`.
   type Fan = {
@@ -57,10 +54,11 @@ module mark_copy {
   type Msg = { s: str, g: int, n: int, at: int }
   /// One write sequence of the partition's owner: op "create", "raise", "end", "fence" or "delete"; step "copy",
   /// "rec", "wb" or "answer". `wb` is the copy that a refusal writes back. `msg` says the work answers the message at
-  /// the checkpoint; `key` names the end key it answers ("own", "op" or "").
+  /// the checkpoint; `key` names the end key it answers ("own", "op", "" or "notowner", a mark refused `not_owner`
+  /// once the record is ended with case m); `mg` and `mn` the mark it answers then.
   type Work = {
     has: bool, s: str, op: str, step: str, recRev: int, copyRev: int, rec: MarkRec, copy: Copy, wb: Copy,
-    msg: bool, key: str,
+    msg: bool, key: str, mg: int, mn: int,
   }
   /// A write that an old or deposed process issued and that can still land: a record put ("rec"), or a copy batch
   /// ("copy") with the owner key at the revision that process held.
@@ -75,13 +73,13 @@ module mark_copy {
   type Head = { live: bool, g: int }
   /// An answer on the owner's lane; it echoes the request.
   type Ans = { s: str, what: str, g: int, n: int, res: str, id: int }
-  /// The role service: the protection flag it keeps for each session, the marks identity its move last ran under, the
-  /// claims each session holds under its binding, and the last ended record it read for each session.
+  /// The role service's minimal reader (contract v3 row 10): the claims each session holds under its binding, and the
+  /// last ended record it read for each session.
   type Claim = { has: bool, g: int, n: int }
-  type RS = { prot: str -> bool, moveMid: int, claims: str -> Claim, seenEnd: str -> Claim }
+  type RS = { claims: str -> Claim, seenEnd: str -> Claim }
   type World = {
     mk: Marks, fn: Fan, en: Ends, fo: FanOut, ow: str -> Own, heads: str -> Head, stream: List[Msg],
-    lane: Set[Ans], flights: Set[Flight], rs: RS, ids: int, nextAns: int, mkFull: bool,
+    lane: Set[Ans], flights: Set[Flight], rs: RS, ids: int, nextAns: int, mkFull: bool, moved: Set[str],
   }
   type Backup = { has: bool, at: int, mk: Marks, fn: Fan, en: Ends }
   /// The points that lagging replicas of the two buckets hold.
@@ -89,7 +87,7 @@ module mark_copy {
   type Act = { name: str, why: str, s: str, n: int }
   type Ghost = {
     appliedAfterAbandon: bool, appliedNoHead: bool, endedUntrue: bool, recordBeforeKey: bool, versionLowered: bool,
-    deposedCopy: bool, anchoredSuspended: bool, releasedWhileStanding: bool, mEndWithHead: bool, refusedForward: bool,
+    deposedCopy: bool, releasedWhileStanding: bool, mEndWithHead: bool, refusedForward: bool,
     refused: Set[(str, int, int)], refusedExempt: Set[(str, int, int)], deleted: str -> Set[(int, int)],
     realEnded: str -> Set[(int, int)], copyLost: Set[str], paths: Set[str],
   }
@@ -103,11 +101,10 @@ module mark_copy {
     hasPrior: false, prior: NOPRIOR, pend: NOPEND, heldEnd: NOHELD, delAt: 0, rev: 0,
   }
   pure val NOEND: EndKey = { has: false, g: 0, n: 0, at: 0, ans: -1, kind: "" }
-  pure val NOLIMIT: Limit = { has: false, charges: 0 }
   pure val NOCLAIM: Claim = { has: false, g: 0, n: 0 }
   pure val NOWORK: Work = {
     has: false, s: "", op: "", step: "", recRev: 0, copyRev: 0, rec: NOREC, copy: NOCOPY, wb: NOCOPY,
-    msg: false, key: "",
+    msg: false, key: "", mg: 0, mn: 0,
   }
 
   // ===== State =====
@@ -121,8 +118,7 @@ module mark_copy {
   var gh: Ghost
 
   pure val W0: World = {
-    mk: { recs: SESSIONS.mapBy(s => NOREC), prev: SESSIONS.mapBy(s => NOREC), limits: SESSIONS.mapBy(s => NOLIMIT),
-          fidSeen: 1, seq: 0, id: 1 },
+    mk: { recs: SESSIONS.mapBy(s => NOREC), prev: SESSIONS.mapBy(s => NOREC), fidSeen: 1, seq: 0, id: 1 },
     fn: { copies: SESSIONS.mapBy(s => NOCOPY), prev: SESSIONS.mapBy(s => NOCOPY), midSeen: 1, recMid: 1, recFid: 1,
           endsSeen: 1, seq: 0, id: 1, okRev: 0, ctr: 0, cp: 0 },
     en: { own: SESSIONS.mapBy(s => NOEND), op: SESSIONS.mapBy(s => NOEND), id: 1 },
@@ -131,8 +127,8 @@ module mark_copy {
     ow: SESSIONS.mapBy(s => { g: 1, n: 0, phase: "run", intent: "", endKind: "", held: false, wake: false }),
     heads: SESSIONS.mapBy(s => { live: true, g: 1 }),
     stream: List(), lane: Set(), flights: Set(),
-    rs: { prot: SESSIONS.mapBy(s => false), moveMid: 1, claims: SESSIONS.mapBy(s => NOCLAIM), seenEnd: SESSIONS.mapBy(s => NOCLAIM) },
-    ids: 1, nextAns: 1, mkFull: false,
+    rs: { claims: SESSIONS.mapBy(s => NOCLAIM), seenEnd: SESSIONS.mapBy(s => NOCLAIM) },
+    ids: 1, nextAns: 1, mkFull: false, moved: Set(),
   }
   action init = all {
     w' = W0,
@@ -143,7 +139,7 @@ module mark_copy {
     budget' = 0,
     gh' = {
       appliedAfterAbandon: false, appliedNoHead: false, endedUntrue: false, recordBeforeKey: false,
-      versionLowered: false, deposedCopy: false, anchoredSuspended: false, releasedWhileStanding: false, mEndWithHead: false,
+      versionLowered: false, deposedCopy: false, releasedWhileStanding: false, mEndWithHead: false,
       refusedForward: false,
       refused: Set(), refusedExempt: Set(), deleted: SESSIONS.mapBy(s => Set()), realEnded: SESSIONS.mapBy(s => Set()),
       copyLost: Set(), paths: Set(),
@@ -233,10 +229,9 @@ module mark_copy {
     m.recs.get(s).rev == expRev and (not(m.recs.get(s).has) or r.ver > m.recs.get(s).ver)
   pure def putRec(m: Marks, s: str, r: MarkRec): Marks =
     { ...m, seq: m.seq + 1, recs: m.recs.set(s, { ...r, rev: m.seq + 1 }), prev: m.prev.set(s, m.recs.get(s)) }
-  /// Fan-out's answer on v89, point 1: the removal deletes a zero `limit.<sid>` (or one that a repair brought back beside
-  /// a tombstone), then the record by sequence.
+  /// Row 5(v): the record is deleted by sequence.
   pure def delRec(m: Marks, s: str): Marks =
-    { ...m, recs: m.recs.set(s, NOREC), prev: m.prev.set(s, m.recs.get(s)), limits: m.limits.set(s, NOLIMIT) }
+    { ...m, recs: m.recs.set(s, NOREC), prev: m.prev.set(s, m.recs.get(s)) }
   pure def answer(x: World, s: str, what: str, g: int, n: int, res: str): World =
     { ...x, lane: x.lane.union(Set({ s: s, what: what, g: g, n: n, res: res, id: x.nextAns })), nextAns: x.nextAns + 1 }
   /// Fan-out's answer to an end key: the answer time starts the key's keep.
@@ -254,8 +249,9 @@ module mark_copy {
       { ...g0, appliedAfterAbandon: g0.appliedAfterAbandon or endStands(s, g, n),
         appliedNoHead: g0.appliedNoHead or not(liveHead(s, g)) }
     else if (res == "ended")
-      { ...g0, endedUntrue: g0.endedUntrue or not(endStands(s, g, n) or g0.realEnded.get(s).exists(d => d._1 == g and d._2 >= n)) }
-    else if (res == "refused") { ...g0, refused: g0.refused.union(Set((s, g, n))) }
+      { ...g0, endedUntrue: g0.endedUntrue or not(endStands(s, g, n) or g0.realEnded.get(s).exists(d => d._1 == g and d._2 >= n)
+                                                   or (rec(s).has and rec(s).g > g) or (cpy(s).key == "tomb" and cpy(s).g > g)) }
+    else if (res == "refused" or res == "not_owner") { ...g0, refused: g0.refused.union(Set((s, g, n))) }
     else g0
 
   // ===== The owner (rows 1 to 3, the end's answer and the restore wake) =====
@@ -292,13 +288,15 @@ module mark_copy {
     val same = a.g == o.g and a.n == o.n
     val o2 =
       if (a.what == "mark" and same and o.intent == "mark" and a.res == "applied") { ...o, phase: "suspended", held: false }
-      else if (a.what == "mark" and same and o.intent == "mark" and a.res == "refused") { ...o, phase: "run", intent: "end", endKind: "a", held: true }
+      else if (a.what == "mark" and same and o.intent == "mark" and (a.res == "refused" or a.res == "not_owner"))
+        { ...o, phase: "run", intent: "end", endKind: "a", held: true }
       else if (a.what == "mark" and same and o.intent == "mark") { ...o, phase: "run", held: false }
       else if (a.what == "end" and same and o.intent == "end") { ...o, held: false }
       else o
     val x = { ...w, lane: w.lane.exclude(Set(a)), ow: w.ow.set(a.s, o2) }
     emit(B("ownerHears", a.res, a.s, a.n),
-      if (a.what == "mark" and same and o.intent == "mark" and a.res == "refused") putOwnEnd(x, a.s, o.g, o.n, now, "a") else x, gh)
+      if (a.what == "mark" and same and o.intent == "mark" and (a.res == "refused" or a.res == "not_owner"))
+        putOwnEnd(x, a.s, o.g, o.n, now, "a") else x, gh)
   }
   /// The restore wake, or the owner's own restart: it republishes the last intent for each actor with its N (row 3's
   /// restart rule).
@@ -319,11 +317,17 @@ module mark_copy {
     emit(A("operatorEnd", s, rec(s).n),
       { ...w, en: { ...w.en, op: w.en.op.set(s, { has: true, g: rec(s).g, n: rec(s).n, at: now, ans: -1, kind: "b" }) } }, gh),
   }
-  /// The session's heads retire for absence, or the session comes back under a new binding once its owner holds no
-  /// intent of the old one.
+  /// The session ends by its own stored retirement of its contexts (end (c), spec v19 line 131), or comes back under a
+  /// new binding once its owner holds no intent of the old one.
   action headRetires(s: str): bool = all {
     w.heads.get(s).live,
     emit(A("headRetires", s, 0), { ...w, heads: w.heads.set(s, { ...w.heads.get(s), live: false }) }, gh),
+  }
+  /// A move back of the session to the listener (row 14): `retire` retires its contexts, so it is never marked again,
+  /// and its mark ends with case m (spec v19 line 137).
+  action moveBack(s: str): bool = all {
+    w.heads.get(s).live,
+    emit(A("moveBack", s, 0), { ...w, heads: w.heads.set(s, { ...w.heads.get(s), live: false }), moved: w.moved.union(Set(s)) }, gh),
   }
   action sessionReturns(s: str): bool = all {
     not(w.heads.get(s).live), w.heads.get(s).g < MAX_G, not(own(s).held),
@@ -335,28 +339,33 @@ module mark_copy {
 
   // ===== Fan-out: the apply step (rows 2 and 3, section 1) =====
   /// The decision for a mark that meets no pending view. A mark at or below the N of its owner's ended record does not
-  /// take that record again and is answered ended (contract v88, row 3).
+  /// take that record again and is answered ended (contract v3, row 3); a mark of an older binding than the record's
+  /// or a kept tombstone's takes nothing and is answered ended (spec v19 component 5, line 139).
   pure def markDecision(r: MarkRec, c: Copy, m: Msg, endN: bool): str =
     if (r.has and r.g == m.g)
       if (r.ended and m.n <= r.n) "ended"
       else if (m.n < r.n) "stale"
       else if (m.n == r.n) (if (endN) "wait" else "again")
       else if (endN) "ended" else "raise"
-    else if (r.has) (if (m.g < r.g) "stale" else if (endN) "ended" else "raise")
+    else if (r.has) (if (m.g < r.g) "ended" else if (endN) "ended" else "raise")
     else if (c.key == "tomb" and c.g == m.g and m.n <= c.n) "ended"
-    else if (c.key == "tomb" and c.g > m.g) "stale"
+    else if (c.key == "tomb" and c.g > m.g) "ended"
     else if (endN) "ended"
     else "create"
   /// A record newer than its copy, or with no copy key: fan-out writes the copy wherever it reads such a record.
   def recordNewer(s: str): bool =
     rec(s).has and (cpy(s).key == "none" or cpy(s).key == "pend" or (cpy(s).key == "live" and cpy(s).ver < rec(s).ver))
-  /// The replay at P (and every mark after it): the partition takes the mark at its checkpoint.
+  /// The replay at P (and every mark after it): the partition takes the mark at its checkpoint. At a plain start or
+  /// takeover only the ends and `retire`'s end wait for the reconcile, not marks (spec v19 line 135). A mark that would
+  /// take the record, the record's own N and a raise included, meets a leader listing of the session's heads first;
+  /// where it finds no live head, a standing record is first written ended with case m, and the mark is answered
+  /// `not_owner` (spec v19 line 139).
   action fanMark: bool = all {
     free, w.fn.cp < w.stream.length(),
     val m = w.stream[w.fn.cp]
     val s = m.s
     all {
-      canAct(s), not(w.fo.pendv.get(s).has),
+      w.fo.up, not(gated), w.fo.recon != "del", w.fo.recon != "fwd", not(w.fo.pendv.get(s).has),
       if (now >= m.at + AGE)
         emit(A("fanSkipsGoneMark", s, m.n), advance(w), gh)
       else all {
@@ -366,7 +375,16 @@ module mark_copy {
         val d = markDecision(r, c, m, endStands(s, m.g, m.n))
         val ver = imax(r.ver, c.ver) + 1
         val nr = { has: true, g: m.g, n: m.n, ended: false, kind: "", endAt: 0, ver: ver, term: w.fo.term, rev: 0 }
-        if (d == "stale" or d == "ended")
+        val noHead = not(w.heads.get(s).live) and (d == "create" or d == "raise" or d == "again" or d == "wait")
+        if (noHead and r.has and not(r.ended)) {
+          val er = { ...r, ended: true, kind: "m", endAt: now, ver: ver, term: w.fo.term }
+          emit(A("fanEndsMNoHead", s, m.n), withWork(w, { ...NOWORK, has: true, s: s, op: "end", step: "copy",
+            recRev: r.rev, copyRev: c.rev, rec: er, copy: copyOf(er, w.fo.term), wb: NOCOPY, msg: true, key: "notowner",
+            mg: m.g, mn: m.n }), addPath(gh, "mEndNoHead"))
+        } else if (noHead)
+          emit(A("fanRefusesNotOwner", s, m.n), advance(answer(w, s, "mark", m.g, m.n, "not_owner")),
+            addPath(markAnswerGhost(gh, s, m.g, m.n, "not_owner"), "notOwner"))
+        else if (d == "stale" or d == "ended")
           emit(B("fanAnswersMark", d, s, m.n), advance(answer(w, s, "mark", m.g, m.n, d)), markAnswerGhost(gh, s, m.g, m.n, d))
         else if (d == "again")
           if (liveHead(s, m.g))
@@ -384,6 +402,16 @@ module mark_copy {
             wb: raiseBack(r, c, w.fo.term), msg: true }), gh)
       },
     },
+  }
+  /// Under the gate a mark is answered `refused: full` where the bucket is full, and otherwise settled with no answer;
+  /// the owner's retry of that N is decided once the gate opens (spec v19 line 135).
+  action fanMarkGated: bool = all {
+    free, w.fn.cp < w.stream.length(), w.fo.up, gated or w.fo.recon == "del" or w.fo.recon == "fwd",
+    val m = w.stream[w.fn.cp]
+    if (w.mkFull and now < m.at + AGE)
+      emit(A("fanRefusesFullUnderGate", m.s, m.n), advance(answer(w, m.s, "mark", m.g, m.n, "refused")),
+        addPath(markAnswerGhost(gh, m.s, m.g, m.n, "refused"), "refusedFullUnderGate"))
+    else emit(A("fanSettlesMarkUnderGate", m.s, m.n), advance(w), gh),
   }
   /// Step 1: the copy batch. A refused batch drops the work, and fan-out reads again.
   action fanCopy: bool = {
@@ -447,7 +475,10 @@ module mark_copy {
     all {
       w.fo.up, k.has, k.step == "answer",
       val x0 = { ...w, fo: { ...w.fo, work: NOWORK, pendv: if (k.op == "fence") w.fo.pendv.set(s, NOPEND) else w.fo.pendv } }
-      if (k.op == "end") {
+      if (k.op == "end" and k.key == "notowner") {
+        emit(A("fanRefusesNotOwner", s, k.mn), advance(answer(x0, s, "mark", k.mg, k.mn, "not_owner")),
+          addPath(markAnswerGhost(gh, s, k.mg, k.mn, "not_owner"), "notOwner"))
+      } else if (k.op == "end") {
         emit(A("fanAnswersEnd", s, k.rec.n), if (k.key == "") x0 else answerKey(x0, s, k.key, "ended"), addPath(gh, "endApplied"))
       } else if (k.op == "fence")
         emit(A("fanFenceLands", s, k.rec.n), x0,
@@ -473,7 +504,8 @@ module mark_copy {
   /// deposed write landed: fan-out writes the copy from it and ends the pending view, and the replay decides the mark
   /// from the record. Otherwise it writes the decided state, copy first, by compare-and-set at the revision it read
   /// (0 where the record is absent): the owner's stored end of that N, else applied where a live head names the owner
-  /// and binding, else case m.
+  /// and binding, else case m, the third source of m: where the record does not stand and the view is pending for a
+  /// create or raise that a start's or takeover's reconcile wrote back (spec v19 line 139).
   action fanDecide(s: str): bool = {
     val pv = w.fo.pendv.get(s)
     val r = rec(s)
@@ -514,7 +546,7 @@ module mark_copy {
       val res =
         if (r.has and r.g == k.g)
           if (k.n < r.n) "stale"
-          else if (k.n == r.n and r.ended) "ended"
+          else if (k.n == r.n and r.ended) (if (kind == "b" and r.kind == "a") "apply" else "ended")
           else "apply"
         else if (r.has and k.g < r.g) "stale"
         else if (r.has) (if (now >= k.at + AGE) "absent" else "wait")
@@ -548,21 +580,17 @@ module mark_copy {
         { ...addPath(gh, "endRetryLanded"), realEnded: gh.realEnded.set(s, gh.realEnded.get(s).union(Set((c.g, c.n)))) }),
     }
   }
-  /// `retire`'s end (m): the heads view holds the session's retirement while its mark stands.
+  /// The session's own stored retirement of its contexts ends its standing mark with (c) (spec v19 line 131); a move
+  /// back's `retire` ends it with case m (spec v19 line 137).
   action fanRetire(s: str): bool = {
     val r = rec(s)
     val c = cpy(s)
     all {
       free, canAct(s), not(w.heads.get(s).live), r.has, not(r.ended), not(w.fo.pendv.get(s).has), not(recordNewer(s)),
-      val nr = { ...r, ended: true, kind: "m", endAt: now, ver: imax(r.ver, c.ver) + 1, term: w.fo.term }
-      emit(A("fanRetires", s, r.n), withWork(w, { ...NOWORK, has: true, s: s, op: "end", step: "copy",
+      val nr = { ...r, ended: true, kind: if (w.moved.contains(s)) "m" else "c", endAt: now, ver: imax(r.ver, c.ver) + 1, term: w.fo.term }
+      emit(B("fanRetires", nr.kind, s, r.n), withWork(w, { ...NOWORK, has: true, s: s, op: "end", step: "copy",
         recRev: r.rev, copyRev: c.rev, rec: nr, copy: copyOf(nr, w.fo.term), wb: NOCOPY, key: "" }), gh),
     }
-  }
-  /// Fan-out deletes a zero `limit.<sid>` once the mark has ended.
-  action fanDropLimit(s: str): bool = all {
-    canAct(s), rec(s).has, rec(s).ended, w.mk.limits.get(s).has, w.mk.limits.get(s).charges == 0,
-    emit(A("fanDropsLimit", s, rec(s).n), { ...w, mk: { ...w.mk, limits: w.mk.limits.set(s, NOLIMIT) } }, gh),
   }
   /// An answered end key goes `EndKeyKeep` after fan-out's answer.
   action fanEndKeyGoes(s: str, key: str): bool = {
@@ -573,16 +601,16 @@ module mark_copy {
         if (key == "op") { ...w, en: { ...w.en, op: w.en.op.set(s, NOEND) } } else { ...w, en: { ...w.en, own: w.en.own.set(s, NOEND) } }, gh),
     }
   }
-  /// The record goes when no `limit.<sid>` remains and its time has passed: for (a) and (b) the later of `EndKeyKeep`
-  /// after the write that ended it and fan-out's delete of the end's key; for (c) and (m) the stream's age. The copy
-  /// becomes a tombstone first, then the record is deleted.
+  /// The record goes when its time has passed (contract v3 row 3): for (a) and (b) the later of `EndKeyKeep` after the
+  /// write that ended it and fan-out's delete of the end's key; for (c) and (m) the stream's age. The copy becomes a
+  /// tombstone first, then the record is deleted.
   def keyGone(s: str, g: int, n: int): bool =
     not(ownKey(s).has and ownKey(s).g == g and ownKey(s).n == n) and not(opKey(s).has and opKey(s).g == g and opKey(s).n == n)
   action fanDelete(s: str): bool = {
     val r = rec(s)
     val c = cpy(s)
     all {
-      free, canAct(s), r.has, r.ended, not(w.mk.limits.get(s).has), not(w.fo.pendv.get(s).has), not(recordNewer(s)),
+      free, canAct(s), r.has, r.ended, not(w.fo.pendv.get(s).has), not(recordNewer(s)),
       if (r.kind == "a" or r.kind == "b") now >= r.endAt + KEEP and keyGone(s, r.g, r.n) else now >= r.endAt + AGE,
       emit(A("fanRemoves", s, r.n), withWork(w, { ...NOWORK, has: true, s: s, op: "delete", step: "copy",
         recRev: r.rev, copyRev: c.rev, rec: r, copy: tombOf(r, imax(r.ver, c.ver) + 1, w.fo.term, now), wb: NOCOPY }), gh),
@@ -619,10 +647,11 @@ module mark_copy {
     w.fo.up,
     emitD(A("fanoutStops", "", 0), { ...w, flights: inFlight(w), fo: { ...w.fo, up: false, work: NOWORK, pendv: SESSIONS.mapBy(s => NOPEND) } }, gh),
   }
-  /// A plain start: the new process writes the owner key, so a batch of the old one is refused.
+  /// A plain start: the new process's activation writes the owner key at one above the highest term it reads
+  /// (copy rules v7, lines 7 and 77), so a batch of the old one is refused and no earlier copy carries its term.
   action fanStarts: bool = all {
     not(w.fo.up),
-    val f = { ...w.fn, seq: w.fn.seq + 1, okRev: w.fn.seq + 1 }
+    val f = { ...w.fn, seq: w.fn.seq + 1, okRev: w.fn.seq + 1, ctr: w.fn.ctr + 1 }
     emit(A("fanoutStarts", "", 0), { ...w, fn: f, fo: started({ ...w, fn: f }, f.okRev, f.id * 100 + f.ctr) }, gh),
   }
   /// A takeover raises the owner term; the deposed owner's record put can still land.
@@ -665,22 +694,29 @@ module mark_copy {
   }
   /// The branch of section 2's table for one session: "" (nothing), "delete", "forward", "copy" (from the record),
   /// "back" (a write-back to `prior` or from the record), "tomb" (a tombstone over the copy), "again" (the pending
-  /// view set again from `pending`), "pendcopy" (a record of the pending N or later: copy from it).
-  pure def branch(r: MarkRec, c: Copy, mc: bool, fc: bool, plain: bool): str =
+  /// view set again from `pending`), "pendcopy" (a record of the pending N or later: copy from it). `t` is this
+  /// activation's term: at a plain start or takeover a copy of that term, a create or raise this process wrote after
+  /// its activation, stays as written; whatever its term, a copy holding an end the record lacks is written forward
+  /// and a tombstone deletes its record (copy rules v7, lines 75-80).
+  pure def branch(r: MarkRec, c: Copy, mc: bool, fc: bool, plain: bool, t: int): str =
     if (c.pend.has)
       if (r.has and r.g == c.pend.g and r.n >= c.pend.n) "pendcopy" else "again"
     else if (r.has and (c.key == "live" or c.key == "tomb"))
       if (c.ver > r.ver)
-        if (c.key == "tomb") "delete"
+        // After a new identity of envoy_fanout alone the records are current: the copy is rewritten from the record,
+        // a restored tombstone among them, and no record is deleted (copy rules v7, line 55).
+        if (c.key == "tomb") (if (fc and not(mc) and not(plain)) "copy" else "delete")
         else if (c.ended and not(r.ended)) "forward"
         else if (mc and not(plain)) "forward"
+        else if (plain and c.term == t) ""
         else "back"
       else if (r.ver > c.ver) "copy"
       else if (agree(r, c)) ""
-      else if (c.term > r.term) (if (c.key == "tomb") "delete" else "forward")
+      else if (c.term > r.term) (if (c.key == "tomb") (if (fc and not(mc) and not(plain)) "copy" else "delete") else "forward")
       else "copy"
     else if (c.key == "live")
-      if (plain or (fc and not(mc))) (if (c.hasPrior) "back" else "tomb")
+      if (plain and c.term == t and not(c.ended)) ""
+      else if (plain or (fc and not(mc))) (if (c.hasPrior) "back" else "tomb")
       else "forward"
     else if (r.has)
       if (mc and not(fc) and not(plain)) "delete" else "copy"
@@ -689,10 +725,12 @@ module mark_copy {
     val r = rec(s)
     val c = cpy(s)
     val plain = w.fo.recon == "plain"
-    val b = branch(r, c, marksChanged, fanoutChanged, plain)
+    val b = branch(r, c, marksChanged, fanoutChanged, plain, w.fo.term)
     val pass = if (b == "delete") "del" else "fwd"
     all {
-      w.fo.up, free, w.fo.recon != "", w.fo.listed, not(w.fo.settled.contains(s)),
+      // The reconcile runs beside the core: a write in progress, its copy already written, is met as a copy of this
+      // activation's term (copy rules v7, lines 75-80).
+      w.fo.up, w.fo.recon != "", w.fo.listed, not(w.fo.settled.contains(s)),
       val done = { ...w.fo, settled: w.fo.settled.union(Set(s)) }
       if (not(plain) and w.fo.recon != pass and b != "")
         emit(B("reconDefers", b, s, 0), { ...w, fo: done }, gh)
@@ -700,7 +738,7 @@ module mark_copy {
         emit(A("reconFindsSettled", s, 0), { ...w, fo: done }, gh)
       else if (b == "delete")
         emit(A("reconDeletesRecord", s, r.n), { ...w, mk: delRec(w.mk, s), fo: done },
-          { ...addPath(gh, if (w.mk.limits.get(s).has) "limitRemovedBesideTombstone" else "reconDeletedRecord"),
+          { ...addPath(gh, "reconDeletedRecord"),
             deleted: gh.deleted.set(s, gh.deleted.get(s).union(Set((r.g, r.n)))) })
       else if (b == "forward")
         if (w.mkFull) emit(A("reconForwardRefusedFull", s, c.n), w, addPath(gh, "forwardWaitsFull"))
@@ -718,7 +756,11 @@ module mark_copy {
         val nc =
           if (b == "copy" or b == "pendcopy") copyOf(r, w.fo.term)
           else if (b == "back") (if (r.has) { ...raiseBack(r, c, w.fo.term), pend: pd } else fromPrior(c.prior, pd))
-          else if (b == "tomb") { ...NOCOPY, key: "tomb", g: c.g, n: c.n, ended: true, kind: c.kind, ver: c.ver + 1, term: w.fo.term, delAt: now }
+          else if (b == "tomb")
+            // The tombstone takes the copy's case where the copy shows the record ended, and case b where it shows it
+            // standing; its deleted_at is the reconcile's time (copy rules v7, line 60).
+            { ...NOCOPY, key: "tomb", g: c.g, n: c.n, ended: true, kind: if (c.ended) c.kind else "b", ver: c.ver + 1,
+              term: w.fo.term, delAt: now }
           else c
         val f = if (b == "again") w.fn else putCopy(w.fn, s, nc)
         val pv = if (b == "again") c.pend else pd
@@ -746,7 +788,7 @@ module mark_copy {
       if (wake) addPath(gh, "restoreWakeStored") else gh),
   }
   action plainFinishes: bool = all {
-    w.fo.up, free, w.fo.recon == "plain", w.fo.listed, w.fo.settled == SESSIONS,
+    w.fo.up, w.fo.recon == "plain", w.fo.listed, w.fo.settled == SESSIONS,
     emit(A("reconPlainDone", "", 0), { ...w, fo: { ...w.fo, recon: "" } }, gh),
   }
   /// A new identity of `envoy_session_ends` alone gates nothing: on its first read partition 0's owner stores the
@@ -757,47 +799,28 @@ module mark_copy {
       ow: w.ow.keys().mapBy(s => { ...own(s), wake: true }) }, addPath(gh, "endsWakeStored")),
   }
 
-  // ===== The role service, cut down (rows 3, 8, 13; mechanism v15's M4.6) =====
-  /// A charge under the mark, while the marks are current and the record stands.
-  action rsCharges(s: str): bool = all {
-    marksCurrent, rec(s).has, not(rec(s).ended), w.mk.limits.get(s).charges == 0,
-    emit(A("rsCharges", s, rec(s).n), { ...w, mk: { ...w.mk, limits: w.mk.limits.set(s, { has: true, charges: 1 }) },
-      rs: { ...w.rs, prot: w.rs.prot.set(s, true) } }, gh),
-  }
-  action rsReceives(s: str): bool = all {
-    w.mk.limits.get(s).charges > 0,
-    emit(A("rsReceives", s, 0), { ...w, mk: { ...w.mk, limits: w.mk.limits.set(s, { has: true, charges: 0 }) } }, gh),
-  }
+  // ===== The role service's minimal reader (contract v3 row 10) =====
   /// A session holds role claims under its binding while its head is live.
   action rsClaims(s: str): bool = all {
     w.heads.get(s).live, not(w.rs.claims.get(s).has),
     emit(A("rsClaims", s, w.heads.get(s).g), { ...w, rs: { ...w.rs, claims: w.rs.claims.set(s, { has: true, g: w.heads.get(s).g, n: 0 }) } }, gh),
   }
-  /// Contract v3 row 10: nothing records the end for the role service. A decision on S's claims reads `mark.<sid>`:
-  /// while a mark of the claims' binding stands they stay; once it reads ended, or absent with the leader's
-  /// confirmation, or a record of another binding stands, they are free (a suspended session has no live presence by
-  /// then; the model leaves presence out). The role service releases only the claims of the end's binding.
+  /// Contract v3 row 10: nothing records the end for the role service. A decision on S's claims reads `mark.<sid>`
+  /// afresh under a current `marks-reconciled`: it releases the claims of a binding only where the read shows that
+  /// binding's mark ended, or the record absent with the leader's confirmation; otherwise they stay. Presence is left
+  /// out: a suspended session has no live presence by the time its mark reads ended.
   action rsDecides(s: str): bool = {
     val r = rec(s)
     val c = w.rs.claims.get(s)
-    val stands = r.has and not(r.ended) and r.g == c.g
+    val release = (r.has and r.ended and r.g == c.g) or not(r.has)
     all {
       marksCurrent, c.has,
-      emit(A(if (stands) "rsKeepsClaims" else "rsReleasesClaims", s, c.g),
-        { ...w, rs: { ...w.rs, claims: if (stands) w.rs.claims else w.rs.claims.set(s, NOCLAIM),
+      emit(A(if (release) "rsReleasesClaims" else "rsKeepsClaims", s, c.g),
+        { ...w, rs: { ...w.rs, claims: if (release) w.rs.claims.set(s, NOCLAIM) else w.rs.claims,
                                 seenEnd: if (r.has and r.ended) w.rs.seenEnd.set(s, { has: true, g: r.g, n: r.n }) else w.rs.seenEnd } },
-        { ...(if (stands) gh else addPath(gh, if (c.g > 1) "otherBindingReleased" else "claimsReleased")),
-          releasedWhileStanding: gh.releasedWhileStanding or (not(stands) and r.has and not(r.ended) and r.g == c.g) }),
+        { ...(if (release) addPath(gh, if (c.g > 1) "otherBindingReleased" else "claimsReleased") else gh),
+          releasedWhileStanding: gh.releasedWhileStanding or (release and r.has and not(r.ended) and r.g == c.g) }),
     }
-  }
-  /// The move after a new identity of `envoy_session_marks` re-reads `mark.*` only once `marks-reconciled` names the
-  /// current identities, and turns the protection of each mark that no record holds into an anchor.
-  action rsMoves: bool = all {
-    w.rs.moveMid != w.mk.id, marksCurrent,
-    val gone = SESSIONS.filter(s => w.rs.prot.get(s) and not(rec(s).has and not(rec(s).ended)))
-    emit(A("rsMovesAfterMarksRepair", "", w.mk.id),
-      { ...w, rs: { ...w.rs, prot: SESSIONS.mapBy(s => w.rs.prot.get(s) and not(gone.contains(s))), moveMid: w.mk.id } },
-      { ...gh, anchoredSuspended: gh.anchoredSuspended or gone.exists(s => believed(s) and w.heads.get(s).live) }),
   }
 
   // ===== Time and the stores (row 15, INFRA-7052's repairs, section 4) =====
@@ -831,8 +854,8 @@ module mark_copy {
   action emptyMarks: bool = all {
     val x = stopped(w)
     emitD(A("emptyMarks", "", x.ids + 1),
-      { ...x, mk: { recs: SESSIONS.mapBy(s => NOREC), prev: SESSIONS.mapBy(s => NOREC), limits: SESSIONS.mapBy(s => NOLIMIT),
-                    fidSeen: 0, seq: 0, id: x.ids + 1 }, ids: x.ids + 1 }, gh),
+      { ...x, mk: { recs: SESSIONS.mapBy(s => NOREC), prev: SESSIONS.mapBy(s => NOREC), fidSeen: 0, seq: 0, id: x.ids + 1 },
+        ids: x.ids + 1 }, gh),
   }
   action repairFanout: bool = all {
     bk.has,
@@ -863,7 +886,7 @@ module mark_copy {
   }
 
   // ===== Steps =====
-  action fanWork: bool = any { fanCopy, fanRecord, fanWriteBack, fanAnswer, fanMark }
+  action fanWork: bool = any { fanCopy, fanRecord, fanWriteBack, fanAnswer, fanMark, fanMarkGated }
   /// The step draws a group first, so fan-out's writes are not starved by the environment's many choices.
   action step: bool = {
     nondet s = SESSIONS.oneOf()
@@ -873,11 +896,11 @@ module mark_copy {
     any {
       any {
         ownerSuspend(s), ownerRetry(s), ownerEnd(s), ownerDeletes(s), ownerRepublish(s, ff), operatorEnd(s), headRetires(s),
-        sessionReturns(s),
+        moveBack(s), sessionReturns(s),
         all { w.lane != Set(), nondet a = w.lane.oneOf() ownerHears(a) },
       },
       any {
-        fanWork, fanCopyFromRecord(s), fanDecide(s), fanEnd(s, key), fanEndRetry(s), fanRetire(s), fanDropLimit(s),
+        fanWork, fanCopyFromRecord(s), fanDecide(s), fanEnd(s, key), fanEndRetry(s), fanRetire(s),
         fanEndKeyGoes(s, key), fanDelete(s), fanTombGoes(s),
       },
       any {
@@ -885,7 +908,7 @@ module mark_copy {
         fanStarts,
         all { w.flights != Set(), nondet fl = w.flights.oneOf() any { flightLands(fl), flightRefused(fl), flightLost(fl) } },
       },
-      any { rsCharges(s), rsReceives(s), rsClaims(s), rsDecides(s), rsMoves },
+      any { rsClaims(s), rsDecides(s) },
       any {
         tick, fanStops, takeover, takeBackup, quorumPoint(fm), fills, roomFrees, repairMarks, emptyMarks, repairFanout,
         forcedRecovery(fm, ff), wholeRestore, restoreEnds,
@@ -928,16 +951,12 @@ module mark_copy {
   val tombstoneHolds = SESSIONS.forall(s =>
     (marksCurrent and rec(s).has and not(gh.copyLost.contains(s))) implies
       not(gh.deleted.get(s).exists(d => d._1 == rec(s).g and rec(s).n <= d._2)))
-  /// R2-G5: no `limit.<sid>` stands without its mark.
-  val limitHasMark = SESSIONS.forall(s => (marksCurrent and w.mk.limits.get(s).has) implies rec(s).has)
   /// Contract v3 row 10: the role service never takes another state as the end of a standing mark of the claims'
   /// binding, so it keeps those claims while that mark stands.
   val claimsKeptWhileStanding = not(gh.releasedWhileStanding)
   /// A record never goes before its end key, and no write of fan-out lowers a record's version.
   val recordAfterKey = not(gh.recordBeforeKey)
   val versionRises = not(gh.versionLowered)
-  /// The role service's move never anchors the protection of a mark that the owner was told applied.
-  val moveKeepsProtection = not(gh.anchoredSuspended)
   /// A copy batch of a process that no longer holds the owner key never lands.
   val noDeposedCopy = not(gh.deposedCopy)
   /// A fenced decision writes case m only where no live head names the owner and binding.
@@ -945,8 +964,8 @@ module mark_copy {
   /// A refused mark's copy is never written forward unless `envoy_session_marks` has a new identity.
   val refusedNotForward = not(gh.refusedForward)
   val allInvariants = settledAgree and appliedOnlyLive and endedIsTrue and believedMarkStands and clearedEndHolds
-    and refusedNeverStands and tombstoneHolds and limitHasMark and claimsKeptWhileStanding and recordAfterKey and versionRises
-    and moveKeepsProtection and noDeposedCopy and caseMOnlyWithoutHead and refusedNotForward
+    and refusedNeverStands and tombstoneHolds and claimsKeptWhileStanding and recordAfterKey and versionRises
+    and noDeposedCopy and caseMOnlyWithoutHead and refusedNotForward
 
   // ===== Witnesses =====
   val deposedWriteCopied = gh.paths.contains("deposedWriteCopied")
@@ -957,10 +976,13 @@ module mark_copy {
   val refusedWriteBack = gh.paths.contains("refusedWriteBack")
   val forwardUnderGate = gh.paths.contains("forwardUnderGate")
   val reconDeletedRecord = gh.paths.contains("reconDeletedRecord")
-  val limitRemovedBesideTombstone = gh.paths.contains("limitRemovedBesideTombstone")
   val tombstoneGone = gh.paths.contains("tombstoneGone")
   val restoreWakeRepublished = gh.paths.contains("restoreWakeRepublished")
   val pendingSetAgain = gh.paths.contains("pendingSetAgain")
   val endRetryLanded = gh.paths.contains("endRetryLanded")
   val deposedLanded = gh.paths.contains("deposedLanded")
+  val mEndNoHead = gh.paths.contains("mEndNoHead")
+  val notOwner = gh.paths.contains("notOwner")
+  val refusedFullUnderGate = gh.paths.contains("refusedFullUnderGate")
+  val otherBindingReleased = gh.paths.contains("otherBindingReleased")
 }

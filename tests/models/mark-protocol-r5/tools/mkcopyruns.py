@@ -91,7 +91,7 @@ RUNS = {
         "Check case (M1): a repair of envoy_session_marks from a backup before the mark; the reconcile under its new\n"
         "  /// identity writes the record forward from its copy, partition 0 stores the restore wake, and the owner's\n"
         "  /// republished mark is answered applied.",
-        ['takeBackup'] + MARK + ['repairMarks'] + GATED + ['rsMoves', 'ownerRepublish("S", true)', 'fanMark', 'hear("S")'],
+        ['takeBackup'] + MARK + ['repairMarks'] + GATED + ['ownerRepublish("S", true)', 'fanMark', 'hear("S")'],
         'rec("S").has and not(rec("S").ended) and agree(rec("S"), cpy("S")) and believed("S") and forwardUnderGate', None),
     "marksRepairDeletesRestoredTest": (
         "Check case (M5): a repair brings back a record deleted after the backup; the reconcile deletes it by its\n"
@@ -107,12 +107,37 @@ RUNS = {
                                                                  'fanDelete("S")', 'fanCopy', 'fanRecord',
                                                                  'ownerRepublish("S", false)', 'fanMark'],
         'not(rec("S").has) and cpy("S").key == "tomb" and w.lane.exists(a => a.what == "mark" and a.res == "ended")', None),
-    "limitBesideTombstoneTest": (
-        "Check case (fan-out's answer on v89, point 1): a repair brings back limit.S with a charge beside S's tombstone;\n"
-        "  /// the reconcile removes the key, then the record.",
-        MARK + ['rsCharges("S")'] + END + ['tick', 'takeBackup', 'rsReceives("S")', 'fanDropLimit("S")'] + DELETE[1:]
-        + ['repairMarks'] + GATED,
-        'not(w.mk.limits.get("S").has) and not(rec("S").has) and limitRemovedBesideTombstone', None),
+    "activationTermCopyTest": (
+        "Spec v19 line 135 and copy rules v7 lines 75-80: after a plain start the replay at P does not wait for the\n"
+        "  /// reconcile; the new process creates the copy, and the reconcile leaves a copy of this activation's term as\n"
+        "  /// written; the record lands and the mark is answered applied.",
+        ['ownerSuspend("S")', 'fanStops', 'fanStarts', 'fanMark', 'fanCopy'] + SETTLE + ['fanRecord', 'fanAnswer', 'hear("S")'],
+        'rec("S").has and agree(rec("S"), cpy("S")) and believed("S")', None),
+    "notOwnerTest": (
+        "Spec v19 line 139: a first mark that meets no live head is answered not_owner, and the owner abandons it.",
+        ['ownerSuspend("S")', 'headRetires("S")', 'fanMark', 'hear("S")'],
+        'not(rec("S").has) and ownKey("S").n == 1 and notOwner', None),
+    "mEndNoHeadTest": (
+        "Spec v19 line 139, the second source of case m: the owner's restart republishes its mark, which meets its\n"
+        "  /// standing record with no live head; fan-out writes the record ended with case m, then answers not_owner.",
+        MARK + ['headRetires("S")', 'ownerRepublish("S", false)', 'fanMark'] + WRITE + ['hear("S")'],
+        'rec("S").ended and rec("S").kind == "m" and mEndNoHead and notOwner', None),
+    "moveBackCaseMTest": (
+        "Spec v19 line 137, the first source of case m: a move back's retire ends the standing mark with case m.",
+        MARK + ['moveBack("S")', 'fanRetire("S")'] + WRITE,
+        'rec("S").ended and rec("S").kind == "m"', None),
+    "sessionEndsCaseCTest": (
+        "Spec v19 line 131: the session's own stored retirement of its contexts ends its mark with (c).",
+        MARK + ['headRetires("S")', 'fanRetire("S")'] + WRITE,
+        'rec("S").ended and rec("S").kind == "c"', None),
+    "endBOverATest": (
+        "Copy rules v7 lines 239-241: an end (b) of N on a record that (a) ended at N applies (b).",
+        MARK + END + ['ownerDeletes("S")', 'fanEnd("S", "own")'] + WRITE + ['hear("S")'],
+        'rec("S").ended and rec("S").kind == "b"', None),
+    "refusedFullUnderGateTest": (
+        "Spec v19 line 135: under the gate a mark is answered refused: full where the bucket is full.",
+        ['takeBackup', 'repairMarks', 'fanStarts', 'fills', 'ownerSuspend("S")', 'fanMarkGated', 'hear("S")'],
+        'not(rec("S").has) and ownKey("S").n == 1 and refusedFullUnderGate', None),
     "restoreEndsRepublishTest": (
         "Check case: a restore of envoy_session_ends loses the owner's end key before fan-out applied it; partition 0\n"
         "  /// stores the restore wake, the owner puts its end again, and the mark ends.",
@@ -130,6 +155,13 @@ RUNS = {
         "Check case: a repair of envoy_fanout alone: the copies are written again from the records.",
         ['takeBackup'] + MARK + ['repairFanout'] + GATED,
         'agree(rec("S"), cpy("S")) and rec("S").has and not(own("S").wake)', None),
+    "tombstoneFanoutAloneTest": (
+        "Copy rules v7 line 55: a repair of envoy_fanout alone brings back a tombstone newer than its session's later\n"
+        "  /// record (created after the tombstone's purge, so at version 1); the reconcile rewrites the copy from the\n"
+        "  /// record and deletes no record. Target of fault fanout-alone-tombstone-deletes.",
+        MARK + END + DELETE + ['takeBackup', 'tick', 'tick', 'tick', 'tick', 'fanTombGoes("S")'] + MARK
+        + ['repairFanout'] + GATED,
+        'rec("S").has and rec("S").n == 2 and agree(rec("S"), cpy("S")) and believed("S")', "believedMarkStands"),
     # Fault runs: each passes here and fails its target on the fault's patch.
     "deposedCopyRefusedTest": (
         "Fault copy-batch-without-owner-key: the deposed owner's decided copy batch is refused after the takeover.",
@@ -165,11 +197,6 @@ RUNS = {
         "  /// copy, so the owner's retry of that N is decided again, never answered ended.",
         ['ownerSuspend("S")', 'fills', 'fanMark', 'fanCopy', 'fanRecord', 'fanWriteBack', 'ownerRetry("S")', 'fanMark'],
         'cpy("S").key == "none" and w.fo.work.op == "create"', "endedIsTrue"),
-    "limitRemovedWithRecordTest": (
-        "Fault reconcile-leaves-limit: the run of limitBesideTombstoneTest.",
-        MARK + ['rsCharges("S")'] + END + ['tick', 'takeBackup', 'rsReceives("S")', 'fanDropLimit("S")'] + DELETE[1:]
-        + ['repairMarks'] + GATED,
-        'not(w.mk.limits.get("S").has)', "limitHasMark"),
     # Contract v3's case for finding F2's history (dispatch://INFRA-8633/comment/37cda35b-3fff-439a-9c36-fa2762203b71).
     "otherBindingReturnTest": (
         "Contract v3 case: S holds claims under binding 1, its mark N=1 ends and its claims are released; the session\n"
@@ -185,9 +212,9 @@ RUNS = {
 }
 
 HEADER = '''// -*- mode: Bluespec; -*-
-/// Round 5b's scripted runs of mark_copy: one for each check case of fan-out's copy design that the module draws, one
-/// for each planted fault (it passes here and fails its target on the fault's patch), and one for each counterexample
-/// against the design (it reproduces the violation). Every run checks every hold invariant after every step.
+/// Round 5b's scripted runs of mark_copy: the check cases that still apply under contract v3, spec v19 and copy rules
+/// v7, rewritten where those change them; one run for each planted fault (it passes here and fails its target on the
+/// fault's patch); and contract v3's case for F2's history. Every run checks every hold invariant after every step.
 /// Generated by tools/mkcopyruns.py.
 module mark_copy_test {
   import mark_copy.* from "./mark_copy"
