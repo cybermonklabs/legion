@@ -45,6 +45,24 @@ The docs site's "Operating the broker" page
 (`docs/site/src/content/docs/broker/operate.md`) gives a minimal production configuration and
 everything the broker depends on, and its generated configuration reference lists every variable
 with its default.
+
+With `BROKER_AIRLOCK_TLS_LISTEN_ADDR`, `BROKER_AIRLOCK_TLS_CERT_FILE`, and
+`BROKER_AIRLOCK_TLS_KEY_FILE` set, the airlock also accepts HTTP proxy requests
+inside TLS. Give this port its own address and a certificate for the name
+clients dial. It uses the same grant checks as the cleartext port, but carries
+only hosts a grant binds, and only as tunnels: a `CONNECT` to any other host
+and every plain-HTTP request are refused 403 (`HOST_NOT_BOUND`, or
+`MINTED_GRANT_HOST_ONLY` for a minted capability's request to any host and port
+other than the ones its grant binds). The existing proxy URL stays unchanged.
+Clients reach this port directly, as a proxy they speak TLS to: an Agent
+Substrate actor sets `CIPHER_AIRLOCK_TLS_URL` to its origin, and `agent-secrets`
+points a released command's `HTTPS_PROXY` there. curl trusts the port by the
+airlock's roots alone, the ones the release carries; git by those and the
+machine's CA directory; a Go program by those, its own trusted roots and its CA
+directories. So the port's certificate must chain to the airlock's authority. A
+client that cannot use a TLS proxy, such as Python's `urllib` or GNU Wget,
+cannot use it.
+
 The NATS auth service also admits a standalone webhook receiver through
 `BROKER_NATS_SERVICES=intake-receiver/-/*=<service account>`.
 This kind takes no machine ID, requires the all-projects scope `*`, and receives exactly `natsgrant.IntakeReceiver()`.
