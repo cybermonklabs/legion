@@ -332,7 +332,12 @@ class CheckinRead {
       searched: claims.openPulls.state === "complete",
     });
     if (this.pullRead === null) this.sources = pullsRefused(this.sources);
-    else this.sources = { ...this.sources, pullsUnknown: this.pullRead.counts.unknown };
+    else
+      this.sources = {
+        ...this.sources,
+        pullsUnknown: this.pullRead.counts.unknown,
+        pullsBehind: this.pullRead.behind,
+      };
     return this.pullRead;
   }
 

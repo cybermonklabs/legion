@@ -34,6 +34,9 @@ export interface OverviewSources {
   /** S5: the pull requests linked to the selection whose state at the cutoff is unknown, once the
    * Pulls reader has answered. They are in no list, so the lists can miss some. */
   pullsUnknown?: number;
+  /** S5: the pull requests of the selection that changed after their rows were read, once the
+   * Pulls reader has answered. Their rows are those of the last read. */
+  pullsBehind?: { count: number; since: string } | null;
 }
 
 /** What a claim needs from the request besides its sources. */
@@ -220,9 +223,17 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
   const failed = refreshError
     ? "The latest data refresh failed, so changes after that time are not shown."
     : null;
-  const unknownPulls = sources.pullsUnknown
-    ? `${count(sources.pullsUnknown)} pull requests linked to the selection have no known state at ${time(to)}, so these lists can miss some of them.`
-    : null;
+  const unknownPulls =
+    [
+      sources.pullsUnknown
+        ? `${count(sources.pullsUnknown)} pull requests linked to the selection have no known state at ${time(to)}, so these lists can miss some of them.`
+        : null,
+      sources.pullsBehind
+        ? `${count(sources.pullsBehind.count)} pull requests changed after ${time(Date.parse(sources.pullsBehind.since))} and are shown as last read.`
+        : null,
+    ]
+      .filter((text) => text !== null)
+      .join(" ") || null;
 
   const figure = (
     source: string,

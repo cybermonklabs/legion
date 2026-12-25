@@ -113,6 +113,8 @@ export type CheckinPulls = {
   /** The oldest merge first. */
   merged: CheckinMerged[];
   counts: { open: number; merged: number; unknown: number };
+  /** The pull requests whose rows the last read left behind, or null when none is behind. */
+  behind: PullHolds["behind"];
   coverage: PullHolds["coverage"];
 };
 /**
@@ -188,6 +190,7 @@ export function readPulls(
       merged: source.merged.total,
       unknown: source.open.unknown,
     },
+    behind: source.behind,
     coverage: source.coverage,
   };
 }
