@@ -64,7 +64,7 @@ export const GONE_REPLY_WORDS = {
   became: {
     deleted: "was deleted, so it takes no reply",
     gone: "is no longer listed",
-    unknown: "is not in the conversation you have loaded, so its reply waits",
+    unknown: "cannot be confirmed now",
   },
   before: { ask: "The ask by ", comment: "The comment by ", message: "The message by " },
   end: ":",
