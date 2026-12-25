@@ -89,10 +89,8 @@ def closeFact (s : State) («at» : Core.Time) (mid : State → State) (hs : Lis
 
 /-! ## The loader's contracts -/
 
-/-- Every held start the state keeps is the core's own: its episode is the obligation that opened it. -/
-def HeldStartsOwned (s : State) : Prop := ∀ w ∈ s.agentWaiters, w.episode ≠ 0
-
-instance (s : State) : Decidable (HeldStartsOwned s) := by unfold HeldStartsOwned; infer_instance
+/- `HeldStartsOwned`, every held start the state keeps the core's own, is part of the loader's contract
+`RunningSnapshot` (`StartAgentExclusive.lean`), proved of every transition there. -/
 
 /-- No running agent is of a task whose step waits for its agent. -/
 def WaitersRunNothing (s : State) : Prop :=

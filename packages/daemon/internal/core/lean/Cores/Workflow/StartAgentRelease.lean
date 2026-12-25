@@ -909,15 +909,18 @@ theorem control :
 
 end StaleWait
 
-/-! ## Members of one task sharing an agent
+/-! ## Members of one task sharing an agent (a plant of the predicate's shape)
 
 Task `a` stands at its tester (place 2), in a group with a checker at place 3, and both steps name the planned agent
 `x`. The tester runs (an open run of the generation), so the checker waits for `x` (`memberBusy`: another member of its
-group runs on it), and the record lists the waiting checker as running all the same (`core/workflow/group.go:319-322`):
-the loader gives `a` an occupant at 2 and one at 3, both under `x`. The contract holds and the occupants are apart,
-since apartness is over occupants of distinct tasks; an apartness over occupants of distinct task and place would be
-false of this loader state (`witness`). The control: the checker names another agent; the same facts hold, and no two
-occupants share an agent (`control`). -/
+group runs on it). The state lists the waiting checker's occupant beside the tester's, both under `x`, as the comment at
+`core/workflow/group.go:326-327` says the record does; the record's read leaves such a member out
+(`pods/pods.go:392-398`: a member with a live agent-wait obligation), so the state is no load. It meets the contract
+before reverse coverage (`RunningSnapshotFwd`) and reverse coverage refuses it: the waiting checker's occupant is no
+recorded row. The separation compares live keys only, and the waiting checker is none, so it holds, while a separation
+over every occupant of distinct task and place (`ApartByPlace`) fails (`witness`). This plant checks the predicates'
+shape, not the sibling guard of `agentWaitReady` (`SiblingGuardPlant`). The control: the checker names another
+agent; the same predicates answer alike, but no two occupants share an agent (`control`). -/
 
 namespace SharedMemberAgent
 
@@ -957,21 +960,22 @@ def ApartByPlace (s : State) : Prop :=
 
 instance (s : State) : Decidable (ApartByPlace s) := by unfold ApartByPlace; infer_instance
 
-/-- The checker naming `x` waits for it, its held start is valid, the contract holds and the occupants of distinct
-tasks are apart, but the two occupants of `a` share `x`. -/
+/-- The checker naming `x` waits for it, its held start is valid, the contract before reverse coverage holds and the
+contract refuses the waiting checker's occupant; the live keys are apart, but the two occupants of `a` share `x`. -/
 theorem witness :
     memberBusy (state "x") (memberView ((state "x").tasks.getD 0 default) 3) (checker "x") "c" = true ∧
     invalidAgentWait (state "x") (waiter "x") = "" ∧ C5Frames.DistinctTasks (state "x") ∧
-    RunningSnapshot (state "x") ∧ OccupantsApart (state "x") ∧ ¬ ApartByPlace (state "x") := by
+    RunningSnapshotFwd (state "x") ∧ ¬ RunningSnapshot (state "x") ∧ OccupantsApart (state "x") ∧
+    ¬ ApartByPlace (state "x") := by
   unfold C5Frames.DistinctTasks
   decide +kernel
 
-/-- The control: the checker naming another agent is free; the contract holds, the occupants are apart, and no two
-occupants share an agent. -/
+/-- The control: the checker naming another agent is free; the predicates answer as in `witness`, and no two occupants
+share an agent. -/
 theorem control :
     memberBusy (state "k") (memberView ((state "k").tasks.getD 0 default) 3) (checker "k") "c" = false ∧
-    invalidAgentWait (state "k") (waiter "k") = "" ∧ RunningSnapshot (state "k") ∧ OccupantsApart (state "k") ∧
-    ApartByPlace (state "k") := by
+    invalidAgentWait (state "k") (waiter "k") = "" ∧ RunningSnapshotFwd (state "k") ∧ ¬ RunningSnapshot (state "k") ∧
+    OccupantsApart (state "k") ∧ ApartByPlace (state "k") := by
   decide +kernel
 
 end SharedMemberAgent
@@ -1057,6 +1061,411 @@ theorem control :
 
 end TwoOccupants
 
+/-! ## The sibling guard, planted out
+
+An intentionally broken runtime: `agentWaitReadyPlanted` is `agentWaitReady` (`Step.lean:237-255`) without the
+sibling test `member && groupAgentRunning …` (Go's `agentWaitReady` member branch, `core/workflow/agent_wait.go:318-329`,
+over `groupAgentRunning`, `core/workflow/group.go:323-343`), and `agentAvailablePlanted` is `agentAvailable`
+(`Step.lean:1656-1700`) reading it. Task `a` stands at its planner (place 1), joined to its tester (place 2), both
+under the planned agent `x`; the planner runs (an open run of the generation, and its occupant), and the tester's
+member wait is valid. The planted fact starts the tester under `x` beside its running sibling: two live keys of one
+task share an agent, which the sibling-inclusive separation (`OccupantsApart`) refutes (`witness`). The control is the
+unplanted runtime on the same state: the sibling test finds the planner's open run under `x`, so the tester stays
+held, no start is owed, and the invariant holds after it (`control`). -/
+
+namespace SiblingGuardPlant
+
+/-- `agentWaitReady` without the sibling test. -/
+def agentWaitReadyPlanted (s : State) (index : Nat) : Bool := Id.run do
+  let w := s.agentWaiters.getD index default
+  let (ti, ok) := taskIndex s.tasks w.task
+  if !ok || (s.tasks.getD ti default).state != TaskRunning || w.childrenHeld ||
+      (s.tasks.getD ti default).agentHeldByChildren then return false
+  let t0 := s.tasks.getD ti default
+  let member := memberStanding t0 w.place
+  let t := if member then memberView t0 w.place else t0
+  let (step, found) := stepAt t w.place
+  let identity : AgentIdentity :=
+    if found then startIdentity s t step w.claim else { planned := w.agent, claim := w.claimAgent }
+  if agentRunning s w.task identity then return false
+  for earlier in s.agentWaiters.take index do
+    if earlier.generation != s.generation || earlier.childrenHeld || invalidAgentWait s earlier != "" then continue
+    let (ti, ok) := taskIndex s.tasks earlier.task
+    if ok && (s.tasks.getD ti default).state == TaskRunning && !(s.tasks.getD ti default).agentHeldByChildren &&
+        agentsMatch identity { planned := earlier.agent, claim := earlier.claimAgent } then return false
+  return true
+
+/-- `agentAvailable` reading `agentWaitReadyPlanted`. -/
+def agentAvailablePlanted (s : State) (at_ : Core.Time) (generation : Int64)
+    (point : Option WorkPoint) : State × List Effect := Id.run do
+  if generation != s.generation then return (s, [])
+  let mut st : Stepping := { s, effects := [], «at» := at_ }
+  if point.isNone then
+    let mut i := 0
+    for _ in s.agentWaiters do
+      let w := st.s.agentWaiters.getD i default
+      if w.episode != 0 then
+        let by_ := invalidAgentWait st.s w
+        if by_ != "" then
+          st := mootAgentWait st i by_
+          continue
+      i := i + 1
+  if st.s.lingers then return (st.s, st.effects)
+  let mut i := 0
+  for _ in st.s.agentWaiters do
+    let w := st.s.agentWaiters.getD i default
+    let wrongPoint := point.any fun p => p.episode != w.episode || p.subject != agentWaitSubject st.s.issue w
+    if w.episode == 0 || w.generation != generation || invalidAgentWait st.s w != "" || wrongPoint ||
+        !agentWaitReadyPlanted st.s i then
+      i := i + 1
+      continue
+    let (ti, _) := taskIndex st.s.tasks w.task
+    let t := st.s.tasks.getD ti default
+    if memberStanding t w.place then
+      st := startMemberWait st ti i
+      continue
+    let step := (stepAt t t.«at»).1
+    let close : Core.Close := { kind := "start", subject := agentWaitSubject st.s.issue w, episode := w.episode,
+                                outcome := Core.Started }
+    st := (emit st { (default : Effect) with kind := EffectClose, close }).2
+    st := removeAgentWait st i
+    let t := { t with wait := "" }
+    st := { st with s.tasks := putTask st.s.tasks ti t }
+    let (holds, st') := holdsStart st t w.start.movedBack w.start.report w.start.reason default
+    st := st'
+    if holds then
+      st := rememberHeldRetroAgent st t.id
+      continue
+    let t := st.s.tasks.getD ti default
+    st := enterReady { st with carry := w.start.groupReports } t step w.claim w.start.movedBack w.start.report
+      w.start.reason default true w.start.failed
+    st := { st with carry := [] }
+  return (st.s, st.effects)
+
+/-- The planner, under the planned agent `x`. -/
+def planner : LineStep := { (default : LineStep) with phase := Planning, role := Planner, claim := "p", agent := "x" }
+
+/-- The tester, joined to the planner before it, under the same planned agent `x`. -/
+def tester : LineStep :=
+  { (default : LineStep) with phase := Testing, role := Tester, claim := "t", agent := "x", together := true }
+
+/-- The tester's member wait at place 2 (`waitMember`). -/
+def waiter : AgentWaiter :=
+  { (default : AgentWaiter) with
+    generation := 3, task := "a", place := 2, role := Tester, claim := "t",
+    agent := (agentOfStep tester "t").planned, claimAgent := (agentOfStep tester "t").claim, episode := 5,
+    start := { (default : Owe) with task := "a", place := 2, role := Tester, claim := "t", phase := Testing } }
+
+/-- `a` at its planner, whose run is open and whose occupant holds `x`, its tester waiting for `x`. -/
+def before : State :=
+  { (default : State) with
+    issue := "L-7", generation := 3, runningAgentsKnown := true,
+    tasks := [{ (default : Task) with id := "a", line := [planner, tester], «at» := 1, state := TaskRunning }],
+    openRuns := [{ (default : OpenRun) with
+                   task := "a", place := 1, role := Planner, claim := "p", entry := 1, generation := 3 }],
+    runningAgents := [{ task := "a", place := 1, agent := "x", claimAgent := "p", childrenHeld := false }],
+    agentWaiters := [waiter] }
+
+/-- The state meets the invariant, the tester's wait is valid, the runtime holds it and the planted runtime does not;
+the planted fact leaves `a`'s occupants at 1 and 2 both under `x`, and the separation fails. -/
+theorem witness :
+    AgentInv before ∧ invalidAgentWait before waiter = "" ∧ agentWaitReady before 0 = false ∧
+    agentWaitReadyPlanted before 0 = true ∧
+    ((agentAvailablePlanted before 0 3 none).1.runningAgents.map fun o => (o.task, o.place, o.agent)) =
+      [("a", 1, "x"), ("a", 2, "x")] ∧
+    ¬ OccupantsApart (agentAvailablePlanted before 0 3 none).1 := by
+  unfold AgentInv C5Frames.DistinctTasks
+  decide +kernel
+
+/-- The control: the unplanted runtime keeps the planner's occupant alone, owes the tester nothing, keeps its wait,
+and the invariant holds after it. -/
+theorem control :
+    ((agentAvailable before 0 3 none).1.runningAgents.map fun o => (o.task, o.place)) = [("a", 1)] ∧
+    (agentAvailable before 0 3 none).1.owed.length = 0 ∧
+    (agentAvailable before 0 3 none).1.agentWaiters.map (·.episode) = [5] ∧
+    AgentInv (agentAvailable before 0 3 none).1 := by
+  unfold AgentInv C5Frames.DistinctTasks
+  decide +kernel
+
+end SiblingGuardPlant
+
+/-! ## A stale sole occupant
+
+Task `a` stands at its tester (place 2) and waits for its agent there, with no start owed; the snapshot still lists an
+occupant of `a` at its planner (place 1). No running row of the record is that occupant: the loader copies the record's
+running rows (`corerun/workflowcore/load.go:103-106`), and a planned task's row is running only where its `step_wait`
+is empty (`pods/pods.go:389-391`), at its own place. The contract before reverse coverage (`RunningSnapshotFwd`) holds
+of it, vacuously, since no live start stands; `RunningSnapshot` refuses it (`witness`). The control drops the stale
+occupant: both hold (`control`). -/
+
+namespace StaleSoleOccupant
+
+def planner : LineStep := { (default : LineStep) with phase := Planning, role := Planner, claim := "p" }
+
+def tester : LineStep := { (default : LineStep) with phase := Testing, role := Tester, claim := "t" }
+
+/-- `a` at its tester waiting for its agent, its planner's occupant still listed. -/
+def stale : State :=
+  { (default : State) with
+    issue := "L-7", generation := 3, runningAgentsKnown := true,
+    tasks := [{ (default : Task) with id := "a", line := [planner, tester], «at» := 2, state := TaskRunning,
+                wait := WaitAgent }],
+    runningAgents := [{ task := "a", place := 1, agent := "", claimAgent := "p", childrenHeld := false }] }
+
+/-- The same task, no occupant listed. -/
+def clean : State := { stale with runningAgents := [] }
+
+theorem witness : RunningSnapshotFwd stale ∧ ¬ RunningSnapshot stale := by
+  decide +kernel
+
+theorem control : RunningSnapshotFwd clean ∧ RunningSnapshot clean := by
+  decide +kernel
+
+end StaleSoleOccupant
+
+/-! ## The rejoin's missed forget, planted back (S1)
+
+Task `a`, an attester that implements nothing, runs its tester (place 1, planned agent `x`) waiting for nothing, its
+occupant listed; its join is stale (its input `u` passed at `h2`, its join read `h1`). Task `b` waits for `x` in the
+agent queue. The fixed runtime's rejoin (`rejoinAttester`, `Step.lean:1161-1179`; Go's `rejoinAttester`,
+`core/workflow/attest.go`) puts `a` back at its first attesting place waiting for its join and forgets its occupants.
+The plant `rejoinAttesterMissedForget` is that function without the one write of `runningAgents`: it keeps `a`'s
+occupant, reverse coverage refuses the state, and the next agent-available fact refuses `b`, whose agent no live start
+holds, on that occupant alone (`witness`). The fixed rejoin forgets it, the snapshot is whole, the same fact starts
+`b`, and the fixed settle event reaches the rejoin and forgets the occupant (`control`). The record's next load drops
+such an occupant too (`step_wait = 'join'` fails `pods/pods.go:391`; loader test Jobs `daemon-go-zsv96` and
+`daemon-go-b7c2w`). The plant is at the function the settle calls, not the whole settle event: the event-level witness
+of the old runtime ran `step before (NewSettle 300)`, which on the fixed runtime is the control. -/
+
+namespace RejoinKeepsOccupant
+
+/-- The fixed `rejoinAttester` with its forget of the task's running agents missed. -/
+def rejoinAttesterMissedForget (st : Stepping) (ti : Nat) : Stepping := Id.run do
+  let mut st := st
+  let mut t := st.s.tasks.getD ti default
+  let place := firstAttesting t
+  let (step, ok) := stepAt t place
+  if implements t || !ok then
+    return st
+  let «from» := standing t
+  st := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
+  t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1, joinAttempt := t.joinAttempt + 1 }
+  st := { st with s.tasks := putTask st.s.tasks ti t }
+  st := clearRejoinedRound st t place step
+  st := (emit st { (default : Effect) with
+    kind := EffectJoin
+    join := { task := t.id, attempt := t.joinAttempt, role := step.role, place, phase := step.phase, «from»,
+              reason := rejoinReason } }).2
+  return st
+
+def implStep : LineStep :=
+  { (default : LineStep) with phase := Implementing, role := Implementer, claim := "i", implements := true }
+
+def testStep : LineStep :=
+  { (default : LineStep) with phase := Testing, role := Tester, claim := "c", agent := "x", attests := true }
+
+def bStep : LineStep := { (default : LineStep) with phase := Testing, role := Tester, claim := "d", agent := "x" }
+
+def waiterB : AgentWaiter :=
+  { (default : AgentWaiter) with
+    generation := 3, task := "b", place := 1, role := Tester, claim := "d", since := 100,
+    agent := (agentOfStep bStep "d").planned, claimAgent := (agentOfStep bStep "d").claim, episode := 7,
+    start := { (default : Owe) with task := "b", place := 1, role := Tester, claim := "d", phase := Testing } }
+
+def before : State :=
+  { (default : State) with
+    issue := "L-7", generation := 3, runningAgentsKnown := true, attests := true,
+    tasks := [{ (default : Task) with id := "u", line := [implStep], «at» := 1, state := TaskDone, passedHead := "h2" },
+              { (default : Task) with id := "a", line := [testStep], «at» := 1, state := TaskRunning, needs := ["u"],
+                joinedInputs := [{ key := "u", head := "h1" }] },
+              { (default : Task) with id := "b", line := [bStep], «at» := 1, state := TaskRunning, wait := WaitAgent }],
+    runningAgents := [{ task := "a", place := 1, agent := "x", claimAgent := "c", childrenHeld := false }],
+    agentWaiters := [waiterB] }
+
+/-- The settle's stepping at `a`'s rejoin. -/
+def st0 : Stepping := { s := before, effects := [], «at» := 300 }
+
+def planted : State := (rejoinAttesterMissedForget st0 1).s
+
+def fixed : State := (rejoinAttester st0 1).s
+
+theorem witness :
+    AgentInv before ∧
+    (planted.tasks.map fun t => (t.id, t.«at», t.wait)) = [("u", 1, ""), ("a", 1, WaitJoin), ("b", 1, WaitAgent)] ∧
+    (planted.runningAgents.map fun o => (o.task, o.place)) = [("a", 1)] ∧ ¬ RunningSnapshot planted ∧
+    (agentAvailable planted 310 3 none).1.agentWaiters.map (·.episode) = [7] ∧
+    (agentAvailable planted 310 3 none).1.owed.length = 0 := by
+  unfold AgentInv C5Frames.DistinctTasks
+  decide +kernel
+
+/-- The control: the fixed rejoin forgets `a`'s occupant, the snapshot is whole, the same fact starts `b`, and the
+fixed settle event rejoins `a` and forgets it as well. -/
+theorem control :
+    (fixed.tasks.map fun t => (t.id, t.«at», t.wait)) = [("u", 1, ""), ("a", 1, WaitJoin), ("b", 1, WaitAgent)] ∧
+    fixed.runningAgents.length = 0 ∧ RunningSnapshot fixed ∧
+    (agentAvailable fixed 310 3 none).1.agentWaiters.length = 0 ∧
+    ((agentAvailable fixed 310 3 none).1.owed.map (·.task)) = ["b"] ∧
+    ((step before (NewSettle 300)).1.tasks.map fun t => (t.id, t.wait)) =
+      [("u", ""), ("a", WaitJoin), ("b", WaitAgent)] ∧
+    (step before (NewSettle 300)).1.runningAgents.length = 0 := by
+  decide +kernel
+
+end RejoinKeepsOccupant
+
+/-! ## A member's own wait, its missed forget planted back (S5)
+
+Task `a` runs its tester (place 1, agent `x`, claim `s`, an open run), joined to its checker (place 2, agent `x`,
+claim `m`), whose row the record lists (no run, no owed start, no wait: `StandingMemberRow`). Task `b` waits in the
+agent queue for the claim agent `m`. A hand-off of `a`'s lead (`awaitAgent` → `handGroup` → `handMembers`) enters the
+checker (`enterMember`), whose agent is busy, so it waits (`waitMember`, `Step.lean:206-230`), and the fixed runtime's
+wait forgets the member's occupant (`forgetMember`; Go's read leaves out a member with a live agent-wait obligation,
+`pods/pods.go:392-398`). The plant `waitMemberMissedForget` is that function without the one write of
+`runningAgents`: applied to the stepping the hand-off reaches it with, it keeps the checker's occupant, reverse coverage
+refuses the state, and the next agent-available fact refuses `b` on that occupant's claim agent alone (`witness`). The
+fixed wait forgets it, the snapshot is whole, the same fact starts `b`, and the fixed hand-off event leaves the lead's
+occupant alone with the checker queued (`control`). The plant is at the function the hand-off calls, not the whole
+event: the old runtime's event-level witness ran `step before handA`, which on the fixed runtime is the control. -/
+
+namespace MemberWaitKeepsOccupant
+
+/-- The fixed `waitMember` with its forget of the member's occupant missed. -/
+def waitMemberMissedForget (st : Stepping) (t : Task) (place : Int64) (step : LineStep) (start : Owe)
+    (since : Core.Time) : Stepping := Id.run do
+  let mut st := mootAgentMember st t.id place Core.EntrySuperseded
+  let claim := start.claim
+  let o : Owe := { (default : Owe) with
+    claim, role := step.role, task := t.id, place, phase := step.phase, movedBack := start.movedBack,
+    report := start.report, reason := start.reason, failed := start.failed, groupReports := start.groupReports }
+  let a := agentOfStep step claim
+  let identity : AgentWaitIdentity :=
+    { generation := st.s.generation, since, agent := a.planned, claimAgent := a.claim }
+  let (id, next) := emit st { (default : Effect) with kind := EffectAwaitAgent, owe := o, agentWait := identity }
+  st := next
+  let w := waiterOfAwait { (default : Effect) with id, kind := EffectAwaitAgent, owe := o, agentWait := identity }
+  st := { st with s.agentWaiters := put st.s.agentWaiters w fun a b =>
+    (compare a.since b.since).then <| (compare a.task b.task).then (compare a.episode b.episode) }
+  let opened : Core.Open := { kind := "start", subject := agentWaitSubject st.s.issue w, episode := id,
+                              owner := st.s.owner, workLimit := Core.StartBound, «until» := 0 }
+  return (emit st { (default : Effect) with kind := EffectOpen, «open» := opened }).2
+
+def tester : LineStep := { (default : LineStep) with phase := Testing, role := Tester, claim := "s", agent := "x" }
+
+def checker : LineStep :=
+  { (default : LineStep) with phase := StepPhase, role := "checker", claim := "m", agent := "x", together := true }
+
+def critic : LineStep := { (default : LineStep) with phase := Reviewing, role := "critic", claim := "m", agent := "y" }
+
+def waiterB : AgentWaiter :=
+  { (default : AgentWaiter) with
+    generation := 3, task := "b", place := 1, role := "critic", claim := "m", since := 100,
+    agent := (agentOfStep critic "m").planned, claimAgent := (agentOfStep critic "m").claim, episode := 7,
+    start := { (default : Owe) with task := "b", place := 1, role := "critic", claim := "m", phase := Reviewing } }
+
+def before : State :=
+  { (default : State) with
+    issue := "L-7", generation := 3, runningAgentsKnown := true,
+    tasks := [{ (default : Task) with id := "a", line := [tester, checker], «at» := 1, state := TaskRunning },
+              { (default : Task) with id := "b", line := [critic], «at» := 1, state := TaskRunning, wait := WaitAgent }],
+    openRuns := [{ (default : OpenRun) with task := "a", place := 1, role := Tester, claim := "s", entry := 1,
+                   generation := 3 }],
+    runningAgents := [{ task := "a", place := 1, agent := "x", claimAgent := "s", childrenHeld := false },
+                      { task := "a", place := 2, agent := "x", claimAgent := "m", childrenHeld := false }],
+    agentWaiters := [waiterB] }
+
+/-- The stepping the hand-off's entry of the checker reaches its wait with, and the start it holds there (the start
+`enterMember` builds: the checker's claim `m`). -/
+def st0 : Stepping := { s := before, effects := [], «at» := 300 }
+
+def heldStart : Owe := { (default : Owe) with claim := "m" }
+
+def planted : State := (waitMemberMissedForget st0 (before.tasks.getD 0 default) 2 checker heldStart 300).s
+
+def fixed : State := (waitMember st0 (before.tasks.getD 0 default) 2 checker heldStart 300).s
+
+/-- The hand-off of `a`'s lead. -/
+def handA : Event :=
+  NewAwaitAgent 300 { (default : Owe) with task := "a", place := 1, role := Tester, claim := "s", phase := Testing }
+
+theorem witness :
+    AgentInv before ∧
+    (planted.agentWaiters.map fun w => (w.task, w.place)) = [("b", 1), ("a", 2)] ∧
+    (planted.runningAgents.map fun o => (o.task, o.place)) = [("a", 1), ("a", 2)] ∧ ¬ RunningSnapshot planted ∧
+    ((agentAvailable planted 310 3 none).1.agentWaiters.map fun w => (w.task, w.place)) = [("b", 1), ("a", 2)] ∧
+    (agentAvailable planted 310 3 none).1.owed.length = 0 := by
+  unfold AgentInv C5Frames.DistinctTasks
+  decide +kernel
+
+/-- The control: the fixed wait forgets the checker's occupant, the snapshot is whole, the same fact starts `b`, and
+the fixed hand-off event queues the checker and keeps the lead's occupant alone. -/
+theorem control :
+    (fixed.runningAgents.map fun o => (o.task, o.place)) = [("a", 1)] ∧ RunningSnapshot fixed ∧
+    ((agentAvailable fixed 310 3 none).1.owed.map (·.task)) = ["b"] ∧
+    (((step before handA).1.agentWaiters.map fun w => (w.task, w.place)) = [("b", 1), ("a", 2)]) ∧
+    (((step before handA).1.runningAgents.map fun o => (o.task, o.place)) = [("a", 1)]) ∧
+    RunningSnapshot (step before handA).1 := by
+  decide +kernel
+
+end MemberWaitKeepsOccupant
+
+/-! ## A delivered lead and its member's release share an agent in the copy's raw run of events
+
+An unrestricted counterexample, outside the contract: the copy's raw run of events, which steps each state the last
+step left, is not Go's runner. Task `a` stands at its planner (place 1, agent `x`), joined to its tester (place 2,
+agent `x`); the planner is owed its start (effect 1) and listed, and the tester's member wait is valid, held behind that
+owed start (`groupAgentRunning` reads owed starts and open runs). The delivery of effect 1 closes the owed start
+(`step`'s delivered arm, `Step.lean:1927-1929`) and opens no run: the copy reads open runs from the record alone. The
+planner stays a live start (running, waiting for nothing). The next agent-available fact then finds the tester free (no
+sibling run, no sibling owe) and starts it under `x`: two live keys of `a` share `x`, so the sibling-inclusive
+separation fails two raw steps after a state that meets the invariant and the reload premise (`witness`); the state
+between them fails the reload premise. The control is the same state with the planner's run open, as the record holds
+it from the fact that owed the start (the `owe_task` carrier, `corerun/workflowcore/save.go:29-30`): the tester stays
+held and the invariant holds (`control`). Go's runner reloads between the two facts (`corerun/apply.go:186-202`), and
+the load holds the delivered start's run; the statement over the runner's run is `run_keeps_one_live_start` over
+`FactRun` (StartAgentWhole.lean). -/
+
+namespace DeliveredSiblingAlias
+
+def planner : LineStep := { (default : LineStep) with phase := Planning, role := Planner, claim := "p", agent := "x" }
+
+def tester : LineStep :=
+  { (default : LineStep) with phase := Testing, role := Tester, claim := "t", agent := "x", together := true }
+
+def waiter : AgentWaiter :=
+  { (default : AgentWaiter) with
+    generation := 3, task := "a", place := 2, role := Tester, claim := "t", since := 100,
+    agent := (agentOfStep tester "t").planned, claimAgent := (agentOfStep tester "t").claim, episode := 5,
+    start := { (default : Owe) with task := "a", place := 2, role := Tester, claim := "t", phase := Testing } }
+
+/-- `a` at its planner, owed its start (effect 1), its tester waiting, and, where `run`, the planner's run open. -/
+def before (run : Bool) : State :=
+  { (default : State) with
+    issue := "L-7", generation := 3, runningAgentsKnown := true, lastEffect := 5,
+    tasks := [{ (default : Task) with id := "a", line := [planner, tester], «at» := 1, state := TaskRunning }],
+    owed := [{ (default : Owed) with effect := 1, claim := "p", task := "a", place := 1, role := Planner, entry := 1 }],
+    openRuns := if run then [{ (default : OpenRun) with task := "a", place := 1, role := Planner, claim := "p",
+                                entry := 1, generation := 3 }] else [],
+    runningAgents := [{ task := "a", place := 1, agent := "x", claimAgent := "p", childrenHeld := false }],
+    agentWaiters := [waiter] }
+
+def delivered (run : Bool) : State := (step (before run) (NewDelivered 300 1)).1
+
+def released (run : Bool) : State := (step (delivered run) (NewAgentAvailable 310 3)).1
+
+theorem witness :
+    AgentInv (before false) ∧ RunsBacked (before false) ∧ AgentInv (delivered false) ∧ ¬ RunsBacked (delivered false) ∧
+    ((released false).runningAgents.map fun o => (o.task, o.place, o.agent)) = [("a", 1, "x"), ("a", 2, "x")] ∧
+    ¬ OccupantsApart (released false) := by
+  unfold AgentInv C5Frames.DistinctTasks
+  decide +kernel
+
+theorem control :
+    AgentInv (before true) ∧ AgentInv (delivered true) ∧ RunsBacked (delivered true) ∧
+    ((released true).runningAgents.map fun o => (o.task, o.place)) = [("a", 1)] ∧ AgentInv (released true) := by
+  unfold AgentInv C5Frames.DistinctTasks
+  decide +kernel
+
+end DeliveredSiblingAlias
+
 /-- info: 'Workflow.delivered_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms delivered_keeps
 /-- info: 'Workflow.agentAvailable_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -1073,5 +1482,21 @@ end TwoOccupants
 #guard_msgs in #print axioms TwoOccupants.witness
 /-- info: 'Workflow.TwoOccupants.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms TwoOccupants.control
+/-- info: 'Workflow.SiblingGuardPlant.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms SiblingGuardPlant.witness
+/-- info: 'Workflow.SiblingGuardPlant.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms SiblingGuardPlant.control
+/-- info: 'Workflow.StaleSoleOccupant.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms StaleSoleOccupant.witness
+/-- info: 'Workflow.StaleSoleOccupant.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms StaleSoleOccupant.control
+/-- info: 'Workflow.RejoinKeepsOccupant.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms RejoinKeepsOccupant.witness
+/-- info: 'Workflow.RejoinKeepsOccupant.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms RejoinKeepsOccupant.control
+/-- info: 'Workflow.MemberWaitKeepsOccupant.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms MemberWaitKeepsOccupant.witness
+/-- info: 'Workflow.MemberWaitKeepsOccupant.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms MemberWaitKeepsOccupant.control
 
 end Workflow

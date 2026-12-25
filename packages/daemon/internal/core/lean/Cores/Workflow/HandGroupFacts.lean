@@ -42,6 +42,49 @@ theorem foldl_app {α β : Type} (f : β → α → β) : ∀ (l1 l2 : List α) 
   | [], _, _ => rfl
   | a :: l, l2, b => foldl_app f l l2 (f b a)
 
+/-- One change an entry makes to the running agents: an occupant put in by task and place (`rememberRunningAgent`), or
+the occupants of a task at one place taken out (`forgetMember`, which a member's wait calls, `waitMember`). -/
+inductive OccChange where
+  | put (v : AgentOccupant)
+  | drop (task : String) (place : Int64)
+
+/-- The running agents after one change. -/
+def OccChange.run : OccChange → List AgentOccupant → List AgentOccupant
+  | .put v, l => Workflow.put l v cmpTP
+  | .drop task place, l => l.filter fun o => !(o.task == task && o.place == place)
+
+/-- A change of the occupants of the task `x` at places where `P` holds; an occupant put in is not held by its
+children. -/
+def OccChange.Of (x : String) (P : Int64 → Prop) : OccChange → Prop
+  | .put v => v.task = x ∧ P v.place ∧ v.childrenHeld = false
+  | .drop task place => task = x ∧ P place
+
+theorem OccChange.of_mono {x : String} {P Q : Int64 → Prop} (hPQ : ∀ p, P p → Q p) (c : OccChange)
+    (h : c.Of x P) : c.Of x Q := by
+  cases c with
+  | put v =>
+    obtain ⟨h1, h2, h3⟩ : v.task = x ∧ P v.place ∧ v.childrenHeld = false := h
+    show v.task = x ∧ Q v.place ∧ v.childrenHeld = false
+    exact And.intro h1 (And.intro (hPQ _ h2) h3)
+  | drop task place =>
+    obtain ⟨h1, h2⟩ : task = x ∧ P place := h
+    show task = x ∧ Q place
+    exact And.intro h1 (hPQ _ h2)
+
+/-- `forgetMember`'s running agents: the occupants of the task at the place taken out, where the snapshot is known. -/
+theorem forgetMember_agents (q : Stepping) (task : String) (place : Int64) :
+    (forgetMember q task place).s.runningAgents =
+      (if q.s.runningAgentsKnown = true then [OccChange.drop task place] else []).foldl (fun l c => c.run l)
+        q.s.runningAgents := by
+  unfold forgetMember
+  cases hk : q.s.runningAgentsKnown <;> rfl
+
+/-- `forgetMember` reads only the running agents and whether they are known. -/
+theorem forgetMember_congr {X q : Stepping} (task : String) (place : Int64)
+    (h1 : X.s.runningAgentsKnown = q.s.runningAgentsKnown) (h2 : X.s.runningAgents = q.s.runningAgents) :
+    (forgetMember X task place).s.runningAgents = (forgetMember q task place).s.runningAgents := by
+  rw [forgetMember_agents, forgetMember_agents, h1, h2]
+
 theorem any_congr_mem {α : Type} {l1 l2 : List α} {f : α → Bool} (h : ∀ a, f a = true → (a ∈ l1 ↔ a ∈ l2)) :
     l1.any f = l2.any f := by
   apply Bool.eq_iff_iff.2
@@ -512,8 +555,19 @@ theorem readyRest_owed (X : Stepping) (t : Task) (step : LineStep) (claim : Stri
 
 /-! ## A member's wait -/
 
+/-- A member's wait takes out its own occupant at its place (`forgetMember`), and no other. -/
+theorem waitMember_agents (q : Stepping) (t : Task) (place : Int64) (step : LineStep) (start : Owe)
+    (since : Core.Time) :
+    (waitMember q t place step start since).s.runningAgents = (forgetMember q t.id place).s.runningAgents := by
+  unfold waitMember
+  simp only [Id.run_pure]
+  rw [Rows.EnterExact.mootAgentMember_spec]
+  dsimp only [emit]
+  refine forgetMember_congr t.id place ?_ ?_ <;> rfl
+
 /-- `waitMember`, field by field: the member's own waits withdrawn, its `await_agent` and open emitted, its wait put in
-the queue by `(Since, Task, Episode)` with the `await_agent`'s id as its episode, and nothing else written. -/
+the queue by `(Since, Task, Episode)` with the `await_agent`'s id as its episode, its own occupant at its place taken
+out (`forgetMember`), and nothing else written. -/
 theorem waitMember_parts (q : Stepping) (t : Task) (place : Int64) (step : LineStep) (start : Owe)
     (since : Core.Time) :
     ∃ (ms : List Effect) (aa op : Effect) (w : AgentWaiter),
@@ -521,11 +575,13 @@ theorem waitMember_parts (q : Stepping) (t : Task) (place : Int64) (step : LineS
       ms.length ≤ q.s.agentWaiters.length ∧
       (waitMember q t place step start since).s = { q.s with
         agentWaiters := put (q.s.agentWaiters.filter (fun w => !(w.task == t.id && w.place == place))) w waitCmp,
-        lastEffect := q.s.lastEffect + Int64.ofNat ms.length + 1 + 1 } ∧
+        lastEffect := q.s.lastEffect + Int64.ofNat ms.length + 1 + 1,
+        runningAgents := (forgetMember q t.id place).s.runningAgents } ∧
       (waitMember q t place step start since).s.agentWaiters =
         put (q.s.agentWaiters.filter (fun w => !(w.task == t.id && w.place == place))) w waitCmp ∧
       w.task = t.id ∧ w.place = place ∧ w.episode = q.s.lastEffect + Int64.ofNat ms.length + 1 ∧
       aa.id = w.episode := by
+  rw [← waitMember_agents q t place step start since]
   unfold waitMember
   simp only [Id.run_pure]
   rw [Rows.EnterExact.mootAgentMember_spec]
@@ -534,11 +590,6 @@ theorem waitMember_parts (q : Stepping) (t : Task) (place : Int64) (step : LineS
 
 theorem waitMember_owed (q : Stepping) (t : Task) (place : Int64) (step : LineStep) (start : Owe)
     (since : Core.Time) : (waitMember q t place step start since).s.owed = q.s.owed := by
-  obtain ⟨_, _, _, _, -, -, hs, -⟩ := waitMember_parts q t place step start since
-  rw [hs]
-
-theorem waitMember_agents (q : Stepping) (t : Task) (place : Int64) (step : LineStep) (start : Owe)
-    (since : Core.Time) : (waitMember q t place step start since).s.runningAgents = q.s.runningAgents := by
   obtain ⟨_, _, _, _, -, -, hs, -⟩ := waitMember_parts q t place step start since
   rw [hs]
 
@@ -934,8 +985,9 @@ theorem mints_handMembers (ti : Nat) (start : Owe) :
 /-! ## `Only`: an entry changes only the members' own places -/
 
 /-- `out` differs from `q` only at places `p` of task `x` with `P p`: the same tasks, running-agent knowledge, own
-architect, generation, issue and open runs; the same held starts and owed tasks at every other place; and running
-agents that are `q`'s with occupants of `x` at places where `P` holds put in, by task and place. -/
+architect, generation, issue, open runs and wait on children; the same held starts and owed tasks at every other
+place; and running agents that are `q`'s with occupants of `x` at places where `P` holds put in, by task and place, or
+taken out (`OccChange`). -/
 structure Only (q out : Stepping) (x : String) (P : Int64 → Prop) : Prop where
   tasks : out.s.tasks = q.s.tasks
   known : out.s.runningAgentsKnown = q.s.runningAgentsKnown
@@ -945,33 +997,34 @@ structure Only (q out : Stepping) (x : String) (P : Int64 → Prop) : Prop where
   openRuns : out.s.openRuns = q.s.openRuns
   waiters : ∀ w : AgentWaiter, ¬ (w.task = x ∧ P w.place) → (w ∈ out.s.agentWaiters ↔ w ∈ q.s.agentWaiters)
   owed : ∀ o : Owed, ¬ (o.task = x ∧ P o.place) → (o ∈ out.s.owed ↔ o ∈ q.s.owed)
-  agents : ∃ vs : List AgentOccupant, (∀ v ∈ vs, v.task = x ∧ P v.place ∧ v.childrenHeld = false) ∧
-    out.s.runningAgents = vs.foldl (fun l v => put l v cmpTP) q.s.runningAgents
+  agents : ∃ cs : List OccChange, (∀ c ∈ cs, c.Of x P) ∧
+    out.s.runningAgents = cs.foldl (fun l c => c.run l) q.s.runningAgents
+  childrenWait : out.s.childrenWait = q.s.childrenWait
 
 theorem Only.refl (q : Stepping) (x : String) (P : Int64 → Prop) : Only q q x P :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ => Iff.rfl, fun _ _ => Iff.rfl,
-    ⟨[], fun _ hv => absurd hv List.not_mem_nil, rfl⟩⟩
+    ⟨[], fun _ hv => absurd hv List.not_mem_nil, rfl⟩, rfl⟩
 
 theorem Only.trans {q r out : Stepping} {x : String} {P Q : Int64 → Prop} (h1 : Only q r x P)
     (h2 : Only r out x Q) : Only q out x (fun p => P p ∨ Q p) := by
-  obtain ⟨vs1, hv1, e1⟩ := h1.agents
-  obtain ⟨vs2, hv2, e2⟩ := h2.agents
+  obtain ⟨cs1, hc1, e1⟩ := h1.agents
+  obtain ⟨cs2, hc2, e2⟩ := h2.agents
   refine ⟨h2.tasks.trans h1.tasks, h2.known.trans h1.known, h2.architect.trans h1.architect,
     h2.generation.trans h1.generation, h2.issue.trans h1.issue, h2.openRuns.trans h1.openRuns,
     fun w hw => (h2.waiters w fun h => hw ⟨h.1, Or.inr h.2⟩).trans (h1.waiters w fun h => hw ⟨h.1, Or.inl h.2⟩),
     fun o ho => (h2.owed o fun h => ho ⟨h.1, Or.inr h.2⟩).trans (h1.owed o fun h => ho ⟨h.1, Or.inl h.2⟩),
-    ⟨vs1 ++ vs2, fun v hv => ?_, by rw [e2, e1, foldl_app]⟩⟩
-  rcases List.mem_append.1 hv with hv | hv
-  · exact ⟨(hv1 v hv).1, Or.inl (hv1 v hv).2.1, (hv1 v hv).2.2⟩
-  · exact ⟨(hv2 v hv).1, Or.inr (hv2 v hv).2.1, (hv2 v hv).2.2⟩
+    ⟨cs1 ++ cs2, fun c hc => ?_, by rw [e2, e1, foldl_app]⟩, h2.childrenWait.trans h1.childrenWait⟩
+  rcases List.mem_append.1 hc with hc | hc
+  · exact OccChange.of_mono (fun _ h => Or.inl h) c (hc1 c hc)
+  · exact OccChange.of_mono (fun _ h => Or.inr h) c (hc2 c hc)
 
 theorem Only.mono {q out : Stepping} {x : String} {P Q : Int64 → Prop} (h : Only q out x P)
     (hPQ : ∀ p, P p → Q p) : Only q out x Q := by
-  obtain ⟨vs, hv, e⟩ := h.agents
+  obtain ⟨cs, hc, e⟩ := h.agents
   exact ⟨h.tasks, h.known, h.architect, h.generation, h.issue, h.openRuns,
     fun w hw => h.waiters w fun h' => hw ⟨h'.1, hPQ _ h'.2⟩,
     fun o ho => h.owed o fun h' => ho ⟨h'.1, hPQ _ h'.2⟩,
-    ⟨vs, fun v hv' => ⟨(hv v hv').1, hPQ _ (hv v hv').2.1, (hv v hv').2.2⟩, e⟩⟩
+    ⟨cs, fun c hc' => OccChange.of_mono hPQ c (hc c hc'), e⟩, h.childrenWait⟩
 
 theorem only_trans' {q r out : Stepping} {x : String} {P : Int64 → Prop} (h1 : Only q r x P)
     (h2 : Only r out x P) : Only q out x P :=
@@ -1000,9 +1053,10 @@ theorem Only.of_eq {q out : Stepping} {x : String} {P : Int64 → Prop} (h1 : ou
     (h2 : out.s.runningAgentsKnown = q.s.runningAgentsKnown) (h3 : out.s.ownArchitect = q.s.ownArchitect)
     (h4 : out.s.generation = q.s.generation) (h5 : out.s.issue = q.s.issue) (h6 : out.s.openRuns = q.s.openRuns)
     (h7 : out.s.agentWaiters = q.s.agentWaiters) (h8 : out.s.owed = q.s.owed)
-    (h9 : out.s.runningAgents = q.s.runningAgents) : Only q out x P :=
+    (h9 : out.s.runningAgents = q.s.runningAgents)
+    (h10 : out.s.childrenWait = q.s.childrenWait := by rfl) : Only q out x P :=
   ⟨h1, h2, h3, h4, h5, h6, fun w _ => by rw [h7], fun o _ => by rw [h8],
-    ⟨[], fun _ hv => absurd hv List.not_mem_nil, h9⟩⟩
+    ⟨[], fun _ hv => absurd hv List.not_mem_nil, h9⟩, h10⟩
 
 theorem only_emit (st : Stepping) (e : Effect) {x : String} {P : Int64 → Prop} : Only st (emit st e).2 x P :=
   Only.of_eq rfl rfl rfl rfl rfl rfl rfl rfl rfl
@@ -1025,7 +1079,7 @@ theorem only_mootOwed (st : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal
   obtain ⟨ow, L, ms, h, -⟩ := Rows.EnterExact.mootOwed_eq st m by_
   refine ⟨by rw [h], by rw [h], by rw [h], by rw [h], by rw [h], by rw [h],
     fun w _ => by rw [h] <;> exact Iff.rfl, fun o hno => ?_,
-    ⟨[], fun _ hv => absurd hv List.not_mem_nil, by rw [h] <;> rfl⟩⟩
+    ⟨[], fun _ hv => absurd hv List.not_mem_nil, by rw [h] <;> rfl⟩, by rw [h]⟩
   have hmo : m o = false := by
     cases hmo' : m o
     · rfl
@@ -1036,7 +1090,7 @@ theorem only_mootAgentMember (st : Stepping) (task : String) (place : Int64) (by
     Only st (mootAgentMember st task place by_) task (· = place) := by
   rw [Rows.EnterExact.mootAgentMember_spec]
   refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, fun w hw => ?_, fun _ _ => Iff.rfl,
-    ⟨[], fun _ hv => absurd hv List.not_mem_nil, rfl⟩⟩
+    ⟨[], fun _ hv => absurd hv List.not_mem_nil, rfl⟩, rfl⟩
   show w ∈ st.s.agentWaiters.filter (fun w => !(w.task == task && w.place == place)) ↔ w ∈ st.s.agentWaiters
   rw [List.mem_filter]
   refine ⟨fun h => h.1, fun h => ⟨h, ?_⟩⟩
@@ -1050,7 +1104,7 @@ theorem only_owe (st : Stepping) (kind : EffectKind) (o : Owe) :
     Only st (owe st kind o) o.task (· = o.place) := by
   obtain ⟨n, h, hnt, hnp, -⟩ := owe_owed_eq st kind o
   refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ => Iff.rfl, fun o' ho' => ?_,
-    ⟨[], fun _ hv => absurd hv List.not_mem_nil, rfl⟩⟩
+    ⟨[], fun _ hv => absurd hv List.not_mem_nil, rfl⟩, rfl⟩
   rw [h, List.mem_append, List.mem_singleton]
   refine ⟨fun h' => h'.resolve_right ?_, Or.inl⟩
   rintro rfl
@@ -1062,16 +1116,16 @@ theorem only_remember (st : Stepping) (t : Task) (step : LineStep) (claim : Stri
   split
   · exact Only.refl _ _ _
   · refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ => Iff.rfl, fun _ _ => Iff.rfl,
-      ⟨[{ task := t.id, place := t.«at», agent := (startIdentity st.s t step claim).planned,
-          claimAgent := (startIdentity st.s t step claim).claim, childrenHeld := false }], ?_, rfl⟩⟩
-    intro v hv
-    rw [List.mem_singleton] at hv
-    subst hv
-    exact ⟨rfl, rfl, rfl⟩
+      ⟨[OccChange.put { task := t.id, place := t.«at», agent := (startIdentity st.s t step claim).planned,
+          claimAgent := (startIdentity st.s t step claim).claim, childrenHeld := false }], ?_, rfl⟩, rfl⟩
+    intro c hc
+    rw [List.mem_singleton] at hc
+    subst hc
+    exact And.intro rfl (And.intro rfl rfl)
 
 /-- A member's wait changes held starts only at its own place, where the queue's `put` meets no held start of the same
 Since, task and episode: the new episode is the next id, above every held start's of the task (`IdsBelowOf`, no
-wrap). -/
+wrap). It takes out its own occupant at its place (`forgetMember`). -/
 theorem only_waitMember (q : Stepping) (t : Task) (place : Int64) (step : LineStep) (start : Owe) (since : Core.Time)
     (hI : Rows.IdsBelowOf q t.id) (h0 : 0 ≤ q.s.lastEffect.toInt)
     (hb : q.s.lastEffect.toInt +
@@ -1086,8 +1140,18 @@ theorem only_waitMember (q : Stepping) (t : Task) (place : Int64) (step : LineSt
   have hfresh : ∀ y ∈ q.s.agentWaiters, y.task = t.id → y.episode ≠ w.episode := by
     rw [hwe, Rows.EnterExact.ofNat_succ_add]
     exact fresh_of_le hI h0 (by omega) (by omega)
+  have hcs : ∀ c ∈ (if q.s.runningAgentsKnown = true then [OccChange.drop t.id place] else []),
+      c.Of t.id (· = place) := by
+    intro c hc
+    split at hc
+    · rw [List.mem_singleton] at hc
+      subst hc
+      exact And.intro rfl rfl
+    · exact absurd hc List.not_mem_nil
   refine ⟨by rw [hs], by rw [hs], by rw [hs], by rw [hs], by rw [hs], by rw [hs], fun y hy => ?_,
-    fun o _ => by rw [hs] <;> exact Iff.rfl, ⟨[], fun _ hv => absurd hv List.not_mem_nil, by rw [hs] <;> rfl⟩⟩
+    fun o _ => by rw [hs] <;> exact Iff.rfl,
+    ⟨_, hcs, (waitMember_agents q t place step start since).trans (forgetMember_agents q t.id place)⟩,
+    by rw [hs]⟩
   rw [hw]
   constructor
   · intro h
@@ -1359,18 +1423,24 @@ theorem busy_owed (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff
   have := ho.2
   simp [h1, h2, h3] at this
 
+/-- A busy member's entry takes out its own occupant at its place (`waitMember`'s `forgetMember`), and no other. -/
 theorem busy_agents (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
     (told : Notice) (fd : FailedInput) :
-    (Rows.EnterExact.memberBusyBlock q t p mb c reason told fd).s.runningAgents = q.s.runningAgents := by
+    (Rows.EnterExact.memberBusyBlock q t p mb c reason told fd).s.runningAgents =
+      (forgetMember q t.id p).s.runningAgents := by
   unfold Rows.EnterExact.memberBusyBlock
   dsimp only
-  rw [tell_agents, waitMember_agents, (mootOwed_fields _ _ _).2.1, rowsIf_agents]
+  rw [tell_agents, waitMember_agents]
+  obtain ⟨rows, hR⟩ := Rows.EnterExact.rowsIf_eq q (memberView t p) (stepAt t p).1
+  refine forgetMember_congr t.id p ?_ ?_
+  · rw [(mootOwed_fields _ _ _).2.2, hR]
+  · rw [(mootOwed_fields _ _ _).2.1, hR]
 
 /-- Item 4: what a member's entry at a step that is not the merge leaves at its own place `p`, by its cause, for an
 entry from a move (`fa = false`) or a hand-off (`fa = true`) alike: (a) an accepting member puts a run and no running
-agent; (b) a busy member holds its start in the agent queue at `p`, owes nothing at `p` and its role, and puts no
-running agent; (c) a free member is owed its start at `p` and its role, holds no start at `p` where the entry is a
-move's, and puts its running agent (`memberAgents`). -/
+agent; (b) a busy member holds its start in the agent queue at `p`, owes nothing at `p` and its role, and takes out its
+own occupant at `p` (`forgetMember`); (c) a free member is owed its start at `p` and its role, holds no start at `p`
+where the entry is a move's, and puts its running agent (`memberAgents`). -/
 theorem enterMember_at (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
     (told : Notice) (fa : Bool) (fd : FailedInput) (hm : (stepAt t p).1.phase ≠ Merging) :
     ((stepAt t p).1.phase = Accepting ∧
@@ -1380,7 +1450,7 @@ theorem enterMember_at (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Ha
         (∃ w ∈ (enterMember q t p mb c reason told fa fd).s.agentWaiters, w.task = t.id ∧ w.place = p) ∧
         (∀ o ∈ (enterMember q t p mb c reason told fa fd).s.owed,
           ¬ (o.task = t.id ∧ o.place = p ∧ o.role = (stepAt t p).1.role)) ∧
-        (enterMember q t p mb c reason told fa fd).s.runningAgents = q.s.runningAgents) ∨
+        (enterMember q t p mb c reason told fa fd).s.runningAgents = (forgetMember q t.id p).s.runningAgents) ∨
       ((stepAt t p).1.phase ≠ Accepting ∧
         memberBusy q.s (memberView t p) (stepAt t p).1 (claimOf q.s (memberView t p) p) = false ∧
         (∃ o ∈ (enterMember q t p mb c reason told fa fd).s.owed,

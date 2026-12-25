@@ -1,4 +1,5 @@
 import Cores.Workflow.StartAgentMove
+import Cores.Workflow.SettleAttest
 
 /-!
 # The per-agent invariant through a settle
@@ -30,18 +31,23 @@ namespace StartAgentSettle
 
 /-! ## Changes that start nothing -/
 
-/-- A live start stays live where its task keeps its state, its hold, its wait, its id, its place and its line, the
-owed starts only shrink, and each held start of its earlier self stays held. -/
+/-- A live start stays live where its task keeps its state, its hold, its wait, its id, its place, its line and the
+reports its group took, the owed starts only shrink, and each held start of its earlier self stays held. -/
 theorem live_of {X Y : State} {u u0 : Task} (hs : u.state = u0.state)
     (hh : u.agentHeldByChildren = u0.agentHeldByChildren) (hw : u.wait = u0.wait) (hi : u.id = u0.id)
-    (ha : u.«at» = u0.«at») (hl : u.line = u0.line) (ho : ∀ o ∈ Y.owed, o ∈ X.owed)
-    (hW : WaitsAt X u0 → WaitsAt Y u) (h : LiveTask Y u) : LiveTask X u0 := by
-  obtain ⟨h1, h2, h3⟩ := h
+    (ha : u.«at» = u0.«at») (hl : u.line = u0.line) (hgt : u.groupTaken = u0.groupTaken)
+    (ho : ∀ o ∈ Y.owed, o ∈ X.owed) (hW : WaitsAt X u0 → WaitsAt Y u) (h : LiveTask Y u) : LiveTask X u0 := by
+  obtain ⟨h1, h2, h3, h4⟩ := h
   have hstep : stepAt u u.«at» = stepAt u0 u0.«at» := by unfold stepAt; rw [hl, ha]
-  refine ⟨hs ▸ h1, hh ▸ h2, ?_⟩
-  rcases h3 with ⟨h3, h4⟩ | ⟨o, hoY, h4, h5, h6⟩
-  · exact Or.inl ⟨hw ▸ h3, fun hX => h4 (hW hX)⟩
-  · exact Or.inr ⟨o, ho o hoY, h4.trans hi, h5.trans ha, h6.trans (by rw [hstep])⟩
+  have hgr : grouped u0 = grouped u := grouped_congr hl.symm ha.symm
+  refine ⟨hs ▸ h1, hh ▸ h2, fun hg => ?_, ?_⟩
+  · have hr := h3 (hgr ▸ hg)
+    unfold tookReport at hr ⊢
+    rw [← ha, ← hgt]
+    exact hr
+  rcases h4 with ⟨h4, h5⟩ | ⟨o, hoY, h5, h6, h7⟩
+  · exact Or.inl ⟨hw ▸ h4, fun hX => h5 (hW hX)⟩
+  · exact Or.inr ⟨o, ho o hoY, h5.trans hi, h6.trans ha, h7.trans (by rw [hstep])⟩
 
 /-- A change that puts one task at index `i`, keeping its id, adds no occupant, owes nothing new and keeps the agent
 queue and the generation, is calm where the task it puts is a live start only as the task it replaces was, read from
@@ -60,13 +66,13 @@ theorem calm_set {X Y : State} {i : Nat} {T : Task} (ht : Y.tasks = X.tasks.set 
     rcases set_cases hd hi hu with rfl | ⟨hx, hne⟩
     · exact hT hi hl hres
     · have hv : SameValidBut X Y T.id := SameValidBut.set hg ha ht hid
-      refine ⟨u, hx, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl ho ?_ hl⟩
+      refine ⟨u, hx, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl rfl ho ?_ hl⟩
       rintro ⟨w, hwm, h1, h2, h3⟩
       exact ⟨w, by rw [hq]; exact hwm, h1, h2,
         by rw [hv w fun e => hne ((h1.symm.trans e).trans hid.symm)]; exact h3⟩
   · have hY : Y.tasks = X.tasks := by rw [ht, List.set_eq_of_length_le (by omega)]
     rw [hY] at hu
-    refine ⟨u, hu, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl ho ?_ hl⟩
+    refine ⟨u, hu, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl rfl ho ?_ hl⟩
     rintro ⟨w, hwm, h1, h2, h3⟩
     exact ⟨w, by rw [hq]; exact hwm, h1, h2, by rw [invalidAgentWait_congr hg hY ha]; exact h3⟩
 
@@ -77,6 +83,57 @@ theorem getD_mem {l : List Task} {i : Nat} (hi : i < l.length) : l.getD i defaul
 theorem done_ne_running : TaskDone ≠ TaskRunning := by unfold TaskDone TaskRunning; decide
 
 theorem waitJoin_ne : WaitJoin ≠ "" := by unfold WaitJoin; decide
+
+/-- A task the finish changes passed before: `finished` makes done only a passed task. -/
+theorem finished_passed {s : State} {T : Task} (h : SettleAttest.finished s T ≠ T) : T.state = TaskPassed := by
+  unfold SettleAttest.finished at h
+  split at h
+  · rename_i hc
+    exact hc.1
+  · exact absurd rfl h
+
+/-- A task one round of the finish changes passed before it. -/
+theorem roundOf_passed {s : State} {ts : List Task} {j : Nat}
+    (h : (SettleAttest.roundOf s ts).getD j default ≠ ts.getD j default) : (ts.getD j default).state = TaskPassed := by
+  unfold SettleAttest.roundOf at h
+  by_cases hj : j < ts.length
+  · have h1 : j < (ts.map (SettleAttest.finished { s with tasks := ts })).length := by
+      rw [List.length_map]; exact hj
+    simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h1, List.getElem?_eq_getElem hj,
+      Option.getD_some, List.getElem_map] at h
+    simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj, Option.getD_some]
+    exact finished_passed h
+  · exfalso
+    apply h
+    have h1 : (ts.map (SettleAttest.finished { s with tasks := ts })).length ≤ j := by
+      rw [List.length_map]; omega
+    simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none h1, List.getElem?_eq_none (show ts.length ≤ j by omega),
+      Option.getD_none]
+
+/-- A task the rounds of the finish change passed before them: a task made done in one round is no passed task in
+the next. -/
+theorem roundsOf_passed (s : State) : ∀ (n : Nat) (ts : List Task) (j : Nat),
+    (SettleAttest.roundsOf s n ts).getD j default ≠ ts.getD j default → (ts.getD j default).state = TaskPassed
+  | 0, ts, j, h => by
+    unfold SettleAttest.roundsOf at h
+    exact absurd rfl h
+  | n + 1, ts, j, h => by
+    unfold SettleAttest.roundsOf at h
+    split at h
+    · exact roundOf_passed h
+    · by_cases hr : (SettleAttest.roundOf s ts).getD j default = ts.getD j default
+      · rw [← hr]
+        exact roundsOf_passed s n _ j (by rw [hr]; exact h)
+      · exact roundOf_passed hr
+
+/-- The finish of the attestations changes only tasks that passed (`Attest.lean:853`), which no row the loader may
+record names (`RecordedRow`: each class reads a running, held or children-held task). -/
+theorem finishAttested_passed (st : Stepping) {j : Nat}
+    (h : (finishAttested st).s.tasks.getD j default ≠ st.s.tasks.getD j default) :
+    (st.s.tasks.getD j default).state = TaskPassed := by
+  rw [SettleAttest.finishAttested_tasks] at h
+  unfold SettleAttest.finishedTasks at h
+  exact roundsOf_passed st.s _ st.s.tasks j h
 
 /-- A change that makes tasks done and keeps every other task, adds no occupant, owes nothing new and keeps the agent
 queue and the generation, is calm: no done task runs, and a task kept holds the held starts it held. -/
@@ -94,7 +151,7 @@ theorem calm_done {X Y : State} (hd : DoneEvery X.tasks Y.tasks) (hk : Y.running
   · have hYj : Y.tasks.getD j default = X.tasks.getD j default := hg.trans (by rw [hg] at h; exact h)
     rw [hg] at h
     rw [h] at hl ⊢
-    refine ⟨_, getD_mem hjX, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl ho ?_ hl⟩
+    refine ⟨_, getD_mem hjX, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl rfl ho ?_ hl⟩
     rintro ⟨w, hwm, h1, h2, h3⟩
     have hjw : (taskIndex X.tasks w.task).1 = j := by rw [h1, C5Frames.taskIndex_nodup hnd hjX]
     refine ⟨w, by rw [hq]; exact hwm, h1, h2, ?_⟩
