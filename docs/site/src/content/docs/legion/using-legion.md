@@ -199,24 +199,15 @@ When its last check closes, the issue's ordinary close removes any remaining pod
 - **To close it without a change**, tell the architect at the design gate that no change is needed;
   it closes the issue with that reason. You can also close the issue yourself from the dashboard.
 
-The daemon sets back a status that an agent session of the tree writes on a running issue, with
-one exception. The architect that owns a child can write `done`, `backlog`, `icebox` or `triage`
-on that child, and the daemon takes that write as it takes a person's move: the child leaves the
-workflow. Its `done` on a child whose pull request merged is set back: such a child closes by its
-checks. The root's architect owns every issue of its tree, and a child's architect owns the issues
-under its own issue. Every other status that a session of the tree writes is set back: a status
-that moves the workflow, `todo`, any status on the root, any status that a phase worker writes, and
-an architect's status on an issue that it does not own. A root keeps its own rule. Only a person's
-move in the dashboard, the controller's `set_status`, or an operator's `legion issue status` takes
-a running tree out, and the controller moves a root whose work is folded into another issue or no
-longer needed to `backlog` or `icebox`, because it cannot close a running root `done`. When a
-session outside the tree writes a status on a running root, the daemon sets it back and tells the
-root's architect who wrote it. A move of your own between the workflow's own statuses —
-`in_progress`, `testing`, `needs_review`, `retro`, and `todo` on a root not in `verifying` (on a
-closed child, or on an issue in `verifying`, `todo` runs the issue again: as one next change where
-its work merged) — on a running issue does not stay either: the daemon's status repair writes back
-the status of the phase the issue stands in, at each boot and then every
-`controller_wake_interval_seconds` (an hour by default). `backlog` or `icebox` is how you stop the work.
+Dispatch alone commits an issue's status. The daemon writes `in_progress` when it starts a `todo`
+issue, and when the issue's work is done, or its architect calls `close_root`, it asks Dispatch's
+verified close: Dispatch closes the issue only once its pull requests have merged into their
+protected bases, its checks pass, and no child, defect or ask of it is open, and the daemon leaves
+the workflow when Dispatch's close reaches it. Where Dispatch refuses, the architect gets the
+reason. The daemon writes no `testing`, `needs_review` or `retro` and sets no status back: a
+status that a session or you write on a running issue stands, and the run goes on, unless the
+status takes the issue out of the workflow (`done`, `backlog`, `icebox` or `triage`), which stops
+it. `backlog` or `icebox` is how you stop the work.
 
 ## What each status means
 

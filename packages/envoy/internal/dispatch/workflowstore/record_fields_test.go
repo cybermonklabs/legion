@@ -43,10 +43,15 @@ func TestEveryNameARecordWriteChangesIsAFieldOfItsRecord(t *testing.T) {
 		Document: PlanDocument{ArtifactID: uuid.NewString(), Version: 2},
 		Tasks:    []PlanTask{{ID: "default", Steps: []string{"implementer"}, Needs: &[]string{}}},
 	}
-	requireEveryFieldStated(t, []any{owner})
+	grouped := PlanWrite{
+		ID: uuid.NewString(), Issue: "LEG-1", Group: "owner", Source: new(PlanSourceOwner), Generation: new(int64(1)),
+		Document: PlanDocument{ArtifactID: uuid.NewString(), Version: 2},
+		Tasks:    []PlanTask{{ID: "default", Role: "implementer"}},
+	}
+	requireEveryFieldStated(t, []any{owner, grouped})
 	defaulted := owner
 	defaulted.Source, defaulted.Document = new(PlanSourceDefault), PlanDocument{}
-	for _, write := range []PlanWrite{owner, defaulted} {
+	for _, write := range []PlanWrite{owner, defaulted, grouped} {
 		_, stated, err := write.attributes()
 		if err != nil {
 			t.Fatalf("state the plan write %+v: %v", write, err)

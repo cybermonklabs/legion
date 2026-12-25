@@ -106,8 +106,6 @@ type Options struct {
 	ReleaseRecords          ReleaseRecordStore
 	ClaimActivity           ClaimActivityStore
 	GateRegistrationRead    func(ctx context.Context, issue string)
-	AfterSignOffStatusWrite func(ctx context.Context, issue string)
-	AcceptanceRetryWait     time.Duration
 	Acceptance              AcceptanceJudge
 	ClaimTasks              ClaimTaskReader
 	Completions             workflowcore.CompletionRunner
@@ -135,7 +133,7 @@ type ClaimActivityStore interface {
 }
 
 type AcceptanceJudge interface {
-	SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (refusal *intake.Refusal, accepts bool, err error)
+	SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (*intake.Refusal, error)
 	CloseRootRefusal(ctx context.Context, tx pgx.Tx, fact intake.CloseRoot) (*intake.Refusal, error)
 }
 
@@ -201,9 +199,7 @@ type server struct {
 	releaseRecordStore        ReleaseRecordStore
 	claimActivity             ClaimActivityStore
 	gateRead                  func(ctx context.Context, issue string)
-	signOffWritten            func(ctx context.Context, issue string)
 	statusWriteRead           func(ctx context.Context, route, issue string)
-	acceptanceRetryWait       time.Duration
 	acceptance                AcceptanceJudge
 	claimTasks                ClaimTaskReader
 	completions               workflowcore.CompletionRunner
@@ -306,9 +302,7 @@ func newServer(opts Options) *server {
 		releaseRecordStore:       opts.ReleaseRecords,
 		claimActivity:            opts.ClaimActivity,
 		gateRead:                 opts.GateRegistrationRead,
-		signOffWritten:           opts.AfterSignOffStatusWrite,
 		statusWriteRead:          opts.StatusWriteRead,
-		acceptanceRetryWait:      cmp.Or(opts.AcceptanceRetryWait, time.Second),
 		acceptance:               opts.Acceptance,
 		claimTasks:               opts.ClaimTasks,
 		completions:              opts.Completions,

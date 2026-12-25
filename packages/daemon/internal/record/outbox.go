@@ -218,7 +218,7 @@ var validNoticeKinds = []NoticeKind{
 	"design-approved", "design-changes-requested", "carried-gate-opened", DesignGateOverdueNotice,
 	"basis-ended", "basis-changes-requested",
 	"child-closed", "child-status", "children-first", "awaiting-children", "child-release-stalled", "child-not-recorded",
-	"catch-up", "checks-red", "review-stuck", "status-reasserted", VolumeNearFullNotice,
+	"catch-up", "checks-red", "review-stuck", "close-refused", VolumeNearFullNotice,
 	AgentDecisionNotice,
 	"session-lost", "session-forgotten", "session-store-fault", ProviderErrorsNotice,
 	ClaimWriteRefusedNotice,

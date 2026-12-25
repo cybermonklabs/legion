@@ -104,14 +104,6 @@ func (d *stepRecordDispatch) SetStatusAt(_ context.Context, _ dispatch.Issue, st
 	return dispatch.Issue{}, nil
 }
 
-func (d *stepRecordDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
-	return d.SetStatusAt(ctx, dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}, write.Status)
-}
-
-func (d *stepRecordDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
-	return d.SetStatusAt(ctx, issue, status)
-}
-
 func (d *stepRecordDispatch) received() []stepPut {
 	d.mu.Lock()
 	defer d.mu.Unlock()

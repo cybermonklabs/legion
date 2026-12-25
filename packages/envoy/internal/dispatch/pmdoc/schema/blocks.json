@@ -238,6 +238,11 @@
           "kind": "string",
           "since": 24,
           "creatable_since": 25
+        },
+        "fixes_defect": {
+          "kind": "string",
+          "since": 23,
+          "creatable_since": 24
         }
       },
       "since": 3,

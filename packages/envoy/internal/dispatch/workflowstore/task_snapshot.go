@@ -26,10 +26,12 @@ type TaskSlot struct {
 	ReleaseID         string       `json:"release_id,omitempty"`
 	ClosedAt          *time.Time   `json:"closed_at,omitempty"`
 	Cancelled         bool         `json:"cancelled"`
+	CancelReason      *string      `json:"cancel_reason"`
 	Ready             bool         `json:"ready"`
 	LaunchReady       bool         `json:"launch_ready"`
 	Child             *TaskChild   `json:"child"`
 	Archive           *TaskArchive `json:"archive,omitempty"`
+	fixesDefect       string
 }
 
 type TaskChild struct {
@@ -37,6 +39,8 @@ type TaskChild struct {
 	Status string `json:"status"`
 	Open   bool   `json:"open"`
 }
+
+func (slot TaskSlot) FixesDefect() string { return slot.fixesDefect }
 
 type TaskArchive struct {
 	Task       string `json:"task" required:"true"`
@@ -267,10 +271,12 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		w.bySlug[w.Plan.Tasks[i].ID] = i
 	}
 	if err := readTaskRows(ctx, q, issue, `
-		select task_id, task_key, readiness_revision, coalesce(attempt::text, ''), coalesce(release_id::text, ''), closed_at, cancelled, archive
+		select task_id, task_key, readiness_revision, coalesce(attempt::text, ''), coalesce(release_id::text, ''), closed_at, cancelled,
+			cancel_reason, coalesce(fixes_defect::text, ''), archive
 		from workflow_task_slots where issue_key = $1 order by task_id, task_key`, func(row pgx.Rows) error {
 		var slot TaskSlot
-		if err := row.Scan(&slot.ID, &slot.Key, &slot.ReadinessRevision, &slot.Attempt, &slot.ReleaseID, &slot.ClosedAt, &slot.Cancelled, &slot.Archive); err != nil {
+		if err := row.Scan(&slot.ID, &slot.Key, &slot.ReadinessRevision, &slot.Attempt, &slot.ReleaseID, &slot.ClosedAt, &slot.Cancelled,
+			&slot.CancelReason, &slot.fixesDefect, &slot.Archive); err != nil {
 			return err
 		}
 		w.byTaskKey[slot.Key] = len(w.Tasks)

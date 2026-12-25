@@ -2524,6 +2524,18 @@ type IssueEventPayload struct {
 	AcceptancePreviousStatus string           `json:"acceptance_previous_status,omitempty"`
 	ClosedByPerson           bool             `json:"closed_by_person,omitempty"`
 	Cause                    *IssueEventCause `json:"cause,omitempty"`
+	Close                    *IssueCloseMark  `json:"close,omitempty"`
+}
+
+const (
+	IssueCloseVerified = "verified"
+	IssueCloseOrdinary = "ordinary"
+)
+
+type IssueCloseMark struct {
+	Disposition string  `json:"disposition"`
+	RequestID   *string `json:"request_id"`
+	Actor       Actor   `json:"actor"`
 }
 
 // IssueEventCauseRank is the kind of the cause of an issue.updated that a board move between
@@ -4134,6 +4146,7 @@ type PlanTask struct {
 	Merges      *bool           `json:"merges,omitempty"`
 	Repository  string          `json:"repository,omitempty"`
 	PullRequest int             `json:"pull_request,omitempty"`
+	FixesDefect string           `json:"fixes_defect,omitempty" format:"uuid"`
 
 	Text       string           `json:"text,omitempty"`
 	Guidance   PlanTaskGuidance `json:"guidance"`

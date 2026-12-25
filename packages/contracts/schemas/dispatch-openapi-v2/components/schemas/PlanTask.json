@@ -22,6 +22,10 @@
     "block_id": {
       "type": "string"
     },
+    "fixes_defect": {
+      "format": "uuid",
+      "type": "string"
+    },
     "guidance": {
       "$ref": "#/components/schemas/PlanTaskGuidance"
     },

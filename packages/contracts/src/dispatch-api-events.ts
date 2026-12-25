@@ -70,6 +70,7 @@ import type {
   UserThreadStateUpdatedEventPayload,
 } from "./dispatch-api-user";
 import { STEP_KINDS, STEP_RESULTS } from "./dispatch-tools-constants";
+import type { PullRequestFinalizedPayload } from "./dispatch-verified-close";
 
 export const HandoffRecordedPayloadSchema = z.strictObject({
   handoff_id: z.string(),
@@ -145,6 +146,7 @@ export const PlanRecordSchema = z.object({
       merges: z.boolean().optional(),
       repository: z.string().optional(),
       pull_request: z.number().int().positive().optional(),
+      fixes_defect: z.uuid().optional(),
       needs: z.array(z.string()).nullable(),
       attesters: z
         .array(z.object({ task: z.string(), place: z.number().int().positive() }))
@@ -434,6 +436,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "issue.pull_request_closed";
       readonly payload: IssuePullRequestClosedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "pull_request.finalized";
+      readonly payload: PullRequestFinalizedPayload;
     })
   | (DispatchEventBase & {
       readonly type: "comment.created";

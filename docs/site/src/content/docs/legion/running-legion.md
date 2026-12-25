@@ -393,8 +393,7 @@ intake fact's preparation, which reads the repository Dispatch resolves its issu
 rename pass, which reads a configured pair's installations), `credential_refresh` (the
 runtime's refresh of the pods' and panes' credentials), `orphan_sweep` (the repository cache pass
 after boot and at each orphan sweep tick), `controller_credential`
-(the API's build of an operator-run controller's GitHub credential), `close_root_read` (the root
-close check's branch and pull request reads), `pod_update` (the update round's workspace reads),
+(the API's build of an operator-run controller's GitHub credential), `pod_update` (the update round's workspace reads),
 `handoff_pull_request`, `review_assign`, `review_submit`,
 `token_identity`, `leak_check`, `rate_reading`, and
 `other` for a call no code path names). A read inside a code path that names a narrower kind keeps
@@ -1508,9 +1507,6 @@ What each part is for:
   workflow retries, unless the agent comes up ready, a person or the controller retries the claim,
   or a person re-admits its issue, a move of it or its root back to `todo`
   ([Supervision](/legion/legion/concepts/#supervision)).
-  `controller_wake_interval_seconds` also sets the period of the daemon's status repair, which
-  puts back the Dispatch status of every issue it works whose status is not the status of the
-  phase that issue stands in, so raising it to quiet the controller slows that repair with it.
 
 - **`pod_update_grace_minutes`** (optional, 30 by default) is how many minutes a pod update round
   waits for its roles; decimals are allowed.

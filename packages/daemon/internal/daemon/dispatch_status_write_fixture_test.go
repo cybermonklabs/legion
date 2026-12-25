@@ -100,11 +100,10 @@ func (b *liveDispatch) holdStatusReply(key, status string) (<-chan liveDispatchE
 	return hold.written, release
 }
 
-func (b *liveDispatch) takeStatusWrite(key string, marked bool, req *http.Request, w http.ResponseWriter) {
+func (b *liveDispatch) takeStatusWrite(key string, req *http.Request, w http.ResponseWriter) {
 	var write struct {
 		Status           string         `json:"status"`
 		ExpectedSequence int64          `json:"expected_sequence"`
-		WriteID          string         `json:"write_id"`
 		Actor            dispatch.Actor `json:"actor"`
 	}
 	if err := json.NewDecoder(req.Body).Decode(&write); err != nil {
@@ -112,14 +111,9 @@ func (b *liveDispatch) takeStatusWrite(key string, marked bool, req *http.Reques
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	if marked && (write.WriteID == "" || write.Actor.ID != dispatch.DaemonSession(key)) {
-		b.t.Errorf("marked status request of %s lacks its actual UUID or daemon actor: %+v", key, write)
-		http.Error(w, "bad request", http.StatusBadRequest)
-		return
-	}
 	b.mu.Lock()
 	issue := b.issues[key]
-	retain := marked || b.retainedWrites[key]
+	retain := b.retainedWrites[key]
 	if retain && write.ExpectedSequence != b.lastSeq(key) {
 		b.mu.Unlock()
 		answerRefusal(w, http.StatusConflict, "ISSUE_CHANGED", "the issue changed after the status request's reading")
@@ -128,16 +122,10 @@ func (b *liveDispatch) takeStatusWrite(key string, marked bool, req *http.Reques
 	changed := issue.status != write.Status
 	issue.status = write.Status
 	b.issues[key] = issue
-	if marked {
-		b.retainedWrites[key] = true
-	}
 	event := b.appendEvent(key, "issue.updated", map[string]string{"kind": write.Actor.Kind, "id": write.Actor.ID}, func() map[string]any {
 		payload := b.issueBody(key)
 		if changed {
 			payload["changed"] = []string{"status"}
-		}
-		if marked {
-			payload["write_id"] = write.WriteID
 		}
 		return payload
 	})

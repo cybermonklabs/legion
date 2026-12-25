@@ -395,8 +395,8 @@ func TestOnlyARefusalThatSettlesTheWriteDropsItsRow(t *testing.T) {
 		code   string
 		kept   bool
 	}{
-		{name: "a fresh refusal of a write asked for again keeps its row", err: &dispatch.Error{Status: http.StatusConflict, Code: dispatch.ParentStatusConflict,
-			Message: "the parent's status forbids it"}, status: http.StatusBadGateway, code: dispatch.ParentStatusConflict, kept: true},
+		{name: "a fresh refusal of a write asked for again keeps its row", err: &dispatch.Error{Status: http.StatusConflict, Code: "PARENT_STATUS_CONFLICT",
+			Message: "the parent's status forbids it"}, status: http.StatusBadGateway, code: "PARENT_STATUS_CONFLICT", kept: true},
 		{name: "a refusal its key's stored answer replays drops the row", stored: &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED",
 			Message: "the issue changed since the sequence you read", Echoed: true}, status: http.StatusConflict, code: "ISSUE_CHANGED"},
 		{name: "KEY_REUSED keeps the row", stored: &dispatch.Error{Status: http.StatusUnprocessableEntity, Code: dispatch.IdempotencyKeyReused,
@@ -422,40 +422,6 @@ func TestOnlyARefusalThatSettlesTheWriteDropsItsRow(t *testing.T) {
 				t.Fatalf("the askers of %s after the replayed refusal = %q, want none", statusChild, after)
 			}
 		})
-	}
-}
-
-func TestAnAcceptanceRecordsItsRequestWithNoAsker(t *testing.T) {
-	t.Parallel()
-	h, _, statuses := newAcceptanceHarness(t, nil, nil)
-	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	var during []string
-	var sent string
-	statuses.beforeAcceptance = func(write dispatch.AcceptanceWrite, _ int) (dispatch.Issue, bool, error) {
-		during, sent = askerRowsWhole(t, h, "LEGION-208"), write.Key
-		return dispatch.Issue{}, false, nil
-	}
-	if answer := h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil); answer.Code != http.StatusOK {
-		t.Fatalf("the sign-off = %d %s, want 200", answer.Code, answer.Body)
-	}
-	if want := []string{fmt.Sprintf(`(7,retro,"","",%s)`, sent)}; !slices.Equal(during, want) {
-		t.Fatalf("the rows of LEGION-208 while the acceptance went = %q, want its own under its key, %q", during, want)
-	}
-	if echo := applyEcho(t, h, "acceptance-echo",
-		intake.DispatchIssue{Key: "LEGION-208", Seq: 8, Type: "issue.updated", Status: "retro", DaemonActor: true}); echo.Requester != "" {
-		t.Fatalf("the acceptance's event reached the handlers as %+v, want it with no asker", echo)
-	}
-	if left := askerRowsOf(t, h, "LEGION-208", `row(reading_seq)::text`); len(left) != 0 {
-		t.Fatalf("the rows of LEGION-208 after its event = %q, want none", left)
-	}
-
-	h, _, statuses = newAcceptanceHarness(t, nil, nil)
-	architect = newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	statuses.foreignOpen = map[string][]dispatch.ForeignChild{"LEGION-208": {{Key: "OTHR-5", Project: "OTHR", Status: "triage"}}}
-	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
-		http.StatusConflict, "SIGNOFF_CHILD_OPEN")
-	if left := askerRowsOf(t, h, "LEGION-208", `row(reading_seq)::text`); len(left) != 0 {
-		t.Fatalf("the rows of LEGION-208 after Dispatch refused the acceptance = %q, want none", left)
 	}
 }
 

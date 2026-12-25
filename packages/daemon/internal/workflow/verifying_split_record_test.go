@@ -151,6 +151,8 @@ func TestALingeringCloseOfAHeldIssueStandsDone(t *testing.T) {
 			if got := rig.rows(waitRoot, string(record.OutboxKindIssueSuspend)); got != suspensions {
 				t.Errorf("the member's close queued %d pod suspensions, want none in a lingering tree", got-suspensions)
 			}
+			closeAskedThenClosed(t, rig.pool, apply, waitRoot)
+			closed = rig.issue(waitRoot)
 			if closed.Phase != phase.Done || closed.Status != "done" {
 				t.Errorf("the lingering close wrote the issue at %s with status %q and own state %q; want done, status done",
 					closed.Phase, closed.Status, closed.OwnState)
@@ -226,10 +228,7 @@ func closeFromVerifying(t *testing.T, rig *waitRig, gen uint64) {
 	mustTake(t, "the pass of the production check's first look", rig.fact(intake.CheckReport{Issue: waitRoot, Look: 1,
 		OpenedAt: check.OpenedAt, Verdict: "pass", Summary: "the change works in production"}))
 	read(2 * time.Second)
-	if issue := rig.issue(waitRoot); issue.Phase != phase.Done {
-		t.Fatalf("after the production check passed and its checks were read again the issue stands in %s; its stored wait is %+v",
-			issue.Phase, rig.stored(waitRoot))
-	}
+	closedOnChecks(t, rig, waitRoot)
 	for id, task := range tasksOf(t, rig.pool, rig.engine, waitRoot) {
 		if task.StepWait != record.StepWaitNone {
 			t.Errorf("after the close task %s is %s waiting for %q, want no task waiting", id, task.State, task.StepWait)

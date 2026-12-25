@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func TestNoAgentsStatusEndsTheCloseWaitOfAMergedChild(t *testing.T) {
+func TestAnAgentsStatusOutOfTheWorkflowTakesAMergedChildOutOfItsCloseWait(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, status, session string
@@ -42,16 +42,10 @@ func TestNoAgentsStatusEndsTheCloseWaitOfAMergedChild(t *testing.T) {
 				writer = "the controller"
 			}
 			rig.fact(written)
-			if got := rig.issue(waitChild); got.Phase != phase.Verifying {
-				t.Fatalf("%s stands at %s after %s's %s while its close waits for c-child, want verifying: a writer that is no person ended the wait with no judge",
-					waitChild, got.Phase, writer, tc.status)
+			if got := rig.issue(waitChild); record.InWorkflow(got) {
+				t.Fatalf("%s stands at %s with status %s after %s's %s while its close waits for c-child, want it out of the workflow, as a person's %s takes it",
+					waitChild, got.Phase, got.Status, writer, tc.status, tc.status)
 			}
-			if got := rig.reassertions(waitChild, "testing"); got != 1 {
-				t.Fatalf("%s's set-backs to testing = %d after %s's %s, want one", waitChild, got, writer, tc.status)
-			}
-			notClosedByItself(t, rig, waitChild)
-			rig.read(waitChild, answerOf(waitChild, nil, passing("c-child", waitChildMerge)))
-			closedOnChecks(t, rig, waitChild)
 		})
 	}
 }

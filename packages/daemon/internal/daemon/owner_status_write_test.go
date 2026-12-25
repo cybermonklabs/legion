@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"slices"
 	"testing"
 	"time"
 
@@ -31,8 +30,6 @@ const (
 	ownerMoveWorker    = "ses-child-implementer"
 )
 
-const setBackYieldedLine = "outbox set-back finished without writing: the issue's status changed after the write it undoes"
-
 type issueLogEntry struct {
 	seq     int64
 	typ     string
@@ -43,8 +40,7 @@ type issueLogEntry struct {
 
 type issueLogDispatch struct {
 	outboxDispatch
-	log             []issueLogEntry
-	onRead, onWrite func()
+	log []issueLogEntry
 }
 
 func (d *issueLogDispatch) last() issueLogEntry { return d.log[len(d.log)-1] }
@@ -88,10 +84,6 @@ func (d *issueLogDispatch) raw(entry issueLogEntry) json.RawMessage {
 }
 
 func (d *issueLogDispatch) IssueRow(context.Context, string) (dispatch.Issue, error) {
-	if read := d.onRead; read != nil {
-		d.onRead = nil
-		read()
-	}
 	parent := ownerMoveRoot
 	last := d.last()
 	return dispatch.Issue{Key: ownerMoveChild, Status: last.status, Title: ownerMoveChild, Rank: "B", Parent: &parent,
@@ -103,19 +95,11 @@ func (d *issueLogDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.
 }
 
 func (d *issueLogDispatch) SetStatusAt(_ context.Context, read dispatch.Issue, status string) (dispatch.Issue, error) {
-	if write := d.onWrite; write != nil {
-		d.onWrite = nil
-		write()
-	}
 	if read.LastSeq != d.last().seq {
 		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED", Message: "issue changed"}
 	}
 	d.append(dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(ownerMoveChild)}, status)
 	return d.IssueRow(context.Background(), ownerMoveChild)
-}
-
-func (d *issueLogDispatch) SetStatusMarked(ctx context.Context, read dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
-	return d.SetStatusAt(ctx, read, status)
 }
 
 func (d *issueLogDispatch) EventsAfter(_ context.Context, _ string, after int64) ([]json.RawMessage, error) {
@@ -219,30 +203,10 @@ func (r *ownerMoveRig) catchUp() {
 	}
 }
 
-func (r *ownerMoveRig) inFlight(beforeRead bool, first *int64, moves ...string) {
-	r.t.Helper()
-	owner := func() {
-		for i, status := range moves {
-			seq := r.write(ownerMoveArchitect, status)
-			if i == 0 {
-				*first = seq
-			}
-		}
-	}
-	if beforeRead {
-		r.dispatch.onRead = owner
-		return
-	}
-	r.dispatch.onWrite = owner
-}
-
 func (r *ownerMoveRig) run() {
 	r.t.Helper()
 	if drained, _ := r.runner.drain(context.Background(), ownerMoveChild, []record.OutboxKind{record.OutboxKindDispatchStatus}); !drained {
 		r.t.Fatalf("the child's status lane did not drain: %s", r.logs.String())
-	}
-	if r.dispatch.onRead != nil || r.dispatch.onWrite != nil {
-		r.t.Fatalf("no status row of the child made the read or the write this row's order needs the owner's moves at")
 	}
 	r.catchUp()
 }
@@ -281,11 +245,6 @@ func (r *ownerMoveRig) daemonWritesAfter(seq int64) []string {
 
 func (r *ownerMoveRig) holds(status string, move int64) {
 	r.t.Helper()
-	r.holdsRecorded(status, status, move)
-}
-
-func (r *ownerMoveRig) holdsRecorded(status, recorded string, move int64) {
-	r.t.Helper()
 	if writes := r.daemonWritesAfter(move); len(writes) != 0 {
 		r.t.Fatalf("the daemon wrote %v on the child after the owner's move, want nothing: Dispatch ends at %s, and the owner's moves end at %s",
 			writes, r.dispatch.last().status, status)
@@ -294,8 +253,8 @@ func (r *ownerMoveRig) holdsRecorded(status, recorded string, move int64) {
 		r.t.Fatalf("Dispatch ends with the child at %s, want the owner's %s", shown, status)
 	}
 	child := storedIssueOf(r.t, context.Background(), r.pool, r.records, ownerMoveChild)
-	if child.Phase != phase.Done || child.Status != recorded {
-		r.t.Fatalf("the child's record = phase %s, status %s, want %s at phase done", child.Phase, child.Status, recorded)
+	if child.Phase != phase.Done || child.Status != status {
+		r.t.Fatalf("the child's record = phase %s, status %s, want %s at phase done", child.Phase, child.Status, status)
 	}
 	for _, write := range r.statusWritesLeft() {
 		if write.Status != status {
@@ -304,32 +263,7 @@ func (r *ownerMoveRig) holdsRecorded(status, recorded string, move int64) {
 	}
 }
 
-func (r *ownerMoveRig) yielded(move int64) {
-	r.t.Helper()
-	lines := loggedMessages(r.t, r.logs.String(), setBackYieldedLine)
-	if len(lines) != 1 || lines[0]["issue"] != ownerMoveChild || lines[0]["seq"] != float64(move) || lines[0]["actor"] != "session:"+ownerMoveArchitect {
-		r.t.Fatalf("the set-back logged %v, want one %q naming %s, the owner's move at %d and its session", lines, setBackYieldedLine, ownerMoveChild, move)
-	}
-}
-
-func (r *ownerMoveRig) restored(after int64) {
-	r.t.Helper()
-	if writes := r.daemonWritesAfter(after); !slices.Equal(writes, []string{"in_progress"}) {
-		r.t.Fatalf("the daemon wrote %v on the child, want the record's in_progress once", writes)
-	}
-	if shown := r.dispatch.last().status; shown != "in_progress" {
-		r.t.Fatalf("Dispatch ends with the child at %s, want the record's in_progress", shown)
-	}
-	child := storedIssueOf(r.t, context.Background(), r.pool, r.records, ownerMoveChild)
-	if !workflow.InWorkflow(*child) || child.Phase != phase.Implementing || child.Status != "in_progress" {
-		r.t.Fatalf("the child's record = phase %s, status %s, want it still implementing at in_progress", child.Phase, child.Status)
-	}
-	if left := r.statusWritesLeft(); len(left) != 0 {
-		r.t.Fatalf("the outbox still holds %+v for the child, want nothing", left)
-	}
-}
-
-func TestTheOwningArchitectsDoneStandsOverAStatusWriteTheDaemonQueuedOrHasInFlight(t *testing.T) {
+func TestTheOwningArchitectsDoneStandsOverAStatusWriteTheDaemonQueued(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
@@ -353,65 +287,6 @@ func TestTheOwningArchitectsDoneStandsOverAStatusWriteTheDaemonQueuedOrHasInFlig
 			}); err != nil {
 				r.t.Fatalf("queue the child's move to testing: %v", err)
 			}
-			move := r.write(ownerMoveArchitect, record.DoneStatus)
-			r.run()
-			r.holds(record.DoneStatus, move)
-		}},
-		{"row 2: a worker's backlog with its set-back queued, then the owner's done", func(r *ownerMoveRig) {
-			r.write(ownerMoveWorker, "backlog")
-			move := r.write(ownerMoveArchitect, record.DoneStatus)
-			r.run()
-			r.holds(record.DoneStatus, move)
-		}},
-		{"row 3: a worker's backlog with its set-back leased and its read taken, then the owner's done", func(r *ownerMoveRig) {
-			r.write(ownerMoveWorker, "backlog")
-			var move int64
-			r.inFlight(false, &move, record.DoneStatus)
-			r.run()
-			r.holds(record.DoneStatus, move)
-		}},
-		{"row 4: a worker's backlog with its set-back leased and its read taken, then the owner's icebox and backlog", func(r *ownerMoveRig) {
-			r.write(ownerMoveWorker, "backlog")
-			var move int64
-			r.inFlight(false, &move, "icebox", "backlog")
-			r.run()
-			r.holds("backlog", move)
-			r.yielded(move)
-		}},
-		{"row 5: a worker's backlog with its set-back leased, the owner's icebox and backlog, then its first read", func(r *ownerMoveRig) {
-			r.write(ownerMoveWorker, "backlog")
-			var move int64
-			r.inFlight(true, &move, "icebox", "backlog")
-			r.run()
-			r.holds("backlog", move)
-			r.yielded(move)
-		}},
-		{"row 6: a worker's backlog with its set-back leased and its read taken, then the owner's done and backlog", func(r *ownerMoveRig) {
-			r.write(ownerMoveWorker, "backlog")
-			var move int64
-			r.inFlight(false, &move, record.DoneStatus, "backlog")
-			r.run()
-			r.holdsRecorded("backlog", record.DoneStatus, move)
-			r.yielded(move)
-		}},
-		{"row 7: a worker's backlog, then the worker's done", func(r *ownerMoveRig) {
-			first := r.write(ownerMoveWorker, "backlog")
-			r.write(ownerMoveWorker, record.DoneStatus)
-			r.run()
-			r.restored(first)
-		}},
-		{"row 8: a worker's backlog, then the worker's backlog again", func(r *ownerMoveRig) {
-			first := r.write(ownerMoveWorker, "backlog")
-			r.write(ownerMoveWorker, "backlog")
-			r.run()
-			r.restored(first)
-		}},
-		{"row 9: a worker's backlog with its set-back in flight, the owner's backlog, then the owner's done", func(r *ownerMoveRig) {
-			first := r.write(ownerMoveWorker, "backlog")
-			var same int64
-			r.inFlight(false, &same, "backlog")
-			r.run()
-			r.restored(first)
 			move := r.write(ownerMoveArchitect, record.DoneStatus)
 			r.run()
 			r.holds(record.DoneStatus, move)

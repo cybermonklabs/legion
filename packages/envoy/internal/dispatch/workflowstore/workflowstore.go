@@ -316,6 +316,7 @@ type PlanTask struct {
 	Merges      *bool           `json:"merges,omitempty"`
 	Repository  string          `json:"repository,omitempty"`
 	PullRequest int             `json:"pull_request,omitempty"`
+	FixesDefect string                 `json:"fixes_defect,omitempty"`
 
 	Text       string                 `json:"text,omitempty"`
 	Guidance   model.PlanTaskGuidance `json:"guidance"`

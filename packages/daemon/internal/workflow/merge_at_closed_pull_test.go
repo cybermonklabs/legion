@@ -276,50 +276,6 @@ func TestABackfilledOwnMergeFromBeforeTheRunIsAMergeOfTheLeave(t *testing.T) {
 	}
 }
 
-func TestAnArchitectsDoneOnAChildWhoseOwnMergeFromBeforeTheRunIsNotTheSnapshotsIsSetBack(t *testing.T) {
-	t.Parallel()
-	const child = "LEGION-209"
-	r := newRetroRig(t)
-	r.seedOwner(t)
-	r.root(t, phase.Implementing)
-	r.member(t, child, "LEGION-208", phase.Admitted, 43)
-	firstStep(t, r.pool, r.engine, child)
-	r.walkTo(t, child, phase.Reviewing)
-	merge := retroOpened.Add(-time.Hour)
-	seedPR(t, r.pool, record.PullRequest{State: record.PullRequestMerged, Issue: child, Repo: "sjawhar/legion", Number: 43,
-		Branch: "legion/" + child, HeadSHA: retroHead(43), MergeSHA: "merge-43", Base: "main", MergedAt: merge, MergedAsOwn: true,
-		Failing: []string{}})
-	seedRecord(t, r.pool, func(tx pgx.Tx) error {
-		_, err := record.NewStore().PutMergeSnapshot(t.Context(), tx, child, record.Merge{Number: 41, Head: retroHead(41), SHA: "merge-41",
-			Base: "main", Repo: "sjawhar/legion", MergedAt: merge.Add(-24 * time.Hour)})
-		return err
-	})
-	issue := issueRecord(t, r.pool, child)
-	if issue.Merge.Number != 41 {
-		t.Fatalf("premise: the snapshot of %s = %+v, want #41, an earlier generation's merge", child, issue.Merge)
-	}
-	if pr := storedPullRequest(t, r.pool, "sjawhar/legion", 43); pr == nil || pr.State != record.PullRequestMerged || !pr.MergedAsOwn ||
-		!pr.MergedAt.Before(retroOpened) {
-		t.Fatalf("premise: #43 is %+v, want it merged as its task's own before the run's start %s", pr, retroOpened)
-	}
-	if row, found := runRetroOf(t, r.pool, child, issue.Generation); !found || !row.startedAt.Equal(retroOpened) {
-		t.Fatalf("premise: the run_retros row of %s = %+v (found %t), want its start at %s, after #43's merge", child, row, found,
-			retroOpened.Format(time.RFC3339))
-	}
-	r.at(3 * time.Hour)
-	r.owner(t, child, record.DoneStatus)
-	if got := issueAt(t, r.pool, child); got != phase.Reviewing {
-		t.Fatalf("after the owning architect's done on %s it stands in %s, want reviewing: its own merge counts at the door as at the leave",
-			child, got)
-	}
-	setBack := func(n record.Notice) bool {
-		return strings.Contains(n.Reason, "The daemon set your done on "+child+" back.")
-	}
-	if told := noticesOf(t, r.pool, "LEGION-208", "close-waits"); !slices.ContainsFunc(told, setBack) {
-		t.Fatalf("the close-waits notices of LEGION-208 are %+v, want one that tells its architect its done on %s was set back", told, child)
-	}
-}
-
 func closedPullMergerReported(t *testing.T) (*attestationFixture, record.PullRequest, func(string, intake.Fact) intake.Result) {
 	t.Helper()
 	f := closedPullMergeTask(t)

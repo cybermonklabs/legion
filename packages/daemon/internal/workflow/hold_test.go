@@ -264,10 +264,9 @@ func TestASessionsTodoOnAHeldRootKeepsTheHold(t *testing.T) {
 		name    string
 		session string
 		claims  bool
-		told    record.NoticeKind
 	}{
 		{name: "the tree's architect", session: "ses", claims: true},
-		{name: "a session outside the tree", session: "ses-outsider", told: "status-reasserted"},
+		{name: "a session outside the tree", session: "ses-outsider"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -295,27 +294,14 @@ func TestASessionsTodoOnAHeldRootKeepsTheHold(t *testing.T) {
 			if kept.Generation != 3 || kept.Status != "in_progress" || kept.DispatchStatus != "todo" || kept.LastDispatchSeq != 5 {
 				t.Fatalf("the root after the session's todo = %#v, want generation 3, in_progress kept, Dispatch shown at todo and the event's sequence 5 recorded", kept)
 			}
-			want := []record.StatusWrite{record.ReassertStatusWrite("in_progress", "todo", 5)}
-			if got := statusWrites(t, pool, root); !reflect.DeepEqual(got, want) {
-				t.Fatalf("status writes = %+v, want the one set-back %+v", got, want)
+			if got := statusWrites(t, pool, root); len(got) != 0 {
+				t.Fatalf("status writes = %+v, want none: Dispatch's todo stands", got)
 			}
 			if starts := superviseRowsOf(t, pool, root, "start"); len(starts) != 0 {
 				t.Fatalf("start rows = %+v, want none: no worker starts, so none is told why", starts)
 			}
-			added := noticeRows(t, pool)[notices:]
-			switch {
-			case tc.told == "" && len(added) != 0:
+			if added := noticeRows(t, pool)[notices:]; len(added) != 0 {
 				t.Fatalf("the todo wrote notices %+v, want none", added)
-			case tc.told != "":
-				if len(added) != 1 {
-					t.Fatalf("the todo wrote notices %+v, want one %s for the architect", added, tc.told)
-				}
-				if notice, ok := added[0].(record.Notice); !ok || notice.Kind != tc.told || notice.Role != claim.RoleArchitect {
-					t.Fatalf("the todo's notice = %+v, want a %s for the architect", added[0], tc.told)
-				}
-				if onRoot := noticesOf(t, pool, root, tc.told); len(onRoot) != 1 {
-					t.Fatalf("the %s notices on %s's rows = %+v, want the one the todo wrote", tc.told, root, onRoot)
-				}
 			}
 			if got := returnCountsOf(t, pool, root); !reflect.DeepEqual(got, counted) {
 				t.Fatalf("the counts after the session's todo = %+v, want the %+v the hold left", got, counted)

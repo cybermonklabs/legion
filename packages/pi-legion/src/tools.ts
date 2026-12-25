@@ -944,7 +944,6 @@ export function createLegionTool(deps: {
         "Say why in a dispatch comment. " +
         "Write no status on a child that is already done, because a move out of done ends an open production check. " +
         "After each move, read the child back (dispatch read --issue <KEY>). " +
-        "When the daemon set the move back, write it again. " +
         "A status that you wrote and that the daemon has not taken yet does not count until read_record shows it. " +
         "When a child can neither finish nor take one of these moves, ask the person. Hold the acceptance until they answer. " +
         "Last, it refuses it while a Dispatch child of the issue is open, one that runs as a tree of its own included " +
@@ -952,15 +951,13 @@ export function createLegionTool(deps: {
         "and the parent waits for them as it waits for an issue beneath it. " +
         "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own " +
         "project, once it has the legion label, and its own architect or a person moves it. " +
-        "close_root is refused the same way, with the same two codes in the same order, while an issue beneath the root " +
-        "is still in the workflow or a Dispatch child of it is open, since closing it would " +
-        "stop that work mid-turn or leave it undone. Answer that refusal the same way. " +
-        "A sign_off that accepts the issue, and every close_root, writes retro or done in Dispatch before the daemon records it, " +
-        "and records nothing where that write is refused or not made: 409 SIGNOFF_CHILD_OPEN, 409 ISSUE_CHANGED, " +
-        "500 RECORD_UNAVAILABLE, or a 502 that carries DISPATCH_FAILED or Dispatch's own code. " +
-        "If Dispatch refuses the close because a check has not passed, close_root answers 409 CLOSE_CHECKS_NOT_PASSING and names the checks. " +
-        "Record each check's pass, or change the issue's Verification document, before calling close_root again. " +
-        "Do what the refusal's own message says. " +
+        "close_root asks Dispatch's verified close for the issue, a root or a child, and writes no status itself: " +
+        "Dispatch closes the issue only on its own basis (protected delivery, passing checks, no open child or defect), " +
+        "and the daemon takes the close from Dispatch's event. " +
+        "When Dispatch refuses, you get a close-refused notice with Dispatch's code and reason (CLOSE_CHILD_OPEN, " +
+        "CLOSE_PULL_REQUEST_OPEN, CLOSE_DELIVERY_MISSING, CLOSE_CHECK_FAILED, CLOSE_CHECK_PENDING or CLOSE_DEFECT_OPEN): " +
+        "do what it names, then call close_root again. " +
+        "A sign_off writes no status either: the daemon records the acceptance. " +
         "A release_children that names a child of another Dispatch project is refused whole and writes nothing " +
         "(ISSUE_OF_ANOTHER_PROJECT, naming both projects): release the rest without it. " +
         "The daemon writes each child's status at its own reading of that child, and a release whose child moved in Dispatch " +
