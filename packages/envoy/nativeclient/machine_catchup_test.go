@@ -323,6 +323,61 @@ func TestAReadWhoseEndMovesNothingWritesNothing(t *testing.T) {
 	}
 }
 
+// Rule 8, heartbeat: a context that read a sibling's copy at 150 in the merged read that activated
+// it at its own marker at 100 reads its own mailbox alone from then on, whose newest item is that
+// marker. It gets no mail for 80 hours, in which each heartbeat's tail check names tail_seq 100, or,
+// in the second run, a reconnect starts an own-mailbox read that ends at 100. accounted_seq
+// stays 150, accounted_at follows the service's time at most once an hour, and no read reports a
+// retention gap. Catches: a client that drops the service's time with a tail below its
+// accounted_seq, whose watermark ages past the retention period, so that every heartbeat of a
+// session that lost nothing reports a loss.
+func TestAQuietContextsWatermarkTimeMovesWhereItsOwnMailboxEndsBelowASiblingsCopy(t *testing.T) {
+	t.Parallel()
+	const marker, sibling, quiet = 100, 150, 80 * time.Hour
+	for _, tc := range []struct {
+		name string
+		read bool
+	}{{"a tail check that starts no read", false}, {"a read after each reconnect", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, withPosition(90, 90))
+			r.now = t0.Add(2 * time.Hour)
+			id := r.connect(sibling).Request.RequestID
+			r.accounted(r.live(serviceFrame(t, registrationMarkerHeader(streamA, registrationSeq), r.mailbox, marker, streamA, id, 90, nil)))
+			none[nativeclient.Deliver](t, r.live(r.catchCopy(id, r.siblingMailbox, sibling, marker)))
+			w, _ := r.accounted(r.readDone(id, sibling, sibling))
+			want := w.Position
+			if !want.Activated || want.MailboxSeq != marker || want.AccountedSeq != sibling || !want.AccountedAt.Equal(r.now) {
+				t.Fatalf("the merged read's end wrote %+v, want the context activated with mailbox_seq %d and its watermark at the read's tail %d", want, marker, sibling)
+			}
+			for end := r.now.Add(quiet); r.now.Before(end); {
+				var effects []nativeclient.Effect
+				if tc.read {
+					r.now = r.now.Add(nativeclient.DefaultHeartbeat)
+					r.step(nativeclient.Disconnected{Now: r.now, Context: r.ctx})
+					read := r.connect(marker)
+					effects = r.readDone(read.Request.RequestID, marker, cursorOf(read.Request))
+				} else {
+					tail := one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, r.now.Add(nativeclient.DefaultHeartbeat)))
+					effects = r.tailOK(tail.Request.RequestID, streamA, marker)
+				}
+				if v := r.view(); v.GapDue {
+					t.Fatalf("after %s with no mail the context's read reports a retention gap: %+v", r.now.Sub(t0), v)
+				}
+				none[nativeclient.SendCatchup](t, effects)
+				if r.now.Before(want.AccountedAt.Add(time.Hour)) {
+					none[nativeclient.WritePosition](t, effects)
+					continue
+				}
+				want.AccountedAt = r.now
+				if w, _ := r.accounted(effects); w.Position != want {
+					t.Fatalf("the heartbeat wrote %+v, want %+v: the watermark's time moved, and nothing else", w.Position, want)
+				}
+			}
+		})
+	}
+}
+
 // Rule 8, heartbeat: a duplicate behind the position raises repeats, and the write that makes it
 // durable is the record last written with the new count: that record's sequences, watermark and
 // outcome, here the accounted write of a read's end, never outcome repeat. The bugs it catches are

@@ -97,6 +97,10 @@ body: |-
   Each catch-up attempt reports a retention gap from its accepted copy frame
   before showing that copy, or from the answer when no such copy was returned.
   A later attempt reports its gap again without moving a receipt or watermark.
+  Once an activated context reads only its own mailbox, an answer whose tail
+  is below a sibling's copy that its merged read passed keeps `accounted_seq`
+  and moves `accounted_at` alone, at most once an hour, so quiet contexts
+  report no false retention loss. An inherited read moves neither field.
   A context with no position registers before reading. A position holds
   `activated` from the write that passes the context's activation marker, so a
   session that restarts takes live messages after that marker has expired; a

@@ -41,6 +41,11 @@ func inheritedMailbox(t *testing.T, r *rig, sid string) string {
 	return mailbox
 }
 
+// A context's inherited read hands its host two pages of predecessors' copies, all below the
+// context's own accounted_seq, two hours after its watermark. The copies move the predecessors'
+// progress alone, and only the context's own read then moves the watermark. Catches: a client that
+// takes an inherited read for one of its own mailboxes, which says it accounted for mail it did not
+// read.
 func TestMachineInheritedPagesBeforeAndAfterActivationKeepNativePositions(t *testing.T) {
 	t.Parallel()
 	for _, active := range []bool{false, true} {
@@ -51,36 +56,39 @@ func TestMachineInheritedPagesBeforeAndAfterActivationKeepNativePositions(t *tes
 				configure = activatedAt(10)
 			}
 			r := newRig(t, configure)
+			r.now = t0.Add(2 * time.Hour)
 			req := inheritedOffer(r)
 			p := inheritedMailbox(t, r, "predecessor")
 			p0 := inheritedMailbox(t, r, "predecessor0")
-			for _, frame := range []message{r.catchCopy(req.Request.Request, p, 20, 0), r.catchCopy(req.Request.Request, p, 30, 20)} {
+			for _, frame := range []message{r.catchCopy(req.Request.Request, p, 4, 0), r.catchCopy(req.Request.Request, p, 6, 4)} {
 				none[nativeclient.Deliver](t, r.live(frame))
 			}
-			effects := inheritedResult(r, req.Request.Request, []native.PredecessorSeq{{Session: "predecessor", LastSeq: 30}}, "predecessor0")
-			for _, seq := range []uint64{20, 30} {
+			effects := inheritedResult(r, req.Request.Request, []native.PredecessorSeq{{Session: "predecessor", LastSeq: 6}}, "predecessor0")
+			for _, seq := range []uint64{4, 6} {
 				d := one[nativeclient.Deliver](t, effects)
 				if d.Copy.MailboxSeq != seq {
 					t.Fatalf("inherited host order: got %d, want %d", d.Copy.MailboxSeq, seq)
 				}
 				effects = r.host(d.Ticket, nativeclient.HostApplied)
 				none[nativeclient.WritePosition](t, effects)
-				if v := r.view(); v.ReadSeq != 10 || v.MailboxSeq != 10 {
+				if v := r.view(); v.ReadSeq != 10 || v.MailboxSeq != 10 || v.AccountedSeq != 10 || !v.AccountedAt.Equal(t0) {
 					t.Fatalf("predecessor entered native positions: %+v", v)
 				}
 			}
 			next := one[nativeclient.SendInherited](t, effects)
-			if next.Request.From != "predecessor0" || !slices.Equal(next.Request.Progress, native.ProgressReport{{Session: "predecessor", LastSeq: 30}}) {
+			if next.Request.From != "predecessor0" || !slices.Equal(next.Request.Progress, native.ProgressReport{{Session: "predecessor", LastSeq: 6}}) {
 				t.Fatalf("inherited continuation/progress: %+v", next.Request)
 			}
-			r.live(r.catchCopy(next.Request.Request, p0, 40, 0))
-			d := one[nativeclient.Deliver](t, inheritedResult(r, next.Request.Request, []native.PredecessorSeq{{Session: "predecessor0", LastSeq: 40}}, ""))
+			r.live(r.catchCopy(next.Request.Request, p0, 8, 0))
+			d := one[nativeclient.Deliver](t, inheritedResult(r, next.Request.Request, []native.PredecessorSeq{{Session: "predecessor0", LastSeq: 8}}, ""))
 			effects = r.host(d.Ticket, nativeclient.HostAlreadyApplied)
 			none[nativeclient.WritePosition](t, effects)
 			own := one[nativeclient.SendCatchup](t, effects)
-			r.readDone(own.Request.RequestID, 10, 10)
+			if w, _ := r.accounted(r.readDone(own.Request.RequestID, 10, 10)); w.Position.AccountedSeq != 10 || !w.Position.AccountedAt.Equal(r.now) {
+				t.Fatalf("the context's own read wrote %+v, want its watermark at 10 at the read's time", w.Position)
+			}
 			tail := one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, r.now.Add(nativeclient.DefaultHeartbeat)))
-			if !slices.Equal(inheritedTailProgress(tail.Request), native.ProgressReport{{Session: "predecessor0", LastSeq: 40}}) {
+			if !slices.Equal(inheritedTailProgress(tail.Request), native.ProgressReport{{Session: "predecessor0", LastSeq: 8}}) {
 				t.Fatalf("tail omitted durable predecessor progress: %+v", tail.Request)
 			}
 		})

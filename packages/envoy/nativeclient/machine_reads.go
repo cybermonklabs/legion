@@ -247,10 +247,10 @@ func (m *Machine) queueRetentionGap(c *contextState, firstSeq uint64) {
 	c.gapQueued = true
 }
 
-// finishRead completes a read whose every frame is handled: read_seq reaches the tail it
-// captured, since the view's copies up to it are handled or excluded, and the watermark moves to
-// that tail at the service's time. Either move handles nothing, so a read whose end moves either
-// is written with outcome accounted, and one whose end moves neither writes nothing.
+// finishRead completes a read whose every frame is handled: read_seq reaches the answer's mailbox
+// tail, since the view's copies up to it are handled or excluded. Either a cursor or watermark
+// move handles nothing, so it is written with outcome accounted, and an end that moves neither
+// writes nothing.
 func (m *Machine) finishRead(c *contextState, r *listenerwire.CatchupFramesResult) {
 	moved := r.TailSeq > c.pos.ReadSeq
 	// The read of an activated context leaves the siblings' copies out, so read_seq passes copies it
@@ -264,17 +264,17 @@ func (m *Machine) finishRead(c *contextState, r *listenerwire.CatchupFramesResul
 	c.gapDue, c.gapReported, c.gapQueued = false, false, false
 }
 
-// watermark moves the retention watermark to (tail, at) after a read accounted for every eligible
-// copy up to tail, and says whether it moved: at is the catch-up service's time, never the host's,
-// and the watermark moves at most once an hour.
+// watermark moves after a read accounted for every eligible copy in the mailboxes it reads.
+// An activated context's own mailbox can end below a sibling's copy that its merged read passed,
+// so only the time moves there. The service supplies that time, at most once an hour.
 func (m *Machine) watermark(c *contextState, tail uint64, at time.Time) bool {
-	if at.IsZero() || tail < c.pos.AccountedSeq {
+	if at.IsZero() {
 		return false
 	}
 	if !c.pos.AccountedAt.IsZero() && at.Before(c.pos.AccountedAt.Add(watermarkEvery)) {
 		return false
 	}
-	c.pos.AccountedSeq, c.pos.AccountedAt = tail, at
+	c.pos.AccountedSeq, c.pos.AccountedAt = max(c.pos.AccountedSeq, tail), at
 	return true
 }
 
