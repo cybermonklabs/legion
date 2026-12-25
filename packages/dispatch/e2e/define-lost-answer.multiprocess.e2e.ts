@@ -9,7 +9,7 @@ import {
   seedSurface,
   selectWords,
 } from "./ask-card";
-import { checkDefineEnds, DEFINE_ROW_TIMEOUT_MS } from "./define-faults";
+import { checkDefineEnds, DEFINE_ROW_TIMEOUT_MS, routedRequests } from "./define-faults";
 import { modelRequests, setModelRules } from "./fake-model-helpers";
 import { type DispatchProcess, processPinCookie } from "./harness-processes";
 import {
@@ -19,7 +19,6 @@ import {
   startProcess,
 } from "./process-control";
 import { sql } from "./psql";
-import type { ProxiedRequest } from "./round-robin-proxy";
 import { sqlLiteral } from "./seed";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -33,6 +32,7 @@ test("Define ends (g): another process returns the committed definition after SI
   await checkDefineEnds(browser, testInfo, "g");
 });
 
+// Allow the browser's 15 s quiet-stream watchdog and the first reconnect delay to elapse.
 const leaseStepMs = 17_000;
 
 for (const stops of [1, 3]) {
@@ -77,13 +77,7 @@ for (const stops of [1, 3]) {
       const { id } = (await created.json()) as { id: string };
       expect(id).toEqual(expect.any(String));
       const streamPath = `/api/v1/definitions/${id}/stream`;
-      const proxiedStreams = async () => {
-        const response = await fetch(new URL("/_proxy/requests", baseUrl));
-        expect(response.ok).toBe(true);
-        return ((await response.json()) as ProxiedRequest[]).filter(
-          (request) => request.method === "GET" && request.path === streamPath
-        );
-      };
+      const proxiedStreams = () => routedRequests("GET", streamPath);
       let advancedMs = 0;
       let owner: DispatchProcess = "a";
       let stopped: DispatchProcess | undefined;
@@ -121,7 +115,7 @@ for (const stops of [1, 3]) {
                 (await proxiedStreams())
                   .slice(forwardedBefore)
                   .some((request) => request.upstream === owner),
-              { message: "the surviving server received the new draft stream" }
+              { message: "the proxy selected the surviving process for the new draft stream" }
             )
             .toBe(true);
           // Age the dead process's lease, not the next process's: it still holds this attempt
