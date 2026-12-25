@@ -12,12 +12,15 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -566,13 +569,28 @@ func (r *exitingSuspend) Suspend(ctx context.Context, loc runtime.Locator) error
 	return r.Runtime.Suspend(ctx, loc)
 }
 
+func machinesContext(o *overrides) <-chan context.Context {
+	machines := make(chan context.Context, 1)
+	build := o.runtime
+	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, tokens appauth.Source, roleApps appauth.RoleApps,
+		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository,
+		held func() bool) (runtime.Runtime, error) {
+		machines <- ctx
+		return build(ctx, listener, address, tokens, roleApps, repository, st, cached, held)
+	}
+	return machines
+}
+
 func TestRunRecordsAnOperatorSuspensionWhoseProcessExitsWithinTheDrain(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	envoy := drainListener(t, &cfg, false)
 	rt := &exitingSuspend{Runtime: fake.NewRuntime(), stopping: make(chan claim.Token, 4), exit: make(chan struct{})}
 	logs := &syncBuffer{}
-	d := startDaemonLogging(t, cfg, fakeRuntime(rt, &built{}), slog.New(slog.NewJSONHandler(logs, nil)))
+	o := fakeRuntime(rt, &built{})
+	machines := machinesContext(&o)
+	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
+	supervising := testwait.Receive(t, "the runtime's machines context", machines)
 	token := d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-9", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."})
 	readyClaim(t, d, rt.Runtime, token)
 	answered := operatorRequest(d, http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/suspend", nil)
@@ -590,7 +608,7 @@ func TestRunRecordsAnOperatorSuspensionWhoseProcessExitsWithinTheDrain(t *testin
 	testwait.Eventually(t, "the daemon to say it is stopping", func() bool {
 		return strings.Contains(logs.String()[mark:], `"msg":"legion daemon stopping"`)
 	})
-	time.Sleep(100 * time.Millisecond)
+	testwait.Receive(t, "the halt to end the machines' context", supervising.Done())
 	close(rt.exit)
 	select {
 	case err := <-d.done:
@@ -870,7 +888,10 @@ func TestAnOperatorsTreeCloseInFlightAtTheStopStopsTheTreesClaimsOverTheirConnec
 	rt := &closingRelease{Runtime: fake.NewRuntime(), rec: rec, root: root, entered: make(chan struct{}, 1), exit: make(chan struct{}),
 		hadConn: map[claim.Token]bool{}}
 	logs := &syncBuffer{}
-	d := startDaemonLogging(t, cfg, fakeRuntime(rt, rec), slog.New(slog.NewJSONHandler(logs, nil)))
+	o := fakeRuntime(rt, rec)
+	machines := machinesContext(&o)
+	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
+	supervising := testwait.Receive(t, "the runtime's machines context", machines)
 	d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-9", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."})
 	worker := d.spawn(api.SpawnRequest{Tree: "LEGION-9", Issue: "LEGION-10", Role: claim.RoleImplementer, Prompt: "Reply ready and wait."})
 	for _, token := range []claim.Token{root, worker} {
@@ -892,7 +913,7 @@ func TestAnOperatorsTreeCloseInFlightAtTheStopStopsTheTreesClaimsOverTheirConnec
 	testwait.Eventually(t, "the daemon to say it is stopping", func() bool {
 		return strings.Contains(logs.String()[mark:], `"msg":"legion daemon stopping"`)
 	})
-	time.Sleep(100 * time.Millisecond)
+	testwait.Receive(t, "the halt to end the machines' context", supervising.Done())
 	close(rt.exit)
 	select {
 	case err := <-d.done:
@@ -922,6 +943,38 @@ func TestAnOperatorsTreeCloseInFlightAtTheStopStopsTheTreesClaimsOverTheirConnec
 	quietStop(t, stopLog)
 }
 
+type bootTokenRead struct {
+	hash      []byte
+	committed chan struct{}
+	once      sync.Once
+	mu        sync.Mutex
+	reading   *pgx.Conn
+}
+
+type bootTokenStatement struct{}
+
+func (r *bootTokenRead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "boot_token_hash") && slices.ContainsFunc(data.Args, func(arg any) bool {
+		hash, ok := arg.([]byte)
+		return ok && bytes.Equal(hash, r.hash)
+	}) {
+		r.mu.Lock()
+		r.reading = conn
+		r.mu.Unlock()
+	}
+	return context.WithValue(ctx, bootTokenStatement{}, data.SQL)
+}
+
+func (r *bootTokenRead) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	statement, _ := ctx.Value(bootTokenStatement{}).(string)
+	r.mu.Lock()
+	reading := conn == r.reading
+	r.mu.Unlock()
+	if reading && data.Err == nil && strings.EqualFold(strings.TrimSpace(statement), "commit") {
+		r.once.Do(func() { close(r.committed) })
+	}
+}
+
 func TestAHelloTheBootHoldsWhenTheStopComesClosesUnrefused(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -937,6 +990,8 @@ func TestAHelloTheBootHoldsWhenTheStopComesClosesUnrefused(t *testing.T) {
 	rec := &built{}
 	o := fakeRuntime(rt, rec)
 	o.stopBudget = time.Second
+	read := &bootTokenRead{hash: supervise.HashBootToken(bootToken), committed: make(chan struct{})}
+	o.storeTracer = read
 	cancel, done, logs := runLogging(t, cfg, o)
 	select {
 	case <-rt.reconciling:
@@ -956,7 +1011,7 @@ func TestAHelloTheBootHoldsWhenTheStopComesClosesUnrefused(t *testing.T) {
 	if err := shimwire.NewWriter(conn).WriteFrame(shimwire.Hello2{BootToken: bootToken}); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(500 * time.Millisecond)
+	testwait.Receive(t, "the resolver's first read of the hello's boot token to commit", read.committed)
 
 	_, stopLog := stopRun(t, cancel, done, logs, stopBound(o.stopBudget))
 
