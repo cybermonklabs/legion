@@ -296,13 +296,18 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	s.settle(outcome)
 }
 
-func (s *roleSend) refusedPast(past pastWithdrawn, err error) {
-	if past.lateFrame {
-		s.maybeStored(fmt.Errorf("%w: role %s: a forward of event %s was stored late and may have reached its holder, and the forward past it was refused: %w",
-			errLateFrameUnsettled, s.role, s.item.EventID, err))
+func (s *roleSend) refusedForward(err error) {
+	if len(s.superseded) == 0 {
+		s.refused(err)
 		return
 	}
-	s.refused(err)
+	s.maybeStoredLate(fmt.Errorf("the forward past it was refused: %w",
+		s.shownForwardError("edge listener's forward of a role message past a late one was refused; its answer names no holder", err)))
+}
+
+func (s *roleSend) maybeStoredLate(then error) {
+	s.maybeStored(fmt.Errorf("%w: role %s: a forward of event %s was stored late and may have reached its holder, and %w",
+		errLateFrameUnsettled, s.role, s.item.EventID, then))
 }
 
 func (s *roleSend) shownRecipient(id string) string {
@@ -441,6 +446,8 @@ func (s *roleSend) windowEnded(inProcess error) {
 	case s.unacknowledged != nil:
 		s.maybeStored(fmt.Errorf("%w: role %s: event %s may be stored for its holder %s: a forward went out within %s and the stream did not acknowledge it: %w",
 			bus.ErrUnacknowledged, s.role, s.item.EventID, cmp.Or(s.shown.Holder, "(none)"), publishDeliveryWindow, s.unacknowledged))
+	case len(s.superseded) > 0:
+		s.maybeStoredLate(fmt.Errorf("no forward past it was stored within %s", publishDeliveryWindow))
 	default:
 		s.timedOut()
 	}
@@ -571,7 +578,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 					send.windowEnded(inProcess)
 					return
 				}
-				send.refusedPast(past, err)
+				send.refusedForward(err)
 				return
 			}
 			send.attempts++
@@ -608,7 +615,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 						past = pastWithdrawn{frame: frame, holder: send.holder, msgID: withdrawnForwardMsgID(msgID, ack.Sequence), keep: bus.ForwardKeep(stored.Keep.Origin, stored.Keep)}
 						continue
 					case frameCopyTooLarge:
-						past = pastWithdrawn{frame: attempt, holder: send.holder, msgID: withdrawnForwardMsgID(msgID, ack.Sequence), keep: keep, lateFrame: true}
+						past = pastWithdrawn{frame: attempt, holder: send.holder, msgID: withdrawnForwardMsgID(msgID, ack.Sequence), keep: keep}
 						continue
 					}
 					held = frame
@@ -628,7 +635,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 				return
 			}
 			if forwardRefused(err) {
-				send.refusedPast(past, err)
+				send.refusedForward(err)
 				return
 			}
 			send.record.charge.stored()

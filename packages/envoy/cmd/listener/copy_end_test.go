@@ -147,7 +147,7 @@ func copyEndTakenRow(held, handover bool) func(t *testing.T, in copyEndInput) {
 		taken := newCopyEndTaken(t, in, listenerCopy("copy-end-taken", copyEndSender, "the input"), held, handover)
 		taken.pass(t)
 		requireLanded(t, "the takeover copy", in, taken.input, taken.nextEvent, storedEnvelopes(t, taken.rig.harness.client, bus.KeptRoleSubject(taken.role)))
-		taken.rig.requireEnd(t, "the takeover copy", copyEndSender, taken.input, in)
+		taken.rig.requireTakenEnd(t, "the takeover copy", copyEndSender, taken.input, in)
 		requireNoHolderNotice(t, taken.rig.harness.client, "the takeover copy", contracts.LegacyAgentSubject(copyEndHolder))
 	}
 }
@@ -206,7 +206,7 @@ func copyEndRelayRow(t *testing.T, in copyEndInput) {
 		t.Fatalf("the relay logged %v for the input's frame, want its copy line only where the copy stored", lines)
 	}
 	requireLanded(t, "the relay's role copy", in, input, next.EventID, storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(role)))
-	rig.requireEnd(t, "the relay's role copy", copyEndSender, input, in)
+	rig.requireTakenEnd(t, "the relay's role copy", copyEndSender, input, in)
 	requireNoHolderNotice(t, rig.harness.client, "the relay's role copy", contracts.LegacyAgentSubject(copyEndHolder))
 }
 

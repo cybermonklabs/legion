@@ -125,6 +125,16 @@ func (r *copyEndRig) requireEnd(t *testing.T, what string, sender string, input 
 	}
 }
 
+func (r *copyEndRig) requireTakenEnd(t *testing.T, what string, sender string, input contracts.Envelope, in copyEndInput) {
+	t.Helper()
+	r.requireEnd(t, what, sender, input, in)
+	for _, letter := range sentTo(t, r.harness.client, sender) {
+		if !strings.Contains(letter.Payload, "An earlier forward attempt may have reached a holder.") {
+			t.Fatalf("%s: the letter reads %q, want it to say that a holder may have the message", what, letter.Payload)
+		}
+	}
+}
+
 func (r *copyEndRig) requireSuperseded(t *testing.T, what string, sender string, input contracts.Envelope, reason string) {
 	t.Helper()
 	if letters := sentTo(t, r.harness.client, sender); len(letters) != 0 {

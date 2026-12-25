@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -440,39 +441,110 @@ func TestAFrameEndedBeforeItsWithdrawalIsNotForwarded(t *testing.T) {
 	}
 }
 
-// TestAReaderThatStopsBeforeItsLetterLeavesTheNextOneToSendIt holds the ended mark apart from the
-// letter it promises: a relay or a takeover pass whose dead letter fails has stored the mark, and the
-// next pass meets it as a duplicate and sends the letter, once.
-func TestAReaderThatStopsBeforeItsLetterLeavesTheNextOneToSendIt(t *testing.T) {
+// TestAReaderThatStopsAtItsLetterLeavesTheNextOneToSendIt holds the ended mark apart from the letter
+// it promises: a relay or a takeover pass that stops before its dead letter is stored, or before the
+// letter's acknowledgement arrives, has stored the mark, and the next pass meets the mark as a
+// duplicate and sends the letter under the same message id, so the sender has one.
+func TestAReaderThatStopsAtItsLetterLeavesTheNextOneToSendIt(t *testing.T) {
 	t.Parallel()
 	in := copyEndPastInputs[0]
 	for _, reader := range []string{"the relay", "the takeover pass"} {
-		t.Run(reader, func(t *testing.T) {
+		for _, row := range []struct {
+			name   string
+			stored int
+		}{{name: "before the letter is stored"}, {name: "before its acknowledgement arrives", stored: 1}} {
+			t.Run(reader+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				ctx := testwait.Context(t)
+				taken := newCopyEndTaken(t, in, listenerCopy("copy-end-unlettered", copyEndSender, "the input"), true, false)
+				failing := errors.New("the dead letter's publish got no answer")
+				interrupted := taken
+				publish := taken.cfg.publishDeadLetter
+				interrupted.cfg.publishDeadLetter = func(ctx context.Context, subject string, letter contracts.Envelope, msgID string) error {
+					if row.stored == 0 {
+						return failing
+					}
+					return cmp.Or(publish(ctx, subject, letter, msgID), failing)
+				}
+				if reader == "the relay" {
+					if result, acks := interrupted.takeOver(t); result.ended || acks != 0 {
+						t.Fatalf("the interrupted relay = %+v with %d acks, want the frame given back", result, acks)
+					}
+				} else {
+					records, err := taken.rig.harness.client.TakeoverRecords(ctx, taken.role)
+					if err != nil || len(records) != 1 {
+						t.Fatalf("read the record of %s: %v, %v", taken.role, records, err)
+					}
+					if _, err := runTakeoverPass(ctx, interrupted.cfg, records[0]); !errors.Is(err, failing) {
+						t.Fatalf("the interrupted pass = %v, want its dead letter's failure", err)
+					}
+				}
+				if letters := sentTo(t, taken.rig.harness.client, copyEndSender); len(letters) != row.stored {
+					t.Fatalf("the sender's subject holds %+v before the next pass, want %d", letters, row.stored)
+				}
+				taken.pass(t)
+				taken.rig.requireDeadLetter(t, "the next pass", copyEndSender, taken.input, in.reason)
+			})
+		}
+	}
+}
+
+// TestALetterForATakenCopySaysThatItsFirstHolderMayHaveIt holds the words of the letter for a frame
+// that the takeover pass ends: the first holder takes the role back before its relay reads the frame,
+// and that relay leaves the frame to be delivered, so the letter does not say that no holder has the
+// message.
+func TestALetterForATakenCopySaysThatItsFirstHolderMayHaveIt(t *testing.T) {
+	t.Parallel()
+	for _, in := range copyEndPastInputs {
+		t.Run(in.name, func(t *testing.T) {
 			t.Parallel()
-			ctx := testwait.Context(t)
-			taken := newCopyEndTaken(t, in, listenerCopy("copy-end-unlettered", copyEndSender, "the input"), true, false)
-			failing := errors.New("the dead letter's publish got no answer")
-			interrupted := taken
-			interrupted.cfg.publishDeadLetter = func(context.Context, string, contracts.Envelope, string) error { return failing }
-			if reader == "the relay" {
-				if result, acks := interrupted.takeOver(t); result.ended || acks != 0 {
-					t.Fatalf("the interrupted relay = %+v with %d acks, want the frame given back", result, acks)
-				}
-			} else {
-				records, err := taken.rig.harness.client.TakeoverRecords(ctx, taken.role)
-				if err != nil || len(records) != 1 {
-					t.Fatalf("read the record of %s: %v, %v", taken.role, records, err)
-				}
-				if _, err := runTakeoverPass(ctx, interrupted.cfg, records[0]); !errors.Is(err, failing) {
-					t.Fatalf("the interrupted pass = %v, want its dead letter's failure", err)
-				}
-			}
-			if letters := sentTo(t, taken.rig.harness.client, copyEndSender); len(letters) != 0 {
-				t.Fatalf("the sender's subject holds %+v before the next pass, want none", letters)
-			}
+			taken := newCopyEndTaken(t, in, listenerCopy("copy-end-back", copyEndSender, "the input"), true, false)
 			taken.pass(t)
-			taken.rig.requireDeadLetter(t, "the next pass", copyEndSender, taken.input, in.reason)
+			if _, _, err := taken.rig.harness.registry.SetRole(copyEndPrevious, taken.cfg.machineID, taken.role, false); err != nil {
+				t.Fatalf("the first holder takes %s back: %v", taken.role, err)
+			}
+			if result, acks := taken.takeOver(t); result.handled || acks != 0 {
+				t.Fatalf("the first holder's relay = %+v with %d acks, want the frame left to be delivered", result, acks)
+			}
+			taken.rig.requireTakenEnd(t, "the pass", copyEndSender, taken.input, in)
 		})
+	}
+}
+
+// TestAWithdrawalWhoseMarkCannotBeReadIsAnError holds a withdrawal mark that meets something under
+// the taken id: where the read of what holds the id fails, the frame is not answered as withdrawn,
+// since an ended mark there says that the sender has a dead letter.
+func TestAWithdrawalWhoseMarkCannotBeReadIsAnError(t *testing.T) {
+	t.Parallel()
+	taken := newCopyEndTaken(t, copyEndPastInputs[0], listenerCopy("copy-end-unread", copyEndSender, "the input"), true, false)
+	taken.pass(t)
+	unread := errors.New("the stream did not answer the read")
+	var reads atomic.Int32
+	setTakeoverFaults(t, taken.cfg, takeoverFaultSet{lateMarkRead: func(string, uint64) error {
+		reads.Add(1)
+		return unread
+	}})
+	forwarded := roleForward{item: taken.input, sessionID: copyEndPrevious, holderEpoch: 1}.forwarded()
+	withdrawn, err := withdrawLateForward(testwait.Context(t), taken.cfg, taken.role, copyEndPrevious, forwarded, taken.after-1, bus.Keep{})
+	if withdrawn || !errors.Is(err, unread) || reads.Load() == 0 {
+		t.Fatalf("the withdrawal = %t, %v after %d reads; want the read's error and no withdrawal", withdrawn, err, reads.Load())
+	}
+}
+
+// TestAWalkKeepsItsCopyWhereTheLateFramesMarkDoesNotFit holds the size refusal of a late frame's mark
+// apart from the walk's own copy: that copy fits, so the walk ends nothing and leaves it to the next.
+func TestAWalkKeepsItsCopyWhereTheLateFramesMarkDoesNotFit(t *testing.T) {
+	t.Parallel()
+	late := newCopyEndLateLane(t, copyEndPastInputs[0], listenerCopy("copy-end-unmarked", copyEndSender, "the input"), false, func(cfg *listenerDeliveryHandlerConfig) {
+		cfg.keepPublish = func(context.Context, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error) {
+			return bus.StoredAck{}, &bus.MessageTooLargeError{Size: copyEndCap + 1, MaxPayload: copyEndCap}
+		}
+	})
+	if result, err := late.walk(t, time.Now); err == nil || result.end != roleKeepDrainFailed {
+		t.Fatalf("the walk = %+v, %v; want it failed at the frame it could not mark", result, err)
+	}
+	if letters := sentTo(t, late.rig.harness.client, copyEndSender); len(letters) != 0 {
+		t.Fatalf("the sender's subject holds %+v, want no letter for a copy that fits", letters)
 	}
 }
 
@@ -561,48 +633,6 @@ func storeTakenMark(t *testing.T, late copyEndLateLane, frame storedEnvelope, ho
 	t.Helper()
 	taken := takenCopyEnding(late.lane.role, frame.item, frame.seq, frame.at, bus.Keep{Origin: contracts.LegacyAgentSubject(copyEndHolder)})
 	late.rig.store(t, bus.KeptRoleSubject(late.lane.role), takenFrameMark(taken.item, holding), taken.id.msgID, taken.id.keep)
-}
-
-// TestARetryThatWithdrawsAFrameFirstSharesItsForwardWithTheRoute holds a retry that meets a late frame
-// before the publish route that stored it withdraws it: the retry's withdrawal mark is the first, the
-// route's meets it and answers withdrawn, and both forward past the frame under one message id, so the
-// holder gets the message once.
-func TestARetryThatWithdrawsAFrameFirstSharesItsForwardWithTheRoute(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	taken := newCopyEndTaken(t, copyEndPastInputs[0], listenerCopy("copy-end-raced", copyEndSender, "the input"), true, false)
-	seq := taken.after - 1
-	forward := roleForward{item: taken.input, sessionID: copyEndPrevious, holderEpoch: 1}
-	forwarded, msgID := forward.forwarded(), forward.msgID(contracts.LegacyAgentSubject(copyEndPrevious))
-	past := func(what string) bus.StoredAck {
-		t.Helper()
-		ack, err := forwardCopy(ctx, taken.cfg, contracts.LegacyAgentSubject(copyEndHolder), forwarded, withdrawnForwardMsgID(msgID, seq), bus.Keep{})
-		if err != nil {
-			t.Fatalf("%s's forward past the frame: %v", what, err)
-		}
-		return ack
-	}
-	setTakeoverFaults(t, taken.cfg, takeoverFaultSet{beforeWithdraw: func(string, uint64) {
-		late := forwarded
-		late.IssuedAt -= (2 * time.Hour).Milliseconds()
-		var superseded supersededCopies
-		standing, err := lateFrameWithdrawn(ctx, taken.cfg, takenCopyEnding(taken.role, late, seq, time.Now(), bus.Keep{Origin: contracts.LegacyAgentSubject(copyEndPrevious)}), time.Now(), taken.role, &superseded)
-		if err != nil || standing != frameCopyTooLarge {
-			t.Errorf("the retry's reading of the frame = %d, %v; want it to go past a frame too large to copy", standing, err)
-			return
-		}
-		past("the retry")
-	}})
-	withdrawn, err := withdrawLateForward(ctx, taken.cfg, taken.role, copyEndPrevious, forwarded, seq, bus.Keep{})
-	if err != nil || !withdrawn {
-		t.Fatalf("the route's withdrawal = %t, %v; want it withdrawn, by the retry's mark", withdrawn, err)
-	}
-	if ack := past("the route"); !ack.Duplicate {
-		t.Fatalf("the route's forward stored a second copy at %d", ack.Sequence)
-	}
-	if letters := sentTo(t, taken.rig.harness.client, copyEndSender); len(letters) != 0 {
-		t.Fatalf("the sender's subject holds %+v, want no letter", letters)
-	}
 }
 
 // TestASupersededCopyIsReportedOnceItsMessageIsForwarded holds the superseded line's claim, that the

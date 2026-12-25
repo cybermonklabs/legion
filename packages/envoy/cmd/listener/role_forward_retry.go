@@ -50,11 +50,10 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 }
 
 type pastWithdrawn struct {
-	frame     contracts.Envelope
-	holder    string
-	msgID     string
-	keep      bus.Keep
-	lateFrame bool
+	frame  contracts.Envelope
+	holder string
+	msgID  string
+	keep   bus.Keep
 }
 
 func (p pastWithdrawn) forward(forwarded contracts.Envelope, holder, subject string) (contracts.Envelope, string) {
@@ -169,12 +168,7 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	if ack.Duplicate && !tooLarge {
 		readCtx, cancelRead := context.WithTimeout(context.WithoutCancel(ctx), roleForwardTimeout)
 		defer cancelRead()
-		if faults.lateMarkRead != nil {
-			err = faults.lateMarkRead(role, ack.Sequence)
-		}
-		if err == nil {
-			holding, err = takenHoldingAt(readCtx, cfg, role, ack.Sequence)
-		}
+		holding, err = takenHoldingAt(readCtx, cfg, role, ack.Sequence)
 		if err != nil {
 			return frameStands, fmt.Errorf("%w: %w", errLateFrameUnsettled, err)
 		}

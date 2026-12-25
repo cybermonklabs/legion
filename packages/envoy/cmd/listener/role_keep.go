@@ -1008,7 +1008,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			continue
 		}
 		current.forwarded = duplicate || claim.forwardUnconfirmed()
-		if terminal, ended := current.tooLarge(&cfg, judged.at, forwarded); ended {
+		if terminal, ended := current.tooLarge(&cfg, judged.at, forwarded); ended && !errors.Is(forwarded, errLateFrameUnsettled) {
 			cfg.attemptCache.Clear(key, holder)
 			report := terminal.report
 			terminal.report = owedReport(owe, func(refusal error) {

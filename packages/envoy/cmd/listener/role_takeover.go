@@ -716,7 +716,7 @@ func takenCopyOf(role string, item contracts.Envelope, seq uint64, keep bus.Keep
 
 func takenCopyEnding(role string, item contracts.Envelope, seq uint64, storedAt time.Time, stored bus.Keep) endingCopy {
 	kept, msgID, keep := takenCopyOf(role, item, seq, takenFrameKeep(stored, item, storedAt))
-	return endingCopy{target: copyTarget{role: role}, id: takenIdentity(seq, msgID, keep), item: kept}
+	return endingCopy{target: copyTarget{role: role}, id: takenIdentity(seq, msgID, keep), item: kept, forwarded: true}
 }
 
 func keepTakenCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, taken endingCopy) (bus.StoredAck, bool, error) {
@@ -744,11 +744,8 @@ func takenFrameKeep(keep bus.Keep, item contracts.Envelope, storedAt time.Time) 
 const withdrawnFrameKeyPrefix = "withdrawn."
 
 func withdrawnFrame(forwarded contracts.Envelope, key string, seq uint64) contracts.Envelope {
-	mark := forwarded
-	mark.DedupeKey = withdrawnFrameKeyPrefix + takenFrameDedupeKey(key, seq)
-	mark.Payload = ""
-	mark.HolderEpoch = nil
-	return mark
+	forwarded.DedupeKey = takenFrameDedupeKey(key, seq)
+	return takenFrameMark(forwarded, takenHeldByWithdrawal)
 }
 
 type takenHolding uint8
@@ -821,12 +818,16 @@ func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 			failed = err
 			continue
 		}
-		withdrawn := !ack.Duplicate
+		holding := takenHeldByWithdrawal
 		if ack.Duplicate {
-			holding, err := takenHoldingAt(publishCtx, cfg, role, ack.Sequence)
-			withdrawn = err != nil || holding == takenHeldByWithdrawal
+			holding, err = takenHoldingAt(publishCtx, cfg, role, ack.Sequence)
 		}
 		cancel()
+		if err != nil {
+			failed = err
+			continue
+		}
+		withdrawn := holding == takenHeldByWithdrawal
 		cfg.logger.Info("listener role send's forward was stored past its fence",
 			slog.String("role", role),
 			slog.String("event_id", forwarded.EventID),
@@ -844,6 +845,11 @@ func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 }
 
 func takenHoldingAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, seq uint64) (takenHolding, error) {
+	if faults := cfg.takeoverFaults.faults(); faults.lateMarkRead != nil {
+		if err := faults.lateMarkRead(role, seq); err != nil {
+			return takenHeldByCopy, err
+		}
+	}
 	stored, _, err := readKeptRoleAt(ctx, cfg.client, role, seq)
 	if err != nil {
 		return takenHeldByCopy, err

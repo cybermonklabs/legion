@@ -252,7 +252,7 @@ func (l roleLane) drain(logger *logging.Logger, timeout time.Duration) {
 	ctx, cancel := context.WithTimeout(context.Background(), listenerLaneForwardTimeout)
 	defer cancel()
 	if !l.forwards.wait(ctx) {
-		logger.Warn("role forwards still waiting at shutdown", slog.Int("outstanding", l.forwards.outstanding()))
+		logger.Warn("role forwards still waiting at shutdown", slog.Int("outstanding", l.forwards.pending.count()))
 	}
 }
 

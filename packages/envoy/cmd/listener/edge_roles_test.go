@@ -417,18 +417,27 @@ func TestAnEdgeRefusedRoleForwardNamesNoHiddenHolder(t *testing.T) {
 		projects []string
 	}{{hidden, []string{"PUB"}}, {shown, []string{"PRIV"}}} {
 		rig.placeElsewhere(t, holder.id, holder.projects...)
-		recorder := httptest.NewRecorder()
-		send := &roleSend{w: recorder, record: &requestRecord{logger: rig.harness.config.logger, line: "listener publish", laneKey: "topic"},
-			d: rig.deps, ctx: t.Context(), scope: scope, role: "legion-priv-priv-5-tester", arrived: time.Now()}
-		send.hold(roles.Resolution{State: roles.Live, Holder: holder.id, HolderState: session.Live, Entry: session.SessionEntry{SessionID: holder.id, Projects: holder.projects}})
-		send.refused(fmt.Errorf("%w: nats: Permissions Violation for Publish to %q", bus.ErrPublishDenied, contracts.LegacyAgentSubject(holder.id)))
-		body := strings.TrimSpace(recorder.Body.String())
-		t.Logf("the refused forward to %s: status %d %s", holder.id, recorder.Code, body)
-		if recorder.Code != http.StatusForbidden || !strings.Contains(body, listenerwire.PublishDeniedPrefix) {
-			t.Errorf("the refused forward to %s: status %d %s, want the 403 of a denied publish", holder.id, recorder.Code, body)
-		}
-		if names := strings.Contains(body, holder.id); names != (holder.id == shown) {
-			t.Errorf("the refused forward to %s answers %s, which names the holder: %v; want it named only for the holder of PRIV", holder.id, body, names)
+		for _, answer := range []struct {
+			what, says string
+			late       supersededCopies
+			status     int
+		}{
+			{what: "the refused forward", says: listenerwire.PublishDeniedPrefix, status: http.StatusForbidden},
+			{what: "the refused forward past a late frame", says: listenerwire.CodeMaybeStored, late: supersededCopies{{sequence: 1}}, status: http.StatusServiceUnavailable},
+		} {
+			recorder := httptest.NewRecorder()
+			send := &roleSend{w: recorder, record: &requestRecord{logger: rig.harness.config.logger, line: "listener publish", laneKey: "topic"},
+				d: rig.deps, ctx: t.Context(), scope: scope, role: "legion-priv-priv-5-tester", arrived: time.Now(), superseded: answer.late}
+			send.hold(roles.Resolution{State: roles.Live, Holder: holder.id, HolderState: session.Live, Entry: session.SessionEntry{SessionID: holder.id, Projects: holder.projects}})
+			send.refusedForward(fmt.Errorf("%w: nats: Permissions Violation for Publish to %q", bus.ErrPublishDenied, contracts.LegacyAgentSubject(holder.id)))
+			body := strings.TrimSpace(recorder.Body.String())
+			t.Logf("%s to %s: status %d %s", answer.what, holder.id, recorder.Code, body)
+			if recorder.Code != answer.status || !strings.Contains(body, answer.says) {
+				t.Errorf("%s to %s: status %d %s, want %d saying %q", answer.what, holder.id, recorder.Code, body, answer.status, answer.says)
+			}
+			if names := strings.Contains(body, holder.id); names != (holder.id == shown) {
+				t.Errorf("%s to %s answers %s, which names the holder: %v; want it named only for the holder of PRIV", answer.what, holder.id, body, names)
+			}
 		}
 	}
 }
