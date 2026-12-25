@@ -286,8 +286,8 @@ func coveredBy(source []pgmigrate.Migration, cut, version int) ([]pgmigrate.Cove
 
 func coveredRunRecord(set []pgmigrate.Migration, migration pgmigrate.Migration) pgmigrate.Covered {
 	record := pgmigrate.CoveredRecord(migration)
-	if next, ok := pgmigrate.SupersededBy(set, migration); ok {
-		record.Applied = next.AppliedChecksum()
+	if _, ok := pgmigrate.SupersededBy(set, migration); ok {
+		record.Applied = migration.AppliedChecksum()
 	}
 	return record
 }
