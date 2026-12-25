@@ -35,10 +35,13 @@ func measureLayout(t testing.TB, markdown string, layout *Layout, doc *Node) {
 }
 
 // sameLayout reports whether got and want record one document alike, markdown being its rendering
-// and doc its tree: everything the render records and the records of the blocks' bytes, each
-// layout measured from doc where it is not measured yet. A layout a splice of a measured layout
-// answered is measured already, so its carried records are what is compared. A measured layout's
-// carry units are its records' (carryUnits), which a carry census beside them holds again
+// and doc its tree: everything the render records and the records of the blocks' bytes. A layout
+// a splice of a measured layout answered is measured already, so its carried records are what is
+// compared, against want measured from doc. Where neither layout is measured, neither is measured
+// here: MeasureBlocks reads markdown and doc over the boundaries, flags and footnote keys the
+// layouts' other fields hold, which are compared, so the records it would make of one are the
+// records it would make of the other. A measured layout's carry units are its records'
+// (carryUnits), which a carry census beside them holds again
 // (TestACarryCensusAnswersAsTheMeasuredLayout) and a splice of a measured layout does not keep,
 // so the census is compared where both layouts hold one.
 func sameLayout(t testing.TB, got, want *Layout, markdown string, doc *Node) bool {
@@ -46,8 +49,10 @@ func sameLayout(t testing.TB, got, want *Layout, markdown string, doc *Node) boo
 	if got == nil || want == nil {
 		return got == want
 	}
-	measureLayout(t, markdown, got, doc)
-	measureLayout(t, markdown, want, doc)
+	if got.BlocksMeasured() || want.BlocksMeasured() {
+		measureLayout(t, markdown, got, doc)
+		measureLayout(t, markdown, want, doc)
+	}
 	gotView, wantView := *got, *want
 	gotView.records, wantView.records = nil, nil
 	gotView.census, wantView.census = nil, nil
