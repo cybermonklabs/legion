@@ -9,8 +9,9 @@ ci_tools_archive: a row's asset, from each source the row names, in the row's or
   the row's one digest, as .github/scripts/ci-tools.sh holds every install a CI job makes: an hour
   of 504s on GitHub's release assets otherwise holds every merge. An archive is extracted (tar.gz,
   tgz, tar.xz, tar.zst or zip); a single-file asset, or the member of an archive a row's digest is
-  of (jj), is written as one executable. An archive a member is taken out of is first held to the
-  row's `primary_digest`, so no unverified archive is extracted. jj-pin-attestation.sh's
+  of (jj), is written as one executable. Before a member is taken out of the primary's archive,
+  that archive is held to the row's `primary_digest`; a second source's archive is extracted as it
+  is served, and only the member taken out of it is held to `digest`. jj-pin-attestation.sh's
   pin_fields lists the row fields this fetch reads, and the two change together.
 ci_tools_primary_archive: a row's primary asset whole, as its primary serves it, held to the row's
   `primary_digest`: the release archive a test reads as a file (//:jj_pin_attestation verifies the
