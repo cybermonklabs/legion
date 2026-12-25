@@ -238,7 +238,7 @@ bun_test(
     name = "bun_test_plugin",
     size = "medium",
     srcs = _PLUGIN_TESTS,
-    before = _LANES_BEFORE + "\nbun packages/pi-legion/test/prewarm-omp.ts\n",
+    before = "bun packages/pi-legion/test/prewarm-omp.ts\n",
     bun_args = ["--update-timings"],
     case_caps = "//bazel/casecap/fragments:packages/pi-legion/bun_test_plugin.tsv",
     data = _PLUGIN_DATA + [
@@ -246,7 +246,6 @@ bun_test(
         "//packages/daemon/internal/prompts:markdown",
     ],
     deadline = 300,
-    git_index = "objects",
     output_files = ["test-timings.json"],
     script = "test:main",
     services = [
