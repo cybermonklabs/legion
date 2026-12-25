@@ -153,10 +153,8 @@ type probeSub interface {
 // nats.PermissionErrOnSubscribe in the client's connection settings, so every redial carries it,
 // and gives observe each acknowledged send's round trip (Client.ObserveAcknowledgedSends).
 //
-// It refuses, before any dial, an inbox that strconv.Quote changes beyond its outer quotes, such as
-// one that holds a double quote or a format character: the server names a refused subscription
-// quoted, and nats.go matches that name to the probe's subject as it is, so the refusal would never
-// reach the probe's own record.
+// It refuses, before any dial, an inbox QuotedAsItIs does not hold, whose refusal would never reach
+// the probe's own record.
 //
 // When the dial's first attempt connected, DialReplyPath returns once the first life's first probe
 // has run, at most connectTimeout and coreSendAnswerWait after the dial, so a caller never reads a
@@ -166,7 +164,7 @@ func DialReplyPath(urls []string, inbox string, observe func(time.Duration), opt
 	if inbox == "" || strings.HasPrefix(inbox+".", nats.InboxPrefix) {
 		return nil, fmt.Errorf("bus: the reply path's inbox %q is not one of its own", inbox)
 	}
-	if quoted := strconv.Quote(inbox); quoted[1:len(quoted)-1] != inbox {
+	if !QuotedAsItIs(inbox) {
 		return nil, fmt.Errorf("bus: the reply path's inbox %q holds a rune the server quotes in a refusal, which nats.go would not match to the probe", inbox)
 	}
 	settings := parseConnectOptions(opts)
@@ -186,6 +184,16 @@ func DialReplyPath(urls []string, inbox string, observe func(time.Duration), opt
 		rp.awaitFirstProbe()
 	}
 	return rp, nil
+}
+
+// QuotedAsItIs reports whether strconv.Quote leaves subject as it is between its quotes. The server
+// names a refused subscription quoted, and nats.go matches that name to the subscription's subject
+// as it is, so the server's refusal of a subject this does not hold, one holding a double quote, a
+// backslash, a rune that does not print such as U+200B, or a byte that is not UTF-8, never reaches
+// that subscription's own record.
+func QuotedAsItIs(subject string) bool {
+	quoted := strconv.Quote(subject)
+	return quoted[1:len(quoted)-1] == subject
 }
 
 func newReplyPath(conn replyConn, inbox string, clk clock.Clock) *ReplyPath {

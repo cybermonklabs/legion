@@ -345,6 +345,42 @@ func TestAFastBatchCarriesTheOrderOfTheGateReadThatDecidedIt(t *testing.T) {
 	}
 }
 
+// TestAFastBatchCarriesAnOrderOfItsOwnForTheServersAnswer runs three batches on one window. The
+// first reads the stream allowing fast batches, which the window keeps, and is committed. Once the
+// stream takes none, the second goes on the kept read and the server refuses it (10205): fresh
+// evidence, under an order above the first's. Once the stream takes them again, the third goes on
+// the same kept read and is committed: fresh evidence again, under an order above the second's.
+// A read the window kept as refused is never followed by a batch that goes in that window, as
+// TestAFastBatchCarriesTheOrderOfTheGateReadThatDecidedIt shows.
+func TestAFastBatchCarriesAnOrderOfItsOwnForTheServersAnswer(t *testing.T) {
+	t.Parallel()
+	client := fenceClient(t)
+	w := client.WindowUntil(nil)
+	batch := func(what, suffix string) BatchOutcome {
+		items := internalBatchItems()
+		for i := range items {
+			items[i].Item.EventID += suffix
+			items[i].Item.DedupeKey = items[i].Item.EventID
+		}
+		return testwait.Receive(t, what, w.PublishBatchAsync(t.Context(), items).Outcome)
+	}
+	first := batch("the window's first batch", "-first")
+	if first.Err != nil || first.Stored != 20 || first.Gate == 0 {
+		t.Fatalf("the window's first batch on a stream allowing fast batches = %+v, want it covered under an order", first)
+	}
+	setStreamAllowsBatches(t, client.Conn, false)
+	refused := batch("the batch the server refuses", "-refused")
+	var stopped *BatchStopError
+	if !errors.As(refused.Err, &stopped) || !stopped.BatchesNotAllowed() || refused.Sent != 1 || refused.Gate <= first.Gate {
+		t.Fatalf("the window's batch on its kept read once the stream takes no fast batch = %+v, want the server's refusal of its first message under an order above the first batch's %d", refused, first.Gate)
+	}
+	setStreamAllowsBatches(t, client.Conn, true)
+	again := batch("the batch once the stream takes fast batches again", "-again")
+	if again.Err != nil || again.Stored != 20 || again.Gate <= refused.Gate {
+		t.Fatalf("the window's batch on its kept read once the stream takes fast batches again = %+v, want it covered under an order above the refusal's %d", again, refused.Gate)
+	}
+}
+
 func TestAFastBatchCountsAMessageNatsGoRefusesAsUnsent(t *testing.T) {
 	t.Parallel()
 	for _, oversized := range []int{5, 19} {
@@ -521,6 +557,56 @@ func TestAFastBatchWhoseFirstSubscriptionIsRefusedSentNothing(t *testing.T) {
 	t.Logf("fresh-connection control: %+v", covered)
 	if covered.Err != nil || covered.Sent != len(items) || covered.Stored != len(items) {
 		t.Fatalf("control batch = %+v, want all %d items covered", covered, len(items))
+	}
+}
+
+type refusedCommit struct {
+	stopHeldCommit
+	commit    error
+	committed bool
+}
+
+func (p *refusedCommit) CommitMsg(context.Context, *nats.Msg, ...jetstreamext.BatchMsgOpt) (*jetstreamext.BatchAck, error) {
+	p.committed = true
+	return nil, p.commit
+}
+
+func (p *refusedCommit) IsClosed() bool { return p.committed }
+
+// TestACommitRefusedBeforeItsPublishIsNotHandedOff runs a batch of four whose commit answers as
+// orbit.go v0.4.0's can once a refusal closed its publisher and dropped its subscription: nats.go's
+// own ErrConnectionClosed, unwrapped, from subscribing again before the commit's publish, or, the
+// control, a ping's failure wrapping it once the commit was published. Each message's
+// acknowledgement covers the ones before it. A commit refused before its publish was not handed
+// off: Sent counts the three messages before it, and its item answers ErrUnsent wrapping the
+// lost connection. The control's commit counts in Sent, and its item answers the lost connection
+// without ErrUnsent.
+func TestACommitRefusedBeforeItsPublishIsNotHandedOff(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		commit error
+		sent   int
+		unsent bool
+	}{
+		{"nats.go's refusal to subscribe before the commit's publish", nats.ErrConnectionClosed, 3, true},
+		{"control: a ping's failure once the commit was published", fmt.Errorf("ping failed: %w", nats.ErrConnectionClosed), 4, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := fenceClient(t).WindowUntil(nil).(*window)
+			w.newFastPublisher = func(jetstream.JetStream, ...jetstreamext.FastPublisherOpt) (fastPublisher, error) {
+				return &refusedCommit{commit: row.commit}, nil
+			}
+			sends := w.PublishBatchAsync(t.Context(), internalBatchItems()[:4])
+			outcome := testwait.Receive(t, "the batch whose commit failed", sends.Outcome)
+			if outcome.Sent != row.sent || outcome.Stored != 2 || !errors.Is(outcome.Err, ErrUnavailable) {
+				t.Fatalf("the batch whose commit answered %v = %+v, want Sent %d, Stored 2 and %v", row.commit, outcome, row.sent, ErrUnavailable)
+			}
+			if err := answeredAtOnce(t, "the commit's item", sends.Answers[3]); errors.Is(err, ErrUnsent) != row.unsent || !errors.Is(err, ErrUnavailable) {
+				t.Fatalf("the item of the commit that answered %v = %v, want %v with ErrUnsent %t", row.commit, err, ErrUnavailable, row.unsent)
+			}
+		})
 	}
 }
 

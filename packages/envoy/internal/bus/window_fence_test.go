@@ -222,7 +222,7 @@ func waitsInStop(id uint64) bool {
 
 // stopHeldCommit is a fast publisher whose second message's acknowledgement covers the first, and
 // whose commit, once it has closed committing, waits for its context's end. Its close acknowledges
-// the whole batch.
+// three messages.
 type stopHeldCommit struct {
 	added      int
 	committing chan struct{}
@@ -245,38 +245,6 @@ func (p *stopHeldCommit) Close(context.Context) (*jetstreamext.BatchAck, error) 
 
 func (p *stopHeldCommit) IsClosed() bool { return false }
 
-// TestAStoppedBatchKeepsTheAnswersReadBeforeTheStop stops a window while its batch of three waits
-// for its commit's answer, once the batch has read the second message's acknowledgement, which
-// covers the first. When Stop returns, the first item answers nil, and the other two
-// ErrWindowStopped, though the close after the stop acknowledges them. A real server's first
-// flow-control answer covers nothing, and the next comes only after the flow's 100 messages, so the
-// window's fast publisher is the test's (newFastPublisher), on a real server's pin and gate.
-func TestAStoppedBatchKeepsTheAnswersReadBeforeTheStop(t *testing.T) {
-	t.Parallel()
-	client := fenceClient(t)
-	w := client.WindowUntil(nil).(*window)
-	publisher := &stopHeldCommit{committing: make(chan struct{})}
-	w.newFastPublisher = func(jetstream.JetStream, ...jetstreamext.FastPublisherOpt) (fastPublisher, error) {
-		return publisher, nil
-	}
-	sends := w.PublishBatchAsync(t.Context(), internalBatchItems()[:3])
-	testwait.Receive(t, "the batch's commit", publisher.committing)
-	w.Stop()
-	for i, want := range []error{nil, ErrWindowStopped, ErrWindowStopped} {
-		if got := answeredAtOnce(t, "an item of the stopped batch", sends.Answers[i]); got != want {
-			t.Fatalf("item %d of the batch stopped during its commit = %v, want %v", i, got, want)
-		}
-	}
-	select {
-	case outcome := <-sends.Outcome:
-		if outcome.Stored != 1 || !errors.Is(outcome.Err, ErrWindowStopped) {
-			t.Fatalf("the stopped batch's outcome = %+v, want the first item covered and %v", outcome, ErrWindowStopped)
-		}
-	default:
-		t.Fatal("the stopped batch had no outcome when Stop returned")
-	}
-}
-
 type stopHeldAdd struct {
 	stopHeldCommit
 	held    int
@@ -292,6 +260,30 @@ func (p *stopHeldAdd) AddMsg(msg *nats.Msg, opts ...jetstreamext.BatchMsgOpt) (*
 	return p.stopHeldCommit.AddMsg(msg, opts...)
 }
 
+type timedOutCommit struct {
+	stopHeldCommit
+	committed bool
+	closing   chan struct{}
+	release   chan struct{}
+}
+
+func (p *timedOutCommit) CommitMsg(context.Context, *nats.Msg, ...jetstreamext.BatchMsgOpt) (*jetstreamext.BatchAck, error) {
+	p.committed = true
+	return nil, errors.New("ack timeout")
+}
+
+func (p *timedOutCommit) IsClosed() bool {
+	if !p.committed {
+		return false
+	}
+	if p.closing != nil {
+		close(p.closing)
+		p.closing = nil
+		<-p.release
+	}
+	return true
+}
+
 type itemAnswer struct {
 	want  string
 	holds func(error) bool
@@ -299,43 +291,81 @@ type itemAnswer struct {
 
 var (
 	coveredItem   = itemAnswer{"nil", func(err error) bool { return err == nil }}
-	handedOffItem = itemAnswer{"ErrWindowStopped and not ErrBatchUnsent", func(err error) bool {
-		return errors.Is(err, ErrWindowStopped) && !errors.Is(err, ErrBatchUnsent) && !errors.Is(err, ErrBatchStopped)
+	handedOffItem = itemAnswer{"ErrWindowStopped and not ErrUnsent", func(err error) bool {
+		return errors.Is(err, ErrWindowStopped) && !errors.Is(err, ErrUnsent) && !errors.Is(err, ErrBatchStopped)
 	}}
-	unsentItem = itemAnswer{"ErrBatchUnsent wrapping ErrWindowStopped", func(err error) bool {
-		return errors.Is(err, ErrBatchUnsent) && errors.Is(err, ErrWindowStopped) && !errors.Is(err, ErrBatchStopped)
+	unsentItem = itemAnswer{"ErrUnsent wrapping ErrWindowStopped", func(err error) bool {
+		return errors.Is(err, ErrUnsent) && errors.Is(err, ErrWindowStopped) && !errors.Is(err, ErrBatchStopped)
 	}}
 )
 
 // TestAStoppedBatchAnswersEachItemByWhetherItWasSent stops a window while its batch of four is
-// held at its fence before its first hand-off, at its third hand-off, or at its commit. Each
-// message's acknowledgement covers the messages before it. When Stop returns, the batch has its
-// outcome, Sent counting its hand-offs, and every item its answer: nil where the stream's answers
-// covered it before the stop; ErrWindowStopped where it was handed off and not covered before the
-// stop, the second item, which the third message's acknowledgement covers after the stop,
-// included; and ErrBatchUnsent wrapping ErrWindowStopped where it was never handed off. No item
-// answers ErrBatchStopped.
+// held: at its fence before its first hand-off, at its third hand-off, at its commit, or at its
+// first hand-off while its deadline passes or its connection is lost after the stop. In the last
+// row its commit answered orbit.go's acknowledgement timeout before the stop, and the batch is held
+// as it asks whether its publisher closed, once it has that outcome. Each message's
+// acknowledgement covers the messages before it. A real server's first flow-control answer covers
+// nothing, and the next comes only after the flow's 100 messages, so the window's fast publisher
+// is the test's (newFastPublisher), on a real server's pin and gate. When Stop returns, the batch
+// has its outcome, Sent counting its hand-offs and Stored only what the answers read before the
+// end of its sends covered, not the close's acknowledgement after the stop; its Err is the stop
+// wherever the batch read it before the late cause, and the timeout it read before the stop. Every
+// item has its answer, which no late cause decides: nil where the stream's answers covered it
+// before the stop; ErrWindowStopped where it was handed off and not covered before the stop, the
+// second item, which the third message's acknowledgement covers after the stop, included; and
+// ErrUnsent wrapping ErrWindowStopped where it was never handed off. No item answers
+// ErrBatchStopped.
 func TestAStoppedBatchAnswersEachItemByWhetherItWasSent(t *testing.T) {
 	t.Parallel()
+	fenced := func(t *testing.T, fence func() bool) (*window, func()) {
+		return fenceClient(t).fencedWindowUntil(nil, fence).(*window), func() {}
+	}
 	for _, row := range []struct {
-		name  string
-		fence bool
-		held  int
-		sent  int
-		want  []itemAnswer
+		name     string
+		open     func(t *testing.T, fence func() bool) (w *window, late func())
+		fence    bool
+		held     int
+		timesOut bool
+		sent     int
+		stored   int
+		outcome  error
+		want     []itemAnswer
 	}{
-		{"at its fence", true, 0, 0, []itemAnswer{unsentItem, unsentItem, unsentItem, unsentItem}},
-		{"at its third hand-off", false, 3, 3, []itemAnswer{coveredItem, handedOffItem, handedOffItem, unsentItem}},
-		{"at its commit", false, 0, 4, []itemAnswer{coveredItem, coveredItem, handedOffItem, handedOffItem}},
+		{name: "at its fence", open: fenced, fence: true, outcome: ErrWindowStopped,
+			want: []itemAnswer{unsentItem, unsentItem, unsentItem, unsentItem}},
+		{name: "at its third hand-off", open: fenced, held: 3, sent: 3, stored: 2, outcome: ErrWindowStopped,
+			want: []itemAnswer{coveredItem, handedOffItem, handedOffItem, unsentItem}},
+		{name: "at its commit", open: fenced, sent: 4, stored: 2, outcome: ErrWindowStopped,
+			want: []itemAnswer{coveredItem, coveredItem, handedOffItem, handedOffItem}},
+		{name: "at its first hand-off, its deadline passing after the stop", open: func(t *testing.T, _ func() bool) (*window, func()) {
+			windowClock := clocktest.New(time.Now())
+			deadline := windowClock.Now().Add(time.Minute)
+			w := fenceClient(t, WithWindowClock(windowClock)).WindowUntil(func() time.Time { return deadline }).(*window)
+			return w, func() { windowClock.Advance(time.Minute) }
+		}, held: 1, sent: 1, outcome: ErrWindowStopped,
+			want: []itemAnswer{handedOffItem, unsentItem, unsentItem, unsentItem}},
+		{name: "at its first hand-off, its connection lost after the stop", open: func(t *testing.T, _ func() bool) (*window, func()) {
+			w, proxy := pinnedThroughProxy(t)
+			return w, func() {
+				proxy.Cut()
+				testwait.Until(t, "the window's connection to be lost", func() (bool, bool) {
+					up := w.current()
+					return up, !up
+				})
+			}
+		}, held: 1, sent: 1, outcome: ErrWindowStopped,
+			want: []itemAnswer{handedOffItem, unsentItem, unsentItem, unsentItem}},
+		{name: "at its close, its commit's acknowledgement timeout read before the stop", open: fenced, timesOut: true, sent: 4, stored: 2, outcome: ErrNotAcknowledged,
+			want: []itemAnswer{coveredItem, coveredItem, handedOffItem, handedOffItem}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			client := fenceClient(t)
 			adding, release := make(chan struct{}), make(chan struct{})
 			letGo := sync.OnceFunc(func() { close(release) })
 			t.Cleanup(letGo)
-			publisher := &stopHeldAdd{stopHeldCommit: stopHeldCommit{committing: make(chan struct{})}, held: row.held, adding: adding, release: release}
-			held := publisher.committing
+			committing := make(chan struct{})
+			var publisher fastPublisher = &stopHeldAdd{stopHeldCommit: stopHeldCommit{committing: committing}, held: row.held, adding: adding, release: release}
+			held := committing
 			var fence func() bool
 			switch {
 			case row.fence:
@@ -348,8 +378,12 @@ func TestAStoppedBatchAnswersEachItemByWhetherItWasSent(t *testing.T) {
 				}
 			case row.held != 0:
 				held = adding
+			case row.timesOut:
+				closing := make(chan struct{})
+				held = closing
+				publisher = &timedOutCommit{closing: closing, release: release}
 			}
-			w := client.fencedWindowUntil(nil, fence).(*window)
+			w, late := row.open(t, fence)
 			w.newFastPublisher = func(jetstream.JetStream, ...jetstreamext.FastPublisherOpt) (fastPublisher, error) {
 				return publisher, nil
 			}
@@ -364,6 +398,7 @@ func TestAStoppedBatchAnswersEachItemByWhetherItWasSent(t *testing.T) {
 				marked := w.answers.isStopped()
 				return marked, marked
 			})
+			late()
 			letGo()
 			testwait.Receive(t, "Stop to return", stopped)
 			for i, want := range row.want {
@@ -373,13 +408,87 @@ func TestAStoppedBatchAnswersEachItemByWhetherItWasSent(t *testing.T) {
 			}
 			select {
 			case outcome := <-sends.Outcome:
-				if outcome.Sent != row.sent || !errors.Is(outcome.Err, ErrWindowStopped) {
-					t.Fatalf("the batch stopped %s = %+v, want Sent %d and %v", row.name, outcome, row.sent, ErrWindowStopped)
+				if outcome.Sent != row.sent || outcome.Stored != row.stored || !errors.Is(outcome.Err, row.outcome) {
+					t.Fatalf("the batch stopped %s = %+v, want Sent %d, Stored %d and %v", row.name, outcome, row.sent, row.stored, row.outcome)
 				}
 			default:
 				t.Fatalf("the batch stopped %s had no outcome when Stop returned", row.name)
 			}
 		})
+	}
+}
+
+// TestASendTheWindowRefusesBeforeItsWriteAnswersErrUnsent asks a window that refuses sends, by its
+// stop, its deadline, its fence or the loss of the connection it pinned, for a single publish, a
+// stored publish, a request and a batch's refusals. Each send answers, as its call returns,
+// ErrUnsent wrapping the window's refusal, and the batch's refusals answer it once as the window's,
+// with no item's.
+func TestASendTheWindowRefusesBeforeItsWriteAnswersErrUnsent(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		cause error
+		open  func(t *testing.T) Sender
+	}{
+		{"its stop", ErrWindowStopped, func(t *testing.T) Sender {
+			w := fenceClient(t).WindowUntil(nil)
+			w.Stop()
+			return w
+		}},
+		{"its deadline", ErrWindowDeadline, func(t *testing.T) Sender {
+			deadline := time.Now()
+			return fenceClient(t).WindowUntil(func() time.Time { return deadline })
+		}},
+		{"its fence", ErrReplyPathShut, func(t *testing.T) Sender {
+			return fenceClient(t).fencedWindowUntil(nil, func() bool { return false })
+		}},
+		{"the loss of the connection it pinned", ErrUnavailable, func(t *testing.T) Sender {
+			w, proxy := pinnedThroughProxy(t)
+			proxy.Cut()
+			testwait.Until(t, "the window's connection to be lost", func() (bool, bool) {
+				up := w.current()
+				return up, !up
+			})
+			return w
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := row.open(t)
+			items := internalBatchItems()
+			for _, send := range []struct {
+				kind   string
+				answer <-chan error
+			}{
+				{"a single publish", w.PublishAsync(items[0].Item)},
+				{"a stored publish", w.PublishStoredAsync(items[1].Item.Topic, items[1].Item, StoredMsgID(items[1].Item))},
+				{"a request", w.Request(items[2].Item.Topic, items[2].Item, RequestOptions{MsgID: StoredMsgID(items[2].Item)})},
+			} {
+				if err := answeredAtOnce(t, send.kind, send.answer); !errors.Is(err, ErrUnsent) || !errors.Is(err, row.cause) {
+					t.Fatalf("%s of a window refused by %s answered %v, want ErrUnsent wrapping %v", send.kind, row.name, err, row.cause)
+				}
+			}
+			if refusals, window := w.BatchRefusals(items[3:6]); refusals != nil || !errors.Is(window, ErrUnsent) || !errors.Is(window, row.cause) {
+				t.Fatalf("the batch's refusals of a window refused by %s = %v (the window's %v), want the window's ErrUnsent wrapping %v and no item's", row.name, refusals, window, row.cause)
+			}
+		})
+	}
+}
+
+// TestARequestLostAfterItsWriteIsNotUnsent sends a request through a proxy that withholds the
+// stream's acknowledgement of it, then cuts the connection. The request answers ErrUnavailable
+// without ErrUnsent: it was written, so the stream may hold it.
+func TestARequestLostAfterItsWriteIsNotUnsent(t *testing.T) {
+	t.Parallel()
+	w, proxy := pinnedThroughProxy(t)
+	item := internalBatchItems()[0].Item
+	held := proxy.WithholdPublishAck(Stream, 1)
+	defer held.Release()
+	answer := w.Request(item.Topic, item, RequestOptions{MsgID: StoredMsgID(item)})
+	testwait.Receive(t, "the stream's acknowledgement of the request to be held", held.Held())
+	proxy.Cut()
+	if err := testwait.Receive(t, "the answer of the request lost after its write", answer); !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrUnsent) {
+		t.Fatalf("a request whose connection was lost after its write answered %v, want ErrUnavailable without ErrUnsent", err)
 	}
 }
 

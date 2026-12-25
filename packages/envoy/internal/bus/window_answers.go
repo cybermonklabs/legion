@@ -75,12 +75,11 @@ func (b *answerBook) cover(slots []*answerSlot) {
 func (b *answerBook) endBatch(slots []*answerSlot, outcome BatchOutcome) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.stopped {
+		outcome = BatchOutcome{Sent: outcome.Sent, Err: ErrWindowStopped}
+	}
 	for i, s := range slots {
-		err := BatchItemAnswer(i, outcome)
-		if err == nil && b.stopped {
-			err = ErrWindowStopped
-		}
-		b.giveLocked(s, err)
+		b.giveLocked(s, BatchItemAnswer(i, outcome))
 	}
 }
 

@@ -31,15 +31,14 @@ type BatchOutcome struct {
 	Sent   int    // messages handed to NATS; 0 where the bus sent none of the batch
 	Stored int    // the prefix the stream's answers cover: the highest flow-control place, or a commit's count
 	Err    error  // nil exactly when the commit's count covers every item
-	Gate   uint64 // the order of the gate read that decided whether the batch could go, higher for a later read on its client; 0 where no gate decided
+	Gate   uint64 // the order of what decided whether the batch could go, higher for a later one on its client: the gate's read, whose number its cached answers keep, or the server's own answer to the batch, a commit covering every item or a refusal of fast batches (10205), which takes the next; 0 where nothing decided
 }
 
 // BatchSends is one fast batch's answers, as PublishBatchAsync gives them. An item's answer is nil
 // once the bus read the stream's acknowledgement covering it before the window stopped
-// (Sender.Stop). Past what was covered, it is the batch's stop as BatchItemAnswer reads it, given
-// once the batch has ended: ErrBatchUnsent wrapping it for an item the bus never handed off, and
-// ErrWindowStopped where the window's stop ended the batch or came before the acknowledgement
-// covering the item.
+// (Sender.Stop). Past what was covered, it is given once the batch has ended: as BatchItemAnswer
+// reads the batch's outcome, or, where the window stopped before the batch's end, ErrWindowStopped
+// for an item the batch handed off and ErrUnsent wrapping ErrWindowStopped for one it never did.
 type BatchSends struct {
 	Answers []<-chan error      // one per item, given once
 	Outcome <-chan BatchOutcome // the whole batch, once, for counting
@@ -58,8 +57,8 @@ func newOrbitFastPublisher(js jetstream.JetStream, opts ...jetstreamext.FastPubl
 
 // BatchItemAnswer is the answer the item at index of a fast batch takes from the batch's outcome:
 // nil below what the stream's answers covered (Stored); past what was handed to NATS (Sent),
-// ErrBatchUnsent wrapping the outcome's Err, or ErrBatchStopped where Err is nil; else the
-// outcome's Err, or ErrBatchStopped where Err is nil.
+// ErrUnsent wrapping the outcome's Err, or ErrBatchStopped where Err is nil; else the outcome's
+// Err, or ErrBatchStopped where Err is nil.
 func BatchItemAnswer(index int, outcome BatchOutcome) error {
 	cause := outcome.Err
 	if cause == nil {
@@ -69,7 +68,7 @@ func BatchItemAnswer(index int, outcome BatchOutcome) error {
 	case index < outcome.Stored:
 		return nil
 	case index >= outcome.Sent:
-		return fmt.Errorf("%w: %w", ErrBatchUnsent, cause)
+		return fmt.Errorf("%w: %w", ErrUnsent, cause)
 	}
 	return cause
 }
@@ -92,9 +91,12 @@ var (
 	// ErrBatchStopped is matched by every *BatchStopError: the stream stopped the batch, or the bus
 	// sent none of it. The items past Stored go again at once, one at a time.
 	ErrBatchStopped = errors.New("bus: the fast batch stopped")
-	// ErrBatchUnsent answers an item the bus never handed to NATS: its batch ended before the
-	// item's turn, so the item is on no stream.
-	ErrBatchUnsent = errors.New("bus: the fast batch ended before this item was sent")
+	// ErrUnsent marks an answer whose send the bus never handed to NATS, so it is on no stream:
+	// an item of a fast batch that ended before the item's turn, or a send refused before its
+	// write. It wraps the cause, such as the window's stop, its deadline, the reply path's fence or
+	// a connection that was not connected. A send's own refusal, such as ErrRefused, ErrTooLarge or
+	// ErrNotCaptured, does not take it, nor does an answer after the write.
+	ErrUnsent = errors.New("bus: nothing of this send was handed to NATS")
 	// ErrStreamTakesNoBatch is the gate's read of allow_batched off, or the server's 10205.
 	ErrStreamTakesNoBatch = errors.New("bus: the stream does not allow fast batches")
 	// ErrServerTakesNoBatch is the gate's read of a server before 2.14.0.
@@ -170,25 +172,28 @@ func (c *Client) batchRefusal(msg *nats.Msg, limit int64) error {
 
 // BatchRefusals pins the window to its connection first, so the max payload it reads is that of the
 // connection the window's sends go out on. Its second result is the window's refusal, answered
-// once with no refusal of any item: a deadline passed, a pin that fails, the window's stop
-// (ErrWindowStopped) or its fence (ErrReplyPathShut). While the window is open, it answers for each
-// item the refusal a window send of it would meet there before anything is sent (its subject, the
-// topic the stream captures, its protocol line with a send's reply, its size with its headers under
-// its own MsgID); else ErrBatchSubjectTooLong where a batch message's longer reply would take its
-// protocol line past the server's limit, which is no refusal of the item but of its place in a
-// batch: it goes alone; else nil. It sends nothing.
+// once with no refusal of any item, wrapped in ErrUnsent: a deadline passed, a pin that fails, the
+// window's stop (ErrWindowStopped) or its fence (ErrReplyPathShut). While the window is open, it
+// answers for each item the refusal a window send of it would meet there before anything is sent
+// (its subject, the topic the stream captures, its protocol line with a send's reply, its size
+// with its headers under its own MsgID); else ErrBatchSubjectTooLong where a batch message's
+// longer reply would take its protocol line past the server's limit, which is no refusal of the
+// item but of its place in a batch: it goes alone; else nil. It sends nothing.
 func (w *window) BatchRefusals(items []BatchItem) ([]error, error) {
+	refuse := func(err error) ([]error, error) {
+		return nil, w.unwritten(err)
+	}
 	if w.answers.isStopped() {
-		return nil, ErrWindowStopped
+		return refuse(ErrWindowStopped)
 	}
 	if err := w.expired(); err != nil {
-		return nil, err
+		return refuse(err)
 	}
 	if err := w.pinToSend(); err != nil {
-		return nil, err
+		return refuse(err)
 	}
 	if err := w.closed(); err != nil {
-		return nil, err
+		return refuse(err)
 	}
 	refusals := make([]error, len(items))
 	limit := w.payloadLimit()
@@ -206,13 +211,15 @@ func (w *window) BatchRefusals(items []BatchItem) ([]error, error) {
 // own. Each item answers nil on Answers as the batch reads the stream's acknowledgement covering
 // it, a flow-control answer's or the commit's, or the close's of a batch that stopped. Every other
 // item answers once the batch has ended, its close included, as BatchItemAnswer reads the outcome:
-// the batch's Err, or ErrBatchStopped where Err is nil, wrapped in ErrBatchUnsent for an item the
-// batch never handed off. The outcome comes once, after every item's answer. ctx's end, or the
-// window's stop, stops the batch: nothing is handed off after it, and the commit's wait ends. An
-// acknowledgement the batch reads after the window's stop gives no nil: each item it covers
-// answers ErrWindowStopped. A batch whose item BatchRefusals refuses, ErrBatchSubjectTooLong
-// included, stops with nothing sent (*BatchStopError). A batch asked of a stopped window answers
-// ErrBatchUnsent wrapping ErrWindowStopped for each item as the call returns, with nothing sent.
+// the batch's Err, or ErrBatchStopped where Err is nil, wrapped in ErrUnsent for an item the batch
+// never handed off. The outcome comes once, after every item's answer. ctx's end, or the window's
+// stop, stops the batch: nothing is handed off after it, and the commit's wait ends. Once the
+// window has stopped, no answer the batch reads decides an item: each item without an answer then
+// answers ErrWindowStopped where the batch handed it off and ErrUnsent wrapping ErrWindowStopped
+// where it never did, and the outcome keeps what the batch came to, for counting. A batch whose
+// item BatchRefusals refuses, ErrBatchSubjectTooLong included, stops with nothing sent
+// (*BatchStopError). A batch asked of a stopped window answers ErrUnsent wrapping ErrWindowStopped
+// for each item as the call returns, with nothing sent.
 func (w *window) PublishBatchAsync(ctx context.Context, items []BatchItem) BatchSends {
 	sends, answers, give := w.batchAnswers(len(items))
 	refuse := func(err error) BatchSends {
@@ -294,19 +301,16 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 		}
 	}()
 	check := func() error {
+		if w.answers.isStopped() {
+			return ErrWindowStopped
+		}
 		if !w.current() {
 			return fmt.Errorf("bus: %w: the window's connection was lost or reconnected during its fast batch", ErrUnavailable)
 		}
 		if err := w.expired(); err != nil {
 			return err
 		}
-		if ended := context.Cause(ctx); ended != nil {
-			return ended
-		}
-		if w.answers.isStopped() {
-			return ErrWindowStopped
-		}
-		return nil
+		return context.Cause(ctx)
 	}
 	wait := publishAcknowledgementTimeout
 	gate, err := w.batchGate(ctx, wait)
@@ -412,6 +416,7 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 		}
 	}
 	if err == nil && outcome.Stored == len(messages) {
+		outcome.Gate = w.client.batchGateReads.Add(1)
 		return outcome
 	}
 	if !w.current() {
@@ -436,6 +441,7 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 	}
 	if errors.Is(err, jetstreamext.ErrFastBatchNotEnabled) || errors.Is(cause, jetstreamext.ErrFastBatchNotEnabled) {
 		cause = ErrStreamTakesNoBatch
+		outcome.Gate = w.client.batchGateReads.Add(1)
 	}
 	if cause == nil {
 		cause = err

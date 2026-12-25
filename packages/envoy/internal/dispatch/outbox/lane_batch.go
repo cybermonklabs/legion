@@ -137,13 +137,13 @@ func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, windo
 }
 
 func (c *chain) runEnded(err error) {
-	c.sends[c.next].handedOff = !errors.Is(err, bus.ErrBatchUnsent)
+	c.sends[c.next].handedOff = !errors.Is(err, bus.ErrUnsent)
 	for _, rest := range c.sends[c.next+1:] {
 		if !rest.batched {
 			return
 		}
 		answer := <-rest.answer
-		rest.answer, rest.handedOff = failedAnswer(answer), !errors.Is(answer, bus.ErrBatchUnsent)
+		rest.answer, rest.handedOff = failedAnswer(answer), !errors.Is(answer, bus.ErrUnsent)
 	}
 }
 

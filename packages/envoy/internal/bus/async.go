@@ -24,10 +24,10 @@ const publishAcknowledgementTimeout = 5 * time.Second
 // the connection rather than the envelope: the client had no connection within the publish window,
 // the window's connection had been lost or had reconnected since its first send (so the window
 // sent nothing), or the connection was lost or reconnected after the envelope was sent and before
-// NATS answered it, so whether it landed is unknown. NATS giving no answer on a connection that
-// stayed current is ErrNotAcknowledged instead. Sending it again is safe: a JetStream publish and
-// a Request under a MsgId are stored once by the stream, and the receiver of a Request drops a
-// repeat by its dedupe key.
+// NATS answered it, so whether it landed is unknown. Where nothing was sent, ErrUnsent wraps it
+// too. NATS giving no answer on a connection that stayed current is ErrNotAcknowledged instead.
+// Sending it again is safe: a JetStream publish and a Request under a MsgId are stored once by the
+// stream, and the receiver of a Request drops a repeat by its dedupe key.
 var ErrUnavailable = errors.New("NATS is unreachable")
 
 // ErrNotAcknowledged is wrapped by the outcome of a window's send that did not get a JetStream
@@ -57,17 +57,20 @@ var ErrNotCaptured = errors.New("the stream does not capture the topic")
 // ErrWindowDeadline is the outcome of a send of a window with a deadline (Client.WindowUntil) that
 // would write at or past it: the deadline had passed when the send began, while its first send
 // waited for a connection, or by the moment it would write. The stream holds nothing of such a
-// send, which is answered before anything is sent. It is neither ErrUnavailable nor ErrRefused:
-// the window's owner may no longer send at all, whatever the connection does.
+// send, which is answered, wrapped in ErrUnsent, before anything is sent. It is neither
+// ErrUnavailable nor ErrRefused: the window's owner may no longer send at all, whatever the
+// connection does.
 var ErrWindowDeadline = errors.New("the window's deadline has passed")
 
 // ErrWindowStopped answers each single send and request of a window that had no answer when the
-// window stopped, and each send asked of it after; a fast batch's items take it as their batch's
-// stop where the window's stop ended the batch (BatchSends). Nothing of such a send is known to be
-// stored, and nothing was sent after the stop.
+// window stopped, and, wrapped in ErrUnsent, each send asked of it after and each refused before
+// its write once it stopped; a fast batch's items take it where the window stopped before their
+// batch ended, wrapped in ErrUnsent for an item the batch never handed off (BatchSends). Nothing of
+// such a send is known to be stored, and nothing was sent after the stop.
 var ErrWindowStopped = errors.New("bus: the window stopped before this send's answer")
 
-// ErrReplyPathShut answers a send that the fence refused, with nothing sent. It wraps ErrUnavailable.
+// ErrReplyPathShut is the fence's refusal of a send, answered wrapped in ErrUnsent with nothing
+// sent. It wraps ErrUnavailable.
 var ErrReplyPathShut = fmt.Errorf("%w: the reply path is not confirmed", ErrUnavailable)
 
 // Sender sends envelopes without waiting for NATS's answers (Client.WindowUntil).
@@ -78,15 +81,15 @@ type Sender interface {
 	PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error
 	Request(subject string, item contracts.Envelope, opts RequestOptions) <-chan error
 	Probe(timeout time.Duration) error
-	// Stop ends the window: every later publish, request and batch is refused. Each fast batch the
-	// window started hands off nothing more and ends; once it has ended, it gives each of its items
-	// still without an answer the one BatchItemAnswer reads from its outcome, ErrWindowStopped where
-	// the stream's acknowledgement covering the item came only after the call. So, where the stop
-	// ended the batch, an item handed off and not covered before the call answers ErrWindowStopped,
-	// and one never handed off ErrBatchUnsent wrapping it. Then every other answer not given before
-	// the call is ErrWindowStopped. Stop returns once each batch has given its answers and each send
-	// already past its stop check has made its write, however long those take. Probe still answers
-	// as the connection does. Stop may be called more than once: a call after the first has
+	// Stop ends the window: every later publish, request and batch is refused with ErrUnsent
+	// wrapping ErrWindowStopped. Each fast batch the window started hands off nothing more and
+	// ends; once it has ended, each of its items without an answer before the call answers
+	// ErrWindowStopped where the batch handed it off, and ErrUnsent wrapping ErrWindowStopped where
+	// it never did, whatever the batch read after the call: its outcome keeps that, for counting.
+	// Then every other answer not given before the call is ErrWindowStopped, wrapped in ErrUnsent
+	// for a send refused before its write. Stop returns once each batch has given its answers and
+	// each send already past its stop check has made its write, however long those take. Probe still
+	// answers as the connection does. Stop may be called more than once: a call after the first has
 	// returned returns at once.
 	Stop()
 }
@@ -129,10 +132,10 @@ type RequestOptions struct {
 // PublishAsync sends only to the stream, under the MsgId Publish would use: a topic the stream does
 // not capture answers ErrNotCaptured, and a core forward goes through Request. An outcome decided
 // before anything was sent is in the channel when PublishAsync returns: a refusal (ErrRefused),
-// ErrNotCaptured, or ErrUnavailable. Otherwise the answer is the stream's acknowledgement, within
-// publishAcknowledgementTimeout (on WithPublishAcknowledgementClock, if set). A publish NATS does
-// not acknowledge, or answers with no responders, is ErrNotAcknowledged while the window's
-// connection stays current and ErrUnavailable once it does not.
+// ErrNotCaptured, or ErrUnavailable wrapped in ErrUnsent. Otherwise the answer is the stream's
+// acknowledgement, within publishAcknowledgementTimeout (on WithPublishAcknowledgementClock, if
+// set). A publish NATS does not acknowledge, or answers with no responders, is ErrNotAcknowledged
+// while the window's connection stays current and ErrUnavailable once it does not.
 //
 // A Request is a send of the window too, pinned and refused by the same rules, and a Probe pins
 // the window when nothing has yet (window.Request, window.Probe). The window's methods are safe to
@@ -155,6 +158,12 @@ type RequestOptions struct {
 // once pinned, the last act before the write; a send that finds it passed at any of these answers
 // ErrWindowDeadline, in the channel when the send returns, and sends nothing. A nil deadline is
 // none. A Probe sends no envelope and does not check it.
+//
+// Each refusal of a send by the window rather than by its message, before the write, is wrapped in
+// ErrUnsent: its stop, its deadline, its fence, a connection it could not pin or that was lost
+// since, and nats.go's refusal to send on a connection that is closed, draining or reconnecting.
+// Nothing of such a send was handed to NATS. A send's own refusal (ErrRefused, ErrTooLarge,
+// ErrNotCaptured, ErrNoForwardMsgID) is not wrapped, nor is any answer after the write.
 func (c *Client) WindowUntil(deadline func() time.Time) Sender {
 	return c.fencedWindowUntil(deadline, nil)
 }
@@ -162,9 +171,9 @@ func (c *Client) WindowUntil(deadline func() time.Time) Sender {
 // fencedWindowUntil is WindowUntil with a fence (window.fence): window.send and window.request ask
 // it after the pin and the window's own checks, then check the deadline once more immediately
 // before the write, and publishBatch asks it once before its first message; a fence that answers
-// false refuses the send with ErrReplyPathShut and nothing sent, and BatchRefusals answers it as
-// the window's refusal. Probe asks nothing. WindowUntil leaves the fence nil, and a nil fence asks
-// nothing.
+// false refuses the send with ErrUnsent wrapping ErrReplyPathShut and nothing sent, and
+// BatchRefusals answers it so as the window's refusal. Probe asks nothing. WindowUntil leaves the
+// fence nil, and a nil fence asks nothing.
 func (c *Client) fencedWindowUntil(deadline func() time.Time, fence func() bool) Sender {
 	return &window{client: c, deadline: deadline, fence: fence, newFastPublisher: newOrbitFastPublisher}
 }
@@ -205,16 +214,16 @@ func (w *window) PublishStoredAsync(subject string, item contracts.Envelope, msg
 	return w.answered(w.send(subject, item, msgID))
 }
 
-// Stop ends the window: every send asked after it is refused with ErrWindowStopped, answered at
-// once with nothing sent. It ends each fast batch the window started, which reads the stop before
-// each hand-off, and waits for it to end and give its items their answers: an acknowledgement the
-// batch reads after the call gives no nil, so each item not covered before the call answers the
-// batch's stop, ErrWindowStopped where the stop ended it, wrapped in ErrBatchUnsent for an item
-// never handed off. It waits too for each single send and request that passed its stop check
-// before the call to make its write, so nothing of the window is written after it returns. Then
-// every answer of a single send or request not given before the call is ErrWindowStopped, and an
-// answer that comes after the call is dropped. No time bounds these waits. Probe still answers as
-// the connection does.
+// Stop ends the window: every send asked after it is refused with ErrUnsent wrapping
+// ErrWindowStopped, answered at once with nothing sent. It ends each fast batch the window
+// started, which reads the stop before each hand-off, and waits for it to end and give its items
+// their answers: no answer the batch reads after the call decides an item, so each item not
+// covered before the call answers ErrWindowStopped where the batch handed it off, wrapped in
+// ErrUnsent where it never did. It waits too for each single send and request that passed its stop
+// check before the call to make its write, so nothing of the window is written after it returns.
+// Then every answer of a single send or request not given before the call is ErrWindowStopped,
+// wrapped in ErrUnsent for one refused before its write, and an answer that comes after the call
+// is dropped. No time bounds these waits. Probe still answers as the connection does.
 func (w *window) Stop() {
 	w.answers.stop()
 }
@@ -249,14 +258,25 @@ func (w *window) admit() (written func(), err error) {
 	return written, nil
 }
 
-func (w *window) answered(answer func() error, err error) <-chan error {
-	slot := w.answers.slot()
-	if err != nil {
-		slot.give(err)
-	} else {
-		go func() { slot.give(answer()) }()
+func (w *window) answered(answer func() error, refusal error) <-chan error {
+	if refusal != nil {
+		refused := make(chan error, 1)
+		refused <- w.unwritten(refusal)
+		return refused
 	}
+	slot := w.answers.slot()
+	go func() { slot.give(answer()) }()
 	return slot.answer
+}
+
+func (w *window) unwritten(refusal error) error {
+	if w.answers.isStopped() {
+		refusal = ErrWindowStopped
+	}
+	if errors.Is(refusal, ErrWindowStopped) || errors.Is(refusal, ErrWindowDeadline) || errors.Is(refusal, ErrUnavailable) {
+		return fmt.Errorf("%w: %w", ErrUnsent, refusal)
+	}
+	return refusal
 }
 
 func (w *window) send(subject string, item contracts.Envelope, msgID string) (func() error, error) {
@@ -466,10 +486,11 @@ const requestReplies = 4
 // subscribes a reply inbox first, then sends with Nats-Expected-Stream set to Stream and Nats-Msg-Id
 // set to opts.MsgID. An empty msg ID is refused as ErrNoForwardMsgID before anything is sent. The
 // request is pinned and refused as a send of the window is: a subject NATS would not accept answers
-// ErrRefused, and a window whose connection was lost or reconnected answers ErrUnavailable, both in
-// the channel when Request returns, before anything is sent. So does a read of the connection's
-// state before the send that has not answered by the request's deadline, or by the window's
-// (observeToSend): ErrUnavailable named the ErrReconnecting it is taken for, or ErrWindowDeadline.
+// ErrRefused, and a window whose connection was lost or reconnected answers ErrUnavailable wrapped
+// in ErrUnsent, both in the channel when Request returns, before anything is sent. So does a read
+// of the connection's state before the send that has not answered by the request's deadline, or by
+// the window's (observeToSend): ErrUnavailable named the ErrReconnecting it is taken for, or
+// ErrWindowDeadline, each wrapped in ErrUnsent.
 // Otherwise the channel receives:
 //
 //   - nil on Stream's acknowledgement of a copy it holds, at a sequence and without an error,

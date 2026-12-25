@@ -833,7 +833,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		switch {
 		case err == nil:
 			send.state = reached
-		case errors.Is(err, bus.ErrBatchUnsent), errors.Is(err, model.ErrSendTurnStopped):
+		case errors.Is(err, bus.ErrUnsent), errors.Is(err, model.ErrSendTurnStopped):
 			send.state = unsent
 		default:
 			send.state = lost
@@ -862,7 +862,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			return
 		}
 		switch {
-		case errors.Is(err, bus.ErrBatchUnsent):
+		case errors.Is(err, bus.ErrUnsent):
 			send.state = unsent
 			send.connection = errors.Is(err, bus.ErrUnavailable)
 			stopped = stopped || send.fenced || send.connection

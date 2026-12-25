@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode"
 
@@ -664,17 +663,10 @@ func ServiceMachineID(id string) bool {
 }
 
 // DispatchMachineID reports whether id is a machine id Dispatch can run as (ENVOY_MACHINE_ID): an
-// id MachineIDToken takes whose outbox inbox (DispatchOutboxInbox) strconv.Quote leaves as it is.
-// The server names a refused subscription quoted, and nats.go matches that name to the
-// subscription's subject as it is, so an inbox holding a double quote, a character that does not
-// print, such as U+200B, or a byte that is not UTF-8 would hide the server's refusal of Dispatch's
-// inbox, and bus.DialReplyPath refuses such an inbox before any dial.
+// id MachineIDToken takes whose outbox inbox (DispatchOutboxInbox) bus.QuotedAsItIs holds, as
+// bus.DialReplyPath requires. The reason is bus.QuotedAsItIs's.
 func DispatchMachineID(id string) bool {
-	if !MachineIDToken(id) {
-		return false
-	}
-	inbox := DispatchOutboxInbox(id)
-	return strconv.Quote(inbox) == `"`+inbox+`"`
+	return MachineIDToken(id) && bus.QuotedAsItIs(DispatchOutboxInbox(id))
 }
 
 func Daemon() Permissions {
