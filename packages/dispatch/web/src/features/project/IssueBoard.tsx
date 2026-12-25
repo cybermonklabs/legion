@@ -324,7 +324,7 @@ const BoardColumnView = memo(function BoardColumnView({
     kept: dragged,
     keys,
     overscan: BOARD_OVERSCAN,
-    reads: onScreen,
+    reads: true,
   });
   const pending = useRef<{ key: string; scrolled: boolean } | null>(null);
   const mountedCard = (key: string) =>
