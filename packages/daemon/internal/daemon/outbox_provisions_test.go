@@ -458,8 +458,9 @@ func TestTheWorkspaceHookProvisionsATaskThroughOwnActs(t *testing.T) {
 	remoteDir := filepath.Dir(run.remote)
 	parent := git.Run(remoteDir, "git", remote, "rev-parse", "refs/heads/main")
 	at := git.Run(remoteDir, "git", remote, "commit-tree", parent+"^{tree}", "-p", parent, "-m", "task start")
+	tip := git.Run(remoteDir, "git", remote, "commit-tree", at+"^{tree}", "-p", at, "-m", "past the task start")
 	const branch = "legion/WIDGETS-42.build"
-	git.Run(remoteDir, "git", remote, "update-ref", "refs/heads/"+branch, at)
+	git.Run(remoteDir, "git", remote, "update-ref", "refs/heads/"+branch, tip)
 	if _, err := git.Try(issue.Clone, "git", "cat-file", "-e", at+"^{commit}"); err == nil {
 		t.Fatalf("the task commit %s was already in the shared clone", at)
 	}
@@ -471,7 +472,7 @@ func TestTheWorkspaceHookProvisionsATaskThroughOwnActs(t *testing.T) {
 		t.Fatalf("workspace hook = %q, %v; want %q", dir, err, want)
 	}
 	if got := git.Run(dir, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id"); got != at {
-		t.Errorf("task copy parent = %s, want %s", got, at)
+		t.Errorf("task copy parent = %s, want the requested revision %s, not the branch tip %s", got, at, tip)
 	}
 }
 
