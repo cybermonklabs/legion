@@ -229,7 +229,10 @@ _EDIT_REBUILD_REFUSALS = [
 ]
 
 # keep
-_ROOM_HEAP = ["TestAnEditedRoomHoldsOneCopyOfItsDocument"]
+_EDIT_HEAVY = [
+    "TestAnAgentEditReadsTheForkOnceAndTouchesOnlyItsBlocks",
+    "TestAnEditedRoomHoldsOneCopyOfItsDocument",
+]
 
 # keep
 _INDEX_COST = [
@@ -243,7 +246,6 @@ _INDEX_COST = [
 _EDIT_COST = [
     "TestADecodableStatePastTheClockThresholdIsNotCopied",
     "TestARepeatedPhraseAllocatesNothingPerUnselectedMatch",
-    "TestAnAgentEditReadsTheForkOnceAndTouchesOnlyItsBlocks",
     "TestTheMarkedBenchmarkBlockStandsBesideTheEditAndIsMarked",
 ]
 
@@ -726,7 +728,7 @@ go_test_part(
     of = "docs_test",
     args = [
         "-test.run",
-        anchored(_SETTLEMENT_STRESS),
+        anchored(_SETTLEMENT_STRESS + _EDIT_HEAVY),
         "-test.v",
     ],
     deadline = 120,
@@ -798,21 +800,6 @@ go_test_part(
     ],
     shared = True,
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_render_test.tsv",
-)
-
-# keep
-go_test_part(
-    name = "docs_norace_room_heap_test",
-    size = "small",
-    timeout = "short",
-    of = "docs_norace_test",
-    args = [
-        "-test.run",
-        anchored(_ROOM_HEAP),
-        "-test.v",
-    ],
-    deadline = 60,
-    shared = True,
 )
 
 # keep
