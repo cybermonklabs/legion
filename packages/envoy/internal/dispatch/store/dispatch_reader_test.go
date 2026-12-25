@@ -22,6 +22,7 @@ var dispatchReaderNeverRead = []string{
 	"github_connections.access_token",
 	"github_connections.refresh_token",
 	"github_pending_links.nonce",
+	"merge_bot_stagings.first_failure",
 	"passkey_links.token_sha256",
 	"people.refresh_token",
 	"push_deliveries.endpoint",
@@ -307,7 +308,7 @@ func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 		"select pg_total_relation_size('public.events'), pg_relation_size('public.issues')",
 		"select relid, last_autovacuum from pg_catalog.pg_stat_user_tables limit 1",
 		"select * from public.answer_agreements limit 1",
-		"select * from public.merge_bot_stagings limit 1",
+		"select repo, id, group_id, verdict, started_at, ended_at from public.merge_bot_stagings limit 1",
 	} {
 		if err := readAs(t, tx, role, query); err != nil {
 			t.Errorf("%s as a member of dispatch_reader: %v", query, err)

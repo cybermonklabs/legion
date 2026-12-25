@@ -4,8 +4,9 @@
 -- dispatch_reader_test.go names those columns in dispatchReaderNeverRead.
 --
 -- This migration grants every column of schema public that the read login read before, but the
--- token hashes, the GitHub and refresh tokens, the nonce of an unfinished GitHub link and the Web
--- Push endpoints and device keys. schema_migrations is the runner's table, and the runner grants
+-- token hashes, the GitHub and refresh tokens, the nonce of an unfinished GitHub link, the Web
+-- Push endpoints and device keys, and merge_bot_stagings.first_failure, which 20261224115352
+-- drops. schema_migrations is the runner's table, and the runner grants
 -- its columns after each run (read_role.go). It ends each table grant and default privilege a
 -- deployment gave the role. A deployment whose migration login cannot make roles makes the role
 -- first, as the AWS bootstrap does.
@@ -767,7 +768,6 @@ begin
       ('pull_request_window_facts', 'github_readiness'),
       ('pull_request_window_facts', 'github_readiness_fence'),
       ('pull_request_window_facts', 'github_readiness_invalidated_at'),
-      ('merge_bot_stagings', 'first_failure'),
       ('check_results', 'request_id'),
       ('check_results', 'attempt_id'),
       ('check_results', 'ran')
