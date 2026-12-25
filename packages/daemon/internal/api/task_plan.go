@@ -127,7 +127,11 @@ func requestedTask(task PlanTaskRequest, roles map[string]plan.RoleDef, prompts 
 		return dispatch.WorkflowTask{}, errors.New("a runnable task needs an id and one role")
 	}
 	definition := roles[task.Role]
-	typ := cmp.Or(task.Type, string(definition.Type))
+	text, planned := prompts[task.Role]
+	typ := string(definition.Type)
+	if plan.SourceOf(task.Role, planned) == plan.SourceNone {
+		typ = task.Type
+	}
 	if task.Role == "joiner" {
 		typ = "joining"
 	}
@@ -140,7 +144,7 @@ func requestedTask(task PlanTaskRequest, roles map[string]plan.RoleDef, prompts 
 		needs = []string{}
 	}
 	var prompt *string
-	if text, planned := prompts[task.Role]; planned {
+	if planned {
 		prompt = &text
 	}
 	return dispatch.WorkflowTask{

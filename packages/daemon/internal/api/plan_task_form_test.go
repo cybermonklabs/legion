@@ -131,6 +131,28 @@ func TestRegisterPlanSendsTheTaskFormItIsGivenAndReadsNoDocument(t *testing.T) {
 	}
 }
 
+func TestRegisterPlanTakesARequestsTypeOnlyForARoleNeitherLegionNorThePlanDefines(t *testing.T) {
+	t.Parallel()
+	h, plans, architect := taskFormHarness(t)
+	answer := registerTaskForm(h, architect.grant(t), 3, []map[string]any{
+		{"id": "test", "role": "tester", "type": "implementation", "needs": []string{}},
+		{"id": "probe", "role": "prober", "type": "implementation", "needs": []string{}},
+		{"id": "merge", "role": "merger", "type": "implementation", "needs": []string{}},
+		{"id": "check", "role": "checker", "type": "review", "needs": []string{}},
+	}, map[string]any{"name": "prober", "type": "testing", "prompt": "Probe the change."})
+	if answer.Code != http.StatusOK || len(plans.writes) != 1 {
+		t.Fatalf("register_plan = %d %s after %d plan writes, want 200 and one write", answer.Code, answer.Body, len(plans.writes))
+	}
+	got := make(map[string]string)
+	for _, task := range plans.writes[0].Tasks {
+		got[task.Role] = task.Type
+	}
+	want := map[string]string{"tester": "testing", "prober": "testing", "merger": "", "checker": "review"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the types the task plan sends = %v, want %v: Legion's and the plan's own types for their roles, and the request's type for a role neither defines (control: checker)", got, want)
+	}
+}
+
 func TestRegisterPlanAnswersDispatchsRefusalOfTheTaskFormToTheArchitect(t *testing.T) {
 	t.Parallel()
 	mismatch := "task build's needs differ from its block in version 3 of the plan document: the block holds [spec], the plan holds []"
