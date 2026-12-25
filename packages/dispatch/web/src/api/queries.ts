@@ -138,10 +138,16 @@ export const issueQuery = (key: string | undefined, full = false) =>
  *  reader that took the page's shape over a fresher answer would draw what the issue no longer says. */
 export function heldIssueQuery(client: QueryClient, key: string | undefined) {
   if (key === undefined) return issueQuery(key);
-  const whole = client.getQueryState(issueQuery(key, true).queryKey);
-  const narrow = client.getQueryState(issueQuery(key).queryKey);
+  const whole = client.getQueryState<IssueDetails>(issueQuery(key, true).queryKey);
+  const narrow = client.getQueryState<IssueDetails>(issueQuery(key).queryKey);
   if (whole?.data === undefined) return issueQuery(key);
   if (narrow?.data === undefined) return issueQuery(key, true);
+  // The issue's own `updated_at` orders the two answers. A cache time orders writes, not answers:
+  // an act that shows its own result in both entries advances both cache times and changes neither
+  // answer, which would hand the reader the older of the two.
+  if (whole.data.updated_at !== narrow.data.updated_at) {
+    return issueQuery(key, whole.data.updated_at > narrow.data.updated_at);
+  }
   return issueQuery(key, whole.dataUpdatedAt >= narrow.dataUpdatedAt);
 }
 

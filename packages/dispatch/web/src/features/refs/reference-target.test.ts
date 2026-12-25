@@ -454,7 +454,7 @@ test("hovering an issue a page holds whole warms its spec from that read and ref
   ]);
   // The hover's delay is where the refresh belongs: a card that waits for its mount draws what the
   // issue said before. It refreshes the shape the page holds, never the other one.
-  expect(reads.getIssue.mock.calls.map(([, query]) => query)).toEqual([undefined]);
+  expect(reads.getIssue.mock.calls.map(([, query]) => query)).toStrictEqual([undefined]);
 });
 
 // If this test fails because it is brittle, delete it.

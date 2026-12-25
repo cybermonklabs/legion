@@ -1980,7 +1980,7 @@ test("the hover card of an issue the page holds whole draws its title at once, i
     expect(
       getIssue.mock.calls.map(([, query]) => query),
       "the card asked for the shape the page does not hold"
-    ).toEqual(getIssue.mock.calls.map(() => undefined));
+    ).toStrictEqual(getIssue.mock.calls.map(() => undefined));
   } finally {
     view.unmount();
     getIssue.mockRestore();
@@ -2016,6 +2016,45 @@ test("the hover card draws the newer answer when the page's shape is the older o
     expect(card, "the card drew the older of the two answers it holds").toHaveTextContent(
       "Renamed since"
     );
+  } finally {
+    answered.resolve(older);
+    view.unmount();
+    getIssue.mockRestore();
+  }
+});
+
+test("the hover card keeps the newer answer after an act writes both cached shapes", async () => {
+  const answered = Promise.withResolvers<IssueDetails>();
+  const getIssue = spyOn(api, "getIssue").mockReturnValue(answered.promise as never);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const older = { ...(issues["CORE-1"] as IssueDetails), updated_at: "2026-09-09T00:00:00Z" };
+  const newer = { ...older, title: "Renamed since", updated_at: "2026-09-09T00:05:00Z" };
+  client.setQueryData(["issue", "CORE-1", "full"], older, { updatedAt: Date.now() - 60_000 });
+  client.setQueryData(["issue", "CORE-1"], newer, { updatedAt: Date.now() - 30_000 });
+  // What a Components press writes: each entry keeps its own answer and both cache times advance.
+  for (const key of [["issue", "CORE-1"], ["issue", "CORE-1", "full"]]) {
+    client.setQueryData<IssueDetails>(key, (current) =>
+      current === undefined ? undefined : { ...current, components: older.components }
+    );
+  }
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Link to="/issues/CORE-1" {...referenceTriggerProps({ key: "CORE-1", kind: "issue" })}>
+          first
+        </Link>
+        <RefPreviewHost />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await act(async () => {
+      screen.getByRole("link", { name: "first" }).focus();
+    });
+    expect(
+      screen.getByRole("tooltip"),
+      "an act that touched both entries handed the reader the older answer"
+    ).toHaveTextContent("Renamed since");
   } finally {
     answered.resolve(older);
     view.unmount();
