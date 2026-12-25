@@ -1060,6 +1060,7 @@ Bazel caches the migrated database as SQL, not PostgreSQL's data directory, beca
 The dump uses a fixed `psql` restriction key because PostgreSQL 18 otherwise generates a different key on each export.
 The fixture assigns fixed times in migration transaction order, so graph facts and fill receipts written in those transactions keep their time relative to migration records.
 Release receipts and dashboard publication rows use a later fixed time; the dump retains the migration identities, graph history already present in the seed, and stored asset bytes.
+Before export, the fixture build checks stored columns in `public` tables. It rejects timestamps later than the fixed release time and nonzero `xid8` transaction IDs.
 The restored database does not wait for transactions from the source cluster: no writer predates its restored triggers.
 Each shard restores the dump once with the pinned PostgreSQL and its extensions, stops that server, and gives each worker a private copy.
 The deep rows attach a JSON record and screenshots under each row's output directory, and the shallow rows a JSON record.

@@ -63,6 +63,41 @@ update public.issue_resolved_fill set migration_xid = '0';
 update public.priority_members_fill set migration_xid = '0';
 update public.priority_members_fields_fill set migration_xid = '0';
 update public.priority_members_order_fill set migration_xid = '0';
+
+set local dispatch_fixture.release_at = :'release_at';
+do $guard$
+declare
+  release_at constant timestamptz := current_setting('dispatch_fixture.release_at')::timestamptz;
+  col record;
+  scan_sql text;
+  has_residual boolean;
+begin
+  for col in
+    select c.relname, a.attname, t.base_type
+    from pg_catalog.pg_attribute a
+    join pg_catalog.pg_class c on c.oid = a.attrelid
+    join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+    cross join lateral (select pg_catalog.pg_basetype(a.atttypid::regtype) as base_type) t
+    where n.nspname = 'public' and c.relkind = 'r'
+      and a.attnum > 0 and not a.attisdropped and a.attgenerated <> 'v'
+      and t.base_type in ('timestamp'::regtype, 'timestamptz'::regtype, 'xid8'::regtype)
+    order by c.relname, a.attnum
+  loop
+    scan_sql := format('select exists (select from only public.%I where %I > $1)', col.relname, col.attname);
+    if col.base_type = 'xid8'::regtype then
+      execute scan_sql into has_residual using '0'::xid8;
+    else
+      execute scan_sql into has_residual using release_at;
+    end if;
+    if has_residual then
+      raise exception 'layout fixture has an unnormalized value in %', format('public.%I.%I', col.relname, col.attname);
+    end if;
+  end loop;
+  if not found then
+    raise exception 'layout fixture normalization found no timestamp or xid8 columns in public tables';
+  end if;
+end;
+$guard$;
 SQL
 env -i "$pgbin/pg_dump" -h "$scratch" -U postgres -d dispatch_e2e \
   --format=plain --create --no-statistics --restrict-key=DispatchLayoutFixture --file="$output"
