@@ -576,7 +576,7 @@ func issueKeyBodyRows() []issueKeyRow {
 		answered("PATCH /api/v2/me/marks", "items[]", http.StatusNotFound, "", fromStep("named marks of several kinds", noProject),
 			only(map[string]any{"items": []any{map[string]any{"kind": "issue", "id": "$", "pinned": true}}})),
 		answered("PATCH /api/v2/me/marks", "filter.issue", http.StatusOK, "", fromStep("the narrowing read", noProject), setting(map[string]any{"filter.issue": "$"})),
-		answered("POST /api/v1/issues/{key}/risks", "lens", http.StatusNotFound, "", reasoningBase(""), setting(map[string]any{
+		answered("POST /api/v1/issues/{key}/risks", "lens", http.StatusNotFound, "", issueBase, setting(map[string]any{
 			"lens": "dispatch://$", "heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard.",
 		})),
 		answered("POST /api/v2/issues/{key}/parent-approvals", "divides", http.StatusConflict, "PARENT_APPROVAL_NEEDS_PERSON", fromStep("", pathIssueProject), setting(map[string]any{
@@ -585,16 +585,22 @@ func issueKeyBodyRows() []issueKeyRow {
 		answered("POST /api/v2/issues/{key}/parent-approvals", "carries", http.StatusConflict, "PARENT_APPROVAL_NEEDS_PERSON", withVerification(fromStep("", pathIssueProject)), setting(map[string]any{
 			"verification_version": 1, "carries": map[string]any{"c1": "dispatch://$/verification-md#b-c1"},
 		})),
-		answered("POST /api/v1/issues/{key}/risks", "prevented_by", http.StatusNotFound, "", reasoningBase(""), setting(map[string]any{
-			"lens": "dispatch://lens/" + uuid.NewString(), "heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard.", "prevented_by": block,
+		refused("POST /api/v1/issues/{key}/risks", "prevented_by", http.StatusNotFound, "NOT_FOUND", lensBase(func(lens string) map[string]any {
+			return map[string]any{"lens": lens}
+		}), setting(map[string]any{
+			"heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard.", "prevented_by": block,
 		})),
-		answered("POST /api/v1/issues/{key}/nodes/{id}/pointers", "to", http.StatusNotFound, "", reasoningBase("dispatch://lens/"+uuid.NewString()), setting(map[string]any{
+		refused("POST /api/v1/issues/{key}/nodes/{id}/pointers", "to", http.StatusNotFound, "NOT_FOUND", lensBase(func(string) map[string]any {
+			return map[string]any{}
+		}), setting(map[string]any{
 			"kind": graphstore.TuplePreventedBy, "action": pointerAppend, "to": block,
 		})),
-		answered("POST /api/v1/issues/{key}/nodes/{id}/pointers", "from", http.StatusNotFound, "", reasoningBase("dispatch://lens/"+uuid.NewString()), setting(map[string]any{
-			"kind": graphstore.TuplePreventedBy, "action": pointerRetarget, "to": "dispatch://lens/" + uuid.NewString(), "from": block,
+		refused("POST /api/v1/issues/{key}/nodes/{id}/pointers", "from", http.StatusNotFound, "NOT_FOUND", lensBase(func(lens string) map[string]any {
+			return map[string]any{"to": lens}
+		}), setting(map[string]any{
+			"kind": graphstore.TuplePreventedBy, "action": pointerRetarget, "from": block,
 		})),
-		answered("POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert", "prevented_by", http.StatusNotFound, "", reasoningBase(""), setting(map[string]any{
+		refused("POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert", "prevented_by", http.StatusBadRequest, "ARTIFACT_INPUT", premortemBase, setting(map[string]any{
 			"dry_run": true, "prevented_by": []any{map[string]any{"risk": 1, "checks": []any{block}, "reason": "It holds."}},
 		})),
 		answered("POST /api/v2/going-runs", "context.issue", http.StatusCreated, "", fromStep("", noProject), setting(map[string]any{"context.issue": "$"})),
@@ -621,19 +627,43 @@ func inboxBase(t *testing.T, tour *routeTour, _ apiRoute) (string, tourRequest) 
 	return tour.project(t), tourRequest{Body: map[string]any{}, As: tourPerson("alice")}
 }
 
-func reasoningBase(node string) func(*testing.T, *routeTour, apiRoute) (string, tourRequest) {
+// issueBase is a request under a new issue.
+func issueBase(t *testing.T, tour *routeTour, _ apiRoute) (string, tourRequest) {
+	t.Helper()
+	issue := tour.issue(t)
+	return projectOfKey(t, issue.Key), tourRequest{Path: map[string]string{"key": issue.Key}, Body: map[string]any{}, As: tourPerson("alice")}
+}
+
+// lensBase is a request under a new issue that names a pre-mortem lens invoked on that issue: the
+// node of a node route's path, and the fields body makes of the lens's address, so that the route
+// finds what it reads before the row's field and reads that field.
+func lensBase(body func(lens string) map[string]any) func(*testing.T, *routeTour, apiRoute) (string, tourRequest) {
 	return func(t *testing.T, tour *routeTour, route apiRoute) (string, tourRequest) {
 		t.Helper()
-		issue := tour.issue(t)
-		path := map[string]string{"key": issue.Key}
+		project, request := issueBase(t, tour, route)
+		key := request.Path["key"]
+		invoked := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+key+"/lenses",
+			map[string]any{"on": "dispatch://" + key, "kind": graphstore.LensKindPreMortem}, "alice")
+		if invoked.Code != http.StatusCreated {
+			t.Fatalf("invoke a pre-mortem on %s: %d %s", key, invoked.Code, invoked.Body.String())
+		}
+		lens := decodeBody[lensInvoked](t, invoked).Address
 		if strings.Contains(route.Pattern, "{id}") {
-			path["id"] = node
+			request.Path["id"] = lens
 		}
-		if strings.Contains(route.Pattern, "{slug}") {
-			path["slug"] = "premortem"
-		}
-		return projectOfKey(t, issue.Key), tourRequest{Path: path, Body: map[string]any{}, As: tourPerson("alice")}
+		request.Body = body(lens)
+		return project, request
 	}
+}
+
+// premortemBase is a request under a new issue that names a document of the captured pre-mortem's
+// text, so that a conversion reads its map's checks.
+func premortemBase(t *testing.T, tour *routeTour, route apiRoute) (string, tourRequest) {
+	t.Helper()
+	project, request := issueBase(t, tour, route)
+	document := tour.issueDocument(t, request.Path["key"], "premortem.md", readPremortemCapture(t).Document.Markdown)
+	request.Path["slug"] = document.Slug
+	return project, request
 }
 
 // issueKeyV1PathRows is a row for each /api/v1 write route whose path takes an issue key.
