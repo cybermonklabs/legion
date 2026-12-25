@@ -339,7 +339,7 @@ func appendDiffedEvents(t *testing.T, database *store.Store, owner model.Event) 
 		payload map[string]any
 	}{
 		{"artifact.version", map[string]any{"artifact_id": "doc-1", "name": "spec.md",
-			"version": map[string]any{"number": 2, "named": "Second"}, "diff": "@@ -1 +1 @@\n-Old text.\n+New text.\n"}},
+			"version": map[string]any{"number": 2, "named": true, "summary": "Second"}, "diff": "@@ -1 +1 @@\n-Old text.\n+New text.\n"}},
 		{"artifact.human_edited", map[string]any{"artifact_id": "doc-1", "name": "spec.md", "from_version": 2, "to_version": 3,
 			"editors": []string{"alice"}, "diff": "@@ -1 +1 @@\n-New text.\n+Newer text.\n", "diff_truncated": false}},
 		{"test.seeded", map[string]any{"diff": "not a document's text"}},

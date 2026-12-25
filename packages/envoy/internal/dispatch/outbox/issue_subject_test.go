@@ -242,7 +242,7 @@ func TestTheDaemonsIssueSubjectsCarryNoDocumentDiffAndTheRoutedSessionKeepsIt(t 
 	const versionDiff, editDiff = "@@ -1 +1 @@\n-Old text.\n+New text.\n", "@@ -1 +1 @@\n-New text.\n+Newer text.\n"
 	appendEvents(t, database, broker,
 		model.Event{IssueKey: new("T-1"), Type: "artifact.version", Actor: person, Notify: true, Payload: map[string]any{
-			"artifact_id": spec, "name": "spec.md", "version": map[string]any{"number": 2, "named": "Second"}, "diff": versionDiff}},
+			"artifact_id": spec, "name": "spec.md", "version": map[string]any{"number": 2, "named": true, "summary": "Second"}, "diff": versionDiff}},
 		model.Event{IssueKey: new("T-1"), Type: "artifact.human_edited", Actor: person, Notify: true, Payload: map[string]any{
 			"artifact_id": spec, "name": "spec.md", "from_version": 2, "to_version": 3, "editors": []string{"alice"},
 			"diff": editDiff, "diff_truncated": false}},
