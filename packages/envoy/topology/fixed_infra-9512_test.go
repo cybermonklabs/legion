@@ -182,3 +182,36 @@ func TestFanoutMarkTermsVectors(t *testing.T) {
 		}
 	}
 }
+
+// Each mark store written through a service import has as its max_msg_size its largest value, the
+// largest header block its writes carry and the longest Nats-Request-Info line the import adds,
+// which a three-copy stream counts before it strips it. For envoy_session_ends that is an end of
+// 216 bytes under the operator's 70-byte compare-and-set. For envoy_session_marks it is a record of
+// 6,265 bytes under fan-out's compare-and-set, which names the stream too: 116 bytes.
+func TestTheMarkStoresMaxMsgSizeVectors(t *testing.T) {
+	t.Parallel()
+	for _, v := range []struct {
+		store topology.Store
+		want  int32
+	}{
+		{topology.SessionEndsFixedSettings(), 216 + 70 + 127},
+		{topology.SessionMarksFixedSettings(), 6_265 + 116 + 127},
+	} {
+		if got := v.store.Config().MaxMsgSize; got != v.want {
+			t.Errorf("%s's max_msg_size is %d, want %d", v.store.Name(), got, v.want)
+		}
+	}
+}
+
+// SessionMarksRecordBytes, INFRA-9901's term, counts each mark.<sid> record at no less than the stored
+// size of the longest record fan-out writes. That record has the longest key, MarkRecordMaxBytes,
+// and the header block nats-server stores with it. The block is fan-out's compare-and-set at a
+// 19-digit sequence with Nats-Expected-Stream beside it, 116 bytes, which the stream keeps once it
+// strips Nats-Request-Info.
+func TestTheMarkRecordTermCoversTheStoredRecord(t *testing.T) {
+	t.Parallel()
+	const header = "NATS/1.0\r\nNats-Expected-Stream: KV_envoy_session_marks\r\nNats-Expected-Last-Subject-Sequence: 4611686018427387903\r\n\r\n"
+	if want := storedBytes("$KV.envoy_session_marks.mark."+longestSession, header, native.MarkRecordMaxBytes); topology.SessionMarksRecordBytes() < want {
+		t.Errorf("SessionMarksRecordBytes() = %d, want at least %d: the longest record fan-out writes, under its %d-byte stored header block", topology.SessionMarksRecordBytes(), want, len(header))
+	}
+}

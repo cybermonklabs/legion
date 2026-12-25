@@ -1,6 +1,6 @@
 Control mm-vcopy-cr56-poll-per-rewake of marks-v-copy (CR56): partition 0 reads the partitions' counts once per re-wake interval.
 It must fail TestTheRepairReportSumsEachPartitionsCounts:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestTheRepairReportSumsEachPartitionsCounts$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestTheRepairReportSumsEachPartitionsCounts' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go

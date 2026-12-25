@@ -1,0 +1,9 @@
+From INFRA-9512's implementer: **waits of the build, as of 2026-12-25 10:30Z** (replaces the list of 07:55Z).
+
+- **INFRA-9901's reworded check mode** (`check-read --owner-serves-label <key>`, the label key out of the code, its fixture and its document, dispatch://INFRA-9901/comment/a52a63c4-3d8c-4d67-bf78-b5503dd457fd): not pushed yet (`legion/INFRA-9901` at 116b8560, #13448 open). INFRA-9512 takes it as a new commit on top of its branch, with its source recorded (no rewrite of the branch, by INFRA-9512's architect). Until then the branch's tree holds the key in the five files of INFRA-9901's earlier part C commit, cherry-picked as 65127a7e. `mm-turnon` takes `--owner-serves-label <commit>:<key>` and `--hub-release <commit>:<name>` (plan v66 and INFRA-9512's architect), and switches to the keyed check once that commit is on the branch.
+- **INFRA-8633's lag gauge `envoy_fanout_partition_lag_seconds{partition}`**: not on any INFRA-8633 ref (`legion/INFRA-8633.stage-b` at 5043396c). The frontier/gauge equality row and `marks-v-long-stop`'s `partition`-label check wait for it.
+- **INFRA-8633 part (8)** (`lowest_held` pair write): not on any ref. One row of `TestTheEndsFrontierTakesTheLowestHeldSource` and its control `mm-vlongstop-skip-held-later` wait for it.
+- **INFRA-8633's f-fast** (test parts under main's 60 s case cap): not on any ref. INFRA-9512 splits its own over-cap scan tests now; their placement in `test_parts.bzl` parts waits for f-fast.
+- **INFRA-8633's round 5b hand-over of the mark protocol model's rows**: round 5a was lost with its pod, and 5b has not started, by INFRA-8633's architect. `mm-models` waits for it.
+- **#9133**: open; carried through INFRA-8633's line; `mm-vlongstop` waits for the `SetCollectionAges` setter on a tip the lead line merges.
+- **#12515**: open; carried. **#8544** and **#11358**: merged.

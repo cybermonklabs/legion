@@ -6,8 +6,8 @@ It must fail TestTheReconcileDecisionTable:
 
 --- a/packages/envoy/internal/fanout/marks/reconcile.go
 +++ b/packages/envoy/internal/fanout/marks/reconcile.go
-@@ -71,10 +71,7 @@
- 		return decide(rec, c, changed, keepRecord, in)
+@@ -127,9 +127,6 @@
+ 		return landing(in.Record, decide(rec, c, changed, keepRecord, in))
  	}
  	p := c.Pending
 -	if rec != nil && landed(Record{MarkRecord: *rec}, *p) {
@@ -16,4 +16,3 @@ It must fail TestTheReconcileDecisionTable:
  	if c.Record == nil && c.Tombstone == nil {
  		// A key that holds pending alone is no copy to write forward or tombstone, and a record beside it
  		// is settled by its N whichever store changed, never deleted or ended as one with no copy.
- 		act := ReconcileAction{Pending: p}

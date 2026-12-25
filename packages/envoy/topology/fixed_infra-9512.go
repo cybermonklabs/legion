@@ -54,6 +54,11 @@ const MarkCompareAndSetHeaderBytes = len("NATS/1.0\r\n") + len("Nats-Expected-La
 // NATS/1.0 and CRLF, a Nats-Msg-Id line of 32 hexadecimal characters, and a CRLF.
 const MarkOwnerEndKeyHeaderBytes = len("NATS/1.0\r\n") + len("Nats-Msg-Id: 0123456789abcdef0123456789abcdef\r\n") + len("\r\n")
 
+// markRecordWriteHeaderBytes is the header block of fan-out's compare-and-set write to
+// SessionMarksBucket, 116 bytes: MarkCompareAndSetHeaderBytes and the Nats-Expected-Stream line
+// naming the bucket's stream, which bus.Client.PublishIfLastSubjectSequence sets beside it.
+const markRecordWriteHeaderBytes = MarkCompareAndSetHeaderBytes + len(nats.ExpectedStreamHdr+": KV_"+SessionMarksBucket+"\r\n")
+
 const (
 	markPartitionMaxDigits = len("4294967295")
 	markSequenceMaxDigits  = len("4611686018427387903")
@@ -83,37 +88,37 @@ const (
 // the fenced record reads and Dispatch's suspension read need. Deletes are allowed, since fan-out
 // removes a key only by STREAM.MSG.DELETE of its one message, while purges and roll-ups are refused,
 // with no atomic batch and no per-message TTL. Its MaxValueSize is the largest value of its keys,
-// native.MarkRecordMaxBytes among them, and MarkCompareAndSetHeaderBytes, the header block fan-out's
-// writes to it carry: nats-server holds a message's header block and value together to its
-// stream's MaxMsgSize (server/stream.go:6779 at v2.15.4), so a record of the largest value written
-// by compare-and-set is stored. It is not a row of Declared: its byte limit is capacity sized by
-// SessionMarksNeedBytes from population inputs not yet measured, so production provisions none of
-// it until the provisioning table's owner adds a row derived from this value. Each call returns
-// fresh values, which a caller may change.
+// native.MarkRecordMaxBytes among them, the header block of fan-out's compare-and-set
+// (markRecordWriteHeaderBytes) and the Nats-Request-Info line FANOUT's import adds
+// (RequestInfoHeaderMaxBytes): nats-server holds a message's header block and value together to its
+// stream's MaxMsgSize, so the largest record fan-out writes is stored. It is not a row of Declared:
+// its byte limit is capacity sized by SessionMarksNeedBytes from population inputs not yet
+// measured, so production provisions none of it until the provisioning table's owner adds a row
+// derived from this value. Each call returns fresh values, which a caller may change.
 func SessionMarksFixedSettings() Store {
-	marks := markBucketStream(SessionMarksBucket, int32(sessionMarksMaxValueBytes+MarkCompareAndSetHeaderBytes))
+	marks := markBucketStream(SessionMarksBucket, int32(sessionMarksMaxValueBytes+markRecordWriteHeaderBytes+RequestInfoHeaderMaxBytes))
 	return Store{
 		Stream: &marks,
 		Owner:  "INFRA-9512",
-		Source: "dispatch://INFRA-9512/spec#b-m-stores (component 6: discard new, history 1, no age limit, deny_delete false, deny_purge true, roll-ups off, allow_atomic false, and allow_direct true for the fenced record reads and Dispatch's suspension read); MaxValueSize is the largest value of the mark records (listenerwire/native) and the header of a compare-and-set; capacity is the provisioning table's row, from SessionMarksNeedBytes",
+		Source: "dispatch://INFRA-9512/spec#b-m-stores (component 6: discard new, history 1, no age limit, deny_delete false, deny_purge true, roll-ups off, allow_atomic false, and allow_direct true for the fenced record reads and Dispatch's suspension read); MaxValueSize is the largest value of the mark records (listenerwire/native), the header of fan-out's compare-and-set and the longest Nats-Request-Info line its import adds (dispatch://INFRA-9512/comment/f2aaeb98-80ba-42e1-8251-8f263efb557e); capacity is the provisioning table's row, from SessionMarksNeedBytes",
 	}
 }
 
 // SessionEndsFixedSettings declares SessionEndsBucket without capacity, with the settings of
 // SessionMarksFixedSettings, direct gets among them, since the operator's end command reads
-// end.<owner>.<sid>.op by a direct get, and a MaxValueSize of native.MarkEndMaxBytes and the larger
+// end.<owner>.<sid>.op by a direct get. Its MaxValueSize is native.MarkEndMaxBytes, the larger
 // header block of the end keys' two writers, the operator's compare-and-set
-// (MarkCompareAndSetHeaderBytes) above the owner's Nats-Msg-Id (MarkOwnerEndKeyHeaderBytes). It is
-// not a row of Declared: its byte limit is capacity sized by SessionEndsNeedBytes from population
-// inputs not yet measured, so production provisions none of it until the provisioning table's
-// owner adds a row derived from this value. Each call returns fresh values, which a caller may
-// change.
+// (MarkCompareAndSetHeaderBytes) above the owner's Nats-Msg-Id (MarkOwnerEndKeyHeaderBytes), and the
+// longest Nats-Request-Info line their imports add (RequestInfoHeaderMaxBytes). It is not a row of
+// Declared: its byte limit is capacity sized by SessionEndsNeedBytes from population inputs not yet
+// measured, so production provisions none of it until the provisioning table's owner adds a row
+// derived from this value. Each call returns fresh values, which a caller may change.
 func SessionEndsFixedSettings() Store {
-	ends := markBucketStream(SessionEndsBucket, int32(native.MarkEndMaxBytes+max(MarkCompareAndSetHeaderBytes, MarkOwnerEndKeyHeaderBytes)))
+	ends := markBucketStream(SessionEndsBucket, int32(native.MarkEndMaxBytes+max(MarkCompareAndSetHeaderBytes, MarkOwnerEndKeyHeaderBytes)+RequestInfoHeaderMaxBytes))
 	return Store{
 		Stream: &ends,
 		Owner:  "INFRA-9512",
-		Source: "dispatch://INFRA-9512/spec#b-m-stores (component 6: discard new, history 1, no age limit, deny_delete false, deny_purge true, roll-ups off, allow_atomic false); allow_direct true for the operator's direct get of an end key; MaxValueSize is native.MarkEndMaxBytes and the larger of its writers' header blocks; capacity is the provisioning table's row, from SessionEndsNeedBytes",
+		Source: "dispatch://INFRA-9512/spec#b-m-stores (component 6: discard new, history 1, no age limit, deny_delete false, deny_purge true, roll-ups off, allow_atomic false); allow_direct true for the operator's direct get of an end key; MaxValueSize is native.MarkEndMaxBytes, the larger of its writers' header blocks and the longest Nats-Request-Info line their imports add (dispatch://INFRA-9512/comment/f2aaeb98-80ba-42e1-8251-8f263efb557e); capacity is the provisioning table's row, from SessionEndsNeedBytes",
 	}
 }
 

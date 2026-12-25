@@ -1,0 +1,23 @@
+Control mm-vcopy-cr52-no-ends-stream-id of marks-v-copy (15), CR52: the answered walk reads an
+answered key without its ends_stream_id, taking its end_seq in the current envoy_session_ends, so
+after a recovery of envoy_session_ends alone the walk finds a new put of that end key at the old
+key's end_seq, past the old keep, and deletes it unanswered.
+It must fail TestAnEndsOnlyNewIdentityGatesNothing, then TestMarksVCopy15CR52:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestAnEndsOnlyNewIdentityGatesNothing$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_removals.go
++++ b/packages/envoy/internal/fanout/scan/marks_removals.go
+@@ -151,12 +151,7 @@ func (l *marksLoop) walkAnswered(ctx context.Context) bool {
+ 		if err != nil {
+ 			continue
+ 		}
+-		if a.EndsStreamID != current {
+-			if named {
+-				l.purgeAnswered(ctx, akey, read.Revision)
+-			}
+-			continue
+-		}
++		a.EndsStreamID, _ = current, named
+ 		at, err := s.ReadEndKeyAt(ctx, endKeyOf(akey), a.EndSeq, a.EndsStreamID)
+ 		switch {
+ 		case err != nil:

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/fanout/turnon"
 	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -316,7 +317,7 @@ func TestARecordWriteNeverLowersTheVersion(t *testing.T) {
 	raise := markAt(sid, 2, term)
 	stored(t, "the raise", r.write(t, ctx, store.MarkWrite{Session: sid, Copy: copyOf(t, raise), CopyLast: r.copyRevision(t, sid), Record: encodedMark(t, raise), RecordLast: first}))
 	older := markAt(sid, 1, term)
-	older.Title = "an older write"
+	older.Title = new("an older write")
 	result, err := r.marks.PutRecordAgain(ctx, r.owner, store.MarkWrite{Session: sid, Record: encodedMark(t, older), RecordLast: first}, first)
 	if refused, ok := result.(store.Refused); err != nil || !ok || !refused.WrongLastSequence() {
 		t.Fatalf("a put at revision %d, which the record moved past, answered %#v, %v; want it refused for its last sequence", first, result, err)
@@ -487,6 +488,30 @@ func TestADeleteChecksTheStreamIdentity(t *testing.T) {
 	}
 	if msg, ok := r.record(t, sid); !ok || msg.Sequence != seq {
 		t.Fatalf("mark.%s holds %q at %d (a value %t) after the refused delete, want its message at %d", sid, msg.Data, msg.Sequence, ok, seq)
+	}
+}
+
+// held.<sid> is the empty marker: CreateHeld stores a put of zero bytes, which DecodeHeld takes and
+// the guard's read finds as a value, not a delete or purge marker.
+func TestCreateHeldStoresTheEmptyMarker(t *testing.T) {
+	t.Parallel()
+	r := startMarks(t)
+	ctx := testnats.Context(t)
+	const sid = "ses_mark_held_empty"
+	seq, err := r.marks.CreateHeld(ctx, sid)
+	if err != nil {
+		t.Fatalf("create held.%s: %v", sid, err)
+	}
+	msg, err := r.w.ops.Leader(marksStream).LastBySubject(ctx, marksStream, marksSubject(native.HeldKeyPrefix+sid))
+	if err != nil || msg.Sequence != seq {
+		t.Fatalf("held.%s at the leader reads %+v, %v; want the create at %d", sid, msg, err, seq)
+	}
+	if _, err := native.DecodeHeld(msg.Data); err != nil {
+		t.Errorf("held.%s holds %q, which DecodeHeld refuses: %v", sid, msg.Data, err)
+	}
+	read, err := bus.ReadSubject(ctx, bus.JetStreamAPI{Requests: r.w.ops.Conn(marksStream)}, marksStream, marksSubject(native.HeldKeyPrefix+sid), "test")
+	if err != nil || !read.Listed || read.Marker || read.Seq != seq {
+		t.Errorf("the guard's read of held.%s answered %+v, %v; want a value at %d", sid, read, err, seq)
 	}
 }
 
@@ -736,6 +761,52 @@ func TestEveryMarkListingPages(t *testing.T) {
 		}
 		if got := slices.Sorted(maps.Keys(listing.Subjects)); !slices.Equal(got, expect) {
 			t.Fatalf("the listing holds %v, want the partition's own answered keys %v alone", got, expect)
+		}
+	})
+	t.Run("the turn-on read's planted-key listings through turnon.BusStores", func(t *testing.T) {
+		stores := turnon.BusStores(r.pinned.Client())
+		for _, sid := range slices.Concat(own, other) {
+			for _, suffix := range []string{"", native.EndOperatorSuffix} {
+				r.put(t, stateStream, stateSubject(native.AnsweredKeyPrefix+nativeaccounts.RigOwner+"."+sid+suffix), []byte("{}"))
+			}
+		}
+		every := func(prefix string, suffixes ...string) []string {
+			var subjects []string
+			for _, sid := range slices.Concat(own, other) {
+				for _, suffix := range suffixes {
+					subjects = append(subjects, stateSubject(prefix+sid+suffix))
+				}
+			}
+			slices.Sort(subjects)
+			return subjects
+		}
+		var marks []string
+		for _, sid := range own {
+			marks = append(marks, marksSubject(native.MarkRecordKeyPrefix+sid))
+		}
+		slices.Sort(marks)
+		for _, row := range []struct {
+			name, stream, filter string
+			list                 func(ctx context.Context, stream, filter string) ([]string, error)
+			want                 []string
+		}{
+			{"mark.* through ListRecords", marksStream, marksSubject(native.MarkRecordKeyPrefix + ">"), stores.ListRecords, marks},
+			{"markcopy.* through ListKeys", stateStream, stateSubject(native.MarkCopyKeyPrefix + ">"), stores.ListKeys, every(native.MarkCopyKeyPrefix, "")},
+			{"markheld.* through ListKeys", stateStream, stateSubject(native.MarkHeldKeyPrefix + ">"), stores.ListKeys, every(native.MarkHeldKeyPrefix, "")},
+			{"answered.* through ListKeys", stateStream, stateSubject(native.AnsweredKeyPrefix + ">"), stores.ListKeys, every(native.AnsweredKeyPrefix+nativeaccounts.RigOwner+".", "", native.EndOperatorSuffix)},
+		} {
+			before := splits[row.stream].Load()
+			got, err := row.list(ctx, row.stream, row.filter)
+			if err != nil {
+				t.Fatalf("%s: %v", row.name, err)
+			}
+			if splits[row.stream].Load() == before {
+				t.Errorf("%s read no page the proxy split", row.name)
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, row.want) {
+				t.Errorf("%s holds %v, want %v", row.name, got, row.want)
+			}
 		}
 	})
 }

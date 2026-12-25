@@ -1,0 +1,350 @@
+# The rule tests of envoy_marks_fanout_lag that check it far past their start, at production
+# values, which TestTheLagRuleTestsAreAFreshGeneration (packages/envoy/alertrules) writes from its
+# table under -update: change the table, not them. They run under promtool test rules on the test
+# stack's render, from this directory (test-rules.sh), every 5 minutes, with series stepped at 5
+# minutes. README.md, "The rule tests", says why.
+rule_files:
+  - delivery.rules.test-stack.yaml
+
+evaluation_interval: 5m
+
+tests:
+  # Replica b's partition 1 stops reporting at 10m with a lag of 0, while replica a's partition 0
+  # reports on to 48h10m and both replicas serve the partition count of 2, every series stepped at 5
+  # minutes. One partition with no report for 24 hours fires the alert at 24h10m, with no partition
+  # label, and keeps it firing at 30 and 48 hours, past the look-back.
+  - name: 'envoy_marks_fanout_lag: one partition silent at 0 lag while the other reports, past the look-back'
+    interval: 5m
+    input_series:
+      - series: 'envoy_fanout_partition_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '0x578'
+      - series: 'envoy_marks_ends_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '0x578'
+      - series: 'envoy_marks_partitions_configured{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '2x578'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="1",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
+        values: '0x2'
+      - series: 'envoy_marks_ends_lag_seconds{partition="1",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
+        values: '0x2'
+      - series: 'envoy_marks_partitions_configured{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
+        values: '2x578'
+    promql_expr_test:
+      - expr: count(count by (partition) (last_over_time(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[24h])))
+        eval_time: 48h10m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+      - expr: max(last_over_time(envoy_marks_partitions_configured{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[24h]))
+        eval_time: 48h10m
+        exp_samples:
+          - labels: '{}'
+            value: 2
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 15m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 25m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 30m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 35m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 40m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 45m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 50m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 55m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 1h, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 1h5m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 1h10m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 1h15m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 1h20m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 1h25m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 1h30m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 1h35m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 1h40m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 1h45m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 1h50m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 1h55m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 2h, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 2h5m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 2h10m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 2h15m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 2h20m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 2h25m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 2h30m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 2h35m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 2h40m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 2h45m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 2h50m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 2h55m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 3h, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 3h5m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 3h10m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 3h15m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 3h20m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 3h25m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 3h30m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 3h35m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 3h40m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 3h45m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 3h50m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 3h55m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 4h, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 4h5m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 4h10m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 4h15m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 4h20m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 4h25m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 4h30m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 4h35m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 4h40m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 4h45m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 4h50m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 4h55m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 5h, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 5h5m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 5h10m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 5h15m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 5h20m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 5h25m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 5h30m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 5h35m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 5h40m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 5h45m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 5h50m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 5h55m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 6h, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 6h5m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 6h10m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 6h15m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 6h20m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 6h25m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 6h30m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 6h35m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 6h40m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 6h45m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 6h50m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 6h55m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 7h, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 7h5m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 7h10m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 7h15m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 7h20m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 7h25m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 7h30m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 7h35m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 7h40m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 7h45m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 7h50m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 7h55m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 8h, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 8h5m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 8h10m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 8h15m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 8h20m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 8h25m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 8h30m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 8h35m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 8h40m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 8h45m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 8h50m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 8h55m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 9h, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 9h5m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 9h10m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 9h15m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 9h20m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 9h25m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 9h30m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 9h35m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 9h40m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 9h45m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 9h50m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 9h55m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 10h, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 10h5m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 10h10m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 10h15m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 10h20m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 10h25m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 10h30m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 10h35m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 10h40m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 10h45m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 10h50m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 10h55m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 11h, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 11h5m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 11h10m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 11h15m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 11h20m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 11h25m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 11h30m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 11h35m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 11h40m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 11h45m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 11h50m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 11h55m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 12h, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 12h5m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 12h10m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 12h15m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 12h20m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 12h25m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 12h30m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 12h35m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 12h40m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 12h45m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 12h50m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 12h55m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 13h, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 13h5m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 13h10m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 13h15m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 13h20m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 13h25m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 13h30m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 13h35m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 13h40m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 13h45m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 13h50m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 13h55m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 14h, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 14h5m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 14h10m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 14h15m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 14h20m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 14h25m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 14h30m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 14h35m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 14h40m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 14h45m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 14h50m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 14h55m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 15h, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 15h5m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 15h10m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 15h15m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 15h20m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 15h25m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 15h30m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 15h35m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 15h40m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 15h45m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 15h50m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 15h55m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 16h, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 16h5m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 16h10m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 16h15m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 16h20m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 16h25m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 16h30m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 16h35m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 16h40m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 16h45m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 16h50m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 16h55m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 17h, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 17h5m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 17h10m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 17h15m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 17h20m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 17h25m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 17h30m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 17h35m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 17h40m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 17h45m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 17h50m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 17h55m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 18h, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 18h5m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 18h10m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 18h15m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 18h20m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 18h25m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 18h30m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 18h35m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 18h40m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 18h45m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 18h50m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 18h55m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 19h, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 19h5m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 19h10m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 19h15m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 19h20m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 19h25m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 19h30m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 19h35m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 19h40m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 19h45m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 19h50m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 19h55m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 20h, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 20h5m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 20h10m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 20h15m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 20h20m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 20h25m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 20h30m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 20h35m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 20h40m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 20h45m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 20h50m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 20h55m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 21h, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 21h5m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 21h10m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 21h15m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 21h20m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 21h25m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 21h30m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 21h35m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 21h40m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 21h45m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 21h50m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 21h55m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 22h, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 22h5m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 22h10m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 22h15m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 22h20m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 22h25m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 22h30m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 22h35m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 22h40m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 22h45m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 22h50m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 22h55m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 23h, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 23h5m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 23h10m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 23h15m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 23h20m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 23h25m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 23h30m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 23h35m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 23h40m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 23h45m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 23h50m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 23h55m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 24h, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - {eval_time: 24h5m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+      - eval_time: 24h10m
+        alertname: envoy_marks_fanout_lag
+        exp_alerts:
+          - exp_annotations:
+              summary: A fan-out partition's lag or its lag on ends, counted from its newest report plus the time since it, has passed 48 hours, or a partition has not reported for 24 hours.
+              owner: marks
+      - eval_time: 30h10m
+        alertname: envoy_marks_fanout_lag
+        exp_alerts:
+          - exp_annotations:
+              summary: A fan-out partition's lag or its lag on ends, counted from its newest report plus the time since it, has passed 48 hours, or a partition has not reported for 24 hours.
+              owner: marks
+      - eval_time: 48h10m
+        alertname: envoy_marks_fanout_lag
+        exp_alerts:
+          - exp_annotations:
+              summary: A fan-out partition's lag or its lag on ends, counted from its newest report plus the time since it, has passed 48 hours, or a partition has not reported for 24 hours.
+              owner: marks

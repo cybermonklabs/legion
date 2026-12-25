@@ -173,7 +173,7 @@ func bigRecord(notifications string, n, seq uint64) native.MarkRecord {
 		projects[i] = fmt.Sprintf("P%09d", i)
 	}
 	rec.StoredVisibility = &native.Visibility{Known: true, Projects: projects}
-	rec.Title = strings.Repeat("t", 256)
+	rec.Title = new(strings.Repeat("t", 256))
 	return rec
 }
 
@@ -226,4 +226,52 @@ func forwardRefusedForRoom(t *testing.T) {
 		t.Errorf("the forward write landed %s after the limit was raised, want within the reconcile's backoff", took)
 	}
 	w.awaitReconciled(t, a.Partition, marks)
+}
+
+// fullAbsenceBound is the absence bound of the full-bucket row of a session marked after the
+// backup: long enough for that session's mark to apply first, short enough for the row's span.
+const fullAbsenceBound = 5 * time.Second
+
+// A session marked after the backup that a repair of envoy_session_marks came from, its record
+// absent from the restored bucket and fan-out's view keeping its mark standing, keeps its contexts
+// while the reconcile's fanout-fence put is refused for room, past the absence bound with no
+// presence: no absence retirement of it is requested while the gate is shut.
+func TestAFullBucketHoldsOnlyThePartitionsMarkWorkOfASessionMarkedAfterTheBackup(t *testing.T) {
+	t.Parallel()
+	w := startMarksWorld(t, fanouttest.Options{MarksMaxBytes: fullMarksBytes})
+	after := w.sessionIn(t, "ses_full_after", 0)
+	mc := marksOn()
+	mc.RewakeInterval = 3 * time.Minute
+	cfg := w.marksConfig("fanout-a", mc)
+	cfg.AbsenceBound = fullAbsenceBound
+	armed, fill := withFenceHeld(t, &cfg)
+	a := w.activate(t, 0, cfg, 0)
+	awaitGate(t, a.Partition)
+	snap := fanouttest.SnapshotBucket(t, w.ops, native.MarksBucket)
+	c := w.owned(t, after, ctxN(1), 1)
+	w.awaitRegistered(t, c)
+	if answer := w.markAnswered(t, after, 1, 1); answer.Applied == nil {
+		t.Fatalf("the mark of the session marked after the backup is answered %+v, want applied", answer)
+	}
+
+	armed.Store(true)
+	fanouttest.RestoreMarks(t, w.ops, snap, fanouttest.RestoreMarksOptions{Proxies: []*testnats.Proxy{a.proxy}, MarksAlone: true}).Lift()
+	w.fillMarksAfterRestore(t)
+	fill.Release()
+	fence := scan.ReconcileHold{Step: "fence"}
+	testwait.Until(t, "the held series to read the refused fence put", func() ([]scan.ReconcileHold, bool) {
+		held := a.MarkStats().ReconcileHeld
+		return held, slices.Contains(held, fence)
+	})
+	if _, _, ok := w.record(t, after); ok {
+		t.Fatalf("after the restore %s's record stands, want it absent: the backup was taken before its mark", after)
+	}
+	for until := time.Now().Add(3 * fullAbsenceBound); time.Now().Before(until); time.Sleep(200 * time.Millisecond) {
+		if requested := w.retirementsOf(t, after); len(requested) > 0 {
+			t.Fatalf("while the fence put is refused the owner requested the retirement of %s's contexts %v, want none", after, requested)
+		}
+	}
+	if held := a.MarkStats().ReconcileHeld; !slices.Contains(held, fence) {
+		t.Errorf("past the absence bound the held series reads %+v, want the fence still held", held)
+	}
 }

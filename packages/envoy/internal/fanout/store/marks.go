@@ -83,7 +83,7 @@ func endsSubject(key string) string { return "$KV." + native.EndsBucket + "." + 
 // ErrMarksIdentityChanged is wrapped by the error of each write of an adapter whose read of a mark
 // store's identity, or of reconcile-gen, differs from the one it opened with: a repair or restore
 // of a bucket while fan-out kept its connection. The adapter writes nothing more; the reconcile
-// opens a new one.
+// opens a new one. A record read that finds envoy_session_marks' identity moved wraps it too.
 var ErrMarksIdentityChanged = errors.New("store: a mark store's identity or reconcile generation changed since the adapter opened")
 
 // MarksIdentity is what the adapter reads of the mark stores at their leaders: envoy_session_marks'
@@ -219,7 +219,8 @@ func marker(msg bus.SubjectMessage) bool {
 }
 
 // Record is mark.<sid> as a leader read answers it: whether it holds a value, the value, its
-// revision, and envoy_session_marks' identity as the adapter read it.
+// revision, and envoy_session_marks' identity as a read at its leader confirmed it after the
+// record's read.
 type Record struct {
 	Found    bool
 	Value    []byte
@@ -230,7 +231,9 @@ type Record struct {
 // Record reads mark.<sid> at envoy_session_marks' leader: a stream message get of its last
 // message, and after a "no message" answer the guard's reads (ReadLast), so a no-message answer
 // counts as absent only where a filtered STREAM.INFO of the leader confirms it. Any other answer is
-// bus.ErrUnavailable. A record put held past its timeout is sent right after the read answers.
+// bus.ErrUnavailable. A record put held past its timeout is sent right after the read answers. The
+// read counts only under the identity the adapter opened with, the one the reconcile's gate judged
+// (confirmOpened): a read of a bucket repaired or restored since answers ErrMarksIdentityChanged.
 func (m *Marks) Record(ctx context.Context, sid string) (Record, error) {
 	client, err := m.connection(ctx)
 	if err != nil {
@@ -245,11 +248,36 @@ func (m *Marks) Record(ctx context.Context, sid string) (Record, error) {
 	if hook := m.cfg.Hooks.AfterRecordRead; hook != nil {
 		hook(sid)
 	}
-	record := Record{StreamID: m.Identity().Marks}
+	identity, err := m.confirmOpened(ctx, client)
+	if err != nil {
+		return Record{}, fmt.Errorf("store: read %s: %w", key, err)
+	}
+	record := Record{StreamID: identity}
 	if found && !marker(msg) {
 		record.Found, record.Value, record.Revision = true, msg.Data, msg.Sequence
 	}
 	return record, nil
+}
+
+// confirmOpened reads envoy_session_marks' identity at its leader on client after a read of the
+// bucket, and answers it where it is still the one the adapter opened with. The adapter's periodic
+// read and the reconcile's gate both lag a repair or restore, so a read in between would answer
+// from the new bucket under the old gate; where the identity moved, it is noted as the adapter's
+// current one, so every write is refused at once, and the read answers ErrMarksIdentityChanged.
+func (m *Marks) confirmOpened(ctx context.Context, client *bus.Client) (string, error) {
+	status, err := client.StreamStatus(ctx, marksStream, "")
+	if err != nil {
+		return "", fmt.Errorf("read %s's identity: %w: %w", marksStream, bus.ErrUnavailable, err)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if status.ID == m.opened.Marks {
+		return status.ID, nil
+	}
+	if client == m.client {
+		m.current.Marks = status.ID
+	}
+	return "", fmt.Errorf("%w: %s reads %s, opened under %s", ErrMarksIdentityChanged, marksStream, status.ID, m.opened.Marks)
 }
 
 // MarkWrite is one write of a mark: its session, the copy markcopy.<sid> gets and the revision of
@@ -421,9 +449,9 @@ func (m *Marks) deleteAt(ctx context.Context, client *bus.Client, js jetstream.J
 }
 
 // CreateHeld creates held.<sid> in envoy_session_marks at expectation 0, or a marker's sequence,
-// through bus.CreateIfAbsent, holding the time of its write, and answers its sequence.
+// through bus.CreateIfAbsent, as the empty marker, and answers its sequence.
 func (m *Marks) CreateHeld(ctx context.Context, sid string) (uint64, error) {
-	value, err := native.EncodeHeld(native.Held{HeldAt: m.clock.Now()})
+	value, err := native.EncodeHeld(native.Held{})
 	if err != nil {
 		return 0, err
 	}

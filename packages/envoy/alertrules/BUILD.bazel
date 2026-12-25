@@ -14,9 +14,12 @@ go_test(
     srcs = [
         "alertrules_test.go",
         "lagrule_test.go",
+        "stack_test.go",
     ],
     data = [
         "//packages/envoy/alerts:delivery.rules.rendered.yaml",  # keep
+        "//packages/envoy/alerts:delivery.rules.test-horizon.yaml",  # keep
+        "//packages/envoy/alerts:delivery.rules.test-stack.yaml",  # keep
         "//packages/envoy/alerts:delivery.rules.test.yaml",  # keep
         "//packages/envoy/alerts:delivery.rules.yaml",  # keep
     ],

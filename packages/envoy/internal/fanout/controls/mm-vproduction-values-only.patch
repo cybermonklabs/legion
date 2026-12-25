@@ -1,0 +1,15 @@
+Control mm-vproduction-values-only of marks-v-production (2): a read that sizes envoy_session_marks from its values alone, leaving out each key and stored header block.
+It must fail TestJudgeFailsEachFault, its values-only row, then TestMarksVProduction2:
+  go -C packages/envoy test -count=1 -parallel 1 -run '^TestJudgeFailsEachFault$' ./internal/fanout/turnon/
+
+--- a/packages/envoy/internal/fanout/turnon/judge.go
++++ b/packages/envoy/internal/fanout/turnon/judge.go
+@@ -55,7 +55,7 @@
+ 	partitions, partitionsErr := partitionsOf(r.FanoutEnv, r.FanoutEnvErr)
+ 	if !r.Inputs.refused(InputPopulation) && !r.Inputs.refused(InputOwnerServes) {
+ 		live, starts, owners := r.Inputs.Population.Live, r.Inputs.Population.StartsPerMinute, uint64(len(r.Inputs.Owners))
+-		j.storeRoom(native.MarksBucket, r.Marks, topology.SessionMarksNeedBytes(live, starts), nil)
++		j.storeRoom(native.MarksBucket, r.Marks, topology.MarkRecordsMaxCount(live, starts)*uint64(native.MarkRecordMaxBytes)+(topology.MarkRecordsMaxCount(live, starts)+topology.MarkTombstonesMaxCount(live, starts))*uint64(native.HeldMaxBytes), nil)
+ 		j.storeRoom(native.EndsBucket, r.Ends, topology.SessionEndsNeedBytes(live, starts, owners), nil)
+ 		j.storeRoom(native.FanoutBucket, r.Fanout, topology.FanoutMarkTermsBytes(live, starts, owners, partitions), partitionsErr)
+ 	}

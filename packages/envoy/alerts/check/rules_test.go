@@ -27,13 +27,22 @@ import (
 )
 
 var (
-	rulesFile     = filepath.Join("..", "delivery.rules.yaml")
-	ruleTestsFile = filepath.Join("..", "delivery.rules.test.yaml")
-	ruleTestParts = filepath.Join("..", "rule-test-parts.txt")
-	ciTools       = filepath.Join("..", "..", "..", "..", ".github", "ci-tools.yaml")
+	rulesFile        = filepath.Join("..", "delivery.rules.yaml")
+	ruleTestsFile    = filepath.Join("..", "delivery.rules.test.yaml")
+	horizonTestsFile = filepath.Join("..", "delivery.rules.test-horizon.yaml")
+	ruleTestParts    = filepath.Join("..", "rule-test-parts.txt")
+	ciTools          = filepath.Join("..", "..", "..", "..", ".github", "ci-tools.yaml")
 )
 
-const renderedFile = "delivery.rules.rendered.yaml"
+const renderedFile = "delivery.rules.test-stack.yaml"
+
+// testStack is the stack of renderedFile.
+var testStack = alertrules.Stack{
+	ProjectID:         "test-project",
+	Cluster:           "test-cluster",
+	Namespace:         "test-namespace",
+	CatchupDeployment: "test-catchup",
+}
 
 const evaluationInterval = 30 * time.Second
 
@@ -75,7 +84,7 @@ func freshRender(t *testing.T) (alertrules.File, []rule) {
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	group, err := file.Render(nil)
+	group, err := file.RenderForStack(nil, testStack)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -267,12 +276,12 @@ func TestEveryRuleAggregatesAwayTargetLabels(t *testing.T) {
 	}
 }
 
-// The rule tests name the committed render and evaluate every 30 s, each group gives one program's
-// series at that program's scrape interval, and each rule has a group whose input passes its
-// production threshold, where its alert fires after an empty alert list at every evaluation
-// before, and a group whose input stands at that threshold, where its alert list is empty. A
-// group shows where its input stands by a promql_expr_test of the expression the rule compares
-// with its threshold, at the evaluation its alert_rule_test names.
+// The rule tests name the test stack's render and evaluate every 30 s, each group gives one
+// program's series at that program's scrape interval, and each rule has a group whose input passes
+// its production threshold, where its alert fires after an empty alert list at every evaluation
+// before, and a group whose input stands at that threshold, where its alert list is empty. A group
+// shows where its input stands by a promql_expr_test of the expression the rule compares with its
+// threshold, at the evaluation its alert_rule_test names.
 func TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot(t *testing.T) {
 	t.Parallel()
 	file, rules := freshRender(t)
@@ -287,7 +296,7 @@ func TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot(t *testing.T) {
 	}
 	var problems []string
 	if !slices.Equal(tests.RuleFiles, []string{renderedFile}) {
-		problems = append(problems, fmt.Sprintf("its rule_files are %q, and the rule tests run on the committed render alone, %s", tests.RuleFiles, renderedFile))
+		problems = append(problems, fmt.Sprintf("its rule_files are %q, and the rule tests run on the test stack's committed render alone, %s", tests.RuleFiles, renderedFile))
 	}
 	if d, err := duration(tests.EvaluationInterval); err != nil || d != evaluationInterval {
 		problems = append(problems, fmt.Sprintf("its evaluation_interval is %q, and the rules are evaluated every %s", tests.EvaluationInterval, evaluationInterval))
@@ -350,18 +359,20 @@ func TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot(t *testing.T) {
 	}
 }
 
-// Each group of the rule tests runs in exactly one part of rule-test-parts.txt, whose regular
-// expression of promtool's --run matches its name as promtool matches it, and each part runs a
-// group, so running the rule tests as parts leaves no group out and runs none twice.
+// Each group of the rule tests, of delivery.rules.test.yaml and of the horizon groups'
+// delivery.rules.test-horizon.yaml, runs in exactly one part of rule-test-parts.txt, a part of its
+// file whose regular expression of promtool's --run matches its name as promtool matches it, and
+// each part runs a group, so running the rule tests as parts leaves no group out and runs none twice.
 func TestEveryRuleTestGroupRunsInOnePart(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(ruleTestParts)
 	if err != nil {
 		t.Fatalf("read %s: %v", ruleTestParts, err)
 	}
+	files := []string{ruleTestsFile, horizonTestsFile}
 	type part struct {
-		name string
-		run  *regexp.Regexp
+		name, file string
+		run        *regexp.Regexp
 	}
 	var parts []part
 	var problems []string
@@ -369,38 +380,43 @@ func TestEveryRuleTestGroupRunsInOnePart(t *testing.T) {
 		if line = strings.TrimSpace(line); line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		name, expr, ok := strings.Cut(line, " ")
+		name, rest, ok := strings.Cut(line, " ")
+		file, expr, ok2 := strings.Cut(rest, " ")
 		run, err := regexp.Compile(expr)
 		switch {
-		case !ok:
-			problems = append(problems, fmt.Sprintf("%q is no `<part> <regular expression>` line", line))
+		case !ok || !ok2:
+			problems = append(problems, fmt.Sprintf("%q is no `<part> <rule-test file> <regular expression>` line", line))
+		case !slices.ContainsFunc(files, func(f string) bool { return filepath.Base(f) == file }):
+			problems = append(problems, fmt.Sprintf("part %s names the file %s, and the rule-test files are %q", name, file, files))
 		case err != nil:
 			problems = append(problems, fmt.Sprintf("part %s: %q is no regular expression: %v", name, expr, err))
 		case slices.ContainsFunc(parts, func(p part) bool { return p.name == name }):
 			problems = append(problems, fmt.Sprintf("two parts are named %s", name))
 		default:
-			parts = append(parts, part{name, run})
+			parts = append(parts, part{name, file, run})
 		}
-	}
-	raw, err = os.ReadFile(ruleTestsFile)
-	if err != nil {
-		t.Fatalf("read %s: %v", ruleTestsFile, err)
-	}
-	var tests ruleTests
-	if err := yaml.Unmarshal(raw, &tests); err != nil {
-		t.Fatalf("decode %s: %v", ruleTestsFile, err)
 	}
 	runs := make(map[string]int, len(parts))
-	for _, g := range tests.Tests {
-		var in []string
-		for _, p := range parts {
-			if p.run.MatchString(g.Name) {
-				in = append(in, p.name)
-				runs[p.name]++
-			}
+	for _, file := range files {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("read %s: %v", file, err)
 		}
-		if len(in) != 1 {
-			problems = append(problems, fmt.Sprintf("group %q runs in the parts %q, and a group runs in exactly one part", g.Name, in))
+		var tests ruleTests
+		if err := yaml.Unmarshal(raw, &tests); err != nil {
+			t.Fatalf("decode %s: %v", file, err)
+		}
+		for _, g := range tests.Tests {
+			var in []string
+			for _, p := range parts {
+				if p.file == filepath.Base(file) && p.run.MatchString(g.Name) {
+					in = append(in, p.name)
+					runs[p.name]++
+				}
+			}
+			if len(in) != 1 {
+				problems = append(problems, fmt.Sprintf("group %q of %s runs in the parts %q, and a group runs in exactly one part", g.Name, file, in))
+			}
 		}
 	}
 	for _, p := range parts {
@@ -409,7 +425,7 @@ func TestEveryRuleTestGroupRunsInOnePart(t *testing.T) {
 		}
 	}
 	if len(problems) > 0 {
-		t.Fatalf("the parts of %s in %s:\n%s", ruleTestsFile, ruleTestParts, strings.Join(problems, "\n"))
+		t.Fatalf("the parts of the rule tests in %s:\n%s", ruleTestParts, strings.Join(problems, "\n"))
 	}
 }
 
@@ -513,7 +529,7 @@ func thresholds(file alertrules.File, r rule) ([]threshold, []string) {
 		markers[param] = marker
 		markerParam[marker] = param
 	}
-	group, err := file.Render(alertrules.Values{name: markers})
+	group, err := file.RenderForStack(alertrules.Values{name: markers}, testStack)
 	if err != nil {
 		return nil, []string{fmt.Sprintf("%s: a render with a marker for each parameter: %v", name, err)}
 	}

@@ -79,6 +79,23 @@ func TestEarliestFrontierAtIsOneNanosecondAfterTheZeroTime(t *testing.T) {
 	}
 }
 
+// A re-store in interval i and a copy wake whose lowest unhandled record is i, of one session, lane
+// and P, get different ids: the re-store's id word, marked_mail_rewake, stands in its HMAC input and
+// its prefix, while the message it stores stays a marked_mail.
+func TestARestoreAndACopyWakeOfOneIndexGetDifferentIDs(t *testing.T) {
+	t.Parallel()
+	rows := laneMsgIDVectors(t)
+	restore, key := vectorRow(t, rows, "a re-store", native.LaneKindMarkedMail, 4)
+	sid, lane, p, index := restore.Inputs[0], restore.Inputs[1], number(t, restore.Inputs[2]), number(t, restore.Inputs[3])
+	rewake, copyWake := marks.RewakeID(key, sid, lane, p, int64(index)), marks.WakeID(key, sid, lane, p, index)
+	if rewake == copyWake {
+		t.Errorf("the re-store in interval %d and the copy wake of lowest record %d share the id %s", index, index, rewake)
+	}
+	if want := native.LaneMsgID(key, "marked_mail_rewake", sid, lane, restore.Inputs[2], restore.Inputs[3]); rewake != want {
+		t.Errorf("RewakeID = %s, want %s: the id word marked_mail_rewake over the session, the lane, P and the interval", rewake, want)
+	}
+}
+
 func TestWakeIDsAreKeyedAndStable(t *testing.T) {
 	t.Parallel()
 	rows := laneMsgIDVectors(t)
@@ -98,10 +115,14 @@ func TestWakeIDsAreKeyedAndStable(t *testing.T) {
 	if got := marks.LapseWakeID(key, sid, lane, p, oldest, presenceRev); got != lapse.ID {
 		t.Errorf("LapseWakeID of %q = %s, want %s", lapse.Name, got, lapse.ID)
 	}
-	restore, _ := vectorRow(t, rows, "a re-store", native.LaneKindMarkedMail, 3)
-	interval := int64(number(t, restore.Inputs[2]))
-	if got := marks.RewakeID(key, sid, lane, interval); got != restore.ID {
+	restore, _ := vectorRow(t, rows, "a re-store", native.LaneKindMarkedMail, 4)
+	restoreP, interval := number(t, restore.Inputs[2]), int64(number(t, restore.Inputs[3]))
+	if got := marks.RewakeID(key, sid, lane, restoreP, interval); got != restore.ID {
 		t.Errorf("RewakeID of %q = %s, want %s", restore.Name, got, restore.ID)
+	}
+	otherP, _ := vectorRow(t, rows, "the same re-store under another P", native.LaneKindMarkedMail, 4)
+	if got := marks.RewakeID(key, sid, lane, number(t, otherP.Inputs[2]), interval); got != otherP.ID || got == restore.ID {
+		t.Errorf("RewakeID of %q = %s, want %s, not the first P's %s", otherP.Name, got, otherP.ID, restore.ID)
 	}
 	restored, _ := vectorRow(t, rows, "a restore wake", native.LaneKindMarksRestored, 3)
 	wakeOwner, ok := strings.CutPrefix(restored.Inputs[0], native.OwnerWakePrefix)
@@ -147,7 +168,7 @@ func TestWakeIDsAreKeyedAndStable(t *testing.T) {
 	ids := map[string]func(key []byte) string{
 		"WakeID":        func(k []byte) string { return marks.WakeID(k, sid, lane, p, oldest) },
 		"LapseWakeID":   func(k []byte) string { return marks.LapseWakeID(k, sid, lane, p, oldest, presenceRev) },
-		"RewakeID":      func(k []byte) string { return marks.RewakeID(k, sid, lane, interval) },
+		"RewakeID":      func(k []byte) string { return marks.RewakeID(k, sid, lane, restoreP, interval) },
 		"RestoreWakeID": func(k []byte) string { return marks.RestoreWakeID(k, wakeOwner, bucket, identity) },
 		"MarkAnswerID":  func(k []byte) string { return marks.MarkAnswerID(k, sid, lane, n, publication) },
 		"EndAnswerID of a keyed end": func(k []byte) string {

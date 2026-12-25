@@ -1,0 +1,15 @@
+Control mm-vproduction-skip-account-check of marks-v-production (2): a read that skips the first turn-on's check that both mark buckets sit in the Store account.
+It must fail TestJudgeFailsEachFault, its other-account row:
+  go -C packages/envoy test -count=1 -parallel 1 -run '^TestJudgeFailsEachFault$' ./internal/fanout/turnon/
+
+--- a/packages/envoy/internal/fanout/turnon/judge.go
++++ b/packages/envoy/internal/fanout/turnon/judge.go
+@@ -675,7 +675,7 @@
+ 			outside = append(outside, read.bucket+" could not be read through the Store account's imports: "+read.read.Err.Error())
+ 		}
+ 	}
+-	j.check("first_turn_on_account", outside)
++	j.check("first_turn_on_account", nil)
+ 	var planted []string
+ 	for _, listing := range plantedListings() {
+ 		i := slices.IndexFunc(j.r.Planted, func(p PlantedListing) bool { return p.Stream == listing.Stream && p.Filter == listing.Filter })

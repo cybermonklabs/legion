@@ -69,7 +69,10 @@ func TestAnUndecodableKeyAppliesNothing(t *testing.T) {
 			t.Errorf("the undecodable copy reads %q (found %t), want it left as it stands", value, ok)
 		}
 	})
+}
 
+func TestAnUndecodableKeyAppliesNothingOfARecord(t *testing.T) {
+	t.Parallel()
 	t.Run("an undecodable record beside its copy under a new identity", func(t *testing.T) {
 		w := startMarksWorld(t, fanouttest.Options{})
 		sid := w.sessionIn(t, "ses_undecodable_record", 0)
@@ -134,7 +137,10 @@ func TestAnUndecodableKeyAppliesNothing(t *testing.T) {
 			t.Errorf("MarkStats counts %d held sessions, want none for a planted record", n)
 		}
 	})
+}
 
+func TestAnUndecodableKeyAppliesNothingOfARecordUnderOneStoresNewIdentity(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name, change string
 	}{
@@ -183,7 +189,10 @@ func TestAnUndecodableKeyAppliesNothing(t *testing.T) {
 			}
 		})
 	}
+}
 
+func TestAnUndecodableKeyAppliesNothingAtADecision(t *testing.T) {
+	t.Parallel()
 	t.Run("an undecodable record at the decision of a mark and of an end", func(t *testing.T) {
 		w := startMarksWorld(t, fanouttest.Options{})
 		sid := w.sessionIn(t, "ses_undecodable_decision", 0)
@@ -216,10 +225,54 @@ func TestAnUndecodableKeyAppliesNothing(t *testing.T) {
 			t.Errorf("the held count reads %d, want the session held", n)
 		}
 	})
+}
 
+// An answered key that does not decode answers nothing: once fan-out has answered an end, its
+// answered key replaced with bytes that do not decode, as a backup's snapshot chunk can leave it,
+// and the owner restarted, the walk passes the key and the end reader's read of the end key again
+// answers the end again.
+func TestAnUndecodableKeyAppliesNothingOfAnAnsweredKey(t *testing.T) {
+	t.Parallel()
+	t.Run("an undecodable answered key at a restart", func(t *testing.T) {
+		w := startMarksWorld(t, fanouttest.Options{})
+		sid := w.sessionIn(t, "ses_undecodable_answered", 0)
+		w.owned(t, sid, ctxN(1), 1)
+		a := w.activate(t, 0, w.marksConfig("fanout-a", marksOn()), 0)
+		awaitGate(t, a.Partition)
+		if answer := w.markAnswered(t, sid, 1, 1); answer.Applied == nil {
+			t.Fatalf("the mark is answered %+v, want applied", answer)
+		}
+		key := ownerEndKey(t, sid)
+		w.putOwnerEnd(t, sid, native.MarkEndCaseA, 1, 1)
+		if answer := w.awaitEndAnswer(t, sid, key); !endedBy(answer, native.MarkEndCaseA, 1) {
+			t.Fatalf("the owner's end is answered %+v, want ended (a) at N 1", answer)
+		}
+		akey := answeredKeyOf(key)
+		testwait.Until(t, "the end's answered key", func() (bool, bool) {
+			_, ok := w.fanoutKey(t, akey)
+			return ok, ok
+		})
+		a.crash()
+		w.put(t, native.FanoutBucket, akey, undecodable)
+		answers := len(w.endAnswersTo(t, sid, key))
+
+		w.startMarked(t, w.marksConfig("fanout-b", marksOn()))
+		testwait.Until(t, "the end answered again once its answered key does not decode", func() (int, bool) {
+			n := len(w.endAnswersTo(t, sid, key))
+			return n, n > answers
+		})
+	})
+}
+
+func TestAnUndecodableKeyAppliesNothingOfAWakeKey(t *testing.T) {
+	t.Parallel()
 	t.Run("a wake-key that cannot be read, the object named", func(t *testing.T) {
 		w := startMarksWorldWith(t, fanouttest.Options{}, false)
 		w.put(t, native.FanoutBucket, native.WakeKeyKey, undecodable)
+		// The create's first wake clears first_wake_owed moments after it, so only the stored writes
+		// show the create's flag.
+		kw := &keyWatch{}
+		w.watchKeys(t, kw, native.FanoutBucket, native.WakeKeyKey)
 		mc := marksOn()
 		mc.MarksOnObject = newObjectStandIn(t, http.StatusOK).reader(t, "gs://marks/on")
 		mc.UnreadablePurgeAfter = 3 * time.Second
@@ -230,12 +283,12 @@ func TestAnUndecodableKeyAppliesNothing(t *testing.T) {
 			return held, slices.Contains(held, named)
 		})
 		created := testwait.Until(t, "wake-key purged and created again", func() (native.WakeKeyValue, bool) {
-			value, ok := w.fanoutKey(t, native.WakeKeyKey)
-			if !ok {
-				return native.WakeKeyValue{}, false
+			for _, write := range kw.seen() {
+				if v, err := native.DecodeWakeKeyValue(write.data); err == nil {
+					return v, true
+				}
 			}
-			v, err := native.DecodeWakeKeyValue(value)
-			return v, err == nil
+			return native.WakeKeyValue{}, false
 		})
 		if !created.FirstWakeOwed {
 			t.Errorf("wake-key created again after the purge reads %+v, want first_wake_owed set", created)
