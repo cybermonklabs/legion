@@ -167,6 +167,51 @@ func TestIssueBlockedByRoundTrip(t *testing.T) {
 	requireEligibility("the add's issue.updated", lastUpdate("the add"), false, []string{second.Key})
 }
 
+// Only done meets a blocker: a blocker closed short of done, as a child cancelled without delivery
+// is, still blocks. The dependent's read, its row of the issue list and its row of a priority's
+// list keep it ineligible with that blocker unmet, and the blocker's move to done frees it, in
+// those reads and in the notice the move appends on the dependent.
+func TestABlockerClosedShortOfDoneStillBlocks(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	keys := createListedIssues(t, handler, "CORE", 2)
+	blocker, dependent := keys[0], keys[1]
+	priority := createTestPriority(t, handler, map[string]any{
+		"id": "ship-the-dependent", "title": "Ship the dependent", "owner": "alice",
+	}, "alice").ID
+	setBlockerLinks(t, handler, dependent, blocker)
+	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+dependent, map[string]any{
+		"advances": []string{priority},
+	}, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("make %s advance %s: status=%d body=%s", dependent, priority, response.Code, response.Body.String())
+	}
+	seedExec(t, database, "close "+blocker+" short of done", `update issues set closed_at = now() where key = $1`, blocker)
+	requireEligibility := func(what string, eligible bool, unmet []string) {
+		t.Helper()
+		for read, got := range map[string]model.IssueEligibility{
+			"the read":                readTestIssue(t, handler, dependent).IssueEligibility,
+			"the issue list's row":    listedIssue(t, handler, "/api/v1/issues?project=CORE", dependent).IssueEligibility,
+			"the priority list's row": listedIssue(t, handler, "/api/v1/issues?advances="+priority, dependent).IssueEligibility,
+		} {
+			if got.Eligible == nil || *got.Eligible != eligible || got.UnmetBlockers == nil || !slices.Equal(got.UnmetBlockers, unmet) {
+				t.Errorf("%s, %s of %s says eligible %v and unmet_blockers %#v, want %t and %#v",
+					what, read, dependent, got.Eligible, got.UnmetBlockers, eligible, unmet)
+			}
+		}
+	}
+	requireEligibility("with "+blocker+" closed short of done", false, []string{blocker})
+
+	seq := issueLastSeq(t, database, dependent)
+	setIssueStatus(t, handler, blocker, "done")
+	requireEligibility("with "+blocker+" done", true, []string{})
+	written := eventsAfterSeq(t, database, dependent, seq)
+	if len(written) != 1 || written[0].Type != "issue.eligibility_changed" || written[0].Payload.Eligible == nil ||
+		!*written[0].Payload.Eligible || written[0].Payload.UnmetBlockers == nil || len(written[0].Payload.UnmetBlockers) != 0 {
+		t.Errorf("the move of %s to done appended %+v on %s, want one issue.eligibility_changed saying eligible with no unmet blocker",
+			blocker, written, dependent)
+	}
+}
+
 type eligibilityNotice struct {
 	Type    string
 	Payload struct {
