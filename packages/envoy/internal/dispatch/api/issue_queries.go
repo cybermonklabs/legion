@@ -477,7 +477,7 @@ func issueAdvancesFilterTermsWalking(live string, atCut bool, seen func(alias st
 		select key, bool_or(named) as named from advances_spread group by key
 	), advances_origin_keys as (
 		select key from advances_stated where $15::boolean and (named or $13::boolean)
-	), ` + advancesOriginTerms("advances_relations", "advances_origin_keys", seen) + `, advances_originating as (
+	), ` + advancesOriginTerms("advances_relations", "advances_origin_keys", nil) + `, advances_originating as (
 		select key, bool_or(priority = any($11::text[])) as named
 		from advances_origins
 		group by key
