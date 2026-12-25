@@ -23,6 +23,28 @@ func (w *worker) plansChange() bool {
 	return w.agent.client.Private() && w.run.Line == agentwire.LineDo && w.run.Kind == "" && !w.run.HasPlan && len(w.run.Rows) == 0
 }
 
+func (w *worker) runsPlan() bool {
+	history := w.run.History
+	return len(w.run.Rows) != 0 || (len(history) != 0 && history[len(history)-1].Kind == "plan-row")
+}
+
+func (w *worker) applyApprovedRows(ctx context.Context, step int) error {
+	for i, row := range w.run.Rows {
+		_, err := w.call(ctx, agentwire.CallRequest{
+			Kind: agentwire.KindRoute, Tool: row.Tool, Arguments: row.Arguments,
+			Row: &row.PlanRow, Step: step + i, Call: 1,
+		})
+		if err == nil {
+			continue
+		}
+		var refusal *agentwire.Error
+		if !errors.As(err, &refusal) || refusal.Code != agentwire.CodeRowSkipped {
+			return err
+		}
+	}
+	return nil
+}
+
 func (w *worker) planChange(ctx context.Context, level Level, step int) (state, reason string, offers []string, err error) {
 	confidence := w.agent.config.PlanConfidence
 	if !(confidence > .5 && confidence <= 1) {
