@@ -64,7 +64,7 @@ test("the board is the kanban: whole-card drag orders List and Board alike, Iceb
   try {
     await page.goto("/projects/CORE");
     await page.getByRole("button", { name: "Board" }).click();
-    const board = page.getByRole("region", { name: "Project board" });
+    const board = page.getByRole("region", { exact: true, name: "Project board" });
     const triage = page.getByRole("region", { name: "Triage" });
     await expect(triage.getByRole("article")).toHaveText([/Second card/, /Third card/]);
 
@@ -779,7 +779,7 @@ test("URL-backed labels drive the List table and Board strip and survive a reloa
     await expect(page.getByText("Plain card")).toBeHidden();
 
     await page.getByRole("button", { name: "Board" }).click();
-    const board = page.getByRole("region", { name: "Project board" });
+    const board = page.getByRole("region", { exact: true, name: "Project board" });
     await expect(board.getByRole("article")).toHaveText([/Labelled card/]);
     await expect(page).toHaveURL(/[?&]label=frontend(?:&|$)/);
 
@@ -955,7 +955,7 @@ async function boardWithIssueAtP3(): Promise<{ key: string; other: string }> {
 
 async function openBoard(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Board" }).click();
-  await expect(page.getByRole("region", { name: "Project board" })).toBeVisible();
+  await expect(page.getByRole("region", { exact: true, name: "Project board" })).toBeVisible();
 }
 
 const todoBoardRead = (url: URL) =>
