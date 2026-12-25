@@ -73,7 +73,7 @@ const (
 
 var dispatchDatabaseVersions = []string{"POSTGRES_17", "POSTGRES_18"}
 
-const dispatchConnectionsPerPod = 136
+const dispatchConnectionsPerPod = 138
 
 var (
 	autopilotPodMinCPU              = big.NewRat(1, 2)
