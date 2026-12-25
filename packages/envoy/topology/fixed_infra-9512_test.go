@@ -129,11 +129,11 @@ func TestTheMarkStoresNeedCoversTheirTerms(t *testing.T) {
 	marksKey := func(key string, value int) uint64 {
 		return storedBytes("$KV.envoy_session_marks."+key, casHeader, value)
 	}
-	largest := max(native.MarkRecordMaxBytes, native.HeldMaxBytes, native.IdentityRecordMaxBytes, native.ReconcileGenMaxBytes, native.FanoutFenceMaxBytes)
+	largest := max(native.MarkRecordMaxBytes, native.HeldMaxBytes, native.FanoutIdentityRecordMaxBytes, native.IdentityRecordMaxBytes, native.ReconcileGenMaxBytes, native.FanoutFenceMaxBytes)
 	for _, v := range markCountVectors {
 		marks := v.records*marksKey("mark."+longestSession, native.MarkRecordMaxBytes) +
 			(v.records+v.tombs)*marksKey("held."+longestSession, native.HeldMaxBytes) +
-			marksKey("fanout-identity", native.IdentityRecordMaxBytes) +
+			marksKey("fanout-identity", native.FanoutIdentityRecordMaxBytes) +
 			marksKey("ends-identity", native.IdentityRecordMaxBytes) +
 			marksKey("reconcile-gen", native.ReconcileGenMaxBytes) +
 			marksKey("fanout-fence", native.FanoutFenceMaxBytes) +

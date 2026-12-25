@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -147,6 +148,7 @@ var markCodecs = map[string]markCodec{
 	"MarkHeld":             {native.MarkHeldMaxBytes, markRoundTrip(native.DecodeMarkHeld, native.EncodeMarkHeld)},
 	"Held":                 {native.HeldMaxBytes, markRoundTrip(native.DecodeHeld, native.EncodeHeld)},
 	"IdentityRecord":       {native.IdentityRecordMaxBytes, markRoundTrip(native.DecodeIdentityRecord, native.EncodeIdentityRecord)},
+	"FanoutIdentityRecord": {native.FanoutIdentityRecordMaxBytes, markRoundTrip(native.DecodeFanoutIdentityRecord, native.EncodeFanoutIdentityRecord)},
 	"MarksReconciled":      {native.MarksReconciledMaxBytes, markRoundTrip(native.DecodeMarksReconciled, native.EncodeMarksReconciled)},
 	"ReconcileGen":         {native.ReconcileGenMaxBytes, markRoundTrip(native.DecodeReconcileGen, native.EncodeReconcileGen)},
 	"FanoutFence":          {native.FanoutFenceMaxBytes, markRoundTrip(native.DecodeFanoutFence, native.EncodeFanoutFence)},
@@ -162,6 +164,17 @@ func encodedOf(r markRow, encoded []byte) string {
 		return hex.EncodeToString(encoded)
 	}
 	return string(encoded)
+}
+
+func minValidRows(name string) int {
+	if name == "Held" {
+		return 1
+	}
+	return 2
+}
+
+func textOf(s string) *string {
+	return &s
 }
 
 func largestRecord(t *testing.T, v markVectors) native.MarkRecord {
@@ -198,7 +211,7 @@ func TestEveryMarkVectorRoundTrips(t *testing.T) {
 			t.Fatalf("no codec for %s", name)
 		}
 		table := v.Types[name]
-		atLeast(t, name+" valid rows", len(table.Valid), 2)
+		atLeast(t, name+" valid rows", len(table.Valid), minValidRows(name))
 		atLeast(t, name+" refused rows", len(table.Refused), 3)
 		t.Run(name, func(t *testing.T) {
 			for _, row := range table.Valid {
@@ -218,14 +231,9 @@ func TestEveryMarkVectorRoundTrips(t *testing.T) {
 					if err == nil {
 						t.Fatalf("taken and written as %s, want refused: %s", encoded, row.Reason)
 					}
-					if !strings.Contains(err.Error(), row.Reason) || !strings.Contains(err.Error(), row.Field) {
-						t.Fatalf("refused with %q, want its field %q and its reason %q", err, row.Field, row.Reason)
-					}
-					var bad *native.ErrBadPublicationID
-					if errors.As(err, &bad) != (row.Error == "bad_publication_id") {
-						t.Fatalf("refused with %T (%v), want ErrBadPublicationID only for error %q", err, err, row.Error)
-					}
+					requireMarkRefusal(t, row, err)
 				})
+				refuseAtEncode(t, name, table.Valid, row)
 			}
 		})
 	}
@@ -243,55 +251,40 @@ func TestEveryMarkVectorRoundTrips(t *testing.T) {
 				t.Fatalf("%s: refused with %v", row.Name, err)
 			}
 			var sent struct {
-				Actor             string `json:"actor"`
-				N                 uint64 `json:"n"`
-				BindingGeneration uint64 `json:"binding_generation"`
-				Host              string `json:"host"`
+				Actor             string  `json:"actor"`
+				N                 uint64  `json:"n"`
+				BindingGeneration uint64  `json:"binding_generation"`
+				Host              *string `json:"host"`
 			}
 			if err := json.Unmarshal(row.body(t), &sent); err != nil {
 				t.Fatalf("%s: %v", row.Name, err)
 			}
 			want := native.MarkSource{Owner: "legion", Session: "ses_mark_a", Actor: sent.Actor, N: sent.N, BindingGeneration: sent.BindingGeneration, Host: sent.Host}
-			if bad.Owner != "legion" || bad.Session != "ses_mark_a" || bad.Mark != want {
+			if bad.Owner != "legion" || bad.Session != "ses_mark_a" || !reflect.DeepEqual(bad.Mark, want) {
 				t.Fatalf("%s: kept %+v, want owner legion, session ses_mark_a and %+v", row.Name, bad, want)
 			}
 		}
 		atLeast(t, "bad publication_id rows", rows, 4)
 	})
 
-	t.Run("an encoder refuses each record a decoder refuses", func(t *testing.T) {
+	t.Run("each encode builder and wire-only entry names a refused row", func(t *testing.T) {
+		requireEachRefusalEntryNamesARow(t, v)
+	})
+
+	t.Run("an encoder refuses an earlier end with no time and a term with no identity", func(t *testing.T) {
 		largest := largestRecord(t, v)
 		for name, change := range map[string]func(*native.MarkRecord){
-			"a 257-byte title":       func(r *native.MarkRecord) { r.Title = strings.Repeat("t", 257) },
-			"a title not UTF-8":      func(r *native.MarkRecord) { r.Title = "ab\xffcd" },
-			"a 65-byte host":         func(r *native.MarkRecord) { r.Host = strings.Repeat("h", 65) },
-			"65 project keys":        func(r *native.MarkRecord) { r.StoredVisibility.Projects = append(r.StoredVisibility.Projects, "ZZ") },
-			"a key failing the rule": func(r *native.MarkRecord) { r.StoredVisibility.Projects = []string{"legion"} },
-			"keys out of order":      func(r *native.MarkRecord) { r.StoredVisibility.Projects = []string{"LEGION", "DISPATCH"} },
-			"a repeated key":         func(r *native.MarkRecord) { r.StoredVisibility.Projects = []string{"LEGION", "LEGION"} },
-			"a ninth earlier end":    func(r *native.MarkRecord) { r.PriorEnds = append(r.PriorEnds, r.PriorEnds[0]) },
 			"an earlier end with no time": func(r *native.MarkRecord) {
 				r.PriorEnds = slices.Clone(r.PriorEnds)
 				r.PriorEnds[0].At = time.Time{}
 			},
-			"a publication_id of 31 characters": func(r *native.MarkRecord) { r.PublicationID = r.PublicationID[1:] },
-			"a publication_id of 33 characters": func(r *native.MarkRecord) { r.PublicationID += "0" },
-			"an upper-case publication_id":      func(r *native.MarkRecord) { r.PublicationID = strings.ToUpper(r.PublicationID) },
-			"a non-hexadecimal publication_id":  func(r *native.MarkRecord) { r.PublicationID = r.PublicationID[1:] + "g" },
-			"a term with no identity":           func(r *native.MarkRecord) { r.Term.StreamID = "" },
-			"a lane of another owner":           func(r *native.MarkRecord) { r.Lane = native.OwnerWakePrefix + "other" },
-			"a project list beside unknown":     func(r *native.MarkRecord) { r.StoredVisibility = &native.Visibility{Projects: []string{"LEGION"}} },
+			"a term with no identity": func(r *native.MarkRecord) { r.Term.StreamID = "" },
 		} {
 			record := largest
-			record.StoredVisibility = &native.Visibility{Known: true, Projects: slices.Clone(largest.StoredVisibility.Projects)}
 			change(&record)
 			if encoded, err := native.EncodeMarkRecord(record); err == nil {
 				t.Errorf("%s: written as %d bytes, want refused", name, len(encoded))
 			}
-		}
-		source := native.MarkSource{Owner: "legion", Session: "ses_mark_a", PublicationID: "0f1e2d3c4b5a69788796a5b4c3d2e1f", Actor: "actor-7", N: 3}
-		if encoded, err := native.EncodeMarkSource(source); err == nil {
-			t.Errorf("a mark with a 31-character publication_id written as %s", encoded)
 		}
 	})
 
@@ -364,6 +357,17 @@ func TestEveryMarkVectorRoundTrips(t *testing.T) {
 			}
 		}
 	})
+}
+
+func requireMarkRefusal(t *testing.T, row markRow, err error) {
+	t.Helper()
+	if !strings.Contains(err.Error(), row.Reason) || !strings.Contains(err.Error(), row.Field) {
+		t.Fatalf("refused with %q, want its field %q and its reason %q", err, row.Field, row.Reason)
+	}
+	var bad *native.ErrBadPublicationID
+	if errors.As(err, &bad) != (row.Error == "bad_publication_id") {
+		t.Fatalf("refused with %T (%v), want ErrBadPublicationID only for error %q", err, err, row.Error)
+	}
 }
 
 func TestMarkRecordMaxBytesIsTheLargestVector(t *testing.T) {

@@ -43,6 +43,7 @@ export const MARK_WIRE_TYPES = [
   "MarkHeld",
   "Held",
   "IdentityRecord",
+  "FanoutIdentityRecord",
   "MarksReconciled",
   "ReconcileGen",
   "FanoutFence",
@@ -310,8 +311,12 @@ export const MARK_HELD_MAX_BYTES = object(
   member("before", IDENTITIES),
   member("after", IDENTITIES)
 );
-export const HELD_MAX_BYTES = object(member("held_at", TIME));
+export const HELD_MAX_BYTES = 0;
 export const IDENTITY_RECORD_MAX_BYTES = object(member("stream_id", STREAM));
+export const FANOUT_IDENTITY_RECORD_MAX_BYTES = object(
+  member("stream_id", STREAM),
+  member("marks_stream_id", STREAM)
+);
 export const MARKS_RECONCILED_MAX_BYTES = object(
   member("marks_stream_id", STREAM),
   member("fanout_stream_id", STREAM),
@@ -531,14 +536,22 @@ export interface MarkHeld {
   readonly after: MarkIdentities;
 }
 
-/** The value of `held.<sid>`. */
-export interface Held {
-  readonly held_at: string;
-}
+/** The value of `held.<sid>`: the empty marker, zero bytes. */
+export type Held = Empty;
 
-/** The value of `marks-identity`, `fanout-identity` and each `ends-identity`. */
+/** The value of `marks-identity` and each `ends-identity`. */
 export interface IdentityRecord {
   readonly stream_id: string;
+}
+
+/** The value of `fanout-identity`: `envoy_fanout`'s identity, and `marks_stream_id`, the identity of
+ *  `envoy_session_marks` under which partition 0 wrote it, where it names one. A present
+ *  `marks_stream_id` that names the current identity of `envoy_session_marks` counts that store as
+ *  unchanged while `marks-identity` is present, whatever that key says; a missing `marks-identity`
+ *  still counts as a change of both stores. */
+export interface FanoutIdentityRecord {
+  readonly stream_id: string;
+  readonly marks_stream_id?: string;
 }
 
 /** The value of `marks-reconciled`. */
@@ -656,8 +669,13 @@ function publicationId(r: RecordReader): string {
 function display(r: RecordReader, key: string, max: number): string {
   const value = r.string(key);
   if (!isWellFormedText(value)) r.fail(`${key} has no UTF-8 encoding`);
-  if (value === "") r.fail(`${key} is empty`);
   if (utf8Bytes(value) > max) r.fail(`${key} is longer than ${max} bytes`);
+  return value;
+}
+
+function moveBackError(r: RecordReader): string {
+  const value = display(r, "error", MOVE_BACK_ERROR_MAX_BYTES);
+  if (value === "") r.fail("error is empty");
   return value;
 }
 
@@ -848,7 +866,7 @@ export function markSubject(markOwner: string, sid: string): string {
   const subject = `${ENVOY_MARK_OWNER_PREFIX}${markOwner}.${sid}`;
   const parsed = parseMarkSubject(subject);
   if (parsed?.owner !== markOwner || parsed.sid !== sid) {
-    throw new TypeError(`no mark subject names owner ${markOwner} and session ${sid}`);
+    throw new TypeError(`${SOURCE}: ${JSON.stringify(subject)} is no owner-form mark subject`);
   }
   return subject;
 }
@@ -901,8 +919,8 @@ function hmacSha256Hex(key: Uint8Array, message: Uint8Array): string {
  * `envoy-fanout:<kind>:<part>`, where `part` is the lowercase hexadecimal HMAC-SHA256, keyed by
  * `wake-key`, of the JSON array of the kind and the inputs, each number in its decimal text. A
  * wake's inputs are the session, the lane, P and the lowest unhandled record, and for a
- * presence-lapse wake the presence key's last revision; a re-store's the session, the lane and the
- * re-wake interval; a restore wake's the owner lane, the bucket and its new identity; a mark's
+ * presence-lapse wake the presence key's last revision; a re-store's the session, the lane, P and
+ * the re-wake interval; a restore wake's the owner lane, the bucket and its new identity; a mark's
  * answer's the session, the lane, N and the publication id; and an end's answer's the session, the
  * lane, N and the case, then, where the end has a key, that key's subject and sequence and
  * `envoy_session_ends`' stream identity, and where it has none (an end (c) or (m)), the ended
@@ -1242,12 +1260,13 @@ export function encodeMarkHeld(held: MarkHeld): string {
 }
 
 export function decodeHeld(body: string | Uint8Array): Held {
-  const r = parse("held key", body, HELD_MAX_BYTES).keys(["held_at"]);
-  return { held_at: r.time("held_at") };
+  if (bodyText("held key", body) !== "") throw new Error("held key: not the empty marker");
+  return {};
 }
 
 export function encodeHeld(held: Held): string {
-  return JSON.stringify(decodeHeld(JSON.stringify(held)));
+  if (Object.keys(held).length !== 0) throw new Error("held key: not the empty marker");
+  return "";
 }
 
 export function decodeIdentityRecord(body: string | Uint8Array): IdentityRecord {
@@ -1257,6 +1276,19 @@ export function decodeIdentityRecord(body: string | Uint8Array): IdentityRecord 
 
 export function encodeIdentityRecord(record: IdentityRecord): string {
   return JSON.stringify(decodeIdentityRecord(JSON.stringify(record)));
+}
+
+export function decodeFanoutIdentityRecord(body: string | Uint8Array): FanoutIdentityRecord {
+  const r = parse("fanout identity record", body, FANOUT_IDENTITY_RECORD_MAX_BYTES);
+  r.keys(["stream_id"], ["marks_stream_id"]);
+  return {
+    stream_id: r.streamIdentity("stream_id"),
+    ...(r.has("marks_stream_id") ? { marks_stream_id: r.streamIdentity("marks_stream_id") } : {}),
+  };
+}
+
+export function encodeFanoutIdentityRecord(record: FanoutIdentityRecord): string {
+  return JSON.stringify(decodeFanoutIdentityRecord(JSON.stringify(record)));
 }
 
 export function decodeMarksReconciled(body: string | Uint8Array): MarksReconciled {
@@ -1374,7 +1406,7 @@ export function decodeMoveBackReply(body: string | Uint8Array): MoveBackReply {
   r.keys([form]);
   return form === "retire"
     ? { retire: r.oneOf("retire", MOVE_BACK_RETIRE_RESULTS) }
-    : { error: display(r, "error", MOVE_BACK_ERROR_MAX_BYTES) };
+    : { error: moveBackError(r) };
 }
 
 export function encodeMoveBackReply(reply: MoveBackReply): string {

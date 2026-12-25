@@ -50,6 +50,7 @@ go_test(
         "envelope_vectors_test.go",
         "fanout_marker_vectors_test.go",
         "frames_vectors_test.go",
+        "marks_encode_refusals_test.go",
         "marks_fuzz_test.go",
         "marks_vectors_test.go",
         "position_vectors_test.go",

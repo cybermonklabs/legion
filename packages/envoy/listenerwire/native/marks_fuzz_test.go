@@ -156,6 +156,10 @@ func FuzzDecodeIdentityRecord(f *testing.F) {
 	fuzzMarkCodec(f, "IdentityRecord", native.IdentityRecordMaxBytes, native.DecodeIdentityRecord, native.EncodeIdentityRecord)
 }
 
+func FuzzDecodeFanoutIdentityRecord(f *testing.F) {
+	fuzzMarkCodec(f, "FanoutIdentityRecord", native.FanoutIdentityRecordMaxBytes, native.DecodeFanoutIdentityRecord, native.EncodeFanoutIdentityRecord)
+}
+
 func FuzzDecodeMarksReconciled(f *testing.F) {
 	fuzzMarkCodec(f, "MarksReconciled", native.MarksReconciledMaxBytes, native.DecodeMarksReconciled, native.EncodeMarksReconciled)
 }
