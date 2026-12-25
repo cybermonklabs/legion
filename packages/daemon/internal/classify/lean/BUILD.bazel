@@ -1,4 +1,6 @@
+load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
 load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/lean:defs.bzl", "lake_library")
 
 # keep
 filegroup(
@@ -11,6 +13,39 @@ filegroup(
         ],
     ),
     visibility = ["//packages/daemon/internal/classify:__pkg__"],
+)
+
+# keep
+lake_library(
+    name = "model",
+    srcs = glob(
+        ["**"],
+        exclude = [
+            ".lake/**",
+            "BUILD.bazel",
+            "README.md",
+            "axioms.sh",
+            "doc.go",
+            "lake-manifest.json",
+            "link.go",
+        ],
+    ) + ["//packages/envoy/leanwire:lean_srcs"],
+    archives = [
+        "Classify",
+        "LeanWire",
+    ],
+    axioms_script = "axioms.sh",
+    exe = "classify-model",
+    model = "classify-fold",
+    proofs = "Classify/Proofs.lean",
+)
+
+# keep
+build_test(
+    name = "model_build_test",
+    size = "small",
+    tags = ["x86_64"],
+    targets = [":model"],
 )
 
 go_library(

@@ -10,4 +10,11 @@ go_library(
     visibility = ["//visibility:public"],
 )
 
+# keep
+filegroup(
+    name = "lean_srcs",
+    srcs = ["LeanWire.lean"],
+    visibility = ["//packages/daemon/internal/classify/lean:__pkg__"],
+)
+
 all_files()
