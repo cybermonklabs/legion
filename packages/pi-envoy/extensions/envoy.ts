@@ -1074,6 +1074,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           )
         ),
         own: new Set(ledger?.state().topics),
+        openedRole: opened?.sessionID === previousSessionID ? opened.role : undefined,
       });
     }
     const kept = [
@@ -3307,7 +3308,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
   const leftRecords = new Map<
     string,
-    { readonly local: Set<string>; readonly own: ReadonlySet<string> }
+    {
+      readonly local: Set<string>;
+      readonly own: ReadonlySet<string>;
+      readonly openedRole: string | undefined;
+    }
   >();
   const roleOnlyIn = (id: string): ((subject: string) => boolean) => {
     const own = id === sessionID ? new Set(ledger?.state().topics) : leftRecords.get(id)?.own;
@@ -5430,7 +5435,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (typeof wanted === "string") {
       const holder = await handle.readRoleHolder(wanted);
       handle.check();
-      if (holder.known && (holder.holder === undefined || holder.holder === sessionID)) {
+      const left = leftRecords.get(sessionID);
+      const preservesOpening =
+        !holder.known &&
+        registry.known &&
+        left?.openedRole === wanted &&
+        expandSubscriptionTopics(roleTopics.topicsFor(wanted)).every(
+          (subject) => left.local.has(subject) && registered.includes(subject)
+        );
+      if (
+        (holder.known && (holder.holder === undefined || holder.holder === sessionID)) ||
+        preservesOpening
+      ) {
         const dropped = roleTopicFollows.open(wanted, sessionID);
         if (dropped.length > 0) await dropRoleSubjects(handle, sessionID, dropped);
       }

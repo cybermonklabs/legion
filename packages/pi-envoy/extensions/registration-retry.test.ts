@@ -274,7 +274,7 @@ interface ToolTopics {
   ) => void;
   readonly answeredReads: (sessionID: string) => number;
   readonly holdClaim: () => { readonly arrived: () => boolean; readonly release: () => void };
-  readonly answerHolders: (answer: "unknown") => void;
+  readonly answerHolders: (answer: "unknown" | Readonly<Record<string, string>>) => void;
   readonly removal: (topic: string, storedAt?: Date) => void;
 }
 
@@ -296,7 +296,7 @@ async function withToolTopics<T>(
   const unsubscribed: string[] = [];
   const unsubscribes: Registration[] = [];
   const holders = new Map<string, string>();
-  let holderReads: "unknown" | undefined;
+  let holderReads: "unknown" | Readonly<Record<string, string>> | undefined;
   let heldClaim: { arrived: boolean; readonly released: PromiseWithResolvers<void> } | undefined;
   const holds: {
     readonly topic: string;
@@ -381,7 +381,7 @@ async function withToolTopics<T>(
               return Response.json({ error: "listener overloaded" }, { status: 503 });
             }
             const role = decodeURIComponent(url.pathname.slice("/v1/roles/".length));
-            const holder = holders.get(role);
+            const holder = holderReads === undefined ? holders.get(role) : holderReads[role];
             return holder === undefined
               ? Response.json({ error: "no live holder" }, { status: 404 })
               : response({ role, holder, last_seen: 1, state: "live" });
@@ -3241,6 +3241,85 @@ describe("envoy OMP extension", () => {
             )
           );
         })
+      );
+
+      test.each([
+        { label: "present", rowPresent: true, differentHolder: false, kept: true },
+        { label: "absent", rowPresent: false, differentHolder: false, kept: false },
+        { label: "different-holder", rowPresent: true, differentHolder: true, kept: false },
+      ])(
+        "a return preserves only its prior role opening's known row subjects when the holder read is unknown: %p",
+        (row) =>
+          inRow(() => {
+            const query = `switch-return-role-row-${row.label}`;
+            const id = `ses_${query.replaceAll("-", "_")}`;
+            const next = `${id}_b`;
+            return withRoleTopic(
+              () =>
+                withToolTopics(
+                  query,
+                  async (session) => {
+                    expect({
+                      opened: (await session.followed()).includes(ROLE_TOPIC),
+                      own: session.remembered().includes(ROLE_TOPIC),
+                    }).toEqual({ opened: true, own: false });
+                    await session.host.switchTo(next, "resume");
+                    expect(
+                      [ROLE_TOPIC, REVIEWS].filter((topic) =>
+                        session.received
+                          .filter(({ sessionID }) => sessionID === next)
+                          .some(({ topics }) => topics.includes(topic))
+                      )
+                    ).toEqual([ROLE_TOPIC, REVIEWS]);
+                    session.answerReads(id, row.rowPresent ? "row" : [agent(id)]);
+                    session.answerHolders(
+                      row.differentHolder
+                        ? { [ROLE]: "ses_other_holder", [REVIEWER]: next }
+                        : "unknown"
+                    );
+                    const from = session.received.length;
+                    await session.host.switchTo(id, "resume");
+                    const followed = await session.followed();
+                    expect({
+                      carried: registrationsOf(session, id, from)[0]?.includes(ROLE_TOPIC),
+                      followed: followed.includes(ROLE_TOPIC),
+                      foreign: followed.includes(REVIEWS),
+                      foreignOnWire: registrationsOf(session, id, from).some((topics) =>
+                        topics.includes(REVIEWS)
+                      ),
+                      own: session.remembered().includes(ROLE_TOPIC),
+                      shown: await session.frame(ROLE_TOPIC, `return-role-row-${row.label}`),
+                      foreignShown: await session.frame(REVIEWS, `return-foreign-${row.label}`),
+                    }).toEqual({
+                      carried: row.kept,
+                      followed: row.kept,
+                      foreign: false,
+                      foreignOnWire: false,
+                      own: false,
+                      shown: row.kept ? 1 : 0,
+                      foreignShown: 0,
+                    });
+                    if (row.kept) {
+                      const changed = await parkClaim(session, "legion-worker");
+                      changed.release();
+                      await changed.claiming;
+                      await session.reconnect();
+                      expect({
+                        followed: (await session.followed()).includes(ROLE_TOPIC),
+                        shown: await session.frame(ROLE_TOPIC, "return-role-ended"),
+                      }).toEqual({ followed: false, shown: 0 });
+                    }
+                  },
+                  {
+                    transcripts: true,
+                    rows: true,
+                    claims: "409self",
+                    records: { [id]: clockRecords(id), [next]: [roleRecord(REVIEWER)] },
+                  }
+                ),
+              BOTH_ROLES
+            );
+          })()
       );
 
       test(
