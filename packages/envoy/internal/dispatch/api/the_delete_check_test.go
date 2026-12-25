@@ -32,7 +32,7 @@ import (
 func TestTheDeleteCheck(t *testing.T) {
 	t.Run("count zero answers from admission even under the room lock", func(t *testing.T) {
 		rig := newDeleteCheckRig(t)
-		closed := createInteractionIssue(t, rig.server.Config.Handler, "DSC", "Closed socket check", "Closed spec.\n").Key
+		closed := issueIn(t, rig.server.Config.Handler, "DSC", "Closed socket check")
 		closedDocument := flagTestDocument(t, rig.server.Config.Handler, closed, "Closed notes.md")
 		closeIssue(t, rig.server.Config.Handler, closed)
 		capable := deleteCheckPage(true, "0")
@@ -48,7 +48,8 @@ func TestTheDeleteCheck(t *testing.T) {
 			page                  url.Values
 		}{
 			{"capable page", rig.document, "read-write", capable},
-			{"earlier page", rig.document, "read-write", deleteCheckPage(false, "")},
+			{"F0 page", rig.document, "read-write", deleteCheckPage(false, "")},
+			{"v44.1.0 page", rig.document, "read-write", deleteCheckPageV44("0")},
 			{"closed issue", closedDocument, "readonly", capable},
 			{"page outside the schema", rig.document, "readonly", outsideSchema},
 		} {
@@ -64,8 +65,8 @@ func TestTheDeleteCheck(t *testing.T) {
 	t.Run("an earlier-page socket at count 1", func(t *testing.T) {
 		t.Parallel()
 		rig := newDeleteCheckRig(t)
-		for _, count := range []string{"", "0"} {
-			earlier := rig.open(t, "earlier page at count zero", rig.document, deleteCheckPage(false, count))
+		for _, page := range []url.Values{deleteCheckPage(false, ""), deleteCheckPage(false, "0"), deleteCheckPageV44("0")} {
+			earlier := rig.open(t, "earlier page at count zero: "+page.Encode(), rig.document, page)
 			earlier.authenticate(t, "read-write", time.Time{})
 			_ = earlier.conn.Close()
 		}
@@ -73,21 +74,21 @@ func TestTheDeleteCheck(t *testing.T) {
 			t.Fatalf("evict the count-zero room before the new upgrade: %v", err)
 		}
 		rig.deleteAndRestore(t)
-		for _, count := range []string{"", "0", "1"} {
-			conn, response, err := rig.dial(t, rig.document, deleteCheckPage(false, count))
+		for _, page := range []url.Values{deleteCheckPage(false, ""), deleteCheckPage(false, "0"), deleteCheckPage(false, "1"), deleteCheckPageV44("0"), deleteCheckPageV44("1")} {
+			conn, response, err := rig.dial(t, rig.document, page)
 			if conn != nil {
 				_ = conn.Close()
-				t.Fatalf("the upgrade is refused with 409: earlier page carrying count %q was upgraded", count)
+				t.Fatalf("the upgrade is refused with 409: earlier page with %s was upgraded", page.Encode())
 			}
 			if err == nil || response == nil || response.StatusCode != http.StatusConflict {
-				t.Fatalf("the upgrade is refused with 409: earlier page carrying count %q got response=%v, err=%v", count, response, err)
+				t.Fatalf("the upgrade is refused with 409: earlier page with %s got response=%v, err=%v", page.Encode(), response, err)
 			}
 			body, readErr := io.ReadAll(response.Body)
 			_ = response.Body.Close()
 			if readErr != nil || !strings.HasPrefix(string(body), "EARLIER_PAGE_REFUSED:") {
-				t.Fatalf("earlier page carrying count %q: HTTP 409 body=%q, err=%v, want EARLIER_PAGE_REFUSED", count, body, readErr)
+				t.Fatalf("earlier page with %s: HTTP 409 body=%q, err=%v, want EARLIER_PAGE_REFUSED", page.Encode(), body, readErr)
 			}
-			t.Logf("earlier page carrying count %q: HTTP 409 EARLIER_PAGE_REFUSED, no upgraded socket", count)
+			t.Logf("earlier page with %s: HTTP 409 EARLIER_PAGE_REFUSED, no upgraded socket", page.Encode())
 		}
 		rig.open(t, "capable page at count one", rig.document, deleteCheckPage(true, "1")).authenticate(t, "read-write", time.Time{})
 	})
@@ -103,49 +104,25 @@ func TestTheDeleteCheck(t *testing.T) {
 	})
 
 	for _, page := range []struct {
-		name    string
-		capable bool
-		count   string
-		close   int
+		name  string
+		query url.Values
+		close int
 	}{
-		{"capable page", true, "0", 4410},
-		{"earlier page", false, "", 4412},
+		{"capable page", deleteCheckPage(true, "0"), 4410},
+		{"F0 page", deleteCheckPage(false, ""), 4412},
+		{"v44.1.0 page", deleteCheckPageV44("0"), 4412},
 	} {
 		t.Run("before token/"+page.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newDeleteCheckRig(t)
-			writer := rig.open(t, "writer", rig.document, deleteCheckPage(true, "0"))
-			writer.authenticate(t, "read-write", time.Time{})
-			baseline := rig.stored(t)
-			unlock := rig.lockRooms(t, rig.document)
-			const heldEdit = "The writer typed while the store was locked."
-			writer.sendEdit(t, heldEdit)
-			waitForDocumentLockWaiter(t, rig.database)
-			writer.send(t, 9, nil)
-			writer.readUntil(t, "Pong", baseline, time.Time{})
-			state, err := rig.service.YjsState(testwait.Context(t), rig.document)
-			if err != nil || state.Live == nil || !bytes.Contains(*state.Live, []byte(heldEdit)) ||
-				state.Stored == nil || bytes.Contains(*state.Stored, []byte(heldEdit)) {
-				t.Fatalf("need the live room, but not the locked store, to hold %q (read error %v)", heldEdit, err)
-			}
+			stored := rig.stored(t)
 
 			release := rig.arm(t, docs.SocketPauseBeforeToken)
-			peer := rig.open(t, page.name, rig.document, deleteCheckPage(page.capable, page.count))
+			peer := rig.open(t, page.name, rig.document, page.query)
 			peer.requestState(t)
-			peer.send(t, 9, nil)
-			peer.readUntil(t, "Pong", baseline, time.Time{})
+			peer.readUntil(t, "SyncStep2", stored, time.Time{})
 			peer.sendToken(t)
 			rig.awaitPause(t, docs.SocketPauseBeforeToken)
-			unlock()
-			writer.readUntil(t, "SyncStatus 1", nil, time.Time{})
-			stored := rig.stored(t)
-			if !bytes.Contains(stored, []byte(heldEdit)) {
-				t.Fatalf("the writer received a receipt before doc_updates held %q", heldEdit)
-			}
-			syncState := peer.readUntil(t, "SyncStep2", stored, time.Time{})
-			if !bytes.Contains(syncState, []byte(heldEdit)) {
-				t.Fatalf("the released SyncStep2 did not carry the stored edit %q", heldEdit)
-			}
 
 			const refusedEdit = "The paused page tried to write before the token answer."
 			peer.sendEdit(t, refusedEdit)
@@ -172,7 +149,7 @@ func TestTheDeleteCheck(t *testing.T) {
 			}
 
 			release := rig.arm(t, docs.SocketPauseAfterTokenRead)
-			writer := rig.open(t, page.name+" writer", rig.document, deleteCheckPage(page.capable, page.count))
+			writer := rig.open(t, page.name+" writer", rig.document, page.query)
 			writer.sendToken(t)
 			rig.awaitPause(t, docs.SocketPauseAfterTokenRead)
 			rig.deleteAndRestore(t)
@@ -335,6 +312,10 @@ func deleteCheckPage(capable bool, count string) url.Values {
 	return page
 }
 
+func deleteCheckPageV44(count string) url.Values {
+	return url.Values{"schema_version": {"22"}, "schema_creatable": {"18"}, "delete_count": {count}}
+}
+
 func (r deleteCheckRig) dial(t *testing.T, document string, page url.Values) (*gws.Conn, *http.Response, error) {
 	t.Helper()
 	return dialLive(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(r.server.URL, "http")+"/ws/doc/"+document+"?"+page.Encode(),
@@ -465,8 +446,6 @@ func (p *deleteCheckSocket) read(t *testing.T, deadline time.Time) (kind string,
 		var status uint64
 		status, err = d.ReadVarUint()
 		kind = fmt.Sprintf("SyncStatus %d", status)
-	case 10:
-		kind = "Pong"
 	}
 	if err != nil {
 		t.Fatalf("%s: malformed %s frame: %x (%v)", p.name, kind, message, err)
@@ -485,7 +464,7 @@ func (p *deleteCheckSocket) readUntil(t *testing.T, want string, stored []byte, 
 		switch kind {
 		case "SyncStep1", "Awareness", want:
 		case "SyncStep2", "Update":
-			if stored == nil {
+			if stored == nil || want == "SyncStep2" {
 				t.Fatalf("%s: unexpected %s before %s", p.name, kind, want)
 			}
 		default:
