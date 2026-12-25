@@ -792,7 +792,7 @@ func TestTheMemoryGuardSparesTheSweepsRunningDeleter(t *testing.T) {
 	if p, ok := table.Get(deleter); !ok || p.PPID != os.Getpid() {
 		t.Fatalf("the scan reads the running deleter %d as %+v, want the launcher's child", deleter, p)
 	}
-	if class := newPodClassifier(t.TempDir(), nil, guard, os.Getpid()).classify(table)[deleter]; !class.Protected {
+	if class := newPodClassifier(t.TempDir(), nil, guard).classify(table)[deleter]; !class.Protected {
 		t.Errorf("the sweep's running deleter %d is classified %+v, want protected: the memory guard could end it mid-sweep", deleter, class)
 	}
 }

@@ -1,7 +1,6 @@
 package launcher
 
 import (
-	"cmp"
 	"context"
 	"os"
 	"os/user"
@@ -57,7 +56,7 @@ func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids
 	}
 	drain := guestSessionDrain
 	if singleRole {
-		classify = newControllerClassifier(managers[0], pids, cfg.selfPID).classify
+		classify = newControllerClassifier(managers[0], pids).classify
 		sink = func(k memoryguard.Kill) { managers[0].queueMemoryKill(k.LauncherMemoryKill) }
 		drain = controllerSessionDrain(cfg.StopGrace)
 	} else {
@@ -65,7 +64,7 @@ func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids
 		for _, m := range managers {
 			byRole[m.role] = m
 		}
-		classify = newPodClassifier(cfg.RolesDir, managers, pids, cfg.selfPID).classify
+		classify = newPodClassifier(cfg.RolesDir, managers, pids).classify
 		sink = func(k memoryguard.Kill) {
 			if m := byRole[k.Role]; m != nil {
 				m.queueMemoryKill(k.LauncherMemoryKill)
@@ -75,15 +74,15 @@ func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids
 	var watch, census func(context.Context)
 	if cfg.runsGuest() {
 		logf("launcher: memory guard: off reason=the pod runs in a microVM, whose own kernel stops one process")
-		watch = newGuest(memoryguard.GuestConfig{Classify: classify, Sink: sink, Logf: logf, SessionDrain: drain, Self: cfg.selfPID}).Run
+		watch = newGuest(memoryguard.GuestConfig{Classify: classify, Sink: sink, Logf: logf, SessionDrain: drain}).Run
 	} else {
-		guard := newMemoryGuard(memoryguard.Config{Classify: classify, Sink: sink, Logf: logf, Start: start, IssuePod: !controllerPod, Self: cfg.selfPID})
+		guard := newMemoryGuard(memoryguard.Config{Classify: classify, Sink: sink, Logf: logf, Start: start, IssuePod: !controllerPod})
 		for _, m := range managers {
 			m.memoryGuard = guard
 		}
 		watch = guard.Run
 		if !controllerPod {
-			census = newCensus(memoryguard.CensusConfig{Classify: classify, Logf: logf, Self: cfg.selfPID}).Run
+			census = newCensus(memoryguard.CensusConfig{Classify: classify, Logf: logf}).Run
 		}
 	}
 	var running sync.WaitGroup
@@ -131,7 +130,7 @@ type podClassifier struct {
 	pids                *pidGuard
 }
 
-func newPodClassifier(rolesDir string, managers []*manager, pids *pidGuard, self int) *podClassifier {
+func newPodClassifier(rolesDir string, managers []*manager, pids *pidGuard) *podClassifier {
 	exe, _ := os.Readlink("/proc/self/exe")
 	data := filepath.Join(testPGDir(rolesDir), "data")
 	paths := []string{data}
@@ -140,7 +139,7 @@ func newPodClassifier(rolesDir string, managers []*manager, pids *pidGuard, self
 			paths = append(paths, again)
 		}
 	}
-	classifier := &podClassifier{launcher: cmp.Or(self, os.Getpid()), exe: exe, testPGData: paths, managers: managers, pids: pids}
+	classifier := &podClassifier{launcher: os.Getpid(), exe: exe, testPGData: paths, managers: managers, pids: pids}
 	if account, err := user.LookupId(strconv.Itoa(os.Geteuid())); err == nil {
 		classifier.testPGBootstrapUser = account.Username
 	}
@@ -294,9 +293,9 @@ type controllerClassifier struct {
 	pids     *pidGuard
 }
 
-func newControllerClassifier(m *manager, pids *pidGuard, self int) *controllerClassifier {
+func newControllerClassifier(m *manager, pids *pidGuard) *controllerClassifier {
 	exe, _ := os.Readlink("/proc/self/exe")
-	return &controllerClassifier{launcher: cmp.Or(self, os.Getpid()), exe: exe, manager: m, pids: pids}
+	return &controllerClassifier{launcher: os.Getpid(), exe: exe, manager: m, pids: pids}
 }
 
 func (c *controllerClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class {

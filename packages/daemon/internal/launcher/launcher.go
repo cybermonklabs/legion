@@ -53,7 +53,6 @@ type Config struct {
 	GHDir                                             string
 	WatchmanDir                                       string
 	Pool                                              bool
-	selfPID                                           int
 }
 
 func (c Config) cover() RoleCover {

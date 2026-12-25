@@ -3,6 +3,7 @@ package launcher
 import (
 	"context"
 	"fmt"
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -19,7 +20,7 @@ type warmUpRole struct {
 func (r warmUpRole) write(pod *guardPod, exe string, agentAnon uint64) {
 	pod.t.Helper()
 	pod.add(
-		guardProcess{pid: r.init, ppid: guardSelf, exe: exe, args: []string{"legion", "launcher", "role-init", "--role", r.role}, ns: r.ns},
+		guardProcess{pid: r.init, ppid: os.Getpid(), exe: exe, args: []string{"legion", "launcher", "role-init", "--role", r.role}, ns: r.ns},
 		guardProcess{pid: r.shim, ppid: r.init, exe: exe, args: []string{"legion", "worker-shim", "--connect", "tcp://daemon"}, ns: r.ns},
 		guardProcess{pid: r.agent, ppid: r.shim, exe: warmUpAgentExe, args: []string{"omp", "--mode", "rpc"}, ns: r.ns, anon: agentAnon},
 	)
@@ -49,7 +50,7 @@ func serveIssuePodGuard(t *testing.T, pod *guardPod, roles ...warmUpRole) (*guar
 		managers[i] = &manager{role: r.role, log: log, stderr: own, child: &child{pid: r.init, agent: warmUpAgentExe}}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	done := serveMemoryGuard(ctx, Config{RolesDir: t.TempDir(), selfPID: guardSelf}, managers, &pidGuard{})
+	done := serveMemoryGuard(ctx, Config{RolesDir: t.TempDir()}, managers, &pidGuard{})
 	t.Cleanup(func() {
 		cancel()
 		select {
