@@ -153,6 +153,21 @@ Each name must belong to at least one selected model.
 Without `--stage`, `run` selects every stage of each selected model.
 `--leg NAME` runs one leg of the model's depth (see `depths.<depth>.legs`): the leg's stages, and only the properties and faults those stages decide, so a leg reports no `NOTRUN` for a check another leg decides. It needs one model named by its ID and refuses `--stage` and `--depth sim`.
 
+Models run one after another unless `--concurrent` is set.
+With `--concurrent`, all selected models share one `--jobs` pool.
+Each model keeps its own scratch directory, trace cache, transpile cache, clock, result rows and depth limit.
+Reports and standard output retain model selection order, then the ordinary stage and declaration order within each model.
+The run shares one mutex-protected Apalache server, started on the kernel's choice of port.
+With `--concurrent --enforce-limit`, each model's limit starts when the group starts, including preparation and waits for shared slots.
+The group's outer limit is the largest selected depth limit; a shorter model limit still stops only that model.
+Cancellation stops every child checker and records unfinished children as `NORESULT`.
+
+`tests/models/matrix-leg.sh group <models-binary> <ci|deep> <ID...>` runs a group in one runner invocation.
+After the IDs, `-- --stage STAGE --property PROPERTY` applies the existing stage and property filters to the whole group; each filter is repeatable.
+The launcher enables Java or retains PostgreSQL settings when any selected model needs them.
+It uses the runner's CPU count, capped by `MODELS_JOB_LIMIT`, for the shared jobs pool and writes the ordinary report and summary under `TEST_UNDECLARED_OUTPUTS_DIR`.
+The launcher's `run` and `validate` entries keep their single-leg behavior.
+
 | Model | Stage | What it checks |
 | --- | --- | --- |
 | Quint | `typecheck` | Types and effects of the main file, the main file overrides at the chosen depth, and that depth's fault module file. |
@@ -283,6 +298,9 @@ A fault of a property checked by Go keeps its patch and runs in `go-tests`.
 `--jobs N` is one pool of slots for all of a model's checkers, and defaults to the machine's CPU count.
 A TLC run takes as many slots as its `workers`, and every other checker (a Quint test file, a simulation, a transpile, a Go test) takes one; a checker waits until its slots are free, in arrival order.
 Each TLC check always gets its declared worker count, even when that exceeds `--jobs`. For example, `--jobs 1` with three workers runs one check at a time with all three workers; it does not make TLC single-threaded.
+Concurrent model groups refuse a selected checker whose configured worker count exceeds `--jobs`, before starting any checker.
+TLC keeps its declared workers; ordinary checkers take one slot, explicit Go subtest parallelism takes that many slots, and Go fuzzing takes its configured CPU count.
+Preparation of Lean tools and Go dependency listing also use the shared pool.
 A Quint model runs `typecheck` first. Its `test`, `simulate`, `exhaustive` (with its families), `go-tests` and fault stages then run side by side on the pool.
 A patched Quint fault starts once each stage that checks its property has decided that property's unpatched row, `simulate` and `exhaustive` both where both check it, beside the checks of other properties still running; so a fault never starts on a sampled miss that TLC may still overturn, as it also waits for TLC's row. Where a passing simulated trace decides the property, so that TLC runs no check of it, the fault starts once that simulated row is decided, whatever else either stage still runs. A Go fault starts once the `go-tests` stage has ended. The `faults` stage starts with the first fault that is ready. With `--jobs 1` the faults start after both search stages, in manifest order, as each checker runs alone.
 The rows still come in stage order: the faults' after the Go tests'.
@@ -290,7 +308,8 @@ An exhaustive check that a simulated trace in the same main file and module can 
 A Lean model runs its stages one after another, since each needs the build.
 Within a stage, a TLC search runs up to `max(1, jobs / workers)` checks at once, and Rust simulation and Quint test files up to `jobs`.
 A combined hold or witness run stays one task. Holds left undecided by a combined violation run in a second bounded batch.
-Set `--jobs 1` to run one checker at a time. Result rows, reports and summaries keep stage order and, within a stage, property, test-file or fault declaration order, whatever order the checkers end in; timings are collected in the same order.
+Without `--concurrent`, set `--jobs 1` to run one checker at a time.
+Result rows, reports and summaries keep stage order and, within a stage, property, test-file or fault declaration order, whatever order the checkers end in; timings are collected in the same order.
 Lean build and axioms faults use `none` for their bounds.
 Ctrl-C stops running checkers and leaves queued tasks unstarted; the stage records only the checks that finished before it, in declaration order. Under `--enforce-limit`, a model-limit expiry stops the checkers of every stage running side by side and records `NORESULT` for the remaining tasks without starting more checker processes; without it, every stage runs to its end and the model's wall time is reported against the limit.
 

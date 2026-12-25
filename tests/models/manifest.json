@@ -669,15 +669,15 @@
       "inputs": []
     },
     {
-      "id": "delivery-promise-restore-streams-direct-registered-k2-up",
+      "id": "delivery-promise-restore-streams-direct-registered-k2",
       "kind": "quint",
-      "protocol": "This row checks the delivery-promise model with a direct message and both streams restored after N registers, keeping two or more mailbox items, with copies that expire.",
+      "protocol": "This row checks the delivery-promise model with a direct message and both streams restored after N registers, keeping exactly two mailbox items, with copies that expire.",
       "owner": "INFRA-8631",
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
         "main": "delivery_promise.qnt",
-        "module": "restoreStreamsDirectRegisteredK2UpRow",
+        "module": "restoreStreamsDirectRegisteredK2Row",
         "tests": []
       },
       "properties": [
@@ -703,14 +703,57 @@
           "violates": "deliveredOrGap"
         },
         {
-          "name": "activation-at-kept-marker",
-          "patch": "tests/models/delivery-promise/faults/activation-at-kept-marker.patch",
-          "violates": "deliveredOrGap"
-        },
-        {
           "name": "rebuild-stores-held-copy",
           "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
           "violates": "copiesOnce"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-restore-streams-direct-registered-k3-up",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model with a direct message and both streams restored after N registers, keeping three or more mailbox items, with copies that expire.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "delivery_promise.qnt",
+        "module": "restoreStreamsDirectRegisteredK3UpRow",
+        "tests": []
+      },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "markerBeforeCompletion", "kind": "hold" },
+        { "name": "mailboxSeqKept", "kind": "hold" },
+        { "name": "deliveredSeen", "kind": "witness" },
+        { "name": "retentionGapSeen", "kind": "witness" },
+        { "name": "storeLossGapSeen", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "activation-at-kept-marker",
+          "patch": "tests/models/delivery-promise/faults/activation-at-kept-marker.patch",
+          "violates": "deliveredOrGap"
         },
         {
           "name": "rebuild-skips-standing-marker",
@@ -737,15 +780,56 @@
       "inputs": []
     },
     {
-      "id": "delivery-promise-restore-streams-topic",
+      "id": "delivery-promise-restore-streams-topic-unregistered",
       "kind": "quint",
-      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restores both streams, publishing a B message alone, with copies that expire.",
+      "protocol": "This row checks the delivery-promise model with a B message and both streams restored before N registers, with copies that expire.",
       "owner": "INFRA-8631",
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
         "main": "delivery_promise.qnt",
-        "module": "restoreStreamsTopicRow",
+        "module": "restoreStreamsTopicUnregisteredRow",
+        "tests": []
+      },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "markerBeforeCompletion", "kind": "hold" },
+        { "name": "mailboxSeqKept", "kind": "hold" },
+        { "name": "deliveredSeen", "kind": "witness" },
+        { "name": "retentionGapSeen", "kind": "witness" }
+      ],
+      "faults": [],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-restore-streams-topic-registered",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model with a B message and both streams restored after N registers, with copies that expire.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "delivery_promise.qnt",
+        "module": "restoreStreamsTopicRegisteredRow",
         "tests": []
       },
       "properties": [
@@ -910,15 +994,15 @@
       "inputs": []
     },
     {
-      "id": "delivery-promise-notifications-restore-direct-registered",
+      "id": "delivery-promise-notifications-restore-direct-registered-tick-unspent",
       "kind": "quint",
-      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restores ENVOY_NOTIFICATIONS alone, publishing a direct message alone, with the restore after N's registration, with copies that expire.",
+      "protocol": "This row checks the delivery-promise model with a direct message and ENVOY_NOTIFICATIONS restored after N registers but before the clock ticks, with copies that expire.",
       "owner": "INFRA-8631",
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
         "main": "delivery_promise.qnt",
-        "module": "notificationsRestoreDirectRegisteredRow",
+        "module": "notificationsRestoreDirectRegisteredTickUnspentRow",
         "tests": []
       },
       "properties": [
@@ -942,7 +1026,50 @@
           "name": "rebuild-stores-held-copy",
           "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
           "violates": "copiesOnce"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
         },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-notifications-restore-direct-registered-tick-spent",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model with a direct message and ENVOY_NOTIFICATIONS restored after N registers and the clock ticks, with copies that expire.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "delivery_promise.qnt",
+        "module": "notificationsRestoreDirectRegisteredTickSpentRow",
+        "tests": []
+      },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "markerBeforeCompletion", "kind": "hold" },
+        { "name": "mailboxSeqKept", "kind": "hold" },
+        { "name": "deliveredSeen", "kind": "witness" },
+        { "name": "retentionGapSeen", "kind": "witness" },
+        { "name": "storeLossGapSeen", "kind": "witness" }
+      ],
+      "faults": [
         {
           "name": "rebuild-skips-standing-marker",
           "patch": "tests/models/delivery-promise/faults/rebuild-skips-standing-marker.patch",
@@ -1010,15 +1137,15 @@
       "inputs": []
     },
     {
-      "id": "delivery-promise-notifications-restore-topic-registered",
+      "id": "delivery-promise-notifications-restore-topic-registered-tick-unspent",
       "kind": "quint",
-      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restores ENVOY_NOTIFICATIONS alone, publishing a B message alone, with the restore after N's registration, with copies that expire.",
+      "protocol": "This row checks the delivery-promise model with a B message and ENVOY_NOTIFICATIONS restored after N registers but before the clock ticks, with copies that expire.",
       "owner": "INFRA-8631",
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
         "main": "delivery_promise.qnt",
-        "module": "notificationsRestoreTopicRegisteredRow",
+        "module": "notificationsRestoreTopicRegisteredTickUnspentRow",
         "tests": []
       },
       "properties": [
@@ -1049,13 +1176,56 @@
           "violates": "deliveredOrGap"
         },
         {
-          "name": "registration-not-landed-again",
-          "patch": "tests/models/delivery-promise/faults/registration-not-landed-again.patch",
-          "violates": "deliveredOrGap"
-        },
-        {
           "name": "affected-by-replacing-registration",
           "patch": "tests/models/delivery-promise/faults/affected-by-replacing-registration.patch",
+          "violates": "deliveredOrGap"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-notifications-restore-topic-registered-tick-spent",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model with a B message and ENVOY_NOTIFICATIONS restored after N registers and the clock ticks, with copies that expire.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "delivery_promise.qnt",
+        "module": "notificationsRestoreTopicRegisteredTickSpentRow",
+        "tests": []
+      },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "markerBeforeCompletion", "kind": "hold" },
+        { "name": "mailboxSeqKept", "kind": "hold" },
+        { "name": "deliveredSeen", "kind": "witness" },
+        { "name": "retentionGapSeen", "kind": "witness" },
+        { "name": "storeLossGapSeen", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "registration-not-landed-again",
+          "patch": "tests/models/delivery-promise/faults/registration-not-landed-again.patch",
           "violates": "deliveredOrGap"
         },
         {
@@ -1395,15 +1565,15 @@
       "inputs": []
     },
     {
-      "id": "delivery-promise-restart-restore-direct-older-registered-copy-kept-k2-up",
+      "id": "delivery-promise-restart-restore-direct-older-registered-copy-kept-k2",
       "kind": "quint",
-      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restarts the owner's process and then restores both streams after N's registration, publishing a direct message alone, with a snapshot of ENVOY_MAILBOXES that puts an older mailbox fence back and keeps two messages or more, and a snapshot of ENVOY_NOTIFICATIONS that keeps the restart's copy fence, with copies that expire.",
+      "protocol": "This row checks the delivery-promise model after the owner's process restarts, with a direct message and both streams restored after N registers, keeping exactly two mailbox items and an older mailbox fence but the restart's copy fence.",
       "owner": "INFRA-8631",
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
         "main": "delivery_promise.qnt",
-        "module": "restartRestoreDirectOlderRegisteredCopyKeptK2UpRow",
+        "module": "restartRestoreDirectOlderRegisteredCopyKeptK2Row",
         "tests": []
       },
       "properties": [
@@ -1427,7 +1597,50 @@
           "name": "forced-restart-keeps-pre-stop-position",
           "patch": "tests/models/delivery-promise/faults/forced-restart-keeps-pre-stop-position.patch",
           "violates": "deliveredOrGap"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
         },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-restart-restore-direct-older-registered-copy-kept-k3-up",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model after the owner's process restarts, with a direct message and both streams restored after N registers, keeping three or more mailbox items and an older mailbox fence but the restart's copy fence.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "delivery_promise.qnt",
+        "module": "restartRestoreDirectOlderRegisteredCopyKeptK3UpRow",
+        "tests": []
+      },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "markerBeforeCompletion", "kind": "hold" },
+        { "name": "mailboxSeqKept", "kind": "hold" },
+        { "name": "deliveredSeen", "kind": "witness" },
+        { "name": "retentionGapSeen", "kind": "witness" },
+        { "name": "storeLossGapSeen", "kind": "witness" }
+      ],
+      "faults": [
         {
           "name": "rebuild-stores-held-copy",
           "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
@@ -1701,11 +1914,6 @@
           "name": "restart-keeps-pre-restart-position",
           "patch": "tests/models/delivery-promise/faults/restart-keeps-pre-restart-position.patch",
           "violates": "deliveredOrGap"
-        },
-        {
-          "name": "rebuild-stores-held-copy",
-          "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
-          "violates": "copiesOnce"
         }
       ],
       "depths": {
@@ -1722,15 +1930,15 @@
       "inputs": []
     },
     {
-      "id": "delivery-promise-restart-fanout-restore-direct-registered",
+      "id": "delivery-promise-restart-fanout-restore-direct-registered-tick-unspent",
       "kind": "quint",
-      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restarts the owner's process and then restores envoy_fanout, publishing a direct message alone, with the restore after N's registration, with copies that expire.",
+      "protocol": "This row checks the delivery-promise model after the owner's process restarts, with a direct message and envoy_fanout restored after N registers but before the clock ticks.",
       "owner": "INFRA-8631",
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
         "main": "delivery_promise.qnt",
-        "module": "restartFanoutRestoreDirectRegisteredRow",
+        "module": "restartFanoutRestoreDirectRegisteredTickUnspentRow",
         "tests": []
       },
       "properties": [
@@ -1753,7 +1961,49 @@
           "name": "restart-keeps-pre-restart-position",
           "patch": "tests/models/delivery-promise/faults/restart-keeps-pre-restart-position.patch",
           "violates": "deliveredOrGap"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
         },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-restart-fanout-restore-direct-registered-tick-spent",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model after the owner's process restarts, with a direct message and envoy_fanout restored after N registers and the clock ticks.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "delivery_promise.qnt",
+        "module": "restartFanoutRestoreDirectRegisteredTickSpentRow",
+        "tests": []
+      },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "markerBeforeCompletion", "kind": "hold" },
+        { "name": "mailboxSeqKept", "kind": "hold" },
+        { "name": "deliveredSeen", "kind": "witness" },
+        { "name": "retentionGapSeen", "kind": "witness" }
+      ],
+      "faults": [
         {
           "name": "rebuild-stores-held-copy",
           "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
@@ -1826,15 +2076,73 @@
       "inputs": []
     },
     {
-      "id": "delivery-promise-restore-streams-again",
+      "id": "delivery-promise-restore-streams-again-tick-unspent",
       "kind": "quint",
-      "protocol": "This row checks the delivery-promise model of Envoy's native delivery over its profile that restores both streams after N's registration, publishing an A message alone, with N's registration again after the restore, with copies that expire.",
+      "protocol": "This row checks the delivery-promise model with an A message, both streams restored after N registers but before the clock ticks, and N registering again after the restore.",
       "owner": "INFRA-8631",
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
         "main": "delivery_promise.qnt",
-        "module": "restoreStreamsAgainRow",
+        "module": "restoreStreamsAgainTickUnspentRow",
+        "tests": []
+      },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "markerBeforeCompletion", "kind": "hold" },
+        { "name": "mailboxSeqKept", "kind": "hold" },
+        { "name": "deliveredSeen", "kind": "witness" },
+        { "name": "retentionGapSeen", "kind": "witness" },
+        { "name": "storeLossGapSeen", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "rebuild-stores-held-copy",
+          "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
+          "violates": "copiesOnce"
+        },
+        {
+          "name": "rebuild-skips-standing-marker",
+          "patch": "tests/models/delivery-promise/faults/rebuild-skips-standing-marker.patch",
+          "violates": "markerBeforeCompletion"
+        },
+        {
+          "name": "rebuild-marker-of-pair-at-completion",
+          "patch": "tests/models/delivery-promise/faults/rebuild-marker-of-pair-at-completion.patch",
+          "violates": "markerBeforeCompletion"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-restore-streams-again-tick-spent",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model with an A message, both streams restored after N registers and the clock ticks, and N registering again after the restore.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "delivery_promise.qnt",
+        "module": "restoreStreamsAgainTickSpentRow",
         "tests": []
       },
       "properties": [
@@ -1863,26 +2171,291 @@
           "name": "activation-at-kept-marker",
           "patch": "tests/models/delivery-promise/faults/activation-at-kept-marker.patch",
           "violates": "deliveredOrGap"
-        },
-        {
-          "name": "rebuild-stores-held-copy",
-          "patch": "tests/models/delivery-promise/faults/rebuild-stores-held-copy.patch",
-          "violates": "copiesOnce"
-        },
-        {
-          "name": "rebuild-skips-standing-marker",
-          "patch": "tests/models/delivery-promise/faults/rebuild-skips-standing-marker.patch",
-          "violates": "markerBeforeCompletion"
-        },
-        {
-          "name": "rebuild-marker-of-pair-at-completion",
-          "patch": "tests/models/delivery-promise/faults/rebuild-marker-of-pair-at-completion.patch",
-          "violates": "markerBeforeCompletion"
         }
       ],
       "depths": {
         "ci": {
           "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-restore-streams-again-tick-unspent-k0",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model with an A message, both streams restored after N registers but before the clock ticks, and N registering again after the restore. This exhaustive proof piece keeps exactly 0 mailbox items at restore.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": { "main": "delivery_promise.qnt", "module": "restoreStreamsAgainTickUnspentK0Row", "tests": [] },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "markerBeforeCompletion", "kind": "hold" },
+        { "name": "mailboxSeqKept", "kind": "hold" }
+      ],
+      "faults": [],
+      "depths": {
+        "ci": {
+          "limit": "1m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-restore-streams-again-tick-unspent-k1",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model with an A message, both streams restored after N registers but before the clock ticks, and N registering again after the restore. This exhaustive proof piece keeps exactly 1 mailbox item at restore.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": { "main": "delivery_promise.qnt", "module": "restoreStreamsAgainTickUnspentK1Row", "tests": [] },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "markerBeforeCompletion", "kind": "hold" },
+        { "name": "mailboxSeqKept", "kind": "hold" }
+      ],
+      "faults": [],
+      "depths": {
+        "ci": {
+          "limit": "1m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-restore-streams-again-tick-unspent-k2",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model with an A message, both streams restored after N registers but before the clock ticks, and N registering again after the restore. This exhaustive proof piece keeps exactly 2 mailbox items at restore.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": { "main": "delivery_promise.qnt", "module": "restoreStreamsAgainTickUnspentK2Row", "tests": [] },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "markerBeforeCompletion", "kind": "hold" },
+        { "name": "mailboxSeqKept", "kind": "hold" }
+      ],
+      "faults": [],
+      "depths": {
+        "ci": {
+          "limit": "1m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-restore-streams-again-tick-unspent-k3-up",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model with an A message, both streams restored after N registers but before the clock ticks, and N registering again after the restore. This exhaustive proof piece keeps at least three mailbox items at restore.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": { "main": "delivery_promise.qnt", "module": "restoreStreamsAgainTickUnspentK3UpRow", "tests": [] },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "markerBeforeCompletion", "kind": "hold" },
+        { "name": "mailboxSeqKept", "kind": "hold" }
+      ],
+      "faults": [],
+      "depths": {
+        "ci": {
+          "limit": "1m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-restore-streams-again-tick-spent-k0",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model with an A message, both streams restored after N registers and the clock ticks, and N registering again after the restore. This exhaustive proof piece keeps exactly 0 mailbox items at restore.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": { "main": "delivery_promise.qnt", "module": "restoreStreamsAgainTickSpentK0Row", "tests": [] },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "markerBeforeCompletion", "kind": "hold" },
+        { "name": "mailboxSeqKept", "kind": "hold" }
+      ],
+      "faults": [],
+      "depths": {
+        "ci": {
+          "limit": "1m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-restore-streams-again-tick-spent-k1",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model with an A message, both streams restored after N registers and the clock ticks, and N registering again after the restore. This exhaustive proof piece keeps exactly 1 mailbox item at restore.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": { "main": "delivery_promise.qnt", "module": "restoreStreamsAgainTickSpentK1Row", "tests": [] },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "markerBeforeCompletion", "kind": "hold" },
+        { "name": "mailboxSeqKept", "kind": "hold" }
+      ],
+      "faults": [],
+      "depths": {
+        "ci": {
+          "limit": "1m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-restore-streams-again-tick-spent-k2",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model with an A message, both streams restored after N registers and the clock ticks, and N registering again after the restore. This exhaustive proof piece keeps exactly 2 mailbox items at restore.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": { "main": "delivery_promise.qnt", "module": "restoreStreamsAgainTickSpentK2Row", "tests": [] },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "markerBeforeCompletion", "kind": "hold" },
+        { "name": "mailboxSeqKept", "kind": "hold" }
+      ],
+      "faults": [],
+      "depths": {
+        "ci": {
+          "limit": "1m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-restore-streams-again-tick-spent-k3-up",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model with an A message, both streams restored after N registers and the clock ticks, and N registering again after the restore. This exhaustive proof piece keeps at least three mailbox items at restore.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": { "main": "delivery_promise.qnt", "module": "restoreStreamsAgainTickSpentK3UpRow", "tests": [] },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "markerBeforeCompletion", "kind": "hold" },
+        { "name": "mailboxSeqKept", "kind": "hold" }
+      ],
+      "faults": [],
+      "depths": {
+        "ci": {
+          "limit": "1m",
           "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
           "exhaustive": { "workers": 4, "heap": "2G" }
         },

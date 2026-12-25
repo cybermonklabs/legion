@@ -33,6 +33,7 @@ type Options struct {
 	Seed                   string
 	RunNumber              uint64
 	EnforceLimit           bool
+	Concurrent             bool
 }
 
 type Runner struct {
@@ -46,6 +47,13 @@ type Runner struct {
 }
 
 func (r Runner) Run(ctx context.Context, models []selection.Model, options Options) (int, error) {
+	if options.Concurrent {
+		log := r.Stderr
+		if log == nil {
+			log = io.Discard
+		}
+		r.Stderr = &lockedWriter{Writer: log}
+	}
 	if r.Capture == nil {
 		r.Capture = checker.Capture
 	}
@@ -60,6 +68,11 @@ func (r Runner) Run(ctx context.Context, models []selection.Model, options Optio
 	}
 	if options.Jobs <= 0 {
 		options.Jobs = DefaultJobs
+	}
+	if options.Concurrent {
+		if err := concurrentWorkers(models, options); err != nil {
+			return 2, err
+		}
 	}
 	s := session{Runner: r, options: options, results: report.Run{Models: models}, server: newApalacheServer()}
 	var toolsErr error
@@ -89,14 +102,18 @@ func (r Runner) Run(ctx context.Context, models []selection.Model, options Optio
 			}
 		}
 	}
-	for i, model := range models {
-		if ctx.Err() != nil {
-			for _, skipped := range models[i:] {
-				s.record(report.Row{Model: skipped.ID, Stage: "selection", Verdict: noResult("interrupted"), Backend: report.Pipeline})
+	if options.Concurrent && ctx.Err() == nil && len(models) != 0 {
+		s.group(ctx, models, toolsErr)
+	} else {
+		for i, model := range models {
+			if ctx.Err() != nil {
+				for _, skipped := range models[i:] {
+					s.record(report.Row{Model: skipped.ID, Stage: "selection", Verdict: noResult("interrupted"), Backend: report.Pipeline})
+				}
+				break
 			}
-			break
+			s.model(ctx, model, toolsErr)
 		}
-		s.model(ctx, model, toolsErr)
 	}
 	s.results.Interrupted = ctx.Err() != nil
 	var reportErr error
@@ -126,6 +143,8 @@ type session struct {
 	server   *apalacheServer
 	clock    *clock
 	lane     *lane
+
+	groupBegan time.Time
 }
 
 func noResult(detail string) verdict.Verdict {
@@ -134,7 +153,10 @@ func noResult(detail string) verdict.Verdict {
 
 func (s *session) model(ctx context.Context, model selection.Model, toolsErr error) {
 	start := len(s.results.Rows)
-	s.slots, s.tla = newSlots(s.options.Jobs), &tlaCache{}
+	if s.slots == nil || !s.options.Concurrent {
+		s.slots = newSlots(s.options.Jobs)
+	}
+	s.tla = &tlaCache{}
 	s.apalacheServer()
 	m := model.Model
 	profile := s.options.Depth
@@ -149,6 +171,12 @@ func (s *session) model(ctx context.Context, model selection.Model, toolsErr err
 	if s.options.Depth == "sim" {
 		depth = s.simDepth(depth)
 		depth.Limit = m.Depths["sim"].Limit
+	}
+	if s.options.Concurrent && s.options.EnforceLimit && depth.Limit != "" {
+		limit, _ := time.ParseDuration(depth.Limit)
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadlineCause(ctx, s.groupBegan.Add(limit), &modelLimit{s.options.Depth, depth.Limit})
+		defer cancel()
 	}
 	checks := checksFor(model, depth)
 	if checks.lean {
@@ -168,10 +196,11 @@ func (s *session) model(ctx context.Context, model selection.Model, toolsErr err
 			}
 		}
 	}
-	if ctx.Err() != nil {
+	if interruptErr(ctx) != nil {
 		s.record(report.Row{Model: m.ID, Stage: "selection", Verdict: noResult("interrupted"), Backend: report.Pipeline})
 		return
 	}
+	expired = cmp.Or(expired, limitDetail(ctx, ""))
 	if len(s.results.Rows) == start {
 		s.record(report.Row{Model: m.ID, Stage: "selection", Verdict: noResult(cmp.Or(expired, "no selected check ran at this depth")), Backend: report.Pipeline})
 	}

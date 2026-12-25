@@ -89,28 +89,44 @@ module promise {
     "restoreStreamsDirectUnregistered" -> { ...WHOLE, base: "restore", publish: "D", form: "streams", unspent: Set("register") },
     "restoreStreamsDirectRegisteredK0" -> { ...WHOLE, base: "restore", publish: "D", form: "streams", spent: Set("register"), keepMax: 0 },
     "restoreStreamsDirectRegisteredK1" -> { ...WHOLE, base: "restore", publish: "D", form: "streams", spent: Set("register"), keepMin: 1, keepMax: 1 },
-    "restoreStreamsDirectRegisteredK2Up" -> { ...WHOLE, base: "restore", publish: "D", form: "streams", spent: Set("register"), keepMin: 2 },
-    "restoreStreamsTopic" -> { ...WHOLE, base: "restore", publish: "B", form: "streams" },
+    "restoreStreamsDirectRegisteredK2" -> { ...WHOLE, base: "restore", publish: "D", form: "streams", spent: Set("register"), keepMin: 2, keepMax: 2 },
+    "restoreStreamsDirectRegisteredK3Up" -> { ...WHOLE, base: "restore", publish: "D", form: "streams", spent: Set("register"), keepMin: 3 },
+    "restoreStreamsTopicUnregistered" -> { ...WHOLE, base: "restore", publish: "B", form: "streams", unspent: Set("register") },
+    "restoreStreamsTopicRegistered" -> { ...WHOLE, base: "restore", publish: "B", form: "streams", spent: Set("register") },
     "restoreFanout" -> { ...WHOLE, base: "restore", form: "fanout" },
     "notificationsRestoreDirectUnregistered" -> { ...WHOLE, base: "notificationsRestore", publish: "D", unspent: Set("register") },
-    "notificationsRestoreDirectRegistered" -> { ...WHOLE, base: "notificationsRestore", publish: "D", spent: Set("register") },
+    "notificationsRestoreDirectRegisteredTickUnspent" -> { ...WHOLE, base: "notificationsRestore", publish: "D", spent: Set("register"), unspent: Set("tick") },
+    "notificationsRestoreDirectRegisteredTickSpent" -> { ...WHOLE, base: "notificationsRestore", publish: "D", spent: Set("register", "tick") },
     "notificationsRestoreTopicUnregistered" -> { ...WHOLE, base: "notificationsRestore", publish: "B", unspent: Set("register") },
-    "notificationsRestoreTopicRegistered" -> { ...WHOLE, base: "notificationsRestore", publish: "B", spent: Set("register") },
+    "notificationsRestoreTopicRegisteredTickUnspent" -> { ...WHOLE, base: "notificationsRestore", publish: "B", spent: Set("register"), unspent: Set("tick") },
+    "notificationsRestoreTopicRegisteredTickSpent" -> { ...WHOLE, base: "notificationsRestore", publish: "B", spent: Set("register", "tick") },
     "restartRestoreDirectKeptUnregistered" -> { ...WHOLE, base: "restartRestore", publish: "D", fence: "kept", unspent: Set("register") },
     "restartRestoreDirectKeptRegistered" -> { ...WHOLE, base: "restartRestore", publish: "D", fence: "kept", spent: Set("register") },
     "restartRestoreDirectOlderUnregistered" -> { ...WHOLE, base: "restartRestore", publish: "D", fence: "older", unspent: Set("register") },
     "restartRestoreDirectOlderRegisteredCopyLost" -> { ...WHOLE, base: "restartRestore", publish: "D", fence: "older", copyFence: "lost", spent: Set("register") },
     "restartRestoreDirectOlderRegisteredCopyKeptK0" -> { ...WHOLE, base: "restartRestore", publish: "D", fence: "older", copyFence: "kept", keepMax: 0, spent: Set("register") },
     "restartRestoreDirectOlderRegisteredCopyKeptK1" -> { ...WHOLE, base: "restartRestore", publish: "D", fence: "older", copyFence: "kept", keepMin: 1, keepMax: 1, spent: Set("register") },
-    "restartRestoreDirectOlderRegisteredCopyKeptK2Up" -> { ...WHOLE, base: "restartRestore", publish: "D", fence: "older", copyFence: "kept", keepMin: 2, spent: Set("register") },
+    "restartRestoreDirectOlderRegisteredCopyKeptK2" -> { ...WHOLE, base: "restartRestore", publish: "D", fence: "older", copyFence: "kept", keepMin: 2, keepMax: 2, spent: Set("register") },
+    "restartRestoreDirectOlderRegisteredCopyKeptK3Up" -> { ...WHOLE, base: "restartRestore", publish: "D", fence: "older", copyFence: "kept", keepMin: 3, spent: Set("register") },
     "restartRestoreTopicKept" -> { ...WHOLE, base: "restartRestore", publish: "B", fence: "kept" },
     "restartRestoreTopicOlderCopyLost" -> { ...WHOLE, base: "restartRestore", publish: "B", fence: "older", copyFence: "lost" },
     "restartRestoreTopicOlderCopyKeptK0" -> { ...WHOLE, base: "restartRestore", publish: "B", fence: "older", copyFence: "kept", keepMax: 0 },
     "restartRestoreTopicOlderCopyKeptK1Up" -> { ...WHOLE, base: "restartRestore", publish: "B", fence: "older", copyFence: "kept", keepMin: 1 },
     "restartFanoutRestoreDirectUnregistered" -> { ...WHOLE, base: "restartFanoutRestore", publish: "D", unspent: Set("register") },
-    "restartFanoutRestoreDirectRegistered" -> { ...WHOLE, base: "restartFanoutRestore", publish: "D", spent: Set("register") },
+    "restartFanoutRestoreDirectRegisteredTickUnspent" -> { ...WHOLE, base: "restartFanoutRestore", publish: "D", spent: Set("register"), unspent: Set("tick") },
+    "restartFanoutRestoreDirectRegisteredTickSpent" -> { ...WHOLE, base: "restartFanoutRestore", publish: "D", spent: Set("register", "tick") },
     "restartFanoutRestoreTopic" -> { ...WHOLE, base: "restartFanoutRestore", publish: "B" },
-    "restoreStreamsAgain" -> { ...WHOLE, base: "restore", publish: "A", form: "streams", spent: Set("register"), again: true }
+    "restoreStreamsAgain" -> { ...WHOLE, base: "restore", publish: "A", form: "streams", spent: Set("register"), again: true },
+    "restoreStreamsAgainTickUnspent" -> { ...WHOLE, base: "restore", publish: "A", form: "streams", spent: Set("register"), unspent: Set("tick"), again: true },
+    "restoreStreamsAgainTickSpent" -> { ...WHOLE, base: "restore", publish: "A", form: "streams", spent: Set("register", "tick"), again: true },
+    "restoreStreamsAgainTickUnspentK0" -> { ...WHOLE, base: "restore", publish: "A", form: "streams", spent: Set("register"), unspent: Set("tick"), again: true, keepMax: 0 },
+    "restoreStreamsAgainTickUnspentK1" -> { ...WHOLE, base: "restore", publish: "A", form: "streams", spent: Set("register"), unspent: Set("tick"), again: true, keepMin: 1, keepMax: 1 },
+    "restoreStreamsAgainTickUnspentK2" -> { ...WHOLE, base: "restore", publish: "A", form: "streams", spent: Set("register"), unspent: Set("tick"), again: true, keepMin: 2, keepMax: 2 },
+    "restoreStreamsAgainTickUnspentK3Up" -> { ...WHOLE, base: "restore", publish: "A", form: "streams", spent: Set("register"), unspent: Set("tick"), again: true, keepMin: 3 },
+    "restoreStreamsAgainTickSpentK0" -> { ...WHOLE, base: "restore", publish: "A", form: "streams", spent: Set("register", "tick"), again: true, keepMax: 0 },
+    "restoreStreamsAgainTickSpentK1" -> { ...WHOLE, base: "restore", publish: "A", form: "streams", spent: Set("register", "tick"), again: true, keepMin: 1, keepMax: 1 },
+    "restoreStreamsAgainTickSpentK2" -> { ...WHOLE, base: "restore", publish: "A", form: "streams", spent: Set("register", "tick"), again: true, keepMin: 2, keepMax: 2 },
+    "restoreStreamsAgainTickSpentK3Up" -> { ...WHOLE, base: "restore", publish: "A", form: "streams", spent: Set("register", "tick"), again: true, keepMin: 3 }
   )
 
   type Split = {
@@ -1454,10 +1470,10 @@ module restoreStreamsDirectRegisteredK1Row {
   observation storeLossGapSeen = settledWith("store_loss")
 }
 
-module restoreStreamsDirectRegisteredK2UpRow {
+module restoreStreamsDirectRegisteredK2Row {
   import promise.*
 
-  action init = initProfile("restoreStreamsDirectRegisteredK2Up")
+  action init = initProfile("restoreStreamsDirectRegisteredK2")
   action step = systemStep
 
   invariant deliveredOrGap = deliveredOrGapHolds
@@ -1476,10 +1492,54 @@ module restoreStreamsDirectRegisteredK2UpRow {
   observation storeLossGapSeen = settledWith("store_loss")
 }
 
-module restoreStreamsTopicRow {
+module restoreStreamsDirectRegisteredK3UpRow {
   import promise.*
 
-  action init = initProfile("restoreStreamsTopic")
+  action init = initProfile("restoreStreamsDirectRegisteredK3Up")
+  action step = systemStep
+
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
+  invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant markerBeforeCompletion = markerBeforeCompletionHolds
+  invariant mailboxSeqKept = mailboxSeqKeptHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+  observation storeLossGapSeen = settledWith("store_loss")
+}
+
+module restoreStreamsTopicUnregisteredRow {
+  import promise.*
+
+  action init = initProfile("restoreStreamsTopicUnregistered")
+  action step = systemStep
+
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
+  invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant markerBeforeCompletion = markerBeforeCompletionHolds
+  invariant mailboxSeqKept = mailboxSeqKeptHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+  observation storeLossGapSeen = settledWith("store_loss")
+}
+
+module restoreStreamsTopicRegisteredRow {
+  import promise.*
+
+  action init = initProfile("restoreStreamsTopicRegistered")
   action step = systemStep
 
   invariant deliveredOrGap = deliveredOrGapHolds
@@ -1541,10 +1601,32 @@ module notificationsRestoreDirectUnregisteredRow {
   observation storeLossGapSeen = settledWith("store_loss")
 }
 
-module notificationsRestoreDirectRegisteredRow {
+module notificationsRestoreDirectRegisteredTickUnspentRow {
   import promise.*
 
-  action init = initProfile("notificationsRestoreDirectRegistered")
+  action init = initProfile("notificationsRestoreDirectRegisteredTickUnspent")
+  action step = systemStep
+
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
+  invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant markerBeforeCompletion = markerBeforeCompletionHolds
+  invariant mailboxSeqKept = mailboxSeqKeptHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+  observation storeLossGapSeen = settledWith("store_loss")
+}
+
+module notificationsRestoreDirectRegisteredTickSpentRow {
+  import promise.*
+
+  action init = initProfile("notificationsRestoreDirectRegisteredTickSpent")
   action step = systemStep
 
   invariant deliveredOrGap = deliveredOrGapHolds
@@ -1585,10 +1667,32 @@ module notificationsRestoreTopicUnregisteredRow {
   observation storeLossGapSeen = settledWith("store_loss")
 }
 
-module notificationsRestoreTopicRegisteredRow {
+module notificationsRestoreTopicRegisteredTickUnspentRow {
   import promise.*
 
-  action init = initProfile("notificationsRestoreTopicRegistered")
+  action init = initProfile("notificationsRestoreTopicRegisteredTickUnspent")
+  action step = systemStep
+
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
+  invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant markerBeforeCompletion = markerBeforeCompletionHolds
+  invariant mailboxSeqKept = mailboxSeqKeptHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+  observation storeLossGapSeen = settledWith("store_loss")
+}
+
+module notificationsRestoreTopicRegisteredTickSpentRow {
+  import promise.*
+
+  action init = initProfile("notificationsRestoreTopicRegisteredTickSpent")
   action step = systemStep
 
   invariant deliveredOrGap = deliveredOrGapHolds
@@ -1738,10 +1842,32 @@ module restartRestoreDirectOlderRegisteredCopyKeptK1Row {
   observation storeLossGapSeen = settledWith("store_loss")
 }
 
-module restartRestoreDirectOlderRegisteredCopyKeptK2UpRow {
+module restartRestoreDirectOlderRegisteredCopyKeptK2Row {
   import promise.*
 
-  action init = initProfile("restartRestoreDirectOlderRegisteredCopyKeptK2Up")
+  action init = initProfile("restartRestoreDirectOlderRegisteredCopyKeptK2")
+  action step = systemStep
+
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
+  invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant markerBeforeCompletion = markerBeforeCompletionHolds
+  invariant mailboxSeqKept = mailboxSeqKeptHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+  observation storeLossGapSeen = settledWith("store_loss")
+}
+
+module restartRestoreDirectOlderRegisteredCopyKeptK3UpRow {
+  import promise.*
+
+  action init = initProfile("restartRestoreDirectOlderRegisteredCopyKeptK3Up")
   action step = systemStep
 
   invariant deliveredOrGap = deliveredOrGapHolds
@@ -1869,10 +1995,31 @@ module restartFanoutRestoreDirectUnregisteredRow {
   observation retentionGapSeen = settledWith("retention")
 }
 
-module restartFanoutRestoreDirectRegisteredRow {
+module restartFanoutRestoreDirectRegisteredTickUnspentRow {
   import promise.*
 
-  action init = initProfile("restartFanoutRestoreDirectRegistered")
+  action init = initProfile("restartFanoutRestoreDirectRegisteredTickUnspent")
+  action step = systemStep
+
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
+  invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant markerBeforeCompletion = markerBeforeCompletionHolds
+  invariant mailboxSeqKept = mailboxSeqKeptHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+}
+
+module restartFanoutRestoreDirectRegisteredTickSpentRow {
+  import promise.*
+
+  action init = initProfile("restartFanoutRestoreDirectRegisteredTickSpent")
   action step = systemStep
 
   invariant deliveredOrGap = deliveredOrGapHolds
@@ -1911,10 +2058,208 @@ module restartFanoutRestoreTopicRow {
   observation retentionGapSeen = settledWith("retention")
 }
 
-module restoreStreamsAgainRow {
+module restoreStreamsAgainTickUnspentRow {
   import promise.*
 
-  action init = initProfile("restoreStreamsAgain")
+  action init = initProfile("restoreStreamsAgainTickUnspent")
+  action step = systemStep
+
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
+  invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant markerBeforeCompletion = markerBeforeCompletionHolds
+  invariant mailboxSeqKept = mailboxSeqKeptHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+  observation storeLossGapSeen = settledWith("store_loss")
+}
+
+module restoreStreamsAgainTickSpentRow {
+  import promise.*
+
+  action init = initProfile("restoreStreamsAgainTickSpent")
+  action step = systemStep
+
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
+  invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant markerBeforeCompletion = markerBeforeCompletionHolds
+  invariant mailboxSeqKept = mailboxSeqKeptHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+  observation storeLossGapSeen = settledWith("store_loss")
+}
+
+module restoreStreamsAgainTickUnspentK0Row {
+  import promise.*
+
+  action init = initProfile("restoreStreamsAgainTickUnspentK0")
+  action step = systemStep
+
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
+  invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant markerBeforeCompletion = markerBeforeCompletionHolds
+  invariant mailboxSeqKept = mailboxSeqKeptHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+  observation storeLossGapSeen = settledWith("store_loss")
+}
+
+module restoreStreamsAgainTickUnspentK1Row {
+  import promise.*
+
+  action init = initProfile("restoreStreamsAgainTickUnspentK1")
+  action step = systemStep
+
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
+  invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant markerBeforeCompletion = markerBeforeCompletionHolds
+  invariant mailboxSeqKept = mailboxSeqKeptHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+  observation storeLossGapSeen = settledWith("store_loss")
+}
+
+module restoreStreamsAgainTickUnspentK2Row {
+  import promise.*
+
+  action init = initProfile("restoreStreamsAgainTickUnspentK2")
+  action step = systemStep
+
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
+  invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant markerBeforeCompletion = markerBeforeCompletionHolds
+  invariant mailboxSeqKept = mailboxSeqKeptHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+  observation storeLossGapSeen = settledWith("store_loss")
+}
+
+module restoreStreamsAgainTickUnspentK3UpRow {
+  import promise.*
+
+  action init = initProfile("restoreStreamsAgainTickUnspentK3Up")
+  action step = systemStep
+
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
+  invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant markerBeforeCompletion = markerBeforeCompletionHolds
+  invariant mailboxSeqKept = mailboxSeqKeptHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+  observation storeLossGapSeen = settledWith("store_loss")
+}
+
+module restoreStreamsAgainTickSpentK0Row {
+  import promise.*
+
+  action init = initProfile("restoreStreamsAgainTickSpentK0")
+  action step = systemStep
+
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
+  invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant markerBeforeCompletion = markerBeforeCompletionHolds
+  invariant mailboxSeqKept = mailboxSeqKeptHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+  observation storeLossGapSeen = settledWith("store_loss")
+}
+
+module restoreStreamsAgainTickSpentK1Row {
+  import promise.*
+
+  action init = initProfile("restoreStreamsAgainTickSpentK1")
+  action step = systemStep
+
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
+  invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant markerBeforeCompletion = markerBeforeCompletionHolds
+  invariant mailboxSeqKept = mailboxSeqKeptHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+  observation storeLossGapSeen = settledWith("store_loss")
+}
+
+module restoreStreamsAgainTickSpentK2Row {
+  import promise.*
+
+  action init = initProfile("restoreStreamsAgainTickSpentK2")
+  action step = systemStep
+
+  invariant deliveredOrGap = deliveredOrGapHolds
+  invariant othersUndelayed = othersUndelayedHolds
+  invariant windowNoLoss = windowNoLossHolds
+  invariant quietFollowApplies = quietFollowAppliesHolds
+  invariant formerOwnerRefused = formerOwnerRefusedHolds
+  invariant ackAfterDurable = ackAfterDurableHolds
+  invariant sourceOrder = sourceOrderHolds
+  invariant copiesOnce = copiesOnceHolds
+  invariant rolledBackOwnerStoresNothing = rolledBackOwnerStoresNothingHolds
+  invariant markerBeforeCompletion = markerBeforeCompletionHolds
+  invariant mailboxSeqKept = mailboxSeqKeptHolds
+  observation deliveredSeen = settledWith("delivered")
+  observation retentionGapSeen = settledWith("retention")
+  observation storeLossGapSeen = settledWith("store_loss")
+}
+
+module restoreStreamsAgainTickSpentK3UpRow {
+  import promise.*
+
+  action init = initProfile("restoreStreamsAgainTickSpentK3Up")
   action step = systemStep
 
   invariant deliveredOrGap = deliveredOrGapHolds
