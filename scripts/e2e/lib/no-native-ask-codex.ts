@@ -752,8 +752,13 @@ export async function codexCases(rig: Rig): Promise<Case[]> {
   for (const { name, run } of deliveryCases(rig)) add(name.slice("codex-".length), run);
   using("dispatch-ask-outside-codex", {}, async (runtime) => {
     const marker = `Outside Codex ${crypto.randomUUID()}`;
-    runtime.run([runtime.dispatch, ...shellAskArgs(rig, marker)]);
-    return inbox(rig, marker, true);
+    const host = "omp";
+    const session = "live-delivery-driver";
+    runtime.run([runtime.dispatch, ...shellAskArgs(rig, marker)], {
+      DISPATCH_HOST: host,
+      DISPATCH_SESSION_ID: session,
+    });
+    return `host=${host} session=${session} ${await inbox(rig, marker, true)}`;
   });
   return cases;
 }

@@ -134,6 +134,7 @@ type WireTap = Awaited<ReturnType<typeof tap>>;
 type Pane = {
   requireAlive(): void;
   reviewHooks(rows?: string): boolean;
+  retryRejectedPlan(): void;
   screen(): string;
   send(input: string): Promise<void>;
   key(key: string): void;
@@ -233,6 +234,8 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
   }
   function pane(name: string, argv: string[], nested?: Pane) {
     const socket = join(directory, `${name}.s`);
+    const terminalLog = join(evidence, `${name}.tty`);
+    let plan: { input: string; offset: number; retried: boolean } | undefined;
     const tmux = ["tmux", "-S", socket, "-f", join(directory, "tmux.conf")];
     const command = [
       ...tmux,
@@ -301,11 +304,42 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
       }
       execute(["set-buffer", "-b", "codex-proof", "--", input]);
       execute(["paste-buffer", "-d", "-p", "-b", "codex-proof", "-t", "codex"]);
+      plan = input.startsWith("/plan ")
+        ? {
+            input,
+            offset: existsSync(terminalLog) ? readFileSync(terminalLog).length : 0,
+            retried: false,
+          }
+        : undefined;
+      key("Enter");
+    };
+    const retryRejectedPlan = () => {
+      const draft = plan;
+      if (!draft || !existsSync(terminalLog)) return;
+      const output = readFileSync(terminalLog);
+      const sinceSubmit = output.subarray(draft.offset).toString("utf8");
+      const busy = "'/plan' is disabled while a task is in progress.";
+      const rejectedAt = sinceSubmit.indexOf(busy);
+      if (rejectedAt === -1) return;
+      const activity = sinceSubmit
+        .slice(rejectedAt + busy.length)
+        .split("\x1b]7501;state=")
+        .at(-1);
+      if (!activity?.startsWith("idle:app=codex") && !activity?.startsWith("done:app=codex"))
+        return;
+      const rows = visible().split("\n");
+      const composer = rows.findLastIndex((line) => line.trimStart().startsWith("› "));
+      if (rows[composer]?.trim() !== `› ${draft.input}` || rows[composer + 1]?.trim() !== "")
+        return;
+      requireCase(!draft.retried, `${name} Codex rejected the same Plan draft after one retry`);
+      draft.retried = true;
+      draft.offset = output.length;
       key("Enter");
     };
     const pane: Pane = {
       requireAlive,
       reviewHooks,
+      retryRejectedPlan,
       screen,
       send,
       key,
@@ -319,10 +353,7 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
       if (nested) await nested.send(`!${shellLine(command)}`);
       else run(command);
       await waitFor(`${name} tmux socket`, async () => existsSync(socket) || undefined, 25_000);
-      execute(
-        ["pipe-pane", "-o", "-t", "codex", `cat >> ${shellLine([join(evidence, `${name}.tty`)])}`],
-        true
-      );
+      execute(["pipe-pane", "-o", "-t", "codex", `cat >> ${shellLine([terminalLog])}`], true);
       if (argv[0] === dispatch && argv[1] === "codex") {
         servedPane = pane;
         await ready();
@@ -412,31 +443,38 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
   }
   async function play(pane: Pane, turn: Turn, plan = true, shown = false) {
     await pane.send(`${plan ? "/plan " : ""}${turn.prompt}`);
-    if (shown) {
+    try {
+      if (shown) {
+        await waitFor(
+          `${turn.prompt} native question on terminal`,
+          async () => {
+            pane.requireAlive();
+            const rows = pane.screen();
+            requireCase(
+              !rows.includes(turn.finish),
+              `${turn.prompt} finished before the native question appeared`
+            );
+            if (rows.includes(turn.question)) return true;
+            pane.retryRejectedPlan();
+          },
+          25_000
+        );
+        writeFileSync(join(evidence, `${turn.finish.trim()}.question.txt`), pane.screen());
+        if (turn.native === "request_user_input") pane.key("Enter");
+      }
       await waitFor(
-        `${turn.prompt} native question on terminal`,
+        `${turn.prompt} completed in tmux`,
         async () => {
           pane.requireAlive();
-          const screen = pane.screen();
-          requireCase(
-            !screen.includes(turn.finish),
-            `${turn.prompt} finished before the native question appeared`
-          );
-          return screen.includes(turn.question) || undefined;
+          if (pane.screen().includes(turn.finish)) return true;
+          pane.retryRejectedPlan();
         },
-        25_000
+        40_000
       );
-      writeFileSync(join(evidence, `${turn.finish.trim()}.question.txt`), pane.screen());
-      if (turn.native === "request_user_input") pane.key("Enter");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`${message}\n${pane.screen().trim()}`, { cause: error });
     }
-    await waitFor(
-      `${turn.prompt} completed in tmux`,
-      async () => {
-        pane.requireAlive();
-        return pane.screen().includes(turn.finish) || undefined;
-      },
-      40_000
-    );
     requireCase(
       shown || !pane.screen().includes(turn.question),
       `${turn.prompt}: unexpected terminal question state`
