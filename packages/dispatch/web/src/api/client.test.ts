@@ -52,6 +52,22 @@ function recordedSleep(): { sleep: (ms: number) => Promise<void>; waits: number[
   };
 }
 
+test.each(["v1", "v2"])(
+  "a raw %s artifact DELETE cannot reach fetch without a guard",
+  async (version) => {
+    const stub = scriptedFetch([() => new Response(null, { status: 204 })]);
+    const api = createApiClient(stub.fetch);
+    const result = await api
+      .send(
+        { method: "DELETE", path: `/api/${version}/artifacts/notes-1?source=restored` },
+        { key: "delete-1" }
+      )
+      .catch((error: unknown) => error);
+    expect(stub.requests).toEqual([]);
+    expect(result).toBeInstanceOf(WriteRetryCheckError);
+  }
+);
+
 test("a delete-mode check gets a fresh by-ID answer without asking for trees or asks", async () => {
   const text = { markdown: "# Notes", token: "sha256:notes", unsettled: false, version: 1 };
   const stub = scriptedFetch([

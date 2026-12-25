@@ -7,11 +7,11 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
+import { artifactDeleteSegment } from "../../api/paths";
 import {
   DOCUMENT_DELETE,
   type DurableDeleteRecord,
   deleteHoldsUnload,
-  isDocumentDeleteRequest,
   isDurableDelete,
   migrateDocumentDelete,
 } from "../artifacts/document-delete-kind";
@@ -244,7 +244,7 @@ export class WriteStorage {
     if (
       this.#retired ||
       write.kind === DOCUMENT_DELETE ||
-      (write.request !== null && isDocumentDeleteRequest(write.request))
+      (write.request !== null && artifactDeleteSegment(write.request) !== undefined)
     )
       return false;
     const name = `${ENTRY_PREFIX}${write.key}`;
@@ -419,7 +419,7 @@ export class WriteStorage {
           entry.key === key &&
           entry.login === login &&
           (entry.kind === DOCUMENT_DELETE ||
-            (entry.request !== null && isDocumentDeleteRequest(entry.request)))
+            (entry.request !== null && artifactDeleteSegment(entry.request) !== undefined))
         ) {
           removeEntry(storage, name);
         }
@@ -445,7 +445,7 @@ export class WriteStorage {
         isManagedEnvelope(entry) ||
         (keptEntryShape(entry) &&
           (entry.kind === DOCUMENT_DELETE ||
-            (entry.request !== null && isDocumentDeleteRequest(entry.request))))
+            (entry.request !== null && artifactDeleteSegment(entry.request) !== undefined)))
       )
         continue;
       removeEntry(this.#storage, name);

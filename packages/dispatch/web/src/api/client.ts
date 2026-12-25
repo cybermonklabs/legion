@@ -58,6 +58,7 @@ import { runningBuild } from "./build";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
+  artifactDeleteSegment,
   type Body,
   type FormBody,
   type Json200,
@@ -1313,11 +1314,7 @@ export class DispatchApiClient {
     guard?: ArtifactDeleteWireGuard
   ): Promise<T> {
     const { body, method, path } = request;
-    if (
-      guard === undefined &&
-      method === "DELETE" &&
-      /^\/api\/v1\/artifacts\/[^/?#]+(?:[?#]|$)/u.test(path)
-    ) {
+    if (guard === undefined && artifactDeleteSegment(request) !== undefined) {
       return Promise.reject(retryCheckError(new Error("Document delete requires a wire guard.")));
     }
     const artifactDelete = guard === undefined ? undefined : { guard, stopSignal };

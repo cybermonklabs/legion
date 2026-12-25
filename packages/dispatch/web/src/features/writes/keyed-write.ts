@@ -303,15 +303,8 @@ export async function writeUnderKey<T>(
         if (isNotOfferedYet(error) && (unanswered || carried !== null)) {
           throw stoppedErrorFor(first?.method ?? underKey);
         }
-        if (
-          unanswered &&
-          first?.method === "DELETE" &&
-          error instanceof ApiError &&
-          error.status === 404 &&
-          error.code
-        ) {
-          return null;
-        }
+        const gone = error instanceof ApiError && error.status === 404;
+        if (gone && unanswered && first?.method === "DELETE") return null;
         if (regained) {
           regained = false;
           backoff = FIRST_BACKOFF_MS;

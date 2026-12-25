@@ -1437,7 +1437,9 @@ test("offline, a row's delete that landed lets its dialog go at the request dead
     const alert = within(row).getByRole("alert");
     expect(alert).toHaveTextContent(/\b(?:not|fail\w*|unable)\b.*\b(?:load|refresh)\w*/iu);
     expect(alert).toHaveTextContent(/\bartifacts?\b/iu);
-    expect(alert).toHaveTextContent(/\bDispatch\b.*\b(?:unreachable|reach\w*)\b/iu);
+    expect(alert).toHaveTextContent(
+      /\bDispatch\s+(?:(?:is\s+)?unreachable|(?:cannot|could not|unable to|failed to)\s+(?:be\s+)?reach\w*)\b/iu
+    );
     expect(alert).not.toHaveTextContent(/could not (delete|remove)/iu);
 
     act(() => onlineManager.setOnline(true));

@@ -1,4 +1,5 @@
-import type { ArtifactDeleteMode, WriteRequest } from "../../api/client";
+import type { ArtifactDeleteMode } from "../../api/client";
+import { artifactDeleteSegment } from "../../api/paths";
 import { type Shape, shape } from "../writes/tab-storage";
 import type { KeptWrite } from "../writes/write-storage";
 
@@ -10,6 +11,10 @@ const text: Shape<string> = (value): value is string =>
 const count: Shape<number> = (value): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const approval = shape.record({ deleteCount: count, recoverable: shape.boolean });
+const legacyPermanentApproval = shape.record({
+  deleteCount: shape.oneOf(null),
+  recoverable: shape.oneOf(false),
+});
 const owner = shape.record({ kind: shape.oneOf("issue", "project"), key: text });
 export type DocumentDeleteOwner = { readonly kind: "issue" | "project"; readonly key: string };
 
@@ -38,7 +43,7 @@ const recordShape = shape.record({
   owner: shape.optional(owner),
   label: text,
   pressedAt: count,
-  approval: shape.nullable(approval),
+  approval: shape.nullable(shape.either(approval, legacyPermanentApproval)),
   revision: count,
   turn: count,
   phase: shape.oneOf("N", "P", "S", "C", "R", "U", "A", "X"),
@@ -70,18 +75,10 @@ export function isDurableDelete(value: unknown): value is DurableDeleteRecord {
   );
 }
 
-export function isDocumentDeleteRequest(request: Pick<WriteRequest, "method" | "path">): boolean {
-  return (
-    request.method === "DELETE" && /^\/api\/v1\/artifacts\/[^/?#]+(?:[?#]|$)/u.test(request.path)
-  );
-}
-
-function legacyId(saved: KeptWrite): string | undefined {
-  if (saved.request !== null && isDocumentDeleteRequest(saved.request)) {
+function legacyId(saved: KeptWrite, segment: string | undefined): string | undefined {
+  if (segment !== undefined) {
     try {
-      return decodeURIComponent(
-        saved.request.path.slice("/api/v1/artifacts/".length).split(/[?#]/u, 1)[0] ?? ""
-      );
+      return decodeURIComponent(segment);
     } catch {
       return undefined;
     }
@@ -91,26 +88,33 @@ function legacyId(saved: KeptWrite): string | undefined {
 }
 
 export function migrateDocumentDelete(saved: KeptWrite): DurableDeleteRecord | null | undefined {
-  if (
-    saved.kind !== DOCUMENT_DELETE &&
-    !(saved.request && isDocumentDeleteRequest(saved.request))
-  ) {
-    return undefined;
-  }
-  const id = legacyId(saved);
+  const segment = saved.request === null ? undefined : artifactDeleteSegment(saved.request);
+  if (saved.kind !== DOCUMENT_DELETE && segment === undefined) return undefined;
+  const id = legacyId(saved, segment);
   if (id === undefined) return null;
   const detail =
     saved.kind === DOCUMENT_DELETE &&
-    shape.record({ id: text, owner: shape.optional(owner) })(saved.detail) &&
+    shape.record({
+      id: text,
+      owner: shape.optional(owner),
+      recoverable: shape.optional(shape.boolean),
+    })(saved.detail) &&
     saved.detail.id === id
       ? saved.detail
       : undefined;
   const stopped =
     (saved.state.status === "late" && saved.state.stopping) ||
     (saved.state.status === "refused" && saved.state.refusal.kind === "stopped");
-  // A version-one record could have obtained its count from the gate, not from the person.
+  // Generic legacy approval was permanent. An old stored count may come from an automatic read.
+  const permanent = saved.kind === "write" || detail?.recoverable === false;
   const earlier = saved.sent;
   const refused = saved.state.status === "refused" ? saved.state.refusal : undefined;
+  const message =
+    earlier && refused?.kind === "api" && refused.status !== 404
+      ? refused.message
+      : permanent && !earlier && !stopped
+        ? "Delete was not sent."
+        : "";
   return {
     version: 2,
     kind: DOCUMENT_DELETE,
@@ -120,7 +124,7 @@ export function migrateDocumentDelete(saved: KeptWrite): DurableDeleteRecord | n
     owner: detail?.owner,
     label: saved.label,
     pressedAt: saved.pressedAt,
-    approval: null,
+    approval: permanent ? { recoverable: false, deleteCount: null } : null,
     revision: 1,
     turn: 1,
     wireRevision: 0,
@@ -128,10 +132,15 @@ export function migrateDocumentDelete(saved: KeptWrite): DurableDeleteRecord | n
     phase: stopped && earlier ? "X" : earlier ? "U" : "R",
     priorPossible: earlier,
     revoked: stopped && earlier ? "stop" : undefined,
-    outcome:
-      earlier && refused?.kind === "api" && refused.status !== 404
-        ? { kind: "confirm", message: refused.message }
-        : { kind: "confirm", message: "" },
+    outcome: {
+      kind:
+        permanent && !stopped && refused?.kind !== "confirmation-required"
+          ? earlier
+            ? "unknown"
+            : "check"
+          : "confirm",
+      message,
+    },
     replaces: undefined,
   };
 }
@@ -160,7 +169,7 @@ export function deleteHoldsUnload(record: DurableDeleteRecord): boolean {
 }
 
 export function deleteIsPrunableCancel(record: DurableDeleteRecord): boolean {
-  return record.phase === "A" && !record.priorPossible;
+  return record.phase === "A" && record.wireRevision === 0 && !record.priorPossible;
 }
 
 export function deleteAbortsReadOnRevoke(record: DurableDeleteRecord): boolean {
@@ -171,12 +180,22 @@ function acceptsRestoredProof(record: DurableDeleteRecord): boolean {
   return record.phase === "U" && record.revoked === undefined;
 }
 
+function retainsDefiniteRefusal(record: DurableDeleteRecord): boolean {
+  return (
+    !record.priorPossible &&
+    record.wireRevision > 0 &&
+    (record.outcome?.kind === "api" || record.outcome?.kind === "route")
+  );
+}
+
 export function deleteCanVerifyOnRestore(
   original: DurableDeleteRecord,
   restored: DurableDeleteRecord
 ): boolean {
   return (
-    (original.phase !== "U" || original.approval === null) &&
+    (original.phase !== "U" ||
+      original.approval === null ||
+      original.approval.deleteCount === null) &&
     acceptsRestoredProof(restored) &&
     deleteMayHaveSent(restored)
   );
@@ -253,7 +272,7 @@ export function transitionDelete(
         turn: record.turn + 1,
         attempts: 0,
         revoked: undefined,
-        outcome: undefined,
+        outcome: phase === "R" && retainsDefiniteRefusal(record) ? record.outcome : undefined,
         pressedAt: event.pressedAt,
       });
     case "wire":
@@ -301,7 +320,9 @@ export function transitionDelete(
       if (phase === "S" && (event.action === "cancel" || event.awaitingReply)) {
         return save({ phase: event.action === "stop" ? "X" : "S", revoked: event.action });
       }
-      if (record.outcome?.kind === "route") return save({ phase: refusal, revoked: event.action });
+      if (record.outcome?.kind === "route" || (preWire && retainsDefiniteRefusal(record))) {
+        return save({ phase: refusal, revoked: event.action });
+      }
       const earlier = deleteMayHaveSent(record);
       return save({
         phase: event.action === "stop" ? "X" : "A",
@@ -311,7 +332,9 @@ export function transitionDelete(
       });
     }
     case "restore":
-      if (preWire && record.outcome?.kind === "route") return save({ phase: refusal });
+      if (preWire && (record.outcome?.kind === "route" || retainsDefiniteRefusal(record))) {
+        return save({ phase: refusal });
+      }
       if (preWire || phase === "S" || (phase === "X" && record.outcome === undefined)) {
         const earlier = deleteMayHaveSent(record);
         const resting = phase === "X" ? "X" : earlier ? "U" : "A";

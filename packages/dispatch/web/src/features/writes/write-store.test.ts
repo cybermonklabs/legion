@@ -1456,12 +1456,19 @@ test("a sign-out out holds its person's writes until Dispatch answers it", async
   });
 });
 
-test.each([
+const legacyDeletes = [
   { kind: "write", detail: null },
   { kind: "document-delete", detail: { id: "notes", recoverable: false, deleteCount: 0 } },
-])(
-  "a legacy $kind Delete cannot send after read-only recovery or a hold",
-  async ({ kind, detail }) => {
+].flatMap((fixture) =>
+  (["permanent", "recoverable", "stopped"] as const).map((comparison) => ({
+    ...fixture,
+    comparison,
+  }))
+);
+
+test.each(legacyDeletes)(
+  "a sent legacy $kind Delete keeps unknown count through $comparison recovery",
+  async ({ kind, detail, comparison }) => {
     const { tab, writes } = storeOf();
     const key = "legacy-delete";
     tab.storage.setItem(
@@ -1479,15 +1486,25 @@ test.each([
         sent: true,
         carried: "DELETE",
         request: { method: "DELETE", path: "/api/v1/artifacts/notes" },
-        state: { status: "late", stopping: false },
+        state: { status: "late", stopping: comparison === "stopped" },
       })
     );
-    const firstRead = Promise.withResolvers<void>();
-    const requests: string[] = [];
-    const receive = async (path: RequestInfo | URL, init?: RequestInit) => {
-      requests.push(`${init?.method ?? "GET"} ${path}`);
-      await firstRead.promise;
-      return Response.json({ document_delete: false, delete_count: 0 });
+    const startup = Promise.withResolvers<Response>();
+    const live = Promise.withResolvers<Response>();
+    const readText = { method: "GET", path: "/api/v1/artifacts/notes/text", cache: "no-store" };
+    const requests: { method: string; path: string; cache: RequestCache | undefined }[] = [];
+    const wires: { headers: Headers; saved: unknown }[] = [];
+    const receive = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      const path = String(input);
+      requests.push({ method, path, cache: init?.cache });
+      if (method === "GET" && path === readText.path)
+        return requests.length === 1 ? startup.promise : live.promise;
+      if (method === "DELETE" && path === "/api/v1/artifacts/notes") {
+        wires.push({ headers: new Headers(init?.headers), saved: tab.kept(key) });
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`Unexpected ${method} ${path}`);
     };
     const fetch = spyOn(globalThis, "fetch").mockImplementation(
       Object.assign(receive, { preconnect: globalThis.fetch.preconnect })
@@ -1498,26 +1515,82 @@ test.each([
       const notice = row(writes);
       if (notice === undefined) throw new Error("The saved Delete did not leave a notice.");
       expect(notice).toMatchObject({ key, resumed: true, status: "refused" });
-      expect(requests).toEqual(["GET /api/v1/artifacts/notes/text"]);
-      expect(tab.kept(key)).toMatchObject({
-        version: 2,
-        phase: "U",
-        approval: null,
-        priorPossible: true,
-      });
+      const approval = { recoverable: false, deleteCount: null };
+      if (comparison === "stopped") {
+        expect(requests).toEqual([]);
+        expect(tab.kept(key)).toMatchObject({ phase: "X", revoked: "stop" });
+      } else {
+        expect(requests).toEqual([readText]);
+        expect(tab.kept(key)).toMatchObject({
+          version: 2,
+          phase: "U",
+          approval,
+          priorPossible: true,
+        });
+      }
+
+      // Neither the old detail's count of zero nor a newer live count proves this Delete ran.
+      startup.resolve(Response.json({ document_delete: false, delete_count: 41 }));
+      await settle();
+      expect(row(writes)).toMatchObject({ id: notice.id, key, status: "refused" });
+      const afterStartup = tab.storage.getItem(`dispatch.write:${key}`);
+      expect(afterStartup).not.toBeNull();
       writes.holdFor("alice");
       expect(writes.stop(notice.id)).toBe(false);
       writes.release("alice");
       writes.resolveManagedHold("alice", writes.managedHold("alice"), "alice");
-      firstRead.resolve();
       await settle();
+      const startupRequests = comparison === "stopped" ? [] : [readText];
+      expect(requests).toEqual(startupRequests);
+      expect(tab.storage.getItem(`dispatch.write:${key}`)).toBe(afterStartup);
+
       writes.retry(notice.id);
       await settle();
-      expect(row(writes)).toMatchObject({ id: notice.id, key, status: "refused" });
-      expect(requests).toEqual(["GET /api/v1/artifacts/notes/text"]);
+      if (comparison === "stopped") {
+        expect(requests).toEqual([]);
+        expect(tab.storage.getItem(`dispatch.write:${key}`)).toBe(afterStartup);
+        return;
+      }
+      expect(requests).toEqual([readText, readText]);
+      expect(wires).toEqual([]);
+      expect(tab.kept(key)).toMatchObject({ key, approval });
+
+      live.resolve(
+        Response.json({ document_delete: comparison === "recoverable", delete_count: 97 })
+      );
+      await settle();
+      if (comparison === "recoverable") {
+        expect(requests).toEqual([readText, readText]);
+        expect(wires).toEqual([]);
+        const changed = row(writes);
+        expect(changed).toMatchObject({ id: notice.id, key, status: "refused" });
+        if (changed?.status !== "refused")
+          throw new Error("The mode change did not leave a refusal.");
+        expect(changed.refusal.message).toMatch(/confirm Delete again/i);
+        expect(canRetryWrite(changed.refusal)).toBe(false);
+        expect(tab.kept(key)).toMatchObject({
+          key,
+          approval,
+          outcome: { kind: "changed", observed: { recoverable: true, deleteCount: 97 } },
+        });
+      } else {
+        expect(requests).toMatchObject([
+          readText,
+          readText,
+          { method: "DELETE", path: "/api/v1/artifacts/notes" },
+        ]);
+        expect(wires).toHaveLength(1);
+        expect(wires[0]?.headers.get("Dispatch-Login")).toBe("alice");
+        expect(wires[0]?.headers.get("Dispatch-Web-Capabilities")).toBe("document-delete");
+        expect(wires[0]?.headers.get("Idempotency-Key")).toBeNull();
+        expect(wires[0]?.saved).toMatchObject({ key, phase: "S", approval });
+        expect(row(writes)).toBeUndefined();
+        expect(tab.kept(key)).toBeUndefined();
+      }
     } finally {
       writes.clear();
-      firstRead.resolve();
+      startup.resolve(Response.json({ document_delete: false, delete_count: 41 }));
+      live.resolve(Response.json({ document_delete: false, delete_count: 97 }));
       await settle();
       fetch.mockRestore();
       tab.close();

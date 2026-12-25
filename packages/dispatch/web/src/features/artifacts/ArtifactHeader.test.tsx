@@ -25,7 +25,7 @@ import { WriteConfirmationRequiredError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { ArtifactHeader } from "./ArtifactHeader";
-import { DeleteModeRefused } from "./document-delete-write";
+import { DeleteModeRefused, DocumentDeleteUnconfirmed } from "./document-delete-write";
 
 afterEach(cleanup);
 
@@ -773,7 +773,7 @@ test.each([
     mode: false,
     count: 0,
     stopping: false,
-    result: "reconfirm",
+    result: "delete",
     trace: ["GET"],
   },
   {
@@ -781,7 +781,7 @@ test.each([
     mode: false,
     count: 1,
     stopping: false,
-    result: "reconfirm",
+    result: "delete",
     trace: ["GET"],
   },
   {
@@ -868,21 +868,39 @@ test.each([
       expect(otherTrace).toEqual(row.stopping ? ["DELETE"] : []);
       expect(writes.rows().find((write) => write.key === key)).toMatchObject({ status: "refused" });
     });
+    const notice = writes.rows().find((write) => write.key === key);
+    expect(keptWriteOf(key)).toMatchObject({
+      approval: { recoverable: false, deleteCount: null },
+      phase: row.stopping ? "X" : "U",
+    });
+    if (row.stopping) {
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+      return;
+    }
     if (row.result === "unconfirmed") {
-      const write = writes.rows()[0];
-      expect(write?.status === "refused" && write.refusal).toBeInstanceOf(
-        WriteConfirmationRequiredError
+      expect(notice?.status === "refused" && notice.refusal).toBeInstanceOf(
+        DocumentDeleteUnconfirmed
       );
-      expect(write?.status === "refused" && write.refusal.message).toMatch(
+      expect(notice?.status === "refused" && notice.refusal.message).toMatch(
         /could not confirm the document was deleted/i
       );
+      return;
+    }
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    if (row.result === "delete") {
+      await waitFor(() => {
+        expect(trace).toEqual(["GET", "GET", "DELETE"]);
+        expect(writes.rows().find((write) => write.key === key)).toBeUndefined();
+      });
+      return;
     }
     if (row.result === "reconfirm") {
-      const write = writes.rows()[0];
-      expect(write?.status === "refused" && write.refusal).toBeInstanceOf(
-        WriteConfirmationRequiredError
-      );
-      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+      await waitFor(() => {
+        expect(trace).toEqual(["GET", "GET"]);
+        const changed = writes.rows().find((write) => write.key === key);
+        expect(changed?.status === "refused" && changed.refusal).toBeInstanceOf(DeleteModeRefused);
+        expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+      });
 
       const saved = keptWriteOf(key);
       const next = signedInClient();
@@ -907,7 +925,7 @@ test.each([
         if (write === undefined) throw new Error("The refused delete did not reload");
         act(() => reloaded.retry(write.id));
         expect(reloaded.rows()[0]).toMatchObject({ status: "refused" });
-        await waitFor(() => expect(trace).toEqual(["GET", "GET"]));
+        await waitFor(() => expect(trace).toEqual(["GET", "GET", "GET"]));
       } finally {
         reopened.unmount();
         reloaded.clear();

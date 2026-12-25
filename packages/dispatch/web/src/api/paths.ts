@@ -70,6 +70,14 @@ export type Body<P extends keyof paths, M extends string> = RequestBody<Op<P, M>
 
 export type Result<P extends keyof paths, M extends string> = Answer<Op<P, M>>;
 
+export function artifactDeleteSegment(request: {
+  readonly method: string;
+  readonly path: string;
+}): string | undefined {
+  if (request.method !== "DELETE") return undefined;
+  return /^\/api\/v[12]\/artifacts\/([^/?#]+)(?:[?#]|$)/u.exec(request.path)?.[1];
+}
+
 function pathSegment(value: string): string {
   return encodeURIComponent(value);
 }

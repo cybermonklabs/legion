@@ -14,6 +14,7 @@ import {
   type WriteRequest,
   WriteRetryCheckError,
 } from "../../api/client";
+import { artifactDeleteSegment } from "../../api/paths";
 import { askSignInAgain } from "../../api/query-client";
 import type { AuthenticatedUser } from "../../api/types";
 import {
@@ -36,7 +37,6 @@ import {
   deleteCanVerifyOnRestore,
   deleteIsPrunableCancel,
   deleteWasSent,
-  isDocumentDeleteRequest,
   newDeleteRecord,
   projectDelete,
   transitionDelete,
@@ -535,7 +535,7 @@ export class Writes {
     const { request } = spec;
     if (
       spec.kind.name === DOCUMENT_DELETE ||
-      (request !== undefined && isDocumentDeleteRequest(request))
+      (request !== undefined && artifactDeleteSegment(request) !== undefined)
     ) {
       return Promise.reject(
         new WriteConfirmationRequiredError("Open the document and confirm Delete.")
@@ -736,7 +736,7 @@ export class Writes {
 
   claimUnsent<D, K>(spec: UnsentClaimSpec<D, K>): number {
     const { refusal, request } = spec;
-    if (spec.kind.name === DOCUMENT_DELETE || isDocumentDeleteRequest(request)) {
+    if (spec.kind.name === DOCUMENT_DELETE || artifactDeleteSegment(request) !== undefined) {
       throw new WriteConfirmationRequiredError("Open the document and confirm Delete.");
     }
     if (!isConflict(refusal)) {
@@ -1358,6 +1358,8 @@ export class Writes {
       if (deleteIsPrunableCancel(next) && this.#kept.removeManaged(saved)) this.#remove(entry);
       const { outcome } = next;
       if (
+        (event.type === "check" || event.type === "reply") &&
+        event.outcome === outcome &&
         outcome?.kind === "api" &&
         (outcome.status === 401 || outcome.code === DISPATCH_LOGIN_CHANGED)
       ) {

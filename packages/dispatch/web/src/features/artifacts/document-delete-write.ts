@@ -133,7 +133,11 @@ async function readEvidence(
       ? {}
       : {
           mode,
-          proved: mayProve && approval !== null && mode.deleteCount > approval.deleteCount,
+          proved:
+            mayProve &&
+            approval !== null &&
+            approval.deleteCount !== null &&
+            mode.deleteCount > approval.deleteCount,
         };
   } catch (error) {
     signal.throwIfAborted();
@@ -232,7 +236,7 @@ export async function driveDocumentDelete(
           else if (result.mode !== undefined) {
             const { mode } = result;
             const problem =
-              mode.deleteCount !== approved.deleteCount
+              approved.deleteCount !== null && mode.deleteCount !== approved.deleteCount
                 ? "The document's delete count changed."
                 : mode.recoverable !== approved.recoverable
                   ? "The delete setting changed."
