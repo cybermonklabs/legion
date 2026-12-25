@@ -9,14 +9,20 @@ body: |-
     `20261205103100_issue_resolved.up.sql`. In a run of 3 rounds of 320 concurrent writes, 489 of
     489 creates failed before this change and all 960 writes succeeded after it. The broker and
     Dispatch now open every database connection with `default_transaction_isolation` set to
-    `read committed`, so a statement or transaction that names no isolation level runs at read
-    committed even where the database's default is `repeatable read`. On such a database, brokers
-    that started together also failed or lost writes with `could not serialize access due to
-    concurrent update (SQLSTATE 40001)`: the replica registration (`record this process's
-    candidacy in policy_replicas`, which ended the broker), the sign-in status writes, and the
-    first store of the OAuth provider secret. The broker's migration transactions and that
-    secret's store also ask for read committed themselves. A `default_transaction_isolation` in
-    Dispatch's `DATABASE_URL` or the broker's `BROKER_DATABASE_URL` is overwritten.
+    `read committed` in its startup message, `dispatch census`, `dispatch merge-window-tail` and
+    the delivery audit's connections included, so a statement or transaction that names no
+    isolation level runs at read committed even where the database's default is `repeatable read`.
+    On such a database, brokers that started together also failed or lost writes with `could not
+    serialize access due to concurrent update (SQLSTATE 40001)`: the replica registration (`record
+    this process's candidacy in policy_replicas`, which ended the broker), the sign-in status
+    writes, and the first store of the OAuth provider secret. The broker's migration transactions
+    and that secret's store also ask for read committed themselves. A
+    `default_transaction_isolation` in Dispatch's `DATABASE_URL` or the broker's
+    `BROKER_DATABASE_URL` is overwritten, in any letter case, as Dispatch's `jit` is. A pooler in
+    front of either service must pass the new startup parameter: PgBouncer refuses one it does not
+    track unless `track_extra_parameters` names it. A migration runner whose insert into its
+    version table writes no row, which a trigger or rule on that table can cause, now fails instead
+    of reporting the version as recorded.
 time: 2026-12-25T01:20:15Z
 custom:
     Issue: pr13672
