@@ -5,6 +5,9 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
@@ -88,6 +91,16 @@ func TestTheAgentMessageKindsWayBackLetsARollbackPastTheRunRetrosRollForward(t *
 	t.Parallel()
 	ctx := context.Background()
 	store := migratedStore(t)
+	const archived = "LEGION-9876"
+	execAll(t, store,
+		`insert into run_retros (issue, generation, tree, started_at)
+		 values ('LEGION-9876', 7, 'LEGION-9876', '2026-12-01T09:00:00Z')`,
+		`insert into task_retros (issue, generation, task, tree, retro_started_at, opened_at, bound_at, agent, entry, ended_at, outcome, ended_by)
+		 values
+		   ('LEGION-9876', 7, 'one', 'LEGION-9876', '2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z', '2026-12-02T10:00:00Z',
+		    'legion-legion-legion-9876-implementer', 0, '2026-12-01T11:00:00Z', 'passed', 'report'),
+		   ('LEGION-9876', 7, 'two', 'LEGION-9876', '2026-12-01T12:00:00Z', '2026-12-01T12:00:00Z', '2026-12-02T12:00:00Z',
+		    'legion-legion-legion-9876-implementer-2', 0, '2026-12-02T12:00:00Z', 'stopped', 'bound')`)
 	for _, kind := range []string{"agent_message", "notice"} {
 		if err := queueRowOfKind(store, kind); err != nil {
 			t.Fatalf("queue %s before the rollback: %v", kind, err)
@@ -113,8 +126,27 @@ func TestTheAgentMessageKindsWayBackLetsARollbackPastTheRunRetrosRollForward(t *
 		t.Fatalf("queue agent_message after its way back: %v; want outbox_kind_fkey to refuse it", err)
 	}
 	runTheWaysBack(t, conn, runRetrosVersion-1, agentMessageKindVersion-1, "LEGION")
+	if got := rowsAsText(t, store, `select coalesce(to_regclass('run_retros')::text, 'none')`); !slices.Equal(got, []string{"none"}) {
+		t.Fatalf("run_retros after the deeper rollback = %v; want the old release's schema with no run summary table", got)
+	}
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("roll forward after the rollback: %v", err)
+	}
+	if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		retros, err := record.NewStore().RetrosOfRun(ctx, tx, archived, 7)
+		if err != nil {
+			return err
+		}
+		if len(retros) != 2 || retros[0].Task != "one" || retros[0].EndedBy != record.RetroEndReport ||
+			retros[1].Task != "two" || retros[1].EndedBy != record.RetroEndBound {
+			t.Fatalf("archived retros after the roll-forward = %+v; want both tasks with their distinct outcomes", retros)
+		}
+		if !retros[0].StartedAt.IsZero() || !retros[1].StartedAt.IsZero() {
+			t.Fatalf("archived retros after roll-forward claim a start of the missing issue run: %+v", retros)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("read archived retro records after the roll-forward: %v", err)
 	}
 	if got := rowsAsText(t, store, `select kind from outbox order by kind`); !slices.Equal(got, []string{"notice"}) {
 		t.Errorf("rows after the roll-forward = %v, want the notice kept and the old message gone", got)

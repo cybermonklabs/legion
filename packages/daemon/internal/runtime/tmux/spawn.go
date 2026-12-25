@@ -472,6 +472,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		streamAddress: r.streamAddress, bootTokenFile: files[0].Path, providerEnvDir: r.providerEnvDir,
 		sudo: r.pane.Sudo(), paneUser: r.pane.Account().Name, inner: inner,
 	})
+	command = "export LEGION_GENERATION=" + strconv.FormatUint(spec.Generation, 10) + " && " + command
 	leakCheck, err := resolveLeakCheck(r.ownEnviron)
 	if err != nil {
 		if broken, ok := leakguard.BrokenAt(err); ok {

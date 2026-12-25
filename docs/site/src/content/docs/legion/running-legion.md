@@ -261,22 +261,19 @@ needs a webhook or a separate read:
   A merged answer ends that reader without a head follow, mergeability fact or review read.
   The merge-queue read and the read of linked pull requests also record merges.
   The task's start and handoff reads apply a close without merging as its webhook would.
-  The merge of the task's own pull request does not depend on its destination branch. It moves
-  an issue waiting on it in `merging` to `verifying` once no other pull
-  request of the issue holds its close, where its close waits for its checks and for the issues
-  beneath it ([the close](/legion/legion/concepts/#the-close)), and tells the architect
-  `pr-merged` if the issue is not yet waiting on the merge, or `pr-holds-close` for each pull
-  request the issue links that is still open. A close without merging tells the architect
+  A recorded merge finishes the task that waits on that pull request, without ending unrelated work.
+  The issue moves to `verifying` after its tasks finish and no linked pull request holds its close.
+  It still waits for its checks and for the issues beneath it ([the close](/legion/legion/concepts/#the-close)).
+  The daemon tells the architect `pr-merged` if a task is not yet waiting on its merge, or `pr-holds-close` for an open linked pull request holding the close.
+  A close without merging tells the architect
   `pr-closed-others-open` while another pull request of the issue that holds the close is open:
   one the issue links, or the task's own. Another open pull request on the task's branch that the
   issue does not link holds nothing. The close of the last one that holds the close first reads
   the task's branch on GitHub again, judges the wait of the merge again, and tells
   `pr-closed-unmerged` only where that read finds none open that holds the close and no merge
   moves the issue on.
-  The merge of the pull request of the task that merges closes each other task's open pull
-  request with the comment `Merged in #<n>.`. A close of such a pull request after that merge tells
-  the architect nothing and reads no branch: the work it holds merged.
-  The comment is written once: after a lost answer, the retry looks for the comment's hidden key before it writes again.
+  Merging one task does not close another task's pull request.
+  The architect decides whether to close a pull request whose work was delivered by another merge.
 - **A head that moved.** These reads, the merge-state ladder, the base's batch and the conflict
   confirm follow a head GitHub shows open but the record does not hold.
   They first apply the unrecorded pushes they can rebuild from GitHub's branch activity, oldest
@@ -2509,8 +2506,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   `production_check` is worked by the implementer, and one opened after it by the role that
   setting names.
 
-  The `merge waits` line counts the review rounds whose approved head waits on GitHub's merge
-  state and names the oldest head: its issue, the pull request the wait is on (`<repo>#<number>`
+  The `merge waits` line counts each task's review round whose approved head waits on GitHub's merge state.
+  It names the oldest head: its issue, the pull request the wait is on (`<repo>#<number>`
   when it is in another repository than the issue's own pull request), the head, and what the record holds
   of the daemon's last read of that head (`merge waits: none` when no round waits). The part after
   the head reads one of four ways, each saying what the record holds; only a reading with a state

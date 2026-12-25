@@ -70,13 +70,11 @@ from the repository's default branch. The controller files for Legion a defect i
 token does not reach, and passes no message on. A problem that needs a decision goes to a person
 in a Dispatch ask.
 
-Each admitted issue gets an **architect**, which owns the issue's tree. It writes the spec, splits
-large work into child issues, and runs each change through the phase workers its plan names, in the
-order it names them — in the default steps a **planner**, an **implementer**, a **tester** and a
-**reviewer** — then a **merger**. The phase workers of an issue share its one workspace, and the
-planner, the implementer, the tester and the reviewer each record a structured handoff on the issue
-in Dispatch, which the next role reads and a restarted agent recovers from. The coordinator writes
-the issue's status back to Dispatch as the work moves (In Progress, Testing, Needs Review, Retro).
+Each admitted issue gets an **architect**, which writes the spec and selects a plan.
+The plan gives each task one role and names the prerequisites that decide when it starts.
+In the standard plan a **planner** and **implementer** work in order, a **tester** and **reviewer** can work together, and the architect accepts the result.
+Workers report their attempts and the revisions they used in Dispatch.
+A **merger** acts when a planned merge has its required evidence, and Dispatch records delivery and verified close.
 
 Two decisions stay with people:
 
@@ -92,7 +90,7 @@ Two decisions stay with people:
   whether and when it lands, so a check it requires, or a review a person must give, stays
   theirs; the coordinator submits no merge and turns auto-merge on nowhere.
 
-The coordinator runs its agents as Oh My Pi sessions, or a phase worker on Claude Code where the
+The coordinator runs its agents as Oh My Pi sessions, or a task worker on Claude Code where the
 deployment puts it there, either in tmux panes on one host or, in a Kubernetes cluster, in one
 Agent Sandbox pod for each issue.
 

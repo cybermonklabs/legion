@@ -2,6 +2,7 @@ package workflowstore
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -13,7 +14,8 @@ type ReportRun struct {
 	Issue, ID, Task, Kind, Role, Writer, Result string
 	Place                                       int
 	Generation                                  int64
-	Started, Ended                              bool
+	StartedAt                                   *time.Time
+	Ended                                       bool
 }
 
 func ReadReportRun(ctx context.Context, q store.Queryer, issue, run string) (ReportRun, error) {
@@ -21,25 +23,34 @@ func ReadReportRun(ctx context.Context, q store.Queryer, issue, run string) (Rep
 	err := q.QueryRow(ctx, `
 		select attributes->>'task', attributes->>'kind', attributes->>'role', made_by->>'id',
 		       coalesce(attributes->>'result', ''), (attributes->>'step')::integer,
-		       (attributes->>'generation')::bigint, attributes ? 'started_at', attributes ? 'ended_at'
+		       (attributes->>'generation')::bigint, (attributes->>'started_at')::timestamptz, attributes ? 'ended_at'
 		from workflow_nodes
 		where kind = 'step' and id = $2 and attributes->>'issue' = $1 and made_by->>'kind' = 'session'
 	`, issue, run).Scan(&step.Task, &step.Kind, &step.Role, &step.Writer, &step.Result,
-		&step.Place, &step.Generation, &step.Started, &step.Ended)
+		&step.Place, &step.Generation, &step.StartedAt, &step.Ended)
 	return step, err
 }
 
-// NewerGeneration uses the plan and step projections that take the issue's owner lock.
-func (run ReportRun) NewerGeneration(ctx context.Context, q store.Queryer) (bool, error) {
+// Superseded reports whether the issue's current projections have moved past this run.
+// The same-step comparison follows compareRuns even before the newer run binds its launch.
+func (run ReportRun) Superseded(ctx context.Context, q store.Queryer) (bool, error) {
 	var newer bool
 	err := q.QueryRow(ctx, `
 		select exists (
 			select 1 from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
 			where t.to_kind = 'issue' and t.to_id = $1 and t.kind = 'part_of' and t.asserted
-			  and t.from_kind in ('step', 'plan') and (n.attributes->>'generation')::bigint > $2
+			  and t.from_kind in ('step', 'plan')
 			  and n.made_by->>'kind' = 'session' and n.made_by->>'id' = $3
+			  and (
+				(n.attributes->>'generation')::bigint > $2
+				or (t.from_kind = 'step' and (n.attributes->>'generation')::bigint = $2
+				    and n.attributes->>'task' = $4 and n.attributes->>'kind' = $5
+				    and (n.attributes->>'step')::integer = $6
+				    and ((n.attributes->>'started_at')::timestamptz, n.id collate "C")
+				        > ($7::timestamptz, $8::text collate "C"))
+			  )
 		)
-	`, run.Issue, run.Generation, run.Writer).Scan(&newer)
+	`, run.Issue, run.Generation, run.Writer, run.Task, run.Kind, run.Place, run.StartedAt, run.ID).Scan(&newer)
 	return newer, err
 }
 
@@ -130,35 +141,29 @@ func StandingRunReportState(ctx context.Context, q store.Queryer, issue, run str
 	return state, err
 }
 
-func HistoricalRunReport(ctx context.Context, q store.Queryer, issue, run string, launch int64) (report.Receipt, error) {
-	return scanRunReport(q.QueryRow(ctx, runReportRows+` and r.launch = $3 and r.state = 'historical'`, issue, run, launch))
+func ReportBySubmission(ctx context.Context, q store.Queryer, issue, run string, launch int64, afterReceipt string) (report.Receipt, error) {
+	return scanRunReport(q.QueryRow(ctx, runReportRows+`
+		and r.launch = $3 and r.after_receipt is not distinct from nullif($4::text, '')::uuid
+	`, issue, run, launch, afterReceipt))
 }
 
-func InsertHistoricalRunReport(ctx context.Context, tx pgx.Tx, r report.Receipt) (string, error) {
+func InsertHistoricalRunReport(ctx context.Context, tx pgx.Tx, r report.Receipt, afterReceipt string) (string, error) {
 	var id string
 	err := tx.QueryRow(ctx, `
-		insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, state, historical_body, result_pull_request)
-		values ($1, $2, $3, $4, $5, $6, coalesce($7::text[], '{}'), 'historical', $8, $9) returning id::text
-	`, r.Issue, r.Run, int64(r.Launch), r.Summary, r.Verdict, r.Commit, r.FailedTasks, r.Body, r.PullRequest).Scan(&id)
+		insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, state, historical_body, result_pull_request, after_receipt)
+		values ($1, $2, $3, $4, $5, $6, coalesce($7::text[], '{}'), 'historical', $8, $9, nullif($10::text, '')::uuid) returning id::text
+	`, r.Issue, r.Run, int64(r.Launch), r.Summary, r.Verdict, r.Commit, r.FailedTasks, r.Body, r.PullRequest, afterReceipt).Scan(&id)
 	return id, err
 }
 
-func MatchingStandingRunReport(ctx context.Context, q store.Queryer, issue, run string, launch int64, facts report.Facts) (report.Receipt, error) {
-	return scanRunReport(q.QueryRow(ctx, standingRunReportRows+`
-		and r.launch = $3 and r.summary = $4 and r.verdict = $5 and r.commit_id = $6
-		and r.return_to is not distinct from $7 and r.failed_tasks = coalesce($8::text[], '{}')
-		and coalesce(h.body, '') = $9 and r.result_pull_request is not distinct from $10::jsonb
-	`, issue, run, launch, facts.Summary, facts.Verdict, facts.Commit, facts.ReturnTo, facts.FailedTasks, facts.Body, facts.PullRequest))
-}
-
-func InsertRunReport(ctx context.Context, tx pgx.Tx, receipt report.Receipt) (string, error) {
+func InsertRunReport(ctx context.Context, tx pgx.Tx, receipt report.Receipt, afterReceipt string) (string, error) {
 	var id string
 	err := tx.QueryRow(ctx, `
-		insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, return_to, failed_tasks, handoff_id, result_pull_request)
-		values ($1, $2, $3, $4, $5, $6, $7, coalesce($8::text[], '{}'), nullif($9::text, '')::uuid, $10)
+		insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, return_to, failed_tasks, handoff_id, result_pull_request, after_receipt)
+		values ($1, $2, $3, $4, $5, $6, $7, coalesce($8::text[], '{}'), nullif($9::text, '')::uuid, $10, nullif($11::text, '')::uuid)
 		returning id::text
 	`, receipt.Issue, receipt.Run, int64(receipt.Launch), receipt.Summary, receipt.Verdict, receipt.Commit,
-		receipt.ReturnTo, receipt.FailedTasks, receipt.HandoffID, receipt.PullRequest).Scan(&id)
+		receipt.ReturnTo, receipt.FailedTasks, receipt.HandoffID, receipt.PullRequest, afterReceipt).Scan(&id)
 	return id, err
 }
 

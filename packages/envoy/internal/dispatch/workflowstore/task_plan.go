@@ -129,6 +129,10 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		}
 		delete(old, key)
 	}
+	for _, task := range selected.generatedTasks() {
+		key := task.key()
+		keys, slugs = append(keys, key), append(slugs, key)
+	}
 	_, err := tx.Exec(ctx, `
 		insert into workflow_task_slots (issue_key, task_key, task_id)
 		select $1, t.key, t.slug from unnest($2::text[], $3::text[]) t(key, slug)
@@ -139,10 +143,14 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		return err
 	}
 	if len(old) > 0 {
+		removed := make([]string, 0, len(old))
+		for key := range old {
+			removed = append(removed, key)
+		}
 		_, err = tx.Exec(ctx, `
 			update workflow_task_slots set cancelled = true, readiness_revision = readiness_revision + 1
-			where issue_key = $1 and not cancelled and not (task_key = any($2::text[]))
-		`, issue, keys)
+			where issue_key = $1 and not cancelled and task_key = any($2::text[])
+		`, issue, removed)
 		if err != nil {
 			return err
 		}
@@ -178,6 +186,30 @@ func TaskReadinessChanged(ctx context.Context, tx pgx.Tx, plan *Plan, changed []
 	for _, task := range plan.Tasks {
 		if affected[task.ID] {
 			keys = append(keys, task.TaskKey())
+		}
+	}
+	for _, key := range changed {
+		if _, generated := generatedTaskOf(key); generated {
+			keys = append(keys, key)
+		}
+	}
+	for _, source := range plan.Tasks {
+		workflow := TaskWorkflow{Plan: plan}
+		if !workflow.SeparatelyMerges(source) {
+			continue
+		}
+		contributions, checks := mergePlanTasks(plan, source)
+		touched := func(task PlanTask) bool { return affected[task.ID] }
+		duty := generatedTask{generation: plan.Generation, serves: source.TaskKey()}
+		if slices.ContainsFunc(contributions, touched) || slices.ContainsFunc(checks, touched) {
+			duty.role = generatedMerger
+			keys = append(keys, duty.key())
+			duty.role = generatedRetro
+			keys = append(keys, duty.key())
+		}
+		if affected[source.ID] {
+			duty.role = generatedProduction
+			keys = append(keys, duty.key())
 		}
 	}
 	_, err := tx.Exec(ctx, `update workflow_task_slots set readiness_revision = readiness_revision + 1

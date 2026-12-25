@@ -3,10 +3,7 @@
 -- 20261224031636 retagged pending ancestry reads as task_attestation_read. Leave those rows
 -- untouched. The heads checkpoint lived in the deleted writer rows, not in a separate table.
 -- Keep the 'join' wait and its attempt legal so the workflow can recover tasks that were waiting.
--- Do not remove preparation while an unstarted owner-plan task still needs it to read a pull
--- request, merge, or join several inputs. A reader awaiting a saved restart needs an open pull
--- request. Check task_preparation_precheck.sql and clear affected plans on the earlier
--- release as described in docs/rollbacks/20261224031758_task_preparation_removed.md.
+-- Keep the earlier guard where no task conversion has preserved that exact plan role.
 --
 -- Run the way back with every daemon sharing this database stopped. It restores the previous
 -- due index. It does not requeue deleted writes or retag the ancestry reads: the preceding release
@@ -52,6 +49,11 @@ begin
         where (pr.issue, pr.generation, pr.branch) = (t.issue, t.generation, t.branch)
           and pr.state = 'open' and pr.head_sha ~* '^([0-9a-f]{40}|[0-9a-f]{64})$'
           and (not t.start_pull_known or (lower(pr.repo), pr.number) = (lower(t.start_pull_repo), t.start_pull_number)))))
+    and not exists (
+      select 1 from task_workflow_imports cutover
+      where cutover.issue = t.issue
+        and cutover.tasks @> jsonb_build_array(jsonb_build_object(
+          'generation', t.generation, 'legacy_task', t.task, 'legacy_place', r.position)))
   order by t.issue, t.generation, t.task, r.position
   limit 1;
   if found then

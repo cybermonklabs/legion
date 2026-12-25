@@ -20,6 +20,7 @@ create table workflow_run_reports (
     issue_key text not null,
     run_id uuid not null,
     launch bigint not null,
+    after_receipt uuid references workflow_run_reports(id) on delete cascade,
     summary text not null,
     verdict text not null,
     commit_id text not null,
@@ -29,6 +30,7 @@ create table workflow_run_reports (
     state text not null default 'accepted' check (state in ('accepted', 'returned', 'applied')),
     reason text not null default '',
     foreign key (issue_key, run_id, launch) references workflow_run_launches (issue_key, run_id, launch) on delete cascade,
+    unique nulls not distinct (issue_key, run_id, launch, after_receipt),
     check ((state = 'returned') = (reason <> ''))
 );
 

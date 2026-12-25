@@ -18,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"gopkg.in/yaml.v3"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -29,8 +28,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -38,7 +35,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
@@ -62,8 +58,7 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	r.cfg.Runtime = podConfig.Runtime
 	r.cfg.DaemonURL = podURLForward(t, host, r.cfg.DaemonURL)
 	r.cfg.EnvoyURL = podURLForward(t, host, r.front.url)
-	r.cfg.DispatchURL, r.cfg.DispatchTokenBroker, r.cfg.DispatchTokenFile = podURLForward(t, host, r.scratch.base), true, ""
-	r.scratch.acceptProofsAt(r.cfg.DispatchURL)
+	taskClient := firstMessageTaskClient(t, r, podURLForward(t, host, r.scratch.base))
 	r.cfg.NatsURLs = []string{podURLForward(t, host, r.nats.url)}
 	storeURL, err := url.Parse(r.cfg.PostgresDSN)
 	if err != nil {
@@ -97,10 +92,8 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	configureFirstMessagePodModel(t, r, client, host, r.standin.url)
 	leakAPI := serveLiveLeakCheck(t)
 
-	seedFirstMessagePod(t, r, issue)
+	seedFirstMessageTasks(t, r, taskClient, issue, firstMessagePodRepository, false)
 	implementer, tester, reviewer := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester), r.token(issue, claim.RoleReviewer)
-	seedFirstMessagePlan(t, r, issue, implementer)
-	assertFirstMessageClaimVisible(t, r, implementer)
 	for _, token := range []claim.Token{tester, reviewer} {
 		if _, found := firstMessageRecordedClaim(t, r, token); found {
 			t.Fatalf("claim %s exists before boot", token)
@@ -166,27 +159,36 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 			return false
 		}
 		inputs := sessionsReadTranscript(body).inputs
-		return len(inputs) > 0 && strings.Contains(inputs[0], "Implement the issue.")
+		return len(inputs) > 0 && strings.Contains(inputs[0], " as implementer.")
 	})
 	firstMessagePodSessionCount(t, r, 1)
 
-	text := "FIRST-POD-ENVOY-" + issue
+	text, comment := "FIRST-POD-ENVOY-"+issue, "FIRST-POD-DISPATCH-"+issue
+	testWake := firstMessageLastWake(r, tester, true)
+	reviewWake := firstMessageLastWake(r, reviewer, true)
 	for range 2 {
 		if err := rigPublishKept(ctx, r.front.url, r.listenerToken, "notifications.role."+string(tester), text, nil, "first-pod-"+issue, rigLaunchSession); err != nil {
 			t.Fatal(err)
 		}
 	}
-	firstMessagePodInput(t, r, sessions, tester, text, pod)
-	firstMessagePodOneProcess(t, r, kubeconfig, kubecontext, tester, pod)
-	firstMessagePodSessionCount(t, r, 2)
-
-	recordFirstMessagePullRequest(t, r, issue, firstMessagePodRepository)
-	comment := "FIRST-POD-DISPATCH-" + issue
 	postFirstMessageComment(t, r.scratch.base, issue, reviewer, comment)
+	firstMessageAwaitWakeAck(t, r, tester, true, testWake)
+	firstMessageAwaitWakeAck(t, r, reviewer, true, reviewWake)
+	roles = firstMessagePodRoles(t, kubeconfig, kubecontext, pod.Namespace, pod.Name)
+	if roles["implementer"] != 1 || roles["tester"] != 0 || roles["reviewer"] != 0 {
+		t.Fatalf("the kept messages started a worker before Dispatch made its task ready: %v", roles)
+	}
+	firstMessagePodSessionCount(t, r, 1)
+
+	firstMessageMakeChecksReady(t, r, taskClient, issue, firstMessagePodRepository.head)
+	_, testLaunch := firstMessageTaskAttempt(t, r, taskClient, issue, claim.RoleTester)
+	_, reviewLaunch := firstMessageTaskAttempt(t, r, taskClient, issue, claim.RoleReviewer)
+	firstMessagePodInput(t, r, sessions, tester, text, pod)
 	firstMessagePodInput(t, r, sessions, reviewer, comment, pod)
+	firstMessagePodOneProcess(t, r, kubeconfig, kubecontext, tester, pod)
 	firstMessagePodOneProcess(t, r, kubeconfig, kubecontext, reviewer, pod)
-	if got := r.issue(issue).Phase; got != phase.Implementing {
-		t.Fatalf("issue %s advanced to %s before its implementer completed, want implementing", issue, got)
+	if r.claim(tester).Session != testLaunch.Session || r.claim(reviewer).Session != reviewLaunch.Session {
+		t.Fatal("the issue pod did not deliver the messages to the sessions Dispatch authorized")
 	}
 	firstMessagePodSessionCount(t, r, 3)
 }
@@ -200,35 +202,6 @@ func firstMessagePodSessionCount(t *testing.T, r *rig, want int) {
 	if count != want {
 		t.Fatalf("pod session count = %d, want %d", count, want)
 	}
-}
-
-func seedFirstMessagePod(t *testing.T, r *rig, issue string) {
-	t.Helper()
-	ctx := context.Background()
-	r.board.show(issue, "in_progress")
-	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{Key: issue, Repo: burstableLiveRepository.String(), DefaultBranch: "master", GitHubRepo: burstableLiveRepository.String(),
-			Tree: issue, Project: r.cfg.Project, Title: "First-message pod proof", Phase: phase.Implementing, Generation: 1,
-			Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true}, phase.Implementing); err != nil {
-			return err
-		}
-		return r.admit(ctx, tx, issue)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, issue, treelifecycle.AuthorityWorkflow); err != nil {
-		t.Fatal(err)
-	}
-	token := r.token(issue, claim.RoleImplementer)
-	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{Token: token, Project: r.project, Tree: issue, Issue: issue, Role: claim.RoleImplementer,
-		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("pod-proof-" + randomSuffix(t)), ServingGeneration: 1}); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.st.PutDelivery(ctx, token, supervise.Delivery{ID: "pod-proof-" + randomSuffix(t), Task: "Implement the issue.", Generation: 1,
-		Phase: phase.Implementing, QueuedAt: time.Now()}); err != nil {
-		t.Fatal(err)
-	}
-	writePrompt(t, r.cfg, token)
 }
 
 func firstMessagePodClaim(t *testing.T, r *rig, token claim.Token) supervise.Claim {

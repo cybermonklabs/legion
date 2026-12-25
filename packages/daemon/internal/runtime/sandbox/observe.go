@@ -52,6 +52,33 @@ func (r *Runtime) viewOf(name string, s *sandbox) view {
 	return v
 }
 
+func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, generation uint64) (runtime.Locator, bool, error) {
+	name := r.sandboxOf(token)
+	s, err := r.readSandbox(ctx, name)
+	if err != nil || s == nil {
+		return runtime.Locator{}, false, err
+	}
+	pod, err := r.kube.CoreV1().Pods(r.namespace).Get(ctx, name, metav1.GetOptions{})
+	if fault.Kubernetes(fault.KubePodGet, err).Class == fault.Gone {
+		return runtime.Locator{}, false, nil
+	}
+	if err != nil {
+		return runtime.Locator{}, false, err
+	}
+	if !ownedBy(pod, s.UID) || terminal(pod) {
+		return runtime.Locator{}, false, nil
+	}
+	state, connected := r.launchers.state(token, string(pod.UID))
+	if !connected {
+		return runtime.Locator{}, false, fmt.Errorf("the launcher of %s has not reported its process in pod %s", token, pod.UID)
+	}
+	if state.Child != nil && state.Child.Generation == generation || state.LastExit != nil && state.LastExit.Generation == generation {
+		slot, _ := token.Slot()
+		return r.locatorFor(token, claim.Role(slot), pod.UID, generation), true, nil
+	}
+	return runtime.Locator{}, false, nil
+}
+
 func (r *Runtime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Observation, error) {
 	if err := r.checkLocator(loc); err != nil {
 		return runtime.Observation{}, err

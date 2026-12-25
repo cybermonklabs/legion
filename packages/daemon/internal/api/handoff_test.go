@@ -382,6 +382,32 @@ func TestHandoffCompleteRecordsTheImplementersRecordAndTheOpenPullRequestGitHubS
 	}
 }
 
+func TestUnboundHandoffRequiresAnImportedClaim(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	github := newHandoffGitHub(t)
+	h := newWorkflowHandoffHarness(t, github, io.Discard)
+	seedIssueAt(t, h, key, phase.Implementing)
+	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
+
+	answer := h.complete(HandoffCompleteRequest{
+		GrantID: implementer.grant(t),
+		Summary: "implemented",
+		Commit:  headSHA,
+		Report:  implementer.report("implement", 2),
+	})
+	if answer.Code != http.StatusConflict {
+		t.Errorf("handoff for an unimported claim = %d %s, want conflict", answer.Code, answer.Body)
+	}
+	assertIssuePhase(t, h, phase.Implementing)
+	if writes := h.handoffs.written; len(writes) != 0 {
+		t.Errorf("handoff for an unimported claim wrote %+v, want no report", writes)
+	}
+	if served := github.serves(); len(served) != 0 {
+		t.Errorf("handoff for an unimported claim read GitHub endpoints %v", served)
+	}
+}
+
 func TestOneCallFinishesAStepWithTheReportTheDaemonWrites(t *testing.T) {
 	t.Parallel()
 	h, _, _ := newEntryHarness(t)

@@ -1,17 +1,53 @@
 package daemon
 
 import (
+	"context"
 	"log/slog"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
+
+func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispatch.HTTPClient) error {
+	deployment := cfg.Deployment()
+	project := cfg.Projects[cfg.Project]
+	var defaults []taskgraph.Role
+	for _, step := range project.RunsByDefault() {
+		role := deployment.Roles[step.Role]
+		together := step.Together || project.DefaultSteps == nil && step.Role == "reviewer"
+		defaults = append(defaults, taskgraph.Role{
+			Name: step.Role, Agent: step.Key, Type: string(role.Type), Model: role.Model, Together: together,
+		})
+	}
+	w.taskReady = make(chan struct{})
+	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+		return w.applyTaskSnapshot(ctx, snapshot, client, defaults)
+	})
+	if err != nil {
+		return err
+	}
+	queue.prepare = w.prepareTaskWorkflow
+	queue.retained = func(ctx context.Context, project string) ([]string, error) {
+		importing, err := w.bootStore.PendingTaskWorkflowImports(ctx, project)
+		if err != nil {
+			return nil, err
+		}
+		held, err := w.bootStore.HeldTaskIssues(ctx, project)
+		return append(importing, held...), err
+	}
+	queue.life = w.life
+	queue.ready = w.taskReady
+	w.taskIssues = queue
+	return nil
+}
 
 func (w *workflowRuntime) useRankWake() {
 	w.rankWake = make(chan struct{}, 1)

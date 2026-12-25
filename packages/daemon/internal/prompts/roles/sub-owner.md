@@ -20,8 +20,6 @@ Follow step 1, the architect's step 7 and "In every role". Write no spec, file n
 
 ## Working with Legion
 
-- **Each part is a `plan_task` block** of the issue's plan, with its own `steps`. Its `parent` names your task's block.
-- **Needs that Legion can run.** A part can need the other parts of your task. It can also need a top-level task that does not wait for yours. Your task must not be a part of that task. A part needs neither your own task nor a part of another task.
-- **A need that keeps the merge.** A need of a top-level task keeps its merge when that task says `merges="true"` or another task already needs it. A top-level task that no task needs merges by itself, so a need of yours would stop that merge.
-- **When parts can change.** Legion takes a change of your parts only while your task is at its parts or stopped. `read_record` shows its state.
+- **Propose work in `plan.md`.** Give the architect separate `plan_task` blocks to select. Give each runnable task one `role` and its result. Use Dispatch block references in `needs` for prerequisites and `attests` for the work a check judges. The architect selects the version that runs.
+- **Preserve the owner's merge choices.** Name planned deliveries explicitly. A join can read its named inputs once they are ready. An ordinary dependent of separately merging work waits for its delivery.
 - **Two `legion` operations:** `read_record`, and `ready_for_update` to answer an update round. Legion refuses a sub-owner each other operation that the text above names.

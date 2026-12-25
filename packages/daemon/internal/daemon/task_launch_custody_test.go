@@ -1,0 +1,247 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
+)
+
+const custodyTestIssue = "LEGION-209"
+const custodyTestAttempt = "a73401a7-e801-46bd-b838-598b80b0cae1"
+
+func taskCustodyTestStore(t *testing.T) *store.Store {
+	t.Helper()
+	st := openOutboxStore(t, isolatedOutboxPool(t))
+	if _, err := st.Pool().Exec(t.Context(), `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
+		values ($1, 'LEGION', $1, 'Build the fixture', 'implementing', 1, 'in_progress', 'A', 1)`, custodyTestIssue); err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+type lostTakeResponse struct {
+	http.RoundTripper
+	lost bool
+}
+
+func (tr *lostTakeResponse) RoundTrip(req *http.Request) (*http.Response, error) {
+	res, err := tr.RoundTripper.RoundTrip(req)
+	if err != nil || tr.lost || res.StatusCode != http.StatusOK {
+		return res, err
+	}
+	tr.lost = true
+	res.Body.Close()
+	return nil, io.ErrUnexpectedEOF
+}
+
+func TestTaskLaunchRecoversCommittedTakeWhenTheReplyIsLost(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	var mu sync.Mutex
+	var takes []dispatch.TaskTake
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v2/issues/LEGION-209/tasks/build/take" {
+			http.NotFound(w, r)
+			return
+		}
+		var take dispatch.TaskTake
+		if err := json.NewDecoder(r.Body).Decode(&take); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		takes = append(takes, take)
+		if take != takes[0] || take.ReadinessRevision != 7 || take.RequestID == "" {
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(dispatch.TaskGrant{Task: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt})
+	}))
+	t.Cleanup(s.Close)
+	client := dispatch.New(s.URL, 1, &lostTakeResponse{RoundTripper: s.Client().Transport})
+	w := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion"}
+	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true}
+	ready := dispatch.WorkflowTaskSlot{Key: "build", Ready: true, ReadinessRevision: 7}
+	if err := w.launchSelectedTask(ctx, snapshot, ready); err == nil {
+		t.Fatal("the committed take's response was delivered")
+	}
+	pending, err := st.ReserveTaskTake(ctx, custodyTestIssue, "build", 7)
+	if err != nil || pending.Attempt != "" {
+		t.Fatalf("durable take after the reply loss = %+v, %v", pending, err)
+	}
+	restarted := &workflowRuntime{bootStore: st, dispatch: dispatch.New(s.URL, 1, s.Client().Transport), dispatchProject: "LEGION", projectID: "legion"}
+	held := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: pending.TeamRun, Attempt: custodyTestAttempt, ReadinessRevision: 8, LaunchReady: true}
+	if err := restarted.launchSelectedTask(ctx, snapshot, held); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := st.ReserveTaskTake(ctx, custodyTestIssue, "build", 7)
+	if err != nil || saved.Attempt != custodyTestAttempt || saved.RequestID != pending.RequestID {
+		t.Fatalf("replayed committed take = %+v, %v, want the original attempt and request", saved, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(takes) != 2 || takes[0] != takes[1] {
+		t.Fatalf("Dispatch received takes %+v, want the same saved take twice", takes)
+	}
+}
+
+func TestTaskLaunchDoesNotSpawnUntilDispatchConfirms(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	r := newIssueRig(t)
+	r.sup.store, r.sup.deps.Store = st, st
+	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "build", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	client := &taskConfirmationTestClient{team: take.TeamRun}
+	w := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
+	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
+		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun,
+			Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer"}}}}
+	slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
+	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+		t.Fatal(err)
+	}
+	if launches := r.rt.CallsOf("Spawn"); len(launches) != 0 {
+		t.Fatalf("the refused confirmation started %d processes", len(launches))
+	}
+	saved, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, "build", custodyTestAttempt)
+	if err != nil || !found || saved.BindingID == "" || saved.Placement != nil || saved.ProcessGeneration != 0 {
+		t.Fatalf("custody after refused confirmation = %+v, %t, %v, want the original reservation without a process or confirmation", saved, found, err)
+	}
+	client.acceptedRevision = 7
+	slot.ReadinessRevision = 7
+	confirmed, err := client.ConfirmTaskLaunch(ctx, saved.Issue, saved.Attempt, saved.Launch,
+		report.Binding{TeamRun: saved.TeamRun, BindingID: saved.BindingID, ReadinessRevision: slot.ReadinessRevision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskConfirmation(ctx, saved, *confirmed.Placement, ""); err != nil {
+		t.Fatal(err)
+	}
+	restarted := newIssueRig(t)
+	restarted.sup.store, restarted.sup.deps.Store = st, st
+	w.outbox.supervisor = restarted.sup
+	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+		t.Fatal(err)
+	}
+	if launches := restarted.rt.CallsOf("Spawn"); len(launches) != 1 {
+		t.Fatalf("the accepted confirmation started %d processes, want one", len(launches))
+	}
+	admitted, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, "build", custodyTestAttempt)
+	if err != nil || !found || admitted.BindingID != saved.BindingID || admitted.ProcessGeneration == 0 || admitted.Placement == nil {
+		t.Fatalf("custody after confirmed launch = %+v, %t, %v, want the same binding with a real process", admitted, found, err)
+	}
+}
+
+func TestTaskReleaseClosesBeforeStopAndOpensAfterDurableEnd(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	r := newIssueRig(t)
+	r.sup.store, r.sup.deps.Store = st, st
+	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "build", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	client := &taskReleaseTestClient{
+		taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6},
+		store: st, runtime: r.rt,
+	}
+	w := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
+	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
+		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun,
+			Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer"}}}}
+	slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
+	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+		t.Fatal(err)
+	}
+	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Uncertain})
+	if err := w.releaseSelectedTask(ctx, snapshot, slot); err == nil || client.opened || client.closed == nil {
+		t.Fatalf("release while the process end is unknown = %v, closed %v, opened %v", err, client.closed != nil, client.opened)
+	}
+	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+	w = &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
+	slot.ClosedAt = client.closed
+	if err := w.releaseSelectedTask(ctx, snapshot, slot); err != nil || !client.opened {
+		t.Fatalf("resume the release after the runtime can prove the process ended = %v, opened %v", err, client.opened)
+	}
+}
+
+type taskReleaseTestClient struct {
+	taskConfirmationTestClient
+	store   *store.Store
+	runtime *fake.Runtime
+	closed  *time.Time
+	opened  bool
+}
+
+const custodyTestRelease = "fda2cdc3-c540-4f30-bc4a-b55db73bf40c"
+
+func (c *taskReleaseTestClient) CloseTaskRelease(_ context.Context, issue, task string, input dispatch.TaskReleaseClose) (dispatch.TaskRelease, error) {
+	if issue != custodyTestIssue || task != "build" || input.TeamRun != c.team || input.Attempt != custodyTestAttempt {
+		return dispatch.TaskRelease{}, errors.New("wrong custody requested for release")
+	}
+	if c.closed == nil {
+		if stopped := c.runtime.CallsOf("Suspend"); len(stopped) != 0 {
+			return dispatch.TaskRelease{}, errors.New("the daemon stopped the process before asking Dispatch to close custody")
+		}
+		closed := time.Now()
+		c.closed = &closed
+	}
+	return dispatch.TaskRelease{Task: task, ReleaseID: custodyTestRelease, ClosedAt: c.closed,
+		Launches: []dispatch.TaskLaunchEnd{{Attempt: custodyTestAttempt, Number: 1}}}, nil
+}
+
+func (c *taskReleaseTestClient) OpenTaskRelease(ctx context.Context, issue, task string, input dispatch.TaskReleaseOpen) (dispatch.TaskRelease, error) {
+	if issue != custodyTestIssue || task != "build" || input.TeamRun != c.team ||
+		input.ReleaseID != custodyTestRelease || len(input.Ended) != 1 ||
+		input.Ended[0] != (dispatch.TaskLaunchEnd{Attempt: custodyTestAttempt, Number: 1}) {
+		return dispatch.TaskRelease{}, errors.New("the release has no exact proof for the confirmed launch")
+	}
+	launch, found, err := c.store.LatestTaskLaunch(ctx, issue, task, custodyTestAttempt)
+	if err != nil || !found || launch.EndedAt == nil {
+		return dispatch.TaskRelease{}, errors.New("the daemon opened custody before the process end was durable")
+	}
+	c.opened = true
+	return dispatch.TaskRelease{Task: task, ReleaseID: custodyTestRelease}, nil
+}
+
+type taskConfirmationTestClient struct {
+	dispatch.Client
+	dispatch.TaskWorkflowClient
+	team             string
+	acceptedRevision int64
+}
+
+func (c *taskConfirmationTestClient) ConfirmTaskLaunch(_ context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
+	if issue != custodyTestIssue || attempt != custodyTestAttempt || number != 1 || binding.TeamRun != c.team ||
+		binding.BindingID == "" || binding.ReadinessRevision != c.acceptedRevision {
+		return report.Confirmation{}, &dispatch.Error{Status: http.StatusConflict}
+	}
+	return report.Confirmation{Placement: &report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue}}, nil
+}

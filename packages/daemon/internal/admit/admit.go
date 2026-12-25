@@ -42,6 +42,7 @@ type Admission struct {
 	rank              rankReads
 	experiments       []config.Experiment
 	stalledTreeNotice time.Duration
+	taskReader        func(string)
 
 	mu                             sync.Mutex
 	pending                        map[string]heldSummary
@@ -89,6 +90,16 @@ func (a *Admission) UseLingerWake(wake func(pass uint64, deadline time.Time)) {
 
 func (a *Admission) ReportCapabilities(open func() []string) {
 	a.openCapabilities = open
+}
+
+func (a *Admission) UseTaskReader(read func(string)) {
+	a.taskReader = read
+}
+
+func (a *Admission) readTaskAfterCommit(ctx context.Context, issue string) {
+	if a.taskReader != nil {
+		pg.OnCommit(ctx, func() { a.taskReader(issue) })
+	}
 }
 
 func (a *Admission) UseReleasedWakes(read func(ctx context.Context, tx pgx.Tx, claims []supervise.Claim) ([]workflow.ReleasedWake, error)) {
@@ -1331,17 +1342,6 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	}
 	orphan := carry && !claim.IsTreeRoot(stored.Key, stored.Tree)
 	oldTree, oldGeneration := stored.Tree, stored.Generation
-	if orphan {
-		left, err := a.store.Plan(ctx, tx, stored.Key, oldGeneration)
-		if err != nil {
-			return fmt.Errorf("read the plan of re-admitted orphan %s: %w", stored.Key, err)
-		}
-		if !record.CanCarryPlan(left, true) {
-			orphan = false
-			a.logOnCommit(ctx, "admission: a re-admitted orphan's run walks a plan of which no one task takes its merge, so it is re-admitted without its run",
-				"issue", stored.Key, "generation", oldGeneration, "version", left.Version.Version)
-		}
-	}
 	oldBinding := stored.LiveSlotBinding()
 	var gates map[record.DesignStep]record.DesignGate
 	var pulls []record.PullRequest
@@ -1784,6 +1784,7 @@ func (a *Admission) grantSlot(ctx context.Context, tx pgx.Tx, issue record.Issue
 			return record.Slot{}, fmt.Errorf("clear the slot release of %s for what it waits on: %w", issue.Key, err)
 		}
 	}
+	a.readTaskAfterCommit(ctx, issue.Key)
 	return slot, nil
 }
 
@@ -2107,7 +2108,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 						return admitted, released, err
 					}
 				}
-				if err := a.engine.ResumeAwaitedRoot(ctx, tx, issue, *awaiting); err != nil {
+				if a.taskReader != nil {
+					a.readTaskAfterCommit(ctx, issue.Key)
+				} else if err := a.engine.ResumeAwaitedRoot(ctx, tx, issue, *awaiting); err != nil {
 					return admitted, released, fmt.Errorf("resume %s after a person's answer: %w", issue.Key, err)
 				}
 				opened = opened || facts.Gates[issue.Tree].Open()
@@ -2138,7 +2141,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				}
 				opened = opened || facts.Gates[issue.Tree].Open()
 			case record.LineFirstPhase:
-				if err := a.engine.StartFirstPhase(ctx, tx, issue, rows[issue.Key].Blockers); err != nil {
+				if a.taskReader != nil {
+					a.readTaskAfterCommit(ctx, issue.Key)
+				} else if err := a.engine.StartFirstPhase(ctx, tx, issue, rows[issue.Key].Blockers); err != nil {
 					return admitted, released, err
 				}
 			}
@@ -3094,7 +3099,6 @@ func (a *Admission) architectServed(ctx context.Context, tx pgx.Tx, root record.
 	return reached, nil
 }
 
-// Reissuing owed work does not reset the tree's quiet time.
 func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
 	facts record.LineFacts, floor stallFloor,
 ) error {

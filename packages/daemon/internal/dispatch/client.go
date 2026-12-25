@@ -1164,6 +1164,10 @@ func (c *HTTPClient) callKeyed(ctx context.Context, method, path, key string, bo
 }
 
 func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool) ([]byte, error) {
+	return c.callWithHeaders(ctx, client, method, path, key, body, decoded, nil)
+}
+
+func (c *HTTPClient) callWithHeaders(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool, headers http.Header) ([]byte, error) {
 	withTimeout := context.WithTimeout
 	if c.requestClock != nil {
 		if clk := c.requestClock(method, path); clk != nil {
@@ -1185,6 +1189,9 @@ func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, metho
 	request, err := http.NewRequestWithContext(bounded, method, route, bytes.NewReader(encoded))
 	if err != nil {
 		return nil, fmt.Errorf("create Dispatch %s %s: %w", method, path, redact.RequestError(dispatchServer, route, err))
+	}
+	for name, values := range headers {
+		request.Header[name] = values
 	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", c.userAgent)

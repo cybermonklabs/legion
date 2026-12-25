@@ -111,6 +111,8 @@ func (e *Engine) Now() time.Time { return e.now() }
 
 func (e *Engine) SlotRule() record.SlotRule { return e.cfg.SlotRule }
 
+func (e *Engine) ProductionCheckRole() claim.Role { return e.cfg.ProductionCheckRole }
+
 func (e *Engine) ExperimentSource() func(uint64) (uint64, error) { return e.cfg.ExperimentSource }
 
 func (e *Engine) RepositoryRenames() ghrepo.Renames { return e.cfg.RepositoryRenames }

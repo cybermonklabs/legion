@@ -39,6 +39,7 @@ go_library(
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/reviewround",
+        "//packages/daemon/internal/runreport",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/stateevent",
         "//packages/daemon/internal/store",

@@ -62,7 +62,6 @@ func requireHandoffReportRigInputs(t *testing.T) {
 	if os.Getenv(rigRunEnv) == "" {
 		t.Skipf("run %s to start the live rig", handoffReportScript)
 	}
-	// TestMain removes LEGION_OMP_PATH until the live fixture restores it.
 	fixtureenv.Live(t)
 	requireHandoffReportInputs(t, handoffReportScript, liveOmpPathEnv, testenvoy.PinnedListenerEnv, rigGrantsEnv, "LEGION_TEST_PG_DSN")
 }
@@ -75,7 +74,6 @@ func TestHandoffReportFirstImplementerLive(t *testing.T) {
 	pane, _, run, _ := p.initialTurn(true)
 	p.assertStillImplementing(pane, run)
 
-	// The held response would ask the pane to complete; end the pane before releasing it at cleanup.
 	p.rig.d.stop()
 	p.rig.rt.killProcessGroup(pane.locator)
 }
@@ -126,13 +124,17 @@ func TestHandoffReportSurvivesDaemonOutageLive(t *testing.T) {
 		p.restart()
 		correction.awaitReached(t, handoffReportWait)
 		returned := p.requireReceipt(run.ID, session, binding.Launch, handoffReportSummary, "returned")
+		notice := returnedReportWords(t, correction.task)
 		if returned.ID != accepted.ID || !strings.Contains(returned.Reason, handoffWrongPullHead) || !strings.Contains(returned.Reason, p.head) ||
-			!strings.Contains(correction.task, returned.Reason) {
+			!strings.Contains(notice, returned.Reason) {
 			t.Fatalf("returned receipt %s reason %q did not reach the pane with both heads; its accepted receipt was %s", returned.ID, returned.Reason, accepted.ID)
 		}
 		p.assertStillImplementing(pane, run)
-		if got := handoffTaskReport(t, correction); got == nil || *got != *binding {
-			t.Fatal("correction was not offered the original task report identity")
+		want := *binding
+		want.AfterReceipt = returned.ID
+		correction.task = notice
+		if got := handoffTaskReport(t, correction); got == nil || *got != want {
+			t.Fatal("correction did not receive the original launch and the returned receipt ID")
 		}
 		p.samePane(pane, session)
 		p.setPullHead(p.head)
@@ -376,7 +378,6 @@ func (g *handoffRequestGate) serve(w http.ResponseWriter, req *http.Request, dis
 	}
 	g.enter.Do(func() { close(g.arrived) })
 	<-g.release
-	// Killing the sender closes its connection, not the request it already sent.
 	req = req.WithContext(context.WithoutCancel(req.Context()))
 	req.Body = io.NopCloser(bytes.NewReader(body))
 	recorded := httptest.NewRecorder()
@@ -460,7 +461,6 @@ func (p *handoffReportLive) seedFirstImplementation(taskText string) {
 	}
 	listed := p.dispatch.issue(p.key)
 	cfg := engineConfig(r.cfg, "", nil)
-	// Record that the run began before its first launch, not on an unknown historical profile.
 	cfg.ReadTotals = (&workflowRuntime{}).readTotals
 	engine := workflow.New(r.records, cfg, quietLogger(), workflowtest.Core)
 	roles := stepplan.BuiltinRoles()
@@ -643,11 +643,28 @@ func (p *handoffReportLive) input(summary string) map[string]any {
 }
 
 type handoffReportIdentity struct {
-	Run       string `json:"run"`
-	Launch    int    `json:"launch"`
-	BindingID string `json:"binding_id"`
-	Phase     string `json:"phase"`
-	Branch    string `json:"branch,omitempty"`
+	Run          string `json:"run"`
+	Launch       int    `json:"launch"`
+	BindingID    string `json:"binding_id"`
+	AfterReceipt string `json:"after_receipt,omitempty"`
+	Phase        string `json:"phase"`
+	Branch       string `json:"branch,omitempty"`
+}
+
+func returnedReportWords(t *testing.T, turn string) string {
+	t.Helper()
+	for line := range strings.SplitSeq(turn, "\n") {
+		encoded, ok := strings.CutPrefix(line, "  message: ")
+		if !ok {
+			continue
+		}
+		var words string
+		if json.Unmarshal([]byte(encoded), &words) == nil && strings.Contains(words, handoffReportMarker) {
+			return words
+		}
+	}
+	t.Fatal("the model turn did not contain a decoded Envoy return notice with a task report identity")
+	return ""
 }
 
 func handoffTaskReport(t *testing.T, call *paneCall) *handoffReportIdentity {

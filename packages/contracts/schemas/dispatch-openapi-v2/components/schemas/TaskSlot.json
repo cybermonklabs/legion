@@ -20,6 +20,9 @@
     "key": {
       "type": "string"
     },
+    "launch_ready": {
+      "type": "boolean"
+    },
     "readiness_revision": {
       "format": "int64",
       "type": "integer"
@@ -39,7 +42,8 @@
     "key",
     "readiness_revision",
     "cancelled",
-    "ready"
+    "ready",
+    "launch_ready"
   ],
   "type": "object"
 }

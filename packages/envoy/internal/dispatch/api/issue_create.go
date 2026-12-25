@@ -154,7 +154,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		parentKey = strings.TrimSpace(*input.Parent)
 	}
 
-	var externalRepo, externalNumber string
+	var external issueCreationExternal
 	if input.External != "" {
 		// An import names its project in the body, as every other create does: Dispatch finds
 		// no project from a repository. The refusal comes before the scope check and before the
@@ -163,8 +163,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			writeError(w, r, apicode.InvalidIssue, "project is required when external is set")
 			return
 		}
-		var err error
-		externalRepo, externalNumber, err = externalRef(input.External)
+		external, err = parseIssueCreationExternal(input.External)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -232,25 +231,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		}
 	}
 	if input.External != "" {
-		existingKey, err := s.resolveIssueRef(r.Context(), input.External)
+		existingKey, err := s.resolveIssueRef(r.Context(), external.reference)
 		if err == nil {
-			var existingProject string
-			if err := s.deps.Store.Pool.QueryRow(r.Context(), `
-				select project_key from issues where key = $1
-			`, existingKey).Scan(&existingProject); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			if existingProject != input.Project {
-				linked := fmt.Sprintf("%s of project %s", existingKey, existingProject)
-				if viewer, held := viewerFrom(r.Context()); held && !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, existingProject) {
-					linked = "an issue of another project"
-				}
-				writeError(w, r, apicode.ExternalProjectMismatch, fmt.Sprintf(
-					"%s is already linked to %s, so it cannot be imported into project %s", input.External, linked, input.Project))
-				return
-			}
-			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor)
+			s.answerExistingExternalCreate(w, r, input, existingKey, actor)
 			return
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
@@ -398,6 +381,21 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	defer tx.Rollback(r.Context())
+	if external.reference != "" {
+		if err := lockExternalIssueCreation(r.Context(), tx, external.reference); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		keys, err := issueRefKeysOn(r.Context(), tx, external.reference)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if len(keys) > 0 {
+			s.answerExternalCreateRace(w, r, tx, input, external.reference, actor)
+			return
+		}
+	}
 	// A create with blockers can close a wait cycle, and a create with a parent adds a link the
 	// depth cap counts (refuseParentTooDeep): both take the dependency locks before the project's
 	// owner lock, the number and the rank (lockIssueDependencyWrite). A new issue with neither
@@ -641,22 +639,13 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	if input.External != "" {
 		if _, err := tx.Exec(r.Context(), `
-			insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')
-		`, key, externalURL(externalRepo, externalNumber)); err != nil {
+			insert into issue_external_links (issue_key, url, kind) values ($1, $2, $3)
+		`, key, external.link.URL, external.link.Kind); err != nil {
 			if !isUniqueViolation(err) {
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			if err := tx.Rollback(r.Context()); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			existingKey, err := s.resolveIssueRef(r.Context(), input.External)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor)
+			s.answerExternalCreateRace(w, r, tx, input, external.reference, actor)
 			return
 		}
 	}

@@ -347,6 +347,8 @@ func recordsNamed(t *testing.T, h *harness, key string, role claim.Role) []strin
 func TestDirectAndLegacyHandoffsShareOneDaemonCompletion(t *testing.T) {
 	t.Parallel()
 	f := newBoundReportFixture(t)
+	waiting := make(chan string, 1)
+	f.locks.Waiting = func(issue string) { waiting <- issue }
 	receipt := f.dispatch.receipt
 	req := HandoffCompleteRequest{GrantID: f.tester.grant(t), Summary: receipt.Summary,
 		Verdict: receipt.Verdict, Commit: receipt.Commit, Report: receipt.Body}
@@ -372,10 +374,8 @@ func TestDirectAndLegacyHandoffsShareOneDaemonCompletion(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("legacy completion did not forward the report")
 	}
-	attempted := make(chan struct{})
 	direct := make(chan error, 1)
 	go func() {
-		close(attempted)
 		unlock := f.locks.Lock(receipt.Issue)
 		defer unlock()
 		got, reason, err := f.completer(t.Context(), f.dispatch.launch, receipt)
@@ -384,13 +384,44 @@ func TestDirectAndLegacyHandoffsShareOneDaemonCompletion(t *testing.T) {
 		}
 		direct <- err
 	}()
-	<-attempted
+	expectReportReaderWait(t, waiting, receipt.Issue)
 	close(confirm)
 	completion(t, <-legacy)
 	if err := <-direct; err != nil {
 		t.Fatal(err)
 	}
 	f.assertApplied(t)
+}
+
+func TestDirectReportCanApplyBeforeTheLegacyForwardCompletes(t *testing.T) {
+	t.Parallel()
+	f := newBoundReportFixture(t)
+	receipt := f.dispatch.receipt
+	req := HandoffCompleteRequest{GrantID: f.tester.grant(t), Summary: receipt.Summary,
+		Verdict: receipt.Verdict, Commit: receipt.Commit, Report: receipt.Body}
+	waiting := make(chan string, 1)
+	f.locks.Waiting = func(issue string) { waiting <- issue }
+	releaseReader := sync.OnceFunc(f.locks.Lock(receipt.Issue))
+	defer releaseReader()
+	legacy := make(chan *httptest.ResponseRecorder, 1)
+	go func() { legacy <- f.h.complete(req) }()
+	expectReportReaderWait(t, waiting, receipt.Issue)
+	f.consume(t, report.Applied)
+	releaseReader()
+	completion(t, <-legacy)
+	f.assertApplied(t)
+}
+
+func expectReportReaderWait(t *testing.T, waiting <-chan string, issue string) {
+	t.Helper()
+	select {
+	case queued := <-waiting:
+		if queued != issue {
+			t.Fatalf("a completion waited on issue %s, want %s", queued, issue)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("a completion did not wait for the shared lock of %s", issue)
+	}
 }
 
 func TestAnAcceptedReportCannotAdvanceAStoppedTask(t *testing.T) {
@@ -440,8 +471,9 @@ func TestAnAcceptedReportCannotAdvanceAStoppedTask(t *testing.T) {
 		launch := f.dispatch.launch
 		architect := newLiveClaim(t, f.h, launch.Issue, claim.RoleArchitect)
 		stopped := stopTask(f.h, architect.grant(t), launch.Issue, f.task)
-		if stopped.Code != http.StatusBadGateway {
-			t.Fatalf("stop without Dispatch = %d %s, want the local stop with remote retirement still pending", stopped.Code, stopped.Body)
+		if stopped.Code != http.StatusOK || stopped.Header().Get("Legion-Task-Stop-Warning") == "" {
+			t.Fatalf("stop without Dispatch = %d %s, warning %q, want 200 with retirement still pending",
+				stopped.Code, stopped.Body, stopped.Header().Get("Legion-Task-Stop-Warning"))
 		}
 		var pending int
 		if err := f.h.store.Pool().QueryRow(t.Context(), `select count(*) from outbox
@@ -452,6 +484,20 @@ func TestAnAcceptedReportCannotAdvanceAStoppedTask(t *testing.T) {
 		}
 		f.consume(t, "")
 		assertIssuePhase(t, f.h, phase.Held)
+	})
+	t.Run("Dispatch no longer holds the exact launch", func(t *testing.T) {
+		f := newBoundReportFixture(t)
+		f.dispatch.cancelErr = &dispatch.Error{Status: http.StatusNotFound, Code: "RUN_REPORT_NOT_FOUND"}
+		launch := f.dispatch.launch
+		architect := newLiveClaim(t, f.h, launch.Issue, claim.RoleArchitect)
+		stopped := stopTask(f.h, architect.grant(t), launch.Issue, f.task)
+		if stopped.Code != http.StatusOK || stopped.Header().Get("Legion-Task-Stop-Warning") != "" {
+			t.Fatalf("stop with no remote binding = %d %s, warning %q, want 200 with retirement confirmed",
+				stopped.Code, stopped.Body, stopped.Header().Get("Legion-Task-Stop-Warning"))
+		}
+		if _, found, err := givenReportLaunchForTest(t.Context(), f.h, launch.Run); err != nil || found {
+			t.Fatalf("read stopped launch = %t, %v, want no live local binding", found, err)
+		}
 	})
 }
 

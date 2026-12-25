@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 type ReportLaunch struct {
@@ -32,7 +33,7 @@ func PrepareReportLaunch(ctx context.Context, tx pgx.Tx, launch ReportLaunch) (R
 		insert into workflow_report_launches (issue,run,launch,claim,role,session,binding_id)
 		values ($1,$2,$3,$4,$5,$6,$7)
 		on conflict (run,launch) do update set binding_id=workflow_report_launches.binding_id
-		where workflow_report_launches.given is null and not workflow_report_launches.prepared
+		where not workflow_report_launches.prepared and not workflow_report_launches.retired
 		and workflow_report_launches.session = excluded.session
 		returning `+reportLaunchColumns,
 		launch.Issue, launch.Run, launch.Launch, launch.Claim, launch.Role, launch.Session, launch.BindingID)
@@ -44,10 +45,14 @@ func PrepareReportLaunch(ctx context.Context, tx pgx.Tx, launch ReportLaunch) (R
 }
 
 func AcknowledgeReportLaunch(ctx context.Context, tx pgx.Tx, launch ReportLaunch) (bool, error) {
-	changed, err := tx.Exec(ctx, `update workflow_report_launches set prepared=true
-		where run=$1 and launch=$2 and binding_id=$3 and given is null and not prepared`,
-		launch.Run, launch.Launch, launch.BindingID)
-	return changed.RowsAffected() > 0, err
+	var ready bool
+	err := tx.QueryRow(ctx, `update workflow_report_launches set prepared=true
+		where run=$1 and launch=$2 and binding_id=$3 and not retired and not prepared
+		returning given is null`, launch.Run, launch.Launch, launch.BindingID).Scan(&ready)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return ready, err
 }
 
 func ChooseReportLaunch(ctx context.Context, tx pgx.Tx, launch ReportLaunch) (ReportLaunch, bool, error) {
@@ -128,6 +133,18 @@ type RunReportRead struct {
 }
 
 func (RunReportRead) OutboxKind() OutboxKind { return OutboxKindReportRead }
+
+type ReturnedReport struct {
+	Role    claim.Role  `json:"role"`
+	Claim   claim.Token `json:"claim"`
+	Session string      `json:"session"`
+	Run     string      `json:"run"`
+	Launch  uint64      `json:"launch"`
+	Receipt string      `json:"receipt"`
+	Reason  string      `json:"reason"`
+}
+
+func (ReturnedReport) OutboxKind() OutboxKind { return OutboxKindReportReturn }
 
 func TaskReportLaunches(ctx context.Context, tx pgx.Tx, issue, task string) ([]ReportLaunch, error) {
 	rows, err := tx.Query(ctx, `select `+reportLaunchColumns+` from workflow_report_launches as launch

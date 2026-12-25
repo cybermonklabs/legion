@@ -18,8 +18,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runreport"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 type workflowReportWake struct{ w *workflowRuntime }
@@ -29,9 +31,10 @@ func (h workflowReportWake) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fa
 }
 
 type reportTaskIdentity struct {
-	Run       string `json:"run"`
-	Launch    uint64 `json:"launch"`
-	BindingID string `json:"binding_id"`
+	Run          string `json:"run"`
+	Launch       uint64 `json:"launch"`
+	BindingID    string `json:"binding_id"`
+	AfterReceipt string `json:"after_receipt,omitempty"`
 	reportTaskContext
 }
 
@@ -147,11 +150,11 @@ func (w *workflowRuntime) reportTaskText(ctx context.Context, c supervise.Claim,
 	if err != nil || !given {
 		return ""
 	}
-	return reportIdentityLine(launch)
+	return reportIdentityLine(launch, "")
 }
 
-func reportIdentityLine(launch record.ReportLaunch) string {
-	identity := reportTaskIdentity{Run: launch.Run, Launch: launch.Launch, BindingID: launch.BindingID}
+func reportIdentityLine(launch record.ReportLaunch, afterReceipt string) string {
+	identity := reportTaskIdentity{Run: launch.Run, Launch: launch.Launch, BindingID: launch.BindingID, AfterReceipt: afterReceipt}
 	if err := json.Unmarshal(launch.TaskContext, &identity.reportTaskContext); err != nil {
 		return ""
 	}
@@ -191,69 +194,50 @@ func (w *workflowRuntime) recoverReports(ctx context.Context) error {
 	return nil
 }
 
-func (w *workflowRuntime) retireBoundReports(ctx context.Context, c supervise.Claim) (bool, error) {
+func (w *workflowRuntime) retireBoundReports(ctx context.Context, c supervise.Claim) (supervise.ReportRetirement, error) {
+	var retired supervise.ReportRetirement
 	client, ok := w.dispatch.(dispatch.RunReports)
 	if !ok || c.Issue == "" || !c.Launched() {
-		return false, nil
+		return retired, nil
 	}
-	var launches []record.ReportLaunch
-	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		launches, err = record.RelaunchReportLaunches(ctx, tx, string(c.Token), c.Generation)
-		return err
+	launches, err := store.ReadOnly(ctx, w.pool, "read the report bindings for the claim", func(ctx context.Context, tx pgx.Tx) ([]record.ReportLaunch, error) {
+		return record.RelaunchReportLaunches(ctx, tx, string(c.Token), c.Generation)
 	})
-	if err != nil || len(launches) == 0 {
-		return false, err
+	if err != nil {
+		return retired, err
 	}
 	for _, launch := range launches {
+		if launch.Launch == c.Generation && launch.Session == c.Session {
+			retired.WasBound = true
+		}
 		if launch.Retired {
 			continue
 		}
-		retired, err := client.RetireReportLaunch(ctx, launch.Issue, launch.Run, launch.Launch)
+		receipt, err := runreport.Retire(ctx, w.pool, client, launch)
 		if err != nil {
-			return false, err
+			return retired, err
 		}
-		if receipt := retired.Receipt; receipt != nil {
-			if !receipt.ForLaunch(launch.Issue, launch.Run, launch.Launch, launch.Session) {
-				return false, fmt.Errorf("retire report launch %s/%d: Dispatch answered for another launch", launch.Run, launch.Launch)
-			}
-			switch receipt.Status {
-			case report.Accepted:
-				_, err := w.enqueueOutbox(ctx, launch.Issue, record.RunReportRead{Run: launch.Run, Launch: launch.Launch, Receipt: receipt.ID})
-				return true, err
-			case report.Applied:
-			default:
-				return false, fmt.Errorf("retire report launch %s/%d: Dispatch answered with receipt status %q", launch.Run, launch.Launch, receipt.Status)
-			}
-		}
-		if err := w.finishReportLaunch(ctx, launch); err != nil {
-			return false, err
+		if receipt != nil {
+			_, err := w.enqueueOutbox(ctx, launch.Issue, record.RunReportRead{Run: launch.Run, Launch: launch.Launch, Receipt: receipt.ID})
+			retired.Waiting = supervise.ReportWait{Run: launch.Run, Generation: launch.Launch, Receipt: receipt.ID}
+			return retired, err
 		}
 	}
-	needed, err := store.ReadOnly(ctx, w.pool, "read the work for the report-gated relaunch", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+	return retired, nil
+}
+
+func (w *workflowRuntime) readReportRetryStart(ctx context.Context, c supervise.Claim) (supervise.StartWork, error) {
+	return store.ReadOnly(ctx, w.pool, "read the current run for the ended launch", func(ctx context.Context, tx pgx.Tx) (supervise.StartWork, error) {
 		run, open, err := currentReportRun(ctx, tx, w.records, c.Issue, c.Token)
 		if err != nil || !open {
-			return false, err
+			return supervise.StartWork{}, err
 		}
-		for _, launch := range launches {
-			if launch.Run != run.Kept.ID {
-				continue
-			}
-			var task reportTaskContext
-			if err := json.Unmarshal(launch.TaskContext, &task); err != nil {
-				return false, fmt.Errorf("read the task identity of report launch %s/%d: %w", launch.Run, launch.Launch, err)
-			}
-			return stepStandsIn(ctx, tx, w.records, c.Issue, run.Ref.Generation(), c.Token, task.Phase, run.Ref.Task().String())
+		at, ok := run.Phase()
+		if !ok {
+			return supervise.StartWork{}, nil
 		}
-		return true, nil
+		return supervise.StartWork{Phase: at, Generation: run.Ref.Generation(), PlanTask: run.Ref.Task().String()}, nil
 	})
-	if err != nil {
-		return false, err
-	}
-	if !needed {
-		return false, fmt.Errorf("the report-bound work of %s: %w", c.Token, supervise.ErrStartLeft)
-	}
-	return false, nil
 }
 
 func (w *workflowRuntime) readRunReport(ctx context.Context, issue string, read record.RunReportRead) (err error) {
@@ -263,11 +247,12 @@ func (w *workflowRuntime) readRunReport(ctx context.Context, issue string, read 
 	}
 	unlock := w.issueLocks.Lock(issue)
 	settled := false
+	settledReceipt := ""
 	var launch record.ReportLaunch
 	defer func() {
 		unlock()
 		if err == nil && settled {
-			err = w.reconsiderReportLaunch(ctx, launch)
+			err = w.reconsiderReportLaunch(ctx, launch, settledReceipt)
 		}
 	}()
 	var given bool
@@ -288,7 +273,7 @@ func (w *workflowRuntime) readRunReport(ctx context.Context, issue string, read 
 	}
 	if read.Cancel {
 		settled = true
-		return w.cancelReportLaunch(ctx, client, launch)
+		return runreport.Cancel(ctx, w.pool, client, launch)
 	}
 	var receipt report.Receipt
 	if read.Receipt == "" {
@@ -315,6 +300,7 @@ func (w *workflowRuntime) readRunReport(ctx context.Context, issue string, read 
 		}
 	}
 	settled = true
+	settledReceipt = receipt.ID
 	switch status {
 	case report.Applied:
 		if receipt.Status != report.Applied {
@@ -322,7 +308,7 @@ func (w *workflowRuntime) readRunReport(ctx context.Context, issue string, read 
 				return err
 			}
 		}
-		return w.finishReportLaunch(ctx, launch)
+		return runreport.MarkRetired(ctx, w.pool, launch)
 	case report.Returned:
 		if receipt.Status != report.Returned {
 			if err := client.ReturnRunReport(ctx, issue, receipt.Run, receipt.ID, reason); err != nil {
@@ -331,13 +317,13 @@ func (w *workflowRuntime) readRunReport(ctx context.Context, issue string, read 
 		}
 		return w.tellReturnedReport(ctx, launch, receipt.ID, reason)
 	case "":
-		return w.cancelReportLaunch(ctx, client, launch)
+		return runreport.Cancel(ctx, w.pool, client, launch)
 	default:
 		return fmt.Errorf("report %s has unknown state %q", receipt.ID, status)
 	}
 }
 
-func (w *workflowRuntime) reconsiderReportLaunch(ctx context.Context, launch record.ReportLaunch) error {
+func (w *workflowRuntime) reconsiderReportLaunch(ctx context.Context, launch record.ReportLaunch, receipt string) error {
 	r := w.outboxWake.Load()
 	if r == nil || r.supervisor == nil {
 		return nil
@@ -347,38 +333,27 @@ func (w *workflowRuntime) reconsiderReportLaunch(ctx context.Context, launch rec
 	if !found {
 		return nil
 	}
-	err := machine.Handle(ctx, supervise.ReportSettled{Claim: token, Generation: launch.Launch})
+	err := machine.Handle(ctx, supervise.ReportSettled{Claim: token,
+		ReportWait: supervise.ReportWait{Run: launch.Run, Generation: launch.Launch, Receipt: receipt},
+		Retired:    receipt == ""})
 	if supervise.StartLeftAlone(err) || errors.Is(err, supervise.ErrEvicted) {
 		return nil
 	}
 	return err
 }
 
-func (w *workflowRuntime) cancelReportLaunch(ctx context.Context, client dispatch.RunReports, launch record.ReportLaunch) error {
-	if err := client.CancelReportLaunch(ctx, launch.Issue, launch.Run, launch.Launch); err != nil &&
-		(!dispatch.Missing(err) || dispatch.NoRoute(err)) {
-		return err
-	}
-	return w.finishReportLaunch(ctx, launch)
-}
-
-func (w *workflowRuntime) finishReportLaunch(ctx context.Context, launch record.ReportLaunch) error {
-	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.SetReportLaunchRetired(ctx, tx, launch)
-	})
-}
-
 func (w *workflowRuntime) tellReturnedReport(ctx context.Context, launch record.ReportLaunch, receipt, reason string) error {
 	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		run, open, err := currentReportRun(ctx, tx, w.records, launch.Issue, claim.Token(launch.Claim))
 		if err != nil || !open || run.Kept.ID != launch.Run {
+			return err
 		}
 		added, err := record.KeepReportReturn(ctx, tx, launch.Issue, receipt)
 		if err != nil || !added {
 			return err
 		}
-		message := record.AgentMessage{Role: claim.Role(launch.Role), Claim: claim.Token(launch.Claim), Session: launch.Session,
-			Text: reason, Report: &record.ReturnedReport{Run: launch.Run, Launch: launch.Launch, Receipt: receipt}}
+		message := record.ReturnedReport{Role: claim.Role(launch.Role), Claim: claim.Token(launch.Claim), Session: launch.Session,
+			Reason: reason, Run: launch.Run, Launch: launch.Launch, Receipt: receipt}
 		row, err := record.NewOutboxRow(launch.Issue, message, w.clockNow())
 		if err != nil {
 			return err
@@ -387,52 +362,48 @@ func (w *workflowRuntime) tellReturnedReport(ctx context.Context, launch record.
 	})
 }
 
-func (r *outbox) sendReportReturn(ctx context.Context, row record.OutboxRow, message record.AgentMessage) error {
-	notice := message.Report
-	if notice == nil {
-		r.logger().Info("outbox agent message finished undelivered: it has no report launch to match", "row", row.ID, "issue", row.Issue)
-		return nil
+func (r *outbox) sendReportReturn(ctx context.Context, row record.OutboxRow, notice record.ReturnedReport) error {
+	if r.reportSender == nil {
+		return fmt.Errorf("report return executor has no Envoy sender")
 	}
 	if r.supervisor == nil {
 		return fmt.Errorf("report return executor has no claim supervisor")
 	}
-	machine, found := r.supervisor.Machine(message.Claim)
+	machine, found := r.supervisor.Machine(notice.Claim)
 	if !found {
 		return nil
 	}
-	return machine.SendReportReturn(ctx, row.Issue, notice.Launch, message.Session, func() error {
-		return r.sendReportReturnToLaunch(ctx, row, message, *notice)
+	err := machine.SendReportReturn(ctx, row.Issue, notice.Launch, notice.Session, func() error {
+		return r.sendReportReturnToLaunch(ctx, row, notice)
 	})
+	if errors.Is(err, supervise.ErrMachineBusy) {
+		return wait.Errorf("the report return waits for the machine of %s: %w", notice.Claim, err)
+	}
+	return err
 }
 
-func (r *outbox) sendReportReturnToLaunch(ctx context.Context, row record.OutboxRow, message record.AgentMessage, notice record.ReturnedReport) error {
+func (r *outbox) sendReportReturnToLaunch(ctx context.Context, row record.OutboxRow, notice record.ReturnedReport) error {
 	var launch record.ReportLaunch
 	current, err := store.ReadOnly(ctx, r.pool, "read the launch owed a report return", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		var found bool
 		var err error
 		launch, found, err = record.ReadReportLaunch(ctx, tx, notice.Run, notice.Launch)
-		if err != nil || !found || launch.Retired || launch.Issue != row.Issue || launch.Session != message.Session ||
-			launch.Claim != string(message.Claim) || launch.Role != string(message.Role) {
+		if err != nil || !found || launch.Retired || launch.Issue != row.Issue || launch.Session != notice.Session ||
+			launch.Claim != string(notice.Claim) || launch.Role != string(notice.Role) {
 			return false, err
 		}
-		run, open, err := currentReportRun(ctx, tx, r.records, row.Issue, message.Claim)
+		run, open, err := currentReportRun(ctx, tx, r.records, row.Issue, notice.Claim)
 		return open && run.Kept.ID == launch.Run, err
 	})
 	if err != nil || !current {
 		return err
 	}
-	identity := reportIdentityLine(launch)
+	identity := reportIdentityLine(launch, notice.Receipt)
 	if identity == "" {
 		return fmt.Errorf("report return for %s has no task identity", notice.Run)
 	}
-	sender, ok := r.notices.(interface {
-		Send(context.Context, notify.Message) error
-	})
-	if !ok {
-		return fmt.Errorf("report return executor has no Envoy sender")
-	}
-	return sender.Send(ctx, notify.Message{Target: launch.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
-		Text: "Dispatch returned your report: " + message.Text + identity, IdempotencyKey: "report-return:" + notice.Receipt, LiveOnly: true})
+	return r.reportSender(ctx, notify.Message{Target: launch.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
+		Text: "Dispatch returned your report: " + notice.Reason + identity, IdempotencyKey: "report-return:" + notice.Receipt, LiveOnly: true})
 }
 
 func currentReportRun(ctx context.Context, tx pgx.Tx, records record.Store, issue string, token claim.Token) (record.Run, bool, error) {

@@ -1,0 +1,65 @@
+package daemon
+
+import (
+	"context"
+	"fmt"
+	"slices"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+type taskLaunchSpecKey struct{}
+
+type taskLaunchSpec struct {
+	Definition dispatch.WorkflowTask
+	Placement  report.Placement
+	Snapshot   dispatch.WorkflowSnapshot
+}
+
+func withTaskLaunch(ctx context.Context, launch taskLaunchSpec) context.Context {
+	return context.WithValue(ctx, taskLaunchSpecKey{}, launch)
+}
+
+func taskLaunchFrom(ctx context.Context) (taskLaunchSpec, bool) {
+	task, ok := ctx.Value(taskLaunchSpecKey{}).(taskLaunchSpec)
+	return task, ok
+}
+
+func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task taskLaunchSpec, repo ghrepo.Repository, branch string) (claimRole, error) {
+	var read planRoleReader
+	if !claim.IsBuiltin(c.Role) && s.repositoryRoles != nil && !repo.IsZero() {
+		roles, err := s.repositoryRoles(ctx, repo, branch)
+		if err != nil {
+			return claimRole{}, err
+		}
+		read = func(_ context.Context, _ string, name claim.Role) (record.PlanRole, bool, error) {
+			for _, definition := range roles {
+				if definition.Name == string(name) {
+					return record.PlanRole{Role: string(name), Type: definition.Type, Model: definition.Model, Prompt: definition.Prompt}, true, nil
+				}
+			}
+			return record.PlanRole{}, false, nil
+		}
+	}
+	resolved, err := resolveClaimRole(ctx, read, s.backendFor, c.Issue, c.Role)
+	if err != nil {
+		return claimRole{}, err
+	}
+	if resolved.source == stepplan.SourceNone {
+		return claimRole{}, fmt.Errorf("task role %q is undefined for %s", c.Role, c.Issue)
+	}
+	if task.Definition.Model != "" {
+		resolved.def.Model = task.Definition.Model
+	}
+	if model := resolved.def.Model; model != "" && !slices.Contains(s.models, model) {
+		return claimRole{}, fmt.Errorf("task role %q uses unavailable model %q", c.Role, model)
+	}
+	return resolved, nil
+}

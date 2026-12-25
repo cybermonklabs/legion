@@ -76,6 +76,7 @@ type Runtime struct {
 	issueDrift            map[string]runtime.DriftReasons
 	repository            map[claim.Token]string
 	gone                  map[claim.Token]bool
+	processes             map[claim.Token]map[uint64]runtime.Locator
 	issuePods             map[string]string
 	keptVolumes           map[string]time.Time
 	sessions              map[claim.Token]string
@@ -116,6 +117,7 @@ func NewRuntime() *Runtime {
 		issueDrift:    map[string]runtime.DriftReasons{},
 		repository:    map[claim.Token]string{},
 		gone:          map[claim.Token]bool{},
+		processes:     map[claim.Token]map[uint64]runtime.Locator{},
 		probesOf:      map[claim.Token][]ProbeResult{},
 		issuePods:     map[string]string{},
 		keptVolumes:   map[string]time.Time{},
@@ -493,10 +495,26 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 }
 
 func (r *Runtime) launched(ctx context.Context, spec runtime.SpawnSpec, next SpawnResult) (runtime.Locator, error) {
-	if next.Err != nil || next.Locator.Sandbox == nil {
-		return next.Locator, next.Err
+	loc, err := next.Locator, next.Err
+	if err == nil && loc.Sandbox != nil {
+		loc, err = r.launchInto(ctx, spec, loc)
 	}
-	return r.launchInto(ctx, spec, next.Locator)
+	if err == nil {
+		r.mu.Lock()
+		if r.processes[spec.Claim] == nil {
+			r.processes[spec.Claim] = map[uint64]runtime.Locator{}
+		}
+		r.processes[spec.Claim][spec.Generation] = loc
+		r.mu.Unlock()
+	}
+	return loc, err
+}
+
+func (r *Runtime) FindTaskProcess(_ context.Context, token claim.Token, generation uint64) (runtime.Locator, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	loc, found := r.processes[token][generation]
+	return loc, found && !r.gone[token] && !r.stopped[stoppedOf(loc)], nil
 }
 
 func (r *Runtime) launchInto(ctx context.Context, spec runtime.SpawnSpec, loc runtime.Locator) (runtime.Locator, error) {

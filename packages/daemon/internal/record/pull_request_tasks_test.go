@@ -101,6 +101,63 @@ func TestTwoTasksOfOneIssueKeepTwoPullRequests(t *testing.T) {
 	})
 }
 
+func TestMergePullReadersDistinguishOptOutFromDefault(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		optOut bool
+	}{
+		{name: "follow opts out", optOut: true},
+		{name: "follow takes the default"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, st, records := t.Context(), migratedStore(t), NewStore()
+			issue := issueFixture(planIssue)
+			inTx(t, st, func(tx pgx.Tx) {
+				seedAt(t, tx, issue, phase.Admitted)
+				v := PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor,
+					Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
+				putPlan(t, tx, v, []PlanTask{
+					{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Deliver the change.",
+						Merges: true, State: TaskRunning},
+					{Issue: issue.Key, Generation: issue.Generation, Task: "f", PlanVersion: 1, BlockText: "Check the change.",
+						Needs: []string{"a"}, DoesNotMerge: tc.optOut, State: TaskWaiting},
+				}, nil)
+				for i, task := range []string{"a", "f"} {
+					branch, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, task).ID)
+					must(t, err)
+					must(t, records.PutPullRequest(ctx, tx, taskPullRequest(issue.Key, task, branch, 41+i)))
+				}
+			})
+			inTx(t, st, func(tx pgx.Tx) {
+				for _, read := range []struct {
+					name string
+					row  func(context.Context, pgx.Tx, string) (*PullRequest, error)
+				}{
+					{"merge summary", records.MergePullRequest},
+					{"merge row", records.MergePullRequestRow},
+					{"run-selected merge row", records.MergeRunPullRequestRow},
+				} {
+					got, err := read.row(ctx, tx, issue.Key)
+					must(t, err)
+					if tc.optOut && (got == nil || got.Number != 41 || got.Task != "a") {
+						t.Errorf("%s = %+v, want task a's #41 as the only merge", read.name, got)
+					}
+					if !tc.optOut && got != nil {
+						t.Errorf("%s = %+v, want no sole merge when both tasks merge", read.name, got)
+					}
+				}
+				got, err := records.PullRequestOfTask(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "f").ID)
+				must(t, err)
+				if got == nil || got.Number != 42 || got.Task != "f" {
+					t.Errorf("follow's own pull request = %+v, want task f's #42 in either plan", got)
+				}
+			})
+		})
+	}
+}
+
 func TestTheProjectionReadsEachIssuesPullRequestsAsItsOwnReadsDo(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

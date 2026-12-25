@@ -80,6 +80,7 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 	}
 	// A default plan states no document, so its version reads 0 (PlanWrite.Document).
 	version := write.Document.Version
+	maySetProductionRole := true
 	written, set, err := putNode(ctx, tx, nodeWrite{
 		kind: KindPlan, id: id, issue: write.Issue, stated: stated, makes: true, actor: actor, at: at,
 		replaces: func(held map[string]json.RawMessage) ([]string, error) {
@@ -89,8 +90,9 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 					return nil, fmt.Errorf("decode the version of plan %s: %w", id, err)
 				}
 			}
+			maySetProductionRole = version >= heldVersion
 			if version > heldVersion {
-				return planFact, nil
+				return append(slices.Clone(planFact), AttributeProductionCheckRole), nil
 			}
 			raw, holdsTasks := held[AttributeTasks]
 			if version != heldVersion || !holdsTasks || !slices.ContainsFunc(write.Tasks, func(task PlanTask) bool {
@@ -115,6 +117,9 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 			stated[slices.IndexFunc(stated, func(a attribute) bool { return a.name == AttributeTasks })] = tasks
 			// IssuesPlans pairs the tasks and version tuples from the same write.
 			return []string{AttributeVersion, AttributeTasks}, nil
+		},
+		sets: func(_ map[string]json.RawMessage, name string) bool {
+			return name != AttributeProductionCheckRole || maySetProductionRole
 		},
 	})
 	var other *nodeOfAnotherIssue
@@ -222,6 +227,13 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 			}
 			stated = append(stated, attribute{AttributePlanGroup, write.Group, write.Group})
 		}
+		if write.ProductionCheckRole != nil {
+			role := *write.ProductionCheckRole
+			if role != "" && role != "tester" {
+				return "", nil, refusal(ErrPlanInput, "production_check_role must be tester or empty")
+			}
+			stated = append(stated, attribute{AttributeProductionCheckRole, role, role})
+		}
 		tasks, err := planTasksAttribute(id, write.Tasks)
 		if err != nil {
 			return "", nil, err
@@ -306,9 +318,7 @@ func sameDocument(id string, held map[string]json.RawMessage, stated []attribute
 	return true, nil
 }
 
-// fillPlanTaskMetadata fills only missing metadata of tasks already held, matched by slug.
-// An empty attester list records that none are required, unlike a nil list. An incoming
-// list can fill a nil list only if every attester task is already in the stored plan.
+// An empty attester list records that none are required, unlike a nil list.
 func fillPlanTaskMetadata(held, incoming []PlanTask) bool {
 	byID := make(map[string]*PlanTask, len(held))
 	for i := range held {
@@ -321,6 +331,7 @@ func fillPlanTaskMetadata(held, incoming []PlanTask) bool {
 		if task == nil {
 			continue
 		}
+		sameBlock := task.BlockID != "" && task.BlockID == incomingTask.BlockID
 		if task.BlockID == "" && incomingTask.BlockID != "" {
 			task.BlockID = incomingTask.BlockID
 			changed = true
@@ -328,6 +339,25 @@ func fillPlanTaskMetadata(held, incoming []PlanTask) bool {
 		if task.Attesters == nil && incomingTask.Attesters != nil &&
 			!slices.ContainsFunc(*incomingTask.Attesters, func(attester PlanAttester) bool { return byID[attester.Task] == nil }) {
 			task.Attesters = incomingTask.Attesters
+			changed = true
+		}
+		if !sameBlock {
+			continue
+		}
+		if task.Text == "" && incomingTask.Text != "" {
+			task.Text = incomingTask.Text
+			changed = true
+		}
+		if task.Guidance.Skills == "" && incomingTask.Guidance.Skills != "" {
+			task.Guidance.Skills = incomingTask.Guidance.Skills
+			changed = true
+		}
+		if task.Guidance.Docs == "" && incomingTask.Guidance.Docs != "" {
+			task.Guidance.Docs = incomingTask.Guidance.Docs
+			changed = true
+		}
+		if task.Role == incomingTask.Role && task.RolePrompt == nil && incomingTask.RolePrompt != nil {
+			task.RolePrompt = incomingTask.RolePrompt
 			changed = true
 		}
 	}
@@ -341,6 +371,7 @@ type planAttributes struct {
 	Generation int64      `json:"generation"`
 	Source     string     `json:"source"`
 	Group      string     `json:"plan_group"`
+	ProductionCheckRole string `json:"production_check_role"`
 	ArtifactID string     `json:"artifact_id"`
 	Version    int        `json:"version"`
 	Tasks      []PlanTask `json:"tasks"`
@@ -357,6 +388,7 @@ func planFrom(id string, attributes []byte) (Plan, error) {
 	plan := Plan{
 		ID: id, Issue: held.Issue, Project: held.Project, Source: held.Source, Group: held.Group,
 		Generation: held.Generation, Tasks: held.Tasks,
+		ProductionCheckRole: held.ProductionCheckRole,
 	}
 	if held.ArtifactID != "" {
 		plan.Document = &PlanDocument{ArtifactID: held.ArtifactID, Version: held.Version}

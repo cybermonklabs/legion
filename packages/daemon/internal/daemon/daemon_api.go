@@ -66,8 +66,16 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		catchUps = workflow.catchUps
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
 		claimReady, prepare, unread, await = workflow.claimReady, workflow.prepareObserved, workflow.repositoryUnread, workflow.awaitRecovery
-		handoffCompleted = workflow.handoffCompleted
-		claimRegistered = workflow.prepareReport
+		handoffCompleted = func(issue, task string) {
+			if workflow.taskIssues != nil && task == "" {
+				workflow.readAdmittedTask(issue)
+				return
+			}
+			workflow.handoffCompleted(issue, task)
+		}
+		if workflow.taskIssues == nil {
+			claimRegistered = workflow.prepareReport
+		}
 		confirmReportedMerge = workflow.confirmReportedMerge
 		roleHoldersChanged = workflow.roleHoldersChanged
 		githubAPI = workflow.githubAPI
@@ -124,6 +132,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Controller:              st,
 		Steps:                   cfg.Gates.Steps(),
 		Deployment:              cfg.Deployment(),
+		ProductionCheckRole:     new(string(cfg.Projects[cfg.Project].ProductionCheck)),
 		RepositoryRoles:         repositoryRoles,
 		ControllerRepository:    p.controllerRepository,
 		ControllerSkills:        p.controllerSkills,
@@ -264,10 +273,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	if workflow != nil {
 		stopRates = workflow.startRateEvents(pg.Worker(serving, pg.ClassSupervise), func() time.Time { return s.stopBy })
 		group.Go(func() error { return workflow.run(pg.Worker(serving, pg.ClassSupervise)) })
-		group.Go(func() error {
-			workflow.runBooted(pg.Worker(serving, pg.ClassSupervise), bootID)
-			return nil
-		})
 	}
 	if keeper != nil {
 		group.Go(func() error {

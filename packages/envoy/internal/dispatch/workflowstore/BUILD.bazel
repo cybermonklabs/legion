@@ -5,6 +5,10 @@ go_library(
     srcs = [
         "acceptance.go",
         "attestations.go",
+        "people.go",
+        "people_asks.go",
+        "people_notices.go",
+        "people_waits.go",
         "plans.go",
         "pull_request_acceptance.go",
         "read.go",
@@ -24,6 +28,7 @@ go_library(
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",

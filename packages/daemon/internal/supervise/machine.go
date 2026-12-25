@@ -495,13 +495,15 @@ type Deps struct {
 	WaitTaskCurrent         func(ctx context.Context, c Claim, id string) (bool, error)
 	LookHolds               func(ctx context.Context, issue string, role claim.Role, look CheckLook, lookID string) (bool, error)
 	RetroWakeHolds          func(ctx context.Context, issue string) (bool, error)
-	RetroAfterCloseHolds    func(ctx context.Context, issue string, run RetroRun) (bool, error)
+	RetroAfterCloseHolds    func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	RootHears               func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	RootTask                func(ctx context.Context, c Claim, d Delivery) (task string, kept, news []byte, err error)
 	DesignNews              func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
 	TaskText                func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
 	ReportTaskText          func(context.Context, Claim, Delivery) string
-	RetireBoundReports      func(context.Context, Claim) (bool, error)
+	TaskClaim               func(context.Context, claim.Token) (bool, error)
+	RetireBoundReports      func(context.Context, Claim) (ReportRetirement, error)
+	ReadReportRetryStart    func(context.Context, Claim) (StartWork, error)
 	WorkingCopy             func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
 	TreeClosable            func(ctx context.Context, c Claim) (bool, error)
 	ClaimActivity           func(ctx context.Context, token claim.Token, generation uint64) (ActivityReport, bool, error)
@@ -691,7 +693,6 @@ type Machine struct {
 	previous              *runtime.Locator
 	stopUnconfirmed       bool
 	relaunch              *waitingRelaunch
-	reportRelaunch        func(context.Context) error
 	launchCheckWaiting    bool
 	bootRelaunchOwed      bool
 	startMu               sync.Mutex
@@ -804,9 +805,6 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 }
 
 func (m *Machine) build(c Claim, event string) {
-	if c.Generation != m.claim.Generation || c.Session != m.claim.Session || c.State != m.claim.State {
-		m.reportRelaunch = nil
-	}
 	m.claim, m.rowState, m.sessionFrom = copyClaim(c), c.State, c.Generation
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
 	m.timers, m.stale = map[TimerKind]armed{}, map[string]bool{}
@@ -1093,6 +1091,111 @@ func (m *Machine) outsideRow(r rule, from ClaimState, held bool) error {
 }
 
 var errOutsideRow = errors.New("outside the states its row names")
+
+func (m *Machine) AdoptTaskProcess(ctx context.Context, generation uint64, loc runtime.Locator) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if m.claim.Locator != nil || m.claim.State != StateLaunchUncertain && m.claim.State != StateFailed || m.claim.Generation != generation || m.claim.Token != loc.Claim {
+		return errors.New("the claim moved before its task process could be adopted")
+	}
+	m.claim.Locator, m.claim.State = &loc, StateLaunching
+	m.armBoot()
+	return m.persist(ctx)
+}
+
+type taskProcessPreparation struct{}
+
+var errTaskPreparation = errors.New("the task process was held before starting")
+
+func prepareTaskProcess(ctx context.Context, generation uint64) error {
+	prepare, _ := ctx.Value(taskProcessPreparation{}).(func(context.Context, uint64) error)
+	if prepare == nil {
+		return nil
+	}
+	if err := prepare(ctx, generation); err != nil {
+		return errors.Join(errTaskPreparation, err)
+	}
+	return nil
+}
+
+func (m *Machine) StartTaskProcess(ctx context.Context, prepare func(context.Context, uint64) error) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if m.claim.State == StateFailed || m.claim.State == StateRetired || m.claim.State == StateLaunchUncertain {
+		return fmt.Errorf("the task claim is %s", m.claim.State)
+	}
+	if m.claim.Locator != nil && m.claim.ProcessEndedAt().IsZero() {
+		return nil
+	}
+	starting, started := m.startable(ctx)
+	defer started()
+	charged := m.claim.Budgets.LaunchFailures != 0
+	m.awaitRecord(m.letGo(ctx, noEnd))
+	boot, err := m.writeTry(starting, launchTry{charged: charged})
+	if err != nil {
+		return err
+	}
+	loc, _, repository, err := m.start(context.WithValue(starting, taskProcessPreparation{}, prepare), boot)
+	if err == nil {
+		m.previous = nil
+		m.claim.Locator = &loc
+		m.claim.WorkingRepository = m.workingRepository(starting, loc, repository)
+		profile := m.launchProfiles.Load()
+		m.claim.LaunchProfile = profile.profile
+		m.claim.SessionRun.Backend, m.claim.SessionRun.Role = profile.backend, m.claim.Role
+		m.armBoot()
+		if err := m.persist(starting); err != nil {
+			return err
+		}
+		profile.recorded.Store(true)
+		return nil
+	}
+	if starting.Err() != nil {
+		return err
+	}
+	if errors.Is(err, errTaskPreparation) {
+		m.claim.State = StateQueued
+		return errors.Join(err, m.persist(starting))
+	}
+	m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
+	if m.chargeLaunch(runtime.OutcomeLaunchFailed) {
+		return m.failLaunch(ctx, err, fmt.Sprintf("launch failures ran out: %v", err))
+	}
+	m.claim.State = StateLaunchUncertain
+	return errors.Join(err, m.persist(ctx))
+}
+
+func (m *Machine) StopTaskProcess(ctx context.Context, generation uint64) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if m.claim.Generation != generation {
+		return errors.New("the claim changed before its task process ended")
+	}
+	if !m.claim.ProcessEndedAt().IsZero() {
+		return nil
+	}
+	loc := m.claim.Locator
+	if loc == nil {
+		return errors.New("the task process has no recorded locator")
+	}
+	if err := m.deps.Runtime.Suspend(ctx, *loc); err != nil {
+		return err
+	}
+	observed, err := m.deps.Runtime.Probe(ctx, *loc)
+	if err != nil {
+		return err
+	}
+	if observed.Kind != runtime.Gone && observed.Kind != runtime.NotRecordedProcess {
+		return errors.New("the runtime has not observed the task process end")
+	}
+	m.disarmAll()
+	m.markProcessEnded()
+	m.claim.State, m.claim.SuspendedBy = StateSuspended, SuspendedByDaemon
+	return m.persist(ctx)
+}
 
 func (m *Machine) ReleaseUncertainLaunch(ctx context.Context) (bool, error) {
 	m.mu.Lock()
@@ -1390,7 +1493,9 @@ func (m *Machine) Claim() Claim {
 
 // SendReportReturn tells only the session still working under the report's process launch.
 func (m *Machine) SendReportReturn(ctx context.Context, issue string, generation uint64, session string, send func() error) error {
-	m.mu.Lock()
+	if !m.mu.TryLock() {
+		return ErrMachineBusy
+	}
 	defer m.mu.Unlock()
 	c := &m.claim
 	if m.evicted.Load() || c.Issue != issue || c.Session != session || c.Generation != generation ||
@@ -1556,7 +1661,7 @@ func (m *Machine) unlock() {
 }
 
 func (m *Machine) evictableLocked() bool {
-	return m.claim.State == StateRetired && m.reportRelaunch == nil && m.owedWrite == nil && !m.unsaved && m.rereadOwed == "" && m.goroutines == 0
+	return m.claim.State == StateRetired && m.relaunch == nil && m.owedWrite == nil && !m.unsaved && m.rereadOwed == "" && m.goroutines == 0
 }
 
 func (m *Machine) quiescentLocked() func(*Machine) {
@@ -1884,13 +1989,24 @@ func (m *Machine) launch(ctx context.Context, cause string) error {
 }
 
 func (m *Machine) launchAfter(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string) error {
-	return m.launchGated(ctx, charged, exempt, requested, place, cause, nil)
+	retryingEnded := !requested && m.claim.DeathCharged && !m.claim.ProcessEndedAt().IsZero()
+	return m.launchGated(ctx, charged, exempt, requested, place, cause, nil, retryingEnded)
 }
 
 func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string,
-	gate func(context.Context) (bool, error)) error {
-	m.reportRelaunch = nil
-	again := func(ctx context.Context) error { return m.launchGated(ctx, charged, exempt, false, nil, cause, gate) }
+	gate func(context.Context) (bool, error), retryingEnded bool) error {
+	if m.deps.TaskClaim != nil {
+		exact, err := m.deps.TaskClaim(ctx, m.claim.Token)
+		if exact || err != nil {
+			return err
+		}
+	}
+	if m.relaunch != nil && m.relaunch.report != (ReportWait{}) {
+		m.relaunch = nil
+	}
+	again := func(ctx context.Context) error {
+		return m.launchGated(ctx, charged, exempt, false, nil, cause, gate, retryingEnded)
+	}
 	if err := m.checkLaunch(ctx); err != nil {
 		return m.relaunchRefused(ctx, m.pluginRelaunch.waitsUnder(), again, err)
 	}
@@ -1907,24 +2023,24 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 		}
 	}
 	if m.deps.RetireBoundReports != nil && m.claim.Launched() {
-		holds, err := m.deps.RetireBoundReports(ctx, m.current())
-		if errors.Is(err, ErrStartLeft) {
-			if m.claim.Locator == nil {
-				return m.startLeft(ctx, err)
-			}
-			if !m.claim.ProcessEndedAt().IsZero() {
-				m.claim.Start = StartWork{}
-				m.claim.RetireNoStop = true
-				return errors.Join(err, m.retire(ctx, noEnd, releaseOwed, 0))
-			}
-			return err
-		}
+		retired, err := m.deps.RetireBoundReports(ctx, m.current())
 		if err != nil {
 			return m.retryLaunchAtProbe(ctx, m.pluginRelaunch.waitsUnder(), again, err)
 		}
-		if holds {
-			m.reportRelaunch = m.retryHolding(m.pluginRelaunch, again)
-			return nil
+		if retired.Waiting != (ReportWait{}) {
+			return m.waitForReport(ctx, retired.Waiting, again)
+		}
+		if retryingEnded && retired.WasBound {
+			start, err := m.deps.ReadReportRetryStart(ctx, m.current())
+			if err == nil {
+				err = m.launchWorkStands(ctx, start, true)
+			}
+			switch {
+			case errors.Is(err, ErrStartLeft):
+				return m.endCompletedReportLaunch(ctx, err)
+			case err != nil:
+				return m.retryLaunchAtProbe(ctx, m.pluginRelaunch.waitsUnder(), again, err)
+			}
 		}
 	}
 	return m.reserveWake(ctx, exempt, place, func(ctx context.Context) error {
@@ -1932,12 +2048,28 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 	}, again)
 }
 
-func relaunchAfterReport(m *Machine, ctx context.Context, ev Event) error {
-	if retry := m.reportRelaunch; retry != nil {
-		m.reportRelaunch = nil
-		return retry(ctx)
+func (m *Machine) endCompletedReportLaunch(ctx context.Context, err error) error {
+	if m.claim.Locator == nil {
+		return m.startLeft(ctx, err)
 	}
+	if !m.claim.ProcessEndedAt().IsZero() {
+		m.claim.Start = StartWork{}
+		m.claim.RetireNoStop = true
+		return errors.Join(err, m.retire(ctx, noEnd, releaseOwed, 0))
+	}
+	return err
+}
+
+func relaunchAfterReport(m *Machine, ctx context.Context, ev Event) error {
 	settled := ev.(ReportSettled)
+	if waiting := m.relaunch; waiting != nil {
+		report := waiting.report
+		if report == (ReportWait{}) || report.Run != settled.Run || report.Generation != settled.Generation ||
+			!settled.Retired && report.Receipt != settled.Receipt {
+			return nil
+		}
+		return relaunchAgain(m, ctx, ev)
+	}
 	if !m.claim.Gone() && m.claim.DeathCharged && m.claim.Generation == settled.Generation && !m.claim.ProcessEndedAt().IsZero() {
 		return relaunchRecordedDeath(m, ctx, RecordedDeath{Claim: settled.Claim, Generation: settled.Generation})
 	}
@@ -1949,24 +2081,35 @@ func (m *Machine) startLeftWhileParked(ctx context.Context, kind WakeKind, again
 		return false, nil
 	}
 	start := m.claim.Start
-	switch err := m.startHolds(ctx, start); {
+	switch err := m.launchWorkStands(ctx, start, false); {
 	case err == nil:
 		return false, nil
 	case errors.Is(err, ErrStartLeft):
-		holds, read := m.pendingWorkHolds(ctx)
-		if read != nil {
-			return true, m.startReadFailed(ctx, kind, again, "supervise: the read of whether the task the claim holds is still its work failed, where the launch it waited for is of work its issue has left; trying the launch again at the probe interval", start, read)
-		}
-		if holds {
-			p := m.claim.Pending
-			m.log.Info("supervise: the launch this start waited for is of work its issue has left, but the claim holds a task of work its issue still holds; the launch goes on for that task",
-				"error", err, "delivery", p.ID, "phase", string(p.Phase), "generation", p.Generation)
-			return false, nil
-		}
 		return true, m.startLeft(ctx, err)
 	default:
 		return true, m.startReadFailed(ctx, kind, again, "supervise: the read of the phase of the start this launch waited for failed; trying the launch again at the probe interval", start, err)
 	}
+}
+
+func (m *Machine) launchWorkStands(ctx context.Context, start StartWork, requireWork bool) error {
+	err := ErrStartLeft
+	if !requireWork || start != (StartWork{}) {
+		err = m.startHolds(ctx, start)
+	}
+	if !errors.Is(err, ErrStartLeft) {
+		return err
+	}
+	holds, readErr := m.pendingWorkHolds(ctx)
+	if readErr != nil {
+		return readErr
+	}
+	if holds {
+		p := m.claim.Pending
+		m.log.Info("supervise: the launch this start waited for is of work its issue has left, but the claim holds a task of work its issue still holds; the launch goes on for that task",
+			"error", err, "delivery", p.ID, "phase", string(p.Phase), "generation", p.Generation)
+		return nil
+	}
+	return err
 }
 
 func (m *Machine) startReadFailed(ctx context.Context, kind WakeKind, again func(context.Context) error, line string, start StartWork, err error) error {
@@ -2283,7 +2426,7 @@ func (m *Machine) launchFromTop(l launchTry) func(context.Context) error {
 		if l.review {
 			gate = func(ctx context.Context) (bool, error) { return m.reviewPullRequestWaits(ctx, l) }
 		}
-		return m.launchGated(ctx, l.charged, l.exempt, false, nil, noEnd, gate)
+		return m.launchGated(ctx, l.charged, l.exempt, false, nil, noEnd, gate, false)
 	})
 }
 
@@ -2589,7 +2732,7 @@ func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, res
 			"generation", m.claim.Generation, "sessionProfile", launched, "launchProfile", profile)
 	}
 	spec.ResumeSessionFile, spec.ResumeSessionID = m.claim.SessionFile, m.claim.Session
-	loc, err := m.deps.Runtime.Resume(ctx, m.previous, spec)
+	loc, err := m.resumeProcess(ctx, spec)
 	switch {
 	case errors.Is(err, runtime.ErrSessionFileMissing):
 		return m.startFresh(ctx, token, SessionLossGone, err)
@@ -2604,7 +2747,7 @@ func (m *Machine) resumeByID(ctx context.Context, token string, spec runtime.Spa
 		return runtime.Locator{}, wayID, ghrepo.Repository{}, err
 	}
 	spec.ResumeSession = m.claim.Session
-	loc, err := m.deps.Runtime.Resume(ctx, m.previous, spec)
+	loc, err := m.resumeProcess(ctx, spec)
 	switch {
 	case errors.Is(err, runtime.ErrSessionFileMissing):
 		return m.startFresh(ctx, token, SessionLossGone, err)
@@ -2620,7 +2763,7 @@ func (m *Machine) resumeByID(ctx context.Context, token string, spec runtime.Spa
 		return runtime.Locator{}, wayAgentLookup, ghrepo.Repository{}, err
 	}
 	spec.ResumeSession, spec.ResumeByAgent = m.claim.Session, true
-	loc, err = m.deps.Runtime.Resume(ctx, m.previous, spec)
+	loc, err = m.resumeProcess(ctx, spec)
 	if errors.Is(err, runtime.ErrResumeDirectoryUnknown) {
 		return m.startFresh(ctx, token, SessionLossResumeDirectoryUnknown, err)
 	}
@@ -2790,8 +2933,18 @@ func forgetWords(cause SessionLoss, session, answer string) (why, detail string)
 }
 
 func (m *Machine) spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if err := prepareTaskProcess(ctx, spec.Generation); err != nil {
+		return runtime.Locator{}, err
+	}
 	m.sessionFrom = m.claim.Generation
 	return m.deps.Runtime.Spawn(ctx, spec)
+}
+
+func (m *Machine) resumeProcess(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if err := prepareTaskProcess(ctx, spec.Generation); err != nil {
+		return runtime.Locator{}, err
+	}
+	return m.deps.Runtime.Resume(ctx, m.previous, spec)
 }
 
 func (m *Machine) stopPrevious(ctx context.Context) error {
@@ -2855,6 +3008,12 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 	if m.held != nil {
 		return m.endHeld(ctx, false, stopSent)
 	}
+	if m.deps.TaskClaim != nil {
+		exact, err := m.deps.TaskClaim(ctx, m.claim.Token)
+		if err != nil || exact {
+			return errors.Join(err, m.taskProcessDied(ctx))
+		}
+	}
 	if retired, err := m.retireWhileChildrenWait(ctx); retired {
 		return err
 	}
@@ -2873,6 +3032,17 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 		m.claim.PendingCause = ""
 	}
 	return errors.Join(m.persist(ctx), m.relaunchDeath(func() error { return m.relaunchAfterFailure(ctx, o, ended, nil) }))
+}
+
+func (m *Machine) taskProcessDied(ctx context.Context) error {
+	if !m.claim.DeathCharged {
+		m.claim.DeathCharged = true
+		if m.chargeDeath(m.endOutcome(runtime.OutcomeProcessDied, "died")) {
+			return m.fail(ctx, CauseDied, "deaths with work outstanding ran out")
+		}
+	}
+	m.claim.State, m.claim.SuspendedBy = StateSuspended, SuspendedByDaemon
+	return m.durableWrite(ctx, StateSuspended, m.persist)
 }
 
 func (m *Machine) relaunchDeath(raise func() error) error {
@@ -3137,7 +3307,6 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	}
 	m.disarmAll()
 	m.relaunch, m.launchCheckWaiting, m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince = nil, false, false, nil, 0, time.Time{}
-	m.reportRelaunch = nil
 	m.wake = nil
 	if m.sendUnproven() {
 		cleared, _ := m.takeBackConfirmation(m.claim.Pending)
@@ -3926,6 +4095,10 @@ func copyClaim(c Claim) Claim {
 	}
 	if c.Pending != nil {
 		d := *c.Pending
+		if d.TaskLaunch != nil {
+			launch := *d.TaskLaunch
+			d.TaskLaunch = &launch
+		}
 		c.Pending = &d
 	}
 	c.BootTokenHash = bytes.Clone(c.BootTokenHash)

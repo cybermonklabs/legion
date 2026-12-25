@@ -1,0 +1,308 @@
+package workflowstore
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+type TaskWorkflowImport struct {
+	ID          string                `json:"import_id" required:"true"`
+	Plan        TaskImportPlan        `json:"plan"`
+	Attempts    []TaskImportAttempt   `json:"attempts" required:"true"`
+	Stopped     []string              `json:"stopped_tasks,omitempty"`
+	PersonWait  *TaskImportPersonWait `json:"person_wait,omitempty"`
+	Waits       []TaskImportWait      `json:"waits,omitempty"`
+	Notices     []WorkflowNotice      `json:"notices,omitempty"`
+}
+
+type TaskImportPlan struct {
+	model.PlanRecord
+	ProductionCheckRole *string `json:"production_check_role,omitempty"`
+}
+
+type TaskImportAttempt struct {
+	ID          string             `json:"id" required:"true"`
+	Task        string             `json:"task" required:"true"`
+	TeamRun     string             `json:"team_run" required:"true"`
+	Current     bool               `json:"current"`
+	StartedAt   *time.Time         `json:"started_at,omitempty"`
+	Previous    string             `json:"previous_attempt,omitempty"`
+	Inputs      []AttemptInput     `json:"inputs,omitempty"`
+	Launches    []TaskImportLaunch `json:"launches,omitempty"`
+	Report      *report.Receipt    `json:"report,omitempty"`
+	Decision    string             `json:"decision,omitempty"`
+	CheckSerial int64              `json:"check_serial,omitempty"`
+	PlanVersion *int               `json:"plan_version,omitempty"`
+	Role        string             `json:"role,omitempty"`
+	Type        string             `json:"type,omitempty"`
+	Model       string             `json:"model,omitempty"`
+	LegacyTask  string             `json:"legacy_task,omitempty"`
+	LegacyPlace int                `json:"legacy_place,omitempty"`
+}
+
+type TaskImportLaunch struct {
+	AttemptLaunch
+	BindingID string `json:"binding_id" required:"true"`
+}
+
+type TaskImportWait struct {
+	ID          string    `json:"id" required:"true"`
+	Attempt     string    `json:"attempt" required:"true"`
+	Session     string    `json:"session" required:"true"`
+	WaitingOn   string    `json:"waiting_on" required:"true"`
+	WakeAt      time.Time `json:"wake_at" required:"true"`
+	SourceEvent *int64    `json:"source_event_id,omitempty"`
+}
+
+type TaskImportPersonWait struct {
+	ID string `json:"id" required:"true"`
+	WorkflowWaitDeclaration
+}
+
+type TaskWorkflowImportReceipt struct {
+	ID   string `json:"import_id"`
+	Plan string `json:"plan_id"`
+}
+
+func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflowImport, actor model.Actor, at time.Time) (TaskWorkflowImportReceipt, bool, error) {
+	answer := TaskWorkflowImportReceipt{ID: input.ID, Plan: input.Plan.ID}
+	body, err := json.Marshal(input)
+	if err != nil {
+		return answer, false, err
+	}
+	var exact bool
+	err = tx.QueryRow(ctx, `select import_id = $2::uuid and contents = $3::jsonb
+		from workflow_task_imports where issue_key = $1`, w.Issue, input.ID, body).Scan(&exact)
+	switch {
+	case err == nil && exact:
+		return answer, false, nil
+	case err == nil:
+		return answer, false, ErrTaskStale
+	case !errors.Is(err, pgx.ErrNoRows):
+		return answer, false, err
+	case w.Plan.TaskForm():
+		return answer, false, ErrTaskStale
+	}
+	var written Plan
+	if input.Plan.ID != "" {
+		written, err = putImportedPlan(ctx, tx, w, input.Plan, actor, at)
+		if err != nil {
+			return answer, false, err
+		}
+		if err := SyncTaskPlan(ctx, tx, w.Issue, w.Plan, &written); err != nil {
+			return answer, false, err
+		}
+	} else if len(input.Plan.Tasks) != 0 || len(input.Attempts) != 0 || input.PersonWait == nil {
+		return answer, false, ErrTaskStale
+	}
+	bySlug := make(map[string]PlanTask, len(written.Tasks))
+	for _, task := range written.Tasks {
+		bySlug[task.ID] = task
+	}
+	for _, id := range input.Stopped {
+		task, found := bySlug[id]
+		if !found {
+			return answer, false, ErrTaskStale
+		}
+		if _, err := tx.Exec(ctx, `update workflow_task_slots set closed_at = $3, release_id = gen_random_uuid()
+			where issue_key = $1 and task_key = $2 and closed_at is null`, w.Issue, task.TaskKey(), at); err != nil {
+			return answer, false, err
+		}
+	}
+	attempts := make(map[string]TaskImportAttempt, len(input.Attempts))
+	current := make(map[string]bool)
+	for _, attempt := range input.Attempts {
+		task, found := bySlug[attempt.Task]
+		if !found || attempt.ID == "" || attempt.TeamRun == "" || attempts[attempt.ID].ID != "" || attempt.Current && current[task.ID] {
+			return answer, false, ErrTaskStale
+		}
+		attempts[attempt.ID] = attempt
+		current[task.ID] = current[task.ID] || attempt.Current
+		version := 0
+		if written.Document != nil {
+			version = written.Document.Version
+		}
+		if attempt.PlanVersion != nil {
+			version = *attempt.PlanVersion
+		}
+		if attempt.Role != "" {
+			task.Role = attempt.Role
+		}
+		if attempt.Type != "" {
+			task.Type = attempt.Type
+		}
+		if attempt.Model != "" {
+			task.Model = attempt.Model
+		}
+		if _, err := tx.Exec(ctx, `insert into workflow_task_attempts
+			(issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task, previous_attempt, started_at)
+			values ($1, $2::uuid, $3, $4, $5::uuid, $6, $7, $8, $9, nullif($10, '')::uuid, coalesce($11::timestamptz, $12))`,
+			w.Issue, attempt.ID, task.TaskKey(), task.ID, attempt.TeamRun, w.Project, written.ID, version, task, attempt.Previous, attempt.StartedAt, at); err != nil {
+			return answer, false, err
+		}
+		if attempt.Current {
+			if _, err := tx.Exec(ctx, `update workflow_task_slots set attempt = $3::uuid
+				where issue_key = $1 and task_key = $2`, w.Issue, task.TaskKey(), attempt.ID); err != nil {
+				return answer, false, err
+			}
+		}
+	}
+	for _, attempt := range input.Attempts {
+		if previous := attempt.Previous; previous != "" && (previous == attempt.ID || attempts[previous].Task != attempt.Task) {
+			return answer, false, ErrTaskStale
+		}
+		for _, edge := range attempt.Inputs {
+			if edge.Attempt == attempt.ID || attempts[edge.Attempt].ID == "" {
+				return answer, false, ErrTaskStale
+			}
+			if _, err := tx.Exec(ctx, `insert into workflow_task_attempt_inputs (issue_key, attempt, input_attempt, attests)
+				values ($1, $2::uuid, $3::uuid, $4)`, w.Issue, attempt.ID, edge.Attempt, edge.Attests); err != nil {
+				return answer, false, err
+			}
+		}
+		if err := importTaskLaunches(ctx, tx, w.Issue, attempt); err != nil {
+			return answer, false, err
+		}
+	}
+	for _, wait := range input.Waits {
+		if attempts[wait.Attempt].ID == "" || wait.ID == "" || wait.Session == "" || wait.WakeAt.IsZero() {
+			return answer, false, ErrTaskStale
+		}
+	}
+	for _, notice := range input.Notices {
+		if notice.ID == "" || notice.Recipient == "" || notice.SourceID == "" || notice.OwedAt.IsZero() {
+			return answer, false, ErrTaskStale
+		}
+	}
+	if _, err := tx.Exec(ctx, `insert into workflow_task_imports (issue_key, import_id, plan_id, contents)
+		values ($1, $2::uuid, nullif($3, '')::uuid, $4::jsonb)`, w.Issue, answer.ID, answer.Plan, body); err != nil {
+		return answer, false, err
+	}
+	return answer, true, nil
+}
+
+func putImportedPlan(ctx context.Context, tx pgx.Tx, w *TaskWorkflow, input TaskImportPlan, actor model.Actor, at time.Time) (Plan, error) {
+	if input.ID == "" || input.Generation < 1 || input.Issue != "" && input.Issue != w.Issue || w.Plan != nil && input.Generation < w.Plan.Generation {
+		return Plan{}, ErrTaskStale
+	}
+	var document PlanDocument
+	if input.ArtifactID != nil && input.Version != nil {
+		document = PlanDocument{ArtifactID: *input.ArtifactID, Version: *input.Version}
+	}
+	tasks := make([]PlanTask, len(input.Tasks))
+	for i, task := range input.Tasks {
+		tasks[i] = PlanTask(task)
+	}
+	written, changed, err := PutPlan(ctx, tx, PlanWrite{
+		ID: input.ID, Issue: w.Issue, Group: input.PlanGroup, Generation: &input.Generation,
+		Project: &w.Project, Source: &input.Source, Document: document, Tasks: tasks,
+		ProductionCheckRole: input.ProductionCheckRole,
+	}, actor, at)
+	if err != nil {
+		return Plan{}, err
+	}
+	if !written.TaskForm() || len(changed) == 0 {
+		return Plan{}, ErrTaskStale
+	}
+	selected, err := NewestPlan(ctx, tx, w.Issue)
+	if err == nil && (selected == nil || selected.ID != written.ID) {
+		return Plan{}, ErrTaskStale
+	}
+	return written, err
+}
+
+func importTaskLaunches(ctx context.Context, tx pgx.Tx, issue string, attempt TaskImportAttempt) error {
+	for _, launch := range attempt.Launches {
+		if launch.Number <= 0 || launch.BindingID == "" || launch.Placement == nil {
+			return ErrTaskStale
+		}
+		written, err := tx.Exec(ctx, `insert into workflow_run_launches
+			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, agent_key, placement, retired)
+			values ($1, $2::uuid, $3, $2::uuid::text, 'task', 0, 1, $4, $5::uuid, $6, $7, $8)
+			on conflict (issue_key, run_id, launch) do update set placement = excluded.placement,
+			  agent_key = excluded.agent_key, retired = workflow_run_launches.retired or excluded.retired
+			where workflow_run_launches.session = excluded.session and workflow_run_launches.binding_id = excluded.binding_id
+			  and (workflow_run_launches.placement is null or workflow_run_launches.placement = excluded.placement)`,
+			issue, attempt.ID, launch.Number, launch.Session, launch.BindingID, launch.Agent, launch.Placement, launch.Retired)
+		if err != nil {
+			return err
+		}
+		if written.RowsAffected() != 1 {
+			return ErrTaskStale
+		}
+	}
+	if attempt.Report == nil {
+		return nil
+	}
+	receipt := attempt.Report
+	if receipt.ID == "" || receipt.Issue != issue || receipt.Run != attempt.ID || receipt.Launch <= 0 {
+		return ErrTaskStale
+	}
+	launch, err := ReadRunLaunch(ctx, tx, issue, attempt.ID, int64(receipt.Launch))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrTaskStale
+	}
+	if err != nil {
+		return err
+	}
+	if launch.Session != receipt.Session {
+		return ErrTaskStale
+	}
+	if receipt.HandoffID != "" {
+		var ours bool
+		if err := tx.QueryRow(ctx, `select exists (select 1 from handoffs
+			where id = $1::uuid and issue_key = $2 and ($3 = '' or step_session is null or step_session = $3))`,
+			receipt.HandoffID, issue, launch.Session).Scan(&ours); err != nil {
+			return err
+		}
+		if !ours {
+			return ErrTaskStale
+		}
+	}
+	existing, err := ReadRunReport(ctx, tx, issue, attempt.ID, receipt.ID)
+	switch {
+	case err == nil:
+		if existing.Launch != receipt.Launch || existing.Status != receipt.Status ||
+			existing.HandoffID != receipt.HandoffID || !existing.Facts.SameAs(receipt.Facts) {
+			return ErrTaskStale
+		}
+		_, err = tx.Exec(ctx, `update workflow_run_reports set task_decision = $4, check_serial = nullif($5, 0)
+			where issue_key = $1 and run_id = $2::uuid and id = $3::uuid`, issue, attempt.ID, receipt.ID, attempt.Decision, attempt.CheckSerial)
+		return err
+	case !errors.Is(err, pgx.ErrNoRows):
+		return err
+	case receipt.HandoffID == "" && receipt.Body != "" && receipt.Status != report.Historical:
+		return fmt.Errorf("%w: the converted report names no handoff", ErrTaskStale)
+	}
+	if receipt.Status == report.Applied && receipt.Summary == "" {
+		standing, err := StandingRunReport(ctx, tx, issue, attempt.ID)
+		switch {
+		case err == nil:
+			if standing.HandoffID != receipt.HandoffID || standing.Commit != receipt.Commit ||
+				(receipt.Session != "" && standing.Session != receipt.Session) {
+				return ErrTaskStale
+			}
+			_, err = tx.Exec(ctx, `update workflow_run_reports set task_decision = $2, check_serial = nullif($3, 0), state = 'applied'
+				where id = $1::uuid`, standing.ID, attempt.Decision, attempt.CheckSerial)
+			return err
+		case !errors.Is(err, pgx.ErrNoRows):
+			return err
+		}
+	}
+	_, err = tx.Exec(ctx, `insert into workflow_run_reports
+		(id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, handoff_id, state,
+		 reason, historical_body, task_decision, check_serial, result_pull_request, return_to)
+		values ($1, $2, $3, $4, $5, $6, $7, coalesce($8::text[], '{}'), nullif($9, '')::uuid, $10,
+		    $11, $12, $13, nullif($14, 0), $15, $16)`, receipt.ID, issue, attempt.ID, int64(receipt.Launch), receipt.Summary, receipt.Verdict,
+		receipt.Commit, receipt.FailedTasks, receipt.HandoffID, receipt.Status, receipt.Reason, receipt.Body,
+		attempt.Decision, attempt.CheckSerial, receipt.PullRequest, receipt.ReturnTo)
+	return err
+}

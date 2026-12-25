@@ -76,7 +76,7 @@ func (r *outbox) pullRequestBranchRead(ctx context.Context, row record.OutboxRow
 	slices.SortFunc(open, func(a, b intake.PullRequestOpened) int { return cmp.Compare(a.Number, b.Number) })
 	fact := intake.PullRequestBranchReadDone{Issue: row.Issue, Generation: payload.Generation, Repo: payload.Repo, Number: payload.Number,
 		Open: open, Unread: unread, StreamAt: at}
-	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("branch-read:%s:%d", row.Issue, row.ID), fact, r.handlers...); err != nil {
+	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", record.PullRequestBranchReadEventID(row.Issue, row.ID), fact, r.handlers...); err != nil {
 		return fmt.Errorf("apply the read of %s's branches after the close of %s: %w", row.Issue, closed, err)
 	}
 	return nil

@@ -201,7 +201,9 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		DesignNews:              p.designNews,
 		TaskText:                p.taskText,
 		ReportTaskText:          p.reportTaskText,
+		TaskClaim:               st.HasTaskClaim,
 		RetireBoundReports:      p.retireBoundReports,
+		ReadReportRetryStart:    p.readReportRetryStart,
 		WorkingCopy:             p.workingCopy,
 		TreeClosable:            p.treeClosable,
 		ClaimActivity:           st.ClaimActivity,
@@ -407,6 +409,15 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		return err
 	}
 	pruneAllBut(runtime.SecretsDir(s.cfg.StateDir), s.claims, s.log)
+	for _, token := range unfinished {
+		m, ok := s.supervisor.Machine(token)
+		if !ok {
+			continue
+		}
+		if _, err := s.recoverUnfinishedTaskProcess(starting, m); err != nil {
+			s.log.Warn("recover the task process before orphan reconciliation", "claim", token, "error", err)
+		}
+	}
 	reconciling, endReconciling := context.WithTimeout(starting, bootOrphanReconcileBound(starting))
 	reconciled := s.reconcileBootOrphans(reconciling)
 	endReconciling()

@@ -59,6 +59,7 @@ type Options struct {
 	Controller              ControllerStore
 	Steps                   []record.DesignStep
 	Deployment              plan.Deployment
+	ProductionCheckRole     *string
 	RepositoryRoles         func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
 	ControllerRepository    func(ctx context.Context) (ControllerRepository, error)
 	ControllerSkills        func() []RepositorySkillFile
@@ -160,6 +161,7 @@ type server struct {
 	controller                ControllerStore
 	steps                     []record.DesignStep
 	deployment                plan.Deployment
+	productionCheckRole       *string
 	repositoryRoles           func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
 	controllerRepository      func(ctx context.Context) (ControllerRepository, error)
 	controllerSkills          func() []RepositorySkillFile
@@ -205,6 +207,7 @@ type server struct {
 	acceptance                AcceptanceJudge
 	claimTasks                ClaimTaskReader
 	completions               workflowcore.CompletionRunner
+	reportCompletion          completionWork
 	issueLocks                *issuelock.Locks
 	reviewSubmissions         issuelock.Locks
 	pause                     PauseService
@@ -238,20 +241,13 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 }
 
 func newServer(opts Options) *server {
-	serving := opts.Serving
-	if serving == nil {
-		serving = func(recorded ghrepo.Repository) ghrepo.Repository { return recorded }
-	}
+	completion := reportWork(opts)
 	if opts.Deployment.Roles == nil {
 		opts.Deployment.Roles = plan.BuiltinRoles()
 	}
 	served := opts.Served
 	if served == nil {
 		served = func(ghrepo.Repository) bool { return false }
-	}
-	workingCopyArg := opts.WorkingCopyArg
-	if workingCopyArg == nil {
-		workingCopyArg = func(record.Issue, string) string { return `"$LEGION_WORKSPACE"` }
 	}
 	s := &server{
 		state:                    opts.State,
@@ -271,6 +267,7 @@ func newServer(opts Options) *server {
 		controller:               opts.Controller,
 		steps:                    opts.Steps,
 		deployment:               opts.Deployment,
+		productionCheckRole:      opts.ProductionCheckRole,
 		repositoryRoles:          opts.RepositoryRoles,
 		controllerRepository:     opts.ControllerRepository,
 		controllerSkills:         opts.ControllerSkills,
@@ -282,27 +279,27 @@ func newServer(opts Options) *server {
 		tokens:                   opts.Tokens,
 		served:                   served,
 		renames:                  opts.RepositoryRenames,
-		serving:                  serving,
+		serving:                  completion.serving,
 		repositoryVisibilityRead: opts.RepositoryVisibility,
 		githubAPI:                opts.GitHubAPI,
 		releaser:                 opts.Releaser,
 		trees:                    opts.Trees,
 		experiments:              opts.Experiments,
 		source:                   opts.ExperimentSource,
-		now:                      opts.Now,
+		now:                      completion.now,
 		grants:                   opts.Grants,
 		pool:                     opts.Pool,
 		handlers:                 opts.Handlers,
 		prepare:                  opts.PrepareRepository,
 		unread:                   opts.RepositoryUnread,
 		await:                    opts.AwaitRecovery,
-		records:                  opts.Record,
+		records:                  completion.records,
 		dispatch:                 opts.Dispatch,
 		claimReady:               opts.ClaimReady,
 		claimRegistered:          opts.ClaimRegistered,
 		handoffCompleted:         opts.HandoffCompleted,
 		confirmReportedMerge:     opts.ConfirmReportedMerge,
-		workingCopyArg:           workingCopyArg,
+		workingCopyArg:           completion.workingCopyArg,
 		promptAgents:             opts.PromptAgents,
 		capabilityReported:       opts.CapabilityReported,
 		roleHoldersChanged:       opts.RoleHoldersChanged,
@@ -321,8 +318,8 @@ func newServer(opts Options) *server {
 		podReleases:              opts.PodReleases,
 		issuePods:                opts.IssuePods,
 		readiness:                opts.Ready,
-		log:                      opts.Log,
-		stopping:                 opts.Stopping,
+		log:                      completion.log,
+		stopping:                 completion.stopping,
 		drained:                  opts.Drained,
 		decisions:                opts.Decisions,
 		releaseHolds:             opts.ProjectReleaseHolds,
@@ -340,20 +337,8 @@ func newServer(opts Options) *server {
 	if s.source == nil {
 		s.source = experiment.CryptoSource
 	}
-	if s.now == nil {
-		s.now = time.Now
-	}
-	if s.records == nil {
-		s.records = record.NewStore()
-	}
 	if s.grants == nil {
 		s.grants = credential.New(nil)
-	}
-	if s.log == nil {
-		s.log = slog.Default()
-	}
-	if s.stopping == nil {
-		s.stopping = context.Background()
 	}
 	if s.drained == nil {
 		s.drained = context.Background()
@@ -362,6 +347,8 @@ func newServer(opts Options) *server {
 		s.decisions = NewRouteDecisions()
 	}
 
+	completion.waitForRequester = s.waitForRequester
+	s.reportCompletion = completion
 	return s
 }
 
@@ -541,12 +528,20 @@ func (s *server) logFailureAt(level slog.Level, msg string, args ...any) {
 }
 
 func (s *server) logRequestFailure(r *http.Request, err error, msg string, args ...any) {
+	logFailureForRequest(s.log, s.stopping, r.Context(), err, msg, args...)
+}
+
+func logFailureForRequest(logger *slog.Logger, stopping, request context.Context, err error, msg string, args ...any) {
 	args = append(args, "error", err)
-	if ended := r.Context().Err(); ended != nil && errors.Is(err, ended) {
-		s.log.Warn(msg, args...)
+	if ended := request.Err(); ended != nil && errors.Is(err, ended) {
+		logger.Warn(msg, args...)
 		return
 	}
-	s.logFailure(msg, args...)
+	level := slog.LevelError
+	if stopping != nil && stopping.Err() != nil {
+		level = slog.LevelInfo
+	}
+	logger.Log(context.Background(), level, msg, args...)
 }
 
 const recordNotFound = "RECORD_NOT_FOUND"

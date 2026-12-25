@@ -6,7 +6,13 @@
 --
 -- begin;
 -- delete from outbox where kind = 'report_read';
--- delete from outbox where kind = 'agent_message' and payload ? 'report';
+-- delete from outbox where kind = 'report_return';
+-- drop index if exists outbox_pause_due;
+-- create index outbox_pause_due on outbox (project, next_at)
+--   where kind in ('notice', 'phase_ended', 'hook_prompt', 'cap_prompt', 'role_message',
+--                  'update_ask', 'merge_forward', 'merge_queue_removal', 'agent_message',
+--                  'check_wake', 'check_look', 'check_bound', 'wait_due')
+--      or (kind = 'supervise' and payload->>'op' = 'start');
 -- update outbox set payload = payload - 'reportable'
 --   where kind = 'step_record' and payload ? 'reportable';
 -- update step_starts set record = record - 'reportable' where record ? 'reportable';
@@ -38,3 +44,10 @@ create table workflow_report_return_notices (
     issue text not null references issues(key) on delete cascade,
     receipt uuid primary key
 );
+
+drop index if exists outbox_pause_due;
+create index outbox_pause_due on outbox (project, next_at)
+  where kind in ('notice', 'phase_ended', 'hook_prompt', 'cap_prompt', 'role_message',
+                 'update_ask', 'merge_forward', 'merge_queue_removal', 'agent_message', 'report_return',
+                 'check_wake', 'check_look', 'check_bound', 'wait_due')
+     or (kind = 'supervise' and payload->>'op' = 'start');

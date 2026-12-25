@@ -73,6 +73,7 @@ type rigOptions struct {
 	headListener        bool
 	project             string
 	dispatchBinary      string
+	dispatchGitHub      string
 	dispatchEnv         []string
 }
 
@@ -192,7 +193,8 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		if opts.dispatchTokenFile != "" {
 			env = []string{"ENVOY_URL=" + r.front.url, "ENVOY_ACCOUNT_TOKEN_FILE=" + opts.dispatchTokenFile}
 		}
-		r.scratch = startScratchDispatchOn(t, scratchDispatchOptions{root: root, natsURL: r.nats.dispatchURL, binary: opts.dispatchBinary, env: append(env, opts.dispatchEnv...)})
+		r.scratch = startScratchDispatchOn(t, scratchDispatchOptions{root: root, natsURL: r.nats.dispatchURL,
+			binary: opts.dispatchBinary, github: opts.dispatchGitHub, env: append(env, opts.dispatchEnv...)})
 	}
 
 	work := t.TempDir()

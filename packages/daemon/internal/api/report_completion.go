@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runreport"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -191,8 +192,7 @@ func (s *server) forwardBoundCompletion(w http.ResponseWriter, r *http.Request, 
 		s.writeFailure(w, r, http.StatusConflict, "REPORT_RETURNED", receipt.Reason)
 		return reportDecision{}, true
 	case report.Accepted:
-		work := s.completionWork()
-		result, err := work.applyReport(r.Context(), launch, receipt)
+		result, err := s.reportCompletion.applyReport(r.Context(), launch, receipt)
 		switch {
 		case err != nil:
 			s.logRequestFailure(r, err, "api: apply a Dispatch report", "issue", launch.Issue, "receipt", receipt.ID)
@@ -233,12 +233,7 @@ func (s *server) cancelTaskReports(ctx context.Context, issue, task string) erro
 		return err
 	}
 	for _, launch := range launches {
-		if err := client.CancelReportLaunch(ctx, issue, launch.Run, launch.Launch); err != nil {
-			return err
-		}
-		if err := store.Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-			return record.SetReportLaunchRetired(ctx, tx, launch)
-		}); err != nil {
+		if err := runreport.Cancel(ctx, s.pool, client, launch); err != nil {
 			return err
 		}
 	}

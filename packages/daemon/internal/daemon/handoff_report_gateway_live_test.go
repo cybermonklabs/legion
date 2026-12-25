@@ -63,9 +63,9 @@ func TestGatewayHandoffReportSurvivesDaemonOutageLive(t *testing.T) {
 
 If you are the tester, answer TESTER-STARTED and call no tools. The instructions below are for the implementer only.
 
-As the implementer, check the prepared change in the current task turn. Run the following as one bash tool call (allow up to 180 seconds) and wait for its response:
+As the implementer, check the prepared change in the current task turn. Run the command in the next paragraph as one bash tool call (allow up to 180 seconds) and wait for its response.
 
-    head=$(jj -R "$LEGION_WORKSPACE" log -r @- --no-graph -T commit_id) && { printf '%%s\n' "$head"; cat "$LEGION_WORKSPACE/implementation.txt"; } | curl -fsS --max-time 150 --data-binary @- %s%s
+head=$(jj -R "$LEGION_WORKSPACE" log -r @- --no-graph -T commit_id) && { printf '%%s\n' "$head"; cat "$LEGION_WORKSPACE/implementation.txt"; } | curl -fsS --max-time 150 --data-binary @- %s%s
 
 After that command succeeds, call the real legion tool once using these exact JSON arguments, adding the task_report object from the Task report identity line in this task. The report argument is a JSON string; copy it including its trailing newline. Do not read the daemon, retry the call, or substitute another tool. After the tool answers, stop.
 

@@ -33,9 +33,8 @@ func TestFirstMessageStartsFutureRolesLive(t *testing.T) {
 	implementer := r.token(issue, claim.RoleImplementer)
 	tester := r.token(issue, claim.RoleTester)
 	reviewer := r.token(issue, claim.RoleReviewer)
-	r.seed(rigSeed{issue: issue, phase: phase.Implementing, role: claim.RoleImplementer, task: "Implement the issue."})
-	seedFirstMessagePlan(t, r, issue, implementer)
-	assertFirstMessageClaimVisible(t, r, implementer)
+	client := firstMessageTaskClient(t, r, r.scratch.base)
+	seedFirstMessageTasks(t, r, client, issue, firstMessageLiveRepository, false)
 	assertNoFirstMessageClaim(t, r, tester)
 	serveFirstMessageGitHub(t, r, issue, firstMessageLiveRepository)
 	assertNoFirstMessageClaim(t, r, reviewer)
@@ -52,30 +51,31 @@ func TestFirstMessageStartsFutureRolesLive(t *testing.T) {
 	assertNoFirstMessageClaim(t, r, tester)
 	assertNoFirstMessageClaim(t, r, reviewer)
 
-	r.step("a-retained-envoy-message-starts-the-future-tester", func() {
-		r.front.blockRole(tester)
-		text := "FIRST-ENVOY-INPUT-" + issue
+	testText := "FIRST-ENVOY-INPUT-" + issue
+	reviewText := "FIRST-DISPATCH-INPUT-" + issue
+	r.step("messages-are-kept-before-their-tasks-can-start", func() {
+		testWake := firstMessageLastWake(r, tester, true)
+		reviewWake := firstMessageLastWake(r, reviewer, true)
 		for range 2 {
-			if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), text, nil, "first-envoy-"+issue, rigLaunchSession); err != nil {
+			if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(tester), testText, nil, "first-envoy-"+issue, rigLaunchSession); err != nil {
 				t.Fatal(err)
 			}
 		}
-		firstMessageAwaitBlockedStart(t, r, tester)
-		r.front.unblockRole(tester)
-		firstMessageAwaitInput(t, r, tester, text)
-		waitFirstMessageStartSettled(t, r, issue, tester)
-		assertOneFirstMessageProcess(t, r, tester)
+		postFirstMessageComment(t, r.scratch.base, issue, reviewer, reviewText)
+		firstMessageAwaitWakeAck(t, r, tester, true, testWake)
+		firstMessageAwaitWakeAck(t, r, reviewer, true, reviewWake)
+		assertNoFirstMessageClaim(t, r, tester)
+		assertNoFirstMessageClaim(t, r, reviewer)
 	})
-	r.step("a-real-dispatch-mention-starts-the-future-reviewer", func() {
-		recordFirstMessagePullRequest(t, r, issue, firstMessageLiveRepository)
-		r.front.blockRole(reviewer)
-		text := "FIRST-DISPATCH-INPUT-" + issue
-		postFirstMessageComment(t, r.scratch.base, issue, reviewer, text)
-		firstMessageAwaitBlockedStart(t, r, reviewer)
-		r.front.unblockRole(reviewer)
-		firstMessageAwaitInput(t, r, reviewer, text)
-		waitFirstMessageStartSettled(t, r, issue, reviewer)
-		assertOneFirstMessageProcess(t, r, reviewer)
+	r.step("the-exact-report-makes-the-kept-message-recipients-ready", func() {
+		firstMessageMakeChecksReady(t, r, client, issue, firstMessageLiveRepository.head)
+		_, testLaunch := firstMessageTaskAttempt(t, r, client, issue, claim.RoleTester)
+		_, reviewLaunch := firstMessageTaskAttempt(t, r, client, issue, claim.RoleReviewer)
+		firstMessageAwaitKeptTaskInput(t, r, tester, testText)
+		firstMessageAwaitKeptTaskInput(t, r, reviewer, reviewText)
+		if r.claim(tester).Session != testLaunch.Session || r.claim(reviewer).Session != reviewLaunch.Session {
+			t.Fatal("the kept inputs did not reach the sessions Dispatch confirmed for the tasks")
+		}
 	})
 }
 

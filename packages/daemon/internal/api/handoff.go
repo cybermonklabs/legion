@@ -59,6 +59,29 @@ const handoffRecordRetired = "this completion names handoffId or handoffVersion,
 	"The daemon writes that record now, from the report the completion carries. Nothing was recorded. " +
 	"Complete again with report, the handoff as one JSON object, and without handoffId and handoffVersion"
 
+func (s *server) stageLegacyCompletion(w http.ResponseWriter, r *http.Request, grant credential.Grant, worker supervise.Claim, req HandoffCompleteRequest) {
+	scoped, err := store.StageLegacyTaskWorkflowReport(r.Context(), s.pool, grant.Issue, grant.Claim, grant.Session, worker.Generation, req.reportFacts())
+	var invalid *store.InvalidLegacyTaskReport
+	switch {
+	case errors.As(err, &invalid):
+		s.writeFailure(w, r, http.StatusBadRequest, invalid.Refusal.Code, invalid.Refusal.Message)
+	case errors.Is(err, store.ErrLegacyTaskReportChanged):
+		s.writeFailure(w, r, http.StatusConflict, retryChangedCode, err.Error())
+	case errors.Is(err, store.ErrLegacyTaskReportNotCurrent):
+		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE", err.Error())
+	case err != nil:
+		s.logRequestFailure(r, err, "api: retain a legacy report", "issue", grant.Issue)
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not retain the original completion")
+	case !scoped:
+		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_RUN", "this claim does not serve an imported launch")
+	default:
+		if s.handoffCompleted != nil {
+			s.handoffCompleted(grant.Issue, "")
+		}
+		s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
+	}
+}
+
 type HandoffCompleteResponse struct{}
 
 func (s *server) handoffComplete(w http.ResponseWriter, r *http.Request) {
@@ -141,7 +164,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 
 func (s *server) answerClaimCompletion(w http.ResponseWriter, r *http.Request, grant credential.Grant, req HandoffCompleteRequest) (started []claim.Role, wrote dispatch.Handoff, at completedAt) {
 	receivedAt := s.now().UTC()
-	work := s.completionWork()
+	work := &s.reportCompletion
 	if req.Ready != nil && *req.Ready {
 		s.writeFailure(w, r, http.StatusBadRequest, "READY_RETIRED", readyRetired)
 		return
@@ -159,8 +182,14 @@ func (s *server) answerClaimCompletion(w http.ResponseWriter, r *http.Request, g
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACTS_UNAVAILABLE", "fact intake is unavailable")
 		return
 	}
-	if _, running := s.supervisor.Machine(grant.Claim); !running {
+	machine, running := s.supervisor.Machine(grant.Claim)
+	if !running {
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_CLAIM", "the daemon supervises no claim for this grant")
+		return
+	}
+	if req.CheckOpenedAt == nil && req.LookID == "" && req.WakeAt == nil && req.MergedPullRequest == nil &&
+		req.PlanRating == nil && req.PlanReason == nil {
+		s.stageLegacyCompletion(w, r, grant, machine.Claim(), req)
 		return
 	}
 	var c supervise.Claim
@@ -586,7 +615,7 @@ func (s *completionWork) implementationPullRequest(ctx context.Context, position
 	ctx = githubrate.WithCaller(ctx, HandoffPullRequestCaller)
 	applied, err := intake.Applied(ctx, s.pool, "api", []string{eventID})
 	if err != nil {
-		s.log.Warn("could not read whether this completion is already applied", "issue", issue.Key, "error", err)
+		s.logFailure(ctx, err, "api: read whether a completion is already applied", "issue", issue.Key)
 		return false, retryingCompletion(http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
 	}
 	if applied[eventID] {
@@ -601,7 +630,11 @@ func (s *completionWork) implementationPullRequest(ctx context.Context, position
 		if errors.As(err, &answer) {
 			attributes = append(attributes, "status", answer.Status)
 		}
-		s.log.Warn("could not read the open pull request on a completing implementer's branch", attributes...)
+		if exactHead {
+			s.log.Warn("api: read the open pull request on a completing implementer's branch; this report waits for evidence", attributes...)
+		} else {
+			s.log.Warn("api: read the open pull request on a completing implementer's branch; the completion is applied unread, and the per-issue read records the pull request it finds", attributes...)
+		}
 		return true, nil
 	}
 	recordedRepo, err := ghrepo.Parse("the GitHub repository of "+issue.Key, issue.GitHubRepo)
@@ -673,7 +706,7 @@ func (s *completionWork) implementationPullRequest(ctx context.Context, position
 	fact, read := intake.OpenedRead(issue.Project, issue.GitHubRepo, branch, pull, issue.Generation, recorded)
 	fact.StreamAt = at
 	if _, err := s.apply(ctx, "github", read, fact); err != nil {
-		s.log.Warn("could not apply the completing implementer's open pull request", "issue", issue.Key, "pullRequest", pull.Number, "error", err)
+		s.logFailure(ctx, err, "api: apply the open pull request a completing implementer's branch shows", "issue", issue.Key, "pullRequest", pull.Number)
 		return false, retryingCompletion(http.StatusInternalServerError, "FACT_APPLY_FAILED", openedApplyFailure(err, "could not apply the open pull request read from GitHub", "this completion changed nothing"))
 	}
 	return false, s.recordOtherPullRequests(ctx, issue, branch, pulls, pull.Number, at)
@@ -719,7 +752,7 @@ func (s *completionWork) recordOtherPullRequests(ctx context.Context, issue *rec
 		return nil
 	})
 	if err != nil {
-		s.log.Warn("could not read the completing implementer's recorded pull requests", "issue", issue.Key, "error", err)
+		s.logFailure(ctx, err, "api: read which open pull requests on a completing implementer's branch the record holds", "issue", issue.Key)
 		return retryingCompletion(http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read which open pull requests on this branch are recorded; the completion was not applied")
 	}
 	for _, other := range unrecorded {
@@ -727,7 +760,7 @@ func (s *completionWork) recordOtherPullRequests(ctx context.Context, issue *rec
 		opened := intake.OpenedOn(issue.GitHubRepo, branch, other)
 		opened.StreamAt = at
 		if _, err := s.apply(ctx, "github", read, opened); err != nil {
-			s.log.Warn("could not apply another open pull request on the completing implementer's branch", "issue", issue.Key, "pullRequest", other.Number, "error", err)
+			s.logFailure(ctx, err, "api: apply an open pull request a completing implementer's branch shows beside the task's own", "issue", issue.Key, "pullRequest", other.Number)
 			return retryingCompletion(http.StatusInternalServerError, "FACT_APPLY_FAILED", openedApplyFailure(err,
 				fmt.Sprintf("could not apply the open pull request #%d read from GitHub", other.Number), "the completion was not applied"))
 		}
@@ -914,8 +947,12 @@ func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant crede
 			"%s carries a report, and a retro ends with no handoff: its report rates the plan; send it again without report, and nothing was recorded", what))
 		return
 	}
-	result, err := s.apply(r.Context(), "api", fmt.Sprintf("retro-after-close:%s:%d", grant.Issue, run), intake.RetroReport{Issue: grant.Issue,
-		Claim: grant.Claim, Generation: run, PlanRating: rating})
+	event := fmt.Sprintf("retro-after-close:%s:%d", grant.Issue, run)
+	if retro.Task != "" && !retro.Legacy {
+		event += ":" + retro.Task
+	}
+	result, err := s.apply(r.Context(), "api", event, intake.RetroReport{Issue: grant.Issue,
+		Claim: grant.Claim, Generation: run, Task: retro.Task, PlanRating: rating})
 	if err != nil {
 		s.logRequestFailure(r, err, "api: apply a retro report", "issue", grant.Issue)
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply handoff fact")
@@ -935,16 +972,20 @@ func (s *server) retroReport(w http.ResponseWriter, r *http.Request, grant crede
 
 func (s *server) logRetroNotOpen(r *http.Request, grant credential.Grant, retro *record.RunRetro, run uint64) {
 	var endedBy record.RetroEndCause
+	task, readErr := "", ""
 	if retro != nil && retro.Generation == run {
 		endedBy = retro.EndedBy
+		task = retro.Task
 	}
-	task, err := store.ReadOnly(r.Context(), s.pool, "read the task of the retro of "+grant.Issue,
-		func(ctx context.Context, tx pgx.Tx) (string, error) {
-			return record.RetroTaskOf(ctx, tx, grant.Issue, run)
-		})
-	readErr := ""
-	if err != nil {
-		readErr = err.Error()
+	if task == "" {
+		legacyTask, err := store.ReadOnly(r.Context(), s.pool, "read the task of the retro of "+grant.Issue,
+			func(ctx context.Context, tx pgx.Tx) (string, error) {
+				return record.RetroTaskOf(ctx, tx, grant.Issue, run)
+			})
+		task = legacyTask
+		if err != nil {
+			readErr = err.Error()
+		}
 	}
 	s.log.Info("api: a report of a retro that is not open is refused", "issue", grant.Issue, "task", task, "run", run,
 		"ended_by", endedBy, "claim", grant.Claim, "code", "RETRO_NOT_OPEN", "task_read_error", readErr)

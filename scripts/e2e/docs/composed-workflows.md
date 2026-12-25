@@ -3,6 +3,7 @@
 This proof checks the issue scalar's reader release through real Dispatch, the full daemon, the real `dispatch` CLI and local Git.
 The default selects the available `readers` case.
 The `obsolete-holds` case checks the upgrade of a database that earlier releases wrote, including their obsolete holds, and the way back.
+The `upgrade` case checks task import on databases written by `legion-v34.1.0` and `legion-v35.2.2`.
 
 `bazel test //scripts:composed_workflows_test` runs the `readers` case.
 The build takes the earlier server, CLI and daemon reader from one pinned archive and its frozen dependencies.
@@ -34,10 +35,10 @@ The reader case uses `githubtest.GitRepository` and real Git.
 The reader case uses public admission and seeds no issue, claim or progress rows.
 
 The stable case names are `readers,index,identity,needs,unplanned-takeover,handover,subset,upgrade,views,child-wait-defaults,disposition,obsolete-holds`.
-`readers` and `obsolete-holds` are available.
-`obsolete-holds` runs alone; it does not select the reader manifest or the separate `upgrade` case.
-A requested unknown, unavailable, duplicate, skipped, unmatched or incomplete case fails rather than reporting a partial pass.
-Each available case is one `TestComposedWorkflowsLive` subtest.
+`readers`, `obsolete-holds` and `upgrade` are available.
+`obsolete-holds` and `upgrade` each run alone.
+A requested unknown, unavailable, duplicate, skipped, unmatched or incomplete case fails.
+`readers` and `obsolete-holds` are `TestComposedWorkflowsLive` subtests.
 The shared run reads the top-level test's line with [lib/go-tests-passed.sh](lib/go-tests-passed.md), and the script makes it in a subshell, as the subshell's last command.
 The script then reads each named case's line the same way, and its completion record, in its own `cases` check.
 The reader's last line is `composed workflows cases: PASS …`, or `FAIL at <check>` (for a writer capture, `composed workflow writer capture cases`).
@@ -88,6 +89,21 @@ They require the named value or creatability assertion to fail.
 A build failure is not a successful control.
 Before it applies the patch, the control gives that copy node_modules of its own with `bun install --frozen-lockfile`.
 A pull request that changes a patch, this driver or the code a patch applies to applies and builds that patch in the build graph, with no run ([control patches](control-patches.md)).
+
+## Task workflow import
+
+In a cluster build Job, supply `LEGION_OMP_PATH` for Oh My Pi and set `TWO_TREE_EXPECT_CLIENT_COMMIT` and `TWO_TREE_EXPECT_CLIENT_TREE` to the candidate's independently recorded identities.
+Run from that committed candidate.
+
+```sh
+bash scripts/e2e/composed-workflows.sh --cases upgrade --seed writers --evidence-dir DIR
+```
+
+Each release's writer populates its own databases and runs an implementer in Oh My Pi.
+The candidate retains the running pane and receives its legacy report during the import.
+The proxy holds the import before its Dispatch transaction and then holds the reply to a committed import on the next boot.
+The case reads the saved report and the original attempt after recovery and another boot.
+The evidence contains a `task-import-complete.json` and process logs for each writer.
 
 ## Obsolete holds
 

@@ -141,9 +141,21 @@ type RecordedDeath struct {
 	Place      *wakepace.Place
 }
 
-type ReportSettled struct {
-	Claim      claim.Token
+type ReportWait struct {
+	Run        string
+	Receipt    string
 	Generation uint64
+}
+
+type ReportRetirement struct {
+	Waiting  ReportWait
+	WasBound bool
+}
+
+type ReportSettled struct {
+	Claim claim.Token
+	ReportWait
+	Retired bool
 }
 
 type StallBackstop struct {
@@ -356,6 +368,8 @@ type RequestForgetSession struct {
 type RequestDeliver struct {
 	Claim                claim.Token
 	Task                 string
+	TaskLaunch           *claim.TaskLaunch
+	TaskLaunchProof      claim.TaskLaunchProof
 	Reason               string
 	MinPluginContract    int
 	OwnerStep            *OwnerStepRun
@@ -731,7 +745,7 @@ func init() { table = build(fillTable) }
 
 func fillTable(t *builder) {
 	t.row(onObservation, "judge the process; alive and ready or idle, send what is waiting; working after an unanswered ask or a turn the agent reported, ask whether the turn is over", observe,
-		[]ClaimState{StateLaunching, StateFailed, StateRetired, StateWorking, StateReady, StateIdle}, live...)
+		[]ClaimState{StateLaunching, StateFailed, StateRetired, StateWorking, StateReady, StateIdle, StateSuspended}, live...)
 	t.ignore(onObservation, noProcess, processless...)
 
 	t.row(onHello, "the shim connected", helloed, []ClaimState{StateShimConnected}, StateLaunching)
@@ -743,7 +757,7 @@ func fillTable(t *builder) {
 	t.ignore(onHello, "the previous launch's pane is still uncertain", StateLaunchUncertain)
 	t.ignore(onHello, noProcess, gone...)
 
-	t.row(onClosed, "the connection closed: probe the process", closed, []ClaimState{StateLaunching, StateFailed, StateRetired, StateReady, StateIdle}, live...)
+	t.row(onClosed, "the connection closed: probe the process", closed, []ClaimState{StateLaunching, StateFailed, StateRetired, StateReady, StateIdle, StateSuspended}, live...)
 	t.ignore(onClosed, noProcess, processless...)
 
 	t.row(onAcked, "the prompt was acknowledged: wait for its turn, or, for a task a turn has already confirmed, only record the prompt (takeAck)", acked, nil, prompted...)
@@ -809,7 +823,7 @@ func fillTable(t *builder) {
 	t.ignore(onPromptRetryTimer, noSend, unready...)
 	t.ignore(onPromptRetryTimer, noSend, gone...)
 
-	t.row(onProbeTimer, "probe the uncertain process again", reprobe, []ClaimState{StateLaunching, StateFailed, StateRetired, StateReady, StateIdle}, live...)
+	t.row(onProbeTimer, "probe the uncertain process again", reprobe, []ClaimState{StateLaunching, StateFailed, StateRetired, StateReady, StateIdle, StateSuspended}, live...)
 	t.ignore(onProbeTimer, noProcess, processless...)
 
 	t.row(onSuspendTimer, "the held suspension's deadline stops the turn, or its stop is tried again", suspendAtTimeout,
@@ -1613,6 +1627,9 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	}
 	if m.resultPending() {
 		return nil
+	}
+	if p := m.claim.Pending; p != nil && p.TaskLaunch != nil {
+		m.report(m.current(), StateIdle)
 	}
 	return m.afterTurn(ctx)
 }

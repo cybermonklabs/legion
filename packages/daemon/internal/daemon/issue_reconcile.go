@@ -211,6 +211,13 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 		}
 		return owed
 	}
+	if w.taskIssues != nil {
+		if err := w.reconcileTaskAdmission(ctx, issues, false); err != nil {
+			w.log.Warn("could not reconcile current admission work", "cause", cause, "error", err)
+			return failed()
+		}
+		return left
+	}
 	records, err := w.issueRecords(ctx)
 	if err != nil {
 		if ctx.Err() == nil {

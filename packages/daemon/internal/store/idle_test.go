@@ -233,6 +233,91 @@ func TestTheIdleViewReadsTheEntryServedAndTheRecordOfEachClaimsRole(t *testing.T
 	}
 }
 
+func TestTheIdleViewUsesOnlyTheClaimsTasksMerge(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, records := migratedStore(t), record.NewStore()
+	if _, err := st.OpenTreeLifecycle(ctx, "legion", rootIssue, "workflow"); err != nil {
+		t.Fatal(err)
+	}
+	const delivery = claim.Token("legion-legion-legion-208-implementer")
+	const sibling = claim.Token("legion-legion-legion-208-implementer-2")
+	merge := record.TaskPlace{Kind: record.PlaceMerge}
+	test := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		issue := record.Issue{Key: rootIssue, Tree: rootIssue, Project: "LEGION", Title: "root", Phase: phase.Merging,
+			Generation: 1, Status: "in_progress", Rank: "A", Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main"}
+		now := time.Now().UTC()
+		v := record.PlanVersion{Issue: rootIssue, Generation: 1, Version: 1, Source: record.PlanSourceOwner, GivenAt: now,
+			ArtifactID: "plan-artifact", GivenBy: "legion-legion-legion-208-architect"}
+		tasks := []record.PlanTask{
+			{Issue: rootIssue, Generation: 1, PlanVersion: 1, Task: "delivery", Merges: true, State: record.TaskRunning, Place: merge},
+			{Issue: rootIssue, Generation: 1, PlanVersion: 1, Task: "sibling", Merges: true, State: record.TaskRunning, Place: merge},
+		}
+		steps := []record.PlanStep{
+			{Issue: rootIssue, Generation: 1, Task: "delivery", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
+			{Issue: rootIssue, Generation: 1, Task: "sibling", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
+		}
+		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+			return err
+		}
+		if _, err := recordtest.SeedAt(ctx, tx, records, issue, phase.Merging); err != nil {
+			return err
+		}
+		for _, tc := range []struct {
+			task  string
+			token claim.Token
+			pull  record.PullRequest
+		}{
+			{"delivery", delivery, record.PullRequest{Number: 42, State: record.PullRequestMerged, HeadSHA: "delivery-head", MergeSHA: "landed"}},
+			{"sibling", sibling, record.PullRequest{Number: 45, State: record.PullRequestOpen, HeadSHA: "sibling-head"}},
+		} {
+			task := storedTaskID(t, tx, records, rootIssue, 1, tc.task)
+			branch, err := records.AssignTaskBranch(ctx, tx, task)
+			if err != nil {
+				return err
+			}
+			pr := tc.pull
+			pr.Issue, pr.Repo, pr.Branch, pr.Base, pr.Failing = rootIssue, issue.Repo, branch, issue.DefaultBranch, []string{}
+			if err := records.PutPullRequest(ctx, tx, pr); err != nil {
+				return err
+			}
+			run, err := records.StartRun(ctx, tx, task, test, record.RunStart{
+				Claim: tc.token, StartedAt: now, Entry: record.RunEntry{Entry: 2}, Record: func(ref record.StepRef) record.StepRecord {
+					return record.StepRecord{Task: ref.Task().String(), Kind: ref.Kind(), Step: ref.Position(), Role: "implementer", Type: "implementation"}
+				},
+			})
+			if err != nil {
+				return err
+			}
+			if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed the two tasks and their distinct merge outcomes: %v", err)
+	}
+	for _, token := range []claim.Token{delivery, sibling} {
+		if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+			Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, ServingGeneration: 1, ServedEntry: 2, State: supervise.StateIdle}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st.ReadIdleRecordsWith(func(ctx context.Context, tx pgx.Tx, issue string, generation uint64, standing pods.StepStanding, claims []pods.IdleClaim) error {
+		return record.FillIdleClaims(ctx, records, tx, issue, generation, standing, claims)
+	})
+	view := idleViewOf(t, st, rootIssue)
+	if len(view.Claims) != 2 {
+		t.Fatalf("claims = %+v; want both implementers", view.Claims)
+	}
+	for _, c := range view.Claims {
+		if c.RowEntry != 2 || c.MergedInMerging != (c.Token == delivery) {
+			t.Errorf("claim = %+v; want entry 2 and a merge only for %s", c, delivery)
+		}
+	}
+}
+
 func idleViewOf(t *testing.T, st *Store, issue string) pods.IdleView {
 	t.Helper()
 	ctx := context.Background()

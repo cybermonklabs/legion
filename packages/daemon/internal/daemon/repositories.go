@@ -639,7 +639,7 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 		}
 		heldAt := w.heldDue()
 		var next time.Time
-		issueReconcile.stand(w.owesIssueReconcile(), now, retry)
+		issueReconcile.stand(w.owesIssueReconcile() || w.taskIssues != nil && w.taskIssues.owesRetry(), now, retry)
 		for _, at := range []time.Time{reread.due, recoverAt, heard.due, live.due, heldAt, follow.due, listedWrites.due, issueReconcile.due} {
 			if !at.IsZero() && (next.IsZero() || at.Before(next)) {
 				next = at
@@ -710,6 +710,9 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 				listedWrites.ran(retry)
 			}
 			if isDue(issueReconcile.due, now) {
+				if w.taskIssues != nil {
+					w.taskIssues.retry(ctx)
+				}
 				w.reconcileOwed(ctx)
 				issueReconcile.ran(retry)
 			}

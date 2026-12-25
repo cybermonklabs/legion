@@ -19,6 +19,8 @@ const (
 	TaskChangedEvent = "workflow.task.changed"
 )
 
+const TaskDependencyChangedEvent = "workflow.task.dependency_changed"
+
 type Facts struct {
 	Summary     string             `json:"summary" required:"true"`
 	Verdict     string             `json:"verdict,omitempty"`
@@ -66,9 +68,10 @@ type Confirmation struct {
 }
 
 type Submission struct {
-	Launch    uint64 `json:"launch" required:"true" minimum:"1"`
-	BindingID string `json:"binding_id" required:"true"`
-	Session   string `json:"session,omitempty"`
+	Launch       uint64 `json:"launch" required:"true" minimum:"1"`
+	BindingID    string `json:"binding_id" required:"true"`
+	AfterReceipt string `json:"after_receipt,omitempty"`
+	Session      string `json:"session,omitempty"`
 	Facts
 }
 
@@ -100,6 +103,14 @@ type Wake struct {
 
 type TaskChanged struct {
 	Task string `json:"task"`
+}
+
+// TaskDependencyWake identifies a source receipt and the issue that must read its current facts.
+type TaskDependencyWake struct {
+	ID       int64  `json:"id"`
+	IssueKey string `json:"issue_key"`
+	Project  string `json:"project"`
+	Type     string `json:"type"`
 }
 
 type Refusal struct {

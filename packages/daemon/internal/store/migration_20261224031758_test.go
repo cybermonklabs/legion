@@ -78,3 +78,48 @@ func TestTaskPreparationMigrationKeepsAncestryReadsAndRecoverableWaits(t *testin
 	assertRows(read, beforeRead...)
 	assertRows(wait, beforeWait...)
 }
+
+func TestTaskCutoverUpgradesAnUnstartedCheckOnlyPlan(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := emptyStore(t)
+	migrateThrough(t, st, taskPreparationRemovedVersion-2)
+	if _, err := st.Pool().Exec(ctx, `
+		insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-208', 'LEGION-208', 'LEGION', 'Check published work', 'testing', 1, 'in_progress', 'A', 1);
+		insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+		values ('LEGION-208', 1, 1, 'owner', 'artifact', 'legion-legion-legion-208-architect', now());
+		insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, state, running_kind, position)
+		values ('LEGION-208', 1, 'check', 1, 'Read the published results.', '{}', 'waiting', '', 0);
+		insert into plan_steps (issue, generation, task, position, role, type)
+		values ('LEGION-208', 1, 'check', 1, 'tester', 'testing');
+	`); err != nil {
+		t.Fatalf("seed the standing check-only plan: %v", err)
+	}
+	if applied, err := st.Migrate(ctx); err != nil || applied == 0 {
+		t.Fatalf("upgrade the check-only plan with no implementer: applied %d migrations, error %v", applied, err)
+	}
+	read := func() string {
+		t.Helper()
+		var id string
+		var count int
+		var role, task string
+		if err := st.Pool().QueryRow(ctx, `
+			select import_id::text, jsonb_array_length(tasks), tasks->0->>'role', tasks->0->>'id'
+			from task_workflow_imports where issue = 'LEGION-208'
+		`).Scan(&id, &count, &role, &task); err != nil {
+			t.Fatalf("read the converted check-only plan: %v", err)
+		}
+		if id == "" || count != 1 || role != "tester" || task != "check" {
+			t.Fatalf("conversion produced %d tasks, first %s (%s), import %s; want precisely the original tester", count, task, role, id)
+		}
+		return id
+	}
+	initial := read()
+	if applied, err := st.Migrate(ctx); err != nil || applied != 0 {
+		t.Fatalf("repeat the check-only plan upgrade: applied %d migrations, error %v", applied, err)
+	}
+	if again := read(); again != initial {
+		t.Fatalf("the next boot changed the import identifier from %s to %s", initial, again)
+	}
+}

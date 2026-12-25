@@ -167,10 +167,10 @@ func (write *runReportWrite) currentRun() (workflowstore.ReportRun, error) {
 	if err != nil {
 		return workflowstore.ReportRun{}, err
 	}
-	if !run.Started || run.Ended || run.Result != "" {
+	if run.StartedAt == nil || run.Ended || run.Result != "" {
 		return workflowstore.ReportRun{}, errReportStale
 	}
-	newer, err := run.NewerGeneration(write.request.Context(), write.tx)
+	newer, err := run.Superseded(write.request.Context(), write.tx)
 	if newer {
 		return workflowstore.ReportRun{}, errReportStale
 	}
@@ -316,6 +316,13 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	afterReceipt := input.AfterReceipt
+	if afterReceipt != "" {
+		afterReceipt, err = runReportUUID("after_receipt", afterReceipt)
+		if err != nil {
+			return nil, err
+		}
+	}
 	ctx := r.Context()
 	launch, err := workflowstore.ReadRunLaunch(ctx, write.tx, write.issue, write.run, int64(input.Launch))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -343,8 +350,11 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 			return nil, errorf(apicode.RunReportInput, "the result pull request belongs to a different repository from the task")
 		}
 	}
-	receipt, err := workflowstore.MatchingStandingRunReport(ctx, write.tx, write.issue, write.run, launch.Number, input.Facts)
+	receipt, err := workflowstore.ReportBySubmission(ctx, write.tx, write.issue, write.run, launch.Number, afterReceipt)
 	if err == nil {
+		if !input.Facts.SameAs(receipt.Facts) {
+			return nil, errorf(apicode.RunReportConflict, "this submission already holds different report facts")
+		}
 		return receipt, bindRequestKeyRecovery(ctx, write.tx, runReportRecovery{Receipt: receipt.ID})
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
@@ -365,6 +375,17 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 			return nil, errReportStale
 		}
 		role = run.Role
+	}
+	if afterReceipt != "" {
+		prior, err := workflowstore.LatestRunReport(ctx, write.tx, write.issue, write.run)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		if prior.ID != afterReceipt || prior.Launch != input.Launch || prior.Status != report.Returned {
+			return nil, errorf(apicode.RunReportConflict, "a correction must identify the latest returned receipt for this launch")
+		}
+	}
+	if launch.Placement == nil {
 		if refused := report.Validate(role, !slices.Contains(legionclaim.Roles, role), input.Facts); refused != nil {
 			return nil, errorf(apicode.RunReportInput, "%s", refused.Message)
 		}
@@ -374,7 +395,7 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 			return nil, err
 		}
 		if taskReport.historical {
-			return write.historicalTaskReport(launch, input, taskReport)
+			return write.historicalTaskReport(launch, input, taskReport, afterReceipt)
 		}
 		role = taskReport.attempt.Definition.Role
 	}
@@ -394,7 +415,7 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 		receipt.HandoffID, receipt.HandoffVersion = handoff.ID, handoff.Version
 		events = append(events, handoffRecordedEvent(handoff, author, input.Body))
 	}
-	receipt.ID, err = workflowstore.InsertRunReport(ctx, write.tx, receipt)
+	receipt.ID, err = workflowstore.InsertRunReport(ctx, write.tx, receipt, afterReceipt)
 	if err != nil {
 		return nil, err
 	}

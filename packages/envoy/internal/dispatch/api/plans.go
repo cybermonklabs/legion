@@ -29,6 +29,7 @@ type planRecordInput struct {
 	Tasks      []planTaskInput             `json:"tasks" required:"true"`
 	Archives   []workflowstore.TaskArchive `json:"archives,omitempty"`
 	PlanGroup  string                      `json:"plan_group,omitempty" enum:"owner,default,owner-alone"`
+	ProductionCheckRole *string `json:"production_check_role,omitempty"`
 }
 
 type planTaskInput struct {
@@ -138,7 +139,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 	if input.Tasks != nil {
 		tasks = make([]workflowstore.PlanTask, len(input.Tasks))
 		for index, task := range input.Tasks {
-			tasks[index] = workflowstore.PlanTask(task)
+			tasks[index] = task.stored()
 		}
 	}
 	document := input.document()
@@ -153,6 +154,12 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		if previous != nil && previous.Source == workflowstore.PlanSourceOwner &&
+			input.Source != nil && *input.Source == workflowstore.PlanSourceDefault &&
+			input.Generation != nil && previous.Generation >= *input.Generation {
+			WriteJSON(w, http.StatusOK, planRecord(*previous))
+			return
+		}
 		if !graphWrite && changesTaskPlanGraph(previous, input.Tasks) {
 			s.writeHandlerError(w, r, errorf(apicode.RunReportConflict, "the plan's dependencies changed while it was being selected"))
 			return
@@ -162,7 +169,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 				writeError(w, r, apicode.PlanInput, "the recorded plan experiment group is fixed")
 				return
 			}
-			if (previous.Group == "default" || previous.Group == "owner-alone") && !reflect.DeepEqual(previous.Tasks, tasks) {
+			if (previous.Group == "default" || previous.Group == "owner-alone") && !samePlanTaskStructure(previous.Tasks, tasks) {
 				writeError(w, r, apicode.PlanInput, "the plan experiment allows task text edits only")
 				return
 			}
@@ -171,6 +178,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 	written, set, err := workflowstore.PutPlan(r.Context(), tx, workflowstore.PlanWrite{
 		ID: r.PathValue("id"), Issue: key, Project: &project, Source: input.Source,
 		Generation: input.Generation, Document: document, Tasks: tasks, Group: input.PlanGroup,
+		ProductionCheckRole: input.ProductionCheckRole,
 	}, actor, time.Now())
 	switch {
 	case errors.Is(err, workflowstore.ErrPlanInput):
@@ -231,6 +239,23 @@ func stringSlicePointersEqual(a, b *[]string) bool {
 	return slices.Equal(*a, *b)
 }
 
+func (input planTaskInput) stored() workflowstore.PlanTask {
+	return workflowstore.PlanTask{
+		ID: input.ID, BlockID: input.BlockID, Steps: input.Steps, Needs: input.Needs,
+		Attesters: input.Attesters, Role: input.Role, Type: input.Type, Agent: input.Agent, Model: input.Model,
+		Attests: input.Attests, Workspace: input.Workspace, Merges: input.Merges,
+		Repository: input.Repository, PullRequest: input.PullRequest,
+	}
+}
+
+func samePlanTaskStructure(left, right []workflowstore.PlanTask) bool {
+	return slices.EqualFunc(left, right, func(a, b workflowstore.PlanTask) bool {
+		a.Text, a.Guidance, a.RolePrompt = "", model.PlanTaskGuidance{}, nil
+		b.Text, b.Guidance, b.RolePrompt = "", model.PlanTaskGuidance{}, nil
+		return reflect.DeepEqual(a, b)
+	})
+}
+
 func (s *server) bindPlanTaskIdentities(ctx context.Context, tx pgx.Tx, issue string, document workflowstore.PlanDocument, tasks []workflowstore.PlanTask) error {
 	if document.ArtifactID == "" || document.Version == 0 {
 		return nil
@@ -254,7 +279,7 @@ func (s *server) bindPlanTaskIdentities(ctx context.Context, tx pgx.Tx, issue st
 	if err != nil {
 		return err
 	}
-	_, blocks, err := docs.VersionBlocks(*stored)
+	markdown, blocks, err := docs.VersionBlocks(*stored)
 	if err != nil {
 		return err
 	}
@@ -281,7 +306,7 @@ func (s *server) bindPlanTaskIdentities(ctx context.Context, tx pgx.Tx, issue st
 			}
 		}
 	}
-	return nil
+	return bindPlanTaskBriefs(markdown, ref, blocks, byID, tasks)
 }
 
 func (input planRecordInput) document() workflowstore.PlanDocument {
@@ -396,6 +421,7 @@ func parsePlansFilter(query url.Values) (workflowstore.PlansFilter, error) {
 func planRecord(plan workflowstore.Plan) model.PlanRecord {
 	record := model.PlanRecord{
 		ID: plan.ID, Issue: plan.Issue, Generation: plan.Generation, Source: plan.Source, PlanGroup: plan.Group,
+		ProductionCheckRole: plan.ProductionCheckRole,
 		Tasks: make([]model.PlanTask, len(plan.Tasks)),
 	}
 	if plan.Document != nil {

@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -1236,6 +1237,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 // names one role on both roads.
 func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (map[string]roleResolution, error) {
 	var resolvable []*batchEvent
+	var dependencySources []string
 	want := newWanted()
 	for _, event := range events {
 		if event.failure != nil || event.owner == "" {
@@ -1253,15 +1255,26 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 		}
 		event.item = item
 		resolvable = append(resolvable, event)
+		if taskDependencySource(event.event) {
+			dependencySources = append(dependencySources, *event.event.IssueKey)
+		}
 		_, _ = eventDestinations(ctx, deps, event, want)
 	}
 	// The lookups' statements run one after another, and the gate is held from the first to the
 	// last (lanes.statement), so no other batch's statement is run between two of them.
 	var found *lookups
+	var dependentIssues map[string][]taskDependentIssue
+	var dependencyErr error
 	if err := deps.lanes.statement(func() error {
 		var err error
 		found, err = loadLookups(ctx, deps.Store.Pool, want)
-		return err
+		if err != nil {
+			return err
+		}
+		if len(dependencySources) != 0 {
+			dependentIssues, dependencyErr = readTaskDependentIssues(ctx, deps.Store.Pool, dependencySources)
+		}
+		return nil
 	}); err != nil {
 		return nil, err
 	}
@@ -1270,6 +1283,20 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 	resolved := resolveUnpinnedRoleMentions(ctx, deps, found.readings()...)
 	for _, event := range resolvable {
 		to, err := eventDestinations(ctx, deps, event, found)
+		if taskDependencySource(event.event) {
+			if dependencyErr != nil {
+				err = errors.Join(err, dependencyErr)
+			} else {
+				for _, target := range dependentIssues[*event.event.IssueKey] {
+					dest, buildErr := taskDependentDestination(event.item, event.event.ID, target)
+					if buildErr != nil {
+						err = errors.Join(err, buildErr)
+						break
+					}
+					to.addDestination(dest)
+				}
+			}
+		}
 		event.destinationsOf, event.mentionPending, event.resolveErr = to.list, to.mentionPending, err
 		event.directRefusals = to.directRefusals
 		event.resolveLost = lostToContextEnd(ctx, event.resolveErr)
@@ -1277,6 +1304,93 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 		event.incomplete = errors.As(event.resolveErr, &unanswered)
 	}
 	return resolved, nil
+}
+
+func taskDependencySource(event model.Event) bool {
+	if event.IssueKey == nil || event.ArtifactID != nil {
+		return false
+	}
+	switch event.Type {
+	case report.TaskChangedEvent, report.Event, "issue.closed", "issue.pull_request_attribution_changed", "pull_request.finalized":
+		return true
+	case "issue.updated":
+		return slices.Contains(payloadStrings(event.Payload, "changed"), "status")
+	default:
+		return false
+	}
+}
+
+type taskDependentIssue struct {
+	project string
+	issue   string
+}
+
+func readTaskDependentIssues(ctx context.Context, db store.Queryer, sources []string) (map[string][]taskDependentIssue, error) {
+	rows, err := db.Query(ctx, `
+		with recursive ancestry(source, issue_key, parent_key) as (
+			select i.key, i.key, i.parent_key
+			from unnest($1::text[]) as source(key)
+			cross join lateral (
+				select key, parent_key from issues where key = source.key limit 1
+			) i
+			union
+			select a.source, parent.key, parent.parent_key
+			from ancestry a cross join lateral (
+				select key, parent_key from issues where key = a.parent_key limit 1
+			) parent
+		), affected(source, issue_key) as (
+			select source, issue_key from ancestry where issue_key <> source
+			union
+			select a.source, l.issue_key from ancestry a
+			cross join lateral (
+				select issue_key from issue_links where target_key = a.issue_key and kind = 'blocked_by'
+				offset 0
+			) l
+		)
+		select a.source, i.project_key, i.key
+		from affected a cross join lateral (
+			select key, project_key from issues where key = a.issue_key limit 1
+		) i
+		where a.source <> i.key
+		order by a.source, i.key
+	`, sources)
+	if err != nil {
+		return nil, fmt.Errorf("read task dependency wake destinations: %w", err)
+	}
+	defer rows.Close()
+	targets := make(map[string][]taskDependentIssue)
+	for rows.Next() {
+		var source string
+		var target taskDependentIssue
+		if err := rows.Scan(&source, &target.project, &target.issue); err != nil {
+			return nil, fmt.Errorf("read task dependency wake destination: %w", err)
+		}
+		targets[source] = append(targets[source], target)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read task dependency wake destinations: %w", err)
+	}
+	return targets, nil
+}
+
+func taskDependentDestination(source contracts.Envelope, sourceID int64, target taskDependentIssue) (destination, error) {
+	typeName := report.TaskDependencyChangedEvent
+	payload, err := json.Marshal(report.TaskDependencyWake{ID: sourceID, IssueKey: target.issue, Project: target.project, Type: typeName})
+	if err != nil {
+		return destination{}, fmt.Errorf("encode task dependency wake for %s: %w", target.issue, err)
+	}
+	item := contracts.Envelope{
+		EventID:        source.EventID,
+		Source:         source.Source,
+		SourceEventID:  source.SourceEventID,
+		Topic:          contracts.DispatchIssueSubject(target.project, target.issue, typeName),
+		DedupeKey:      source.DedupeKey + ":dependency:" + target.issue,
+		IssuedAt:       source.IssuedAt,
+		Payload:        string(payload),
+		PayloadSummary: target.issue + " task dependency changed",
+		TraceID:        source.TraceID,
+	}
+	return destination{subject: item.Topic, label: "publish task dependency wake", id: target.issue, envelope: &item}, nil
 }
 
 // destinations separates selection from mention effects, so a write answer cannot settle an

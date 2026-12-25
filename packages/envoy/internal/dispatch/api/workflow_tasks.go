@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"net/http"
 	"slices"
@@ -21,7 +22,15 @@ import (
 
 type issueWorkflowSnapshot struct {
 	*workflowstore.TaskWorkflow
-	Plan *model.PlanRecord `json:"plan"`
+	Plan                   *model.PlanRecord               `json:"plan"`
+	People                 workflowstore.WorkflowPeople    `json:"people"`
+	OpeningPullRequest     *report.ResultPullRequest       `json:"opening_pull_request" nullable:"true"`
+	OpeningGitHubReference *workflowOpeningGitHubReference `json:"opening_github_reference,omitempty"`
+}
+
+type workflowOpeningGitHubReference struct {
+	report.ResultPullRequest
+	Kind string `json:"kind,omitempty"`
 }
 
 func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
@@ -29,15 +38,24 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, key) {
 		return
 	}
-	answer, err := s.readIssueWorkflow(r.Context(), key)
+	caller, ok := s.actingReader(w, r)
+	if !ok {
+		return
+	}
+	answer, err := s.readIssueWorkflowFor(r.Context(), key, &caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	answer.TaskWorkflow.Tasks = answer.TaskWorkflow.VisibleTaskSlots()
 	WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) readIssueWorkflow(ctx context.Context, key string) (answer issueWorkflowSnapshot, err error) {
+	return s.readIssueWorkflowFor(ctx, key, nil)
+}
+
+func (s *server) readIssueWorkflowFor(ctx context.Context, key string, caller *model.Actor) (answer issueWorkflowSnapshot, err error) {
 	pool, err := s.readyPool()
 	if err != nil {
 		return answer, err
@@ -48,9 +66,24 @@ func (s *server) readIssueWorkflow(ctx context.Context, key string) (answer issu
 			return err
 		}
 		answer.TaskWorkflow = workflow
+		opening, isPull, err := readOpeningGitHubReference(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if opening != nil {
+			answer.OpeningGitHubReference = &workflowOpeningGitHubReference{ResultPullRequest: *opening}
+			if isPull {
+				answer.OpeningGitHubReference.Kind = "pull_request"
+				answer.OpeningPullRequest = opening
+			}
+		}
 		if workflow.Plan != nil {
 			plan := planRecord(*workflow.Plan)
 			answer.Plan = &plan
+		}
+		if caller != nil {
+			answer.People, err = readWorkflowPeopleFor(ctx, tx, key, *caller)
+			return err
 		}
 		return nil
 	})
@@ -234,28 +267,59 @@ func (s *server) getTaskLaunch(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer, err := s.readIssueWorkflow(r.Context(), target.issue)
+	err = s.authorizeTaskLaunch(r.Context(), target, number, v2Query[taskLaunchQuery](r).Task, writer, r.Header)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	workflow := answer.TaskWorkflow
-	a := workflow.Attempt(target.run)
-	slot, _ := workflow.MatchTask(v2Query[taskLaunchQuery](r).Task)
-	if a == nil || slot == nil || a.TaskKey != slot.Key {
-		s.writeHandlerError(w, r, errReportMissing)
-		return
-	}
-	latest := a.LatestLaunch()
-	if !workflow.Open || !a.Current || latest == nil || latest.Number != number || latest.Retired {
-		s.writeHandlerError(w, r, errReportStale)
-		return
-	}
-	if latest.Session == "" || latest.Session != writer.caller.ID {
-		s.writeHandlerError(w, r, errReportSession)
-		return
-	}
 	WriteJSON(w, http.StatusOK, taskLaunchEligibility{Eligible: true})
+}
+
+func (s *server) authorizeTaskLaunch(ctx context.Context, target runReportTarget, number int64, task string, writer issueWriter, headers http.Header) error {
+	pool, err := s.readyPool()
+	if err != nil {
+		return err
+	}
+	return pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, target.issue)
+		if err != nil {
+			return err
+		}
+		attempt := workflow.Attempt(target.run)
+		slot, _ := workflow.MatchTask(task)
+		if attempt == nil || slot == nil || attempt.TaskKey != slot.Key {
+			return errReportMissing
+		}
+		latest := attempt.LatestLaunch()
+		if slot.Attempt != attempt.ID || !slot.LaunchReady || latest == nil || latest.Number != number || latest.Retired {
+			return errReportStale
+		}
+		return authorizeTaskLaunchSession(ctx, tx, target, number, writer, attempt, latest, headers)
+	})
+}
+
+func authorizeTaskLaunchSession(ctx context.Context, tx pgx.Tx, target runReportTarget, number int64, writer issueWriter, attempt *workflowstore.TaskAttempt, latest *workflowstore.AttemptLaunch, headers http.Header) error {
+	session := headers.Get("X-Dispatch-Task-Session")
+	team := headers.Get("X-Dispatch-Task-Team")
+	binding := headers.Get("X-Dispatch-Task-Binding")
+	if session == "" && team == "" && binding == "" {
+		if latest.Session == "" || latest.Session != writer.caller.ID {
+			return errReportSession
+		}
+		return nil
+	}
+	if !writer.provesProjectDaemon(attempt.TeamProject) || team == "" || attempt.TeamRun != team ||
+		session == "" || latest.Session != session || binding == "" {
+		return errReportSession
+	}
+	launch, err := workflowstore.ReadTaskLaunch(ctx, tx, target.issue, attempt.ID, number)
+	if err != nil {
+		return err
+	}
+	if subtle.ConstantTimeCompare([]byte(launch.BindingID), []byte(binding)) != 1 {
+		return errReportSession
+	}
+	return nil
 }
 
 func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, binding string) (any, error) {
@@ -304,9 +368,13 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 }
 
 func taskLaunchPlacement(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, input report.Binding) (*report.Placement, error) {
+	delivery, production := workflow.ProductionMerge(a)
+	if production && delivery == nil {
+		return nil, errReportStale
+	}
 	if latest := a.LatestLaunch(); latest != nil {
 		p := latest.Placement
-		if input.Repository != "" && !strings.EqualFold(input.Repository, p.Repository) ||
+		if production && p.Revision != delivery.Merge || input.Repository != "" && !strings.EqualFold(input.Repository, p.Repository) ||
 			input.Revision != "" && input.Revision != p.Revision || input.PullRequest != 0 && input.PullRequest != p.PullRequest {
 			return nil, errReportStale
 		}
@@ -333,11 +401,16 @@ func taskLaunchPlacement(workflow *workflowstore.TaskWorkflow, a *workflowstore.
 		}
 		place.PullRequest = a.Definition.PullRequest
 	}
-	if pull := workflow.Pull(place.Repository, place.PullRequest); pull != nil {
-		if place.Revision != "" && place.Revision != pull.Head {
+	pull := workflow.Pull(place.Repository, place.PullRequest)
+	if pull != nil {
+		revision := pull.Head
+		if production {
+			revision = delivery.Merge
+		}
+		if place.Revision != "" && place.Revision != revision {
 			return nil, errReportStale
 		}
-		place.Revision = pull.Head
+		place.Revision = revision
 	}
 	if place.Revision != "" && !commitid.Valid(place.Revision) || place.PullRequest < 0 ||
 		place.PullRequest > 0 && place.Repository == "" || workspace != "issue" && (place.Revision == "" || place.Repository == "") {
@@ -355,6 +428,15 @@ func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 	}
 	if facts.Commit != "" && !commitid.Valid(facts.Commit) || a.Definition.ProducesWork() && facts.Commit == "" {
 		return "", 0, nil, errorf(apicode.RunReportInput, "the task requires an exact commit")
+	}
+	if delivery, production := workflow.ProductionMerge(a); production {
+		if delivery == nil || placement.Revision != delivery.Merge || facts.Commit != delivery.Merge {
+			return "", 0, nil, errReportStale
+		}
+		if facts.Verdict == "" {
+			return "", 0, nil, errorf(apicode.RunReportInput, "the production check requires its verdict")
+		}
+		return facts.Verdict, 0, nil, nil
 	}
 	if a.Definition.Checking() && !a.Definition.ProducesWork() && placement.Revision != "" && facts.Commit != "" && facts.Commit != placement.Revision {
 		return "", 0, nil, errReportStale
@@ -374,7 +456,7 @@ func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 	}) {
 		decision = "stale"
 	}
-	if decision != "fail" {
+	if decision != "fail" || workflow.HeldRetro(a) {
 		return decision, serial, nil, nil
 	}
 	failed, valid := workflowstore.TaskFailureTargets(workflow, a, facts.FailedTasks)
@@ -404,8 +486,11 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 		return nil, errReportStale
 	}
 	slot := workflow.Slot(a.TaskKey)
-	historical := launch.Retired || !workflow.Open || slot != nil && (slot.ClosedAt != nil || slot.Cancelled)
-	if !historical && (!a.Current || a.LatestLaunch() == nil || a.LatestLaunch().Number != launch.Number) {
+	latest := a.LatestLaunch()
+	current := a.Current && latest != nil && latest.Number == launch.Number
+	historical := launch.Retired || !workflow.Open && !(current && workflow.HeldRetro(a)) ||
+		slot != nil && (slot.ClosedAt != nil || slot.Cancelled)
+	if !historical && !current {
 		return nil, errReportStale
 	}
 	if !historical {
@@ -431,26 +516,17 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 	return &taskReportWrite{workflow: workflow, attempt: a, decision: decision, serial: serial, failed: failed, historical: historical}, nil
 }
 
-func (write *runReportWrite) historicalTaskReport(launch workflowstore.RunLaunch, input report.Submission, task *taskReportWrite) (report.Receipt, error) {
+func (write *runReportWrite) historicalTaskReport(launch workflowstore.RunLaunch, input report.Submission, task *taskReportWrite, afterReceipt string) (report.Receipt, error) {
 	ctx := write.request.Context()
-	held, err := workflowstore.HistoricalRunReport(ctx, write.tx, write.issue, write.run, launch.Number)
-	if err == nil {
-		if !held.Facts.SameAs(input.Facts) {
-			return report.Receipt{}, errReportHeld
-		}
-		return held, bindRequestKeyRecovery(ctx, write.tx, runReportRecovery{Receipt: held.ID})
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return report.Receipt{}, err
-	}
 	if existing := task.attempt.Report; existing != nil && existing.Launch == input.Launch {
 		return report.Receipt{}, errReportHeld
 	}
 	receipt := report.Receipt{Issue: write.issue, Run: write.run, Launch: input.Launch, Session: launch.Session, Status: report.Historical, Facts: input.Facts}
-	receipt.ID, err = workflowstore.InsertHistoricalRunReport(ctx, write.tx, receipt)
+	id, err := workflowstore.InsertHistoricalRunReport(ctx, write.tx, receipt, afterReceipt)
 	if err != nil {
 		return report.Receipt{}, err
 	}
+	receipt.ID = id
 	if task.decision == "fail" {
 		for _, id := range task.failed {
 			if a := task.workflow.Attempt(id); a != nil && a.Delivered {

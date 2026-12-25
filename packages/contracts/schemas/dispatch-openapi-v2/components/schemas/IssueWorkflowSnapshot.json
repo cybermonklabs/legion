@@ -37,6 +37,9 @@
     "open": {
       "type": "boolean"
     },
+    "people": {
+      "$ref": "#/components/schemas/WorkflowPeople"
+    },
     "plan": {
       "anyOf": [
         {
@@ -71,7 +74,8 @@
     }
   },
   "required": [
-    "plan"
+    "plan",
+    "people"
   ],
   "type": "object"
 }

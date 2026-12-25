@@ -12,6 +12,7 @@ review_hold_forms=review-handoff-undecided,review-handoff-approved,review-handof
 holds_pins=
 holds_capture=
 holds_case=
+upgrade_case=
 capture_early=
 cases=readers
 cases_given=
@@ -30,6 +31,7 @@ v28_release=
 usage() {
   echo "usage: $0 [--cases readers] [--control remove-issue|drop-client-issue] [--evidence-dir DIR]" >&2
   echo "       $0 --cases obsolete-holds --holds-pins FILE [--seed writers|real-copy] [--control NAME] --evidence-dir DIR" >&2
+  echo "       $0 --cases upgrade --seed writers --evidence-dir DIR" >&2
   echo "       $0 --capture-early [--history-repo DIR] --evidence-dir DIR" >&2
   echo "       $0 --capture-writer HASH --forms ordinary-child,held-parent --evidence-dir DIR" >&2
   echo "       $0 --capture-writer $holds_writer --forms $holds_writer_forms --evidence-dir DIR" >&2
@@ -91,13 +93,18 @@ else
     case "$item" in
       readers) ;;
       obsolete-holds) holds_case=1 ;;
-      index|identity|needs|unplanned-takeover|handover|subset|upgrade|views|child-wait-defaults|disposition)
+      upgrade) upgrade_case=1 ;;
+      index|identity|needs|unplanned-takeover|handover|subset|views|child-wait-defaults|disposition)
         refuse_input "case $item is not available in this driver" ;;
       *) refuse_input "unknown case $item" ;;
     esac
     [[ "$declared_cases" != *",$item,"* ]] || refuse_input "duplicate case $item"
     declared_cases+="$item,"
   done
+  if [[ -n "$upgrade_case" ]]; then
+    [[ "$cases" == upgrade && -z "$control$holds_pins$history_input$archives" && "$seed" == writers ]] ||
+      refuse_input 'upgrade runs alone with its two pinned writers'
+  fi
   if [[ -n "$holds_case" ]]; then
     [[ "$cases" == obsolete-holds ]] && [[ -n "$capture_early" || -f "$holds_pins" ]] ||
       refuse_input 'obsolete-holds runs alone and requires --holds-pins FILE'
@@ -159,6 +166,43 @@ evidence=$(cd "$evidence" && pwd -P)
 [[ -z "$(find "$evidence" -mindepth 1 -maxdepth 1 ! -name output.log -print -quit)" ]] ||
   refuse_input "evidence directory already holds a run: $evidence"
 export LEGION_E2E_COMPOSED_EVIDENCE="$evidence"
+
+if [[ -n "$upgrade_case" ]]; then
+  # shellcheck source-path=SCRIPTDIR source=lib/two-tree-completion.sh
+  . "$root/scripts/e2e/lib/two-tree-completion.sh"
+  for release in legion-v34.1.0 legion-v35.2.2; do
+    (
+      case "$release" in
+        legion-v34.1.0)
+          export TWO_TREE_EXPECT_SERVER_COMMIT=6ca8f1c4c98f4547a9dddac43fe78d7b6ea19865
+          export TWO_TREE_EXPECT_SERVER_TREE=60d69bceeb87b719c7974917acf60bf62518b3a8 ;;
+        legion-v35.2.2)
+          export TWO_TREE_EXPECT_SERVER_COMMIT=a1e28d8b4f2ccc2dbd8b499c16e89eaff108e5e7
+          export TWO_TREE_EXPECT_SERVER_TREE=e63783ddd43d83223ac2a7487d637cf1d54175dd ;;
+      esac
+      proof_evidence=$evidence/$release
+      mkdir -p "$proof_evidence"
+      export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_TASK_UPGRADE=1
+      LEGION_E2E_TWO_TREE_INPUT=$(two_tree_prepare "$root" "$release" '' omp "$proof_evidence")
+      export LEGION_E2E_TWO_TREE_INPUT
+      stamp=$(jq -er '.client.stamp' "$LEGION_E2E_TWO_TREE_INPUT")
+      writer_root=$(jq -er '.server.root' "$LEGION_E2E_TWO_TREE_INPUT")
+      writer_bin=$scratch/$release-writer
+      candidate_bin=$scratch/$release-candidate
+      mkdir -p "$writer_bin" "$candidate_bin"
+      go -C "$writer_root/packages/envoy" build -tags testhooks -o "$writer_bin/dispatch" ./cmd/dispatch
+      go -C "$root/packages/envoy" build -tags testhooks -o "$candidate_bin/dispatch" ./cmd/dispatch
+      sha256sum "$writer_bin/dispatch" "$candidate_bin/dispatch" >"$proof_evidence/dispatch-binaries.sha256"
+      export LEGION_E2E_PREBUILT_ENVOY="$writer_bin" LEGION_E2E_TASK_UPGRADE_DISPATCH="$candidate_bin/dispatch"
+      # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
+      . "$root/scripts/e2e/lib/live-daemon-proof.sh"
+      live_daemon_proof "$release task workflow upgrade" task-workflow-upgrade \
+        TestTaskWorkflowImportContinuesAReleasedWriterLive "$proof_evidence" 30m '' "$stamp"
+      jq -e '.complete == true' "$proof_evidence/task-import-complete.json" >/dev/null
+    )
+  done
+  exit 0
+fi
 
 build_holds_driver() {
   local checkout=$1 revision=$2 output=$3 tags=${4:-e2e} race=()

@@ -11,12 +11,14 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/report", Auth: authBearer, Versions: onlyV2,
 		Sight: sightPath,
-		Description: "Submit a report for the current launch and its binding_id. The worker's credential must prove the bound session. " +
+		Description: "Submit a report for a launch and its binding_id. The worker's credential must prove the bound session. " +
 			"Only the issue's own proven daemon supplies session, when forwarding that worker's report. " +
 			"Send a summary and the verdict, commit, return_to and failed_tasks where the role calls for them. " +
+			"A task may report its result pull request with the exact commit. " +
 			"A planner, implementer, tester or reviewer must send its handoff in body as one JSON object written as text; other roles send no body. " +
-			"Dispatch writes the receipt, any handoff, and one workflow.report.accepted event together. An identical report returns the same receipt " +
-			"even after the launch ends or the Idempotency-Key expires. An accepted or applied report cannot be replaced; after a return, its current launch can submit a correction.",
+			"Dispatch writes an accepted receipt, any handoff, and one workflow.report.accepted event together. " +
+			"A closed task or retired task launch can submit an authenticated historical report. A retired step launch cannot submit a fresh report. " +
+			"An identical retry returns its original receipt in its current disposition. A correction names the latest returned receipt for the same launch in after_receipt.",
 		Handler: s.putRunReport, Resource: "report", Kind: kindSingleton, Key: "{run}",
 		Body: requestBody{Kind: bodyJSON, Type: report.Submission{}}, Shape: routeShape{Status: http.StatusOK, Response: report.Receipt{}},
 		BodyLimit: handoffBodyLimit, Scope: scopeProject, ProjectOf: projectPathIssue, NoCommand: "program-only:run-report",

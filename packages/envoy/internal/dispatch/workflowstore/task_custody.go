@@ -54,7 +54,7 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 		Scan(&keptTask, &keptTeam, &keptProject, &revision, &attempt)
 	switch {
 	case err == nil:
-		if slot.ClosedAt != nil || slot.Cancelled || slot.Attempt != attempt || !w.Open || keptTask != slot.Key ||
+		if slot.ClosedAt != nil || slot.Cancelled || slot.Attempt != attempt || !w.Open && !w.HeldRetro(w.Attempt(attempt)) || keptTask != slot.Key ||
 			keptTeam != take.TeamRun || keptProject != project || revision != take.ReadinessRevision {
 			return TaskGrant{}, false, ErrTaskStale
 		}
@@ -68,7 +68,7 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	if previous := w.Attempt(slot.Attempt); previous != nil && (previous.TeamProject != project || previous.TeamRun != take.TeamRun) {
 		return TaskGrant{}, false, ErrTaskStale
 	}
-	inputs, ready := w.CurrentInputs(*task)
+	inputs, ready := w.taskInputs(*task)
 	if !ready {
 		return TaskGrant{}, false, ErrTaskStale
 	}
@@ -146,7 +146,13 @@ func (w *TaskWorkflow) replaceReleasedMember(ctx context.Context, tx pgx.Tx, key
 }
 
 func (w *TaskWorkflow) LaunchAllowed(a *TaskAttempt) bool {
-	if a == nil || !w.Open || !a.Current || a.Report != nil || w.InputsHeld(a.TaskKey, a.ID, a.Inputs) {
+	if a == nil || !a.Current || a.Report != nil || w.InputsHeld(a.TaskKey, a.ID, a.Inputs) {
+		return false
+	}
+	if w.HeldRetro(a) {
+		return true
+	}
+	if !w.Open {
 		return false
 	}
 	if slices.ContainsFunc(w.FailureRounds, func(r TaskFailureRound) bool {
@@ -158,8 +164,30 @@ func (w *TaskWorkflow) LaunchAllowed(a *TaskAttempt) bool {
 	if task == nil || task.TaskKey() != a.TaskKey {
 		return false
 	}
-	expected, ready := w.CurrentInputs(*task)
+	expected, ready := w.taskInputs(*task)
 	return ready && sameAttemptInputs(expected, a.Inputs)
+}
+
+func (w *TaskWorkflow) taskInputs(task PlanTask) ([]AttemptInput, bool) {
+	if duty, generated := generatedTaskOf(task.TaskKey()); generated {
+		return w.generatedInputs(duty)
+	}
+	return w.CurrentInputs(task)
+}
+
+func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput) bool {
+	if w.InputsHeld(slot.Key, "", inputs) {
+		return false
+	}
+	a := w.Attempt(slot.Attempt)
+	if a == nil {
+		return true
+	}
+	if a.Report == nil {
+		latest := a.LatestLaunch()
+		return (latest == nil || latest.Retired) && !sameAttemptInputs(inputs, a.Inputs)
+	}
+	return !a.PassStands && !a.Delivered && a.Decision != "waiting"
 }
 
 func sameAttemptInputs(expected, saved []AttemptInput) bool {

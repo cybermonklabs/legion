@@ -3,7 +3,6 @@ package daemon
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -15,10 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func TestAHeldEntryALaterEntrySupersededIsNotResentThroughMigration(t *testing.T) {
@@ -299,7 +296,8 @@ func heldJoinedPlan(t *testing.T, now time.Time) (record.PlanVersion, []record.P
 	version := record.PlanVersion{Issue: joinedKey, Generation: joinedGeneration, Version: 1, Source: record.PlanSourceOwner,
 		ArtifactID: "joined-plan", GivenBy: mustClaimToken(t, joinedKey, claim.RoleArchitect), GivenAt: now}
 	tasks := []record.PlanTask{{Issue: joinedKey, Generation: joinedGeneration, Task: joinedTask, PlanVersion: 1,
-		BlockText: "Test and review the change together.", State: record.TaskWaiting}}
+		BlockText: "Test and review the change together.", State: record.TaskRunning,
+		Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Branch: claim.IssueBranch(joinedKey)}}
 	steps := []record.PlanStep{
 		{Issue: joinedKey, Generation: joinedGeneration, Task: joinedTask, Position: 1, Role: "implementer", Type: "implementation"},
 		{Issue: joinedKey, Generation: joinedGeneration, Task: joinedTask, Position: 2, Role: "tester", Type: "testing"},
@@ -315,22 +313,12 @@ func seedHeldJoinedWait(t *testing.T, st *store.Store) {
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	version, tasks, steps := heldJoinedPlan(t, now)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: joinedKey, Project: "LEGION", Tree: joinedKey, Title: "a joined review",
+		if err := seedLegacyBootIssue(ctx, tx, records, record.Issue{Key: joinedKey, Project: "LEGION", Tree: joinedKey, Title: "a joined review",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: joinedGeneration,
-			Status: "in_progress", HandedOver: true}, phase.Admitted); err != nil {
+			Status: "in_progress", HandedOver: true, Phase: phase.Admitted}); err != nil {
 			return err
 		}
-		if err := seedRunningPlan(ctx, tx, records, version, tasks, steps, nil, nil); err != nil {
-			return err
-		}
-		id, err := recordtest.TaskOf(ctx, tx, records, joinedKey, joinedGeneration, joinedTask)
-		if err != nil {
-			return err
-		}
-		if err := records.MoveTask(ctx, tx, id, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
-			return err
-		}
-		if _, err := records.AssignTaskBranch(ctx, tx, id); err != nil {
+		if err := putLegacyPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `update plan_tasks set state='held', hold_reason='', step_wait='agent', step_wait_since=$4,
@@ -341,7 +329,7 @@ func seedHeldJoinedWait(t *testing.T, st *store.Store) {
 			where key=$1 and generation=$2`, joinedKey, joinedGeneration); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `insert into issue_holds(issue,held_at) values ($1,$2)`, joinedKey, now)
+		_, err := tx.Exec(ctx, `insert into issue_holds(issue,held_at) values ($1,$2)`, joinedKey, now)
 		return err
 	}); err != nil {
 		t.Fatalf("load the predecessor's joined group held before its start: %v", err)
@@ -364,7 +352,7 @@ func seedHeldJoinedWait(t *testing.T, st *store.Store) {
 	}
 }
 
-func seedHeldJoinedGroup(t *testing.T, st *store.Store, testerClaim, reviewerClaim joinedClaim, reported []int32, sinks bool) (tester, reviewer record.Run) {
+func seedHeldJoinedGroup(t *testing.T, st *store.Store, testerClaim, reviewerClaim joinedClaim, reported []int32, sinks bool) (record.Run, record.Run) {
 	t.Helper()
 	ctx, pool, records := t.Context(), st.Pool(), record.NewStore()
 	testerToken, reviewerToken := mustClaimToken(t, joinedKey, claim.RoleTester), mustClaimToken(t, joinedKey, claim.RoleReviewer)
@@ -374,48 +362,26 @@ func seedHeldJoinedGroup(t *testing.T, st *store.Store, testerClaim, reviewerCla
 		reported = []int32{}
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+		if err := putLegacyPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
-		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: joinedKey, Project: "LEGION", Tree: joinedKey, Title: "a joined review",
+		issue := record.Issue{Key: joinedKey, Project: "LEGION", Tree: joinedKey, Title: "a joined review",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: joinedGeneration,
-			Status: "in_progress", HandedOver: true}, phase.Testing); err != nil {
+			Status: "in_progress", HandedOver: true}
+		if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Testing}); err != nil {
 			return err
 		}
-		runs, err := records.OpenRuns(ctx, tx, []string{joinedKey})
-		if err != nil {
-			return err
-		}
-		at := slices.IndexFunc(runs, func(run record.Run) bool {
-			return run.Role == claim.RoleTester && run.Ref.Generation() == joinedGeneration
-		})
-		if at < 0 {
-			return errors.New("the seed has no open testing run")
-		}
-		if tester, err = restartRun(ctx, tx, records, runs[at], testerToken, record.RunEntry{Entry: joinedTesterEntry,
-			Task: joinedTesterWork, Given: joinedTesterWork, From: phase.Implementing}, now); err != nil {
-			return err
-		}
-		id, err := recordtest.TaskOf(ctx, tx, records, joinedKey, joinedGeneration, joinedTask)
-		if err != nil {
-			return err
-		}
-		place := record.TaskPlace{Kind: record.PlaceStep, Position: 3}
-		if latest, found, err := records.LatestRun(ctx, tx, joinedKey, place.StepPlace(joinedTask)); err != nil {
-			return err
-		} else if found && latest.Mark == record.RunOpen {
-			if _, _, err := records.EndRun(ctx, tx, latest.Ref, ""); err != nil {
+		for _, run := range []legacyStepRun{
+			{Step: steps[0], Claim: mustClaimToken(t, joinedKey, claim.RoleImplementer), Starts: 1, StartedAt: now.Add(-6 * time.Minute), Mark: record.RunEnded},
+			{Step: steps[1], Claim: testerToken, Starts: 1, StartedAt: now.Add(-5 * time.Minute), Mark: record.RunEnded},
+			{Step: steps[1], Claim: testerToken, Starts: 2, StartedAt: now, Mark: record.RunOpen,
+				Entry: record.RunEntry{Entry: joinedTesterEntry, Task: joinedTesterWork, Given: joinedTesterWork, From: phase.Implementing}},
+			{Step: steps[2], Claim: reviewerToken, Starts: 1, StartedAt: now, Mark: record.RunOpen,
+				Entry: record.RunEntry{Entry: joinedReviewerEntry, Task: joinedReviewerWork, Given: joinedReviewerWork, From: phase.Implementing}},
+		} {
+			if err := putLegacyStepRun(ctx, tx, version, tasks[0].Branch, run); err != nil {
 				return err
 			}
-		}
-		if reviewer, err = records.StartRun(ctx, tx, id, place, record.RunStart{Claim: reviewerToken, StartedAt: now,
-			Entry: record.RunEntry{Entry: joinedReviewerEntry, Task: joinedReviewerWork, Given: joinedReviewerWork, From: phase.Implementing},
-			Record: func(ref record.StepRef) record.StepRecord {
-				return record.StepRecord{ID: workflow.StepID(joinedKey, joinedGeneration, ref.Place(), ref.Starts()), Task: joinedTask,
-					Step: 3, Kind: record.PlaceStep, Role: string(claim.RoleReviewer), Type: "review", Agent: string(reviewerToken),
-					Generation: joinedGeneration, StartedAt: &now}
-			}}); err != nil {
-			return err
 		}
 		if _, err := tx.Exec(ctx, `update plan_tasks set state='held', hold_reason='', join_reported=$4::integer[]
 			where issue=$1 and generation=$2 and task=$3`, joinedKey, joinedGeneration, joinedTask, reported); err != nil {
@@ -425,7 +391,7 @@ func seedHeldJoinedGroup(t *testing.T, st *store.Store, testerClaim, reviewerCla
 			where key=$1 and generation=$2`, joinedKey, joinedGeneration, joinedHoldReason(sinks)); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `insert into issue_holds(issue,held_at) values ($1,$2)`, joinedKey, now)
+		_, err := tx.Exec(ctx, `insert into issue_holds(issue,held_at) values ($1,$2)`, joinedKey, now)
 		return err
 	}); err != nil {
 		t.Fatalf("load the predecessor's held joined group: %v", err)
@@ -486,7 +452,7 @@ func seedHeldJoinedGroup(t *testing.T, st *store.Store, testerClaim, reviewerCla
 	if subjects := obsoleteHoldLiveSubjects(t, pool, joinedKey); len(subjects) != 0 {
 		t.Fatalf("the predecessor holds obligations %v for %s; want none", subjects, joinedKey)
 	}
-	return tester, reviewer
+	return roleEntryRun(t, pool, joinedKey, claim.RoleTester), roleEntryRun(t, pool, joinedKey, claim.RoleReviewer)
 }
 
 type obsoleteHoldOwe struct {

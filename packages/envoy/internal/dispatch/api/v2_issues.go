@@ -1276,6 +1276,11 @@ func (s *server) putIssuePlanV2(w http.ResponseWriter, r *http.Request) {
 	}
 	body := v2Body[planRecordInput](r)
 	s.putIssuePlanFrom(w, r, body, func(stored workflowstore.Plan) bool {
+		if stored.Document != nil && stored.TaskForm() && slices.ContainsFunc(stored.Tasks, func(task workflowstore.PlanTask) bool {
+			return task.Text == ""
+		}) {
+			return false
+		}
 		return putChangesNothing(body, planHeld(body, stored), noSetterRecorded, "")
 	})
 }
@@ -1304,7 +1309,12 @@ func planHeld(sent planRecordInput, stored workflowstore.Plan) planRecordInput {
 	if sent.Tasks != nil {
 		held.Tasks = make([]planTaskInput, len(stored.Tasks))
 		for index, task := range stored.Tasks {
-			held.Tasks[index] = planTaskInput(task)
+			held.Tasks[index] = planTaskInput{
+				ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs,
+				Attesters: task.Attesters, Role: task.Role, Type: task.Type, Agent: task.Agent, Model: task.Model,
+				Attests: task.Attests, Workspace: task.Workspace, Merges: task.Merges,
+				Repository: task.Repository, PullRequest: task.PullRequest,
+			}
 		}
 	}
 	return held

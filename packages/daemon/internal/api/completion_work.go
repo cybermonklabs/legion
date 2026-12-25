@@ -39,17 +39,11 @@ type completionWork struct {
 	handoffCompleted func(string, string)
 	now              func() time.Time
 	log              *slog.Logger
+	stopping         context.Context
 }
 
 func (s *server) completionLocation() completionLocation {
 	return completionLocation{pool: s.pool, records: s.records, project: s.project, renames: s.renames}
-}
-
-func (s *server) completionWork() completionWork {
-	return completionWork{completionLocation: s.completionLocation(), handlers: s.handlers,
-		completions: s.completions, tokens: s.tokens, serving: s.serving, githubAPI: s.githubAPI,
-		streamPoint: s.streamPoint, workingCopyArg: s.workingCopyArg, waitForRequester: s.waitForRequester,
-		handoffCompleted: s.handoffCompleted, now: s.now, log: s.log}
 }
 
 func reportWork(opts Options) completionWork {
@@ -72,7 +66,12 @@ func reportWork(opts Options) completionWork {
 		githubAPI: opts.GitHubAPI, streamPoint: opts.StreamPoint,
 		workingCopyArg: opts.WorkingCopyArg, handoffCompleted: opts.HandoffCompleted,
 		now: opts.Now, log: cmp.Or(opts.Log, slog.Default()),
+		stopping: cmp.Or(opts.Stopping, context.Background()),
 	}
+}
+
+func (p *completionWork) logFailure(ctx context.Context, err error, message string, args ...any) {
+	logFailureForRequest(p.log, p.stopping, ctx, err, message, args...)
 }
 
 type completionProblem struct {

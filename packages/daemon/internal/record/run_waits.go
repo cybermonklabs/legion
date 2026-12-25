@@ -172,7 +172,7 @@ func RetroOfNoPhase(ctx context.Context, records Store, tx pgx.Tx, run Run) (boo
 	if run.Ref.Kind() != PlaceRetro {
 		return false, nil
 	}
-	retro, err := records.RunRetro(ctx, tx, run.Ref.Issue(), run.Ref.Generation())
+	retro, err := records.RetroOfTask(ctx, tx, TaskRetroKey{Issue: run.Ref.Issue(), Generation: run.Ref.Generation(), Task: run.Ref.Task().String()})
 	if err != nil || retro == nil {
 		return false, err
 	}

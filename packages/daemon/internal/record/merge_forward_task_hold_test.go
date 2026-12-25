@@ -75,3 +75,49 @@ func TestTheIdleMergeGateReadsThePullRequestItsEndedMergerRunNames(t *testing.T)
 		})
 	}
 }
+
+func TestATreeClearKeepsBothTaskMergersRunSelectedRows(t *testing.T) {
+	t.Parallel()
+	ctx, tx, records := t.Context(), runFixtureTx(t), NewStore()
+	root := issueFixture(planIssue)
+	root.Parent = nil
+	must(t, writeIssue(ctx, tx, records, root))
+	child := issueFixture("LEGION-209")
+	child.Tree, child.Parent, child.Phase = root.Key, &root.Key, phase.Merging
+	must(t, writeIssue(ctx, tx, records, child))
+	place := TaskPlace{Kind: PlaceMerge}
+	putPlan(t, tx, PlanVersion{Issue: child.Key, Generation: child.Generation, Version: 1,
+		ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt},
+		[]PlanTask{
+			{Issue: child.Key, Generation: child.Generation, Task: "a", PlanVersion: 1, BlockText: "Ship a.", Merges: true, State: TaskRunning, Place: place},
+			{Issue: child.Key, Generation: child.Generation, Task: "b", PlanVersion: 1, BlockText: "Ship b.", Merges: true, State: TaskRunning, Place: place},
+		}, nil)
+	for i, name := range []string{"a", "b"} {
+		task := taskOf(t, tx, child.Key, child.Generation, name).ID
+		branch, err := records.AssignTaskBranch(ctx, tx, task)
+		must(t, err)
+		pr := PullRequest{Issue: child.Key, Repo: child.Repo, Branch: branch, Number: 41 + i,
+			Base: "feature/widget", HeadSHA: "head-" + name, State: PullRequestOpen, Failing: []string{}}
+		must(t, records.PutPullRequest(ctx, tx, pr))
+		start := runStart(place.StepPlace(name), "legion-legion-legion-209-merger", planGivenAt)
+		start.Entry = RunEntry{Entry: int64(i + 1)}
+		run, err := records.StartRun(ctx, tx, task, place, start)
+		must(t, err)
+		end(t, tx, run.Ref)
+		pr.State, pr.MergeSHA, pr.MergedAt = PullRequestMerged, "merge-"+name, planGivenAt
+		must(t, records.PutPullRequest(ctx, tx, pr))
+		if name == "b" {
+			pr.Number, pr.Base = 43, child.DefaultBranch
+			must(t, records.PutPullRequest(ctx, tx, pr))
+		}
+	}
+	_, err := records.ClearTreeGeneration(ctx, tx, root.Key, root.Generation, forgetNothing)
+	must(t, err)
+	for _, number := range []int{41, 42, 43} {
+		pr, err := records.PullRequestRowByNumber(ctx, tx, child.Repo, number)
+		must(t, err)
+		if want := number != 43; (pr != nil) != want {
+			t.Errorf("after its tree clears, child pull request #%d exists: %t, want %t", number, pr != nil, want)
+		}
+	}
+}

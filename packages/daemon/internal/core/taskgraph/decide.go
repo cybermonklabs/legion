@@ -1,0 +1,139 @@
+package taskgraph
+
+import (
+	"slices"
+	"strconv"
+)
+
+type ActionKind uint8
+
+const (
+	SelectDefault ActionKind = iota + 1
+	Launch
+	Release
+)
+
+type Action struct {
+	Kind    ActionKind
+	Task    string
+	Attempt string
+}
+
+type Issue struct {
+	Runnable       bool
+	Stopped        bool
+	Closed         bool
+	Admitted       bool
+	Approved       bool
+	Selected       bool
+	DefaultBlocked bool
+	TeamRun        string
+	Slots          []Slot
+}
+
+type Slot struct {
+	Key         string
+	Role        string
+	Type        string
+	TeamRun     string
+	Attempt     string
+	Ready       bool
+	LaunchReady bool
+	Cancelled   bool
+	Releasing   bool
+}
+
+func Decide(issue Issue) []Action {
+	if issue.Runnable && issue.Admitted && !issue.Selected && !issue.DefaultBlocked {
+		return []Action{{Kind: SelectDefault}}
+	}
+	var actions []Action
+	for _, slot := range issue.Slots {
+		own := slot.TeamRun != "" && slot.TeamRun == issue.TeamRun
+		if slot.Key == "" || slot.TeamRun != "" && !own {
+			continue
+		}
+		action := Action{Task: slot.Key, Attempt: slot.Attempt}
+		retroAfterClose := issue.Closed && slot.Role == "retro"
+		if slot.Cancelled || slot.Releasing || issue.Stopped || issue.Closed && !retroAfterClose {
+			if own {
+				action.Kind = Release
+				actions = append(actions, action)
+			}
+			continue
+		}
+		if !(issue.Runnable && issue.Admitted || retroAfterClose && own) ||
+			!issue.Approved && (slot.Role == "implementer" || slot.Type == "implementation") {
+			continue
+		}
+		if slot.Ready || own && slot.LaunchReady {
+			action.Kind = Launch
+			actions = append(actions, action)
+		}
+	}
+	return actions
+}
+
+type Role struct {
+	Name     string
+	Type     string
+	Agent    string
+	Model    string
+	Together bool
+}
+
+type Task struct {
+	ID               string
+	Role             Role
+	Needs            []string
+	Attests          []string
+	MergeOpeningPull bool
+}
+
+func DefaultGraph(roles []Role, ownerAlone, existingPullRequest bool) []Task {
+	if ownerAlone {
+		roles = []Role{{Name: "implementer", Type: "implementation", Agent: "owner"}, {Name: "acceptance", Agent: "owner"}}
+	}
+	var tasks []Task
+	var needs, group []string
+	var implementation string
+	lastCheck, acceptance := -1, -1
+	ids := make(map[string]int)
+	for _, role := range roles {
+		if existingPullRequest && (role.Type == "implementation" || role.Type == "planning" ||
+			role.Name == "implementer" || role.Name == "planner") {
+			continue
+		}
+		ids[role.Name]++
+		id := role.Name
+		if ids[role.Name] > 1 {
+			id += "-" + strconv.Itoa(ids[role.Name])
+		}
+		if !role.Together {
+			needs, group = group, nil
+		}
+		task := Task{ID: id, Role: role, Needs: slices.Clone(needs)}
+		switch {
+		case role.Name == "acceptance":
+			acceptance = len(tasks)
+		case role.Type == "testing" || role.Type == "review" || role.Type == "reviewing":
+			lastCheck = len(tasks)
+			if implementation != "" {
+				task.Attests = []string{implementation}
+			}
+		case role.Type == "implementation":
+			implementation = id
+		}
+		group = append(group, id)
+		tasks = append(tasks, task)
+	}
+	if existingPullRequest {
+		if acceptance < 0 {
+			acceptance = lastCheck
+		}
+		if acceptance >= 0 {
+			tasks[acceptance].MergeOpeningPull = true
+		}
+	}
+	return tasks
+}

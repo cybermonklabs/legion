@@ -161,6 +161,7 @@ const (
 	AttributeVersion    = "version"
 	AttributeTasks      = "tasks"
 	AttributePlanGroup  = "plan_group"
+	AttributeProductionCheckRole = "production_check_role"
 )
 
 // RecordFields are the names of set, the attributes PutStep or PutPlan answers it set, that its
@@ -312,6 +313,10 @@ type PlanTask struct {
 	Merges      *bool           `json:"merges,omitempty"`
 	Repository  string          `json:"repository,omitempty"`
 	PullRequest int             `json:"pull_request,omitempty"`
+
+	Text       string                 `json:"text,omitempty"`
+	Guidance   model.PlanTaskGuidance `json:"guidance"`
+	RolePrompt *string                `json:"role_prompt" nullable:"true"`
 }
 
 // PlanAttester is one step of a plan that attests a task's work: the attesting task and the place
@@ -325,6 +330,7 @@ type Plan struct {
 	ID, Issue, Project, Source string
 	Group                      string
 	Generation                 int64
+	ProductionCheckRole        string
 	Document                   *PlanDocument
 	Tasks                      []PlanTask
 }
@@ -347,6 +353,7 @@ type PlanWrite struct {
 	Group           string
 	Project, Source *string
 	Generation      *int64
+	ProductionCheckRole *string
 	Document        PlanDocument
 	Tasks           []PlanTask
 }

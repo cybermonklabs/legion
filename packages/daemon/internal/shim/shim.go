@@ -9,16 +9,19 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
@@ -298,6 +301,13 @@ func (s *shim) fromDaemon(line []byte) {
 	case shimwire.ModelTotals:
 		s.readTotals(f)
 		return
+	case shimwire.Prompt:
+		if f.TaskLaunch != nil {
+			if err := s.checkTaskDelivery(f); err != nil {
+				s.toDaemon(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Error: err.Error()})
+				return
+			}
+		}
 	}
 	s.order.Lock()
 	forward, replies := s.dedupe.DaemonFrame(frame)
@@ -308,6 +318,20 @@ func (s *shim) fromDaemon(line []byte) {
 	if forward {
 		s.toChild(line)
 	}
+}
+
+func (s *shim) checkTaskDelivery(prompt shimwire.Prompt) error {
+	generation, err := strconv.ParseUint(shimwire.EnvValue(s.cfg.Env, "LEGION_GENERATION"), 10, 64)
+	if err != nil {
+		return fmt.Errorf("the worker has no generation for its task delivery")
+	}
+	request := claim.TaskDeliveryRequest{
+		BootCaller: claim.BootCaller{BootToken: s.cfg.BootToken},
+		Generation: generation, DeliveryID: prompt.DeliveryID, TaskLaunch: *prompt.TaskLaunch,
+	}
+	ctx, cancel := s.clock.WithTimeout(s.commands, DefaultGrace)
+	defer cancel()
+	return request.Check(ctx, http.DefaultClient, shimwire.EnvValue(s.cfg.Env, "LEGION_DAEMON_URL"))
 }
 
 func frameType(line []byte) string {

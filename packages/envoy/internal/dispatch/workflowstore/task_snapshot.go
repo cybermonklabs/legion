@@ -17,6 +17,9 @@ import (
 type TaskSlot struct {
 	ID                string       `json:"id"`
 	Key               string       `json:"key"`
+	Role              string       `json:"role"`
+	Serves            *string      `json:"serves" nullable:"true"`
+	MergeOccurrence   *string      `json:"merge_occurrence" nullable:"true"`
 	ReadinessRevision int64        `json:"readiness_revision"`
 	Attempt           string       `json:"attempt,omitempty"`
 	TeamRun           string       `json:"team_run,omitempty"`
@@ -24,6 +27,7 @@ type TaskSlot struct {
 	ClosedAt          *time.Time   `json:"closed_at,omitempty"`
 	Cancelled         bool         `json:"cancelled"`
 	Ready             bool         `json:"ready"`
+	LaunchReady       bool         `json:"launch_ready"`
 	Archive           *TaskArchive `json:"archive,omitempty"`
 }
 
@@ -231,7 +235,7 @@ func (w *TaskWorkflow) PlanTask(slug string) *PlanTask {
 	if i, ok := w.bySlug[slug]; ok {
 		return &w.Plan.Tasks[i]
 	}
-	return nil
+	return w.generatedPlanTask(slug)
 }
 
 func (w *TaskWorkflow) MatchTask(key string) (*TaskSlot, *PlanTask) {
@@ -512,7 +516,8 @@ func (w *TaskWorkflow) derive() {
 		slot := w.Slot(a.TaskKey)
 		a.Current = slot != nil && slot.Attempt == a.ID && slot.ClosedAt == nil && !slot.Cancelled
 		pull := w.ReportedPull(a)
-		a.Delivered = pull != nil && pull.Protected && pull.Head == a.Report.Commit
+		_, generated := generatedTaskOf(a.TaskKey)
+		a.Delivered = !generated && pull != nil && pull.Protected && pull.Head == a.Report.Commit
 		if latest := a.LatestLaunch(); latest != nil && latest.Placement != nil {
 			if a.Report != nil && a.Definition.Testing() && a.Decision != "fail" {
 				placement := latest.Placement
@@ -526,7 +531,14 @@ func (w *TaskWorkflow) derive() {
 	}
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
-		a.PassStands = a.Current && a.Report != nil && a.Decision == "pass" && w.InputsCurrent(a)
+		a.PassStands = a.Current && a.Report != nil && a.Decision == "pass"
+		if a.PassStands {
+			if delivery, production := w.ProductionMerge(a); production {
+				a.PassStands = delivery != nil && delivery.Merge == a.Report.Commit
+			} else {
+				a.PassStands = w.InputsCurrent(a)
+			}
+		}
 		if !a.PassStands {
 			continue
 		}
@@ -538,11 +550,16 @@ func (w *TaskWorkflow) derive() {
 	}
 	for i := range w.Tasks {
 		slot := &w.Tasks[i]
+		if w.deriveGeneratedTaskSlot(slot) {
+			continue
+		}
 		if a := w.Attempt(slot.Attempt); a != nil {
 			slot.TeamRun = a.TeamRun
+			slot.LaunchReady = w.LaunchAllowed(a)
 		}
-		if task := w.PlanTask(slot.ID); w.Open && task != nil && slot.ClosedAt == nil && !slot.Cancelled {
-			slot.Ready = w.ReadyToTake(slot, *task)
+		if task := w.PlanTask(slot.ID); task != nil {
+			slot.Role = task.Role
+			slot.Ready = w.Open && slot.ClosedAt == nil && !slot.Cancelled && w.ReadyToTake(slot, *task)
 		}
 	}
 }
@@ -566,7 +583,10 @@ func (w *TaskWorkflow) IndependentOf(check, contribution *TaskAttempt) bool {
 	return true
 }
 
-func (task PlanTask) Testing() bool { return task.Role == "tester" || task.Type == "testing" }
+func (task PlanTask) Testing() bool {
+	duty, generated := generatedTaskOf(task.TaskKey())
+	return !(generated && duty.role == generatedProduction) && (task.Role == "tester" || task.Type == "testing")
+}
 
 func (task PlanTask) Checking() bool {
 	return task.Testing() || task.Role == "reviewer" || task.Role == "acceptance" || task.Type == "reviewing" || len(task.Attests) > 0
@@ -630,18 +650,7 @@ func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
 
 func (w *TaskWorkflow) ReadyToTake(slot *TaskSlot, task PlanTask) bool {
 	inputs, ready := w.CurrentInputs(task)
-	if !ready || w.InputsHeld(slot.Key, "", inputs) {
-		return false
-	}
-	a := w.Attempt(slot.Attempt)
-	if a == nil {
-		return true
-	}
-	if a.Report == nil {
-		latest := a.LatestLaunch()
-		return (latest == nil || latest.Retired) && !sameAttemptInputs(inputs, a.Inputs)
-	}
-	return !a.PassStands && !a.Delivered && a.Decision != "waiting"
+	return ready && w.readyForTaskInputs(slot, inputs)
 }
 
 func (w *TaskWorkflow) InputsHeld(key, attempt string, inputs []AttemptInput) bool {

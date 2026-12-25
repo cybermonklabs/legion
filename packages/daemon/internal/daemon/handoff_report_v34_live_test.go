@@ -77,6 +77,8 @@ func TestV34LegacyHandoffWorksAgainstNewDispatchLive(t *testing.T) {
 		return true
 	})
 
+	implementation := legacyImplementationBefore(r)
+
 	r.implementerCompletes()
 	r.heldTurn(claim.RoleTester, phase.Testing, r.testerCall)
 	r.await("the real v34 tester to confirm the next step", time.Minute, func() bool {
@@ -93,24 +95,30 @@ func TestV34LegacyHandoffWorksAgainstNewDispatchLive(t *testing.T) {
 	var listed stepRecordsRead
 	r.await("new Dispatch to project the completed implementation and its next testing run", time.Minute, func() bool {
 		r.dispatch.user(http.MethodGet, "/api/v1/issues/"+r.key+"/steps", nil, http.StatusOK, &listed)
-		var implementations, tests int
-		completed := false
+		var completed bool
+		var tests int
 		for _, step := range listed.records() {
 			if step.Kind != "step" || step.StartedAt == nil {
 				continue
 			}
 			switch step.Role {
 			case string(claim.RoleImplementer):
-				implementations++
-				completed = step.EndedAt != nil && step.Result == "passed"
+				if _, alreadyStarted := implementation[step.ID]; !alreadyStarted {
+					t.Fatalf("a new implementation run %s started after the original implementer reported", step.ID)
+				}
+				if implementation[step.ID] {
+					completed = step.EndedAt != nil && step.Result == "passed"
+				} else if step.EndedAt == nil {
+					t.Fatalf("a historical implementation run %s reopened after the handoff", step.ID)
+				}
 			case string(claim.RoleTester):
 				tests++
 			}
 		}
-		if implementations > 1 || tests > 1 {
-			t.Fatalf("Dispatch shows %d implementation starts and %d testing starts; want one of each", implementations, tests)
+		if tests > 1 {
+			t.Fatalf("Dispatch shows %d testing starts; want one", tests)
 		}
-		return implementations == 1 && completed && tests == 1
+		return completed && tests == 1
 	})
 	handoffs := r.dispatch.handoffs(r.key)
 	if len(handoffs) != 1 || handoffs[0].ID != r.implementRecord.ID || handoffs[0].StepSession != before.Session || handoffs[0].Version != 1 {
@@ -120,26 +128,64 @@ func TestV34LegacyHandoffWorksAgainstNewDispatchLive(t *testing.T) {
 	if !slices.Equal(puts, []string{controlLine}) {
 		t.Fatalf("new Dispatch logged report PUTs other than the refused access-log control: %q", puts)
 	}
-	launches := 0
-	for _, row := range daemonMessages(t, r.twoTree.logs.String(), "supervise: launched") {
-		if row["claim"] == string(tester) {
-			launches++
+	for _, row := range daemonMessages(t, r.twoTree.logs.String(), "workflow: a relaunch on another role profile ends its agent's run and starts the step again") {
+		if row["agent"] == string(implementer) {
+			t.Fatalf("the first implementer launch was recorded as a role-profile change: %v", row)
 		}
 	}
-	if launches != 1 {
-		t.Fatalf("the released daemon launched the tester %d times; want one", launches)
+	launches := map[string]int{}
+	for _, row := range daemonMessages(t, r.twoTree.logs.String(), "supervise: launched") {
+		if worker, ok := row["claim"].(string); ok {
+			launches[worker]++
+		}
+	}
+	for _, worker := range []claim.Token{implementer, tester} {
+		if count := launches[string(worker)]; count != 1 {
+			t.Fatalf("the released daemon launched %s %d times; want one", worker, count)
+		}
 	}
 	r.twoTree.captureServerObservations()
 	result, err := json.MarshalIndent(map[string]any{
 		"release": legacyReportTag, "commit": legacyReportCommit, "tree": legacyReportTree,
 		"archiveSHA256": legacyReportArchiveSHA256, "publisher": legacyReportPublisher,
 		"observations": r.twoTree.observations, "handoff": r.implementRecord, "steps": listed,
-		"controlRequest": controlLine, "directReportPUTs": len(puts) - 1,
+		"implementationBefore": implementation,
+		"controlRequest":       controlLine, "directReportPUTs": len(puts) - 1,
 	}, "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}
 	writeProofFile(t, filepath.Join(dir, "legacy-handoff-compatibility.json"), string(result)+"\n")
+}
+
+func legacyImplementationBefore(r *lateCompletionLive) map[string]bool {
+	r.t.Helper()
+	var listed stepRecordsRead
+	started := make(map[string]bool)
+	r.await("new Dispatch to project the released implementer's open run", time.Minute, func() bool {
+		clear(started)
+		r.dispatch.user(http.MethodGet, "/api/v1/issues/"+r.key+"/steps", nil, http.StatusOK, &listed)
+		open := 0
+		for _, step := range listed.records() {
+			if step.Kind != "step" || step.StartedAt == nil {
+				continue
+			}
+			switch step.Role {
+			case string(claim.RoleImplementer):
+				started[step.ID] = step.EndedAt == nil
+				if step.EndedAt == nil {
+					open++
+				}
+			case string(claim.RoleTester):
+				r.t.Fatalf("the testing run %s started before the implementation report", step.ID)
+			}
+		}
+		if open > 1 {
+			r.t.Fatalf("Dispatch shows %d simultaneous implementation runs before the handoff; want one", open)
+		}
+		return open == 1
+	})
+	return started
 }
 
 func verifiedV34HandoffBuild(t *testing.T, build twoTreeBuild, dir string) twoTreeBuild {

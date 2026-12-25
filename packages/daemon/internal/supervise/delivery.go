@@ -82,6 +82,8 @@ func (p PhaseCompletion) Matches(session string, generation uint64, current phas
 
 type Delivery struct {
 	ID                      string
+	TaskLaunch              *claim.TaskLaunch
+	TaskLaunchProof         claim.TaskLaunchProof
 	Task                    string
 	Reason                  string
 	MinPluginContract       int
@@ -267,6 +269,9 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		if (id != "" && pending.ID == id && pending.Task == request.Task) || queued {
 			return nil
 		}
+		if pending.TaskLaunch != nil {
+			return &RefusedError{State: m.claim.State, Request: "deliver", Err: ErrDeliveryPending}
+		}
 		if pending.ConfirmedAt.IsZero() {
 			drop, err := m.deadPendingDrop(ctx, *pending)
 			if err != nil {
@@ -364,6 +369,10 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		PhaseAssignment: request.PhaseAssignment, PhaseAssignmentEntry: request.PhaseAssignmentEntry,
 		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, PlanTask: request.PlanTask, WaitID: request.WaitID,
 		QueuedAt: m.deps.Clock.Now(), RoundNamed: request.RoundNamed, Branch: request.Branch, Agent: request.Agent, StartAt: request.StartAt}
+	if request.TaskLaunch != nil {
+		launch := *request.TaskLaunch
+		d.TaskLaunch, d.TaskLaunchProof = &launch, request.TaskLaunchProof
+	}
 	if request.Row > 0 || request.Entry > 0 || request.PhaseAssignment {
 		stored := m.stored()
 		if request.PhaseAssignment {
@@ -468,6 +477,16 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 	}
 	if m.staleRefusesClaim() {
 		return nil
+	}
+	if p.TaskLaunch != nil {
+		if _, awaiting := m.timers[TimerTurn]; awaiting {
+			return nil
+		}
+		conn, ok := m.deps.Conns.Conn(m.claim.Token)
+		if !ok {
+			return nil
+		}
+		return deliver(ctx, conn)
 	}
 	reviews, err := m.reviewsRecordedHead(ctx)
 	if err != nil {
@@ -840,6 +859,32 @@ func (m *Machine) dropPending(ctx context.Context) error {
 
 var ErrTaskSending = wait.New("the task is on its way to the agent")
 
+func (m *Machine) AskExactTask(asker Claim, id string, launch claim.TaskLaunch, askerGone func() bool) AskedTask {
+	m.mu.Lock()
+	defer m.unlock()
+	p := m.claim.Pending
+	if askerMoved(m.claim, asker) || p == nil || p.ID != id || p.TaskLaunch == nil || *p.TaskLaunch != launch ||
+		!p.ConfirmedAt.IsZero() || m.send != nil || m.awaitsResult() || askerGone() ||
+		(m.claim.State != StateReady && m.claim.State != StateIdle) {
+		return AskedTask{}
+	}
+	m.asked = askedTask{delivery: id}
+	return AskedTask{Task: p.Task, DeliveryID: id}
+}
+
+func (m *Machine) DropTaskDelivery(ctx context.Context, launch claim.TaskLaunch) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if p := m.claim.Pending; p == nil || p.TaskLaunch == nil || *p.TaskLaunch != launch {
+		return nil
+	}
+	m.forgetSend()
+	m.forgetOutstanding()
+	m.asked = askedTask{}
+	m.disarm(TimerTurn)
+	return m.retirePending(ctx)
+}
+
 func (m *Machine) RetireStoppedTask(ctx context.Context, p phase.Phase, generation uint64, entry int64) (bool, error) {
 	m.mu.Lock()
 	defer m.unlock()
@@ -979,7 +1024,7 @@ func (m *Machine) retroAfterCloseHolds(ctx context.Context, d Delivery) (bool, e
 	if m.deps.RetroAfterCloseHolds == nil {
 		return true, nil
 	}
-	holds, err := m.deps.RetroAfterCloseHolds(ctx, m.claim.Issue, d.RetroRun)
+	holds, err := m.deps.RetroAfterCloseHolds(ctx, m.claim, d)
 	if err != nil {
 		return false, fmt.Errorf("read whether the retro of no phase of run %d of %s is open: %w", d.RetroRun, m.claim.Token, err)
 	}
@@ -1107,17 +1152,20 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 }
 
 func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
-	if err := m.currentWorkingCopy(ctx); err != nil {
-		return err
+	if m.claim.Pending.TaskLaunch == nil {
+		if err := m.currentWorkingCopy(ctx); err != nil {
+			return err
+		}
 	}
 	d := *m.claim.Pending
 	token, generation := m.claim.Token, m.claim.Generation
 	prompt := m.composePrompt(d)
-	if m.deps.ReportTaskText != nil {
+	if d.TaskLaunch == nil && m.deps.ReportTaskText != nil {
 		prompt += m.deps.ReportTaskText(ctx, m.claim, d)
 	}
 	recordsPrompt := m.recordsWorkerEvents() && m.claim.Session != ""
 	prompted := runtime.NewSend(d.ID)
+	prompted.TaskLaunch = d.TaskLaunch
 	var workerEvent workerevent.Event
 	if recordsPrompt {
 		m.rememberSend(recordedSend{id: prompted.ID, session: m.claim.Session})
@@ -1352,6 +1400,9 @@ func (m *Machine) settle(ctx context.Context) error {
 				return err
 			}
 		}
+	}
+	if p.TaskLaunch != nil {
+		return nil
 	}
 	turnOver := !p.ConfirmedAt.IsZero() && m.claim.State != StateWorking && !m.resultPending() && !m.podReplacementHolds()
 	suspended := m.claim.State == StateSuspended && p.Phase != "" && m.claim.SuspendedBy.RetiresPhaseTask()

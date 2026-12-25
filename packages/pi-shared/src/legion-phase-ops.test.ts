@@ -304,6 +304,12 @@ test("a bound report can be repeated unchanged after a lost answer without conta
         });
       case 3:
         return Response.json({ ...receipt, status: "unrecognized" });
+      case 5:
+        return Response.json({
+          ...receipt,
+          id: "00000000-0000-4000-8000-000000000010",
+          status: "accepted",
+        });
       default:
         return Response.json(
           { code: "REPORT_STALE", error: `Run ${binding} is no longer current.` },
@@ -344,6 +350,17 @@ test("a bound report can be repeated unchanged after a lost answer without conta
   );
   expect(sent).toHaveLength(4);
   expect(new Set(sent).size).toBe(1);
+  await expect(
+    executePhaseOp(bound, {
+      ...input,
+      task_report: { ...input.task_report, after_receipt: receipt.id },
+    })
+  ).resolves.toMatchObject({ id: "00000000-0000-4000-8000-000000000010", status: "accepted" });
+  expect(sent).toHaveLength(5);
+  expect(JSON.parse(sent[4] ?? "")).toEqual({
+    ...JSON.parse(sent[0] ?? ""),
+    after_receipt: receipt.id,
+  });
   expect(routes).toEqual([]);
 });
 
@@ -1502,7 +1519,7 @@ test("a root architect's handoff_complete with a field problem is refused for th
     [{ op: "handoff_complete", summary: "x", plan_rating: 4 }, "plan_rating without plan_reason"],
     [
       { op: "handoff_complete", phase: "plan" },
-      'handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks, merged_pull_request',
+      /^handoff_complete does not accept field "phase"; it takes /,
     ],
   ] as const) {
     await expect(executePhaseOp(root.ops, input)).rejects.toThrow(message);
@@ -1581,14 +1598,15 @@ test("a field an op does not take is refused naming the fields the op takes", as
       { op: "read_record", issue: "LEGION-208", reason: "why" },
       'read_record does not accept field "reason"; it takes issue',
     ],
-    [
-      { op: "handoff_complete", summary: "x", phase: "plan", other: 1 },
-      'handoff_complete does not accept field "phase"; handoff_complete does not accept field "other"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks, merged_pull_request',
-    ],
   ] as const;
   for (const [input, message] of refusals) {
     await expect(executePhaseOp(ops, input)).rejects.toThrow(new Error(message));
   }
+  await expect(
+    executePhaseOp(ops, { op: "handoff_complete", summary: "x", phase: "plan", other: 1 })
+  ).rejects.toThrow(
+    /^handoff_complete does not accept field "phase"; handoff_complete does not accept field "other"; it takes [^;]*\btask_report\b/
+  );
   expect(routes).toEqual([]);
 });
 

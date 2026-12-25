@@ -13,7 +13,7 @@ import { stateAtPhase } from "@legion/pi-shared/test/daemon-state"
 import { withImageManifest } from "@legion/pi-shared/test/image-manifest"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import pkg, { name, version } from "../package.json" with { type: "json" }
-import { answerLegionTool, executeLegionTool, legionToolDefinition } from "../src/legion-tool"
+import { answerLegionTool, executeLegionTool } from "../src/legion-tool"
 import { UPDATE_ANSWERED_MARKER, updateAnsweredMarked } from "../src/update-answered-marker"
 
 const SESSION_OF_THE_PANE = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
@@ -447,7 +447,6 @@ test("Claude sends a bound review using the head in the report, not the review c
     })
     return Response.json(receipt)
   }) as typeof fetch
-  expect(legionToolDefinition().inputSchema.properties).toHaveProperty("task_report")
   const answer = await executeLegionTool(
     {
       daemon: client,

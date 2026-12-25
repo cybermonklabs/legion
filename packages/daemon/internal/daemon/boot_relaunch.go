@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
@@ -96,6 +97,13 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.To
 }
 
 func (s *supervision) releaseUnfinishedClaim(ctx context.Context, token claim.Token, m *supervise.Machine) releaseOutcome {
+	if exact, err := s.recoverUnfinishedTaskProcess(ctx, m); exact || err != nil {
+		if err != nil {
+			s.log.Warn("recover the task process", "claim", token, "error", err)
+			return releaseRefused
+		}
+		return releaseSettled
+	}
 	released, err := m.ReleaseUncertainLaunch(ctx)
 	if err != nil {
 		if s.supervisor.decisionFailed(token, "release of an uncertain launch", err,
@@ -110,6 +118,34 @@ func (s *supervision) releaseUnfinishedClaim(ctx context.Context, token claim.To
 		return releaseSettled
 	}
 	return releaseQueued
+}
+
+func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *supervise.Machine) (bool, error) {
+	st := s.supervisor.store
+	if st == nil {
+		return false, nil
+	}
+	c := m.View().Claim
+	exact, err := st.HasTaskClaim(ctx, c.Token)
+	if err != nil || !exact || c.State != supervise.StateLaunchUncertain && c.State != supervise.StateFailed {
+		return exact, err
+	}
+	finder, ok := s.runtime.(runtime.TaskProcessFinder)
+	if !ok {
+		return true, fmt.Errorf("the runtime cannot locate an unfinished task process of %s", c.Token)
+	}
+	loc, found, err := finder.FindTaskProcess(ctx, c.Token, c.Generation)
+	if err != nil {
+		return true, err
+	}
+	if found {
+		return true, m.AdoptTaskProcess(ctx, c.Generation, loc)
+	}
+	if err := st.ClearUnstartedTaskProcess(ctx, c.Token, c.Generation); err != nil {
+		return true, err
+	}
+	_, err = m.ReleaseUncertainLaunch(ctx)
+	return true, err
 }
 
 func recordedDeaths(claims []supervise.Claim) []claim.Token {

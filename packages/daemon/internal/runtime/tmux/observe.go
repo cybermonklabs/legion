@@ -4,12 +4,55 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
+
+func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, generation uint64) (runtime.Locator, bool, error) {
+	r.launchMu.Lock()
+	defer r.launchMu.Unlock()
+	result, err := r.run(ctx, utf8Argv(r.socket, "list-panes", "-a", "-F",
+		"#{pane_id}\t#{window_id}\t#{pane_pid}\t#{pane_dead}\t#{pane_start_command}"))
+	if err != nil || targetAbsent(result) {
+		return runtime.Locator{}, false, err
+	}
+	if result.exitCode != 0 {
+		return runtime.Locator{}, false, fmt.Errorf("find the task process: list-panes%s", exited(result))
+	}
+	stamp := "export LEGION_GENERATION=" + strconv.FormatUint(generation, 10) + " && "
+	bootFile := " --boot-token-file " + shellprefix.Word(filepath.Join(runtime.SecretsDir(r.stateDir), string(token))) + " "
+	var found runtime.Locator
+	for _, line := range strings.Split(result.stdout, "\n") {
+		fields := strings.SplitN(line, "\t", 5)
+		if len(fields) != 5 || fields[3] != "0" || !strings.Contains(fields[4], stamp) || !strings.Contains(fields[4], bootFile) {
+			continue
+		}
+		pid, err := strconv.Atoi(fields[2])
+		if err != nil || pid <= 0 {
+			return runtime.Locator{}, false, fmt.Errorf("the task pane %s has invalid PID %q", fields[0], fields[2])
+		}
+		ticks, alive, err := r.startTicks(pid)
+		if err != nil {
+			return runtime.Locator{}, false, err
+		}
+		if !alive {
+			continue
+		}
+		if found.Claim != "" {
+			return runtime.Locator{}, false, fmt.Errorf("more than one tmux pane serves %s at generation %d", token, generation)
+		}
+		found = runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token,
+			Incarnation: incarnation{pid: pid, ticks: ticks}.String(),
+			Tmux: &runtime.TmuxLocator{Window: fields[1], Pane: fields[0]}}
+	}
+	return found, found.Claim != "", nil
+}
 
 func (r *Runtime) Observe(ctx context.Context) (<-chan runtime.Observation, error) {
 	out := make(chan runtime.Observation)

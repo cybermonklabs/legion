@@ -50,6 +50,8 @@ type workflowRuntime struct {
 	admission                                                          *admit.Admission
 	handlers                                                           []intake.Handler
 	dispatch                                                           dispatch.Client
+	taskIssues                                                         *taskIssueQueue
+	taskReady                                                          chan struct{}
 	completeReport                                                     api.ReportCompleter
 	runner                                                             *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]
 	startFailures                                                      *startFailureQueue
@@ -358,6 +360,9 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	w.handlers, w.reviewAppLogin = append(handlers, workflowReportWake{w}), reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
 	if err := w.recordBoot(ctx, st, run, api.SettingsOf(cfg)); err != nil {
+		return nil, err
+	}
+	if err := w.configureTaskWorkflow(cfg, client); err != nil {
 		return nil, err
 	}
 	defer func() {

@@ -4133,6 +4133,15 @@ type PlanTask struct {
 	Merges      *bool           `json:"merges,omitempty"`
 	Repository  string          `json:"repository,omitempty"`
 	PullRequest int             `json:"pull_request,omitempty"`
+
+	Text       string           `json:"text,omitempty"`
+	Guidance   PlanTaskGuidance `json:"guidance"`
+	RolePrompt *string          `json:"role_prompt" nullable:"true"`
+}
+
+type PlanTaskGuidance struct {
+	Skills string `json:"skills"`
+	Docs   string `json:"docs"`
 }
 
 // PlanAttester is one step of a plan that attests a task's work: the attesting task, by its id,
@@ -4155,6 +4164,7 @@ type PlanRecord struct {
 	Generation int64      `json:"generation"`
 	Source     string     `json:"source" enum:"default,owner"`
 	PlanGroup  string     `json:"plan_group,omitempty" enum:"owner,default,owner-alone"`
+	ProductionCheckRole string `json:"production_check_role,omitempty"`
 	ArtifactID *string    `json:"artifact_id"`
 	Version    *int       `json:"version"`
 	Tasks      []PlanTask `json:"tasks"`

@@ -296,8 +296,10 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 		}
 		ctx := context.Background()
 		retroID := "outbox:retro-after-close"
-		if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: implementer.token, Task: retroTaskOf("LEGION-208"), ID: retroID,
-			Generation: 1, RetroRun: 1}); err != nil {
+		const key, task = "LEGION-208", "a"
+		generation := issueGeneration(t, h, key)
+		if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: implementer.token, Task: retroTaskOf(key), ID: retroID,
+			Generation: generation, PlanTask: task, RetroRun: supervise.RetroRun(generation)}); err != nil {
 			t.Fatalf("deliver the retro's task behind the implementing turn: %v", err)
 		}
 		if p := machine.Claim().Pending; p == nil || p.ID != retroID || !p.ConfirmedAt.IsZero() || machine.Claim().State != supervise.StateWorking {
@@ -324,8 +326,12 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 		if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: implementer.token, DeliveryID: retroID}); err != nil {
 			t.Fatalf("start the retro's turn: %v", err)
 		}
+		if got := machine.Claim().ServingRetro(); got != supervise.RetroRun(generation) {
+			t.Fatalf("the implementer's retro turn serves run %d, want %d", got, generation)
+		}
 		completion(t, h.complete(retroReportBy(implementer.grant(t))))
-		want := ratedReport("LEGION-208", implementer.token, 1)
+		want := ratedReport(key, implementer.token, generation)
+		want.Task = task
 		if got := since(); !oneRetroReport(got, want) {
 			t.Fatalf("facts after the retro's own turn = %#v, want the one report %#v", got, want)
 		}

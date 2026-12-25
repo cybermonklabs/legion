@@ -1,5 +1,6 @@
 import { beforeEach, expect, setDefaultTimeout, test } from "bun:test"
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { createServer as createHttpServer } from "node:http"
 import { createServer, type Socket } from "node:net"
 import { join, resolve } from "node:path"
 import { daemonContract } from "@legion/contracts/daemon-contract"
@@ -37,10 +38,10 @@ async function daemonFixture(name: string): Promise<Record<string, unknown>> {
   return JSON.parse(await readFile(file, "utf8"))
 }
 
-test("a Legion pane's server registers on its transcript, claims its role, serves the legion tool and delivers through the inbox", async () => {
+async function legionPaneFixture(claimOverrides: Record<string, unknown> = {}) {
   const root = await mkdtemp(join(rootParent, rootPrefix))
   const configDir = join(root, "claude")
-  const registered = await daemonFixture("register.json")
+  const registered = { ...(await daemonFixture("register.json")), ...claimOverrides }
   const claimToken = String(registered["claimToken"])
   const daemonCalls: { path: string; body: unknown }[] = []
   const daemon = Bun.serve({
@@ -124,34 +125,92 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
   const bootToken = fixtureSecret("boot")
   await writeFile(tokenFile, `${bootToken}\n`)
 
-  const client = new Client({ name: "test", version: "0" })
-  const transport = new StdioClientTransport({
-    command: process.execPath,
-    args: [entry],
-    cwd: root,
-    env: {
-      PATH: process.env["PATH"] ?? "",
-      HOME: root,
-      ENVOY_NATS_URL: broker.url,
-      ENVOY_URL: listener.url.origin,
-      CLAUDE_CODE_SESSION_ID: SESSION,
-      CLAUDE_CONFIG_DIR: configDir,
-      CLAUDE_PLUGIN_DATA: join(root, "plugin-data"),
-      LEGION_BOOT_TOKEN_FILE: tokenFile,
-      LEGION_DAEMON_URL: daemon.url.origin,
-      LEGION_CLAUDE_INBOX: inboxPath,
-      LEGION_CLAIM_FIRST_TURN_BOUND_MS: "600000",
-      ...NO_TRANSPILER_CACHE,
+  const clients = new Set<Client>()
+  async function connect(env: Record<string, string> = {}) {
+    const client = new Client({ name: "test", version: "0" })
+    clients.add(client)
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [entry],
+      cwd: root,
+      env: {
+        PATH: process.env["PATH"] ?? "",
+        HOME: root,
+        ENVOY_NATS_URL: broker.url,
+        ENVOY_URL: listener.url.origin,
+        CLAUDE_CODE_SESSION_ID: SESSION,
+        CLAUDE_CONFIG_DIR: configDir,
+        CLAUDE_PLUGIN_DATA: join(root, "plugin-data"),
+        LEGION_BOOT_TOKEN_FILE: tokenFile,
+        LEGION_DAEMON_URL: daemon.url.origin,
+        LEGION_CLAUDE_INBOX: inboxPath,
+        LEGION_CLAIM_FIRST_TURN_BOUND_MS: "600000",
+        ...NO_TRANSPILER_CACHE,
+        ...env,
+      },
+      stderr: "pipe",
+    })
+    let stderr = ""
+    transport.stderr?.on("data", (chunk: Buffer | string) => {
+      stderr += String(chunk)
+    })
+    const output = () => stderr
+    await connectedToServer(client, transport, output)
+    return {
+      client,
+      output,
+      async close() {
+        await client.close()
+        clients.delete(client)
+      },
+    }
+  }
+
+  const transcript = join(configDir, "projects", "-work", `${SESSION}.jsonl`)
+  return {
+    advertised,
+    bootToken,
+    broker,
+    claimToken,
+    connect,
+    daemonCalls,
+    inboxLines,
+    instances,
+    registered,
+    roles,
+    transcript,
+    async writeTranscript() {
+      await mkdir(join(configDir, "projects", "-work"), { recursive: true })
+      await writeFile(transcript, "{}\n")
     },
-    stderr: "pipe",
-  })
-  let stderr = ""
-  transport.stderr?.on("data", (chunk: Buffer | string) => {
-    stderr += String(chunk)
-  })
+    async close() {
+      await Promise.all([...clients].map((client) => client.close().catch(() => undefined)))
+      inbox.close()
+      daemon.stop(true)
+      listener.stop(true)
+      await broker.stop()
+      await rm(root, { recursive: true, force: true })
+    },
+  }
+}
+
+test("a Legion pane's server registers on its transcript, claims its role, serves the legion tool and delivers through the inbox", async () => {
+  const pane = await legionPaneFixture()
+  const {
+    advertised,
+    bootToken,
+    broker,
+    claimToken,
+    daemonCalls,
+    inboxLines,
+    instances,
+    registered,
+    roles,
+    transcript,
+  } = pane
 
   try {
-    await connectedToServer(client, transport, () => stderr)
+    const { client, output } = await pane.connect()
     const { tools } = await client.listTools(undefined, { timeout: untilTheGuard() })
     expect(tools.map(({ name }) => name)).toEqual([
       ...envoyToolSpecs.map(({ name }) => name),
@@ -175,13 +234,11 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
       { timeout: untilTheGuard() },
     )
     expect(seed.content).toEqual([{ type: "text", text: "{}" }])
-    const transcript = join(configDir, "projects", "-work", `${SESSION}.jsonl`)
-    await mkdir(join(configDir, "projects", "-work"), { recursive: true })
-    await writeFile(transcript, "{}\n")
+    await pane.writeTranscript()
     await waitFor(
       async () => daemonCalls.some(({ path }) => path === "/legion/v1/claims/ready"),
       "the pane to say it is ready",
-      () => stderr,
+      output,
     )
     expect(daemonCalls).toEqual([
       {
@@ -217,7 +274,7 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
     await waitFor(
       async () => roles.length > 0,
       "the pane to claim its role at its first turn",
-      () => stderr,
+      output,
     )
     const instance = instances[0]
     expect(instance).toMatch(/^[0-9a-f]{32}$/)
@@ -267,16 +324,145 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
     await waitFor(
       async () => inboxLines.length > 0,
       "the delivery to reach the inbox",
-      () => stderr,
+      output,
     )
     expect(inboxLines[0]?.id).toBe("evt-legion-1")
     expect(inboxLines[0]?.content).toContain("Start implementing")
   } finally {
-    await client.close().catch(() => undefined)
-    inbox.close()
-    daemon.stop(true)
-    listener.stop(true)
-    await broker.stop()
-    await rm(root, { recursive: true, force: true })
+    await pane.close()
+  }
+})
+
+test("a restarted Claude Legion pane replays a bound report whose Dispatch reply was lost", async () => {
+  const run = "00000000-0000-4000-8000-000000000101"
+  const binding = "00000000-0000-4000-8000-000000000102"
+  const afterReceipt = "00000000-0000-4000-8000-000000000103"
+  const commit = "a".repeat(40)
+  const report = JSON.stringify({ head: commit, note: "Reviewed the corrected change." })
+  const summary = "Review passed."
+  const reportPath = `/api/v2/issues/LEGION-208/runs/${run}/report`
+  const token = fixtureSecret("dsp")
+  const receipt = {
+    id: "00000000-0000-4000-8000-000000000104",
+    issue: "LEGION-208",
+    run,
+    launch: 2,
+    session: SESSION,
+    summary,
+    commit,
+    body: report,
+    status: "accepted",
+  }
+  let committedBody: string | undefined
+  let loseReply = true
+  const answered: string[] = []
+  const dispatch = createHttpServer((request, response) => {
+    if (request.method !== "PUT" || request.url !== reportPath) {
+      response.writeHead(404).end()
+      return
+    }
+    if (request.headers.authorization !== `Bearer ${token}`) {
+      response.writeHead(403).end()
+      return
+    }
+    let body = ""
+    request.setEncoding("utf8")
+    request.on("data", (chunk: string) => {
+      body += chunk
+    })
+    request.on("end", () => {
+      committedBody ??= body
+      if (body !== committedBody) {
+        response.writeHead(409).end()
+        return
+      }
+      if (loseReply) {
+        request.socket.destroy()
+        return
+      }
+      response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(receipt))
+      answered.push(body)
+    })
+  })
+  const pane = await legionPaneFixture({
+    role: "reviewer",
+    claimToken: "legion-legion-legion-208-reviewer",
+  })
+  try {
+    const host = loopbackHost()
+    const listening = Promise.withResolvers<void>()
+    dispatch.once("error", listening.reject)
+    dispatch.listen(0, host, listening.resolve)
+    await listening.promise
+    const address = dispatch.address()
+    if (address === null || typeof address === "string") throw new Error("no Dispatch port")
+    const env = {
+      DISPATCH_URL: `http://${host}:${address.port}`,
+      DISPATCH_TOKEN: token,
+      LEGION_ISSUE: "LEGION-208",
+    }
+    await pane.writeTranscript()
+    const ready = () => pane.daemonCalls.filter(({ path }) => path === "/legion/v1/claims/ready")
+    const first = await pane.connect(env)
+    await waitFor(async () => ready().length === 1, "the original pane to register", first.output)
+    await expect(
+      first.client.callTool(
+        {
+          name: "legion",
+          arguments: {
+            op: "handoff_complete",
+            summary,
+            report,
+            task_report: {
+              run,
+              launch: 2,
+              binding_id: binding,
+              after_receipt: afterReceipt,
+              phase: "reviewing",
+            },
+          },
+        },
+        undefined,
+        { timeout: untilTheGuard() },
+      ),
+    ).rejects.toThrow("Dispatch did not confirm the task report.")
+    expect(JSON.parse(committedBody ?? "null")).toEqual({
+      launch: 2,
+      binding_id: binding,
+      after_receipt: afterReceipt,
+      summary,
+      commit,
+      body: report,
+    })
+    expect(answered).toEqual([])
+    expect(pane.daemonCalls.map(({ path }) => path)).not.toContain("/legion/v1/handoff/complete")
+
+    await first.close()
+    loseReply = false
+    const restarted = await pane.connect(env)
+    await waitFor(
+      async () => ready().length === 2,
+      "the replacement pane to register",
+      restarted.output,
+    )
+    expect(ready().map(({ body }) => body)).toEqual([
+      expect.objectContaining({ sessionId: SESSION }),
+      expect.objectContaining({ sessionId: SESSION }),
+    ])
+    expect([...new Set(pane.instances)]).toEqual([
+      expect.stringMatching(/^[0-9a-f]{32}$/),
+      expect.stringMatching(/^[0-9a-f]{32}$/),
+    ])
+    await waitFor(
+      async () => answered.length > 0,
+      "the replacement pane to replay the report without a second tool call",
+      () => `${answered.length} replay receipts sent\n${restarted.output()}`,
+    )
+    expect(answered).toEqual([committedBody])
+    expect(pane.daemonCalls.map(({ path }) => path)).not.toContain("/legion/v1/handoff/complete")
+  } finally {
+    dispatch.close()
+    dispatch.closeAllConnections()
+    await pane.close()
   }
 })

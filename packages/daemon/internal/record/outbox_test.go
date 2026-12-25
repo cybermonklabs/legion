@@ -451,7 +451,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
 		OutboxKindConflictConfirm,
 		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
-		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
+		OutboxKindAgentMessage, OutboxKindReportRead, OutboxKindReportReturn, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
 		OutboxKindCorePoint, OutboxKindGatewayClass, OutboxKindWorkerEvent)
 	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneCorePoint, LaneDocuments, LaneGatewayClass, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState, LaneWorker}
@@ -514,6 +514,8 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindUpdateAsk:                "every row",
 		OutboxKindMergeQueueRemoval:        "every row",
 		OutboxKindAgentMessage:             "every row",
+		OutboxKindReportRead:               "",
+		OutboxKindReportReturn:             "every row",
 		OutboxKindCheckWake:                "every row",
 		OutboxKindCheckLook:                "every row",
 		OutboxKindCheckBound:               "every row",
@@ -558,7 +560,7 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 	}
 	for _, lane := range OutboxLanes() {
 		for _, kind := range LaneKinds(lane) {
-			if _, ok := decided[kind]; !ok && kind != OutboxKindReportRead {
+			if _, ok := decided[kind]; !ok {
 				t.Errorf("%s runs on the %s lane and nobody decided whether a project's pause holds it: add it to pauseHolds or to this test as not held", kind, lane)
 			}
 		}
@@ -590,12 +592,14 @@ func TestReportReadsAreClaimableWhileAProjectIsPaused(t *testing.T) {
 	st := migratedStore(t)
 	ctx, records, now := t.Context(), NewStore(), time.Now()
 	const issue = "LEGION-208"
+	const reportClaim claim.Token = "legion-legion-legion-208-implementer"
 	const run = "ecf5a91f-8791-46cb-985e-741a81c75aa4"
 	read, err := NewOutboxRow(issue, RunReportRead{Run: run}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	notice, err := NewOutboxRow(issue, AgentMessage{Role: claim.RoleImplementer, Session: "ses_original", Text: "A notice waits for resume."}, now)
+	notice, err := NewOutboxRow(issue, ReturnedReport{Role: claim.RoleImplementer, Claim: reportClaim, Session: "ses_original",
+		Run: run, Launch: 1, Receipt: "28f8bf62-09bf-4943-9445-64dc5ef99a80", Reason: "Open the pull request."}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -603,7 +607,7 @@ func TestReportReadsAreClaimableWhileAProjectIsPaused(t *testing.T) {
 		for _, row := range []OutboxRow{read, notice} {
 			must(t, records.Enqueue(ctx, tx, row))
 		}
-		kinds := []OutboxKind{OutboxKindReportRead, OutboxKindAgentMessage}
+		kinds := []OutboxKind{OutboxKindReportRead, OutboxKindReportReturn}
 		due, err := records.DueRows(ctx, tx, "LEGION", issue, kinds, now)
 		must(t, err)
 		if len(due) != 2 {
@@ -618,6 +622,11 @@ func TestReportReadsAreClaimableWhileAProjectIsPaused(t *testing.T) {
 			if want := row.Kind == OutboxKindReportRead; claimed != want {
 				t.Errorf("while paused, claimed %s = %t, want %t", row.Kind, claimed, want)
 			}
+		}
+		held, err := records.PauseHeldRows(ctx, tx, "LEGION", now)
+		must(t, err)
+		if len(held) != 1 || held[0].Kind != OutboxKindReportReturn || held[0].Claim != reportClaim {
+			t.Fatalf("pause view shows %+v, want the original claim for the one held report return", held)
 		}
 	})
 }

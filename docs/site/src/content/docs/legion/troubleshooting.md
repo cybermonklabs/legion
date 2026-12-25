@@ -12,26 +12,13 @@ directory; `<KEY>` is an issue key such as `WIDGETS-12`.
 
 ## A task waits while another task runs
 
-Independent tasks can run at the same time in separate working copies of one issue.
-A task with dependencies waits for their final-step passes. The implementer merges the input
-commits named in the brief.
-A task also waits if its logical agent or claim is already working another step.
-`legion state --json` shows each task's position, wait and worker.
+Open the task's Dispatch record to see its prerequisites, assigned agent, attempt and latest report.
+An ordinary dependent of a task that merges separately waits for that delivery. Checks and joins can use its ready revision before it merges.
+If two tasks reuse an agent, the second waits for that agent to finish its work.
 
-An input's own pass does not attest its merge.
-A dependent tester or reviewer must attest the current input commit.
-If a test of combined work fails, only the inputs named by that failure return.
-The next run uses the corrected inputs.
-A task is done only on an ancestry read of the head of its last own pass, save the task that merges once its own pull request merged: the merge finishes it.
-If an input is missing in a task with implementation, the task returns to its last implementation step. The brief names the input to merge. A read-only check reads the updated input in the issue's working copy.
-Legion checks passed tasks and tasks waiting at the merge gate. If a task in either group has no
-run of its current step in this generation, Legion reruns the work. It returns an implementing
-task to its last implementation step. Otherwise it restarts the step that reads the inputs.
-A task whose own pull request merged is not sent back for a failure of its own work: it stands as merged and holds no task that needs it.
-A request for changes on a linked pull request sends an implementing task back unless the task's own pull request has merged. In that case, Legion leaves the task unchanged and tells its reviewer once that the work was not sent back. A task with no implementation step fails its inputs, not itself. If every input that the review fails has merged, Legion does not apply the request for changes.
-The task that merges, merged so, goes on from the merge's gate to its merge, and the issue's checks in verifying find what is missing.
-A test or review failure that names only merged work is refused. The worker passes its step instead. If a pull request review requests changes only to merged work, Legion does not apply that review and tells the reviewer that no work was sent back.
-A read answers for the inputs it compared; when the inputs a task needs change, its head is read again.
+When combined work fails, the report names which attested tasks failed.
+Each named unmerged task returns once after the other checks already started on those attempts report.
+A failure of delivered work stays in the report and opens a defect for a new task. The original delivery stands.
 
 ## A worker has declared a wait
 
@@ -1648,8 +1635,7 @@ Another is `the claim holds work of the phase`: the claim still holds a task, an
 The tick measures silence from the claim's last recorded step and its session's last report.
 A daemon that was itself down for longer than the bound comes back with every live worker's last step old, and its tick can name a worker until that worker's plugin reports its next reminder; the list sends nothing and stops nothing.
 
-A merged issue's merger is never named silent.
-The merge ends the merger's work, and the issue then stands in `verifying`, which no role works, until its checks pass, which can take days, so the tick reads the issue's pull request and names no merger whose pull request the record holds as merged, as the daemon's own resume paths do.
+A merger is not reported silent once the record shows its task's pull request merged. Other tasks can continue until the issue's work finishes.
 
 A worker whose own session — the process the claim runs now — reports background work of its own running, an async job, a subagent or a background task, is not named silent, however long it has been quiet.
 No bound can tell a forty-minute job from a worker that stopped.
@@ -1901,10 +1887,8 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   the workflow, the claim's suspension is held, as any launching claim's is, and the next try
   suspends the claim instead of launching it; when the issue is its tree's root and the tree's
   cleanup runs first (at once where the tree lingers for no time), the cleanup retires the claim.
-  If the task needs its own pull request and lacks an implementation step, ask the architect to add
-  the [preparation step](/legion/legion/concepts/#the-plan-of-an-issue). If the task is already running,
-  the architect stops it before registering the revised plan. Keep qualifying tester or reviewer
-  steps for the input tasks that implement: the reviewer after preparation attests only the prepared task.
+  If an assigned pull request or input revision is missing, tell the architect which task and revision it needs.
+  The plan can give the reviewer a prerequisite that prepares the checkout or assign it an existing pull request through the deployment's supported assignment path.
   Otherwise, a transient launch wait needs no action.
 - **`first-message start released: its message's keep has ended and no turn started from it, so
   the claim's later starts run`** (INFO) means a role started by its first message (the start row

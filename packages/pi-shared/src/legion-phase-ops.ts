@@ -243,6 +243,12 @@ export const PhaseOpArguments = z.discriminatedUnion(
             binding_id: z
               .string()
               .check(z.uuid({ error: "Copy task_report.binding_id from the current task." })),
+            after_receipt: z
+              .string()
+              .check(
+                z.uuid({ error: "Copy after_receipt from the returned report's task identity." })
+              )
+              .optional(),
             phase: z.enum(LEGION_PHASES),
             branch: requiredString("handoff_complete", "task_report.branch").optional(),
             pull_request: z
@@ -489,6 +495,7 @@ export function legionToolDescription(host: {
     `${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, holding \`head\`, the 40-character lower-case commit the work it reports was done against, and the fields your role's instructions give. ` +
     "Copy `task_report` unchanged from the `Task report identity:` line of your current task. " +
     "Omit it if your task has no such line. Never reuse it from another task, even in the same session. " +
+    "If a report answer is lost, repeat the same call. To correct a returned report, use the identity from the return notice, including `after_receipt`. " +
     "With `task_report`, Dispatch returns a receipt for that run. `accepted` means Dispatch recorded the report. `applied` means the daemon acted on it. `returned` gives the reason it did not apply. " +
     "Without `task_report`, the daemon writes a handoff in Dispatch and hands it to the next step. " +
     "This route reads the phase the daemon's record names for your claim's completion (`completionPhase`), " +
@@ -974,6 +981,7 @@ async function completeTaskReport(
     {
       launch: task.launch,
       binding_id: task.binding_id,
+      ...(task.after_receipt === undefined ? {} : { after_receipt: task.after_receipt }),
       summary: args.summary,
       ...(args.verdict === undefined ? {} : { verdict: args.verdict }),
       ...(commit === undefined ? {} : { commit }),

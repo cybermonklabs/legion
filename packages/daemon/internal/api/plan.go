@@ -38,6 +38,9 @@ type RegisteredPlan struct {
 
 type RegisteredTask struct {
 	ID      string        `json:"id"`
+	Role    string        `json:"role,omitempty"`
+	Agent   string        `json:"agent,omitempty"`
+	Model   string        `json:"model,omitempty"`
 	Steps   []string      `json:"steps"`
 	Needs   *[]string     `json:"needs,omitempty"`
 	Running []RunningStep `json:"running,omitempty"`
@@ -103,7 +106,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	artifactID := strings.ToLower(req.ArtifactID)
-	grant, generation, adopting, ok := s.planOwner(w, r, req.GrantID, req.Issue)
+	_, generation, _, ok := s.planOwner(w, r, req.GrantID, req.Issue)
 	if !ok {
 		return
 	}
@@ -121,45 +124,11 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	held, pinned, ok := s.heldAt(w, r, req.Issue, generation, given, reference)
-	if !ok {
+	if given.TaskForm() {
+		s.registerTaskPlan(w, r, req.Issue, generation, given)
 		return
 	}
-	given, unread := withPinnedRoles(given, pinned)
-	if s.repositoryRoles == nil {
-		unread = nil
-	}
-	unreadJudged := s.deployment
-	unreadJudged.Unread = unread
-	if refusals := plan.RefusalsBeforePlanComparison(given, unreadJudged); len(refusals) > 0 {
-		s.writeRefusal(w, r, intake.PlanRefused(refusals))
-		return
-	}
-	if len(unread) != 0 {
-		var roleFiles []plan.Refusal
-		var unresolved []string
-		given, roleFiles, unresolved, ok = s.withRepositoryRoles(w, r, req.Issue, given, unread)
-		if !ok {
-			return
-		}
-		readJudged := s.deployment
-		readJudged.Unread = unresolved
-		if refusals := plan.RefusalsBeforePlanComparison(given, readJudged, roleFiles...); len(refusals) > 0 {
-			s.writeRefusal(w, r, intake.PlanRefused(refusals))
-			return
-		}
-	}
-	if !s.factTaken(w, r, fmt.Sprintf("plan:%s:%d:%s:%d", req.Issue, generation, artifactID, req.Version),
-		intake.PlanGiven{Issue: req.Issue, Generation: generation, Plan: given, GivenBy: grant.Claim, Held: held, Adopting: adopting}) {
-		return
-	}
-	running, added, err := s.takenAt(r.Context(), req.Issue, generation, artifactID, req.Version)
-	if err != nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf(
-			"Legion took version %d of the plan, but could not read what it added and where its tasks stand; give register_plan the same version again to read them", req.Version))
-		return
-	}
-	s.writeAnswer(w, r, AnswerPlanRegister, http.StatusOK, PlanRegisterResponse{Plan: registeredPlan(given, running, added)})
+	s.readImportedPlan(w, r, req.Issue, given)
 }
 
 func withPinnedRoles(given plan.Plan, pinned map[string]plan.PlanRole) (plan.Plan, []string) {
@@ -396,8 +365,7 @@ func (s *server) stopTask(w http.ResponseWriter, r *http.Request) {
 	if answer.status < 400 {
 		if err := s.cancelTaskReports(r.Context(), req.Issue, req.Task); err != nil {
 			s.logRequestFailure(r, err, "api: retire the stopped task's report launch", "issue", req.Issue, "task", req.Task)
-			s.writeFailure(w, r, http.StatusBadGateway, "REPORT_RETIRE_UNCONFIRMED", "the daemon stopped the task and will retry retiring its report launch; Dispatch has not confirmed retirement yet")
-			return
+			w.Header().Set("Legion-Task-Stop-Warning", "The task stopped. The daemon will retry retiring its report launch in Dispatch.")
 		}
 	}
 	w.WriteHeader(answer.status)

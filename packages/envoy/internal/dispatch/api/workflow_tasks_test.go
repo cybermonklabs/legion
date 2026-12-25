@@ -36,6 +36,8 @@ type taskWorkflowSnapshot struct {
 		ReadinessRevision int64  `json:"readiness_revision"`
 		Attempt           string `json:"attempt"`
 		TeamRun           string `json:"team_run"`
+		Ready             bool   `json:"ready"`
+		LaunchReady       *bool  `json:"launch_ready"`
 	} `json:"tasks"`
 	Attempts []struct {
 		ID       string `json:"id"`
@@ -135,6 +137,19 @@ func (rig taskWorkflowRig) launchRevision(t *testing.T, attempt string) int64 {
 	}
 	t.Fatalf("no current task for %s", attempt)
 	return 0
+}
+
+func (rig taskWorkflowRig) requireLaunchReady(t *testing.T, attempt string, ready bool) {
+	t.Helper()
+	for _, task := range rig.snapshot(t).Tasks {
+		if task.Attempt == attempt {
+			if task.LaunchReady == nil || *task.LaunchReady != ready {
+				t.Fatalf("held attempt %s launch_ready = %v, want an explicit %t", attempt, task.LaunchReady, ready)
+			}
+			return
+		}
+	}
+	t.Fatalf("no held attempt %s", attempt)
 }
 
 func (rig taskWorkflowRig) confirm(t *testing.T, attempt, team string, worker tourCaller) string {
@@ -574,6 +589,7 @@ func TestTaskConfirmationRefusesReadinessLostAfterTake(t *testing.T) {
 	revision := rig.launchRevision(t, review)
 	wantStatus(t, "close the producer without releasing the review's custody", rig.call(t, http.MethodPost,
 		"/tasks/work/release/close", rig.daemon, map[string]string{"team_run": team, "attempt": work}), http.StatusOK)
+	rig.requireLaunchReady(t, review, false)
 	newRevision := rig.launchRevision(t, review)
 	if newRevision <= revision {
 		t.Fatalf("review readiness revision = %d, want greater than %d", newRevision, revision)
