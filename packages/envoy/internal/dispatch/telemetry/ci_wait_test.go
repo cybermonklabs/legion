@@ -323,7 +323,7 @@ func issueCIWaitTracksQueuedStatus(t *testing.T, store *telemetrytest.Store) {
 SELECT 'acme/widgets','ffffffffffffffffffffffffffffffffffffffff',99,1,'in_progress',2,'in_progress',%[1]s-INTERVAL 120 SECOND,%[1]s-INTERVAL 120 SECOND,%[1]s,now64(3),now64(3)`
 	const job = `INSERT INTO events.ci_jobs (repository,head_sha,run_id,run_attempt,job_id,action,action_rank,status,created_at,started_at,completed_at,received_at,written_at)
 WITH %s AS anchor
-SELECT 'acme/widgets','ffffffffffffffffffffffffffffffffffffffff',99,1,991,'%s',%d,'%s',anchor-INTERVAL 120 SECOND,anchor-INTERVAL 60 SECOND,%s,now64(3),now64(3)`
+SELECT 'acme/widgets','ffffffffffffffffffffffffffffffffffffffff',99,1,991,'%s',%d,'%s',anchor-INTERVAL 120 SECOND,anchor-INTERVAL %d SECOND,%s,now64(3),now64(3)`
 	const run = `INSERT INTO events.ci_runs (repository,head_sha,run_id,run_attempt,action,action_rank,status,created_at,run_started_at,updated_at,received_at,written_at)
 WITH %s AS anchor
 SELECT 'acme/workflows','9999999999999999999999999999999999999999',99,1,'%s',%d,'%s',anchor-INTERVAL 120 SECOND,anchor-INTERVAL 120 SECOND,%s,now64(3),now64(3)`
@@ -349,9 +349,9 @@ FROM events.issue_ci_totals(project = 'TL', issue_key = '%s')`
 		})
 	}
 	const queued = "0\t0\t0\t0\t1\t1\t0\t0\t120\t0\t0\t0"
-	const running = "0\t0\t0\t0\t1\t1\t0\t0\t60\t0\t0\t0"
+	const running = "0\t0\t0\t0\t1\t1\t0\t0\t75\t0\t0\t0"
 	exec(parent, at)
-	exec(job, at, "queued", 1, "queued", "NULL")
+	exec(job, at, "queued", 1, "queued", 90, "NULL")
 	exec(run, at, "requested", 1, "queued", "anchor")
 	checkOpen("queued", queued)
 	anchor := store.Query(t, telemetrytest.Admin, "SELECT toUnixTimestamp(now())")
@@ -361,7 +361,7 @@ FROM events.issue_ci_totals(project = 'TL', issue_key = '%s')`
 	})
 	checkOpen("still queued after the clock advanced", queued)
 
-	exec(job, at, "in_progress", 3, "in_progress", "NULL")
+	exec(job, at, "in_progress", 3, "in_progress", 75, "NULL")
 	exec(run, at, "in_progress", 2, "in_progress", "anchor")
 	checkOpen("in progress", running)
 	const raw = "SELECT status, observed_elapsed_seconds FROM events.issue_ci_runs(project = 'TL', issue_key = 'TL-94')"
@@ -369,7 +369,7 @@ FROM events.issue_ci_totals(project = 'TL', issue_key = '%s')`
 		t.Errorf("open workflow = %q, want in_progress with no elapsed time", got)
 	}
 
-	exec(job, at, "completed", 4, "completed", "anchor")
+	exec(job, at, "completed", 4, "completed", 60, "anchor")
 	exec(run, at, "completed", 3, "completed", "anchor-INTERVAL 60 SECOND")
 	const jobClosed = "SELECT observed_queue_seconds, observed_run_seconds, open_count FROM events.issue_ci_totals(project = 'TL', issue_key = 'TL-93')"
 	if got := timelineRows(t, store, jobClosed); got != "60\t60\t0" {
