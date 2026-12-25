@@ -556,10 +556,32 @@ By default the test unpacks `packages/dispatch/legacy-web-dist.tgz` into a tempo
 To use an existing build instead, set `DISPATCH_E2E_LEGACY_WEB_DIST=<dir>/web`. Its sibling `COMMIT` must hold the pinned commit above.
 `packages/dispatch/scripts/build-legacy-web-dist.sh` rebuilds the checked-in archive and checks its digest. It uses Bun 1.4.4.
 
-`//packages/dispatch:e2e_cross_build_previous` takes the earlier server and web app from
-`//packages/envoy/scripts:dispatch_previous_release` and checks its `COMMIT` before starting Playwright.
+The cross-build comparison runs in these targets under `//packages/dispatch`:
+
+| Target | Rows |
+| --- | --- |
+| `e2e_cross_build_previous` | Rollback, saved-edit Pages, and the unknown event type |
+| `e2e_cross_build_previous_compatibility` | Lazy loads, comments, references, and the other saved-edit compatibility rows |
+| `e2e_cross_build_previous_earlier_input` | An earlier page typing through a delete and restore |
+| `e2e_cross_build_previous_stale_reconnect` | The earlier page reconnecting after restore with its pre-delete count |
+| `e2e_cross_build_previous_returning_tab` | A tab returning after a delete and restore |
+| `e2e_cross_build_previous_safe_delete` | Deleted on return, count 0, and other callers |
+| `e2e_cross_build_previous_reload` | Kept writes and the retired tab |
+| `e2e_cross_build_previous_transport` | Both cross-build page and server walks |
+| `e2e_cross_build_previous_store` | A lock held during a write and the cross-process store ordering rows |
+
+The earlier-input, stale-reconnect, returning-tab and safe-delete targets take Dispatch B from
+`//packages/envoy/scripts:dispatch_earlier_page_release`, the release that `EARLIER_PAGE_COMMIT` in
+`packages/envoy/scripts/dispatch-build-pins.txt` names: `legion-envoy-v44.1.0`, the last release
+whose page does not name the document-delete capability. Their rows test how this tree's server
+treats such a page. Each of these rows that loads a page of B fails when that page is not B's own
+build or names the capability, and each that types on it also fails when A's server admits it read-only. With B
+serving this tree's page, as in one build's runs, those rows skip. The release job moves
+`PREVIOUS_RELEASE_COMMIT` alone, so a new release leaves `EARLIER_PAGE_COMMIT` as it is.
+The other targets take B from `//packages/envoy/scripts:dispatch_previous_release`.
+Each target checks B's `COMMIT` before starting Playwright.
 Bazel uses `PREVIOUS_RELEASE_COMMIT` from `packages/envoy/scripts/dispatch-build-pins.txt` unless
-you pass `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>`.
+you pass `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>`, which does not change the earlier-page targets.
 To supply B yourself outside Bazel:
 
 ```bash
