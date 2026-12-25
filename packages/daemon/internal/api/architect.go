@@ -1890,6 +1890,12 @@ func (s *server) rerunChild(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusConflict, "CHILD_RUNNING", s.childRunning(r.Context(), child))
 		return
 	}
+	if child.StoppedBy != "" {
+		s.writeFailure(w, r, http.StatusConflict, "CHILD_STOPPED", fmt.Sprintf("%s was stopped by the stop of %s, which a person or the project's controller made; "+
+			"its managing architect cannot undo that stop. Nothing was written. Tell the person: only a move of %s's own status by a person or the controller runs it again.",
+			child.Key, child.StoppedBy, child.Key))
+		return
+	}
 	at := slices.IndexFunc(tree.members, func(member record.Issue) bool { return member.Key == child.Tree })
 	if at < 0 {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the tree root")

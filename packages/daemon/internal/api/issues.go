@@ -1,9 +1,17 @@
 package api
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 type IssueStatusRequest struct {
@@ -41,7 +49,34 @@ func (s *server) issueStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	reading := dispatch.Issue{Key: req.Issue, LastSeq: req.ExpectedSequence}
 	requester, person := ownWriteAsker(grant)
+	if requester == claim.RoleController && req.Status == "todo" && !s.controllerMayResume(w, r, req.Issue) {
+		return
+	}
 	if written, ok := s.setDispatchStatus(w, r, setStatusRoute, callerOf(grant), reading, req.Status, requester, person); ok && s.applyOwnStatusWrite(w, r, written, requester, person) {
 		s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, IssueStatusResponse{})
 	}
+}
+
+func (s *server) controllerMayResume(w http.ResponseWriter, r *http.Request, key string) bool {
+	if s.pool == nil || s.records == nil {
+		return true
+	}
+	var stopped *record.Issue
+	if err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := s.records.Issue(ctx, tx, key)
+		if err == nil && issue != nil && claim.IsTreeRoot(issue.Key, issue.Tree) && issue.HandedOver && issue.Phase == phase.Done &&
+			record.OutOfWorkflow(issue.Status) && issue.Status != record.DoneStatus {
+			stopped = issue
+		}
+		return err
+	}); err != nil {
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue the status write names")
+		return false
+	}
+	if stopped == nil {
+		return true
+	}
+	s.writeFailure(w, r, http.StatusConflict, "ROOT_STOPPED", fmt.Sprintf("%s is stopped in %s: a stopped Legion root resumes only on a person's own move to todo. "+
+		"Nothing was written. Tell the person; do not set it to todo.", stopped.Key, stopped.Status))
+	return false
 }
