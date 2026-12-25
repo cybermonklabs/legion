@@ -209,7 +209,7 @@ export function judgeReading(
 interface PageSide {
   paints: PanelPaint[];
   lcp: number[];
-  shifts: { at: number; value: number }[];
+  shifts: { at: number; value: number; sources?: string[] }[];
   events: { at: number; duration: number; interactionId: number }[];
   lastPress: number | undefined;
 }
@@ -245,8 +245,15 @@ function installObservers(): void {
   });
   observe("largest-contentful-paint", (entry) => side.lcp.push(entry.startTime));
   observe("layout-shift", (entry) => {
-    if (entry.hadRecentInput !== true)
-      side.shifts.push({ at: entry.startTime, value: entry.value as number });
+    if (entry.hadRecentInput !== true) {
+      const sources = ((entry.sources as { node: Node | null; previousRect: DOMRectReadOnly; currentRect: DOMRectReadOnly }[] | undefined) ?? []).map((source) => {
+        const node = source.node instanceof Element ? source.node : source.node?.parentElement ?? null;
+        const turn = node?.closest("[data-turn]")?.getAttribute("data-turn");
+        const label = node?.closest("[aria-label]")?.getAttribute("aria-label");
+        return `${node?.tagName ?? "?"}${turn ? ` turn=${turn}` : ""}${label ? ` in=${label}` : ""} ${Math.round(source.previousRect.y)}->${Math.round(source.currentRect.y)} h=${Math.round(source.currentRect.height)}`;
+      });
+      side.shifts.push({ at: entry.startTime, sources, value: entry.value as number });
+    }
   });
   observe("event", (entry) => {
     const interactionId = entry.interactionId as number;
@@ -410,6 +417,11 @@ export async function readOneLoad(
           join(profileTo, `${name}.json`),
           JSON.stringify({ events: presses, lastPress: start, markAt, profileStartTime: profile.startTime })
         );
+      }
+    }
+    if (plan.view.includes("late-answer")) {
+      for (const shift of side.shifts) {
+        console.log(`LAB shift view=${plan.view} width=${plan.width} at=${Math.round(shift.at)} value=${shift.value.toFixed(4)} sources=${JSON.stringify(shift.sources ?? [])}`);
       }
     }
     const totals = ledger.totals();
