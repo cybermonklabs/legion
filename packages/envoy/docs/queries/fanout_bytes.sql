@@ -62,7 +62,6 @@ line_recipients AS (
     FROM entries
     WHERE payload->>'event' IN ('envoy.delivery', 'envoy.durable_ack')
         AND payload->>'stream_seq' IS NOT NULL
-        AND NOT (payload->>'event' = 'envoy.durable_ack' AND payload->>'durable' IN ('dispatch-ci', 'dispatch-ci-receipts'))
 ),
 
 consumers AS (
