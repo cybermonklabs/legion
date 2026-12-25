@@ -1231,6 +1231,7 @@ exports_files(
         "api.go",
         "merge_state.go",
         "role_keep.go",
+        "role_lane.go",
         "send_role.go",
     ],
     visibility = ["//tools/models/internal/runner:__pkg__"],

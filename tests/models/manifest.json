@@ -16,7 +16,9 @@
         "packages/envoy/internal/store/role_epoch.go",
         "packages/envoy/internal/store/role_epoch_raise.go",
         "packages/envoy/cmd/listener/role_keep.go",
-        "packages/envoy/cmd/listener/role_lane.go"
+        "packages/envoy/cmd/listener/role_lane.go",
+        "packages/envoy/rolelease",
+        "packages/envoy/modelreplay/roleepoch"
       ],
       "quint": { "main": "role_epoch_lease.qnt", "module": "role_epoch_lease", "tests": ["role_epoch.qnt", "lease_schedules.qnt"] },
       "properties": [
