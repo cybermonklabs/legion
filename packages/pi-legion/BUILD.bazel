@@ -431,6 +431,49 @@ filegroup(
     visibility = ["//packages/claude-envoy:__pkg__"],
 )
 
+# Keep this input set in step with the source walk in the artifact route census.
+filegroup(
+    name = "artifact_route_sources",
+    srcs = glob(
+        ["**/*." + ext for ext in ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "sh", "py", "go"]],
+        exclude = [
+            "**/" + directory + "/**"
+            for directory in [
+                ".cache",
+                ".git",
+                "__generated__",
+                "coverage",
+                "dist",
+                "dist-cli",
+                "generated",
+                "node_modules",
+            ]
+        ] + [
+            "**/*" + suffix + "." + ext
+            for suffix in [".generated", ".gen", ".d"]
+            for ext in ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"]
+        ] + [
+            "scripts/skill-scenarios/controls/**",
+            "scripts/skill-scenarios/rubrics/**",
+            "scripts/skill-scenarios/worlds/**",
+        ],
+        allow_empty = True,  # Not every source extension exists in this package.
+    ),
+    visibility = ["//packages/envoy-client:__pkg__"],
+)
+
+filegroup(
+    name = "document_selection_sources",
+    srcs = [
+        "scripts/skill-scenarios/fetch-spec-sources.ts",
+        "scripts/skill-scenarios/production-dispatch.ts",
+    ] + glob(
+        ["extensions/**/*.ts", "src/**/*.ts"],
+        exclude = ["**/*.test.ts"],
+    ),
+    visibility = ["//packages/envoy-client:__pkg__"],
+)
+
 exports_files(
     ["package.json"],
     visibility = ["//visibility:public"],

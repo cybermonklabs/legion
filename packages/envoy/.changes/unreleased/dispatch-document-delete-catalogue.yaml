@@ -1,0 +1,4 @@
+kind: Changed
+body: |-
+  The Dispatch tool catalogue explains when a project's document deletion can be restored and when removal is permanent.
+  The command in a spec-form refusal uses the document ID rather than its title.

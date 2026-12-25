@@ -1,5 +1,7 @@
 import { issueProject } from "@legion/contracts";
 import { LEGION_PHASES, type LegionClaimState } from "@legion/contracts/legion-api";
+import { resolveIssueDocument } from "@legion/envoy-client/dispatch-execute";
+import { artifactVersionPath, DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { readInboundCard } from "@legion/envoy-client/inbound-card";
 import { z } from "zod";
 import { CatchUpRefusal } from "./catch-up-refusal";
@@ -33,18 +35,22 @@ export class PresentReadFailure extends Error {
   }
 }
 
+async function readPresent(present: PresentRead, route: string): Promise<PresentAnswer> {
+  return present(route).catch((error: unknown) => {
+    throw new PresentReadFailure(
+      route,
+      `failed: ${error instanceof Error ? error.message : String(error)}`
+    );
+  });
+}
+
 async function presentBody<T>(
   present: PresentRead,
   route: string,
   schema: z.ZodType<T>,
   unread: string
 ): Promise<T> {
-  const answer = await present(route).catch((error: unknown) => {
-    throw new PresentReadFailure(
-      route,
-      `failed: ${error instanceof Error ? error.message : String(error)}`
-    );
-  });
+  const answer = await readPresent(present, route);
   if (answer.status !== 200) throw new PresentReadFailure(route, `answered ${answer.status}`);
   const body = schema.safeParse(parsedJson(answer.body));
   if (!body.success) throw new PresentReadFailure(route, unread);
@@ -73,22 +79,48 @@ const VersionWritten = z.looseObject({ created_at: z.string() }).transform((vers
   return z.NEVER;
 });
 
+function presentDocumentClient(present: PresentRead): DispatchClient {
+  // The injected reader presents the capture's credential, not this route adapter.
+  const fetchPresent = async (input: string, init?: RequestInit) => {
+    if (init?.method !== "GET") throw new Error("Dispatch capture permits only GET");
+    const { pathname, search } = new URL(input);
+    const { body, status, headers } = await readPresent(present, `${pathname}${search}`);
+    return new Response(body || null, { status, headers });
+  };
+  return new DispatchClient(
+    "http://dispatch.invalid",
+    { scheme: "Bearer", headers: () => ({}), secret: () => "" },
+    fetchPresent as typeof fetch,
+    { retryNoRoute: false }
+  );
+}
+
 export async function caseMoment(
   acts: readonly CaseAct[],
   present: PresentRead
 ): Promise<{ moment: string; act: ActWrite }> {
+  let identityRead: string | undefined;
+  const client = presentDocumentClient((route) => {
+    identityRead = route;
+    return present(route);
+  });
   let earliest: { act: ActWrite; instant: bigint } | undefined;
   for (const act of acts) {
-    const route = cliRoute([
-      "api",
-      "v1",
-      "issues",
+    identityRead = undefined;
+    const { artifact } = await resolveIssueDocument(
+      client,
       act.issue,
-      "artifacts",
-      act.document,
-      "versions",
-      String(act.version),
-    ]);
+      { kind: "artifact", id: act.document, owner: { kind: "issue", issue: act.issue } },
+      { retired: true }
+    ).catch((error: unknown) => {
+      if (error instanceof PresentReadFailure || identityRead === undefined) throw error;
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new PresentReadFailure(
+        identityRead,
+        `could not resolve ${JSON.stringify(act.document)} on ${act.issue}: ${reason}`
+      );
+    });
+    const route = cliRoute(artifactVersionPath(artifact.id, act.version));
     const { created_at: writtenAt, instant } = await presentBody(
       present,
       route,

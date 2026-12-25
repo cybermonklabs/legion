@@ -271,7 +271,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/artifacts",
+          "path": "/api/v1/issues/DSP-1/artifacts?include_deleted=true",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -359,11 +359,22 @@
               }
             }
           }
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/issues/DSP-1/artifacts?include_deleted=true",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
         }
       ],
       "outcome": "result",
       "text": [
-        "design.md (design-md) of DSP-1 was already deleted by session session-1 at 2026-01-02T03:04:05Z; this delete changed nothing, and this Dispatch does not restore documents yet."
+        "design.md (design-md) of DSP-1 is deleted by session session-1 at 2026-01-02T03:04:05Z. Dispatch keeps its versions, comments, asks, reviews, check results and links. If the document_delete flag enables restore for this project, run:",
+        "dispatch artifact-restore --issue DSP-1 --artifact 01234567-0000-4000-8000-000000000002"
       ]
     },
     {
@@ -378,6 +389,16 @@
         {
           "method": "GET",
           "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/issues/DSP-1/artifacts?include_deleted=true",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -467,7 +488,8 @@
       ],
       "outcome": "result",
       "text": [
-        "Dispatch answered the restore of design.md (design-md) of DSP-1."
+        "design.md (design-md) of DSP-1 is live. Read it with:",
+        "dispatch doc-read --issue DSP-1 --artifact 01234567-0000-4000-8000-000000000002"
       ]
     },
     {
@@ -482,11 +504,32 @@
         "issue": "DSP-1",
         "question": "Which way should the release go?"
       },
-      "requests": [],
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/issues/DSP-1/artifacts?include_deleted=true",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
       "outcome": "error",
       "text": [
         "dispatch ask was not called: 1 problem",
-        "- artifact spec and anchor.artifact plan.md name two documents; name the document once",
+        "- --artifact spec names spec.md (01234567-0000-4000-8000-00000000000a) on DSP-1; anchor.artifact plan.md names plan.md (01234567-0000-4000-8000-00000000000b) on DSP-1. Use only one selector.",
         "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --question, --question-file, --option, --options-json, --clear-options, --multiple, --no-multiple, --urgency, --urgency-file, --anchor-json, --anchor-json-file, --image, --help, --dry-run",
         "- Example: dispatch ask --issue DSP-1 --question 'Release 4.2 is due Friday. The migration still needs review. When should it ship?' --option 'Hold to Monday: Release three days late, after a migration review.' --option 'Ship Friday: Release on time, with an unreviewed migration.'"
       ]
@@ -1032,13 +1075,34 @@
             "op": "delete_column"
           }
         ],
-        "ref": "dispatch://DSP-1/artifact/spec"
+        "ref": "dispatch://DSP-1/artifact/spec-md"
       },
-      "requests": [],
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/issues/DSP-1/artifacts?include_deleted=true",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
       "outcome": "error",
       "text": [
         "dispatch doc-edit was not called: 1 problem",
-        "- artifact plan.md and ref dispatch://DSP-1/artifact/spec name two documents; --ref dispatch://DSP-1/artifact/spec alone names spec, and --issue DSP-1 --artifact plan.md names plan.md",
+        "- --artifact plan.md names plan.md (01234567-0000-4000-8000-00000000000b) on DSP-1; --ref dispatch://DSP-1/artifact/spec-md names spec.md (01234567-0000-4000-8000-00000000000a) on DSP-1. Use only one selector.",
         "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --ops-json, --ops-json-file, --precondition-json, --precondition-json-file, --delete-count, --summary, --summary-file, --help, --dry-run",
         "- Example: dispatch doc-edit --issue DSP-1 --artifact spec --ops-json '[{\"op\":\"delete_column\",\"block\":\"table-123\",\"index\":1}]' --precondition-json '{\"blocks\":[{\"id\":\"table-123\",\"token\":\"sha256:current-table-token\"}]}'"
       ]
@@ -2495,6 +2559,26 @@
         "preview": true
       },
       "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/issues/DSP-1/artifacts/premortem-md",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
         {
           "method": "POST",
           "path": "/api/v1/issues/DSP-1/artifacts/premortem-md/premortem-convert",

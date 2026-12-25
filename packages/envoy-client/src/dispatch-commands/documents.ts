@@ -62,7 +62,7 @@ import {
 import { deleteCountOf, documentTrailer, liveTextAsks, settledAskLines } from "./text-asks";
 import {
   artifactNameExistsProblem,
-  artifactUnderName,
+  heldArtifactForUpload,
   uploadIsDocument,
   uploadKindOf,
 } from "./upload-checks";
@@ -556,15 +556,9 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
   const content = optionalString(args, "content");
   const path = optionalString(args, "path");
   const precondition = optionalPrecondition<UploadPrecondition>(args);
-  const options = {
-    name,
-    ...(summary === undefined ? {} : { summary }),
-    ...(precondition === undefined ? {} : { precondition }),
-    actor,
-  };
   const artifactOwner = documentOwner();
   const force = optionalBoolean(args, "force") === true;
-  const blank = content === undefined || goBlankPattern.test(content);
+  const hasBody = path !== undefined || (content !== undefined && !goBlankPattern.test(content));
   const file = path === undefined ? undefined : uploadedFile(input.cwd, path, name);
   const heldBytes = input.uploadBytes === undefined ? undefined : new Uint8Array(input.uploadBytes);
   const documentBytes = file === undefined ? undefined : await documentFileBytes(file, heldBytes);
@@ -581,16 +575,7 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
   if (stored?.kind === "refused") throw stored.refusal;
   if (stored?.kind === "failed") throw storedTextCheckFailed(stored);
   const held =
-    (path !== undefined || !blank) &&
-    (!force || (given === undefined && uploadIsDocument(args, input.cwd)))
-      ? artifactUnderName(
-          artifactOwner.kind === "project"
-            ? // unlinked, as every other read of a project's own documents is: without it the
-              await client.listProjectArtifacts(artifactOwner.project, true)
-            : await client.listIssueArtifacts(issue()),
-          name
-        )
-      : undefined;
+    force || hasBody ? await heldArtifactForUpload(client, artifactOwner, name, force) : undefined;
   if (held !== undefined && !force) {
     const kind = await uploadKindOf(name, path, input.cwd, (named) =>
       readPictureHead(resolvePath(input.cwd, named))
@@ -604,19 +589,29 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
     ]);
   }
   const deleteCount =
-    given ?? (held?.kind === "doc" ? await deleteCountOf(client.docRead(held.id)) : undefined);
-  const carried = deleteCount === undefined ? options : { ...options, delete_count: deleteCount };
+    given ??
+    (hasBody && held?.kind === "doc" && uploadIsDocument(args, input.cwd)
+      ? await deleteCountOf(client.docRead(held.id))
+      : undefined);
+  const options = {
+    // The upload route takes a name or slug, not an ID, and gives the owner's slug precedence.
+    name: held?.slug ?? name,
+    ...(summary === undefined ? {} : { summary }),
+    ...(precondition === undefined ? {} : { precondition }),
+    ...(deleteCount === undefined ? {} : { delete_count: deleteCount }),
+    actor,
+  };
   const sent = stored?.kind === "reordered" ? stored.sent : content;
   const reordered = stored?.kind === "reordered" ? stored.lines : [];
   const artifactInput =
     file !== undefined
       ? {
-          ...carried,
+          ...options,
           file: documentBytes === undefined ? file : new Blob([documentBytes], { type: file.type }),
         }
       : sent !== undefined
-        ? { ...carried, content: sent }
-        : carried;
+        ? { ...options, content: sent }
+        : options;
   const result =
     artifactOwner.kind === "project"
       ? await client.projectArtifact(artifactOwner.project, artifactInput)

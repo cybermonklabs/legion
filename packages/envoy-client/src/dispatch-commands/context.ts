@@ -64,6 +64,7 @@ export interface ExecuteDispatchToolInput {
   readonly sleep?: Sleep;
   readonly userAgent?: string;
   readonly onRunWait?: (wait: DispatchRunWait) => void;
+  readonly onDocumentSelection?: DispatchClientOptions["onDocumentSelection"];
   readonly exec?: ExecFn;
   readonly subscriptions?: () => Promise<readonly string[] | null>;
   readonly dryRun?: boolean;
@@ -98,12 +99,20 @@ export type DryRunVerdict =
   | { readonly kind: "refused"; readonly refusal: Error }
   | { readonly kind: "passed"; readonly warning?: string };
 
+declare const verifiedDocumentId: unique symbol;
+export type VerifiedDocumentId = string & { readonly [verifiedDocumentId]: true };
+
 export interface ResolvedArtifact {
   readonly owner: Owner;
   readonly issue?: IssueDetails;
   readonly artifact: Artifact;
   readonly retired?: true;
 }
+
+export type ResolvedIssueDocument = ResolvedArtifact & {
+  readonly artifact: Artifact & { readonly id: VerifiedDocumentId };
+};
+
 export interface OwnerResolution {
   readonly args: ToolArguments;
   readonly ref: ParsedDispatchRef | null;
@@ -234,6 +243,8 @@ export interface CommandContext extends SessionContext {
   readonly owner: Owner | null;
   documentOwner(): Owner;
   resolveDocument(owner: Owner, reference: string | undefined): Promise<ResolvedArtifact>;
+  readonly hasDocumentSelector: boolean;
+  readonly checkDocumentSelectors: (() => Promise<ResolvedArtifact>) | undefined;
   issue(): string;
   postWithPictures(
     text: string,
@@ -251,7 +262,14 @@ export type DispatchCommand = (context: CommandContext) => Promise<DispatchToolR
 export function dispatchClientFor(
   input: Pick<
     ExecuteDispatchToolInput,
-    "config" | "fetchImpl" | "signal" | "writeRetry" | "sleep" | "userAgent" | "onRunWait"
+    | "config"
+    | "fetchImpl"
+    | "signal"
+    | "writeRetry"
+    | "sleep"
+    | "userAgent"
+    | "onRunWait"
+    | "onDocumentSelection"
   >,
   options: DispatchClientOptions = {}
 ): DispatchClient {
@@ -261,6 +279,7 @@ export function dispatchClientFor(
     sleep: input.sleep,
     userAgent: input.userAgent,
     onRunWait: input.onRunWait,
+    onDocumentSelection: input.onDocumentSelection,
     ...options,
   });
 }

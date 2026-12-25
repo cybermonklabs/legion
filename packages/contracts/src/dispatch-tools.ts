@@ -1365,7 +1365,7 @@ export const dispatchToolSpecs = [
       ref: z
         .string()
         .describe(
-          "Optional dispatch:// reference (issue, document, block, message, or ask); appended to the question and rendered as a link."
+          "A dispatch:// link. In dispatch ask, an explicit issue or project makes it a citation. Without an owner flag, an issue document link selects that document and needs an anchor with a quote or existing ask mark."
         )
         .optional(),
       question: z
@@ -1387,14 +1387,28 @@ export const dispatchToolSpecs = [
       urgency: z.enum(ASK_URGENCIES).describe("Optional decision urgency.").optional(),
       anchor: z
         .object({
-          artifact: z.string().describe("Artifact slug or id containing the quoted text."),
-          quote: z.string().describe("Exact text the decision concerns."),
+          artifact: z
+            .string()
+            .describe(
+              "Artifact ID, slug or filename. In dispatch ask, omit it if a document link selects the artifact. When sending an anchor directly to Dispatch, provide the artifact ID."
+            )
+            .optional(),
+          quote: z
+            .string({ min: 1 })
+            .describe("Exact text the question concerns; omit it when using mark_id.")
+            .optional(),
+          mark_id: z
+            .string({ min: 1 })
+            .describe("An existing ask mark instead of a quote.")
+            .optional(),
           occurrence: z
             .number({ int: true, min: 0 })
             .describe("Zero-based occurrence of the quote.")
             .optional(),
         })
-        .describe("Optional document location for the question.")
+        .describe(
+          "Optional document location for the question. Give an exact quote or existing ask mark, not both."
+        )
         .optional(),
       images: imagesArgument(z, "the issue (or the project document's project)"),
     }),
@@ -2921,17 +2935,25 @@ export const dispatchToolSpecs = [
     name: "dispatch_artifact_delete",
     example: { issue: "DSP-1", artifact: "design.md" },
     description:
-      "Remove a document of an open issue that is still untouched: made by typing a title and never written in. " +
-      "Only a person's credential removes one; a session's credential is refused 403 OAUTH_SCOPE_REQUIRED. " +
-      "The removal is permanent: Dispatch keeps no row of the document and marks nothing deleted, appends artifact.removed to the issue's history, " +
-      "and the document's name takes a new upload. No restore brings it back. " +
-      "A document that holds writing or a later version, an edit that has not settled, or a comment, ask, review, approval request, check result, read mark or link is refused 409 ARTIFACT_NOT_UNTOUCHED, saying which; " +
-      "so are the issue's spec, a document that plays a role, such as the issue's plan.md, and a file or an image. " +
-      "A project's document is refused 400 ARTIFACT_PROJECT_DOCUMENT, and a closed issue's document 409 ISSUE_CLOSED. " +
-      "A document a database already holds marked deleted stays as it is, and the command prints that it was already deleted and that this Dispatch does not restore documents yet. " +
-      "A delete stopped at the 5 s bound of one server transaction before its commit, behind another writer, is refused 503 TRANSACTION_TIMEOUT and deletes nothing; " +
-      "one whose bound ends while its commit runs is refused 503 TRANSACTION_OUTCOME_UNKNOWN and may have deleted the document: read the document to see. " +
-      "Sending the delete again after either is safe: a second delete changes nothing. " +
+      "Delete a document without erasing it when Dispatch's document_delete flag allows it for the project. " +
+      "This includes project documents and documents of open or closed issues, with or without writing. " +
+      "Dispatch records who deleted it and when. It keeps its text, versions, comments, asks, reviews, check results and links. " +
+      "Dispatch withdraws open block asks and approval requests. Answered asks stay answered. " +
+      "Delete succeeds without waiting for open editors to close. A text read returns 410 ARTIFACT_DELETED until restore. " +
+      "Run dispatch artifact-restore to bring the document back when the flag allows it. No upload can reuse its name or slug while it is deleted. " +
+      "Deleting an already-deleted document changes nothing. " +
+      "On the marked-delete path, the issue's spec, a role document or a decisions document awaiting conversion is refused with 409 ARTIFACT_NOT_DELETABLE. " +
+      "On that path, a file or image is refused with 400 ARTIFACT_KIND_MISMATCH. " +
+      "When the flag is off for the project, only a credential with the person scope can permanently remove an untouched document of an open issue. " +
+      "Without that scope, Dispatch returns 403 OAUTH_SCOPE_REQUIRED. " +
+      "When the flag is off for a live document on a closed issue, Dispatch returns 409 ISSUE_CLOSED before it checks the document. " +
+      "Outside the flag, a spec, a document with an assigned role, a file or an image gets 409 ARTIFACT_NOT_UNTOUCHED. " +
+      "A project document that passes those checks gets 400 ARTIFACT_PROJECT_DOCUMENT before Dispatch checks its history. " +
+      "That refusal names the flag and project. " +
+      "For a document of an open issue, writing or history can prevent permanent removal with 409 ARTIFACT_NOT_UNTOUCHED. " +
+      "That refusal names the flag and project only if no protection rule blocks marked deletion. Otherwise it gives the reason the document is protected. " +
+      "A transaction that stops before commit at the 5 s bound returns 503 TRANSACTION_TIMEOUT and changes nothing. " +
+      "If the bound ends during commit, Dispatch returns 503 TRANSACTION_OUTCOME_UNKNOWN. Read the document to check whether the delete took effect. " +
       OWNER_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
@@ -2939,7 +2961,8 @@ export const dispatchToolSpecs = [
       artifact: z
         .string()
         .describe(
-          "The document's artifact id, slug, or filename; a document already marked deleted is found by each too."
+          "The document's artifact ID, slug or filename, even if it is marked deleted. " +
+            "A full ID must match the document's ID, not its slug or filename."
         ),
     }),
     validation: documentOwnerValidation(true),
@@ -2949,15 +2972,23 @@ export const dispatchToolSpecs = [
     name: "dispatch_artifact_restore",
     example: { issue: "DSP-1", artifact: "design.md" },
     description:
-      "Restore a deleted document of an issue or of a project. This Dispatch does not restore documents yet: " +
-      "every restore is refused 409 RESTORE_NOT_AVAILABLE, and nothing changes. " +
-      "A document already marked deleted stays deleted, and its reads and writes are refused 410 ARTIFACT_DELETED, naming who deleted it and when; " +
-      "its events, comments, asks, reviews, check results and links still read as for a live document. " +
+      "Restore a deleted document of an issue or project when Dispatch's document_delete flag allows it for that project. " +
+      "Dispatch restores the stored text and keeps the versions, comments, asks, reviews, check results, links and delete count. " +
+      "Block asks that the delete withdrew reopen if their issue is open. On a closed issue they stay withdrawn until the issue reopens. " +
+      "Restoring a live document changes nothing. The command gives you a dispatch doc-read command to read the document. " +
+      "When the flag is off for the project, Dispatch refuses restore with 409 RESTORE_NOT_AVAILABLE and names the flag and project. " +
+      "A transaction that stops before commit at the 5 s bound returns 503 TRANSACTION_TIMEOUT and changes nothing. " +
+      "If the bound ends during commit, Dispatch returns 503 TRANSACTION_OUTCOME_UNKNOWN. Read the document to check whether the restore took effect. " +
       OWNER_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
       project: z.string().describe("Project key owning the document.").optional(),
-      artifact: z.string().describe("The deleted document's artifact id, slug, or filename."),
+      artifact: z
+        .string()
+        .describe(
+          "The document's artifact ID, slug or filename. " +
+            "A full ID must match the document's ID, not its slug or filename."
+        ),
     }),
     validation: documentOwnerValidation(true),
     strict: true,
