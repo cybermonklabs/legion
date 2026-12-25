@@ -142,12 +142,22 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 	if a, confirmed := confirmedIn(merges, unit); confirmed {
 		return unitLanded, a.top().Commit, nil, nil
 	}
+	var journal MergeAction
+	if i := slices.IndexFunc(merges, func(a MergeAction) bool { return a.of(unit) && !a.settled() }); i >= 0 {
+		journal = merges[i]
+		journal.Layers = slices.Clone(journal.Layers)
+	}
 	pulls, layers := make([]PullRequestState, len(unit)), make([]MergeLayer, len(unit))
 	merged := 0
 	for i, m := range unit {
 		pull, err := l.reads.PullRequest(ctx, l.s.Repo, m.Number)
 		if err != nil {
 			return unitOpen, "", nil, err
+		}
+		if journal.ID != 0 {
+			if err := recordLayerMerge(ctx, l.store, journal.ID, journal.Layers, &journal.Layers[i], pull); err != nil {
+				return unitOpen, "", nil, err
+			}
 		}
 		pulls[i] = pull
 		layers[i] = MergeLayer{Number: m.Number, Head: m.Head, Commit: pull.MergeCommit, LandedAt: pull.MergedAt}
@@ -721,24 +731,32 @@ func refreshUnmergedLayers(ctx context.Context, store LandStore, reads LandReads
 		if err != nil {
 			return nil, err
 		}
-		if pull.Merged && pull.Head == layer.Head {
-			before := *layer
-			layer.ObservedMerged = true
-			layer.Commit = pull.MergeCommit
-			if !pull.MergedAt.IsZero() {
-				layer.LandedAt = pull.MergedAt
-			}
-			if *layer != before {
-				if err := store.RecordLayerMerges(ctx, id, layers); err != nil {
-					return nil, err
-				}
-			}
+		if err := recordLayerMerge(ctx, store, id, layers, layer, pull); err != nil {
+			return nil, err
 		}
 		if !layer.ObservedMerged {
 			unmerged = append(unmerged, layer)
 		}
 	}
 	return unmerged, nil
+}
+
+func recordLayerMerge(ctx context.Context, store LandStore, id int64, layers []MergeLayer, layer *MergeLayer, pull PullRequestState) error {
+	if !pull.Merged || pull.Head != layer.Head {
+		return nil
+	}
+	before := *layer
+	layer.ObservedMerged = true
+	if layer.Commit == "" {
+		layer.Commit = pull.MergeCommit
+	}
+	if layer.LandedAt.IsZero() && !pull.MergedAt.IsZero() {
+		layer.LandedAt = pull.MergedAt.UTC()
+	}
+	if *layer == before {
+		return nil
+	}
+	return store.RecordLayerMerges(ctx, id, layers)
 }
 
 func (b *Bot) failUnmerged(ctx context.Context, store LandStore, reads LandReads, writes LandWrites, repo string, id int64, layers []MergeLayer, reason string) (bool, error) {

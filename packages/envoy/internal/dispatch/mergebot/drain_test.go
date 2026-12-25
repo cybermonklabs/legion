@@ -666,6 +666,48 @@ func TestMergeBotDrain(t *testing.T) {
 			t.Fatalf("a stale top head caused failure posts %v or a drained row %v while the request remained pending", failed, drainedIDs(t, r))
 		}
 	})
+	t.Run("immediate_recovery_keeps_a_merge_seen_before_a_read_error", func(t *testing.T) {
+		r, g := newLandingRig(t, 2, 3)
+		g.pending = 1 << 20
+		open, err := g.PullRequest(t.Context(), stagingRepo, 2)
+		if err != nil || open.Merged || open.Head != "head-2" {
+			t.Fatalf("control: lower layer before merge = %+v, err=%v", open, err)
+		}
+		w := &landingLostStackAfterLowerMerge{landingGitHub: g}
+		sawMerge, failedTop := false, false
+		r.b.Writes = w
+		r.b.StagingGitHub = landingReadFailure{g, func(number int, pull mergebot.PullRequestState) (mergebot.PullRequestState, error) {
+			if w.commit == "" {
+				return pull, nil
+			}
+			if number == 2 {
+				if sawMerge {
+					return open, nil
+				}
+				sawMerge = pull.Merged && pull.MergeCommit == w.commit
+			}
+			if number == 3 && sawMerge && !failedTop {
+				failedTop = true
+				return mergebot.PullRequestState{}, errors.New("top read failed during immediate stack recovery")
+			}
+			return pull, nil
+		}}
+		r.step(t)
+		if !sawMerge || !failedTop || requestStatus(g, "request-1") != mergebot.StackMergePending {
+			t.Fatalf("control: immediate recovery saw merge=%t and failed top read=%t, calls %v", sawMerge, failedTop, g.calls)
+		}
+		rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+		if err != nil || len(rows) != 2 || len(rows[1].Layers) != 2 || rows[1].Layers[0].Commit != w.commit {
+			t.Errorf("immediate recovery lost the lower merge %s from its partial scan: rows=%+v, err=%v", w.commit, rows, err)
+		}
+		mergebot.RestartForTest(r.b)
+		moveStackTop(t, r, g)
+		r.b.Modes[stagingRepo] = mergebot.Drain("rollback-immediate-read-error")
+		stepUntilDrained(t, r, "rollback-immediate-read-error")
+		if lower, top := g.check("head-2"), g.check("head-3"); lower != "success" || top != "failure" {
+			t.Fatalf("immediate recovery lost a merged head's success: head-2 %q, head-3 %q", lower, top)
+		}
+	})
 	t.Run("failed_layer_read_keeps_the_merge_already_seen", func(t *testing.T) {
 		r, g := lostStackRequest(t)
 		open, err := g.PullRequest(t.Context(), stagingRepo, 2)
@@ -938,4 +980,18 @@ func requestStatus(g *landingGitHub, id string) string {
 		return request.status
 	}
 	return ""
+}
+
+type landingLostStackAfterLowerMerge struct {
+	*landingGitHub
+	commit string
+}
+
+func (g *landingLostStackAfterLowerMerge) MergeStack(ctx context.Context, repo string, top int, head string, workflows bool) (string, error) {
+	id, err := g.landingGitHub.MergeStack(ctx, repo, top, head, workflows)
+	if err != nil {
+		return id, err
+	}
+	g.commit = g.apply(2)
+	return "", errors.New("GitHub accepted the stack request and lost its reply")
 }
