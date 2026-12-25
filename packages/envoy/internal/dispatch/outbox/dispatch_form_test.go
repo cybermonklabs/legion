@@ -102,12 +102,12 @@ func TestAPendingCopyOnDispatchsFormHoldsBackNoOwnersChain(t *testing.T) {
 			}
 			later := &batchEvent{
 				pendingEvent:   pendingEvent{event: model.Event{ID: 2}, owner: owner, due: true},
-				delivered:      map[string]struct{}{},
+				delivered:      recordedSet{},
 				destinationsOf: []destination{{subject: topic}},
 			}
 			toTheSession := &batchEvent{
 				pendingEvent:   pendingEvent{event: model.Event{ID: 3}, owner: owner, due: true},
-				delivered:      map[string]struct{}{},
+				delivered:      recordedSet{},
 				destinationsOf: []destination{{subject: contracts.LegacyAgentSubject("s1")}},
 			}
 			chains := planChains([]*batchEvent{pending, later, toTheSession})
@@ -311,10 +311,18 @@ func TestADispatchFormFallbackReclaimedAfterRollbackIsStoredOnce(t *testing.T) {
 // the answers window and the census read the outbox's records through: a session's own topic and
 // Dispatch's form of its copy with no project, under keys of two, five and ten characters and one
 // with a digit after its first letter, and for a session id with an equals sign, each name the one
-// session both read; a malformed form and an owner's topic name none in either.
+// session both read; a malformed form, an owner's topic and the three other forms of a session's
+// copy (the broker's wake, the listener's notice and the merge-state copy) name none in either.
 func TestTheOutboxReadsEachFormAsTheSQLReadersDo(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	built := func(subject string, err error) string {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("build a form of s1: %v", err)
+		}
+		return subject
+	}
 	for _, row := range []struct{ subject, session string }{
 		{contracts.LegacyAgentSubject("s1"), "s1"},
 		{dispatchForm(t, contracts.NoProject, "s1"), "s1"},
@@ -328,6 +336,9 @@ func TestTheOutboxReadsEachFormAsTheSQLReadersDo(t *testing.T) {
 		{"notifications.dispatch.agent.1T.s1", ""},
 		{"notifications.dispatch.agent.TT.s~1", ""},
 		{"notifications.dispatch.issue.T-1.comment.created", ""},
+		{built(native.BrokerWakeSubject("s1")), ""},
+		{built(native.NoticeSubject("TT", "s1")), ""},
+		{built(native.MergeStateSubject("acme", "widgets", "7", "s1")), ""},
 	} {
 		outbox := ""
 		if session, ok := sessionOfSubject(row.subject); ok {

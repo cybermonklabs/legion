@@ -72,12 +72,13 @@ const (
 	LegacySessionIDMaxBytes   = 253
 )
 
-// SessionIDPattern is the characters of a session id of either path, which a NATS KV key token
-// holds, and sessionIDPattern compiles it. Generated from ENVOY_SESSION_ID_PATTERN, whose comment
-// gives its derivation.
-const SessionIDPattern = "^[-/_=A-Za-z0-9]+$"
+// SessionIDShape is the characters of a session id of either path, which a NATS KV key token
+// holds, unanchored, and sessionIDPattern a whole session id of them. Go's regular expressions and
+// Postgres's read the shape alike. Generated from ENVOY_SESSION_ID_PATTERN, whose comment gives
+// its derivation.
+const SessionIDShape = `[-/_=A-Za-z0-9]+`
 
-var sessionIDPattern = regexp.MustCompile(SessionIDPattern)
+var sessionIDPattern = regexp.MustCompile(`^` + SessionIDShape + `$`)
 
 // CatchupVerbMaxBytes is the most bytes a catch-up verb holds, so that no session service subject
 // is longer than the presence key subject that sets NativeSessionIDMaxBytes, and catchupVerbPattern

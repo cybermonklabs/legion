@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -37,11 +36,20 @@ import (
 func TestEveryDispatchSubjectParsesUnderAContractsRow(t *testing.T) {
 	t.Parallel()
 	const project, session, role = "ACME", "s-subjects", "legion-acme-acme-1-tester"
-	type writer struct{ what, project string }
-	built := map[string]writer{}
+	families := contracts.SubjectProjectFamilies()
 	build := func(what, project string, subjects ...string) {
+		t.Helper()
 		for _, subject := range subjects {
-			built[subject] = writer{what: what, project: project}
+			if !slices.ContainsFunc(families, func(family string) bool { return underFamily(subject, family) }) {
+				t.Errorf("%s is %s, under no family of contracts.SubjectProjectFamilies()", what, subject)
+				continue
+			}
+			if slices.Contains(strings.Split(subject, "."), "") {
+				t.Errorf("%s is %s, which holds an empty token", what, subject)
+			}
+			if read, _, ok := contracts.SubjectProject(subject); !ok || read != project {
+				t.Errorf("%s is %s, which contracts.SubjectProject reads as project %q (parsed %t), want %q", what, subject, read, ok, project)
+			}
 		}
 	}
 	owners := []struct {
@@ -104,20 +112,6 @@ func TestEveryDispatchSubjectParsesUnderAContractsRow(t *testing.T) {
 	build("the copy Dispatch's API queues for a session", contracts.NoProject,
 		contracts.AgentSendEnvelope(session, "k", contracts.Message{Source: "dispatch", Text: "m"}).Topic)
 	build("Dispatch's start announcement", contracts.NoProject, startup.Subject)
-	families := contracts.SubjectProjectFamilies()
-	for _, subject := range slices.Sorted(maps.Keys(built)) {
-		want := built[subject]
-		if !slices.ContainsFunc(families, func(family string) bool { return underFamily(subject, family) }) {
-			t.Errorf("%s is %s, under no family of contracts.SubjectProjectFamilies()", want.what, subject)
-			continue
-		}
-		if slices.Contains(strings.Split(subject, "."), "") {
-			t.Errorf("%s is %s, which holds an empty token", want.what, subject)
-		}
-		if read, _, ok := contracts.SubjectProject(subject); !ok || read != want.project {
-			t.Errorf("%s is %s, which contracts.SubjectProject reads as project %q (parsed %t), want %q", want.what, subject, read, ok, want.project)
-		}
-	}
 }
 
 func underFamily(subject, family string) bool {

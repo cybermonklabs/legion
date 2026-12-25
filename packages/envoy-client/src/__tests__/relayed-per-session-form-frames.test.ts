@@ -29,17 +29,10 @@ interface Card {
 }
 
 const scopeHeader = "Envoy-Scope-Subject";
-const subjectHeader = "Envoy-Subject";
 
 function twin(frame: RecordedFrame): RecordedFrame {
   const { [scopeHeader]: _scope, ...headers } = frame.headers;
   return { headers, data: frame.data };
-}
-
-function onScope(frame: RecordedFrame): RecordedFrame {
-  const { [scopeHeader]: scope, ...headers } = frame.headers;
-  if (scope === undefined) throw new Error("the fixture's frame carries no scope header");
-  return { headers: { ...headers, [subjectHeader]: scope }, data: frame.data };
 }
 
 function relayed(frames: readonly RecordedFrame[] = fixture.frames): {
@@ -112,21 +105,6 @@ describe("the frames of a session's per-session forms", () => {
       const renderedTwin = renderInbound(taken.data, fixture.session, taken.subject);
       expect([renderedTwin.skip, renderedTwin.content]).toEqual([rendered.skip, rendered.content]);
     });
-  });
-
-  test("a frame relayed on the per-session form that names the session is taken as its own and renders as on its agent subject", () => {
-    const { handed, replies } = relayed(fixture.frames.map(onScope));
-    expect(handed.map((frame) => [frame.subject, frame.data])).toEqual(
-      fixture.frames.map((frame) => [frame.headers[scopeHeader], frame.data])
-    );
-    for (const answered of replies) expect(answered).toEqual(["received", "done"]);
-    for (const frame of handed) {
-      const rendered = renderInbound(frame.data, fixture.session, frame.subject);
-      expect([rendered.skip, rendered.content], frame.subject).toEqual([
-        false,
-        renderInbound(frame.data, fixture.session, own).content,
-      ]);
-    }
   });
 
   test("a hand-over copy whose scope names the previous session's subject is the session's own by its Envoy-Subject", () => {

@@ -309,7 +309,7 @@ func (m *moModel) batchEvents(s *moState) []*batchEvent {
 		}
 		be := &batchEvent{
 			pendingEvent: pendingEvent{event: model.Event{ID: int64(k + 1)}, owner: "T-1", due: e.due},
-			delivered:    map[string]struct{}{},
+			delivered:    recordedSet{},
 		}
 		if !e.due {
 			be.nextAttempt = &moNotDue

@@ -52,7 +52,7 @@ import {
   KV_STREAM_PREFIX,
 } from "../src/envoy-native-subjects";
 import { LEGION_NOTICE_TOPIC_PREFIX, NO_PROJECT, SUBJECT_SEGMENT_REPLACED } from "../src/subject";
-import { goNamedValues, goRegexp, goWord } from "./gen-go-words";
+import { goNamedValues, goRegexp, goRegexpShape, goWord } from "./gen-go-words";
 
 export function renderEnvoyNativeSubjectsGo(): string {
   const replaced = SUBJECT_SEGMENT_REPLACED.map((character) => JSON.stringify(character)).join(
@@ -132,12 +132,13 @@ const (
 	LegacySessionIDMaxBytes = ${ENVOY_SESSION_ID_MAX_BYTES}
 )
 
-// SessionIDPattern is the characters of a session id of either path, which a NATS KV key token
-// holds, and sessionIDPattern compiles it. Generated from ENVOY_SESSION_ID_PATTERN, whose comment
-// gives its derivation.
-const SessionIDPattern = ${JSON.stringify(ENVOY_SESSION_ID_PATTERN.source)}
+// SessionIDShape is the characters of a session id of either path, which a NATS KV key token
+// holds, unanchored, and sessionIDPattern a whole session id of them. Go's regular expressions and
+// Postgres's read the shape alike. Generated from ENVOY_SESSION_ID_PATTERN, whose comment gives
+// its derivation.
+const SessionIDShape = ${goRegexpShape(ENVOY_SESSION_ID_PATTERN)}
 
-var sessionIDPattern = regexp.MustCompile(SessionIDPattern)
+var sessionIDPattern = regexp.MustCompile(\`^\` + SessionIDShape + \`$\`)
 
 // CatchupVerbMaxBytes is the most bytes a catch-up verb holds, so that no session service subject
 // is longer than the presence key subject that sets NativeSessionIDMaxBytes, and catchupVerbPattern

@@ -3141,7 +3141,7 @@ const PersonWordsEventTypesSQL = "('ask.answered', 'comment.created', 'message.c
 // comments.sql, a script psql runs, holds its text for d.subject.
 func DispatchFormSessionSQL(subject string) string {
 	session := `substring(` + subject + ` from '^` + regexp.QuoteMeta(native.DispatchAgentPrefix) +
-		`(?:` + regexp.QuoteMeta(contracts.NoProject) + `|` + unanchored(contracts.ProjectKeyPattern) + `)\.(` + unanchored(native.SessionIDPattern) + `)$')`
+		`(?:` + regexp.QuoteMeta(contracts.NoProject) + `|` + unanchored(contracts.ProjectKeyPattern) + `)\.(` + native.SessionIDShape + `)$')`
 	return `(case when octet_length(` + session + `) <= ` + strconv.Itoa(native.NativeSessionIDMaxBytes) + ` then ` + session + ` end)`
 }
 

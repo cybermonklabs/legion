@@ -51,7 +51,7 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 		{
 			name: "the legacy subject reached but the project subject still owed",
 			event: batchEvent{
-				delivered:      map[string]struct{}{topic: {}},
+				delivered:      recordedSetOf([]string{topic}),
 				destinationsOf: []destination{{subject: topic}, {subject: projectTopic}},
 			},
 			want: []string{model.OwedTopicFamily},
@@ -104,7 +104,7 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 		{
 			name: "reached by an earlier batch, and by this one",
 			event: batchEvent{
-				delivered:      map[string]struct{}{topic: {}},
+				delivered:      recordedSetOf([]string{topic}),
 				destinationsOf: []destination{{subject: topic}, {subject: s1}},
 			},
 			reached: []string{s1},
