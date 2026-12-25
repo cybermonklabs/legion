@@ -574,10 +574,11 @@ func (w *workflowRuntime) readStopped(ctx context.Context, key string, queries [
 }
 
 func (w *workflowRuntime) sendBack(ctx context.Context, key string, r baseReading, cause error, after time.Duration, alone, unread bool) {
-	if len(r.owed.first) == 0 {
+	pending, retry := w.failBaseFirstReads(key, r.pull, r.owed, cause)
+	if len(r.owed.first) == 0 || (after > 0 && retry && len(pending.first) > 0) {
 		w.readFailed(ctx, r.pr)
 	}
-	if pending, retry := w.failBaseFirstReads(key, r.pull, r.owed, cause); retry {
+	if retry {
 		w.missed(key, r.pull, &r.pr, pending, after, alone, unread)
 	}
 }
