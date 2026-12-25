@@ -6,18 +6,18 @@ import { stubProjects } from "../configurations";
 import { isLiveSocketUrl } from "../live-socket-watch";
 import { answerTo, type LiveClientFrame } from "./live-frames";
 import {
+  captureReads,
   type Har,
   normalise,
   READS_ROUTE,
+  REPLAYED_ROUTES,
   readsBatchedAnotherWay,
+  recordable,
   retargeted,
   written,
 } from "./recording";
 import { recordingPath } from "./recordings";
 import { stubRecording } from "./selection";
-
-const replayedRoutes =
-  /\/(api\/v1\/|api\/v2\/issues\/[^/?]+\/tree(?:\?|$)|api\/v2\/projects\/[^/?]+\/issues(?:\?|$)|api\/github\/|auth\/whoami)/;
 
 async function answerTheBuildPoll(page: Page): Promise<void> {
   await page.route("**/api/v1/dashboard/builds", async (route) => {
@@ -95,14 +95,16 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         );
         await answerTheLiveSocket(page);
         const unanswered: string[] = [];
-        await page.route(replayedRoutes, (route) => {
-          unanswered.push(`${route.request().method()} ${route.request().url()}`);
+        await page.route(REPLAYED_ROUTES, (route) => {
+          const request = route.request();
+          if (!recordable(request.method(), request.url())) return route.continue();
+          unanswered.push(`${request.method()} ${request.url()}`);
           return route.abort();
         });
         await page.routeFromHAR(retargetedHar, {
           notFound: "fallback",
           update: false,
-          url: replayedRoutes,
+          url: REPLAYED_ROUTES,
         });
         await answerTheBuildPoll(page);
         const replayed = JSON.parse(readFileSync(retargetedHar, "utf8")) as Har;
@@ -148,14 +150,8 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
       const scene = recordingPath(test, ".scene.json");
       mkdirSync(dirname(scene), { recursive: true });
       writeFileSync(scene, `${JSON.stringify(value, null, 2)}\n`);
-      const fresh = test.outputPath("recorded.har");
       await answerTheLiveSocket(page);
-      await page.routeFromHAR(fresh, {
-        update: true,
-        updateContent: "embed",
-        updateMode: "full",
-        url: replayedRoutes,
-      });
+      const recorded = await captureReads(page);
       await use(value);
       await context.close();
       if (test.status === "skipped") {
@@ -163,7 +159,6 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         rmSync(recordingPath(test, ".har"), { force: true });
         return;
       }
-      const recorded = JSON.parse(readFileSync(fresh, "utf8")) as Har;
       writeFileSync(
         recordingPath(test, ".har"),
         written(normalise(recorded, new URL(baseURL ?? "").origin))
