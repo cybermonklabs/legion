@@ -884,7 +884,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		ResultsGitHub:                resultsGitHub,
 		GitHubConnections:            connections,
 		GitHubOAuth:                  input.GitHubOAuth,
-		Architecture:                 architecture.NewImporter(input.Store, github, input.Events),
+		Architecture:                 architecture.NewImporter(input.Store, github, input.Events).ServesBuild(input.BuildCommit),
 		Attributor:                   delivery.NewAttributor().WithMergeWindow(input.MergeWindowRepos),
 		MergeWindowRepos:             input.MergeWindowRepos,
 		MergeWindowQueueCaps:         input.MergeWindowQueueCaps,
