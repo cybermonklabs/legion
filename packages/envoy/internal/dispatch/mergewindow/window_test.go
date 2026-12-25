@@ -1330,6 +1330,215 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 	})
 }
 
+// TestAConfirmedBaseConflictOutweighsAPeerNotRead: GitHub holds a pull request whose change
+// conflicts with main until main is merged in, so a peer whose rank is not read changes nothing
+// of its verdict, while a peer read above it still holds it and its own facts not read still
+// leave it not judged.
+func TestAConfirmedBaseConflictOutweighsAPeerNotRead(t *testing.T) {
+	t.Parallel()
+	owed := func(n int) mergewindow.DeliveryRank {
+		return mergewindow.DeliveryRank{Unread: fmt.Sprintf("the Dispatch issue of #%d", n), LinkUnread: true}
+	}
+	notHeld := func(n int) mergewindow.DeliveryRank {
+		return mergewindow.DeliveryRank{Unread: fmt.Sprintf("the Dispatch issue of #%d", n)}
+	}
+	asIs := func(*mergewindow.PullRequest) {}
+	judge := func(upper func(*mergewindow.PullRequest), peers ...mergewindow.PullRequest) []mergewindow.HeadVerdict {
+		s := window(append([]mergewindow.PullRequest{
+			pull(1, issueAt("ACME", 20), layerOf(5, "main")),
+			pull(2, issueAt("ACME", 30), layerOf(5, "b1"), upper),
+			pull(9, issueAt("ACME", 5)),
+		}, peers...)...)
+		var edges []edge
+		for _, q := range peers {
+			edges = append(edges, edge{headOf(1), q.Head})
+		}
+		a := answer(s, edges...)
+		for key, given := range a {
+			if key.Below == headOf(1) && key.Head == headOf(2) {
+				given.Verdict, given.Files = conflicts.VerdictChangeConflictsBase, []string{"m.txt"}
+				a[key] = given
+			}
+		}
+		return mergewindow.Evaluate(s, a).Heads
+	}
+	const conflictsWithMain = "#2 conflicts with main: GitHub holds it until main is merged in"
+	for _, row := range []struct {
+		name string
+		rank mergewindow.DeliveryRank
+	}{
+		{"a ready peer owes the read of its link", owed(3)},
+		{"a ready peer's issue Dispatch does not hold", notHeld(3)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			heads := judge(asIs, pull(3, row.rank))
+			if _, lower := verdictOf(t, heads, 1); lower.Kind != mergewindow.NotJudged || !slices.Contains(lower.Unread, "the Dispatch issue of #3") {
+				t.Fatalf("#1, whose change conflicts with #3's = kind %d on %q; want Not judged on the Dispatch issue of #3", lower.Kind, lower.Unread)
+			}
+			requireKind(t, heads, 2, mergewindow.ConflictsWithBase, conflictsWithMain)
+		})
+	}
+	t.Run("a ready peer read below it", func(t *testing.T) {
+		requireKind(t, judge(asIs, pull(3, issueAt("ACME", 50))), 2, mergewindow.ConflictsWithBase, conflictsWithMain)
+	})
+	t.Run("a ready peer read above it", func(t *testing.T) {
+		requireKind(t, judge(asIs, pull(3, issueAt("ACME", 10))), 2, mergewindow.Held, "Held by #3", 3)
+	})
+	t.Run("more peers not read than a completion tries", func(t *testing.T) {
+		var peers []mergewindow.PullRequest
+		for n := 3; n <= 7; n++ {
+			peers = append(peers, pull(n, owed(n)))
+		}
+		requireKind(t, judge(asIs, peers...), 2, mergewindow.ConflictsWithBase, conflictsWithMain)
+	})
+	t.Run("its own issue not read", func(t *testing.T) {
+		_, v := verdictOf(t, judge(func(p *mergewindow.PullRequest) { p.Rank = owed(2) }, pull(3, owed(3))), 2)
+		if v.Kind != mergewindow.NotJudged || !slices.Contains(v.Unread, "the Dispatch issue of #2") {
+			t.Fatalf("#2 = kind %d on %q; want Not judged on its own issue", v.Kind, v.Unread)
+		}
+	})
+	t.Run("its own stack not read", func(t *testing.T) {
+		_, v := verdictOf(t, judge(func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadStack} }, pull(3, owed(3))), 2)
+		if v.Kind != mergewindow.NotJudged || !slices.Contains(v.Unread, "the stack of #2") {
+			t.Fatalf("#2 = kind %d on %q; want Not judged on its own stack", v.Kind, v.Unread)
+		}
+	})
+	oneLayer := func(t *testing.T, s mergewindow.Snapshot) []mergewindow.HeadVerdict {
+		t.Helper()
+		a := answer(s)
+		for key, given := range a {
+			if key.Head == headOf(2) {
+				given.Verdict, given.Files = conflicts.VerdictChangeConflictsBase, []string{"m.txt"}
+				a[key] = given
+			}
+		}
+		if !slices.ContainsFunc(mergewindow.QuestionsOf(s, 2), func(q conflicts.Question) bool { return q.Protected == headOf(3) }) {
+			t.Fatal("#2 asks nothing about #3")
+		}
+		return mergewindow.Evaluate(s, a).Heads
+	}
+	conflicting := func(p *mergewindow.PullRequest) { p.Mergeable = mergewindow.MergeableConflicting }
+	t.Run("one layer GitHub answers conflicting, beside a new peer not read", func(t *testing.T) {
+		prs := []mergewindow.PullRequest{
+			pull(2, issueAt("ACME", 30), conflicting),
+			pull(3, owed(3), func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadChecks} }),
+		}
+		for n := 11; n <= 14; n++ {
+			prs = append(prs, pull(n, issueAt("ACME", n-10)))
+		}
+		requireKind(t, oneLayer(t, window(prs...)), 2, mergewindow.ConflictsWithBase, conflictsWithMain)
+	})
+	t.Run("one layer GitHub answers conflicting, with the merge bot, beside a peer not read", func(t *testing.T) {
+		s := window(pull(2, issueAt("ACME", 30), conflicting), pull(9, issueAt("ACME", 5)), pull(3, owed(3)))
+		s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{9: {Take: true}, 3: {Unread: "the Dispatch issue of #3"}}}
+		requireKind(t, oneLayer(t, s), 2, mergewindow.ConflictsWithBase, conflictsWithMain)
+	})
+}
+
+// TestAPeersOwedLinkReadWritesNoRunAtAHeadThatConflictsWithMain: a peer's link read owed in one
+// pass and answered in the next leaves one run at the head of a layer that conflicts with main.
+func TestAPeersOwedLinkReadWritesNoRunAtAHeadThatConflictsWithMain(t *testing.T) {
+	t.Parallel()
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.GitHub.ServePullReads()
+	base := h.Origin.SHA("main")
+	l1 := h.Commit(base, "l1 edits s", map[string]string{"s.txt": "l1\n"})
+	l2 := h.Commit(l1, "l2 adds m", map[string]string{"m.txt": "l2\n"})
+	q := h.Commit(base, "q edits s", map[string]string{"s.txt": "q\n"})
+	r := h.Commit(base, "r adds r", map[string]string{"r.txt": "r\n"})
+	trunk := h.Commit(base, "main adds m", map[string]string{"m.txt": "main\n"})
+	h.PushMain(base, trunk)
+	h.Issue("ACME-0", "ACME", 0, "0010")
+	h.Issue("ACME-1", "ACME", 1, "0020")
+	h.Issue("ACME-2", "ACME", 2, "0030")
+	h.Issue("ACME-3", "ACME", 3, "0040")
+	h.Open(1, "ACME-1", l1, "l1", "main")
+	h.Deliver(map[string]any{"kind": "pr", "action": "opened", "number": "1", "head_sha": l1, "head_ref": "l1", "base_ref": "main", "draft": "false",
+		"issue_key": "ACME-1", "title": "feat: pull request 1", "head_repo": mergewindowtest.Repo, "stack_read": "true"})
+	h.Approve(1, l1)
+	h.Settle(1, l1)
+	h.Open(2, "ACME-2", l2, "l2", "l1")
+	h.Stack(2, 5, "main")
+	h.Approve(2, l2)
+	h.Settle(2, l2)
+	h.OpenLinked(3, "ACME-3", q, "b3", "main")
+	h.Approve(3, q)
+	h.Settle(3, q)
+	h.Open(4, "ACME-0", r, "b4", "main")
+	h.Approve(4, r)
+	h.Settle(4, r)
+	owed, read := passesAcrossAnOwedLinkRead(h, 3)
+	if got := writesAt(owed, l1); len(got) != 1 || got[0].Conclusion != "failure" || !strings.Contains(got[0].Summary, "the Dispatch issue of #3") {
+		t.Fatalf("#1, whose change conflicts with #3's, while #3's link read is owed: %+v; want one failing run on the Dispatch issue of #3", got)
+	}
+	if got := writesAt(read, l1); len(got) != 1 || got[0].Conclusion != "success" {
+		t.Fatalf("#1 once #3's link is read below it: %+v; want one passing run", got)
+	}
+	requireOneBaseConflictCreate(t, append(writesAt(owed, l2), writesAt(read, l2)...), 2)
+}
+
+// TestAPeersOwedLinkReadWritesNoRunAtAPullRequestThatConflictsWithMain: a peer's link read owed
+// in one pass and answered in the next leaves one run at the head of a pull request on main whose
+// change conflicts with main, among more ranked peers than a completion can place the peer's rank
+// between.
+func TestAPeersOwedLinkReadWritesNoRunAtAPullRequestThatConflictsWithMain(t *testing.T) {
+	t.Parallel()
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.GitHub.ServePullReads()
+	base := h.Origin.SHA("main")
+	p := h.Commit(base, "p adds m", map[string]string{"m.txt": "p\n"})
+	q := h.Commit(base, "q adds q", map[string]string{"q.txt": "q\n"})
+	trunk := h.Commit(base, "main adds m", map[string]string{"m.txt": "main\n"})
+	h.PushMain(base, trunk)
+	h.Issue("ACME-2", "ACME", 2, "0030")
+	h.Issue("ACME-3", "ACME", 3, "0040")
+	h.Open(2, "ACME-2", p, "b2", "main")
+	h.Approve(2, p)
+	h.Settle(2, p)
+	h.OpenLinked(3, "ACME-3", q, "b3", "main")
+	h.Approve(3, q)
+	h.Settle(3, q)
+	for n := 11; n <= 14; n++ {
+		key := fmt.Sprintf("ACME-%d", n)
+		h.Issue(key, "ACME", 2, fmt.Sprintf("%04d", n-10))
+		r := h.Commit(base, key+" adds a file", map[string]string{fmt.Sprintf("r%d.txt", n): key + "\n"})
+		h.Open(n, key, r, fmt.Sprintf("b%d", n), "main")
+		h.Approve(n, r)
+		h.Settle(n, r)
+	}
+	owed, read := passesAcrossAnOwedLinkRead(h, 3)
+	if got := writesAt(owed, q); len(got) != 1 || got[0].Conclusion != "failure" || !strings.Contains(got[0].Summary, "the Dispatch issue of #3") {
+		t.Fatalf("#3 while its link read is owed: %+v; want one failing run on the Dispatch issue of #3", got)
+	}
+	if got := writesAt(read, q); len(got) != 1 || got[0].Conclusion != "success" {
+		t.Fatalf("#3 once its link is read: %+v; want one passing run", got)
+	}
+	requireOneBaseConflictCreate(t, append(writesAt(owed, p), writesAt(read, p)...), 2)
+}
+
+func passesAcrossAnOwedLinkRead(h *mergewindowtest.Harness, n int) (owed, read []mergewindowtest.PostedCheckRun) {
+	h.Exec(`insert into pull_request_link_reads (repo, number, generation, due_at)
+		values (lower($1), $2, nextval('pull_request_link_read_generations'), clock_timestamp())`, mergewindowtest.Repo, n)
+	w := &writes{h: h}
+	h.Pass()
+	owed = w.since()
+	h.Refresh()
+	h.Pass()
+	return owed, w.since()
+}
+
+func writesAt(posted []mergewindowtest.PostedCheckRun, head string) []mergewindowtest.PostedCheckRun {
+	return slices.DeleteFunc(slices.Clone(posted), func(p mergewindowtest.PostedCheckRun) bool { return p.Head != head })
+}
+
+func requireOneBaseConflictCreate(t *testing.T, got []mergewindowtest.PostedCheckRun, n int) {
+	t.Helper()
+	want := fmt.Sprintf("#%d conflicts with main: GitHub holds it until main is merged in", n)
+	if len(got) != 1 || got[0].Method != http.MethodPost || got[0].Conclusion != "success" || got[0].Title != want {
+		t.Fatalf("#%d, whose change conflicts with main, across both passes: %+v; want one create of %q", n, got, want)
+	}
+}
+
 // boundReason is why deliveryrank's loader reads no rank of an issue whose dependency closure is
 // past its bound.
 const boundReason = "the dependency closure exceeds the delivery rank issue limit"

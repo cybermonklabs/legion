@@ -722,7 +722,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 		}
 		worlds := w.replayWorlds(cache, inputs, relevant, a, base, x, raw, h.head)
 		for m, i := range h.members {
-			if h.judged[m].unanswered || w.readiness[i].Fact == UnreadChecks && h.judged[m].kind == NotJudged {
+			if h.judged[m].unanswered || h.judged[m].kind == ConflictsWithBase || w.readiness[i].Fact == UnreadChecks && h.judged[m].kind == NotJudged {
 				continue
 			}
 			var subjectFacts facts

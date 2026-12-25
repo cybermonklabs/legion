@@ -1233,11 +1233,11 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 			conflictReadOnly: unread.kinds == unreadConflict && !baseConflict && len(holders) == 0}
 	case len(holders) > 0:
 		return judgement{kind: Held, holders: holders, unread: unread, subjectUnread: subjectUnread}
+	case baseConflict && !subjectUnread:
+		return judgement{kind: ConflictsWithBase}
 	case len(unread.names) > 0:
 		return judgement{kind: NotJudged, unread: unread, subjectUnread: subjectUnread,
-			peerReadOnly: unread.kinds == unreadPeer && !baseConflict && w.canDeferPeerRead(i)}
-	case baseConflict:
-		return judgement{kind: ConflictsWithBase}
+			peerReadOnly: unread.kinds == unreadPeer && w.canDeferPeerRead(i)}
 	}
 	return judgement{kind: Free}
 }
