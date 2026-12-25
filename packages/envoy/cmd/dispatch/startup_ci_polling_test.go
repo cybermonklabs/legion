@@ -30,7 +30,7 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 		ci := makeCIStateBucket(t, natsURL)
 		t.Cleanup(ci.StopWatch)
 		client := connectDispatchPublisher(t, natsURL, natsURL)
-		github := startCIReconcileGitHub(t)
+		github := startCIReconcileGitHub(t, 0)
 		_, pem := githubtest.Key(t)
 		boot := bootConfig{
 			CIReconcileAtStart: true,
@@ -89,6 +89,39 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 		default:
 		}
 	})
+}
+
+// TestACapLeavesTheCIReconcilePassItsProductionBound: under DISPATCH_PERIOD_CAP the legacy CI
+// reconcile runs at the cap, but a pass keeps production's bound, so a pass whose GitHub read
+// answers after the cap still records its head. It fails where the cap also bounds the pass, which
+// then ends every pass at the cap before GitHub answers.
+func TestACapLeavesTheCIReconcilePassItsProductionBound(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedCIReconcileHead(t, database)
+	_, natsURL := testnats.Start(t)
+	ci := makeCIStateBucket(t, natsURL)
+	t.Cleanup(ci.StopWatch)
+	client := connectDispatchPublisher(t, natsURL, natsURL)
+	const periodCap = time.Second
+	github := startCIReconcileGitHub(t, 2*periodCap)
+	_, pem := githubtest.Key(t)
+	boot := bootConfig{
+		CIReconcileAtStart: true,
+		GitHubAPIBase:      github.URL,
+		VerdictAppID:       ciReconcileVerdictApp,
+		PeriodCap:          periodCap,
+	}
+	startLegacyPollingForTest(t, &startupState{
+		database:            database,
+		natsClient:          client,
+		appCfg:              &auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: pem},
+		ciReconcileInterval: boot.loopPeriods().ciReconcile,
+		ciInstance:          &registeredInstance{},
+		leases:              startupLeases{ciReconcile: storetest.Leases(t, database.Pool)},
+		boot:                boot,
+	})
+	awaitCIReconcileHeadRecord(t, ciStateBucket(t, natsURL), cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA))
 }
 
 func startLegacyPollingForTest(t *testing.T, s *startupState) func() {
