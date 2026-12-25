@@ -501,7 +501,7 @@ type Effect struct {
 	CarriedTask   string `json:",omitempty"`
 	RestartFrom   Phase  `json:",omitempty"`
 	RestartReason string `json:",omitempty"`
-	JoinWaited    bool   `json:",omitempty"`
+	JoinWaited    bool   `json:"-"`
 }
 
 const (
