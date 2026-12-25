@@ -708,7 +708,13 @@ The Mark all read and filtered restore plan tests require the covering indexes.
 Deploy the retiring release in this order:
 
 1. On the primary, confirm that `user_threads_unread_covering` and `user_threads_dismissed_covering` are valid, ready and live in `pg_index`.
-   Check that `pg_get_indexdef` matches the indexes in the [unread](migrations/20261221100612_user_threads_unread_covering.up.sql) and [dismissed](migrations/20261221120305_user_threads_dismissed_covering.up.sql) migrations.
+   Check that `pg_get_indexdef` returns the exact definitions below. They are the `replacementDefinition` values in [`retired_indexes.go`](retired_indexes.go) with the index names filled in.
+
+   ```text
+   CREATE INDEX user_threads_unread_covering ON public.user_threads USING btree (login, replied_at DESC, thread_id DESC) INCLUDE (project_key, issue_key, artifact_id) WHERE unread
+   CREATE INDEX user_threads_dismissed_covering ON public.user_threads USING btree (login, dismissed_at DESC, thread_id DESC) INCLUDE (project_key, issue_key, artifact_id) WHERE (dismissed_at IS NOT NULL)
+   ```
+
    Use the process-exit evidence above to confirm that every process whose build lacks `c964b742` has stopped.
    `legion-envoy` 40.53.0 is the first release that includes that commit.
    No controller template or rollback target may name one of those builds.
