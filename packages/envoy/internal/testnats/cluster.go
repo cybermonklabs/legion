@@ -253,13 +253,17 @@ func (c *Cluster) URL() string { return strings.Join(c.URLs(), ",") }
 
 func (c *Cluster) AwaitReady(t testing.TB) {
 	t.Helper()
+	began := time.Now()
 	c.awaitMeta(t)
+	t.Logf("AB phase=meta s=%.2f", time.Since(began).Seconds())
 	for _, server := range c.Servers {
 		if server.running() {
 			connectAs(t, server.URL(), c.readySeed).Close()
 		}
 	}
+	t.Logf("AB phase=connect s=%.2f", time.Since(began).Seconds())
 	c.awaitReplyRoutes(t)
+	t.Logf("AB phase=routes s=%.2f", time.Since(began).Seconds())
 }
 
 func (c *Cluster) awaitReplyRoutes(t testing.TB) {

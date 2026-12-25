@@ -215,7 +215,13 @@ func StartWith[B any, I any](t testing.TB, deps StackDeps[B, I], opts Options) *
 
 	keys := testnats.NewCalloutKeys(t)
 	// SeedProtectedStreams makes the topology table's streams, whose byte limits each member reserves.
-	cluster := testnats.LargeFileStoreLimit.StartClusterWithCallout(t, 3, keys)
+	start, store := testnats.LargeFileStoreLimit.StartClusterWithCallout, "disk"
+	if os.Getenv("HOLDTEST_AB") == "memory" {
+		start, store = testnats.LargeFileStoreLimit.StartClusterWithCalloutOnMemoryFilesystem, "memory"
+	}
+	began := time.Now()
+	cluster := start(t, 3, keys)
+	t.Logf("AB store=%s phase=cluster s=%.2f", store, time.Since(began).Seconds())
 	s := &Stack[B, I]{Cluster: cluster, Keys: keys, Broker: deps.Broker, ProbeIssuer: deps.ProbeIssuer, t: t, tokens: tokens,
 		pool: deps.Pool, verifyKey: deps.VerifyKey, operatorToken: deps.OperatorToken, mintProbe: deps.MintProbe, probeToken: probe,
 		services: services, schema: schema}
@@ -236,6 +242,7 @@ func StartWith[B any, I any](t testing.TB, deps StackDeps[B, I], opts Options) *
 	}
 	s.Kube = NewKube(t, cluster)
 	s.Kube.InstallRender(t, keys)
+	t.Logf("AB store=%s phase=stack s=%.2f", store, time.Since(began).Seconds())
 	return s
 }
 

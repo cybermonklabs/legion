@@ -360,3 +360,12 @@ def writerhold_test_parts():
             check = ":writerhold_parts_check",
             shared = True,
         )
+        if name.startswith("writerhold_part_") and int(name.split("_")[2]) % 5 == 0:
+            go_test_part(
+                name = name.replace("writerhold_part_", "writerhold_mem_"),
+                of = "writerhold_test",
+                args = args,
+                check = ":writerhold_parts_check",
+                env = {"HOLDTEST_AB": "memory"},
+                shared = True,
+            )
