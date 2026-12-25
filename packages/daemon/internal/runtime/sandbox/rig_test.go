@@ -419,6 +419,10 @@ func (s *fakeStore) PlanAgents(_ context.Context, _, issue string) (map[claim.Ag
 	return maps.Clone(s.agents[issue]), nil
 }
 
+func (*fakeStore) RunningTaskBranches(context.Context, string, string) ([]string, error) {
+	return nil, nil
+}
+
 func (s *fakeStore) planReadCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
