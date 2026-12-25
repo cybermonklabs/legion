@@ -252,6 +252,34 @@ func TestAProcessWhoseHeartbeatStopsLeavesTheFleetAtItsLapse(t *testing.T) {
 	}
 }
 
+func TestFleetCensusStaysAvailableUntilTheLapseReadAnswers(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	member := registerStopped(t, database, c1)
+	stampHeartbeat(t, database, member.ID, time.Hour)
+	deps := serving(database.Pool, nil, c1)
+	deps.PodReports = &PodReportConfig{}
+	announcer := New(deps)
+	fake := fakeLoopClock()
+	announcer.clock = fake
+
+	read, err := announcer.announce(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read.lapse.IsZero() {
+		t.Fatal("the live member did not arm a lapse read")
+	}
+	want := []FleetPod{{Pod: member.ID, Commit: c1}}
+	if got := announcer.FleetPods(); !slices.Equal(got, want) {
+		t.Fatalf("before the lapse check, fleet pods = %+v, want %+v", got, want)
+	}
+	fake.Set(read.lapse)
+	if got := announcer.FleetPods(); !slices.Equal(got, want) {
+		t.Fatalf("before the lapse check answered, fleet pods = %+v, want the last live census %+v", got, want)
+	}
+}
+
 // The cutoff a whole pass keeps for the passes at a lapse is the one it read the live processes by,
 // in the same read: a process the pass counted live, whose heartbeat lapses after that read and
 // before the pass ends, is found at the next lapse. A C1 process stamped an hour ahead and a C2
