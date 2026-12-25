@@ -4,18 +4,10 @@ import * as path from "node:path";
 import { call } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { span } from "@legion/test-fixtures/wait";
-import {
-  conversation,
-  runs,
-  STEER_TEXT,
-  SWEEP_MS,
-  skip,
-  useWatchdogPane,
-} from "../test/stall-watchdog-pane";
+import { conversation, runs, SWEEP_MS, skip, useWatchdogPane } from "../test/stall-watchdog-pane";
 
 const { childOf, scratchDir, startPane } = useWatchdogPane();
 const GUARD_MS = 55_000;
-const nativePromotion = process.env.LEGION_TEST_EXPECT_TOOL_PROMOTION === "1";
 
 test.skipIf(skip)(
   "a worker's backgrounded shell returns one foreground job result and later completes",
@@ -27,14 +19,8 @@ test.skipIf(skip)(
     const pane = await startPane({
       name: "stall-background",
       stateDir: state,
-      ...(nativePromotion ? {} : { steer: { text: STEER_TEXT, when: "legion-watch-background" } }),
       boundMs: 1_500,
-      config: [
-        "bash:",
-        "  autoBackground:",
-        "    enabled: true",
-        `    thresholdMs: ${nativePromotion ? 60_000 : 300}`,
-      ],
+      config: ["bash:", "  autoBackground:", "    enabled: true", "    thresholdMs: 60000"],
       reply: (index) =>
         index === 1
           ? [
@@ -60,10 +46,7 @@ test.skipIf(skip)(
     const end = await pane.until(
       "the host to return the job ID before the shell finishes",
       async () => {
-        if (
-          nativePromotion &&
-          (await pane.records()).some((record) => record.toolCallId === start.toolCallId)
-        ) {
+        if ((await pane.records()).some((record) => record.toolCallId === start.toolCallId)) {
           throw new Error(
             `Oh My Pi left ${String(start.toolCallId)} in the foreground at the worker's bound`
           );
@@ -78,11 +61,6 @@ test.skipIf(skip)(
     expect(jobId).toMatch(/\S/);
     expect(JSON.stringify(result.content)).toContain(jobId);
     expect(await runs(child)).toBe(true);
-    if (!nativePromotion) {
-      await pane.until("the steering message to reach the model", () =>
-        pane.turns().find((turn) => conversation(turn).includes(STEER_TEXT))
-      );
-    }
     await span(3 * SWEEP_MS, "the foreground call would have passed its bound if still open");
     expect(foregroundEnds()).toEqual([end]);
     expect(await pane.records()).toEqual([]);

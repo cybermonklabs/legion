@@ -8,7 +8,6 @@ test.each([
   {
     description: "declines",
     background: () => undefined,
-    reason: "Oh My Pi did not accept this call",
   },
   {
     description: "throws",
@@ -50,12 +49,15 @@ test.each([
     [
       {
         customType: "legion-stall-foreground",
-        content: expect.stringContaining(reason),
+        content: expect.stringContaining("toolu_held"),
         display: true,
       },
       { deliverAs: "followUp", triggerTurn: false },
     ],
   ]);
+  if (reason !== undefined) {
+    expect(sent[0]?.[0]).toMatchObject({ content: expect.stringContaining(reason) });
+  }
   const evidence = await settled("the worker's stall diagnostics", reported.promise);
   expect(evidence.call.toolCallId).toBe("toolu_held");
 });

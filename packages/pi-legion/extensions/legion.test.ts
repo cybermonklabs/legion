@@ -8936,7 +8936,7 @@ describe("the stall watch the plugin's entry arms", () => {
       {
         customType: "legion-stall-foreground",
         display: true,
-        content: expect.stringContaining("this Oh My Pi version cannot move a running tool call"),
+        content: expect.stringContaining(stuckCall.toolCallId),
       },
     ]);
     expect(pane.sentMessageOptions[sent]).toEqual({ deliverAs: "followUp", triggerTurn: false });

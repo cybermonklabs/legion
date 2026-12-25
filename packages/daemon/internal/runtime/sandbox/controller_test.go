@@ -163,6 +163,9 @@ func TestTheControllersAgentIsToldItIsTheControllerAndNothingOfATree(t *testing.
 	spec.Generation, spec.ResumeSessionFile = 2, controllerSession
 	worker := workerOf(t, r, spec)
 	env := envOf(worker)
+	if _, set := env["LEGION_OMP_WORKER_SETTINGS"]; set {
+		t.Error("the controller's manifest adds the worker settings marker")
+	}
 	for name, want := range map[string]string{
 		"LEGION_CONTROLLER": "1", "LEGION_ROLE": string(claim.RoleController), "LEGION_PROJECT": testProject,
 		"LEGION_DAEMON_URL": opts.DaemonURL, "LEGION_STATE_DIR": StateDir, "ENVOY_URL": opts.EnvoyURL,
@@ -215,7 +218,11 @@ func TestTheControllersAgentIsToldItIsTheControllerAndNothingOfATree(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if start := launcherCommand(l, r); start.ResumeFile != controllerSession || start.Files[bootTokenKey] != spec.BootToken {
+	start := launcherCommand(l, r)
+	if _, set := startEnv(start)["LEGION_OMP_WORKER_SETTINGS"]; set {
+		t.Error("the controller's launch frame adds the worker settings marker")
+	}
+	if start.ResumeFile != controllerSession || start.Files[bootTokenKey] != spec.BootToken {
 		t.Errorf("start command resumes %q with boot token %q, want %q and the launch's own", start.ResumeFile, start.Files[bootTokenKey], controllerSession)
 	}
 }

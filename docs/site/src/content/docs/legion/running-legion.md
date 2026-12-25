@@ -1650,6 +1650,8 @@ What each part is for:
   pod, and a controller pod with no role running is replaced at the first launch into it. So add a
   file for the controller when it is not mid-turn; no issue role loses a turn to it. The
   repository's `docs/kubernetes/operator-configuration.md` ("Operator configuration") shows the overlay and its mount.
+  The worker shim adds `eval.autoBackground.enabled: true` after the configured overlays for
+  issue roles on Oh My Pi. The controller keeps its configured settings.
 - **`worker_stall_backstop_hours`** (optional) is the daemon's own backstop under a worker whose
   turn has stopped: how long after a role's last recorded step the daemon ends the turn that step
   belongs to, so the task that turn was serving goes back to waiting and the session comes back
@@ -1675,43 +1677,35 @@ What each part is for:
   architect is told to the architect above that child. A root architect's own stall is told to
   the controller as well only when the replacement failed that architect's claim.
 
-  A role the file leaves out runs on twice its own worker's bound for a tool call no deadline
-  judges — 8 hours for an implementer and a reviewer, 2 for every other role and the controller —
-  so the worker acts first wherever it can act at all, and never on less than the floor under any
-  bound you set: the whole stall ladder that worker's plugin runs, which on the shipped numbers is
-  the shorter of the two, and which a bound below about 35 minutes makes the default itself. The
-  ladder is the longest one of its calls can legitimately run — the larger of that bound and the
-  hour the host clamps a deadline a call declares for itself to — plus the grace over it and the
-  two gaps between the plugin's three recovery steps. The loader refuses a bound below it, naming
-  the role and that arithmetic
-  ([Troubleshooting](/legion/legion/troubleshooting/#the-daemon-will-not-start)), because the
-  daemon cannot see that ladder running and a shorter bound would end a turn the plugin it backs
-  up is still recovering, or a call still inside the deadline it declared for itself.
+  For a role without an explicit setting, the daemon uses the larger of twice the role's call
+  bound and the daemon backstop minimum. With the default call bounds, this gives implementers
+  and reviewers 8 hours since their last recorded step, and other roles and the controller 2
+  hours. The minimum also applies to positive bounds in the configuration and accommodates
+  installed worker plugins. It adds the call grace and twice `LEGION_STALL_STEP_MS` to the
+  larger of the role's call bound and the one-hour cap on a tool's declared deadline. With
+  defaults, the minimum is 4 hours 9 minutes for implementers and reviewers and 1 hour 9
+  minutes for the other roles. The loader rejects smaller positive bounds and prints the
+  calculation ([Troubleshooting](/legion/legion/troubleshooting/#the-daemon-will-not-start)).
 
-  Which calls that watch judges is the call's own business. One is overdue when it has been open
-  past the deadline its arguments declared, or its tool's default where they declared none, plus
-  the grace; a call no deadline judges — `eval`, whose deadline the host may pause, a call that
-  declares 0, and a tool that takes no deadline, a subagent among them — is judged by the bound
-  instead. An ordinary foreground shell call is judged by neither: Oh My Pi, as every Legion role
-  runs it, hands such a call to its background job manager at 60 seconds (measured four times, at
-  60.0 s), which closes the call's own record, and what runs on after it belongs to the session
-  rather than to the call. The shell call this watch does reach is a `pty: true` one, which stays
-  in the foreground and writes nothing at all after its start (measured twice, at 170 s and
-  100 s); that is the shape the watch and this backstop were built for.
+  A worker asks Oh My Pi once to move an overdue foreground call to the background. A managed
+  call that moves returns a job identifier as its tool result, and later delivers the job's
+  outcome. A call the host cannot move continues in the foreground and queues a follow-up for
+  the worker. A background job can also start earlier under Oh My Pi's own automatic
+  backgrounding settings, which settle the original foreground call. The daemon backstop
+  uses the time of the last recorded step independently of the worker's promotion decision.
 
-  The ladder's three numbers are no key of this file: the daemon reads them from its own
-  environment and passes each one it holds to every session it starts, the controller's included,
-  as one value for every role. `LEGION_STALL_CALL_BOUND_MS` is the bound for a call no deadline
-  judges, whose default is the role's — 14400000 (4 hours) for an implementer and a reviewer,
-  which wait inside one call on a subagent of their own, and 3600000 (1 hour) for every other role
-  and for the controller — and `0` there switches that worker's call watch off altogether: no
-  call of it is judged overdue and none of its recovery steps runs, and the daemon's own backstop
-  then reckons its default and its floor from the role's default bound above, since a worker that
-  runs no ladder leaves the daemon nothing to wait for.
-  `LEGION_STALL_CALL_GRACE_MS` is the grace over a deadline a call declared for itself, 300000
-  (5 minutes). `LEGION_STALL_STEP_MS` is the gap between the ladder's steps, 120000 (2 minutes).
-  The worker checks its open calls every quarter of that gap, but never more often than once a
-  second and never less often than every 5 seconds, so the default gap gives a check every 5 seconds.
+  The daemon passes the following environment settings to each role it starts. The worker
+  checks Bash against its declared deadline or default timeout, plus the grace in
+  `LEGION_STALL_CALL_GRACE_MS`, which defaults to 300000 milliseconds (5 minutes). It uses
+  `LEGION_STALL_CALL_BOUND_MS` for foreground calls without a watched deadline, including
+  `eval` and Bash calls with `timeout: 0`. The controller uses that variable as its native
+  per-call deadline, which cancels the overdue call in the same session. The default is
+  14400000 milliseconds (4 hours) for implementers and reviewers and 3600000 (1 hour) for
+  other roles and the controller. Setting it to `0` disables the worker watch and the
+  controller deadline. The daemon still uses the role defaults in its backstop calculation.
+  `LEGION_STALL_STEP_MS` defaults to 120000 milliseconds (2 minutes). The worker checks calls
+  at one quarter of that interval, clamped to one through five seconds, so the default
+  produces a five-second interval.
   Three more variables of the same family set the worker's phase reminder rather than its call
   watch: `LEGION_STALL_REMINDER_MS` (300000, how long after a settle that earned a reminder the
   reminder is delivered), `LEGION_STALL_RESUME_MS` (120000, after a resume, when the daemon

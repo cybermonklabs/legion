@@ -401,7 +401,7 @@ export function stallNoticeTopic(input: StallNoticeInput): StallNotice {
   if (session.kind === "root-architect") {
     return {
       kind: "none",
-      why: "the root architect is the owner and receives the notice in its own session",
+      why: "the root architect has no parent architect to notify",
     };
   }
   const own = roleToken(project, claim.issue, claim.role);

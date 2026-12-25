@@ -141,6 +141,8 @@ func jsDigits(s string) bool {
 	return true
 }
 
+// StallLadderFor returns the daemon's compatibility floor for installed worker plugins
+// that use both step intervals before they finish recovering an overdue tool call.
 func (c Config) StallLadderFor(role claim.Role) time.Duration {
 	return saturatingSum(max(c.StallLimits.CallBoundFor(role), StallDeclaredDeadlineCap), c.StallLimits.CallGrace, c.StallLimits.Step, c.StallLimits.Step)
 }
@@ -207,22 +209,22 @@ func checkStallBackstops(cfg Config) error {
 		if !named || bound == 0 {
 			continue
 		}
-		ladder := cfg.StallLadderFor(role)
-		if bound >= ladder {
+		floor := cfg.StallLadderFor(role)
+		if bound >= floor {
 			continue
 		}
 		called := cfg.StallLimits.CallBoundFor(role)
 		calledShown := durationShown(called, "LEGION_STALL_CALL_BOUND_MS")
-		from := fmt.Sprintf("the %s bound a call no deadline judges runs on", calledShown)
+		from := fmt.Sprintf("the %s role call bound", calledShown)
 		if StallDeclaredDeadlineCap > called {
-			from = fmt.Sprintf("the hour the host clamps a call's own declared deadline to, longer here than the %s bound a call no deadline judges runs on", calledShown)
+			from = fmt.Sprintf("the one-hour cap on a tool's own deadline because it exceeds the %s role call bound", calledShown)
 		}
-		return fmt.Errorf("%s is below the whole stall ladder the %s's own plugin runs (%s + %s + 2 × %s = %s, where the first number is %s): the daemon's backstop would end a turn the plugin it backs up is still recovering; set 0 to switch the backstop off for that role",
+		return fmt.Errorf("%s is below the daemon backstop minimum for the %s. The minimum is %s + %s + 2 × %s = %s. The first term uses %s. Set 0 to switch the backstop off for that role",
 			keyWithDuration(stallBackstopKey+"."+string(role), bound), role,
 			durationShown(max(called, StallDeclaredDeadlineCap), "LEGION_STALL_CALL_BOUND_MS"),
 			durationShown(cfg.StallLimits.CallGrace, "LEGION_STALL_CALL_GRACE_MS"),
 			durationShown(cfg.StallLimits.Step, "LEGION_STALL_STEP_MS"),
-			durationShown(ladder, "their sum"), from)
+			durationShown(floor, "their sum"), from)
 	}
 	return nil
 }

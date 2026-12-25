@@ -81,19 +81,6 @@ export async function runs(pid: number): Promise<boolean> {
   );
 }
 
-export const STEER_TEXT = "WATCH-STEER: your architect asks how the work is going.";
-
-const steerExtension = (text: string, marker: string): string => `
-export default function steer(pi) {
-  let sent = false;
-  pi.on("tool_execution_start", (event) => {
-    if (sent || !JSON.stringify(event.args ?? {}).includes(${JSON.stringify(marker)})) return;
-    sent = true;
-    pi.sendMessage(${JSON.stringify(text)}, { deliverAs: "steer", triggerTurn: false });
-  });
-}
-`;
-
 export interface PaneOptions {
   readonly name: string;
   readonly stateDir: string;
@@ -101,14 +88,13 @@ export interface PaneOptions {
   readonly boundMs?: number;
   readonly config?: readonly string[];
   readonly extensionSource?: string;
-  readonly steer?: { readonly text: string; readonly when: string };
 }
 
 export interface StallPane {
   readonly turns: () => Request[];
   readonly publishes: () => Record<string, unknown>[];
   readonly records: () => Promise<StallEvidenceRecord[]>;
-  readonly foregroundNotices: () => Promise<string[]>;
+  readonly foregroundNotices: () => Promise<Record<string, unknown>[]>;
   readonly frames: () => Record<string, unknown>[];
   readonly running: () => boolean;
   settled(): Promise<void>;
@@ -211,11 +197,6 @@ async function startPane(cleanup: Cleanup, options: PaneOptions): Promise<StallP
     await writeFile(file, options.extensionSource);
     extensions.push(file);
   }
-  if (options.steer !== undefined) {
-    const file = path.join(root, "steer.ts");
-    await writeFile(file, steerExtension(options.steer.text, options.steer.when));
-    extensions.push(file);
-  }
   const temporary = path.join(root, "tmp");
   await mkdir(temporary, { recursive: true });
 
@@ -266,8 +247,7 @@ async function startPane(cleanup: Cleanup, options: PaneOptions): Promise<StallP
         .map((request) => request.body),
     records: async () =>
       (await entries(STALL_WATCH_ENTRY)).map((entry) => entry.data as StallEvidenceRecord),
-    foregroundNotices: async () =>
-      (await entries("legion-stall-foreground")).map((entry) => String(entry.content ?? "")),
+    foregroundNotices: () => entries("legion-stall-foreground"),
     frames: () => frames,
     running: () => running,
     settled: () => awaitSettled(sessions),
