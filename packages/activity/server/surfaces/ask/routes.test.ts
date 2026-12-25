@@ -758,3 +758,44 @@ test("the service runs at most eight question processes across all callers", asy
 test("a bad pull request number keeps its own failure code", () => {
   expect(failureCode("invalid_pull_number")).toBe("invalid_pull_number");
 });
+
+// Fails if a client has to request a version before receiving follow-ups and source links.
+test("Ask serves follow-ups and source links without an answer-version request", async () => {
+  const sessionLink = {
+    kind: "session" as const,
+    label: "host-a · session-1",
+    href: "/timeline?root=DEMO-1&group=DEMO-1&host=host-a&session=session-1",
+    target: { group: "DEMO-1", role: null, host: "host-a", session: "session-1" },
+  };
+  const { handle } = await service(async (run) => ({
+    kind: "exploratory",
+    text: "Fixture",
+    receipt: {
+      scope: run.selection.scope,
+      window,
+      label: "Fixture",
+      generation: "fixture",
+      publishedAt: new Date(time).toISOString(),
+      coverage: [
+        { source: "read model", host: null, through: null, state: "unknown", detail: null },
+      ],
+      refreshError: null,
+    },
+    focus: null,
+    queries: [],
+    links: [sessionLink],
+    followUps: ["Which 5 sessions worked the longest?"],
+  }));
+  const started = askJobSchema.parse(
+    await (
+      await handle(request(`?${selection}`, alice, { question: "Which sessions ran?" }))
+    ).json()
+  );
+  await settle(handle, started.id);
+  const response = await handle(request(`/status?id=${started.id}`, alice));
+  const job = askJobSchema.parse(await response.json());
+  expect(job).toMatchObject({
+    status: "complete",
+    answer: { followUps: ["Which 5 sessions worked the longest?"], links: [sessionLink] },
+  });
+});

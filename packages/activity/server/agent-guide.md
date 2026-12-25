@@ -89,8 +89,9 @@ To ask about one issue in the selection, write one of these questions with nothi
 An exploratory result holds at most 50 rows and about 1 MB of data. If more rows match, the query's `truncated` is `true`. Ask copies only the tables that the SQL reads, and lists only those copies and reads in `answer.queries`.
 
 Each entry in `answer.queries` shows the source, SQL, bound parameters, returned rows and whether more rows matched than the entry shows (`truncated`). A store read also has `queryId`, the ID in the store's query log. Read the coverage before reporting a zero.
+Ask names partial coverage, failed reads and member hosts whose transcripts or intervals were never read for the sources the query used. A complete import can still have sessions without counted work, which the time coverage notes report. For issue snapshots, Ask reports missing snapshots only for selected issues. An empty or zero result over a source gap is unknown for queries that read no measured time table. For measured time, Ask uses the unmeasured-session rule below. A source without a completeness watermark can return a zero at the published cut, with `unknown` coverage in the receipt.
 
-A session row's `belongingFrom` and `belongingTo` bound the period in which the session belongs to the issue: the session's observed span, or, when a claim is the only link, the parts of that span inside its claims, from the first claim's start to the last claim's end. They are not the times the session worked on the issue. Each link is one row, and an exploratory `session_activity` copy holds only activity inside a belonging period.
+A session's elapsed span runs from its first to its last record while it belongs to the issue or experiment: `belongingFrom` and `belongingTo` in a verified session row, `started_at` and `ended_at` in the exploratory session tables. For a claim-only issue link, the bounds run from the first claim's start to the last claim's end. It is elapsed time, not working time, and an answer that reads it says so.
 
 For issue and experiment selections, `session_time` holds each session's measured time in milliseconds once over the union of its belonging periods in the selection and window. For issue selections, `issue_session_time` gives the Timeline's measurement for each session inside one issue's belonging periods. Use `session_time` to total a selection because a session linked to two issues has a row for each in `issue_session_time`. SQL that reads `session_time` together with a table that has an issue key (`issues`, `issue_parents`, `session_links`, `issue_events`, `pull_request_events` or `issue_session_time`) returns `unsupported_question`.
 
@@ -99,6 +100,8 @@ Both tables include the measured portion of an open session and any earlier peri
 Pull request events come from `events.issue_pull_requests_public`, which holds only pull requests linked to an issue key. A zero there means that no linked pull request matched; a pull request that names no issue key is not in the source. The receipt's "pull requests (live read)" coverage row is `unknown` because the source reports no completeness watermark.
 
 Links in answers are web addresses: Dispatch comments, asks and artifacts as `https://…/issues/<key>/comments|asks|artifacts/<id>`, pull requests on GitHub, and transcripts as a relative `/api/ask/transcript?…` path on this service.
+Session links open Timeline with the recorded group, host and session, and the answer's resolved window. The typed `target` includes `group`, `role`, `host` and `session`, and names the same session as the `href`. The role is `null` when unknown. Timeline opens the Transcript tab by default and accepts `tab=summary`.
+A count links to Timeline for the issues it counted and the window: the issues the question names, else the receipt's selection. Under a project selection, a count of named issues that have a descendant in another project has no link and says why, because the Timeline would show that descendant too. An exploratory answer that identifies one session links to its transcript.
 
 ### Experiment selections
 
@@ -113,6 +116,7 @@ When no experiment refresh has finished, Ask returns `source_unavailable`.
 ### Follow-ups, transcripts and cancel
 
 To ask a follow-up, send the new `question` and `previous` (the ID of the last completed question) with the same URL selection. "Show the evidence." and "Show the transcript." keep the issue and the session of the previous answer only when that answer was a verified one-issue question, a verified named-session answer, or such a follow-up, and Ask checks again that the issue is in the selection. After a count or any other answer, and for any other follow-up, Ask reads what the question names, else the whole selection.
+An elapsed-duration answer can offer a working-time question in `answer.followUps`. Send it with the ID of the answer that offered it in `previous`.
 
 A transcript link (`/api/ask/transcript?...&host=...&session=...`) reads the first 20 entries of that session on the current snapshot, with `truncated` when more exist.
 The response gives the issue the session belongs to in `issue`; for an experiment selection, `issue` is `null` and `experiment` gives the experiment.

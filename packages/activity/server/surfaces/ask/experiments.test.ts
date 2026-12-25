@@ -122,6 +122,20 @@ function ask(
   );
 }
 
+/** Stores a transcripts receipt per host: read whole through the window's end, or only in part. */
+function readTranscripts(
+  deps: SurfaceDependencies,
+  states: Record<string, "complete" | "partial">
+) {
+  for (const [host, state] of Object.entries(states))
+    deps.model.db.run("INSERT INTO coverage VALUES ('transcripts', ?, ?, ?, NULL, ?)", [
+      host,
+      state === "complete" ? to : from,
+      state,
+      state === "complete" ? to : null,
+    ]);
+}
+
 // Fails if counts use issue links, stored membership dates, membership rows, or unqualified session IDs.
 test("counts the distinct host and session pairs of the selected experiments without a model", async () => {
   const deps = fixture();
@@ -143,6 +157,62 @@ test("counts the distinct host and session pairs of the selected experiments wit
     selection: experiments("exp-alpha", "exp-beta", "exp-42"),
   });
   expect(union.queries[0]?.rows).toMatchObject([{ count: 3 }]);
+});
+
+// Fails if the membership writer's "unknown" state suppresses a measured zero from the copy.
+test("a recorded experiment membership source keeps an exploratory zero", async () => {
+  const deps = fixture();
+  readTranscripts(deps, { "host-a": "complete", "host-b": "complete" });
+  let calls = 0;
+  const { answer: result } = await ask(deps, "How many roles matched?", {
+    complete: async (_, input) => {
+      if (++calls === 1)
+        return {
+          reports: "other",
+          sql: "SELECT count(*) AS matches FROM experiment_sessions WHERE role = 'absent'",
+        };
+      expect(JSON.parse(input).incompleteSources).toEqual([]);
+      return { text: "No recorded roles matched." };
+    },
+  });
+  expect(result.text).toBe("No recorded roles matched.");
+  expect(result.queries.at(-1)?.rows).toEqual([{ matches: 0 }]);
+  expect(calls).toBe(2);
+});
+
+// Fails if an experiment_sessions zero ignores the transcript coverage of its member hosts, whose
+// session spans bound its rows as they bound session_links (review S4), or if a host outside the
+// selection decides it.
+test("an experiment_sessions zero reflects only the transcript coverage of member hosts", async () => {
+  const run = async (partial: string) => {
+    const deps = fixture();
+    readTranscripts(deps, {
+      "host-a": "complete",
+      "host-b": "complete",
+      "host-c": "complete",
+      [partial]: "partial",
+    });
+    let calls = 0;
+    const { answer: result } = await ask(deps, "How many roles matched?", {
+      complete: async () =>
+        ++calls === 1
+          ? {
+              reports: "other",
+              sql: "SELECT count(*) AS matches FROM experiment_sessions WHERE role = 'absent'",
+            }
+          : { text: "No recorded roles matched." },
+    });
+    expect(result.queries.at(-1)?.rows).toEqual([{ matches: 0 }]);
+    return { result, calls };
+  };
+  const member = await run("host-a");
+  expect(member.calls).toBe(1);
+  expect(member.result.text).not.toContain("No recorded roles matched.");
+  expect(member.result.text).toContain("host-a");
+  const unrelated = await run("host-c");
+  expect(unrelated.calls).toBe(2);
+  expect(unrelated.result.text).toBe("No recorded roles matched.");
+  expect(unrelated.result.receipt.coverage.some(({ host }) => host === "host-c")).toBe(false);
 });
 
 // Fails if an answer omits experiment IDs absent from the snapshot.

@@ -5,6 +5,10 @@ Open Timeline to scan activity by issue or experiment.
 Expand a row to see its roles and expand a role to see its sessions.
 Open Ask from the header, with Cmd/Ctrl+K, or from a row in the Timeline inspector.
 Authenticated Activity responses carry `Activity-Revision`, and the app prompts you to reload when the revision changes.
+Ask shows lists in a table, formats durations in hours or days, and links counts and recorded sessions to Timeline.
+An exploratory answer about one session links to its transcript.
+An elapsed span measures from the session's first to its last record while it belongs to the issue or experiment.
+Ask can offer the same question by classified working time.
 
 ## Build and run
 
@@ -74,7 +78,7 @@ Use `experiment=trial-one&experiment=trial-two` to select experiments instead of
 The Timeline response has an `experiments` page for this selection. For role, session, and transcript detail, pass `experimentId` instead of `issue`.
 Experiments have transcript evidence, not Dispatch issue events.
 Ask counts sessions or reads a named session's transcript in the selected experiments.
-Other questions can explore their sessions and activity with SQL.
+Other questions can explore their sessions, activity and certified working time with SQL.
 An empty answer says whether the snapshot has none of the selected IDs or the selected experiments have no sessions in the window.
 If no experiment refresh has finished, Ask reports that the result is unknown.
 
