@@ -27,6 +27,8 @@ const (
 
 const guardNoMessage = `{"type":"io.nats.jetstream.api.v1.stream_msg_get_response","error":{"code":404,"err_code":10037,"description":"no message found"}}`
 
+func stateSubject(key string) string { return "$KV." + bus.WebhookRedeliveryBucket + "." + key }
+
 type guardFixture struct {
 	stream string
 

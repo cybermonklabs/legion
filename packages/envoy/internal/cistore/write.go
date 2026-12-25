@@ -158,7 +158,7 @@ func (s *Store) subjectGuard(kv bus.KeyValue) bus.JetStreamAPI {
 }
 
 func (s *Store) create(ctx context.Context, kv bus.KeyValue, key string, value []byte, writer string) (uint64, error) {
-	return bus.CreateIfAbsent(ctx, s.subjectGuard(kv), ciStream, "$KV."+bus.CIStateBucket+"."+key, writer, func(ctx context.Context, expected uint64) (uint64, error) {
+	return bus.CreateIfAbsent(ctx, s.subjectGuard(kv), "KV_"+kv.Bucket(), "$KV."+kv.Bucket()+"."+key, writer, func(ctx context.Context, expected uint64) (uint64, error) {
 		return kv.UpdateWithin(ctx, key, value, expected)
 	})
 }

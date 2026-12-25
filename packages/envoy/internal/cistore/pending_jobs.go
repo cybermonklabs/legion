@@ -144,7 +144,7 @@ func (s *Store) readPending(ctx context.Context, owner, repo, sha string) (pendi
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			var read bus.SubjectRead
 			read, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (bus.SubjectRead, error) {
-				return bus.ReadSubject(ctx, s.subjectGuard(kv), ciStream, "$KV."+bus.CIStateBucket+"."+key, pendingJobsWriter)
+				return bus.ReadSubject(ctx, s.subjectGuard(kv), "KV_"+kv.Bucket(), "$KV."+kv.Bucket()+"."+key, pendingJobsWriter)
 			})
 			switch {
 			case errors.Is(err, bus.ErrUnreadableSubject):

@@ -110,7 +110,7 @@ func (k KV) Get(key string) ([]byte, uint64, error) {
 // nats.ErrKeyExists, as a create over a live key does, and a key the leader lists but cannot read
 // answers bus.ErrUnreadableSubject and writes nothing.
 func (k KV) Create(key string, value []byte) (uint64, error) {
-	revision, err := bus.CreateIfAbsent(context.Background(), k.subjectGuard(), mergeStateStream, "$KV."+bus.MergeStateBucket+"."+key, mergeStateWriter, func(_ context.Context, expected uint64) (uint64, error) {
+	revision, err := bus.CreateIfAbsent(context.Background(), k.subjectGuard(), "KV_"+k.KV.Bucket(), "$KV."+k.KV.Bucket()+"."+key, mergeStateWriter, func(_ context.Context, expected uint64) (uint64, error) {
 		return k.KV.Update(key, value, expected)
 	})
 	if errors.Is(err, bus.ErrSubjectExists) {

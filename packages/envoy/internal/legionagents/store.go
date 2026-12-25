@@ -344,7 +344,7 @@ func (s *Store) claim(ctx context.Context, kv bus.KeyValue, next prepared, value
 	defer cancel()
 	var err error
 	if next.revision == 0 {
-		_, err = bus.CreateIfAbsent(ctx, s.subjectGuard(kv), agentStream, "$KV."+bus.LegionAgentBucket+"."+key, agentWriter, func(ctx context.Context, expected uint64) (uint64, error) {
+		_, err = bus.CreateIfAbsent(ctx, s.subjectGuard(kv), "KV_"+kv.Bucket(), "$KV."+kv.Bucket()+"."+key, agentWriter, func(ctx context.Context, expected uint64) (uint64, error) {
 			return kv.UpdateWithin(ctx, key, value, expected)
 		})
 		if errors.Is(err, bus.ErrSubjectExists) {

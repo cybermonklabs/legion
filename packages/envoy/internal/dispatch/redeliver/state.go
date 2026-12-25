@@ -120,7 +120,8 @@ func readConfirmed[T any](s *Sweeper, key, what string) (T, uint64, error) {
 	if err != nil || revision != 0 {
 		return value, revision, err
 	}
-	read, err := bus.ReadSubject(context.Background(), s.subjectGuard(), stateStream, stateSubject(key), stateWriter)
+	stream, subject := s.guarded(key)
+	read, err := bus.ReadSubject(context.Background(), s.subjectGuard(), stream, subject, stateWriter)
 	switch {
 	case err != nil:
 		return value, 0, fmt.Errorf("read the redelivery %s: %w", what, bucketErr(err))
@@ -142,7 +143,8 @@ func (s *Sweeper) writeState(key string, value any, revision uint64) (uint64, er
 	if revision != 0 {
 		return s.state.Update(key, data, revision)
 	}
-	created, err := bus.CreateIfAbsent(context.Background(), s.subjectGuard(), stateStream, stateSubject(key), stateWriter, func(_ context.Context, expected uint64) (uint64, error) {
+	stream, subject := s.guarded(key)
+	created, err := bus.CreateIfAbsent(context.Background(), s.subjectGuard(), stream, subject, stateWriter, func(_ context.Context, expected uint64) (uint64, error) {
 		return s.state.Update(key, data, expected)
 	})
 	if errors.Is(err, bus.ErrSubjectExists) {
@@ -162,7 +164,10 @@ func UnreadableSeries() []bus.UnreadableSeries {
 	return []bus.UnreadableSeries{{Stream: stateStream, Writer: stateWriter}}
 }
 
-func stateSubject(key string) string { return "$KV." + bus.WebhookRedeliveryBucket + "." + key }
+func (s *Sweeper) guarded(key string) (stream, subject string) {
+	bucket := s.state.Bucket()
+	return "KV_" + bucket, "$KV." + bucket + "." + key
+}
 
 type guardRequests interface {
 	RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error)
