@@ -699,13 +699,15 @@ The release that drops it deploys in this order:
    - In the Compute Engine audit log, find the final entry of the virtual machine deletion operation (`operation.last=true`).
      It must report no error and identify by instance ID the virtual machine that ran the pod.
      A deletion that only began proves nothing. A completed deletion covers every attempt on that instance.
-   - In the Compute Engine audit log, find the final entry (`operation.last=true`) for deletion of the entire managed instance group (`instanceGroupManagers.delete`).
+   - In the Compute Engine audit log, find the final entry (`operation.last=true`) for deletion of the entire managed instance group (`instanceGroupManagers.delete` or `regionInstanceGroupManagers.delete`).
      It must report no error. Also prove that the virtual machine that ran the pod still belonged to the group at deletion.
      Check the complete audit history from the group's creation through its deletion.
      Neither `instanceGroupManagers.abandonInstances` nor `regionInstanceGroupManagers.abandonInstances` may name that instance in that interval.
      Abandoning an instance leaves it running. The operation reports `DONE` when removal is only scheduled, so a request before the pod started can remove it later.
-     A membership read at deletion can replace the abandonment check if it shows the instance present with no pending removal.
+     Use the instance ID, not the name, in a membership read at deletion. It can replace the abandonment check only if it shows the instance present without pending removal (`currentAction` is neither `ABANDONING` nor `DELETING`).
      The operation deletes every virtual machine in the group, so it covers every attempt of every container in every pod on those nodes.
+     If the group's instance template enables graceful shutdown and the group deletion request did not set `noGracefulShutdown=true`, also require each virtual machine's own completed deletion record.
+     A member can keep running through graceful shutdown, and the Compute Engine documentation does not specify when the group operation reports `DONE` relative to that period.
      A request to delete named instances or resize the group does not count. Those operations can report `DONE` when work is only scheduled.
      A Google Kubernetes Engine node pool deletion request does not count either. The `DeleteNodePool` entry records the request, while the group deletion has a separate completion entry.
 
