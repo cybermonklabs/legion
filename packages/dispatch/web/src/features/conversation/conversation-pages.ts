@@ -6,13 +6,13 @@ import {
   skipToken,
   useInfiniteQuery,
 } from "@tanstack/react-query";
-import { useCallback, useMemo, useRef } from "react";
-
+import { useCallback, useEffect, useMemo } from "react";
 import { api, isNotOfferedYet } from "../../api/client";
 import { pageRetry } from "../../api/query-client";
 import type { IssueAskThreadRow } from "../../api/types";
 import { conversationItemId } from "../issue/pins";
 import { EVENT_FRESH } from "../refs/reference-target";
+import { pageStorage, readEntry, shape } from "../writes/tab-storage";
 import {
   activityFrontier,
   CONVERSATION_PAGE_SIZE,
@@ -140,6 +140,24 @@ export function olderSource(
     : "asks";
 }
 
+export const unconfirmedParentsName = (issueKey: string) =>
+  `dispatch.conversation.unconfirmed-parents.${issueKey}`;
+
+function unconfirmedParentsRead(issueKey: string): readonly string[] {
+  const storage = pageStorage();
+  if (storage === undefined) return [];
+  const held = readEntry(storage, unconfirmedParentsName(issueKey));
+  return shape.array(shape.string)(held) ? held : [];
+}
+
+function unconfirmedParentsWrite(issueKey: string, ids: readonly string[]): void {
+  const storage = pageStorage();
+  try {
+    if (ids.length === 0) storage?.removeItem(unconfirmedParentsName(issueKey));
+    else storage?.setItem(unconfirmedParentsName(issueKey), JSON.stringify(ids));
+  } catch {}
+}
+
 export function useConversationThreadPages(issueKey: string) {
   const comments = useInfiniteQuery(conversationCommentsQuery(issueKey));
   const asks = useInfiniteQuery(conversationAsksQuery(issueKey));
@@ -169,26 +187,27 @@ export function useConversationThreadPages(issueKey: string) {
     lastAsk?.last_activity_at === undefined
       ? undefined
       : { at: lastAsk.last_activity_at, id: conversationItemId("ask", lastAsk.id) };
-  const unknown = useRef({ ids: new Set<string>(), issueKey });
-  if (unknown.current.issueKey !== issueKey) {
-    unknown.current = { ids: new Set<string>(), issueKey };
-  }
-  const unknownIds = unknown.current.ids;
+  const pages = comments.data;
   const carriedIds = useMemo(() => {
+    if (pages === undefined) return new Set<string>();
+    const unconfirmed = new Set(unconfirmedParentsRead(issueKey));
     const carried = new Set<string>();
     const answered = new Set<string>();
-    for (const page of comments.data?.pages ?? []) {
+    for (const page of pages?.pages ?? []) {
       for (const row of page.threads ?? []) {
         const ids = [row.comment.id, ...(row.replies ?? []).map((reply) => reply.id)];
         for (const id of ids) (row.carried ? carried : answered).add(id);
       }
     }
-    for (const id of answered) unknownIds.delete(id);
+    for (const id of answered) unconfirmed.delete(id);
     for (const id of carried) {
-      if (comments.hasNextPage || unknownIds.has(id)) unknownIds.add(id);
+      if (comments.hasNextPage || unconfirmed.has(id)) unconfirmed.add(id);
     }
-    return new Set(unknownIds);
-  }, [comments.data, comments.hasNextPage, unknownIds]);
+    return unconfirmed;
+  }, [comments.hasNextPage, issueKey, pages]);
+  useEffect(() => {
+    unconfirmedParentsWrite(issueKey, [...carriedIds].sort());
+  }, [carriedIds, issueKey]);
   const frontier = newestFrontier(
     comments.isFetchNextPageError ? undefined : commentFrontier,
     asks.isFetchNextPageError ? undefined : askFrontier

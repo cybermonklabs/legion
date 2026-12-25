@@ -2,7 +2,7 @@ import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
 import type { MutationKey } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
+import { correction } from "../../__tests__/correction-feed";
 import {
   alice,
   BODY,
@@ -29,6 +29,7 @@ import {
 } from "../../__tests__/draft-matrix-fixture";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
+import { markCorrectedPost } from "../../api/corrected-post";
 import type { Comment } from "../../api/types";
 import { PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -53,6 +54,8 @@ const replyToA: ReplyTarget = {
 
 interface Page {
   readonly carryCommentAAgain: () => Promise<void>;
+  readonly commentReads: () => number;
+  readonly deleteCommentAByEvent: () => Promise<void>;
   readonly loadOnePage: () => Promise<void>;
   readonly loadTheLastPage: () => Promise<void>;
   readonly serveCommentADeleted: () => void;
@@ -106,6 +109,14 @@ async function openPhone(
     },
     serveWithoutCommentA: () => {
       reads.lists.comments = [commentB, ...older, NEW_THREAD];
+    },
+    commentReads: () =>
+      (api.listCommentThreads as Mock<typeof api.listCommentThreads>).mock.calls.length,
+    deleteCommentAByEvent: async () => {
+      await act(async () => {
+        markCorrectedPost(queryClient, correction("comment", commentA.id, false));
+        await Promise.resolve();
+      });
     },
     loadOnePage: async () => {
       const drawn = document.querySelectorAll("[data-turn]").length;
@@ -553,7 +564,7 @@ test(`${HOST} · a parked parent pushed to page two by a new thread, its deletio
     }).toEqual({
       card: true,
       discard: true,
-      line: `The comment by alice that your reply answered is not in the conversation you have loaded, so its reply waits. Your reply is kept here:${BODY}`,
+      line: `The comment by alice that your reply answered cannot be confirmed now. Your reply is kept here:${BODY}`,
       pressReply: false,
       stored: false,
       use: false,
@@ -636,7 +647,36 @@ test(`${HOST} · loading the last page does not turn an unknown parent into a st
     await page.loadTheLastPage();
     expect({ ...goneIn(form), stored: inTheTab(BODY) }).toEqual({
       discard: true,
-      line: `The comment by alice that your reply answered is not in the conversation you have loaded, so its reply waits. Your reply is kept here:${BODY}`,
+      line: `The comment by alice that your reply answered cannot be confirmed now. Your reply is kept here:${BODY}`,
+      pressReply: false,
+      stored: false,
+      use: false,
+    });
+  } finally {
+    page.restore();
+  }
+});
+
+test(`${HOST} · a live deletion of a parent the pages still carry reads deleted · typed`, async () => {
+  const page = await openPhone(false, true, NEWER_THREADS);
+  try {
+    const form = screen.getByRole("form", { name: "Comment composer" });
+    const dockedField = within(form).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    await page.user.click(dockedField);
+    await page.user.paste(DOCKED_DRAFT);
+    const dialog = await holdInThreadA(page, "typed");
+    await page.user.click(within(dialog).getByRole("button", { name: "Cancel reply" }));
+    await back(page.user, dialog);
+    await page.carryCommentAAgain();
+    await page.deleteCommentAByEvent();
+    expect({
+      ...goneIn(form),
+      card: listTurn(commentA.id).textContent?.includes("Deleted by alice") === true,
+      stored: inTheTab(BODY),
+    }).toEqual({
+      card: true,
+      discard: true,
+      line: `The comment by alice that your reply answered was deleted, so it takes no reply. Your reply is kept here:${BODY}`,
       pressReply: false,
       stored: false,
       use: false,
