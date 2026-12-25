@@ -93,6 +93,7 @@ type bootConfig struct {
 	IntakeTakeDeadline            clock.Deadline
 	DeliveryShortHolds            bool
 	DeliveryStandbyReports        bool
+	CIIntakeShortHolds            bool
 	RedeliveryInterval            time.Duration
 	DeliveryReconcileInterval     time.Duration
 	LeaseInterval                 time.Duration
