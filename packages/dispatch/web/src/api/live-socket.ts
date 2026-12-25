@@ -138,6 +138,8 @@ export interface LiveSocket {
   subscribe(queryKey: QueryKey, view: DeliveryLiveView): Promise<DeliveryLiveBody>;
   subscribeEvents(handlers: EventsHandlers): () => void;
   subscribeAgent(sessionId: string, handlers: AgentHandlers): () => void;
+  wakeAgent(sessionId: string): void;
+  sleepAgent(sessionId: string): void;
   state(): LiveSocketState;
   eventsUp(): boolean;
   onState(listener: (state: LiveSocketState) => void): () => void;
@@ -175,7 +177,7 @@ interface AgentSubscription {
   readonly kind: "agent";
   readonly id: string;
   readonly sessionId: string;
-  readonly handlers: AgentHandlers;
+  handlers: AgentHandlers;
 }
 
 type Subscription = DeliverySubscription | EventsSubscription | AgentSubscription;
@@ -202,6 +204,10 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   const cache = queryClient.getQueryCache();
   const subs = new Map<string, Subscription>();
   const byHash = new Map<string, DeliverySubscription>();
+  const woken = new Map<
+    string,
+    { readonly heard: ((handlers: AgentHandlers) => void)[]; readonly sub: AgentSubscription }
+  >();
   const listeners = new Set<(state: LiveSocketState) => void>();
   let roundTrip: MeasuredSocketRoundTrip | undefined;
   let current: LiveSocketState = {
@@ -688,9 +694,52 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       return () => remove(sub, true);
     },
     subscribeAgent(sessionId, handlers) {
-      const sub: AgentSubscription = { kind: "agent", id: newId(), sessionId, handlers };
+      const early = woken.get(sessionId);
+      if (early === undefined) {
+        const sub: AgentSubscription = { kind: "agent", id: newId(), sessionId, handlers };
+        add(sub);
+        return () => remove(sub, true);
+      }
+      woken.delete(sessionId);
+      let taken = true;
+      queueMicrotask(() => {
+        if (!taken) return;
+        for (let index = 0; index < early.heard.length; index += 1) early.heard[index]?.(handlers);
+        early.sub.handlers = handlers;
+      });
+      return () => {
+        taken = false;
+        remove(early.sub, true);
+      };
+    },
+    wakeAgent(sessionId) {
+      if (woken.has(sessionId)) return;
+      for (const sub of subs.values()) {
+        if (sub.kind === "agent" && sub.sessionId === sessionId) return;
+      }
+      const heard: ((handlers: AgentHandlers) => void)[] = [];
+      const sub: AgentSubscription = {
+        kind: "agent",
+        id: newId(),
+        sessionId,
+        handlers: {
+          onResponder: (data) => heard.push((handlers) => handlers.onResponder(data)),
+          onReplay: (data) => heard.push((handlers) => handlers.onReplay(data)),
+          onFrame: (data, receivedAt, roundTrip) =>
+            heard.push((handlers) => handlers.onFrame(data, receivedAt, roundTrip)),
+          onEnded: (reason) => heard.push((handlers) => handlers.onEnded(reason)),
+          onUnavailable: (code, message) =>
+            heard.push((handlers) => handlers.onUnavailable(code, message)),
+        },
+      };
+      woken.set(sessionId, { heard, sub });
       add(sub);
-      return () => remove(sub, true);
+    },
+    sleepAgent(sessionId) {
+      woken.delete(sessionId);
+      for (const sub of [...subs.values()]) {
+        if (sub.kind === "agent" && sub.sessionId === sessionId) remove(sub, true);
+      }
     },
     state: () => current,
     eventsUp() {
@@ -712,6 +761,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       subs.clear();
       reportAgentSubscriptions();
       byHash.clear();
+      woken.clear();
       shutDown();
     },
   };
