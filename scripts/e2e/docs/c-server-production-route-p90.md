@@ -70,8 +70,4 @@ It exits 2 too, before it reads anything, for a run without exactly two argument
 It judges no bound: the check compares each route's 90th percentile with 100 ms.
 A `gcloud` read that succeeds passes its error output, such as a warning, through to stderr.
 
-## Its test
-
-`scripts/e2e/lib/c-server-production-route-p90.test.ts` runs the script with `python3` and a stand-in `gcloud` first on `PATH`, which prints the entries Logging makes of the log lines a row gives each route's query, text or JSON, and records the arguments it was given.
-Its rows hold the nearest rank, for each percentile and for a database column, at sizes where an index of round(p × (n − 1)) picks another value (one rank low for the 90th percentile of 26, 28 and 29 values and the 99th of 70, one rank high for the 50th of 28); the limit; a `gcloud` that fails and one that cannot start; the left-out lines, `n/a`, the pending count, the refusals of a wrong argument count and of `LOGGING_PROJECT`; the line of a route whose lines carry every key, which the row builds from the format earlier readings were printed in rather than from the script, read from text lines, from JSON lines and from a window that holds both; and the lines that count for nothing: another route's, method's or message's, a web app line without `web_build`, and a field inside a quoted user agent.
-`bun test scripts/e2e/lib/c-server-production-route-p90.test.ts` runs it, and CI runs it in `//scripts/e2e/lib:bun_test` with the rest of `scripts/e2e/lib`.
+`bazel test --config=ci //scripts/e2e/lib:dispatch_access_log_test` checks a mixed JSON/text window, excludes warnings and fields inside quoted user agents, and rejects nonnumeric timing members.

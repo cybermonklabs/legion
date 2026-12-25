@@ -1,0 +1,35 @@
+{
+  "day": "2026-11-30",
+  "from": "2026-11-30T04:00:00Z",
+  "to": "2026-12-01T04:00:00Z",
+  "source": "Cloud Logging: production's listener (namespace envoy, container envoy-listener): its `listener subscribe` lines, one at each registration and each 90 s heartbeat of a session, each holding the session's topics (65,831 of the day named a pull request), and its `github published` lines of push and pull_request deliveries, each naming the topic it published; numbers only, no line is kept",
+  "rule": "A pull request is subscribed in a 5-minute window of the day (contracts.SessionLiveWindow) when a subscribe line of the window names a topic of it that mergestate.NamesPullRequest reads: notifications.github.<owner>.<repo>.pr.<n> followed by >, * or merge_state. A live session beats every 90 s with its whole topic list, so each window holds every live session's topics. peak is the window with the most such pull requests, with the sessions whose lines named them.",
+  "commands": [
+    "for each hour of the day: gcloud logging read 'resource.type=\"k8s_container\" AND resource.labels.namespace_name=\"envoy\" AND resource.labels.container_name=\"envoy-listener\" AND jsonPayload.msg=\"listener subscribe\" AND jsonPayload.topics:\".pr.\" AND timestamp>=\"<hour>\" AND timestamp<\"<next hour>\"' --project <production project> --format='json(timestamp,jsonPayload.session_id,jsonPayload.topics)' > subscribe-<hour>.json",
+    "for f in subscribe-*.json; do jq -c 'def prs: [.jsonPayload.topics[]? | select(test(\"^notifications\\\\.github\\\\.[^.]+\\\\.[^.]+\\\\.pr\\\\.[1-9][0-9]{0,9}\\\\.(>|\\\\*|merge_state)$\")) | split(\".\") | select(.[2] != \"*\" and .[2] != \">\" and .[3] != \"*\" and .[3] != \">\" and (.[5] | tonumber) <= 2147483647) | .[2] + \"/\" + .[3] + \"#\" + .[5]] | unique; .[] | {t: (.timestamp | sub(\"\\\\.[0-9]+Z$\"; \"Z\") | fromdateiso8601), s: .jsonPayload.session_id, p: prs} | select(.p | length > 0)' \"$f\"; done > lines.jsonl",
+    "jq -s -c 'map(select(.t >= 1796011200 and .t < 1796097600)) | {day_pull_requests: ([.[].p[]] | unique | length), day_sessions: (map(.s) | unique | length), bins: (group_by((.t / 300) | floor) | map({at: ((.[0].t / 300 | floor) * 300 | todate), pull_requests: ([.[].p[]] | unique | length), sessions: (map(.s) | unique | length)}))} | {day_pull_requests, day_sessions, peak: (.bins | max_by(.pull_requests)), mean: ((.bins | map(.pull_requests) | add) / (.bins | length))}' lines.jsonl",
+    "for each hour of the day: gcloud logging read 'resource.type=\"k8s_container\" AND resource.labels.namespace_name=\"envoy\" AND resource.labels.container_name=\"envoy-listener\" AND textPayload:\"github published\" AND (textPayload:\"event=push \" OR textPayload:\"event=pull_request \") AND timestamp>=\"<hour>\" AND timestamp<\"<next hour>\"' --project <production project> --format='value(timestamp,textPayload)' > published-<hour>.txt",
+    "cat published-*.txt | awk -F'\\t' '{d=\"\"; e=\"\"; a=\"\"; tp=\"\"; n=split($2, f, \" \"); for (i = 1; i <= n; i++) { if (f[i] ~ /^delivery=/) { d = substr(f[i], 10); gsub(/\"/, \"\", d) } else if (f[i] ~ /^event=/) e = substr(f[i], 7); else if (f[i] ~ /^action=/) a = substr(f[i], 8); else if (f[i] ~ /^topic=/) tp = substr(f[i], 7) } printf \"{\\\"ts\\\":\\\"%s\\\",\\\"d\\\":\\\"%s\\\",\\\"e\\\":\\\"%s\\\",\\\"a\\\":\\\"%s\\\",\\\"topic\\\":\\\"%s\\\"}\\n\", $1, d, e, a, tp}' > published.jsonl",
+    "jq -s -c 'map(select(.e == \"push\")) | group_by(.d) | map(.[0]) | {deliveries: length, to_main_or_master: map(select(.topic | test(\"\\\\.push\\\\.branch\\\\.(main|master)$\"))) | length}' published.jsonl",
+    "jq -c '{b: ((.t / 300) | floor), p: .p}' lines.jsonl | jq -s -c 'group_by(.b) | map({key: (.[0].b | tostring), value: ([.[].p[]] | unique | map({key: ., value: true}) | from_entries)}) | from_entries' > windows.json",
+    "jq -c --slurpfile w windows.json 'select(.e == \"pull_request\") | (.ts | sub(\"\\\\.[0-9]+Z$\"; \"Z\") | fromdateiso8601) as $t | (.topic | capture(\"^notifications\\\\.github\\\\.(?<o>[^.]+)\\\\.(?<r>[^.]+)\\\\.pr\\\\.(?<n>[0-9]+)$\")) as $m | {d, a, sub: (($w[0][((($t / 300) | floor) | tostring)] // {})[$m.o + \"/\" + $m.r + \"#\" + $m.n] // false)}' published.jsonl | jq -s -c 'group_by(.d) | map({a: .[0].a, sub: (map(.sub) | any)}) | map(select(.a | IN(\"opened\", \"reopened\", \"synchronize\", \"ready_for_review\", \"closed\"))) | {deliveries: length, subscribed: (map(select(.sub)) | length)}'"
+  ],
+  "peak": {
+    "at": "2026-12-01T01:25:00Z",
+    "pull_requests": 240,
+    "sessions": 74
+  },
+  "mean_pull_requests": 225.8,
+  "day_pull_requests": 366,
+  "day_sessions": 156,
+  "pushes": {
+    "deliveries": 23333,
+    "owing": 590,
+    "rule": "a push delivery, counted once by its GUID, whose topic names the branch main or master: a push to a base owes the read of each subscribed pull request on it (mergestate.Listener.Observe); a push to any other branch owes none of a pull request whose base is main"
+  },
+  "pull_request_triggers": {
+    "deliveries": 11715,
+    "owing": 815,
+    "rule": "a pull_request delivery, counted once by its GUID, of an action that owes a read (opened, reopened, synchronize, ready_for_review or closed: mergestate's parseTrigger) whose topic names a pull request subscribed in its 5-minute window"
+  }
+}

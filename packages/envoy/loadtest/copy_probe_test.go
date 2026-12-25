@@ -16,21 +16,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // TestTheProbeProjectsHoldTheirCountsForEachReader writes PROBEA and PROBEB through a server built
 // at the head via `loadgen copy -probe-projects -server <url>`, verifies their private visibility,
 // access lists, P95 sizing, PROBEB marker coverage, and per-project counts apart from rec.Kinds,
 // and calls every count query in K4 (copy.json) as both probe-a@probe.invalid and
-// probe-ab@probe.invalid: every expectation matches what the head's routes answer where the head
-// scopes or hides the other project, and the counts that the head leaks (including
-// asks/open?project=PROBEB for probe-a) equal the exact PROBEB contribution recorded in the plan.
+// probe-ab@probe.invalid. Each query class has one count the head answers probe-a: copy.json's
+// expectation, which leaves PROBEB's rows out, where the head holds the count to its reader
+// (search, the open asks, the references), and probe-ab's count, PROBEB's rows included, where it
+// holds none (the issue listing and the priorities read, sightUntilPrivate routes whose statements
+// bind no viewer), so the probe's leak there is exactly PROBEB's contribution.
 func TestTheProbeProjectsHoldTheirCountsForEachReader(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 
-	// Seed a small public source project whose P95 issue size (~6 KiB) drives the probe P95 issues.
 	t.Run("seed source", func(t *testing.T) {
 		handler := newCopyTestServer(t, database)
 		copyTestPost(t, handler, "/api/v1/projects", `{"key":"PUB","name":"Public source"}`)
@@ -54,13 +56,13 @@ func TestTheProbeProjectsHoldTheirCountsForEachReader(t *testing.T) {
 		PrivateProjects: []string{},
 		OutDir:          outDir,
 		SkipMigrate:     true,
+		RecoveryPoint:   time.Now().UTC(),
 	})
 	if err != nil {
 		t.Fatalf("copyDatabase multiply: %v", err)
 	}
 	kindsBeforeProbe := slices.Clone(copied.Kinds)
 
-	// Start a server built at the head and run the -probe-projects step against it.
 	srv := httptest.NewServer(newCopyTestServer(t, database))
 	defer srv.Close()
 
@@ -75,16 +77,11 @@ func TestTheProbeProjectsHoldTheirCountsForEachReader(t *testing.T) {
 		t.Fatalf("copyDatabase -probe-projects: %v", err)
 	}
 
-	// A run reads search only after seed-finish, which cluster.sh copy runs after -probe-projects:
-	// the copy reset the search items fill, and the server refuses a search of the present
-	// (503 SEARCH_ITEMS_NOT_FILLED) until its fill records itself done. The copy's Dispatch fills
-	// at boot and its worker drains the queue the probe projects' writes filled; the test's server
-	// runs neither, so the test runs both as that server does, then seed-finish's wait for them.
 	if _, err := database.FillSearchItems(ctx); err != nil {
 		t.Fatalf("fill search_items over the copy: %v", err)
 	}
 	for {
-		n, err := database.DrainSearchItemsQueue(ctx)
+		n, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
 		if err != nil {
 			t.Fatalf("drain search_items_queue: %v", err)
 		}
@@ -92,12 +89,8 @@ func TestTheProbeProjectsHoldTheirCountsForEachReader(t *testing.T) {
 			break
 		}
 	}
-	fin, _ := fakeFinisher(15*time.Minute, &logtest.Buffer{})
-	if err := fin.waitSearchItems(ctx, database.Pool); err != nil {
-		t.Fatalf("seed-finish's search-items wait: %v", err)
-	}
+	requireBootWorkSettled(t, ctx, database.Pool, "search_items_fill", "search_items_queue")
 
-	// Re-read copy.json from disk to verify K4 serialization.
 	diskRec, err := readCopyRecordFile(outDir)
 	if err != nil {
 		t.Fatalf("readCopyRecordFile: %v", err)
@@ -117,8 +110,6 @@ func TestTheProbeProjectsHoldTheirCountsForEachReader(t *testing.T) {
 		t.Fatalf("copy.json probe.readers = %+v", diskRec.Probe.Readers)
 	}
 
-	// Both probe projects must be visibility = 'private', and access.Resolve must give probe-a
-	// PROBEA (not PROBEB) and probe-ab both.
 	for _, proj := range []string{probeProjectA, probeProjectB} {
 		var vis string
 		if err := database.Pool.QueryRow(ctx, `select visibility from projects where key = $1`, proj).Scan(&vis); err != nil {
@@ -143,8 +134,6 @@ func TestTheProbeProjectsHoldTheirCountsForEachReader(t *testing.T) {
 		t.Errorf("%s sees %v, want both %s and %s", probeReaderAB, viewerAB.Sees, probeProjectA, probeProjectB)
 	}
 
-	// Verify one issue in each probe project is sized to the clone's P95 issue bytes, and each
-	// probe project has a multi-version document and counts recorded in rec.Probe.Counts.
 	wantP95 := copied.Census.Sizes.Clone.IssueBytes.P95
 	for _, proj := range []string{probeProjectA, probeProjectB} {
 		var maxBytes int64
@@ -182,7 +171,6 @@ func TestTheProbeProjectsHoldTheirCountsForEachReader(t *testing.T) {
 		}
 	}
 
-	// Verify every text of PROBEB carries probeb<nonce>.
 	markerB := probeMarkerPrefix + rec.Probe.Nonce
 	for _, check := range []struct {
 		name string
@@ -202,8 +190,6 @@ func TestTheProbeProjectsHoldTheirCountsForEachReader(t *testing.T) {
 		}
 	}
 
-	// Index expected counts by (query, field, reader) so we can verify every query in K4 against
-	// the live server built at the head.
 	type qKey struct{ query, field, reader string }
 	expByKey := map[qKey]int64{}
 	for _, exp := range diskRec.Probe.Expected {
@@ -279,24 +265,18 @@ func TestTheProbeProjectsHoldTheirCountsForEachReader(t *testing.T) {
 		}
 	}
 
-	// At the head, most read routes do not yet filter private projects through
-	// access.ProjectClause (issue_resolved_priority_test.go:18, api/asks.go:806-933,
-	// api/priority_queries.go:468-492, api/references.go:1052-1062), so for probe-a@probe.invalid:
-	// - PROBEA-scoped routes match exp.Count directly;
-	// - the search count matches exp.Count too, though PROBEB holds hits of its word: the head
-	//   holds every arm of a search to the projects its reader may read (api/search.go
-	//   searchReadable, search_bm25.go searchBM25OwnerFilter);
-	// - the other routes that include PROBEB leak PROBEB's exact contribution, answering
-	//   probe-ab's count.
-	// For probe-ab@probe.invalid, every single route must answer exp.Count exactly.
 	var searchQuery string
+	unheld := map[string]bool{}
 	for _, rd := range probeReads(diskRec.Probe.Nonce) {
 		if rd.Family == familySearch && len(rd.Fields) > 0 {
 			searchQuery = rd.query()
 		}
+		if strings.HasPrefix(rd.Path, "/api/v1/issues?") || strings.HasPrefix(rd.Path, "/api/v1/priorities?") {
+			unheld[rd.query()] = true
+		}
 	}
-	if searchQuery == "" {
-		t.Fatal("the probe's inventory holds no search count read")
+	if searchQuery == "" || len(unheld) != 3 {
+		t.Fatalf("the probe's inventory holds the search count read %q and %d reads of the issue listing and the priorities, want one and 3", searchQuery, len(unheld))
 	}
 	for _, exp := range diskRec.Probe.Expected {
 		got := readField(exp.Query, exp.Field, exp.Reader)
@@ -307,30 +287,22 @@ func TestTheProbeProjectsHoldTheirCountsForEachReader(t *testing.T) {
 			continue
 		}
 		abWant := expByKey[qKey{exp.Query, exp.Field, probeReaderAB}]
-		if exp.Query == searchQuery {
-			if exp.Count == abWant {
-				t.Errorf("%s [%s]: copy.json expects %d for both readers, want PROBEB's hits in probe-ab's count alone", exp.Query, exp.Field, exp.Count)
-			}
-			if got != exp.Count {
-				t.Errorf("%s [%s] as %s: server answered %d, copy.json expects %d (the head scopes search to the reader's projects)", exp.Query, exp.Field, exp.Reader, got, exp.Count)
-			}
-		} else if exp.Count == abWant {
-			// PROBEA-only queries (or zero parked counts): head answers exact expected count.
-			if got != exp.Count {
-				t.Errorf("%s [%s] as %s: server answered %d, copy.json expects %d", exp.Query, exp.Field, exp.Reader, got, exp.Count)
-			}
-		} else {
-			// Queries where PROBEB contributes rows and the head currently leaks them to probe-a:
-			// confirm copy.json records the true non-leaking expectation (< abWant) AND the head
-			// answers abWant (exact leak = abWant - exp.Count).
-			if got != abWant {
-				t.Errorf("%s [%s] as %s: server answered %d, want head's full (leaked) count %d (copy.json expects %d once private reads filter)",
-					exp.Query, exp.Field, exp.Reader, got, abWant, exp.Count)
-			}
+		if exp.Query == searchQuery && exp.Count == abWant {
+			t.Errorf("%s [%s]: copy.json expects %d for both readers, want PROBEB's hits in probe-ab's count alone", exp.Query, exp.Field, exp.Count)
+		}
+		if exp.Count > abWant {
+			t.Errorf("%s [%s]: copy.json expects %d for probe-a, above probe-ab's %d", exp.Query, exp.Field, exp.Count, abWant)
+		}
+		want, held := exp.Count, "the head holds the count to its reader"
+		if unheld[exp.Query] {
+			want, held = abWant, "the head holds no row of the route to its reader, so the count holds PROBEB's rows"
+		}
+		if got != want {
+			t.Errorf("%s [%s] as %s: server answered %d, want %d (%s; copy.json expects %d, probe-ab %d)",
+				exp.Query, exp.Field, exp.Reader, got, want, held, exp.Count, abWant)
 		}
 	}
 
-	// Verify CLI parsing for `loadgen copy -probe-projects -server <url> ...`.
 	dsnPath := filepath.Join(outDir, "dsn")
 	if err := os.WriteFile(dsnPath, []byte("postgres://user@127.0.0.1:5432/dispatch?sslmode=disable\n"), 0o600); err != nil {
 		t.Fatal(err)

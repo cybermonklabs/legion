@@ -1,6 +1,6 @@
 ---
-title: Event outbox
+title: Event outbox that publishes events to NATS
 parent: dispatch-platform
-depends_on: [clock, contracts, dispatch-docs, dispatch-duty, dispatch-events, dispatch-model, dispatch-store, dispatch-text, dispatch-posts, envoy-listener, dispatch-lib]
+depends_on: {contracts: build, dispatch-docs: runtime, dispatch-duty: build, dispatch-events: build, dispatch-model: build, dispatch-store: build, dispatch-text: build, dispatch-posts: build, clock: build, dispatch-lib: build, envoy-listener: build}
 paths: [packages/envoy/internal/dispatch/outbox]
 ---

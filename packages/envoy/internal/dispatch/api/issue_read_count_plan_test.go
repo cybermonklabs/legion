@@ -17,10 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// The connection starts with generic plans forced; auto_explain observes each
-// request's actual plan without executing another measured query.
+// If this test fails because it is brittle, delete it.
 func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -48,11 +48,9 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := database.Pool.Exec(ctx, `analyze comment_blocks,comment_block_refs,graph_nodes`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze comment_blocks,comment_block_refs,graph_nodes`); err != nil {
 		t.Fatal(err)
 	}
-	// A no-count read must leave every statement it ran under the generic session plan.
-	// Run it before counted reads so their custom counts cannot contaminate this check.
 	plans.take(t)
 	noCountReq := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+fixture.key+"?referenced_by_count=none", nil)
 	noCountReq.Header.Set("Authorization", "Bearer agent-token")
@@ -153,15 +151,13 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	}
 	t.Logf("issue row before count: %d generic plans, %d custom plans", rowGeneric, rowCustom)
 
-	// The tuple history makes a 4 MB sort spill while the same custom plan fits in 8 MB.
-	// It is added after the buffer-cost comparison so the two controls measure their own fixtures.
 	if _, err := database.Pool.Exec(ctx, `insert into graph_tuples (from_kind,from_id,kind,to_kind,to_id,at,who,source_event,asserted)
 		select 'block','SORT-2/doc-'||(n/2)::text||'#b1',
 		       'mentions','issue',$1,now(),'{"kind":"user","id":"alice"}',0,true
 		from generate_series(1,50000) n`, fixture.key); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(ctx, `analyze graph_tuples`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze graph_tuples`); err != nil {
 		t.Fatal(err)
 	}
 	sent := explaintest.BatchedBy(t, func(tx pgx.Tx) error {
@@ -171,10 +167,16 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 		}
 		return batch.Send(ctx, tx).Close()
 	})
-	if len(sent) != 1 || sent[0].SQL != countSQL {
-		t.Fatal("the independent control did not obtain exactly the issue count statement that ran")
+	var queued *explaintest.Statement
+	for index := range sent {
+		if sent[index].SQL == countSQL {
+			queued = &sent[index]
+			break
+		}
 	}
-	queued := sent[0]
+	if queued == nil {
+		t.Fatal("the independent control did not obtain the issue count statement that ran")
+	}
 	for _, control := range []struct {
 		memory string
 		spills bool

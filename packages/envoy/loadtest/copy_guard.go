@@ -22,9 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// cloudSQLAllowedDatabases are the only databases a Cloud SQL target may hold once pre-copy
-// database cleanup has removed broker and legion_*: dispatch, the copy's own ranking copy of it
-// (copyRankDatabase), and the system databases.
 var cloudSQLAllowedDatabases = map[string]bool{
 	"dispatch":       true,
 	copyRankDatabase: true,
@@ -34,7 +31,6 @@ var cloudSQLAllowedDatabases = map[string]bool{
 	"cloudsqladmin":  true,
 }
 
-// inClusterAllowedDatabases are the only databases an in-cluster Postgres copy pod may hold.
 var inClusterAllowedDatabases = map[string]bool{
 	"dispatch":       true,
 	"dispatch_seed":  true,
@@ -44,7 +40,6 @@ var inClusterAllowedDatabases = map[string]bool{
 	"template1":      true,
 }
 
-// copyTargetInfo carries metadata observed by a target's guard before any write runs.
 type copyTargetInfo struct {
 	Instance        string
 	Tier            string
@@ -52,9 +47,6 @@ type copyTargetInfo struct {
 	DatabaseName    string
 }
 
-// copyTargetProbe reads read-only identity facts from the target Postgres server.
-// Production uses pgCopyProbe backed by a live *pgxpool.Pool; unit tests may supply a fake probe
-// to verify allowed-database pass/fail boundaries when the shared pod Postgres holds legion_test.
 type copyTargetProbe interface {
 	serverAddr(ctx context.Context) (string, error)
 	currentDatabase(ctx context.Context) (string, error)
@@ -110,20 +102,13 @@ func (p pgCopyProbe) serverVersion(ctx context.Context) (string, error) {
 	return ver, nil
 }
 
-// copyTarget is one target kind accepted by copyDatabase. Each target enforces its own pre-write
-// guard before any table is read for mutation or written.
 type copyTarget interface {
 	targetKind() string
 	targetDSN() string
-	// existingStore returns a *store.Store already owned by the caller (used by the storetest
-	// test target), or nil when copyDatabase should open and close its own store from targetDSN.
 	existingStore() *store.Store
 	guard(ctx context.Context, probe copyTargetProbe) (copyTargetInfo, error)
 }
 
-// cloudSQLCopyTarget guards a Cloud SQL clone target (-target cloudsql). It makes no Google read:
-// the instance name is -instance and the instance's private address is the DSN's host.
-// ProdAddress and InstancePrefix are REQUIRED inputs (flags), never defaults or constants in code.
 type cloudSQLCopyTarget struct {
 	DSN            string
 	Instance       string
@@ -135,10 +120,6 @@ func (t cloudSQLCopyTarget) targetKind() string          { return "cloudsql" }
 func (t cloudSQLCopyTarget) targetDSN() string           { return t.DSN }
 func (t cloudSQLCopyTarget) existingStore() *store.Store { return nil }
 
-// hostAddr runs the checks that need no database connection, before the database is opened: the
-// instance name's required prefix, and the instance's private address read from the DSN's host
-// (pgx.ParseConfig), which must be an IP address and must not be production's address. It returns
-// that address for the guard to match against inet_server_addr().
 func (t cloudSQLCopyTarget) hostAddr() (netip.Addr, error) {
 	if strings.TrimSpace(t.Instance) == "" {
 		return netip.Addr{}, errors.New("cloudsql target requires -instance (Cloud SQL instance name)")
@@ -172,7 +153,6 @@ func (t cloudSQLCopyTarget) hostAddr() (netip.Addr, error) {
 }
 
 func (t cloudSQLCopyTarget) guard(ctx context.Context, probe copyTargetProbe) (copyTargetInfo, error) {
-	// Name and host checks first, before any query touches the database.
 	hostAddr, err := t.hostAddr()
 	if err != nil {
 		return copyTargetInfo{}, err
@@ -221,23 +201,15 @@ func (t cloudSQLCopyTarget) guard(ctx context.Context, probe copyTargetProbe) (c
 	}, nil
 }
 
-// inClusterRunLabels holds the run labels observed on the Postgres Service and the copy's lock
-// ConfigMap (dispatch-loadtest-lock) in the target namespace.
 type inClusterRunLabels struct {
 	ServiceRun string
 	LockRun    string
 }
 
-// inClusterCopyTarget guards the cluster copy's own Postgres pod (-target incluster).
-// The DSN's host must be the Postgres Service of the copy's own namespace, whose
-// dispatch-loadtest/run label matches the copy's lock ConfigMap (dispatch-loadtest-lock), and the
-// server may hold only dispatch, dispatch_seed, postgres, template0 and template1.
 type inClusterCopyTarget struct {
-	DSN         string
-	Namespace   string
-	ServiceName string
-	// LookupRunLabels reads the Service's dispatch-loadtest/run label and the lock ConfigMap's
-	// run id from Kubernetes. Nil uses readInClusterRunLabels (the pod's in-cluster ServiceAccount).
+	DSN             string
+	Namespace       string
+	ServiceName     string
 	LookupRunLabels func(ctx context.Context, namespace, serviceName string) (inClusterRunLabels, error)
 }
 
@@ -311,8 +283,6 @@ func (t inClusterCopyTarget) guard(ctx context.Context, probe copyTargetProbe) (
 	}, nil
 }
 
-// readInClusterRunLabels queries the Kubernetes API from inside the copy's runner pod to read
-// Service/<serviceName>'s dispatch-loadtest/run label and ConfigMap/dispatch-loadtest-lock's run id.
 func readInClusterRunLabels(ctx context.Context, namespace, serviceName string) (inClusterRunLabels, error) {
 	host := os.Getenv("KUBERNETES_SERVICE_HOST")
 	port := os.Getenv("KUBERNETES_SERVICE_PORT")
@@ -394,7 +364,6 @@ func fetchInClusterRunLabels(ctx context.Context, client *http.Client, baseURL, 
 	}, nil
 }
 
-// checkAllowedDatabases refuses a Postgres server holding any database outside allowed.
 func checkAllowedDatabases(kind string, dbs []string, allowed map[string]bool) error {
 	var foreign []string
 	for _, db := range dbs {

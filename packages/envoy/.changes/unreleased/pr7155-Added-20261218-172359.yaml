@@ -4,9 +4,8 @@ body: |-
   (`logging.NewCloudHandler`), so Cloud Logging stores it as a structured entry at INFO rather than
   at ERROR. A writer of its own puts the line on stderr off the request's path: a log pipe that
   blocks holds no request on its access line, while the server's other lines on stderr are still
-  written synchronously, and `envoy_dispatch_access_lines_total` counts each line written,
-  dropped, failed or abandoned at shutdown, each outcome served at 0 from the first scrape. Every
-  reader of the line in this repository takes the JSON form and the text form.
+  written synchronously. `envoy_dispatch_access_lines_total` counts each line written,
+  dropped, failed or abandoned at shutdown, each outcome served at 0 from the first scrape.
   `/metrics` gains the series a ten-times load needs: each SQL statement's time by the module and
   function that own it and the fingerprint of its text, horizon lag, transaction ids, WAL bytes and
   transaction-id age, committed events by type, outbox send time by destination and events
@@ -14,6 +13,8 @@ body: |-
   room bytes, the largest room append queue, room-sync sends, pool connections, the oldest head
   owed a CI read, and the size of each table and index of the schema, read at the start and then
   once a day, and again a minute after a read that could not size each of them.
+  `DISPATCH_TEST_DB_SIZE_RETRY`, gated by `DISPATCH_TEST_HOOKS=1`, shortens only failed or
+  incomplete size-read retries in tests; successful reads keep their own interval.
 time: 2026-12-18T17:23:59Z
 custom:
   Issue: pr7155

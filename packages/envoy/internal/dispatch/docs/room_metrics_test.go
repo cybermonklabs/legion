@@ -17,7 +17,7 @@ import (
 	"github.com/reearth/ygo/encoding"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -28,17 +28,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// newMeteredService is a document service on database whose rooms' series are registered on
-// registry (Deps.Metrics), its deps changed by each of with, shut down when the test ends
-// (docstest.Shutdown). A test serves it (newTestServer) once it has set the hooks it reads.
 func newMeteredService(t *testing.T, database *store.Store, registry *metrics.Registry, with ...func(*Deps)) *Service {
 	t.Helper()
 	deps := testServiceDeps(database)
 	deps.Settle, deps.Metrics = time.Hour, registry
+	deps.RoomIdleTimeout = heldRoomIdleTimeout
 	for _, change := range with {
 		change(&deps)
 	}
 	service := New(deps)
+	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
@@ -47,9 +46,6 @@ func newMeteredService(t *testing.T, database *store.Store, registry *metrics.Re
 	return service
 }
 
-// sampleOf reads one sample off registry's exposition text: the value of name, a series' full
-// name with its suffix where it has one, with labels, its label text as the registry writes it
-// ("" for none); 0 where the scrape holds no such sample.
 func sampleOf(t *testing.T, registry *metrics.Registry, family, name, labels string) float64 {
 	t.Helper()
 	for line := range strings.SplitSeq(string(registry.Text(family)), "\n") {
@@ -66,7 +62,6 @@ func sampleOf(t *testing.T, registry *metrics.Registry, family, name, labels str
 	return 0
 }
 
-// gauge reads the gauge name, with no labels, off registry.
 func gauge(t *testing.T, registry *metrics.Registry, name string) int64 {
 	t.Helper()
 	return int64(sampleOf(t, registry, name, name, ""))
@@ -113,8 +108,6 @@ func TestRoomGaugesCountRoomsSocketsAndEditors(t *testing.T) {
 		t.Fatal("a page one version newer creating what this process creates was authenticated read-only")
 	}
 	await("two rooms with one writable socket each", 2, 2, 2)
-	// ygo writes the token's answer after the hook that records it returns
-	// (authorizeSchemaVersion), so the gauges hold it once the page has read that answer.
 	unreadable := page(version+1, version+1)
 	readOnly := mustDialPage(t, server.URL, first, unreadable)
 	if tokenWritable(t, readOnly, first, unreadable.Get("schema_version")) {
@@ -124,7 +117,6 @@ func TestRoomGaugesCountRoomsSocketsAndEditors(t *testing.T) {
 		t.Fatalf("beside a socket answered read-only the gauges read %d rooms, %d document sockets and %d editors, want 2, 3 and 2: the read-only socket counts as a socket and not as an editor", rooms, sockets, editors)
 	}
 
-	// The re-check's fleet admits the newer page and not the current one (schemaFleet.admits).
 	service.schemaAdmissions.revokeUnless(schemaFleet{minVersion: version, maxCreatable: version + 1})
 	if _, sockets, editors := state(); editors != 1 || sockets != 3 {
 		t.Fatalf("once the re-check revoked one writable socket the gauges read %d editors and %d sockets, want 1 editor and the socket still counted until it closes", editors, sockets)
@@ -172,8 +164,6 @@ func TestRoomGaugesCountRoomsSocketsAndEditors(t *testing.T) {
 		if err := AppendRenderOnlySchemaViolationForTest(context.Background(), service.store, outside); err != nil {
 			t.Fatal(err)
 		}
-		// The refused socket's close waits for its reply until the shared give-up, not production's
-		// second (closeRefusedSocket).
 		refusing := newMeteredService(t, database, metrics.New())
 		refusing.srv.CloseFrameTimeout = socketWriteTimeout(clock.DeadlineAt(testwait.GiveUpAt(t)), 0)
 		refusingServer := newTestServer(t, refusing)
@@ -182,7 +172,6 @@ func TestRoomGaugesCountRoomsSocketsAndEditors(t *testing.T) {
 			t.Fatalf("connect outside-schema document: response=%#v err=%v, want an upgrade the server closes", response, err)
 		}
 		defer connection.Close()
-		// The close is read with a close handler that answers nothing, so no reply goes back.
 		connection.SetCloseHandler(func(int, string) error { return nil })
 		_ = connection.SetReadDeadline(socketDeadline(t))
 		var closed *gws.CloseError
@@ -245,7 +234,6 @@ func TestRoomResidentBytesAndLargestQueue(t *testing.T) {
 	})
 }
 
-// roomSyncSends is each channel's count of envoy_dispatch_room_sync_sends_total on registry.
 func roomSyncSends(t *testing.T, registry *metrics.Registry) map[string]int64 {
 	t.Helper()
 	counts := map[string]int64{}
@@ -283,6 +271,15 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 	registryA, registryB := metrics.New(), metrics.New()
 	taskA := newMeteredService(t, database, registryA)
 	taskB := newMeteredService(t, storetest.SecondProcess(t, database), registryB)
+	wantInitial := map[string]int64{
+		documentHeadChannel: 0, documentChangedChannel: 0, documentAwarenessChannel: 0,
+		documentRemovedChannel: 0, documentQueryChannel: 0, documentAnswerChannel: 0,
+	}
+	for _, registry := range []*metrics.Registry{registryA, registryB} {
+		if initial := roomSyncSends(t, registry); !maps.Equal(initial, wantInitial) {
+			t.Fatalf("the initial room-sync scrape is %v, want each sending channel at zero: %v", initial, wantInitial)
+		}
+	}
 	taskA.roomQueries.wait, taskB.roomQueries.wait = roomWait(t), roomWait(t)
 	seedServiceText(t, taskA, artifactID, "First.\n\nSecond.\n")
 	runRoomSync(t, newRoomSync(taskA))
@@ -293,7 +290,6 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 	waitForLandedAppends(t, taskA, artifactID)
 	waitForLandedAppends(t, taskB, artifactID)
 
-	// rise runs act and answers what each channel's count rose by on registry.
 	rise := func(t *testing.T, registry *metrics.Registry, act func()) map[string]int64 {
 		t.Helper()
 		before := roomSyncSends(t, registry)
@@ -307,8 +303,6 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 		return rose
 	}
 	pair := map[string]int64{documentHeadChannel: 1, documentChangedChannel: 1}
-	// announced is the head and bare announcements a rise holds: a joined write also asks the other
-	// process to store its room first (room_query.go), a query of its own.
 	announced := func(rose map[string]int64) map[string]int64 {
 		kept := maps.Clone(rose)
 		maps.DeleteFunc(kept, func(channel string, _ int64) bool {
@@ -363,8 +357,6 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 		documentRemovedChannel: func(t *testing.T) {
 			removed := createIssueDocument(t, database, 2, "# Removed")
 			removal := map[string]int64{documentRemovedChannel: 1}
-			// The joined ledger counts its removal itself, so what it hands its caller to count
-			// after the commit counts nothing more.
 			rose := rise(t, registryA, func() {
 				var sent RoomSyncSends
 				if err := joinedWrite(taskA, func(ctx context.Context) error {
@@ -437,8 +429,6 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 			if want := map[string]int64{documentQueryChannel: 1}; !maps.Equal(rose, want) {
 				t.Errorf("task A's query raised %v, want %v", rose, want)
 			}
-			// Task B counts its answer once its pg_notify returns, which can come after task A
-			// has read the answer and ask has returned.
 			testwait.Until(t, "task B's answer to raise its "+documentAnswerChannel+" count", func() (int64, bool) {
 				answered := roomSyncSends(t, registryB)[documentAnswerChannel] - beforeB[documentAnswerChannel]
 				return answered, answered >= 1
@@ -449,8 +439,6 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 			if _, err := database.Pool.Exec(context.Background(), `update issues set closed_at = now() where key = 'DOC-1'`); err != nil {
 				t.Fatalf("close the document's issue: %v", err)
 			}
-			// A room hears the close on its record (setRoomIssueOpen); a room no longer kept has
-			// nothing to hear it on.
 			heard := func(service *Service) bool {
 				state := service.lockExistingState(artifactID)
 				if state == nil {
@@ -489,14 +477,11 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 	}
 }
 
-// roomTrip is one observation of the room round trip, as roomMetrics.roundTripped hands it.
 type roomTrip struct {
 	received, returned time.Time
 	outcome            string
 }
 
-// roundTrips records every room round trip service observes, from the moment it is called; call
-// it before the service serves a socket.
 func roundTrips(service *Service) func() []roomTrip {
 	var mu sync.Mutex
 	var observed []roomTrip
@@ -512,8 +497,6 @@ func roundTrips(service *Service) func() []roomTrip {
 	}
 }
 
-// roundTripService is a document service on a document of its own seeded with "before", whose
-// round trips are recorded, served, with carol's browser connected to the room and writable.
 func roundTripService(t *testing.T) (service *Service, room string, browser *docstest.Peer, observed func() []roomTrip, registry *metrics.Registry) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -526,7 +509,6 @@ func roundTripService(t *testing.T) (service *Service, room string, browser *doc
 	return service, room, browser, observed, registry
 }
 
-// awaitRoundTrips waits for observed to hold n round trips and answers them.
 func awaitRoundTrips(t *testing.T, observed func() []roomTrip, n int, what string) []roomTrip {
 	t.Helper()
 	return testwait.Until(t, what, func() ([]roomTrip, bool) {
@@ -535,13 +517,11 @@ func awaitRoundTrips(t *testing.T, observed func() []roomTrip, n int, what strin
 	})
 }
 
-// roundTripCount is the room round trip histogram's count under outcome.
 func roundTripCount(t *testing.T, registry *metrics.Registry, outcome string) float64 {
 	t.Helper()
 	return sampleOf(t, registry, roomRoundTripSeconds, roomRoundTripSeconds+"_count", `{outcome="`+outcome+`"}`)
 }
 
-// roundTripSum is the room round trip histogram's sum of seconds under outcome.
 func roundTripSum(t *testing.T, registry *metrics.Registry, outcome string) float64 {
 	t.Helper()
 	return sampleOf(t, registry, roomRoundTripSeconds, roomRoundTripSeconds+"_sum", `{outcome="`+outcome+`"}`)
@@ -550,13 +530,9 @@ func roundTripSum(t *testing.T, registry *metrics.Registry, outcome string) floa
 // The room round trip runs from the document socket's receipt of a browser's update (the
 // awareness filter's stamp, connectionState.received) to the return of the hook that applies it
 // (onPeerUpdate), observed once per update by ygo's verdict on it.
+//
+//nolint:paralleltest // Reads process-wide goroutine stacks and measures 600 ms wall-clock waits.
 func TestRoomRoundTripEndsWhenTheEditorIsAnswered(t *testing.T) {
-	// Not parallel: it reads every goroutine's stack in the process to find a browser's read loop
-	// waiting in ygo, and holds spans of 600 ms of the wall clock that a loaded machine stretches.
-	// holdPastTheBuffer holds room's appends on its document's lock with a browser's first edit
-	// waiting on it, and commits a full persistence buffer and one more behind it, so the room's
-	// read loops wait in ygo's awaitPersistence before they apply the next update. It answers what
-	// lets the appends go.
 	holdPastTheBuffer := func(t *testing.T, service *Service, room string, browser *docstest.Peer, observed func() []roomTrip) (unlock func()) {
 		t.Helper()
 		unlock = holdDocumentLock(t, service.store, room)
@@ -602,8 +578,6 @@ func TestRoomRoundTripEndsWhenTheEditorIsAnswered(t *testing.T) {
 		if got := roundTripCount(t, registry, roundTripApplied) - applied; got != 1 {
 			t.Errorf("the histogram counted %v applied round trips for the update, want 1", got)
 		}
-		// The receipt came after sent and the observation before elapsed was read, so the value
-		// the histogram took lies between the hold and that span, whatever a loaded machine adds.
 		if took := roundTripSum(t, registry, roundTripApplied) - summed; took < 0.6 || took > elapsed.Seconds() {
 			t.Errorf("the histogram recorded %vs for the held update, want at least the 0.6s it was held and at most the %v since it was sent", took, elapsed)
 		}
@@ -728,10 +702,6 @@ func TestRoomRoundTripEndsWhenTheEditorIsAnswered(t *testing.T) {
 	})
 }
 
-// readSyncStatus reads connection until the room sends a Hocuspocus SyncStatus, and puts its flag
-// on statuses: 1 for an update the room applied and stored, 0 otherwise. It runs off the test's
-// goroutine, so it answers a failed read rather than failing the test, and reads until
-// socketDeadline.
 func readSyncStatus(t *testing.T, connection *gws.Conn, statuses chan<- uint64) error {
 	_ = connection.SetReadDeadline(socketDeadline(t))
 	for {
@@ -747,7 +717,7 @@ func readSyncStatus(t *testing.T, connection *gws.Conn, statuses chan<- uint64) 
 		if err != nil {
 			return fmt.Errorf("read the Hocuspocus message type: %w", err)
 		}
-		if kind != 8 { // Hocuspocus SyncStatus
+		if kind != 8 {
 			continue
 		}
 		flag, err := decoder.ReadVarUint()

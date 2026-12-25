@@ -22,8 +22,6 @@ func TestStoreBatchQueueAllocatesNothingAfterItsFirstStatement(t *testing.T) {
 	// Not parallel: testing.AllocsPerRun counts process-wide allocations and panics during parallel tests.
 	var b Batch
 	b.Queue("select id from issues where key = 'first'")
-	// Each run queues into the room the first statement left: the chunk of statements, the pgx
-	// batch's list and the owners. A caller keeps no pointer into the chunk here, so it is reused.
 	allocs := testing.AllocsPerRun(100, func() {
 		b.batch.QueuedQueries, b.owners, b.queries = b.batch.QueuedQueries[:0], b.owners[:0], b.queries[:0]
 		b.Queue("select id from issues where key = 'first'")
@@ -36,19 +34,66 @@ func TestStoreBatchQueueAllocatesNothingAfterItsFirstStatement(t *testing.T) {
 	}
 }
 
-// pgxBatchUses is where a non-test file of the server may name pgx.Batch, by the declaration that
-// holds it, with how many times: pgx's sending side, which keeps pgx's signature (each SendBatch,
-// the interfaces that name it, the cut path that sends a batch's statements one at a time, and the
-// statement timer that reads the batch pgx hands it), the sites that queue nothing (an empty batch
-// for failed rows, WriteBatch's reset and the part of its queued statements it sends), and
-// store.Batch's own pgx batch and the context that carries its owners. Every batch the server
-// queues into is a store.Batch, and every function that fills or sends one takes a *store.Batch.
+func queueLockIntoBatch(b *Batch) {
+	QueueLockWait(b, "", "select pg_advisory_xact_lock(0, 927)")
+}
+
+func queueLockIntoWriteBatch(b *WriteBatch) {
+	b.QueueLockWait("", "select pg_advisory_xact_lock(0, 928)")
+}
+
+func execLockWithCallerOwner(ctx context.Context, q LockWaiter) error {
+	return ExecLockWait(ctx, q, "select pg_advisory_xact_lock(0, 929)")
+}
+
+func TestTimeoutLockHelpersKeepTheSQLQueueOwner(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openEmptyTestStore(t)
+	registry := metrics.New()
+	database.Pool.ObserveStatements(registry)
+	var b Batch
+	queueLockIntoBatch(&b)
+	if err := b.Send(ctx, database.Pool).Close(); err != nil {
+		t.Fatalf("send the batch lock: %v", err)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	var write WriteBatch
+	queueLockIntoWriteBatch(&write)
+	if err := write.Send(ctx, tx); err != nil {
+		t.Fatalf("send the write-batch lock: %v", err)
+	}
+	if err := execLockWithCallerOwner(ctx, tx); err != nil {
+		t.Fatalf("send the direct lock: %v", err)
+	}
+	observed := readStatementSeries(t, registry)
+	for _, row := range []struct{ owner, sql string }{
+		{"queueLockIntoBatch", "select pg_advisory_xact_lock(0, 927)"},
+		{"queueLockIntoWriteBatch", "select pg_advisory_xact_lock(0, 928)"},
+		{"execLockWithCallerOwner", "select pg_advisory_xact_lock(0, 929)"},
+	} {
+		key := statementSeriesKeyTest{module: "store", statement: row.owner + "/" + StatementFingerprint(row.sql)}
+		if count := observed[key].count; count != 1 {
+			t.Errorf("%s owns %d lock observations, want 1", row.owner, count)
+		}
+	}
+}
+
 var pgxBatchUses = map[string]int{
 	"internal/dispatch/api/server.go|queryer":                                 1,
 	"internal/dispatch/events/horizon.go|HorizonDB":                           1,
+	"internal/dispatch/events/horizon.go|HorizonConn":                         1,
+	"internal/dispatch/events/horizon.go|Horizon":                             1,
+	"internal/dispatch/refs/refs.go|BatchQueryer":                             1,
 	"internal/dispatch/store/ownerlock.go|OwnerLocker":                        1,
 	"internal/dispatch/store/pool.go|(*Pool).SendBatch":                       1,
 	"internal/dispatch/store/pool_cut.go|(*Pool).sendBatchAtCut":              1,
+	"internal/dispatch/store/statement_timeout.go|LockWaiter":                 1,
+	"internal/dispatch/delivery/window_apply.go|windowDB":                     1,
 	"internal/dispatch/store/pool_cut.go|(*cutTx).SendBatch":                  1,
 	"internal/dispatch/store/pool_cut.go|bindBatch":                           1,
 	"internal/dispatch/store/statement_time.go|(*statementTimer).batchSeries": 1,
@@ -60,6 +105,7 @@ var pgxBatchUses = map[string]int{
 	"internal/dispatch/store/batch.go|queuedOwners":                           1,
 	"internal/dispatch/store/batch.go|withQueueOwners":                        1,
 	"internal/dispatch/store/batch.go|queueOwnersOf":                          1,
+	"internal/dispatch/store/storetest/statement_timeout.go|ProbeRestores":    3,
 }
 
 // TestEveryBatchTheServerQueuesIsAStoreBatch is the static half of
@@ -138,8 +184,6 @@ func TestEveryBatchTheServerQueuesIsAStoreBatch(t *testing.T) {
 	}
 }
 
-// importName is the name file refers to the package at path by, fallback where it imports it
-// unnamed, and "" where it does not import it.
 func importName(file *ast.File, path, fallback string) string {
 	for _, imported := range file.Imports {
 		if unquoted, err := strconv.Unquote(imported.Path.Value); err != nil || unquoted != path {
@@ -153,8 +197,6 @@ func importName(file *ast.File, path, fallback string) string {
 	return ""
 }
 
-// declName is the declaration's name as the go/parser inventories key it: a function by its name,
-// a method by its receiver and name, and a type or a variable by the name it declares.
 func declName(decl ast.Decl) string {
 	switch decl := decl.(type) {
 	case *ast.FuncDecl:
@@ -183,8 +225,6 @@ func declName(decl ast.Decl) string {
 	return ""
 }
 
-// Each of these queues a statement that another function sends, so each statement is named by
-// the function that queued it, never by its sender.
 func queueIntoBatch(b *Batch) {
 	b.Queue("select 1 as batch_queued_col")
 }
@@ -217,7 +257,96 @@ func sendWriteBatchIn(ctx context.Context, tx pgx.Tx, b *WriteBatch) error {
 	return b.Send(ctx, tx)
 }
 
-// deferringStep stands for a docs ledger's Queue: it saves the owner of the step it is handed.
+func queueLastIntoWriteBatch(b *WriteBatch, value int) {
+	b.QueueLast("values", value, lastValuesStatement)
+}
+
+func queueLastAgainIntoWriteBatch(b *WriteBatch, value int) {
+	b.QueueLast("values", value, func([]any) (string, string, []any) {
+		return "wrong builder", "not SQL", nil
+	})
+}
+
+func lastValuesStatement(values []any) (string, string, []any) {
+	numbers := make([]int, len(values))
+	for i, value := range values {
+		numbers[i] = value.(int)
+	}
+	return "insert the deferred values", "insert into last_values (n) select unnest($1::int[])", []any{numbers}
+}
+
+func (b *WriteBatch) queueLastFromForwarder() {
+	b.QueueLast("step", 4, func([]any) (string, string, []any) {
+		return "insert the step value", "insert into last_values (n) values (4)", nil
+	})
+}
+
+func TestWriteBatchLastStatementsKeepTheirQueueOwners(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openEmptyTestStore(t)
+	registry := metrics.New()
+	database.Pool.ObserveStatements(registry)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "create temporary table last_values (position bigserial, n int)"); err != nil {
+		t.Fatalf("create the deferred values table: %v", err)
+	}
+	var b WriteBatch
+	firstStep := stepOwner()
+	if err := b.RunStep(firstStep, func(b *WriteBatch) error {
+		queueLastIntoWriteBatch(b, 1)
+		b.queueLastFromForwarder()
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	queueLastAgainIntoWriteBatch(&b, 2)
+	if b.last[0].owner.step != firstStep || b.last[1].owner.step != firstStep {
+		t.Fatalf("a later registration replaced the queued step owner: %+v", b.last)
+	}
+	b.Queue("", "insert into last_values (n) values (3)")
+	before := readStatementSeries(t, registry)
+	if err := sendWriteBatchIn(ctx, tx, &b); err != nil {
+		t.Fatalf("send the write batch: %v", err)
+	}
+	after := readStatementSeries(t, registry)
+	for _, row := range []struct {
+		owner, sql string
+	}{
+		{"queueLastIntoWriteBatch", "insert into last_values (n) select unnest($1::int[])"},
+		{"stepOwner", "insert into last_values (n) values (4)"},
+	} {
+		key := statementSeriesKeyTest{module: "store", statement: row.owner + "/" + StatementFingerprint(row.sql)}
+		if count := after[key].count - before[key].count; count != 1 {
+			t.Errorf("%s observations = %d, want 1", row.owner, count)
+		}
+		for _, sender := range []string{"sendWriteBatchIn", "queueLastAgainIntoWriteBatch"} {
+			key.statement = sender + "/" + StatementFingerprint(row.sql)
+			if count := after[key].count - before[key].count; count != 0 {
+				t.Errorf("%s owns %d observations of %q, want none", sender, count, row.sql)
+			}
+		}
+	}
+	var numbers []int
+	if err := tx.QueryRow(ctx, "select array_agg(n order by position) from last_values").Scan(&numbers); err != nil {
+		t.Fatalf("read the deferred values: %v", err)
+	}
+	if !slices.Equal(numbers, []int{3, 1, 2, 4}) {
+		t.Fatalf("deferred values = %v, want ordinary statement then both combined values then second key", numbers)
+	}
+	if err := sendWriteBatchIn(ctx, tx, &b); err != nil {
+		t.Fatalf("send the empty batch again: %v", err)
+	}
+	var count int
+	if err := tx.QueryRow(ctx, "select count(*) from last_values").Scan(&count); err != nil || count != 4 {
+		t.Fatalf("sending the empty batch again left %d rows, error %v; want 4", count, err)
+	}
+}
+
 func deferringStep() uintptr {
 	return CallerOwner()
 }
@@ -263,8 +392,6 @@ func TestEveryDeferredStatementKeepsItsQueueingOwner(t *testing.T) {
 		sql      string
 		count    int64
 	}
-	// check runs run and holds each observed row to its count of new observations: a row of 0 holds
-	// a statement's sender to none.
 	check := func(t *testing.T, run func() error, want []observed) {
 		t.Helper()
 		before := readStatementSeries(t, registry)
@@ -279,7 +406,6 @@ func TestEveryDeferredStatementKeepsItsQueueingOwner(t *testing.T) {
 			}
 		}
 	}
-	// queuedBy is each statement under the function that queued it, once, and none under sender.
 	queuedBy := func(sender string, queued ...observed) []observed {
 		rows := slices.Clone(queued)
 		for _, row := range queued {
@@ -353,9 +479,7 @@ func TestEveryDeferredStatementKeepsItsQueueingOwner(t *testing.T) {
 			defer tx.Rollback(ctx)
 			b := NewWriteBatch(ctx)
 			if err := b.RunStep(owner, func(b *WriteBatch) error {
-				// A queueing frame the walk skips, as docs's execStep is: the step's owner names it.
 				b.QueueOwned(0, "skipped frame", "select 1 as run_step_skipped_col")
-				// A queueing frame the walk keeps names its statement itself.
 				queueIntoWriteBatch(b)
 				return nil
 			}); err != nil {

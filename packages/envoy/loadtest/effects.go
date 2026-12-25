@@ -4,57 +4,39 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
+	"time"
 )
 
-// loadgen effects -step <dir> reads what a run did and judges the six effects the replay must have
-// no fault of (the recovery limits of dispatch://INFRA-6722): every acknowledged write the run
-// logged is in the database exactly once (effects.lost, effects.doubled); the issue numbers it
-// created are dense and unique per project (effects.number_gaps); no blocked_by cycle crosses
-// projects (effects.cross_project_cycles); and each live subscriber got each owner's events, in
-// owner order (effects.missed_frames, effects.out_of_order). Each is a gated measure of the report,
-// 0 to pass, and unmeasured where the run holds nothing to judge it on.
-
-// effectsInputFile is the file loadgen run writes into a step directory for the judge and
-// loadgen effects to read: the run's own record of what it did, with the count of its rows the
-// database holds of each acknowledged write, which the run read back.
 const effectsInputFile = "effects.json"
 
-// effectsInput is a run's record of what the judge checks: its acknowledged writes with how many
-// rows the database holds of each, the issue numbers it created, the blocked_by links it created,
-// and the marked frames each live subscriber was owed and got.
 type effectsInput struct {
-	Writes      []effectsWrite      `json:"writes"`
-	Numbers     []effectsNumber     `json:"numbers"`
-	Links       []effectsLink       `json:"links"`
-	Subscribers []effectsSubscriber `json:"subscribers"`
+	Writes                 []effectsWrite       `json:"writes"`
+	Numbers                []effectsNumber      `json:"numbers"`
+	Links                  []effectsLink        `json:"links"`
+	Subscribers            []effectsSubscriber  `json:"subscribers"`
+	FramesReadAfterWindowS float64              `json:"frames_read_after_window_s,omitempty"`
+	MissedEvents           []effectsMissedEvent `json:"missed_events,omitempty"`
+	MissedEventsReadError  string               `json:"missed_events_read_error,omitempty"`
 }
 
-// effectsWrite is one acknowledged write the run logged: its kind and Ref, the run's marker the
-// commit trigger copied into public.loadtest_event_commits, with its project, and DBCount, how
-// many of that table's rows hold the marker and the write's own primary event type
-// (mixWriteEventType). A write the table holds no such row of is lost; one it holds more than one
-// such row of is doubled.
 type effectsWrite struct {
-	Kind    string `json:"kind"`
-	Ref     string `json:"ref"`
-	Project string `json:"project"`
-	DBCount int    `json:"db_count"`
+	Kind    string    `json:"kind"`
+	Ref     string    `json:"ref"`
+	Project string    `json:"project"`
+	AckedAt time.Time `json:"acked_at,omitzero"`
+	DBCount int       `json:"db_count"`
 }
 
-// effectsNumber is one issue number the run created, by its project. The numbers of a project must
-// be unique and dense: a project whose created numbers skip one, or hold one twice, is a gap.
 type effectsNumber struct {
 	Project string `json:"project"`
 	Number  int    `json:"number"`
 }
 
-// effectsLink is one blocked_by edge the run created, from one issue to the issue it is blocked by,
-// each by its project and key. A cycle of these that visits more than one project is a
-// cross-project cycle.
 type effectsLink struct {
 	FromProject string `json:"from_project"`
 	FromKey     string `json:"from_key"`
@@ -62,19 +44,30 @@ type effectsLink struct {
 	ToKey       string `json:"to_key"`
 }
 
-// effectsSubscriber is one live subscriber's frames: Owed is, per owner, the event seqs it should
-// have received, in the owner's order (increasing); Got is, per owner, the seqs it received, in the
-// order it received them. A seq owed and not got is a missed frame; a got owner whose seqs are not
-// increasing is out of order.
 type effectsSubscriber struct {
-	Name string             `json:"name"`
-	Owed map[string][]int64 `json:"owed"`
-	Got  map[string][]int64 `json:"got"`
+	Name        string             `json:"name"`
+	Owed        map[string][]int64 `json:"owed"`
+	Got         map[string][]int64 `json:"got"`
+	LastFrameAt time.Time          `json:"last_frame_at,omitzero"`
 }
 
-// evaluateEffects is the six gated effects measures of input. A gated measure the run has no
-// evidence to judge is unmeasured with its reason, not a false pass: a gated measure that cannot
-// fail is no check.
+type effectsMissedEvent struct {
+	EventID       int64            `json:"event_id"`
+	Type          string           `json:"type"`
+	Write         string           `json:"write"`
+	SocketsOwed   int              `json:"sockets_owed"`
+	SocketsGot    int              `json:"sockets_got"`
+	InEventsTable *bool            `json:"in_events_table"`
+	EventsRow     *effectsEventRow `json:"events_row,omitempty"`
+}
+
+type effectsEventRow struct {
+	Project            string   `json:"project"`
+	OutboxPublishedAt  *string  `json:"outbox_published_at"`
+	OutboxDestinations []string `json:"outbox_destinations"`
+	OutboxPublishError string   `json:"outbox_publish_error,omitempty"`
+}
+
 func evaluateEffects(input effectsInput) []measure {
 	lost, doubled := 0, 0
 	for _, w := range input.Writes {
@@ -91,19 +84,20 @@ func evaluateEffects(input effectsInput) []measure {
 			owed += len(seqs)
 		}
 	}
+	missed := effectMeasure(measureEffectsMissed, owed > 0, missedFrames(input.Subscribers), "no live subscriber was owed a frame")
+	if owed > 0 {
+		missed.Reason = fmt.Sprintf("the live sockets read frames for %g s after the window's end", input.FramesReadAfterWindowS)
+	}
 	return []measure{
 		atMostMeasure(measureEffectsLost, float64(lost), 0, unitCount),
 		atMostMeasure(measureEffectsDoubled, float64(doubled), 0, unitCount),
 		effectMeasure(measureEffectsGaps, len(input.Numbers) > 0, numberGaps(input.Numbers), "the replay created no issue"),
-		effectMeasure(measureEffectsCycles, len(input.Links) > 0, crossProjectCycles(input.Links), "the replay created no blocked_by link"),
+		cycleMeasure(input.Links),
 		effectMeasure(measureEffectsOrder, owed > 0, outOfOrderOwners(input.Subscribers), "no live subscriber was owed a frame"),
-		effectMeasure(measureEffectsMissed, owed > 0, missedFrames(input.Subscribers), "no live subscriber was owed a frame"),
+		missed,
 	}
 }
 
-// effectMeasure is one gated effects measure: when the run holds no evidence to judge it
-// (hasEvidence false) it is unmeasured with reason, since a gated measure that cannot fail is no
-// check; otherwise it is a count held at most 0.
 func effectMeasure(id string, hasEvidence bool, count int, reason string) measure {
 	if !hasEvidence {
 		limit := 0.0
@@ -112,9 +106,24 @@ func effectMeasure(id string, hasEvidence bool, count int, reason string) measur
 	return atMostMeasure(id, float64(count), 0, unitCount)
 }
 
-// numberGaps is how many issue numbers a project's created numbers skip or repeat: per project,
-// the duplicates plus the missing numbers between the lowest and the highest created, so a dense
-// unique run has 0.
+func cycleMeasure(links []effectsLink) measure {
+	m := effectMeasure(measureEffectsCycles, len(links) > 0, crossProjectCycles(links), "the replay created no blocked_by link")
+	if len(links) == 0 {
+		m.Gated = false
+	}
+	return m
+}
+
+func effectsUnwritten(reason string) []measure {
+	var out []measure
+	for _, id := range []string{measureEffectsLost, measureEffectsDoubled, measureEffectsGaps, measureEffectsCycles, measureEffectsOrder, measureEffectsMissed} {
+		m := effectMeasure(id, false, 0, reason)
+		m.Gated = id != measureEffectsCycles
+		out = append(out, m)
+	}
+	return out
+}
+
 func numberGaps(numbers []effectsNumber) int {
 	byProject := map[string][]int{}
 	for _, n := range numbers {
@@ -126,18 +135,15 @@ func numberGaps(numbers []effectsNumber) int {
 		for i := 1; i < len(nums); i++ {
 			switch d := nums[i] - nums[i-1]; {
 			case d == 0:
-				gaps++ // a repeated number
+				gaps++
 			case d > 1:
-				gaps += d - 1 // the missing numbers between two created ones
+				gaps += d - 1
 			}
 		}
 	}
 	return gaps
 }
 
-// crossProjectCycles is how many blocked_by cycles visit more than one project. The links are a
-// directed graph of issues (project:key); a strongly connected component of more than one node, or
-// a self-loop, that holds nodes of more than one project is a cross-project cycle.
 func crossProjectCycles(links []effectsLink) int {
 	type node struct{ project, key string }
 	id := func(p, k string) node { return node{p, k} }
@@ -149,7 +155,6 @@ func crossProjectCycles(links []effectsLink) int {
 		nodes[from] = true
 		nodes[to] = true
 	}
-	// Tarjan's strongly connected components.
 	var order []node
 	for n := range nodes {
 		order = append(order, n)
@@ -192,9 +197,6 @@ func crossProjectCycles(links []effectsLink) int {
 					break
 				}
 			}
-			// A component of more than one node is a cycle; it is cross-project when its nodes are
-			// of more than one project. A lone node holds one project, so a self-loop on it is
-			// never cross-project and needs no check.
 			projects := map[string]bool{}
 			for _, n := range component {
 				projects[n.project] = true
@@ -212,12 +214,6 @@ func crossProjectCycles(links []effectsLink) int {
 	return cycles
 }
 
-// The gap, cycle and frame checks are pure functions of effectsInput, so the tests judge them with
-// no database; the run fills effectsInput (mix_replay_run.go) and loadgen effects reads it back
-// from the step's effects.json alone.
-
-// outOfOrderOwners is how many (subscriber, owner) pairs received their owner's events out of the
-// owner's order: the seqs the subscriber got of an owner are not in increasing order.
 func outOfOrderOwners(subs []effectsSubscriber) int {
 	out := 0
 	for _, s := range subs {
@@ -230,24 +226,104 @@ func outOfOrderOwners(subs []effectsSubscriber) int {
 	return out
 }
 
-// missedFrames is how many owed frames a subscriber did not get: per subscriber and owner, the
-// owed seqs the got seqs do not hold.
 func missedFrames(subs []effectsSubscriber) int {
 	missed := 0
 	for _, s := range subs {
 		for owner, owed := range s.Owed {
-			got := map[int64]bool{}
-			for _, g := range s.Got[owner] {
-				got[g] = true
-			}
-			for _, seq := range owed {
-				if !got[seq] {
-					missed++
-				}
-			}
+			missed += len(missedSeqs(owed, s.Got[owner]))
 		}
 	}
 	return missed
+}
+
+func missedSeqs(owed, got []int64) []int64 {
+	held := make(map[int64]bool, len(got))
+	for _, g := range got {
+		held[g] = true
+	}
+	var out []int64
+	for _, seq := range owed {
+		if !held[seq] {
+			out = append(out, seq)
+		}
+	}
+	return out
+}
+
+const effectsFaultsFile = "effects-faults.json"
+
+const effectsFaultsListed = 100
+
+const effectsFaultsTimeLayout = "2006-01-02T15:04:05.000000000Z07:00"
+
+type effectsFaults struct {
+	WindowEnd    string             `json:"window_end"`
+	Lost         effectsWriteFaults `json:"lost"`
+	Doubled      effectsWriteFaults `json:"doubled"`
+	MissedFrames effectsFrameFaults `json:"missed_frames"`
+}
+
+type effectsWriteFaults struct {
+	Count  int                 `json:"count"`
+	Writes []effectsWriteFault `json:"writes"`
+}
+
+type effectsWriteFault struct {
+	Kind          string  `json:"kind"`
+	Ref           string  `json:"ref"`
+	Project       string  `json:"project"`
+	DBCount       int     `json:"db_count"`
+	AckedAt       string  `json:"acked_at"`
+	OffsetSeconds float64 `json:"offset_seconds"`
+}
+
+type effectsFrameFaults struct {
+	Count           int                  `json:"count"`
+	LastFrameAt     string               `json:"last_frame_at,omitempty"`
+	EventCount      int                  `json:"event_count"`
+	Events          []effectsMissedEvent `json:"events"`
+	EventsReadError string               `json:"events_read_error,omitempty"`
+}
+
+func effectsFaultsOf(input effectsInput, windowEnd time.Time) effectsFaults {
+	out := effectsFaults{WindowEnd: windowEnd.UTC().Format(effectsFaultsTimeLayout), Lost: effectsWriteFaults{Writes: []effectsWriteFault{}},
+		Doubled: effectsWriteFaults{Writes: []effectsWriteFault{}}}
+	writes := slices.Clone(input.Writes)
+	slices.SortStableFunc(writes, func(a, b effectsWrite) int { return a.AckedAt.Compare(b.AckedAt) })
+	for _, w := range writes {
+		var faults *effectsWriteFaults
+		switch {
+		case w.DBCount == 0:
+			faults = &out.Lost
+		case w.DBCount > 1:
+			faults = &out.Doubled
+		default:
+			continue
+		}
+		faults.Count++
+		if len(faults.Writes) < effectsFaultsListed {
+			faults.Writes = append(faults.Writes, effectsWriteFault{Kind: w.Kind, Ref: w.Ref, Project: w.Project, DBCount: w.DBCount,
+				AckedAt: w.AckedAt.UTC().Format(effectsFaultsTimeLayout), OffsetSeconds: w.AckedAt.Sub(windowEnd).Seconds()})
+		}
+	}
+	listed := input.MissedEvents[:min(len(input.MissedEvents), effectsFaultsListed)]
+	out.MissedFrames = effectsFrameFaults{Count: missedFrames(input.Subscribers), EventCount: len(input.MissedEvents),
+		Events: append([]effectsMissedEvent{}, listed...), EventsReadError: input.MissedEventsReadError}
+	var last time.Time
+	for _, s := range input.Subscribers {
+		if s.LastFrameAt.After(last) {
+			last = s.LastFrameAt
+		}
+	}
+	if !last.IsZero() {
+		out.MissedFrames.LastFrameAt = last.UTC().Format(effectsFaultsTimeLayout)
+	}
+	return out
+}
+
+func writeEffectsFiles(dir string, input effectsInput, windowEnd time.Time, lg *log.Logger) {
+	writeJSONFile(filepath.Join(dir, effectsInputFile), input, 0o644, lg)
+	writeJSONFile(filepath.Join(dir, effectsFaultsFile), effectsFaultsOf(input, windowEnd), 0o644, lg)
 }
 
 func runEffects(args []string) error {
@@ -278,6 +354,10 @@ func runEffects(args []string) error {
 	measures := evaluateEffects(input)
 	logger := newLogger("effects")
 	for _, m := range measures {
+		if m.Value == nil {
+			logger.Printf("%s has no value (%s, gated %t): %s", m.ID, m.State, m.Gated, m.Reason)
+			continue
+		}
 		logger.Printf("%s = %g (%s)", m.ID, *m.Value, m.State)
 	}
 	if code, named := reportExit(measures); code != exitAllPass {

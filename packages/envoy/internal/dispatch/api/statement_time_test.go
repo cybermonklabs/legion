@@ -25,20 +25,16 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// statementName is one series of store.StatementDurationMetric: its module and statement labels.
 type statementName struct {
 	module    string
 	statement string
 }
 
-// function is the statement label's function, the part before its fingerprint.
 func (n statementName) function() string {
 	function, _, _ := strings.Cut(n.statement, "/")
 	return function
 }
 
-// statementObservations is the count of each series of store.StatementDurationMetric registry
-// holds.
 func statementObservations(t *testing.T, registry *metrics.Registry) map[statementName]int64 {
 	t.Helper()
 	counts := map[statementName]int64{}
@@ -74,7 +70,6 @@ func statementObservations(t *testing.T, registry *metrics.Registry) map[stateme
 	return counts
 }
 
-// observedSince is each series that gained observations from before to after, with how many.
 func observedSince(before, after map[statementName]int64) map[statementName]int64 {
 	gained := map[statementName]int64{}
 	for name, count := range after {
@@ -262,8 +257,6 @@ func TestTheIssueReadObservesEachOfItsStatements(t *testing.T) {
 	}
 }
 
-// storeWrapper reports whether function is one of the store's wrappers, whose methods and free
-// functions pass on their caller's SQL or batch and so own no statement.
 func storeWrapper(function string) bool {
 	for _, receiver := range []string{"(*Pool).", "(*cutTx).", "(cutRow).", "(*cutBatchResults).", "(*trackedTx).", "(*trackedRows).", "(*WriteBatch).", "(*Batch).", "(Queued)."} {
 		if strings.HasPrefix(function, receiver) {
@@ -340,8 +333,6 @@ func TestTheIssueCreateLabelsEachStatementByItsQueueingModule(t *testing.T) {
 	}
 }
 
-// queuedBatches records the statements of each batch the pool it traces sends, in the order they
-// were queued (pgx.BatchTracer).
 type queuedBatches struct {
 	mu      sync.Mutex
 	batches [][]string
@@ -368,7 +359,6 @@ func (q *queuedBatches) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBat
 
 func (q *queuedBatches) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// take answers the batches q has recorded since the last take, and starts again.
 func (q *queuedBatches) take() [][]string {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -464,10 +454,6 @@ func TestStatementNamesDoNotGrowWithTheData(t *testing.T) {
 	}
 }
 
-// issueRouteStatementNames is the statements the issue read, an issue list, a search with filters
-// and an issue create name over that many issues of the project arm. Every arm writes the same
-// words, and the create's title shares none with the issues, so the related-item check takes the
-// same path in each (its keyword query runs only for a word some other item holds).
 func issueRouteStatementNames(t *testing.T, arm string, issues int) []statementName {
 	t.Helper()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -505,9 +491,6 @@ func issueRouteStatementNames(t *testing.T, arm string, issues int) []statementN
 	return statementNamesOf(observedSince(before, statementObservations(t, registry)))
 }
 
-// meaningVectorPassStatementNames is the statements that one pass of a serving process's meaning
-// vector loop (RunMeaningVectorIndexBuild) names over that many new projects: it makes each one's
-// partition and the partition's index, under names it builds from the project's key.
 func meaningVectorPassStatementNames(t *testing.T, arm string, projects int) []statementName {
 	t.Helper()
 	handler, database, _ := newTestServer(t, testServerOptions{})

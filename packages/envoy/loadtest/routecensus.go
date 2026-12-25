@@ -15,35 +15,20 @@ import (
 	"golang.org/x/oauth2"
 )
 
-// loadgen route-census (F-dispatch-server-423) names the mounted workload routes nobody called in
-// the last days: for each workload route the server mounts (the family table, which
-// TestEveryMountedRouteHasOneFamily holds to the server's own list), one filtered read of its
-// request lines over the days with a page of one line, which says whether it had a call, beside
-// the requests a day a mix document (mix-fetch) gives it. It names the days the request log held,
-// each found by a read of one line of that day, since a view keeps no day before it was made: an
-// older bucket's view, where one holds the days before, is read beside it (-view twice).
-
-// censusRoute is one workload route's line of the census.
 type censusRoute struct {
 	Method  string
 	Pattern string
 	Class   routeClass
-	// Called is whether a request line of the route is in the days; Read whether the read of it
-	// was made whole, so a route not read is never listed as one with no call.
-	Called bool
-	Read   bool
-	// PerDay and Basis are the mix's requests a day of the route, at every method for a mount that
-	// takes them all.
-	PerDay float64
-	Basis  mixBasis
+	Called  bool
+	Read    bool
+	PerDay  float64
+	Basis   mixBasis
 }
 
 func runRouteCensus(args []string) error {
 	return routeCensusCommand(context.Background(), args, googleTokenSource, loggingQuota, time.Now)
 }
 
-// routeCensusCommand is loadgen route-census with where its access tokens come from, how far apart
-// its Logging reads go, and its clock, which the default end is today's start by.
 func routeCensusCommand(ctx context.Context, args []string, tokenSource func(context.Context) (oauth2.TokenSource, error), pacing loggingPacing, now func() time.Time) error {
 	fs := newCommandFlagSet("route-census", "", "")
 	days := fs.Int("days", 30, "how many whole UTC days before -to the census reads")
@@ -170,7 +155,6 @@ func routeCensusCommand(ctx context.Context, args []string, tokenSource func(con
 	return nil
 }
 
-// routeCensusFacts are what ROUTE-CENSUS-<date>.md renders.
 type routeCensusFacts struct {
 	From, To   time.Time
 	Days       int
@@ -234,7 +218,6 @@ func renderRouteCensus(f routeCensusFacts) string {
 	return b.String()
 }
 
-// dayRanges names days as runs of consecutive days: 2026-11-26 to 2026-11-30, 2026-12-02.
 func dayRanges(days []time.Time) string {
 	if len(days) == 0 {
 		return "none"

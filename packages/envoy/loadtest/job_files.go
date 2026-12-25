@@ -20,18 +20,8 @@ import (
 	"golang.org/x/oauth2"
 )
 
-// The run's two steps leave the Job's outputs in its log and read them back in the issue pod
-// (dispatch://INFRA-7159/comment/05550215-58b1-4e8f-84e2-580569d06cd4, point 3). loadgen job-files
-// writes a named step file to the Job's stdout as framed lines Cloud Logging keeps whole, and
-// loadgen job-files-fetch reads those lines back from Cloud Logging and reassembles each file.
-
-// loadtestFilePrefix starts every framed line, so Cloud Logging's filter and the reassembler pick
-// the run's file lines out of the Job's log.
 const loadtestFilePrefix = "loadtest-file"
 
-// jobFileChunkBytes is the most bytes one chunk line carries before base64: 48 KiB, so a chunk's
-// base64 (about 64 KiB) stays well inside Cloud Logging's per-entry limit and each line is one
-// whole log entry.
 const jobFileChunkBytes = 48 * 1024
 
 func runJobFiles(args []string) error {
@@ -66,8 +56,6 @@ func runJobFiles(args []string) error {
 	return w.Flush()
 }
 
-// frameStepFile writes name's bytes to w as a begin header, one base64 chunk per jobFileChunkBytes
-// and an end line, each line a whole log entry.
 func frameStepFile(w io.Writer, step, run, name string) error {
 	path, err := stepFilePath(step, name)
 	if err != nil {
@@ -93,9 +81,6 @@ func frameStepFile(w io.Writer, step, run, name string) error {
 	return err
 }
 
-// stepFilePath is the absolute path of name inside the step directory, refused when name holds
-// whitespace (a framed name is one token), is absolute, or points outside the step: no credential
-// outside the step is ever framed.
 func stepFilePath(dir, name string) (string, error) {
 	switch {
 	case name == "":
@@ -117,9 +102,6 @@ func runJobFilesFetch(args []string) error {
 	return jobFilesFetchCommand(context.Background(), args, googleTokenSource, loggingQuota)
 }
 
-// jobFilesFetchCommand is loadgen job-files-fetch with where its access tokens come from and how
-// far apart its Logging reads go: the command reads with googleTokenSource at loggingQuota, a test
-// with a static source and no wait.
 func jobFilesFetchCommand(ctx context.Context, args []string, tokenSource func(context.Context) (oauth2.TokenSource, error), pacing loggingPacing) error {
 	fs := newCommandFlagSet("job-files-fetch", "", "")
 	project := fs.String("project", "", "the Google project whose Cloud Logging holds the Job's log (required)")
@@ -170,10 +152,6 @@ func jobFilesFetchCommand(ctx context.Context, args []string, tokenSource func(c
 	return fetchJobFiles(ctx, *loggingAPI, tokens, pacing, *project, *namespace, *job, *run, from, to, *out)
 }
 
-// fetchJobFiles reads the Job pod's framed lines of run from Cloud Logging over [from, to),
-// reassembles each file and writes it to out. A file with a missing chunk, a wrong byte count or a
-// wrong sha256 is refused by name, and the rest are written. It reuses mix_logging.go's
-// loggingReader (its pacing and paging).
 func fetchJobFiles(ctx context.Context, loggingAPI string, tokens oauth2.TokenSource, pacing loggingPacing, project, namespace, job, run string, from, to time.Time, out string) error {
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return err
@@ -212,18 +190,11 @@ func fetchJobFiles(ctx context.Context, loggingAPI string, tokens oauth2.TokenSo
 	return nil
 }
 
-// jobFilesFilter selects the Job pod's framed lines of one run: the container entries of the
-// namespace and the Job, whose textPayload starts with "loadtest-file <run> ". The base URL comes
-// from a flag (loggingBase) and the path is Logging's own v2/entries:list (loggingReader), so no
-// listener route is named by a literal of this package.
 func jobFilesFilter(namespace, job, run string) string {
 	return fmt.Sprintf(`resource.type="k8s_container" resource.labels.namespace_name=%s labels."k8s-pod/job-name"=%s textPayload:%s`,
 		strconv.Quote(namespace), strconv.Quote(job), strconv.Quote(loadtestFilePrefix+" "+run+" "))
 }
 
-// fileAssembler reassembles the run's framed files from the log's lines, which may arrive out of
-// order and across pages. Each file keeps its header (bytes, sha256, chunk count) and its chunks by
-// index, and a file whose lines were malformed keeps the first problem.
 type fileAssembler struct {
 	files map[string]*assembledFile
 }
@@ -248,14 +219,12 @@ func (a *fileAssembler) fileOf(name string) *assembledFile {
 	return f
 }
 
-// setProblem keeps the first problem seen for a file, as the reassembler reports the first fault.
 func setProblem(f *assembledFile, msg string) {
 	if f.problem == "" {
 		f.problem = msg
 	}
 }
 
-// line reads one framed line of run; a line of another run or not a framed line is ignored.
 func (a *fileAssembler) line(run, text string) {
 	fields := strings.Fields(text)
 	if len(fields) < 4 || fields[0] != loadtestFilePrefix || fields[1] != run {
@@ -277,7 +246,6 @@ func (a *fileAssembler) line(run, text string) {
 		}
 		f.begun, f.bytes, f.sha256, f.chunks = true, bytes, fields[5], chunks
 	case "end":
-		// the end line carries no data; a file is whole when its chunks and sha256 check out
 	default:
 		if len(fields) != 5 {
 			setProblem(f, "a chunk line that is not '<i>/<n> <base64>'")
@@ -298,8 +266,6 @@ func (a *fileAssembler) line(run, text string) {
 	}
 }
 
-// assemble is the reassembled bytes of each whole file, and one message per file refused by name:
-// a file with no begin header, a missing chunk, a wrong byte count or a wrong sha256.
 func (a *fileAssembler) assemble() (map[string][]byte, []string) {
 	out := map[string][]byte{}
 	var refused []string

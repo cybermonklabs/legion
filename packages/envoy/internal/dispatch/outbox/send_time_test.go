@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,19 +11,21 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -30,9 +33,7 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// metricValue is the value of the sample named exactly series in registry's exposition text, 0
-// where it has none.
-func metricValue(t *testing.T, registry *metrics.Registry, series string) float64 {
+func metricValue(t testing.TB, registry *metrics.Registry, series string) float64 {
 	t.Helper()
 	response := httptest.NewRecorder()
 	registry.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
@@ -50,9 +51,7 @@ func metricValue(t *testing.T, registry *metrics.Registry, series string) float6
 	return 0
 }
 
-// sendSeries is the count, the sum and the count at or under the bound le of destination's series
-// of SendTimeMetric.
-func sendSeries(t *testing.T, registry *metrics.Registry, destination, le string) (count, sum, under float64) {
+func sendSeries(t testing.TB, registry *metrics.Registry, destination, le string) (count, sum, under float64) {
 	t.Helper()
 	label := `destination="` + destination + `"`
 	return metricValue(t, registry, SendTimeMetric+"_count{"+label+"}"),
@@ -60,7 +59,6 @@ func sendSeries(t *testing.T, registry *metrics.Registry, destination, le string
 		metricValue(t, registry, SendTimeMetric+`_bucket{`+label+`,le="`+le+`"}`)
 }
 
-// publishedCounter is a counter of EventsPublishedMetric on a registry of its own.
 func publishedCounter() (*metrics.Registry, *metrics.Counter) {
 	registry := metrics.New()
 	return registry, registry.NewCounter(EventsPublishedMetric, "the events the outbox published")
@@ -71,8 +69,6 @@ func publishedTotal(t *testing.T, registry *metrics.Registry) float64 {
 	return metricValue(t, registry, EventsPublishedMetric)
 }
 
-// timedRig is a broker whose live delivery timer runs on a fake clock, and the send times observed
-// from its commits, for a test that drives sendChains itself.
 type timedRig struct {
 	clock    clock.Clock
 	registry *metrics.Registry
@@ -88,16 +84,12 @@ func newTimedRig(c clock.Clock) timedRig {
 	return timedRig{clock: c, registry: registry, broker: broker, deps: deps}
 }
 
-// committed is event id, stamped committed at at.
 func (r timedRig) committed(id int64, at time.Time) *batchEvent {
-	r.broker.Committed(at, model.Event{ID: id})
+	r.broker.Delivery().Heard("", fmt.Sprintf("%d:%d", at.UnixMicro(), id))
 	return &batchEvent{pendingEvent: pendingEvent{event: model.Event{ID: id}},
 		item: contracts.Envelope{EventID: fmt.Sprintf("dispatch-%d", id), SourceEventID: strconv.FormatInt(id, 10), DedupeKey: fmt.Sprintf("dispatch-%d", id)}}
 }
 
-// heldTimedSender is a timed sender whose every send waits until the test answers it, by its
-// subject, with the moment the test gives: what the bus's window would answer, had the stream
-// answered then. A send to a subject in refuse is answered refused at once, once.
 type heldTimedSender struct {
 	mu      sync.Mutex
 	pending map[string]chan bus.Answer
@@ -124,8 +116,7 @@ func (s *heldTimedSender) take(subject string) <-chan bus.Answer {
 	return answer
 }
 
-// answer answers the send held for subject, accepted at at.
-func (s *heldTimedSender) answer(t *testing.T, subject string, at time.Time) {
+func (s *heldTimedSender) answer(t testing.TB, subject string, at time.Time) {
 	t.Helper()
 	s.mu.Lock()
 	answer, ok := s.pending[subject]
@@ -163,12 +154,11 @@ func (s *heldTimedSender) Request(string, contracts.Envelope, bus.RequestOptions
 
 func (s *heldTimedSender) Probe(time.Duration) error { return nil }
 
-// runChains runs sendChains over chains in the background and answers when it has returned.
 func runChains(deps Deps, sender bus.Sender, chains []*chain) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		sendChains(context.Background(), deps, sender, chains, func(string) {})
+		sendChains(context.Background(), deps, nil, uuid.Nil, sender, chains, func(string) {})
 	}()
 	return done
 }
@@ -244,9 +234,6 @@ func TestOutboxSendTimeIsStampedWhenItsAnswerArrives(t *testing.T) {
 			sender.answer(t, prompt, begin.Add(3*time.Second))
 			sender.answer(t, row.subject, begin.Add(8*time.Second))
 			testwait.Receive(t, "the chains to finish", done)
-			// Both rows observe the second send at 1 s on the owner topic series, and the held one at
-			// 8 s on its own kind's: one series of two in the topic row, so its count at or under 1 s
-			// tells the two apart.
 			wantCount, wantSum, wantUnder := 1.0, 1.0, 1.0
 			if row.kind == sendOwnerTopic {
 				wantCount, wantSum = 2, 9
@@ -257,6 +244,85 @@ func TestOutboxSendTimeIsStampedWhenItsAnswerArrives(t *testing.T) {
 				t.Fatalf("the topic sends observed %v times summing %v s, %v at or under 1 s, want %v summing %v with the prompt send's 1 s its own commit to its own answer",
 					count, sum, under, wantCount, wantSum)
 			}
+		})
+	}
+	t.Run("a stored forward rejected by its application fence", func(t *testing.T) {
+		t.Parallel()
+		fake := clocktest.New(begin)
+		rig := newTimedRig(fake)
+		event := rig.committed(1, begin)
+		sender := newHeldTimedSender(fake.Now)
+		forward := &roleForward{holder: roleHolder, resolvedAt: begin}
+		answer := forward.forward(rig.deps, sender, event.item, event.event.ID)
+		subject := testwait.Receive(t, "the holder's forward to be sent", sender.sent)
+		fake.StepWall(roles.ForwardFenceAge + roleForwardAckTimeout + time.Minute)
+		sender.answer(t, subject, begin.Add(2*time.Second))
+		got := testwait.Receive(t, "the late forward's refusal", answer)
+		if !errors.Is(got.Err, roles.ErrForwardStoredTooLate) {
+			t.Fatalf("the forward answered %v, want the application fence refusal", got.Err)
+		}
+		if count, sum, _ := sendSeries(t, rig.registry, sendRoleForward, "1"); count != 1 || sum != 2 {
+			t.Fatalf("the stored forward observed %v sends summing %v s, want one transport acknowledgement at 2 s", count, sum)
+		}
+	})
+	for _, row := range []struct {
+		name, subject, kind string
+	}{
+		{"a topic answer after canceled settlement", topic, sendOwnerTopic},
+		{"a session answer after canceled settlement", "notifications.agent.s1", sendSession},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			testwait.Bubble(t, func(t testing.TB) {
+				fake := clocktest.New(begin)
+				rig := newTimedRig(fake)
+				event := rig.committed(1, begin)
+				sender := newHeldTimedSender(fake.Now)
+				c := oneSend(event, destination{subject: row.subject})
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					sendChains(ctx, rig.deps, nil, uuid.Nil, sender, []*chain{c}, func(string) {})
+				}()
+				testwait.Receive(t, "the ordinary send to start", sender.sent)
+				cancel()
+				testwait.Receive(t, "settlement to return before its transport answer", done)
+				if send := c.sends[0]; send.state != lost || !errors.Is(send.err, context.Canceled) {
+					t.Fatalf("the canceled send settled as %v with %v, want lost with context canceled", send.state, send.err)
+				}
+				if count, _, _ := sendSeries(t, rig.registry, row.kind, "1"); count != 0 {
+					t.Fatalf("the unanswered send observed %v acknowledgements, want none", count)
+				}
+				fake.Advance(20 * time.Second)
+				sender.answer(t, row.subject, begin.Add(2*time.Second))
+				synctest.Wait()
+				if count, sum, _ := sendSeries(t, rig.registry, row.kind, "1"); count != 1 || sum != 2 {
+					t.Fatalf("the late answer observed %v sends summing %v s, want one at its 2 s transport acknowledgement", count, sum)
+				}
+				if send := c.sends[0]; send.state != lost || !errors.Is(send.err, context.Canceled) {
+					t.Fatalf("the late answer changed canceled settlement to %v with %v", send.state, send.err)
+				}
+				retried := oneSend(event, destination{subject: row.subject})
+				retryDone := runChains(rig.deps, sender, []*chain{retried})
+				testwait.Receive(t, "the retry to start", sender.sent)
+				sender.answer(t, row.subject, begin.Add(4*time.Second))
+				testwait.Receive(t, "the retry to settle", retryDone)
+				if retried.sends[0].state != reached {
+					t.Fatalf("the acknowledged retry settled as %v, want reached", retried.sends[0].state)
+				}
+				if count, sum, _ := sendSeries(t, rig.registry, row.kind, "1"); count != 2 || sum != 6 {
+					t.Fatalf("the two transport attempts observed %v sends summing %v s, want two at 2 s and 4 s", count, sum)
+				}
+				for _, other := range []string{sendOwnerTopic, sendSession, sendRoleForward, sendRoleKept} {
+					if other != row.kind {
+						if count, _, _ := sendSeries(t, rig.registry, other, "1"); count != 0 {
+							t.Errorf("the %s answers also observed %v sends under %s", row.kind, count, other)
+						}
+					}
+				}
+			})
 		})
 	}
 }
@@ -280,6 +346,240 @@ func TestOutboxSendTimeRunsFromTheCommit(t *testing.T) {
 	testwait.Receive(t, "the chains to finish", done)
 	if count, sum, under := sendSeries(t, rig.registry, sendOwnerTopic, "1"); count != 2 || sum != 10.5 || under != 1 {
 		t.Fatalf("observed %v sends summing %v s with %v at or under 1 s, want 0.5 s from the held transaction's commit and 10 s from the other's", count, sum, under)
+	}
+}
+
+func TestIntentSendTimeUsesItsDestinationAckBeforeSettlement(t *testing.T) {
+	t.Parallel()
+	begin := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+	for _, kind := range []string{sendSession, sendRoleForward, sendRoleKept} {
+		for _, settleFails := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/settlement fails %v", kind, settleFails), func(t *testing.T) {
+				t.Parallel()
+				fake := clocktest.New(begin)
+				rig := newTimedRig(fake)
+				event := rig.committed(1, begin)
+				intent := model.DeliveryIntent{ID: "intent", EventID: new(int64(1))}
+				sent, release := make(chan struct{}), make(chan struct{})
+				releaseSend := sync.OnceFunc(func() { close(release) })
+				t.Cleanup(releaseSend)
+				var answered atomic.Int32
+				rig.deps.afterIntentSend = func(model.DeliveryIntent) { answered.Add(1) }
+				rig.deps.Intents = func(
+					ctx context.Context, _ model.DeliveryIntent, turn *model.SendTurn, fence model.Fence,
+				) (model.IntentOutcome, error) {
+					if err := turn.Await(ctx); err != nil {
+						return model.IntentOutcome{}, err
+					}
+					fake.Advance(10 * time.Second)
+					fence.Delivered(kind, begin.Add(time.Second))
+					fence.Answered()
+					close(sent)
+					<-release
+					if settleFails {
+						return model.IntentOutcome{}, fmt.Errorf("settlement failed after the destination acknowledged")
+					}
+					return model.IntentOutcome{Settled: true, State: model.IntentSent}, nil
+				}
+				done := runChains(rig.deps, nil, []*chain{oneSend(event, destination{
+					subject: intentSubject(intent.ID), intent: &intent,
+				})})
+				testwait.Receive(t, "the destination acknowledgement", sent)
+				count, sum, _ := sendSeries(t, rig.registry, kind, "1")
+				fake.Advance(20 * time.Second)
+				releaseSend()
+				testwait.Receive(t, "the intent settlement", done)
+				if count != 1 || sum != 1 {
+					t.Fatalf("before settlement %s observed %v sends summing %v s, want once at its 1 s acknowledgement", kind, count, sum)
+				}
+				if count, sum, _ := sendSeries(t, rig.registry, kind, "1"); count != 1 || sum != 1 {
+					t.Fatalf("after settlement %s observed %v sends summing %v s, want once at 1 s", kind, count, sum)
+				}
+				if answered.Load() != 1 {
+					t.Fatalf("the listener-answer kill point ran %d times, want 1 independently of delivery timing", answered.Load())
+				}
+				for _, other := range []string{sendOwnerTopic, sendSession, sendRoleForward, sendRoleKept} {
+					if other != kind {
+						if count, _, _ := sendSeries(t, rig.registry, other, "1"); count != 0 {
+							t.Errorf("the %s send also observed %v sends under %s", kind, count, other)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestIntentSettlementWithoutASendObservesNoDestination(t *testing.T) {
+	t.Parallel()
+	begin := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+	for _, row := range []struct {
+		name    string
+		outcome model.IntentOutcome
+		err     error
+	}{
+		{name: "already sent", outcome: model.IntentOutcome{Settled: true, State: model.IntentSent}},
+		{name: "held by another sender"},
+		{name: "fenced", err: errIntentFenced},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newTimedRig(clocktest.New(begin))
+			event := rig.committed(1, begin)
+			intent := model.DeliveryIntent{ID: "no-send", EventID: new(int64(1))}
+			rig.deps.Intents = func(
+				_ context.Context, _ model.DeliveryIntent, _ *model.SendTurn, _ model.Fence,
+			) (model.IntentOutcome, error) {
+				return row.outcome, row.err
+			}
+			testwait.Receive(t, "the no-send intent settlement", runChains(rig.deps, nil, []*chain{
+				oneSend(event, destination{subject: intentSubject(intent.ID), intent: &intent}),
+			}))
+			for _, kind := range []string{sendOwnerTopic, sendSession, sendRoleForward, sendRoleKept} {
+				if count, _, _ := sendSeries(t, rig.registry, kind, "1"); count != 0 {
+					t.Errorf("settlement without a send observed %v sends under %s", count, kind)
+				}
+			}
+		})
+	}
+}
+
+func TestIntentSendTimeRejectsUnknownDestinationKinds(t *testing.T) {
+	t.Parallel()
+	begin := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+	rig := newTimedRig(clocktest.New(begin))
+	rig.committed(1, begin)
+	fence := intentFence(rig.deps, uuid.Nil, model.DeliveryIntent{EventID: new(int64(1))})
+	fence.Delivered("notifications.agent.unbounded", begin.Add(time.Second))
+	for _, kind := range []string{sendOwnerTopic, sendSession, sendRoleForward, sendRoleKept} {
+		if count, _, _ := sendSeries(t, rig.registry, kind, "1"); count != 0 {
+			t.Errorf("an unknown destination kind observed %v sends under %s", count, kind)
+		}
+	}
+}
+
+func TestIntentWithoutEventIDObservesNoSend(t *testing.T) {
+	t.Parallel()
+	begin := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+	for _, stamped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("event zero stamped %v", stamped), func(t *testing.T) {
+			t.Parallel()
+			rig := newTimedRig(clocktest.New(begin))
+			if stamped {
+				rig.committed(0, begin)
+			}
+			fence := intentFence(rig.deps, uuid.Nil, model.DeliveryIntent{ID: "adopted-no-event"})
+			fence.Delivered(sendSession, begin.Add(time.Second))
+			if waiting := rig.broker.Delivery().Waiting(); waiting != 0 {
+				t.Fatalf("an intent with no event id queued %d unstamped deliveries, want 0", waiting)
+			}
+			for _, kind := range []string{sendOwnerTopic, sendSession, sendRoleForward, sendRoleKept} {
+				if count, _, _ := sendSeries(t, rig.registry, kind, "1"); count != 0 {
+					t.Errorf("an intent with no event id observed %v sends under %s", count, kind)
+				}
+			}
+		})
+	}
+}
+
+func TestCancelledBatchWaitsForEveryIntentRelay(t *testing.T) {
+	t.Parallel()
+	for _, count := range []int{1, chainRelayWindow} {
+		t.Run(strconv.Itoa(count), func(t *testing.T) {
+			t.Parallel()
+			testwait.Bubble(t, func(t testing.TB) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				started := make(chan struct{}, count)
+				cancelled := make(chan struct{}, count)
+				release := make(chan struct{})
+				releaseRelays := sync.OnceFunc(func() { close(release) })
+				t.Cleanup(releaseRelays)
+				var active atomic.Int32
+				deps := Deps{Intents: func(
+					ctx context.Context, _ model.DeliveryIntent, _ *model.SendTurn, _ model.Fence,
+				) (model.IntentOutcome, error) {
+					active.Add(1)
+					defer active.Add(-1)
+					started <- struct{}{}
+					<-ctx.Done()
+					cancelled <- struct{}{}
+					<-release
+					return model.IntentOutcome{}, ctx.Err()
+				}}
+				c := &chain{owner: "owner"}
+				for index := range count {
+					c.sends = append(c.sends, &chainSend{dest: destination{
+						intent: &model.DeliveryIntent{ID: strconv.Itoa(index)},
+					}})
+				}
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					sendChains(ctx, deps, nil, uuid.Nil, nil, []*chain{c}, func(string) {})
+				}()
+				for range count {
+					testwait.Receive(t, "each relay starting", started)
+				}
+				cancel()
+				for range count {
+					testwait.Receive(t, "each relay seeing cancellation", cancelled)
+				}
+				synctest.Wait()
+				returned := false
+				select {
+				case <-done:
+					returned = true
+				default:
+				}
+				releaseRelays()
+				testwait.Receive(t, "the cancelled batch draining every relay", done)
+				if returned || active.Load() != 0 {
+					t.Fatalf("the batch returned before relay completion: returned early %v, active relays %d", returned, active.Load())
+				}
+				for _, send := range c.sends {
+					if send.answer != nil || send.launchedAhead {
+						t.Errorf("the batch left an intent relay unread: %+v", send)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestPostIntentCopiesThatSendNothingObserveNoDestination(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, attempt string
+		want          sendState
+	}{
+		{name: "delivered mention", attempt: "sent", want: skipped},
+		{name: "pending mention", attempt: "pending", want: waiting},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			seedIssue(t, database, "T-1", nil)
+			const comment = "00000000-0000-0000-0009-000000000002"
+			const session = "s-post-intent"
+			const target = "session:" + session
+			seedDelivery(t, database, comment, target, session, row.attempt)
+			rig := newTimedRig(clocktest.New(fixtureTime))
+			rig.deps.Store = database
+			c := oneSend(rig.committed(1, fixtureTime), destination{
+				subject: contracts.LegacyAgentSubject(session), postIntentComment: comment,
+				postIntentTargets: []string{target},
+			})
+			testwait.Receive(t, "the post-intent copy decision", runChains(rig.deps, nil, []*chain{c}))
+			if send := c.sends[0]; send.state != row.want || send.sent() {
+				t.Fatalf("the copy was settled %v and counted sent %v, want %v and no send", send.state, send.sent(), row.want)
+			}
+			for _, kind := range []string{sendOwnerTopic, sendSession, sendRoleForward, sendRoleKept} {
+				if count, _, _ := sendSeries(t, rig.registry, kind, "1"); count != 0 {
+					t.Errorf("a copy sent to nobody observed %v sends under %s", count, kind)
+				}
+			}
+		})
 	}
 }
 
@@ -387,10 +687,6 @@ func TestARecordOfAnEventAlreadyClosedAddsNothing(t *testing.T) {
 	}
 }
 
-// delayedTimedWindow wraps the bus's window and passes the timed answer of each send to a subject
-// in delayed on delay late on clock, the clock the outbox stamps a plain answer on (Broker.Now):
-// it moves clock on by delay between the answer's arrival and its hand-over, as an outbox busy
-// reading earlier answers would read it.
 type delayedTimedWindow struct {
 	bus.Sender
 	timed   bus.TimedSender
@@ -424,8 +720,6 @@ func (w delayedTimedWindow) RequestAt(subject string, item contracts.Envelope, o
 	return w.later(subject, w.timed.RequestAt(subject, item, opts))
 }
 
-// delayedPlainWindow is delayedTimedWindow with no timed sends: its plain answers, delayed the
-// same way, are stamped by the outbox as it takes them (stampAnswer).
 type delayedPlainWindow struct {
 	bus.Sender
 	delayed map[string]bool
@@ -484,7 +778,6 @@ func TestADelayedReadOfAnAcknowledgementDoesNotEnterTheSendTime(t *testing.T) {
 	} {
 		for _, timed := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, timed %v", row.name, timed), func(t *testing.T) {
-				// The rig's clock stands at the wall clock's moment until a delayed window moves it.
 				fake := clocktest.New(time.Now())
 				rig := newTimedRig(fake)
 				id := time.Now().UnixNano()
@@ -510,9 +803,6 @@ func TestADelayedReadOfAnAcknowledgementDoesNotEnterTheSendTime(t *testing.T) {
 	}
 }
 
-// timedHeldPublisher is heldPublisher whose windows answer through the timed sends, as the bus's
-// window does (bus.TimedSender): each answer carries the moment on now at which the test let it
-// go (heldPublisher.accept), not the moment the outbox takes it.
 type timedHeldPublisher struct {
 	*heldPublisher
 	now func() time.Time
@@ -522,8 +812,6 @@ func (p timedHeldPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
 	return timedHeldWindow{Sender: p.heldPublisher.WindowUntil(deadline), now: p.now}
 }
 
-// timedHeldWindow is a window of timedHeldPublisher: each timed send is the plain send of
-// heldPublisher's window, its answer stamped on now as the test gives it.
 type timedHeldWindow struct {
 	bus.Sender
 	now func() time.Time
@@ -581,7 +869,7 @@ func TestOutboxSendTimeShowsAStalledDelivery(t *testing.T) {
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "stalled"},
 	})
-	broker.Publish(broker.Now(), event)
+	broker.Publish(event)
 	waitFor(t, "the event's sends made and held unanswered", func() bool { return len(publisher.sent()) > 0 })
 	committedAt := broker.Now()
 	gauge := float64(0)
@@ -627,7 +915,6 @@ func TestAFallbackCopyIsTimedFromItsEventsCommit(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select max(id) from events where type = 'comment.created'`).Scan(&eventID); err != nil {
 		t.Fatalf("read the comment's event: %v", err)
 	}
-	rig.broker.Committed(begin, model.Event{ID: eventID})
 	beforeCount, beforeSum, _ := sendSeries(t, rig.registry, sendSession, "1")
 	deliveries.Advance(4 * time.Second)
 	bareOutbox(deps, holdingProcess(t, database)).publishFallbackCopies(ctx, unfenced{})
@@ -655,12 +942,12 @@ func TestAnExpiredKeptCopysKeepIsTimedFromItsCommit(t *testing.T) {
 			role := fmt.Sprintf("expiry-timed-%v", evicted)
 			rig.silent(t, contracts.RoleTopicPrefix+role)
 			event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-			now := time.Now()
+			now := time.Now().Truncate(time.Microsecond)
 			deliveries := clocktest.New(now)
 			registry := metrics.New()
 			rig.broker.TimeDelivery(events.NewLiveDelivery(registry, deliveries))
 			committed := now.Add(-61 * time.Minute)
-			rig.broker.Committed(committed, event)
+			rig.broker.Delivery().Heard("", fmt.Sprintf("%d:%d", committed.UnixMicro(), event.ID))
 			deps := rig.deps()
 			deps.SendTimes = NewSendTimes(registry)
 			outbox := holding(t, deps)
@@ -672,7 +959,7 @@ func TestAnExpiredKeptCopysKeepIsTimedFromItsCommit(t *testing.T) {
 			beforeCount, beforeSum, beforeUnder := sendSeries(t, registry, sendRoleKept, "60")
 			if evicted {
 				deliveries.Advance(61 * time.Minute)
-				rig.broker.Committed(deliveries.Now(), model.Event{ID: event.ID + 1000})
+				rig.broker.Delivery().Heard("", fmt.Sprintf("%d:%d", deliveries.Now().UnixMicro(), event.ID+1000))
 			}
 			expire(t, rig.client, role, lane[0])
 			outbox.passKeptExpiries(ctx, unfenced{})
@@ -687,8 +974,6 @@ func TestAnExpiredKeptCopysKeepIsTimedFromItsCommit(t *testing.T) {
 				count, sum, under = sendSeries(t, registry, sendRoleKept, "60")
 				return count, count-beforeCount == 1
 			})
-			// The bucket at the last bound tells past it from within it; the sum, a difference of
-			// two sums of thousands of seconds, carries the value only to about a microsecond.
 			took, inTop := sum-beforeSum, under == beforeUnder
 			age := time.Since(committed).Seconds()
 			switch {
@@ -703,11 +988,6 @@ func TestAnExpiredKeptCopysKeepIsTimedFromItsCommit(t *testing.T) {
 	}
 }
 
-// delayedHandover is the bus's window on a role rig's client, which claims role for holder as the
-// outbox keeps a copy for it (claimUnder), so the outbox hands the copy over itself once the keep
-// is answered (handOverKept), and which passes the answer of every send to holder 2 s late on
-// clock, the broker's. timed keeps the window's timed sends; without them the outbox stamps each
-// plain answer as it takes it.
 type delayedHandover struct {
 	Publisher
 	timed   bool
@@ -771,7 +1051,7 @@ func TestADelayedReadOfAHandoversAcknowledgementDoesNotEnterItsSendTime(t *testi
 			registry := metrics.New()
 			fake := clocktest.New(time.Now())
 			rig.broker.TimeDelivery(events.NewLiveDelivery(registry, fake))
-			rig.broker.Committed(rig.broker.Now(), kept)
+			rig.broker.Delivery().Heard("", fmt.Sprintf("%d:%d", rig.broker.Now().UnixMicro(), kept.ID))
 			publisher := &delayedHandover{Publisher: rig.client, timed: timed, holder: holder, clock: fake, claim: func() {
 				if err := rig.claimUnder(role, holder, session.SessionEntry{SelfSubscribed: true}); err != nil {
 					t.Errorf("claim role %s under the keep: %v", role, err)

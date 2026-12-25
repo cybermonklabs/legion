@@ -1,0 +1,43 @@
+-- 20261217084908_no_round_count.up.sql — the daemon counts no review rounds and holds no review
+-- round cap (INFRA-3570, Main's decision of 2026-12-16): the role prompts carry what a task that
+-- keeps coming back needs.
+--
+-- What this takes out: phases.rounds, phases.conflict_rounds and phases.cap_told, and the same
+-- three columns of plan_tasks. rounds and conflict_rounds counted a task's review rounds and those
+-- of them made under an open merge forward; cap_told was the review_round_cap value a task last
+-- told. Nothing reads them any more: record.ReturnCounts is the pass and the moves back alone, and
+-- record.PhaseRow carries neither count. phases.rounds' own check (rounds >= 0) goes with the
+-- column. The values go with the columns, with no conversion: the projects move to this release
+-- while paused.
+--
+-- The notices no daemon of this release writes go too: every outbox row of kind notice or
+-- controller_notice whose payload kind is pr-blocked, which the cap sent the architect, or
+-- next-change-count, which told the architect and the controller each multiple of review_round_cap
+-- next changes. This release decodes neither, since both left record.validNoticeKinds and
+-- next-change-count left the controller's notice classes, so such a row would fail on every
+-- attempt and never finish, as 20261109060737_drop_awaiting_slot_notice.up.sql says of the row it
+-- deletes.
+--
+-- There is no down file: migrations here are forward-only. The way back is the one transaction that
+-- closes this header, its last paragraph (migrations.WayBack), run with every daemon of the
+-- database stopped and before the release before starts. It adds the six columns again, each an
+-- integer that is not null and 0 on every row, which the release before reads as a task that has
+-- counted no review round and told no cap; phases.rounds takes its check again and, as it first
+-- stood, no default. It runs twice with no error. A deleted notice row cannot come back: the
+-- release before tells the architect again at the next counted round at or above its cap, and at
+-- the next multiple of its cap of next changes. Last, it deletes the row schema_version records
+-- for this migration, so store.apply runs this file again at the roll-forward.
+--
+-- begin;
+-- alter table phases add column if not exists rounds integer not null default 0 check (rounds >= 0),
+--   add column if not exists conflict_rounds integer not null default 0,
+--   add column if not exists cap_told integer not null default 0;
+-- alter table phases alter column rounds drop default;
+-- alter table plan_tasks add column if not exists rounds integer not null default 0,
+--   add column if not exists conflict_rounds integer not null default 0,
+--   add column if not exists cap_told integer not null default 0;
+-- delete from schema_version where version = 20261217084908;
+-- commit;
+alter table phases drop column rounds, drop column conflict_rounds, drop column cap_told;
+alter table plan_tasks drop column rounds, drop column conflict_rounds, drop column cap_told;
+delete from outbox where kind in ('notice', 'controller_notice') and payload->>'kind' in ('pr-blocked', 'next-change-count');

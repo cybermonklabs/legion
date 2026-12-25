@@ -52,6 +52,13 @@ test("Only a line whose message is the request's whole is a request line", () =>
       message: "dispatch: request used the previous shared token",
       status: 200,
     }),
+    'level=WARN msg="dispatch: request authenticated with a previous shared agent token" method=POST status=200',
+    JSON.stringify({
+      message: "dispatch: request authenticated with a previous shared agent token",
+      method: "POST",
+      status: 200,
+    }),
+    'level=INFO msg="dispatch: listening" user_agent="msg=\\"dispatch: request\\" status=500"',
     'time=2026-12-18T17:42:41Z level=INFO msg="dispatch: block index" documents=0 bytes=4040',
     json.slice(0, -1),
     "",

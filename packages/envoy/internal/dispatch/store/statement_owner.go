@@ -27,10 +27,6 @@ func (t *statementTimer) callerOwner(skip int) statementOwner {
 	return statementOwner{module: "unknown", function: "unknown"}
 }
 
-// ownerOf is the owner of a statement queued for a later send: the function that queued it,
-// else the owner a docs ledger saved for the step that queued it, where the function that queued
-// it is one the walk skips. False where present is false or neither is a frame the walk keeps,
-// and the statement is named by its sender.
 func ownerOf(owner queueOwner, present bool) (statementOwner, bool) {
 	if !present {
 		return statementOwner{}, false
@@ -62,9 +58,6 @@ func CallerOwner() uintptr {
 	return 0
 }
 
-// frameCache keeps what each program counter resolves to: the first frame at it, an inlined one
-// included, that the walk does not skip, with its owner. Which function a program counter is in
-// does not change while the process runs, so one cache serves every timer and every queue.
 type frameCache struct {
 	mu     sync.RWMutex
 	frames map[uintptr]frameResolution
@@ -97,11 +90,6 @@ func (c *frameCache) resolve(pc uintptr) frameResolution {
 	return resolved
 }
 
-// skippedStoreReceivers are the receiver types of internal/dispatch/store whose methods (and any
-// closures those methods create) forward a caller's SQL or transaction rather than owning SQL of
-// their own. Queued is among them because a read at a cut sends a write batch's statement from
-// inside the callback Queued's methods install (cutBatchResults.Close runs it); statementTimer and
-// poolTracer are the tracer's own frames above every statement.
 var skippedStoreReceivers = map[string]bool{
 	"Pool":            true,
 	"cutTx":           true,
@@ -116,22 +104,26 @@ var skippedStoreReceivers = map[string]bool{
 	"poolTracer":      true,
 }
 
-// skippedStoreFreeFuncs are the free functions of internal/dispatch/store whose calls forward a
-// caller's SQL or batch rather than owning SQL of their own. The cut paths (queryAtCut and the
-// rest) are *Pool methods, which the receiver rule skips.
 var skippedStoreFreeFuncs = map[string]bool{
-	"bindBatch":      true,
-	"endRead":        true,
-	"QueueExec":      true,
-	"QueueExecOwned": true,
-	"queueExec":      true,
-	"RunWrite":       true,
+	"bindBatch":       true,
+	"endRead":         true,
+	"QueueExec":       true,
+	"QueueExecOwned":  true,
+	"queueExec":       true,
+	"RunWrite":        true,
+	"ExecLockWait":    true,
+	"ExecLockWaitTag": true,
+	"execLockWait":    true,
+	"QueueLockWait":   true,
 }
 
-// skippedDocsReceivers and skippedDocsFreeFuncs are docs's write layer: the functions that carry
-// a writer's statement to its transaction's write phase, at once or deferred to a step its ledger
-// runs later (docs/ledger.go), and own none of it. (*Ledger).Queue and AfterWrites defer a
-// caller's step.
+var owningStoreMethods = map[string]bool{
+	"Pool.PingHealthWithin":            true,
+	"Pool.readSchemaVersion":           true,
+	"WriteBatch.QueueStatementTimeout": true,
+	"WriteBatch.QueueLockWait":         true,
+}
+
 var (
 	skippedDocsReceivers = map[string]bool{
 		"writeStatement": true,
@@ -148,11 +140,6 @@ var (
 	}
 )
 
-// forwardingMethodNames are pgx's querying method names, skipped on any receiver type outside
-// internal/dispatch/store whose method forwards its caller's SQL (api.closureBudget,
-// refs.taggedQueryer): one whose parameters are a context, the SQL and its arguments. The walk sees
-// names alone, so notForwardingMethods names each method outside the store that has such a name
-// and other parameters, and owns what it sends.
 var forwardingMethodNames = map[string]bool{
 	"Query":     true,
 	"QueryRow":  true,
@@ -166,10 +153,6 @@ var notForwardingMethods = map[string]bool{
 	envoyModPrefix + "internal/dispatch/mergewindow/mergewindowtest.(*Harness).Exec": true,
 }
 
-// parseFunctionName splits a runtime.Frame.Function string into its package path, normalized
-// receiver type name (without leading "*" or parentheses, empty for free functions), method or
-// function name, and display name (with closures folded into their enclosing function and value
-// receivers formatted as (T).Method, pointer receivers as (*T).Method).
 func parseFunctionName(fn string) (pkg, recv, method, display string) {
 	slash := strings.LastIndexByte(fn, '/')
 	searchFrom := 0
@@ -279,7 +262,7 @@ func shouldSkipFunction(fn string) bool {
 	if pkg == pgxPkgPath || strings.HasPrefix(pkg, pgxPkgPath+"/") {
 		return true
 	}
-	if pkg == pgtracePkgPath && recv == "" && method == "Untraced" {
+	if pkg == pgtracePkgPath && recv == "" && (method == "Untraced" || method == "UntracedConnect" || method == "trace") {
 		return true
 	}
 	if pkg == apiPkgPath && recv == "" && method == "queueExec" {
@@ -288,7 +271,7 @@ func shouldSkipFunction(fn string) bool {
 	switch pkg {
 	case storePkgPath:
 		if recv != "" {
-			return skippedStoreReceivers[recv]
+			return skippedStoreReceivers[recv] && !owningStoreMethods[recv+"."+method]
 		}
 		return skippedStoreFreeFuncs[method]
 	case docsPkgPath:
@@ -310,9 +293,6 @@ func ownerOfFunction(fn string) statementOwner {
 	}
 }
 
-// moduleOfPackage is the module of the function's package pkg. In a built binary Go names every
-// function of the main package main.<name>, and only the Dispatch server turns this timer on
-// (ObservingStatements), so main is cmd/dispatch.
 func moduleOfPackage(pkg string) string {
 	if mod, ok := strings.CutPrefix(pkg, dispatchPkgPrefix); ok {
 		return mod

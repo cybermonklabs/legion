@@ -6,17 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A server makes each project's partition and, once the fill is done and unpaused, builds each
-// partition's graph on its own (api.RunMeaningVectorIndexBuild). MeaningVectorWorkSettled reads
-// that work as owed until it is done, and reads a paused fill, which only an operator ends, as owing
-// nothing more.
 func TestMeaningVectorWorkSettledOwesEachPartitionAndGraphAServerWouldMake(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
 	ctx := testwait.Context(t)
 	settled := func(stage string, want bool) {
 		t.Helper()
-		got, err := db.MeaningVectorWorkSettled(ctx)
+		got, err := MeaningVectorWorkSettled(ctx, db.Pool)
 		if err != nil || got != want {
 			t.Fatalf("%s: settled = %t (%v), want %t", stage, got, err, want)
 		}

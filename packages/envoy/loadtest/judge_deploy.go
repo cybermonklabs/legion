@@ -5,18 +5,11 @@ import (
 	"time"
 )
 
-// The deploy write family: the two routes that record a program's deployed build (deployInput),
-// judged together.
 var deployRoutes = []struct{ method, pattern string }{
 	{"POST", "/api/v1/deploys"},
 	{"POST", "/api/v2/deploys"},
 }
 
-// The deploy measures' ids and limits: the write family's p95 and p99, judged from
-// deployWritesJudged writes in the window, since under it the p99 rests on one write; the copy's
-// open checks over the source's, held at least to the copy's multiple; and the longest wait of one
-// backend on a deploy lock, held to the write p99, judged while at most deployLockFailedShare of
-// the sampler's reads failed, since a failed read can hide a wait.
 const (
 	measureDeployP95        = "deploy.write.p95"
 	measureDeployP99        = "deploy.write.p99"
@@ -38,29 +31,25 @@ func keepDeploys(labels map[string]string) bool {
 	return false
 }
 
-// deployLockReading is what the run's lock sampler read over the window (summary.json's
-// ungranted_locks): its samples, its failed reads, and the longest wait of one backend on a deploy
-// lock.
 type deployLockReading struct {
-	Samples  int     `json:"samples"`
-	Errors   int     `json:"errors"`
-	LongestS float64 `json:"longest_s"`
+	Samples   int     `json:"samples"`
+	Errors    int     `json:"errors"`
+	LongestS  float64 `json:"longest_s"`
+	IntervalS float64 `json:"interval_s"`
 }
 
-// copyFacts are what the judge reads of the copy's copy.json (C2 of the load test's contracts):
-// the multiple it was made at, its source's kind and snapshot time, and each side's count of the
-// open issues with a live production or graph result. A count copy.json does not hold is nil.
 type copyFacts struct {
-	Multiple         int        `json:"multiple"`
-	SourceKind       string     `json:"source_kind,omitempty"`
-	SnapshotTime     *time.Time `json:"snapshot_time,omitempty"`
-	SourceOpenChecks *int64     `json:"source_open_checks,omitempty"`
-	CopyOpenChecks   *int64     `json:"copy_open_checks,omitempty"`
+	Multiple         int                `json:"multiple"`
+	MultipleRule     string             `json:"multiple_rule,omitempty"`
+	SourceKind       string             `json:"source_kind,omitempty"`
+	SnapshotTime     *time.Time         `json:"snapshot_time,omitempty"`
+	BuildStartedAt   *time.Time         `json:"build_started_at,omitempty"`
+	ReadyAt          *time.Time         `json:"ready_at,omitempty"`
+	SourceOpenChecks *int64             `json:"source_open_checks,omitempty"`
+	CopyOpenChecks   *int64             `json:"copy_open_checks,omitempty"`
+	OneSourceSeed    *copyOneSourceSeed `json:"one_source_seed,omitempty"`
 }
 
-// deployMeasures are, for a run whose mix holds a deploy write, the write family's p95 and p99,
-// the copy's open checks against its multiple, and the longest deploy lock wait. A run whose mix
-// holds none has none of them.
 func deployMeasures(in judgeInput) []measure {
 	if !in.DeployMix {
 		return nil
@@ -83,9 +72,6 @@ func deployMeasures(in judgeInput) []measure {
 	return append(out, openChecksMeasure(in.Copy), deployLockWaitMeasure(in.DeployLock))
 }
 
-// openChecksMeasure is the copy's open issues with a live production or graph result over the
-// source's, held at least to the copy's multiple: a copy whose open checks did not grow with the
-// rest of it fails, so a run at multiple 1 cannot pass as one at ten times.
 func openChecksMeasure(c *copyFacts) measure {
 	m := measure{ID: measureDeployOpenChecks, Unit: unitRatio, Comparison: compareAtLeast, Gated: true, State: measureUnmeasured}
 	switch {
@@ -116,9 +102,6 @@ func openChecksMeasure(c *copyFacts) measure {
 	return m
 }
 
-// deployLockWaitMeasure is the longest wait of one backend on a deploy lock, held to the write
-// p99; unmeasured with no reading, no sample, or more than deployLockFailedShare of the reads
-// failed.
 func deployLockWaitMeasure(r *deployLockReading) measure {
 	limit := deployLockWaitLimit
 	m := measure{ID: measureDeployLockWait, Unit: unitSeconds, Limit: &limit, Comparison: compareAtMost, Gated: true, State: measureUnmeasured}
@@ -134,10 +117,16 @@ func deployLockWaitMeasure(r *deployLockReading) measure {
 		return m
 	}
 	value := r.LongestS
-	m.Value = &value
-	m.State = measurePass
-	if value > limit {
-		m.State = measureFail
+	switch {
+	case value > limit:
+		m.Value, m.State = &value, measureFail
+	case r.IntervalS <= 0:
+		m.Reason = fmt.Sprintf("the longest wait read %g s, and the lock sampler's reading names no interval, so how much longer the wait was is not known", value)
+	case value+r.IntervalS > limit:
+		m.Reason = fmt.Sprintf("the longest wait read %g s, and a wait ends up to the sampler's interval of %g s after its last reading, so it may have passed %g s", value, r.IntervalS, limit)
+	default:
+		m.Value, m.State = &value, measurePass
+		m.Reason = fmt.Sprintf("the longest wait read %g s, at most %g s with the sampler's interval of %g s", value, value+r.IntervalS, r.IntervalS)
 	}
 	return m
 }

@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// poolConnectionsOf reads PoolConnectionsMetric off registry's exposition text: each pool's value
-// by state.
 func poolConnectionsOf(t *testing.T, registry *metrics.Registry) map[string]map[string]int64 {
 	t.Helper()
 	read := map[string]map[string]int64{}
@@ -100,6 +98,19 @@ func TestPoolConnectionGaugesFollowEachPool(t *testing.T) {
 			if _, err := pool.TextTrees(); err != nil {
 				t.Fatalf("open the display tree fill's pool: %v", err)
 			}
+		}},
+		"delivery relay": {sizes.Relay, func(t *testing.T) {
+			if err := pool.OpenRelay(); err != nil {
+				t.Fatalf("open the relay pool: %v", err)
+			}
+		}},
+		"GitHub bulk GraphQL": {sizes.GitHubGraphQLBulk, func(t *testing.T) {
+			p, err := pool.githubGraphQLPool(true)
+			opened(t, p, err)
+		}},
+		"GitHub targeted GraphQL": {sizes.GitHubGraphQLTargeted, func(t *testing.T) {
+			p, err := pool.githubGraphQLPool(false)
+			opened(t, p, err)
 		}},
 	}
 	if constructed, listed := poolConstructorNames(t), slices.Sorted(maps.Keys(pools)); !slices.Equal(constructed, listed) {

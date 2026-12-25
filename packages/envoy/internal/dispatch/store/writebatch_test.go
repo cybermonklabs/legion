@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// A write phase past the send bound goes as several batches (partEnd): every statement once and
-// in its order, each batch within the bound unless it is one statement past it alone, and a batch
-// cut only where the next statement would take it past the bound.
 func TestPartsKeepEveryStatementInOrderWithinTheBound(t *testing.T) {
 	t.Parallel()
 	const bound = 8
@@ -52,8 +49,6 @@ func TestPartsKeepEveryStatementInOrderWithinTheBound(t *testing.T) {
 	}
 }
 
-// A statement whose arguments fail to build ends the part at itself, so Send sends the statements
-// queued before it first and their own failure comes before the build's.
 func TestAFailedBuildEndsThePartAtItsStatement(t *testing.T) {
 	t.Parallel()
 	failed := errors.New("encode the arguments")
@@ -71,21 +66,9 @@ func TestAFailedBuildEndsThePartAtItsStatement(t *testing.T) {
 	}
 }
 
-// A write phase whose arguments pass the send bound goes to Postgres as several batches in a row
-// (Send), and those batches together run every statement of the phase once and in the order it
-// was queued, whether the statement was queued with its arguments or with a build of them: no
-// statement is dropped or sent twice where one part ends and the next begins. Each statement's
-// callback runs once, in that same order. The test's connection records each batch it sends
-// (sentBatches), so the test sees the phase go in more than one part, and names the statement
-// each later part begins with: the one after the last statement of the part before it.
-//
-// Control: change `start = end` in Send to `start = end + 1`, so each part after the first
-// starts one statement late, and this fails, naming statements 3, 7 and 11, the first of each
-// later part, as missing from the rows.
 func TestAWritePhasePastTheSendBoundRunsEveryStatementInOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// A database of the test's own: its temporary table and its transaction touch no other test's.
 	admin := adminDatabaseURL(t)
 	config, err := ConnConfig(testdb.DatabaseOn(t, admin.String(), "", "dispatch_test"))
 	if err != nil {
@@ -111,12 +94,9 @@ func TestAWritePhasePastTheSendBoundRunsEveryStatementInOrder(t *testing.T) {
 		t.Fatalf("create the table the write phase inserts into: %v", err)
 	}
 
-	// Each statement carries a payload a little over a quarter of the bound, so no part holds
-	// more than three statements. Every statement shares the one payload string.
 	const statements = 12
 	payload := strings.Repeat("x", sendBound/4+1)
 
-	// Each statement inserts a row naming its place in the phase, its first argument.
 	const insert = `insert into parted_send (statement, bytes) values ($1, length($2::text))`
 	var batch WriteBatch
 	var ran []int
@@ -171,8 +151,6 @@ func TestAWritePhasePastTheSendBoundRunsEveryStatementInOrder(t *testing.T) {
 	if !slices.Equal(ran, want) {
 		t.Errorf("the callbacks ran for statements %v, want %v, each once and in order", ran, want)
 	}
-	// A part ends where the next begins, so the statement after each batch's last begins a later
-	// part, unless that batch ends the phase.
 	var missing []int
 	for _, carried := range sent.batches {
 		if first := carried[len(carried)-1] + 1; first < statements && !slices.Contains(inserted, first) {
@@ -182,11 +160,22 @@ func TestAWritePhasePastTheSendBoundRunsEveryStatementInOrder(t *testing.T) {
 	if len(missing) > 0 {
 		t.Errorf("statements %v begin the parts after the batches %v, but the table holds no row of them", missing, sent.batches)
 	}
+	for part, owners := range sent.owners {
+		if len(owners) != len(sent.batches[part]) {
+			t.Fatalf("part %d has %d owners for %d statements", part, len(owners), len(sent.batches[part]))
+		}
+		for _, owner := range owners {
+			if owner != (statementOwner{module: "store", function: "TestAWritePhasePastTheSendBoundRunsEveryStatementInOrder"}) {
+				t.Errorf("part %d statement owner = %+v, want the queueing function", part, owner)
+			}
+		}
+	}
 }
 
-// sentBatches is a pgx tracer that records, for each batch its connection sends, the statements
-// the batch carried, each by its first argument.
-type sentBatches struct{ batches [][]int }
+type sentBatches struct {
+	batches [][]int
+	owners  [][]statementOwner
+}
 
 func (s *sentBatches) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	var carried []int
@@ -195,6 +184,13 @@ func (s *sentBatches) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx
 		carried = append(carried, statement)
 	}
 	s.batches = append(s.batches, carried)
+	queuedOwners := queueOwnersOf(ctx, data.Batch)
+	var owners []statementOwner
+	for _, queued := range queuedOwners {
+		owner, _ := ownerOf(queued, true)
+		owners = append(owners, owner)
+	}
+	s.owners = append(s.owners, owners)
 	return ctx
 }
 
@@ -202,8 +198,6 @@ func (*sentBatches) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQu
 
 func (*sentBatches) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// TraceQueryStart and TraceQueryEnd make sentBatches a pgx.QueryTracer, the type of
-// pgx.ConnConfig's Tracer, which pgx hands each batch when it is a pgx.BatchTracer too.
 func (*sentBatches) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
 	return ctx
 }

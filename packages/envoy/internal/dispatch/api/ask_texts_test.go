@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-// The stored texts of one ask carrying every kind of them, each under the path an event's trees
-// map is keyed by. It is written out rather than walked, because these keys are what the
-// dashboard reads a payload's tree by: a change to one of them is a change every reader of the
-// feed sees, and the tests below hold the three paths over an ask's texts to it.
 var askTextsByPath = map[string]string{
 	"payload.question":                       "Ship the **release** today?",
 	"payload.options.0.label":                "Yes, `ship it`",
@@ -33,8 +29,6 @@ var askTextsByPath = map[string]string{
 	"payload.previous.options.1.description": "Hold it for the `rehearsal`.",
 }
 
-// askWithEveryText is an ask holding every stored text an ask can hold, and the content one edit
-// carried away: the pair askTextsByPath names.
 func askWithEveryText() (model.Ask, model.AskEditPrevious) {
 	answer := askTextsByPath["payload.answer.text"]
 	ask := model.Ask{
@@ -71,10 +65,6 @@ func askWithEveryText() (model.Ask, model.AskEditPrevious) {
 	return ask, previous
 }
 
-// The one walk of an ask's stored texts answers exactly the texts askTextsByPath names, each
-// under its own path. Every path that touches an ask's texts makes this walk, so a text added to
-// it and missed by one of them is caught by the two tests below rather than costing a parse on
-// every read or storing a tree no reader takes.
 func TestTheWalkOverAnAsksTextsAnswersEveryOneOfThem(t *testing.T) {
 	t.Parallel()
 	ask, previous := askWithEveryText()
@@ -95,7 +85,6 @@ func TestTheWalkOverAnAsksTextsAnswersEveryOneOfThem(t *testing.T) {
 			t.Errorf("the walk answered a text at %q, which no path of an ask's texts names", path)
 		}
 	}
-	// And the texts alone are what the background fill stores the trees of, in the same walk.
 	texts := texttrees.AppendAskTexts(nil, texttrees.AskContentOf(ask))
 	texts = texttrees.AppendAskTexts(texts, texttrees.AskEditPreviousContent(previous))
 	slices.Sort(texts)
@@ -105,9 +94,6 @@ func TestTheWalkOverAnAsksTextsAnswersEveryOneOfThem(t *testing.T) {
 	}
 }
 
-// An ask event's payload carries the tree of each of those texts under that same path: the key
-// the dashboard reads it by. The payload is the one a write publishes, read as the event list and
-// a live frame read it.
 func TestAnAskEventCarriesEveryAskTextUnderItsPath(t *testing.T) {
 	t.Parallel()
 	ask, previous := askWithEveryText()
@@ -118,11 +104,6 @@ func TestAnAskEventCarriesEveryAskTextUnderItsPath(t *testing.T) {
 	requireTreesOfAskTexts(t, "the event's trees map", trees)
 }
 
-// The ask read shapes register exactly those texts with the request's reader, each in the field
-// the dashboard reads it from. The fields are found in the shaped JSON rather than named here,
-// because a read names a text's tree `<field>_tree` beside the field itself: the read's
-// `options.0.label_tree` is the event's `payload.options.0.label`, and a text the shapes
-// registered nowhere has no such member at all.
 func TestTheAskReadShapesRegisterEveryAskText(t *testing.T) {
 	t.Parallel()
 	ask, previous := askWithEveryText()
@@ -136,10 +117,6 @@ func TestTheAskReadShapesRegisterEveryAskText(t *testing.T) {
 	requireTreesOfAskTexts(t, "the ask read shapes", trees)
 }
 
-// requireTreesOfAskTexts states that trees holds the tree of every text askTextsByPath names,
-// under that text's path, and nothing else. The tree wanted is the reading a request's reader
-// makes of a text the table held no row for (builtDisplayTree), which is what every one of the
-// three paths above answers.
 func requireTreesOfAskTexts(t *testing.T, what string, trees map[string]json.RawMessage) {
 	t.Helper()
 	for path, text := range askTextsByPath {
@@ -159,7 +136,6 @@ func requireTreesOfAskTexts(t *testing.T, what string, trees map[string]json.Raw
 	}
 }
 
-// marshalRead is the JSON one shaped read answers with.
 func marshalRead(t *testing.T, read any) json.RawMessage {
 	t.Helper()
 	encoded, err := json.Marshal(read)
@@ -169,9 +145,6 @@ func marshalRead(t *testing.T, read any) json.RawMessage {
 	return encoded
 }
 
-// collectTreeFields puts every `<field>_tree` member raw holds, however deep, into trees under
-// the path of the field it is the tree of, rooted at prefix. A member a shape left out - the
-// tree of a text nothing registered - is simply not there.
 func collectTreeFields(t *testing.T, raw json.RawMessage, prefix string, trees map[string]json.RawMessage) {
 	t.Helper()
 	var members map[string]json.RawMessage

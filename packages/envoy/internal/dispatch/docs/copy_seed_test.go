@@ -23,8 +23,6 @@ func TestCopySeedUpdateKeepsWhatTheStoredVersionHolds(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 
-	// Stored markdown after key remapping (e.g. ACME-1 -> ACME-11): one answered ask with recorded
-	// server-owned state, one ask with options and an empty question, and a prose paragraph.
 	remappedMarkdown := strings.Join([]string{
 		"Intro paragraph referencing dispatch://ACME-11.",
 		"",
@@ -42,8 +40,6 @@ func TestCopySeedUpdateKeepsWhatTheStoredVersionHolds(t *testing.T) {
 		"",
 	}, "\n")
 
-	// Confirm the upload validator would refuse the empty-question ask with options, proving
-	// CopySeedUpdate runs the stored-version rule rather than the upload path.
 	parsedCheck, err := pmdoc.ParseRendering(remappedMarkdown)
 	if err != nil {
 		t.Fatalf("parse remapped markdown: %v", err)
@@ -54,9 +50,6 @@ func TestCopySeedUpdateKeepsWhatTheStoredVersionHolds(t *testing.T) {
 
 	artifactID := createDocument(t, database, "initial\n")
 
-	// Seed the document as the copy does: replace newest version markdown, empty the room's Yjs
-	// rows, encode via CopySeedUpdate, append through PgVersioned.AppendUpdateTx, and align
-	// artifact_versions.doc_update_version to the appended room version in the same transaction.
 	seed, err := CopySeedUpdate(remappedMarkdown)
 	if err != nil {
 		t.Fatalf("CopySeedUpdate: %v", err)
@@ -111,9 +104,6 @@ func TestCopySeedUpdateKeepsWhatTheStoredVersionHolds(t *testing.T) {
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
 
-	// Reopen the room over /ws/doc/{room} as a browser whose token made its socket writable, and
-	// verify the peer receives the exact remapped tree holding both asks as stored (including
-	// server-owned attributes on #answered-1 and the empty-question #empty-q ask).
 	editor := connectWriter(t, httpServer.URL, artifactID, "alice")
 	if err := editor.WaitForText(peerMarkdown, remappedMarkdown, 10*time.Second); err != nil {
 		t.Fatalf("wait for seeded markdown over /ws/doc/{room}: %v (got %q)", err, peerMarkdown(editor))
@@ -142,13 +132,10 @@ func TestCopySeedUpdateKeepsWhatTheStoredVersionHolds(t *testing.T) {
 		t.Fatalf("reopened room missing #empty-q block")
 	}
 
-	// Opening the room and even running a settlement without edits must not add a version.
 	if afterOpen := latestVersionNumber(t, service, artifactID); afterOpen != beforeVersion {
 		t.Fatalf("version count after reopening room = %d, want %d (no extra version)", afterOpen, beforeVersion)
 	}
 
-	// Now send one browser edit over /ws/doc/{room}, wait for the room to record it and for it to
-	// persist, settle it, and verify the next saved version holds the edit.
 	typeOverRecorded(t, service, artifactID, editor, "Intro paragraph referencing dispatch://ACME-11.", "Edited paragraph referencing dispatch://ACME-11.")
 	waitForSettlementOwed(t, service, artifactID)
 	settleCurrentGeneration(t, service, artifactID)

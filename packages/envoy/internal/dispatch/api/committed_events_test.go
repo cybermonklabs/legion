@@ -14,10 +14,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -26,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// committedCounts is every type registry's events.CommittedMetric counted, with its count.
 func committedCounts(t *testing.T, registry *metrics.Registry) map[string]int64 {
 	t.Helper()
 	counts := map[string]int64{}
@@ -49,7 +51,6 @@ func committedCounts(t *testing.T, registry *metrics.Registry) map[string]int64 
 	return counts
 }
 
-// eventTypeRows is the number of rows of each type in database's events table.
 func eventTypeRows(t *testing.T, database *store.Store) map[string]int64 {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select type, count(*) from events group by type`)
@@ -72,7 +73,6 @@ func eventTypeRows(t *testing.T, database *store.Store) map[string]int64 {
 	return counts
 }
 
-// gainedSince is each type whose rows rose from before to after, with the rise.
 func gainedSince(before, after map[string]int64) map[string]int64 {
 	gained := map[string]int64{}
 	for eventType, count := range after {
@@ -83,7 +83,6 @@ func gainedSince(before, after map[string]int64) map[string]int64 {
 	return gained
 }
 
-// requireWrite makes one write as alice and fails the test unless it answers want.
 func requireWrite(t *testing.T, handler http.Handler, method, target string, body any, want int) *httptest.ResponseRecorder {
 	t.Helper()
 	response := dispatchRequest(t, handler, method, target, body, "alice")
@@ -233,8 +232,6 @@ func TestIssueCreateCountsOnceOnCommit(t *testing.T) {
 	}
 }
 
-// gatedOutboxPublisher answers each send recordingOutboxPublisher takes only once its gate is open,
-// so the outbox, which stamps a plain answer as it takes it, stamps it after the gate opened.
 type gatedOutboxPublisher struct {
 	recordingOutboxPublisher
 	gate atomic.Pointer[chan struct{}]
@@ -267,7 +264,6 @@ func (p *gatedOutboxPublisher) PublishStoredAsync(subject string, item contracts
 	return p.gated(p.recordingOutboxPublisher.PublishStoredAsync(subject, item, msgID))
 }
 
-// sendTotals is the count and sum of every destination's series of outbox.SendTimeMetric.
 func sendTotals(t *testing.T, registry *metrics.Registry) (count, sum float64) {
 	t.Helper()
 	for line := range strings.SplitSeq(scrape(t, registry), "\n") {
@@ -289,7 +285,6 @@ func sendTotals(t *testing.T, registry *metrics.Registry) (count, sum float64) {
 	return count, sum
 }
 
-// awaitEveryEventPublished waits until the outbox has recorded every event in database published.
 func awaitEveryEventPublished(t *testing.T, database *store.Store) {
 	t.Helper()
 	testwait.Until(t, "the outbox to publish every event", func() (int, bool) {
@@ -301,16 +296,26 @@ func awaitEveryEventPublished(t *testing.T, database *store.Store) {
 	})
 }
 
-// A write's sends are timed from the moment its commit returned, though its events are published
-// to the broker later: each write below is held between its commit and its publish (the docs
-// service's afterCommit hook), the test's clock moves 3 s there, and the outbox sends and records
-// the write's events during the hold. Every send of those events is observed at 3 s, not at 0 (the
-// publish's time) and not in the top bucket (no commit time at all): an issue create, which the
-// route publishes after Ledger.Commit returns; an ask's answer, which closes the ask through
-// askReadBack.commit; and a project document's create, a ledger whose own events it publishes.
+type heldEventCommit struct{}
+
+type holdEventCommit struct{}
+
+func (holdEventCommit) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (holdEventCommit) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if hold, ok := ctx.Value(heldEventCommit{}).(func()); ok && data.Err == nil && data.CommandTag.String() == "COMMIT" {
+		hold()
+	}
+}
+
 func TestOutboxSendTimeRunsFromTheCommit(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, holdEventCommit{})
+	})
+	handler, _, deps := newTestServer(t, testServerOptions{store: database})
 	fake := clocktest.New(time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC))
 	registry := metrics.New()
 	deps.Events.TimeDelivery(events.NewLiveDelivery(registry, fake))
@@ -327,7 +332,6 @@ func TestOutboxSendTimeRunsFromTheCommit(t *testing.T) {
 		cancel()
 		running.Wait()
 	}()
-	documents := deps.Docs.(*docs.Service)
 	key := createPlainIssue(t, handler, "SEND")
 	ask := createdID(t, requireWrite(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/asks", map[string]any{
 		"question": "Ship it?", "options": []map[string]string{{"label": "Yes"}, {"label": "No"}},
@@ -347,10 +351,12 @@ func TestOutboxSendTimeRunsFromTheCommit(t *testing.T) {
 		beforeCount, beforeSum := sendTotals(t, registry)
 		gate := make(chan struct{})
 		publisher.gate.Store(&gate)
-		reached, release := make(chan struct{}), make(chan struct{})
+		reached := make(chan struct{})
+		release, releaseCommit := heldUntilReleased(t)
+		defer releaseCommit()
 		var armed atomic.Bool
 		armed.Store(true)
-		documents.AfterCommitForTest(func() {
+		hold := func() {
 			if !armed.CompareAndSwap(true, false) {
 				return
 			}
@@ -358,16 +364,21 @@ func TestOutboxSendTimeRunsFromTheCommit(t *testing.T) {
 			close(gate)
 			close(reached)
 			<-release
-		})
+		}
+		request := newDispatchRequest(t, row.method, row.target, row.body, "alice")
+		request = request.WithContext(context.WithValue(request.Context(), heldEventCommit{}, hold))
 		answered := make(chan *httptest.ResponseRecorder, 1)
-		go func() { answered <- dispatchRequest(t, handler, row.method, row.target, row.body, "alice") }()
+		go func() {
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			answered <- response
+		}()
 		testwait.Receive(t, row.name+" to reach the hold after its commit", reached)
 		awaitEveryEventPublished(t, database)
-		close(release)
+		releaseCommit()
 		if response := testwait.Receive(t, row.name+" to answer", answered); response.Code != row.want {
 			t.Fatalf("%s: status=%d body=%s, want %d", row.name, response.Code, response.Body.String(), row.want)
 		}
-		documents.AfterCommitForTest(nil)
 		publisher.gate.Store(nil)
 		count, sum := sendTotals(t, registry)
 		if sends := count - beforeCount; sends < 1 || sum-beforeSum != 3*sends {

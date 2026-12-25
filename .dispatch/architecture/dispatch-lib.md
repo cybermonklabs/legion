@@ -1,8 +1,9 @@
 ---
 title: Dispatch libraries
 parent: dispatch-server
-depends_on: [clock, weborigin]
+depends_on: {clock: build, weborigin: build}
 paths:
+  - packages/envoy/internal/dispatch/blockwire
   - packages/envoy/internal/dispatch/itemblocks
   - packages/envoy/internal/dispatch/rank
   - packages/envoy/internal/dispatch/bytelru
@@ -13,8 +14,10 @@ paths:
   - packages/envoy/internal/dispatch/modelrun
   - packages/envoy/internal/dispatch/prompttags
   - packages/envoy/internal/dispatch/writingcheck/plainwords
+  - packages/envoy/internal/gosource
   - packages/envoy/dispatchwire
   - packages/envoy/dispatchwire/blocks
   - packages/envoy/dispatchwire/doctree
   - packages/envoy/dispatchwire/events
+  - packages/envoy/dispatchbody/lineending
 ---

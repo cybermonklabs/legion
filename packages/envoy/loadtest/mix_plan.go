@@ -1,0 +1,243 @@
+package main
+
+import (
+	"cmp"
+	"encoding/json"
+	"fmt"
+	"math"
+	"math/rand/v2"
+	"time"
+)
+
+func mixMessageSessions(ids []string) []string {
+	var out []string
+	for i := 0; i < len(ids); i += mixMessageEvery {
+		out = append(out, ids[i])
+	}
+	return out
+}
+
+type mixPlanCounts struct {
+	MixSHA256          string                    `json:"mix_sha256"`
+	CopySHA256         string                    `json:"copy_sha256"`
+	MixHour            string                    `json:"mix_hour"`
+	RateMultiple       float64                   `json:"rate_multiple"`
+	Tenfold            mixTenfold                `json:"tenfold"`
+	SessionMultiple    float64                   `json:"session_multiple"`
+	CorpusMultiple     int                       `json:"corpus_multiple"`
+	Changes            []mixChange               `json:"changes,omitempty"`
+	Only               string                    `json:"only,omitempty"`
+	DurationS          float64                   `json:"duration_s"`
+	Sessions           int                       `json:"sessions"`
+	PollsPerSecond     float64                   `json:"polls_per_second"`
+	LiveSockets        int                       `json:"live_sockets"`
+	DocSockets         int                       `json:"doc_sockets"`
+	Messages           int                       `json:"messages"`
+	Entries            []mixPlanEntry            `json:"entries"`
+	Offered            int                       `json:"offered"`
+	Polls              int                       `json:"polls"`
+	PollsPerSessionMin int                       `json:"polls_per_session_min"`
+	PollsPerSessionMax int                       `json:"polls_per_session_max"`
+	Remapped           int                       `json:"remapped"`
+	Presented          map[string]int            `json:"presented"`
+	Holes              []mixPlanHole             `json:"holes"`
+	Targets            map[string]map[string]int `json:"targets,omitempty"`
+	LeftOut            []mixLeftOut              `json:"left_out,omitempty"`
+	Schedule           *mixPlanSchedule          `json:"schedule,omitempty"`
+}
+
+type mixPlanEntry struct {
+	Name      string  `json:"name"`
+	PerSecond float64 `json:"per_second"`
+	Offered   int     `json:"offered"`
+}
+
+type mixPlanHole struct {
+	Entry    string  `json:"entry"`
+	Hole     string  `json:"hole"`
+	Draws    int     `json:"draws"`
+	Distinct int     `json:"distinct"`
+	TopKey   string  `json:"top_key,omitempty"`
+	TopShare float64 `json:"top_share"`
+}
+
+func (s *mixSetup) sessionIDs() []string {
+	ids := make([]string, s.sessions)
+	for i := range ids {
+		ids[i] = sessionID(i)
+	}
+	return ids
+}
+
+func (s *mixSetup) totalPerSecond() float64 {
+	var t float64
+	for _, e := range s.entries {
+		t += e.total
+	}
+	return t
+}
+
+func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
+	out := mixPlanCounts{MixSHA256: s.mixSHA, CopySHA256: s.copySHA, MixHour: s.opt.hour, RateMultiple: s.opt.rate, Tenfold: s.tenfold,
+		SessionMultiple: s.opt.sessions, CorpusMultiple: s.copy.Multiple, Changes: s.changes, Only: s.opt.only,
+		DurationS: duration.Seconds(), Sessions: s.sessions, PollsPerSecond: s.pollsPerSecond,
+		LiveSockets: s.liveSockets, DocSockets: s.docSockets, LeftOut: s.leftOut, Targets: map[string]map[string]int{}, Presented: map[string]int{}}
+	ids := s.sessionIDs()
+	switch {
+	case s.opt.phaseCopies > 0:
+		out.Sessions, out.PollsPerSecond = 0, 0
+	case s.opt.only == "":
+		out.Messages = len(mixMessageSessions(ids))
+	}
+	var marker int64
+	d := newMixDrawer(s, ids, 0, func() int64 { marker++; return marker })
+	offered := map[string]int{}
+	type holeTally struct {
+		draws  int
+		counts map[string]int
+	}
+	holes := map[string][]*holeTally{}
+	perSession := map[string]int{}
+	count := func(req mixRequest, held bool) {
+		e := req.entry
+		offered[e.Name]++
+		if e.poll {
+			out.Polls++
+			perSession[req.reader]++
+		} else {
+			out.Offered++
+		}
+		if !held {
+			return
+		}
+		out.Remapped += req.remapped
+		out.Presented[cmp.Or(req.credential, req.caller)]++
+		if holes[e.Name] == nil {
+			for range s.holes[e.Name] {
+				holes[e.Name] = append(holes[e.Name], &holeTally{counts: map[string]int{}})
+			}
+		}
+		for i, src := range req.sources {
+			holes[e.Name][i].draws++
+			holes[e.Name][i].counts[src]++
+		}
+		target := req.target
+		if target == "" && s.opt.phaseCopies > 0 {
+			target = req.path
+		}
+		if target != "" {
+			if out.Targets[e.Name] == nil {
+				out.Targets[e.Name] = map[string]int{}
+			}
+			out.Targets[e.Name][target]++
+		}
+	}
+	start := time.Unix(0, 0).UTC()
+	out.Schedule = s.planSchedule(duration)
+	plan := s.mixRatePlan(s.drawnPerSecond(), start, start)
+	plannedMinute := func(at time.Time) {
+		if out.Schedule != nil {
+			out.Schedule.Minutes[int(at.Sub(start)/time.Minute)].Offered++
+		}
+	}
+	openLoopPlan(s.opt.rngSeed, stream, plan, start, start.Add(duration), func(r *rand.Rand, at time.Time, in bool) bool {
+		plannedMinute(at)
+		if s.opt.phaseCopies > 0 {
+			reqs, held := d.drawCopies(r.Uint64())
+			for k, req := range reqs {
+				count(req, held[k])
+			}
+		} else {
+			count(d.draw(r))
+		}
+		return true
+	})
+	if e := s.liveOpens; e != nil {
+		openLoopPlan(s.opt.rngSeed, mixLiveOpenStream, s.mixRatePlan(e.total, start, start), start, start.Add(duration), func(_ *rand.Rand, at time.Time, _ bool) bool {
+			plannedMinute(at)
+			offered[e.Name]++
+			out.Offered++
+			out.Presented[mixPersonKind]++
+			return true
+		})
+	}
+	for _, e := range s.recorded() {
+		rate := e.total
+		if s.opt.phaseCopies > 0 {
+			rate = 0
+			if s.drawn(e) {
+				rate = e.total * float64(s.opt.phaseCopies)
+			}
+		}
+		out.Entries = append(out.Entries, mixPlanEntry{Name: e.Name, PerSecond: rate, Offered: offered[e.Name]})
+		for i, h := range s.holes[e.Name] {
+			ph := mixPlanHole{Entry: e.Name, Hole: h.hole}
+			if t := holes[e.Name]; t != nil {
+				ph.Draws, ph.Distinct = t[i].draws, len(t[i].counts)
+				if len(h.top) > 0 && t[i].draws > 0 {
+					ph.TopKey = h.top[0]
+					ph.TopShare = float64(t[i].counts[h.top[0]]) / float64(t[i].draws)
+				}
+			}
+			out.Holes = append(out.Holes, ph)
+		}
+	}
+	if len(ids) > 0 && out.Polls > 0 {
+		out.PollsPerSessionMin = math.MaxInt
+		for _, id := range ids {
+			out.PollsPerSessionMin = min(out.PollsPerSessionMin, perSession[id])
+			out.PollsPerSessionMax = max(out.PollsPerSessionMax, perSession[id])
+		}
+	}
+	return out
+}
+
+func runMixReplayPlan(args []string) error {
+	p, err := mixReplayPlanOf(args)
+	if err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		return err
+	}
+	fmt.Println(string(b))
+	return nil
+}
+
+func mixReplayPlanOf(args []string) (mixPlanCounts, error) {
+	fs := newCommandFlagSet("replay-plan", "-source mix -mix <file> -copy <file> [flags]", "Prints JSON counts of the requests, sessions, polls and live sockets a saved-mix run would send over -duration.\n"+
+		"Reads the mix and copy records without connecting to a stack.\n"+
+		"With -schedule FILE, every arrival of the window takes the factor of its source minute, from -schedule-start-minute on,\n"+
+		"and the JSON adds schedule: the file's name and sha256, its hour, the start and busiest minutes, and each minute's planned offered count.")
+	mf := registerMixFlags(fs)
+	fs.String("source", sourceMix, "the request source: "+sourceMix)
+	rngSeed := fs.Uint64("rng-seed", 1, "seed of the schedule and of every draw")
+	duration := fs.Duration("duration", 180*time.Second, "the measured window the plan walks; with -schedule, it must end inside the schedule's hour")
+	schedulePath := fs.String("schedule", "", "a schedule of loadgen mix-fetch -schedule-hours, schedule-<day>T<HH>.json: each source minute's factor of the hour's mean rate; -mix-hour defaults to its hour, and day or another hour is refused")
+	if err := parseCommandFlags(fs, args); err != nil {
+		return mixPlanCounts{}, err
+	}
+	o, err := mf.options(*rngSeed)
+	if err != nil {
+		return mixPlanCounts{}, err
+	}
+	if o, err = mf.scheduleOptions(o, *schedulePath, *duration); err != nil {
+		return mixPlanCounts{}, err
+	}
+	s, err := newMixSetup(o, dryMixPools(4096))
+	if err != nil {
+		return mixPlanCounts{}, err
+	}
+	return planMix(s, *duration, requestStream), nil
+}
+
+func runReplayPlanCommand(args []string) error {
+	for i, a := range args {
+		if a == "-source="+sourceMix || a == "--source="+sourceMix ||
+			((a == "-source" || a == "--source") && i+1 < len(args) && args[i+1] == sourceMix) {
+			return runMixReplayPlan(args)
+		}
+	}
+	return runReplayPlan(args)
+}

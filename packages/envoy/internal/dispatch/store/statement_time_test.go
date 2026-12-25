@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/pgtrace"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -116,9 +117,24 @@ func statementCountDelta(before, after map[statementSeriesKeyTest]statementObser
 	return count, sum
 }
 
-// ---------------------------------------------------------------------------
-// No-database unit tests
-// ---------------------------------------------------------------------------
+func TestStatementTimerObservesAFailedConnectStatement(t *testing.T) {
+	t.Parallel()
+	timer := newStatementTimer()
+	registry := metrics.New()
+	timer.observe(registry)
+	ctx := timer.TraceConnectStart(context.Background(), pgx.TraceConnectStartData{})
+	want := errors.New("the connection setup failed")
+	err := pgtrace.UntracedConnect(ctx, "select 1 as failed_connect_statement", func(context.Context) error {
+		return want
+	})
+	if !errors.Is(err, want) {
+		t.Fatalf("the setup returned %v, want its original failure", err)
+	}
+	key := statementSeriesKeyTest{module: "store", statement: "TestStatementTimerObservesAFailedConnectStatement/" + StatementFingerprint("select 1 as failed_connect_statement")}
+	if count := readStatementSeries(t, registry)[key].count; count != 1 {
+		t.Fatalf("a failed setup has %d observations, want 1", count)
+	}
+}
 
 func TestStatementFingerprintIgnoresValues(t *testing.T) {
 	t.Parallel()
@@ -151,9 +167,6 @@ func TestStatementFingerprintIgnoresValues(t *testing.T) {
 		}
 		return strings.Join(parts, sep)
 	}
-	// The statements the server writes from a project's key, each as its site builds them: the
-	// partition (attachMeaningVectorPartitionInTx), its index (pgmigrate.IndexBuild and the drop of
-	// its leftover) and its freeze (hnswfreeze's vacuum).
 	partition := func(key string) string { return "meaning_vectors_p_" + key }
 	partitionTable := func(key string) string { return pgx.Identifier{"public", partition(key)}.Sanitize() }
 	createPartition := func(key string) string {
@@ -393,7 +406,6 @@ func TestStatementFingerprintIgnoresValues(t *testing.T) {
 		}
 		sum := sha256.Sum256([]byte(wantNorm))
 		wantFP := hex.EncodeToString(sum[:4])
-		// Pinned constant so any change to normalization or hashing is caught immediately.
 		const pinnedFP = "ca7d2aed"
 		if wantFP != pinnedFP {
 			t.Fatalf("expected sha256(%q)[:8] = %s, got %s", wantNorm, pinnedFP, wantFP)
@@ -410,7 +422,6 @@ func TestStatementTimerAllocatesNothingAfterItsFirstStatement(t *testing.T) {
 	data := pgx.TraceQueryStartData{SQL: "select id from issues where key = $1"}
 	endData := pgx.TraceQueryEndData{}
 
-	// Before ObserveStatements: reads no clock and allocates nothing.
 	dormant := newStatementTimer()
 	dormantAllocs := testing.AllocsPerRun(100, func() {
 		c := dormant.TraceQueryStart(ctx, nil, data)
@@ -420,13 +431,10 @@ func TestStatementTimerAllocatesNothingAfterItsFirstStatement(t *testing.T) {
 		t.Fatalf("dormant statementTimer allocated %v times per query, want 0", dormantAllocs)
 	}
 
-	// After ObserveStatements, on a recorded start: allocates nothing.
 	active := newStatementTimer()
 	registry := metrics.New()
 	active.observe(registry)
 
-	// One warmup call (plus AllocsPerRun's own warmup) records the call site, fingerprint, and
-	// histogram series.
 	runOnce := func() {
 		c := active.TraceQueryStart(ctx, nil, data)
 		active.TraceQueryEnd(c, nil, endData)
@@ -483,12 +491,13 @@ func TestStatementTimerOwnerWalkSkipRules(t *testing.T) {
 		}
 	}
 
-	// Verify skip rules directly on representative frame names.
 	mustSkip := []string{
 		"github.com/jackc/pgx/v5.(*Conn).Exec",
 		"github.com/jackc/pgx/v5/pgxpool.(*Pool).Query",
 		"github.com/jackc/pgx/v5/multitracer.(*Tracer).TraceQueryStart",
 		"github.com/sjawhar/envoy/internal/pgtrace.Untraced",
+		"github.com/sjawhar/envoy/internal/pgtrace.UntracedConnect",
+		"github.com/sjawhar/envoy/internal/pgtrace.trace",
 		"github.com/sjawhar/envoy/internal/dispatch/api.queueExec",
 		"github.com/sjawhar/envoy/internal/dispatch/api.queueExec.func1",
 		"github.com/sjawhar/envoy/internal/dispatch/api.closureBudget.Query",
@@ -512,6 +521,10 @@ func TestStatementTimerOwnerWalkSkipRules(t *testing.T) {
 		"github.com/sjawhar/envoy/internal/dispatch/store.queueExec",
 		"github.com/sjawhar/envoy/internal/dispatch/store.queueExec.func1",
 		"github.com/sjawhar/envoy/internal/dispatch/store.RunWrite",
+		"github.com/sjawhar/envoy/internal/dispatch/store.ExecLockWait",
+		"github.com/sjawhar/envoy/internal/dispatch/store.ExecLockWaitTag",
+		"github.com/sjawhar/envoy/internal/dispatch/store.execLockWait",
+		"github.com/sjawhar/envoy/internal/dispatch/store.QueueLockWait",
 	}
 	for _, fn := range mustSkip {
 		if !shouldSkipFunction(fn) {
@@ -525,7 +538,11 @@ func TestStatementTimerOwnerWalkSkipRules(t *testing.T) {
 		name   string
 	}{
 		{"github.com/sjawhar/envoy/internal/dispatch/store.Open", "store", "Open"},
-		{"github.com/sjawhar/envoy/internal/dispatch/store.readSchemaVersion", "store", "readSchemaVersion"},
+		{"github.com/sjawhar/envoy/internal/dispatch/store.(*Pool).readSchemaVersion", "store", "(*Pool).readSchemaVersion"},
+		{"github.com/sjawhar/envoy/internal/dispatch/store.(*Pool).PingHealthWithin", "store", "(*Pool).PingHealthWithin"},
+		{"github.com/sjawhar/envoy/internal/dispatch/store.recordDefaultStatementTimeout", "store", "recordDefaultStatementTimeout"},
+		{"github.com/sjawhar/envoy/internal/dispatch/store.(*WriteBatch).QueueStatementTimeout", "store", "(*WriteBatch).QueueStatementTimeout"},
+		{"github.com/sjawhar/envoy/internal/dispatch/store.(*WriteBatch).QueueLockWait", "store", "(*WriteBatch).QueueLockWait"},
 		{"github.com/sjawhar/envoy/internal/dispatch/store.setApplicationName", "store", "setApplicationName"},
 		{"github.com/sjawhar/envoy/internal/dispatch/store.argumentReleaser.TraceRelease", "store", "(argumentReleaser).TraceRelease"},
 		{"github.com/sjawhar/envoy/internal/dispatch/api.closureBudget.spend", "api", "(closureBudget).spend"},
@@ -551,17 +568,6 @@ func TestStatementTimerOwnerWalkSkipRules(t *testing.T) {
 	checkWrapperAndForwarderInventory(t)
 }
 
-// checkWrapperAndForwarderInventory parses packages/envoy/internal and packages/envoy/cmd/dispatch
-// with go/parser and verifies that shouldSkipFunction skips:
-//  1. every method (exported or unexported) of every store wrapper type (*Pool, *cutTx, cutRow,
-//     *cutBatchResults, *trackedTx, *trackedRows, *WriteBatch, *Batch, and Queued, whose callback a
-//     read at a cut sends a write batch's statement from), and of docs's write layer
-//     (writeStatement, *appendPlan, (*Ledger).Queue and AfterWrites);
-//  2. every forwarding method outside store (Query, QueryRow, Exec, SendBatch, CopyFrom taking a
-//     context, SQL string and args, or pgx batch/copy parameters), and no method outside store
-//     with one of those names and other parameters, which owns what it sends;
-//  3. every named free function that only passes on its caller's SQL or batch, and docs's write
-//     layer.
 func checkWrapperAndForwarderInventory(t *testing.T) {
 	t.Helper()
 	envoyRoot, err := filepath.Abs("../../..")
@@ -610,6 +616,20 @@ func checkWrapperAndForwarderInventory(t *testing.T) {
 			if err != nil {
 				return err
 			}
+			importsPgx := false
+			for _, imported := range file.Imports {
+				name, err := strconv.Unquote(imported.Path.Value)
+				if err != nil {
+					return err
+				}
+				if name == pgxPkgPath || strings.HasPrefix(name, pgxPkgPath+"/") {
+					importsPgx = true
+					break
+				}
+			}
+			if !importsPgx {
+				return nil
+			}
 			relDir, err := filepath.Rel(envoyRoot, filepath.Dir(path))
 			if err != nil {
 				return err
@@ -638,11 +658,12 @@ func checkWrapperAndForwarderInventory(t *testing.T) {
 					} else {
 						checkedWrapperMethods++
 					}
-					if !shouldSkipFunction(fullName) {
-						t.Errorf("wrapper method %s is not skipped by owner walk", fullName)
+					ownsSQL := pkgPath == storePkgPath && owningStoreMethods[recvName+"."+fn.Name.Name]
+					if shouldSkipFunction(fullName) == ownsSQL {
+						t.Errorf("wrapper method %s skip = %v, want %v", fullName, ownsSQL, !ownsSQL)
 					}
-					if !shouldSkipFunction(fullName + ".func1") {
-						t.Errorf("closure of wrapper method %s is not skipped by owner walk", fullName)
+					if shouldSkipFunction(fullName+".func1") == ownsSQL {
+						t.Errorf("closure of wrapper method %s skip = %v, want %v", fullName, ownsSQL, !ownsSQL)
 					}
 					continue
 				}
@@ -685,8 +706,6 @@ func checkWrapperAndForwarderInventory(t *testing.T) {
 		}
 	}
 
-	// Verify every named function that only passes on its caller's SQL or batch is skipped: the
-	// cut paths, which are *Pool methods, and the free functions.
 	for _, fn := range []string{
 		storePkgPath + ".(*Pool).queryAtCut",
 		storePkgPath + ".(*Pool).queryRowAtCut",
@@ -698,9 +717,15 @@ func checkWrapperAndForwarderInventory(t *testing.T) {
 		storePkgPath + ".QueueExecOwned",
 		storePkgPath + ".queueExec",
 		storePkgPath + ".RunWrite",
+		storePkgPath + ".ExecLockWait",
+		storePkgPath + ".ExecLockWaitTag",
+		storePkgPath + ".execLockWait",
+		storePkgPath + ".QueueLockWait",
 		apiPkgPath + ".queueExec",
 		apiPkgPath + ".queueExec.func1",
 		pgtracePkgPath + ".Untraced",
+		pgtracePkgPath + ".UntracedConnect",
+		pgtracePkgPath + ".trace",
 		docsPkgPath + ".write",
 		docsPkgPath + ".writeExec",
 		docsPkgPath + ".execStep",
@@ -729,10 +754,6 @@ func receiverTypeName(expr ast.Expr) (string, bool) {
 	return "", false
 }
 
-// isForwardingQueryMethod reports whether fn has the pgx forwarding signature:
-//   - Query/QueryRow/Exec(context.Context, string, ...any)
-//   - SendBatch(context.Context, *pgx.Batch)
-//   - CopyFrom(context.Context, pgx.Identifier, []string, pgx.CopyFromSource)
 func isForwardingQueryMethod(fn *ast.FuncDecl) bool {
 	if fn.Type.Params == nil {
 		return false
@@ -783,10 +804,6 @@ func isSelectorType(expr ast.Expr, pkg, name string) bool {
 	return ok && id.Name == pkg && sel.Sel.Name == name
 }
 
-// ---------------------------------------------------------------------------
-// Postgres-backed tests
-// ---------------------------------------------------------------------------
-
 // TestEveryPoolOfTheStoreTimesItsStatements verifies that every way the store opens a pool or
 // connection carries the statement timer and observes statements into the store's registry, and
 // uses reflection to catch any new pool/connection method added to *Pool without a row here.
@@ -800,8 +817,6 @@ func TestEveryPoolOfTheStoreTimesItsStatements(t *testing.T) {
 	registry := metrics.New()
 	database.Pool.ObserveStatements(registry)
 
-	// Reflect over *Pool for every exported method returning *pgxpool.Pool, *Pool, *pgx.Conn, or
-	// *LeaseCallers and ensure each is covered by a row below.
 	poolType := reflect.TypeOf((*Pool)(nil))
 	pgxPoolType := reflect.TypeOf((*pgxpool.Pool)(nil))
 	pgxConnType := reflect.TypeOf((*pgx.Conn)(nil))
@@ -931,7 +946,7 @@ func TestEveryPoolOfTheStoreTimesItsStatements(t *testing.T) {
 		{
 			name:     "health pool via HealthyWithin",
 			wantMod:  "store",
-			wantStmt: "readSchemaVersion/" + StatementFingerprint("select coalesce(max(version), 0)::bigint from schema_migrations"),
+			wantStmt: "(*Pool).readSchemaVersion/" + StatementFingerprint("select coalesce(max(version), 0)::bigint from schema_migrations"),
 			run: func(t *testing.T) {
 				version, err := database.Pool.HealthyWithin(ctx, 5*time.Second)
 				if err != nil {
@@ -939,6 +954,16 @@ func TestEveryPoolOfTheStoreTimesItsStatements(t *testing.T) {
 				}
 				if version == 0 {
 					t.Fatalf("HealthyWithin returned version 0 on migrated database")
+				}
+			},
+		},
+		{
+			name:     "health pool via PingHealthWithin",
+			wantMod:  "store",
+			wantStmt: "(*Pool).PingHealthWithin/" + selectOneFP,
+			run: func(t *testing.T) {
+				if err := database.Pool.PingHealthWithin(ctx, 5*time.Second); err != nil {
+					t.Fatalf("PingHealthWithin: %v", err)
 				}
 			},
 		},
@@ -1004,6 +1029,41 @@ func TestEveryPoolOfTheStoreTimesItsStatements(t *testing.T) {
 				runSelect1(t, extra)
 			},
 		},
+		{
+			name:     "relay pool",
+			wantMod:  "store",
+			wantStmt: "TestEveryPoolOfTheStoreTimesItsStatements/" + selectOneFP,
+			run: func(t *testing.T) {
+				if err := database.Pool.OpenRelay(); err != nil {
+					t.Fatalf("OpenRelay: %v", err)
+				}
+				runSelect1(t, database.Pool.pgxFor(OnRelayPool(ctx)))
+			},
+		},
+		{
+			name:     "GitHub bulk GraphQL",
+			wantMod:  "store",
+			wantStmt: "TestEveryPoolOfTheStoreTimesItsStatements/" + selectOneFP,
+			run: func(t *testing.T) {
+				p, err := database.Pool.githubGraphQLPool(true)
+				if err != nil {
+					t.Fatalf("bulk GraphQL pool: %v", err)
+				}
+				runSelect1(t, p)
+			},
+		},
+		{
+			name:     "GitHub targeted GraphQL",
+			wantMod:  "store",
+			wantStmt: "TestEveryPoolOfTheStoreTimesItsStatements/" + selectOneFP,
+			run: func(t *testing.T) {
+				p, err := database.Pool.githubGraphQLPool(false)
+				if err != nil {
+					t.Fatalf("targeted GraphQL pool: %v", err)
+				}
+				runSelect1(t, p)
+			},
+		},
 	}
 
 	for _, row := range rows {
@@ -1019,7 +1079,6 @@ func TestEveryPoolOfTheStoreTimesItsStatements(t *testing.T) {
 	}
 }
 
-// Helper functions with distinct names for TestStatementTimerNamesTheOwningFunction.
 func directQueryOwner(ctx context.Context, p *Pool) error {
 	rows, err := p.Query(ctx, "select 1 as direct_query_col")
 	if err != nil {
@@ -1152,7 +1211,6 @@ func cutRowsScanFailOwner(rows pgx.Rows) {
 }
 
 func cutRowsValuesFailOwner(rows pgx.Rows) {
-	// Calling Values before Next triggers a fatal rows error and trackedRows releases/rolls back.
 	_, _ = rows.Values()
 }
 
@@ -1305,7 +1363,6 @@ func TestStatementTimerNamesTheOwningFunction(t *testing.T) {
 	})
 
 	t.Run("cut read end through trackedRows Close, Next, Scan error, and Values error", func(t *testing.T) {
-		// Close
 		rows, err := database.Pool.Query(atCut, "select 1")
 		if err != nil {
 			t.Fatal(err)
@@ -1314,7 +1371,6 @@ func TestStatementTimerNamesTheOwningFunction(t *testing.T) {
 		cutRowsCloseOwner(rows)
 		assertObserved(t, b, "store", "cutRowsCloseOwner", "rollback")
 
-		// Next draining to end
 		rows, err = database.Pool.Query(atCut, "select 1")
 		if err != nil {
 			t.Fatal(err)
@@ -1323,7 +1379,6 @@ func TestStatementTimerNamesTheOwningFunction(t *testing.T) {
 		cutRowsNextDrainOwner(rows)
 		assertObserved(t, b, "store", "cutRowsNextDrainOwner", "rollback")
 
-		// Scan failure
 		rows, err = database.Pool.Query(atCut, "select 'not-an-int'::text")
 		if err != nil {
 			t.Fatal(err)
@@ -1332,7 +1387,6 @@ func TestStatementTimerNamesTheOwningFunction(t *testing.T) {
 		cutRowsScanFailOwner(rows)
 		assertObserved(t, b, "store", "cutRowsScanFailOwner", "rollback")
 
-		// Values failure
 		rows, err = database.Pool.Query(atCut, "select 1")
 		if err != nil {
 			t.Fatal(err)
@@ -1403,7 +1457,6 @@ func TestStatementTimerNamesEveryDistinctStatement(t *testing.T) {
 		t.Fatalf("first pass produced %d distinct series, want 70", len(firstNames))
 	}
 
-	// Send each of the 70 again with a different literal value: adds to each existing series.
 	if err := runDistinctStatements(ctx, database.Pool, 2); err != nil {
 		t.Fatalf("second 70 statements: %v", err)
 	}
@@ -1424,8 +1477,6 @@ func TestStatementTimerNamesEveryDistinctStatement(t *testing.T) {
 	}
 }
 
-// sendThreeStatementBatch sends three statements in one batch. A non-nil hold runs in the last
-// statement's callback, after its result is read.
 func sendThreeStatementBatch(ctx context.Context, p *Pool, hold func()) error {
 	var b pgx.Batch
 	b.Queue("select 1 as batch_s1")
@@ -1472,9 +1523,6 @@ func TestStatementTimerObservesEachStatementOfABatch(t *testing.T) {
 		}
 	})
 
-	// The last callback holds for as long as a 20 ms statement takes on another connection of the
-	// pool, outside the request (context.Background), so neither the request's db_ms nor the
-	// batch's series counts it; that statement is named by this test, not by the batch's sender.
 	t.Run("the last callback's hold is attributed to the last statement", func(t *testing.T) {
 		logged := captureRequestLines(t)
 		before := readStatementSeries(t, registry)
@@ -1547,7 +1595,6 @@ func TestStatementTimerObservesTheStatementsAfterAFailedCallback(t *testing.T) {
 		t.Fatalf("batch error = %v, want callback error", batchErr)
 	}
 
-	// Verify the later two statements demonstrably ran on Postgres.
 	var rowCount int
 	if err := database.Pool.QueryRow(ctx, "select count(*) from batch_cb_probe").Scan(&rowCount); err != nil {
 		t.Fatalf("count probe rows: %v", err)

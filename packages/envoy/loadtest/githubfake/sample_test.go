@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
-// captureScript is the script that captures the sample, and publicRepository the one repository
-// it times, which is public; ownerAndName is the shape of a repository's name.
 const (
 	captureScript    = "testdata/capture-github-latency.sh"
 	publicRepository = "cybermonklabs/legion"
@@ -39,7 +37,7 @@ func TestTheLatencySampleHoldsTwoHundredCheckRunReadsAndTwoHundredOthers(t *test
 	if sample.Repository != publicRepository {
 		t.Errorf("the sample timed the repository %q; want the public %s", sample.Repository, publicRepository)
 	}
-	raw, err := os.ReadFile("testdata/github-latency.json")
+	raw, err := os.ReadFile("github-latency.json")
 	if err != nil {
 		t.Fatal(err)
 	}

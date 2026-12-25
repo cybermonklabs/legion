@@ -10,11 +10,6 @@ import (
 	"time"
 )
 
-// writePodCPUStep writes a step directory whose window is minutes long, and the run's cgroup.jsonl
-// holding a Postgres container sampled every 5 s from a minute before the window to its end, at
-// cores(minute) cores in each minute of the window (and 1 core before it), under a 32-core limit,
-// beside a dispatch container the reading leaves out. skip names minutes whose samples from 10 s to
-// 50 s into the minute are missing: a gap of 50 s, over the sampler's 30 s.
 func writePodCPUStep(t *testing.T, minutes int, cores func(minute int) float64, skip map[int]bool) (dir, samples string, ws time.Time) {
 	t.Helper()
 	dir = t.TempDir()
@@ -69,6 +64,7 @@ func readPodCPUFile(t *testing.T, dir string) cloudsqlCPUFile {
 // mean cores over the 32-core limit, the p95 and the highest of them, the limit, the container's
 // working set, the pod's name and the source pod.
 func TestThePodsCPUIsItsContainersMinuteMeansOverItsLimit(t *testing.T) {
+	t.Parallel()
 	dir, samples, ws := writePodCPUStep(t, 10, func(m int) float64 {
 		if m == 4 {
 			return 32
@@ -106,6 +102,7 @@ func TestThePodsCPUIsItsContainersMinuteMeansOverItsLimit(t *testing.T) {
 // TestAPodMinuteWithAGapIsNoPoint leaves a 50 s gap in one minute's samples: that minute is no
 // point, and the file counts nine.
 func TestAPodMinuteWithAGapIsNoPoint(t *testing.T) {
+	t.Parallel()
 	dir, samples, _ := writePodCPUStep(t, 10, func(int) float64 { return 8 }, map[int]bool{6: true})
 	if err := runPodCPU([]string{"-step", dir, "-samples", samples}); err != nil {
 		t.Fatalf("pod-cpu: %v", err)
@@ -118,6 +115,7 @@ func TestAPodMinuteWithAGapIsNoPoint(t *testing.T) {
 // TestAPodWithNoSampleWritesNoReading refuses a window that holds no sample of the Postgres
 // container, and writes no file: a database nobody measured is not an idle one.
 func TestAPodWithNoSampleWritesNoReading(t *testing.T) {
+	t.Parallel()
 	dir, samples, _ := writePodCPUStep(t, 10, func(int) float64 { return 8 }, nil)
 	err := runPodCPU([]string{"-step", dir, "-samples", samples, "-role", "nats-0"})
 	if err == nil || !strings.Contains(err.Error(), "nats-0") {

@@ -11,27 +11,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// copyAgeBandCutoffs are the upper day bounds for issue age bands relative to the clone's
-// recovery point; 0 is the open-ended oldest band.
 var copyAgeBandCutoffs = []int{1, 7, 30, 90, 365, 0}
 
-// copySearchCoverageKinds are the five search coverage kinds counted by GET /api/v1/search/coverage.
-var copySearchCoverageKinds = []string{
-	"issue",
-	"document_block",
-	"comment_block",
-	"message_block",
-	"ask_part",
-}
+var copySearchWindowKinds = []string{"document_block", "comment_block", "message_block", "ask_part"}
 
-// runCopyCensus reads every count, distribution, 30-day event breakdown, search coverage window
-// count, and named-day write_targets from pool by SQL, BEFORE any mutation or migration runs.
+var copySearchCoverageKinds = append([]string{"issue"}, copySearchWindowKinds...)
+
 func runCopyCensus(ctx context.Context, pool *store.Pool, recoveryPoint, writeTargetsFrom, writeTargetsTo time.Time, targetInfo copyTargetInfo) (*copyRecord, error) {
-	if recoveryPoint.IsZero() {
-		recoveryPoint = time.Now().UTC()
-	} else {
-		recoveryPoint = recoveryPoint.UTC()
-	}
+	recoveryPoint = recoveryPoint.UTC()
 	if writeTargetsTo.IsZero() && writeTargetsFrom.IsZero() {
 		writeTargetsTo = recoveryPoint
 		writeTargetsFrom = recoveryPoint.Add(-24 * time.Hour)
@@ -109,6 +96,8 @@ func countCopyKinds(ctx context.Context, pool *store.Pool) ([]copyKindCount, err
 		copyKindResults,
 		copyKindSessionTitles,
 		copyKindSessionOwners,
+		copyKindWorkflowNodes,
+		copyKindWorkflowTuples,
 	}
 	out := make([]copyKindCount, 0, len(tables))
 	for _, tbl := range tables {
@@ -167,10 +156,6 @@ func countEventsByTypeHour(ctx context.Context, pool *store.Pool, from, to time.
 	return out, rows.Err()
 }
 
-// countSearchWindows counts searchable items per kind using the exact predicates of
-// GET /api/v1/search/coverage (embedqueue/coverage.go): issues with non-whitespace
-// issue_embedding_text(title, issue_embedding_spec(key)), and embeddings rows of the four window
-// kinds with non-whitespace text_snapshot.
 func countSearchWindows(ctx context.Context, pool *store.Pool) ([]copyKindCount, error) {
 	counts := map[string]int64{}
 
@@ -187,10 +172,10 @@ func countSearchWindows(ctx context.Context, pool *store.Pool) ([]copyKindCount,
 	rows, err := pool.Query(ctx, `
 		select kind, count(*)::bigint
 		from embeddings
-		where kind in ('document_block', 'comment_block', 'message_block', 'ask_part')
+		where kind = any($1::text[])
 		  and text_snapshot ~ '[^[:space:]]'
 		group by kind
-	`)
+	`, copySearchWindowKinds)
 	if err != nil {
 		return nil, fmt.Errorf("census search coverage windows: %w", err)
 	}
@@ -219,10 +204,10 @@ func scanDistribution(ctx context.Context, pool *store.Pool, label, valueSQL str
 		with vals as (` + valueSQL + `)
 		select
 			count(*)::bigint,
-			coalesce(percentile_cont(0.50) within group (order by v), 0)::float8,
-			coalesce(percentile_cont(0.90) within group (order by v), 0)::float8,
-			coalesce(percentile_cont(0.95) within group (order by v), 0)::float8,
-			coalesce(percentile_cont(0.99) within group (order by v), 0)::float8,
+			coalesce(percentile_disc(0.50) within group (order by v), 0)::float8,
+			coalesce(percentile_disc(0.90) within group (order by v), 0)::float8,
+			coalesce(percentile_disc(0.95) within group (order by v), 0)::float8,
+			coalesce(percentile_disc(0.99) within group (order by v), 0)::float8,
 			coalesce(max(v), 0)::float8
 		from vals
 	`
@@ -234,12 +219,15 @@ func scanDistribution(ctx context.Context, pool *store.Pool, label, valueSQL str
 }
 
 func measureSizeDistributions(ctx context.Context, pool *store.Pool, recoveryPoint time.Time) (copySizeDistributions, error) {
-	// Bytes per issue: title + latest version markdown of each issue artifact + comments + asks + messages.
+	form, err := versionForm(ctx, pool)
+	if err != nil {
+		return copySizeDistributions{}, fmt.Errorf("census version form: %w", err)
+	}
 	issueBytes, err := scanDistribution(ctx, pool, "issue_bytes", `
 		with latest_docs as (
 			select distinct on (v.artifact_id)
 				a.issue_key,
-				octet_length(coalesce(v.markdown, ''))::bigint as bytes
+				coalesce(`+form.DocumentSizeOf("v")+`, 0)::bigint as bytes
 			from artifact_versions v
 			join artifacts a on a.id = v.artifact_id
 			where a.issue_key is not null
@@ -356,9 +344,6 @@ func measureIssueAgeBands(ctx context.Context, pool *store.Pool, recoveryPoint t
 	return bands, rows.Err()
 }
 
-// countWriteTargets counts the named day's events [from, to) by event type and by the project
-// resolved through Dispatch's own owner join coalesce(e.project_key, i.project_key, ar.project_key)
-// (internal/dispatch/api's eventSelect).
 func countWriteTargets(ctx context.Context, pool *store.Pool, from, to time.Time) (copyWriteTargets, error) {
 	rows, err := pool.Query(ctx, `
 		select e.type,
@@ -391,12 +376,10 @@ func countWriteTargets(ctx context.Context, pool *store.Pool, from, to time.Time
 	return out, rows.Err()
 }
 
-// censusMarkdownFilename returns census-<recovery point>.md with a filename-safe UTC timestamp.
 func censusMarkdownFilename(recoveryPoint time.Time) string {
 	return "census-" + recoveryPoint.UTC().Format("2006-01-02T15-04-05Z") + ".md"
 }
 
-// renderCensusMarkdown formats the clone census into Markdown for census-<recovery point>.md.
 func renderCensusMarkdown(rec *copyRecord) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Dispatch Clone Census (%s)\n\n", rec.Clone.RecoveryPoint.UTC().Format(time.RFC3339))

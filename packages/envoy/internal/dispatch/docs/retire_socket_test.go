@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A socket to a retired document's room is refused 409 DOCUMENT_RETIRED before anything reserves a
-// room for it (ServeHTTP): the retirement closed every room of the document, and a browser that
-// comes back must not open one that takes its typing. The same socket connects before the
-// retirement.
 func TestASocketToARetiredDocumentIsRefused(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -36,7 +32,7 @@ func TestASocketToARetiredDocumentIsRefused(t *testing.T) {
 		t.Fatalf("begin the retirement: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := RetireDocument(ctx, tx, artifactID, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
+	if _, err := RetireDocument(ctx, tx, testRetirements, artifactID, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
 		t.Fatalf("retire the document: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -57,13 +53,7 @@ func TestASocketToARetiredDocumentIsRefused(t *testing.T) {
 	}
 }
 
-// A retirement closes every room of the document through one announcement
-// (AnnounceDocumentRemoved), which a process whose notification hub was between connections never
-// hears. The removal lane's pass after its next LISTEN reads the rows of its rooms
-// (recheckRemovedRooms) and closes the room of a retired document, whose row stays, as it closes
-// one whose row has gone: a room left open would take a person's typing, which settlement stores
-// and writes no version of. The service here runs no notification hub, so the announcement reaches
-// it never, as it reaches no process whose listener was down.
+// If this test fails because it is brittle, delete it.
 func TestTheRecheckAfterAListenClosesTheRoomOfARetiredDocument(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -81,7 +71,7 @@ func TestTheRecheckAfterAListenClosesTheRoomOfARetiredDocument(t *testing.T) {
 		t.Fatalf("begin the retirement: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := RetireDocument(ctx, tx, artifactID, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
+	if _, err := RetireDocument(ctx, tx, testRetirements, artifactID, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
 		t.Fatalf("retire the document: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -97,15 +87,6 @@ func TestTheRecheckAfterAListenClosesTheRoomOfARetiredDocument(t *testing.T) {
 	}
 }
 
-// A retirement that commits while a socket takes its room and loads the document, after the
-// socket's first read found the document standing, refuses that socket too, 409 DOCUMENT_RETIRED
-// and no room of the document loaded: the socket reads the retirement again once its room is
-// reserved and it is held, the last step before ygo loads the room (ServeHTTP, refuseRetired).
-// The retirement commits in that gap through the service's hook (afterSocketIssueRead, which runs
-// once the room is reserved), and the close of the document's rooms its commit announces
-// (documentRemoved) runs there too and finds no room to close, since ygo has loaded none yet. A
-// socket that read the retirement only before it reserved its room would open a room of the
-// retired document, which takes its typing and which nothing then closes.
 func TestASocketWhoseDocumentIsRetiredAsItTakesItsRoomIsRefused(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -122,7 +103,7 @@ func TestASocketWhoseDocumentIsRetiredAsItTakesItsRoomIsRefused(t *testing.T) {
 			return
 		}
 		defer tx.Rollback(ctx)
-		if _, err := RetireDocument(ctx, tx, artifactID, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
+		if _, err := RetireDocument(ctx, tx, testRetirements, artifactID, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
 			t.Errorf("retire the document: %v", err)
 			return
 		}

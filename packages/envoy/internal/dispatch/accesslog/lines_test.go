@@ -14,20 +14,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// scriptedOutput is the writer under Lines in a test: while it is held, each Write blocks until
-// open, as a full pipe's does (an operating-system pipe would take 64 KiB before it blocked), and
-// it fails the next fails Writes. It keeps what each Write was given, one entry for each Write.
 type scriptedOutput struct {
-	gate   chan struct{}
-	opened sync.Once
-	// entered holds one item for each Write that began, so a test waits until a Write holds a line.
+	gate    chan struct{}
+	opened  sync.Once
 	entered chan struct{}
 
 	mu     sync.Mutex
@@ -43,7 +39,6 @@ func newScriptedOutput(held bool) *scriptedOutput {
 	return output
 }
 
-// open lets every Write, the blocked ones and the later ones, go on.
 func (o *scriptedOutput) open() { o.opened.Do(func() { close(o.gate) }) }
 
 func (o *scriptedOutput) Write(p []byte) (int, error) {
@@ -59,24 +54,19 @@ func (o *scriptedOutput) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// got is what the output was given, one entry for each Write that succeeded.
 func (o *scriptedOutput) got() []string {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return slices.Clone(o.writes)
 }
 
-// held waits until a Write is in the output, and so holds a line.
 func (o *scriptedOutput) held(t *testing.T) {
 	t.Helper()
 	testwait.Receive(t, "a Write to reach the output", o.entered)
 }
 
-// outcomeCounts are the four outcomes of LinesMetric.
 type outcomeCounts struct{ written, dropped, failed, abandoned int64 }
 
-// linesRig is a Lines of a known small capacity over a scripted output, counting in a registry of
-// its own. Its cleanup opens the output and closes the Lines, so no goroutine outlives the test.
 type linesRig struct {
 	registry *metrics.Registry
 	output   *scriptedOutput
@@ -94,9 +84,6 @@ func newLinesRig(t *testing.T, held bool, maxLines, maxBytes int) *linesRig {
 	return rig
 }
 
-// outcomes reads LinesMetric's four series from the registry's exposition text, and fails t where
-// the text lacks one: each is served from the writer's start, at 0 until its first line, so a
-// reader of a rise between two scrapes counts the first line of each outcome.
 func (r *linesRig) outcomes(t *testing.T) outcomeCounts {
 	t.Helper()
 	var counts outcomeCounts
@@ -132,7 +119,6 @@ func (r *linesRig) outcomes(t *testing.T) outcomeCounts {
 	return counts
 }
 
-// want fails t unless the outcomes are exactly want.
 func (r *linesRig) want(t *testing.T, want outcomeCounts) {
 	t.Helper()
 	if got := r.outcomes(t); got != want {
@@ -140,16 +126,13 @@ func (r *linesRig) want(t *testing.T, want outcomeCounts) {
 	}
 }
 
-// close closes the Lines with a bound only a failure reaches, and waits for it to return.
 func (r *linesRig) close(t *testing.T) {
 	t.Helper()
 	testwait.Returns(t, "Close to return", func() { r.lines.Close(time.Minute) })
 }
 
-// numbered is the line a row offers as its n-th: one JSON object and a newline.
 func numbered(n int) string { return fmt.Sprintf("{\"n\":%d}\n", n) }
 
-// offer writes lines numbered from through to, inclusive.
 func (r *linesRig) offer(from, to int) {
 	for n := from; n <= to; n++ {
 		_, _ = r.lines.Write([]byte(numbered(n)))
@@ -166,9 +149,6 @@ func wantLines(t *testing.T, got []string, from, to int) {
 		t.Fatalf("the output was given %q, want %q", got, want)
 	}
 }
-
-// The writer's state table, one test for each row. Each row's writer is blocked and released by
-// the test, never by a wait of the clock, and the queue holds a known small number of lines.
 
 // Each line is written to the output whole and in one Write, as its caller gave it, though the
 // caller reuses its buffer at once, as slog's handler does.
@@ -340,6 +320,33 @@ func TestLinesAbandonsTheLineInWrite(t *testing.T) {
 	wantLines(t, rig.output.got(), 1, 1)
 }
 
+func TestLinesAccountsForCompletionAtTheDrainBoundary(t *testing.T) {
+	for _, outcome := range []string{LineWritten, LineFailed} {
+		t.Run(outcome, func(t *testing.T) {
+			rig := newLinesRig(t, true, 2, 1<<20)
+			if outcome == LineFailed {
+				rig.output.fails = 1
+			}
+			rig.offer(1, 1)
+			rig.output.held(t)
+			rig.offer(2, 4)
+			rig.want(t, outcomeCounts{dropped: 1})
+
+			rig.output.open()
+			rig.lines.Close(0)
+			counts := rig.outcomes(t)
+			if counts.written+counts.dropped+counts.failed+counts.abandoned != 4 {
+				t.Fatalf("%s = %+v after Close, want exactly one outcome for each of the four offered lines", LinesMetric, counts)
+			}
+			testwait.Receive(t, "the writer to end without counting a completed line again", rig.lines.stopped)
+			rig.want(t, counts)
+			rig.offer(5, 5)
+			counts.dropped++
+			rig.want(t, counts)
+		})
+	}
+}
+
 // Two goroutines offering lines at once each get their lines to the output whole: every Write the
 // output sees is one line some goroutine offered, and every line is seen once.
 func TestLinesKeepsEachLineWhole(t *testing.T) {
@@ -374,7 +381,6 @@ func TestLinesKeepsEachLineWhole(t *testing.T) {
 	rig.want(t, outcomeCounts{written: 2 * each})
 }
 
-// writerFunc is an io.Writer that is a function.
 type writerFunc func(p []byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
@@ -390,9 +396,6 @@ func TestLinesAllocatesNoBufferPerLine(t *testing.T) {
 	}), nil, 8, 1<<20)
 	t.Cleanup(func() { lines.Close(time.Minute) })
 	line := []byte(strings.Repeat("x", 512) + "\n")
-	// AllocsPerRun runs one call first, so the first line's allocations are not counted. The
-	// receive is not a testwait one, which would allocate: a writer that never writes hangs here
-	// until the test binary's deadline.
 	allocs := testing.AllocsPerRun(200, func() {
 		_, _ = lines.Write(line)
 		<-written
@@ -416,7 +419,7 @@ func TestABlockedLogPipeDelaysNoRequest(t *testing.T) {
 	t.Cleanup(SetOutput(rig.lines))
 	server := httptest.NewServer(Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("ok"))
-	})))
+	}), nil))
 	t.Cleanup(server.Close)
 	slowest := time.Duration(0)
 	for n := range requests {
@@ -428,8 +431,6 @@ func TestABlockedLogPipeDelaysNoRequest(t *testing.T) {
 		_ = response.Body.Close()
 		slowest = max(slowest, time.Since(started))
 		if n == 0 {
-			// The writer holds the first line before the rest are offered, so the 64 that queue
-			// after it are all that can: 1 held and 64 queued of the 1,000.
 			rig.output.held(t)
 		}
 	}
@@ -460,7 +461,7 @@ func TestAMemberLineIsOneJSONObjectThroughTheWriter(t *testing.T) {
 		Note(r.Context(), KindSession, "session-of-the-reads")
 		Member(r, "/api/v1/comments/{id}", "/api/v1/comments/busy", http.StatusServiceUnavailable, 4*time.Millisecond, 10)
 		_, _ = w.Write([]byte("{}"))
-	}))
+	}), nil)
 	request := httptest.NewRequest(http.MethodGet, "/api/v2/reference-reads", nil)
 	request.Header.Set("User-Agent", "reference-reads/1")
 	testwait.Returns(t, "the request to end with stderr blocked", func() { handler.ServeHTTP(httptest.NewRecorder(), request) })
@@ -498,7 +499,7 @@ func TestTheLineKeepsItsCompletionTime(t *testing.T) {
 	before := time.Now()
 	HandlerOn("/r", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		requests.Advance(30 * time.Millisecond)
-	}), requests, nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+	}), requests, nil, nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 	after := time.Now()
 	rig.output.held(t)
 	testwait.Span(t, 200*time.Millisecond, "the line's time is stamped when the request ends, so no state a wait reads tells that from a stamp made at the write: only a write later than the request does")

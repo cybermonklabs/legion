@@ -16,17 +16,11 @@ import (
 //
 // The zero Batch is empty and ready to queue into.
 type Batch struct {
-	batch  pgx.Batch
-	owners []queueOwner
-	// queries is the chunk the next statement Queue hands out is taken from. A full chunk is left
-	// as it is, since each caller keeps a pointer into it, and a new one is made: a statement queued
-	// into a chunk with room allocates nothing.
+	batch   pgx.Batch
+	owners  []queueOwner
 	queries []pgx.QueuedQuery
 }
 
-// queueOwner names a statement queued for a later send: pc is the program counter of the call
-// that queued it, and step the owner a docs ledger saved for the step that queued it
-// (WriteBatch.RunStep), zero outside one. The statement timer resolves each once and keeps it.
 type queueOwner struct {
 	pc   uintptr
 	step uintptr
@@ -65,16 +59,12 @@ func (b *Batch) Send(ctx context.Context, q BatchSender) pgx.BatchResults {
 	return q.SendBatch(withQueueOwners(ctx, &b.batch, b.owners), &b.batch)
 }
 
-// callerPC is the program counter of the call frames above the function that calls it: 1 is that
-// function's caller. It reads one frame and no name.
 func callerPC(frames int) uintptr {
 	var pc [1]uintptr
 	runtime.Callers(frames+2, pc[:])
 	return pc[0]
 }
 
-// queuedOwners is the context a batch is sent under: the batch, and its statements' owners, in
-// the batch's order.
 type queuedOwners struct {
 	context.Context
 	batch  *pgx.Batch
@@ -94,8 +84,6 @@ func withQueueOwners(ctx context.Context, batch *pgx.Batch, owners []queueOwner)
 	return &queuedOwners{Context: ctx, batch: batch, owners: owners}
 }
 
-// queueOwnersOf is the owners of batch's statements that ctx carries, nil where ctx carries none
-// for batch: a pgx.Batch sent on its own, or another batch sent under the context of one.
 func queueOwnersOf(ctx context.Context, batch *pgx.Batch) []queueOwner {
 	queued, ok := ctx.Value(queuedOwnersKey{}).(*queuedOwners)
 	if !ok || queued.batch != batch || len(queued.owners) != len(batch.QueuedQueries) {
@@ -104,8 +92,6 @@ func queueOwnersOf(ctx context.Context, batch *pgx.Batch) []queueOwner {
 	return queued.owners
 }
 
-// ownedStatement is the context a read at a cut sends one statement of a batch under: the
-// statement's owner.
 type ownedStatement struct {
 	context.Context
 	owner queueOwner

@@ -28,22 +28,6 @@ type sqlToken struct {
 	text string
 }
 
-// normalizeStatement normalizes SQL text so statements that differ only in values, quoted names,
-// list lengths, tuple counts, comments, casing of keywords/unquoted identifiers, whitespace, or
-// loop-repeated terms normalize to the same canonical string:
-//   - line (-- ...) and nested block (/* ... */) comments are dropped;
-//   - string literals (single-quoted, E'/B'/X'/N'/U&', dollar-quoted), number literals, and
-//     positional parameters ($1, $2, ...) become ?;
-//   - unquoted keywords and identifiers are lowercased;
-//   - every double-quoted identifier becomes "?", which no literal's ? matches: the server quotes
-//     each name it builds from the data (pgx.Identifier.Sanitize), such as a project's partition
-//     of meaning_vectors, its constraint and its index, so one statement keeps one name however
-//     many projects it is sent for; a name static SQL quotes, as the collation "C", folds too,
-//     which merges only two statements of one function that differ in that name alone;
-//   - inside every parenthesized/bracketed group and at top level, contiguous repetitions of a
-//     sequence of terms joined by +, and, or, comma (,), or union all, or of CASE WHEN...THEN
-//     arms separated by whitespace only, are folded to a single copy;
-//   - tokens are joined by single spaces with no space immediately inside () or [].
 func normalizeStatement(sql string) string {
 	raw := lexSQL(sql)
 	tokens, _ := parseSQLGroups(raw, 0, "")
@@ -148,7 +132,6 @@ func lexSQL(s string) []sqlToken {
 			out = append(out, sqlToken{kind: tokWord, text: strings.ToLower(s[start:i])})
 			continue
 		}
-		// Standalone '?' placeholder (not ?& or ?| JSONB operator).
 		if c == '?' {
 			if i+1 < n && (s[i+1] == '&' || s[i+1] == '|') {
 				out = append(out, sqlToken{kind: tokPunct, text: s[i : i+2]})
@@ -300,9 +283,6 @@ func isIdentCont(c byte) bool {
 	return isIdentStart(c) || isASCIIDigit(c) || c == '$'
 }
 
-// parseSQLGroups recursively turns matching (...) and [...] pairs into single tokGroup tokens
-// whose inner tokens have already been folded and rendered, so outer folding treats each group as
-// one atomic term.
 func parseSQLGroups(raw []sqlToken, start int, closeDelim string) ([]sqlToken, int) {
 	var out []sqlToken
 	i := start
@@ -336,7 +316,6 @@ type foldOperator struct {
 	prec   int
 }
 
-// foldOperators ordered from tightest to loosest so inner folds simplify outer repetitions.
 var foldOperators = []foldOperator{
 	{tokens: []string{"+"}, prec: 6},
 	{tokens: []string{"and"}, prec: 4},
@@ -369,16 +348,6 @@ func foldSQLTokens(tokens []sqlToken) []sqlToken {
 	}
 }
 
-// tokenPrecedence returns the binding level of a token:
-//   - 0: clause keyword or statement delimiter (lowest; separates clauses)
-//   - 1: union / intersect / except
-//   - 2: comma (,)
-//   - 3: or
-//   - 4: and
-//   - 5: comparison / boolean prefix (not, =, <>, <, <=, >, >=, is, in, like, ilike, between, ...)
-//   - 6: additive (+, -)
-//   - 7: multiplicative / member / cast (*, /, %, ||, ->, ->>, ::, ., ^)
-//   - 8: value / identifier / group (highest; never a boundary delimiter on its own)
 func tokenPrecedence(tok sqlToken) int {
 	if tok.kind == tokGroup || tok.kind == tokPlaceholder {
 		return 8
@@ -431,7 +400,6 @@ func validLeftBoundary(tokens []sqlToken, start int, op foldOperator) bool {
 	}
 	prev := tokens[start-1]
 	if op.prec == 1 {
-		// union all: a query branch may follow a CTE's closing group, "as", ";", or set op.
 		return prev.kind == tokGroup || tokenPrecedence(prev) <= 1
 	}
 	return tokenPrecedence(prev) < op.prec
@@ -446,7 +414,6 @@ func validRightBoundary(tokens []sqlToken, end int, op foldOperator) bool {
 	}
 	next := tokens[end]
 	if op.prec == 1 {
-		// union all: right boundary may be ;, order, limit, offset, fetch, for, union, intersect, except.
 		return tokenPrecedence(next) <= 1
 	}
 	return tokenPrecedence(next) < op.prec
@@ -503,7 +470,6 @@ func foldByOperator(tokens []sqlToken, op foldOperator) ([]sqlToken, bool) {
 			i++
 			continue
 		}
-		// For union all, a branch must start with select, values, table, or a parenthesized group.
 		if op.prec == 1 && tokens[i].kind != tokGroup &&
 			tokens[i].text != "select" && tokens[i].text != "values" && tokens[i].text != "table" {
 			if changed {
@@ -565,8 +531,6 @@ func foldByOperator(tokens []sqlToken, op foldOperator) ([]sqlToken, bool) {
 	return out, true
 }
 
-// foldWhenArms folds contiguous repetitions of CASE `when ... then ...` arms separated only by
-// whitespace.
 func foldWhenArms(tokens []sqlToken) ([]sqlToken, bool) {
 	n := len(tokens)
 	changed := false

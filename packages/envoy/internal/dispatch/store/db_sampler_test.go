@@ -9,19 +9,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// samplerSeries are the six series of the database sampler, and databaseSeries the four of them
-// one read serves together.
 var (
 	databaseSeries = []string{DBXidNextMetric, DBXidAgeMetric, DBWALBytesMetric, DBSampledAtMetric}
 	samplerSeries  = append(slices.Clone(databaseSeries), CIOldestUnreadHeadMetric, CIUnreadUndatedHeadsMetric)
 )
 
-// sampledSeries is each of names, every sampler series where none is named, that registry writes a
-// sample of in one scrape, by name.
 func sampledSeries(t *testing.T, registry *metrics.Registry, names ...string) map[string]int64 {
 	t.Helper()
 	if len(names) == 0 {
@@ -100,9 +96,6 @@ func TestDatabaseSamplerReadsXidsWalAndAge(t *testing.T) {
 			t.Fatalf("write %d: %v", n, err)
 		}
 	}
-	// CI's server runs with synchronous_commit off, where a commit leaves its WAL to the WAL writer
-	// and pg_current_wal_lsn(), the position written out, can lag the writes; a commit with it on
-	// writes the WAL out through its own record.
 	if _, err := db.Pool.Exec(ctx, `set synchronous_commit = on; insert into sampler_writes values (-1)`); err != nil {
 		t.Fatalf("write out the writes' WAL: %v", err)
 	}
@@ -154,8 +147,6 @@ func TestDatabaseSamplerReadsXidsWalAndAge(t *testing.T) {
 		t.Errorf("the read after the writer committed serves xid_next %d, want above the read before it, %d", next.xidNext, held.xidNext)
 	}
 
-	// The scrape reads the four database series alone, so the first load of the read during it is
-	// the one that writes them, and the swap comes after it and before they are all written.
 	loaded := sample()
 	var swapped dbSample
 	var once sync.Once
@@ -206,9 +197,6 @@ func TestTheCIReconcileSeriesFollowTheNewestPassThatReadItsHeads(t *testing.T) {
 		aged, counted  bool
 		undated        int64
 	}
-	// Each row's passes; each owed column's value is minutes before the database's now(), and a null
-	// leaves it null. A pass begins and ends when it read, and one that did not read begins now, so it
-	// is the newest row there is: the sampler orders the rows that read by when they read.
 	for _, row := range []struct {
 		name   string
 		passes string

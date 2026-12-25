@@ -1,24 +1,7 @@
-# dispatch.yaml: the copy's Dispatch, production's pod
-# (packages/envoy/infra/gcp/dispatch_kube.go) at production's size, with an environment written
-# from scratch: no production credential, address or setting. cluster.sh fills every
-# placeholder from validated values.
-#
-# The Deployment starts at 0 replicas: cluster.sh scales the listener up first and Dispatch after
-# it, so the listener creates ENVOY_NOTIFICATIONS with ENVOY_NATS_REPLICAS=3.
-#
-# No cloud-sql-proxy sidecar (Postgres is a pod of the copy, or a database outside it that the run
-# names by address and login), no tailnet front door and no NATS nkey or SOCKS5 proxy (NATS is the
-# copy's own, without auth), header identity instead of cookies, and no GitHub App, secrets broker
-# or embedder. No GOMAXPROCS, GOGC or GOMEMLIMIT, as in production. DISPATCH_SIGNING_KEY comes
-# from the run's Secret, as production's comes from its own: the key is the same in every pod of
-# the run, so HOME keeps nothing a pod recreated between steps needs, and HOME is an emptyDir. The
-# profiler binds 127.0.0.1:6060 inside the pod; the pprof sidecar forwards :6061 to it for
-# loadgen's -pprof. Dispatch serves /metrics on its API port, 8766, which loadgen's -metrics and
-# the replay's per-process sampler read.
 apiVersion: v1
 kind: Service
 metadata:
-  name: __DISPATCH_NAME__
+  name: __DISPATCH_SERVICE__
   namespace: __NAMESPACE__
   labels:
     app.kubernetes.io/part-of: dispatch-loadtest
@@ -28,6 +11,7 @@ spec:
   selector:
     dispatch-loadtest/run: __RUN_ID__
     dispatch-loadtest/role: __DISPATCH_ROLE__
+    dispatch-loadtest/api: "true"
   ports:
     - name: http
       port: 8766
@@ -36,7 +20,7 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: __DISPATCH_NAME__-pprof
+  name: __DISPATCH_SERVICE__-pprof
   namespace: __NAMESPACE__
   labels:
     app.kubernetes.io/part-of: dispatch-loadtest
@@ -46,6 +30,7 @@ spec:
   selector:
     dispatch-loadtest/run: __RUN_ID__
     dispatch-loadtest/role: __DISPATCH_ROLE__
+    dispatch-loadtest/api: "true"
   ports:
     - name: pprof
       port: 6061
@@ -60,11 +45,11 @@ metadata:
     app.kubernetes.io/part-of: dispatch-loadtest
     dispatch-loadtest/run: __RUN_ID__
 spec:
-  replicas: 0
+  replicas: __DISPATCH_REPLICAS__
   strategy:
-    # RollingUpdate so cluster.sh rollout --to-commit replaces the pod in place (maxSurge 1,
-    # maxUnavailable 0), keeping a replica and the clone's connections through the roll; up and
-    # redeploy still apply this at 0 replicas and scale from there.
+    # Production's roll: one pod at a time, no pod lost before its replacement is ready, keeping
+    # the replicas and the clone's connections through a roll (cluster.sh rollout, replay-mix
+    # --rollout-at).
     type: RollingUpdate
     rollingUpdate:
       maxSurge: 1
@@ -73,6 +58,7 @@ spec:
     matchLabels:
       dispatch-loadtest/run: __RUN_ID__
       dispatch-loadtest/role: __DISPATCH_ROLE__
+      dispatch-loadtest/deployment: __DISPATCH_NAME__
       dispatch-loadtest/build: __DISPATCH_BUILD__
   template:
     metadata:
@@ -80,6 +66,8 @@ spec:
         app.kubernetes.io/part-of: dispatch-loadtest
         dispatch-loadtest/run: __RUN_ID__
         dispatch-loadtest/role: __DISPATCH_ROLE__
+        dispatch-loadtest/deployment: __DISPATCH_NAME__
+        dispatch-loadtest/api: "__DISPATCH_API__"
         dispatch-loadtest/build: __DISPATCH_BUILD__
         theorem.dev/omp-session: __OMP_SESSION__
       annotations:
@@ -87,8 +75,11 @@ spec:
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
-      # Production's: the 5 s preStop wait plus the 30 s Dispatch builds its shutdown for.
-      terminationGracePeriodSeconds: 35
+      # Boot accepts the Workspace domain only under Google's issuer; this alias keeps it inside the copy.
+      hostAliases:
+        - ip: "__SIGN_IN_ISSUER_IP__"
+          hostnames: [accounts.google.com]
+      terminationGracePeriodSeconds: __GRACE_SECONDS__
       containers:
         - name: envoy-dispatch
           image: __ENVOY_IMAGE__
@@ -106,6 +97,8 @@ spec:
               export DATABASE_URL
               exec /usr/local/bin/envoy-dispatch
           # @end
+          # manifests/dispatch-migrate.yaml holds this env as it is, so the migrate step runs with the
+          # copy's Dispatch env; cluster.test.sh holds the two the same.
           env:
             - name: HOME
               value: /home/envoy
@@ -134,6 +127,19 @@ spec:
                   name: __DSN_LOGIN_SECRET__
                   key: password
             # @end
+            # The roles and pool sizes of this Deployment (INFRA-7369's settings), each line left
+            # out where the run sets none, so layout all runs every role at the default sizes.
+            - {name: DISPATCH_ROLES, value: "__DISPATCH_ROLES__"}
+            - {name: DISPATCH_POOL_SIZE_SHARED, value: "__DISPATCH_POOL_SIZE_SHARED__"}
+            - {name: DISPATCH_POOL_SIZE_ROOMS, value: "__DISPATCH_POOL_SIZE_ROOMS__"}
+            - {name: DISPATCH_POOL_SIZE_ROOM_APPENDS, value: "__DISPATCH_POOL_SIZE_ROOM_APPENDS__"}
+            - {name: DISPATCH_POOL_SIZE_COMPACTION, value: "__DISPATCH_POOL_SIZE_COMPACTION__"}
+            - {name: DISPATCH_POOL_SIZE_EVENT_HORIZON, value: "__DISPATCH_POOL_SIZE_EVENT_HORIZON__"}
+            - {name: DISPATCH_POOL_SIZE_OUTBOX, value: "__DISPATCH_POOL_SIZE_OUTBOX__"}
+            - {name: DISPATCH_POOL_SIZE_TEXT_TREES, value: "__DISPATCH_POOL_SIZE_TEXT_TREES__"}
+            - {name: DISPATCH_POOL_SIZE_LEASES, value: "__DISPATCH_POOL_SIZE_LEASES__"}
+            # The migrate step's setting, on a build whose image carries envoy-dispatch migrate.
+            - {name: DISPATCH_MIGRATE_STEP, value: "__DISPATCH_MIGRATE_STEP__"}
             - name: DISPATCH_AGENT_TOKEN
               valueFrom:
                 secretKeyRef:
@@ -144,21 +150,50 @@ spec:
                 secretKeyRef:
                   name: dispatch-credentials
                   key: DISPATCH_SIGNING_KEY
-            - name: DISPATCH_IDENTITY
-              value: header:X-Dispatch-User
-            - name: DISPATCH_IDENTITY_HEADER_TRUSTED
-              value: "1"
+            # The run's own Web Push key, made by up beside the run's other throwaway credentials,
+            # never production's.
+            - name: DISPATCH_PUSH_VAPID_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: dispatch-credentials
+                  key: DISPATCH_PUSH_VAPID_KEY
+            # Service callers verify against the copy's issuer; no identity header bypasses auth.
+            - name: DISPATCH_OIDC_ISSUER
+              value: __OIDC_ISSUER__
+            - name: DISPATCH_OIDC_AUDIENCE
+              value: envoy-listener-loadtest
+            # People sign in with Google, as production's do (its DISPATCH_SIGNIN_* settings, which
+            # infra/gcp's dispatch_kube.go renders for agent-infra dispatch/Pulumi.prod.yaml's
+            # signIn, signInClientId and signInDomain): production's issuer, whose host this pod
+            # alone resolves to loadgen stub-identity (hostAliases below), and the client, its
+            # secret and the Workspace domain the stand-in signs the run's people in for, the
+            # secret from the run's Secret. The stand-in's certificate is its own root, mounted
+            # below from ConfigMap stub-identity-cert, which SSL_CERT_DIR names beside stub-chat's.
+            - name: DISPATCH_SIGNIN_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: dispatch-credentials
+                  key: SIGN_IN_CLIENT_SECRET
+            - name: DISPATCH_SIGNIN_ISSUER
+              value: https://accounts.google.com
+            - name: DISPATCH_SIGNIN_CLIENT_ID
+              value: dispatch-copy
+            - name: DISPATCH_SIGNIN_DOMAIN
+              value: example.com
             - name: DISPATCH_LISTEN_HOST
               value: 0.0.0.0
+            # Production's: infra/gcp renders off where the stack sets no nativeRemovalStep.
+            - name: DISPATCH_NATIVE_REMOVAL_STEP
+              value: "off"
             - name: DISPATCH_SERVER_URL
-              value: http://__DISPATCH_NAME__.__NAMESPACE__.svc:8766
+              value: http://__DISPATCH_SERVICE__.__NAMESPACE__.svc:8766
             - name: DISPATCH_PPROF_PORT
               value: "6060"
-            # The copy's Dispatch writes its four series to its log on a clean shutdown, which the
-            # replay-mix sampler follows and the judge reads; production sets this nowhere
-            # (cmd/dispatch/settings.go). cluster.sh runs it only on the copy.
-            - name: DISPATCH_FINAL_METRICS_LOG
-              value: "1"
+            # Only the copy logs its final envoy_dispatch_ prefix on clean shutdown so the judge
+            # retains the last observations of processes that exit between scrapes. The line is
+            # left out for a build whose envoy-dispatch settings does not list it (cluster.sh's
+            # migrate-probe), since a build refuses a DISPATCH_* setting it does not define.
+            - {name: DISPATCH_FINAL_METRICS_LOG, value: "__DISPATCH_FINAL_METRICS_LOG__"}
             - name: NATS_URLS
               value: nats://nats.__NAMESPACE__.svc:4222
             - name: ENVOY_ALLOW_REMOTE_NATS
@@ -172,13 +207,80 @@ spec:
                 secretKeyRef:
                   name: listener-credentials
                   key: ENVOY_API_TOKEN
-            # Dispatch's identity at the listener, the one it takes a send's source dispatch and
-            # role mark from: the token cluster.sh up minted for the namespace's default
-            # ServiceAccount, for the listener's audience and the copy's own issuer
-            # (manifests/oidc-issuer.yaml), mounted below from the run's Secret. Without it
-            # Dispatch refuses every send the replay's issues make, to a session or a role route.
             - name: ENVOY_ACCOUNT_TOKEN_FILE
               value: /var/run/secrets/envoy-listener/token
+            # The command bar's card calls loadgen stub-chat in the runner pod, behind the Service
+            # stub-chat (manifests/stub-chat.yaml), on every run, as an anthropic group calls the
+            # model gateway: its Messages route under the base /command-bar, which tells the card's
+            # calls from Rewrite and Define's on the one stand-in, with the run's throwaway token,
+            # mounted below from the run's Secret, as its key. Production's stack names no command
+            # bar group; the card names the deployment production's stack answers with
+            # (agent-infra dispatch/Pulumi.prod.yaml's azureChatDeployment) and takes that
+            # deployment's quota (its azureChatTokensPerMinute) as its ceiling, and
+            # DISPATCH_MODEL_DEPLOYMENT_QUOTAS paces the deployment at it. The stand-in's
+            # certificate is its own root, mounted below from ConfigMap stub-chat-cert, which
+            # SSL_CERT_DIR names.
+            - name: DISPATCH_COMMAND_BAR_MODEL_KIND
+              value: anthropic
+            - name: DISPATCH_COMMAND_BAR_MODEL_ENDPOINT
+              value: https://stub-chat.__NAMESPACE__.svc:8444/command-bar
+            - name: DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT
+              value: grok-4.7
+            - name: DISPATCH_COMMAND_BAR_MODEL_KEY_FILE
+              value: /var/run/secrets/stub-chat/token
+            - name: DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE
+              value: "1000000"
+            - name: DISPATCH_MODEL_DEPLOYMENT_QUOTAS
+              value: grok-4.7=1000000
+            - name: SSL_CERT_DIR
+              value: /var/run/stub-chat:/var/run/stub-identity:/var/run/stub-file-store
+            # Rewrite and Define's model group calls the same stand-in, on its Messages route at
+            # its root, in place of production's model gateway: production's kind, deployment and
+            # tokens-per-minute ceiling (agent-infra dispatch/Pulumi.prod.yaml's rewriteDefineModel*),
+            # with the stand-in's Service as its endpoint and the run's throwaway
+            # token as its key, which the stand-in takes as the x-api-key. Production sets no
+            # api-version and no scope, which an anthropic group refuses.
+            - name: DISPATCH_REWRITE_DEFINE_MODEL_KIND
+              value: anthropic
+            - name: DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT
+              value: https://stub-chat.__NAMESPACE__.svc:8444
+            - name: DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT
+              value: claude-opus-5-5
+            - name: DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE
+              value: /var/run/secrets/stub-chat/token
+            - name: DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE
+              value: "200000"
+            # The secrets broker is loadgen stub-broker in the runner pod, behind the Service
+            # stub-broker (manifests/stub-broker.yaml), which cluster.sh up starts on every run,
+            # since production's Dispatch calls its broker from routes of every day's mix
+            # (loadtest/broker-calls-2026-11-30.json). Dispatch presents the run's throwaway token,
+            # mounted below from the run's Secret, as its account token, and the stand-in checks it.
+            - name: DISPATCH_AGENT_SECRETS_URL
+              value: http://stub-broker.__NAMESPACE__.svc:8781
+            - name: DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE
+              value: /var/run/secrets/stub-broker/token
+            # The run's file store is loadgen stub-file-store in the runner pod, behind the Service
+            # storage (manifests/stub-file-store.yaml), on every run, in place of production's
+            # bucket: Dispatch's own Cloud Storage client in a universe of the copy's own, whose
+            # endpoint https://storage.<universe>/ is that Service, with the run's throwaway
+            # service-account file of that universe, mounted below from Secret
+            # stub-file-store-account, with which it signs its own token. The stand-in's
+            # certificate is its own root, mounted below from ConfigMap stub-file-store-cert, the
+            # last directory SSL_CERT_DIR names.
+            - name: DISPATCH_FILE_STORE_BUCKET
+              value: gs://dispatch-copy-files
+            - name: GOOGLE_CLOUD_UNIVERSE_DOMAIN
+              value: __NAMESPACE__.svc.cluster.local
+            - name: GOOGLE_APPLICATION_CREDENTIALS
+              value: /var/run/secrets/stub-file-store/account.json
+            # The run's Legion daemons are loadgen stub-legion in the runner pod, behind the Service
+            # stub-legion (manifests/stub-legion.yaml), which replay-mix names in each project's
+            # Legion setting. Each project's bearer is the run's throwaway one, a file of Secret
+            # stub-legion-tokens mounted below, bound to the stand-in's URL alone; a run given no
+            # --legion-sample has neither, and its binding line is left out.
+            - name: DISPATCH_LEGION_STATE_TOKEN_DIR
+              value: /var/run/secrets/legion-state
+            - {name: DISPATCH_LEGION_STATE_TOKEN_URLS, value: "__LEGION_STATE_TOKEN_URLS__"}
             # @githubfake
             # The run's GitHub is the fake (manifests/github-fake.yaml), with the run's throwaway App
             # from the run's Secret. No DISPATCH_DEV_SIGNIN, so the base names the fake's Service.
@@ -194,28 +296,78 @@ spec:
                 secretKeyRef:
                   name: dispatch-credentials
                   key: DISPATCH_APP_PEM_B64
+            # Production's App ids (agent-infra dispatch/Pulumi.prod.yaml's appId and verdictAppId),
+            # which the copy's listener names too (manifests/listener.yaml).
+            - name: DISPATCH_APP_ID
+              value: "5341305"
+            - name: DISPATCH_VERDICT_APP_ID
+              value: "5341240"
+            # Production's merge window for its repositories the fake serves, asking the stand-in
+            # worker (manifests/stub-merge-window.yaml), its bot at production's settings; each line
+            # is left out until cluster.sh has read the repositories from the fake's heads.
+            - {name: DISPATCH_MERGE_WINDOW_REPOS, value: "__MERGE_WINDOW_REPOS__"}
+            - {name: DISPATCH_MERGE_WINDOW_WORKER_URL, value: "__MERGE_WINDOW_WORKER_URL__"}
+            - {name: DISPATCH_MERGE_BOT_MODES, value: "__MERGE_BOT_MODES__"}
+            - {name: DISPATCH_MERGE_BOT_GROUP_SIZES, value: "__MERGE_BOT_GROUP_SIZES__"}
+            # Production's merge-group cancel for its workflows of the repositories the fake serves
+            # (agent-infra dispatch/Pulumi.prod.yaml's mergeGroupCancels), left out until cluster.sh
+            # has read the repositories from the fake's heads, under a throwaway cancel App of the
+            # run's Secret at production's cancelAppId, whose calls the fake counts apart.
+            - {name: DISPATCH_MERGE_GROUP_CANCELS, value: "__MERGE_GROUP_CANCELS__"}
+            - name: DISPATCH_CANCEL_APP_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: dispatch-credentials
+                  key: DISPATCH_CANCEL_APP_CLIENT_ID
+            - name: DISPATCH_CANCEL_APP_PEM_B64
+              valueFrom:
+                secretKeyRef:
+                  name: dispatch-credentials
+                  key: DISPATCH_CANCEL_APP_PEM_B64
+            - name: DISPATCH_CANCEL_APP_ID
+              value: "5341240"
             # @end
+            # @stubembed
+            # From the start of each replay-mix (cluster.sh stub_embed_start), the run's embedder is
+            # loadgen stub-embed in the runner pod, behind the Service stub-embed
+            # (manifests/stub-embed.yaml), with the run's throwaway key from the run's Secret, at
+            # production's quota; up, seed and copy render without it. Its certificate is its own
+            # root, mounted below from ConfigMap stub-embed-cert, so SSL_CERT_FILE names it.
+            - name: DISPATCH_EMBEDDER
+              value: azure
+            - name: DISPATCH_AZURE_EMBED_ENDPOINT
+              value: https://stub-embed.__NAMESPACE__.svc:8443
+            - name: DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE
+              value: "1000000"
+            - name: DISPATCH_AZURE_EMBED_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: dispatch-credentials
+                  key: STUB_EMBED_KEY
+            - name: SSL_CERT_FILE
+              value: /var/run/stub-embed/cert.pem
+          # @end
           ports:
             - name: http
               containerPort: 8766
           readinessProbe:
             exec:
-              command: [curl, -fsS, http://127.0.0.1:8766/healthz]
-            initialDelaySeconds: 5
-            periodSeconds: 10
-            timeoutSeconds: 3
+              command: [curl, -fsS, http://127.0.0.1:8766__READY_PATH__]
+            initialDelaySeconds: __READY_DELAY__
+            periodSeconds: __READY_PERIOD__
+            timeoutSeconds: __READY_TIMEOUT__
             failureThreshold: 3
           lifecycle:
             preStop:
               exec:
-                command: [sleep, "5"]
+                command: [sleep, "__PRESTOP_SECONDS__"]
           resources:
             requests:
-              cpu: "16"
+              cpu: "__DISPATCH_CPU__"
               memory: __DISPATCH_MEMORY__
               ephemeral-storage: 2Gi
             limits:
-              cpu: "16"
+              cpu: "__DISPATCH_CPU__"
               memory: __DISPATCH_MEMORY__
               ephemeral-storage: 2Gi
           volumeMounts:
@@ -224,6 +376,30 @@ spec:
             - name: envoy-listener-token
               mountPath: /var/run/secrets/envoy-listener
               readOnly: true
+            - name: stub-chat-cert
+              mountPath: /var/run/stub-chat
+              readOnly: true
+            - name: stub-chat-token
+              mountPath: /var/run/secrets/stub-chat
+              readOnly: true
+            - name: stub-identity-cert
+              mountPath: /var/run/stub-identity
+            - name: stub-broker-token
+              mountPath: /var/run/secrets/stub-broker
+            - name: stub-file-store-cert
+              mountPath: /var/run/stub-file-store
+              readOnly: true
+            - name: stub-file-store-account
+              mountPath: /var/run/secrets/stub-file-store
+              readOnly: true
+            - name: legion-state-tokens
+              mountPath: /var/run/secrets/legion-state
+              readOnly: true
+            # @stubembed
+            - name: stub-embed-cert
+              mountPath: /var/run/stub-embed
+              readOnly: true
+        # @end
         - name: pprof
           image: __SOCAT_IMAGE__
           args: ["TCP-LISTEN:6061,fork,reuseaddr", "TCP:127.0.0.1:6060"]
@@ -243,12 +419,42 @@ spec:
         - name: home
           emptyDir:
             sizeLimit: 1Gi
-        # The kubelet's projected token would name the cluster's issuer, which no pod of the copy
-        # can reach; the minted one names the copy's own and outlives the run (cluster.sh,
-        # ACCOUNT_TOKEN_LIFETIME), so nothing rewrites it.
         - name: envoy-listener-token
           secret:
             secretName: dispatch-credentials
             items:
               - key: ENVOY_ACCOUNT_TOKEN
                 path: token
+        - name: stub-chat-cert
+          configMap:
+            name: stub-chat-cert
+        - name: stub-chat-token
+          secret:
+            secretName: dispatch-credentials
+            items:
+              - key: STUB_CHAT_KEY
+                path: token
+        - name: stub-identity-cert
+          configMap:
+            name: stub-identity-cert
+        - name: stub-broker-token
+          secret:
+            secretName: dispatch-credentials
+            items:
+              - key: STUB_BROKER_KEY
+                path: token
+        - name: stub-file-store-cert
+          configMap:
+            name: stub-file-store-cert
+        - name: stub-file-store-account
+          secret:
+            secretName: stub-file-store-account
+        - name: legion-state-tokens
+          secret:
+            secretName: stub-legion-tokens
+            optional: true
+        # @stubembed
+        - name: stub-embed-cert
+          configMap:
+            name: stub-embed-cert
+            # @end

@@ -16,6 +16,7 @@ import (
 // TestEveryFamilyHasAProbeRead holds the probe's inventory to K2: every family but none has at
 // least one probe read, and none has none. Removing a family's read fails it by name.
 func TestEveryFamilyHasAProbeRead(t *testing.T) {
+	t.Parallel()
 	covered := map[routeFamily]int{}
 	for _, r := range probeReads("deadbeef1234") {
 		covered[r.Family]++
@@ -30,53 +31,24 @@ func TestEveryFamilyHasAProbeRead(t *testing.T) {
 	}
 }
 
-// The nine (query, field) pairs copy.json records an expected count for each reader (copy_probe.go
-// readProbeExpectations). The probe's count reads must name exactly these.
-func probeCountContract(nonce string) map[[2]string]bool {
-	popWord := probePopPrefix + nonce
-	return map[[2]string]bool{
-		{"GET /api/v1/issues?label=" + probePopLabel + "&limit=1", "total"}:                                   true,
-		{"GET /api/v1/asks/open?project=" + probeProjectA, "count"}:                                           true,
-		{"GET /api/v1/asks/open?project=" + probeProjectB, "count"}:                                           true,
-		{"GET /api/v1/search?q=" + popWord + "&keywords_only=true", "total"}:                                  true,
-		{"GET /api/v1/priorities?project=" + probeProjectA + "&summary=true", "work_under_no_priority.count"}: true,
-		{"GET /api/v1/priorities?project=" + probeProjectA + "&summary=true", "priority_work_parked.count"}:   true,
-		{"GET /api/v1/priorities?project=" + probeProjectB + "&summary=true", "work_under_no_priority.count"}: true,
-		{"GET /api/v1/priorities?project=" + probeProjectB + "&summary=true", "priority_work_parked.count"}:   true,
-		{"GET /api/v1/issues/" + probeA1 + "/references", "linked_from"}:                                      true,
-	}
-}
-
-// TestEachCountQueryHasAnExpectedCountForEachReader holds the probe's count reads to copy.json's
-// expectation table: the inventory's (query, field) pairs are exactly the nine copy.json records,
-// and each resolves to an expected count for both readers in a copyProbe built by copy_probe.go.
+// TestEachCountQueryHasAnExpectedCountForEachReader: a copyProbe that records an expected count of
+// each of the probe's count reads for both readers, as copy_probe.go records them by
+// probeRead.query(), gives newProbe an expected count of each read for each reader. Which counts
+// copy.json records, and that each is the server's own, TestEachProbeCountIsTheServersOwnCount
+// holds against a server.
 func TestEachCountQueryHasAnExpectedCountForEachReader(t *testing.T) {
+	t.Parallel()
 	nonce := "deadbeef1234"
-	want := probeCountContract(nonce)
-	got := map[[2]string]bool{}
+	var exp []copyProbeExpectation
 	for _, r := range probeReads(nonce) {
 		for _, f := range r.Fields {
-			got[[2]string{r.query(), f}] = true
+			for _, reader := range []string{probeReaderA, probeReaderAB} {
+				exp = append(exp, copyProbeExpectation{Query: r.query(), Field: f, Reader: reader, Count: 1})
+			}
 		}
 	}
-	for k := range want {
-		if !got[k] {
-			t.Errorf("the probe's count reads miss the copy.json pair %v", k)
-		}
-	}
-	for k := range got {
-		if !want[k] {
-			t.Errorf("the probe has a count read %v copy.json records no expectation for", k)
-		}
-	}
-
-	// Build a copyProbe shaped as copy_probe.go writes it (both readers, every pair) and check
-	// newProbe resolves every count read for each reader.
-	var exp []copyProbeExpectation
-	for k := range want {
-		for _, reader := range []string{probeReaderA, probeReaderAB} {
-			exp = append(exp, copyProbeExpectation{Query: k[0], Field: k[1], Reader: reader, Count: 1})
-		}
+	if len(exp) == 0 {
+		t.Fatal("the probe makes no count read")
 	}
 	p := newProbe(probeModeOne, "http://127.0.0.1", nil, copyProbe{Nonce: nonce, Expected: exp}, t.TempDir(), log.New(io.Discard, "", 0))
 	for _, r := range probeReads(nonce) {
@@ -91,6 +63,7 @@ func TestEachCountQueryHasAnExpectedCountForEachReader(t *testing.T) {
 }
 
 func TestProbeForeignItems(t *testing.T) {
+	t.Parallel()
 	nonce := "deadbeef1234"
 	marker := probeMarkerPrefix + nonce
 	cases := []struct {
@@ -117,6 +90,7 @@ func TestProbeForeignItems(t *testing.T) {
 // leak yields a gated probe.<family>.leaks measure that fails, so reportExit exits 1 naming it
 // (the judge's own TestJudgeFailsARunWithOneLeak covers the judge side, judge_test.go).
 func TestProbeReportGatesOneLeak(t *testing.T) {
+	t.Parallel()
 	r := newProbeResults()
 	r.get(familyAsks).Reads = 1
 	r.get(familyAsks).Leaks = 1
@@ -140,7 +114,7 @@ func TestProbeReportGatesOneLeak(t *testing.T) {
 // TestAProbeReadOfItsOwnItemThatFailsIsUnmeasured holds the control: when a probe read of a PROBEA
 // item does not answer 2xx, its family's line is unmeasured, not a pass or a leak.
 func TestAProbeReadOfItsOwnItemThatFailsIsUnmeasured(t *testing.T) {
-	// A stub that refuses the issue-read control and answers every other read with an empty object.
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.URL.Path == "/api/v1/issues/"+probeA1 {
 			http.Error(w, "gone", http.StatusNotFound)
@@ -179,13 +153,13 @@ func TestAProbeReadOfItsOwnItemThatFailsIsUnmeasured(t *testing.T) {
 // silent pass with 0 leaks. Seen failing first: on a lookup miss readFamilies counted the read and
 // continued, leaving the family measured.
 func TestAProbeCountWithNoExpectedCountIsUnmeasured(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"total":0,"count":0,"linked_from":[],"work_under_no_priority":{"count":0},"priority_work_parked":{"count":0}}`)
 	}))
 	defer srv.Close()
 
-	// copyProbe with no expectations: every count read's lookup misses.
 	p := newProbe(probeModeOne, srv.URL, srv.Client(), copyProbe{Nonce: "deadbeef1234"}, t.TempDir(), log.New(io.Discard, "", 0))
 	p.readFamilies(context.Background())
 	if res := p.results.get(familyAsks); res.Unmeasured == "" {
@@ -198,9 +172,10 @@ func TestAProbeCountWithNoExpectedCountIsUnmeasured(t *testing.T) {
 // session is seeded, each leave their family unmeasured rather than passing at 0 leaks. Seen failing
 // first: readFamilies counted the read before the skip and set no reason, so the family passed.
 func TestAProbeFamilyNeverReadIsUnmeasured(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{}`) // no PROBEA document to resolve, nothing to count
+		_, _ = io.WriteString(w, `{}`)
 	}))
 	defer srv.Close()
 
@@ -218,19 +193,16 @@ func TestAProbeFamilyNeverReadIsUnmeasured(t *testing.T) {
 // pass at 0 leaks. Seen failing first: runSocket set Reads = 1 before any subscribe, so the family
 // passed.
 func TestTheProbeSocketThatNeverSubscribesIsUnmeasured(t *testing.T) {
+	t.Parallel()
 	p := newProbe(probeModeOne, "http://127.0.0.1:0", nil, copyProbe{Nonce: "deadbeef1234"}, t.TempDir(), log.New(io.Discard, "", 0))
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // the window is already over, so the socket never dials or subscribes
+	cancel()
 	p.runSocket(ctx)
 	if res := p.results.get(familyWebsockets); res.Unmeasured == "" {
 		t.Fatalf("websockets family measured though the socket never subscribed; want unmeasured")
 	}
 }
 
-// plantedRankAnswer is the head's answer to the reversed-rank search as probe-ab reads it from the
-// server newProbeServer builds, trimmed to the fields rankInversions reads: copy_probe.go's PROBEB
-// middle issue ranks between its PROBEA high and low issues. Served to probe-a, it is the answer
-// of a server that leaks PROBEB's rows to a reader of PROBEA alone.
 func plantedRankAnswer(words []string, nonce string) string {
 	both := words[0] + " " + words[1]
 	hit := func(key, title string, rank float64) string {
@@ -251,6 +223,7 @@ func plantedRankAnswer(words []string, nonce string) string {
 // same PROBEB item and counts no reversal. The stub refuses any other read, which leaves the family
 // unmeasured, so the count is of the search the probe builds from copy.json's rank words.
 func TestProbeCountsAReversedRank(t *testing.T) {
+	t.Parallel()
 	words := []string{probeRankPrefix1 + probeTestNonce, probeRankPrefix2 + probeTestNonce}
 	answer := plantedRankAnswer(words, probeTestNonce)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -289,12 +262,12 @@ func TestProbeCountsAReversedRank(t *testing.T) {
 // may read its target apart from the probe's own reckoning, and a read of the inventory with no
 // row fails the test.
 func TestARefusedReadIsUnmeasuredUnlessTheAccessRuleRefusedIt(t *testing.T) {
+	t.Parallel()
 	words := []string{probeRankPrefix1 + probeTestNonce, probeRankPrefix2 + probeTestNonce}
 	type row struct {
 		name   string
 		path   string
 		family routeFamily
-		// onlyAB marks a read of PROBEB, which probe-ab may read and probe-a may not.
 		onlyAB bool
 	}
 	rows := []row{

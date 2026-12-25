@@ -1,9 +1,11 @@
 ---
 title: Dispatch deploys and delivery
 parent: dispatch-server
-depends_on: [dispatch-asks, dispatch-issues, dispatch-github, dispatch-lib, dispatch-platform, envoy-listener, dispatch-store, clock, envoy-ci-evidence]
+depends_on: {dispatch-architecture: build, dispatch-asks: build, dispatch-issues: build, dispatch-github: build, dispatch-lib: build, dispatch-platform: build, envoy-listener: build, clock: build, dispatch-store: build, envoy-ci-evidence: build}
 paths:
   - packages/envoy/internal/dispatch/deliveryaudit
+  - packages/envoy/internal/dispatch/api/apicode/deploys_codes.go
+  - packages/envoy/internal/dispatch/api/apicode/deploys_conditions.go
   - packages/envoy/internal/cistore/reader.go
   - packages/envoy/internal/cistore/reader_test.go
   - packages/envoy/dispatchwire/deploys

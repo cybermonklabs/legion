@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -14,11 +15,12 @@ import (
 // TestCheckCompletePassesAFinishedCopy runs a whole small copy, then `loadgen copy -check-complete`
 // on its copy id (through copyDatabase, so the target guard runs first) and finds it complete.
 func TestCheckCompletePassesAFinishedCopy(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeSmallCopySource(t, database, "DONE", 3)
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
-		CopyID: "done-copy", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true,
+		CopyID: "done-copy", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
 	}); err != nil {
 		t.Fatalf("copyDatabase: %v", err)
 	}
@@ -33,11 +35,12 @@ func TestCheckCompletePassesAFinishedCopy(t *testing.T) {
 // test's StopAfterSteps) and finds -check-complete refuse it, naming the first table and replica
 // the copy did not reach -- a table and replica that genuinely has no replicate row.
 func TestCheckCompleteRefusesACopyStoppedPartWay(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeResumeCopySource(t, database)
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
-		CopyID: "stopped-copy", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true, StopAfterSteps: 40,
+		CopyID: "stopped-copy", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true, StopAfterSteps: 40, RecoveryPoint: time.Now().UTC(),
 	}); !errors.Is(err, errCopyStopped) {
 		t.Fatalf("the stopped copy ended with %v, want errCopyStopped", err)
 	}
@@ -70,11 +73,12 @@ func TestCheckCompleteRefusesACopyStoppedPartWay(t *testing.T) {
 // TestCheckCompleteRefusesAForeignCopyID makes one finished copy, then -check-complete on another
 // copy id is refused for holding no rows of public.loadtest_copy_progress.
 func TestCheckCompleteRefusesAForeignCopyID(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeSmallCopySource(t, database, "OWNED", 3)
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
-		CopyID: "owned-copy", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true,
+		CopyID: "owned-copy", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
 	}); err != nil {
 		t.Fatalf("copyDatabase: %v", err)
 	}
@@ -92,6 +96,7 @@ func TestCheckCompleteRefusesAForeignCopyID(t *testing.T) {
 // TestCheckCompleteRefusesADatabaseWithNoProgressTable finds -check-complete refuse a clone that was
 // never copied: it holds no public.loadtest_copy_progress table at all.
 func TestCheckCompleteRefusesADatabaseWithNoProgressTable(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	_, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
@@ -109,6 +114,7 @@ func TestCheckCompleteRefusesADatabaseWithNoProgressTable(t *testing.T) {
 // but leaves the census row's record null, so its multiple cannot be read. -check-complete must
 // refuse it rather than read the multiple as zero and pass on the handful of single-step rows.
 func TestCheckCompleteRefusesAnUndecodableCensusRecord(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	prog := copyProgress{pool: database.Pool, copyID: "broken-census"}

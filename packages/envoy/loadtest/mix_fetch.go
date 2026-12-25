@@ -13,33 +13,18 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/oauth2"
-
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
-// loadgen mix-fetch reads one named day of production's request lines from the request-log view
-// and writes the mix document (K3, mix.go) and its markdown. The day's shape comes from a sample
-// of windows (mixSampleStarts); each mounted workload route whose sampled estimate is under
-// mixExactBelow a day is then counted exactly, from a read of its own lines over the whole day,
-// so a route the judge judges alone is never an estimate of a few sampled lines. Every line is
-// redacted (redactor) before it is counted, so no caller, session id, address or host reaches the
-// document; the reads stream page by page and keep no page.
-
-// mixDay is the day a mix covers: one sample slot for each window.
 const mixDay = mixSampleWindows * mixSampleSlot
 
-// mixTopKeys is how many of a hole's keys its spread names one by one.
 const mixTopKeys = 20
 
-// mixSessionsStep is the step the live sessions are read at.
 const mixSessionsStep = 60 * time.Second
 
-// mixSampleStarts are the sample's windows of the day from from: one in each mixSampleSlot, at an
-// offset in whole seconds drawn from mixSampleSeed, so each window lies whole inside its slot and
-// every run over the same day reads the same windows.
 func mixSampleStarts(from time.Time) []time.Time {
 	rng := rand.New(rand.NewPCG(mixSampleSeed, 0))
 	span := int((mixSampleSlot - mixSampleWindow) / time.Second)
@@ -51,11 +36,8 @@ func mixSampleStarts(from time.Time) []time.Time {
 	return starts
 }
 
-// mixKey is one (method, route) of the day.
 type mixKey struct{ method, route string }
 
-// mixTally is a count of requests and the distinct callers that sent them, each caller by its
-// kind and its placeholder (redactor).
 type mixTally struct {
 	requests float64
 	callers  map[string]struct{}
@@ -68,7 +50,6 @@ func (t *mixTally) add(weight float64, caller string) {
 
 func (t *mixTally) count() mixCount { return mixCount{Requests: t.requests, Callers: len(t.callers)} }
 
-// tallyOf is m's tally of k, made on first use.
 func tallyOf[K comparable](m map[K]*mixTally, k K) *mixTally {
 	t := m[k]
 	if t == nil {
@@ -78,36 +59,30 @@ func tallyOf[K comparable](m map[K]*mixTally, k K) *mixTally {
 	return t
 }
 
-// mixHole is the values one wildcard of a route's path took.
 type mixHole struct {
 	name   string
 	counts map[string]float64
 	total  float64
 }
 
-// mixRouteTally is one route's requests of the day as they are read. Every line of one route has
-// one weight (the sample's, or 1 for an exact count), so its quantiles are those of its lines.
 type mixRouteTally struct {
-	basis        mixBasis
-	requests     float64
-	hours        mixHours
-	statuses     map[string]float64
-	notModified  float64
-	callerKinds  map[string]*mixTally
-	agents       map[userAgent]*mixTally
-	credentials  map[string]*mixTally
-	holes        []*mixHole
-	bytes        []int64
-	forms        map[string]*mixForm
-	searchShapes map[string]float64
-	// socketEnded, lifetimeSeconds and lifetimesMS are a websocket route's connections: its
-	// lines of status 101, each written as its connection ends with the connection's lifetime.
+	basis           mixBasis
+	requests        float64
+	hours           mixHours
+	statuses        map[string]float64
+	notModified     float64
+	callerKinds     map[string]*mixTally
+	agents          map[userAgent]*mixTally
+	credentials     map[string]*mixTally
+	holes           []*mixHole
+	bytes           []int64
+	forms           map[string]*mixForm
+	searchShapes    map[string]float64
 	socketEnded     float64
 	lifetimeSeconds float64
 	lifetimesMS     []int64
 }
 
-// mixTallies are the routes of one read: the sample's, or the exact counts'.
 type mixTallies struct {
 	basis  mixBasis
 	routes map[mixKey]*mixRouteTally
@@ -117,10 +92,14 @@ func newMixTallies(basis mixBasis) *mixTallies {
 	return &mixTallies{basis: basis, routes: map[mixKey]*mixRouteTally{}}
 }
 
-// mixSocketRoutes are the websocket routes mixSocket describes.
-var mixSocketRoutes = []mixKey{{http.MethodGet, accesslog.LiveSocketRoute}, {http.MethodGet, "/ws/doc/{room}"}}
+var mixSocketRoutes = sync.OnceValue(func() []mixKey {
+	var out []mixKey
+	for _, route := range familyMounts(familyWebsockets) {
+		out = append(out, mixKey{route.Method, route.Pattern})
+	}
+	return out
+})
 
-// add counts one redacted line at weight.
 func (m *mixTallies) add(line requestLine, weight float64) {
 	key := mixKey{line.Method, line.Route}
 	t := m.routes[key]
@@ -171,15 +150,13 @@ func (m *mixTallies) add(line requestLine, weight float64) {
 	if line.SearchShape != "" {
 		t.searchShapes[line.SearchShape] += weight
 	}
-	if slices.Contains(mixSocketRoutes, key) && line.Status == http.StatusSwitchingProtocols {
+	if slices.Contains(mixSocketRoutes(), key) && line.Status == http.StatusSwitchingProtocols {
 		t.socketEnded += weight
 		t.lifetimeSeconds += weight * float64(line.ElapsedMS) / 1000
 		t.lifetimesMS = append(t.lifetimesMS, line.ElapsedMS)
 	}
 }
 
-// formOf is the form of forms an answer of bytes is of: the first whose BelowBytes it is under,
-// else the form of every other answer.
 func formOf(forms []routeForm, bytes int64) string {
 	other := ""
 	for _, form := range forms {
@@ -193,8 +170,6 @@ func formOf(forms []routeForm, bytes int64) string {
 	return other
 }
 
-// estimate is the requests a day the tallies give the mount: the route at method, or the route at
-// every method for a mount that takes them all.
 func (m *mixTallies) estimate(method, pattern string) float64 {
 	var sum float64
 	for key, t := range m.routes {
@@ -205,7 +180,6 @@ func (m *mixTallies) estimate(method, pattern string) float64 {
 	return sum
 }
 
-// mixLine is entry's request line, in either form, redacted by red.
 func mixLine(red *redactor, entry loggingEntry) (requestLine, error) {
 	fields, err := parseLineFields(entry.line())
 	if err != nil {
@@ -214,7 +188,6 @@ func mixLine(red *redactor, entry loggingEntry) (requestLine, error) {
 	return requestLineOf(entry.Timestamp, red.fields(fields))
 }
 
-// mixRoutes are the day's routes, by route and then method.
 func (m *mixTallies) mixRoutes() []mixRoute {
 	routes := make([]mixRoute, 0, len(m.routes))
 	for key, t := range m.routes {
@@ -298,8 +271,6 @@ func sortAgents(agents []mixAgent) {
 	})
 }
 
-// spread is the hole's key spread: its mixTopKeys most requested values, each with its share of
-// the hole's requests, then how many values were distinct and the share of the rest.
 func (h *mixHole) spread() mixKeySpread {
 	keys := make([]string, 0, len(h.counts))
 	for key := range h.counts {
@@ -320,7 +291,6 @@ func (h *mixHole) spread() mixKeySpread {
 	return spread
 }
 
-// quantileInt is the nearest-rank q quantile of values, sorting them; 0 for none.
 func quantileInt(values []int64, q float64) int64 {
 	if len(values) == 0 {
 		return 0
@@ -329,10 +299,9 @@ func quantileInt(values []int64, q float64) int64 {
 	return nearestRank(values, q)
 }
 
-// mixSockets are the websocket routes' connections over the day.
 func (m *mixTallies) mixSockets() []mixSocket {
-	sockets := make([]mixSocket, 0, len(mixSocketRoutes))
-	for _, key := range mixSocketRoutes {
+	sockets := make([]mixSocket, 0, len(mixSocketRoutes()))
+	for _, key := range mixSocketRoutes() {
 		socket := mixSocket{Route: key.route}
 		if t := m.routes[key]; t != nil {
 			socket.EndedPerDay = t.socketEnded
@@ -345,8 +314,6 @@ func (m *mixTallies) mixSockets() []mixSocket {
 	return sockets
 }
 
-// mixSessionsOf is the live sessions of points, which the PromQL query answers, and the answers
-// polls of routes, over the day and for each UTC hour.
 func mixSessionsOf(query string, points []promPoint, routes []mixRoute) mixSessions {
 	s := mixSessions{Metric: query}
 	var daySum float64
@@ -384,9 +351,6 @@ func mixSessionsOf(query string, points []promPoint, routes []mixRoute) mixSessi
 	return s
 }
 
-// mixCanonicalSHA256 is the hex sha256 of doc's canonical JSON (encoding/json's, which writes
-// struct fields in order and map keys sorted) with Source.SHA256 empty: the sha256 the document
-// carries and a reader checks it by.
 func mixCanonicalSHA256(doc mixDocument) (string, error) {
 	doc.Source.SHA256 = ""
 	b, err := json.Marshal(doc)
@@ -400,9 +364,6 @@ func runMixFetch(args []string) error {
 	return mixFetchCommand(context.Background(), args, googleTokenSource, loggingQuota)
 }
 
-// mixFetchCommand is loadgen mix-fetch with where its access tokens come from and how far apart
-// its Logging reads go: the command reads with googleTokenSource at loggingQuota, a test with a
-// static source and no wait.
 func mixFetchCommand(ctx context.Context, args []string, tokenSource func(context.Context) (oauth2.TokenSource, error), pacing loggingPacing) error {
 	fs := newCommandFlagSet("mix-fetch", "", "")
 	fromFlag := fs.String("from", "", "the day's start, RFC3339 at a whole UTC hour (required)")
@@ -414,12 +375,14 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 	loggingAPI := fs.String("logging-api", loggingBase, "Cloud Logging's base URL, for a test server")
 	monitoringAPI := fs.String("monitoring-api", cloudsqlMonitoringBase, "Cloud Monitoring's base URL, for a test server")
 	prometheusAPI := fs.String("prometheus-api", "", "the Managed Prometheus query base, down to .../location/global/prometheus of the project, for the live-sessions read (required)")
+	scheduleHours := fs.String("schedule-hours", "", "complete request-minute counts for comma-separated UTC hours 0 to 23, or all; writes schedule-<day>T<HH>.json beside the mix (default: no schedule pass)")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen mix-fetch -from <t> -to <t+span> -out <dir> -view <view> -project <project> -sessions-query <PromQL>")
 		_, _ = fmt.Fprintf(fs.Output(), "Reads the day's request lines from the request-log view as this process's Google identity: %d windows\n", mixSampleWindows)
 		_, _ = fmt.Fprintf(fs.Output(), "of %s, one in each %s slot, every page of each, and an exact count of each mounted workload\n", mixSampleWindow, mixSampleSlot)
 		_, _ = fmt.Fprintf(fs.Output(), "route whose sampled estimate is under %d a day, at most %d Logging requests a minute; writes the mix\n", mixExactBelow, loggingPerMinute)
 		_, _ = fmt.Fprintln(fs.Output(), "document and its markdown. A read it cannot make whole makes the document incomplete, and exits 1 naming it.")
+		_, _ = fmt.Fprintln(fs.Output(), "-schedule-hours also counts every request timestamp of each selected hour, separately from the sample.")
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -456,6 +419,10 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 	case !from.Equal(from.Truncate(time.Hour)):
 		return fmt.Errorf("-from must be a whole UTC hour, so each hour holds the same windows: %s", from.Format(time.RFC3339))
 	}
+	hoursToCount, err := parseMixScheduleHours(*scheduleHours, from)
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		return err
 	}
@@ -466,7 +433,6 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 	client := &http.Client{Timeout: 2 * time.Minute}
 	logger := newLogger("mix-fetch")
 
-	// Monitoring first: a failed read there costs no Logging read.
 	logEntries, err := readLogEntryCount(ctx, client, *monitoringAPI, tokens, *project, from, to)
 	if err != nil {
 		return err
@@ -590,6 +556,33 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 		return err
 	}
 	md := renderMixMarkdown(doc, jsonName, sha256Hex(b), unparsed)
+	var unscheduled []string
+	for _, hour := range hoursToCount {
+		name := "schedule-" + hour.Format("2006-01-02T15") + ".json"
+		if err := os.Remove(filepath.Join(*out, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		sched, err := captureMixSchedule(ctx, lr, *view, hour)
+		if err != nil {
+			unscheduled = append(unscheduled, fmt.Sprintf("hour %s: %v", hour.Format(time.RFC3339), err))
+			logger.Printf("the schedule of hour %s is not read whole, so no file is written: %v", hour.Format(time.RFC3339), err)
+			continue
+		}
+		if sched.Total == 0 {
+			logger.Printf("the schedule of hour %s has no request lines, so no file is written", hour.Format(time.RFC3339))
+			continue
+		}
+		sb, err := json.MarshalIndent(sched, "", "  ")
+		if err != nil {
+			return err
+		}
+		sb = append(sb, '\n')
+		if err := os.WriteFile(filepath.Join(*out, name), sb, 0o644); err != nil {
+			return err
+		}
+		md += fmt.Sprintf("\n- Schedule `%s`: total %d; busiest minute %d, %d requests; SHA-256 `%s`.\n", name, sched.Total, sched.BusiestMinute, sched.Counts[sched.BusiestMinute], sha256Hex(sb))
+		logger.Printf("wrote %s: %d request lines, busiest minute %d", filepath.Join(*out, name), sched.Total, sched.BusiestMinute)
+	}
 	if len(md) > mixMarkdownMax {
 		return fmt.Errorf("MIX-%s.md is %d bytes, over its bound of %d", day, len(md), mixMarkdownMax)
 	}
@@ -598,13 +591,19 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 	}
 	logger.Printf("wrote %s and MIX-%s.md: %d routes, %.0f request lines a day, complete %t",
 		filepath.Join(*out, jsonName), day, len(doc.Routes), doc.Totals.RequestLines, doc.Source.Complete)
+	var failures []string
 	if len(incomplete) > 0 {
-		return fmt.Errorf("the mix is not complete: %d reads could not be read whole: %s", len(incomplete), strings.Join(incomplete, "; "))
+		failures = append(failures, fmt.Sprintf("the mix is not complete: %d reads could not be read whole: %s", len(incomplete), strings.Join(incomplete, "; ")))
+	}
+	if len(unscheduled) > 0 {
+		failures = append(failures, fmt.Sprintf("no schedule was written for %d hours: %s", len(unscheduled), strings.Join(unscheduled, "; ")))
+	}
+	if len(failures) > 0 {
+		return errors.New(strings.Join(failures, "; "))
 	}
 	return nil
 }
 
-// renderMixMarkdown is MIX-<day>.md: the document's tables, and the JSON's name and sha256s.
 func renderMixMarkdown(doc mixDocument, jsonName, fileSHA256 string, unparsed int64) string {
 	var b strings.Builder
 	src := doc.Source

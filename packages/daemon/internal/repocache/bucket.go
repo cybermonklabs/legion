@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/crc32"
@@ -12,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -19,7 +21,7 @@ import (
 
 	"cloud.google.com/go/compute/metadata"
 	"cloud.google.com/go/storage"
-	"golang.org/x/oauth2/google"
+	"golang.org/x/oauth2"
 	"google.golang.org/api/googleapi"
 	"google.golang.org/api/iamcredentials/v1"
 	"google.golang.org/api/iterator"
@@ -29,85 +31,26 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// signedLife is how long an address sign makes lets its holder download the object: 15 minutes,
-// the life the cache's /packs answer promises each address (spec R3). It is
-// workspace.BucketFetchTimeout, a fetch's whole attempt on the bucket, by definition rather than by
-// a second figure: the attempt's bound and the address's life are one value, so a fetch never
-// downloads past its addresses' life, and retireAfter, twice signedLife, which keeps an object no
-// set names for 30 minutes so that a download already under way keeps its object, rests on every
-// attempt ending within one life of the answer it began on.
 const signedLife = workspace.BucketFetchTimeout
 
-// expiresRounding is added to the expiry sign asks for so that the address states signedLife
-// whole. storage.SignedURL reads its own clock after the caller's, and states the life as the whole
-// seconds from its reading to the expiry, cutting the fraction, so an expiry of exactly the
-// caller's time plus 900 s is stated as 899. Half a second covers the moments between the two
-// readings and is cut away, so the address states 900, counted from its X-Goog-Date.
 const expiresRounding = time.Second / 2
 
-// emulatorHostEnv names the variable that puts a bucket in emulator mode, the name Google's
-// clients read for a Cloud Storage emulator: for the real-binary harness and the burst Job, which
-// run the cache against package fakegcs's double. The daemon never sets it on a cache pod.
 const emulatorHostEnv = "STORAGE_EMULATOR_HOST"
 
-// EmulatorEmail is the service account a bucket in emulator mode signs its addresses as, and so
-// the one the double that stands for Cloud Storage and IAM Credentials there must answer and sign
-// as (fakegcs.Options.Email, cmd/fakegcs's -email). It names no account of any project:
-// emulator.invalid is a domain that cannot exist.
 const EmulatorEmail = "legion-repository-cache@emulator.invalid"
 
-// sha256Metadata is the custom metadata key put sets on each object to the SHA-256 of its bytes,
-// in hex, and compares before it takes an object already in the bucket for the local file. Cloud
-// Storage computes an object's size, CRC32C and MD5 itself; the SHA-256 is the cache's own word,
-// the digest an issue pod checks each download against.
 const sha256Metadata = "sha256"
 
-// packContentType is the content type put gives each object: a pack and an index are binary, and
-// a writer told none would guess one from the first bytes.
 const packContentType = "application/octet-stream"
 
-// packDir is the clone's directory of packs, relative to the clone, and the last part of every
-// object name's prefix (workspace.PackPrefix), so that an object's name past the prefix is the
-// pack's or the index's own file name.
 const packDir = "objects/pack/"
 
-// tokenScope is the OAuth scope the cache asks the metadata server's token for: cloud-platform,
-// which both Cloud Storage's JSON API and IAM Credentials' signBlob take. What the token may do is
-// bounded by the grants of the bucket and of the account, not by the scope.
 const tokenScope = iamcredentials.CloudPlatformScope
 
-// castagnoli is the table of the Castagnoli polynomial: the CRC32C Cloud Storage keeps of each
-// object, which put states for each upload so that Cloud Storage refuses bytes that changed on the
-// way.
+const tokenEarlyExpiry = 225 * time.Second
+
 var castagnoli = crc32.MakeTable(crc32.Castagnoli)
 
-// bucket is the cache's one view of the Cloud Storage bucket it keeps each pack it serves in
-// (runtime.kubernetes.repository_cache.bucket, told it in BucketEnv): the objects under its
-// repository's prefix (workspace.PackPrefix), each a pack or an index of the clone under the
-// clone's own file name, which it lists, uploads, deletes and signs downloads of. A pack's name is
-// its checksum, so an object is written once and never changed: put creates and never replaces,
-// and delete removes only the generation its caller listed. Its methods may be called at once from
-// several goroutines.
-//
-// The cache's Google identity needs these permissions, and this code grants none of them; the
-// deployment grants them to the Google service account that the ServiceAccount the cache pods
-// alone run as (runtime.kubernetes.repository_cache.service_account) is bound to through Workload
-// Identity:
-//
-//   - on the bucket, storage.objects.list (list, by prefix), storage.objects.get (an object's
-//     metadata, which put reads before it takes an object already there for the local file),
-//     storage.objects.create (put; an upload that may not replace an object needs no other) and
-//     storage.objects.delete (delete, of a pack no set names any more);
-//   - on its own account, iam.serviceAccounts.signBlob (sign), which
-//     roles/iam.serviceAccountTokenCreator granted to the account on itself holds.
-//
-// The metadata server names that Google service account as the pod's account (openBucket), which
-// every address is signed as. A ServiceAccount bound to none holds only the pool's federated
-// principal, which has no email: the metadata server names the pool itself, IAM Credentials
-// refuses every signBlob as it, and /packs answers 503 for as long as that lasts.
-//
-// No reader of the packs holds any grant: an issue pod downloads each object through the address
-// the cache signed for it, which is its whole access, and holds no Google credential.
 type bucket struct {
 	name     string
 	prefix   string
@@ -119,10 +62,6 @@ type bucket struct {
 	insecure bool
 }
 
-// storedObject is one pack or index list found in the bucket: its object name, the generation it
-// was written as, which a delete of it must match, its size and CRC32C as Cloud Storage computed
-// them of the bytes it holds, and the SHA-256 its sha256Metadata states, as put wrote it ("" where
-// it states none).
 type storedObject struct {
 	Name       string
 	Generation int64
@@ -131,10 +70,6 @@ type storedObject struct {
 	SHA256     string
 }
 
-// localObject is one pack or index of the clone as put uploads it: the file's path, and its
-// size, SHA-256 in hex and CRC32C as read from its bytes (localObjectOf). A pack and its index
-// never change once git wrote them, so a caller may keep these figures for a file it has not seen
-// change rather than read the file again.
 type localObject struct {
 	Path   string
 	Size   int64
@@ -142,24 +77,15 @@ type localObject struct {
 	CRC32C uint32
 }
 
-// signer signs bytes as the bucket's identity: the seam each address sign makes is signed
-// through. Its one implementation, in production and in emulator mode alike, is iamSigner.
 type signer interface {
 	Sign(ctx context.Context, payload []byte) ([]byte, error)
 }
 
-// googleEndpoints are the base addresses a production bucket sends its Cloud Storage JSON API and
-// IAM Credentials requests to: both empty, Google's own, as openBucket uses them. A test sets both
-// to the double, and GCE_METADATA_HOST, which the metadata client reads, to drive the production
-// path against it, the metadata server's identity and token included.
 type googleEndpoints struct {
 	storage string
 	iam     string
 }
 
-// bucketAccess is how a bucket reaches Google in one mode: the account its addresses are signed
-// as, the host and scheme they name, and the options of its Storage and IAM Credentials clients,
-// which carry the credential, or none, and the endpoint.
 type bucketAccess struct {
 	email    string
 	hostname string
@@ -168,30 +94,10 @@ type bucketAccess struct {
 	iam      []option.ClientOption
 }
 
-// openBucket opens the bucket name for repo's packs, or answers nil and no error, having sent no
-// request and read nothing, where name is empty: a cache told no bucket keeps none and serves /tar
-// alone.
-//
-// In production only the cache pod's own Google identity reaches the bucket and IAM Credentials:
-// the service account the GKE metadata server names (instance/service-accounts/default/email),
-// which every address is signed as, and the access token the metadata server issues that account
-// (google.ComputeTokenSource), refreshed before it expires, which every Storage and IAM Credentials
-// request carries. No credential is looked for anywhere else: no application default credentials,
-// which would read the key file GOOGLE_APPLICATION_CREDENTIALS names or gcloud's, no key file of
-// any kind and no impersonation chain; and nothing is uploaded through a signed address. A signed
-// download is HTTPS on workspace.CloudStorageHost, path style.
-//
-// Where STORAGE_EMULATOR_HOST is set, it must be a loopback host:port (emulatorHost), refused
-// before any request otherwise. Storage and IAM Credentials requests then go to http://<host> with
-// no credential, the identity is EmulatorEmail, and an address names
-// http://<host>/<bucket>/<object>. The same V4 builder (storage.SignedURL) and the same IAM
-// Credentials request (iamSigner) serve both modes.
 func openBucket(ctx context.Context, name string, repo ghrepo.Repository) (*bucket, error) {
 	return openBucketAt(ctx, name, repo, googleEndpoints{})
 }
 
-// openBucketAt is openBucket with a production bucket's Storage and IAM Credentials requests sent
-// to at, a test's seam: emulator mode takes its one address from STORAGE_EMULATOR_HOST.
 func openBucketAt(ctx context.Context, name string, repo ghrepo.Repository, at googleEndpoints) (*bucket, error) {
 	if name == "" {
 		return nil, nil
@@ -212,20 +118,15 @@ func openBucketAt(ctx context.Context, name string, repo ghrepo.Repository, at g
 			iam:      []option.ClientOption{option.WithoutAuthentication(), option.WithEndpoint("http://" + host + "/")},
 		})
 	}
-	email, err := metadata.EmailWithContext(ctx, "default")
+	identity := metadata.NewWithOptions(&metadata.Options{})
+	email, err := identity.EmailWithContext(ctx, "default")
 	if err != nil {
 		return nil, fmt.Errorf("read the cache's Google service account from the metadata server: %w", err)
 	}
 	if email == "" {
 		return nil, errors.New("the metadata server names no Google service account for the cache")
 	}
-	// ComputeTokenSource asks for a token only once metadata.OnGCE answers true, and the process
-	// keeps OnGCE's first answer for its whole life. The email read above has already reached the
-	// metadata server, so that first probe meets a server that answers, not a pod network that is
-	// still starting.
-	tokens := option.WithTokenSource(google.ComputeTokenSource("", tokenScope))
-	// The address's Hostname is set, so that no environment variable moves a production address
-	// elsewhere: storage.SignedURL takes STORAGE_EMULATOR_HOST's host where no Hostname is set.
+	tokens := option.WithTokenSource(oauth2.ReuseTokenSourceWithExpiry(nil, metadataTokens{identity}, tokenEarlyExpiry))
 	production := bucketAccess{email: email, hostname: workspace.CloudStorageHost, storage: []option.ClientOption{tokens}, iam: []option.ClientOption{tokens}}
 	if at.storage != "" {
 		production.storage = append(production.storage, option.WithEndpoint(at.storage))
@@ -236,10 +137,6 @@ func openBucketAt(ctx context.Context, name string, repo ghrepo.Repository, at g
 	return newBucket(ctx, name, repo, production)
 }
 
-// newBucket makes the bucket's Storage client and its signer's IAM Credentials client with
-// through's options, neither of which sends a request until the bucket does. The Storage client's
-// own metrics stay off whatever the environment says (GCP_STORAGE_GO_ENABLE_OTEL_METRICS turns
-// them on): they would export to Cloud Monitoring, a service the cache has no grant on.
 func newBucket(ctx context.Context, name string, repo ghrepo.Repository, through bucketAccess) (*bucket, error) {
 	client, err := storage.NewClient(ctx, append(through.storage, storage.WithDisabledClientMetrics())...)
 	if err != nil {
@@ -262,11 +159,6 @@ func newBucket(ctx context.Context, name string, repo ghrepo.Repository, through
 	}, nil
 }
 
-// emulatorHost is value, STORAGE_EMULATOR_HOST's, where it is a loopback host:port: an address of
-// 127.0.0.0/8 or ::1, or localhost, then a port. Anything else is refused, naming it, a URL and a
-// bare host among them: emulator mode sends every Storage and IAM Credentials request to that
-// address with no credential and signs downloads for it, so it takes only a double on the cache's
-// own host.
 func emulatorHost(value string) (string, error) {
 	refuse := func() error {
 		return fmt.Errorf("%s is %q, not a loopback host:port (an address of 127.0.0.0/8 or ::1, or localhost, then a port): the cache takes a Cloud Storage emulator only on its own host", emulatorHostEnv, value)
@@ -287,17 +179,31 @@ func emulatorHost(value string) (string, error) {
 	return value, nil
 }
 
-// iamSigner signs as email through IAM Credentials' signBlob (projects.serviceAccounts.signBlob),
-// which signs with a key Google keeps for the account, so the cache holds no key. It asks for the
-// account itself, through no delegation chain, with the client's credential, which is that
-// account's own token in production and none in emulator mode.
+type metadataTokens struct {
+	client *metadata.Client
+}
+
+func (m metadataTokens) Token() (*oauth2.Token, error) {
+	answer, err := m.client.GetWithContext(context.Background(), "instance/service-accounts/default/token?scopes="+url.QueryEscape(tokenScope))
+	if err != nil {
+		return nil, fmt.Errorf("read the cache's access token from the metadata server: %w", err)
+	}
+	var token struct {
+		AccessToken string `json:"access_token"`
+		ExpiresIn   int64  `json:"expires_in"`
+		TokenType   string `json:"token_type"`
+	}
+	if err := json.Unmarshal([]byte(answer), &token); err != nil || token.AccessToken == "" || token.ExpiresIn <= 0 {
+		return nil, errors.New("the metadata server answered no access token with a lifetime")
+	}
+	return &oauth2.Token{AccessToken: token.AccessToken, TokenType: token.TokenType, Expiry: time.Now().Add(time.Duration(token.ExpiresIn) * time.Second)}, nil
+}
+
 type iamSigner struct {
 	service *iamcredentials.Service
 	email   string
 }
 
-// Sign answers IAM Credentials' signature of payload, decoded from the signedBlob it answers in
-// base64; the request ends with ctx.
 func (s iamSigner) Sign(ctx context.Context, payload []byte) ([]byte, error) {
 	request := &iamcredentials.SignBlobRequest{Payload: base64.StdEncoding.EncodeToString(payload)}
 	answer, err := s.service.Projects.ServiceAccounts.SignBlob("projects/-/serviceAccounts/"+s.email, request).Context(ctx).Do()
@@ -311,11 +217,6 @@ func (s iamSigner) Sign(ctx context.Context, payload []byte) ([]byte, error) {
 	return signature, nil
 }
 
-// clonePath maps an object name to the clone-relative path of the pack or index it holds,
-// objects/pack/<file>, where name is the bucket's prefix then one file name the clone's tar
-// streams there, pack-<id>.pack or pack-<id>.idx (workspace.PackFileName), and refuses any other
-// name: no object the cache did not write is taken for a pack, and no name outside the prefix is
-// uploaded, deleted or signed.
 func (b *bucket) clonePath(name string) (string, error) {
 	file, ok := strings.CutPrefix(name, b.prefix)
 	if !ok || !workspace.PackFileName(file) {
@@ -324,8 +225,6 @@ func (b *bucket) clonePath(name string) (string, error) {
 	return packDir + file, nil
 }
 
-// objectName is clonePath's inverse: the object name of the pack or index at path, relative to the
-// clone, refusing a path that is no pack or index the clone's tar streams.
 func (b *bucket) objectName(path string) (string, error) {
 	file, ok := strings.CutPrefix(path, packDir)
 	if !ok || !workspace.PackFileName(file) {
@@ -334,11 +233,6 @@ func (b *bucket) objectName(path string) (string, error) {
 	return b.prefix + file, nil
 }
 
-// list is every pack and index of the repository in the bucket, by object name: the objects under
-// its prefix, which the list request names (storage.Query.Prefix), so that Cloud Storage answers
-// nothing of another repository's, and of those each whose name is one the cache writes
-// (clonePath). Every other name the list answered is in ignored, for its caller to log; the
-// caller never deletes one, since the cache did not write it.
 func (b *bucket) list(ctx context.Context) (objects map[string]storedObject, ignored []string, err error) {
 	objects = map[string]storedObject{}
 	it := b.handle.Objects(ctx, &storage.Query{Prefix: b.prefix})
@@ -358,20 +252,6 @@ func (b *bucket) list(ctx context.Context) (objects map[string]storedObject, ign
 	}
 }
 
-// put makes name's object hold local's file, returning only once Cloud Storage has stored the
-// whole object, so a caller may name it in a listed set as soon as put returns, and answers whether
-// it wrote the object (uploaded) or took one already there. An object already under name is taken
-// for the file where its size, CRC32C and sha256Metadata are all the file's, with nothing uploaded;
-// one that differs in any of them is an error naming the name and the field, and is left as it is:
-// put never replaces or deletes an object, since a pack's name is its checksum and an object of
-// that name holding other bytes is a fault to report, not a pack to overwrite.
-//
-// The upload streams the file (a storage.Writer holds one chunk of it at a time), creates the
-// object only where none of its name exists (ifGenerationMatch=0), sets sha256Metadata to the
-// file's SHA-256 and states its CRC32C, so that Cloud Storage refuses bytes that changed on the
-// way. Where another upload created the object between put's read and its own (412), put reads the
-// object again and takes it only where it holds the file's bytes: that object is another writer's,
-// so put answers it taken, not uploaded.
 func (b *bucket) put(ctx context.Context, name string, local localObject) (uploaded bool, err error) {
 	if _, err := b.clonePath(name); err != nil {
 		return false, err
@@ -404,10 +284,6 @@ func (b *bucket) put(ctx context.Context, name string, local localObject) (uploa
 	return true, nil
 }
 
-// upload creates object from local's file, which it streams, and answers what Cloud Storage
-// stored once the writer closed successfully. A read that fails, or that finds the file another
-// size than local states, stops the upload by ending the writer's context, as a storage.Writer is
-// stopped with nothing created.
 func upload(ctx context.Context, object *storage.ObjectHandle, local localObject) (storedObject, error) {
 	file, err := os.Open(local.Path)
 	if err != nil {
@@ -435,8 +311,6 @@ func upload(ctx context.Context, object *storage.ObjectHandle, local localObject
 	return storedOf(w.Attrs()), nil
 }
 
-// reuse takes o, the object already under its name, for local's file where it holds the same
-// bytes (differs), and otherwise refuses it, leaving it as it is.
 func (b *bucket) reuse(o storedObject, local localObject) error {
 	if field := o.differs(local); field != "" {
 		return fmt.Errorf("bucket %s already holds %s with another %s: the cache never replaces an object, so it leaves it as it is", b.name, o.Name, field)
@@ -444,11 +318,6 @@ func (b *bucket) reuse(o storedObject, local localObject) error {
 	return nil
 }
 
-// delete removes name's object where it is still the generation its caller listed
-// (ifGenerationMatch): one that is gone already (404) counts as removed, and one of another
-// generation (412) is an error and is left as it is, since it is not the object the caller
-// decided to remove. A generation of 0 or less is refused before any request, since a delete with
-// no generation to match would remove whatever object holds the name.
 func (b *bucket) delete(ctx context.Context, name string, generation int64) error {
 	if _, err := b.clonePath(name); err != nil {
 		return err
@@ -463,12 +332,6 @@ func (b *bucket) delete(ctx context.Context, name string, generation int64) erro
 	return nil
 }
 
-// sign answers an address that lets its holder GET name's object, and nothing else, for
-// signedLife: a V4 signed address (GOOG4-RSA-SHA256 over the host header alone, an unsigned
-// payload), path style, signed as the bucket's identity through its signer, whose request ends
-// with ctx. It refuses a name that is not the cache's (clonePath), and answers no address with a
-// signer's failure. The address is a credential for its object for its life: its caller hands it
-// to the one reader it signed it for and writes it to no log.
 func (b *bucket) sign(ctx context.Context, name string) (string, error) {
 	if _, err := b.clonePath(name); err != nil {
 		return "", err
@@ -489,19 +352,14 @@ func (b *bucket) sign(ctx context.Context, name string) (string, error) {
 	return address, nil
 }
 
-// close releases the bucket's Storage client.
 func (b *bucket) close() error {
 	return b.client.Close()
 }
 
-// storedOf is the storedObject of Cloud Storage's attributes of an object.
 func storedOf(attrs *storage.ObjectAttrs) storedObject {
 	return storedObject{Name: attrs.Name, Generation: attrs.Generation, Size: attrs.Size, CRC32C: attrs.CRC32C, SHA256: attrs.Metadata[sha256Metadata]}
 }
 
-// differs names the first of the size, the CRC32C and the sha256Metadata in which o is not
-// local's, with both values, or answers "" where all three match: the one test of whether an
-// object in the bucket holds the local file's bytes.
 func (o storedObject) differs(local localObject) string {
 	switch {
 	case o.Size != local.Size:
@@ -514,7 +372,6 @@ func (o storedObject) differs(local localObject) string {
 	return ""
 }
 
-// localObjectOf reads the file at path once, streaming it, for its size, SHA-256 and CRC32C.
 func localObjectOf(path string) (localObject, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -529,9 +386,6 @@ func localObjectOf(path string) (localObject, error) {
 	return localObject{Path: path, Size: size, SHA256: hex.EncodeToString(digest.Sum(nil)), CRC32C: crc.Sum32()}, nil
 }
 
-// check refuses a localObject put could not upload truthfully: one with no path, a negative size,
-// or a SHA-256 that is not 64 lower-case hex digits. An object written with a wrong sha256Metadata
-// would never match its file again, and put replaces no object, so its name would stay refused.
 func (l localObject) check() error {
 	if l.Path == "" {
 		return errors.New("no local file to upload")
@@ -545,7 +399,6 @@ func (l localObject) check() error {
 	return nil
 }
 
-// statusOf is the HTTP status of the Google API error err holds, or 0 where it holds none.
 func statusOf(err error) int {
 	var apiErr *googleapi.Error
 	if errors.As(err, &apiErr) {

@@ -1,9 +1,9 @@
 # Dispatch `/metrics` fixtures
 
 `head.txt` and `head-2.txt` are two real captures of a Dispatch server's `/metrics`, built at the
-head (commit f728f553), carrying the four load-test series (`envoy_dispatch_http_request_duration_seconds`,
-`envoy_dispatch_db_pool_acquire_seconds`, `envoy_dispatch_outbox_oldest_unsent_seconds` and
-`envoy_dispatch_live_delivery_seconds`) with their buckets. They were read with
+head (commit f728f553), carrying the server's `envoy_dispatch_` series, among them the ones the judge reads
+(`envoy_dispatch_http_request_duration_seconds`, `envoy_dispatch_db_pool_acquire_seconds`,
+`envoy_dispatch_outbox_oldest_unsent_seconds` and `envoy_dispatch_live_delivery_seconds`) with their buckets. They were read with
 
     curl -fsS "$base/metrics"
 

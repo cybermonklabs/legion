@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"maps"
 	"net/http"
@@ -20,24 +21,30 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
+	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
-// appJWT stands for the App's JSON Web Token: the fake reads a bearer with two dots as one and
-// checks no signature.
 const appJWT = "header.payload.signature"
 
-// headSHA is a whole commit sha the server reads check runs and pull requests of.
+const userToken = "ghu_notasecrettoken"
+
 const headSHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 var wholeSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// repositories are the copy's repositories the tests serve: two owners, so two installations.
 var repositories = []string{"acme/widgets", "acme/gadgets", "globex/plant"}
 
-// sampleOf is a latency sample in which every read of each named endpoint class took the given
-// time, and each check-runs read found the given count of check runs.
 func sampleOf(times map[string]time.Duration, checkRuns ...int) *githubfake.Sample {
 	sample := &githubfake.Sample{CapturedAt: time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC), Source: "a test", Command: "none"}
 	for endpoint, took := range times {
@@ -49,7 +56,6 @@ func sampleOf(times map[string]time.Duration, checkRuns ...int) *githubfake.Samp
 	return sample
 }
 
-// serve starts a fake on options and returns its URL; it is closed when the test ends.
 func serve(t *testing.T, options githubfake.Options) string {
 	t.Helper()
 	if options.Repositories == nil {
@@ -64,13 +70,10 @@ func serve(t *testing.T, options githubfake.Options) string {
 	return server.URL
 }
 
-// testTransport is the tests' own: an httptest server's Close closes the idle connections of
-// http.DefaultTransport, which breaks a request a test beside it has in flight.
 var testTransport = http.DefaultTransport.(*http.Transport).Clone()
 
 var testClient = &http.Client{Transport: testTransport}
 
-// call sends one request with token as its bearer ("" sends none) and reads the whole answer.
 func call(t *testing.T, method, url, token string, body any, header http.Header) (*http.Response, []byte) {
 	t.Helper()
 	var reader io.Reader
@@ -103,7 +106,6 @@ func call(t *testing.T, method, url, token string, body any, header http.Header)
 	return response, read
 }
 
-// decode decodes a JSON answer into a value of T.
 func decode[T any](t *testing.T, body []byte) T {
 	t.Helper()
 	var value T
@@ -113,7 +115,6 @@ func decode[T any](t *testing.T, body []byte) T {
 	return value
 }
 
-// countsOf reads the fake's counts as the judge reads them, over HTTP.
 func countsOf(t *testing.T, base string) githubfake.Counts {
 	t.Helper()
 	response, body := call(t, http.MethodGet, base+githubfake.CountsPath, "", nil, nil)
@@ -123,8 +124,6 @@ func countsOf(t *testing.T, base string) githubfake.Counts {
 	return decode[githubfake.Counts](t, body)
 }
 
-// installationOf is the id of the installation the fake serves for owner/repo, as the server
-// finds it.
 func installationOf(t *testing.T, base, repository string) int64 {
 	t.Helper()
 	response, body := call(t, http.MethodGet, base+"/repos/"+repository+"/installation", appJWT, nil, nil)
@@ -136,7 +135,6 @@ func installationOf(t *testing.T, base, repository string) int64 {
 	}](t, body).ID
 }
 
-// mint mints an installation token of the installation covering repository, as the server does.
 func mint(t *testing.T, base, repository string) string {
 	t.Helper()
 	id := installationOf(t, base, repository)
@@ -150,15 +148,12 @@ func mint(t *testing.T, base, repository string) string {
 	}](t, body).Token
 }
 
-// endpointRow is one endpoint the server calls: the request, the token class it carries, the
-// class the fake counts it under, the status it answers and what of the answer the server reads.
-// bearer, where set, is the bearer the request carries in place of its token class's.
 type endpointRow struct {
 	name   string
 	class  string
 	method string
 	path   string
-	token  string // "installation", "app_jwt" or "none"
+	token  string
 	bearer string
 	body   any
 	header http.Header
@@ -274,7 +269,7 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 					t.Errorf("the query answered %+v; want acme/widgets at a cost of 1 point", data)
 				}
 			}},
-		{name: "a user token's account", class: "GET /user", method: "GET", path: "/user", token: "none", bearer: "not-a-secret-token", status: 200,
+		{name: "a user token's account", class: "GET /user", method: "GET", path: "/user", token: "user", bearer: userToken, status: 200,
 			check: func(t *testing.T, _ http.Header, body []byte) {
 				user := decode[struct {
 					ID    int64  `json:"id"`
@@ -286,7 +281,7 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 			}},
 		{name: "a user token's account with no token", class: "GET /user", method: "GET", path: "/user", token: "none", status: 401},
 		{name: "a user token's revocation", class: "DELETE /applications/{client_id}/token", method: "DELETE", path: "/applications/Iv1.githubfake/token", token: "none",
-			header: http.Header{"Authorization": {"Basic SXYxLmdpdGh1YmZha2U6c2VjcmV0"}}, body: map[string]string{"access_token": "not-a-secret-token"}, status: 204,
+			header: http.Header{"Authorization": {"Basic SXYxLmdpdGh1YmZha2U6c2VjcmV0"}}, body: map[string]string{"access_token": userToken}, status: 204,
 			check: func(t *testing.T, _ http.Header, body []byte) {
 				if len(body) != 0 {
 					t.Errorf("the revocation answered %q; want no body", body)
@@ -338,10 +333,26 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 			}},
 		{name: "a head's check suites", class: "GET /repos/{owner}/{repo}/commits/{sha}/check-suites", method: "GET",
 			path: "/repos/acme/widgets/commits/" + headSHA + "/check-suites?per_page=100&page=1", token: "installation", status: 200,
-			check: hasList("check_suites")},
+			check: func(t *testing.T, _ http.Header, body []byte) {
+				page := decode[struct {
+					TotalCount  int         `json:"total_count"`
+					CheckSuites []fakeSuite `json:"check_suites"`
+				}](t, body)
+				if page.TotalCount != 1 || len(page.CheckSuites) != 1 || page.CheckSuites[0].App.ID != 15368 ||
+					page.CheckSuites[0].Status != "completed" || page.CheckSuites[0].LatestCheckRunsCount != 5 || page.CheckSuites[0].CreatedAt.IsZero() {
+					t.Errorf("the head's suites are %s; want GitHub Actions' one completed suite of the 5 runs the sample gives, with its created_at", body)
+				}
+			}},
 		{name: "a head's commit statuses", class: "GET /repos/{owner}/{repo}/commits/{sha}/status", method: "GET",
 			path: "/repos/acme/widgets/commits/" + headSHA + "/status?per_page=100&page=1", token: "installation", status: 200,
 			check: hasList("statuses")},
+		{name: "a head's commit status list", class: "GET /repos/{owner}/{repo}/commits/{sha}/statuses", method: "GET",
+			path: "/repos/acme/widgets/commits/" + headSHA + "/statuses?per_page=100&page=1", token: "installation", status: 200, check: emptyList},
+		{name: "a check suite, of a suite the fake holds none of", class: "GET /repos/{owner}/{repo}/check-suites/{suite}", method: "GET",
+			path: "/repos/acme/widgets/check-suites/5", token: "installation", status: 404},
+		{name: "a page of a check suite's runs", class: "GET /repos/{owner}/{repo}/check-suites/{suite}/check-runs", method: "GET",
+			path: "/repos/acme/widgets/check-suites/5/check-runs?filter=latest&per_page=100&page=1", token: "installation", status: 200,
+			check: hasList("check_runs")},
 		{name: "a commit's pull requests", class: "GET /repos/{owner}/{repo}/commits/{sha}/pulls", method: "GET",
 			path: "/repos/acme/widgets/commits/" + headSHA + "/pulls", token: "installation", status: 200, check: emptyList},
 		{name: "a comparison page", class: "GET /repos/{owner}/{repo}/compare/{basehead}", method: "GET",
@@ -405,6 +416,28 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 				}
 			}},
 		{name: "a branch's rules", class: "GET /repos/{owner}/{repo}/rules/branches/{branch}", method: "GET", path: "/repos/acme/widgets/rules/branches/main?per_page=100&page=1", token: "installation", status: 200, check: emptyList},
+		{name: "a ruleset", class: "GET /repos/{owner}/{repo}/rulesets/{id}", method: "GET", path: "/repos/acme/widgets/rulesets/7", token: "installation", status: 200,
+			check: func(t *testing.T, _ http.Header, body []byte) {
+				ruleset := decode[struct {
+					ID          int64     `json:"id"`
+					Target      string    `json:"target"`
+					Enforcement string    `json:"enforcement"`
+					UpdatedAt   time.Time `json:"updated_at"`
+					Conditions  struct {
+						RefName struct {
+							Include []string `json:"include"`
+						} `json:"ref_name"`
+					} `json:"conditions"`
+					Rules []json.RawMessage `json:"rules"`
+				}](t, body)
+				if ruleset.ID != 7 || ruleset.Target != "branch" || ruleset.Enforcement != "active" || !slices.Equal(ruleset.Conditions.RefName.Include, []string{"~ALL"}) ||
+					ruleset.Rules == nil || len(ruleset.Rules) != 0 {
+					t.Errorf("ruleset 7 answered %s; want ruleset 7, an active branch ruleset of every branch that holds no rule, as each branch's rules are none", body)
+				}
+				if since := time.Since(ruleset.UpdatedAt); since < 0 || since > time.Minute {
+					t.Errorf("ruleset 7 answered updated_at %s; want the fake's clock at the read, so no revision a webhook delivered is newer", ruleset.UpdatedAt)
+				}
+			}},
 		{name: "a pull request", class: "GET /repos/{owner}/{repo}/pulls/{number}", method: "GET", path: "/repos/acme/widgets/pulls/7", token: "installation", status: 200,
 			check: func(t *testing.T, _ http.Header, body []byte) {
 				pull := decode[struct {
@@ -414,7 +447,6 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 						SHA string `json:"sha"`
 					} `json:"head"`
 				}](t, body)
-				// The sha1 of "acme/widgets#7": the head the seed writes for that pull request.
 				if pull.Number != 7 || pull.State != "open" || pull.Head.SHA != "2f524d5b01f04f974a67d3036d6410e4aae8f2e4" {
 					t.Errorf("pull request 7 answered %+v; want open, at its seeded head", pull)
 				}
@@ -495,6 +527,17 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 					t.Errorf("the comment answered %+v; want an id and the body posted", comment)
 				}
 			}},
+		{name: "a label's add", class: "POST /repos/{owner}/{repo}/issues/{number}/labels", method: "POST", path: "/repos/acme/widgets/issues/7/labels", token: "installation",
+			body: map[string][]string{"labels": {"merge-window:held"}}, status: 200,
+			check: func(t *testing.T, _ http.Header, body []byte) {
+				labels := decode[[]struct {
+					Name string `json:"name"`
+				}](t, body)
+				if len(labels) != 1 || labels[0].Name != "merge-window:held" {
+					t.Errorf("the add answered %s; want the label added", body)
+				}
+			}},
+		{name: "a label's removal", class: "DELETE /repos/{owner}/{repo}/issues/{number}/labels/{name}", method: "DELETE", path: "/repos/acme/widgets/issues/7/labels/merge-window:held", token: "installation", status: 200, check: emptyList},
 		{name: "a check run", class: "GET /repos/{owner}/{repo}/check-runs/{id}", method: "GET", path: "/repos/acme/widgets/check-runs/42", token: "installation", status: 200,
 			check: func(t *testing.T, _ http.Header, body []byte) {
 				run := decode[struct {
@@ -519,11 +562,28 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 		{name: "a check run's output", class: "PATCH /repos/{owner}/{repo}/check-runs/{id}", method: "PATCH", path: "/repos/acme/widgets/check-runs/42", token: "installation",
 			body: map[string]any{"output": map[string]string{"title": "t", "summary": "s"}}, status: 200},
 		{name: "the workflows", class: "GET /repos/{owner}/{repo}/actions/workflows", method: "GET", path: "/repos/acme/widgets/actions/workflows?per_page=1", token: "installation", status: 200, check: hasList("workflows")},
+		{name: "a workflow", class: "GET /repos/{owner}/{repo}/actions/workflows/{workflow}", method: "GET", path: "/repos/acme/widgets/actions/workflows/ci.yaml", token: "installation", status: 200,
+			check: func(t *testing.T, _ http.Header, body []byte) {
+				if path := decode[struct {
+					Path string `json:"path"`
+				}](t, body).Path; path != ".github/workflows/ci.yaml" {
+					t.Errorf("workflow ci.yaml answered the path %q; want .github/workflows/ci.yaml", path)
+				}
+			}},
 		{name: "a workflow's runs", class: "GET /repos/{owner}/{repo}/actions/workflows/{workflow}/runs", method: "GET",
 			path: "/repos/acme/widgets/actions/workflows/ci.yaml/runs?created=2026-12-01T00:00:00Z..2026-12-02T00:00:00Z&per_page=100&page=1", token: "installation", status: 200,
 			check: hasList("workflow_runs")},
 		{name: "a commit's workflow runs", class: "GET /repos/{owner}/{repo}/actions/runs", method: "GET", path: "/repos/acme/widgets/actions/runs?head_sha=" + headSHA, token: "installation", status: 200,
-			check: hasList("workflow_runs")},
+			check: func(t *testing.T, _ http.Header, body []byte) {
+				page := decode[struct {
+					TotalCount   int               `json:"total_count"`
+					WorkflowRuns []fakeWorkflowRun `json:"workflow_runs"`
+				}](t, body)
+				if page.TotalCount != 1 || len(page.WorkflowRuns) != 1 || page.WorkflowRuns[0].HeadSHA != headSHA ||
+					page.WorkflowRuns[0].CheckSuiteID <= 0 || page.WorkflowRuns[0].RunAttempt != 1 || page.WorkflowRuns[0].RunStartedAt.IsZero() {
+					t.Errorf("the head's workflow runs are %s; want its suite's one attempt, with its start", body)
+				}
+			}},
 		{name: "a workflow run", class: "GET /repos/{owner}/{repo}/actions/runs/{run}", method: "GET", path: "/repos/acme/widgets/actions/runs/77", token: "installation", status: 200,
 			check: func(t *testing.T, _ http.Header, body []byte) {
 				run := decode[struct {
@@ -551,8 +611,19 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 			check: hasList("jobs")},
 		{name: "a run's artifacts", class: "GET /repos/{owner}/{repo}/actions/runs/{run}/artifacts", method: "GET", path: "/repos/acme/widgets/actions/runs/77/artifacts?per_page=100&page=1", token: "installation", status: 200,
 			check: hasList("artifacts")},
-		{name: "a repository's artifacts of a name", class: "GET /repos/{owner}/{repo}/actions/artifacts", method: "GET", path: "/repos/acme/widgets/actions/artifacts?name=spec-report&per_page=100&page=1", token: "installation", status: 200,
-			check: hasList("artifacts")},
+		{name: "a workflow job", class: "GET /repos/{owner}/{repo}/actions/jobs/{job}", method: "GET", path: "/repos/acme/widgets/actions/jobs/88", token: "installation", status: 200,
+			check: func(t *testing.T, _ http.Header, body []byte) {
+				job := decode[struct {
+					ID         int64  `json:"id"`
+					RunID      int64  `json:"run_id"`
+					RunAttempt int    `json:"run_attempt"`
+					HeadSHA    string `json:"head_sha"`
+					Status     string `json:"status"`
+				}](t, body)
+				if job.ID != 88 || job.RunID <= 0 || job.RunAttempt != 1 || !wholeSHA.MatchString(job.HeadSHA) || job.Status != "completed" {
+					t.Errorf("job 88 answered %+v; want job 88 of a run, attempt 1, completed, at a whole sha", job)
+				}
+			}},
 		{name: "an artifact's download, of an artifact the fake holds none of", class: "GET /repos/{owner}/{repo}/actions/artifacts/{artifact}/zip", method: "GET", path: "/repos/acme/widgets/actions/artifacts/5/zip", token: "installation", status: 404},
 		{name: "a run's force-cancel", class: "POST /repos/{owner}/{repo}/actions/runs/{run}/force-cancel", method: "POST", path: "/repos/acme/widgets/actions/runs/77/force-cancel", token: "installation", status: 202},
 	}
@@ -598,37 +669,275 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 			}
 		}
 	})
+	t.Run("actual REST consumers", func(t *testing.T) {
+		client := appClient(t, base)
+		ctx := t.Context()
+		token, err := client.RepositoryToken(ctx, "acme", "widgets")
+		if err != nil {
+			t.Fatalf("RepositoryToken over the fake: %v", err)
+		}
+
+		t.Run("installation catalog", func(t *testing.T) {
+			if id, slug, err := client.AppIdentity(ctx); err != nil || id != 1 || slug != "githubfake" {
+				t.Errorf("AppIdentity read %d %q, %v; want 1 githubfake", id, slug, err)
+			}
+			installations, err := client.ReadInstallations(ctx)
+			if err != nil {
+				t.Fatalf("ReadInstallations over the fake: %v", err)
+			}
+			var accounts []string
+			for _, installation := range installations {
+				accounts = append(accounts, installation.AccountLogin)
+				if installation.ID <= 0 || installation.AppID != 1 || installation.AppSlug != "githubfake" || !installation.Live() ||
+					installation.Granted["contents"] != "read" || installation.Granted["actions"] != "write" || installation.Granted["pull_requests"] != "write" {
+					t.Errorf("ReadInstallations read %+v; want the live fake App with contents read, actions and pull_requests write", installation)
+				}
+				names, err := client.ReadInstallationRepositoriesByID(ctx, installation.ID)
+				if err != nil {
+					t.Fatalf("ReadInstallationRepositoriesByID(%d): %v", installation.ID, err)
+				}
+				want := map[string][]string{"acme": {"acme/gadgets", "acme/widgets"}, "globex": {"globex/plant"}}[installation.AccountLogin]
+				if !slices.Equal(names, want) {
+					t.Errorf("ReadInstallationRepositoriesByID(%d) read %v; want %v", installation.ID, names, want)
+				}
+			}
+			if !slices.Equal(accounts, []string{"acme", "globex"}) {
+				t.Errorf("ReadInstallations read accounts %v; want [acme globex]", accounts)
+			}
+			if installed, err := client.Installed(ctx, "initech", "printer"); err != nil || installed {
+				t.Errorf("Installed of an absent owner read %t, %v; want false", installed, err)
+			}
+		})
+
+		t.Run("OAuth user", func(t *testing.T) {
+			oauth := githuboauth.New("Iv1.githubfake", "secret", base, base)
+			if user, err := oauth.User(ctx, userToken); err != nil || user.ID <= 0 || user.Login == "" {
+				t.Errorf("User read %+v, %v; want a numeric id and a login", user, err)
+			}
+			if _, err := oauth.User(ctx, ""); !errors.Is(err, githuboauth.ErrRefused) {
+				t.Errorf("User with no token: %v; want ErrRefused", err)
+			}
+		})
+
+		t.Run("repository data", func(t *testing.T) {
+			if repository, err := client.Repository(ctx, token, "acme", "widgets"); err != nil ||
+				repository.FullName != "acme/widgets" || repository.DefaultBranch != "main" || repository.Fork {
+				t.Errorf("Repository read %+v, %v; want acme/widgets on main, not a fork", repository, err)
+			}
+			if authority, err := client.RepositoryAuthorityREST(ctx, githubapp.InstallationCredential(token), "acme", "widgets"); err != nil ||
+				authority.ID <= 0 || authority.Visibility != "PUBLIC" {
+				t.Errorf("RepositoryAuthorityREST read %+v, %v; want a public repository with an id", authority, err)
+			}
+			if sha, err := client.Ref(ctx, token, "acme", "widgets", "main"); err != nil || !wholeSHA.MatchString(sha) {
+				t.Errorf("Ref of main read %q, %v; want a whole commit", sha, err)
+			}
+			if sha, err := client.Branch(ctx, token, "acme", "widgets", "release/v1"); err != nil || !wholeSHA.MatchString(sha) {
+				t.Errorf("Branch of release/v1 read %q, %v; want a whole commit", sha, err)
+			}
+			if commit, err := client.GitCommit(ctx, token, "acme", "widgets", headSHA); err != nil || !wholeSHA.MatchString(commit.Tree) ||
+				commit.Message != "Commit "+headSHA || len(commit.Parents) != 0 || !commit.CommittedAt.IsZero() {
+				t.Errorf("GitCommit read %+v, %v; want the commit's root tree and message, with no parents or committer date", commit, err)
+			}
+			if dir, err := client.Dir(ctx, token, "acme", "widgets", headSHA, "docs/notes", notes.IsNote); err != nil ||
+				!wholeSHA.MatchString(dir.SHA) || len(dir.Files) != 0 {
+				t.Errorf("Dir read %+v, %v; want an empty tree with a whole sha", dir, err)
+			}
+			listing := githubapp.Dir{Files: []githubapp.DirFile{{Name: "a.md", Path: "docs/notes/a.md", SHA: headSHA}}}
+			files, err := client.DirFiles(ctx, token, "acme", "widgets", listing)
+			if content, found := files["a.md"]; err != nil || len(files) != 1 || !found || len(content) != 0 {
+				t.Errorf("DirFiles read %v, %v; want a.md decoded from an empty base64 blob", files, err)
+			}
+			if content, err := client.File(ctx, token, "acme", "widgets", headSHA, "docs/notes/a.md"); err != nil || len(content) != 0 {
+				t.Errorf("File read %q, %v; want an empty base64 file", content, err)
+			}
+		})
+
+		t.Run("comment identity", func(t *testing.T) {
+			before := time.Now().UTC()
+			comment, err := client.CreateIssueComment(ctx, token, "acme", "widgets", 7, "closing")
+			if err != nil {
+				t.Fatalf("CreateIssueComment over the fake: %v", err)
+			}
+			if comment.ID <= 0 || comment.Body != "closing" || comment.UserLogin != "githubfake[bot]" || comment.AppID != 1 ||
+				comment.CreatedAt.Before(before) || comment.CreatedAt.After(time.Now()) ||
+				comment.HTMLURL != "https://github.com/acme/widgets/pull/7#issuecomment-"+strconv.FormatInt(comment.ID, 10) {
+				t.Errorf("CreateIssueComment read %+v; want the posted comment, its URL and creation time, authored by githubfake[bot] through App 1", comment)
+			}
+		})
+
+		t.Run("pull request merge answers", func(t *testing.T) {
+			commit, err := client.SquashMergePullRequest(ctx, token, "acme", "widgets", 7, headSHA, "")
+			if err != nil || !wholeSHA.MatchString(commit) {
+				t.Fatalf("SquashMergePullRequest read %q, %v; want a whole merge commit", commit, err)
+			}
+			request, err := client.MergePullRequestAsync(ctx, token, "acme", "widgets", 7, headSHA)
+			if err != nil || request == "" {
+				t.Fatalf("MergePullRequestAsync read %q, %v; want a request id", request, err)
+			}
+			if state, err := client.MergeRequestStatus(ctx, token, "acme", "widgets", 7, request); err != nil ||
+				state.Status != "merged" || state.SHA != commit || state.Message != "" {
+				t.Errorf("MergeRequestStatus read %+v, %v; want merged at %s with no message", state, err, commit)
+			}
+			if labels, err := client.AddIssueLabel(ctx, token, "acme", "widgets", 7, "merge-window:held"); err != nil ||
+				!slices.Equal(labels, []string{"merge-window:held"}) {
+				t.Errorf("AddIssueLabel read %v, %v; want [merge-window:held]", labels, err)
+			}
+			if labels, err := client.RemoveIssueLabel(ctx, token, "acme", "widgets", 7, "merge-window:held"); err != nil || len(labels) != 0 {
+				t.Errorf("RemoveIssueLabel read %v, %v; want no labels", labels, err)
+			}
+		})
+
+		t.Run("check run answers", func(t *testing.T) {
+			if run, err := client.CheckRun(ctx, token, "acme", "widgets", 42); err != nil ||
+				run.ID != 42 || run.Name != "check" || run.AppID != 1 || !wholeSHA.MatchString(run.HeadSHA) {
+				t.Errorf("CheckRun read %+v, %v; want run 42 named check, of App 1, at a whole commit", run, err)
+			}
+			if id, err := client.CreateCheckRun(ctx, token, "acme", "widgets", githubapp.CheckRunPost{
+				Name: "merge-window", HeadSHA: headSHA, Status: "in_progress",
+			}); err != nil || id <= 0 {
+				t.Errorf("CreateCheckRun read %d, %v; want a positive run id", id, err)
+			}
+			runs, err := client.CommitCheckRuns(ctx, token, "acme", "widgets", headSHA, 10, nil)
+			if err != nil || len(runs) != 5 {
+				t.Fatalf("CommitCheckRuns read %d runs, %v; want the sample's 5 runs", len(runs), err)
+			}
+			for _, run := range runs {
+				if run.GetID() <= 0 || run.GetName() == "" || run.GetHeadSHA() != headSHA || run.GetStatus() != "completed" ||
+					run.GetConclusion() != "success" || run.GetApp().GetID() != 15368 || run.GetCheckSuite().GetID() <= 0 ||
+					run.GetStartedAt().IsZero() || run.GetCompletedAt().IsZero() {
+					t.Errorf("CommitCheckRuns read %+v; want a completed successful GitHub Actions run at the head, with its suite and times", run)
+				}
+			}
+			if messages, err := client.CheckRunAnnotationMessages(ctx, token, "acme", "widgets", 42); err != nil || len(messages) != 0 {
+				t.Errorf("CheckRunAnnotationMessages read %v, %v; want no annotations", messages, err)
+			}
+		})
+
+		t.Run("workflow reads", func(t *testing.T) {
+			if path, err := client.WorkflowPath(ctx, token, "acme", "widgets", "ci.yaml"); err != nil || path != ".github/workflows/ci.yaml" {
+				t.Errorf("WorkflowPath read %q, %v; want .github/workflows/ci.yaml", path, err)
+			}
+			run, err := delivery.FetchWorkflowRun(ctx, clock.Real(), client, "acme", "widgets", 77)
+			if err != nil {
+				t.Fatalf("FetchWorkflowRun over the fake: %v", err)
+			}
+			started := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+			if run.RunID != 77 || run.RunAttempt == nil || *run.RunAttempt != 1 || !wholeSHA.MatchString(run.HeadSHA) ||
+				run.Path != ".github/workflows/ci.yaml" || run.Status != "completed" || run.Conclusion == nil || *run.Conclusion != "success" ||
+				run.Repository != "acme/widgets" || run.HeadBranch == nil || *run.HeadBranch != "main" || run.Event == nil || *run.Event != "push" ||
+				!run.StartedAt.Equal(started) || !run.HeadCommitAt.Equal(started) || run.CompletedAt == nil || !run.CompletedAt.Equal(started.Add(10*time.Minute)) {
+				t.Errorf("FetchWorkflowRun read %+v; want completed successful attempt 1 of run 77, for ci.yaml on acme/widgets main, with its start and completion times", run)
+			}
+			runs, err := delivery.ListWorkflowEventRuns(ctx, client, "acme", "widgets", "ci.yaml", "push", started, started.Add(24*time.Hour))
+			if err != nil || len(runs) != 0 {
+				t.Errorf("ListWorkflowEventRuns read %v, %v; want no workflow runs in the listing", runs, err)
+			}
+			if jobs, whole, err := delivery.ListWorkflowRunJobs(ctx, clock.Real(), client, "acme", "widgets", 77); err != nil || !whole || len(jobs) != 0 {
+				t.Errorf("ListWorkflowRunJobs read %v, whole %t, %v; want a whole empty listing", jobs, whole, err)
+			}
+			if jobs, err := delivery.ListWorkflowRunAttemptJobs(ctx, clock.Real(), client, "acme", "widgets", 77, 2); err != nil || len(jobs) != 0 {
+				t.Errorf("ListWorkflowRunAttemptJobs read %v, %v; want no jobs", jobs, err)
+			}
+			if artifacts, err := delivery.ListWorkflowRunArtifacts(ctx, clock.Real(), client, "acme", "widgets", 77, ""); err != nil || len(artifacts) != 0 {
+				t.Errorf("ListWorkflowRunArtifacts read %v, %v; want no artifacts", artifacts, err)
+			}
+		})
+
+		t.Run("CI repair objects", func(t *testing.T) {
+			database := storetest.Open(t)
+			readAt := time.Now().UTC()
+			var raws []cievents.Raw
+			for _, object := range []lanerepair.Object{
+				{Kind: contracts.GithubWorkflowRun, Repo: "acme/widgets", ID: 77},
+				{Kind: contracts.GithubWorkflowRun, Repo: "acme/widgets", ID: 77, Attempt: 2},
+				{Kind: contracts.GithubWorkflowJob, Repo: "acme/widgets", ID: 88},
+			} {
+				answers, err := cievents.Readers()[object.Kind](ctx, client, token, object)
+				if err != nil {
+					t.Fatalf("the CI repair read %+v: %v", object, err)
+				}
+				for _, answer := range answers {
+					envelope := contracts.GithubCIRepairEnvelope(contracts.RepairInput{
+						Kind: answer.Kind, Repo: object.Repo, ObjectID: answer.ID, Attempt: object.Attempt,
+						Reason: contracts.RepairOverdue, BoundaryEpoch: backfillEpoch, ReadAt: readAt,
+						Status: answer.Status, Phase: answer.Phase, Body: answer.Body,
+					})
+					data, err := json.Marshal(envelope)
+					if err != nil {
+						t.Fatal(err)
+					}
+					raws = append(raws, cievents.Raw{Subject: envelope.Topic, Data: data, StreamEpoch: backfillEpoch, StreamSeq: uint64(len(raws) + 1), PublishedAt: readAt})
+				}
+			}
+			cieventstest.Apply(t, database.Pool, raws...)
+			started := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+			for _, attempt := range []int{1, 2} {
+				var repository, sha, path, event, branch, status, conclusion string
+				var began, updated time.Time
+				if err := database.Pool.QueryRow(ctx, `select repo, head_sha, path, event, head_branch, status, conclusion, run_started_at, updated_at
+					from ci_workflow_runs where run_id = 77 and run_attempt = $1`, attempt).
+					Scan(&repository, &sha, &path, &event, &branch, &status, &conclusion, &began, &updated); err != nil {
+					t.Fatalf("read the CI repair's stored attempt %d of run 77: %v", attempt, err)
+				}
+				if repository != "acme/widgets" || !wholeSHA.MatchString(sha) || path != ".github/workflows/ci.yaml" ||
+					event != "push" || branch != "main" || status != "completed" || conclusion != "success" ||
+					!began.Equal(started) || !updated.Equal(started.Add(10*time.Minute)) {
+					t.Errorf("the CI repair stored attempt %d as %s %s %s %s %s %s %s %s %s; want the completed successful ci.yaml push on acme/widgets main, with its head and times",
+						attempt, repository, sha, path, event, branch, status, conclusion, began, updated)
+				}
+			}
+			var run int64
+			var attempt int
+			var sha, status, conclusion string
+			var began, completed time.Time
+			if err := database.Pool.QueryRow(ctx, `select run_id, run_attempt, head_sha, status, conclusion, started_at, completed_at
+				from ci_workflow_jobs where job_id = 88`).Scan(&run, &attempt, &sha, &status, &conclusion, &began, &completed); err != nil {
+				t.Fatalf("read the CI repair's stored job 88: %v", err)
+			}
+			if run != 88 || attempt != 1 || !wholeSHA.MatchString(sha) || status != "completed" || conclusion != "success" ||
+				!began.Equal(started) || !completed.Equal(started.Add(10*time.Minute)) {
+				t.Errorf("the CI repair stored job 88 as run %d attempt %d at %s, %s %s, %s to %s; want run 88 attempt 1, completed with success, with its head and times",
+					run, attempt, sha, status, conclusion, began, completed)
+			}
+		})
+	})
 }
 
-// notTheAPIBase are the functions of the server whose requests the reading of its code finds that
-// go to another origin than the API base the fake stands for, with why.
 var notTheAPIBase = map[string]string{
 	"internal/dispatch/githuboauth.Client.token": "the account link's token exchange goes to the GitHub web origin " +
 		"(DISPATCH_GITHUB_WEB_ORIGIN), which the load stack leaves at github.com",
 }
 
-// unreadSites are the functions of the server that send a request whose path the reading of its
-// code cannot read, with why the fake answers none of them.
 var unreadSites = map[string]string{
 	"internal/dispatch/githubapp.Client.ArtifactZip": "the artifact's download from the storage URL GitHub's redirect " +
 		"names, off the API base; the fake lists no artifact and answers each download 404, so it names no storage",
+	"cmd/dispatch.ciBackfillRun.readHead": "a head's check runs, check suites and workflow runs (GET " +
+		"/repos/{owner}/{repo}/commits/{sha}/check-runs, .../commits/{sha}/check-suites and .../actions/runs?head_sha=), " +
+		"each path made by the func of its backfillLists row, a value the reading does not follow; the fake answers all three",
+	"internal/dispatch/api.checkStatesCIAt":               ciRecordRead,
+	"internal/dispatch/api.server.readCIRecordAt":         ciRecordRead,
+	"internal/dispatch/delivery.CIIntake.recordWindow":    ciRecordRead,
+	"internal/dispatch/delivery.WindowReconcile.readPull": ciRecordRead,
 }
 
-// proxyREST is the function of the server that sends the path the web app asks for, which the
-// reading of its code cannot read: its paths are the reads the proxy's pattern allows
-// (serverReading.proxyReads).
+const ciRecordRead = "no GitHub route: it reads Dispatch's CI record from Postgres through cievents.Reader's " +
+	"Read(ctx, repo, sha), an interface method the reading matches by name to githubapp.Client.Read(ctx, token, path), " +
+	"so it takes the head's sha for a path"
+
+var wholeRepositoryHoles = map[string]string{
+	"cmd/dispatch.openMergeBotWriter": "each repository the merge bot writes to (DISPATCH_MERGE_BOT_MODES), whose " +
+		"whole name brokertokens.readRepository joins to /repos/ at GET /repos/{owner}/{name}",
+	"cmd/dispatch.startupState.startGitHubLoops": "each repository of the merge window's CI gate " +
+		"(DISPATCH_MERGE_WINDOW_CI_GATE), which newMergeWindowLabels hands to brokertokens.Probe and whose whole " +
+		"name brokertokens.readRepository joins to /repos/ at GET /repos/{owner}/{name}",
+}
+
 const proxyREST = "internal/dispatch/githubapi.proxyREST"
 
-// serverRequest is one request the server's code sends, made concrete: its method, a path of the
-// path the code makes with each segment it fills at run time 7, and the places that make it.
 type serverRequest struct {
 	method, path, sites string
 }
 
-// serverRequests is each request the server's code sends to the fake's origin (servercode_test.go
-// reads them), with the proxy's reads for proxyREST. It fails t where the reading met a request
-// whose method or path it cannot read and no table names, where a table names a function the
-// reading does not find, and where proxyREST sends no request.
 func serverRequests(t *testing.T) []serverRequest {
 	t.Helper()
 	reading := readingOf(t)
@@ -662,6 +971,11 @@ func serverRequests(t *testing.T) []serverRequest {
 				}
 				continue
 			}
+			if rest, ok := strings.CutPrefix(c.path, "/repos/{}"); ok && wholeRepositoryHoles[fn] != "" {
+				seen[fn] = true
+				requests = append(requests, serverRequest{method: c.method, path: "/repos/7/7" + strings.ReplaceAll(rest, "{}", "7"), sites: s})
+				continue
+			}
 			own = true
 		}
 		if own {
@@ -673,6 +987,11 @@ func serverRequests(t *testing.T) []serverRequest {
 			t.Errorf("notTheAPIBase names %s, which sends no request the reading of the server's code finds", fn)
 		}
 	}
+	for fn := range wholeRepositoryHoles {
+		if !seen[fn] {
+			t.Errorf("wholeRepositoryHoles names %s, which sends no request under /repos/ whose next segment it fills", fn)
+		}
+	}
 	if !seen[proxyREST] || len(reading.proxyReads) == 0 {
 		t.Errorf("%s sends no request the reading of the server's code finds, or its pattern names no read (%v)", proxyREST, reading.proxyReads)
 	}
@@ -682,9 +1001,6 @@ func serverRequests(t *testing.T) []serverRequest {
 	return requests
 }
 
-// answeredAs sends request to the fake at base with token, a body where its method takes one, and
-// a query GraphQL's path answers, and is the endpoint class the fake counted it under: "" where
-// it counted it unhandled.
 func answeredAs(t *testing.T, base string, request serverRequest, token string) string {
 	t.Helper()
 	var body any
@@ -723,11 +1039,8 @@ func total(counts githubfake.Counts) int {
 	return sum
 }
 
-// linkPart is one link of a Link header: its URL and its rel.
 var linkPart = regexp.MustCompile(`<([^>]+)>; rel="([a-z]+)"`)
 
-// linkPages is the page each link of a Link header names, by its rel. Each URL must be under
-// base, as the server's client follows only a link under its own API base.
 func linkPages(t *testing.T, base, link string) map[string]string {
 	t.Helper()
 	pages := map[string]string{}
@@ -751,7 +1064,6 @@ func emptyList(t *testing.T, _ http.Header, body []byte) {
 	}
 }
 
-// hasList is the check of an answer that holds the list member under key and its total_count.
 func hasList(key string) func(t *testing.T, header http.Header, body []byte) {
 	return func(t *testing.T, _ http.Header, body []byte) {
 		t.Helper()
@@ -767,9 +1079,10 @@ func hasList(key string) func(t *testing.T, header http.Header, body []byte) {
 
 // Each answer waits as long as a read of its endpoint class took in the sample; a class with no
 // sample of its own waits as the repository read did; and -latency 0 answers with no wait: the
-// fake's own handling of each request, timed without the network, takes no more than 50ms.
+// fake's own handling of each request, timed without the network, takes no more than 50ms. It
+// runs beside no other test, since it bounds the fake's answers on the wall clock, which tests
+// beside it would slow.
 func TestTheFakeDelaysByItsSample(t *testing.T) {
-	t.Parallel()
 	oneSecond := sampleOf(map[string]time.Duration{"repository": time.Second, "pull_request": 0}, 1)
 	waits := []struct {
 		name, path string
@@ -799,7 +1112,7 @@ func TestTheFakeDelaysByItsSample(t *testing.T) {
 	}
 	t.Run("-latency 0", func(t *testing.T) {
 		t.Parallel()
-		command, err := githubfake.ParseCommand([]string{"-latency", "0", "-repos", "acme/widgets"})
+		command, err := githubfake.ParseCommand(t.Context(), []string{"-latency", "0", "-repos", "acme/widgets"})
 		if err != nil {
 			t.Fatalf("ParseCommand: %v", err)
 		}
@@ -885,7 +1198,7 @@ func TestTheFakeAnswersTheHeadersTheServersCounterCounts(t *testing.T) {
 	installation := mint(t, base, "acme/widgets")
 	counter := githubrate.NewCounter()
 	counter.Register(installation, "acme")
-	client := &http.Client{Transport: counter.Transport(testTransport)}
+	client := &http.Client{Transport: counter.Transport(base, testTransport)}
 	ctx := githubrate.WithCaller(t.Context(), "results")
 
 	send := func(method, path, etag string, body any) (*http.Response, []byte) {
@@ -1005,76 +1318,17 @@ func TestAHeadAnswersTheSameRunsOnEachRead(t *testing.T) {
 	}
 }
 
-// HeadCheckRuns is the runs the fake answers for a head, field for field, so the seed of the copy
-// of intake's record holds the runs a read of GitHub would have found.
-func TestTheHeadsCheckRunsAreTheRunsTheFakeAnswers(t *testing.T) {
-	t.Parallel()
-	sample := sampleOf(nil, 3, 4)
-	base := serve(t, githubfake.Options{Latency: githubfake.LatencyNone, Sample: sample})
-	installation := mint(t, base, "acme/widgets")
-	type answered struct {
-		ID          int64     `json:"id"`
-		Name        string    `json:"name"`
-		Status      string    `json:"status"`
-		Conclusion  string    `json:"conclusion"`
-		StartedAt   time.Time `json:"started_at"`
-		CompletedAt time.Time `json:"completed_at"`
-		DetailsURL  string    `json:"details_url"`
-		CheckSuite  struct {
-			ID int64 `json:"id"`
-		} `json:"check_suite"`
-		App struct {
-			ID   int64  `json:"id"`
-			Slug string `json:"slug"`
-		} `json:"app"`
-		Output struct {
-			Title   string `json:"title"`
-			Summary string `json:"summary"`
-		} `json:"output"`
-	}
-	for number := range 6 {
-		sha := githubfake.HeadSHA("acme/widgets", number)
-		response, body := call(t, http.MethodGet, base+"/repos/acme/widgets/commits/"+sha+"/check-runs?per_page=100", installation, nil, nil)
-		if response.StatusCode != http.StatusOK {
-			t.Fatalf("the check runs of %s answered %d %s", sha, response.StatusCode, body)
-		}
-		runs := decode[struct {
-			CheckRuns []answered `json:"check_runs"`
-		}](t, body).CheckRuns
-		built := sample.HeadCheckRuns("acme/widgets", sha)
-		if len(built) != len(runs) || len(runs) == 0 {
-			t.Fatalf("head %s: HeadCheckRuns gives %d runs where the fake answers %d", sha, len(built), len(runs))
-		}
-		for i, run := range runs {
-			b := built[i]
-			if b.ID != run.ID || b.Name != run.Name || b.Status != run.Status || b.Conclusion != run.Conclusion ||
-				!b.StartedAt.Equal(run.StartedAt) || !b.CompletedAt.Equal(run.CompletedAt) || b.URL != run.DetailsURL ||
-				b.CheckSuiteID != run.CheckSuite.ID || b.AppID != run.App.ID || b.AppSlug != run.App.Slug ||
-				b.Title != run.Output.Title || b.Summary != run.Output.Summary {
-				t.Errorf("head %s run %d: HeadCheckRuns gives %+v where the fake answers %+v", sha, i, b, run)
-			}
-		}
-	}
-}
-
 // `loadgen github-fake` is ParseCommand then Serve: it serves the fake on -listen, names the
-// address it took in its first log line, lists the open heads of -heads as each repository's open
-// pull requests, and stops serving when its context ends.
+// address it took in its first log line, serves an installation for each owner of -repos, and
+// stops serving when its context ends. It refuses an argument line it cannot serve.
 func TestTheCommandServesTheFakeUntilItsContextEnds(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	seeded := filepath.Join(t.TempDir(), "seeded-heads.json")
-	if err := os.WriteFile(seeded, []byte(`{"multiple":1,"written":0,"heads":[
-		{"repo":"acme/widgets","number":3,"sha":"x","state":"open","check_runs":0,"seeded":false},
-		{"repo":"acme/widgets","number":4,"sha":"y","state":"merged","check_runs":0,"seeded":false},
-		{"repo":"globex/plant","number":5,"sha":"z","state":"open","check_runs":0,"seeded":false}]}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	reader, writer := io.Pipe()
 	done := make(chan error, 1)
 	go func() {
-		command, err := githubfake.ParseCommand([]string{"-listen", "127.0.0.1:0", "-latency", "0", "-repos", "acme/widgets,globex/plant", "-heads", seeded})
+		command, err := githubfake.ParseCommand(ctx, []string{"-listen", "127.0.0.1:0", "-latency", "0", "-repos", "acme/widgets,globex/plant"})
 		if err == nil {
 			err = githubfake.Serve(ctx, command, writer)
 		}
@@ -1096,24 +1350,6 @@ func TestTheCommandServesTheFakeUntilItsContextEnds(t *testing.T) {
 	if len(counts.Installations) != 2 {
 		t.Errorf("the command's fake serves the installations %v; want one for each owner of -repos", counts.Installations)
 	}
-	_, body := call(t, http.MethodPost, served+"/graphql", "", map[string]string{
-		"query": `{ repository(owner: "acme", name: "widgets") { pullRequests(states: OPEN, first: 100) { nodes { number headRefOid } } } }`,
-	}, nil)
-	open := decode[struct {
-		Data struct {
-			Repository struct {
-				PullRequests struct {
-					Nodes []struct {
-						Number int    `json:"number"`
-						Head   string `json:"headRefOid"`
-					} `json:"nodes"`
-				} `json:"pullRequests"`
-			} `json:"repository"`
-		} `json:"data"`
-	}](t, body).Data.Repository.PullRequests.Nodes
-	if len(open) != 1 || open[0].Number != 3 || open[0].Head != githubfake.HeadSHA("acme/widgets", 3) {
-		t.Errorf("acme/widgets lists the open pull requests %+v; want #3, its one open head of -heads, at its HeadSHA", open)
-	}
 	cancel()
 	select {
 	case err := <-done:
@@ -1123,16 +1359,16 @@ func TestTheCommandServesTheFakeUntilItsContextEnds(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("Serve still serves 10s after its context ended")
 	}
-	broken := filepath.Join(t.TempDir(), "broken.json")
-	if err := os.WriteFile(broken, []byte("{"), 0o600); err != nil {
+	empty := filepath.Join(t.TempDir(), "empty")
+	if err := os.WriteFile(empty, []byte("\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{
 		{"-latency", "sample"}, {"-latency", "fast", "-repos", "acme/widgets"}, {"-repos", "acme"},
-		{"-repos", "acme/widgets", "-heads", filepath.Join(t.TempDir(), "absent.json")}, {"-repos", "acme/widgets", "-heads", broken},
+		{"-repos", "acme/widgets", "-pg-file", filepath.Join(t.TempDir(), "absent")}, {"-repos", "acme/widgets", "-pg-file", empty},
 	} {
-		if _, err := githubfake.ParseCommand(args); err == nil {
-			t.Errorf("ParseCommand(%q) took it; want a refusal: no -repos, a -latency other than sample or 0, a repository that is not owner/name, or a -heads it cannot read", args)
+		if _, err := githubfake.ParseCommand(t.Context(), args); err == nil {
+			t.Errorf("ParseCommand(%q) took it; want a refusal: no -repos, a -latency other than sample or 0, a repository that is not owner/name, or a -pg-file it cannot read", args)
 		}
 	}
 }

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -19,26 +19,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// oldestOwedSampleInterval is DISPATCH_TEST_DB_SAMPLE_INTERVAL for both processes of an
-// oldestOwedPair: how often each reads the CI reconcile's last pass that read its heads.
 const oldestOwedSampleInterval = time.Second
 
-// oldestOwedSigningKey is DISPATCH_SIGNING_KEY for both processes of an oldestOwedPair, which serve
-// one database at once.
 const oldestOwedSigningKey = "oldest-owed-head-signing-key"
 
-// oldestOwedPair is two Dispatch processes on one database and one NATS holding the CI bucket, each
-// with the GitHub App on a loopback GitHub (startCIReconcileGitHub), a CI reconcile pass due every
-// second and a database read every second, so the processes take turns at the ci-reconcile lease.
-// The CI bucket holds no webhook mark, so each pass runs beside a listener that writes none and
-// leaves every head it reads unread: an owed head stays owed from one pass to the next.
 type oldestOwedPair struct {
 	database  *store.Store
 	processes [2]*dispatchProcess
 }
 
-// startOldestOwedPair stores what seed writes, then starts both processes together and returns once
-// each answers /healthz.
 func startOldestOwedPair(t *testing.T, seed func(database *store.Store)) *oldestOwedPair {
 	t.Helper()
 	dispatchSlots.reserve(t, 2)
@@ -68,8 +57,6 @@ func startOldestOwedPair(t *testing.T, seed func(database *store.Store)) *oldest
 	return pair
 }
 
-// seedOwedHead stores an open pull request of the loopback GitHub's repository at the head commit
-// it serves check runs for, its event at eventAt or with none where eventAt is nil.
 func seedOwedHead(t *testing.T, database *store.Store, number int, eventAt *time.Time) {
 	t.Helper()
 	read := time.Now()
@@ -82,8 +69,6 @@ func seedOwedHead(t *testing.T, database *store.Store, number int, eventAt *time
 	}
 }
 
-// databaseMinutesAgo is the database's now() less minutes: a head's event on the clock the pass
-// judges its grace by and the sampler measures its age by.
 func databaseMinutesAgo(t *testing.T, database *store.Store, minutes int) time.Time {
 	t.Helper()
 	var at time.Time
@@ -93,8 +78,6 @@ func databaseMinutesAgo(t *testing.T, database *store.Store, minutes int) time.T
 	return at
 }
 
-// sampledBy is each sampler series process serves now, by name; a series it writes no sample of is
-// absent.
 func sampledBy(process *dispatchProcess) (map[string]int64, error) {
 	body, err := process.tryCall(http.MethodGet, "/metrics", "", http.StatusOK)
 	if err != nil {
@@ -119,8 +102,6 @@ func sampledBy(process *dispatchProcess) (map[string]int64, error) {
 	return series, nil
 }
 
-// bothServe waits until what each process serves satisfies holds, and answers the two scrapes of
-// that try, taken one after the other.
 func (p *oldestOwedPair) bothServe(t *testing.T, what string, holds func(series map[string]int64) bool) [2]map[string]int64 {
 	t.Helper()
 	everyOutput := outputs{{label: "A", process: p.processes[0]}, {label: "B", process: p.processes[1]}}
@@ -139,8 +120,6 @@ func (p *oldestOwedPair) bothServe(t *testing.T, what string, holds func(series 
 	return scrapes
 }
 
-// sampledSince waits until both processes have read the database after at, on the database's
-// clock, so what they serve next stands on a read that saw what came before at.
 func (p *oldestOwedPair) sampledSince(t *testing.T, what string, at time.Time) [2]map[string]int64 {
 	t.Helper()
 	return p.bothServe(t, what, func(series map[string]int64) bool {
@@ -208,8 +187,6 @@ func TestOldestUnreadHeadAgeIsServedByEveryProcess(t *testing.T) {
 		})
 		a, _ := ageOf(scrapes[0])
 		b, _ := ageOf(scrapes[1])
-		// Each process's read is at most one interval old when it is scraped, and each serves whole
-		// seconds.
 		if gap := max(a-b, b-a); gap > int64(oldestOwedSampleInterval/time.Second)+1 {
 			t.Errorf("A serves an age of %d s and B one of %d s, %d s apart, want them within one sampler interval of each other", a, b, gap)
 		}

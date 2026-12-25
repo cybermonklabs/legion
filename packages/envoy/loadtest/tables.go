@@ -15,15 +15,11 @@ import (
 	"strings"
 )
 
-// stepData is one step directory's results.
 type stepData struct {
-	name string
-	sum  summary
-	meta *metaFile
-	// cgroup is the directory's cgroup.json (loadgen cgroup-merge), nil without one.
-	cgroup *cgroupFile
-	// failed is set when the directory holds step-failed.json, and failedKinds are its reasons'
-	// kinds.
+	name        string
+	sum         summary
+	meta        *metaFile
+	cgroup      *cgroupFile
 	failed      bool
 	failedKinds []string
 }
@@ -109,8 +105,6 @@ func kindLatencyColumns() []tableColumn {
 	return columns
 }
 
-// tableDefinitions lists the tables in report order. Column meanings use summary.json
-// paths unless they name another file.
 var tableDefinitions = []tableDefinition{
 	{
 		title:  "Events, delivery and requests",
@@ -397,8 +391,8 @@ var tableDefinitions = []tableDefinition{
 			{"updates/s target / sent", "Updates per second: editors times -editor-rate, then the sent updates divided by window seconds (editors.target_per_s and .sent_per_s)."},
 			{"updates sent / acknowledged / refused", "Counts of sent updates and SyncStatus replies acknowledging (1) or refusing (0) them (editors.sent, editors.acknowledged and editors.refused). The rest had no answer by the end of grace."},
 			{"updates not sent", "Count of scheduled updates never sent, by reason: disconnected (not connected and synced), no paragraph (nothing editable), or write failed (socket write failed). Source: editors.not_sent."},
-			{"relay ms p50 / p99", "Milliseconds from an editor's send to another editor receiving that update on the same document (editors.relay_ms)."},
-			{"durable ms p50 / p99 (found / markers)", fmt.Sprintf("Milliseconds from send to finding the marker row in doc_updates, polled every %d ms, then counts of markers found and sent (editors.durable_ms, editors.markers_found and editors.markers). A probe failure shows - with an editors.durable_note.", durableProbeInterval.Milliseconds())},
+			{"relay ms p50 / p95 / p99", "Milliseconds from an editor's send to another editor receiving that update on the same document (editors.relay_ms)."},
+			{"durable ms p50 / p99 / max (found / markers)", "Milliseconds from send to the commit of the transaction that stored the marker's row in doc_updates, then the longest, then counts of markers found and sent (editors.durable_ms, editors.markers_found and editors.markers). A probe that could not connect, found track_commit_timestamp off or commit-trigger.sql's doc_updates trigger missing, or could not read the heads shows - with an editors.durable_note. The longest shows - with no marker found."},
 			{"connects / connect failures", "Counts of connections opened and failures by reason: http <status> for a refused upgrade or dial for another failure (editors.connects and editors.connect_failures)."},
 			{"closes by code", "Count of connections the room ended by WebSocket code (1006 means no close frame), read error or unreadable frame (editors.closes)."},
 		},
@@ -419,6 +413,39 @@ var tableDefinitions = []tableDefinition{
 			{"artifact_versions KiB/s", "Growth of the artifact_versions heap, TOAST and indexes per second in KiB, from pg_total_relation_size (rooms.versions.bytes_per_s)."},
 			{"versions written", "Count of rows gained by artifact_versions from window start to end (rooms.versions.written)."},
 			{"version insert ms p50 / p99 (count, total ms)", fmt.Sprintf("Milliseconds from the insert's Sync or Query reaching Postgres to ReadyForQuery reaching the proxy, timed over its latest %s samples. Then the count and total ms of all timed inserts (rooms.versions: insert_ms, insert_count, insert_total_ms).", num(maxVersionInsertSamples, 0))},
+		},
+	},
+	{
+		title:  "Store wait parts",
+		render: holdPartsTable,
+		about: "Only for a build that serves dispatch_rooms.hold_ms, Dispatch's store hold: each part of a browser update's wait for its store, as the window's difference of five histograms whose buckets end at 1, 2, 5, 10, 20, 50 ... 10,000 ms (rooms.batches.hold_ms).\n" +
+			"  Each cell is p50 / p95 / p99, each the upper bound of the bucket it falls in (> 10,000 past the last), then the count.",
+		columns: []tableColumn{
+			stepName,
+			{"queued", "Each stored update, from its classification to the start of the room append that stores it: the wait for the room's appender."},
+			{"locked", "From that start, or the classification if later, to the answer of the append's opening pipeline: a room-appends connection, the document's advisory lock, begin and the gate's read."},
+			{"committed", "From there to the commit's answer."},
+			{"released", "Once per releaser wait that ends in a release, for the oldest held commit position it waited for: from the last commit of that position's updates that the room's own append stamped to the end of the wait, the hold's own lag. The positions let go with it add none, and neither does a wait whose updates a joined writer stored."},
+			{"held", "Once per held commit position let go, from the offer of its first message to its release: the whole wait that position saw, counted once however many messages and sockets it held."},
+		},
+	},
+	{
+		title:  "Hold check",
+		render: holdCheckTable,
+		about: fmt.Sprintf("The store hold's delivery judgments, one row per step with editors. Each judgment binds at its measurement's step (10x for 1 and 2, 5x for 3), not the table's.\n"+
+			"  Floors keep a judgment from passing: editors that sent under %s of their target rate (every judgment), under %s paired markers (judgment 2), no store wait measured (judgment 3), a marker the probe never found whose delivery cannot be told or a summary with no delivery recorded (judgments 2 and 3), and a summary.json with no p95 (p95 not recorded, delivery p95 not recorded).\n"+
+			"  Under a floor, a judgment that would pass is UNKNOWN, naming the floor, and one that fails on what was measured is FAIL; a step short of the rate ends its FAIL cells with the share sent.\n"+
+			"  A marker never found that an editor received fails judgments 2 and 3. A marker neither found nor delivered measures nothing and floors nothing; the cell counts it after the verdict. A judgment with nothing measured is UNKNOWN.",
+			num(100*holdMinSentShare, 0)+"%", num(holdMinPairedMarkers, 0)),
+		columns: []tableColumn{
+			stepName,
+			{"editors sent of target", "Percent of the target rate the editors sent (editors.sent_per_s divided by editors.target_per_s)."},
+			{fmt.Sprintf("1: hold's own part p95 ≤ %s, p99 ≤ %s", num(holdPartP95Ms, 0), holdLimitText(holdPartP99Ms)),
+				"The released part's p95 and p99, each by its bucket's upper bound (rooms.batches.hold_ms.released). UNKNOWN on a build that serves no parts, or with no held message."},
+			{fmt.Sprintf("2: delivery − own store wait p95 ≤ %s, p99 ≤ %s", num(holdPartP95Ms, 0), holdLimitText(holdPartP99Ms)),
+				"Delivery beyond the store: for each marker update, each of its relay latencies minus its own durable latency, then the paired markers (editors.delivery_over_store_ms and editors.paired_markers; editors.marker_pairs keeps each pair). The markers never found are counted by delivery (editors.markers_delivered_not_found, .markers_delivery_unknown_not_found and .markers_neither_stored_nor_delivered, from editors.marker_deliveries). UNKNOWN with no paired marker."},
+			{fmt.Sprintf("3: delivery p95 ≤ %s, p99 ≤ %s, longest store wait < %s", holdLimitText(holdDeliveryP95Ms), holdLimitText(holdDeliveryP99Ms), holdLimitText(holdStoreWaitMs)),
+				"Relay p95 and p99 and the longest durable latency (editors.relay_ms and editors.durable_ms.max). With no relay measured, a longest store wait at or over the limit is FAIL and anything else UNKNOWN. With no marker found, failing relay limits are FAIL and passing ones UNKNOWN. Markers not found are read as in judgment 2."},
 		},
 	},
 	{
@@ -582,8 +609,6 @@ func readStep(dir string) (stepData, error) {
 	return st, nil
 }
 
-// readMetaFile is the step directory's meta.json, nil when the directory holds none or it is not
-// readable as one.
 func readMetaFile(dir string) *metaFile {
 	b, err := os.ReadFile(filepath.Join(dir, "meta.json"))
 	if err != nil {
@@ -596,7 +621,6 @@ func readMetaFile(dir string) *metaFile {
 	return &m
 }
 
-// num formats x with d decimals and thousands separators.
 func num(x float64, d int) string {
 	if !finite(x) {
 		return "-"
@@ -619,7 +643,6 @@ func num(x float64, d int) string {
 	return b.String()
 }
 
-// numPtr is num of *p, "-" for nil.
 func numPtr(p *float64, d int) string {
 	if p == nil {
 		return "-"
@@ -627,7 +650,6 @@ func numPtr(p *float64, d int) string {
 	return num(*p, d)
 }
 
-// pair renders "a / b" of a stat, or "-" when it holds no values.
 func pair(s stat, a, b func(stat) float64, d int) string {
 	if s.N == 0 {
 		return "-"
@@ -635,13 +657,18 @@ func pair(s stat, a, b func(stat) float64, d int) string {
 	return num(a(s), d) + " / " + num(b(s), d)
 }
 
+func triplet(s stat, a, b, c func(stat) float64, d int) string {
+	if s.N == 0 {
+		return "-"
+	}
+	return num(a(s), d) + " / " + num(b(s), d) + " / " + num(c(s), d)
+}
+
 func p50(s stat) float64  { return s.P50 }
+func p95(s stat) float64  { return s.measuredP95() }
 func p99(s stat) float64  { return s.P99 }
 func smax(s stat) float64 { return s.Max }
 
-// label is the step's name in a table row, marked setAsideMark when the step is set aside
-// (summary.json set_aside), "(<names> exited)" when a stack process exited during the
-// step, and failedMark when its directory holds step-failed.json.
 func (s stepData) label() string {
 	label := s.name
 	if s.sum.SetAside != nil {
@@ -660,7 +687,6 @@ func (s stepData) label() string {
 	return label
 }
 
-// withFailedReads is label, marked "(1 failed read)" or "(<n> failed reads)" when n reads failed.
 func withFailedReads(label string, failedReads int) string {
 	switch failedReads {
 	case 0:
@@ -671,12 +697,8 @@ func withFailedReads(label string, failedReads int) string {
 	return fmt.Sprintf("%s (%d failed reads)", label, failedReads)
 }
 
-// commitsUnreadMark marks the step, in a table with cells that depend on the run's commit rows,
-// when public.loadtest_event_commits could not be read (events.commits_error).
 const commitsUnreadMark = "(commit rows not read)"
 
-// commitsLabel is the step's label in a table with cells that depend on the run's commit rows,
-// marked commitsUnreadMark when they were not read.
 func (s stepData) commitsLabel() string {
 	if !s.sum.Events.commitsUnread() {
 		return s.label()
@@ -684,10 +706,6 @@ func (s stepData) commitsLabel() string {
 	return s.label() + " " + commitsUnreadMark
 }
 
-// commitCount is text, a cell of counts from the run's commit rows, or "-" when they were not read:
-// then each count is 0 because nothing was read, not a measured 0. The latencies and the CPU per
-// operation that come from the commit rows need no override: with no commit row they hold no value
-// (pair shows "-"), and run.go nulls the CPU per operation.
 func (s stepData) commitCount(text string) string {
 	if s.sum.Events.commitsUnread() {
 		return "-"
@@ -695,8 +713,6 @@ func (s stepData) commitCount(text string) string {
 	return text
 }
 
-// commitsUnreadNote defines commitsUnreadMark under a table, when a row has it: subject names the
-// table's cells that depend on the commit rows, and verb is "show" or "shows" to agree with it.
 func commitsUnreadNote(md *markdown, marked bool, subject, verb string) {
 	if marked {
 		md.line("\n%s: loadgen could not read the run's rows of public.loadtest_event_commits (summary.json `events.commits_error` says why: a database without commit-trigger.sql, or Postgres not reachable), so %s %s `-`, not a measured 0, and the step failed.",
@@ -704,7 +720,6 @@ func commitsUnreadNote(md *markdown, marked bool, subject, verb string) {
 	}
 }
 
-// markdown is TABLES.md as it is written.
 type markdown struct {
 	strings.Builder
 }
@@ -718,7 +733,6 @@ func (m *markdown) header(cells ...string) {
 	m.line("|%s", strings.Repeat("---|", len(cells)))
 }
 
-// emptyRow is a row of label, then "-" in each of the other columns.
 func (m *markdown) emptyRow(label string, columns int) {
 	cells := []string{label}
 	for range columns - 1 {
@@ -738,9 +752,6 @@ func renderTables(steps []stepData) string {
 	return md.String()
 }
 
-// refusalCells are the three cells of a refusalSummary: the refusal codes in refusalCodes' order,
-// the connection failures (connect timeout / refused / reset / response timeout) and the refusal
-// latency p50 / p99. Each is "-" in a summary.json that predates refusals.
 func refusalCells(r refusalSummary) (codes, conn, ms string) {
 	if r.Codes == nil {
 		return "-", "-", "-"
@@ -766,7 +777,6 @@ func eventsTable(md *markdown, steps []stepData, table tableDefinition) {
 			start = s.meta.WindowStart.UTC().Format("2006-01-02 15:04:05")
 		}
 		unread = unread || e.commitsUnread()
-		// The targets are the 1x rates times the schedule's time-weighted mean factor.
 		mean := c.Schedule.meanFactor()
 		events := "0"
 		if c.EventsPerS > 0 {
@@ -806,10 +816,6 @@ func eventsTable(md *markdown, steps []stepData, table tableDefinition) {
 	commitsUnreadNote(md, unread, "the committed events/s, the delivery latencies from arrival and from commit, and the issue-topic receipts", "show")
 }
 
-// pacingTable is one row per step: what its generators sent against their schedule in the
-// window, how late its latest arrival of each kind was, whether that set it aside (pacing.go),
-// and the API listener's accept backlog and the box's TCP opens per second (accept.go). A
-// summary.json from before these readings has none, and its cells are `-`.
 func pacingTable(md *markdown, steps []stepData, table tableDefinition) {
 	table.heading(md)
 	md.line("Sent is when the generator let an arrival go, scheduled when its schedule put it: an arrival counts in its scheduled second unless it was sent more than %s late, and then in the second it was sent. A second is judged against at least %d scheduled arrivals, and a step whose generator sent more than %s over a second's schedule in the window, or recorded nothing scheduled of a kind the step was to send, is set aside. Max lateness is the most any arrival the window's schedule held was sent after its time.\n",
@@ -843,10 +849,6 @@ func pacingTable(md *markdown, steps []stepData, table tableDefinition) {
 	}
 }
 
-// populationsTable is one row per population of each step that drove two (summary.json
-// `populations`): production's own load from seed.json beside the spec loop's from the loop
-// seed, so the report shows what each carried at every factor. The step's own row in the table
-// above counts the two together. It is absent when no step drove two populations.
 func populationsTable(md *markdown, steps []stepData, table tableDefinition) {
 	if !slices.ContainsFunc(steps, func(s stepData) bool { return len(s.sum.Populations) > 0 }) {
 		return
@@ -905,7 +907,6 @@ func kindsTable(md *markdown, steps []stepData, table tableDefinition) {
 
 func resourcesTable(md *markdown, steps []stepData, table tableDefinition) {
 	table.heading(md)
-	// The working-set column exists only when a step holds cgroup.json.
 	withCgroup := slices.ContainsFunc(steps, func(s stepData) bool { return s.cgroup != nil })
 	if withCgroup {
 		table.header(md)
@@ -917,8 +918,6 @@ func resourcesTable(md *markdown, steps []stepData, table tableDefinition) {
 		unread = unread || s.sum.Events.commitsUnread()
 		busyBefore := boxBusyBeforeCell(s.meta)
 		label := s.commitsLabel()
-		// With no sampler window every cell is "-" but box busy before / gate, which are meta.json's
-		// readings, not the sampler's, and the cells that cgroup.json gives.
 		dispatch, pgCores, listener, nats, loadgen, proxy, busy, rss := "-", "-", "-", "-", "-", "-", "-", "-"
 		heap, goroutines, pool, pgMax, lockWait, perOp, throttled := "-", "-", "-", "-", "-", "-", "-"
 		r := s.sum.Resources
@@ -963,8 +962,6 @@ func resourcesTable(md *markdown, steps []stepData, table tableDefinition) {
 		if s.cgroup != nil {
 			c := s.cgroup.resources()
 			dispatch, pgCores, listener, nats, loadgen, workingSet = c.dispatch, c.postgres, c.listener, c.nats, c.loadgen, c.workingSet
-			// The operations are the ones summary.json's figure counts: committed events and sent
-			// requests, unknown when the commit rows were not read.
 			ops := s.sum.Events.Committed + s.sum.Requests.Sent
 			if (r == nil || r.DispatchCPUSPerOp == nil) && c.dispatchCPUS != nil && !s.sum.Events.commitsUnread() && ops > 0 {
 				perOp = num(*c.dispatchCPUS/float64(ops), 4)
@@ -985,8 +982,6 @@ func resourcesTable(md *markdown, steps []stepData, table tableDefinition) {
 		"`resources.pg_read_errors` and `resources.pprof_read_errors`")
 	md.line("\nheap live: the in-use bytes of Dispatch's heap profile (`/debug/pprof/heap`), read every %s by a run given -heap-samples, and `-` in a run without it: a sampled estimate of the live heap, not runtime.MemStats HeapInuse.", seconds(heapReadEvery))
 	md.line("\n%s: the box's busy share over %s just before the step (`meta.json` `box_busy_before`), then the reading of run-step.sh's quiet-box gate the step started on, at or under `LOADTEST_MAX_BUSY_BEFORE` (`box_busy_gate`); `-` for a reading not taken, as by a step run without the gate.", busyBeforeHeader, seconds(boxBusyBeforeWindow))
-	// Dispatch's own throttling on a cluster copy is the cluster sampler's; the note names
-	// cgroup.json only in a table that holds one, as a table without it names no cgroup.
 	dispatchThrottled := "the cluster sampler's `throttled_s`"
 	if withCgroup {
 		dispatchThrottled = "`cgroup.json`'s `throttled_s`"
@@ -999,13 +994,8 @@ func resourcesTable(md *markdown, steps []stepData, table tableDefinition) {
 	cgroupNotes(md, withCgroup, cgFailed, cgUnmeasured)
 }
 
-// podThrottledH is the Resources table's column of the CFS throttling of the pod loadgen run ran
-// in, over the window.
 const podThrottledH = "pod CPU throttled periods / ms"
 
-// boxBusyBeforeCell is the Resources table's box busy before / gate cell: meta.json's
-// box_busy_before, then box_busy_gate, the quiet-box gate's reading the step started on, each "-"
-// when not read; "-" alone without meta.json or without either reading.
 func boxBusyBeforeCell(m *metaFile) string {
 	if m == nil || (m.BoxBusyBefore == nil && m.BoxBusyGate == nil) {
 		return "-"
@@ -1019,12 +1009,8 @@ func boxBusyBeforeCell(m *metaFile) string {
 	return reading(m.BoxBusyBefore) + " / " + reading(m.BoxBusyGate)
 }
 
-// memStatsHeapMark follows the heap cell of an older run's step, whose summary.json holds
-// runtime.MemStats HeapInuse in place of the heap profile's in-use bytes.
 const memStatsHeapMark = "(MemStats HeapInuse, older run)"
 
-// heapCell is the Resources table's heap cell, p50 / max: the heap profile's in-use MiB, or, for
-// an older run's summary (old), its MemStats HeapInuse followed by memStatsHeapMark.
 func heapCell(r *resourcesSummary) (cell string, old bool) {
 	if r.MemStatsHeapInuseMiB == nil {
 		return pair(r.HeapLiveMiB, p50, smax, 0), false
@@ -1036,9 +1022,6 @@ func heapCell(r *resourcesSummary) (cell string, old bool) {
 	return cell + " " + memStatsHeapMark, true
 }
 
-// sessionDeliveryTable is how the sessions took their messages (the listener's relay of their
-// consumers), the delivery latency from publish, the events lost, and what the listener and
-// nats-server spent on it, early and late in the window.
 func sessionDeliveryTable(md *markdown, steps []stepData, table tableDefinition) {
 	table.heading(md)
 	table.header(md)
@@ -1088,10 +1071,6 @@ func sessionDeliveryTable(md *markdown, steps []stepData, table tableDefinition)
 	commitsUnreadNote(md, unread, "the delivery latencies and the receipts lost", "show")
 }
 
-// streamConsumersCell is ENVOY_NOTIFICATIONS's consumer_count at the step's start and end with
-// the sessions the step registered, the denominator the step's health rule uses
-// (errStreamConsumers). A count the run did not get shows as "?", so a failed read is never read
-// as a stream that held no consumer.
 func streamConsumersCell(s sessionsSummary) string {
 	count := func(n *int) string {
 		if n == nil {
@@ -1102,9 +1081,6 @@ func streamConsumersCell(s sessionsSummary) string {
 	return fmt.Sprintf("%s / %s (%s)", count(s.StreamConsumers.Start), count(s.StreamConsumers.End), num(float64(s.Registered), 0))
 }
 
-// failedReadsNote defines the failed-reads mark under a table, when a row has it: what names the
-// reads that failed, saying what a failed read covers, and keys the summary.json keys that count
-// the failures.
 func failedReadsNote(md *markdown, marked bool, what, keys string) {
 	if marked {
 		md.line("\n(<n> failed reads), or (1 failed read): %s failed n times (summary.json %s); those reads enter no statistic, and a cell with no successful read shows `-`, not 0.", what, keys)
@@ -1143,17 +1119,10 @@ func commitOrderLockTable(md *markdown, steps []stepData, table tableDefinition)
 	failedReadsNote(md, marked, "the probe's connect or read of pg_locks", "`commit_order_lock.errors`")
 }
 
-// liveTransport is the dashboard stream the step's streams ran on, from summary.json's
-// config.dashboard (probeDashboard). A step of a run that wrote live.transport instead (ws, sse
-// or none) is read from that field; a step of a run from before either has neither, and every
-// one of those followed the live socket.
 func (s stepData) liveTransport() string {
 	if s.sum.Config.Dashboard != "" {
 		return s.sum.Config.Dashboard
 	}
-	// An older run of this branch wrote live.transport instead: sse for the SSE endpoint, under
-	// the name dashboardSSE carries; ws for the live socket; and none for a step with -live 0,
-	// which opened no stream and reads here as the live socket, as a step with neither field does.
 	if s.sum.Live.Transport == dashboardSSE {
 		return dashboardSSE
 	}
@@ -1163,8 +1132,6 @@ func (s stepData) liveTransport() string {
 func liveTable(md *markdown, steps []stepData, table tableDefinition) {
 	table.heading(md)
 	md.line("NATS: every issue-topic receipt of a primary event. Live: the event frames of the dashboard streams that arrived in the window; from write response counts only the frames that carry the primary event of a committed in-window write with a 2xx status.\n")
-	// The transport is a column only where it is worth one: every step on the dashboard live
-	// socket is the table as it was.
 	named := slices.ContainsFunc(steps, func(s stepData) bool { return s.liveTransport() != dashboardLive })
 	if named {
 		table.header(md)
@@ -1235,8 +1202,6 @@ func xidTable(md *markdown, steps []stepData, table tableDefinition) {
 		case r != nil && r.XIDsPerS != nil:
 			md.row(s.label(), num(*r.XIDsPerS, 1))
 		case r != nil && r.XIDReadError != "":
-			// The probe makes one rate from its connect and two reads: a failure of any is one
-			// failed read, which leaves no rate.
 			marked = true
 			md.emptyRow(withFailedReads(s.label(), 1), len(table.columns))
 		default:
@@ -1262,7 +1227,7 @@ func xidHoldsTable(md *markdown, steps []stepData, table tableDefinition) {
 	for _, s := range steps {
 		x := s.sum.XIDHolds
 		switch {
-		case x == nil: // a summary.json from a loadgen without the sampler
+		case x == nil:
 			md.emptyRow(s.label(), len(table.columns))
 			continue
 		case x.IntervalMs == 0:
@@ -1295,10 +1260,9 @@ func xidHoldsTable(md *markdown, steps []stepData, table tableDefinition) {
 
 func editorsTable(md *markdown, steps []stepData, table tableDefinition) {
 	table.heading(md)
-	md.line("Browser editors on document websockets. Updates, latencies and markers count the updates scheduled in the window; connects, connect failures and closes count the whole step. Relay: one editor's send to another editor's receipt of that update on the same document. Durable: send to the marker's row in doc_updates, ±%d ms.\n", durableProbeInterval.Milliseconds())
+	md.line("Browser editors on document websockets. Updates, latencies and markers count the updates scheduled in the window; connects, connect failures and closes count the whole step. Relay: one editor's send to another editor's receipt of that update on the same document. Durable: send to the commit of the marker's row in doc_updates.\n")
 	table.header(md)
 	var single, notes []string
-	// counted is a count map as "<total> (<key> <n>, ...)", most frequent first, or "0".
 	counted := func(m map[string]int) string {
 		total := 0
 		var parts []string
@@ -1322,7 +1286,11 @@ func editorsTable(md *markdown, steps []stepData, table tableDefinition) {
 		}
 		durable := "-"
 		if e.DurableNote == "" {
-			durable = fmt.Sprintf("%s (%s / %s)", pair(e.DurableMs, p50, p99, 0), num(float64(e.MarkersFound), 0), num(float64(e.Markers), 0))
+			max := "-"
+			if e.DurableMs.N > 0 {
+				max = num(e.DurableMs.Max, 0)
+			}
+			durable = fmt.Sprintf("%s / %s (%s / %s)", pair(e.DurableMs, p50, p99, 0), max, num(float64(e.MarkersFound), 0), num(float64(e.Markers), 0))
 		} else {
 			notes = append(notes, fmt.Sprintf("%s: durable latency %s", s.label(), e.DurableNote))
 		}
@@ -1337,7 +1305,7 @@ func editorsTable(md *markdown, steps []stepData, table tableDefinition) {
 		md.row(s.label(), fmt.Sprintf("%s on %s (%s)", num(float64(e.Editors), 0), num(float64(e.Docs), 0), num(float64(len(e.SingleEditorDocs)), 0)),
 			num(e.TargetPerS, 1)+" / "+num(e.SentPerS, 1),
 			fmt.Sprintf("%s / %s / %s", num(float64(e.Sent), 0), num(float64(e.Acknowledged), 0), num(float64(e.Refused), 0)),
-			counted(e.NotSent), pair(e.RelayMs, p50, p99, 0), durable,
+			counted(e.NotSent), triplet(e.RelayMs, p50, p95, p99, 0), durable,
 			num(float64(e.Connects), 0)+" / "+counted(e.ConnectFailures), closeText)
 	}
 	if len(single) > 0 {
@@ -1372,7 +1340,6 @@ func roomsTable(md *markdown, steps []stepData, table tableDefinition) {
 		} else {
 			notes = append(notes, fmt.Sprintf("%s: round trips not measured: %s", s.label(), r.RoundTripsNote))
 		}
-		// The room sampler's failed reads mark the row, as the other probes' tables do.
 		failedReads := 0
 		held, share := "-", "-"
 		if c := r.Connections; c != nil {
@@ -1416,7 +1383,6 @@ func roomsTable(md *markdown, steps []stepData, table tableDefinition) {
 func routesTable(md *markdown, steps []stepData, table tableDefinition) {
 	table.heading(md)
 	md.line("p50 / p99 ms (failures, non-2xx or transport, / count; then the refusals among the failures, by code, when there were any).\n")
-	// Each step's label stands in for the <step name> column in the help.
 	cells := make([]string, 1, 1+len(steps))
 	cells[0] = table.column(routeHeader).header
 	routes := map[string]bool{}
@@ -1451,7 +1417,6 @@ func routesTable(md *markdown, steps []stepData, table tableDefinition) {
 	}
 }
 
-// poolNames is the pools of a step's metrics in table order: requests first, then by name.
 func poolNames(pools map[string]poolMetrics) []string {
 	names := slices.Sorted(maps.Keys(pools))
 	slices.SortStableFunc(names, func(a, b string) int {
@@ -1468,7 +1433,6 @@ func poolNames(pools map[string]poolMetrics) []string {
 	return names
 }
 
-// optNum is *v with d decimals, "-" when v is nil.
 func optNum(v *float64, d int) string {
 	if v == nil {
 		return "-"
@@ -1476,7 +1440,6 @@ func optNum(v *float64, d int) string {
 	return num(*v, d)
 }
 
-// keyedPair is "m[a] / m[b]", each "-" when absent, or "-" alone when m is empty.
 func keyedPair(m map[string]float64, a, b string, d int) string {
 	if len(m) == 0 {
 		return "-"
@@ -1532,7 +1495,6 @@ func poolsTable(md *markdown, steps []stepData, table tableDefinition) {
 	}
 }
 
-// factorText is a load factor as -schedule writes it.
 func factorText(f float64) string { return fmt.Sprintf("%gx", f) }
 
 func recoveryTable(md *markdown, steps []stepData, table tableDefinition) {
@@ -1556,8 +1518,6 @@ func recoveryTable(md *markdown, steps []stepData, table tableDefinition) {
 			ref = num(*r.RefP99Ms, 0)
 		}
 		ref += " (" + r.RefSource + ")"
-		// Whether a window recovered depends on its committed events, so with no commit row read
-		// there is no verdict.
 		label, recovered := s.label(), "not recovered"
 		switch {
 		case s.sum.Events.commitsUnread():
@@ -1606,15 +1566,12 @@ func recoveryWindowsTable(md *markdown, steps []stepData, table tableDefinition)
 	commitsUnreadNote(md, unread, "the committed events and whether the window recovered", "show")
 }
 
-// kib renders bytes as KiB.
 func kib(bytes float64) string { return num(bytes/1024, 0) }
 
-// scaled is st with every value divided by d, for a column in a larger unit.
 func scaled(st stat, d float64) stat {
 	return stat{N: st.N, P50: st.P50 / d, P90: st.P90 / d, P99: st.P99 / d, Max: st.Max / d}
 }
 
-// reconnectsTable is the live reconnects table: one row per step and reconnect kind.
 func reconnectsTable(md *markdown, steps []stepData, table tableDefinition) {
 	table.heading(md)
 	md.line("The reconnects of the resuming dashboard live sockets (-live-resume) whose dial started in the window, by the resume they subscribed with: all, last_id (the last event id received), stale (max(id) - %d, at the restart), no_id (none). Replayed: the frames at or below the event log's max(id) read just before the dial. A reconnect whose events_start says `replay_complete: false` refetches the dashboard's routes once.\n", staleBacklog)
@@ -1640,7 +1597,6 @@ func reconnectsTable(md *markdown, steps []stepData, table tableDefinition) {
 	}
 }
 
-// restartTable is the restart table: one row per step.
 func restartTable(md *markdown, steps []stepData, table tableDefinition) {
 	table.heading(md)
 	md.line("Dispatch restarted by stack.sh restart-dispatch at -restart-at into the window. CPU-seconds from the restart's start (Dispatch stopping) to %s after it, Dispatch's across its old and new pid; per %s from the restart's start.\n", seconds(afterRestart), seconds(restartBucket))
@@ -1676,7 +1632,6 @@ func restartTable(md *markdown, steps []stepData, table tableDefinition) {
 	}
 }
 
-// mentionsTable is the comment mentions table: one row per step.
 func mentionsTable(md *markdown, steps []stepData, table tableDefinition) {
 	table.heading(md)
 	md.line("Comment writes (comment, anchored, reply) with -mention-frac: write ms p50 / p99 over the 2xx ones, then 2xx / offered. Window: the writes scheduled in the window. After restart: the writes sent from the restart's start to %s after it.\n", seconds(afterRestart))
@@ -1701,7 +1656,6 @@ func mentionsTable(md *markdown, steps []stepData, table tableDefinition) {
 	}
 }
 
-// replayTable is one row per replay step (summary.json `replay`); absent when no step replayed.
 func replayTable(md *markdown, steps []stepData, table tableDefinition) {
 	var rows []stepData
 	for _, s := range steps {
@@ -1738,8 +1692,6 @@ func replayTable(md *markdown, steps []stepData, table tableDefinition) {
 	}
 }
 
-// pprofTops writes cpu.top.txt, cpu.cum.txt and heap.top.txt beside each profile with go tool
-// pprof. Go profiles carry their symbols, so the binary is passed only when it exists.
 func pprofTops(dir, bin string) {
 	runs := []struct {
 		profile, out string
@@ -1772,10 +1724,6 @@ func pprofTops(dir, bin string) {
 
 var frameArgs = regexp.MustCompile(`\([^()]*\)$`)
 
-// goroutineSummary summarizes a goroutine dump (/debug/pprof/goroutine?debug=2): the
-// goroutines waiting for a shared-pool connection (pgx pool Acquire), those in
-// events.(*Broker).Append (waiting for or holding the commit-order lock), other request and
-// document goroutines, and the top states.
 func goroutineSummary(step, dump string) string {
 	const pkg = "github.com/sjawhar/envoy/internal/dispatch/"
 	acq, lock, other, states := map[string]int{}, map[string]int{}, map[string]int{}, map[string]int{}
@@ -1870,8 +1818,6 @@ func byCount(m map[string]int) []countKV {
 	return out
 }
 
-// mdCell is s as text in a markdown table cell: on one line, its runs of white space (newlines
-// included) collapsed to one space, "|" escaped, "(none)" when empty.
 func mdCell(s string) string {
 	if s = strings.Join(strings.Fields(s), " "); s == "" {
 		return "(none)"
@@ -1879,11 +1825,8 @@ func mdCell(s string) string {
 	return mdEscape(s)
 }
 
-// mdEscape escapes "|" in s, so s stays inside one markdown table cell.
 func mdEscape(s string) string { return strings.ReplaceAll(s, "|", `\|`) }
 
-// batchSizesText is dispatch_rooms' batch-size histogram as "<updates>: <batches>" for each
-// bucket that holds a batch, smallest bucket first; "0" when none does.
 func batchSizesText(sizes map[string]uint64) string {
 	lower := func(label string) int {
 		n, _ := strconv.Atoi(strings.SplitN(label, "-", 2)[0])

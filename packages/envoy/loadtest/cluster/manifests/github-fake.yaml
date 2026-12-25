@@ -2,9 +2,9 @@
 # Dispatch names in DISPATCH_GITHUB_API_BASE (dispatch.yaml's # @githubfake block). It answers each
 # call after the latency sample's time (-latency sample) or at once (-latency 0), serves one
 # installation for each owner of the copy's repositories (-repos, read from the copy's heads),
-# answers each repository's open and merged pull requests from those heads (-heads, ConfigMap
-# github-fake-heads, which cluster.sh writes from the runner's seeded-heads.json), and serves its
-# counts at /_githubfake/counts, which loadgen run -github-fake reads at the window's start and end.
+# answers each repository's open and merged pull requests from the copy's heads, which it reads
+# from the copy's database once at its start (-pg-file), and serves its counts at
+# /_githubfake/counts, which loadgen run -github-fake reads at the window's start and end.
 # cluster.sh fills every placeholder from validated values.
 apiVersion: v1
 kind: Service
@@ -53,12 +53,36 @@ spec:
       containers:
         - name: github-fake
           image: __GITHUB_FAKE_IMAGE__
-          command: [/usr/local/bin/loadgen]
-          args: [github-fake, -listen, ":9022", -latency, "__GITHUB_FAKE_LATENCY__", -repos, "__GITHUB_FAKE_REPOS__", -heads, /heads/seeded-heads.json]
-          volumeMounts:
-            - name: heads
-              mountPath: /heads
-              readOnly: true
+          # Compose the copy's database DSN from the run's address and login (the DSN env below)
+          # into a mode-600 file, in pgx's keyword/value form, the password single-quoted as pgdsn
+          # reads it (\ -> \\, ' -> \'), as the runner's loadgen calls take it; none is an argument
+          # of this command.
+          command: [/bin/sh, -ec]
+          args:
+            - |
+              esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/'"'"'/\\'"'"'/g'; }
+              f=$(umask 077; mktemp)
+              printf '%s' "host='$(esc "$DSN_HOST")' port='$(esc "$DSN_PORT")' user='$(esc "$DSN_USER")' password='$(esc "$DSN_PASSWORD")' dbname=__DSN_DBNAME__ sslmode=$DSN_SSLMODE" >"$f"
+              exec /usr/local/bin/loadgen github-fake -listen :9022 -latency "__GITHUB_FAKE_LATENCY__" -repos "__GITHUB_FAKE_REPOS__" -pg-file "$f"
+          env:
+            # The run's database by address and login: the copy's Postgres pod (postgres-credentials)
+            # or a database outside the pod, named by the run, whose login is the Secret it names.
+            - name: DSN_HOST
+              value: "__DSN_HOST__"
+            - name: DSN_PORT
+              value: "__DSN_PORT__"
+            - name: DSN_USER
+              valueFrom:
+                secretKeyRef:
+                  name: __DSN_LOGIN_SECRET__
+                  key: user
+            - name: DSN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: __DSN_LOGIN_SECRET__
+                  key: password
+            - name: DSN_SSLMODE
+              value: __DSN_SSLMODE__
           ports:
             - name: http
               containerPort: 9022
@@ -75,7 +99,3 @@ spec:
               cpu: "2"
               memory: 2Gi
               ephemeral-storage: 256Mi
-      volumes:
-        - name: heads
-          configMap:
-            name: github-fake-heads

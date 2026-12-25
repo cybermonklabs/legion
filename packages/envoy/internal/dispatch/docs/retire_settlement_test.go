@@ -13,14 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// Typing a room holds when its document is retired (RetireDocument) is kept and versions nothing:
-// a browser types into the document's room, the retirement commits before any settlement saves
-// it, and then the room's save runs - the settlement a room's close or the process's shutdown
-// runs. The save reads the retirement beside the owner's lock it takes (lockArtifactOwner), stores
-// the typed update, as every settlement stores what it read, and logs that it writes no version of
-// the retired document; the document holds the versions it held before the typing, and no more.
+//nolint:paralleltest // it sets the process's default logger (logtest.SetDefault) to read the save's line.
 func TestTheSaveOfARetiredDocumentsTypingKeepsItAndWritesNoVersion(t *testing.T) {
-	// Not parallel: it sets the process's default logger (logtest.SetDefault) to read the save's line.
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	service, artifactID := newTestService(t)
@@ -44,7 +38,7 @@ func TestTheSaveOfARetiredDocumentsTypingKeepsItAndWritesNoVersion(t *testing.T)
 		t.Fatalf("begin the retirement: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := RetireDocument(ctx, tx, artifactID, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
+	if _, err := RetireDocument(ctx, tx, testRetirements, artifactID, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
 		t.Fatalf("retire the document: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -69,12 +63,8 @@ func TestTheSaveOfARetiredDocumentsTypingKeepsItAndWritesNoVersion(t *testing.T)
 	}
 }
 
-// A live write into a retired document (an edit, an ask block's write, a comment's mark) is
-// refused with ErrDocumentRetired, and logged at Info naming the document - a refusal a route
-// answers 409 for in ordinary use, not a fault - where it takes the document owner's lock
-// (joinLiveWrite), the lock the retirement takes: it writes no version and no update.
+//nolint:paralleltest // it sets the process's default logger (logtest.SetDefault) to read the refusal's line.
 func TestALiveWriteIntoARetiredDocumentIsRefusedUnderItsOwnersLock(t *testing.T) {
-	// Not parallel: it sets the process's default logger (logtest.SetDefault) to read the refusal's line.
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	service, artifactID := newTestService(t)
@@ -87,7 +77,7 @@ func TestALiveWriteIntoARetiredDocumentIsRefusedUnderItsOwnersLock(t *testing.T)
 		t.Fatalf("begin the retirement: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := RetireDocument(ctx, tx, artifactID, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
+	if _, err := RetireDocument(ctx, tx, testRetirements, artifactID, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
 		t.Fatalf("retire the document: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

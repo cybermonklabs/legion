@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -36,10 +37,10 @@ func (f fakeCopyProbe) serverVersion(context.Context) (string, error)   { return
 // refused, while a clean clone whose probe sees only the allowed set passes -check-target, all
 // before any write.
 func TestCopyRefusesProductionAndAForeignDatabase(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 
-	// The test server's own address, as inet_server_addr() gives it over the TCP connection.
 	realProbe := pgCopyProbe{pool: database.Pool}
 	realAddr, err := realProbe.serverAddr(ctx)
 	if err != nil || realAddr == "" {
@@ -117,8 +118,11 @@ func TestCopyRefusesProductionAndAForeignDatabase(t *testing.T) {
 // TestTheInClusterTargetMustBeTheCopysOwnPostgres proves that -target incluster refuses any DSN
 // whose host is not the copy's own namespace Postgres Service, any Service whose
 // dispatch-loadtest/run label does not match the dispatch-loadtest-lock ConfigMap, and any
-// database outside {dispatch, dispatch_seed, postgres, template0, template1}.
+// database outside {dispatch, dispatch_seed, dispatch_rank, postgres, template0, template1}. The
+// labels -service-run and -lock-run hand it, from a pod that mounts no ServiceAccount token, are
+// held to the same rule, and one of the two alone is refused.
 func TestTheInClusterTargetMustBeTheCopysOwnPostgres(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	var svcRunLabel, lockRun string
@@ -227,19 +231,90 @@ func TestTheInClusterTargetMustBeTheCopysOwnPostgres(t *testing.T) {
 			t.Fatalf("expected disallowed database refusal, got: %v", err)
 		}
 	})
+
+	t.Run("holds the labels -service-run and -lock-run hand it to the same rule", func(t *testing.T) {
+		dsn := "postgres://dispatch:secret@postgres.loadtest-ns.svc:5432/dispatch?sslmode=disable"
+		for _, c := range []struct {
+			serviceRun, lockRun, refusal string
+		}{
+			{"run-20261202-a", "run-20261202-a", ""},
+			{"run-other", "run-20261202-a", "does not match lock"},
+			{"run-20261202-a", "", "-service-run and -lock-run"},
+			{"", "run-20261202-a", "-service-run and -lock-run"},
+		} {
+			tgt, err := buildCopyTargetFromConfig(copyCLIConfig{target: "incluster", namespace: "loadtest-ns", pgService: "postgres", serviceRun: c.serviceRun, lockRun: c.lockRun}, dsn)
+			if err == nil {
+				_, err = copyDatabase(ctx, tgt, copyOptions{CheckTargetOnly: true, Probe: cleanProbe})
+			}
+			if c.refusal == "" && err != nil {
+				t.Errorf("-service-run %q -lock-run %q: expected pass, got %v", c.serviceRun, c.lockRun, err)
+			}
+			if c.refusal != "" && (err == nil || !strings.Contains(err.Error(), c.refusal)) {
+				t.Errorf("-service-run %q -lock-run %q: expected a refusal naming %q, got %v", c.serviceRun, c.lockRun, c.refusal, err)
+			}
+		}
+		if _, err := buildCopyTargetFromConfig(copyCLIConfig{target: "cloudsql", instance: "loadtest-clone-001", prodAddress: "192.0.2.10", instancePrefix: "loadtest-clone-", serviceRun: "run-20261202-a", lockRun: "run-20261202-a"}, "postgres://dispatch:secret@198.51.100.20:5432/dispatch"); err == nil || !strings.Contains(err.Error(), "-target incluster") {
+			t.Errorf("-target cloudsql took -service-run and -lock-run, or refused them without naming -target incluster: %v", err)
+		}
+	})
+}
+
+// TestTheGuardAdmitsTheRankingCopyTheCopyMakes settles why each target's guard admits
+// dispatch_rank beside dispatch: it is the ranking copy, which loadgen copy -make-rank-copy makes
+// on the target's own server, from the target, once the guard on dispatch has passed
+// (rankCopyDatabase), and which cluster.sh copy guards again before the ranking Dispatch starts on
+// it. So the guard passes a server holding it, on dispatch and on the ranking copy itself, and
+// still refuses each other database beside them: a production instance's broker, and a database
+// named like the ranking copy that the copy does not make.
+func TestTheGuardAdmitsTheRankingCopyTheCopyMakes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const addr = "198.51.100.20"
+	targets := []struct {
+		name   string
+		target copyTarget
+		held   []string
+	}{
+		{"cloudsql", cloudSQLCopyTarget{
+			DSN:      "postgres://dispatch:secret@" + addr + ":5432/dispatch?sslmode=disable",
+			Instance: "loadtest-clone-001", ProdAddress: "192.0.2.10", InstancePrefix: "loadtest-clone-",
+		}, []string{"cloudsqladmin", "dispatch", "postgres", "template0", "template1"}},
+		{"incluster", inClusterCopyTarget{
+			DSN:       "postgres://dispatch:secret@postgres.loadtest-ns.svc:5432/dispatch?sslmode=disable",
+			Namespace: "loadtest-ns", ServiceName: "postgres",
+			LookupRunLabels: func(context.Context, string, string) (inClusterRunLabels, error) {
+				return inClusterRunLabels{ServiceRun: "run-a", LockRun: "run-a"}, nil
+			},
+		}, []string{"dispatch", "postgres", "template0", "template1"}},
+	}
+	for _, tc := range targets {
+		ranked := append(slices.Clone(tc.held), copyRankDatabase)
+		for _, current := range []string{"dispatch", copyRankDatabase} {
+			probe := fakeCopyProbe{addr: addr, curDB: current, dbs: ranked, version: "18.7"}
+			if _, err := copyDatabase(ctx, tc.target, copyOptions{CheckTargetOnly: true, Probe: probe}); err != nil {
+				t.Errorf("%s: the guard on %s refuses a server that holds the ranking copy the copy makes: %v", tc.name, current, err)
+			}
+		}
+		for _, other := range []string{"broker", copyRankDatabase + "_old"} {
+			probe := fakeCopyProbe{addr: addr, curDB: copyRankDatabase, dbs: append(slices.Clone(ranked), other), version: "18.7"}
+			if _, err := copyDatabase(ctx, tc.target, copyOptions{CheckTargetOnly: true, Probe: probe}); err == nil || !strings.Contains(err.Error(), other) {
+				t.Errorf("%s: the guard on the ranking copy of a server that also holds %s answered %v, want a refusal naming %s", tc.name, other, err, other)
+			}
+		}
+	}
 }
 
 // TestNoFlagBuildsATestTarget proves that no command-line flag or -target value can construct a
 // test target or bypass the production guard, and that storeTestCopyTarget itself refuses any
 // database outside storetest's dispatch_test_* prefix.
 func TestNoFlagBuildsATestTarget(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dsnPath := filepath.Join(dir, "dsn")
 	if err := os.WriteFile(dsnPath, []byte("postgres://user@127.0.0.1:5432/dispatch?sslmode=disable\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	// Verify no registered flag name looks like a test-target or guard-bypass flag.
 	var cfg copyCLIConfig
 	fs := newCopyFlagSet(&cfg)
 	fs.VisitAll(func(f *flag.Flag) {
@@ -251,7 +326,6 @@ func TestNoFlagBuildsATestTarget(t *testing.T) {
 		}
 	})
 
-	// Verify every non-cloudsql/non-incluster -target value is refused by parseCopyCLI.
 	for _, badTarget := range []string{"", "test", "storetest", "dispatch_test", "local", "postgres"} {
 		args := []string{"-dsn-file", dsnPath, "-target", badTarget, "-check-target"}
 		if _, _, err := parseCopyCLI(args); err == nil {
@@ -259,8 +333,6 @@ func TestNoFlagBuildsATestTarget(t *testing.T) {
 		}
 	}
 
-	// Verify cloudsql refuses missing required guard inputs (-instance, -prod-address,
-	// -instance-prefix) and that -project is now an unknown flag.
 	for _, tc := range []struct {
 		name string
 		args []string
@@ -278,7 +350,6 @@ func TestNoFlagBuildsATestTarget(t *testing.T) {
 		})
 	}
 
-	// Verify storeTestCopyTarget refuses any database not prefixed with dispatch_test_.
 	stTarget := storeTestCopyTarget{}
 	nonTestProbe := fakeCopyProbe{curDB: "dispatch", version: "18.7"}
 	if _, err := stTarget.guard(context.Background(), nonTestProbe); err == nil || !strings.Contains(err.Error(), "dispatch_test_") {

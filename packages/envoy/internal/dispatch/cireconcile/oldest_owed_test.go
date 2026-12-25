@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
-// owedRow is what one pass's row holds of what the pass owed a CI read, with how it ended.
 type owedRow struct {
 	outcome *string
 	readAt  *time.Time
@@ -36,7 +35,6 @@ func (o owedRow) String() string {
 		outcome, show(o.readAt), show(o.oldest), undated)
 }
 
-// newestPassRow is instance's newest row of ci_reconcile_passes.
 func newestPassRow(h *harness, instance string) owedRow {
 	h.t.Helper()
 	var row owedRow
@@ -48,8 +46,6 @@ func newestPassRow(h *harness, instance string) owedRow {
 	return row
 }
 
-// seedUndatedHead stores an open pull request's head whose row has no event_at, as a write that
-// read no event time stores it (delivery.UpsertPullRequestHead with no EventAt).
 func (h *harness) seedUndatedHead(number int64, sha string) {
 	h.t.Helper()
 	read := h.databaseTime(0)
@@ -62,7 +58,6 @@ func (h *harness) seedUndatedHead(number int64, sha string) {
 	}
 }
 
-// recorded is a harness whose passes record a row, under a registered instance it answers.
 func recorded(t *testing.T, h *harness) string {
 	t.Helper()
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
@@ -85,8 +80,6 @@ func recorded(t *testing.T, h *harness) string {
 // oldest event and a count of 1, which a pass that finds none owed, counting 0, does not.
 func TestTheCIReconcilePassRecordsItsOldestOwedHead(t *testing.T) {
 	t.Parallel()
-	// measured runs one pass of h and checks that its row records a read the database answered
-	// between the clock read just before the pass and just after it, and answers the row.
 	measured := func(t *testing.T, h *harness, instance string) owedRow {
 		t.Helper()
 		before := h.databaseTime(0)
@@ -213,5 +206,20 @@ func TestTheCIReconcilePassRecordsItsOldestOwedHead(t *testing.T) {
 		h.seedUndatedHead(undated.number, undated.sha)
 
 		wantOwed(t, measured(t, h, instance), nil, 1)
+	})
+
+	t.Run("a matching SHA with an older head version still owes a read", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t, verdictAppID)
+		instance := recorded(t, h)
+		stale := head(1)
+		eventAt := h.databaseTime(40 * time.Minute)
+		h.seedHead(gitHubRepository, stale.number, stale.sha, "open", eventAt)
+		if _, err := h.pool.Exec(h.ctx, `update pull_request_heads
+			set ci_read_sha = head_sha, ci_read_version = ci_head_version - 1
+			where repo = $1 and number = $2`, gitHubRepository, stale.number); err != nil {
+			t.Fatalf("leave the prior version stamped at the same SHA: %v", err)
+		}
+		wantOwed(t, measured(t, h, instance), &eventAt, 0)
 	})
 }

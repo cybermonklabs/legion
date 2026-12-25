@@ -6,9 +6,6 @@ import (
 	"time"
 )
 
-// ciReconcilePassesOldestOwedVersion adds ci_reconcile_passes' owed_read_at, oldest_owed_event_at
-// and owed_undated: what a CI reconcile pass found owed a CI read, which every process's database
-// sampler serves.
 const ciReconcilePassesOldestOwedVersion = 20261218172619
 
 // TestTheOldestOwedColumnsAddNothingTheReleaseBeforeReads runs the shipped files: a pass row that
@@ -74,7 +71,6 @@ func TestTheOldestOwedColumnsAddNothingTheReleaseBeforeReads(t *testing.T) {
 		unmeasured("the row still running at the migration", row)
 	}
 
-	// The release before's statements, word for word as it sends them.
 	var inserted int64
 	if err := store.Pool.QueryRow(ctx, `
 	insert into ci_reconcile_passes (instance, started_at) values ($1, now())

@@ -11,15 +11,13 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// gaugeOf reads one sample off registry's exposition text: the value of name with labels (its
-// label text as the registry writes it, "" for none), and whether the scrape holds it.
 func gaugeOf(t *testing.T, registry *metrics.Registry, name, labels string) (int64, bool) {
 	t.Helper()
 	for line := range strings.SplitSeq(string(registry.Text(name)), "\n") {
@@ -36,9 +34,6 @@ func gaugeOf(t *testing.T, registry *metrics.Registry, name, labels string) (int
 	return 0, false
 }
 
-// awaitHorizonTick moves the horizon's clock to at and waits for its observation's next tick to be
-// armed: the observation's ticker, whose ticks fall horizonObserveEvery apart from start, fires the
-// tick at or before at, and arms the next only once that tick's Safe has returned (observeHorizon).
 func awaitHorizonTick(t *testing.T, horizonClock *clocktest.Fake, start, at time.Time) {
 	t.Helper()
 	horizonClock.Set(at)
@@ -107,8 +102,6 @@ func TestHorizonLagRisesWhileAnOlderWriterHoldsAndClears(t *testing.T) {
 func TestRoomGaugesCountRoomsSocketsAndEditors(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
-	// Rooms the uploads loaded and no socket holds leave once idle, so the rooms the scrape reads
-	// are the sockets' two.
 	rig := newLiveSocketRig(t, testServerOptions{metrics: registry, documentSocket: true, documentRoomIdle: 100 * time.Millisecond,
 		liveSocketClock: clocktest.Held()}, nil)
 	version := strconv.Itoa(pmdoc.SchemaVersion())
@@ -139,8 +132,6 @@ func TestRoomGaugesCountRoomsSocketsAndEditors(t *testing.T) {
 		t.Fatalf("open the live socket of a retired build: %v", err)
 	}
 	defer retired.Close()
-	// The close Dispatch sends is read with a close handler that answers nothing, so no reply goes
-	// back: the socket stays open on Dispatch's side, waiting for one.
 	retired.SetCloseHandler(func(int, string) error { return nil })
 	if deadline, bounded := testwait.GiveUpAt(t); bounded {
 		_ = retired.SetReadDeadline(deadline)

@@ -1,0 +1,3 @@
+package pgtrace
+
+func Observe() {}

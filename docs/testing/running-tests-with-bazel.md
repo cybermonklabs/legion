@@ -1,215 +1,136 @@
 # Running tests with Bazel
 
-Every modelled Go test, Bun suite, and shell or Python harness has a Bazel target in the `BUILD.bazel` beside its code, and CI selects and runs them through Bazel alongside plain `go test` and `bun test`:
+Run a Go test, Bun suite, or shell or Python harness through its Bazel target:
 
 ```sh
 bazel test //packages/daemon/internal/api:api_test                 # one Go test target
-bazel test --config=race //packages/envoy/internal/bus:bus_test    # under the race detector (also --config=e2e, memory, multiprocess, natslive, pulumilive, serverchange, smoke, twobuild)
+bazel test --config=race //packages/envoy/internal/bus:bus_test    # first bus shard, under the race detector (also --config=e2e, memory, multiprocess, natslive, pulumilive, serverchange, smoke, twobuild)
 bazel test //packages/contracts:bun_test //packages/contracts:typecheck  # Bun tests and package scripts
-bazel test //.github/scripts:check_workflow_files_test             # one shell harness
+bazel test //bazel/go:go_name_lists_test                            # one shell harness
 bazel run //:gazelle                                               # refresh Go BUILD.bazel files after adding, removing, or changing Go files or imports
 bazel/test-inventory.sh                                            # check every tracked test file belongs to a Bazel test target
 ```
 
-CI chooses its tests from the Bazel graph alone; no other list of targets exists.
-The `targets` job of `.github/workflows/ci.yaml` runs `.github/scripts/ci-targets/targets.py`, which selects on a pull request the tests bazel-diff finds the change reaches (every test where the change edits a file a run of `ci.yaml` executes, or an option line of `.bazelrc`), and every test on a merge group, the merge train, a schedule or a dispatch of `main`, less those tagged `merge-group-excluded` on all but a schedule; Bazel's test cache answers each cacheable test whose inputs did not change.
-A test's tags give its class: `browser`, then `x86_64`, and arm64 for a test with neither; the job `test-<class>` runs the class's tests, spread over its legs.
-A pull request leaves out the tests tagged `slow` or `merge-group-placement`.
-A test carries `slow` only when it runs longer than 600 s uncached, as `.github/ci/test-times.json` measures it, and the tag alone places it; `merge-group-placement` keeps work such as the full browser shards on merge groups whatever its time.
+Use [the daemon Go build Job](../../scripts/e2e/docs/daemon-go-job.md) to run a named Go test on the build cluster, including tests that need private inputs, unpushed commits or the worker image.
+
+The GitHub `ci` job runs only on pull requests.
+It builds affected targets and runs affected small tests, using Bazel's target graph and Sky Query's build-file loading edges.
+Separately, the deployment runs `bazel test //...` and publishes `legion/full-suite` on the tested commit.
+Bazel reuses results where every declared input matches.
 What a test needs beyond `bazel test --config=ci` is an attribute of its target: `race = "on"`, a Go build tag (`gotags`, or `go_tagged_test`), a `deadline`, and the variables it reads in `env_inherit`, as the top of `.bazelrc` says.
+A test runs under its own `HOME`.
+A cacheable test under `--config=ci` starts with a fixed `PATH` and declares the managed programs it runs in `tools`.
+The launcher reserves managed program names so that a missing declaration fails even when the runner has that program installed.
+The test wrapper then puts the declared runfiles first on `PATH`.
+`LEGION_PLATFORM` keys the system programs permitted outside the declared tools.
+An external test can inherit the caller's `PATH`, since Bazel does not reuse its result.
+In a developer run, the launcher removes directories of mise shims because the shims would read the caller's configuration from the sandbox and refuse it.
 
-`//packages/envoy:go_vet_linux` runs the full untagged `go vet ./...` with the declared Go SDK on Linux.
-It keeps the analysis that native `go test` ran before each package's tests; rules_go's `go_test` runs no vet.
-`//packages/envoy:code_rules_vet` runs the module's code-rule analyzers (`packages/envoy/internal/lint`, through `cmd/code-rules`) as `go vet -vettool` on Linux, once for each tag set `.github/scripts/go_build_tags.py . linux <arch>` prints, from an empty Go build cache ([the lint notes](../../.github/ci-notes/ci-job-lint.md#the-code-rule-vet)).
+Go package builds run the standard vet analyzers through rules_go's `nogo` validation; non-race builds also apply Envoy's code rules to the Envoy module.
+The daemon's PostgreSQL gate census and its tree-barrier census also run as per-package `nogo` analyzers (`pggatewalk`, `barriercensus`).
+`//packages/daemon/internal/platform/pg:pg_gate_walk_test` runs its PostgreSQL assertions and checks a receipt that depends on those package validations; `//packages/daemon/internal/daemon/barriercensus:barriercensus_test` checks the barrier census's receipt.
+Each receipt names its analyzer and the packages whose validations it requires (`bazel/go/nogo_receipt.bzl`).
+An uncached test run does not recompile Go packages to read their type information.
+The supplemental vet tests, such as `//packages/envoy:go_vet_linux` and `//packages/envoy:code_rules_vet`, fail on findings from the package builds for their platform and build tags.
+`//packages/envoy:code_rules_vet_tag_sets` checks that the configured tag sets cover the Linux builds reported by `bazel/go/go_build_tags.py`.
+On shared development boxes, use the [Envoy development recipe](../../packages/envoy/README.md#development) for a direct code-rule vet that reuses Go's build cache without hiding changes in build-excluded files.
+Each Bazel package that holds Go files or a `go_sleeps.txt` has a small `:go_sleep_test` target (`packages/envoy/internal/lint/testsleep/defs.bzl`).
+It checks the package's test files, regardless of build tags or module, against the allowed sleeps in `go_sleeps.txt` beside `BUILD.bazel`.
+After removing a listed sleep, run `sleeplist prune -root <checkout>` (`packages/envoy/internal/lint/testsleep/sleeplist`) and commit the updated lists.
+`//packages/envoy/internal/lint/testsleep:testsleep_test` checks the lists (`//:go_sleeps_tree`) and `seed.txt` against the change base and reports the counts for each category at the base and the head.
+To compare locally, pass `--repo_env=LEGION_BASE_SHA=<commit>`; pull-request CI passes the merge base.
+To inspect the base's files, use `bash bazel/change-base.sh <checkout> <commit> <out> <path>...`.
+Without a base, the test checks against the seed alone unless the configuration requires a base.
 
-Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports:
-the target `//:gazelle_test` fails on drift, and `.github/scripts/graph-checks.sh` runs `bazel/test-inventory.sh` once in each run that selects tests.
-Every test target declares its non-source reads in `data` (a Bun target copies its declared files into `$TEST_TMPDIR` before running, so an undeclared read fails);
-targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
-A Go test holds its package's `test_files` by default: every file of the package but its BUILD file and its top-level `*.md` documents (`TEST_EXCLUDED` in `bazel/go/defs.bzl`).
-So the bytes of those files are no input of a Go test of the package that does not name them in `data`: an edit to a document, or to a part of the BUILD file no rule of the test reads (a comment, another target), changes no such test's key, and a pull request selects none of them for it; an edit to the test's own attributes (its args, deps or data) still changes its key, and an `external` test still runs on every route that requests it.
-A Go test that reads its BUILD file or a top-level document names it in `data`.
+Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports.
+The target `//:gazelle_test` fails on drift; `bazel/test-inventory.sh` checks test source coverage.
+Every package calls `all_files()` in `bazel/go/defs.bzl` to declare its own files.
+Gazelle's Go rules call it; hand-written BUILD files call it directly.
+A target that reads a directory tree uses a flat group declared with `workspace_sources()` at the tree's root.
+The group joins only the per-package filegroups for the files it reads.
+Every test target declares its non-source reads in `data`.
+A Bun target copies its declared files into `$TEST_TMPDIR` and links to the declared outputs of the frozen install, `@bun_checkout//:store`.
+A target that requires dependencies to resolve inside the copy extracts the same archive there.
+
+When `with-tools.sh` or `bazel run //bazel/tools:publish_bun_checkout` publishes the frozen install on Linux, it locks the checkout directory itself, so publishers sharing a checkout take turns without a lock file or write access to the checkout's parent.
+The publisher stages missing install members in an ignored `.bun-checkout.*` directory at the checkout root so it can rename them into place on the same filesystem.
+
+Targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
+A Go test's default `test_files` are the package's `.go` files and the files under its `testdata/` directory (`bazel/go/defs.bzl`).
+Set `package_test_files = False` when the target's `data` names all the files it opens.
+A tagged test still gets the local Go test sources that its tag selector scans.
+Declare any other file the test opens, such as an adjacent extract or the package's `BUILD.bazel`, in that target's `data`.
+An edit to an undeclared file does not invalidate the test; an edit to the test's own attributes, such as its arguments, dependencies or data, still does.
 One that lists the directory it runs in lists only the files it reads (`filepath.Glob("*.go")` for its Go files, which `test_files` holds), since a listing of everything would see fewer files there and could pass having read less.
 For a Bun or shell test that invokes the host Go tool, use `go_srcs` (`bazel/go/srcs.bzl`) for its repository sources.
 Include its overlay sources and `//:go_work` in the test's `data` too.
 A test that reads the source files of a package of another module names its import path in `external_importpaths` of a `go_srcs` whose deps build with it, and finds the files through `$(rlocationpaths)` in its `env`, so it reads no module cache.
+A test that type-checks packages of this repository from their source, running no `go` command, imports what they import from compiler export data: a `go_exports` target (`bazel/go/exports.bzl`) of those packages writes a manifest of their Go files, the export data of each direct dependency and the standard library's, with those files as its runfiles; the test holds the target in `data` and names the manifest in `env` as `$(rlocationpath)`, as `//packages/envoy/loadtest:loadtest_test` does for `packages/envoy/internal/wirecheck` (`WIRECHECK_EXPORTS`).
 A test that invokes the host `go` and inherits CI's `GOCACHE` needs `no-sandbox` when that cache is outside the sandbox's writable directories.
+A test that needs a build of this repository's Go code that no `go_binary` gives (one with files edited, say) takes it as data from a build action, not by running `go` itself: build it once in an action from a `go_source_tree` (`bazel/go/srcs.bzl`) with the declared SDK and `@go_module_proxy`, as `dispatch_next_release_build` (`packages/envoy/scripts/defs.bzl`) builds release N+1 for `//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test`.
+`//packages/daemon/cmd/legion:legion_test` takes its standalone commands and compiled Git stand-ins as `go_binary` runfiles, so the test runs no `go build`.
+For a direct `go test` of a case that starts one of these programs, set the matching `LEGION_TEST_FIXTURE_*` variable from the rule's `env` to the absolute path of the built executable.
 The worker image carries Bazel:
 `bazel` and `bazelisk` on its `PATH` are the bazelisk of the `bazelisk` row of `.github/ci-tools.yaml`, and its `~/.bazeliskrc` points bazelisk at `/opt/bazelisk`, which holds the Bazel `.bazelversion` pins, so bazelisk runs that version with no download.
 A Bazel at another version is not there and cannot be downloaded there:
 set `BAZELISK_HOME` to a directory of your own under `$TMPDIR` for it.
 In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m` and `--jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048` on single targets and run `bazel shutdown` when done (`packages/daemon/internal/prompts/roles/pod.md`).
 
+For an uncached full-suite run on a native build pod, use `legion-remote-test.sh --ref <commit> --class build-nosandbox --cpus <n> --mem <limit> --artifacts /work/mainwatch --keep-job --script bazel/full-suite.sh`.
+The script passes the pod's cgroup CPU quota and 67% of its memory limit to Bazel.
+It stops if the limits are missing or unlimited.
+Give it an explicit Bazel label to test the invocation without running the whole suite.
+
+## How many tests an edit reruns
+
+[List the tests an edit reaches and find their measured durations](bazel-edit-impact.md).
+
 ## Optional servers for a target
 
-`go_test`, `harness_test`, `deadline_test` (and so `with_tools_test`, which passes it on) and `bun_test` accept `services = ["postgres"]`, `["postgres_bun"]`, `["postgres_pg_stat"]`, `["seaweedfs"]`, `["nats"]`, `["nats_jetstream"]` or `["nats_jetstream_pool"]`, including combinations; `go_test` and `deadline_test` also take `job_services`, the services whose servers the job runs and the target reads besides.
-`bazel/go/services.bzl` maps each name to its server and the environment variables its tests read.
-The macros wrap an opted-in target in a `rules_itest` `service_test`.
-They wait for its health checks before the test starts and stop its servers when the target ends.
+[Declare test-owned PostgreSQL, NATS and SeaweedFS services](bazel-test-services.md).
 
-For a Go target, the service wrapper runs `<name>_run`, which runs the Go test `<name>_inner`; both inner targets are manual, and the Go test also carries `ci-inner`.
-A deadline makes the public target a timed wrapper around `<name>_service`, bounding service startup, the test and cleanup.
-Tools and checks compose with services; `services` defaults to empty.
-A `go_test_part` inherits its base's services unless it selects its own.
-A `go_test_part` with `shared = True` runs its base's inner Go test, compiled and linked once, under a deadline wrapper of its own, and takes `tools` as every other part does: `with_tools_test` is then that wrapper, so `bazel/tools/with-tools.sh` puts the declared tools first on `PATH` and in their variables before the binary runs, as the service wrapper's `<name>_run` where the part has services; it takes no `check`.
-For a Bun target, the service wrapper runs `<name>_inner`, the manual sh_test of `bazel/bun/runner.sh` (of `bazel/tools/with-tools.sh` around it when the target names tools); the wrapper carries the runner's args and env, as a `harness_test`'s does, and both are built by `bazel/sh/defs.bzl`'s `service_runner_test`.
-`bun_test` also takes `tools` (`bazel/tools/defs.bzl`): `with_tools_test` runs the runner under `bazel/tools/with-tools.sh`, so the declared tools are first on `PATH` and in their variables before the runner copies anything.
-Bun 1.4.4's SQL client refuses a SCRAM verifier of fewer than 4,096 iterations, and the postgres service's server stores one; a Bun target names `postgres_bun` instead (`//bazel/postgres:server_bun`, the same server with its verifier at 4,096 iterations, and the same three variables), `bun_test` refuses `postgres` and `postgres_pg_stat`, and `//bazel/bun:service_test` holds that.
-A file a Bun target names in a `BUN_RUNNER_RUNFILE_ONLY_` variable, as `$(rlocationpath <label>)`, stays out of the runner's copy and is read through `TEST_SRCDIR`; `bun_test` writes `<name>_runfile_kinds`, each such file's kind as Bazel's `File.is_source` gives it, and `bazel/bun/runner.sh` refuses one that is a source file, which the copy would then hide (`//bazel/bun:runner_test`).
+## Case time caps
 
-The wrapper drops the target's `no-sandbox`, `requires-network` and `local` and runs in the sandbox; unless the target also reads a job's server (`job_services`), it is tagged `block-network`, so under linux-sandbox its tests reach only the servers it started, on a loopback of their own.
-One exception (`bazel/go/services.bzl`'s `service_test_tags`): an owner tagged `no-sandbox` keeps it and stays external, cacheable or not.
-It is for a test whose servers are its own while it still builds or runs host programs from the checkout; once those reads are declared inputs, the test drops `no-sandbox` and runs in the sandbox.
-`.bazelrc` disables network access by default for sandboxed build and test actions; an action that reads a job's server or another network input needs `requires-network`.
-This requires a sandbox implementation that isolates the network, such as CI's linux-sandbox; processwrapper-sandbox does not enforce it.
-Under gVisor, such as a build-cluster pod, a linux-sandbox action that gets a network namespace of its own fails (`"ioctl": Inappropriate ioctl for device`): gVisor refuses the loopback ioctl that namespace needs.
-`.bazelrc` gives every action without `requires-network` such a namespace, so there add `build --sandbox_default_allow_network` to `~/.bazelrc`, which Bazel reads after the workspace's `.bazelrc`.
-An action tagged `block-network`, which every target that names `services` is, still gets the namespace with that line, so run those targets on a host whose kernel gives linux-sandbox its namespaces.
-Every CI job that builds or tests runs its sandboxed actions under linux-sandbox, a container job's included, and refuses to run without it: `setup-bazel` adds the option lines of `.github/actions/setup-bazel/sandbox.bazelrc` to `~/.bazelrc` once it has a user namespace (`.github/ci-notes/ci-caches.md#the-sandbox`).
-`--config=ci` pins no sandbox, so it runs on machines without that CI sandbox configuration.
-`bazel --bazelrc=.github/actions/setup-bazel/sandbox.bazelrc test --config=ci //tools/testservices/sandboxcanary:sandboxcanary_test` runs the canary under CI's sandbox options; it is tagged `manual` so that no wildcard runs it, those options stop Bazel at its start on a machine without unprivileged user namespaces (macOS, a host that restricts them), and without them, since they block the host's sockets inside the sandbox, the canary fails on a host that has those sockets.
-A service owner that reads no job's server carries `block-network`, and reuses results like any other test unless it is tagged `external`, `no-sandbox`, `requires-network` or `local`: a sandbox exit keeps it `external`, which `cacheable` lifts only for `no-sandbox` and `local`.
-One that also reads a job's server names it in `job_services`, carries `job-service=<name>`, receives `requires-network` and stays `external`.
-Any target that uses `no-sandbox`, `requires-network` or `local` is also external by default.
-`scripts/convert-uncached-tests.py` converts such tests a category at a time, from a census of what each one reached with the network blocked and no job server's URL set: a Go test that reached only the job's Postgres names `services = ["postgres"]`, and a test that reached nothing loses its sandbox exits.
-Its report names each call it converts, pins or refuses, and why; `//scripts:convert_uncached_tests_test` runs it on fixtures.
+Each Bazel Go and Bun test case has a 60-second ceiling unless its public target and case are listed in [`bazel/test-case-exceptions.tsv`](../../bazel/test-case-exceptions.tsv).
+Bun enforces any lower native timeout while the case runs; the checker applies the case ceiling to the completed report.
+These are safety bounds, not speed targets.
 
-`bazel/postgres` supplies checksum-pinned PostgreSQL 18, PostgreSQL 16 and PgBouncer archives.
-The PostgreSQL 18 service starts with pinned `en_US.utf8` and `C.utf8` locale data, lists only those locales when it initializes its catalog, and uses the pinned UTC timezone.
-`bazel/seaweedfs:weed` supplies checksum-pinned SeaweedFS.
-Cipher's `storetest` can read `BROKER_TEST_POSTGRES` as the runfiles path of `//bazel/postgres:bin_postgres`, with `//bazel/postgres:postgres` in `data`.
-Without that variable, its own-server helper keeps the host `pg_config`/`PATH` lookup.
+The check names the public target, case, measured seconds, cap and its source.
+A missing or incomplete runner report fails instead of appearing as a fast test.
+If a new case exceeds the cap, shorten its work or split independent assertions; do not add an exception.
+Existing exceptions can only tighten.
+For a rename or move, remove the old row and use `from` to name `[old_public_target, old_runner, old_case_id]` in the new row, without increasing the cap.
 
-Envoy's `tests3` accepts `TESTS3_WEED` as the runfiles path of `//bazel/seaweedfs:weed`, with that label in `data`.
-It also accepts the endpoint and supporting variables supplied by the `seaweedfs` service.
-Without either opt-in, `tests3` keeps its container route.
+A Go identity is `["TestExample"]` for a top-level test; normal fuzz seeds and runnable examples also count.
+A Go case's measured time includes both its subtests' work and their wait for a parallel slot.
+A Bun identity is `["path/to/example.test.ts","describe title","row name"]`; each registered table row gets its own limit.
+The whole-target limit still bounds `TestMain`, independent suite hooks and service startup.
+Shell and Python cases, benchmarks, fuzz campaigns and native developer commands run outside this check.
+
+The check does not prevent Go tests from writing forged runner frames to standard output.
+Bun's static timeout check does not see unimported global test registrations; their runtime case cap still applies.
+A plain shell test that invokes a Go fixture binary directly has only its whole-target time limit.
+
+`bazel/test-inventory.sh` compares the list with the trusted change base and with the targets' declarations.
+When lowering or removing an exception, update the public test's `case_caps` fragment at `bazel/casecap/fragments/<package>/<target>.tsv` at the same time.
+If its last row is gone, remove the fragment and the declaration.
+The central list is not a test input, and one case-cap edit does not change unrelated tests' declared inputs.
+A test split into public shards or parts named `<target>_shard_<n>` keeps one set of rows and one fragment under `<target>`, which every shard declares: a case keeps its cap in whichever shard runs it, and a row is stale only when no shard of `<target>` has the case.
+Remove stale rows when deleting statically enumerated cases.
+The graph can reject an exception for a missing static registration, but it does not infer deletion of a computed registration.
+
+## What a test's deadline does when it passes
+
+[Set and diagnose a Bazel test deadline](bazel-test-deadlines.md).
 
 ## Tests that start containers
 
-A test that starts containers is tagged `requires-docker` and names each image it starts in `images`: an `oci_load` target of `//bazel/images`, which loads the image `MODULE.bazel` pulls by digest (rules_oci's `oci.pull` of the copy `.github/ci-images.yaml` holds) under the tag `bazel/images/tags.bzl` gives it, that row's tag.
-A loader and its pull are added with the first test that starts the image; `.github/scripts/check-ci-images.sh` holds each pull's digest and each loader's tag to their row.
-`go_test`, `go_test_part`, `go_tagged_test`, `bun_test`, `with_tools_test` and `tool_harness_test` take `images`; a part starts its base's images unless it names its own, and `images = []` starts none.
-A `go_test_part` with `deadline = 0` or `shared = True` loads none, so it is refused images, its base's included.
-The target runs `bazel/tools/with-tools.sh`, which runs each loader (a `docker load`) before the test, so the image's bytes are inputs of the test's key: the test runs in the sandbox with `requires-network` and no `external`, and Bazel reuses its result until a digest or another input changes.
-The test starts each image by its tag, which its target passes in `env` from `IMAGE_TAGS` (`LEGION_TEST_PG_IMAGE` for `packages/envoy/internal/testpg`, `LEGION_TEST_NATS_IMAGE` for `packages/envoy-client`), never by its digest: a loaded tarball records no registry digest, so a digest makes Docker pull.
-Testcontainers' reaper is off (`TESTCONTAINERS_RYUK_DISABLED=true`), since its own image would be one more pull.
-A file the test gives a container goes in by `docker cp` (Testcontainers' copy to a container), not by a bind mount: the daemon reads a mount's source on its own host, where the sandbox's `/tmp` is not.
-`requires-docker` takes none of `block-network`, `local` and `no-sandbox`; a service owner (`services`) takes no images, since its network namespace reaches no Docker; each of `images` is a loader of `bazel/images/tags.bzl`; and no `env` value may be the tag of a loader the test's `images` do not name, since the requires-docker tests of a job share one image store, where another target's image may already be.
-`docker_refusal` in `bazel/sh/defs.bzl` gives each refusal, and `bazel/go/testdata/wrapped/contract.bzl` holds the macros to them.
-
-In CI, `setup-bazel` starts a Docker for these tests in each test leg whose selection holds a requires-docker test (`.github/actions/setup-bazel/test-docker.sh`, `.github/ci-notes/ci-caches.md#the-sandbox`).
-That Docker cannot pull; its containers reach no address outside its own networks, the runner included, also when one runs on the runner's own network (`NetworkMode: host`), since every container is in a cgroup the rules close as they close the test's; and the test, which joins a cgroup of that script's, reaches that Docker's networks, where every container of the job's requires-docker tests is, and, on loopback, TCP ports of the local port range alone: the range Docker publishes from, and also where any other loopback listener of that range answers (another requires-docker test's containers, a container the job's own Docker published on a port it picked, the Bazel server's command port, the rules_itest services of tests running at the same time).
-A container may bind-mount a path of the runner, but to the test Docker the job Docker's socket is `/dev/null` and `/run/containerd` an empty directory, so such a mount gives no socket of the job's Docker or containerd; any other mounted file is in no key.
-The job's servers on fixed loopback ports (its Postgres on 5432, NATS on 4222, the remote cache on 9092 and 9093) and the resolver are closed to it: a requires-docker test that runs a server of its own on loopback binds port 0.
-A requires-docker test in a CI job without that Docker fails.
-On a developer machine the test reaches the machine's own Docker (`DOCKER_HOST` where set), which nothing closes, so a pass there proves less than CI's.
-rules_oci fetches the images with the credentials in `~/.docker/config.json`: a stale ghcr.io credential there fails the fetch with HTTP 403, and `DOCKER_CONFIG=$(mktemp -d) bazel test ...` fetches them anonymously, as the copies are public.
-`//packages/envoy/internal/dockercanary:dockercanary_test` is the canary of the contract: the declared image starts, an undeclared one cannot, neither the test nor a container of it, bridged or on the runner's network, reaches the internet, a resolver, the job's loopback servers or the runner, and a container that mounts the job Docker's socket finds none; each refused reach stands beside one by the same means that must succeed.
-Its subject is the runner, not the tree, so CI runs it as the step right after the test Docker starts, in each leg whose selection holds a requires-docker test (`.github/workflows/ci.yaml`, "Check the test Docker's contract"): it is tagged `external`, so no cache serves it, `ci-step`, so no leg's selection holds it, and `manual`, so no wildcard runs it on a machine without CI's test Docker.
+[Declare the images and sandbox requirements for container tests](bazel-test-containers.md).
 
 ## Declared tools and service inputs
 
-`with_tools_test(name, test, tools)` in `//bazel/tools:defs.bzl` makes the test `name`: an `sh_test` that runs `bazel/tools/with-tools.sh`, which resolves the named tools' runfiles and then execs `test`, the wrapped test's executable, with the wrapper's `args`.
-The wrapped test is in the wrapper's `data`, so its runfiles are the wrapper's; the wrapper carries the tags, `size`, `timeout`, `env` and `env_inherit` the test runs with, and the tools' data and env (`tool_attributes(names)`).
-`exec` keeps the process's environment, standard output and working directory, so the wrapped test writes the `test.log` and the `XML_OUTPUT_FILE` that Bazel reads for the wrapper.
-There is no `--run_under` wrapper.
-The Go `go_test`, `go_test_part` and `go_tagged_test` macros accept `tools = [...]`, and so do the Bun `bun_test` and `bun_script_test` (`bazel/bun/defs.bzl`), which then run `bazel/bun/runner.sh` under `with-tools.sh` with the target's deadline around both.
-Tools, a deadline, a database-skip check and a build tag compose around one inner Go test.
-With tools and a check, the runner invokes `deadline.sh` → `with-tools.sh` → `wrapper.sh` → the inner binary, then the check; the deadline bounds tool setup, the binary and the check together.
-Without a deadline or tools, their runner is omitted.
-A wrapped inner carries `ci-inner` and `manual`, so graph selection and wildcards do not run it alone.
-Run attributes belong to the public test; the inner also keeps the original user's `env`, its arguments, data, build constraints and visibility for source collectors.
-The public test sets `GO_TEST_RUN_FROM_BAZEL=1`, which rules_go's go_test sets only for its own run, so the binary changes to its package's directory.
-A `go_test_part` reads build attributes and the user's `env` from `<of>_inner`, not the parent's generated tool variables; it takes its other run attributes and tags from `of`.
-When `data` is omitted, a part takes the data of its base go_test; explicit `data` replaces it, with the package's `test_files` and `//:bazel_pins` added.
-Tool activation is per target; each part runs only the tools it names.
-A browser or shell suite can call `with_tools_test` itself; `tool_harness_test(name, src, tools)` runs a shell harness as `harness_test` does (`bazel/sh/harness.sh`, in a copy of the runfiles' main tree) under the wrapper.
-`with_tools_test` takes `services` through `deadline_test`'s service path (`bazel/sh/defs.bzl`): the wrapper then runs as `<name>_run`, the test of a `service_test`, and the deadline bounds the servers' startup and cleanup too.
-The tool names are the keys of `TOOLS` in `bazel/tools/defs.bzl`: each entry names the labels the wrapper puts first on `PATH` (`path`), the variables it sets to a runfile or to its directory (`files`, `dirs`), and the tool's other runfiles (`data`), and the comment above it says what the tool is.
-Each tool not described below is a repository `MODULE.bazel` fetches and holds to a digest a file of this repository pins (`bazel/ci_tools.bzl`: a row of `.github/ci-tools.yaml`, `.omp-pin` with the worker image's `ARG OMP_SHA256`, or `.claude-code-pin` and `.codex-pin` with the npm integrity), one for each CPU type, which `bazel/tools/BUILD.bazel` picks by the target platform.
-A tool whose `linux_tool` in `bazel/tools/BUILD.bazel` passes `arm64 = False` has an x86_64 build alone: a test that names one is incompatible with arm64 and must also carry the `x86_64` tag, which sends it to an x86_64 leg.
-`pyyaml` is one repository for both CPU types, since PyYAML is pure Python: the wrapper sets `PYTHONPATH` to the directory that holds its pinned `yaml` package, so the runner's `python3` imports that and no host copy, and its control checks that import.
-`//bazel/tools:tool_<name>_test` is the control of each tool `bazel/tools/BUILD.bazel` gives one: under the wrapper, its name answers to the declared runfile and prints the pinned release.
-These tools are not repositories of `bazel/ci_tools.bzl`:
+[Declare tools and other runtime inputs for a Bazel test](bazel-test-tools.md).
 
-- `bun` declares the binary pinned by `.bun-version` and `.github/ci-tools.yaml`.
+## Benchmarks a gate reads
 
-- `bun_checkout` declares `//:bun_install_inputs` and `@bun_checkout//:install`, an archive of the existing frozen, script-free `@bun_deps` install, with sorted members and fixed mtimes and owners, its member list and SHA-256.
-  After Bun installs into the private `@bun_deps` tree, its creator completes missing bin links of dependencies in a dependency cycle, peers or not, from the resolved package links and their `bin` metadata.
-  It preserves existing links and refuses ambiguous providers instead of resolving dependency versions again.
-  Archive creation and verification never repair the input tree.
-  The wrapper runs `bazel/tools/bun-checkout.sh`, which publishes missing dependency trees under a checkout-specific lock and verifies every installed tree against that archive before executing the test.
-  Verification includes file bytes, links, extra entries and modes, except the directory setgid bit inherited from some build volumes.
-  It still detects executable-bit changes and setgid changes on regular files.
-  A stale or modified developer install is refused, not trusted or overwritten.
-  A workflow whose earlier steps read `node_modules` runs the same publisher first: `bazel run //bazel/tools:publish_bun_checkout` publishes the same archive into the checkout the command runs from, and refuses as the wrapper does.
-  The checkout is read-only inside the sandbox, so only a target outside it publishes there; a sandboxed test that runs what a Bun build writes takes that output as a build input instead: `bun_build` (`bazel/bun/defs.bzl`) for a package script, `bun_output` for a command that writes outside the checkout, as `//packages/pi-envoy:release`, `//packages/pi-legion:release` and `//packages/claude-envoy:plugin` do.
-  A `bun_output` names in `tools` the programs of this repository's pins its command runs, which it puts first on the command's `PATH` under their own names: the two plugin packs name `//bazel/tools:jq`, so they rewrite the manifest with the pinned jq, not the host's.
-
-- `go` declares `//bazel/tools:go`, with the complete SDK selected by `go.work`, not only the `go` executable.
-  The wrapper puts it first on `PATH` and sets its `GOROOT`.
-  It also declares `//:go_work`, the workspace and module files its go reads; a target that runs it also declares its source inputs.
-  Its modules come from `@go_module_proxy//:proxy` alone (`bazel/go/module_proxy.bzl`): the modules `go.work` and each module's `go.sum` name, downloaded and verified by go in a build action keyed on those files.
-  The wrapper sets `GOPROXY=file://` that tree, `GOSUMDB=off` (its bytes are those `go.sum` pins), `GOTOOLCHAIN=local`, `GOFLAGS=-modcacherw`, and `GOMODCACHE`, `GOCACHE` and `GOPATH` under the test's `TEST_TMPDIR`, so a module the tree lacks fails to download instead of reaching the network or the runner's caches.
-  The declared go's caches are the test's own, so each run compiles what it builds from nothing.
-  A Go test that type-checks source needs no go command for the types of what that source imports: it names a `go_export_data` instead (below).
-
-- `gofmt` declares `//bazel/tools:gofmt`, built from the source of the SDK `go.work` selects (`bazel/go/sdk_command.bzl`), which a formatting check runs in place of the runner's gofmt.
-
-- `postgresql` declares the locked PostgreSQL 18 clients and matching libpq, including all unpacked package files and executable wrappers.
-  `PGBIN` and `PATH` select those clients ahead of a runner's older installation.
-  Their system-library prerequisite is Ubuntu 24.04 on Linux x86_64 or arm64; the repository resolves those clients' actual library closure, watches the resolved files, and declares their byte digests in `host-runtime.json`.
-
-- `postgresql_server` declares the checksum-pinned PostgreSQL 18 server tree of `//bazel/postgres` (`bazel/postgres/extensions.bzl`: PostgreSQL 18.7 with pgvector and pg_textsearch merged in), for a test that starts its own server, as the launcher's `TestPGDisk` tests do.
-  The wrapper puts the tree's `bin/` first on `PATH` and sets `PGBIN` to it, and the tree is in the test's data, so its files are inputs of the test's key.
-  It and `postgresql` each set `PGBIN`, so a target names one of them: `tool_attributes` refuses a target that names both.
-
-- `source_tree` declares no file: the wrapper copies the target's declared files out of the runfiles' main tree, links dereferenced, into `$TEST_TMPDIR/checkout` and names it `LEGION_TEST_CHECKOUT`, which `testcheckout.Find` and `bazel/sh/checkout.sh` read in place of the live checkout, so a go command builds, lists or vets there what the target declares and nothing else.
-
-- `source_tree_git` is `source_tree` with the tree made a git repository of one commit, with a fixed author, committer and date, for a test that stamps a build with the checkout's `HEAD` or reads its git status.
-
-- `tmux` declares Ubuntu 24.04's tmux, the build the runner images install, with the libevent and libutempter it links: locked packages of `bazel/deb/packages.lock.json`, unpacked as `postgresql`'s are, with the same `host-runtime.json` of the host libraries it loads.
-  The wrapper puts its `bin/tmux`, which names those libraries, first on `PATH`; tmux publishes no binary of its own.
-
-The wrapper resolves `LEGION_TOOL_PATH`, `LEGION_TOOL_FILES` and `LEGION_TOOL_DIRS` as runfiles and puts the declared tools' directories ahead of the host's on `PATH` before it executes the test.
-`with_tools_test` drops from a target's `env_inherit` each variable its tools set, since Bazel gives an inherited variable the client's value over `env`: a part that names `omp` and inherits `LEGION_TEST_OMP` from its base still gets the declared runfile where CI's leg sets that variable.
-Tool declaration alone does not install or start a service.
-`.bazelrc`'s `ci` config forwards `LEGION_RUNNER_TOOLS`, `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS` as test inputs, in the versioned canonical encoding described in `.github/ci-notes/ci-caches.md`.
-`setup-bazel` writes `LEGION_RUNNER_TOOLS` and empty service identities; the test leg's service step writes a container job's own container (test-browser's image and options), and no job service, into a frozen runtime rc file.
-Both ordinary and fresh test invocations read that file's `test:ci --test_env=NAME=value` lines with `--config=ci`.
-A target whose `env_inherit` names a service key takes the client's value over the file's, so targets must not inherit those keys.
-Service connection addresses remain ordinary connection settings, never proof that a job-owned service belongs to a target.
-
-The Go macros, shell `harness_test` and `step_test`, and `with_tools_test` accept the per-target `cacheable` opt-out of the `external` that `no-sandbox` or `local` adds.
-The full-lane and pull-request browser shards and the machine watch's harness (`//.github/scripts:disk_watch_test`) use it; it never lifts the `external` of a target tagged `requires-network` or one that names `job_services`, whose parts take its `job_services` too.
-An opt-out requires declared inputs and target-owned services where the test uses services.
-The job's server URLs (`bazel/go/services.bzl#JOB_URLS`) reach only an `external` target, which inherits all of them, and a Go service owner, which inherits those of its `job_services` (a `harness_test` or `bun_test` service owner, always `block-network`, takes none): `go_test`, `go_test_part`, `harness_test`, `step_test`, `bun_test` and `bun_script_test` add them to its `env_inherit`, and neither `.bazelrc` nor a configuration's flags pass them to a test.
-Neither a test's duration nor a comparison of its own results decides whether its result is reused (`.github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence`).
-An explicit `external` tag supplied on that target still wins; a part's opt-out is its own and is not inherited from the base target.
-
-## Compiled types for a test that type-checks Go source
-
-A Go test that type-checks a package's source (a census of calls, a guard over every package of a module) reads the types of what that source imports from the compiler's export data.
-Under `go test` it asks `go list -deps -export`, which compiles each package the test binary's build did not; under Bazel that is a declared go with an empty cache, a compile of every dependency on each run.
-`go_export_data(name, deps)` in `//bazel/go:export_data.bzl` names the export data rules_go's own compile already wrote for `deps` (go_library, go_binary or go_test targets) and everything they import, and the standard library's archives, as runfiles, with a manifest of them by import path, the target's one output.
-The test names the target in its `data` and the manifest in `LEGION_TEST_GO_EXPORT_DATA = "$(rlocationpath :<name>)"` (`env`), and runs no go command:
-
-```starlark
-go_test(
-    name = "census_test",
-    data = [":census_export_data"],
-    env = {"LEGION_TEST_GO_EXPORT_DATA": "$(rlocationpath :census_export_data)"},
-    ...
-)
-
-go_export_data(
-    name = "census_export_data",
-    testonly = True,
-    deps = [":census", "//packages/daemon/internal/workflow"],
-)
-```
-
-`packages/daemon/internal/testtypes` reads it: `CompiledDependencies(importPath)` and `CompiledDependenciesOf(importPaths...)` give a `go/importer` lookup over it, `Dependencies(importPath)` the import paths it holds, and under `go test`, where the variable is unset, the same functions ask the go command.
-`CheckPackage` and `CheckPackages` type-check source against that lookup (`CheckPackages` a set of packages, each the others' own, with an overlay, as `go/packages` loads them), and `ModulePackages` lists a module's packages as `go list ./...` does.
-The deps name the packages the test type-checks against; a package its source imports that no dep reaches fails the test, naming it.
-The source itself is read from the checkout (`packages/envoy/testcheckout`), so the target's `data` also names it (the package's `all_files`, a `go_srcs`, a tree).
+[Run the benchmarks a verification check reads](bazel-test-benchmarks.md).

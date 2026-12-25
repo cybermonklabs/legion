@@ -3,13 +3,19 @@ package events
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -19,15 +25,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// deliverySeries is what LiveDeliveryMetric holds for one path: its count, its sum, and the
-// cumulative count at each bound, "+Inf" among them.
 type deliverySeries struct {
 	count   int64
 	sum     float64
 	buckets map[string]int64
 }
 
-// deliverySeriesOf reads path's series of LiveDeliveryMetric off registry's exposition text.
 func deliverySeriesOf(t *testing.T, registry *metrics.Registry, path DeliveryPath) deliverySeries {
 	t.Helper()
 	series := deliverySeries{buckets: map[string]int64{}}
@@ -88,16 +91,15 @@ func TestALateStampStillTimesFromTheCommit(t *testing.T) {
 	send := func(ctx context.Context, payloads []string) error {
 		return store.NotifyCommits(ctx, database.Pool, payloads)
 	}
-	// A probe stamp from a third process says the framing process's LISTEN is up.
-	probe := NewLiveDelivery(metrics.New(), fake)
-	runSender(t, probe, send)
 	const probeID = -1
-	testwait.Until(t, "the framing process to hear a probe stamp on its LISTEN", func() (bool, bool) {
-		probe.committed(fake.Now(), []int64{probeID})
+	testwait.Until(t, "the framing process to hear a probe stamp on its LISTEN", func() (error, bool) {
+		if err := send(context.Background(), encodeStamps([]commitStamp{{at: fake.Now(), ids: []int64{probeID}}})); err != nil {
+			return err, false
+		}
 		framing.mu.Lock()
 		_, heard := framing.stamps[probeID]
 		framing.mu.Unlock()
-		return heard, heard
+		return nil, heard
 	})
 
 	committing := NewLiveDelivery(metrics.New(), fake)
@@ -107,9 +109,9 @@ func TestALateStampStillTimesFromTheCommit(t *testing.T) {
 		return send(ctx, payloads)
 	})
 	const id = 41
-	committing.committed(fake.Now(), []int64{id})
+	committing.committed([]int64{id})
 	fake.Advance(100 * time.Millisecond)
-	framing.Delivered(DeliveredSocket, id, framing.Now())
+	framing.Delivered(DeliveredSocket, id, time.Time{}, framing.Now())
 	if waiting := framing.Waiting(); waiting != 1 {
 		t.Fatalf("the frame written before its stamp came: %d deliveries wait, want 1", waiting)
 	}
@@ -125,7 +127,6 @@ func TestALateStampStillTimesFromTheCommit(t *testing.T) {
 	}
 }
 
-// runSender runs d's sender with exec until the test ends.
 func runSender(t *testing.T, d *LiveDelivery, exec func(ctx context.Context, payloads []string) error) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -162,7 +163,7 @@ func TestAFrameWithNoStampIn60SecondsIsTopBucket(t *testing.T) {
 		return totals
 	}
 
-	d.Delivered(DeliveredSocket, 7, d.Now())
+	d.Delivered(DeliveredSocket, 7, time.Time{}, d.Now())
 	fake.Advance(StampWait - time.Millisecond)
 	if series := deliverySeriesOf(t, registry, DeliveredSocket); series.count != 0 {
 		t.Fatalf("a frame 1 ms short of its wait is observed already: %+v", series)
@@ -180,8 +181,8 @@ func TestAFrameWithNoStampIn60SecondsIsTopBucket(t *testing.T) {
 		t.Fatalf("a stamp that came after the frame's wait observed it again: %+v", series)
 	}
 
-	d.Delivered(DeliveredSocket, 8, d.Now())
-	d.Delivered(DeliveredBus, 9, d.Now())
+	d.Delivered(DeliveredSocket, 8, time.Time{}, d.Now())
+	d.Delivered(DeliveredBus, 9, time.Time{}, d.Now())
 	fake.Advance(StampWait)
 	if bus := deliverySeriesOf(t, registry, DeliveredBus); bus.count != 1 || bus.buckets["+Inf"] != 1 || bus.buckets["60"] != 0 {
 		t.Fatalf("a publish that waited 60 s for its stamp: %+v, want one observation in +Inf", bus)
@@ -196,14 +197,74 @@ func TestAFrameWithNoStampIn60SecondsIsTopBucket(t *testing.T) {
 	if unstamped := d.Unstamped(); unstamped != 3 {
 		t.Fatalf("Unstamped = %d, want 3", unstamped)
 	}
+	for _, delayedExpiry := range []bool{false, true} {
+		name := "reversed registration"
+		if delayedExpiry {
+			name = "reversed registration with a delayed expiry callback"
+		}
+		t.Run(name, func(t *testing.T) {
+			at := time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)
+			fake := clocktest.New(at.Add(4 * time.Second))
+			registry := metrics.New()
+			d := NewLiveDelivery(registry, fake)
+			d.Delivered(DeliveredSocket, 71, time.Time{}, at.Add(4*time.Second))
+			d.Delivered(DeliveredSocket, 70, time.Time{}, at)
+			if delayedExpiry {
+				fake.StepWall(58 * time.Second)
+			} else {
+				fake.Advance(56*time.Second - time.Millisecond)
+				if series := deliverySeriesOf(t, registry, DeliveredSocket); series.count != 0 {
+					t.Fatalf("a delivery expired before its own deadline: %+v", series)
+				}
+				fake.Advance(time.Millisecond)
+				if series := deliverySeriesOf(t, registry, DeliveredSocket); series.count != 1 || series.buckets["60"] != 0 || series.buckets["+Inf"] != 1 {
+					t.Fatalf("the earlier ACK did not expire at its own deadline: %+v", series)
+				}
+				fake.Advance(2 * time.Second)
+			}
+			d.Heard("", strconv.FormatInt(at.UnixMicro(), 10)+":70")
+			if series := deliverySeriesOf(t, registry, DeliveredSocket); series.count != 1 || series.buckets["60"] != 0 || series.buckets["+Inf"] != 1 {
+				t.Fatalf("a stamp 62 s after its ACK must remain in +Inf: %+v", series)
+			}
+			if waiting := d.Waiting(); waiting != 1 {
+				t.Fatalf("%d deliveries still wait, want the later ACK alone", waiting)
+			}
+			d.Heard("", strconv.FormatInt(at.UnixMicro(), 10)+":71")
+			d.GiveUpWaiting()
+			fake.Advance(StampWait)
+			if series := deliverySeriesOf(t, registry, DeliveredSocket); series.count != 2 || series.buckets["60"] != 1 || series.buckets["+Inf"] != 2 || math.Abs(series.sum-(unstampedSeconds+4)) > 1e-9 {
+				t.Fatalf("the two ACKs were not observed once under their own deadlines: %+v", series)
+			}
+			if total := d.Unstamped(); total != 1 {
+				t.Fatalf("unstamped deliveries %d, want only the earlier ACK", total)
+			}
+		})
+	}
 }
 
-// stampLate stamps id as a notification of another process would, at the delivery clock's now.
 func (d *LiveDelivery) stampLate(id int64) {
 	now := d.clock.Now()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.stampLocked(id, now.Add(-time.Minute), now)
+}
+
+// Delivered answers the time from the event's commit to the delivery where the event's stamp is
+// here, and nothing where the delivery waits for its stamp, rather than a time of none.
+func TestDeliveredAnswersTheCommitTimeOnlyWhereItsStampIsHere(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC))
+	d := NewLiveDelivery(metrics.New(), fake)
+	d.Heard("", strconv.FormatInt(fake.Now().Add(-250*time.Millisecond).UnixMicro(), 10)+":5")
+	if took, stamped := d.Delivered(DeliveredBus, 5, fake.Now().Add(-time.Hour), d.Now()); !stamped || took != 250*time.Millisecond {
+		t.Errorf("a delivery whose stamp is here answers %v (stamped %v), want 250ms from its commit", took, stamped)
+	}
+	if took, stamped := d.Delivered(DeliveredBus, 6, fake.Now().Add(-time.Hour), d.Now()); stamped || took != 0 {
+		t.Errorf("a delivery whose stamp has not come answers %v (stamped %v), want nothing", took, stamped)
+	}
+	if waiting := d.Waiting(); waiting != 1 {
+		t.Errorf("%d deliveries wait for their stamp, want the one whose stamp has not come", waiting)
+	}
 }
 
 // The stamps of one statement are split into notifications of at most stampPayloadBytes, every id
@@ -237,31 +298,285 @@ func TestEveryStampOfABigCommitIsSentWithinTheNotificationBound(t *testing.T) {
 	}
 }
 
-// The broker stamps every event of one Publish with the commit time it is handed, the moment the
-// writer's commit returned, not the later moment of the call, and queues one stamp for the sender;
-// a broker given no timer stamps nothing and sends nothing.
-func TestTheBrokerStampsEachCommitItPublishes(t *testing.T) {
+func TestPublishingOrCountingAnEventDoesNotStampIt(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC))
 	d := NewLiveDelivery(metrics.New(), fake)
 	broker := NewBroker()
-	broker.Publish(fake.Now(), eventWithID(1))
 	broker.TimeDelivery(d)
-	committedAt := broker.Now()
-	fake.Advance(3 * time.Second)
-	broker.Publish(committedAt, eventWithID(2), eventWithID(3))
+	broker.Publish(eventWithID(99))
+	broker.Committed(eventWithID(100))
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if _, stamped := d.stamps[1]; stamped {
-		t.Fatal("an event published before the broker was given its timer is stamped")
-	}
-	if len(d.outgoing) != 1 || len(d.outgoing[0].ids) != 2 || !d.outgoing[0].at.Equal(committedAt) {
-		t.Fatalf("the queued stamps are %+v, want one of events 2 and 3 at the commit's moment %v", d.outgoing, committedAt)
-	}
-	if stamp := d.stamps[2]; !stamp.Equal(committedAt) {
-		t.Fatalf("event 2 is stamped %v, want its commit's moment %v and not the publish's 3 s later", stamp, committedAt)
+	if len(d.stamps) != 0 || len(d.outgoing) != 0 {
+		t.Fatalf("publishing or counting an event stamped %v and queued %v, want neither until an append commits", d.stamps, d.outgoing)
 	}
 }
 
-// eventWithID is an event that carries id alone.
+func listeningProcess(t *testing.T, database *store.Store, c clock.Clock) (*LiveDelivery, *metrics.Registry) {
+	t.Helper()
+	registry := metrics.New()
+	framing := NewLiveDelivery(registry, c)
+	listening, stopListening := context.WithCancel(context.Background())
+	listened := make(chan struct{})
+	go func() {
+		defer close(listened)
+		(&pglisten.Listener{Owner: "dispatch", Dial: database.Pool.Listener, Channels: []string{store.CommitsChannel}, OnNotify: framing.Heard}).Run(listening)
+	}()
+	t.Cleanup(func() {
+		stopListening()
+		<-listened
+	})
+	const probeID = -1
+	probe := encodeStamps([]commitStamp{{at: framing.Now(), ids: []int64{probeID}}})
+	_ = testwait.Until(t, "the serving process to hear a probe stamp on its LISTEN", func() (error, bool) {
+		if err := store.NotifyCommits(context.Background(), database.Pool, probe); err != nil {
+			return err, false
+		}
+		framing.mu.Lock()
+		defer framing.mu.Unlock()
+		_, heard := framing.stamps[probeID]
+		return nil, heard
+	})
+	return framing, registry
+}
+
+func loggedStore(t *testing.T, database *store.Store, log *statementLog) *store.Store {
+	t.Helper()
+	return storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, log)
+	})
+}
+
+func commitEvents(t *testing.T, database *store.Store, broker *Broker, events ...model.Event) []model.Event {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	appended := make([]model.Event, len(events))
+	for index, event := range events {
+		if appended[index], err = broker.Append(ctx, tx, event); err != nil {
+			t.Fatalf("append %s: %v", event.Type, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	return appended
+}
+
+func priorityUpdated(id string) model.Event {
+	return model.Event{
+		Type: "priority.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.PriorityEventPayload{ID: id, Change: model.PriorityChanged},
+	}
+}
+
+// An event committed through a broker given no timer, as the boot's throwaway broker and a
+// maintenance command's are, and published by no one is stamped all the same: its transaction's
+// commit sends one notification on the committing connection, right after the COMMIT, which a
+// serving process hears and times each frame of the events from, in a bucket below +Inf.
+func TestAnEventCommittedThroughABrokerWithNoTimerIsTimedByAServingProcess(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	framing, registry := listeningProcess(t, database, nil)
+	log := &statementLog{}
+	logged := loggedStore(t, database, log)
+	since := log.mark()
+	appended := commitEvents(t, logged, NewBroker(), priorityUpdated("first"), priorityUpdated("second"))
+	log.mu.Lock()
+	sent := log.statements[since:]
+	log.mu.Unlock()
+	commit := slices.Index(sent, "commit")
+	if notices := log.count(since, store.CommitsChannel); notices != 1 || commit < 0 || commit+1 >= len(sent) || !strings.Contains(sent[commit+1], store.CommitsChannel) {
+		t.Fatalf("the transaction sent %d notifications on %s, in %q; want one, right after its commit", notices, store.CommitsChannel, sent)
+	}
+	for _, event := range appended {
+		framing.Delivered(DeliveredSocket, event.ID, time.Time{}, framing.Now())
+	}
+	testwait.Until(t, "the serving process to hear the stamps of the commit", func() (int, bool) {
+		waiting := framing.Waiting()
+		return waiting, waiting == 0
+	})
+	if series := deliverySeriesOf(t, registry, DeliveredSocket); series.count != 2 || series.buckets["60"] != 2 || framing.Unstamped() != 0 {
+		t.Fatalf("the two frames were observed %d times, %d of them within 60 s, %d unstamped; want both, each from its commit", series.count, series.buckets["60"], framing.Unstamped())
+	}
+}
+
+// An event a broker with the process's timer commits is stamped on that timer as its commit is
+// answered, though no one publishes it: each event of the transaction at the commit's moment on the
+// timer's clock, queued as one stamp for the process's sender, which the committing connection does
+// not send as well; and a serving process that hears it from the sender times the event's frame
+// from that commit, 0.1 s on a clock 0.1 s ahead. A later Publish or Committed changes no stamp
+// and queues no duplicate notification.
+func TestAnEventATimedBrokerCommitsIsStampedThoughNeverPublished(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	at := time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)
+	framing, registry := listeningProcess(t, database, clocktest.New(at.Add(100*time.Millisecond)))
+	committingClock := clocktest.New(at)
+	committing := NewLiveDelivery(metrics.New(), committingClock)
+	broker := NewBroker()
+	broker.TimeDelivery(committing)
+	log := &statementLog{}
+	logged := loggedStore(t, database, log)
+	since := log.mark()
+	appended := commitEvents(t, logged, broker, priorityUpdated("first"), priorityUpdated("second"))
+	if notices := log.count(since, store.CommitsChannel); notices != 0 {
+		t.Fatalf("the committing connection sent %d notifications on %s, want none: the timer's sender sends the stamp", notices, store.CommitsChannel)
+	}
+	committingClock.Advance(3 * time.Second)
+	broker.Publish(appended[0])
+	broker.Committed(appended[1])
+	broker.Publish(eventWithID(99))
+	committing.mu.Lock()
+	stamps, queued := maps.Clone(committing.stamps), slices.Clone(committing.outgoing)
+	committing.mu.Unlock()
+	for _, event := range appended {
+		if stamp, ok := stamps[event.ID]; !ok || !stamp.Equal(at) {
+			t.Fatalf("event %d is stamped %v (%t), want the commit's moment %v", event.ID, stamp, ok, at)
+		}
+	}
+	if _, stamped := stamps[99]; stamped {
+		t.Fatal("Publish stamped an event that was never appended")
+	}
+	if len(queued) != 1 || !slices.Equal(queued[0].ids, []int64{appended[0].ID, appended[1].ID}) || !queued[0].at.Equal(at) {
+		t.Fatalf("the queued stamps are %+v, want one of events %d and %d at %v", queued, appended[0].ID, appended[1].ID, at)
+	}
+	runSender(t, committing, func(ctx context.Context, payloads []string) error {
+		return store.NotifyCommits(ctx, database.Pool, payloads)
+	})
+	framing.Delivered(DeliveredSocket, appended[0].ID, time.Time{}, framing.Now())
+	testwait.Until(t, "the serving process to hear the stamp from the committing process's sender", func() (int, bool) {
+		waiting := framing.Waiting()
+		return waiting, waiting == 0
+	})
+	if series := deliverySeriesOf(t, registry, DeliveredSocket); series.count != 1 || math.Abs(series.sum-0.1) > 1e-6 || series.buckets["0.075"] != 0 || series.buckets["0.1"] != 1 {
+		t.Fatalf("the frame was observed %d times summing %g s (buckets %v), want once at 0.1 s from its commit", series.count, series.sum, series.buckets)
+	}
+}
+
 func eventWithID(id int64) model.Event { return model.Event{ID: id} }
+
+func TestDestinationDeliveryKeepsItsSeriesAndNeverUsesTheLiveBeforeStartFallback(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)
+	fake := clocktest.New(at)
+	registry := metrics.New()
+	d := NewLiveDelivery(registry, fake)
+	if err := d.HearFrom(context.Background(), newestEvent(100)); err != nil {
+		t.Fatal(err)
+	}
+	destination := registry.NewHistogram("test_destination_seconds", "Destination delivery times", metrics.LimitBuckets).
+		Series([2]string{"destination", "session"})
+	d.Delivered(DeliveredBus, 90, at.Add(-3*time.Second), at)
+	d.DeliveredOn(destination, 90, at)
+	d.DeliveredOn(destination, 95, at.Add(100*time.Millisecond))
+	d.Heard("", strconv.FormatInt(at.UnixMicro(), 10)+":95")
+	fake.Advance(StampWait)
+	var count int64
+	var withinMinute, all int64
+	var sum float64
+	for line := range strings.SplitSeq(string(registry.Text("test_destination_seconds")), "\n") {
+		if value, found := strings.CutPrefix(line, `test_destination_seconds_count{destination="session"} `); found {
+			read, err := strconv.ParseInt(value, 10, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			count = read
+		}
+		if value, found := strings.CutPrefix(line, `test_destination_seconds_sum{destination="session"} `); found {
+			read, err := strconv.ParseFloat(value, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sum = read
+		}
+		for _, bucket := range [2]struct {
+			bound string
+			value *int64
+		}{{"60", &withinMinute}, {"+Inf", &all}} {
+			if value, found := strings.CutPrefix(line, `test_destination_seconds_bucket{destination="session",le="`+bucket.bound+`"} `); found {
+				read, err := strconv.ParseInt(value, 10, 64)
+				if err != nil {
+					t.Fatal(err)
+				}
+				*bucket.value = read
+			}
+		}
+	}
+	if count != 2 || withinMinute != 1 || all != 2 || math.Abs(sum-(unstampedSeconds+0.1)) > 1e-9 {
+		t.Errorf("destination observations count %d (%d within a minute, %d total) summing %g s, want two: 0.1 s and the unstamped value", count, withinMinute, all, sum)
+	}
+	if bus := deliverySeriesOf(t, registry, DeliveredBus); bus.count != 1 || bus.sum != 3 {
+		t.Errorf("live bus observations %+v, want only its three-second created_at fallback", bus)
+	}
+	if total := beforeStartOf(t, registry, DeliveredBus); total != 1 {
+		t.Errorf("before-start live deliveries %d, want one", total)
+	}
+	if total := d.Unstamped(); total != 1 {
+		t.Errorf("unstamped deliveries %d, want only the destination send", total)
+	}
+	for _, delayedExpiry := range []bool{false, true} {
+		name := "reversed registration"
+		if delayedExpiry {
+			name = "reversed registration with a delayed expiry callback"
+		}
+		t.Run(name, func(t *testing.T) {
+			at := time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)
+			fake := clocktest.New(at.Add(4 * time.Second))
+			registry := metrics.New()
+			d := NewLiveDelivery(registry, fake)
+			if err := d.HearFrom(context.Background(), newestEvent(100)); err != nil {
+				t.Fatal(err)
+			}
+			destination := registry.NewHistogram("test_destination_seconds", "Destination delivery times", metrics.LimitBuckets).
+				Series([2]string{"destination", "session"})
+			d.DeliveredOn(destination, 71, at.Add(4*time.Second))
+			d.DeliveredOn(destination, 70, at)
+			if delayedExpiry {
+				fake.StepWall(58 * time.Second)
+			} else {
+				fake.Advance(56*time.Second - time.Millisecond)
+				if text := string(registry.Text("test_destination_seconds")); strings.Contains(text, "test_destination_seconds_count{") {
+					t.Fatalf("a delivery expired before its own deadline:\n%s", text)
+				}
+				fake.Advance(time.Millisecond)
+				if text := string(registry.Text("test_destination_seconds")); !strings.Contains(text, "test_destination_seconds_count{destination=\"session\"} 1\n") ||
+					!strings.Contains(text, "test_destination_seconds_bucket{destination=\"session\",le=\"60\"} 0\n") {
+					t.Fatalf("the earlier ACK did not expire at its own deadline:\n%s", text)
+				}
+				fake.Advance(2 * time.Second)
+			}
+			d.Heard("", strconv.FormatInt(at.UnixMicro(), 10)+":70")
+			if text := string(registry.Text("test_destination_seconds")); !strings.Contains(text, "test_destination_seconds_count{destination=\"session\"} 1\n") ||
+				!strings.Contains(text, "test_destination_seconds_bucket{destination=\"session\",le=\"60\"} 0\n") ||
+				!strings.Contains(text, "test_destination_seconds_bucket{destination=\"session\",le=\"+Inf\"} 1\n") {
+				t.Fatalf("a stamp 62 s after its ACK must remain in its destination's +Inf bucket:\n%s", text)
+			}
+			if waiting := d.Waiting(); waiting != 1 {
+				t.Fatalf("%d deliveries still wait, want the later ACK alone", waiting)
+			}
+			d.Heard("", strconv.FormatInt(at.UnixMicro(), 10)+":71")
+			d.GiveUpWaiting()
+			fake.Advance(StampWait)
+			if text := string(registry.Text("test_destination_seconds")); !strings.Contains(text, "test_destination_seconds_count{destination=\"session\"} 2\n") ||
+				!strings.Contains(text, "test_destination_seconds_bucket{destination=\"session\",le=\"60\"} 1\n") ||
+				!strings.Contains(text, "test_destination_seconds_bucket{destination=\"session\",le=\"+Inf\"} 2\n") {
+				t.Fatalf("the destination's two ACKs were not observed once under their own deadlines:\n%s", text)
+			}
+			if bus := deliverySeriesOf(t, registry, DeliveredBus); bus.count != 0 {
+				t.Errorf("destination sends also entered the live bus series: %+v", bus)
+			}
+			if total := beforeStartOf(t, registry, DeliveredBus); total != 0 {
+				t.Errorf("destination sends used the live before-start fallback %d times", total)
+			}
+			if total := d.Unstamped(); total != 1 {
+				t.Errorf("unstamped deliveries %d, want only the earlier ACK", total)
+			}
+		})
+	}
+}

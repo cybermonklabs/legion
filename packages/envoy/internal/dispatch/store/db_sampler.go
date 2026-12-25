@@ -8,7 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -28,24 +28,11 @@ const (
 const DBSampleInterval = time.Minute
 
 const (
-	// dbSampleTimeout bounds one read, its wait for a connection of the shared pool included.
 	dbSampleTimeout = 5 * time.Second
-	// dbSampleStale is how old the last read may be, on the process's clock, before the sampler
-	// serves nothing: past it the interval is not measured, which reads as absent, not as the value
-	// of a read long gone.
-	dbSampleStale = 3 * time.Minute
-	// ciOwedFresh is how long before a read the newest CI reconcile pass that read its heads may
-	// have read them for the two CI series to serve it: three of the pass's five-minute intervals.
-	ciOwedFresh = 15 * time.Minute
+	dbSampleStale   = 3 * time.Minute
+	ciOwedFresh     = 15 * time.Minute
 )
 
-// dbSampleQuery is the sampler's one statement, which assigns its transaction one id
-// (pg_current_xact_id): the next id of the whole cluster at that moment, which counts an id in the
-// hour it was assigned whether or not its transaction has completed, where
-// pg_snapshot_xmax(pg_current_snapshot()) stays below an id still open and would count it in a
-// later hour. Beside it: the age of the database's frozen id, the WAL position as bytes from the
-// start, the database's clock as it reads, and the three columns of the newest ci_reconcile_passes
-// row whose pass read its heads (cireconcile's updatePass), none where no row has.
 const dbSampleQuery = `
 	select pg_current_xact_id()::text::bigint, age(d.datfrozenxid), pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0')::bigint,
 	       clock_timestamp(), p.owed_read_at, p.oldest_owed_event_at, p.owed_undated
@@ -57,18 +44,12 @@ const dbSampleQuery = `
 		limit 1) p on true
 	where d.datname = current_database()`
 
-// dbSample is one read of the sampler, never changed once it is swapped in, so a scrape that loads
-// it once serves every value from the same read.
 type dbSample struct {
-	// takenAt is when the read was swapped in, on the sampler's clock: how old it is.
-	takenAt  time.Time
-	xidNext  int64
-	xidAge   int64
-	walBytes int64
-	// sampledAt is the database's clock in the read's statement.
-	sampledAt time.Time
-	// owedReadAt, oldestOwed and owedUndated are the newest pass row's that read its heads, all nil
-	// where no row has.
+	takenAt     time.Time
+	xidNext     int64
+	xidAge      int64
+	walBytes    int64
+	sampledAt   time.Time
 	owedReadAt  *time.Time
 	oldestOwed  *time.Time
 	owedUndated *int64
@@ -90,9 +71,7 @@ type DBSampler struct {
 	interval time.Duration
 	clock    clock.Clock
 	latest   atomic.Pointer[dbSample]
-	// loaded runs after each load of latest where a test sets it, so the test can swap a new read in
-	// while a scrape writes the values of the one it loaded.
-	loaded func()
+	loaded   func()
 }
 
 // NewDBSampler registers the sampler's six series on registry and answers the sampler, which
@@ -122,14 +101,12 @@ func NewDBSampler(pool *Pool, registry *metrics.Registry, interval time.Duration
 // than dbSampleStale, and is read again after min(readRetry, interval). DBSampledAtMetric is the
 // time of its last complete read.
 func (s *DBSampler) Run(ctx context.Context) {
-	runReads(ctx, s.clock, s.interval, "dispatch: the database sampler read nothing", func(ctx context.Context) (bool, error) {
+	runReads(ctx, s.clock, s.interval, readRetry, "dispatch: the database sampler read nothing", func(ctx context.Context) (bool, error) {
 		err := s.sample(ctx)
 		return err == nil, err
 	})
 }
 
-// sample reads the database once, in a read-only transaction of the one statement dbSampleQuery
-// bounded at dbSampleTimeout, and swaps the read in.
 func (s *DBSampler) sample(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, dbSampleTimeout)
 	defer cancel()
@@ -151,8 +128,6 @@ func (s *DBSampler) sample(ctx context.Context) error {
 	return nil
 }
 
-// current is the read the series serve: the last one, nil before the first and once it is older
-// than dbSampleStale.
 func (s *DBSampler) current() *dbSample {
 	read := s.latest.Load()
 	if s.loaded != nil {
@@ -164,7 +139,6 @@ func (s *DBSampler) current() *dbSample {
 	return read
 }
 
-// database is the group of the four database series, from one read.
 func (s *DBSampler) database() ([]int64, bool) {
 	read := s.current()
 	if read == nil {
@@ -173,9 +147,6 @@ func (s *DBSampler) database() ([]int64, bool) {
 	return []int64{read.xidNext, read.xidAge, read.walBytes, read.sampledAt.Unix()}, true
 }
 
-// owed is the current read where it holds a CI reconcile pass that read its heads in the
-// ciOwedFresh before it, and nil otherwise: a pass that ended before it read is not measured, and
-// the newest that did read stands until it is older than that.
 func (s *DBSampler) owed() *dbSample {
 	read := s.current()
 	if read == nil || read.owedReadAt == nil || read.owedUndated == nil || read.sampledAt.Sub(*read.owedReadAt) > ciOwedFresh {
@@ -184,8 +155,6 @@ func (s *DBSampler) owed() *dbSample {
 	return read
 }
 
-// oldestUnreadHead is CIOldestUnreadHeadMetric: the read's time less the oldest dated head owed, in
-// whole seconds; 0 where no head was owed; and nothing where only undated heads were.
 func (s *DBSampler) oldestUnreadHead() (int64, bool) {
 	read := s.owed()
 	switch {
@@ -200,7 +169,6 @@ func (s *DBSampler) oldestUnreadHead() (int64, bool) {
 	}
 }
 
-// unreadUndatedHeads is CIUnreadUndatedHeadsMetric: how many undated heads were owed.
 func (s *DBSampler) unreadUndatedHeads() (int64, bool) {
 	read := s.owed()
 	if read == nil {

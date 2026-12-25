@@ -12,44 +12,44 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/repocache",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
-        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/volumestat",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/clock",
         "@com_google_cloud_go_compute_metadata//:metadata",
         "@com_google_cloud_go_storage//:storage",
         "@org_golang_google_api//googleapi",
         "@org_golang_google_api//iamcredentials/v1:iamcredentials",
         "@org_golang_google_api//iterator",
         "@org_golang_google_api//option",
-        "@org_golang_x_oauth2//google",
+        "@org_golang_x_oauth2//:oauth2",
         "@org_golang_x_sync//errgroup",
     ],
 )
 
 go_test(
     name = "repocache_test",
+    size = "medium",  # keep
     srcs = [
         "bucket_test.go",
+        "bucket_token_test.go",
         "listed_packs_test.go",
         "main_test.go",
         "reap_linux_test.go",
         "server_test.go",
         "verified_test.go",
     ],
-    deadline = 900,  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/repocache/repocache_test.tsv",
     embed = [":repocache"],
-    # Its tests run the runner's git, stat and /bin/sh (server_test.go, reap_linux_test.go); they
-    # start no NATS server.
+    shards = 6,  # keep
     tags = [
         "x86_64",
     ],  # keep
+    tools = ["jj"],  # keep
     deps = [
-        "//packages/daemon/internal/clock",
-        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghrepo",
@@ -60,5 +60,8 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/volumestat",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+        "@com_google_cloud_go_compute_metadata//:metadata",
     ],
 )

@@ -23,13 +23,12 @@ import (
 // clone's 7 largest at their sizes, and failing a copy that leaves out the clone's largest issue
 // and one that stores it smaller.
 func TestTheCopysLargestAreCopiesOfTheClonesLargest(t *testing.T) {
+	t.Parallel()
 	clone := make([]copyLargeIssue, 20)
 	for i := range clone {
 		clone[i] = copyLargeIssue{Key: fmt.Sprintf("ACME-%d", i+1), AnswerBytes: int64(100000 - i*1000)}
 	}
 	spans := []copyProjectSpan{{Project: "ACME", Issues: 200}}
-	// The copy's 20 largest: the 3 copies (replicas 0, 1, 2) of each of the clone's 6 largest and
-	// 2 of its 7th, ACME-(n + r*200).
 	var good []copyLargeIssue
 	for i := range 7 {
 		for r := 0; r < 3 && len(good) < 20; r++ {
@@ -69,7 +68,6 @@ func TestTheCopysLargestAreCopiesOfTheClonesLargest(t *testing.T) {
 	}
 }
 
-// tableChecksums is an md5 of every row of every base table of public, by table.
 func tableChecksums(t *testing.T, ctx context.Context, pool *store.Pool) map[string]string {
 	t.Helper()
 	rows, err := pool.Query(ctx, `select table_name from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE' order by 1`)
@@ -100,6 +98,7 @@ func tableChecksums(t *testing.T, ctx context.Context, pool *store.Pool) map[str
 // serves from a second database (the ranking clone), and finds every row of the source as it was:
 // the ranking reads the source by SQL alone, and no server starts on it.
 func TestTheRankingWritesNothingToTheSource(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	source := storetest.Open(t)
 	ranking := storetest.Open(t)
@@ -142,6 +141,7 @@ func TestTheRankingWritesNothingToTheSource(t *testing.T) {
 //   - with the comments-and-references candidate list dropped, the 10 comments-and-references
 //     largest are missed.
 func TestTheCandidatesHoldTheLargestAnswers(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 
@@ -150,18 +150,6 @@ func TestTheCandidatesHoldTheLargestAnswers(t *testing.T) {
 		candN       = 20
 	)
 
-	// Seed 200 issues in project RANK:
-	//   1..10:   large by stored text (~12 KiB primary spec each, 0 comments, 0 refs).
-	//   11..20:  large by comments & references (25 short comments + 25 refs = 50 each; ~18 KiB
-	//            GET /api/v1/issues/{key} answer, large thanks to 2 open asks with short questions
-	//            and a long option description each; stored text ~20 B, well below the
-	//            stored-text decoys).
-	//   21..50:  30 stored-text decoys (a ~4 KiB message body each — counted in stored text so they
-	//            push 11..20 out of StoredText's top 20, while GET /api/v1/issues/{key} omits
-	//            messages so their answer stays small).
-	//   51..80:  30 talk decoys (20 short comments/refs each — push 1..10 out of Talk's top 20,
-	//            while GET /api/v1/issues/{key} omits comments so their answer stays small).
-	//   81..200: 120 small background issues.
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -178,7 +166,7 @@ func TestTheCandidatesHoldTheLargestAnswers(t *testing.T) {
 	largeSpec := "# Large Specification\n\n" + strings.Repeat("stored text payload line for ranking candidate verification.\n", 200)
 	smallSpec := "# Spec\n\nShort body.\n"
 	decoyMsg := strings.Repeat("message body counted in stored text only.\n", 100)
-	longQuestion := strings.Repeat("Stored question detail for large issue answer verification. ", 45)
+	longQuestion := strings.Repeat("Stored question detail for large issue answer verification. ", 15)
 	longOptDesc := strings.Repeat("Option rationale detail for talk-heavy issue answer size. ", 45)
 	rk := ""
 	allKeys := make([]string, 0, totalIssues)
@@ -218,7 +206,6 @@ func TestTheCandidatesHoldTheLargestAnswers(t *testing.T) {
 		switch {
 		case n >= 11 && n <= 20:
 			talkGroup[key] = true
-			// 25 short comments + 25 refs = 50 comments+refs (ranks 1..10 in Talk).
 			if _, err := tx.Exec(ctx, `
 				insert into comments (issue_key, author, body)
 				select $1, '{"kind":"user","id":"alice"}'::jsonb, 'c' || g
@@ -234,7 +221,6 @@ func TestTheCandidatesHoldTheLargestAnswers(t *testing.T) {
 				t.Fatalf("insert refs for %s: %v", key, err)
 			}
 		case n >= 21 && n <= 50:
-			// Stored-text decoy: a ~4 KiB message body (not returned by GET /api/v1/issues/{key}).
 			if _, err := tx.Exec(ctx, `
 				insert into messages (issue_key, author, body)
 				values ($1, '{"kind":"user","id":"alice"}'::jsonb, $2)
@@ -242,7 +228,6 @@ func TestTheCandidatesHoldTheLargestAnswers(t *testing.T) {
 				t.Fatalf("insert decoy message for %s: %v", key, err)
 			}
 		case n >= 51 && n <= 80:
-			// Talk decoy: 20 short comments (not returned by GET /api/v1/issues/{key}).
 			if _, err := tx.Exec(ctx, `
 				insert into comments (issue_key, author, body)
 				select $1, '{"kind":"user","id":"alice"}'::jsonb, 'd' || g
@@ -256,14 +241,12 @@ func TestTheCandidatesHoldTheLargestAnswers(t *testing.T) {
 		t.Fatalf("commit ranking fixture: %v", err)
 	}
 
-	// Start a server built at the head, open asks on issues 1..20 through its API so every ask
-	// carries its event and appears in GET /api/v1/issues/{key}, then read every one of the 200 answers.
 	srv := httptest.NewServer(newCopyTestServer(t, database))
 	defer srv.Close()
 	apiClient := &probeAPIClient{base: srv.URL, client: srv.Client(), header: http.Header{"X-Dispatch-User": {"alice"}}}
 	for n := 1; n <= 10; n++ {
 		key := "RANK-" + strconv.Itoa(n)
-		for k := 1; k <= 2; k++ {
+		for k := 1; k <= 6; k++ {
 			if err := apiClient.doJSON(ctx, http.MethodPost, "/api/v1/issues/"+key+"/asks", map[string]any{
 				"question": fmt.Sprintf("Q%d: %s?", k, longQuestion),
 				"urgency":  "low",
@@ -310,7 +293,6 @@ func TestTheCandidatesHoldTheLargestAnswers(t *testing.T) {
 		t.Fatalf("fixture sanity check failed: true top 20 holds %d stored-text and %d comments+refs issues, want 10 and 10 (%v)", gotStored, gotTalk, trueTop20)
 	}
 
-	// Read the candidate lists at -candidates 20.
 	lists, err := readCopyCandidates(ctx, database.Pool, candN)
 	if err != nil {
 		t.Fatalf("readCopyCandidates(%d): %v", candN, err)
@@ -322,7 +304,6 @@ func TestTheCandidatesHoldTheLargestAnswers(t *testing.T) {
 		}
 	}
 
-	// Dropping either candidate list must lose part of the 20 largest answers.
 	missedWithoutTalk := 0
 	for _, key := range trueTopKeys {
 		if !slices.Contains(lists.StoredText, key) {
@@ -342,7 +323,6 @@ func TestTheCandidatesHoldTheLargestAnswers(t *testing.T) {
 		t.Errorf("dropping the stored-text candidate list still held all 20 largest answers")
 	}
 
-	// Exercise the `loadgen copy -rank -server <url> -candidates 20` path end to end into copy.json.
 	outDir := t.TempDir()
 	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
 		Rank:       true,
@@ -371,7 +351,6 @@ func TestTheCandidatesHoldTheLargestAnswers(t *testing.T) {
 		}
 	}
 
-	// Verify CLI parsing for `loadgen copy -rank -server <url>` (default -candidates 500).
 	dsnPath := filepath.Join(outDir, "dsn")
 	if err := os.WriteFile(dsnPath, []byte("postgres://user@127.0.0.1:5432/dispatch?sslmode=disable\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -397,6 +376,7 @@ func TestTheCandidatesHoldTheLargestAnswers(t *testing.T) {
 // read of copy.json, and a flawed copy records a fail naming the reason. Before loadgen copy computed
 // the verdict, copy.json held no such result.
 func TestCopyJSONCarriesTheCopyVerdict(t *testing.T) {
+	t.Parallel()
 	clone := make([]copyLargeIssue, 20)
 	for i := range clone {
 		clone[i] = copyLargeIssue{Key: fmt.Sprintf("ACME-%d", i+1), AnswerBytes: int64(100000 - i*1000)}
@@ -436,6 +416,7 @@ func TestCopyJSONCarriesTheCopyVerdict(t *testing.T) {
 // and it refuses a server that compresses the answer anyway, since the count would then be the
 // compressed size.
 func TestAnAnswersBytesAreItsUncompressedBody(t *testing.T) {
+	t.Parallel()
 	body := strings.Repeat("an issue's answer, which compresses well. ", 400)
 	var accepted []string
 	alwaysGzip := false

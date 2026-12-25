@@ -1,23 +1,41 @@
 // Package githubfake is the load test's GitHub: a program a load Job runs beside the Dispatch
 // server it measures, whose DISPATCH_GITHUB_API_BASE names it. It answers each REST path and each
 // GraphQL query the server sends (routes, graphQL), after the time a real read of the same
-// endpoint class took (the latency sample, testdata/github-latency.json), and counts each request
+// endpoint class took (the latency sample, github-latency.json), and counts each request
 // by endpoint class and token class, and each installation's charged calls by counter and hour.
 // The load test's judge reads those counts at CountsPath.
 //
 // It answers the X-RateLimit-* headers the server's counter (githubrate.Counter) reads, with the
-// limits of production's installation, so the server's own counts and the fake's agree. A path
+// limits of production's installation, to each token that spends a budget of its own: an
+// installation token it minted, on that installation's counters, and a user access token, on its
+// user's. So the server's own counts and the fake's agree. While a run switches them (LimitsPath),
+// an installation token's answers name the limits the run set in place of production's. A path
 // no route names, and a GraphQL query of a field the fake does not hold, is answered 501 and
 // counted unhandled, so a call the fake misses shows in a run as a count rather than as nothing.
 //
 // It stands in for GitHub's cost and time, not for its facts: each answer is the shape the server
 // decodes, built from the request alone. The heads are the exception that matters to the reads
-// the load measures: a pull request is open at the head the copy's seed writes for it (HeadSHA);
-// a repository's open pull requests are the open heads of that seed (Options.Heads), and a search
-// of its merged pull requests finds the merged heads of that seed (mergedSearch); a head's
-// check runs, and so its GraphQL rollup, are drawn from the sample's check-run counts with the
-// head's sha as the seed (Sample.CheckRunCount), as the copy's seed of heads draws them; and a
-// pull request's reviews are drawn from its head's sha (ReviewCount).
+// the load measures: a pull request is open at the head the copy's heads list for it, or at
+// HeadSHA for one they do not list, and closed where the copy holds it closed; a repository's open
+// pull requests are the copy's open heads (Options.Heads), and a search of its merged pull requests
+// finds the copy's merged heads (mergedSearch); a merge the fake is told of (MergesPath) closes its
+// pull request as merged by its author, moves the default branch to its merge commit
+// (MergeCommitSHA), and is found by that search; a comparison of two commits answers from where the
+// heads put them (compare); a head's check runs, and so its GraphQL rollup and the check runs that
+// rollup lists, are drawn from the sample's check-run counts with the head's sha as the seed
+// (Sample.CheckRunCount), as the copy's seed of heads draws them; a head's check runs are those of
+// one completed GitHub Actions check suite and of its workflow run's one attempt, which the head's
+// check-suites and workflow-runs lists answer, all made, and run in parallel for a minute, a minute
+// before the fake was last told to make every head's CI (CIMadePath), or at 2026-12-01 until it
+// is; and a pull request's reviews are drawn from its head's sha (ReviewCount), each found by its
+// node id too. An unmerged pull request's test merge commit is a commit of its own, whose
+// parents are the default branch's tip and the pull request's head and whose check runs are drawn
+// by its own sha. A ruleset read by its id holds no rule, as each branch's rules are none, and is
+// revised at the read, so no revision a webhook delivered is newer. A pull request's merge-queue
+// enqueue and removal are each made at the second the fake is read for it, in whole seconds as
+// GitHub's createdAt is, and the server journals a queue move by its kind, head and time: so two
+// moves of one kind and head read in one second are one row, as two such moves GitHub made in one
+// second are.
 //
 // It shares no code with internal/githubtest, whose server lives and closes with one test.
 package githubfake
@@ -38,35 +56,56 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
-// CountsPath is where the fake answers its counts (Counts) as JSON. GitHub has no such path, so
-// no request of the server's reaches it.
-const CountsPath = "/_githubfake/counts"
+// CountsPath is where the fake answers its counts (Counts) as JSON, and MergesPath where it is told
+// of a merge (Merge). LimitsPath switches the limits it answers each installation's token: a PUT of
+// {"core": N, "graphql": N}, either alone, each a positive count, answers each named counter's limit
+// as N from the next answer on, its remaining count N less the hour's calls; a DELETE answers
+// production's again; each answers 200 with the limits answered now, as {"core": N, "graphql": N}.
+// The counts keep production's limits. A POST to CIMadePath makes every head's CI anew: each of a
+// head's check suites, check runs and workflow runs is made (created_at, started_at and
+// run_started_at) a minute before the fake's clock, in whole seconds, which it answers as
+// {"made_at": T}, and completed (completed_at and updated_at) at that clock, so no time it answers
+// is after the call, and the same on every read from then on. GitHub has none of these paths, so
+// no request of the server's reaches them, and the fake counts no request to them.
+const (
+	CountsPath = "/_githubfake/counts"
+	MergesPath = "/_githubfake/merges"
+	LimitsPath = "/_githubfake/limits"
+	CIMadePath = "/_githubfake/ci-made"
+)
 
-// The token classes a request is counted under: a token the fake minted, a bearer with two dots
-// (the App's JSON Web Token, whose signature the fake does not check), and anything else.
+// The token classes a request is counted under, one for each credential kind githubrate's
+// counter names a call's token (its native receipts' credential): a token the fake minted, an
+// installation's; a bearer with two dots, the App's JSON Web Token, whose signature the fake does
+// not check; a user access token, by the prefix GitHub gives a user's token (userTokenPrefixes);
+// any other bearer; and no bearer.
 const (
 	TokenInstallation = "installation"
 	TokenAppJWT       = "app_jwt"
+	TokenUser         = "user"
+	TokenUnknown      = "unknown"
 	TokenNone         = "none"
 )
 
+var userTokenPrefixes = []string{"ghu_", "gho_", "ghp_", "github_pat_"}
+
 // The limits of each installation's counters in an hour: those of production's installation, as
-// its github_rate_reading line names them (core_limit, graphql_limit).
+// its github_rate_reading line names them (core_limit, graphql_limit). A user's counters run to
+// the same limits: no reading of production's names a user's.
 const (
 	CoreLimit    = 15000
 	GraphQLLimit = 12500
 )
 
-// The counters GitHub's X-RateLimit-Resource names, as githubrate reads them.
 const (
 	core    = "core"
 	graphql = "graphql"
 )
 
-// window is how long each installation's counters run before they reset: GitHub's hour.
 const window = time.Hour
 
 // Latency is how long the fake waits before it answers.
@@ -81,25 +120,19 @@ const (
 
 // Options is what a fake serves.
 type Options struct {
-	// Repositories are the copy's repositories, owner/name: the fake serves one installation for
-	// each owner they name.
 	Repositories []string
 	Latency      Latency
-	// Sample is the latency sample; nil is the capture the package holds (DefaultSample).
-	Sample *Sample
-	// Log takes a line for each unhandled request; nil discards them.
-	Log io.Writer
-	// Heads are the copy's pull request heads, as loadgen pr-heads lists them in
-	// seeded-heads.json: the fake lists each open one among its repository's open pull requests,
-	// and finds each merged one in a search of its repository's merged pull requests.
-	Heads []Head
+	Sample       *Sample
+	Log          io.Writer
+	Heads        []Head
 }
 
-// Head is one pull request head of the copy: its repository (owner/name), its number and its
-// state (open, closed or merged), as seeded-heads.json names them.
+// Head is one pull request head of the copy: its repository (owner/name), its number, its head
+// commit and its state (open, closed or merged), as pull_request_heads holds them.
 type Head struct {
 	Repository string `json:"repo"`
 	Number     int    `json:"number"`
+	SHA        string `json:"sha"`
 	State      string `json:"state"`
 }
 
@@ -110,13 +143,13 @@ type Fake struct {
 	installations []*installation
 	byOwner       map[string]*installation
 	byID          map[int64]*installation
-	// delays are the sample's times by endpoint class, nil when the fake answers at once.
-	delays    map[string][]time.Duration
-	checkRuns []int
-	// open and merged are the numbers of each repository's open and merged pull requests
-	// (Options.Heads), in order, by the repository's lower-cased name.
-	open   map[string][]int
-	merged map[string][]int
+	delays        map[string][]time.Duration
+	checkRuns     []int
+	typesOnce     sync.Once
+	types         map[string]*graphQLObject
+	headsMu       sync.RWMutex
+	heads         map[string]*repositoryHeads
+	ciMade        atomic.Int64
 
 	mu        sync.Mutex
 	draws     *rand.Rand
@@ -124,26 +157,34 @@ type Fake struct {
 	requests  map[string]map[string]int
 	unhandled int
 	created   int64
+	users     map[string]budgets
+	tokenApps map[string]string
+	apps      map[string]int
 }
 
-// installation is one installation the fake serves: an owner's, labelled inst-<n> in the counts.
+type budgets map[string]*budget
+
+func newBudgets() budgets {
+	return budgets{core: {limit: CoreLimit}, graphql: {limit: GraphQLLimit}}
+}
+
 type installation struct {
 	id           int64
 	label        string
 	owner        string
 	repositories []string
-	budgets      map[string]*budget
+	budgets      budgets
 }
 
-// budget is one counter of one installation: its limit, every call charged to it since the fake
-// started, and the calls of each hour that held one.
 type budget struct {
-	limit   int
-	charged int
-	windows []Window
+	limit    int
+	answered int
+	charged  int
+	windows  []Window
 }
 
-// drawSeed is the fixed seed of the delay draws, so two runs of one sample draw the same delays.
+func (b *budget) answeredLimit() int { return cmp.Or(b.answered, b.limit) }
+
 const drawSeed = 1
 
 // New makes a fake of options. A sample it waits by must hold a repository read, the read every
@@ -165,27 +206,16 @@ func New(options Options) (*Fake, error) {
 		byOwner:   map[string]*installation{},
 		byID:      map[int64]*installation{},
 		checkRuns: sample.checkRunCounts(),
-		open:      map[string][]int{},
-		merged:    map[string][]int{},
+		heads:     map[string]*repositoryHeads{},
 		draws:     rand.New(rand.NewPCG(drawSeed, drawSeed)),
 		tokens:    map[string]*installation{},
 		requests:  map[string]map[string]int{},
+		users:     map[string]budgets{},
+		tokenApps: map[string]string{},
+		apps:      map[string]int{},
 	}
-	for _, head := range options.Heads {
-		repository := strings.ToLower(head.Repository)
-		switch head.State {
-		case "open":
-			fake.open[repository] = append(fake.open[repository], head.Number)
-		case "merged":
-			fake.merged[repository] = append(fake.merged[repository], head.Number)
-		}
-	}
-	for _, numbers := range []map[string][]int{fake.open, fake.merged} {
-		for repository, of := range numbers {
-			slices.Sort(of)
-			numbers[repository] = slices.Compact(of)
-		}
-	}
+	fake.ciMade.Store(recorded.Unix())
+	fake.seedHeads(options.Heads)
 	if fake.log == nil {
 		fake.log = io.Discard
 	}
@@ -212,7 +242,7 @@ func New(options Options) (*Fake, error) {
 		served := &installation{
 			id: int64(101 + n), label: "inst-" + strconv.Itoa(n+1), owner: strings.SplitN(repositories[0], "/", 2)[0],
 			repositories: slices.Compact(repositories),
-			budgets:      map[string]*budget{core: {limit: CoreLimit}, graphql: {limit: GraphQLLimit}},
+			budgets:      newBudgets(),
 		}
 		fake.installations = append(fake.installations, served)
 		fake.byOwner[owner] = served
@@ -221,7 +251,6 @@ func New(options Options) (*Fake, error) {
 	return fake, nil
 }
 
-// ownerOf is the owner of repository, which must be owner/name.
 func ownerOf(repository string) (string, error) {
 	owner, name, ok := strings.Cut(repository, "/")
 	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
@@ -231,10 +260,23 @@ func ownerOf(repository string) (string, error) {
 }
 
 // ServeHTTP answers r as GitHub would, in the shape the server reads, after the sample's time,
-// counted; or answers the counts at CountsPath.
+// counted; or answers the counts at CountsPath, takes a merge at MergesPath, switches the limits
+// it answers at LimitsPath, or makes every head's CI anew at CIMadePath.
 func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet && r.URL.Path == CountsPath {
 		writeAnswer(w, jsonAnswer(http.StatusOK, f.Counts()))
+		return
+	}
+	if r.Method == http.MethodPost && r.URL.Path == MergesPath {
+		writeAnswer(w, f.takeMerge(r))
+		return
+	}
+	switch r.URL.Path {
+	case LimitsPath:
+		writeAnswer(w, f.switchLimits(r))
+		return
+	case CIMadePath:
+		writeAnswer(w, f.makeCI(r))
 		return
 	}
 	matched, params, ok := match(r)
@@ -242,14 +284,13 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.refuse(w, r, "")
 		return
 	}
-	token, held := f.tokenOf(r)
-	answer := matched.answer(&call{fake: f, request: r, params: params, installation: held})
+	token, held, spends := f.tokenOf(r)
+	app := f.appOf(r)
+	answer := matched.answer(&call{fake: f, request: r, params: params, installation: held, budgets: spends})
 	if answer.unhandled != "" {
 		f.refuse(w, r, answer.unhandled)
 		return
 	}
-	// The server reads some paths conditionally (the branch rules, the GitHub proxy). GitHub
-	// answers an unchanged one 304 and charges it nothing, so the budgets count as GitHub's do.
 	if r.Method == http.MethodGet && answer.status == http.StatusOK {
 		sum := sha256.Sum256(answer.body)
 		etag := `W/"` + hex.EncodeToString(sum[:16]) + `"`
@@ -258,11 +299,10 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			answer.status, answer.body = http.StatusNotModified, nil
 		}
 	}
-	if held != nil {
+	if spends != nil {
 		resource := cmp.Or(matched.resource, core)
-		// GitHub charges no call to GET /rate_limit and no 304 an authenticated read is answered.
 		charged := !matched.free && answer.status != http.StatusNotModified
-		used, limit, reset := f.charge(held, resource, charged)
+		used, limit, reset := f.charge(spends, resource, charged)
 		answer.header.Set("X-RateLimit-Limit", strconv.Itoa(limit))
 		answer.header.Set("X-RateLimit-Remaining", strconv.Itoa(max(limit-used, 0)))
 		answer.header.Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
@@ -274,13 +314,14 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.requests[matched.class] = map[string]int{}
 	}
 	f.requests[matched.class][token]++
+	if app != "" {
+		f.apps[app]++
+	}
 	f.mu.Unlock()
 	f.wait(r.Context(), matched.sample)
 	writeAnswer(w, answer)
 }
 
-// refuse answers r 501 and counts it unhandled: a request no route names, or one its route cannot
-// answer, for the reason why gives.
 func (f *Fake) refuse(w http.ResponseWriter, r *http.Request, why string) {
 	f.mu.Lock()
 	f.unhandled++
@@ -293,40 +334,98 @@ func (f *Fake) refuse(w http.ResponseWriter, r *http.Request, why string) {
 	writeAnswer(w, jsonAnswer(http.StatusNotImplemented, map[string]string{"message": "githubfake: no handler"}))
 }
 
-// tokenOf is the class of r's bearer, and the installation it is a token of when the fake minted
-// it. GitHub takes an installation token under the scheme "Bearer" or "token".
-func (f *Fake) tokenOf(r *http.Request) (string, *installation) {
-	scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
-	if !ok || token == "" || (!strings.EqualFold(scheme, "bearer") && !strings.EqualFold(scheme, "token")) {
-		return TokenNone, nil
+func (f *Fake) switchLimits(r *http.Request) answer {
+	production := 0
+	set := map[string]*int{core: &production, graphql: &production}
+	switch r.Method {
+	case http.MethodDelete:
+	case http.MethodPut:
+		var asked struct {
+			Core    *int `json:"core"`
+			GraphQL *int `json:"graphql"`
+		}
+		decoder := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&asked); err != nil {
+			return jsonAnswer(http.StatusBadRequest, map[string]string{"message": `githubfake: the limits are no {"core": N, "graphql": N}: ` + err.Error()})
+		}
+		set = map[string]*int{core: asked.Core, graphql: asked.GraphQL}
+		if asked.Core == nil && asked.GraphQL == nil {
+			return jsonAnswer(http.StatusBadRequest, map[string]string{"message": "githubfake: the limits name neither core nor graphql"})
+		}
+		for resource, limit := range set {
+			if limit != nil && *limit <= 0 {
+				return jsonAnswer(http.StatusBadRequest, map[string]string{"message": fmt.Sprintf("githubfake: the %s limit %d is no positive count", resource, *limit)})
+			}
+		}
+	default:
+		return methodNotAllowed(http.MethodPut, http.MethodDelete)
 	}
 	f.mu.Lock()
-	held := f.tokens[token]
+	for _, held := range f.installations {
+		for resource, limit := range set {
+			if limit != nil {
+				held.budgets[resource].answered = *limit
+			}
+		}
+	}
+	first := f.installations[0].budgets
+	answered := map[string]int{core: first[core].answeredLimit(), graphql: first[graphql].answeredLimit()}
 	f.mu.Unlock()
+	_, _ = fmt.Fprintf(f.log, "githubfake: each installation's token is answered the limits core %d, graphql %d\n", answered[core], answered[graphql])
+	return jsonAnswer(http.StatusOK, answered)
+}
+
+func (f *Fake) makeCI(r *http.Request) answer {
+	if r.Method != http.MethodPost {
+		return methodNotAllowed(http.MethodPost)
+	}
+	made := time.Now().UTC().Truncate(time.Second).Add(-ciTook)
+	f.ciMade.Store(made.Unix())
+	_, _ = fmt.Fprintf(f.log, "githubfake: every head's CI is made at %s\n", made.Format(time.RFC3339))
+	return jsonAnswer(http.StatusOK, map[string]time.Time{"made_at": made})
+}
+
+func methodNotAllowed(allowed ...string) answer {
+	refused := jsonAnswer(http.StatusMethodNotAllowed, map[string]string{"message": "githubfake: this path takes " + strings.Join(allowed, " or ")})
+	refused.header.Set("Allow", strings.Join(allowed, ", "))
+	return refused
+}
+
+func (f *Fake) tokenOf(r *http.Request) (string, *installation, budgets) {
+	scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+	if !ok || token == "" || (!strings.EqualFold(scheme, "bearer") && !strings.EqualFold(scheme, "token")) {
+		return TokenNone, nil, nil
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if held := f.tokens[token]; held != nil {
+		return TokenInstallation, held, held.budgets
+	}
 	switch {
-	case held != nil:
-		return TokenInstallation, held
 	case strings.Count(token, ".") == 2:
-		return TokenAppJWT, nil
+		return TokenAppJWT, nil, nil
+	case slices.ContainsFunc(userTokenPrefixes, func(prefix string) bool { return strings.HasPrefix(token, prefix) }):
+		_, login := accountOf(token)
+		if f.users[login] == nil {
+			f.users[login] = newBudgets()
+		}
+		return TokenUser, nil, f.users[login]
 	default:
-		return TokenNone, nil
+		return TokenUnknown, nil, nil
 	}
 }
 
-// windowAt is the start and reset of the installation window that holds now: each runs an hour,
-// the first from the fake's start.
 func (f *Fake) windowAt(now time.Time) (start, reset time.Time) {
 	start = f.started.Add(now.Sub(f.started) / window * window)
 	return start, start.Add(window)
 }
 
-// charge charges one call to the installation's resource counter when charged, and answers the
-// counter's used count in the window that holds now, its limit and the window's reset.
-func (f *Fake) charge(held *installation, resource string, charged bool) (used, limit int, reset time.Time) {
+func (f *Fake) charge(spends budgets, resource string, charged bool) (used, limit int, reset time.Time) {
 	start, reset := f.windowAt(time.Now())
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	counter := held.budgets[resource]
+	counter := spends[resource]
 	last := len(counter.windows) - 1
 	if charged {
 		if last < 0 || !counter.windows[last].Start.Equal(start) {
@@ -339,11 +438,9 @@ func (f *Fake) charge(held *installation, resource string, charged bool) (used, 
 	if last >= 0 && counter.windows[last].Start.Equal(start) {
 		used = counter.windows[last].Used
 	}
-	return used, counter.limit, reset
+	return used, counter.answeredLimit(), reset
 }
 
-// wait waits as long as a draw from the sample of class took, or of the repository class where
-// class has no sample, or until ctx ends. A fake that answers at once has no delays.
 func (f *Fake) wait(ctx context.Context, class string) {
 	if f.delays == nil {
 		return
@@ -368,14 +465,10 @@ func (f *Fake) wait(ctx context.Context, class string) {
 
 // Counts is what the fake has counted since it started.
 type Counts struct {
-	Started time.Time `json:"started"`
-	// Requests is each answered request by endpoint class (the route's method and path pattern,
-	// such as "GET /repos/{owner}/{repo}/commits/{sha}/check-runs"), then by token class.
-	Requests map[string]map[string]int `json:"requests"`
-	// Unhandled is each request the fake answered 501: one no route named, and a GraphQL query of
-	// a field the fake does not hold.
-	Unhandled int `json:"unhandled"`
-	// Installations is each installation's counters by its label, inst-<n>.
+	Started       time.Time                     `json:"started"`
+	Requests      map[string]map[string]int     `json:"requests"`
+	Apps          map[string]int                `json:"apps,omitempty"`
+	Unhandled     int                           `json:"unhandled"`
 	Installations map[string]InstallationCounts `json:"installations"`
 }
 
@@ -385,9 +478,10 @@ type InstallationCounts struct {
 	GraphQL Budget `json:"graphql"`
 }
 
-// Budget is one counter of an installation: its limit in an hour, every call the fake charged it
-// since it started (a judge takes the difference of two reads for a window of its own), and the
-// calls of each hour that held one, as GitHub's X-RateLimit-Used named them.
+// Budget is one counter of an installation: its limit in an hour, production's even while the fake
+// answers a switched limit (LimitsPath), every call the fake charged it since it started (a judge
+// takes the difference of two reads for a window of its own), and the calls of each hour that held
+// one, as GitHub's X-RateLimit-Used named them.
 type Budget struct {
 	Limit   int      `json:"limit"`
 	Charged int      `json:"charged"`
@@ -407,7 +501,7 @@ func (f *Fake) Counts() Counts {
 	defer f.mu.Unlock()
 	counts := Counts{
 		Started: f.started, Requests: make(map[string]map[string]int, len(f.requests)), Unhandled: f.unhandled,
-		Installations: make(map[string]InstallationCounts, len(f.installations)),
+		Installations: make(map[string]InstallationCounts, len(f.installations)), Apps: maps.Clone(f.apps),
 	}
 	for class, byToken := range f.requests {
 		counts.Requests[class] = make(map[string]int, len(byToken))
@@ -424,8 +518,6 @@ func (f *Fake) Counts() Counts {
 	return counts
 }
 
-// answer is one answer: its status, body and headers; or, where unhandled is set, no answer, as
-// the route cannot answer the request, and why.
 type answer struct {
 	status    int
 	body      []byte
@@ -433,14 +525,10 @@ type answer struct {
 	unhandled string
 }
 
-// unhandledAnswer is the answer of a route that cannot answer its request, for the reason why.
 func unhandledAnswer(why string) answer { return answer{unhandled: why} }
 
-// noContent is GitHub's answer that holds no body.
 func noContent() answer { return answer{status: http.StatusNoContent, header: http.Header{}} }
 
-// jsonAnswer is value as GitHub's JSON answer at status. Every value is the package's own maps
-// and structs of strings, numbers and times, which always encode.
 func jsonAnswer(status int, value any) answer {
 	body, err := json.Marshal(value)
 	if err != nil {
@@ -449,7 +537,6 @@ func jsonAnswer(status int, value any) answer {
 	return answer{status: status, body: body, header: http.Header{"Content-Type": {"application/json; charset=utf-8"}}}
 }
 
-// notFound is GitHub's answer for a thing it does not hold.
 func notFound() answer {
 	return jsonAnswer(http.StatusNotFound, map[string]string{"message": "Not Found"})
 }

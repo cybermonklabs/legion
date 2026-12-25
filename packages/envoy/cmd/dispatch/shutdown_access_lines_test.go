@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// gatedWriter is a stderr whose every Write waits for open, and then writes to the log the test
-// reads, which the final metrics lines are written to as well, so the log holds the order the two
-// were written in.
 type gatedWriter struct {
 	gate   chan struct{}
 	opened sync.Once
@@ -47,8 +44,6 @@ func TestTheShutdownWritesEveryAccessLineBeforeTheFinalMetrics(t *testing.T) {
 	const queued = 20
 	database := storetest.Open(t)
 	registry := metrics.New()
-	// The request series is registered, as main's observer registers it, so the final lines hold
-	// at least its HELP and TYPE lines.
 	accesslog.NewObserver(registry, nil)
 	log := &logtest.Buffer{}
 	stderr := &gatedWriter{gate: make(chan struct{}), log: log}
@@ -71,12 +66,12 @@ func TestTheShutdownWritesEveryAccessLineBeforeTheFinalMetrics(t *testing.T) {
 	final := finalMetricsStep(true, nil, registry, slog.New(slog.NewJSONHandler(log, nil)))
 	served := make(chan error, 1)
 	go func() {
-		_, err := serveUntilStopped(ctx, cancel, &http.Server{Handler: http.NotFoundHandler()}, listener, documentService, database.Pool,
+		server := &http.Server{Handler: http.NotFoundHandler()}
+		_, err := serveUntilStopped(ctx, cancel, server, startServing(cancel, server, listener), documentService, database.Pool,
 			func(time.Time) {}, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), lines, final)
 		served <- err
 	}()
 	cancel()
-	// Each outcome is served from the writer's start at 0, so the reads take its value.
 	dropped := accesslog.LinesMetric + `{outcome="` + accesslog.LineDropped + `"}`
 	abandoned := accesslog.LinesMetric + `{outcome="` + accesslog.LineAbandoned + `"}`
 	testwait.Until(t, "the stop's last step to close the access writer", func() (string, bool) {

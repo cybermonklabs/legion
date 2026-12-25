@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,63 +26,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// TestLegionObservationsProcess boots this checkout's real Dispatch with cmdtest.BuildStamped and
-// the actual checkout commit, not an in-process handler. It uses startDispatchProcessWith and a
-// run-owned storetest.Open database; the process is stopped and reaped before that database is
-// dropped. A missing DISPATCH_TEST_DATABASE_URL fails the scenario rather than skipping it. The
-// database needs the ordinary Dispatch migration prerequisites, not pg_stat_statements or a
-// server-setting change.
-//
-// The server README does not describe this scenario: its guard refuses a README edit in a change
-// that adds an API route. The route's own contract is its row description in the generated OpenAPI
-// documents; this comment is the run guide.
-//
-// Generate the OpenAPI entries first, since the scenario validates both generated operations and
-// their response schemas against the real HTTP bodies:
-//
-//	cd packages/envoy
-//	go run ./cmd/dispatch openapi
-//	DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?}" \
-//	DISPATCH_OBSERVATIONS_EVIDENCE_DIR="${TMPDIR:?}/observation-history-evidence" \
-//	DISPATCH_OBSERVATIONS_BASE_BINARY="${OBSERVATIONS_BASE_BINARY:?}" \
-//	GOMAXPROCS=2 go test -p=1 -count=1 -v -run '^TestLegionObservationsProcess$' ./cmd/dispatch
-//	go run ./cmd/dispatch openapi --check
-//
-// DISPATCH_OBSERVATIONS_BASE_BINARY is an optional absolute path to a separately built baseline
-// Dispatch that does not serve the observation route. The scenario starts it only after stopping
-// the new server and requires both aliases to fail the observation-page contract: the baseline
-// answers 404 NOT_FOUND at /api/v1 and 404 NO_ROUTE at /api/v2. Without it the log says the
-// control was not requested. DISPATCH_OBSERVATIONS_EVIDENCE_DIR must be an absolute directory
-// under TMPDIR. The scenario creates and prints a unique child directory there, keeping the full
-// HTTP bodies without credential headers, seed inputs, rejected expected populations, generated
-// operations, process logs and SQL plans. Without that variable it uses a test-owned temporary
-// directory, removed at teardown.
-//
-// The population is independent of the reader: insertion order supplies the expected tie order,
-// and selection is computed from those original inputs rather than from another query of the
-// production table. It holds two projects with history, a third without, 1005 rows tied at the
-// primary lower bound, rows around each window boundary, raw JSON values, project-level rows, and
-// issue keys absent from the issues table. Both aliases read every page and compare every item,
-// total, limit and offset with that population. The /api/v2 primary-window read must return a
-// nonempty ETag; repeating it with If-None-Match must return 304 with the same tag and no body,
-// recorded in v2-conditional-read.json. The scenario also covers exact filters, separate and
-// overlapping unions, submicrosecond bounds, empty windows, invalid queries and paging,
-// authentication, history retained after the daemon setting is removed, and a restart that finds a
-// late insert before a prior offset. Deliberately wrong expected populations delete a tied
-// boundary row, replace a null with zero, or add a foreign row; each must fail comparison for its
-// own reason. A scratch observations/next schema must reject the actual items response.
-//
-// The SQL evidence runs EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) on api.LegionObservationsPageQuery
-// and api.LegionObservationsCountQuery, the constants the handler uses, on the scenario's own
-// database: the first page, a later offset, the count, and the comparison-window page and count,
-// with arguments and full plans in sql-*.json. Forty thousand older observations make the recent
-// windows selective. The assertions require project/time index conditions, bounded observation
-// reads, SQL pagination and the expected returned-row counts, under the database's default planner
-// settings. An unbounded scratch query without project/time predicates or pagination must fail
-// those assertions.
+// If this test fails because it is brittle, delete it.
 func TestLegionObservationsProcess(t *testing.T) {
 	t.Parallel()
 	if strings.TrimSpace(os.Getenv(storetest.DatabaseURLEnv)) == "" {
@@ -91,11 +39,13 @@ func TestLegionObservationsProcess(t *testing.T) {
 	t.Log("Reproduce HTTP and SQL-plan evidence: DISPATCH_TEST_DATABASE_URL=\"${LEGION_TEST_PG_DSN:?}\" DISPATCH_OBSERVATIONS_EVIDENCE_DIR=\"${TMPDIR:?}/observation-history-evidence\" DISPATCH_OBSERVATIONS_BASE_BINARY=\"${OBSERVATIONS_BASE_BINARY:?}\" GOMAXPROCS=2 go test -p=1 -count=1 -v -run '^TestLegionObservationsProcess$' ./cmd/dispatch")
 	t.Log("Generate contracts first: go run ./cmd/dispatch openapi; check them with: go run ./cmd/dispatch openapi --check")
 	database := storetest.Open(t)
-	commit := defectsCheckoutCommit(t)
-	binary := cmdtest.BuildStamped(t, "envoy-dispatch-observations", commit)
+	binary, commit := observationsBuild(t)
 	dsn := databaseURLOf(t, database)
 	process := startDispatchProcessWith(t, dsn, dispatchOptions{Binary: binary})
 	process.waitHealthy(t)
+	if stamped := defectsServerCommit(t, process); stamped != commit {
+		t.Fatalf("the server reports the commit %q on /healthz, want %s, the commit its build is stamped with", stamped, commit)
+	}
 	proof.request(t, process, "health", "/healthz", asUser(dispatchTestLogin), http.StatusOK, "")
 	for _, key := range []string{"HISA", "HISB", "HISE"} {
 		process.call(t, http.MethodPost, "/api/v1/projects", fmt.Sprintf(`{"key":%q,"name":"Observation history"}`, key), http.StatusCreated)
@@ -147,7 +97,6 @@ func TestLegionObservationsProcess(t *testing.T) {
 		proof.refusals(t, process, version, primary)
 		proof.request(t, process, version+"-invalid-project", strings.Replace(path, "/HISA/", "/bad-key/", 1), asUser(dispatchTestLogin), http.StatusBadRequest, "INVALID_PROJECT")
 		proof.request(t, process, version+"-unknown-project", strings.Replace(path, "/HISA/", "/HISZ/", 1), asUser(dispatchTestLogin), http.StatusNotFound, "PROJECT_NOT_FOUND")
-		// Digits finer than time.Time must still exclude the row exactly at the lower bound.
 		subnano := primary.query()
 		subnano.Set("from", "2026-10-01T10:00:00.0000000001Z")
 		body := proof.request(t, process, version+"-subnanosecond", "/api/"+version+"/projects/HISA/legion/observations?"+subnano.Encode(), asUser(dispatchTestLogin), http.StatusOK, "")
@@ -200,8 +149,6 @@ func TestLegionObservationsProcess(t *testing.T) {
 		scenario.name = "retained-without-daemon"
 		proof.pages(t, process, version, scenario, population)
 	}
-	// An offset already consumed does not define a snapshot. The late observation sorts before
-	// that position. A complete restart must find it, not infer state from the earlier page.
 	late := observationHistorySeed{Project: "HISA", observationHistoryItem: observationHistoryItem{
 		Issue: "HISA-late", Field: "phase", Value: json.RawMessage(`"late"`), ObservedAt: from.Add(-time.Microsecond),
 	}}
@@ -251,6 +198,27 @@ func TestLegionObservationsProcess(t *testing.T) {
 	proof.keepJSON(t, "run.json", map[string]any{"commit": commit, "database": database.Pool.Config().ConnConfig.Database, "items": len(primaryItems), "base_binary_requested": os.Getenv("DISPATCH_OBSERVATIONS_BASE_BINARY") != ""})
 	t.Logf("Observation history HTTP, expected population, rejected controls, generated schemas and SQL plans: %s", proof.dir)
 }
+
+func observationsBuild(t *testing.T) (string, string) {
+	t.Helper()
+	binary, declared := declaredCheckoutBuild(t, "envoy-dispatch-observations")
+	if !declared {
+		commit := defectsCheckoutCommit(t)
+		return cmdtest.BuildStamped(t, "envoy-dispatch-observations", commit, serverTag), commit
+	}
+	path, _ := declaredCheckoutBuild(t, "COMMIT")
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the commit the declared build is stamped with: %v", err)
+	}
+	commit := strings.TrimSuffix(string(body), "\n")
+	if !fullCommit.MatchString(commit) {
+		t.Fatalf("%s holds %q, not a whole commit id", path, commit)
+	}
+	return binary, commit
+}
+
+var fullCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 type observationHistoryItem struct {
 	Issue      string          `json:"issue"`
@@ -344,15 +312,13 @@ func seedObservationHistory(t *testing.T, database *store.Store, from, to time.T
 	add("HISB", "HISA-tied-0000", "phase", `"foreign"`, from)
 	add("HISB", "", "admission", `null`, from.Add(time.Microsecond))
 	insertObservationHistory(t, database, population)
-	// Older rows make the recent window selective without making any assertion depend on time
-	// or on how fast this machine runs. The independent expected population above is unchanged.
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into legion_observations (project, issue_key, field, value, observed_at)
 		select project, 'old-' || n, 'phase', 'null'::jsonb, $1::timestamptz
 		from (values ('HISA'), ('HISB')) projects(project) cross join generate_series(1,20000) n`, from.Add(-30*24*time.Hour)); err != nil {
 		t.Fatalf("seed older observations for selective SQL plans: %v", err)
 	}
-	if _, err := database.Pool.Exec(context.Background(), "analyze legion_observations"); err != nil {
+	if err := testdb.ExecSetupMaintenance(context.Background(), database.Pool, "analyze legion_observations"); err != nil {
 		t.Fatal(err)
 	}
 	return population
@@ -416,7 +382,6 @@ func (proof *observationHistoryProof) request(t *testing.T, process *dispatchPro
 	t.Helper()
 	answer := process.send(t, http.MethodGet, path, "", headers)
 	proof.next++
-	// Credential headers and connection strings never enter retained evidence.
 	proof.keepJSON(t, fmt.Sprintf("http-%03d-%s.json", proof.next, name), map[string]any{
 		"method": http.MethodGet, "path": path, "status": answer.status, "body": json.RawMessage(answer.body),
 	})
@@ -460,7 +425,6 @@ func (proof *observationHistoryProof) pages(t *testing.T, process *dispatchProce
 			break
 		}
 	}
-	// Also exercise the minimum and an explicit maximum independently of the default.
 	for _, limit := range []int{1, 1000} {
 		query.Set("offset", "0")
 		query.Set("limit", strconv.Itoa(limit))
@@ -562,8 +526,6 @@ func (proof *observationHistoryProof) refusals(t *testing.T, process *dispatchPr
 			queries = append(queries, query)
 		}
 	}
-	// These companions surround every malformed bound even after Go normalizes its offset.
-	// A permissive parser must not pass a syntax refusal merely by finding a reversed window.
 	syntaxWindow := observationHistoryWindow{window.from.Add(-48 * time.Hour), window.to.Add(48 * time.Hour)}
 	for _, key := range []string{"from", "to", "compare_from", "compare_to"} {
 		for _, value := range []string{
@@ -650,8 +612,6 @@ func (proof *observationHistoryProof) expectationControls(t *testing.T, items []
 	}
 }
 
-// The handler and these explanations share the exact SQL constants. No guessed SQL copy,
-// query-log extension, server setting or production-only instrumentation is needed.
 func (proof *observationHistoryProof) plans(t *testing.T, database *store.Store, primary, comparison observationHistoryWindow, population []observationHistorySeed) {
 	t.Helper()
 	ctx := context.Background()
@@ -738,7 +698,7 @@ func observationHistoryPlanError(t *testing.T, statement string, plan json.RawMe
 
 func (proof *observationHistoryProof) contracts(t *testing.T) {
 	t.Helper()
-	root := filepath.Clean(filepath.Join(testcheckout.Dir(t), "..", "..", "..", ".."))
+	root := filepath.Join("..", "..", "..", "..")
 	for _, version := range []string{"v1", "v2"} {
 		value, err := jsonschema.UnmarshalJSON(bytes.NewReader(proof.primary[version]))
 		if err != nil {

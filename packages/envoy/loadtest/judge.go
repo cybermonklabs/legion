@@ -2,9 +2,7 @@ package main
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -17,113 +15,82 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-
-	"golang.org/x/oauth2"
 )
 
-// loadgen judge reads a run's four series from each Dispatch process (metrics.go's sampler), the
-// clone's CPU (cloudsqlcpu.go) and its statements (pgstats.go), and writes the report of named
-// measures (K5, report.go): a verdict per family and kind, per route of more than 1,000 requests a
-// day, the global error rate, live delivery, the database's CPU and the pod restarts, each gated,
-// and the probe lines of Part E. It exits 0 when every gated measure passes, 1 naming each that
-// fails, 2 naming each that is unmeasured and none fails (reportExit).
-
-// httpDurationMetric, poolAcquireMetric and liveDeliveryMetric are the three histograms the judge
-// reads, and oldestUnsentMetric the gauge; the server's own names (internal/dispatch).
 const (
-	httpDurationMetric = accesslog.RequestDurationMetric
-	poolAcquireMetric  = store.PoolAcquireMetric
-	liveDeliveryMetric = events.LiveDeliveryMetric
+	httpDurationMetric            = accesslog.RequestDurationMetric
+	poolAcquireMetric             = store.PoolAcquireMetric
+	liveDeliveryMetric            = events.LiveDeliveryMetric
+	liveDeliveryBeforeStartMetric = events.LiveDeliveryBeforeStartMetric
 )
 
-// routeDailyJudged is the requests a day a route needs in the mix's source day to be judged on its
-// own, above which (strictly) it gets its own measure.
 const routeDailyJudged = 1000
 
-// errorShareLimitFamily and errorShareLimitGlobal are the 5xx-share limits: one family at most 1
-// in 1,000, every family together at most 1 in 2,000.
 const (
 	errorShareLimitFamily = 1.0 / 1000
 	errorShareLimitGlobal = 1.0 / 2000
 )
 
-// liveDeliveryLimit is the p99 limit of a live delivery, socket or bus: at most 1 s.
 const liveDeliveryLimit = 1.0
 
-// cpuP95Limit and cpuMaxLimit are the clone's CPU limits: the p95 of its 1-minute means at most
-// 65%, the highest minute at most 85%.
 const (
 	cpuP95Limit = 0.65
 	cpuMaxLimit = 0.85
 )
 
-// cpuMinuteCompleteness is the share of a window's minutes the CPU file must hold for the CPU to
-// be judged; a window with fewer is unmeasured.
 const cpuMinuteCompleteness = 0.90
 
-// judgeInput is what the judge decides a run's measures from: the window's summed series, the
-// (family, kind) the mix drove and the routes of more than 1,000 a day it judges alone, the
-// database's CPU over the window, the pod restarts, and Part E's probe lines; and, for the ungated
-// diagnostics R3 asks for beside the gated verdicts, the window's top statements, the maximum
-// outbox oldest-unsent gauge, the lock waits, Cloud SQL's disk operations, the replay's per-entry
-// offered/sent/answered/dropped counts, and the exact p95 of the copy's request lines per family.
 type judgeInput struct {
-	Window     windowSeries
-	Families   []routeClass
-	RouteDaily map[string]int64
-	// CPU is the database's CPU over the window and CPUFile the step file it came from: the
-	// Postgres pod's (db-cpu.json) where the step holds it, else Cloud SQL's (cloudsql-cpu.json).
-	CPU                *cloudsqlCPUFile
-	CPUFile            string
-	CPUMinutesExpected int
-	PodRestarts        int
-	Probe              []measure
-	// Effects are Part D's six effects measures (effects.lost, effects.doubled,
-	// effects.number_gaps, effects.cross_project_cycles, effects.out_of_order,
-	// effects.missed_frames), from the step's effects.json; empty for a run that drove no mix.
-	Effects []measure
-	// Diagnostics (ungated).
+	Window                windowSeries
+	Families              []routeClass
+	RouteDaily            map[string]int64
+	ShortEntries          []shortEntry
+	CPU                   *cloudsqlCPUFile
+	CPUFile               string
+	CPUMinutesExpected    int
+	Restarts              *podRestarts
+	Probe                 []measure
+	Unwritten             []measure
+	Effects               []measure
 	Statements            []rankedStatement
 	StatementsPartial     bool
 	OutboxOldestUnsentMax *float64
-	LockWaits             int
+	OutboxBeforeWindow    int
+	OutboxBeforeWindowMax *float64
+	LockWaits             *int
 	DiskReadOps           *float64
 	DiskWriteOps          *float64
 	Entries               []replayEntryCounts
 	RequestLineP95        map[routeFamily]float64
 	RequestLinesUnread    int
 	SampledPeaks          *sampledPeaks
-	// Fleet is the run's fleet.peers (reportFleet), carried into the report ungated; not a measure.
-	Fleet *reportFleet
-	// GitHubFake is the GitHub fake's counts at the window's start and end, nil for a run that
-	// named no fake, whose server has no GitHub App: such a run has no per-read or budget measure.
-	GitHubFake *githubFakeWindow
-	// Measured is the measured window, [From, To), that the budgets scale to an hour.
-	Measured reportWindow
-	// ResultsMix is whether the mix the run replayed holds a results route, which decides whether
-	// the results family is judged: a run that meant to drive it and served none is unmeasured.
-	ResultsMix bool
-	// DeployMix is whether the mix the run replayed holds a deploy write, which decides whether
-	// the deploy measures are judged; DeployLock is the lock sampler's reading of the window.
-	DeployMix  bool
-	DeployLock *deployLockReading
-	// Copy is what copy.json says of the copy's multiple, its source and its open checks; nil for
-	// a step that holds no copy.json.
-	Copy *copyFacts
-	// Merges is the merges driver's record (merges.json), nil for a run that published no merge,
-	// which has no hub measure.
-	Merges *mergesRecord
-	// Load is what the load lines are read from, nil for a run that drove no saved mix; Floors is
-	// loadgen judge's -floors, floorsTenfold to gate them.
-	Load   *loadFacts
-	Floors string
-	// ArtifactsLargestBytes is the largest answer of GET /api/v1/projects/{key}/artifacts in the
-	// copy's request lines, nil where they hold none.
+	Fleet                 *reportFleet
+	GitHubFake            *githubFakeWindow
+	Measured              reportWindow
+	ResultsMix            bool
+	DeployMix             bool
+	DeployLock            *deployLockReading
+	Copy                  *copyFacts
+	Merges                *mergesRecord
+	Load                  *loadFacts
+	Floors                string
 	ArtifactsLargestBytes *int64
+	Layout                *stepLayout
+	Background            reportBackground
+	Rollout               *stepRollout
+	Minutes               []minuteFailures
+	StandIns              *stepStandIns
+	MixDay                *reportWindow
+	DisturbedPods         *reportDisturbedPods
+	Sizing                *sizingReadings
+	FixturePreparation    *fixturePreparation
+	HubStore              *hubStoreRecord
+	AttributionPasses     *attributionPassesRecord
+	BusStream             *busStreamReading
+	CILane                *ciLaneRecord
+	NamedChanges          []heldChange
 }
 
-// replayEntryCounts is one mix entry's offered, sent, answered and dropped request counts, as the
-// run's report gave them (run.go's in-flight bound).
 type replayEntryCounts struct {
 	Entry    string `json:"entry"`
 	Offered  int64  `json:"offered"`
@@ -132,8 +99,6 @@ type replayEntryCounts struct {
 	Dropped  int64  `json:"dropped"`
 }
 
-// percentileLimitsFor are the p95 and p99 limits of a request of family and kind: search has its
-// own (1 and 2.5 s), a read 0.3 and 1 s, a write 0.5 and 2 s.
 func percentileLimitsFor(family routeFamily, kind routeKind) (p95, p99 float64) {
 	switch {
 	case family == familySearch:
@@ -145,40 +110,32 @@ func percentileLimitsFor(family routeFamily, kind routeKind) (p95, p99 float64) 
 	}
 }
 
-// runJudgeMeasures is every measure of input, gated and diagnostic, in the report's order.
 func runJudgeMeasures(in judgeInput) []measure {
 	var measures []measure
-	unmeasured := func(id, unit string, limit float64) measure {
+	unmeasured := func(id, unit string, limit float64, reason string) measure {
 		l := limit
-		return measure{ID: id, Unit: unit, Limit: &l, Comparison: compareAtMost, Gated: true, State: measureUnmeasured, Reason: in.Window.Reason}
+		return measure{ID: id, Unit: unit, Limit: &l, Comparison: compareAtMost, Gated: true, State: measureUnmeasured, Reason: reason}
+	}
+	requestMeasures := func(idOf func(stat string) string, keep func(map[string]string) bool, p95Limit, p99Limit float64) []measure {
+		reason := in.Window.Reason
+		if !in.Window.Unmeasured {
+			reason = in.shortOf(keep)
+		}
+		if reason != "" {
+			return []measure{unmeasured(idOf("p95"), unitSeconds, p95Limit, reason), unmeasured(idOf("p99"), unitSeconds, p99Limit, reason),
+				unmeasured(idOf("5xx_rate"), unitRatio, errorShareLimitFamily, reason)}
+		}
+		h := aggregateHistogram(in.Window.Delta, httpDurationMetric, keep)
+		return []measure{percentileMeasure(idOf("p95"), h, 0.95, p95Limit), percentileMeasure(idOf("p99"), h, 0.99, p99Limit),
+			errorShareMeasure(idOf("5xx_rate"), in.Window.Delta, keep, errorShareLimitFamily)}
 	}
 
-	// Per family and kind: p95, p99 and the family's 5xx share.
 	for _, class := range in.Families {
 		p95Limit, p99Limit := percentileLimitsFor(class.Family, class.Kind)
-		id95 := fmt.Sprintf(measureFamilyIDFormat, class.Family, class.Kind, "p95")
-		id99 := fmt.Sprintf(measureFamilyIDFormat, class.Family, class.Kind, "p99")
-		if in.Window.Unmeasured {
-			measures = append(measures, unmeasured(id95, unitSeconds, p95Limit), unmeasured(id99, unitSeconds, p99Limit))
-			continue
-		}
-		h := aggregateHistogram(in.Window.Delta, httpDurationMetric, keepClass(class))
-		measures = append(measures,
-			percentileMeasure(id95, h, 0.95, p95Limit),
-			percentileMeasure(id99, h, 0.99, p99Limit))
-	}
-	// One 5xx-share measure per family the mix drove.
-	for _, family := range distinctFamilies(in.Families) {
-		id := fmt.Sprintf("family.%s.5xx_rate", family)
-		if in.Window.Unmeasured {
-			measures = append(measures, unmeasured(id, unitRatio, errorShareLimitFamily))
-			continue
-		}
-		measures = append(measures, errorShareMeasure(id, in.Window.Delta, keepFamily(family), errorShareLimitFamily))
+		idOf := func(stat string) string { return fmt.Sprintf(measureFamilyIDFormat, class.Family, class.Kind, stat) }
+		measures = append(measures, requestMeasures(idOf, keepClass(class), p95Limit, p99Limit)...)
 	}
 
-	// Per route of more than 1,000 a day in the mix's source day, but the artifacts listing, which
-	// is judged only with its family.
 	for _, route := range sortedKeys(in.RouteDaily) {
 		if in.RouteDaily[route] <= routeDailyJudged {
 			continue
@@ -189,89 +146,110 @@ func runJudgeMeasures(in judgeInput) []measure {
 		}
 		class := classifyRoute(method, pattern)
 		p95Limit, p99Limit := percentileLimitsFor(class.Family, class.Kind)
-		id95 := fmt.Sprintf(measureRouteIDFormat, method, pattern, "p95")
-		id99 := fmt.Sprintf(measureRouteIDFormat, method, pattern, "p99")
-		if in.Window.Unmeasured {
-			measures = append(measures, unmeasured(id95, unitSeconds, p95Limit), unmeasured(id99, unitSeconds, p99Limit))
-			continue
-		}
-		h := aggregateHistogram(in.Window.Delta, httpDurationMetric, keepRoute(method, pattern))
-		measures = append(measures,
-			percentileMeasure(id95, h, 0.95, p95Limit),
-			percentileMeasure(id99, h, 0.99, p99Limit))
+		idOf := func(stat string) string { return fmt.Sprintf(measureRouteIDFormat, method, pattern, stat) }
+		measures = append(measures, requestMeasures(idOf, keepRoute(method, pattern), p95Limit, p99Limit)...)
 	}
 
-	// The results family, and with the GitHub fake the requests of each read and the budgets.
-	measures = append(measures, resultsMeasures(in)...)
+	measures = append(measures, unmeasuredWhere(resultsMeasures(in), in.shortOf(keepResults))...)
 	if in.GitHubFake != nil {
 		measures = append(measures, githubBudgetMeasures(in.GitHubFake, in.Measured)...)
 	}
-	// The deploy write and its lock wait, the live hub, and the load lines.
-	measures = append(measures, deployMeasures(in)...)
+	measures = append(measures, unmeasuredWhere(deployMeasures(in), in.shortOf(keepDeploys))...)
 	measures = append(measures, hubMeasures(in)...)
 	measures = append(measures, loadMeasures(in)...)
 	measures = append(measures, artifactsRouteMeasures(in)...)
 
-	// The global 5xx rate.
-	if in.Window.Unmeasured {
-		measures = append(measures, unmeasured(measureErrorsAll5xx, unitRatio, errorShareLimitGlobal))
-	} else {
-		measures = append(measures, errorShareMeasure(measureErrorsAll5xx, in.Window.Delta, func(map[string]string) bool { return true }, errorShareLimitGlobal))
+	all := func(map[string]string) bool { return true }
+	switch {
+	case in.Window.Unmeasured:
+		measures = append(measures, unmeasured(measureErrorsAll5xx, unitRatio, errorShareLimitGlobal, in.Window.Reason))
+	case in.shortOf(all) != "":
+		measures = append(measures, unmeasured(measureErrorsAll5xx, unitRatio, errorShareLimitGlobal, in.shortOf(all)))
+	default:
+		measures = append(measures, errorShareMeasure(measureErrorsAll5xx, in.Window.Delta, all, errorShareLimitGlobal))
 	}
 
-	// Live delivery, socket and bus.
-	for _, path := range []events.DeliveryPath{events.DeliveredSocket, events.DeliveredBus} {
-		id := measureLiveSocketP99
-		if path == events.DeliveredBus {
-			id = measureLiveBusP99
-		}
+	for _, path := range events.DeliveryPaths {
+		id := fmt.Sprintf(measureLiveP99Format, path)
 		if in.Window.Unmeasured {
-			measures = append(measures, unmeasured(id, unitSeconds, liveDeliveryLimit))
+			measures = append(measures, unmeasured(id, unitSeconds, liveDeliveryLimit, in.Window.Reason))
 			continue
 		}
-		h := aggregateHistogram(in.Window.Delta, liveDeliveryMetric, func(labels map[string]string) bool { return labels["path"] == string(path) })
+		h := aggregateHistogram(in.Window.Delta, liveDeliveryMetric, keepDeliveryPath(path))
 		measures = append(measures, percentileMeasure(id, h, 0.99, liveDeliveryLimit))
 	}
-	// The unstamped total, a diagnostic.
 	unstamped := float64(in.Window.Unstamped)
 	measures = append(measures, measure{ID: measureLiveUnstamped, Value: &unstamped, Unit: unitCount, State: measurePass})
 
-	// The database's CPU.
 	measures = append(measures, cpuMeasures(in.CPU, in.CPUFile, in.CPUMinutesExpected)...)
 
-	// Pod restarts.
-	restarts := float64(in.PodRestarts)
-	restartLimit := 0.0
-	restartState := measurePass
-	if in.PodRestarts > 0 {
-		restartState = measureFail
+	if in.Restarts != nil {
+		measures = append(measures, in.Restarts.measure())
 	}
-	measures = append(measures, measure{ID: measurePodsRestarts, Value: &restarts, Unit: unitCount, Limit: &restartLimit, Comparison: compareAtMost, Gated: true, State: restartState})
+	if in.HubStore != nil {
+		measures = append(measures, hubStoreMeasures(*in.HubStore)...)
+	}
+	measures = append(measures, attributionMeasures(in)...)
+	if in.BusStream != nil {
+		measures = append(measures, busStreamMeasure(*in.BusStream))
+	}
+	if in.CILane != nil {
+		measures = append(measures, ciLaneMeasure(*in.CILane))
+	}
+	measures = append(measures, standInMeasures(in)...)
+	measures = append(measures, prewindowMeasures(in.Background)...)
 
-	// Part D's six effects measures, gated at most 0 (effects.json, via judge-input); a run that
-	// drove no mix carries none.
 	measures = append(measures, in.Effects...)
 
-	// The ungated diagnostics R3 asks for beside the gated verdicts.
 	measures = append(measures, judgeDiagnostics(in)...)
 
-	// Part E's probe lines.
 	measures = append(measures, in.Probe...)
+	measures = append(measures, in.Unwritten...)
+	return withLackedChanges(withStandInAnswers(measures, in.StandIns), in.NamedChanges)
+}
+
+func keepDeliveryPath(path events.DeliveryPath) func(map[string]string) bool {
+	return func(labels map[string]string) bool { return labels["path"] == string(path) }
+}
+
+type shortEntry struct {
+	Entry   string `json:"entry"`
+	Method  string `json:"method"`
+	Route   string `json:"route"`
+	Offered int64  `json:"offered"`
+	Sent    int64  `json:"sent"`
+}
+
+func (in judgeInput) shortOf(keep func(map[string]string) bool) string {
+	var named []string
+	for _, e := range in.ShortEntries {
+		if keep(map[string]string{"method": e.Method, "route": e.Route}) {
+			named = append(named, fmt.Sprintf("%s sent %d of %d offered", e.Entry, e.Sent, e.Offered))
+		}
+	}
+	if len(named) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("the replay sent under %.0f%% of an entry's offer: %s", mixUnmeasuredBelow*100, strings.Join(named, "; "))
+}
+
+func unmeasuredWhere(measures []measure, reason string) []measure {
+	if reason == "" {
+		return measures
+	}
+	for i := range measures {
+		if measures[i].Gated {
+			measures[i].State, measures[i].Reason, measures[i].Value, measures[i].Basis = measureUnmeasured, reason, nil, nil
+		}
+	}
 	return measures
 }
 
-// diagnostic is one ungated measure: a value with no limit, so it decides no verdict.
 func diagnostic(id string, value float64, unit string) measure {
 	v := value
 	return measure{ID: id, Value: &v, Unit: unit, State: measurePass}
 }
 
-// judgeDiagnostics are the ungated measures R3 asks for beside the gated verdicts: the count and
-// p50 and 5xx count of each family/kind and qualifying route, the pool-acquire p99 by pool, the
-// outbox's oldest-unsent maximum, the room series at their sampled peak, the top statements of the
-// window, the lock waits, Cloud SQL's disk operations, the replay's offered/sent/answered/dropped
-// per entry, series.agreement, the series' p95 beside the copy's own request lines' p95 for each
-// family, and the lines of the pods' logs that could not be read for it.
 func judgeDiagnostics(in judgeInput) []measure {
 	var out []measure
 	if !in.Window.Unmeasured {
@@ -294,18 +272,19 @@ func judgeDiagnostics(in judgeInput) []measure {
 			}
 			out = append(out, countP50Fives(fmt.Sprintf("route.%s %s", method, pattern), in.Window.Delta, h, keepRoute(method, pattern))...)
 		}
-		// Pool acquire p99 by pool.
 		for _, pool := range distinctLabel(in.Window.Delta, poolAcquireMetric+"_count", "pool") {
 			h := aggregateHistogram(in.Window.Delta, poolAcquireMetric, func(labels map[string]string) bool { return labels["pool"] == pool })
 			if p99, ok := h.interpolatedPercentile(0.99); ok {
 				out = append(out, diagnostic(fmt.Sprintf("db.pool.%s.acquire_p99", pool), p99, unitSeconds))
 			}
 		}
-		// The p50 of each live delivery path.
-		for _, path := range []events.DeliveryPath{events.DeliveredSocket, events.DeliveredBus} {
-			h := aggregateHistogram(in.Window.Delta, liveDeliveryMetric, func(labels map[string]string) bool { return labels["path"] == string(path) })
+		for _, path := range events.DeliveryPaths {
+			h := aggregateHistogram(in.Window.Delta, liveDeliveryMetric, keepDeliveryPath(path))
 			if p50, ok := h.interpolatedPercentile(0.5); ok {
 				out = append(out, diagnostic(fmt.Sprintf("live.%s.p50", path), p50, unitSeconds))
+			}
+			if n, ok := in.Window.Delta[metricKey(liveDeliveryBeforeStartMetric, map[string]string{"path": string(path)})]; ok {
+				out = append(out, diagnostic(fmt.Sprintf(measureLiveBeforeStartFormat, path), n, unitCount))
 			}
 		}
 	}
@@ -313,14 +292,19 @@ func judgeDiagnostics(in judgeInput) []measure {
 		out = append(out, diagnostic("outbox.oldest_unsent.max", *in.OutboxOldestUnsentMax, unitSeconds))
 	}
 	out = append(out, sampledPeakMeasures(in.SampledPeaks)...)
-	out = append(out, diagnostic("db.lock_waits", float64(in.LockWaits), unitCount))
+	if in.OutboxBeforeWindowMax != nil {
+		out = append(out, diagnostic(measureOutboxBeforeWindow, float64(in.OutboxBeforeWindow), unitCount),
+			diagnostic(measureOutboxBeforeWindowMax, *in.OutboxBeforeWindowMax, unitSeconds))
+	}
+	if in.LockWaits != nil {
+		out = append(out, diagnostic(measureDBLockWaits, float64(*in.LockWaits), unitCount))
+	}
 	if in.DiskReadOps != nil {
 		out = append(out, diagnostic("db.disk.read_ops", *in.DiskReadOps, unitCount))
 	}
 	if in.DiskWriteOps != nil {
 		out = append(out, diagnostic("db.disk.write_ops", *in.DiskWriteOps, unitCount))
 	}
-	// The window's top statements by their increase.
 	for _, s := range in.Statements {
 		m := diagnostic(fmt.Sprintf("db.statement.%d.total_exec_time_increase", s.QueryID), s.TotalExecTimeIncrease, "ms")
 		if in.StatementsPartial {
@@ -328,7 +312,6 @@ func judgeDiagnostics(in judgeInput) []measure {
 		}
 		out = append(out, m)
 	}
-	// The replay's offered, sent, answered and dropped per mix entry.
 	for _, e := range in.Entries {
 		for _, c := range []struct {
 			suffix string
@@ -337,7 +320,6 @@ func judgeDiagnostics(in judgeInput) []measure {
 			out = append(out, diagnostic(fmt.Sprintf("replay.%s.%s", e.Entry, c.suffix), float64(c.value), unitCount))
 		}
 	}
-	// series.agreement: the series' p95 beside the copy's request lines' p95, per family.
 	for _, family := range slices.Sorted(maps.Keys(in.RequestLineP95)) {
 		if in.Window.Unmeasured {
 			continue
@@ -360,7 +342,6 @@ func judgeDiagnostics(in judgeInput) []measure {
 	return out
 }
 
-// countP50Fives are the count, p50 and 5xx count of one family/kind or route.
 func countP50Fives(base string, delta map[string]float64, h seriesHist, keep func(map[string]string) bool) []measure {
 	fives := aggregateHistogram(delta, httpDurationMetric, func(labels map[string]string) bool {
 		return keep(labels) && labels["code"] == "5xx"
@@ -375,7 +356,6 @@ func countP50Fives(base string, delta map[string]float64, h seriesHist, keep fun
 	return out
 }
 
-// distinctLabel are the distinct values of label in every series of metric in the delta, sorted.
 func distinctLabel(delta map[string]float64, metric, label string) []string {
 	seen := map[string]bool{}
 	for key := range delta {
@@ -387,24 +367,19 @@ func distinctLabel(delta map[string]float64, metric, label string) []string {
 	return sortedKeys(seen)
 }
 
-// requestLines is what judge-input reads of the copy's request lines: each family's elapsed times
-// (ms) and the largest answer of the artifacts listing, which the report gives on a line of its
-// own. The Dispatch pods' logs the run followed (final-metrics-<pod>.log) hold the request lines
-// in either form (mix_line.go), the JSON form as the raw line the server wrote, beside the default
-// logger's text lines, scanned across pods.
 type requestLines struct {
 	byFamily         map[routeFamily][]int64
 	artifactsLargest *int64
+	sweeps           []compactionSweepPass
+	sweepUnread      string
+	sentBatches      []outboxSentBatch
 }
 
-// read adds each request line of r, and returns how many lines it could not read: a line of
-// another message is passed over, and a request line of family none counts for no family; a line
-// in neither form, or a request line that lacks a member requestLineOf needs, is unread.
 func (rl *requestLines) read(r io.Reader) (int, error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1<<16), 1<<20)
 	unread := 0
-	for sc.Scan() {
+	for n := 1; sc.Scan(); n++ {
 		text := strings.TrimSpace(sc.Text())
 		if text == "" {
 			continue
@@ -412,6 +387,22 @@ func (rl *requestLines) read(r io.Reader) (int, error) {
 		fields, err := parseLineFields(text)
 		if err != nil {
 			unread++
+			if strings.Contains(text, compactionSweepMsgField) {
+				rl.unreadSweep(n, time.Time{}, err)
+			}
+			continue
+		}
+		pass, isSweep, err := compactionSweepPassOf(fields)
+		switch {
+		case err != nil:
+			rl.unreadSweep(n, pass.At, err)
+			continue
+		case isSweep:
+			rl.sweeps = append(rl.sweeps, pass)
+			continue
+		}
+		if batch, ok := outboxSentBatchOf(fields); ok {
+			rl.sentBatches = append(rl.sentBatches, batch)
 			continue
 		}
 		if !namesRequestMessage(fields) {
@@ -433,9 +424,17 @@ func (rl *requestLines) read(r io.Reader) (int, error) {
 	return unread, sc.Err()
 }
 
-// requestLineP95OfFamilies is each family's nearest-rank p95, in seconds, over its request lines'
-// elapsed times; a family with no line is dropped. series.agreement reads it beside the series' own
-// p95.
+func (rl *requestLines) unreadSweep(n int, at time.Time, why error) {
+	if rl.sweepUnread != "" {
+		return
+	}
+	where := fmt.Sprintf("line %d", n)
+	if !at.IsZero() {
+		where += " (at " + at.UTC().Format(time.RFC3339Nano) + ")"
+	}
+	rl.sweepUnread = where + ", a compaction sweep line, does not read: " + why.Error()
+}
+
 func requestLineP95OfFamilies(byFamily map[routeFamily][]int64) map[routeFamily]float64 {
 	out := map[routeFamily]float64{}
 	for family, ms := range byFamily {
@@ -446,9 +445,6 @@ func requestLineP95OfFamilies(byFamily map[routeFamily][]int64) map[routeFamily]
 	return out
 }
 
-// requestLineP95ByFamily is the exact p95 of the copy's own request lines, in seconds, for each
-// family, read from one reader of the Dispatch pods' logs, and the count of its lines that could
-// not be read (requestLines.read).
 func requestLineP95ByFamily(r io.Reader) (map[routeFamily]float64, int, error) {
 	rl := requestLines{byFamily: map[routeFamily][]int64{}}
 	unread, err := rl.read(r)
@@ -458,8 +454,6 @@ func requestLineP95ByFamily(r io.Reader) (map[routeFamily]float64, int, error) {
 	return requestLineP95OfFamilies(rl.byFamily), unread, nil
 }
 
-// keepClass accepts a histogram series of the class (family and kind); keepFamily any kind of the
-// family; keepRoute the one route.
 func keepClass(class routeClass) func(map[string]string) bool {
 	return func(labels map[string]string) bool {
 		return classifyRoute(labels["method"], labels["route"]) == class
@@ -478,20 +472,6 @@ func keepRoute(method, pattern string) func(map[string]string) bool {
 	}
 }
 
-// distinctFamilies are the families of classes, in the order they first appear.
-func distinctFamilies(classes []routeClass) []routeFamily {
-	var out []routeFamily
-	for _, c := range classes {
-		if !slices.Contains(out, c.Family) {
-			out = append(out, c.Family)
-		}
-	}
-	return out
-}
-
-// percentileMeasure is one percentile verdict: the count at or below the limit's bucket over the
-// total (inclusive) decides it, and the shown value is the interpolated estimate, labelled so. A
-// histogram with no observation is unmeasured.
 func percentileMeasure(id string, h seriesHist, quantile, limit float64) measure {
 	l := limit
 	if h.Count <= 0 {
@@ -510,7 +490,6 @@ func percentileMeasure(id string, h seriesHist, quantile, limit float64) measure
 	}
 }
 
-// errorShareMeasure is the 5xx share of the series keep accepts over their total, held at limit.
 func errorShareMeasure(id string, delta map[string]float64, keep func(map[string]string) bool, limit float64) measure {
 	total := aggregateHistogram(delta, httpDurationMetric, keep).Count
 	fives := aggregateHistogram(delta, httpDurationMetric, func(labels map[string]string) bool {
@@ -529,9 +508,6 @@ func errorShareMeasure(id string, delta map[string]float64, keep func(map[string
 		Basis: &measureBasis{AtOrBelow: int64(fives), Total: int64(total)}}
 }
 
-// cpuMeasures are db.cpu.p95_1m and db.cpu.max_1m: the database's CPU over the window, from file,
-// each naming its source; unmeasured when no file was read, it holds no sample, or it holds fewer
-// than 90% of the window's minutes.
 func cpuMeasures(cpu *cloudsqlCPUFile, file string, minutesExpected int) []measure {
 	p95Limit, maxLimit := cpuP95Limit, cpuMaxLimit
 	unmeasured := func(reason string) []measure {
@@ -559,7 +535,6 @@ func cpuMeasures(cpu *cloudsqlCPUFile, file string, minutesExpected int) []measu
 	return out
 }
 
-// atMostMeasure is a gated measure whose value passes at or below limit.
 func atMostMeasure(id string, value, limit float64, unit string) measure {
 	v, l := value, limit
 	state := measurePass
@@ -569,13 +544,12 @@ func atMostMeasure(id string, value, limit float64, unit string) measure {
 	return measure{ID: id, Value: &v, Unit: unit, Limit: &l, Comparison: compareAtMost, Gated: true, State: state}
 }
 
-// renderReportMarkdown writes REPORT.md: the run's identity and a table of its measures, each with
-// its state, value, limit and basis.
 func renderReportMarkdown(r report) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Load test report\n\nRun %s, image %s, commit %s.\n\n", r.Run.RunID, r.Run.ServerImageDigest, r.Run.ServerCommit)
-	fmt.Fprintln(&b, "| measure | state | value | limit | basis |")
-	fmt.Fprintln(&b, "| --- | --- | --- | --- | --- |")
+	renderNamedChangesMarkdown(&b, r.Run.NamedChanges)
+	fmt.Fprintln(&b, "| measure | state | value | limit | basis | reason |")
+	fmt.Fprintln(&b, "| --- | --- | --- | --- | --- | --- |")
 	for _, m := range r.Measures {
 		value := "—"
 		if m.Value != nil {
@@ -592,257 +566,72 @@ func renderReportMarkdown(r report) string {
 		if m.Basis != nil {
 			basis = fmt.Sprintf("%d / %d", m.Basis.AtOrBelow, m.Basis.Total)
 		}
-		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n", m.ID, m.State, value, limit, basis)
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n", m.ID, m.State, value, limit, basis, strings.ReplaceAll(m.Reason, "|", "\\|"))
 	}
 	renderFleetMarkdown(&b, r.Fleet)
 	renderCPUMarkdown(&b, r.CPU)
 	renderArtifactsMarkdown(&b, r.Measures)
+	renderLayoutMarkdown(&b, r.Layout)
+	renderBackgroundMarkdown(&b, r.Background)
+	renderMinutesMarkdown(&b, r.Minutes)
+	renderScheduleMarkdown(&b, r.Run.Schedule)
+	renderRolloutMarkdown(&b, r.Rollout)
+	renderStandInsMarkdown(&b, r.StandIns, r.Measures)
+	renderFixturePreparationMarkdown(&b, r.FixturePreparation)
+	renderDisturbedPodsMarkdown(&b, r.DisturbedPods)
+	renderSizingMarkdown(&b, r.Sizing)
 	return b.String()
 }
 
-func runJudge(args []string) error {
-	return judgeCommand(context.Background(), args, googleTokenSource, loggingQuota)
-}
-
-// judgeCommand is loadgen judge with where its Google access tokens come from and how far apart its
-// Cloud Logging reads go: the command reads with googleTokenSource at loggingQuota, a test with a
-// static source and no wait. Without -job it judges the step as it is (today's judge -step). With
-// -job it first fetches the Job's files from the Job's log over [-from, -to) into -step (as
-// job-files-fetch does); for a step whose files hold no db-cpu.json (a database outside the pod)
-// it reads the Cloud SQL instance's CPU over the measured window (the window from
-// judge-input.json's run) into cloudsql-cpu.json (as cloudsql-cpu does); and then judges. Its exit
-// status stays the run's verdict (0 all pass, 1 a fail, 2 an unmeasured).
-func judgeCommand(ctx context.Context, args []string, tokenSource func(context.Context) (oauth2.TokenSource, error), pacing loggingPacing) error {
-	fs := newCommandFlagSet("judge", "", "")
-	step := fs.String("step", "", "the step directory holding the sampler's series, the CPU and the probe report (required)")
-	out := fs.String("out", "", "where report.json and REPORT.md are written (default <step>)")
-	floors := fs.String("floors", "", "the floors the load lines are held to: "+floorsTenfold+" holds the dump's age, the peak's offered rate, the sent share, the day's rate and the live sessions to the root's ten-times load (default: reported and not gated)")
-	job := fs.String("job", "", "the Job's name; with -job, judge first fetches the step's files from the Job's log and, for a database outside the pod, reads its CPU, then judges (the run's second step)")
-	namespace := fs.String("namespace", "", "the Job pod's namespace (with -job)")
-	project := fs.String("project", "", "the Google project of the Job's log and the Cloud SQL instance's CPU (with -job)")
-	run := fs.String("run", "", "the run id the framed lines carry (with -job)")
-	instance := fs.String("instance", "", "the Cloud SQL instance whose CPU is read over the window (with -job, for a step whose files hold no "+podCPUFileName+")")
-	vcpus := fs.Float64("vcpus", cloudsqlDefaultVCPUs, "the instance's vCPUs, which the utilization fraction is of (with -job)")
-	fromFlag := fs.String("from", "", "the start of the Job log's time range, RFC3339 (with -job)")
-	toFlag := fs.String("to", "", "the end of the Job log's time range, RFC3339 (with -job)")
-	loggingAPI := fs.String("logging-api", loggingBase, "Cloud Logging's base URL, for a test server (with -job)")
-	monitoringAPI := fs.String("monitoring-api", cloudsqlMonitoringBase, "Cloud Monitoring's base URL, for a test server (with -job)")
-	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge -step <step dir> [-out <dir>] [-floors tenfold]")
-		_, _ = fmt.Fprintln(fs.Output(), "       loadgen judge -step <dir> -job <name> -namespace <ns> -project <p> -run <id> [-instance <name>] -from <t> -to <t> [-floors tenfold]")
-		_, _ = fmt.Fprintln(fs.Output(), "Reads the run's series, the database's CPU (the pod's "+podCPUFileName+", else "+cloudsqlCPUFileName+") and the probe report")
-		_, _ = fmt.Fprintln(fs.Output(), "from the step and writes report.json and REPORT.md; exits 0 all pass, 1 naming each fail, 2 naming each")
-		_, _ = fmt.Fprintln(fs.Output(), "unmeasured. With -job it first reads the Job's files from its log (Cloud Logging), and for a step with no")
-		_, _ = fmt.Fprintln(fs.Output(), podCPUFileName+" the Cloud SQL instance's CPU (Cloud Monitoring).")
-		fs.PrintDefaults()
-	}
-	if err := parseCommandFlags(fs, args); err != nil {
-		return err
-	}
-	switch {
-	case fs.NArg() > 0:
-		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
-	case *step == "":
-		return errors.New("-step is required: the step directory the run wrote its series into")
-	case *floors != "" && *floors != floorsTenfold:
-		return fmt.Errorf("-floors %q is not %s", *floors, floorsTenfold)
-	}
-	if *out == "" {
-		*out = *step
-	}
-	var tokens oauth2.TokenSource
-	if *job != "" {
-		switch {
-		case *namespace == "":
-			return errors.New("-namespace is required with -job: the Job pod's namespace")
-		case *project == "":
-			return errors.New("-project is required with -job: the Google project of the Job's log and the Cloud SQL instance's CPU")
-		case *run == "":
-			return errors.New("-run is required with -job: the run id the framed lines carry")
-		case *fromFlag == "" || *toFlag == "":
-			return errors.New("-from and -to are required with -job: the Job log's time range, RFC3339")
-		case *vcpus <= 0:
-			return fmt.Errorf("-vcpus must be above 0, not %g", *vcpus)
-		}
-		from, err := time.Parse(time.RFC3339, *fromFlag)
-		if err != nil {
-			return fmt.Errorf("-from: %w", err)
-		}
-		to, err := time.Parse(time.RFC3339, *toFlag)
-		if err != nil {
-			return fmt.Errorf("-to: %w", err)
-		}
-		tokens, err = tokenSource(ctx)
-		if err != nil {
-			return err
-		}
-		if err := fetchJobFiles(ctx, *loggingAPI, tokens, pacing, *project, *namespace, *job, *run, from, to, *step); err != nil {
-			return err
-		}
-	}
-	in, run2, err := readJudgeInput(*step)
-	if err != nil {
-		return err
-	}
-	in.Floors = *floors
-	if *job != "" && in.CPUFile != podCPUFileName {
-		if *instance == "" {
-			return errors.New("-instance is required with -job for a step whose files hold no " + podCPUFileName + ": the Cloud SQL instance whose CPU is read")
-		}
-		cpu, err := readCloudSQLCPUForWindow(ctx, *monitoringAPI, tokens, *project, *instance, *vcpus, run2.Window.From, run2.Window.To)
-		if err != nil {
-			return err
-		}
-		if err := writeIndentedJSON(filepath.Join(*step, cloudsqlCPUFileName), cpu); err != nil {
-			return err
-		}
-		in.CPU, in.CPUFile = &cpu, cloudsqlCPUFileName
-		readOps, writeOps, err := writeDiskOpsIntoJudgeInput(ctx, *monitoringAPI, tokens, *project, *instance, *step, run2.Window.From, run2.Window.To)
-		if err != nil {
-			return err
-		}
-		in.DiskReadOps, in.DiskWriteOps = &readOps, &writeOps
-	}
-	measures := runJudgeMeasures(in)
-	rep := report{Schema: reportSchema, Run: run2, Measures: measures, Fleet: in.Fleet, CPU: reportCPUOf(in.CPU, in.CPUFile)}
-	rep.Run.FamiliesVersion = familiesVersion
-	b, err := json.MarshalIndent(rep, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(*out, reportFile), append(b, '\n'), 0o644); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(*out, reportMarkdownFile), []byte(renderReportMarkdown(rep)), 0o644); err != nil {
-		return err
-	}
-	code, named := reportExit(measures)
-	logger := newLogger("judge")
-	switch code {
-	case exitAllPass:
-		logger.Printf("every gated measure passed; wrote %s", filepath.Join(*out, reportFile))
-	case exitFailed:
-		for _, id := range named {
-			logger.Printf("FAIL %s", id)
-		}
-	case exitUnmeasured:
-		for _, id := range named {
-			logger.Printf("UNMEASURED %s", id)
-		}
-	}
-	if code != exitAllPass {
-		os.Exit(code)
-	}
-	return nil
-}
-
-// cloudsqlDiskReadOpsMetric and cloudsqlDiskWriteOpsMetric are Cloud Monitoring's delta counts of
-// the instance's disk read and write operations. judge -job sums each over the window for R3's
-// disk-operations diagnostic (the plan, P-195 item 1: "CPU, disk operations, lock waits").
-const (
-	cloudsqlDiskReadOpsMetric  = "cloudsql.googleapis.com/database/disk/read_ops_count"
-	cloudsqlDiskWriteOpsMetric = "cloudsql.googleapis.com/database/disk/write_ops_count"
-)
-
-// writeDiskOpsIntoJudgeInput reads the instance's disk read and write operations over [ws, we)
-// from Cloud Monitoring (cloudsqlcpu.go's reader), sums each series over the window, writes the two
-// sums into judge-input.json's disk_read_ops and disk_write_ops so the file's R3 diagnostics hold
-// them, and returns them so the judge need not decode the file again. It runs before the judge judges.
-func writeDiskOpsIntoJudgeInput(ctx context.Context, api string, tokens oauth2.TokenSource, project, instance, step string, ws, we time.Time) (float64, float64, error) {
-	databaseID := cloudsqlDatabaseID(project, instance)
-	readPts, err := readCloudSQLSeries(ctx, shortClient, api, tokens, project, cloudsqlDiskReadOpsMetric, databaseID, ws, we)
-	if err != nil {
-		return 0, 0, err
-	}
-	writePts, err := readCloudSQLSeries(ctx, shortClient, api, tokens, project, cloudsqlDiskWriteOpsMetric, databaseID, ws, we)
-	if err != nil {
-		return 0, 0, err
-	}
-	path := filepath.Join(step, judgeInputFile)
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return 0, 0, fmt.Errorf("the run's judge input: %w", err)
-	}
-	var j judgeInputJSON
-	if err := json.Unmarshal(b, &j); err != nil {
-		return 0, 0, fmt.Errorf("%s is not %s: %w", path, judgeInputFile, err)
-	}
-	readOps, writeOps := sumCloudSQLPoints(readPts), sumCloudSQLPoints(writePts)
-	j.DiskReadOps, j.DiskWriteOps = &readOps, &writeOps
-	if err := writeIndentedJSON(path, j); err != nil {
-		return 0, 0, err
-	}
-	return readOps, writeOps, nil
-}
-
-// sumCloudSQLPoints is the sum of the aligned points' values: each disk-ops point is a window-
-// minute delta, so their sum over the window is the total operations.
-func sumCloudSQLPoints(points []cloudsqlPoint) float64 {
-	var total float64
-	for _, p := range points {
-		total += p.Value
-	}
-	return total
-}
-
-// judgeInputFile is the assembled input a run writes into the step directory for the judge: the
-// window's series, the families the mix drove, the routes of more than 1,000 a day, the pod
-// restarts and the probe lines. The CPU is db-cpu.json or cloudsql-cpu.json beside it.
 const judgeInputFile = "judge-input.json"
 
-// judgeInputJSON is judgeInputFile on disk, with the report's run identity.
 type judgeInputJSON struct {
-	Run                reportRun        `json:"run"`
-	Window             windowSeries     `json:"window"`
-	Families           []routeClass     `json:"families"`
-	RouteDaily         map[string]int64 `json:"route_daily"`
-	CPUMinutesExpected int              `json:"cpu_minutes_expected"`
-	PodRestarts        int              `json:"pod_restarts"`
-	Probe              []measure        `json:"probe"`
-	// Effects are Part D's six effects measures, which judge-input reads from effects.json
-	// (evaluateEffects); absent for a run that drove no mix.
-	Effects               []measure           `json:"effects,omitempty"`
-	Statements            []rankedStatement   `json:"statements"`
-	StatementsPartial     bool                `json:"statements_partial"`
-	OutboxOldestUnsentMax *float64            `json:"outbox_oldest_unsent_max"`
-	LockWaits             int                 `json:"lock_waits"`
-	DiskReadOps           *float64            `json:"disk_read_ops"`
-	DiskWriteOps          *float64            `json:"disk_write_ops"`
-	Entries               []replayEntryCounts `json:"entries"`
-	// RequestLineP95 is the exact p95 of the copy's request lines per family (series.agreement),
-	// which judge-input computes from the Dispatch pods' logs (final-metrics-<pod>.log) and writes
-	// here so the Job need not ship those logs to the issue pod.
-	RequestLineP95 map[routeFamily]float64 `json:"request_line_p95,omitempty"`
-	// RequestLinesUnread is how many lines of those logs requestLines.read could not read.
-	RequestLinesUnread int `json:"request_lines_unread,omitempty"`
-	// SampledPeaks are the room series at their sampled peak over every process's scrapes
-	// (sampledPeaksOf); absent where no scrape held one.
-	SampledPeaks *sampledPeaks `json:"sampled_peaks,omitempty"`
-	// Fleet is the run's fleet.peers (reportFleet), read from fleet.json (loadgen fleet-peers)
-	// when the step holds one; absent for a run with no fleet.json, when the report carries none.
-	// judge-input assembles it and the report carries it ungated, beside the run's identity.
-	Fleet *reportFleet `json:"fleet,omitempty"`
-	// GitHubFake is the run's github-fake.json, absent for a run that named no GitHub fake.
-	GitHubFake *githubFakeWindow `json:"github_fake,omitempty"`
-	// ResultsMix is whether the mix the run replayed holds a results route (mixHoldsResults), and
-	// DeployMix whether it holds a deploy write.
-	ResultsMix bool `json:"results_mix,omitempty"`
-	DeployMix  bool `json:"deploy_mix,omitempty"`
-	// DeployLock is the lock sampler's reading of the window (summary.json's ungranted_locks).
-	DeployLock *deployLockReading `json:"deploy_lock,omitempty"`
-	// Copy is what the step's copy.json says of the copy; absent for a step with none.
-	Copy *copyFacts `json:"copy,omitempty"`
-	// Merges is the step's merges.json, absent for a run that published no merge.
-	Merges *mergesRecord `json:"merges,omitempty"`
-	// Load is what the load lines read, absent for a run that drove no saved mix.
-	Load *loadFacts `json:"load,omitempty"`
-	// ArtifactsLargestBytes is the largest answer of the artifacts listing in the copy's request
-	// lines (final-metrics-<pod>.log), absent where they hold none.
-	ArtifactsLargestBytes *int64 `json:"artifacts_largest_bytes,omitempty"`
+	Run                   reportRun                `json:"run"`
+	Window                windowSeries             `json:"window"`
+	Families              []routeClass             `json:"families"`
+	RouteDaily            map[string]int64         `json:"route_daily"`
+	ShortEntries          []shortEntry             `json:"short_entries,omitempty"`
+	CPUMinutesExpected    int                      `json:"cpu_minutes_expected"`
+	Restarts              *podRestarts             `json:"restarts,omitempty"`
+	Probe                 []measure                `json:"probe"`
+	Unwritten             []measure                `json:"unwritten,omitempty"`
+	Effects               []measure                `json:"effects,omitempty"`
+	Statements            []rankedStatement        `json:"statements"`
+	StatementsPartial     bool                     `json:"statements_partial"`
+	OutboxOldestUnsentMax *float64                 `json:"outbox_oldest_unsent_max"`
+	OutboxBeforeWindow    int                      `json:"outbox_before_window,omitempty"`
+	OutboxBeforeWindowMax *float64                 `json:"outbox_before_window_max,omitempty"`
+	LockWaits             *int                     `json:"lock_waits"`
+	DiskReadOps           *float64                 `json:"disk_read_ops"`
+	DiskWriteOps          *float64                 `json:"disk_write_ops"`
+	Entries               []replayEntryCounts      `json:"entries"`
+	RequestLineP95        map[routeFamily]float64  `json:"request_line_p95,omitempty"`
+	RequestLinesUnread    int                      `json:"request_lines_unread,omitempty"`
+	SampledPeaks          *sampledPeaks            `json:"sampled_peaks,omitempty"`
+	Fleet                 *reportFleet             `json:"fleet,omitempty"`
+	GitHubFake            *githubFakeWindow        `json:"github_fake,omitempty"`
+	ResultsMix            bool                     `json:"results_mix,omitempty"`
+	DeployMix             bool                     `json:"deploy_mix,omitempty"`
+	DeployLock            *deployLockReading       `json:"deploy_lock,omitempty"`
+	Copy                  *copyFacts               `json:"copy,omitempty"`
+	Merges                *mergesRecord            `json:"merges,omitempty"`
+	Load                  *loadFacts               `json:"load,omitempty"`
+	ArtifactsLargestBytes *int64                   `json:"artifacts_largest_bytes,omitempty"`
+	Layout                *stepLayout              `json:"layout,omitempty"`
+	Background            reportBackground         `json:"background"`
+	Rollout               *stepRollout             `json:"rollout,omitempty"`
+	Minutes               []minuteFailures         `json:"minutes,omitempty"`
+	StandIns              *stepStandIns            `json:"stand_ins,omitempty"`
+	MixDay                *reportWindow            `json:"mix_day,omitempty"`
+	DisturbedPods         *reportDisturbedPods     `json:"disturbed_pods,omitempty"`
+	Sizing                *sizingReadings          `json:"sizing,omitempty"`
+	FixturePreparation    *fixturePreparation      `json:"fixture_preparation,omitempty"`
+	HubStore              *hubStoreRecord          `json:"hub_store,omitempty"`
+	AttributionPasses     *attributionPassesRecord `json:"attribution_passes,omitempty"`
+	BusStream             *busStreamReading        `json:"bus_stream,omitempty"`
+	CILane                *ciLaneRecord            `json:"ci_lane,omitempty"`
 }
 
-// readJudgeInput reads judge-input.json and the database's CPU from step into a judgeInput: the
-// Postgres pod's db-cpu.json where the step holds it, else cloudsql-cpu.json.
 func readJudgeInput(step string) (judgeInput, reportRun, error) {
 	b, err := os.ReadFile(filepath.Join(step, judgeInputFile))
 	if err != nil {
@@ -856,13 +645,17 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		Window:                j.Window,
 		Families:              j.Families,
 		RouteDaily:            j.RouteDaily,
+		ShortEntries:          j.ShortEntries,
 		CPUMinutesExpected:    j.CPUMinutesExpected,
-		PodRestarts:           j.PodRestarts,
+		Restarts:              j.Restarts,
 		Probe:                 j.Probe,
+		Unwritten:             j.Unwritten,
 		Effects:               j.Effects,
 		Statements:            j.Statements,
 		StatementsPartial:     j.StatementsPartial,
 		OutboxOldestUnsentMax: j.OutboxOldestUnsentMax,
+		OutboxBeforeWindow:    j.OutboxBeforeWindow,
+		OutboxBeforeWindowMax: j.OutboxBeforeWindowMax,
 		LockWaits:             j.LockWaits,
 		DiskReadOps:           j.DiskReadOps,
 		DiskWriteOps:          j.DiskWriteOps,
@@ -880,6 +673,19 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		Merges:                j.Merges,
 		Load:                  j.Load,
 		ArtifactsLargestBytes: j.ArtifactsLargestBytes,
+		Layout:                j.Layout,
+		Background:            j.Background,
+		Rollout:               j.Rollout,
+		Minutes:               j.Minutes,
+		StandIns:              j.StandIns,
+		MixDay:                j.MixDay,
+		DisturbedPods:         j.DisturbedPods,
+		Sizing:                j.Sizing,
+		HubStore:              j.HubStore,
+		AttributionPasses:     j.AttributionPasses,
+		BusStream:             j.BusStream,
+		CILane:                j.CILane,
+		FixturePreparation:    j.FixturePreparation,
 	}
 	for _, c := range []struct{ file, source string }{{podCPUFileName, podCPUSource}, {cloudsqlCPUFileName, cloudsqlCPUSource}} {
 		cpu, found, err := readStepFile[cloudsqlCPUFile](filepath.Join(step, c.file), "database CPU", "a CPU file", true)

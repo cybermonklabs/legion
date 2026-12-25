@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// statementCounts is the count of each series of store.StatementDurationMetric registry holds, by
-// its module and statement labels.
 func statementCounts(t *testing.T, registry *metrics.Registry) map[[2]string]int64 {
 	t.Helper()
 	counts := map[[2]string]int64{}
@@ -50,7 +48,6 @@ func statementCounts(t *testing.T, registry *metrics.Registry) map[[2]string]int
 	return counts
 }
 
-// Each of these defers a statement to a step the ledger runs once it has returned.
 func queueAnExecStep(ledger *Ledger) error {
 	return ledger.Queue(execStep("an exec step", "select 1 as ledger_exec_step_col"))
 }
@@ -102,8 +99,6 @@ func TestEveryDeferredDocsStatementKeepsItsQueueingOwner(t *testing.T) {
 		function string
 		sql      string
 	}
-	// inTransaction runs run in a transaction it rolls back, and holds each statement of want to one
-	// new observation under its function in module docs.
 	inTransaction := func(t *testing.T, run func(tx pgx.Tx) []owned) {
 		t.Helper()
 		before := statementCounts(t, registry)
@@ -203,8 +198,6 @@ func TestEveryDeferredDocsStatementKeepsItsQueueingOwner(t *testing.T) {
 	})
 }
 
-// pendingAuthorsSQL is the statement queuePendingAuthors queues for alice's pending authorship of
-// artifactID.
 func pendingAuthorsSQL(t *testing.T, artifactID string, alice model.Actor) string {
 	t.Helper()
 	statement, err := pendingAuthorsStatement(artifactID, pendingAuthorsAt(map[string]model.Actor{actorKey(alice): alice}, 1001))

@@ -1,0 +1,458 @@
+package main
+
+import (
+	"fmt"
+	"math/rand/v2"
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+)
+
+const (
+	resolveIssue   = "issue"
+	resolveProject = "project"
+	resolveSession = "session"
+	resolveNumber  = "number"
+	resolveUUID    = "uuid"
+	resolveText    = "text"
+)
+
+type mixIDTable struct {
+	Table, Column, Where string
+	Issue                string
+	Why                  string
+}
+
+func (t mixIDTable) pool() string {
+	if t.Where == "" {
+		return t.Table
+	}
+	return t.Table + " where " + t.Where
+}
+
+const (
+	mixIDReplicated = "replicated"
+	mixIDOnce       = "once"
+)
+
+func (t mixIDTable) held() (how, why string) {
+	if t.Table == "" {
+		return "", t.Why
+	}
+	rule, ok := copyRules[t.Table]
+	switch {
+	case !ok:
+		return "", t.Table + ", which no copy rule names"
+	case rule.Table == copyRuleGlobal:
+		return mixIDOnce, ""
+	case rule.Table != copyRuleReplicate:
+		return "", fmt.Sprintf("%s, which the copy holds no row of (its rule is %s)", t.Table, rule.Table)
+	case slices.Contains(rule.UUIDCols, t.Column) && (rule.ReplicaWhere == "" || (t.Table == "workflow_nodes" && t.Issue != "")):
+		return mixIDReplicated, ""
+	}
+	return mixIDOnce, ""
+}
+
+var mixUUIDTables = map[string]mixIDTable{
+	"agent-tokens":        {Table: "agent_tokens", Column: "id"},
+	"artifacts":           {Table: "artifacts", Column: "id"},
+	"asks":                {Table: "asks", Column: "id"},
+	"blocks":              {Table: "document_block_texts", Column: "block_id"},
+	"broadcasts":          {Table: "broadcasts", Column: "id"},
+	"comments":            {Table: "comments", Column: "id"},
+	"credential-grants":   {Why: "a credential grant, which the secrets broker holds outside Dispatch's database"},
+	"credential-requests": {Why: "a credential request, which the secrets broker holds outside Dispatch's database"},
+	"decisions":           {Table: "document_block_texts", Column: "block_id"},
+	"definitions":         {Table: "definitions", Column: "id"},
+	"deploy-runs":         {Table: "delivery_runs", Column: "run_id"},
+	"doc":                 {Table: "artifacts", Column: "id"},
+	"documents":           {Table: "artifacts", Column: "id"},
+	"going-requests":      {Table: "going_requests", Column: "id"},
+	"going-runs":          {Table: "going_runs", Column: "id"},
+	"handoffs":            {Table: "handoffs", Column: "id"},
+	"machine-logins":      {Why: "a machine login, which the secrets broker holds outside Dispatch's database"},
+	"messages":            {Table: "messages", Column: "id"},
+	"near-copy-checks":    {Table: "near_copy_checks", Column: "id"},
+	"nodes":               {Table: "graph_nodes", Column: "id"},
+	"plans":               workflowNode(workflowstore.KindPlan),
+	"priorities":          {Table: "priority_nodes", Column: "id"},
+	"push-subscriptions":  {Why: "a browser's push subscription, named by the digest of its endpoint, which only a browser's sign-in writes"},
+	"requests":            {Table: "going_requests", Column: "id"},
+	"results":             {Table: "check_results", Column: "id"},
+	"runs":                {Table: "delivery_runs", Column: "run_id"},
+	"search-records":      {Table: "search_records", Column: "id"},
+	"session-groups":      {Table: "delivery_session_groups", Column: "id"},
+	"signins":             {Why: "a sign-in, which the secrets broker holds outside Dispatch's database"},
+	"steps":               workflowNode(workflowstore.KindStep),
+	"threads":             {Table: "user_threads", Column: "thread_id"},
+	"{kind}":              {Why: "an item of whatever kind the path's {kind} names"},
+}
+
+func workflowNode(kind string) mixIDTable {
+	return mixIDTable{Table: "workflow_nodes", Column: "id", Where: "kind = '" + kind + "' and exists (" +
+		"select 1 from public.workflow_tuples owned join public.issues issue on issue.key = owned.to_id " +
+		"where owned.from_kind = workflow_nodes.kind and owned.from_id = workflow_nodes.id " +
+		"and owned.kind = 'part_of' and owned.to_kind = 'issue' and owned.asserted " +
+		"and owned.to_id = workflow_nodes.attributes->>'issue')", Issue: "attributes->>'" + workflowstore.AttributeIssue + "'"}
+}
+
+func holeResolver(route, hole string) (resolver string, table mixIDTable) {
+	if hole == "id" && strings.Contains(route, "/steps/{id}/rating") {
+		table := workflowNode(workflowstore.KindStep)
+		table.Where += " and attributes->>'kind' = '" + workflowstore.StepKindRetro + "'"
+		return resolveUUID, table
+	}
+	segments := strings.Split(strings.TrimPrefix(route, "/"), "/")
+	prev := ""
+	for _, seg := range segments {
+		if seg == "{"+hole+"}" {
+			break
+		}
+		prev = seg
+	}
+	switch hole {
+	case "key":
+		if prev == "projects" {
+			return resolveProject, mixIDTable{}
+		}
+		return resolveIssue, mixIDTable{}
+	case "session_id":
+		return resolveSession, mixIDTable{}
+	case "number":
+		return resolveNumber, mixIDTable{}
+	case "id", "room", "block_id":
+		table, ok := mixUUIDTables[prev]
+		if !ok {
+			table.Why = fmt.Sprintf("an id under %q, which mixUUIDTables names no table for", prev)
+		}
+		return resolveUUID, table
+	case "slug", "phase", "owner", "repo":
+		return resolveText, mixIDTable{}
+	}
+	return "", mixIDTable{}
+}
+
+func redactedHole(r *mixRoute, hole string) bool {
+	if r == nil {
+		return false
+	}
+	for _, k := range r.Keys {
+		if k.Hole != hole {
+			continue
+		}
+		for _, top := range k.Top {
+			if isRedactedHoleValue(hole, top.Key) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func routeHoles(route string) []string {
+	var out []string
+	for _, seg := range strings.Split(route, "/") {
+		if strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") {
+			out = append(out, strings.TrimSuffix(strings.TrimPrefix(seg, "{"), "}"))
+		}
+	}
+	return out
+}
+
+type mixBodyIn struct {
+	marker  string
+	session string
+	target  *mixTarget
+}
+
+type mixBodyGen func(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (body any, target string)
+
+var mixBodyGens = map[string]mixBodyGen{
+	"POST /api/v1/issues":                           genIssueCreate,
+	"POST /api/v1/issues/{key}/comments":            genComment,
+	"POST /api/v1/issues/{key}/asks":                genAsk,
+	"POST /api/v1/agents/{session_id}/messages":     genMessage,
+	"POST /api/v1/issues/{key}/messages":            genIssueMessage,
+	"PATCH /api/v1/issues/{key}":                    genPatchIssue,
+	"POST /api/v1/issues/{key}/artifacts":           genUploadArtifact,
+	"POST /api/v1/projects/{key}/artifacts":         genUploadArtifact,
+	"POST /api/v1/issues/{key}/claim":               genClaim,
+	"PUT /api/v1/issues/{key}/design-gates":         genDesignGates,
+	"PUT /api/v1/issues/{key}/role-holders":         genRoleHolders,
+	"POST /api/v1/issues/{key}/handoffs/{phase}":    genHandoff,
+	"PUT /api/v1/issues/{key}/plans/{id}":           genPlanRecord,
+	"PUT /api/v1/issues/{key}/steps/{id}":           genStepRecord,
+	"PUT /api/v1/issues/{key}/steps/{id}/rating":    genStepRating,
+	"POST /api/v1/issues/{key}/results":             genCheckResult,
+	"POST /api/v1/issues/{key}/results/dry-run":     genCheckResult,
+	"POST /api/v1/results/{id}/retract":             genRetract,
+	"PATCH /api/v1/comments/{id}":                   genEditComment,
+	"POST /api/v1/asks/{id}/answer":                 genAnswerAsk,
+	"POST /api/v1/artifacts/{id}/approval-requests": genApprovalRequest,
+	"POST /api/v1/artifacts/{id}/edits":             genArtifactEdit,
+	"POST /api/v1/artifacts/{id}/plan-reviews":      genPlanReview,
+	"POST /api/v1/deploys":                          genDeploy,
+	"POST /api/v1/markdown/round-trip":              genMarkdownRoundTrip,
+	"POST /api/v1/markdown/file-round-trip":         genFileRoundTrip,
+	"PUT /api/v1/me/documents/{id}/read":            genDocumentRead,
+	"PUT /api/v1/me/issues/{key}/state":             genUserState,
+	"PUT /api/v1/me/threads/{id}/read":              genThreadRead,
+	"POST /api/v1/me/inbox/dismiss":                 genInboxDismiss,
+}
+
+var mixBodyTargets = map[string]string{
+	"POST /api/v1/issues": "issue.created",
+}
+
+var mixDaemonWrites = map[string]bool{
+	"PUT /api/v1/issues/{key}/plans/{id}":        true,
+	"PUT /api/v1/issues/{key}/role-holders":      true,
+	"PUT /api/v1/issues/{key}/steps/{id}":        true,
+	"PUT /api/v1/issues/{key}/steps/{id}/rating": true,
+}
+
+func legionDaemonSessionOf(key string) string {
+	project, _, _ := strings.Cut(key, "-")
+	return replayDaemonPrefix + project
+}
+
+var mixUploads = map[string]bool{
+	"POST /api/v1/issues/{key}/artifacts":   true,
+	"POST /api/v1/projects/{key}/artifacts": true,
+}
+
+type mixReadQuery struct {
+	Subject []string
+	Query   string
+}
+
+func (q mixReadQuery) uses(d mixQueryDraw) bool {
+	return strings.Contains(q.Query, string(d))
+}
+
+type mixQueryDraw string
+
+const (
+	drawProject     mixQueryDraw = "{project}"
+	drawKey         mixQueryDraw = "{key}"
+	drawKeyRef      mixQueryDraw = "{key_ref}"
+	drawRepo        mixQueryDraw = "{repo}"
+	drawWords       mixQueryDraw = "{words}"
+	drawQuestion    mixQueryDraw = "{question}"
+	drawSearch      mixQueryDraw = "{search}"
+	drawHandoffIDs  mixQueryDraw = "{handoff_ids}"
+	drawFromVersion mixQueryDraw = "{from_version}"
+	drawToVersion   mixQueryDraw = "{to_version}"
+)
+
+var mixQueryDraws = []mixQueryDraw{drawQuestion, drawSearch, drawProject, drawKeyRef, drawKey, drawRepo, drawWords,
+	drawHandoffIDs, drawFromVersion, drawToVersion}
+
+type mixCorrelation int
+
+const (
+	correlateNone mixCorrelation = iota
+	correlateRepo
+	correlateBlock
+	correlateDoc
+	correlatePhase
+	correlateVersion
+	correlateHandoffs
+	correlateChange
+	correlateOwned
+	correlateTarget
+)
+
+func mixCorrelationOf(route string, q mixReadQuery) mixCorrelation {
+	holes := routeHoles(route)
+	has := func(h string) bool { return slices.Contains(holes, h) }
+	switch {
+	case has("owner") && has("repo"):
+		return correlateRepo
+	case has("block_id"):
+		return correlateBlock
+	case has("slug"):
+		return correlateDoc
+	case has("phase"):
+		return correlatePhase
+	case has("number") && has("id"):
+		return correlateVersion
+	case q.uses(drawHandoffIDs):
+		return correlateHandoffs
+	case q.uses(drawFromVersion):
+		return correlateChange
+	case has("key") && has("id"):
+		key, _ := holeResolver(route, "key")
+		if _, table := holeResolver(route, "id"); key == resolveIssue && table.Issue != "" {
+			return correlateOwned
+		}
+	}
+	return correlateNone
+}
+
+func (c mixCorrelation) fills(hole string) bool {
+	switch c {
+	case correlateRepo:
+		return hole == "owner" || hole == "repo"
+	case correlateBlock:
+		return hole == "id" || hole == "block_id"
+	case correlateDoc:
+		return hole == "key" || hole == "slug" || hole == "number"
+	case correlatePhase:
+		return hole == "key" || hole == "phase"
+	case correlateVersion:
+		return hole == "id" || hole == "number"
+	case correlateHandoffs:
+		return hole == "key"
+	case correlateChange:
+		return hole == "id"
+	case correlateOwned:
+		return hole == "key"
+	case correlateTarget:
+		return hole == "id" || hole == "key"
+	}
+	return false
+}
+
+var mixReadQueries = map[string]mixReadQuery{
+	"GET /api/v1/access/person":                                          {Subject: []string{"person"}},
+	"GET /api/v1/agents/known":                                           {Subject: []string{"id"}},
+	"GET /api/v1/agents/pods":                                            {Subject: []string{"id"}},
+	"GET /api/v1/agents/states":                                          {Subject: []string{"id", "role"}},
+	"GET /api/v1/agents/{session_id}/answers":                            {},
+	"GET /api/v1/agents/{session_id}/stream/history":                     {Subject: []string{"before"}},
+	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": {},
+	"GET /api/v1/artifacts/{id}/asks":                                    {},
+	"GET /api/v1/artifacts/{id}/changes":                                 {Subject: []string{"from", "to"}, Query: "from={from_version}&to={to_version}"},
+	"GET /api/v1/artifacts/{id}/events":                                  {},
+	"GET /api/v1/artifacts/{id}/spec-form":                               {},
+	"GET /api/v1/artifacts/{id}/text":                                    {},
+	"GET /api/v1/artifacts/{id}/versions/{number}":                       {},
+	"GET /api/v1/asks/open":                                              {Subject: []string{"author_session", "project"}, Query: "project={project}"},
+	"GET /api/v1/block-links":                                            {Subject: []string{"from", "to"}},
+	"GET /api/v1/ci-verification":                                        {Subject: []string{"issue", "owner", "repo", "number", "sha"}},
+	"GET /api/v1/comments/{id}":                                          {},
+	"GET /api/v1/comments/{id}/history":                                  {},
+	"GET /api/v1/credential-grants":                                      {},
+	"GET /api/v1/credential-requests":                                    {},
+	"GET /api/v1/delivery/measures":                                      {},
+	"GET /api/v1/delivery/pipeline":                                      {},
+	"GET /api/v1/delivery/timeline":                                      {},
+	"GET /api/v1/deploys":                                                {Subject: []string{"repo"}, Query: "repo={repo}"},
+	"GET /api/v1/events/log":                                             {},
+	"GET /api/v1/inbox":                                                  {},
+	"GET /api/v1/issues":                                                 {Query: "project={project}"},
+	"GET /api/v1/issues/resolve":                                         {Subject: []string{"ref"}, Query: "ref={key}"},
+	"GET /api/v1/issues/{key}":                                           {},
+	"GET /api/v1/issues/{key}/artifacts":                                 {},
+	"GET /api/v1/issues/{key}/artifacts/{slug}/text":                     {},
+	"GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}":        {},
+	"GET /api/v1/issues/{key}/asks":                                      {},
+	"GET /api/v1/issues/{key}/comments":                                  {Query: "artifact=spec"},
+	"GET /api/v1/issues/{key}/decisions":                                 {},
+	"GET /api/v1/issues/{key}/events":                                    {Query: "after=0&limit=200"},
+	"GET /api/v1/issues/{key}/handoffs/bodies":                           {Subject: []string{"ids"}, Query: "ids={handoff_ids}"},
+	"GET /api/v1/issues/{key}/messages":                                  {},
+	"GET /api/v1/issues/{key}/references":                                {},
+	"GET /api/v1/issues/{key}/results":                                   {},
+	"GET /api/v1/lenses":                                                 {Subject: []string{"on"}},
+	"GET /api/v1/me/agreements":                                          {},
+	"GET /api/v1/me/answers":                                             {},
+	"GET /api/v1/me/replies":                                             {},
+	"GET /api/v1/me/reviews":                                             {},
+	"GET /api/v1/messages/{id}/history":                                  {},
+	"GET /api/v1/near-copy-checks":                                       {Subject: []string{"project"}, Query: "project={project}"},
+	"GET /api/v1/priorities":                                             {},
+	"GET /api/v1/projects/{key}/artifacts":                               {},
+	"GET /api/v1/projects/{key}/artifacts/{slug}/text":                   {},
+	"GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}":      {},
+	"GET /api/v1/projects/{key}/legion/observations":                     {Subject: []string{"from", "to"}},
+	"GET /api/v1/projects/{key}/membership":                              {Subject: []string{"person"}},
+	"GET /api/v1/projects/{key}/plans":                                   {},
+	"GET /api/v1/projects/{key}/related":                                 {Subject: []string{"title", "text"}, Query: "title={words}"},
+	"GET /api/v1/projects/{key}/results":                                 {Subject: []string{"commit"}},
+	"GET /api/v1/reference-reads":                                        {Subject: []string{"read"}},
+	"GET /api/v1/reference-targets":                                      {Subject: []string{"ref"}, Query: "ref={key_ref}"},
+	"GET /api/v1/references":                                             {Subject: []string{"to", "from"}, Query: "to={key_ref}"},
+	"GET /api/v1/references/questions":                                   {Subject: []string{"kind", "id"}, Query: "{question}"},
+	"GET /api/v1/related-checks":                                         {},
+	"GET /api/v1/repositories/{owner}/{repo}/snippet":                    {Subject: []string{"blob"}},
+	"GET /api/v1/search":                                                 {Subject: []string{"q"}, Query: "{search}"},
+	"GET /api/v1/search-records":                                         {Subject: []string{"from", "to"}},
+	"GET /api/v1/search/results":                                         {Subject: []string{"q"}, Query: "{search}"},
+	"GET /api/v1/words":                                                  {Subject: []string{"reader"}},
+	"GET /api/v2/access/person":                                          {Subject: []string{"person"}},
+	"GET /api/v2/agents/pods":                                            {Subject: []string{"id"}},
+	"GET /api/v2/agents/states":                                          {Subject: []string{"id", "role"}},
+	"GET /api/v2/agents/{session_id}/answers":                            {},
+	"GET /api/v2/agents/{session_id}/artifacts":                          {},
+	"GET /api/v2/agents/{session_id}/messages":                           {},
+	"GET /api/v2/agents/{session_id}/stream/history":                     {Subject: []string{"before"}},
+	"GET /api/v2/artifacts/{id}":                                         {},
+	"GET /api/v2/artifacts/{id}/asks":                                    {},
+	"GET /api/v2/artifacts/{id}/changes":                                 {Subject: []string{"version_from", "version_to"}, Query: "version_from={from_version}&version_to={to_version}"},
+	"GET /api/v2/artifacts/{id}/events":                                  {},
+	"GET /api/v2/artifacts/{id}/references":                              {},
+	"GET /api/v2/artifacts/{id}/versions/{number}":                       {},
+	"GET /api/v2/asks":                                                   {},
+	"GET /api/v2/asks/{id}":                                              {},
+	"GET /api/v2/block-links":                                            {Subject: []string{"from", "to"}},
+	"GET /api/v2/ci-reconcile-passes":                                    {},
+	"GET /api/v2/ci-verification":                                        {Subject: []string{"issue", "owner", "repo", "number", "sha"}},
+	"GET /api/v2/comments/{id}":                                          {},
+	"GET /api/v2/comments/{id}/corrections":                              {},
+	"GET /api/v2/delivery/measures":                                      {},
+	"GET /api/v2/delivery/pipeline":                                      {},
+	"GET /api/v2/delivery/timeline":                                      {},
+	"GET /api/v2/deploys":                                                {Subject: []string{"repo"}, Query: "repo={repo}"},
+	"GET /api/v2/design-gate-changes":                                    {Subject: []string{"day"}},
+	"GET /api/v2/events":                                                 {},
+	"GET /api/v2/events/pages":                                           {Subject: []string{"issue"}, Query: "issue={key}"},
+	"GET /api/v2/issues":                                                 {Query: "project={project}"},
+	"GET /api/v2/issues/{key}":                                           {},
+	"GET /api/v2/issues/{key}/artifacts":                                 {},
+	"GET /api/v2/issues/{key}/asks":                                      {},
+	"GET /api/v2/issues/{key}/checks":                                    {},
+	"GET /api/v2/issues/{key}/comments":                                  {},
+	"GET /api/v2/issues/{key}/decisions":                                 {},
+	"GET /api/v2/issues/{key}/events":                                    {},
+	"GET /api/v2/issues/{key}/handoffs":                                  {},
+	"GET /api/v2/issues/{key}/references":                                {},
+	"GET /api/v2/issues/{key}/tree":                                      {},
+	"GET /api/v2/known-sessions":                                         {Subject: []string{"id"}},
+	"GET /api/v2/lenses":                                                 {Subject: []string{"on", "chain"}},
+	"GET /api/v2/me/inbox":                                               {},
+	"GET /api/v2/me/marks":                                               {},
+	"GET /api/v2/me/threads":                                             {},
+	"GET /api/v2/merge-bot/groups":                                       {Subject: []string{"repo", "day"}},
+	"GET /api/v2/merge-bot/journal":                                      {Subject: []string{"repo", "day"}},
+	"GET /api/v2/merge-bot/shadow":                                       {Subject: []string{"repo", "day"}},
+	"GET /api/v2/merge-bot/staging":                                      {Subject: []string{"repo", "day"}},
+	"GET /api/v2/merge-bot/tree-checks":                                  {Subject: []string{"repo", "day"}},
+	"GET /api/v2/merge-window/decisions":                                 {Subject: []string{"repo", "day"}},
+	"GET /api/v2/merge-window/labels":                                    {Subject: []string{"repo", "day"}},
+	"GET /api/v2/messages/{id}":                                          {},
+	"GET /api/v2/messages/{id}/corrections":                              {},
+	"GET /api/v2/nodes":                                                  {Subject: []string{"person"}},
+	"GET /api/v2/priorities":                                             {},
+	"GET /api/v2/projects":                                               {},
+	"GET /api/v2/projects/{key}/artifacts":                               {},
+	"GET /api/v2/projects/{key}/issues":                                  {},
+	"GET /api/v2/projects/{key}/delivery":                                {},
+	"GET /api/v2/projects/{key}/legion/observations":                     {Subject: []string{"from", "to"}},
+	"GET /api/v2/projects/{key}/membership":                              {Subject: []string{"person"}},
+	"GET /api/v2/projects/{key}/near-copy-checks":                        {},
+	"GET /api/v2/projects/{key}/pipeline":                                {},
+	"GET /api/v2/projects/{key}/plans":                                   {},
+	"GET /api/v2/reference-reads":                                        {Subject: []string{"read"}},
+	"GET /api/v2/reference-targets":                                      {Subject: []string{"ref"}, Query: "ref={key_ref}"},
+	"GET /api/v2/references":                                             {Subject: []string{"to", "from"}, Query: "to={key_ref}"},
+	"GET /api/v2/related-check-stats":                                    {},
+	"GET /api/v2/repositories/{owner}/{repo}/forward-merge":              {Subject: []string{"base", "from", "to"}},
+	"GET /api/v2/repositories/{owner}/{repo}/snippet":                    {Subject: []string{"blob"}},
+	"GET /api/v2/search-records":                                         {Subject: []string{"from", "to"}},
+	"GET /api/v2/search-results":                                         {Subject: []string{"q"}, Query: "{search}"},
+	"GET /api/v2/words":                                                  {Subject: []string{"reader"}},
+	"GET /api/v2/workflow-changes":                                       {Subject: []string{"day"}},
+}

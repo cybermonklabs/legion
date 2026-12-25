@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  `cluster.sh replay-mix --ci-lane serve` (and `tenfold`) serves Dispatch's CI lane on
+  the copy before load: it runs `envoy-dispatch ci-lane activate`, the full
+  `ci-backfill` against the GitHub fake and `ci-lane serve`, and goes on only once
+  `ci_lane_serving` reads true. A copy that serves the lane as restored takes the same
+  path, and a serving copy with no CI record stops before load. The report's
+  `ci_lane.mode` line names the lane's mode at the window, the switch and the
+  backfill's span, heads, spacing and the fake's limit. With `--ci-backfill-commit`
+  the backfill runs from a commit whose sole parent is the `main` the head last merged
+  and whose only changes are the spacing hook's files, byte-equal to the head's, from
+  that commit's own image; any other commit, file or image stops the run before load.
+  `envoy-dispatch ci-backfill` takes `DISPATCH_TEST_CI_BACKFILL_SPACING`, refused
+  without `DISPATCH_TEST_HOOKS=1`, in place of its one second between an
+  installation's calls; the GitHub fake answers each head's CI as one record and
+  switches its answered rate limit on request.
+time: 2026-12-24T06:00:00Z
+custom:
+  Issue: pr6800

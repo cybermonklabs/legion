@@ -3,7 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -12,9 +15,11 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
-// ackedFuture is a publish the stream acknowledged at once.
+func toldNothing(context.Context, githubfake.Merge) error { return nil }
+
 type ackedFuture struct {
 	msg *nats.Msg
 	ok  chan *nats.PubAck
@@ -25,8 +30,6 @@ func (f ackedFuture) Ok() <-chan *nats.PubAck { return f.ok }
 func (f ackedFuture) Err() <-chan error       { return f.err }
 func (f ackedFuture) Msg() *nats.Msg          { return f.msg }
 
-// capturedPublishes is a publish of a mergesDriver that keeps each message it is given and
-// acknowledges it at once.
 func capturedPublishes() (*[]*nats.Msg, func(*nats.Msg) (nats.PubAckFuture, error)) {
 	var msgs []*nats.Msg
 	return &msgs, func(msg *nats.Msg) (nats.PubAckFuture, error) {
@@ -37,7 +40,6 @@ func capturedPublishes() (*[]*nats.Msg, func(*nats.Msg) (nats.PubAckFuture, erro
 	}
 }
 
-// mergeTestHeads are three open heads of acme/widgets.
 var mergeTestHeads = []prHead{
 	{Repo: "acme/widgets", Number: 101, SHA: strings.Repeat("1", 40), State: "open"},
 	{Repo: "acme/widgets", Number: 102, SHA: strings.Repeat("2", 40), State: "open"},
@@ -48,9 +50,10 @@ var mergeTestHeads = []prHead{
 // average one merge each 59.6 s, within 1%; it publishes each merge's two envelopes at the merge's
 // arrival, and every one the stream acknowledged is counted.
 func TestTheMergesDriverPublishesAtItsRate(t *testing.T) {
+	t.Parallel()
 	msgs, publish := capturedPublishes()
 	driver := &mergesDriver{perDay: mergesPerDayTenfold, seed: 1, workflowPath: ".github/workflows/deploy.yml",
-		heads: mergeTestHeads, publish: publish, ackWait: time.Second}
+		heads: mergeTestHeads, authors: []string{"alice"}, tell: toldNothing, publish: publish, ackWait: time.Second}
 	from := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	to := from.Add(30 * 24 * time.Hour)
 	var arrivals []time.Time
@@ -81,7 +84,60 @@ func TestTheMergesDriverPublishesAtItsRate(t *testing.T) {
 	}
 }
 
-// mergePayload is the payload of a published merge envelope, as Dispatch's intake reads it.
+type silentFuture struct{ msg *nats.Msg }
+
+func (f silentFuture) Ok() <-chan *nats.PubAck { return nil }
+func (f silentFuture) Err() <-chan error       { return nil }
+func (f silentFuture) Msg() *nats.Msg          { return f.msg }
+
+// An envelope the stream never answers counts as unacknowledged once the wait after the last merge
+// passes, each one of them, and the driver returns; and a run whose context ends returns at once,
+// counting each envelope still unanswered.
+func TestTheMergesDriverCountsEachEnvelopeTheStreamNeverAnswers(t *testing.T) {
+	t.Parallel()
+	_, acked := capturedPublishes()
+	silent := 0
+	publish := func(msg *nats.Msg) (nats.PubAckFuture, error) {
+		if silent < 2 {
+			silent++
+			return silentFuture{msg: msg}, nil
+		}
+		return acked(msg)
+	}
+	driver := &mergesDriver{perDay: 86_400 * 60, seed: 7, workflowPath: ".github/workflows/deploy.yml",
+		heads: mergeTestHeads, authors: []string{"alice"}, tell: toldNothing, publish: publish, ackWait: 50 * time.Millisecond}
+	from := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	done := make(chan mergesRecord, 1)
+	go func() {
+		done <- driver.run(context.Background(), from, from.Add(5*time.Second), func(context.Context, time.Time) bool { return true })
+	}()
+	var rec mergesRecord
+	select {
+	case rec = <-done:
+	case <-time.After(time.Minute):
+		t.Fatal("the driver still waits on envelopes the stream never answers, a minute past its 50 ms wait")
+	}
+	if rec.Unacked != 2 || rec.Acked != rec.Envelopes-2 || !strings.Contains(rec.FirstError, "no acknowledgement within") {
+		t.Errorf("the record is %+v; want the two envelopes the stream never answered unacknowledged and every other acknowledged", rec)
+	}
+
+	silent = 0
+	driver.ackWait = time.Hour
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	go func() {
+		done <- driver.run(ctx, from, from.Add(5*time.Second), func(context.Context, time.Time) bool { return true })
+	}()
+	select {
+	case rec = <-done:
+	case <-time.After(time.Minute):
+		t.Fatal("the driver waits on the stream past the end of its run")
+	}
+	if rec.Unacked != 2 || !strings.Contains(rec.FirstError, "before the run ended") {
+		t.Errorf("the record of a run that ended is %+v; want the two envelopes still unanswered counted", rec)
+	}
+}
+
 func mergePayload(t *testing.T, msg *nats.Msg) (contracts.Envelope, map[string]string) {
 	t.Helper()
 	var envelope contracts.Envelope
@@ -99,14 +155,16 @@ func mergePayload(t *testing.T, msg *nats.Msg) (contracts.Envelope, map[string]s
 }
 
 // Each merge publishes, in order, a pull_request envelope of kind pr with action closed and merged
-// true for the next open head, and a workflow envelope of kind workflow, the completed run of the
-// deploy workflow on main at the merge's commit; each goes on the subject the normalizer names
-// under the notification stream's GitHub subjects, which Dispatch's intake filters on, with a
-// Nats-Msg-Id of its own.
+// true for the next open head, by the next population author, and a workflow envelope of kind
+// workflow, the completed run of the deploy workflow on main at the merge's commit (the fake's
+// MergeCommitSHA); each goes on the subject the normalizer names under the notification stream's
+// GitHub subjects, which Dispatch's intake filters on, with a Nats-Msg-Id of its own.
 func TestTheMergesDriversEnvelopesNameAMergedCloseAndAWorkflowRun(t *testing.T) {
+	t.Parallel()
 	msgs, publish := capturedPublishes()
 	const workflowPath = ".github/workflows/deploy.yml"
-	driver := &mergesDriver{perDay: 86_400 * 60, seed: 7, workflowPath: workflowPath, heads: mergeTestHeads, publish: publish, ackWait: time.Second}
+	authors := []string{"alice", "bob"}
+	driver := &mergesDriver{perDay: 86_400 * 60, seed: 7, workflowPath: workflowPath, heads: mergeTestHeads, authors: authors, tell: toldNothing, publish: publish, ackWait: time.Second}
 	from := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	rec := driver.run(context.Background(), from, from.Add(5*time.Second), func(context.Context, time.Time) bool { return true })
 	if rec.Merges < 4 || len(*msgs) != 2*rec.Merges {
@@ -129,8 +187,8 @@ func TestTheMergesDriversEnvelopesNameAMergedCloseAndAWorkflowRun(t *testing.T) 
 		envelope, payload := mergePayload(t, pr)
 		if pr.Subject != envelope.Topic || payload["kind"] != "pr" || payload["action"] != "closed" || payload["merged"] != "true" ||
 			payload["repo"] != head.Repo || payload["number"] != strconv.Itoa(head.Number) || payload["head_sha"] != head.SHA ||
-			payload["merge_commit_sha"] != mergeCommitSHA(head.Repo, head.Number) {
-			t.Errorf("merge %d's pr envelope on %s has %v, want kind pr, action closed, merged true, %s#%d at %s", n, pr.Subject, payload, head.Repo, head.Number, head.SHA)
+			payload["author"] != authors[n%len(authors)] || payload["merge_commit_sha"] != githubfake.MergeCommitSHA(head.Repo, head.Number) {
+			t.Errorf("merge %d's pr envelope on %s has %v, want kind pr, action closed, merged true, %s#%d at %s by %s", n, pr.Subject, payload, head.Repo, head.Number, head.SHA, authors[n%len(authors)])
 		}
 		mergeSHA := payload["merge_commit_sha"]
 		envelope, payload = mergePayload(t, workflow)
@@ -138,5 +196,100 @@ func TestTheMergesDriversEnvelopesNameAMergedCloseAndAWorkflowRun(t *testing.T) 
 			payload["head_branch"] != "main" || payload["conclusion"] != "success" || payload["head_sha"] != mergeSHA || payload["repo"] != head.Repo {
 			t.Errorf("merge %d's workflow envelope on %s has %v, want kind workflow, the completed run of %s on main at %s", n, workflow.Subject, payload, workflowPath, mergeSHA)
 		}
+	}
+}
+
+// merges.json's last_sent is the instant of the driver's last publish the stream took, not the
+// last merge's place in the schedule; a publish refused is no send, and a run that published
+// nothing records none.
+func TestMergesJSONGivesTheInstantOfTheLastPublish(t *testing.T) {
+	t.Parallel()
+	lastSent := func(rec mergesRecord) *time.Time {
+		t.Helper()
+		b, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			LastSent *time.Time `json:"last_sent"`
+		}
+		if err := json.Unmarshal(b, &got); err != nil {
+			t.Fatal(err)
+		}
+		return got.LastSent
+	}
+	_, acked := capturedPublishes()
+	var refused bool
+	var lastTaken time.Time
+	publish := func(msg *nats.Msg) (nats.PubAckFuture, error) {
+		if refused {
+			return nil, errors.New("nats: connection closed")
+		}
+		lastTaken = time.Now()
+		return acked(msg)
+	}
+	driver := &mergesDriver{perDay: 86_400 * 60, seed: 7, workflowPath: ".github/workflows/deploy.yml",
+		heads: mergeTestHeads, authors: []string{"alice"}, tell: toldNothing, publish: publish, ackWait: time.Second}
+	scheduled := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	before := time.Now()
+	merges := 0
+	rec := driver.run(context.Background(), scheduled, scheduled.Add(5*time.Second), func(context.Context, time.Time) bool {
+		merges++
+		if merges == 4 {
+			refused = true
+		}
+		return true
+	})
+	if rec.Merges < 4 || rec.Unacked == 0 {
+		t.Fatalf("the run published %d merges with %d refused, want some taken and the later ones refused", rec.Merges, rec.Unacked)
+	}
+	if got := lastSent(rec); got == nil || got.Before(before) || got.After(lastTaken) {
+		t.Errorf("merges.json's last_sent is %v, want the last publish the stream took, between %s and %s",
+			got, before.Format(time.RFC3339Nano), lastTaken.Format(time.RFC3339Nano))
+	}
+	none := driver.run(context.Background(), scheduled, scheduled.Add(time.Hour), func(context.Context, time.Time) bool { return false })
+	if got := lastSent(none); got != nil {
+		t.Errorf("a run that published nothing records its last send at %s", got)
+	}
+}
+
+// merges.json's settings_given is the word of loadgen delivery-settings' record (-merge-settings):
+// given where the record says the load test gave the copy its delivery settings, and not where it
+// says the copy held its own. A run with no record, or with a file that is no record, is refused
+// naming it.
+func TestMergesJSONSaysTheSettingsGivenAsTheDeliverySettingsRecordSays(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	at := time.Date(2026, 12, 22, 3, 40, 0, 0, time.UTC)
+	for _, given := range []bool{true, false} {
+		path := filepath.Join(dir, "delivery-settings-"+strconv.FormatBool(given)+".json")
+		if err := os.WriteFile(path, []byte(`{"given": `+strconv.FormatBool(given)+`, "at": "`+at.Format(time.RFC3339)+`"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		read, err := readMergeSettings(path)
+		if err != nil {
+			t.Fatalf("a record that says given %t: %v", given, err)
+		}
+		driver := &mergesDriver{perDay: mergesPerDayTenfold, seed: 1, settingsGiven: read, heads: mergeTestHeads, authors: []string{"alice"}, tell: toldNothing, ackWait: time.Second}
+		rec := driver.run(context.Background(), at, at.Add(time.Hour), func(context.Context, time.Time) bool { return false })
+		b, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rec.SettingsGiven != given || strings.Contains(string(b), `"settings_given":true`) != given {
+			t.Errorf("a record that says given %t made merges.json %s, want settings_given %t", given, b, given)
+		}
+	}
+
+	missing := filepath.Join(dir, "delivery-settings.json")
+	if _, err := readMergeSettings(missing); err == nil || !strings.Contains(err.Error(), missing) || !strings.Contains(err.Error(), "no record of loadgen delivery-settings") {
+		t.Errorf("a run with no record of delivery-settings answered %v, want a refusal naming the missing record %s", err, missing)
+	}
+	notRecord := filepath.Join(dir, "seeded-heads.json")
+	if err := os.WriteFile(notRecord, []byte(`{"heads": []}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readMergeSettings(notRecord); err == nil || !strings.Contains(err.Error(), notRecord) {
+		t.Errorf("a run whose -merge-settings is no record answered %v, want a refusal naming %s", err, notRecord)
 	}
 }

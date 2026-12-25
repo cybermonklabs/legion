@@ -49,11 +49,9 @@ func TestTheAccessLineCountsTheRequestsGitHubCalls(t *testing.T) {
 		limit = 1 << 20
 	)
 	for _, row := range []struct {
-		name  string
-		serve func(t *testing.T, ctx context.Context, app *githubapp.Client, link *githuboauth.Client)
-		// options are the App client's (githubapp.New).
-		options []githubapp.Option
-		// calls is the line's github_calls, and received the requests the fake answered.
+		name     string
+		serve    func(t *testing.T, ctx context.Context, app *githubapp.Client, link *githuboauth.Client)
+		options  []githubapp.Option
 		calls    int
 		received []string
 	}{
@@ -141,11 +139,11 @@ func TestTheAccessLineCountsTheRequestsGitHubCalls(t *testing.T) {
 					case "GET /user":
 						fmt.Fprint(w, `{"id":42,"login":"octocat"}`)
 					case "GET " + moved:
-						http.Redirect(w, r, pull, http.StatusMovedPermanently)
+						http.Redirect(w, r, githubtest.URL(r, pull), http.StatusMovedPermanently)
 					case "POST /graphql":
 						fmt.Fprint(w, `{"data":{"viewer":{"login":"octocat"}}}`)
 					case "GET /repos/acme/widgets/actions/artifacts/9/zip":
-						http.Redirect(w, r, "/storage/artifact-9", http.StatusFound)
+						http.Redirect(w, r, githubtest.URL(r, "/storage/artifact-9"), http.StatusFound)
 					case "GET /storage/artifact-9":
 						fmt.Fprint(w, "zip")
 					default:
@@ -161,7 +159,7 @@ func TestTheAccessLineCountsTheRequestsGitHubCalls(t *testing.T) {
 			logged := &logtest.Buffer{}
 			accesslog.HandlerOn("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 				row.serve(t, r.Context(), app, link)
-			}), nil, slog.New(slog.NewTextHandler(logged, nil))).
+			}), nil, slog.New(slog.NewTextHandler(logged, nil)), nil).
 				ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 			lines := accesslogtest.Lines(logged.String())
 			if len(lines) != 1 {
@@ -183,8 +181,6 @@ func TestTheAccessLineCountsTheRequestsGitHubCalls(t *testing.T) {
 	}
 }
 
-// appHeld is the shared ledger of GitHub's rate limits (githubapp.Limits) with a limit in force on
-// the App's scope for the next hour and on no other scope, and that records nothing.
 type appHeld struct{}
 
 func (appHeld) Wait(_ context.Context, scope string) (time.Duration, time.Time, error) {
@@ -194,8 +190,18 @@ func (appHeld) Wait(_ context.Context, scope string) (time.Duration, time.Time, 
 	return 0, time.Time{}, nil
 }
 
-func (appHeld) Record(context.Context, string, time.Duration) error { return nil }
+func (h appHeld) SharedWait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+	return h.Wait(ctx, scope)
+}
 
-func (appHeld) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {
+func (appHeld) Record(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
+	return ratelimit.Limit{}, nil
+}
+
+func (appHeld) RecordRESTPrimary(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
+	return ratelimit.Limit{}, nil
+}
+
+func (appHeld) Strike(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
 	return ratelimit.Limit{}, nil
 }

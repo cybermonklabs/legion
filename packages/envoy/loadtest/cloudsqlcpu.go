@@ -18,41 +18,18 @@ import (
 	"golang.org/x/oauth2/google"
 )
 
-// cloudsqlCPUMetric is Cloud Monitoring's metric for a Cloud SQL instance's CPU: the fraction of
-// the instance's vCPUs in use, a gauge Cloud SQL writes every 60 s. The database of the load-test
-// deployment is a Cloud SQL instance, not a container, so this is where its CPU comes from.
 const cloudsqlCPUMetric = "cloudsql.googleapis.com/database/cpu/utilization"
 
-// cloudsqlMemoryMetric is Cloud Monitoring's metric for the memory the instance's database uses:
-// "Total RAM usage in bytes. This metric reports the RAM usage of the database process, including
-// the buffer/cache", a gauge written every 60 s like the CPU
-// (https://cloud.google.com/monitoring/api/metrics_gcp_c, cloudsql). It is the one R6's "memory
-// of … Postgres" means beside the containers' memory, which is each container's own working set,
-// page cache included; database/memory/usage, the other candidate, leaves the buffer cache out
-// and so reads far below what the instance is actually holding.
 const cloudsqlMemoryMetric = "cloudsql.googleapis.com/database/memory/total_usage"
 
-// cloudsqlMemoryQuotaMetric is the instance's RAM: "Maximum RAM size in bytes", the limit the
-// memory above is a share of, as limit_cores is for the CPU. A window with no quota point is not
-// a failure of the read: the memory is the reading R6 asks for, and the share of the quota is
-// what the file can add when the instance reports one.
 const cloudsqlMemoryQuotaMetric = "cloudsql.googleapis.com/database/memory/quota"
 
-// cloudsqlAlignment is the alignment period the read asks for: 60 s, the period Cloud SQL writes
-// this metric at, so one aligned point stands for one written sample and no point is invented.
 const cloudsqlAlignment = 60 * time.Second
 
-// cloudsqlMonitoringBase is Cloud Monitoring's v3 API.
 const cloudsqlMonitoringBase = "https://monitoring.googleapis.com"
 
-// googleCloudScope is the scope the harness's Google reads ask a token for: Cloud Monitoring's and
-// Cloud Logging's reads both fall under it.
 const googleCloudScope = "https://www.googleapis.com/auth/cloud-platform"
 
-// googleTokenSource is the harness's one source of Google access tokens (F-dispatch-server-456):
-// the Google client library's Application Default Credentials, so a pod reads its workload
-// identity, a VM its service account and a person's shell gcloud's login, each as that library
-// reads it, and caches and refreshes the token.
 func googleTokenSource(ctx context.Context) (oauth2.TokenSource, error) {
 	ts, err := google.DefaultTokenSource(ctx, googleCloudScope)
 	if err != nil {
@@ -61,87 +38,53 @@ func googleTokenSource(ctx context.Context) (oauth2.TokenSource, error) {
 	return ts, nil
 }
 
-// cloudsqlDefaultVCPUs is the vCPU count a utilization fraction is turned into cores with:
-// production's tier is db-custom-32-212992, 32 vCPUs.
 const cloudsqlDefaultVCPUs = 32.0
 
-// cloudsqlPageMax is how many pages of time series one window may take; a 60 s alignment over a
-// step's window is at most a few hundred points, so a longer walk is a paging loop, not a window.
 const cloudsqlPageMax = 32
 
-// cloudsqlCPUFile is a step's cloudsql-cpu.json: the Cloud SQL instance's CPU and memory over the
-// step's window, from Cloud Monitoring. The instance is not a container, so the file carries the
-// two figures the pass rule judges a container by (cores_mean against limit_cores, as
-// cgroup.json's roles do) beside the fraction Cloud Monitoring reports, and every sample behind
-// them; R6 asks for Postgres's memory beside its CPU, and memory_bytes_mean is that reading.
 type cloudsqlCPUFile struct {
-	// Source names where the reading comes from: cloudsqlCPUSource for this file, podCPUSource
-	// for a step's db-cpu.json (podcpu.go).
-	Source      string    `json:"source,omitempty"`
-	Project     string    `json:"project"`
-	Instance    string    `json:"instance"`
-	DatabaseID  string    `json:"database_id"`
-	Metric      string    `json:"metric"`
-	WindowStart time.Time `json:"window_start"`
-	WindowEnd   time.Time `json:"window_end"`
-	WindowS     float64   `json:"window_s"`
-	// AlignmentPeriodS is the alignment the read asked for, so a reader knows what one point is.
-	AlignmentPeriodS float64 `json:"alignment_period_s"`
-	Samples          int     `json:"samples"`
-	// UtilizationMean, UtilizationP95 and UtilizationMax are the metric itself: the share of the
-	// instance's vCPUs in use, over the window's aligned points. Each aligned point is a 60 s
-	// mean (ALIGN_MEAN), so UtilizationP95 is the p95 of the 1-minute means (db.cpu.p95_1m) and
-	// UtilizationMax the highest minute (db.cpu.max_1m), the two the judge holds to their limits.
-	UtilizationMean float64 `json:"utilization_mean"`
-	UtilizationP95  float64 `json:"utilization_p95_1m"`
-	UtilizationMax  float64 `json:"utilization_max"`
-	// LimitCores is -vcpus, the instance's vCPU count the fraction is of; CoresMean and
-	// CoresPeak60s are the fractions as cores, so criterion (d)'s rule (mean cores under 0.9 of
-	// the limit) reads here as it reads on a container's cores_mean and limit_cores.
-	LimitCores   float64            `json:"limit_cores"`
-	CoresMean    float64            `json:"cores_mean"`
-	CoresPeak60s float64            `json:"cores_peak_60s"`
-	Points       []cloudsqlCPUPoint `json:"points"`
-	// The memory of the same instance over the same window: which series it is, how many points
-	// it had, and the mean and peak of them. A window Cloud Monitoring holds no memory point for
-	// is refused, never written as 0 bytes.
-	MemoryMetric    string  `json:"memory_metric"`
-	MemorySamples   int     `json:"memory_samples"`
-	MemoryBytesMean float64 `json:"memory_bytes_mean"`
-	MemoryBytesMax  float64 `json:"memory_bytes_max"`
-	// MemoryLimitBytes is the instance's RAM, from the quota series, and
-	// MemoryUtilizationMean the mean memory as a share of it. Both are null on a window the
-	// quota series holds no point for: the memory above is the reading, and its share of a
-	// quota nobody reported is not 0.
+	Source                string                `json:"source,omitempty"`
+	Project               string                `json:"project"`
+	Instance              string                `json:"instance"`
+	DatabaseID            string                `json:"database_id"`
+	Metric                string                `json:"metric"`
+	WindowStart           time.Time             `json:"window_start"`
+	WindowEnd             time.Time             `json:"window_end"`
+	WindowS               float64               `json:"window_s"`
+	AlignmentPeriodS      float64               `json:"alignment_period_s"`
+	Samples               int                   `json:"samples"`
+	UtilizationMean       float64               `json:"utilization_mean"`
+	UtilizationP95        float64               `json:"utilization_p95_1m"`
+	UtilizationMax        float64               `json:"utilization_max"`
+	LimitCores            float64               `json:"limit_cores"`
+	CoresMean             float64               `json:"cores_mean"`
+	CoresPeak60s          float64               `json:"cores_peak_60s"`
+	Points                []cloudsqlCPUPoint    `json:"points"`
+	MemoryMetric          string                `json:"memory_metric"`
+	MemorySamples         int                   `json:"memory_samples"`
+	MemoryBytesMean       float64               `json:"memory_bytes_mean"`
+	MemoryBytesMax        float64               `json:"memory_bytes_max"`
 	MemoryLimitBytes      *float64              `json:"memory_limit_bytes"`
 	MemoryUtilizationMean *float64              `json:"memory_utilization_mean"`
 	MemoryPoints          []cloudsqlMemoryPoint `json:"memory_points"`
 }
 
-// cloudsqlCPUPoint is one aligned sample: the end of its alignment period, the fraction, and the
-// cores that fraction is of the stated vCPU count.
 type cloudsqlCPUPoint struct {
 	At          time.Time `json:"at"`
 	Utilization float64   `json:"utilization"`
 	Cores       float64   `json:"cores"`
 }
 
-// cloudsqlMemoryPoint is one aligned memory sample.
 type cloudsqlMemoryPoint struct {
 	At    time.Time `json:"at"`
 	Bytes float64   `json:"bytes"`
 }
 
-// cloudsqlPoint is one aligned point of any of these series, as the read gives it: the end of its
-// alignment period and its value, whichever of the API's value fields carried it.
 type cloudsqlPoint struct {
 	At    time.Time
 	Value float64
 }
 
-// cloudsqlTimeSeriesAnswer is the part of projects.timeSeries.list's answer this read needs. A
-// DOUBLE series (the CPU's fraction) carries doubleValue and an INT64 series (the memory's bytes)
-// int64Value, which protobuf's JSON writes as a string, so both are read.
 type cloudsqlTimeSeriesAnswer struct {
 	TimeSeries []struct {
 		Points []struct {
@@ -155,14 +98,11 @@ type cloudsqlTimeSeriesAnswer struct {
 	NextPageToken string `json:"nextPageToken"`
 }
 
-// cloudsqlValue is one point's value in either of the two forms these series use.
 type cloudsqlValue struct {
 	DoubleValue *float64 `json:"doubleValue"`
 	Int64Value  *string  `json:"int64Value"`
 }
 
-// number is the value as a float, and false when the point carries neither form or an int64Value
-// that is not a number.
 func (v cloudsqlValue) number() (float64, bool) {
 	if v.DoubleValue != nil {
 		return *v.DoubleValue, true
@@ -174,17 +114,12 @@ func (v cloudsqlValue) number() (float64, bool) {
 	return 0, false
 }
 
-// cloudsqlDatabaseID is the database_id label of a Cloud SQL instance's monitored resource,
-// <project>:<instance>.
 func cloudsqlDatabaseID(project, instance string) string { return project + ":" + instance }
 
-// cloudsqlFilter selects one instance's series of one metric.
 func cloudsqlFilter(metric, databaseID string) string {
 	return fmt.Sprintf("metric.type=%q AND resource.labels.database_id=%q", metric, databaseID)
 }
 
-// cloudsqlBearer is the Authorization header of a read: the token tokens gives now. Every failure
-// is named: a read that cannot say who it is must not look like an instance with no CPU.
 func cloudsqlBearer(tokens oauth2.TokenSource) (string, error) {
 	token, err := tokens.Token()
 	if err != nil {
@@ -196,17 +131,6 @@ func cloudsqlBearer(tokens oauth2.TokenSource) (string, error) {
 	return token.Type() + " " + token.AccessToken, nil
 }
 
-// readCloudSQLSeries is the instance's aligned points of one metric from ws to we, oldest first.
-// It calls projects.timeSeries.list, the API's GET of a project's time series with the filter,
-// the interval and the aggregation as query parameters, following its pages, each page with the
-// access token tokens gives then.
-//
-// The read is refused by name, never written as a zero: no access token, a 403 (an identity that
-// may not read the project's time series), a 404 (no such project or route), any other status, an
-// answer that does not decode, a filter that matched more than one instance, and a point with no
-// value. A window with no point at all is the empty slice, which each caller judges: a window
-// with no CPU and no memory is a failed reading (errNoCloudSQLSample), and one with no quota point
-// is a file without the share of the quota.
 func readCloudSQLSeries(ctx context.Context, client *http.Client, base string, tokens oauth2.TokenSource, project, metric, databaseID string, ws, we time.Time) ([]cloudsqlPoint, error) {
 	endpoint := strings.TrimSuffix(base, "/") + "/v3/projects/" + url.PathEscape(project) + "/timeSeries"
 	var points []cloudsqlPoint
@@ -279,16 +203,11 @@ func readCloudSQLSeries(ctx context.Context, client *http.Client, base string, t
 	return points, nil
 }
 
-// errNoCloudSQLSample refuses a window Cloud Monitoring holds no point of a reading for. The
-// step's file must not carry a 0 for it: an instance nobody measured is not an idle instance.
 func errNoCloudSQLSample(metric, databaseID string, ws, we time.Time) error {
 	return fmt.Errorf("Cloud Monitoring holds no sample of %s for %s from %s to %s: a window with no sample is not 0",
 		metric, databaseID, ws.UTC().Format(time.RFC3339), we.UTC().Format(time.RFC3339))
 }
 
-// summarizeCloudSQLCPU is the file the step directory keeps: the window, the mean and peak of the
-// aligned fractions, each of them as cores of the stated vCPU count, and the same window's memory
-// in bytes, as a share of the instance's RAM where the quota series answered.
 func summarizeCloudSQLCPU(project, instance string, ws, we time.Time, vcpus float64, points, memory, quota []cloudsqlPoint) cloudsqlCPUFile {
 	f := cloudsqlCPUFile{
 		Source:           cloudsqlCPUSource,
@@ -333,9 +252,6 @@ func summarizeCloudSQLCPU(project, instance string, ws, we time.Time, vcpus floa
 	return f
 }
 
-// cloudsqlP95 is the p95 of the aligned points' values by the nearest-rank method: the value at
-// rank ceil(0.95 n) of the points sorted low to high, so a window's p95 is one of its own minute
-// means and no value is interpolated. An empty window has no p95 and gives 0.
 func cloudsqlP95(points []cloudsqlPoint) float64 {
 	if len(points) == 0 {
 		return 0
@@ -350,9 +266,6 @@ func cloudsqlP95(points []cloudsqlPoint) float64 {
 
 func runCloudSQLCPU(args []string) error { return cloudSQLCPUCommand(args, googleTokenSource) }
 
-// readCloudSQLCPUForWindow reads the instance's CPU, memory and memory-quota series over [ws, we)
-// from Cloud Monitoring and summarizes them into a cloudsqlCPUFile; the body loadgen cloudsql-cpu
-// and the judge's -job CPU read share. An empty CPU or memory series is refused by name.
 func readCloudSQLCPUForWindow(ctx context.Context, api string, tokens oauth2.TokenSource, project, instance string, vcpus float64, ws, we time.Time) (cloudsqlCPUFile, error) {
 	databaseID := cloudsqlDatabaseID(project, instance)
 	points, err := readCloudSQLSeries(ctx, shortClient, api, tokens, project, cloudsqlCPUMetric, databaseID, ws, we)
@@ -376,8 +289,6 @@ func readCloudSQLCPUForWindow(ctx context.Context, api string, tokens oauth2.Tok
 	return summarizeCloudSQLCPU(project, instance, ws, we, vcpus, points, memory, quota), nil
 }
 
-// cloudSQLCPUCommand is loadgen cloudsql-cpu with where its access tokens come from: the command
-// takes them from googleTokenSource, a test from a static source.
 func cloudSQLCPUCommand(args []string, tokenSource func(context.Context) (oauth2.TokenSource, error)) error {
 	fs := newCommandFlagSet("cloudsql-cpu", "", "")
 	step := fs.String("step", "", "the step directory whose meta.json gives the window (required)")

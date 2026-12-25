@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/multitracer"
 
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/pgtrace"
 )
 
 // StatementDurationMetric is the histogram of every SQL statement Dispatch sends, by owning module
@@ -18,14 +19,8 @@ import (
 const StatementDurationMetric = "envoy_dispatch_db_statement_seconds"
 
 const (
-	// maxCachedFingerprints bounds how many raw SQL texts have their normalized fingerprint kept
-	// in memory per timer. A text past this count empties the cache and starts it again, so texts
-	// that vary without bound (a read at a past time binds its cut into its text, asof.Bind) cannot
-	// grow memory, and the texts sent since are kept again.
 	maxCachedFingerprints = 4096
 
-	// statementStackDepth is the number of program counters captured when resolving a statement's
-	// owning call site.
 	statementStackDepth = 32
 
 	statementConnSlotKey = "dispatch.store.statementTimerSlot"
@@ -46,10 +41,6 @@ type statementSeriesKey struct {
 	fingerprint string
 }
 
-// statementConnSlot holds the active statement, batch, and copy timing state for one *pgx.Conn in
-// its CustomData map. A pgx.Conn executes at most one operation at a time, so keeping the slot on
-// the connection avoids allocating a context wrapper on every statement and avoids racing with any
-// other tracer in a multitracer chain.
 type statementConnSlot struct {
 	queryActive  bool
 	querySeries  *metrics.HistogramSeries
@@ -65,8 +56,6 @@ type statementConnSlot struct {
 	copyStarted time.Time
 }
 
-// statementSpan is the fallback context wrapper used when a tracer method is invoked without a
-// connected *pgx.Conn (for example in unit tests calling the tracer directly) or on a nested call.
 type statementSpan struct {
 	context.Context
 	series  *metrics.HistogramSeries
@@ -113,10 +102,6 @@ func (s *copySpan) Value(key any) any {
 	return s.Context.Value(key)
 }
 
-// statementTimer observes every SQL query, batch statement, and COPY sent through a pool into
-// StatementDurationMetric. Installed in PoolConfig, every pool of a Store and every pool opened
-// from Pool.Config shares the same timer. Until ObserveStatements is called it reads no clock and
-// allocates nothing.
 type statementTimer struct {
 	histogram atomic.Pointer[metrics.Histogram]
 
@@ -126,9 +111,6 @@ type statementTimer struct {
 	seriesMu sync.RWMutex
 	series   map[statementSeriesKey]*metrics.HistogramSeries
 
-	// freeSpans recycles statementSpan values for nil-connection unit tests so TraceQueryStart +
-	// TraceQueryEnd allocates nothing after its first statement even without a *pgx.Conn or under
-	// the race detector (unlike sync.Pool, a buffered channel does not drop items under -race).
 	freeSpans chan *statementSpan
 }
 
@@ -147,6 +129,14 @@ func withStatementTime(tracer pgx.QueryTracer) pgx.QueryTracer {
 	}
 	return multitracer.New(timer, tracer)
 }
+
+// TraceConnectStart implements pgx.ConnectTracer with this connection attempt's timer.
+func (t *statementTimer) TraceConnectStart(ctx context.Context, _ pgx.TraceConnectStartData) context.Context {
+	return pgtrace.WithConnectTracer(ctx, t)
+}
+
+// TraceConnectEnd implements pgx.ConnectTracer.
+func (*statementTimer) TraceConnectEnd(context.Context, pgx.TraceConnectEndData) {}
 
 func findStatementTimer(tracer pgx.QueryTracer) *statementTimer {
 	switch t := tracer.(type) {
@@ -177,16 +167,23 @@ func (p *Pool) ObserveStatements(registry *metrics.Registry) {
 	timer.observe(registry)
 }
 
-func (t *statementTimer) observe(registry *metrics.Registry) {
+func newStatementHistogram(registry *metrics.Registry) *metrics.Histogram {
 	if registry == nil {
-		t.histogram.Store(nil)
-		return
+		return nil
 	}
-	h := registry.NewHistogram(
+	return registry.NewHistogram(
 		StatementDurationMetric,
 		"The time each Dispatch database statement took from send to completion, by owning module and statement.",
 		metrics.DefaultBuckets,
 	)
+}
+
+func (t *statementTimer) observe(registry *metrics.Registry) {
+	h := newStatementHistogram(registry)
+	if h == nil {
+		t.histogram.Store(nil)
+		return
+	}
 	t.seriesMu.Lock()
 	clear(t.series)
 	t.histogram.Store(h)
@@ -297,8 +294,6 @@ func (t *statementTimer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, da
 	}
 }
 
-// batchSeries fills series with the series of each statement of batch: its queueing owner's
-// (ownerOf, owners[i]), or the sender's, found by one walk of the stack, for a statement with none.
 func (t *statementTimer) batchSeries(h *metrics.Histogram, batch *pgx.Batch, owners []queueOwner, series []*metrics.HistogramSeries) {
 	var sender statementOwner
 	walked := false

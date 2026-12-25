@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -23,8 +24,6 @@ type Settings struct {
 	UpdatedAt time.Time   `json:"updated_at"`
 }
 
-// settingsColumns is the legion_settings select list scanSettings reads, in scan order; every
-// query that returns a setting selects exactly this.
 const settingsColumns = `project, state_url, created_by, updated_at`
 
 // ErrNoSettings is "this project names no Legion daemon": the intake reads nothing for it and
@@ -66,8 +65,9 @@ func NotifyRead(ctx context.Context, db Execer, project string) error {
 // ObservationsLockKey is the first key of the observations' lock, the transaction advisory lock
 // (ObservationsLockKey, 0) that every insert this build makes into legion_observations takes
 // immediately before it draws its ids, and holds to its commit (QueueLockObservations): a whole
-// read's (recordObservations), a batch of state events' (recordEvents) and a seeded history's
-// (legiontest's seeding.write). It is the change log's lock in shape (delivery's
+// read's (recordObservations), a batch of state events' (recordEvents), a seeded history's
+// (legiontest's seeding.write) and the load-test seed's copy (dispatch-seed's
+// copyLegionObservations). It is the change log's lock in shape (delivery's
 // lockChangesStatement, (6900, 0)) under the next key, which no other lock of the module takes. An
 // id this build draws is therefore drawn only once every row of this build below it has committed
 // or rolled back, so a reader that pages the table by id, the Legion facts consumer's cursor
@@ -91,14 +91,13 @@ const ObservationsLockKey int32 = 6901
 
 // QueueLockObservations queues the observations' lock (ObservationsLockKey) into batch, so the
 // insert queued after it runs under it in the batch's one round trip and holds it to the commit of
-// the transaction the batch is sent in.
+// the transaction the batch is sent in. Its wait lifts the session's default statement_timeout and
+// keeps any bound the transaction set of its own (store.QueueLockWait): another write of
+// observations ahead holds the lock to its commit.
 func QueueLockObservations(batch *store.Batch) {
-	store.QueueExec(batch, "take the Legion observations' lock", `select pg_advisory_xact_lock($1, 0)`, ObservationsLockKey)
+	store.QueueLockWait(batch, "take the Legion observations' lock", `select pg_advisory_xact_lock($1, 0)`, ObservationsLockKey)
 }
 
-// insertObservations runs insert, a statement that inserts into legion_observations, in tx under
-// the observations' lock (QueueLockObservations), the two in one round trip, and answers how many
-// rows it inserted.
 func insertObservations(ctx context.Context, tx pgx.Tx, insert string, args ...any) (int64, error) {
 	batch := &store.Batch{}
 	QueueLockObservations(batch)
@@ -113,7 +112,6 @@ func insertObservations(ctx context.Context, tx pgx.Tx, insert string, args ...a
 	return inserted, nil
 }
 
-// scanSettings decodes one settingsColumns row.
 func scanSettings(row pgx.Row) (Settings, error) {
 	var settings Settings
 	var createdBy []byte
@@ -194,14 +192,6 @@ func PutSettings(ctx context.Context, pool *store.Pool, project, stateURL string
 	return settings, nil
 }
 
-// writeSetting writes project's setting naming stateURL inside tx, and answers the row as it
-// stands and before, the URL the setting named before the write, "" for a new setting. It reads
-// before under the lock of the setting's row (`for update`), and writes the row while it holds that
-// lock. A project with no setting has no row to lock, so the write inserts one and holds the lock
-// of the row it inserted. Where another transaction inserted the row meanwhile, the insert waits
-// for it and does nothing, and writeSetting reads that row again under its lock. So no write takes
-// a setting another write left as new: two first writes of one URL take turns, and the second
-// finds the URL the first wrote.
 func writeSetting(ctx context.Context, tx pgx.Tx, project, stateURL string, createdBy []byte) (Settings, string, error) {
 	for {
 		var before string
@@ -260,12 +250,6 @@ func DeleteSettings(ctx context.Context, pool *store.Pool, project string) (bool
 	return true, nil
 }
 
-// settingWritten is what every write of project's setting, a delete included, does in its own
-// transaction, before being the URL the setting named before the write ("" for a new setting) and
-// stateURL the daemon the setting names from the write on, "" for a delete. It resets the
-// project's cursor or leaves it as it is (resetCursor), by the rule that resetCursor and
-// cursor.reset hold whole (read-rule-cases rows 6.1 to 6.5), and notifies SettingsChannel, which
-// reaches the intake at the write's commit (Intake.SettingsChanged).
 func settingWritten(ctx context.Context, tx pgx.Tx, project, before, stateURL string) error {
 	err := resetCursor(ctx, tx, project, before, stateURL)
 	if err == nil {
@@ -277,14 +261,6 @@ func settingWritten(ctx context.Context, tx pgx.Tx, project, before, stateURL st
 	return nil
 }
 
-// recordRead is the step every whole read's record takes inside its transaction (recordWhole):
-// the read's observations where it observed them (recordObservations), its legion_reads row of
-// kind `read` at the read's time, naming reason, its failure and its size (readBytes), and its
-// announcement on StateChannel (NotifyRead). It answers how many observations it wrote.
-//
-// The board's header reads the newest legion_reads row as the last read, and its columns read the
-// newest observations, so the two commit together or not at all: a read whose observations
-// Postgres refuses leaves no row saying it succeeded over data it did not store.
 func recordRead(ctx context.Context, tx pgx.Tx, project, reason string, read *wholeRead) (written int64, err error) {
 	if read.observed {
 		if written, err = recordObservations(ctx, tx, project, read.at, read.observations); err != nil {
@@ -305,23 +281,15 @@ func recordRead(ctx context.Context, tx pgx.Tx, project, reason string, read *wh
 	return written, nil
 }
 
-// insertRead appends one legion_reads row: project, read_at, ok, error, bytes, kind and reason.
-// recorded_at is the transaction's own time, its default.
 const insertRead = `
 	insert into legion_reads (project, read_at, ok, error, bytes, kind, reason)
 	values ($1, $2, $3, $4, $5, $6, $7)
 `
 
-// readBytes is a whole read's size as its legion_reads row records it. bytes is an integer column
-// (migration 20261103170923_legion_state), so a size past what it holds, the Content-Length of an
-// answer over the cap, is recorded as math.MaxInt32, the most the column holds. The row's error
-// names the size whole (responseTooLarge), and the row is written all the same.
 func readBytes(size int64) int64 {
 	return min(size, math.MaxInt32)
 }
 
-// The kinds of legion_reads row (migration 20261118212431): a whole read of a daemon's state, and
-// one transaction of state events the intake applied, which its last message writes (applyBatch).
 const (
 	readKindRead   = "read"
 	readKindEvents = "events"
@@ -363,37 +331,6 @@ func PruneReads(ctx context.Context, pool *store.Pool) (int64, error) {
 	return tag.RowsAffected(), nil
 }
 
-// recordObservations appends, inside the transaction of the read that found them, a row for each
-// observation whose value differs from the newest row that project, issue and field already hold,
-// and a `null` row for each issue and field whose newest row holds a value and that the read does
-// not carry: an issue gone from the daemon's state, a role's claim gone from an issue, a tree the
-// daemon stopped naming. It answers how many rows it wrote. An unchanged value writes nothing, and
-// a first observation whose value is null writes nothing either: nothing moved from nothing.
-//
-// The `null` row is what makes the newest row of every field the newest good read's own: the
-// board's cards (ReadCurrent) read a field the read no longer carries as absent, and the record
-// keeps when it left, which is where the metrics' observed timeline ends the issue's phase.
-//
-// The newest rows it compares against are legion_current's: the trigger of migration
-// 20261117022936 keeps that table in the same transaction as every insert here, so the comparison
-// reads one row per field rather than the project's whole history. A field whose newest row is
-// `null` compares as `null`, as a field with no row does.
-//
-// Every row is observed at one moment: the read's time, or 1 µs after the project's newest row
-// where that is later, the `null` rows included. So a read's rows are always their fields' newest,
-// and legion_current, which moves only forward, holds them; and every row of the read shares its
-// moment, which is how the metrics tell an issue the read dropped (a `null` phase and a `null`
-// slot at one moment) from a slot released (metrics' slotSpans). A row an event wrote (the
-// intake's recordEvents) is observed at the daemon's commit time, which can be past Dispatch's
-// clock when the daemon's runs ahead, and a whole read made after it is the newer state all the
-// same; the events follow the same rule the other way round, field by field, so whichever of the
-// two Dispatch writes last is the newest. The read's own legion_reads row keeps the read's time.
-//
-// One statement, run under the observations' lock in the same round trip (insertObservations), so a
-// read of some hundreds of fields is one round trip, and Postgres's own jsonb comparison decides
-// what changed: a Go encoding that ordered an object's keys differently from jsonb would otherwise
-// write a row at every read for a value that never moved. A row another process already wrote is
-// therefore not written twice, even where two holders of the intake's durable overlapped.
 func recordObservations(ctx context.Context, tx pgx.Tx, project string, at time.Time, observations []Observation) (int64, error) {
 	issueKeys, fields, values := observationColumns(observations)
 	written, err := insertObservations(ctx, tx, `
@@ -409,9 +346,9 @@ func recordObservations(ctx context.Context, tx pgx.Tx, project string, at time.
 			from legion_current
 			where project = $1
 		)
-		insert into legion_observations (project, issue_key, field, value, observed_at)
+		insert into legion_observations (project, issue_key, field, value, observed_at, changed_at)
 		select $1, coalesce(found.issue_key, newest.issue_key), coalesce(found.field, newest.field),
-			coalesce(found.value, 'null'::jsonb), moment.at
+			coalesce(found.value, 'null'::jsonb), moment.at, $5::timestamptz
 		from found
 		full join newest on newest.issue_key = found.issue_key and newest.field = found.field
 		cross join moment
@@ -423,8 +360,6 @@ func recordObservations(ctx context.Context, tx pgx.Tx, project string, at time.
 	return written, nil
 }
 
-// observationColumns is observations as the three arrays recordObservations and recordEvents
-// unnest, in the observations' order: the issue keys, the fields and the values' JSON text.
 func observationColumns(observations []Observation) (issueKeys, fields, values []string) {
 	issueKeys = make([]string, len(observations))
 	fields = make([]string, len(observations))
@@ -435,11 +370,17 @@ func observationColumns(observations []Observation) (issueKeys, fields, values [
 	return issueKeys, fields, values
 }
 
-// Newest is one field's newest value, never `null`, and when Dispatch recorded it: when the
-// field took that value, since a row is written only where a value moved.
+// Newest is one field's newest value, never `null`, when Dispatch recorded it, and when the field
+// took that value. ObservedAt is the newest row's moment, which the intake stamps its next rows
+// after and the metrics order their observations by. ChangedAt is legion_current.changed_at: the
+// moment the intake saw the field take its value, the state message's `at` for a change an event
+// carried (recordEvents) and the read's own time for one a whole read found, a field's first value
+// included, which Dispatch saw at its first sight; ObservedAt where the row holds none, a row of the
+// build before this one. It is the moment a card's phase began (IssueState.Observe takes it).
 type Newest struct {
 	Observation
 	ObservedAt time.Time
+	ChangedAt  time.Time
 }
 
 // Queryer is what ReadCurrent needs of its connection: the pool, or a transaction a reader holds
@@ -493,12 +434,7 @@ func ListAdmissionBlocks(ctx context.Context, db Queryer) ([]AdmissionBlock, err
 // does so in one repeatable-read transaction (Queryer), which is what makes one answer one
 // snapshot; ReadCurrent is the one statement of which issues the daemon reports.
 type Current struct {
-	// Newest is every field that holds a value: every field of every issue the newest good read
-	// carried or a later state event gave a value, and the project's own under AdmissionKey. The
-	// Legion board's cards are these.
-	Newest []Newest
-	// Reported is every issue the daemon reports, against the `tree` its newest observation names
-	// for it, "" where it names none (ReadCurrent says which issues those are).
+	Newest   []Newest
 	Reported map[string]string
 }
 
@@ -520,11 +456,28 @@ type Current struct {
 // rows under AdmissionKey belong to no issue — the admission block and the daemon's settings —
 // so they report nothing.
 func ReadCurrent(ctx context.Context, db Queryer, project string) (Current, error) {
-	rows, err := db.Query(ctx, `
-		select issue_key, field, nullif(value, 'null'::jsonb), observed_at
+	return readCurrent(ctx, db, project, `
+		select issue_key, field, nullif(value, 'null'::jsonb), observed_at, coalesce(changed_at, observed_at)
 		from legion_current
 		where project = $1 and (value <> 'null'::jsonb or field = $2)
 	`, project, FieldPhase)
+}
+
+// ReadCurrentOf is ReadCurrent of the named issues of project alone, with the project's own rows
+// under AdmissionKey: the same rule over the same rows of each issue it names, read through the
+// primary key one issue at a time, so a reader that needs a few trees of a large project reads
+// their rows and none of the rest (the Legion facts' narrow read, metrics.ReadIssues). Reported
+// holds no issue it was not given, whatever the daemon reports of the rest.
+func ReadCurrentOf(ctx context.Context, db Queryer, project string, keys []string) (Current, error) {
+	return readCurrent(ctx, db, project, `
+		select issue_key, field, nullif(value, 'null'::jsonb), observed_at, coalesce(changed_at, observed_at)
+		from legion_current
+		where project = $1 and issue_key = any($3::text[]) and (value <> 'null'::jsonb or field = $2)
+	`, project, FieldPhase, append(slices.Clip(keys), AdmissionKey))
+}
+
+func readCurrent(ctx context.Context, db Queryer, project, statement string, args ...any) (Current, error) {
+	rows, err := db.Query(ctx, statement, args...)
 	if err != nil {
 		return Current{}, fmt.Errorf("read the current Legion state of %s: %w", project, err)
 	}
@@ -533,7 +486,7 @@ func ReadCurrent(ctx context.Context, db Queryer, project string) (Current, erro
 	for rows.Next() {
 		var one Newest
 		var value []byte
-		if err := rows.Scan(&one.IssueKey, &one.Field, &value, &one.ObservedAt); err != nil {
+		if err := rows.Scan(&one.IssueKey, &one.Field, &value, &one.ObservedAt, &one.ChangedAt); err != nil {
 			return Current{}, fmt.Errorf("scan a current Legion observation of %s: %w", project, err)
 		}
 		if one.IssueKey != AdmissionKey {
@@ -544,7 +497,6 @@ func ReadCurrent(ctx context.Context, db Queryer, project string) (Current, erro
 			current.Reported[one.IssueKey] = tree
 		}
 		if value == nil {
-			// A `phase` written `null`, which reports its issue and holds no value.
 			continue
 		}
 		one.Value = value

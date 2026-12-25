@@ -23,21 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// censusRoleHolder is the session that holds every role this file's outbox resolves.
 const censusRoleHolder = "ses_census_role_holder"
 
-// censusRoles is the role claim store and the session reader of this file's outbox, standing in
-// for Envoy's role and session buckets, which this package has none of: every role is claimed by
-// censusRoleHolder, a live session that subscribed itself, so a role route is forwarded to it. It
-// judges that session on the windows roles.Buckets judges one on (roles.Windows), at one moment of
-// its own, which the windows' Now answers: the holder's record is stamped at that moment too, so
-// the liveness the outbox reads and the stamp it judges stand on one clock, the stand-in's. Its
-// users take that moment once from the wall clock as they build it (newCensusRoles), and no
-// verdict compares it with another clock.
 type censusRoles struct{ roles.Windows }
 
-// newCensusRoles is a censusRoles at the moment at: its windows judge its holder's record at that
-// moment, and the record is stamped at it.
 func newCensusRoles(at time.Time) censusRoles {
 	return censusRoles{roles.Windows{Now: func() time.Time { return at }}}
 }
@@ -52,9 +41,6 @@ func (holders censusRoles) Holder(context.Context, string) (session.SessionEntry
 
 func (censusRoles) LastSeen(string) int64 { return 0 }
 
-// censusStream is the outbox's NATS client as a stream that acknowledges every send at once, and
-// the window of each batch is that same stream: what this file reads is what the outbox records
-// once its sends are answered, not the sends.
 type censusStream struct{}
 
 func (censusStream) WindowUntil(func() time.Time) bus.Sender { return censusStream{} }
@@ -81,9 +67,6 @@ func acknowledged() <-chan error {
 	return answer
 }
 
-// addressingWrites writes the rows and events that address a role, each as the API's handler for
-// it writes them, on a migrated database and this process's event broker. This package cannot run
-// the API, so each write names the handler whose rows and event it writes.
 type addressingWrites struct {
 	database *store.Store
 	broker   *events.Broker
@@ -99,18 +82,11 @@ func newAddressingWrites(t *testing.T) addressingWrites {
 	return writes
 }
 
-// write commits one write as the API's handler for it commits it: the rows rows writes and the
-// event it answers, appended under the event's owner lock in the same transaction, and then the
-// event handed to this process's broker, as the handler does after its commit (the server's
-// publish), which wakes an outbox running on it.
 func (w addressingWrites) write(t *testing.T, rows func(ctx context.Context, tx pgx.Tx) (model.Event, error)) model.Event {
 	t.Helper()
 	return w.writeCausing(t, rows, nil)
 }
 
-// writeCausing is write with what the event causes, queued in the same transaction right after
-// the event with that event's id as its cause in hand, as a handler queues what its event caused
-// right after it (graphstore.LatestEvent). A nil caused writes nothing more.
 func (w addressingWrites) writeCausing(
 	t *testing.T, rows func(ctx context.Context, tx pgx.Tx) (model.Event, error), caused func(b *store.WriteBatch, event int64) error,
 ) model.Event {
@@ -137,12 +113,10 @@ func (w addressingWrites) writeCausing(
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the %s: %v", event.Type, err)
 	}
-	w.broker.Publish(w.broker.Now(), appended)
+	w.broker.Publish(appended)
 	return appended
 }
 
-// createIssue writes an issue as the API's createIssue does: the row, and the issue.created event
-// whose payload is the issue it made, routed to no one.
 func (w addressingWrites) createIssue(t *testing.T, key string, number int, rank string, by model.Actor) model.Event {
 	t.Helper()
 	return w.write(t, func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
@@ -166,9 +140,6 @@ func (w addressingWrites) createIssue(t *testing.T, key string, number int, rank
 	})
 }
 
-// route routes an issue to a role as the API's patchIssue does: the row's route set, and the
-// issue.updated event whose payload is the issue as the write left it, naming the route as what
-// it changed.
 func (w addressingWrites) route(t *testing.T, key, role string, by model.Actor) model.Event {
 	t.Helper()
 	route := "role:" + role
@@ -186,9 +157,6 @@ func (w addressingWrites) route(t *testing.T, key, role string, by model.Actor) 
 	})
 }
 
-// targetMessage writes a message aimed at a role as the API's createStoredMessage stores it: the
-// row, the message.created event, and the message's first attempt, pending and naming no session
-// yet.
 func (w addressingWrites) targetMessage(t *testing.T, key, role string, by model.Actor) model.Event {
 	t.Helper()
 	return w.write(t, func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
@@ -217,10 +185,6 @@ func (w addressingWrites) targetMessage(t *testing.T, key, role string, by model
 	})
 }
 
-// mentionRole writes a comment that mentions a role as the API's createCommentFor writes it: the
-// row, the mention, its first attempt pinned to the session the role's lookup named and claimed
-// by the sender, and the comment.created event naming the mention. It answers the comment's id
-// and its event.
 func (w addressingWrites) mentionRole(t *testing.T, key, role, reader string, by model.Actor) (string, model.Event) {
 	t.Helper()
 	target := "role:" + role
@@ -259,18 +223,16 @@ func (w addressingWrites) mentionRole(t *testing.T, key, role, reader string, by
 	return id, event
 }
 
-// settleMention settles a comment's first attempt at a role sent, as the mention sender's settle
-// does: the row, the comment.delivery receipt, and the session the attempt reached under that
-// receipt, queued right after it (graphstore.QueueReached).
 func (w addressingWrites) settleMention(t *testing.T, key, commentID, role, reader string, by model.Actor) model.Event {
 	t.Helper()
 	target := "role:" + role
 	var attemptedAt time.Time
 	return w.writeCausing(t, func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
 		if err := tx.QueryRow(ctx, `
-			update comment_deliveries set state = $3 where comment_id = $1 and target = $2 and attempt = 1
+			update comment_deliveries set state = $3, session_id = coalesce(session_id, $4)
+			where comment_id = $1 and target = $2 and attempt = 1
 			returning created_at
-		`, commentID, target, model.DeliveryStateSent).Scan(&attemptedAt); err != nil {
+		`, commentID, target, model.DeliveryStateSent, reader).Scan(&attemptedAt); err != nil {
 			return model.Event{}, err
 		}
 		return model.Event{
@@ -285,10 +247,39 @@ func (w addressingWrites) settleMention(t *testing.T, key, commentID, role, read
 	})
 }
 
-// answerNamingRole answers an ask on issue key as the API's answerAsk writes the answer: the ask's
-// row answered, and the ask.answered event recording the role its text names among the parties it
-// names (model.AskAnsweredEventPayload.NamedTargets), whom the outbox sends the answer to. No row
-// holds that role: only the event names it.
+func (w addressingWrites) editAddingRoleMention(t *testing.T, key, commentID, mentioned, added, reader string, by model.Actor) model.Event {
+	t.Helper()
+	target := "role:" + added
+	return w.write(t, func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
+		comment := model.Comment{ID: commentID, IssueKey: new(key), Author: by, Body: "@role:" + mentioned + " and @role:" + added + " a word for you."}
+		if err := tx.QueryRow(ctx, `
+			update comments set body = $2, edited_at = now() where id = $1 returning created_at
+		`, commentID, comment.Body).Scan(&comment.CreatedAt); err != nil {
+			return model.Event{}, err
+		}
+		if _, err := tx.Exec(ctx, `
+			insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer')
+		`, commentID, target); err != nil {
+			return model.Event{}, err
+		}
+		if _, err := tx.Exec(ctx, `
+			insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at)
+			values ($1, $2, 1, 'steer', 'pending', now())
+		`, commentID, target); err != nil {
+			return model.Event{}, err
+		}
+		comment.Mentions = []model.Mention{
+			{Target: "role:" + mentioned, Delivery: "steer", SessionID: new(reader)},
+			{Target: target, Delivery: "steer"},
+		}
+		comment.Deliveries = []model.CommentDelivery{}
+		return model.Event{
+			IssueKey: new(key), Type: "comment.edited", Actor: by,
+			Payload: model.CommentEventPayload{Comment: comment},
+		}, nil
+	})
+}
+
 func (w addressingWrites) answerNamingRole(t *testing.T, key, role string, by model.Actor) model.Event {
 	t.Helper()
 	return w.write(t, func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
@@ -319,17 +310,16 @@ func (w addressingWrites) answerNamingRole(t *testing.T, key, role string, by mo
 	})
 }
 
-// roleCensusRig is addressingWrites with the real outbox running over its database and broker
-// (outbox.New, Run), which writes what each event it publishes states about the people and agents
-// of the store (the outbox's deliveredGraph).
 type roleCensusRig struct {
 	addressingWrites
-	stop func()
+	stop    func()
+	commits *pgx.Conn
 }
 
 func newRoleCensusRig(t *testing.T) *roleCensusRig {
 	t.Helper()
 	writes := newAddressingWrites(t)
+	commits := watchOutboxCommits(t, writes.database)
 	holders := newCensusRoles(time.Now())
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -340,7 +330,7 @@ func newRoleCensusRig(t *testing.T) *roleCensusRig {
 		}).Run(ctx)
 		close(done)
 	}()
-	rig := &roleCensusRig{addressingWrites: writes}
+	rig := &roleCensusRig{addressingWrites: writes, commits: commits}
 	stopped := false
 	rig.stop = func() {
 		if stopped {
@@ -354,26 +344,56 @@ func newRoleCensusRig(t *testing.T) *roleCensusRig {
 	return rig
 }
 
-// published waits until the outbox has published every event the log holds. The record that
-// marks an event published is the statement that writes what the event states in the store
-// (the outbox's recordBatch), so the store holds all of it then. The wait's reading is the count
-// of events the outbox has not published yet.
 func (rig *roleCensusRig) published(t *testing.T) {
 	t.Helper()
-	testwait.Until(t, "the outbox to publish every event the log holds (the count of unpublished events last read)", func() (int, bool) {
+	ctx := testwait.Context(t)
+	for {
 		var unpublished int
-		if err := rig.database.Pool.QueryRow(context.Background(),
+		if err := rig.database.Pool.QueryRow(ctx,
 			`select count(*) from events where published_at is null`).Scan(&unpublished); err != nil {
 			t.Fatalf("count the events the outbox has not published: %v", err)
 		}
-		return unpublished, unpublished == 0
-	})
+		if unpublished == 0 {
+			return
+		}
+		if _, err := rig.commits.WaitForNotification(ctx); err != nil {
+			t.Fatalf("wait for the outbox to publish every event: %d still unpublished: %v", unpublished, err)
+		}
+	}
+}
+
+func watchOutboxCommits(t *testing.T, database *store.Store) *pgx.Conn {
+	t.Helper()
+	ctx := testwait.Context(t)
+	if _, err := database.Pool.Exec(ctx, `
+		create or replace function census_outbox_commit() returns trigger language plpgsql as $$
+		begin
+			perform pg_notify('census_outbox_commit', '');
+			return null;
+		end;
+		$$;
+		create or replace trigger census_outbox_commit after update of published_at on events
+			for each statement execute function census_outbox_commit();
+		create or replace trigger census_outbox_commit after update of published, settled_at on comment_fallback_copies
+			for each statement execute function census_outbox_commit();
+	`); err != nil {
+		t.Fatalf("watch the outbox's database writes: %v", err)
+	}
+	conn, err := database.Pool.Listener(ctx)
+	if err != nil {
+		t.Fatalf("open the outbox commit listener: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close(ctx) })
+	if _, err := conn.Exec(ctx, `listen census_outbox_commit`); err != nil {
+		t.Fatalf("listen for outbox commits: %v", err)
+	}
+	return conn
 }
 
 // The store census holds the people and agents of the store to every role a row addresses now and
 // every role an event of the log ever addressed (R19), and the outbox writes a role's node and its
 // page for every role an event it publishes addresses. A node is history and never goes, so this
-// drives the five ways a role is addressed through the writes that address it, and requires the
+// drives the six ways a role is addressed through the writes that address it, and requires the
 // census to read zero differences over the roles and pages they named, and each of those roles
 // and pages to stand in the store.
 //
@@ -390,12 +410,19 @@ func (rig *roleCensusRig) published(t *testing.T) {
 //     outbox routes nothing to it: issues.route names the role, and so does the event.
 //   - An answer whose text names a role: the outbox sends the answer to it (addAnswerParties) and
 //     so writes its node, and no row names the role, only the ask.answered event's named_targets.
+//   - A role mention an edit adds (dispatch://INFRA-7343, plan v9, W3's edit and its shapes
+//     table): comment_deliveries.target names the role, as the edit opens the added mention's
+//     attempt, and of the events only the edit's comment.edited does, whose payload lists the
+//     comment's mentions after the edit. So the outbox writes the role's node and its page from
+//     that event, before the backfill fills in anything, and the census dates the role by it: the
+//     first event its row side (addressedRoles) reads naming the role.
 //
 // The rows and events are written as the API's handlers write them (addressingWrites), since this
 // package cannot run the API; the events are published by the real outbox (outbox.New, Run). A
 // comment's own node is written by the backfill (Backfill), the one writer of a comment this
 // package reaches, so that the census's comment kind agrees as well.
 func TestTheRoleCensusReadsEveryRoleTheLogEverAddressed(t *testing.T) {
+	t.Parallel()
 	const (
 		routedFirst = "census-route-first"
 		routedNow   = "census-route-now"
@@ -403,15 +430,14 @@ func TestTheRoleCensusReadsEveryRoleTheLogEverAddressed(t *testing.T) {
 		mentioned   = "census-comment-mention"
 		agentRouted = "census-agent-route"
 		answered    = "census-answer-named"
-		// reader is the session the comment's mention of its role was sent to.
-		reader = "ses_census_mention_reader"
+		editAdded   = "census-edit-added"
+		reader      = "ses_census_mention_reader"
 	)
 	ctx := context.Background()
 	rig := newRoleCensusRig(t)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	agent := model.Actor{Kind: "session", ID: "ses_census_routing_agent"}
 
-	// The measured case: routed, published, re-routed, published again.
 	rig.createIssue(t, "CENS-1", 1, "U", alice)
 	rig.route(t, "CENS-1", routedFirst, alice)
 	rig.published(t)
@@ -421,26 +447,55 @@ func TestTheRoleCensusReadsEveryRoleTheLogEverAddressed(t *testing.T) {
 	rig.targetMessage(t, "CENS-1", messaged, alice)
 	commentID, _ := rig.mentionRole(t, "CENS-1", mentioned, reader, alice)
 	rig.settleMention(t, "CENS-1", commentID, mentioned, reader, alice)
+	edited := rig.editAddingRoleMention(t, "CENS-1", commentID, mentioned, editAdded, reader, alice)
+	rig.settleMention(t, "CENS-1", commentID, editAdded, reader, alice)
 	rig.answerNamingRole(t, "CENS-1", answered, alice)
 
-	// A route an agent's session sets on an issue of its own.
 	rig.createIssue(t, "CENS-2", 2, "V", alice)
 	if routed := rig.route(t, "CENS-2", agentRouted, agent); routed.Notify {
 		t.Fatalf("an agent's route change notifies, so the outbox would route it; the case needs one it does not")
 	}
 	rig.published(t)
 	rig.stop()
+	requireRoleCausedBy(t, rig.database, editAdded, edited.ID)
+	requireFirstAddressedBy(t, rig.database, editAdded, edited.ID)
 
 	if _, err := Backfill(ctx, rig.database, io.Discard); err != nil {
 		t.Fatalf("backfill the comment's node: %v", err)
 	}
 	requireRoleHistoryOnly(t, rig.database, routedFirst)
 	requireRoleHistoryOnly(t, rig.database, answered)
-	requireTheRoleCensusAgrees(t, rig.database, routedFirst, routedNow, messaged, mentioned, agentRouted, answered)
+	requireTheRoleCensusAgrees(t, rig.database, routedFirst, routedNow, messaged, mentioned, agentRouted, answered, editAdded)
 }
 
-// requireRoleHistoryOnly fails unless no row of the store names role now, so that only the event
-// log addresses it.
+func requireRoleCausedBy(t *testing.T, database *store.Store, role string, cause int64) {
+	t.Helper()
+	held, found, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, graphstore.KindRole, role,
+		graphstore.AllowUnknownAttributes)
+	if err != nil {
+		t.Fatalf("read node %s %s: %v", graphstore.KindRole, role, err)
+	}
+	if !found || held.SourceEvent != cause {
+		t.Fatalf("the store holds the node of role %s %t, caused by event %d, want the outbox's, caused by event %d: "+
+			"the comment.edited that added the role's mention names it, and the outbox's addressedRoles reads that payload's mentions",
+			role, found, held.SourceEvent, cause)
+	}
+	requireRoleAndPage(t, database, role)
+}
+
+func requireFirstAddressedBy(t *testing.T, database *store.Store, role string, event int64) {
+	t.Helper()
+	var first *int64
+	if err := database.Pool.QueryRow(context.Background(),
+		`select addressed.event from (`+addressedRoles+`) addressed where addressed.name = $1`, role).Scan(&first); err != nil {
+		t.Fatalf("read the census's row of role %s: %v", role, err)
+	}
+	if first == nil || *first != event {
+		t.Fatalf("the census's role row side dates role %s by event %v, want %d: the comment.edited that added the role's mention "+
+			"addressed it first, and addressedRoles reads that payload's mentions", role, first, event)
+	}
+}
+
 func requireRoleHistoryOnly(t *testing.T, database *store.Store, role string) {
 	t.Helper()
 	var namedNow int
@@ -456,14 +511,6 @@ func requireRoleHistoryOnly(t *testing.T, database *store.Store, role string) {
 	}
 }
 
-// requireTheRoleCensusAgrees takes the store census and fails unless it reads no difference over
-// any kind, and reads exactly one role row and one page row, each with its live node, per role of
-// addressed. Each of those roles must hold its node and its page live, with the page part_of the
-// role now.
-//
-// The fixture seeds no block, so the census as a whole refuses on the kinds it checked no row of
-// (StoreReport.Refused); what this holds it to is the two kinds the fixture is about, each of
-// which checked rows and read no difference.
 func requireTheRoleCensusAgrees(t *testing.T, database *store.Store, addressed ...string) {
 	t.Helper()
 	if len(addressed) == 0 {
@@ -491,8 +538,6 @@ func requireTheRoleCensusAgrees(t *testing.T, database *store.Store, addressed .
 	}
 }
 
-// requireRoleAndPage fails unless the store holds role's node and its page live, with the page
-// part_of the role now, and answers the role's node.
 func requireRoleAndPage(t *testing.T, database *store.Store, role string) graphstore.Node {
 	t.Helper()
 	ctx := context.Background()

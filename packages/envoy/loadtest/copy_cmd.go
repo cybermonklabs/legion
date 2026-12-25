@@ -13,22 +13,21 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/loadtest/signin"
 )
 
-// copyOptions configures copyDatabase.
 type copyOptions struct {
-	CopyID string
-	// Multiple is the multiple the run gives; 0 chooses the smallest that brings every kind to its
-	// floor (chooseCopyMultiple), which Baselines completes.
-	Multiple  int
-	Baselines copyBaselines
-	// MaxMultiple is the largest multiple the target's disk was sized for; 0 holds none.
+	CopyID           string
+	Multiple         int
+	Baselines        copyBaselines
 	MaxMultiple      int
 	PrivateProjects  []string
 	OutDir           string
 	RecoveryPoint    time.Time
-	RunStart         time.Time
+	BuildStart       time.Time
 	WriteTargetsFrom time.Time
 	WriteTargetsTo   time.Time
 	Candidates       int
@@ -46,19 +45,10 @@ type copyOptions struct {
 	ServiceUser      string
 	HTTPClient       *http.Client
 	SkipMigrate      bool
-	// Probe overrides pgCopyProbe{database.Pool} in unit tests that check guard rules without
-	// dropping databases on the shared test Postgres server.
-	Probe copyTargetProbe
-	// StopAfterSteps, in tests only, stops the copy with errCopyStopped once it has written that
-	// many replicate steps (one table of one replica each), so a test can resume it.
-	StopAfterSteps int
+	Probe            copyTargetProbe
+	StopAfterSteps   int
 }
 
-// copyDatabase is the copy's one core (Part B step 1). It ALWAYS runs target.guard before any
-// write, migration, or mutation. Under opts.CheckTargetOnly (-check-target) it returns right
-// after the guard passes without writing anything, and under opts.CheckComplete (-check-complete)
-// it returns the completeness check of opts.CopyID's public.loadtest_copy_progress rows, writing
-// nothing either.
 func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*copyRecord, error) {
 	if target == nil {
 		return nil, errors.New("copyDatabase requires a non-nil target")
@@ -82,7 +72,6 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 		probe = pgCopyProbe{pool: database.Pool}
 	}
 
-	// Step 1: Guard — always runs first, before any read-for-mutation, migration, or write.
 	targetInfo, err := target.guard(ctx, probe)
 	if err != nil {
 		return nil, err
@@ -106,8 +95,6 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 		return runCopyRank(ctx, database, opts, logger)
 	}
 	if opts.MakeRankCopy || opts.DropRankCopy {
-		// The ranking copy is made from the target and dropped beside it, on connections to the
-		// server's postgres database: Postgres copies a database no session is connected to.
 		database.Pool.Close()
 		return nil, rankCopyDatabase(ctx, target.targetDSN(), targetInfo.DatabaseName, opts.MakeRankCopy, logger)
 	}
@@ -116,22 +103,11 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	if seed == 0 {
 		seed = copyDefaultScrubSeed
 	}
-	runStart := opts.RunStart
-	if runStart.IsZero() {
-		runStart = time.Now().UTC()
-	}
-	source, err := readCopySource(ctx, database, target, opts.RecoveryPoint)
+	source, err := readCopySource(ctx, database, target, opts.RecoveryPoint, opts.BuildStart)
 	if err != nil {
 		return nil, err
 	}
-	if source.Kind == copySourceDump {
-		if err := checkDumpFresh(source.SnapshotTime, runStart); err != nil {
-			return nil, err
-		}
-	}
 
-	// The copy is resumable: a copy that stopped is run again under the same copy id and finds its
-	// census in public.loadtest_copy_progress rather than counting a half-made copy again.
 	progress := copyProgress{pool: database.Pool, copyID: opts.CopyID}
 	if progress.copyID == "" {
 		progress.copyID = copyIDFor(source.SnapshotTime, opts.Multiple)
@@ -146,8 +122,6 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	if rec != nil {
 		logger.Printf("resuming copy %s from its saved census", rec.CopyID)
 	} else {
-		// Step 2: Census — a pure SQL read of the clone before any migration or mutation of its own
-		// data (progress.ensure above has already created public.loadtest_copy_progress).
 		rec, err = runCopyCensus(ctx, database.Pool, source.SnapshotTime, opts.WriteTargetsFrom, opts.WriteTargetsTo, targetInfo)
 		if err != nil {
 			return nil, fmt.Errorf("census: %w", err)
@@ -181,46 +155,55 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 		if err := progress.mark(ctx, database.Pool, copyStepCensus, "", 0, rec); err != nil {
 			return nil, err
 		}
-		if opts.OutDir != "" {
-			censusPath, err := writeCensusMarkdownFile(opts.OutDir, rec)
-			if err != nil {
-				return nil, err
-			}
-			logger.Printf("wrote census markdown: %s", censusPath)
-		}
 	}
-	logCopyMultiple(logger, rec, runStart)
+	logCopyMultiple(logger, rec)
 
-	// Apply head migrations with no server loop (Part B step 7 order: guard -> census -> migrate).
 	if !opts.SkipMigrate {
 		if err := database.Migrate(ctx); err != nil {
 			return nil, fmt.Errorf("migrate target database to head: %w", err)
 		}
 	}
+	unruled, err := copyTablesWithNoRule(ctx, database.Pool)
+	if err != nil {
+		return nil, err
+	}
+	if len(unruled) > 0 {
+		return nil, fmt.Errorf("no copy rule names %s: the copy keeps, multiplies or empties a table only as its rule says (copyRules), so it copies nothing until each has one", strings.Join(unruled, ", "))
+	}
 
-	// Step 3: Replace private project text and author-visibility text, reseed their Yjs rooms
-	// through docs.CopySeedUpdate, replace private embeddings with seeded vectors, and empty all
-	// omit/derived/cache tables (including text_trees).
 	scrubbed, err := progress.done(ctx, copyStepScrub, "", 0)
 	if err != nil {
 		return nil, err
 	}
+	if err := saveOwedQueues(ctx, database.Pool, progress, scrubbed); err != nil {
+		return nil, err
+	}
 	if !scrubbed {
-		scrubbedProjects, err := scrubPrivateData(ctx, database, opts.PrivateProjects, seed)
+		scrubbedProjects, ids, err := scrubPrivateData(ctx, database, opts.PrivateProjects, seed)
 		if err != nil {
 			return nil, fmt.Errorf("scrub private text: %w", err)
 		}
 		rec.PrivateProjects = scrubbedProjects
+		if existing, err := readCopyRecordFile(opts.OutDir); err == nil {
+			rec.Largest = existing.Largest
+		}
+		ids.renameRecord(rec)
 		if err := progress.mark(ctx, database.Pool, copyStepCensus, "", 0, rec); err != nil {
 			return nil, err
 		}
 		if err := progress.mark(ctx, database.Pool, copyStepScrub, "", 0, nil); err != nil {
 			return nil, err
 		}
-		logger.Printf("scrubbed private text for projects=%v", scrubbedProjects)
+		logger.Printf("scrubbed private text for projects=%v", rec.PrivateProjects)
+	}
+	if opts.OutDir != "" {
+		censusPath, err := writeCensusMarkdownFile(opts.OutDir, rec)
+		if err != nil {
+			return nil, err
+		}
+		logger.Printf("wrote census markdown: %s", censusPath)
 	}
 
-	// Step 4: multiply within each project, then rebuild what the server derives.
 	if err := multiplyCopy(ctx, database, rec, opts, progress); err != nil {
 		return nil, fmt.Errorf("multiply: %w", err)
 	}
@@ -236,10 +219,10 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	}
 	rec.MultipleRule.CopyCounts = copySourceCounts(rec, func(k copyKindCount) int64 { return k.Copy }, openChecks)
 	logger.Printf("multiplied the clone by %d", rec.Multiple)
-	logCopyMultiple(logger, rec, runStart)
-
-	// Steps 6 and 7 (probe projects, largest-issue rankings) run as their own commands
-	// (-probe-projects and -rank), each updating copy.json; this core writes the record they build on.
+	logCopyMultiple(logger, rec)
+	if err := checkCopyFloors(rec.MultipleRule); err != nil {
+		return nil, err
+	}
 
 	rec.FinishedAt = time.Now().UTC()
 	if err := database.Pool.QueryRow(ctx, `select pg_database_size(current_database())::bigint`).Scan(&rec.Disk.DatabaseBytes); err != nil {
@@ -247,7 +230,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	}
 
 	if existing, err := readCopyRecordFile(opts.OutDir); err == nil && existing != nil {
-		rec.Largest, rec.Probe, rec.Checks = existing.Largest, existing.Probe, existing.Checks
+		rec.Probe, rec.Checks, rec.ReadyAt = existing.Probe, existing.Checks, existing.ReadyAt
 	}
 	if err := saveCopyRecord(opts.OutDir, rec, logger); err != nil {
 		return nil, err
@@ -255,12 +238,40 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	return rec, nil
 }
 
+var copyOwnTables = []string{"loadtest_copy_progress", "loadtest_doc_update_commits", "loadtest_event_commits"}
+
+func copyTablesWithNoRule(ctx context.Context, pool *store.Pool) ([]string, error) {
+	rows, err := pool.Query(ctx, `
+		select c.relname::text, coalesce(root.relname::text, '')
+		from pg_class c
+		join pg_namespace n on n.oid = c.relnamespace
+		left join pg_class root on c.relispartition and root.oid = pg_partition_root(c.oid)
+		where n.nspname = 'public' and c.relkind in ('r', 'p') and c.relname <> all($1::text[])
+		order by 1`, copyOwnTables)
+	if err != nil {
+		return nil, fmt.Errorf("list the tables of public: %w", err)
+	}
+	var unruled []string
+	var table, root string
+	if _, err := pgx.ForEachRow(rows, []any{&table, &root}, func() error {
+		_, own := copyRules[table]
+		_, inherited := copyRules[root]
+		if !own && !inherited {
+			unruled = append(unruled, table)
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("list the tables of public: %w", err)
+	}
+	return unruled, nil
+}
+
 func runCopyProbeProjects(ctx context.Context, database *store.Store, opts copyOptions, logger *log.Logger) (*copyRecord, error) {
 	rec, err := loadOrNewCopyRecord(opts.OutDir)
 	if err != nil {
 		return nil, err
 	}
-	header, client, err := copyServer(opts)
+	header, client, err := copyServer(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -279,7 +290,7 @@ func runCopyRank(ctx context.Context, database *store.Store, opts copyOptions, l
 	if err != nil {
 		return nil, err
 	}
-	header, client, err := copyServer(opts)
+	header, client, err := copyServer(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -315,6 +326,8 @@ func runCopyRank(ctx context.Context, database *store.Store, opts copyOptions, l
 		rec.Checks = &copyChecks{Largest: largest, Sizes: sizes}
 		logger.Printf("c-copy largest verdict: %s", largest.verdict())
 		logger.Printf("c-copy sizes verdict: %s", sizes.verdict())
+		rec.markReady(time.Now().UTC())
+		logCopyTimes(logger, rec)
 	default:
 		return nil, fmt.Errorf("unsupported -rank-side %q: must be auto, clone, or copy", opts.RankSide)
 	}
@@ -324,7 +337,7 @@ func runCopyRank(ctx context.Context, database *store.Store, opts copyOptions, l
 	return rec, nil
 }
 
-func copyServiceHeader(tokenFile, serviceUser string) (http.Header, error) {
+func copyServiceHeader(ctx context.Context, tokenFile, serviceUser, serverURL string) (http.Header, error) {
 	h := http.Header{}
 	if strings.TrimSpace(tokenFile) != "" {
 		raw, err := os.ReadFile(strings.TrimSpace(tokenFile))
@@ -342,14 +355,11 @@ func copyServiceHeader(tokenFile, serviceUser string) (http.Header, error) {
 	if user == "" {
 		user = copyDefaultServiceUser
 	}
-	h.Set("X-Dispatch-User", user)
-	return h, nil
+	return personHeader(ctx, serverURL, user)
 }
 
-// copyServer is the service header and HTTP client the probe and rank commands read -server with:
-// the credential copyServiceHeader builds and opts.HTTPClient, or a 60s default.
-func copyServer(opts copyOptions) (http.Header, *http.Client, error) {
-	header, err := copyServiceHeader(opts.TokenFile, opts.ServiceUser)
+func copyServer(ctx context.Context, opts copyOptions) (http.Header, *http.Client, error) {
+	header, err := copyServiceHeader(ctx, opts.TokenFile, opts.ServiceUser, opts.ServerURL)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -360,7 +370,6 @@ func copyServer(opts copyOptions) (http.Header, *http.Client, error) {
 	return header, client, nil
 }
 
-// saveCopyRecord writes rec to outDir's copy.json and logs the path, unless outDir is empty.
 func saveCopyRecord(outDir string, rec *copyRecord, logger *log.Logger) error {
 	if strings.TrimSpace(outDir) == "" {
 		return nil
@@ -417,7 +426,6 @@ func writeCopyRecordFile(outDir string, rec *copyRecord) error {
 	return nil
 }
 
-// copyCLIConfig holds the parsed flags of `loadgen copy`.
 type copyCLIConfig struct {
 	dsnFile           string
 	target            string
@@ -430,6 +438,8 @@ type copyCLIConfig struct {
 	instancePrefix    string
 	namespace         string
 	pgService         string
+	serviceRun        string
+	lockRun           string
 	multiple          int
 	baselineDocuments int64
 	baselineComments  int64
@@ -438,7 +448,7 @@ type copyCLIConfig struct {
 	privateProjects   string
 	outDir            string
 	recoveryPoint     string
-	runStart          string
+	buildStart        string
 	writeTargetsDay   string
 	writeTargetsFrom  string
 	writeTargetsTo    string
@@ -454,7 +464,21 @@ type copyCLIConfig struct {
 	serviceUser       string
 }
 
-// newCopyFlagSet constructs the FlagSet for `loadgen copy`. No flag can build a test target.
+func copyTargetFlags(fs *flag.FlagSet, cfg *copyCLIConfig, target string) {
+	required := ""
+	if target == "" {
+		required = " (required)"
+	}
+	fs.StringVar(&cfg.target, "target", target, "guarded copy target: cloudsql or incluster"+required)
+	fs.StringVar(&cfg.instance, "instance", "", "Cloud SQL instance name (required for -target cloudsql)")
+	fs.StringVar(&cfg.prodAddress, "prod-address", "", "production Cloud SQL IP address the guard must refuse as the DSN host (required for -target cloudsql)")
+	fs.StringVar(&cfg.instancePrefix, "instance-prefix", "", "required Cloud SQL instance name prefix (required for -target cloudsql)")
+	fs.StringVar(&cfg.namespace, "namespace", "", "Kubernetes namespace of the copy's Postgres Service (required for -target incluster)")
+	fs.StringVar(&cfg.pgService, "pg-service", copyDefaultPGService, "Postgres Service name in -namespace (for -target incluster)")
+	fs.StringVar(&cfg.serviceRun, "service-run", "", "the dispatch-loadtest/run label of -pg-service, as the caller read it from Kubernetes, with -lock-run (for -target incluster from a pod that mounts no ServiceAccount token; with neither, the guard reads both through the pod's own token)")
+	fs.StringVar(&cfg.lockRun, "lock-run", "", "the run id of ConfigMap dispatch-loadtest-lock in -namespace, as the caller read it from Kubernetes, with -service-run")
+}
+
 func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
 	fs := newCommandFlagSet("copy", "-dsn-file <file> -target cloudsql|incluster [flags]", `Prepares a scratch Dispatch database, never production. Each mode runs the target guard:
   -check-target    Verify the target without writing.
@@ -464,30 +488,33 @@ func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
   Default          Multiply the source by -multiple, or by the smallest whole multiple at which
                    every kind reaches ten times its count of 2026-12-01 (-multiple 0), and
                    replace text in -private-projects. Print the source's snapshot time, the
-                   run's start, each kind's count in the source and the copy beside its floor,
-                   and the multiple. Write copy.json and a census-<recovery point>.md under -out.
+                   start of the copy's build, each kind's count in the source and the copy
+                   beside its floor, and the multiple. Write copy.json and a
+                   census-<recovery point>.md under -out.
   -probe-projects  Create the probe projects through Dispatch and record expected counts in copy.json.
-  -rank            Rank the largest issues through Dispatch and update copy.json.
+  -rank            Rank the largest issues through Dispatch and update copy.json. The copy's
+                   ranking (-rank-side copy) ends the copy's build: it records the time the copy
+                   is ready in copy.json's ready_at, once, and prints it with the other two times.
 
-The source is the dump loadgen restore loaded into the target, whose snapshot must be at most
-24 hours before -run-start; a target no restore loaded is a seed, or a database outside the pod
-for -target cloudsql, whose snapshot is -recovery-point.
+The source is the dump loadgen restore loaded into the target, whose snapshot and build start (the
+restore's start) the restore recorded; a target no restore loaded is a seed, or a database outside
+the pod for -target cloudsql, whose snapshot -recovery-point gives (required there) and whose build
+start, its creation, -build-start gives (required for -target cloudsql; a seed's is its snapshot).
+The copy refuses a build that starts more than 24 hours after its source's snapshot, a table no
+copy rule names, and a copy whose chosen multiple leaves a kind below its floor.
 
-Use -dsn-file for the database credential. The in-cluster guard uses the
-KUBERNETES_SERVICE_HOST and KUBERNETES_SERVICE_PORT environment variables.
+Use -dsn-file for the database credential. The in-cluster guard reads the Postgres Service's run
+label and the lock's run id through the pod's ServiceAccount (KUBERNETES_SERVICE_HOST and
+KUBERNETES_SERVICE_PORT), or takes them from -service-run and -lock-run in a pod that mounts no
+token, as the run's runner pod does.
 copy.json records the copy's identity, source, multiple and its rule, size and preparation results.
 `)
 	fs.StringVar(&cfg.dsnFile, "dsn-file", "", "file holding the target Postgres DSN (required)")
-	fs.StringVar(&cfg.target, "target", "cloudsql", "target kind: cloudsql or incluster")
+	copyTargetFlags(fs, cfg, "cloudsql")
 	fs.BoolVar(&cfg.checkTarget, "check-target", false, "run only the target guard and exit without writing")
 	fs.BoolVar(&cfg.checkComplete, "check-complete", false, "run only the completeness check of -copy-id's public.loadtest_copy_progress rows and exit without writing")
 	fs.BoolVar(&cfg.makeRankCopy, "make-rank-copy", false, "make the ranking copy dispatch_rank from the target, after dropping any left there")
 	fs.BoolVar(&cfg.dropRankCopy, "drop-rank-copy", false, "drop the ranking copy dispatch_rank")
-	fs.StringVar(&cfg.instance, "instance", "", "Cloud SQL instance name (required for -target cloudsql)")
-	fs.StringVar(&cfg.prodAddress, "prod-address", "", "production Cloud SQL IP address the guard must refuse as the DSN host (required for -target cloudsql)")
-	fs.StringVar(&cfg.instancePrefix, "instance-prefix", "", "required Cloud SQL instance name prefix (required for -target cloudsql)")
-	fs.StringVar(&cfg.namespace, "namespace", "", "Kubernetes namespace of the copy's Postgres Service (required for -target incluster)")
-	fs.StringVar(&cfg.pgService, "pg-service", copyDefaultPGService, "Postgres Service name in -namespace (for -target incluster)")
 	fs.IntVar(&cfg.multiple, "multiple", 0, "corpus multiple m (>= 1), or 0 for the smallest at which every kind reaches its floor, which needs the three -baseline- flags")
 	fs.Int64Var(&cfg.baselineDocuments, "baseline-documents", 0, "documents created on or before 2026-12-01, read from production (130089 in dispatch://INFRA-7159/comment/e1bbd56e-5abe-4fe7-809a-47fd737d8dab); the floor of documents is ten times it (required with -multiple 0)")
 	fs.Int64Var(&cfg.baselineComments, "baseline-comments", 0, "comments created on or before 2026-12-01, read from production (268870 in that read); the floor of comments is ten times it (required with -multiple 0)")
@@ -495,8 +522,8 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	fs.IntVar(&cfg.maxMultiple, "max-multiple", 0, "the largest multiple the target's disk was sized for; a larger chosen multiple is refused before anything is written (0: no bound)")
 	fs.StringVar(&cfg.privateProjects, "private-projects", "", "comma-separated private project keys to scrub, or 'none' (required)")
 	fs.StringVar(&cfg.outDir, "out", "", "output directory for copy.json and census-<recovery point>.md (required)")
-	fs.StringVar(&cfg.recoveryPoint, "recovery-point", "", "snapshot time of a source no restore loaded, RFC3339 UTC (default: now); a restored dump's own snapshot otherwise")
-	fs.StringVar(&cfg.runStart, "run-start", "", "the run's start, RFC3339 UTC (default: now); a restored dump whose snapshot is more than 24 hours before it is refused")
+	fs.StringVar(&cfg.recoveryPoint, "recovery-point", "", "snapshot time of a source no restore loaded, RFC3339 UTC (required there); a restored dump's own snapshot otherwise")
+	fs.StringVar(&cfg.buildStart, "build-start", "", "start of the copy's build on a source no restore loaded, the database's creation, RFC3339 UTC (required for -target cloudsql; a seed's snapshot by default); a restored dump's restore start otherwise")
 	fs.StringVar(&cfg.writeTargetsDay, "write-targets-day", "", "UTC day (YYYY-MM-DD) for census write_targets")
 	fs.StringVar(&cfg.writeTargetsFrom, "write-targets-from", "", "start of write_targets window in RFC3339 UTC (inclusive)")
 	fs.StringVar(&cfg.writeTargetsTo, "write-targets-to", "", "end of write_targets window in RFC3339 UTC (exclusive)")
@@ -509,12 +536,10 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	fs.StringVar(&cfg.rankSide, "rank-side", "auto", "ranking side for -rank: auto, clone, or copy")
 	fs.StringVar(&cfg.serverURL, "server", "", "Dispatch server base URL (required for -probe-projects and -rank)")
 	fs.StringVar(&cfg.tokenFile, "token-file", "", "optional file holding the service bearer token for -server")
-	fs.StringVar(&cfg.serviceUser, "service-user", copyDefaultServiceUser, "X-Dispatch-User value for -server when -token-file is empty")
+	fs.StringVar(&cfg.serviceUser, "service-user", copyDefaultServiceUser, "the person -server is read and written as when -token-file is empty: the X-Dispatch-User header's value, or the person signed in with "+signin.IssuerEnv+" set")
 	return fs
 }
 
-// The defaults of loadgen copy's flags, which copyDatabase and the target's guard apply too when a
-// caller leaves an option unset.
 const (
 	copyDefaultScrubSeed   uint64 = 20261201
 	copyDefaultCandidates         = 500
@@ -620,13 +645,6 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 			}
 		}
 	}
-	if strings.TrimSpace(cfg.runStart) != "" {
-		rs, err := time.Parse(time.RFC3339, strings.TrimSpace(cfg.runStart))
-		if err != nil {
-			return nil, copyOptions{}, fmt.Errorf("-run-start %q: %w", cfg.runStart, err)
-		}
-		opts.RunStart = rs.UTC()
-	}
 	if opts.OutDir == "" {
 		return nil, copyOptions{}, errors.New("-out is required")
 	}
@@ -643,6 +661,13 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		}
 		opts.RecoveryPoint = rp.UTC()
 	}
+	if strings.TrimSpace(cfg.buildStart) != "" {
+		bs, err := time.Parse(time.RFC3339, strings.TrimSpace(cfg.buildStart))
+		if err != nil {
+			return nil, copyOptions{}, fmt.Errorf("-build-start %q: %w", cfg.buildStart, err)
+		}
+		opts.BuildStart = bs.UTC()
+	}
 
 	wtFrom, wtTo, err := parseWriteTargetsWindow(cfg.writeTargetsDay, cfg.writeTargetsFrom, cfg.writeTargetsTo)
 	if err != nil {
@@ -654,11 +679,13 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 	return target, opts, nil
 }
 
-// buildCopyTargetFromConfig builds ONLY cloudsql or incluster targets from CLI flags.
-// There is intentionally no flag value that constructs a test target.
 func buildCopyTargetFromConfig(cfg copyCLIConfig, dsn string) (copyTarget, error) {
+	serviceRun, lockRun := strings.TrimSpace(cfg.serviceRun), strings.TrimSpace(cfg.lockRun)
 	switch strings.ToLower(strings.TrimSpace(cfg.target)) {
 	case "cloudsql":
+		if serviceRun != "" || lockRun != "" {
+			return nil, errors.New("-service-run and -lock-run are for -target incluster")
+		}
 		if strings.TrimSpace(cfg.instance) == "" {
 			return nil, errors.New("-instance is required for -target cloudsql")
 		}
@@ -674,7 +701,6 @@ func buildCopyTargetFromConfig(cfg copyCLIConfig, dsn string) (copyTarget, error
 			ProdAddress:    strings.TrimSpace(cfg.prodAddress),
 			InstancePrefix: strings.TrimSpace(cfg.instancePrefix),
 		}
-		// Name and host checks run here, before copyDatabase opens the DSN.
 		if _, err := target.hostAddr(); err != nil {
 			return nil, err
 		}
@@ -683,11 +709,21 @@ func buildCopyTargetFromConfig(cfg copyCLIConfig, dsn string) (copyTarget, error
 		if strings.TrimSpace(cfg.namespace) == "" {
 			return nil, errors.New("-namespace is required for -target incluster")
 		}
-		return inClusterCopyTarget{
+		target := inClusterCopyTarget{
 			DSN:         dsn,
 			Namespace:   strings.TrimSpace(cfg.namespace),
 			ServiceName: strings.TrimSpace(cfg.pgService),
-		}, nil
+		}
+		switch {
+		case serviceRun == "" && lockRun == "":
+		case serviceRun == "" || lockRun == "":
+			return nil, errors.New("-service-run and -lock-run come together: the guard compares the Service's run label with the lock's run id")
+		default:
+			target.LookupRunLabels = func(context.Context, string, string) (inClusterRunLabels, error) {
+				return inClusterRunLabels{ServiceRun: serviceRun, LockRun: lockRun}, nil
+			}
+		}
+		return target, nil
 	default:
 		return nil, fmt.Errorf("unsupported -target %q: must be \"cloudsql\" or \"incluster\"", cfg.target)
 	}

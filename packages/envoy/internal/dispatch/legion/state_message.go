@@ -1,13 +1,5 @@
 package legion
 
-// state_message.go holds the state message of a daemon's state lane (dispatch://INFRA-3931): the
-// message and the events in it (stateMessage, stateEvent, stateChange), its decoding and the
-// checks that reject a message (decodeStateMessage, decodeEvents, changeObservation), what a
-// message says of the position it is judged on (standsAt, stateMessage.unfollowed, boots,
-// movesSchema), the events above the cursor and the values a transaction leaves (eventsAfter,
-// lastValues, recordEvents), and the parts of a split transaction that are held until its last
-// message arrives (part, heldParts, holdPart).
-
 import (
 	"context"
 	"encoding/json"
@@ -18,15 +10,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// part is one held message of a transaction the daemon split over several (legion_event_parts,
-// migration 20261118212431): every message of the transaction but its last carries `more`, and
-// none of its events is applied until the last arrives (applyBatch), so no observation holds a
-// value of a transaction Dispatch has not read whole. A part is held only where it follows the
-// cursor or the part before it (stateMessage.continues), so the parts of a project are one run of
-// sequences under one run and one store. Every write of the project's setting that resets the
-// cursor deletes them (resetCursor), and recordWhole says which whole reads delete them.
 type part struct {
 	firstSeq, lastSeq int64
 	run, stateID      string
@@ -34,9 +20,6 @@ type part struct {
 	events            []stateEvent
 }
 
-// heldParts reads project's held parts inside tx, which holds the project's cursor `for update`
-// (lockPosition), in sequence order, each part's events decoded and observed as its message's
-// were.
 func heldParts(ctx context.Context, tx pgx.Tx, project string) ([]part, error) {
 	rows, err := tx.Query(ctx, `
 		select first_seq, last_seq, run, state_id, bytes, events from legion_event_parts
@@ -60,9 +43,6 @@ func heldParts(ctx context.Context, tx pgx.Tx, project string) ([]part, error) {
 	return held, nil
 }
 
-// holdPart holds message, a part of a split transaction, inside tx: its sequences, run, store,
-// commit time, bytes and its events as the daemon sent them. A part held already, delivered
-// again, is held once.
 func holdPart(ctx context.Context, tx pgx.Tx, project string, message stateMessage, bytes int) error {
 	if _, err := tx.Exec(ctx, `
 		insert into legion_event_parts (project, first_seq, last_seq, run, state_id, at, bytes, events)
@@ -74,20 +54,6 @@ func holdPart(ctx context.Context, tx pgx.Tx, project string, message stateMessa
 	return nil
 }
 
-// recordEvents appends, inside a batch's transaction, a row for each observation whose value
-// differs from legion_current's for its field, and answers how many it wrote. A first `null` writes
-// nothing, as a whole read's does (recordObservations), and a field the batch does not name is left
-// as it was: an event names what moved and nothing else.
-//
-// A row is observed at the batch's `at`, the daemon's commit time, or 1 µs after the field's newest
-// row where that is later: a whole read stamps its rows with Dispatch's own clock, which can be
-// past the daemon's, and legion_current moves only forward, so an event after the read must land
-// after it to be the field's newest. The rule holds the other way round too: a whole read stamps
-// all its rows at one moment, 1 µs after the project's newest row where that is later than the
-// read's time (recordObservations), since the daemon's clock can as well be past Dispatch's. So
-// whichever of the two Dispatch writes last is each field's newest, whatever the two clocks say.
-// A batch's rows keep their own times: the batch is one daemon transaction, at one `at`. The
-// insert runs under the observations' lock in the same round trip (insertObservations).
 func recordEvents(ctx context.Context, tx pgx.Tx, project string, at time.Time, observations []Observation) (int64, error) {
 	issueKeys, fields, values := observationColumns(observations)
 	written, err := insertObservations(ctx, tx, `
@@ -95,9 +61,9 @@ func recordEvents(ctx context.Context, tx pgx.Tx, project string, at time.Time, 
 			select moved.issue_key, moved.field, moved.value::jsonb as value
 			from unnest($2::text[], $3::text[], $4::text[]) as moved(issue_key, field, value)
 		)
-		insert into legion_observations (project, issue_key, field, value, observed_at)
+		insert into legion_observations (project, issue_key, field, value, observed_at, changed_at)
 		select $1, moved.issue_key, moved.field, moved.value,
-			greatest($5::timestamptz, newest.observed_at + interval '1 microsecond')
+			greatest($5::timestamptz, newest.observed_at + interval '1 microsecond'), $5::timestamptz
 		from moved
 		left join legion_current newest
 			on newest.project = $1 and newest.issue_key = moved.issue_key and newest.field = moved.field
@@ -109,9 +75,30 @@ func recordEvents(ctx context.Context, tx pgx.Tx, project string, at time.Time, 
 	return written, nil
 }
 
-// lastValues is each field the events name at its last value, in sequence order: one fact can
-// write a field twice in one transaction (a slot released and granted again), and only the value
-// the transaction committed is one the daemon's state ever held.
+func clearBootGenerations(ctx context.Context, tx pgx.Tx, project string, at time.Time) (bool, error) {
+	batch := &store.Batch{}
+	QueueLockObservations(batch)
+	var tracked bool
+	batch.Queue(`
+		with generations as (
+			select issue_key, value, observed_at
+			from legion_current where project = $1 and field = $2
+		), cleared as (
+			insert into legion_observations (project, issue_key, field, value, observed_at)
+			select $1, issue_key, $2, 'null'::jsonb,
+				greatest($3::timestamptz, observed_at + interval '1 microsecond')
+			from generations where value <> 'null'::jsonb
+		)
+		select exists (select 1 from generations)
+	`, project, FieldGeneration, at).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&tracked)
+	})
+	if err := batch.Send(ctx, tx).Close(); err != nil {
+		return false, fmt.Errorf("clear %s's previous run's generations: %w", project, err)
+	}
+	return tracked, nil
+}
+
 func lastValues(events []stateEvent) []Observation {
 	type field struct{ issue, name string }
 	at := map[field]int{}
@@ -130,50 +117,28 @@ func lastValues(events []stateEvent) []Observation {
 	return values
 }
 
-// stateMessage is one message of a daemon's state lane (packages/contracts' legionStateMessage):
-// the state events of one transaction of the daemon, or of one part of a transaction the daemon
-// split over several (More), which share the transaction's project, run, store and commit time.
-// Every member is read loosely: a member or an event kind a newer daemon adds is ignored, as every
-// consumer of the bus ignores what it does not know.
 type stateMessage struct {
-	// Project is the Dispatch project key the daemon publishes for.
-	Project string `json:"project"`
-	// Run is the run id (a UUID) of the daemon process that wrote the events.
-	Run string `json:"run"`
-	// StateID is the id of the store the events are counted in (the state route's
-	// daemon.stateId).
-	StateID string `json:"stateId"`
-	// FirstSeq and Seq are the first and the last event's state sequence.
-	FirstSeq int64 `json:"firstSeq"`
-	Seq      int64 `json:"seq"`
-	// At is the transaction's commit time on the daemon's clock.
-	At time.Time `json:"at"`
-	// More is a part of a transaction whose next part is still to come.
-	More bool `json:"more"`
-	// RawEvents is the message's events as the daemon sent them, which a held part keeps
-	// (holdPart), and Events the same decoded and observed (decodeEvents).
+	Project   string          `json:"project"`
+	Run       string          `json:"run"`
+	StateID   string          `json:"stateId"`
+	FirstSeq  int64           `json:"firstSeq"`
+	Seq       int64           `json:"seq"`
+	At        time.Time       `json:"at"`
+	More      bool            `json:"more"`
 	RawEvents json.RawMessage `json:"events"`
 	Events    []stateEvent    `json:"-"`
 }
 
-// continues reports whether the message is the next part of the transaction whose last part held
-// is last: its first sequence the one after last's, under last's run and store.
 func (m stateMessage) continues(last part) bool {
 	return m.FirstSeq == last.lastSeq+1 && m.Run == last.run && m.StateID == last.stateID
 }
 
-// The kinds of state event (packages/daemon's state lane).
 const (
 	eventChange    = "change"
 	eventAdmission = "admission"
 	eventBoot      = "boot"
 )
 
-// stateEvent is one state event, in the members of its three kinds Dispatch reads: a change names
-// its issue and the fields that moved; an admission event carries the judged admission block
-// without `p0Bound`, of which Dispatch keeps its own members including `p0Holders` (Admission); a
-// boot carries the settings the state route serves and the schema version of the daemon's store
-// once the boot's migrations ran.
 type stateEvent struct {
 	Seq           int64                      `json:"seq"`
 	Kind          string                     `json:"kind"`
@@ -183,37 +148,25 @@ type stateEvent struct {
 	Settings      map[string]json.RawMessage `json:"settings"`
 	SchemaVersion int64                      `json:"schemaVersion"`
 
-	// observations is what the event observes, each value through its field's one conversion
-	// (state.go's phaseValue and the rest), which decodeEvents fills.
 	observations []Observation
 }
 
-// stateChange is one field of a change event: the field and its new value, the value the state
-// route serves at that issue. A claim names its role. The old value is not read: legion_current
-// holds what Dispatch observed last.
 type stateChange struct {
 	Field string          `json:"field"`
 	Role  string          `json:"role"`
 	New   json.RawMessage `json:"new"`
 }
 
-// The fields a change event names (packages/contracts' legionStateChange).
 const (
-	changePhase     = "phase"
-	changeTree      = "tree"
-	changeSlot      = "slot"
-	changeWaitingOn = "waitingOn"
-	changeClaim     = "claim"
-	changeStepRole  = "stepRole"
+	changePhase      = "phase"
+	changeTree       = "tree"
+	changeSlot       = "slot"
+	changeWaitingOn  = "waitingOn"
+	changeClaim      = "claim"
+	changeStepRole   = "stepRole"
+	changeGeneration = "generation"
 )
 
-// decodeStateMessage decodes one message's envelope, unless keying decoded it already, and its
-// payload, and converts each event into the observations it makes (decodeEvents). A message with
-// no project, no store, no sequence, sequences that do not run forwards or no time, events that do
-// not run from firstSeq to seq one sequence each, or an event whose value is not of its field's
-// type, does not decode. The events' rule is the contract's (legionStateMessage's refine): the
-// cursor moves to a message's seq (applyBatch), so a seq its events do not reach would move it
-// past every later event, and no whole read would follow.
 func decodeStateMessage(envelope *contracts.Envelope, data []byte) (stateMessage, error) {
 	if envelope == nil {
 		var decoded contracts.Envelope
@@ -254,10 +207,6 @@ func decodeStateMessage(envelope *contracts.Envelope, data []byte) (stateMessage
 	return message, nil
 }
 
-// decodeEvents decodes the JSON array of a message's events, in the order the daemon sent them,
-// which is sequence order (decodeStateMessage holds a message to it, and a held part is a message
-// that decoded), and fills each event's observations (observe): a message's as it arrives, and a
-// held part's as it was held.
 func decodeEvents(raw json.RawMessage) ([]stateEvent, error) {
 	var events []stateEvent
 	if len(raw) > 0 {
@@ -273,8 +222,6 @@ func decodeEvents(raw json.RawMessage) ([]stateEvent, error) {
 	return events, nil
 }
 
-// observe fills the event's observations. An event of a kind this build does not know, and a
-// change of a field it does not know, observes nothing.
 func (e *stateEvent) observe() error {
 	switch e.Kind {
 	case eventChange:
@@ -298,11 +245,6 @@ func (e *stateEvent) observe() error {
 	return nil
 }
 
-// changeObservation is one change as the observation of its field, its new value decoded into the
-// type the state document carries that field in and converted by the field's one conversion, so
-// it is the value a whole read of the same state records. A `null` is the field the issue carries
-// none of, which a whole read records as `null` too. known is false for a field this build does not
-// observe.
 func changeObservation(issue string, change stateChange) (observation Observation, known bool, err error) {
 	observation.IssueKey = issue
 	switch change.Field {
@@ -356,13 +298,18 @@ func changeObservation(issue string, change stateChange) (observation Observatio
 			stepRole = *role
 		}
 		observation.Field, observation.Value = FieldStepRole, stepRoleValue(stepRole)
+	case changeGeneration:
+		var generation int64
+		if err := decodeNew(change.New, &generation); err != nil {
+			return Observation{}, false, err
+		}
+		observation.Field, observation.Value = FieldGeneration, generationValue(generation)
 	default:
 		return Observation{}, false, nil
 	}
 	return observation, true, nil
 }
 
-// decodeNew decodes a change's new value into target, leaving it nil where the value is absent.
 func decodeNew(raw json.RawMessage, target any) error {
 	if len(raw) == 0 {
 		return nil
@@ -370,7 +317,6 @@ func decodeNew(raw json.RawMessage, target any) error {
 	return json.Unmarshal(raw, target)
 }
 
-// eventsAfter is each of events above lastSeq, all of them while the cursor holds no sequence.
 func eventsAfter(events []stateEvent, lastSeq *int64) []stateEvent {
 	if lastSeq == nil {
 		return events
@@ -384,9 +330,6 @@ func eventsAfter(events []stateEvent, lastSeq *int64) []stateEvent {
 	return after
 }
 
-// standsAt is the position a message is judged on (unfollowed, movesSchema): the last held part's
-// sequence and run where parts are held, and the cursor's otherwise. seq is nil for a position
-// that holds no sequence, which any message follows.
 func standsAt(current cursor, held []part) (seq *int64, run *string) {
 	if n := len(held); n > 0 {
 		return &held[n-1].lastSeq, &held[n-1].run
@@ -394,16 +337,6 @@ func standsAt(current cursor, held []part) (seq *int64, run *string) {
 	return current.lastSeq, current.run
 }
 
-// unfollowed is the whole read a message calls for because it does not follow the position
-// current and the parts held for it stand at (standsAt), or "" for a message that follows it. A
-// boot above the position that is not the next sequence is ReadReasonBoot. A boot at or below the
-// position is a replay of one the position already holds when its run is the position's run - the
-// run of the newest message applied or held, or the stateRun of the daemon that served the last
-// good whole read (cursor.afterRead) - and otherwise a daemon whose sequence went back (a database
-// restore), which is ReadReasonBoot too. A message whose first sequence is past the next one is
-// ReadReasonGap: events the stream no longer holds. So is a message above the held parts that does
-// not continue them (stateMessage.continues): a part of another run or another store, or one that
-// overlaps them, after which the transaction they began cannot be completed.
 func (m stateMessage) unfollowed(current cursor, held []part) string {
 	last, run := standsAt(current, held)
 	if last == nil {
@@ -429,9 +362,6 @@ func (m stateMessage) unfollowed(current cursor, held []part) string {
 	return ""
 }
 
-// boots reports whether the message carries a boot event: its daemon run started (cursor.drops
-// reads a boot of a store the cursor forgets as a sign that the setting's daemon may now count in
-// it).
 func (m stateMessage) boots() bool {
 	for _, event := range m.Events {
 		if event.Kind == eventBoot {
@@ -441,12 +371,6 @@ func (m stateMessage) boots() bool {
 	return false
 }
 
-// movesSchema reports whether the message carries a boot above the position current and the parts
-// held for it stand at (standsAt) whose schemaVersion is not the one the cursor holds, where the
-// cursor holds one and the position holds a sequence: the boot moved the store's schema, and a
-// migration may have rewritten what Dispatch observes outside the writes that publish events
-// (ReadReasonSchema). judge asks it only of a message that follows the position (unfollowed). A
-// boot that follows with the cursor's schema version moves nothing, whatever run the cursor holds.
 func (m stateMessage) movesSchema(current cursor, held []part) bool {
 	last, _ := standsAt(current, held)
 	if last == nil || current.schemaVersion == nil {

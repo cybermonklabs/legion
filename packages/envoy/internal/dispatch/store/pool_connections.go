@@ -16,7 +16,6 @@ const PoolConnectionsMetric = "envoy_dispatch_db_pool_connections"
 // under in PoolConnectionsMetric.
 const RegistryPoolName = "process registry"
 
-// countedPool is one pool PoolConnectionsMetric reads, under name.
 type countedPool struct {
 	name string
 	pool *pgxpool.Pool
@@ -47,7 +46,6 @@ func (p *Pool) Track(name string, pool *pgxpool.Pool) (untrack func()) {
 	}
 }
 
-// connectionSamples is PoolConnectionsMetric's series: four for each pool counted now.
 func (p *Pool) connectionSamples() []metrics.GaugeSample {
 	p.mu.Lock()
 	pools := append([]*countedPool{{name: SharedPoolName, pool: p.pool}}, p.counted...)

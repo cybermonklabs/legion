@@ -15,19 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// designGateRecord is an issue's design-gate record as its readers read it: its gates without the
-// retired `decisions` step, in model.GatedStepsKnown's order (issueDesignGatesStatement), and its
-// publication's open and open_present, an issue with no publication reading as open null and
-// open_present false, as the merge bot reads it (mergebotstore.DesignGate). A publication's time
-// and writer are no part of it.
 type designGateRecord struct {
 	gates       []issueDesignGate
 	open        *bool
 	openPresent bool
 }
 
-// readDesignGateRecord reads issue's stored record in one round trip, with plain selects, so a
-// write that reads it first takes no transaction id for it.
 func readDesignGateRecord(ctx context.Context, tx pgx.Tx, issue string) (designGateRecord, error) {
 	var record designGateRecord
 	batch := &store.Batch{}
@@ -45,8 +38,6 @@ func readDesignGateRecord(ctx context.Context, tx pgx.Tx, issue string) (designG
 	return record, batch.Send(ctx, tx).Close()
 }
 
-// equal reports whether a reader reads record and other alike. Both sets are in
-// model.GatedStepsKnown's order, so they are compared entry by entry.
 func (record designGateRecord) equal(other designGateRecord) bool {
 	return sameOptionalBool(record.open, other.open) && record.openPresent == other.openPresent &&
 		slices.EqualFunc(record.gates, other.gates, func(a, b issueDesignGate) bool {
@@ -54,31 +45,24 @@ func (record designGateRecord) equal(other designGateRecord) bool {
 		})
 }
 
-// sameOptionalBool reports whether a and b are both null or both the same value.
 func sameOptionalBool(a, b *bool) bool {
 	return (a == nil) == (b == nil) && (a == nil || *a == *b)
 }
 
-// designGateChangesQuery is the query of GET /api/v2/design-gate-changes.
 type designGateChangesQuery struct {
-	// Day is the UTC day, YYYY-MM-DD: the changes whose changed_at falls in it.
 	Day string `query:"day" required:"true"`
 }
 
-// designGateChangesV2 is GET /api/v2/design-gate-changes's answer: the day's changes, oldest first.
 type designGateChangesV2 struct {
 	Changes []designGateChangeV2 `json:"changes" nullable:"false"`
 }
 
-// designGateChangeV2 is one design_gate_changes row: a change of an issue's design-gate record.
 type designGateChangeV2 struct {
 	ID        int64     `json:"id"`
 	Issue     string    `json:"issue"`
 	ChangedAt time.Time `json:"changed_at"`
 }
 
-// designGateChangesStatement reads the changes in [$1, $2) of the issues whose project the viewer
-// bound at $3 sees, oldest first.
 var designGateChangesStatement = `
 	select c.id, c.issue, c.changed_at
 	from design_gate_changes c
@@ -87,46 +71,41 @@ var designGateChangesStatement = `
 	  and ` + access.ProjectClause("i.project_key", "$3") + `
 	order by c.changed_at, c.id`
 
-// getDesignGateChanges answers GET /api/v2/design-gate-changes: the changes of issues'
-// design-gate records in a UTC day that the caller may see, oldest first. A caller with no
-// identity is refused before the query is read, and a missing day or one that is no date is 400
-// INVALID_QUERY. It writes nothing.
 func (s *server) getDesignGateChanges(w http.ResponseWriter, r *http.Request) {
+	changes, ok := readVisibleDay[designGateChangeV2](s, w, r, v2Query[designGateChangesQuery](r).Day, designGateChangesStatement)
+	if !ok {
+		return
+	}
+	for i := range changes {
+		changes[i].ChangedAt = changes[i].ChangedAt.UTC()
+	}
+	WriteJSON(w, http.StatusOK, designGateChangesV2{Changes: changes})
+}
+
+func readVisibleDay[T any](s *server, w http.ResponseWriter, r *http.Request, dayText, statement string) (rows []T, ok bool) {
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
-		return
+		return nil, false
 	}
-	query := v2Query[designGateChangesQuery](r)
-	day, err := time.Parse(time.DateOnly, query.Day)
+	day, err := time.Parse(time.DateOnly, dayText)
 	if err != nil {
-		writeError(w, r, apicode.InvalidQuery, fmt.Sprintf("day must be a UTC date, YYYY-MM-DD (got %q)", query.Day))
-		return
+		writeError(w, r, apicode.InvalidQuery, fmt.Sprintf("day must be a UTC date, YYYY-MM-DD (got %q)", dayText))
+		return nil, false
 	}
-	viewer, err := s.viewerOf(r.Context(), caller)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), designGateChangesStatement, day, day.AddDate(0, 0, 1), access.VisibilityArgument(viewer))
+	viewer, err := s.viewerAt(r.Context(), caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return
+		return nil, false
 	}
-	defer rows.Close()
-	answer := designGateChangesV2{Changes: []designGateChangeV2{}}
-	for rows.Next() {
-		var change designGateChangeV2
-		if err := rows.Scan(&change.ID, &change.Issue, &change.ChangedAt); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		change.ChangedAt = change.ChangedAt.UTC()
-		answer.Changes = append(answer.Changes, change)
-	}
-	if err := rows.Err(); err != nil {
+	read, err := s.deps.Store.Pool.Query(r.Context(), statement, day, day.AddDate(0, 0, 1), access.VisibilityArgument(viewer))
+	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return
+		return nil, false
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	if rows, err = pgx.CollectRows(read, pgx.RowToStructByPos[T]); err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
+	return rows, true
 }

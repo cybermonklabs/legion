@@ -4,7 +4,6 @@ import (
 	"io"
 	"log/slog"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -27,7 +26,6 @@ const (
 	LineAbandoned = "abandoned"
 )
 
-// outcomeLabels are the four outcome labels, made once so the count of a line builds none.
 var outcomeLabels = map[string][][2]string{
 	LineWritten:   {{"outcome", LineWritten}},
 	LineDropped:   {{"outcome", LineDropped}},
@@ -35,22 +33,10 @@ var outcomeLabels = map[string][][2]string{
 	LineAbandoned: {{"outcome", LineAbandoned}},
 }
 
-// abandonedMessage is the WARN line Close writes, on the default logger, for the lines it gave up
-// on.
 const abandonedMessage = "dispatch: access lines abandoned at shutdown"
 
-// Slot states: a slot's outcome is set once, by a compare-and-swap from slotQueued.
-const (
-	slotQueued int32 = iota
-	slotWritten
-	slotFailed
-	slotAbandoned
-)
-
-// slot is one queued line and the one outcome it will count.
 type slot struct {
-	line  []byte
-	state atomic.Int32
+	line []byte
 }
 
 // Lines is the io.Writer the request line is encoded into (SetOutput), which moves the write of
@@ -58,26 +44,21 @@ type slot struct {
 // in bytes and returns at once, whatever its output does, and one goroutine writes each queued
 // line to the output with one Write, so a line never interleaves with another writer's line on a
 // file. A line that would pass either bound is dropped. Each line gets exactly one outcome in
-// LinesMetric: the line in the output's Write is in a slot whose outcome is set once, by a
-// compare-and-swap, either by that Write's return (written or failed) or by Close at its bound
-// (abandoned), so a Write that returns after the bound counts nothing.
+// LinesMetric: counting a completed Write and retiring its in-flight slot hold the same lock as
+// Close's abandonment, so Close cannot return before that outcome is counted. A Write that
+// returns after its slot was abandoned counts nothing.
 type Lines struct {
 	out      io.Writer
 	outcomes *metrics.Counter
 	maxLines int
 	maxBytes int
 
-	mu sync.Mutex
-	// ring holds the queued slots, count of them from head, in order. It grows by doubling up to
-	// maxLines, so a queue that stays short allocates once.
-	ring  []*slot
-	head  int
-	count int
-	// bytes is the length of the queued lines (not the one the writer holds).
-	bytes int
-	// free are the slots whose lines were written, with their buffers, for the next line.
-	free []*slot
-	// inflight is the slot the writer goroutine holds in the output's Write.
+	mu       sync.Mutex
+	ring     []*slot
+	head     int
+	count    int
+	bytes    int
+	free     []*slot
 	inflight *slot
 	closed   bool
 
@@ -115,8 +96,8 @@ func NewLines(out io.Writer, registry *metrics.Registry, maxLines, maxBytes int)
 func (l *Lines) Write(line []byte) (int, error) {
 	l.mu.Lock()
 	if l.closed || l.count >= l.maxLines || l.bytes+len(line) > l.maxBytes {
-		l.mu.Unlock()
 		l.add(LineDropped, 1)
+		l.mu.Unlock()
 		return len(line), nil
 	}
 	var queued *slot
@@ -126,7 +107,6 @@ func (l *Lines) Write(line []byte) (int, error) {
 		queued = new(slot)
 	}
 	queued.line = append(queued.line[:0], line...)
-	queued.state.Store(slotQueued)
 	l.push(queued)
 	l.bytes += len(queued.line)
 	l.mu.Unlock()
@@ -137,7 +117,6 @@ func (l *Lines) Write(line []byte) (int, error) {
 	return len(line), nil
 }
 
-// push appends s to the ring. The caller holds mu and has checked count against maxLines.
 func (l *Lines) push(s *slot) {
 	if l.count == len(l.ring) {
 		grown := make([]*slot, min(max(2*len(l.ring), 8), l.maxLines))
@@ -150,7 +129,6 @@ func (l *Lines) push(s *slot) {
 	l.count++
 }
 
-// pop takes the oldest queued slot, or nil when none is queued, and marks it the one in flight.
 func (l *Lines) pop() *slot {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -166,7 +144,6 @@ func (l *Lines) pop() *slot {
 	return s
 }
 
-// run writes the queued lines, one Write each, until Close has been called and none is left.
 func (l *Lines) run() {
 	defer close(l.stopped)
 	for {
@@ -181,22 +158,15 @@ func (l *Lines) run() {
 			<-l.wake
 			continue
 		}
-		// A line Close gave up between its pop and this point is no longer ours to write.
-		if s.state.Load() == slotQueued {
-			outcome := slotWritten
-			if _, err := l.out.Write(s.line); err != nil {
-				outcome = slotFailed
-			}
-			if s.state.CompareAndSwap(slotQueued, outcome) {
-				if outcome == slotWritten {
-					l.add(LineWritten, 1)
-				} else {
-					l.add(LineFailed, 1)
-				}
-			}
+		outcome := LineWritten
+		if _, err := l.out.Write(s.line); err != nil {
+			outcome = LineFailed
 		}
 		l.mu.Lock()
-		l.inflight = nil
+		if l.inflight == s {
+			l.add(outcome, 1)
+			l.inflight = nil
+		}
 		l.free = append(l.free, s)
 		l.mu.Unlock()
 	}
@@ -238,29 +208,23 @@ func (l *Lines) Close(bound time.Duration) {
 	})
 }
 
-// abandon counts each slot still queued, and the one in flight, abandoned where its outcome is
-// still unset, empties the queue and returns how many lines it counted.
 func (l *Lines) abandon() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	abandoned := 0
-	take := func(s *slot) {
-		if s != nil && s.state.CompareAndSwap(slotQueued, slotAbandoned) {
-			abandoned++
-		}
-	}
+	abandoned := l.count
 	for i := range l.count {
 		index := (l.head + i) % len(l.ring)
-		take(l.ring[index])
 		l.ring[index] = nil
 	}
 	l.count, l.bytes = 0, 0
-	take(l.inflight)
+	if l.inflight != nil {
+		abandoned++
+		l.inflight = nil
+	}
 	l.add(LineAbandoned, int64(abandoned))
 	return abandoned
 }
 
-// add counts n lines of outcome.
 func (l *Lines) add(outcome string, n int64) {
 	l.outcomes.Add(n, outcomeLabels[outcome]...)
 }

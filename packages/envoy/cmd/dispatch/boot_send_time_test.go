@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// metricSample is the value of the sample named exactly series in a /metrics body, 0 where it has
-// none.
 func metricSample(t *testing.T, body, series string) float64 {
 	t.Helper()
 	for line := range strings.Lines(body) {
@@ -34,12 +32,6 @@ func metricSample(t *testing.T, body, series string) float64 {
 	return 0
 }
 
-// requireSendStampedAtItsCommit waits until process's /metrics shows a send of its outbox to
-// destination, and fails the test unless every such send was observed in no more time than had
-// passed since started, when the test started the process, and none in the top bucket alone, where
-// a send whose event's commit time never came ends (events.StampWait). A commit the boot makes
-// before the publisher starts is sent once it has, so its time holds that wait: it is bounded by
-// the process's age and is no short time.
 func requireSendStampedAtItsCommit(t *testing.T, process *dispatchProcess, destination string, started time.Time) {
 	t.Helper()
 	label := `{destination="` + destination + `"`
@@ -103,7 +95,6 @@ func TestABootSettlementIsStampedAtItsCommit(t *testing.T) {
 	second.waitHealthy(t)
 	second.call(t, http.MethodPost, "/api/v1/artifacts/"+issue.Spec+"/edits",
 		`{"ops":[{"op":"replace","find":"Ship on Monday?","with":"Ship on Tuesday?"}]}`, http.StatusOK)
-	// A kill, not a stop: a stop settles what the documents owe before the process exits.
 	if err := second.Cmd.Process.Kill(); err != nil {
 		t.Fatalf("kill the second process: %v", err)
 	}
@@ -115,8 +106,6 @@ func TestABootSettlementIsStampedAtItsCommit(t *testing.T) {
 	`, ask, tuesday); err != nil {
 		t.Fatalf("reword the decided ask's row: %v", err)
 	}
-	// The seq comes from the issue's counter, as every append takes it, so the boot's own appends
-	// on the issue take the ones after it.
 	if _, err := database.Pool.Exec(ctx, `
 		with next as (update issues set last_seq = last_seq + 1 where key = $1 returning last_seq)
 		insert into events (issue_key, seq, type, actor, payload, notify, published_at)

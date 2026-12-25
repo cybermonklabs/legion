@@ -4,13 +4,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// committedCounts reads CommittedMetric off registry's exposition text, by type label.
 func committedCounts(t *testing.T, registry *metrics.Registry) map[string]int64 {
 	t.Helper()
 	counts := map[string]int64{}
@@ -50,7 +48,7 @@ func TestACommittedEventCountsUnderItsTypeOrOther(t *testing.T) {
 			registry := metrics.New()
 			broker := NewBroker()
 			broker.Count(registry)
-			broker.Committed(time.Now(), model.Event{ID: 1, Type: row.eventType})
+			broker.Committed(model.Event{ID: 1, Type: row.eventType})
 			if counts := committedCounts(t, registry); counts[row.label] != 1 || len(counts) != 1 {
 				t.Fatalf("one committed %s counted %v, want 1 under %q alone", row.eventType, counts, row.label)
 			}

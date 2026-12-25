@@ -15,14 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A run of the command bar (api/going.go) is an interaction node of this store
-// (spec requirement r-interaction), addressed `dispatch://interaction/<uuid>` by the
-// run's own uuid, and `going_requests` and `going_events` are its projections: the row of the
-// first projects the node and its made_by, and each row of the second one frame value of it.
-// These are the facts of one run in the one shape every writer of a run states them in: the
-// going POST's record, and the writer of one run an earlier build recorded with no node
-// (WriteRun), which the frame path and the backfill share.
-
 // The attributes of an interaction beside its words (AttributeWords), as the tuple that states
 // each value spells it and as migrations 20261123174710 and 20261122230406 declare them on the
 // interaction type: the moment the run is over, each frame of its stream, and the table that
@@ -33,11 +25,14 @@ const (
 	AttributeSource = "source"
 )
 
-// SourceGoingRequests is the source every interaction node this build writes holds: a run of the
-// command bar, which going_requests projects. The sweep states such a node gone once its run is
-// more than an hour old (api's sweepGoingRequests), and reads the value to leave alone an
-// interaction node of any other source, which a later release writes.
+// SourceGoingRequests identifies a short answer, whose one-hour sweep leaves other sources alone.
 const SourceGoingRequests = "going_requests"
+
+// InteractionSourceAgentRun identifies a command-bar run, with one node per going_runs row.
+const InteractionSourceAgentRun = "going_runs"
+
+// AttributeConversation holds the first run's ID, or this run's ID when it starts a conversation.
+const AttributeConversation = "conversation"
 
 // RowlessRunSQL is true of the graph_nodes row n that is an interaction node of the source
 // going_requests (SourceGoingRequests), not gone, whose run's going_requests row is no longer
@@ -93,24 +88,57 @@ type Interaction struct {
 // Every fact is made by the author, at the moment the run was asked, and caused by no event: a
 // run appends none.
 func InteractionFacts(run Interaction) ([]Node, []Tuple) {
-	authors, authored, _ := AuthorFacts(KindInteraction, run.ID, run.Author, run.At, NoEvent)
-	attributes := InteractionAttributes{
+	return interactionFacts(run.ID, run.Author, run.Project, run.At, InteractionAttributes{
 		Words: run.Words, EndsAt: run.EndsAt.UTC().Format(time.RFC3339Nano), Source: SourceGoingRequests,
-	}
+	})
+}
+
+// AgentInteraction is the graph projection of a going_runs row. It carries neither the request
+// text nor the streamed frames.
+type AgentInteraction struct {
+	ID           string
+	Author       model.Actor
+	Project      string
+	Conversation string
+	At           time.Time
+}
+
+// AgentInteractionFacts records a private run node, its author, and the source and conversation
+// value tuples. It uses the creation time of the run and no source event.
+func AgentInteractionFacts(run AgentInteraction) ([]Node, []Tuple) {
+	return interactionFacts(run.ID, run.Author, run.Project, run.At, InteractionAttributes{
+		Source: InteractionSourceAgentRun, Conversation: run.Conversation,
+	})
+}
+
+// AgentRunAuthor returns the person the run row names, independent of the original credential.
+func AgentRunAuthor(login string) model.Actor {
+	return model.Actor{Kind: "user", ID: model.CanonicalLogin(login), Proven: true}
+}
+
+// AgentRunSweepWriter identifies the system actor that expires a command-bar run.
+func AgentRunSweepWriter() model.Actor {
+	return model.Actor{Kind: "system", ID: "going-sweep"}
+}
+
+func interactionFacts(id string, author model.Actor, project string, at time.Time, attributes InteractionAttributes) ([]Node, []Tuple) {
+	authors, authored, _ := AuthorFacts(KindInteraction, id, author, at, NoEvent)
 	node := Node{
-		Kind: KindInteraction, ID: run.ID, Supertag: KindInteraction,
-		Visibility: VisibilityAuthor, State: StateLive, Project: run.Project,
-		Attributes: attributes,
-		MadeAt:     run.At, MadeBy: run.Author, SourceEvent: NoEvent,
+		Kind: KindInteraction, ID: id, Supertag: KindInteraction,
+		Visibility: VisibilityAuthor, State: StateLive, Project: project,
+		Attributes: attributes, MadeAt: at, MadeBy: author, SourceEvent: NoEvent,
 	}
-	// Each value its row carries, as a tuple of the node (AttributeTuples), in the order the
-	// interaction type declares them.
-	stated := []Tuple{
-		valueTupleOf(node, AttributeWords, attributes.Words),
-		valueTupleOf(node, AttributeEndsAt, attributes.EndsAt),
-		valueTupleOf(node, AttributeSource, attributes.Source),
+	var tuples []Tuple
+	if attributes.Source == InteractionSourceAgentRun {
+		tuples = make([]Tuple, 0, 2+len(authored))
+		tuples = append(tuples, valueTupleOf(node, AttributeSource, attributes.Source),
+			valueTupleOf(node, AttributeConversation, attributes.Conversation))
+	} else {
+		tuples = make([]Tuple, 0, 3+len(authored))
+		tuples = append(tuples, valueTupleOf(node, AttributeWords, attributes.Words),
+			valueTupleOf(node, AttributeEndsAt, attributes.EndsAt), valueTupleOf(node, AttributeSource, attributes.Source))
 	}
-	return append([]Node{node}, authors...), append(stated, authored...)
+	return append([]Node{node}, authors...), append(tuples, authored...)
 }
 
 // FrameWriter is who every frame value tuple is stated by: the server answering the run - the
@@ -131,9 +159,12 @@ const NodeRowLockSQL = `select 1 from graph_nodes where kind = $1 and id = $2 fo
 // answers whether the store held that row to take. Frames and the sweep (api's lockGoingRun)
 // and the backfill's passes over frames and runs whose rows are gone (graphcensus' writeRunFrames
 // and writeGoneRun) try to take that row first. The backfill of a run that has no node
-// (graphcensus' writeOwedRun) takes the going_requests row first instead (WriteRun).
+// (graphcensus' writeOwedRun) takes the going_requests row first instead (WriteRun). The wait
+// lifts the session's default statement_timeout for that statement alone and keeps any bound the
+// transaction set of its own (store.ExecLockWaitTag), since a writer of the run ahead holds the
+// row through its whole transaction.
 func LockInteraction(ctx context.Context, tx pgx.Tx, run string) (bool, error) {
-	tag, err := tx.Exec(ctx, NodeRowLockSQL, KindInteraction, run)
+	tag, err := store.ExecLockWaitTag(ctx, tx, NodeRowLockSQL, KindInteraction, run)
 	if err != nil {
 		return false, fmt.Errorf("lock the interaction node of run %s: %w", run, err)
 	}
@@ -193,9 +224,6 @@ const FrameHeldSQL = `exists (
 		  and t.kind = '` + AttributeFrame + `' and t.to_kind = '` + KindValue + `' and t.asserted
 		  and (t.to_id::jsonb->>'sequence')::integer = e.sequence)`
 
-// terminalFrameNames are the two frame names that end a run's stream (going.Event.Terminal), the
-// pair the going_events_terminal index holds as literals: every read of a run's ending names them
-// as TerminalFrameNamesSQL writes them (RunEndingSQL).
 var terminalFrameNames = []string{contracts.GoingEventEnd, contracts.GoingEventError}
 
 // TerminalFrameNamesSQL is terminalFrameNames as the SQL list the going_events_terminal index's
@@ -343,7 +371,6 @@ func WriteRun(ctx context.Context, tx pgx.Tx, id string) (RunWritten, error) {
 	}
 	written := RunWritten{Held: true, Nodes: int64(len(nodes)), Tuples: int64(len(tuples) + len(frames))}
 	for _, node := range nodes {
-		// The visibility and the state of each node it made, and its project where it names one.
 		written.Tuples += 2
 		if node.Project != "" {
 			written.Tuples++

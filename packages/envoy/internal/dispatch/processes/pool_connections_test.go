@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// poolStates is pool's series of store.PoolConnectionsMetric off registry's exposition text, by
-// state, nil where the pool has none.
 func poolStates(t *testing.T, registry *metrics.Registry, pool string) map[string]int64 {
 	t.Helper()
 	var states map[string]int64

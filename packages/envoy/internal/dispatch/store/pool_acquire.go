@@ -13,34 +13,23 @@ import (
 )
 
 // PoolAcquireMetric is the histogram of every wait for a connection of a Dispatch pool, by the
-// pool's name: the shared pool's (SharedPoolName) and each separate pool's, as openSeparateLocked
+// pool's name: the shared pool's (SharedPoolName) and each separate pool's, as openPoolLocked
 // names it.
 const PoolAcquireMetric = "envoy_dispatch_db_pool_acquire_seconds"
 
 // SharedPoolName is the shared pool's name in PoolAcquireMetric.
 const SharedPoolName = "shared"
 
-// acquireTimes is where every pool of one Store observes its waits: Open makes one, and each pool
-// opened from the shared pool's configuration (openSeparateLocked) shares it through the tracer it
-// copies. It observes nothing until ObserveAcquires gives it the histogram.
 type acquireTimes struct {
 	histogram atomic.Pointer[metrics.Histogram]
 }
 
-// poolTracer is a pool's tracer: inner, the tracer the pool's configuration carried, and the
-// pool's acquire timer after it. It answers every tracer interface inner does, through pgx's
-// multitracer. The timer is the pool's own, so a configuration copied from this pool's and given
-// another name replaces it rather than adding a second (namedPool), and Pool.Config hands out
-// inner alone, so a pool opened from that copy outside this package observes nothing rather than
-// observing under this pool's name.
 type poolTracer struct {
 	*multitracer.Tracer
 	inner pgx.QueryTracer
 	timer acquireTimer
 }
 
-// namedPool returns tracer with an acquire timer that observes under pool into times in place of
-// any timer it carried already.
 func namedPool(tracer pgx.QueryTracer, pool string, times *acquireTimes) pgx.QueryTracer {
 	inner := unnamedPool(tracer)
 	timer := acquireTimer{times: times, pool: pool, series: new(atomic.Pointer[metrics.HistogramSeries])}
@@ -50,7 +39,6 @@ func namedPool(tracer pgx.QueryTracer, pool string, times *acquireTimes) pgx.Que
 	return &poolTracer{Tracer: multitracer.New(inner, timer), inner: inner, timer: timer}
 }
 
-// unnamedPool is tracer without the acquire timer namedPool gave it.
 func unnamedPool(tracer pgx.QueryTracer) pgx.QueryTracer {
 	if named, ok := tracer.(*poolTracer); ok {
 		return named.inner
@@ -58,20 +46,12 @@ func unnamedPool(tracer pgx.QueryTracer) pgx.QueryTracer {
 	return tracer
 }
 
-// acquireTimer observes each acquire of its pool, a failed one included, from the start of the
-// pool's Acquire to the connection it hands over or its error: on any context, a request's or a
-// background worker's. It is the last of its pool's tracers, so the context it answers at the start
-// is the one its end is given. A request's acquire already runs under the span requestTimer opened
-// for it at the same moment, which it times from; any other acquire takes one allocation, a span
-// of its own. With no histogram given it reads no clock and allocates nothing, and its series is
-// named once, at its first observation (metrics.HistogramSeries).
 type acquireTimer struct {
 	times  *acquireTimes
 	pool   string
 	series *atomic.Pointer[metrics.HistogramSeries]
 }
 
-// acquireSpan is the context an acquire outside a request runs under: when it started.
 type acquireSpan struct {
 	context.Context
 	started time.Time

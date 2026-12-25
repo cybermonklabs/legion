@@ -1,13 +1,3 @@
-# listener.yaml: the copy's Envoy listener, production's dispatch-listener at
-# its size (500m / 512Mi, request = limit) on production's listener image by digest, with an
-# environment written from scratch: the copy's NATS, without auth, and a random API token from the
-# run's Secret. ENVOY_NATS_REPLICAS=3 makes the listener create ENVOY_NOTIFICATIONS on three
-# replicas; cluster.sh starts it before Dispatch and checks the stream's replicas. No listener
-# creates a KV bucket it copies: cluster.sh makes them first (nats_provision), on
-# up and after each reset deletes them. The Deployment starts at 0 replicas; cluster.sh scales
-# it. cluster.sh fills every placeholder, __OIDC_ISSUER__ with the copy's own token issuer,
-# served inside the namespace (manifests/oidc-issuer.yaml), since the namespace's pods reach
-# nothing outside it.
 apiVersion: v1
 kind: Service
 metadata:
@@ -55,7 +45,6 @@ spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
       containers:
-        # The image's entrypoint is envoy-listener.
         - name: envoy-listener
           image: __LISTENER_IMAGE__
           env:
@@ -76,9 +65,6 @@ spec:
                 secretKeyRef:
                   name: listener-credentials
                   key: ENVOY_API_TOKEN
-            # Dispatch's identity: the token cluster.sh up minted for the namespace's default
-            # ServiceAccount, which manifests/dispatch.yaml mounts, verified against the copy's own
-            # issuer. The listener takes a send's role mark from that account alone.
             - name: ENVOY_OIDC_ISSUER
               value: __OIDC_ISSUER__
             - name: ENVOY_OIDC_AUDIENCE
@@ -87,6 +73,35 @@ spec:
               value: system:serviceaccount:__NAMESPACE__:default
             - name: ENVOY_DISPATCH_PRINCIPAL
               value: system:serviceaccount:__NAMESPACE__:default
+            - name: ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION
+              value: "1"
+            - name: ENVOY_SENDER_MESSAGES_PER_MINUTE
+              value: "4"
+            - name: ENVOY_SENDER_MESSAGE_BURST
+              value: "8"
+            - name: ENVOY_SESSION_MAX_AGE
+              value: 2h
+            # @githubfake
+            # Production's GitHub route, checking each webhook against the run's throwaway secret,
+            # with production's App ids (the merge window's is the copy's Dispatch's DISPATCH_APP_ID).
+            - name: ENVOY_WEBHOOKS
+              value: github
+            - name: ENVOY_GITHUB_WEBHOOK_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: listener-credentials
+                  key: ENVOY_GITHUB_WEBHOOK_SECRET
+            - name: ENVOY_REVIEWER_APP_ID
+              value: "5341243"
+            - name: ENVOY_VERDICT_APP_ID
+              value: "5341240"
+            - name: ENVOY_MERGE_WINDOW_APP_ID
+              value: "5341305"
+            - name: ENVOY_CI_VERIFY
+              value: "on"
+            - name: ENVOY_CI_LANE
+              value: "on"
+            # @end
           ports:
             - name: http
               containerPort: 9020

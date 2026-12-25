@@ -21,11 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// restoreTestMasks are the masking decision's rules as SQL over the masked table's row, as the
-// dump's writer applies them: a token hash is the SHA-256 of dispatch-copy: and the row's id (a
-// bytea column takes the raw bytes), a confirmed person's refresh token is dispatch-copy, and a
-// GitHub connection holds gh1:dispatch-copy where it is connected (and, for the refresh token,
-// where it has a refresh expiry).
 var restoreTestMasks = map[string]string{
 	"agent_read_tokens.token_hash":     `sha256(convert_to('dispatch-copy:' || id::text, 'UTF8'))`,
 	"agent_tokens.token_hash":          `sha256(convert_to('dispatch-copy:' || id::text, 'UTF8'))`,
@@ -34,17 +29,14 @@ var restoreTestMasks = map[string]string{
 	"people.refresh_token":             `case when confirmed_at is null then null else 'dispatch-copy' end`,
 }
 
-// restoreTestSecret is the seed's value of every credential column, which no restored row may hold.
 const restoreTestSecret = "gh1:production-secret"
 
-// restoreTestDump is a dump the restore reads, written from a seeded source database.
 type restoreTestDump struct {
 	dir    string
 	source *store.Store
 	srcDSN string
 }
 
-// restoreTestServer is the server storetest.Open makes its databases on.
 func restoreTestServer(t *testing.T) (string, url.URL) {
 	t.Helper()
 	admin := os.Getenv("DISPATCH_TEST_DATABASE_URL")
@@ -54,25 +46,17 @@ func restoreTestServer(t *testing.T) (string, url.URL) {
 	admin = testdb.WithConnectDeadline(t, admin)
 	u, err := url.Parse(admin)
 	if err != nil {
-		// url.Parse's error can quote the URL's password, so none of it is printed.
 		t.Fatal("DISPATCH_TEST_DATABASE_URL does not parse")
 	}
 	return admin, *u
 }
 
-// restoreTestTarget is an empty database of this test's own on the test server.
 func restoreTestTarget(t *testing.T) string {
 	t.Helper()
 	admin, _ := restoreTestServer(t)
 	return testdb.DatabaseOn(t, admin, "", "restore_test")
 }
 
-// writeRestoreTestDump seeds a migrated source database (a project of three issues, people,
-// agent tokens and GitHub connections whose credential columns hold restoreTestSecret's kind of
-// value) and writes its dump in the manifest's form, as the writer does: pg_dump -Fc of every
-// table but the masked ones, the masked tables' structure from pg_dump --schema-only by section,
-// their rows as COPY text with each masked column by its rule, and manifest.json with each part's
-// SHA-256 and size and the load order that restores.
 func writeRestoreTestDump(t *testing.T, snapshot time.Time) restoreTestDump {
 	t.Helper()
 	ctx := context.Background()
@@ -145,6 +129,16 @@ func writeRestoreTestDump(t *testing.T, snapshot time.Time) restoreTestDump {
 		load = append(load, dumpLoadStep{Part: part, Table: table, Columns: cols})
 	}
 	load = append(load, dumpLoadStep{Part: "masked-post-data.sql"}, dumpLoadStep{Part: "dispatch.pgdump", Section: "post-data"})
+	var lastMigration string
+	if err := source.Pool.QueryRow(ctx, `select max(version)::text from schema_migrations`).Scan(&lastMigration); err != nil {
+		t.Fatal(err)
+	}
+	writeRestoreTestPartsManifest(t, dir, snapshot, lastMigration, load)
+	return restoreTestDump{dir: dir, source: source, srcDSN: srcDSN}
+}
+
+func writeRestoreTestPartsManifest(t *testing.T, dir string, snapshot time.Time, lastMigration string, load []dumpLoadStep) {
+	t.Helper()
 	var parts []map[string]any
 	if err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
@@ -161,10 +155,6 @@ func writeRestoreTestDump(t *testing.T, snapshot time.Time) restoreTestDump {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	var lastMigration string
-	if err := source.Pool.QueryRow(ctx, `select max(version)::text from schema_migrations`).Scan(&lastMigration); err != nil {
-		t.Fatal(err)
-	}
 	manifest := map[string]any{
 		"format":         1,
 		"snapshot_time":  snapshot.UTC().Format(time.RFC3339Nano),
@@ -177,11 +167,8 @@ func writeRestoreTestDump(t *testing.T, snapshot time.Time) restoreTestDump {
 		"load":           load,
 	}
 	writeRestoreTestManifest(t, dir, manifest)
-	return restoreTestDump{dir: dir, source: source, srcDSN: srcDSN}
 }
 
-// restoreTestMaskedSelect is a masked table's columns in their order, and the select list of its
-// masked rows: each column as it is, a masked one by its rule.
 func restoreTestMaskedSelect(t *testing.T, source *store.Store, table string) (cols, exprs []string) {
 	t.Helper()
 	rows, err := source.Pool.Query(context.Background(), `select column_name from information_schema.columns
@@ -232,9 +219,6 @@ func readRestoreTestManifest(t *testing.T, dir string) map[string]any {
 	return m
 }
 
-// restoreTestTableDigests is each base table of public in the database dsn names with its row
-// count and a digest of its rows; a masked table's rows are read through its rules where masked
-// is true, as the restore should hold them.
 func restoreTestTableDigests(t *testing.T, dsn string, maskedRead bool) map[string]string {
 	t.Helper()
 	ctx := context.Background()
@@ -274,7 +258,6 @@ func restoreTestTableDigests(t *testing.T, dsn string, maskedRead bool) map[stri
 	return out
 }
 
-// restoreTestPublicTables counts the base tables of public in the database dsn names.
 func restoreTestPublicTables(t *testing.T, dsn string) int {
 	t.Helper()
 	ctx := context.Background()
@@ -291,13 +274,16 @@ func restoreTestPublicTables(t *testing.T, dsn string) int {
 }
 
 // TestTheRestoreLoadsADumpOfASeedWithItsMaskedColumnsByTheirRules restores a seed's dump into an
-// empty database: every table holds the source's rows, a masked column its rule's value and no
-// seeded credential, and the database records the dump as the copy's source.
+// empty database, the restore starting 24 hours after the dump's snapshot: every table holds the
+// source's rows, a masked column its rule's value and no seeded credential, and the database
+// records the dump as the copy's source, with the restore's start as the start of the copy's build.
 func TestTheRestoreLoadsADumpOfASeedWithItsMaskedColumnsByTheirRules(t *testing.T) {
-	snapshot := time.Now().Add(-time.Hour).UTC()
+	t.Parallel()
+	snapshot := time.Now().Add(-25 * time.Hour).UTC()
+	start := snapshot.Add(24 * time.Hour)
 	dump := writeRestoreTestDump(t, snapshot)
 	target := restoreTestTarget(t)
-	src, err := restoreDump(context.Background(), target, restoreOptions{Dir: dump.dir, DumpPrefix: "dumps/test/", RunStart: time.Now().UTC(), Jobs: 2}, newLogger("restore"))
+	src, err := restoreDump(context.Background(), target, restoreOptions{Dir: dump.dir, DumpPrefix: "dumps/test/", Start: start, Jobs: 2}, newLogger("restore"))
 	if err != nil {
 		t.Fatalf("restoreDump: %v", err)
 	}
@@ -338,8 +324,9 @@ func TestTheRestoreLoadsADumpOfASeedWithItsMaskedColumnsByTheirRules(t *testing.
 	}
 	sum := sha256.Sum256(raw)
 	if recorded.Kind != copySourceDump || !recorded.SnapshotTime.Equal(snapshot) || recorded.DumpPrefix != "dumps/test/" ||
-		recorded.ManifestSHA256 != hex.EncodeToString(sum[:]) || recorded.ReleaseLastMigration == "" || recorded.RestoredAt == nil {
-		t.Errorf("the source record is %+v; want kind dump, snapshot %s, the manifest's SHA-256 and last migration", recorded, snapshot)
+		recorded.ManifestSHA256 != hex.EncodeToString(sum[:]) || recorded.ReleaseLastMigration == "" || recorded.RestoredAt == nil ||
+		!recorded.BuildStartedAt.Equal(start) {
+		t.Errorf("the source record is %+v; want kind dump, snapshot %s, the manifest's SHA-256 and last migration, and the build's start %s", recorded, snapshot, start)
 	}
 	if recorded.SnapshotTime != src.SnapshotTime || recorded.ManifestSHA256 != src.ManifestSHA256 {
 		t.Errorf("the recorded source %+v is not the one restoreDump returned %+v", recorded, src)
@@ -353,6 +340,7 @@ func TestTheRestoreLoadsADumpOfASeedWithItsMaskedColumnsByTheirRules(t *testing.
 // pg_textsearch are not trusted extensions, so only a superuser creates them, and the test skips
 // where its login is not one.
 func TestTheRestoreCreatesTheDumpsExtensionsInADatabaseThatHoldsNone(t *testing.T) {
+	t.Parallel()
 	admin, _ := restoreTestServer(t)
 	ctx := context.Background()
 	conn, err := pgx.Connect(ctx, admin)
@@ -370,7 +358,7 @@ func TestTheRestoreCreatesTheDumpsExtensionsInADatabaseThatHoldsNone(t *testing.
 	}
 	dump := writeRestoreTestDump(t, time.Now().Add(-time.Hour).UTC())
 	target := testdb.DatabaseOn(t, admin, "template0", "restore_test")
-	if _, err := restoreDump(ctx, target, restoreOptions{Dir: dump.dir, DumpPrefix: "dumps/test/", RunStart: time.Now().UTC(), Jobs: 2}, newLogger("restore")); err != nil {
+	if _, err := restoreDump(ctx, target, restoreOptions{Dir: dump.dir, DumpPrefix: "dumps/test/", Start: time.Now().UTC(), Jobs: 2}, newLogger("restore")); err != nil {
 		t.Fatalf("restoreDump into a database with no extension: %v", err)
 	}
 	restored, err := store.Open(ctx, target)
@@ -395,9 +383,103 @@ func TestTheRestoreCreatesTheDumpsExtensionsInADatabaseThatHoldsNone(t *testing.
 	}
 }
 
+// TestTheRestoreBuildsABM25IndexWhereNoParallelWorkerCanLaunch restores, with --jobs 2, the dump of
+// a table of 100,000 rows with a bm25 index into a database whose max_parallel_workers is 0, where
+// no parallel worker can launch. The table's parallel_workers storage parameter makes the planner
+// give each build of its indexes parallel workers, and pg_textsearch builds a bm25 index with them
+// where the table's reltuples is 100,000 or more, as the statistics the dump carries (pg_dump
+// --statistics) set it before the index builds. The restore builds the index; the same restore
+// without restorePGOptions fails, pg_textsearch answering "parallel index build: could not launch
+// any workers".
+//
+//nolint:paralleltest // it replaces the package variable restorePGOptions.
+func TestTheRestoreBuildsABM25IndexWhereNoParallelWorkerCanLaunch(t *testing.T) {
+	admin, _ := restoreTestServer(t)
+	ctx := context.Background()
+	srcDSN := testdb.DatabaseOn(t, admin, "", "restore_test")
+	src, err := pgx.Connect(ctx, srcDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`create extension if not exists pg_textsearch`,
+		`create table bm25_items (id integer, body text) with (parallel_workers = 2)`,
+		`insert into bm25_items select g, 'word' || (g % 97) from generate_series(1, 100000) g`,
+		`analyze bm25_items`,
+		`set max_parallel_maintenance_workers = 0`,
+		`create index bm25_items_body on bm25_items using bm25 (body) with (text_config = 'english')`,
+	} {
+		if _, err := src.Exec(ctx, stmt); err != nil {
+			_ = src.Close(ctx)
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	if err := src.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	dumper, err := newRestoreTarget(srcDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := dumper.run(ctx, newLogger("restore-test"), "pg_dump", "--format=custom", "--statistics", "--file="+filepath.Join(dir, "bm25.pgdump")); err != nil {
+		t.Fatal(err)
+	}
+	writeRestoreTestPartsManifest(t, dir, restoreRecentSnapshot(), "0", []dumpLoadStep{
+		{Part: "bm25.pgdump", Section: "pre-data"}, {Part: "bm25.pgdump", Section: "data"}, {Part: "bm25.pgdump", Section: "post-data"},
+	})
+	restore := func(t *testing.T) (string, string, error) {
+		t.Helper()
+		target := restoreTestTarget(t)
+		conn, err := pgx.Connect(ctx, target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = conn.Exec(ctx, "alter database "+pgx.Identifier{conn.Config().Database}.Sanitize()+" set max_parallel_workers = 0")
+		_ = conn.Close(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		_, err = restoreDump(ctx, target, restoreOptions{Dir: dir, DumpPrefix: "dumps/test/", Start: time.Now().UTC(), Jobs: 2}, newLogger("restore", &out))
+		return target, out.String(), err
+	}
+	t.Run("restorePGOptions", func(t *testing.T) {
+		target, logged, err := restore(t)
+		if err != nil {
+			t.Fatalf("restoreDump: %v; it logged:\n%s", err, logged)
+		}
+		conn, err := pgx.Connect(ctx, target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close(ctx) }()
+		var rows int64
+		var valid bool
+		if err := conn.QueryRow(ctx, `select (select count(*) from bm25_items),
+			(select indisvalid from pg_index where indexrelid = 'bm25_items_body'::regclass)`).Scan(&rows, &valid); err != nil {
+			t.Fatal(err)
+		}
+		if rows != 100000 || !valid {
+			t.Errorf("the restored table holds %d rows, and its bm25 index is valid: %t; want 100000 rows and a valid index", rows, valid)
+		}
+	})
+	t.Run("no restorePGOptions", func(t *testing.T) {
+		was := restorePGOptions
+		restorePGOptions = ""
+		t.Cleanup(func() { restorePGOptions = was })
+		_, logged, err := restore(t)
+		const step, refusal = "load step 2 (bm25.pgdump --section=post-data)", "parallel index build: could not launch any workers"
+		if err == nil || !strings.Contains(err.Error(), step) || !strings.Contains(logged, refusal) {
+			t.Errorf("without restorePGOptions the restore answered %v, logging:\n%s\nwant a failure of %s, pg_restore logging %q", err, logged, step, refusal)
+		}
+	})
+}
+
 // missingExtensions, which the restore reads before it creates or loads anything, names the
 // extension the target's server does not offer and none of those it offers.
 func TestTheRestoreNamesAnExtensionTheTargetsServerDoesNotOffer(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	conn, err := pgx.Connect(ctx, restoreTestTarget(t))
 	if err != nil {
@@ -413,17 +495,14 @@ func TestTheRestoreNamesAnExtensionTheTargetsServerDoesNotOffer(t *testing.T) {
 	}
 }
 
-// restoreRefusal restores a dump whose snapshot is at snapshot, with change applied to it, at a
-// run that starts at runStart, and wants a refusal holding each of want, with the target database
-// left empty.
-func restoreRefusal(t *testing.T, snapshot, runStart time.Time, change func(dir string, manifest map[string]any), want ...string) {
+func restoreRefusal(t *testing.T, snapshot, start time.Time, change func(dir string, manifest map[string]any), want ...string) {
 	t.Helper()
 	dump := writeRestoreTestDump(t, snapshot)
 	manifest := readRestoreTestManifest(t, dump.dir)
 	change(dump.dir, manifest)
 	writeRestoreTestManifest(t, dump.dir, manifest)
 	target := restoreTestTarget(t)
-	_, err := restoreDump(context.Background(), target, restoreOptions{Dir: dump.dir, DumpPrefix: "dumps/test/", RunStart: runStart, Jobs: 2}, newLogger("restore"))
+	_, err := restoreDump(context.Background(), target, restoreOptions{Dir: dump.dir, DumpPrefix: "dumps/test/", Start: start, Jobs: 2}, newLogger("restore"))
 	if err == nil {
 		t.Fatal("restoreDump loaded the dump; want a refusal")
 	}
@@ -437,30 +516,63 @@ func restoreRefusal(t *testing.T, snapshot, runStart time.Time, change func(dir 
 	}
 }
 
-// restoreRecentSnapshot is a snapshot an hour before now, which a run that starts now may restore.
 func restoreRecentSnapshot() time.Time { return time.Now().Add(-time.Hour).UTC() }
 
 func TestTheRestoreRefusesAManifestThatLacksAField(t *testing.T) {
+	t.Parallel()
 	restoreRefusal(t, restoreRecentSnapshot(), time.Now().UTC(), func(_ string, m map[string]any) {
 		delete(m["release"].(map[string]any), "last_migration")
 	}, "lacks release.last_migration")
 }
 
 func TestTheRestoreRefusesOtherMaskedColumnsThanTheDecisions(t *testing.T) {
+	t.Parallel()
 	restoreRefusal(t, restoreRecentSnapshot(), time.Now().UTC(), func(_ string, m map[string]any) {
 		m["masked_columns"] = []string{"agent_read_tokens.token_hash", "agent_tokens.token_hash", "github_connections.access_token", "github_connections.refresh_token"}
 	}, "masked columns", "people.refresh_token")
 }
 
-func TestTheRestoreRefusesThePasskeyColumnWithoutItsTable(t *testing.T) {
-	restoreRefusal(t, restoreRecentSnapshot(), time.Now().UTC(), func(_ string, m map[string]any) {
-		m["masked_columns"] = append(slices.Clone(restoreMaskedColumns), restorePasskeyColumn)
-	}, "masked columns", restorePasskeyColumn)
+var restoreTestTableMasks = map[string][]string{
+	"passkey_links":      {"passkey_links.token_sha256"},
+	"push_subscriptions": {"push_deliveries.endpoint", "push_subscriptions.auth", "push_subscriptions.endpoint", "push_subscriptions.p256dh"},
+}
+
+func TestTheRestoreRefusesATablesMaskedColumnsWithoutItsTable(t *testing.T) {
+	t.Parallel()
+	for table, columns := range restoreTestTableMasks {
+		t.Run(table, func(t *testing.T) {
+			restoreRefusal(t, restoreRecentSnapshot(), time.Now().UTC(), func(_ string, m map[string]any) {
+				m["masked_columns"] = append(slices.Clone(restoreMaskedColumns), columns...)
+			}, "masked columns", columns[0])
+		})
+	}
+}
+
+// TestTheRestoreWantsATablesMaskedColumnsExactlyWhenTheDumpHoldsItsRows: a dump that holds a
+// masked table's rows and names each of its masked columns is taken, and one that leaves one out,
+// or names them without the rows, is refused.
+func TestTheRestoreWantsATablesMaskedColumnsExactlyWhenTheDumpHoldsItsRows(t *testing.T) {
+	t.Parallel()
+	for table, columns := range restoreTestTableMasks {
+		held := []dumpLoadStep{{Part: "masked-rows/" + table + ".copy", Table: table}}
+		named := append(slices.Clone(restoreMaskedColumns), columns...)
+		if err := (&dumpManifest{MaskedColumns: named, Load: held}).checkMaskedColumns(); err != nil {
+			t.Errorf("a dump holding %s's rows and naming its masked columns was refused: %v", table, err)
+		}
+		last := columns[len(columns)-1]
+		if err := (&dumpManifest{MaskedColumns: named[:len(named)-1], Load: held}).checkMaskedColumns(); err == nil || !strings.Contains(err.Error(), last) {
+			t.Errorf("a dump holding %s's rows without masked column %s answered %v; want a refusal naming it", table, last, err)
+		}
+		if err := (&dumpManifest{MaskedColumns: named}).checkMaskedColumns(); err == nil || !strings.Contains(err.Error(), columns[0]) {
+			t.Errorf("a dump naming %s's masked columns without its rows answered %v; want a refusal naming them", table, err)
+		}
+	}
 }
 
 // TestTheRestoreRefusesAChangedPartBeforeItLoadsAnything changes a part in a way that still loads,
 // so only the part's check stops the restore.
 func TestTheRestoreRefusesAChangedPartBeforeItLoadsAnything(t *testing.T) {
+	t.Parallel()
 	restoreRefusal(t, restoreRecentSnapshot(), time.Now().UTC(), func(dir string, _ map[string]any) {
 		f, err := os.OpenFile(filepath.Join(dir, "masked-post-data.sql"), os.O_APPEND|os.O_WRONLY, 0)
 		if err != nil {
@@ -475,9 +587,12 @@ func TestTheRestoreRefusesAChangedPartBeforeItLoadsAnything(t *testing.T) {
 	}, "part masked-post-data.sql")
 }
 
-func TestTheRestoreRefusesASnapshot25HoursBeforeTheRunsStart(t *testing.T) {
+// TestTheRestoreRefusesASnapshot25HoursBeforeItsStart: the copy's build starts with the restore, so
+// a restore that starts 25 hours after the dump's snapshot loads nothing, and names both times.
+func TestTheRestoreRefusesASnapshot25HoursBeforeItsStart(t *testing.T) {
+	t.Parallel()
 	snapshot := time.Now().Add(-25 * time.Hour).UTC().Truncate(time.Second)
-	runStart := snapshot.Add(25 * time.Hour)
-	restoreRefusal(t, snapshot, runStart, func(string, map[string]any) {},
-		"is 25h0m0s before the run's start", snapshot.Format(time.RFC3339Nano), runStart.Format(time.RFC3339))
+	start := snapshot.Add(25 * time.Hour)
+	restoreRefusal(t, snapshot, start, func(string, map[string]any) {},
+		"25h0m0s", snapshot.Format(time.RFC3339Nano), start.Format(time.RFC3339))
 }

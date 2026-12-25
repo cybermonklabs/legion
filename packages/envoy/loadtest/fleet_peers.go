@@ -1,14 +1,5 @@
 package main
 
-// loadgen fleet-peers reads the copy's public.server_processes (the registry of live
-// envoy-dispatch processes, internal/dispatch/processes) and writes one fleet.json entry per
-// Dispatch process of a run: its build, the four fleet columns (schema_version, schema_creatable,
-// owner_lock_protocol, file_store, embedder_identity), its first and last heartbeat, and the image
-// digest of its build, from -images. It runs in the run's Job's runner at the end of the run,
-// before judge-input, which reads fleet.json into judgeInputJSON.Fleet so the report carries it as
-// fleet.peers (P-195 items 1 and 6). The fleet.json shape is the report's own reportFleet
-// (report.go), so judge-input carries it through unchanged.
-
 import (
 	"context"
 	"encoding/json"
@@ -20,11 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// selectFleetProcesses reads every row of the registry, the oldest process first, in the order
-// Live reads them (internal/dispatch/processes, selectLive): fleet-peers takes every row a run
-// left, live or lapsed, since a process that ended inside the run still served it. owner_lock_protocol
-// (migration 20261115100924) and the columns of migration 20261101030537 read their defaults for a
-// row of a build that predates them; file_store is null for such a row and reads as false.
 const selectFleetProcesses = `
 	select commit, started_at, heartbeat_at, schema_version, schema_creatable,
 		owner_lock_protocol, coalesce(file_store, false), embedder_identity
@@ -86,8 +72,6 @@ func runFleetPeers(args []string) error {
 	return nil
 }
 
-// readImageMap reads -images: a JSON map of build commit to the image reference by digest
-// cluster.sh wrote from the Deployments it applied.
 func readImageMap(path string) (map[string]string, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -100,9 +84,6 @@ func readImageMap(path string) (map[string]string, error) {
 	return m, nil
 }
 
-// readFleetPeers reads every public.server_processes row in one read-only transaction and returns
-// the report's fleet section: one peer per process, each build's image digest from images, and the
-// builds images did not name, deduplicated in first-seen order.
 func readFleetPeers(ctx context.Context, pgURL string, images map[string]string) (*reportFleet, error) {
 	conn, err := pgx.Connect(ctx, pgURL)
 	if err != nil {

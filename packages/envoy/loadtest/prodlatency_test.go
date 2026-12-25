@@ -14,9 +14,6 @@ import (
 	"time"
 )
 
-// TestProdLatencyReadsBothForms: prod-latency's read of the request-log view takes the family's
-// request lines in either form, the text form's textPayload and the JSON form's jsonPayload, and no
-// line of another family or of another message.
 func TestProdLatencyReadsBothForms(t *testing.T) {
 	from := time.Date(2026, 12, 18, 17, 0, 0, 0, time.UTC)
 	at := func(e loggingEntry, minute int) loggingEntry {
@@ -24,9 +21,9 @@ func TestProdLatencyReadsBothForms(t *testing.T) {
 		return e
 	}
 	logging := &fakeLogging{entries: []loggingEntry{
-		at(mixFixture(t, "issue-read"), 1), at(mixFixture(t, "host-tailnet"), 2), // text: 22 and 64 ms
-		at(jsonFixture(t, "issue-read"), 3), at(jsonFixture(t, "host-service"), 4), // JSON: 113 and 291 ms
-		at(mixFixture(t, "key-hole"), 5), at(jsonFixture(t, "key-hole"), 6), // the events family
+		at(mixFixture(t, "issue-read"), 1), at(mixFixture(t, "host-tailnet"), 2),
+		at(jsonFixture(t, "issue-read"), 3), at(jsonFixture(t, "host-service"), 4),
+		at(mixFixture(t, "key-hole"), 5), at(jsonFixture(t, "key-hole"), 6),
 		at(jsonFixture(t, "envelope-dispatch-rate-reading"), 7),
 	}}
 	srv := httptest.NewServer(logging)
@@ -46,8 +43,6 @@ func TestProdLatencyReadsBothForms(t *testing.T) {
 	}
 }
 
-// prodLatencySelectorRoute reads the "<METHOD> <pattern>" a bucket-rate selector names from its
-// method and route labels, or the pattern alone when it names no method (a path-only mount).
 var prodLatencySelectorRe = regexp.MustCompile(`rate\(` + regexp.QuoteMeta(httpDurationMetric) + `_bucket\{(.*?)\}\[`)
 
 // TestProdLatencyQueryCoversTheFamilysRoutes: for every readable family the PromQL the prod-latency
@@ -55,8 +50,7 @@ var prodLatencySelectorRe = regexp.MustCompile(`rate\(` + regexp.QuoteMeta(httpD
 // another family. The expected routes are read from familyTable here by hand, never from the query
 // builder under test.
 func TestProdLatencyQueryCoversTheFamilysRoutes(t *testing.T) {
-	// everyRoute maps each "<METHOD> <pattern>" (or path-only pattern) to its one family, so a
-	// family's query is checked to name none of another family's.
+	t.Parallel()
 	everyRoute := map[string]routeFamily{}
 	for _, group := range familyTable {
 		for _, route := range group.routes {
@@ -97,8 +91,6 @@ func TestProdLatencyQueryCoversTheFamilysRoutes(t *testing.T) {
 	}
 }
 
-// routeOfLabels reconstructs "<METHOD> <pattern>" (or the pattern alone) from a selector's label
-// text, method="GET",route="/a" or route="/a".
 func routeOfLabels(t *testing.T, labels string) string {
 	t.Helper()
 	method := labelValue(labels, "method")
@@ -112,7 +104,6 @@ func routeOfLabels(t *testing.T, labels string) string {
 	return method + " " + route
 }
 
-// labelValue reads the value of label name from a selector's label text, "" when absent.
 func labelValue(labels, name string) string {
 	re := regexp.MustCompile(name + `="((?:[^"\\]|\\.)*)"`)
 	m := re.FindStringSubmatch(labels)
@@ -125,6 +116,7 @@ func labelValue(labels, name string) string {
 // TestProdLatencyRouteSelectorNamesAPathOnlyRoute: a path-only mount (no method) names its route
 // label, not route="". Seen failing first: head emitted route="".
 func TestProdLatencyRouteSelectorNamesAPathOnlyRoute(t *testing.T) {
+	t.Parallel()
 	sel := prodLatencyRouteSelector("/api/v1/events", time.Hour)
 	if !strings.Contains(sel, `route="/api/v1/events"`) {
 		t.Errorf("selector = %q, want it to name the path route", sel)
@@ -136,6 +128,8 @@ func TestProdLatencyRouteSelectorNamesAPathOnlyRoute(t *testing.T) {
 
 // TestProdLatencyEvaluatesTheHistogramAtTheWindowEnd: the rate(...[window]) is evaluated at to, so
 // query_range sends start == end == to. Seen failing first: head evaluated at from (start == from).
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (shortClient's Prometheus read), whose idle connections another test's httptest.Server.Close closes.
 func TestProdLatencyEvaluatesTheHistogramAtTheWindowEnd(t *testing.T) {
 	from := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 	to := from.Add(time.Hour)
@@ -168,6 +162,8 @@ func TestProdLatencyEvaluatesTheHistogramAtTheWindowEnd(t *testing.T) {
 
 // TestProdLatencyErrorsWhenPrometheusReturnsNoPoint: a series with an empty values array is an error
 // naming the missing point, not a panic. Seen failing first: head indexed points[len-1] and panicked.
+//
+//nolint:paralleltest // it sends on http.DefaultTransport (shortClient's Prometheus read), whose idle connections another test's httptest.Server.Close closes.
 func TestProdLatencyErrorsWhenPrometheusReturnsNoPoint(t *testing.T) {
 	from := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 	to := from.Add(time.Hour)

@@ -3,21 +3,24 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// skippedLine is the log line of a size read that could not size a name because a lock held it.
 const skippedLine = "dispatch: the size read skipped what a lock held"
 
 // TestTheServerServesTheSizeOfEachTableAndIndex starts a server on a migrated database, reading
@@ -45,9 +48,6 @@ func TestTheServerServesTheSizeOfEachTableAndIndex(t *testing.T) {
 		t.Errorf("%s{index=\"sizes_probe_pkey\"} = %d, want pg_relation_size's %d", store.DBIndexBytesMetric, got, want)
 	}
 
-	// A partitioned table with two partitions, an index on the partitioned table that each
-	// partition's own index is attached to, and an index of each partition attached to none, as
-	// each project's _hnsw graph is, which count under sizes_parts_btree.
 	execSQL(t, ctx, database, `
 		create table sizes_parts (k text, id bigint) partition by list (k);
 		create table sizes_parts_a partition of sizes_parts for values in ('a');
@@ -72,10 +72,6 @@ func TestTheServerServesTheSizeOfEachTableAndIndex(t *testing.T) {
 		}
 	}
 
-	// A read's ACCESS SHARE on sizes_probe queues behind an ACCESS EXCLUSIVE asked for and not yet
-	// granted, which waits behind a reader's ACCESS SHARE: the read skips only a lock granted, so
-	// sizes_probe's statement waits out its lock timeout. A request answered while it waits did not
-	// wait for the read. The holders are connections of their own, so the test's reads keep its pool.
 	reader := lockHolder(t, ctx, database)
 	if _, err := reader.Exec(ctx, `lock table sizes_probe in access share mode`); err != nil {
 		t.Fatal(err)
@@ -90,8 +86,6 @@ func TestTheServerServesTheSizeOfEachTableAndIndex(t *testing.T) {
 	if waiting, err := sizeStatementsWaiting(ctx, database); err != nil || waiting == 0 {
 		t.Errorf("after the request answered, %d size statements waited on the lock (%v): the request was not answered while a read was held", waiting, err)
 	}
-	// Each read now waits out sizes_probe's statement and sizes every other relation: sizes_grow
-	// gets its new size, and sizes_probe keeps its last.
 	execSQL(t, ctx, database, `insert into sizes_grow select n from generate_series(1, 500) n`)
 	served = awaitReadAfter(t, ctx, process, database)
 	requireServedSize(t, ctx, database, served, "sizes_grow", `pg_total_relation_size('sizes_grow')`)
@@ -99,8 +93,6 @@ func TestTheServerServesTheSizeOfEachTableAndIndex(t *testing.T) {
 		t.Errorf("with sizes_probe's statement held, %s{table=\"sizes_probe\"} = %d, want its last read's %d", store.DBTableBytesMetric, got, probeBytes)
 	}
 
-	// With the ACCESS EXCLUSIVE granted, each read skips sizes_probe, waits for no lock, says so,
-	// and still serves its last size.
 	if err := reader.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +107,7 @@ func TestTheServerServesTheSizeOfEachTableAndIndex(t *testing.T) {
 	if waiting, err := sizeStatementsWaiting(ctx, database); err != nil || waiting > 0 {
 		t.Errorf("with the ACCESS EXCLUSIVE lock granted, %d size statements wait on a lock (%v), want none", waiting, err)
 	}
-	if got := scrapeSizes(t, process).tables["sizes_probe"]; got != probeBytes {
+	if got := scrapeSizes(t, ctx, process).tables["sizes_probe"]; got != probeBytes {
 		t.Errorf("with sizes_probe skipped, %s{table=\"sizes_probe\"} = %d, want its last read's %d", store.DBTableBytesMetric, got, probeBytes)
 	}
 	if err := exclusive.Rollback(ctx); err != nil {
@@ -123,15 +115,11 @@ func TestTheServerServesTheSizeOfEachTableAndIndex(t *testing.T) {
 	}
 }
 
-// TestAStartSizeReadALockQueueHoldsIsReadAgain starts a server with no interval hook, so the size
-// read's interval is a day, while an ACCESS EXCLUSIVE asked for on a table waits behind an ACCESS
-// SHARE. The start read waits out that table's lock timeout and is incomplete: it serves every
-// other relation, that table no size, and no complete-read time. Once the locks are gone, the read
-// again after a failed or incomplete one sizes the table, with no restart and long before a day.
 func TestAStartSizeReadALockQueueHoldsIsReadAgain(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	ctx := testwait.Context(t)
+	ctx, cancel := context.WithTimeout(testwait.Context(t), 35*time.Second)
+	defer cancel()
 	execSQL(t, ctx, database, `create table sizes_held (id bigint primary key)`)
 	reader := lockHolder(t, ctx, database)
 	if _, err := reader.Exec(ctx, `lock table sizes_held in access share mode`); err != nil {
@@ -139,19 +127,77 @@ func TestAStartSizeReadALockQueueHoldsIsReadAgain(t *testing.T) {
 	}
 	exclusive := lockHolder(t, ctx, database)
 	granted := askForAccessExclusive(ctx, exclusive, "sizes_held")
-	testwait.Until(t, "the ACCESS EXCLUSIVE asked for on sizes_held to wait", func() (string, bool) {
+	testwait.WithinPolling(t, 5*time.Second, testwait.Poll, "the ACCESS EXCLUSIVE asked for on sizes_held to wait", func() bool {
+		var waiting int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from pg_locks where relation = 'sizes_held'::regclass and mode = 'AccessExclusiveLock' and not granted`).Scan(&waiting); err != nil {
+			t.Fatalf("read the ACCESS EXCLUSIVE lock queue: %v", err)
+		}
+		return waiting > 0
+	})
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
+		Env: map[string]string{"DISPATCH_TEST_DB_SIZE_RETRY": "1s"},
+	})
+	process.waitHealthy(t)
+	testwait.WithinPolling(t, 15*time.Second, testwait.Poll, "the start read to skip sizes_held", func() bool {
+		return len(process.logLines(skippedLine, "table sizes_held")) > 0
+	})
+	served := scrapeSizes(t, ctx, process)
+	if _, ok := served.tables["sizes_held"]; ok || served.readAt != 0 || len(served.tables) == 0 {
+		t.Fatalf("after the start read, sizes_held's size served %v, %s %d, and %d table sizes; want none, none, and other tables present",
+			ok, store.DBSizesReadAtMetric, served.readAt, len(served.tables))
+	}
+	if err := reader.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the ACCESS EXCLUSIVE lock to be granted", granted); err != nil {
+		t.Fatalf("lock sizes_held in access exclusive mode: %v", err)
+	}
+	if err := exclusive.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the same server's incomplete retry to serve sizes_held on /metrics", func() bool {
+		served = scrapeSizes(t, ctx, process)
+		_, ok := served.tables["sizes_held"]
+		return ok && served.readAt > 0
+	})
+	requireServedSize(t, ctx, database, served, "sizes_held", `pg_total_relation_size('sizes_held')`)
+}
+
+func TestSizeReadsRetryIncompleteAfterAMinuteAndCompleteAfterADay(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx, cancel := context.WithTimeout(testwait.Context(t), 30*time.Second)
+	defer cancel()
+	execSQL(t, ctx, database, `create table sizes_held (id bigint primary key)`)
+	reader := lockHolder(t, ctx, database)
+	if _, err := reader.Exec(ctx, `lock table sizes_held in access share mode`); err != nil {
+		t.Fatal(err)
+	}
+	exclusive := lockHolder(t, ctx, database)
+	granted := askForAccessExclusive(ctx, exclusive, "sizes_held")
+	testwait.WithinPolling(t, 5*time.Second, testwait.Poll, "the ACCESS EXCLUSIVE asked for on sizes_held to wait", func() bool {
 		var waiting int
 		err := database.Pool.QueryRow(ctx, `select count(*) from pg_locks where relation = 'sizes_held'::regclass and mode = 'AccessExclusiveLock' and not granted`).Scan(&waiting)
-		return fmt.Sprintf("%d waiting (%v)", waiting, err), err == nil && waiting > 0
+		if err != nil {
+			t.Fatalf("read the ACCESS EXCLUSIVE lock queue: %v", err)
+		}
+		return waiting > 0
 	})
-	_, natsURL := testnats.Start(t)
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL})
-	process.waitHealthy(t)
-	testwait.Until(t, "the start read to skip sizes_held", func() (int, bool) {
-		lines := process.logLines(skippedLine, "table sizes_held")
-		return len(lines), len(lines) > 0
-	})
-	served := scrapeSizes(t, process)
+	fake := clocktest.New(time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC))
+	start := fake.Now()
+	registry := metrics.New()
+	sizes := store.NewDBSizes(database.Pool, registry, store.DBSizeInterval)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		sizes.RunOn(ctx, fake, time.Minute)
+	}()
+	defer func() {
+		cancel()
+		testwait.Receive(t, "the size reader to stop", stopped)
+	}()
+	awaitSizeReadTimer(t, fake, start.Add(time.Minute))
+	served := parseSizes(t, registry.Text(store.DBTableBytesMetric, store.DBIndexBytesMetric, store.DBSizesReadAtMetric))
 	if _, ok := served.tables["sizes_held"]; ok || served.readAt != 0 || len(served.tables) == 0 {
 		t.Errorf("after the start read, sizes_held's size served %v, %s %d, and %d table sizes; want none, none, and every other table's",
 			ok, store.DBSizesReadAtMetric, served.readAt, len(served.tables))
@@ -159,35 +205,52 @@ func TestAStartSizeReadALockQueueHoldsIsReadAgain(t *testing.T) {
 	if err := reader.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-granted; err != nil {
+	if err := testwait.Receive(t, "the ACCESS EXCLUSIVE lock to be granted", granted); err != nil {
 		t.Fatalf("lock sizes_held in access exclusive mode: %v", err)
 	}
 	if err := exclusive.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	served = testwait.Until(t, "a complete size read once the locks are gone, with no restart", func() (servedSizes, bool) {
-		served := scrapeSizes(t, process)
-		_, ok := served.tables["sizes_held"]
-		return served, ok && served.readAt > 0
-	})
+	fake.Advance(time.Minute)
+	awaitSizeReadTimer(t, fake, start.Add(time.Minute+24*time.Hour))
+	served = parseSizes(t, registry.Text(store.DBTableBytesMetric, store.DBIndexBytesMetric, store.DBSizesReadAtMetric))
+	if _, ok := served.tables["sizes_held"]; !ok || served.readAt == 0 {
+		t.Fatalf("after the incomplete retry, sizes_held's size served %v and %s %d; want both present", ok, store.DBSizesReadAtMetric, served.readAt)
+	}
 	requireServedSize(t, ctx, database, served, "sizes_held", `pg_total_relation_size('sizes_held')`)
+	execSQL(t, ctx, database, `create table sizes_after_complete (id bigint)`)
+	fake.Advance(24*time.Hour - time.Nanosecond)
+	beforeDay := parseSizes(t, registry.Text(store.DBTableBytesMetric, store.DBIndexBytesMetric, store.DBSizesReadAtMetric))
+	if _, ok := beforeDay.tables["sizes_after_complete"]; ok {
+		t.Fatal("the size reader sampled a new table before the daily interval ended")
+	}
+	fake.Advance(time.Nanosecond)
+	awaitSizeReadTimer(t, fake, start.Add(time.Minute+48*time.Hour))
+	served = parseSizes(t, registry.Text(store.DBTableBytesMetric, store.DBIndexBytesMetric, store.DBSizesReadAtMetric))
+	requireServedSize(t, ctx, database, served, "sizes_after_complete", `pg_total_relation_size('sizes_after_complete')`)
 }
 
-// servedSizes is one scrape of the size series: bytes by table and by index, and the Unix time the
-// last complete read began, 0 where none is served.
+func awaitSizeReadTimer(t *testing.T, fake *clocktest.Fake, want time.Time) {
+	t.Helper()
+	var armed []time.Time
+	testwait.WithinPolling(t, 15*time.Second, testwait.Poll, "the size read to return and arm its next read", func() bool {
+		armed = fake.Armed()
+		return len(armed) > 0
+	})
+	if len(armed) != 1 || !armed[0].Equal(want) {
+		t.Fatalf("the size reader armed %v, want its one next read at %s", armed, want.Format(time.RFC3339Nano))
+	}
+}
+
 type servedSizes struct {
 	tables, indexes map[string]int64
 	readAt          int64
 }
 
-// relations is the tables and indexes the size series should serve, by name.
 type relations struct {
 	tables, indexes []string
 }
 
-// schemaRelations reads from pg_class the tables of the schema that are no partition, and the
-// indexes that are no partition of a partitioned index, of those tables, with the database's clock
-// at the read in whole seconds.
 func schemaRelations(t *testing.T, ctx context.Context, database *store.Store) (relations, int64) {
 	t.Helper()
 	var rels relations
@@ -209,27 +272,18 @@ func schemaRelations(t *testing.T, ctx context.Context, database *store.Store) (
 	return rels, at
 }
 
-// awaitSchemaSizes waits for a scrape of a complete size read that began after the test read
-// pg_class, and that serves one gauge for each table and index of schemaRelations and of
-// extraIndexes and no other, and answers that scrape. Where a read serves another set, it reads
-// pg_class again and waits for a read that began after that, since a relation the server makes in
-// the background, a search index at its start, can come between the two.
 func awaitSchemaSizes(t *testing.T, ctx context.Context, process *dispatchProcess, database *store.Store, extraIndexes ...string) servedSizes {
 	t.Helper()
 	var served servedSizes
 	var want relations
 	since := int64(-1)
-	// difference is the last complete read's that served another set, which the failure names
-	// though the wait gave up waiting for the read after it.
 	var difference string
 	testwait.Until(t, "a complete size read, begun after the test read pg_class, that serves each table and index of the schema", func() (string, bool) {
 		if since < 0 {
-			// Not ctx itself: Until asks once more at the moment testwait.Context's bound ends, and
-			// the difference that last ask reads is its failure, which names a relation with no gauge.
 			want, since = schemaRelations(t, context.WithoutCancel(ctx), database)
 			want.indexes = append(want.indexes, extraIndexes...)
 		}
-		served = scrapeSizes(t, process)
+		served = scrapeSizes(t, ctx, process)
 		if served.readAt <= since {
 			if difference != "" {
 				return fmt.Sprintf("no complete read begun after %d; the read before it: %s", since, difference), false
@@ -265,19 +319,15 @@ func awaitSchemaSizes(t *testing.T, ctx context.Context, process *dispatchProces
 	return served
 }
 
-// awaitReadAfter waits for a scrape of a complete size read that began after this call, on the
-// database's clock, and answers it.
 func awaitReadAfter(t *testing.T, ctx context.Context, process *dispatchProcess, database *store.Store) servedSizes {
 	t.Helper()
 	_, since := schemaRelations(t, ctx, database)
 	return testwait.Until(t, fmt.Sprintf("a complete size read begun after %d", since), func() (servedSizes, bool) {
-		served := scrapeSizes(t, process)
+		served := scrapeSizes(t, ctx, process)
 		return served, served.readAt > since
 	})
 }
 
-// requireServedSize fails the test unless served serves table at the bytes of size, an expression
-// the test's database answers now, and answers them.
 func requireServedSize(t *testing.T, ctx context.Context, database *store.Store, served servedSizes, table, size string) int64 {
 	t.Helper()
 	want := queryBytes(t, ctx, database, size)
@@ -287,7 +337,6 @@ func requireServedSize(t *testing.T, ctx context.Context, database *store.Store,
 	return want
 }
 
-// queryBytes is the bigint expression answers on the test's database.
 func queryBytes(t *testing.T, ctx context.Context, database *store.Store, expression string) int64 {
 	t.Helper()
 	var bytes int64
@@ -297,15 +346,28 @@ func queryBytes(t *testing.T, ctx context.Context, database *store.Store, expres
 	return bytes
 }
 
-// scrapeSizes reads the size series from process's /metrics.
-func scrapeSizes(t *testing.T, process *dispatchProcess) servedSizes {
+func scrapeSizes(t *testing.T, ctx context.Context, process *dispatchProcess) servedSizes {
 	t.Helper()
-	answer := process.send(t, http.MethodGet, "/metrics", "", nil)
-	if answer.status != http.StatusOK {
-		t.Fatalf("GET /metrics: %s", answer)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, process.url("/metrics"), nil)
+	if err != nil {
+		t.Fatal(err)
 	}
+	response, err := dispatchTestClient.Do(request)
+	if err != nil {
+		t.Fatalf("GET /metrics: %v", err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("GET /metrics: status %d, error %v", response.StatusCode, err)
+	}
+	return parseSizes(t, body)
+}
+
+func parseSizes(t *testing.T, body []byte) servedSizes {
+	t.Helper()
 	sizes := servedSizes{tables: map[string]int64{}, indexes: map[string]int64{}}
-	for line := range strings.Lines(string(answer.body)) {
+	for line := range strings.Lines(string(body)) {
 		line = strings.TrimSpace(line)
 		if value, ok := strings.CutPrefix(line, store.DBSizesReadAtMetric+" "); ok {
 			readAt, err := strconv.ParseInt(value, 10, 64)
@@ -340,8 +402,6 @@ func scrapeSizes(t *testing.T, process *dispatchProcess) servedSizes {
 	return sizes
 }
 
-// sizeStatementsWaiting counts the size read's table statements that wait on a lock in the test's
-// database.
 func sizeStatementsWaiting(ctx context.Context, database *store.Store) (int, error) {
 	var waiting int
 	err := database.Pool.QueryRow(ctx, `
@@ -351,8 +411,6 @@ func sizeStatementsWaiting(ctx context.Context, database *store.Store) (int, err
 	return waiting, err
 }
 
-// askForAccessExclusive asks for ACCESS EXCLUSIVE on table in tx, on a goroutine of its own, and
-// answers the channel that takes the ask's error once it is granted or fails.
 func askForAccessExclusive(ctx context.Context, tx pgx.Tx, table string) <-chan error {
 	granted := make(chan error, 1)
 	go func() {
@@ -362,8 +420,6 @@ func askForAccessExclusive(ctx context.Context, tx pgx.Tx, table string) <-chan 
 	return granted
 }
 
-// lockHolder opens a transaction on a connection of its own to database, outside its pool, for
-// a lock held across a stage; the test's end rolls it back and closes the connection.
 func lockHolder(t *testing.T, ctx context.Context, database *store.Store) pgx.Tx {
 	t.Helper()
 	conn, err := pgx.Connect(ctx, database.Pool.Config().ConnString())

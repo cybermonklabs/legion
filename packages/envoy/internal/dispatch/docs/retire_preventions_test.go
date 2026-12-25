@@ -14,14 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Nobody runs a retired document's checks (spec requirement r-constraint-risk), so
-// RetireDocument retracts, in its own transaction, each prevented_by the store asserts at a block
-// of the document it retires. One risk is prevented by the retired document's check alone, and a
-// second by that check and by a check of a document that stands. After the retirement the first
-// reads prevented by nothing and the second by the standing check alone; each retraction is dated
-// at the retirement's own time, signed by its writer and caused by its document.retired event. The
-// retired document's requirement keeps its constrained_by: the retirement retracts the pointers at
-// its checks, and no other.
 func TestARetirementRetractsThePreventedByOfItsChecks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -102,7 +94,7 @@ func TestARetirementRetractsThePreventedByOfItsChecks(t *testing.T) {
 	var retirement Retirement
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		var err error
-		retirement, err = RetireDocument(ctx, tx, retiredID, alice, "The test retires the document that holds the check.")
+		retirement, err = RetireDocument(ctx, tx, testRetirements, retiredID, alice, "The test retires the document that holds the check.")
 		return err
 	}); err != nil {
 		t.Fatalf("retire the document: %v", err)

@@ -39,10 +39,8 @@ ROUTES = [
     ("Send", "POST", "/api/v1/agents/{session_id}/messages", True),
     ("open an ask, all callers", "GET", "/api/v1/asks/{id}", False),
 ]
-READ_LIMIT = 200000  # gcloud logging read --limit: a read that returns this many entries may have been cut
+READ_LIMIT = 200000
 MESSAGE = "dispatch: request"
-# A field of slog's text line: its key, and its value, whole where slog quoted it, so a field a quoted
-# value such as a user agent seems to hold is never one of the line's.
 TEXT_FIELD = re.compile(r'(?:^| )([^ =]+)=("(?:[^"\\]|\\.)*"|[^ ]*)')
 
 
@@ -70,7 +68,7 @@ def read(project, start, end, method, route, web):
         return None, f"gcloud exited {ran.returncode}: {' '.join(ran.stderr.split()) or 'no error output'}"
     sys.stderr.write(ran.stderr)
     try:
-        entries = json.loads(ran.stdout) if ran.stdout.strip() else []
+        entries = json.loads(ran.stdout)
     except ValueError as error:
         return None, f"gcloud printed no JSON: {error}"
     if not isinstance(entries, list):

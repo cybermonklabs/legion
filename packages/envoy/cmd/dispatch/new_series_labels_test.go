@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// newSeries is every series of the server's /metrics that the instruments of README's "The
-// server's series" add, by name, with whether it is a histogram, whose samples carry `le`.
 var newSeries = map[string]bool{
 	"envoy_dispatch_horizon_lag_seconds":           false,
 	"envoy_dispatch_db_xid_next":                   false,
@@ -47,14 +45,10 @@ var newSeries = map[string]bool{
 	"envoy_dispatch_db_sizes_read_at_seconds":      false,
 }
 
-// newSeriesLabels is every label key a new series may carry, but `le` on a histogram's buckets.
 var newSeriesLabels = []string{"type", "destination", "module", "statement", "kind", "channel", "pool", "state", "event", "projection", "outcome", "table", "index"}
 
-// labelScale is how many of each kind of identity one run of the labels scenario writes with.
 type labelScale struct{ projects, issues, sessions, roles, people int }
 
-// identityValue matches a label value that names an identity the scenario wrote with: a project
-// key, an issue key, a session id, an email or a role's route or topic.
 var identityValue = regexp.MustCompile(`(?i)\bLBL[A-Z]?(-[0-9]+)?\b|\blabels-session-[0-9]+\b|@example\.com|\blabels-role-[0-9]+\b|role:|notifications\.role\.`)
 
 // The series of newSeries carry the same label sets whether a server's data holds 1 project,
@@ -68,7 +62,6 @@ var identityValue = regexp.MustCompile(`(?i)\bLBL[A-Z]?(-[0-9]+)?\b|\blabels-ses
 // So are the size series' (schemaSeries).
 func TestNewSeriesLabelsAreBounded(t *testing.T) {
 	t.Parallel()
-	// The smaller run's process still runs when the larger run starts its own.
 	dispatchSlots.reserve(t, 2)
 	small := newSeriesLabelSets(t, labelScale{projects: 1, issues: 3, sessions: 2, roles: 1, people: 1})
 	large := newSeriesLabelSets(t, labelScale{projects: 3, issues: 9, sessions: 5, roles: 3, people: 3})
@@ -94,8 +87,6 @@ func TestNewSeriesLabelsAreBounded(t *testing.T) {
 	}
 }
 
-// undrivenSeries are the new series the labels scenario cannot give a sample, each with why and
-// the test that reads its labels instead. Every other series must have one.
 var undrivenSeries = map[string]string{
 	"envoy_dispatch_ci_oldest_unread_head_seconds": "the server has no GitHub App, so it runs no CI reconcile; the series carries no label (TestOldestUnreadHeadAgeIsServedByEveryProcess)",
 	"envoy_dispatch_ci_unread_undated_heads":       "the server has no GitHub App, so it runs no CI reconcile; the series carries no label (TestOldestUnreadHeadAgeIsServedByEveryProcess)",
@@ -103,21 +94,11 @@ var undrivenSeries = map[string]string{
 	"envoy_dispatch_room_round_trip_seconds":       "no document socket sends an update; its outcome label is applied or refused (TestRoomRoundTripEndsWhenTheEditorIsAnswered)",
 }
 
-// schemaSeries are the series whose labels name the schema's tables and indexes. An index the
-// server builds in the background, a project's partition and _hnsw graph at the index pass a minute
-// after the project or a search index at the start, can be in one run's scrape and not yet in the
-// other's, so the two runs' label sets are not compared; their keys and values are checked as every
-// series' are, and TestTheServerServesTheSizeOfEachTableAndIndex compares them with pg_class,
-// partitions included.
 var schemaSeries = map[string]bool{
 	"envoy_dispatch_db_table_bytes": true,
 	"envoy_dispatch_db_index_bytes": true,
 }
 
-// newSeriesLabelSets runs the labels scenario at scale on a server of its own and answers, for each
-// new series, the label sets /metrics serves of it, each written `k="v",...` in key order; it fails
-// the test for a label key outside newSeriesLabels, an `le` off a histogram's buckets or not one of
-// the registry's bounds, and a value that names an identity.
 func newSeriesLabelSets(t *testing.T, scale labelScale) map[string]map[string]bool {
 	t.Helper()
 	database := storetest.Open(t)
@@ -128,8 +109,6 @@ func newSeriesLabelSets(t *testing.T, scale labelScale) map[string]map[string]bo
 		}
 	}
 	_, natsURL := testnats.Start(t)
-	// Reads each second, so a first read of the sampler or of the sizes that fails is read again
-	// before awaitDatabaseReads gives up, not a minute or a day later.
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		NATSURL: natsURL,
 		Env:     map[string]string{"DISPATCH_TEST_DB_SAMPLE_INTERVAL": "1s", "DISPATCH_TEST_DB_SIZE_INTERVAL": "1s"},
@@ -170,10 +149,6 @@ func newSeriesLabelSets(t *testing.T, scale labelScale) map[string]map[string]bo
 	return scrapeNewSeries(t, ctx, process.url("/metrics"))
 }
 
-// awaitDatabaseReads waits until process's /metrics serves the complete-read time of the database
-// sampler and of the size read (store.DBSampledAtMetric, store.DBSizesReadAtMetric), so each
-// reader's series are served: the first complete read can land after the scenario has ended,
-// which would leave the series out of one run's label sets and not the other's.
 func awaitDatabaseReads(t *testing.T, process *dispatchProcess) {
 	t.Helper()
 	samples := []string{"\n" + store.DBSampledAtMetric + " ", "\n" + store.DBSizesReadAtMetric + " "}
@@ -195,13 +170,10 @@ func awaitDatabaseReads(t *testing.T, process *dispatchProcess) {
 	})
 }
 
-// labelsPerson is the email of the scenario's i-th person.
 func labelsPerson(i int) string { return fmt.Sprintf("labels-person-%d@example.com", i) }
 
-// labelsProject is the key of the scenario's p-th project.
 func labelsProject(p int) string { return "LBL" + string(rune('A'+p)) }
 
-// createdKey is the key of the issue a create answered.
 func createdKey(t *testing.T, body []byte) string {
 	t.Helper()
 	key := regexp.MustCompile(`"key":"(LBL[A-Z]-[0-9]+)"`).FindSubmatch(body)
@@ -211,7 +183,6 @@ func createdKey(t *testing.T, body []byte) string {
 	return string(key[1])
 }
 
-// scrapeNewSeries reads /metrics at url and answers the label sets of each new series.
 func scrapeNewSeries(t *testing.T, ctx context.Context, url string) map[string]map[string]bool {
 	t.Helper()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -276,8 +247,6 @@ func scrapeNewSeries(t *testing.T, ctx context.Context, url string) map[string]m
 	return sets
 }
 
-// sampleSeries answers the new series a sample name belongs to, "" for none, whether that series
-// is a histogram, and whether the sample is one of its buckets.
 func sampleSeries(sample string) (name string, histogram, bucket bool) {
 	if isHistogram, ok := newSeries[sample]; ok {
 		return sample, isHistogram, false
@@ -291,7 +260,6 @@ func sampleSeries(sample string) (name string, histogram, bucket bool) {
 	return "", false, false
 }
 
-// splitLabels splits a sample's label text at each comma outside a quoted value.
 func splitLabels(text string) []string {
 	var pairs []string
 	start, quoted := 0, false
@@ -323,7 +291,6 @@ func sortedKeys(set map[string]bool) []string {
 	return keys
 }
 
-// without is the members of got that want lacks.
 func without(got, want []string) []string {
 	var extra []string
 	for _, member := range got {

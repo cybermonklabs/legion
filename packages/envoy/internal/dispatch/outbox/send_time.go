@@ -14,9 +14,6 @@ const SendTimeMetric = "envoy_dispatch_outbox_send_seconds"
 // set (recordBatch): each unique Envoy message the outbox closed.
 const EventsPublishedMetric = "envoy_dispatch_outbox_events_published_total"
 
-// The destination kinds SendTimeMetric is labelled by: an owner's topic family, a session's agent
-// subject, a role's forward to its holder (a handover of a kept copy among them) and a copy kept on
-// a role's kept lane.
 const (
 	sendOwnerTopic  = "owner_topic"
 	sendSession     = "session"
@@ -46,7 +43,6 @@ func NewSendTimes(registry *metrics.Registry) *SendTimes {
 	}
 }
 
-// series is the series of destination kind kind.
 func (s *SendTimes) series(kind string) *metrics.HistogramSeries {
 	switch kind {
 	case sendOwnerTopic:
@@ -60,8 +56,6 @@ func (s *SendTimes) series(kind string) *metrics.HistogramSeries {
 	}
 }
 
-// plainSendKind is the destination kind of a send published to subject itself, with no role
-// forward: an owner's topic family or a session's agent subject (destinationKey).
 func plainSendKind(subject string) string {
 	if destinationKey(subject) == ownerTopicKey {
 		return sendOwnerTopic
@@ -69,10 +63,6 @@ func plainSendKind(subject string) string {
 	return sendSession
 }
 
-// observeSend observes one send of event eventID that reached a destination of kind, answered at
-// at, from the event's commit time on the broker's timer of live deliveries: a send made before its
-// stamp came waits for it, as a live delivery does (events.LiveDelivery.DeliveredOn). A Deps with
-// no SendTimes, or a broker that times nothing, observes nothing.
 func (d Deps) observeSend(kind string, eventID int64, at time.Time) {
 	if d.SendTimes == nil {
 		return

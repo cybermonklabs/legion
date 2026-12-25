@@ -1,13 +1,4 @@
 # drive.yaml: the Job the open-documents drive (loadgen open-docs, README "Open documents") runs
-# in: one pod of 4 CPU / 8Gi, request = limit, with an emptyDir /work into which cluster.sh copies
-# a static loadgen and the reading file, and, on an exec's standard input, the copy's Dispatch
-# agent token; it starts loadgen open-docs detached there through kubectl exec, and copies the
-# drive's report and log back from it before it deletes the Job. A Job of its own, not the runner
-# pod, so the drive's CPU and memory are its container's alone, beside a step's or a replay's load
-# in the runner. backoffLimit 0 and restartPolicy Never, so a crash is not hidden by a retry; the
-# container sleeps until activeDeadlineSeconds, the drive's warm-up and measured time and 30
-# minutes more, when Kubernetes ends the Job. cluster.sh fills every placeholder from validated
-# values.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -40,6 +31,13 @@ spec:
           image: __RUNNER_IMAGE__
           command: [sleep, "__DRIVE_DEADLINE__"]
           workingDir: /work
+          # The drive's sockets are people, who sign in through the copy's stand-in issuer
+          # (loadtest/signin), trusting its certificate from ConfigMap stub-identity-cert.
+          env:
+            - name: LOADTEST_SIGN_IN_ISSUER
+              value: https://stub-identity.__NAMESPACE__.svc:8445
+            - name: LOADTEST_SIGN_IN_ROOTS
+              value: /var/run/stub-identity/cert.pem
           resources:
             requests:
               cpu: "4"
@@ -52,7 +50,13 @@ spec:
           volumeMounts:
             - name: work
               mountPath: /work
+            - name: stub-identity-cert
+              mountPath: /var/run/stub-identity
+              readOnly: true
       volumes:
         - name: work
           emptyDir:
             sizeLimit: 4Gi
+        - name: stub-identity-cert
+          configMap:
+            name: stub-identity-cert

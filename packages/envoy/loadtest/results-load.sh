@@ -1,50 +1,52 @@
 #!/usr/bin/env bash
-# results-load.sh: the results check on one machine, against one Dispatch binary, with the copy's
-# rules read from a hand-written copy.json.
-#
-#   results-load.sh --pg ADMIN_URL --bin DIR --dispatch BINARY --label NAME --out DIR
-#                   [--multiple M] [--duration D] [--rate-multiple R] [--latency sample|0]
-#                   [--seed-intake]
-#   results-load.sh -h | --help
-#
-# ADMIN_URL is a Postgres URL with createdb rights (the stack's, `stack.sh start`); DIR holds
-# loadgen, nats-server, fixturebuckets, envoy-listener and dev-oidc-issuer (the stack's bin,
-# `stack.sh setup`). NAME, lower case, names the database and the run's build.
-#
-# loadgen copy writes to a scratch copy alone, so this run reads a hand-written copy.json at
-# multiple M, which names the multiple and the one project's clone issues, all that the replay and
-# loadgen pr-heads read of it:
-#   {"schema": 1, "multiple": 1, "project_spans": [{"project": "E2E", "issues": 10}]}
-#
-# It makes the database results_load_<label>, starts its own NATS, the listener and its token
-# issuer, the GitHub fake (loadgen github-fake --latency) and BINARY with a throwaway App whose
-# DISPATCH_GITHUB_API_BASE names the fake, writes project E2E of 10 x M issues, each with a
-# Verification document holding a check CI proves, and pull request heads on clone issues 1 to 9
-# (1-6 open, 7-8 merged, 9 closed), then copy.json, loadgen pr-heads, the fake again with those
-# heads (-heads, so it lists their open pull requests and finds their merged ones), with
-# --seed-intake loadgen ci-revisions-seed (for a build that reads intake's revisions; without it
-# the copy of intake's record stays empty), a replay of the results route for D (default 10m) at
-# R (default 2) times 432,000 requests a day with half moved to the checks route, the sampler,
-# the statements, judge-input and judge (loadgen judge -h gives the results.* and github.*
-# measures). It prints each results and GitHub line of OUT/step/report.json and the fake's final
-# counts, and stops every process it started. --multiple (1 to 99, default 1), --duration,
-# --rate-multiple and --latency (default sample) change the run's size, length, rate and the
-# fake's delay.
-#
-# From the repository root:
-#   LOADTEST_ROOT=<root> packages/envoy/loadtest/stack.sh setup
-#   LOADTEST_ROOT=<root> packages/envoy/loadtest/stack.sh start
-#   packages/envoy/loadtest/results-load.sh \
-#     --pg "postgres://postgres@127.0.0.1:$(jq .ports.postgres <root>/stack.json)/postgres?sslmode=disable" \
-#     --bin <root>/bin --dispatch <the Dispatch binary of the commit> --label head --out <dir> --seed-intake
-#
-# On the cluster copy, cluster.sh's --github-fake, --github-fake-image and --ci-revisions-seed run
-# the same parts beside a run at ten times, with loadgen run's
-# -mix-change 'move 0.5 GET /api/v1/issues/{key}/results -> GET /api/v2/issues/{key}/checks'
-# (cluster.sh --help).
 set -uo pipefail
+results_load_help() {
+  cat <<'EOF'
+results-load.sh: the results check on one machine, against one Dispatch binary, with the copy's
+rules read from a hand-written copy.json.
+
+  results-load.sh --pg ADMIN_URL --bin DIR --dispatch BINARY --label NAME --out DIR
+                  [--multiple M] [--duration D] [--rate-multiple R] [--latency sample|0]
+  results-load.sh -h | --help
+
+ADMIN_URL is a Postgres URL with createdb rights (the stack's, `stack.sh start`); DIR holds
+loadgen, nats-server, fixturebuckets, envoy-listener and dev-oidc-issuer (the stack's bin,
+`stack.sh setup`). NAME, lower case, names the database and the run's build.
+
+loadgen copy writes to a scratch copy alone, so this run reads a hand-written copy.json at
+multiple M, which names the multiple and the one project's clone issues, all that the replay and
+loadgen pr-heads read of it:
+  {"schema": 1, "multiple": 1, "project_spans": [{"project": "E2E", "issues": 10}]}
+
+It makes the database results_load_<label>, starts its own NATS, the listener and its token
+issuer, the GitHub fake (loadgen github-fake --latency) and BINARY with a throwaway App whose
+DISPATCH_GITHUB_API_BASE names the fake, writes project E2E of 10 x M issues, each with a
+Verification document holding a check CI proves, and pull request heads on clone issues 1 to 9
+(1-6 open, 7-8 merged, 9 closed), then copy.json, loadgen pr-heads, the fake again, which reads
+those heads from the database (-pg-file) to list their open pull requests and find their merged
+ones, a replay of the results route for D
+(default 10m) at R (default 2) times 432,000 requests a day with half moved to the checks route,
+the sampler, the statements, judge-input and judge (loadgen judge -h gives the results.* and
+github.* measures). It prints each results and GitHub line of OUT/step/report.json and the fake's
+final counts, and stops every process it started. --multiple (1 to 99, default 1), --duration,
+--rate-multiple and --latency (default sample) change the run's size, length, rate and the
+fake's delay.
+
+From the repository root:
+  LOADTEST_ROOT=<root> packages/envoy/loadtest/stack.sh setup
+  LOADTEST_ROOT=<root> packages/envoy/loadtest/stack.sh start
+  packages/envoy/loadtest/results-load.sh \
+    --pg "postgres://postgres@127.0.0.1:$(jq .ports.postgres <root>/stack.json)/postgres?sslmode=disable" \
+    --bin <root>/bin --dispatch <the Dispatch binary of the commit> --label head --out <dir>
+
+On the cluster copy, cluster.sh's --github-fake and --github-fake-image run
+the same parts beside a run at ten times, with loadgen run's
+-mix-change 'move 0.5 GET /api/v1/issues/{key}/results -> GET /api/v2/issues/{key}/checks'
+(cluster.sh --help).
+EOF
+}
 here=$(cd "$(dirname "$0")" && pwd)
-pg_admin="" bin="" dispatch="" label="" out="" multiple=1 duration=10m rate=2 latency=sample seed_intake=false
+pg_admin="" bin="" dispatch="" label="" out="" multiple=1 duration=10m rate=2 latency=sample
 while [ $# -gt 0 ]; do
   case $1 in
     --pg) pg_admin=$2; shift 2 ;;
@@ -56,12 +58,15 @@ while [ $# -gt 0 ]; do
     --duration) duration=$2; shift 2 ;;
     --rate-multiple) rate=$2; shift 2 ;;
     --latency) latency=$2; shift 2 ;;
-    --seed-intake) seed_intake=true; shift ;;
     -h | --help)
-      sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'
+      results_load_help
       exit 0
       ;;
-    *) echo "results-load.sh: unknown argument $1" >&2; exit 2 ;;
+    *)
+      echo "results-load.sh: unknown argument $1" >&2
+      results_load_help >&2
+      exit 2
+      ;;
   esac
 done
 die() { echo "results-load.sh: $*" >&2; exit 1; }
@@ -77,8 +82,6 @@ rm -rf -- "${dir:?}/run"
 mkdir -p "$dir/run/home" "$dir/run/web" "$dir/run/nats" "$dir/step"
 run=$dir/run step=$dir/step
 
-# Ports no process listens on now, below the machine's ephemeral range, which an outbound
-# connection of any process may take a port from between the check and the bind.
 read -r ephemeral_low _ </proc/sys/net/ipv4/ip_local_port_range
 [ "$ephemeral_low" -gt 3024 ] || die "the ephemeral port range starts at $ephemeral_low, leaving no ports below it"
 in_use() { for p in "$@"; do ss -Htln "sport = :$p" | grep -q . && return 0; done; return 1; }
@@ -105,7 +108,6 @@ cleanup() { for p in "${pids[@]}"; do kill "$p" 2>/dev/null; done; wait 2>/dev/n
 trap cleanup EXIT
 "$bin/nats-server" -js -a 127.0.0.1 -p "$nats_port" -m "$nats_mon" -sd "$run/nats" >"$run/nats.log" 2>&1 &
 pids+=($!)
-# The buckets a listener copies, which no listener creates (stack.sh's start_nats).
 provisioned=false
 for _ in $(seq 1 30); do
   if "$bin/fixturebuckets" -url "nats://127.0.0.1:$nats_port" >"$run/fixturebuckets.log" 2>&1; then provisioned=true; break; fi
@@ -145,8 +147,6 @@ for _ in $(seq 1 240); do
   sleep 1
 done
 curl -fsS "http://127.0.0.1:$dispatch_port/healthz" >/dev/null || die "Dispatch never served (see $run/dispatch.log)"
-# loadgen run's guard reads the listener's session list, which answers 503 while it refills after
-# a start. The token goes to curl on standard input, so no process list shows it.
 listener_sessions() {
   printf 'Authorization: Bearer %s' "$(cat "$run/listener-token")" |
     curl -fsS -o /dev/null -H @- "http://127.0.0.1:$listener_port/v1/sessions"
@@ -168,8 +168,6 @@ for n in $(seq 1 $((10 * multiple))); do
   call POST "/api/v1/issues/$key/artifacts" "$(jq -nc --arg c "$verification" '{name: "verification.md", content: $c}')" >/dev/null ||
     die "could not write $key's Verification document"
 done
-# The clone's heads are the rows intake's writer stores; a build that has the column
-# attribution_complete gets it true, as that writer sets it.
 complete=$(psql "$pg_url" -qAtc "select count(*) from information_schema.columns where table_name = 'pull_request_heads' and column_name = 'attribution_complete'")
 for n in $(seq 1 9); do
   state=open
@@ -182,11 +180,7 @@ for n in $(seq 1 9); do
     die "could not write the head of E2E-$n"
 done
 
-# The hand-written copy record: the multiple and the one project's clone issues, all the replay
-# and the head seed read of it.
 jq -n --argjson m "$multiple" '{schema: 1, multiple: $m, project_spans: [{project: "E2E", issues: 10}]}' >"$run/copy.json"
-# The results route alone, at 432,000 requests a day, with two live sessions, which loadgen run
-# needs to register at the listener.
 jq '.routes = [.routes[0] | .route = "/api/v1/issues/{key}/results" | .family = "other" | .requests_per_day = 432000
       | .requests_per_hour = ([range(24)] | map(18000)) | .statuses = {"2xx": 432000} | .not_modified_share = 0 | .conditional = false
       | .caller_kinds = {"user": 432000} | .peers.caller_kinds = {"user": {"requests": 432000, "callers": 7}}
@@ -197,30 +191,19 @@ jq '.routes = [.routes[0] | .route = "/api/v1/issues/{key}/results" | .family = 
   "$here/testdata/mix/mix-fixture.json" >"$step/mix-2026-11-30.json" || die "could not write the mix"
 
 "$loadgen" pr-heads -pg-file "$run/pg-url" -copy "$run/copy.json" -out "$run/seeded-heads.json" || die "loadgen pr-heads failed"
-# The fake answers each repository's open and merged pull requests from the heads (-heads), which
-# exist only once pr-heads has written them, after Dispatch first called the fake: start it again
-# on its port with them, before the replay's window, whose counts it reads at the window's start
-# and end.
 kill "$fake_pid" && wait "$fake_pid" 2>/dev/null || true
-"$loadgen" github-fake -listen "127.0.0.1:$fake_port" -latency "$latency" -repos acme/widgets -heads "$run/seeded-heads.json" >>"$run/fake.log" 2>&1 &
+"$loadgen" github-fake -listen "127.0.0.1:$fake_port" -latency "$latency" -repos acme/widgets -pg-file "$run/pg-url" >>"$run/fake.log" 2>&1 &
 fake_pid=$!
 pids+=($!)
 for _ in $(seq 1 30); do
   curl -fsS -o /dev/null "http://127.0.0.1:$fake_port/_githubfake/counts" 2>/dev/null && break
   sleep 1
 done
-curl -fsS -o /dev/null "http://127.0.0.1:$fake_port/_githubfake/counts" || die "the GitHub fake did not serve again with -heads (see $run/fake.log)"
-if [ "$seed_intake" = true ]; then
-  "$loadgen" ci-revisions-seed -nats "nats://127.0.0.1:$nats_port" -heads "$run/seeded-heads.json" \
-    -dispatch "http://127.0.0.1:$dispatch_port" -replicas 1 -max-bytes 1073741824 -wait 5m -read-back 30 \
-    -out "$run/ci-revisions-seed.json" || die "loadgen ci-revisions-seed failed"
-fi
+curl -fsS -o /dev/null "http://127.0.0.1:$fake_port/_githubfake/counts" || die "the GitHub fake did not serve again on the database's heads (see $run/fake.log)"
 
-printf '{"restarts": 0}\n' >"$step/pod-restarts.json"
-# The server serves /metrics on its own port, beside its API.
-"$loadgen" scrape-processes -targets "127.0.0.1:$dispatch_port" -interval 5s -out "$step/envoy-processes.jsonl" >"$run/scrape.log" 2>&1 &
+"$loadgen" scrape-processes -targets "127.0.0.1:$dispatch_port" -interval 5s -meta "$step/meta.json" -out "$step/envoy-processes.jsonl" >"$run/scrape.log" 2>&1 &
 scrape=$!
-"$loadgen" pg-statements -step "$step" -pg-file "$run/pg-url" >"$run/pg-statements.log" 2>&1 &
+"$loadgen" pg-statements -step "$step" -meta "$step/meta.json" -pg-file "$run/pg-url" >"$run/pg-statements.log" 2>&1 &
 statements=$!
 "$loadgen" run -source mix -name "results-load-$label" -events 0 -requests 0 -mix "$step/mix-2026-11-30.json" -copy "$run/copy.json" \
   -mix-hour day -rate-multiple "$rate" -session-multiple 1 -duration "$duration" -warmup 30s -grace 20s -rng-seed 1 -build-commit "$label" \
@@ -229,7 +212,7 @@ statements=$!
   -allow-foreign -url "http://127.0.0.1:$dispatch_port" -listener "http://127.0.0.1:$listener_port" \
   -nats "nats://127.0.0.1:$nats_port" -nats-mon "http://127.0.0.1:$nats_mon" -pprof "http://127.0.0.1:$pprof_port" \
   -metrics "http://127.0.0.1:$dispatch_port" -pg-file "$run/pg-url" -token-file "$run/token" \
-  -listener-token-file "$run/listener-token" -out "$step" >"$run/run.log" 2>&1
+  -listener-token-file "$run/listener-token" -step-parts pg_statements -out "$step" >"$run/run.log" 2>&1
 echo "results-load $label: loadgen run exited $? (see $run/run.log)"
 kill -TERM "$statements"
 sleep 12

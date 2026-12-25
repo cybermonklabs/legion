@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
 
 const anchorDoc = "# Title line\n\nThe first paragraph sentence is here. It has another sentence too.\n\n" +
@@ -43,8 +46,6 @@ func TestChooseAnchorBranches(t *testing.T) {
 	}
 	inSpan(t, c, bm.Blocks[2].Text)
 
-	// The quote lies outside its logged block but once in the text: still the logged quote, its
-	// span the quote itself; a logged block that is gone does not stop it either.
 	c = chooseAnchor(anchorDoc, bm, "p2", "third paragraph sentence", false, false, 1, "d", "c2")
 	if c.Branch != ruleLoggedQuote || anchorDoc[c.Start:c.End] != "third paragraph sentence" {
 		t.Fatalf("quote outside its block: %s", c.Branch)
@@ -52,14 +53,11 @@ func TestChooseAnchorBranches(t *testing.T) {
 	if c := chooseAnchor(anchorDoc, bm, "unknown", "third paragraph sentence", false, false, 1, "d", "c2b"); c.Branch != ruleLoggedQuote {
 		t.Fatalf("absent block, usable quote: %s", c.Branch)
 	}
-	// A repeated logged quote, once inside its located block: that occurrence (the second of
-	// three), under in_logged_block.
 	c = chooseAnchor(anchorDoc, bm, "p2", "paragraph sentence", false, false, 1, "d", "c2c")
 	if c.Branch != ruleInBlock || c.Occurrence == nil || *c.Occurrence != 1 || anchorDoc[c.QuoteAt:c.QuoteAt+len("paragraph sentence")] != "paragraph sentence" ||
 		c.QuoteAt < c.Start || !slices.Equal(c.Candidates, []string{"paragraph sentence"}) || quoteAt(c) != c.QuoteAt {
 		t.Fatalf("repeated quote in its block: %+v", c)
 	}
-	// Orphaned, or refused (skipLogged): in the block too.
 	for _, c := range []anchorChoice{
 		chooseAnchor(anchorDoc, bm, "p2", "second paragraph sentence", true, false, 1, "d", "c3"),
 		chooseAnchor(anchorDoc, bm, "p2", "second paragraph sentence", false, true, 1, "d", "c3"),
@@ -70,30 +68,31 @@ func TestChooseAnchorBranches(t *testing.T) {
 		inSpan(t, c, bm.Blocks[2].Text)
 	}
 
-	// The block's text is not in the text at At: the nearest surviving block, the earlier on a tie.
 	c = chooseAnchor(anchorDoc, bm, "gone", "", false, false, 1, "d", "c4")
 	if c.Branch != ruleNearest || c.BlockID != "p2" {
 		t.Fatalf("missing block text: %s %s", c.Branch, c.BlockID)
 	}
 	inSpan(t, c, bm.Blocks[2].Text)
 
-	// The block id is absent and the quote orphaned: from the block holding the quote in the
-	// current text.
 	c = chooseAnchor(anchorDoc, bm, "unknown", "third paragraph sentence", true, false, 1, "d", "c5")
 	if c.Branch != ruleNearest || c.BlockID != "p3" {
 		t.Fatalf("absent id with quote: %s %s", c.Branch, c.BlockID)
 	}
-	// Absent id, quote nowhere: the block at the middle.
 	c = chooseAnchor(anchorDoc, bm, "unknown", "nowhere at all", false, false, 1, "d", "c6")
 	if c.Branch != ruleNearest || c.BlockID != "p2" {
 		t.Fatalf("absent id without quote: %s %s", c.Branch, c.BlockID)
 	}
-	// Deterministic.
 	if a, b := chooseAnchor(anchorDoc, bm, "gone", "", false, false, 7, "d", "x"), chooseAnchor(anchorDoc, bm, "gone", "", false, false, 7, "d", "x"); !slices.Equal(a.Candidates, b.Candidates) {
 		t.Fatal("the choice must be deterministic")
 	}
 	if c := chooseAnchor(anchorDoc, nil, "p2", "second paragraph sentence", false, false, 1, "d", "c7"); c.Branch != ruleNoBlockMap {
 		t.Fatalf("no block map: %s", c.Branch)
+	}
+	boxed := "::::callout{#outer}\nThe outer note holds a sentence long enough to quote.\n\n:::callout{#inner}\n\n## The inner heading of the note\n\n" +
+		"The inner note holds a sentence long enough to quote.\n:::\n\nThe outer note goes on after the inner block.\n::::\n\n" +
+		"The paragraph after the block is the one to anchor.\n"
+	if c := chooseAnchor(boxed, nil, "", "", false, false, 1, "d", "c8"); c.Branch != ruleNoBlockMap || !slices.Equal(c.Candidates, []string{"The paragraph after the block is the one to anchor."}) {
+		t.Fatalf("no block map, a paragraph after a typed block that holds another: %+v", c)
 	}
 	q, branch, err := substituteAnchor(anchorDoc, bm, "gone", "", 1, "d", "w1")
 	if err != nil || branch != ruleNearest || !strings.Contains(bm.Blocks[2].Text, q) {
@@ -120,9 +119,6 @@ func TestPadText(t *testing.T) {
 	}
 }
 
-// TestPadEdits walks padding paragraphs through growths, shrinks and unchanged sizes and holds
-// each edit to padEdit's promise: applied to the paragraph its find occurs in once, it gives the
-// next paragraph, and it carries the change and under 40 bytes besides.
 func TestPadEdits(t *testing.T) {
 	base := "Some text.\n\n## Heading\n\nMore text.\n"
 	sizes := []int{8, 8, 9, 9, 10, 19, 20, 21, 21, 29, 30, 31, 500, 500, 501, 499, 12, 12, 8, 4000, 3990, 3990, 3981, 3981, 9, 9, 8}
@@ -171,7 +167,6 @@ func TestJSONPrefix(t *testing.T) {
 
 func TestPlanHistorySizes(t *testing.T) {
 	text := "Intro paragraph text.\n\n## One\n\n" + strings.Repeat("first section words. ", 20) + "\n\n## Two\n\n" + strings.Repeat("second section words. ", 20) + "\n"
-	// Production: grows, stays (a named settlement), shrinks a lot, then grows to the text's size.
 	real := []int{300, 300, 900, 250, len(text) + 50}
 	p, err := planHistory(text, real, 5, nil, nil)
 	if err != nil {
@@ -192,8 +187,6 @@ func TestPlanHistorySizes(t *testing.T) {
 	if !strings.HasPrefix(text[p.RunStart:], "## ") && p.RunStart != 0 {
 		t.Fatal("a run starts at a section")
 	}
-	// Ask steps: an answer's or resolve's version keeps its place, and one past the end takes the
-	// last free version.
 	p, err = planHistory(text, real, 5, []askStep{{Ask: 0}, {Ask: 1, Resolve: true}}, []int{3, 0})
 	if err != nil {
 		t.Fatal(err)
@@ -201,15 +194,11 @@ func TestPlanHistorySizes(t *testing.T) {
 	if !slices.Equal(p.AskAt[3], []askStep{{Ask: 0}}) || !slices.Equal(p.AskAt[5], []askStep{{Ask: 1, Resolve: true}}) || p.Restore != 4 {
 		t.Fatalf("ask steps %v restore %d", p.AskAt, p.Restore)
 	}
-	// A missing size counts and is taken as unchanged.
 	if p, _ := planHistory(text, []int{300, -1, len(text)}, 3, nil, nil); p.Missing != 1 {
 		t.Fatalf("missing %d", p.Missing)
 	}
 }
 
-// TestChooseRunFitsTheRestoreBody: the restore edit carries its run whole, so a run whose encoded
-// markdown is over the bound is never chosen, however much the history needs removed; the longest
-// run that fits stands in.
 func TestChooseRunFitsTheRestoreBody(t *testing.T) {
 	one := "## One\n\n" + strings.Repeat("plain words. ", 10) + "\n\n"
 	two := "## Two\n\n" + strings.Repeat("\"quoted\" <tag> & words.\n", 10) + "\n"
@@ -225,5 +214,41 @@ func TestChooseRunFitsTheRestoreBody(t *testing.T) {
 	start, end = chooseRun(text, len(one)+len(two), enc-1)
 	if text[start:end] != "Intro.\n\n"+one {
 		t.Fatalf("bounded under the escaped section's %d encoded bytes: run %q", enc, text[start:end])
+	}
+	after := "## After\n\n" + strings.Repeat("plain words. ", 10) + "\n"
+	inner := "## The inner heading of the note\n\n" + strings.Repeat("inner words. ", 7) + "\n:::\n::::\n\n"
+	need := len(after) - 10
+	if len(inner) < need || len(inner) >= len(after) {
+		t.Fatalf("the inner heading's text runs %d bytes, want from %d to %d so that a section starting there would be the run", len(inner), need, len(after)-1)
+	}
+	text = "Intro.\n\n## Box\n\n::::callout{#outer}\nThe outer note holds a sentence long enough to quote.\n\n:::callout{#inner}\n\n" + inner + after
+	if start, end = chooseRun(text, need, 1<<20); text[start:end] != after {
+		t.Fatalf("after a typed block that holds another with a heading inside: run %q, want the section after the block", text[start:end])
+	}
+}
+
+func TestTheReplayReadsTheBlocksOfAnotherWaitingType(t *testing.T) {
+	schema := pmdoctest.WaitingCopySchema("poll")
+	at := slices.IndexFunc(schema.Types, func(typ pmdoc.BlockTypeSchema) bool { return typ.Name == "poll" })
+	schema.Types[at].Attributes = append(slices.Clone(schema.Types[at].Attributes), pmdoc.BlockAttribute{
+		Name: "tally", BlockAttributeSchema: pmdoc.BlockAttributeSchema{Kind: pmdoc.BlockAttributeString, Server: true},
+	})
+	pmdoctest.UseBlockSchema(t, schema)
+	poll := "## Poll\n\n:::poll{#p1 urgency=\"med\" multiple=\"false\" state=\"answered\" tally=\"3\"}\nWhich store?\n:::\n\n"
+	asked := "## Ask\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n\n"
+	plain := "## Plain\n\n" + strings.Repeat("plain words. ", 10) + "\n\n"
+	example := "    :::poll{#p9 urgency=\"med\" multiple=\"false\" state=\"answered\"}\n"
+	code := "## Code\n\nAn example:\n\n" + example + "    Which cache?\n    :::\n"
+	text := "Intro.\n\n" + poll + asked + plain + code
+	if ids := askBlockIDs(text); !slices.Equal(ids, []string{"p1"}) {
+		t.Errorf("the block ids of the waiting blocks are %q, want [p1]", ids)
+	}
+	start, end := chooseRun(text, len(text), 1<<20)
+	if run := text[start:end]; strings.Contains(run, ":::poll") || run != asked+plain {
+		t.Errorf("the run the restore edit removes is %q, want the ask and plain sections, which hold no waiting block", run)
+	}
+	served := servedText(text)
+	if !strings.Contains(served, "\n:::poll{#p1 urgency=\"med\" multiple=\"false\"}\n") || !strings.Contains(served, "\n"+example) {
+		t.Errorf("the text as the route serves it holds a server attribute of p1, or rewrites the code example:\n%s", served)
 	}
 }

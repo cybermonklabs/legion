@@ -4,23 +4,16 @@ import (
 	"cmp"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 const (
-	horizonLagSeconds = "envoy_dispatch_horizon_lag_seconds"
-	socketsGauge      = "envoy_dispatch_sockets"
-	// horizonObserveEvery is how often the server observes its horizon whatever its readers do
-	// (observeHorizon): the horizon observes at most that much more often than its readers make
-	// it, one transaction id each time, while its lag is never older than one tick.
+	horizonLagSeconds   = "envoy_dispatch_horizon_lag_seconds"
+	socketsGauge        = "envoy_dispatch_sockets"
 	horizonObserveEvery = 5 * time.Second
 )
 
-// registerInstruments registers on registry the series of what this server holds: the open
-// sockets by kind and, on a server with a Store, its event horizon's lag, which the server then
-// observes every horizonObserveEvery until lifetime ends (observeHorizon). A nil registry
-// registers nothing and starts nothing, as this package's tests run.
 func (s *server) registerInstruments(registry *metrics.Registry) {
 	if registry == nil {
 		return
@@ -37,8 +30,6 @@ func (s *server) registerInstruments(registry *metrics.Registry) {
 	s.horizonObserver.Go(s.observeHorizon)
 }
 
-// openSockets is envoy_dispatch_sockets' series: the live sockets (upgradedLiveSockets) and,
-// where Deps.Docs counts them, the document service's document sockets.
 func (s *server) openSockets() []metrics.GaugeSample {
 	samples := []metrics.GaugeSample{{Labels: [][2]string{{"kind", "live"}}, Value: s.upgradedLiveSockets.Load()}}
 	if documents, ok := s.deps.Docs.(interface{ DocumentSockets() int64 }); ok {
@@ -47,10 +38,6 @@ func (s *server) openSockets() []metrics.GaugeSample {
 	return samples
 }
 
-// observeHorizon runs one observation of the server's horizon (Safe) every horizonObserveEvery
-// on Deps.HorizonClock until lifetime ends. Only a later observation proves a pending one, so
-// without it a process whose readers stopped observing would read the lag of a writer long
-// ended, rising for ever. Safe joins an observation already in flight, and logs one that fails.
 func (s *server) observeHorizon() {
 	ticks := clock.NewTicker(cmp.Or[clock.Clock](s.deps.HorizonClock, clock.Real()), horizonObserveEvery, false)
 	defer ticks.Stop()

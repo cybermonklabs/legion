@@ -1,24 +1,4 @@
 #!/bin/sh
-# packages/envoy/loadtest/vm/sample.sh
-#
-# The sampler that runs on a load-test VM: every -i seconds it prints one reading per watched
-# container, from that container's cgroup v2 files, and one reading for the machine itself, from
-# /proc. A reading is "key value" lines ended by a line "end". `loadgen vm-sample` (vmsample.go)
-# holds one long-lived ssh per VM that runs this script and turns every reading into a line of
-# the cgroup.jsonl that `loadgen cgroup-merge` already merges. cluster.sh's SAMPLE_SCRIPT
-# (cluster/cluster.sh:1046-1056) is the model: the deployment runs its containers on plain
-# virtual machines, so only the transport changes, from kubectl exec to ssh.
-#
-#   sample.sh -h | --help
-#   sample.sh [-i SECONDS] [-n ROUNDS] [-m MACHINE ROLE] [-c CGROUP ROOT] [-p PROC]
-#             [--] ROLE[=CGROUP DIR] ...
-#
-# -i is the interval (default 5 s); -n is the number of sampling rounds (default 0, no limit).
-# The collector keeps ssh open for the whole run and ends it itself. -m names the role for
-# the machine reading (default vm). -c is the cgroup root (default /sys/fs/cgroup); a role
-# with no "=" reads <cgroup root>/<role>. -p sets the proc directory (default /proc).
-# -- ends the options. -c and -p let sample.test.sh read a prepared tree. An unreadable file
-# yields an "error" line in that reading rather than dropping the reading.
 set -u
 
 interval=5
@@ -36,17 +16,34 @@ while [ $# -gt 0 ]; do
   flag=$1
   case $flag in
     -h | --help)
-      sed -n '2,/^set -u/p' "$0" | sed '$d; s/^# \{0,1\}//'
+      cat <<'EOF'
+packages/envoy/loadtest/vm/sample.sh
+
+The sampler that runs on a load-test VM: every -i seconds it prints one reading per watched
+container, from that container's cgroup v2 files, and one reading for the machine itself, from
+/proc. A reading is "key value" lines ended by a line "end". `loadgen vm-sample` (vmsample.go)
+holds one long-lived ssh per VM that runs this script and turns every reading into a line of
+the cgroup.jsonl that `loadgen cgroup-merge` already merges. cluster.sh's SAMPLE_SCRIPT
+(cluster/cluster.sh) is the model: the deployment runs its containers on plain
+virtual machines, so only the transport changes, from kubectl exec to ssh.
+
+  sample.sh -h | --help
+  sample.sh [-i SECONDS] [-n ROUNDS] [-m MACHINE ROLE] [--] ROLE[=CGROUP DIR] ...
+
+-i is the interval (default 5 s); -n is the number of sampling rounds (default 0, no limit).
+The collector keeps ssh open for the whole run and ends it itself. -m names the role for
+the machine reading (default vm). A role with no "=" reads /sys/fs/cgroup/<role>. -- ends the
+options. An unreadable file yields an "error" line in that reading rather than dropping the
+reading.
+EOF
       exit 0
       ;;
-    -i | -n | -m | -c | -p)
+    -i | -n | -m)
       [ $# -ge 2 ] || die "$flag needs a value"
       case $flag in
         -i) interval=$2 ;;
         -n) rounds=$2 ;;
         -m) machine_role=$2 ;;
-        -c) cgroup_root=$2 ;;
-        -p) proc=$2 ;;
       esac
       shift 2
       ;;
@@ -63,27 +60,17 @@ case $rounds in
   '' | *[!0-9]*) die "-n takes a whole number of rounds, not '$rounds'" ;;
 esac
 
-# CLK_TCK is how many ticks of /proc/stat make a second; 100 on every Linux the deployment runs,
-# and the fallback when getconf is missing.
 clk_tck=$(getconf CLK_TCK 2>/dev/null || echo 100)
 case $clk_tck in
   '' | *[!0-9]*) clk_tck=100 ;;
 esac
 
-# readable FILE: true when the file can be read, else the reading's "error" line for it, which is
-# how a file this VM cannot read is reported rather than a dropped reading.
 readable() {
   [ -r "$1" ] && return 0
   echo "error $1 is not readable"
   return 1
 }
 
-# emit_container ROLE DIR: one reading of the container whose cgroup v2 files are in DIR. The
-# keys are the ones cluster.sh's SAMPLE_SCRIPT prints, so the collector parses both the same way.
-# memory_max is memory.max's first line as the kernel writes it: the limit in bytes, or max for a
-# container with no memory limit.
-# Every file is read with the shell's own builtins: this sampler runs inside the series it
-# measures, so a reading that forked a grep or a cat per file would report its own CPU.
 emit_container() {
   echo "role $1"
   echo "container ${2##*/}"
@@ -122,11 +109,6 @@ emit_container() {
   echo end
 }
 
-# machine_period ROLE[=CGROUP DIR]...: the period, in microseconds, that the watched containers'
-# cpu.max use. The machine's own cpu_max is its processor count as a quota over that same period,
-# so cpuMaxCores (cgroup.go:435-449) reads the VM's limit_cores as its processors and cores_mean
-# and limit_cores mean for the VM what they mean for a container. 100000 is cgroup v2's default
-# period, which a container gets unless its runtime sets another.
 machine_period() {
   for spec in "$@"; do
     case $spec in
@@ -147,23 +129,10 @@ machine_period() {
   echo 100000
 }
 
-# emit_machine PERIOD: one reading of the VM itself, so the generator VM's own CPU is a series
-# like any other.
-#   usage_usec: /proc/stat's busy ticks (user, nice, system, irq, softirq and steal; guest and
-#     guest_nice are already counted inside user and nice) in microseconds, which is what a
-#     container's usage_usec counts.
-#   throttled_usec: 0, since no CPU quota throttles the machine itself.
-#   cpu_max: the processor count as a quota over PERIOD (machine_period).
-#   memory_current and inactive_file: MemTotal less MemFree, and Inactive(file), from
-#     /proc/meminfo, so the working set cgroup.go takes (memory.current less inactive_file) is
-#     the machine's used memory outside reclaimable page cache, as it is for a container.
-#   No memory_max: the machine's memory has no cgroup limit to read.
 emit_machine() {
   echo "role $machine_role"
   echo "container vm"
   if readable "$proc/stat"; then
-    # awk and not $(( )) for the two /proc reads below: printf rounds where the shell's integer
-    # arithmetic truncates, so a host whose CLK_TCK does not divide 1,000,000 would read low.
     usage=$(awk -v hz="$clk_tck" '$1 == "cpu" { printf "%.0f\n", ($2 + $3 + $4 + $7 + $8 + $9) * 1000000 / hz; exit }' "$proc/stat")
     if [ -n "$usage" ]; then
       echo "usage_usec $usage"

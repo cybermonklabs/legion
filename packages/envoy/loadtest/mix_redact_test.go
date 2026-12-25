@@ -12,18 +12,14 @@ import (
 	"time"
 )
 
-// rawRequestText and rawRequestJSON are one request's line in the two forms before redaction: a
-// session's caller, a person's credential, the tailnet's host, two addresses and a key in its path.
 const (
 	rawRequestText = `time=2026-12-18T17:42:40.80290986Z level=INFO msg="dispatch: request" method=POST route=/api/v1/issues/{key}/comments path=/api/v1/issues/ACME-7/comments caller_kind=session caller=6f0c6b52-4c1d-4b47-9d43-2a7b3c9e1f10 host=dispatch.example.ts.net address=198.51.100.7 peer=10.1.2.3 user_agent="dispatch/21.41.1 (@sjawhar/pi-envoy)" status=201 elapsed_ms=387 bytes=651 db_ms=300 db_calls=40 db_wait_ms=0 roster_wait_ms=0 credential=token:alice@example.com`
 	rawRequestJSON = `{"time":"2026-12-18T17:42:40.80290986Z","severity":"INFO","message":"dispatch: request","method":"POST","route":"/api/v1/issues/{key}/comments","path":"/api/v1/issues/ACME-7/comments","caller_kind":"session","caller":"6f0c6b52-4c1d-4b47-9d43-2a7b3c9e1f10","host":"dispatch.example.ts.net","address":"198.51.100.7","peer":"10.1.2.3","user_agent":"dispatch/21.41.1 (@sjawhar/pi-envoy)","status":201,"elapsed_ms":387,"bytes":651,"db_ms":300,"db_calls":40,"db_wait_ms":0,"roster_wait_ms":0,"credential":"token:alice@example.com"}`
 )
 
-// rawRequestPrivates are the values of rawRequestText that no redacted line may hold.
 var rawRequestPrivates = []string{"ACME-7", "6f0c6b52", "ts.net", "198.51.100.7", "10.1.2.3", "alice@example.com"}
 
-// lineValues is a line's fields by key.
-func lineValues(t *testing.T, line string) map[string]lineField {
+func redactedLineFields(t *testing.T, line string) map[string]lineField {
 	t.Helper()
 	fields, err := parseLineFields(line)
 	if err != nil {
@@ -36,9 +32,6 @@ func lineValues(t *testing.T, line string) map[string]lineField {
 	return values
 }
 
-// TestMixRedactsTheJSONForm: mix-redact gives a request line's JSON form the placeholders it gives
-// the text form of the same request, member by member, its numbers left numbers; and mix-fetch's
-// redaction reads the same request line from either form.
 func TestMixRedactsTheJSONForm(t *testing.T) {
 	page, err := json.Marshal([]loggingEntry{{TextPayload: rawRequestText}})
 	if err != nil {
@@ -52,12 +45,12 @@ func TestMixRedactsTheJSONForm(t *testing.T) {
 	if err := json.Unmarshal(redactedPage, &entries); err != nil {
 		t.Fatal(err)
 	}
-	text := lineValues(t, entries[0].TextPayload)
+	text := redactedLineFields(t, entries[0].TextPayload)
 	redactedLine, err := mixRedact([]byte(rawRequestJSON+"\n"), false, true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	member := lineValues(t, string(redactedLine))
+	member := redactedLineFields(t, string(redactedLine))
 	for key, field := range text {
 		if key == "msg" || key == "level" {
 			continue
@@ -90,10 +83,6 @@ func TestMixRedactsTheJSONForm(t *testing.T) {
 	}
 }
 
-// TestMixRedactRedactsAJSONEntry: an entry of the JSON form keeps the placeholder project and only
-// the namespace and container labels; a request line's members are redacted as the text form's
-// fields are, and an entry of another message has every string but its message and time replaced;
-// either way the member names, their order and their JSON types stay as captured.
 func TestMixRedactRedactsAJSONEntry(t *testing.T) {
 	resource := `"logName":"projects/acme-prod-7/logs/stderr","resource":{"type":"k8s_container","labels":{"project_id":"acme-prod-7","cluster_name":"acme-cluster","location":"us-central1","namespace_name":"dispatch","pod_name":"dispatch-5f7d-abcde","container_name":"envoy-dispatch"}},"labels":{"compute.googleapis.com/resource_name":"node-acme-1"},"severity":"INFO"`
 	request := strings.Replace(rawRequestJSON, `"severity":"INFO",`, "", 1)
@@ -137,11 +126,11 @@ func TestMixRedactRedactsAJSONEntry(t *testing.T) {
 		}
 	}
 	out, _ := mixRedact([]byte(page), false, false, 0)
-	if member := lineValues(t, string(mustEntry(t, out).JSONPayload)); member["host"].Value != "dispatch.example.internal" || member["path"].Value != "/api/v1/issues/FIXT-1/comments" {
+	if member := redactedLineFields(t, string(mustEntry(t, out).JSONPayload)); member["host"].Value != "dispatch.example.internal" || member["path"].Value != "/api/v1/issues/FIXT-1/comments" {
 		t.Errorf("the request line's host %q and path %q, want the tailnet's placeholder and FIXT-1", member["host"].Value, member["path"].Value)
 	}
 	out, _ = mixRedact([]byte(page), false, false, 1)
-	member := lineValues(t, string(mustEntry(t, out).JSONPayload))
+	member := redactedLineFields(t, string(mustEntry(t, out).JSONPayload))
 	for key, want := range map[string]string{
 		"msg": "github_rate_reading", "time": "2026-12-18T17:18:15.447849903Z", "owner": "owner-redacted", "core_used": "1610",
 		"before_reset": "false", "permissions": `{"checks":"checks-redacted"}`, "names": `["names-redacted"]`,
@@ -161,10 +150,6 @@ func mustEntry(t *testing.T, page []byte) loggingEntry {
 	return entries[0]
 }
 
-// TestMixWrapPutsTheLineInTheEnvelope: the Cloud Logging form's jsonPayload is the line less its
-// severity, its severity and timestamp are the line's, its resource and log name the envelope's, and
-// each committed form is mix-wrap's output of its committed line; a line with no severity, a line
-// that is not of the JSON form and an envelope of two entries are refused.
 func TestMixWrapPutsTheLineInTheEnvelope(t *testing.T) {
 	dir := filepath.Join("testdata", "requestlines", "json")
 	envelope, err := os.ReadFile(filepath.Join(dir, "envelope-dispatch-rate-reading.json"))
@@ -193,7 +178,7 @@ func TestMixWrapPutsTheLineInTheEnvelope(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		values := lineValues(t, string(line))
+		values := redactedLineFields(t, string(line))
 		want := slices.DeleteFunc(slices.Clone(lineFields), func(f lineField) bool { return f.Key == "severity" })
 		payload, err := parseLineFields(string(e.JSONPayload))
 		if err != nil {
@@ -231,11 +216,8 @@ func TestMixWrapPutsTheLineInTheEnvelope(t *testing.T) {
 	}
 }
 
-// TestRedactHostHidesABracketedIPv6Address: a bracketed IPv6 Host is split on its port boundary, not
-// its first colon, so no part of the address survives in the fixture. Seen failing first: the host
-// was cut at its first colon, so the rest of the address, its brackets and its port stayed in the
-// redacted value.
 func TestRedactHostHidesABracketedIPv6Address(t *testing.T) {
+	t.Parallel()
 	r := newRedactor(true)
 	got := r.host("[2001:db8::1]:8080")
 	if strings.Contains(got, "2001") || strings.Contains(got, "db8") || strings.Contains(got, "::") {

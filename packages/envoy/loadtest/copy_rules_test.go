@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -12,21 +13,19 @@ import (
 	"testing"
 	"time"
 
-	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// schemaColumn describes one column from information_schema.columns.
 type schemaColumn struct {
 	Table    string
 	Name     string
@@ -34,23 +33,6 @@ type schemaColumn struct {
 	UDTName  string
 }
 
-// isTextBearingType reports whether a Postgres column type can carry text as defined in Part B
-// step 3: text, varchar, char, citext, json, jsonb, bytea, tsvector, or an array of any of them.
-func isTextBearingType(dataType, udtName string) bool {
-	switch strings.ToLower(dataType) {
-	case "text", "character varying", "character", "json", "jsonb", "bytea", "tsvector":
-		return true
-	}
-	u := strings.ToLower(udtName)
-	u = strings.TrimPrefix(u, "_")
-	switch u {
-	case "text", "varchar", "bpchar", "char", "citext", "json", "jsonb", "bytea", "tsvector":
-		return true
-	}
-	return false
-}
-
-// isUUIDType reports whether a Postgres column is uuid or uuid[].
 func isUUIDType(dataType, udtName string) bool {
 	if strings.EqualFold(dataType, "uuid") {
 		return true
@@ -59,19 +41,28 @@ func isUUIDType(dataType, udtName string) bool {
 	return u == "uuid"
 }
 
-// isKeyNamedColumn reports whether a column's name indicates an issue/project/entity key.
 func isKeyNamedColumn(name string) bool {
 	n := strings.ToLower(name)
 	return n == "key" || strings.HasSuffix(n, "_key") || strings.HasSuffix(n, "_keys")
 }
 
+func isVectorType(udtName string) bool {
+	switch strings.ToLower(udtName) {
+	case "vector", "halfvec", "sparsevec":
+		return true
+	}
+	return false
+}
+
 // TestEveryTableOfTheSchemaHasACopyRule is the inventory test of Part B step 5: every base table
-// of the migrated public schema has a rule in copyRules; every rule names an existing table;
-// every omit rule states why; every replicate table with TextCols lets scrubWhereClause select its
-// private rows (it has PrivateScrubWhere, ProjectKeyCol, or IssueKeyCol); and every text-bearing
-// column, uuid column, and key-named
-// column of a replicate table is classified by its rule.
+// of the migrated public schema has a rule in copyRules; every rule names an existing table and
+// only columns its table holds; every omit rule states why; every replicate table with TextCols
+// lets scrubWhereClause select its private rows (it has PrivateScrubWhere, ProjectKeyCol, or
+// IssueKeyCol); every text-bearing column, uuid column, and key-named column of a replicate table
+// is classified by its rule, PKCols aside, which names the key the scrub updates by and no class;
+// and every pgvector column of a replicate table the copy writes is in VectorCols.
 func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 
@@ -119,13 +110,33 @@ func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
 		t.Fatalf("iterate public columns: %v", err)
 	}
 
+	rootOf := map[string]string{}
+	rootRows, err := database.Pool.Query(ctx, `
+		select c.relname::text, root.relname::text
+		from pg_class c
+		join pg_class root on root.oid = pg_partition_root(c.oid)
+		where c.relnamespace = 'public'::regnamespace and c.relispartition
+	`)
+	if err != nil {
+		t.Fatalf("list public partitions: %v", err)
+	}
+	var partition, root string
+	if _, err := pgx.ForEachRow(rootRows, []any{&partition, &root}, func() error {
+		rootOf[partition] = root
+		return nil
+	}); err != nil {
+		t.Fatalf("list public partitions: %v", err)
+	}
+
 	var failures []string
 	tableSet := map[string]bool{}
 	for _, table := range tables {
 		tableSet[table] = true
 		rule, ok := copyRules[table]
 		if !ok {
-			failures = append(failures, fmt.Sprintf("table %q has no copy rule", table))
+			if _, inherited := copyRules[rootOf[table]]; !inherited {
+				failures = append(failures, fmt.Sprintf("table %q has no copy rule", table))
+			}
 			continue
 		}
 		cols := colsByTable[table]
@@ -133,32 +144,38 @@ func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
 		for _, c := range cols {
 			colSet[c.Name] = true
 		}
-
-		switch rule.Table {
-		case copyRuleReplicate:
-			classified := map[string]bool{}
-			addList := func(kind string, names []string) {
-				for _, n := range names {
-					if !colSet[n] {
-						failures = append(failures, fmt.Sprintf("table %q %s names unknown column %q", table, kind, n))
-					}
+		classified := map[string]bool{}
+		addList := func(kind string, names []string, classes bool) {
+			for _, n := range names {
+				if !colSet[n] {
+					failures = append(failures, fmt.Sprintf("table %q %s names unknown column %q", table, kind, n))
+				}
+				if classes {
 					classified[n] = true
 				}
 			}
-			if rule.ProjectKeyCol != "" {
-				addList("ProjectKeyCol", []string{rule.ProjectKeyCol})
+		}
+		for _, one := range []struct {
+			kind string
+			col  string
+		}{{"ProjectKeyCol", rule.ProjectKeyCol}, {"IssueKeyCol", rule.IssueKeyCol}} {
+			if one.col != "" {
+				addList(one.kind, []string{one.col}, true)
 			}
-			if rule.IssueKeyCol != "" {
-				addList("IssueKeyCol", []string{rule.IssueKeyCol})
-			}
-			addList("KeyCols", rule.KeyCols)
-			addList("UUIDCols", rule.UUIDCols)
-			addList("IDCols", rule.IDCols)
-			addList("EventIDCols", rule.EventIDCols)
-			addList("TextCols", rule.TextCols)
-			addList("MetaTextCols", rule.MetaTextCols)
-			addList("PKCols", rule.PKCols)
+		}
+		addList("KeyCols", rule.KeyCols, true)
+		addList("UUIDCols", rule.UUIDCols, true)
+		addList("IDCols", rule.IDCols, true)
+		addList("EventIDCols", rule.EventIDCols, true)
+		addList("TextCols", rule.TextCols, true)
+		addList("MetaTextCols", rule.MetaTextCols, true)
+		addList("KeptCols", slices.Sorted(maps.Keys(rule.KeptCols)), true)
+		addList("RepoCols", rule.RepoCols, true)
+		addList("VectorCols", rule.VectorCols, true)
+		addList("PKCols", rule.PKCols, false)
 
+		switch rule.Table {
+		case copyRuleReplicate:
 			for _, c := range cols {
 				if isTextBearingType(c.DataType, c.UDTName) && !classified[c.Name] {
 					failures = append(failures, fmt.Sprintf("replicate table %q text-bearing column %q (%s/%s) is not classified", table, c.Name, c.DataType, c.UDTName))
@@ -169,6 +186,9 @@ func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
 				if isKeyNamedColumn(c.Name) && !classified[c.Name] {
 					failures = append(failures, fmt.Sprintf("replicate table %q key-named column %q (%s/%s) is not classified", table, c.Name, c.DataType, c.UDTName))
 				}
+				if rule.KeptBy == "" && isVectorType(c.UDTName) && !slices.Contains(rule.VectorCols, c.Name) {
+					failures = append(failures, fmt.Sprintf("replicate table %q vector column %q (%s) is not in VectorCols: each replica would repeat its source's vector", table, c.Name, c.UDTName))
+				}
 			}
 			if len(rule.TextCols) > 0 {
 				if _, err := scrubWhereClause(rule); err != nil {
@@ -176,10 +196,17 @@ func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
 				}
 			}
 		case copyRuleGlobal, copyRuleCache:
-			// Valid.
 		case copyRuleOmit:
 			if strings.TrimSpace(rule.Why) == "" {
 				failures = append(failures, fmt.Sprintf("omit table %q has empty Why", table))
+			}
+		case copyRuleOwed:
+			var names []string
+			for _, c := range cols {
+				names = append(names, c.Name)
+			}
+			if !slices.Equal(slices.Sorted(slices.Values(names)), []string{"enqueued_at", "id", "kind"}) {
+				failures = append(failures, fmt.Sprintf("owed table %q holds columns %v, and the copy saves and writes back an owed queue's kind, id and enqueued_at alone", table, names))
 			}
 		default:
 			failures = append(failures, fmt.Sprintf("table %q has unknown rule kind %q", table, rule.Table))
@@ -202,57 +229,16 @@ func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
 	}
 }
 
-// newCopyTestServer registers an in-process Dispatch API server over database with trusted header
-// identity, shutting down background workers and docs.Service on test cleanup.
-func newCopyTestServer(t *testing.T, database *store.Store) http.Handler {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	broker := events.NewBroker()
-	ident := identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("copy-test-signing-key"), nil)}
-	docSvc := docs.New(docs.Deps{
-		Store:    database,
-		Events:   broker,
-		Identity: ident,
-	})
-	deps, err := dispatchapi.NewDeps(dispatchapi.DepsInput{
-		Store:    database,
-		Identity: ident,
-		Docs:     docSvc,
-		Events:   broker,
-	})
-	if err != nil {
-		cancel()
-		t.Fatalf("api.NewDeps: %v", err)
-	}
-	mux := http.NewServeMux()
-	bg := dispatchapi.Register(mux, ctx, deps)
-	t.Cleanup(func() {
-		cancel()
-		bg.Wait()
-		if err := docSvc.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown docs service: %v", err)
-		}
-	})
-	return mux
-}
-
 // TestCacheTablesRebuildOnRead proves that every table classified as copyRuleCache in copyRules
 // has a rebuild-on-read test and that the server rebuilds its rows on read after the copy empties
 // the table.
 func TestCacheTablesRebuildOnRead(t *testing.T) {
-	// search_term_stats and search_term_totals are both rebuilt by one GET
-	// /api/v1/projects/{key}/related, so set the related check up once and let each table's
-	// subtest check its own rows.
+	t.Parallel()
 	termDB := storetest.Open(t)
 	termCtx := context.Background()
 	termHandler := newCopyTestServer(t, termDB)
 	copyTestPost(t, termHandler, "/api/v1/projects", `{"key":"TRM","name":"Term counts"}`)
 	copyTestPost(t, termHandler, "/api/v1/issues", `{"project":"TRM","title":"Calibrate the harbour crane","spec":"# Spec\n\nThe harbour crane needs calibration.\n"}`)
-	// The create's related-item check starts a term refresh in the background (ensureSearchTermStats,
-	// api/related_terms.go), which may still run here. It locks the project's search_term_totals row
-	// before it writes search_term_stats. TRUNCATE takes its locks in the order it names the tables,
-	// so it names them in that same order: the reverse order deadlocks with the running refresh
-	// (SQLSTATE 40P01).
 	if _, err := termDB.Pool.Exec(termCtx, `truncate table search_term_totals, search_term_stats`); err != nil {
 		t.Fatalf("empty the term counts: %v", err)
 	}
@@ -307,7 +293,6 @@ func TestCacheTablesRebuildOnRead(t *testing.T) {
 			if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = $1 and is_primary`, created.Key).Scan(&artID); err != nil {
 				t.Fatalf("find primary artifact for %s: %v", created.Key, err)
 			}
-			// Empty text_trees as the copy does for cache tables.
 			if _, err := database.Pool.Exec(ctx, `truncate table text_trees`); err != nil {
 				t.Fatalf("truncate text_trees: %v", err)
 			}
@@ -319,7 +304,6 @@ func TestCacheTablesRebuildOnRead(t *testing.T) {
 				t.Fatalf("text_trees count after truncate = %d, want 0", countBefore)
 			}
 
-			// Read the version with Dispatch-Trees: 1; the server must rebuild text_trees on read.
 			req = httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/"+artID+"/versions/1", nil)
 			req.Header.Set("X-Dispatch-User", "alice")
 			req.Header.Set("Dispatch-Trees", "1")
@@ -328,7 +312,6 @@ func TestCacheTablesRebuildOnRead(t *testing.T) {
 			if rec.Code != http.StatusOK {
 				t.Fatalf("get version with Dispatch-Trees: %d %s", rec.Code, rec.Body.String())
 			}
-			// The server stores rebuilt display trees on its background goroutine (api/text_trees.go).
 			testwait.Until(t, "text_trees to be rebuilt on read", func() (int, bool) {
 				var countAfter int
 				if err := database.Pool.QueryRow(ctx, `select count(*) from text_trees`).Scan(&countAfter); err != nil {
@@ -360,25 +343,12 @@ func TestCacheTablesRebuildOnRead(t *testing.T) {
 	}
 }
 
-// copyTestPost sends body to path as alice and returns the answer, failing on any but 200 or 201.
-func copyTestPost(t *testing.T, handler http.Handler, path, body string) []byte {
-	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Dispatch-User", "alice")
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
-		t.Fatalf("POST %s -> %d: %s", path, rec.Code, rec.Body.String())
-	}
-	return rec.Body.Bytes()
-}
-
 // TestDerivedTablesRebuildAfterTheCopy proves the keyword-search tables hold rows again after the
 // copy has written them: search_text_versions is replicated with each replica's keys and search
 // vectors (textversions.FillToHorizon over the copied event log) for the source issue and for its
 // replica, and the single search_text_versions_fill cursor row survives the copy.
 func TestDerivedTablesRebuildAfterTheCopy(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	t.Run("write", func(t *testing.T) {
@@ -387,20 +357,17 @@ func TestDerivedTablesRebuildAfterTheCopy(t *testing.T) {
 		copyTestPost(t, handler, "/api/v1/issues", `{"project":"DRV","title":"Rebuild the keyword rows","spec":"# Spec\n\nKeyword rows come back.\n"}`)
 		copyTestPost(t, handler, "/api/v1/issues/DRV-1/comments", `{"body":"A comment the keyword fill reads."}`)
 	})
-	// Populate search_text_versions (and its fill cursor) from the server writes, as the running
-	// server would, so the copy has source rows to replicate.
-	if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
+	if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 		t.Fatalf("FillToHorizon before copy: %v", err)
 	}
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
 		Multiple:        2,
 		PrivateProjects: []string{},
 		SkipMigrate:     true,
+		RecoveryPoint:   time.Now().UTC(),
 	}); err != nil {
 		t.Fatalf("copyDatabase: %v", err)
 	}
-	// search_text_versions is replicated per key, so it holds keyword rows for the source issue and
-	// its replica after the copy; this fails if the keyword rows are not rebuilt.
 	for _, key := range []string{"DRV-1", "DRV-2"} {
 		var n int
 		if err := database.Pool.QueryRow(ctx, `select count(*) from search_text_versions where issue_key = $1`, key).Scan(&n); err != nil {
@@ -410,8 +377,6 @@ func TestDerivedTablesRebuildAfterTheCopy(t *testing.T) {
 			t.Errorf("search_text_versions holds no row for %s after the copy", key)
 		}
 	}
-	// search_text_versions_fill is the fill's single cursor row with no key column, so check it once,
-	// outside the per-key loop: the copy keeps it and moves it to the copy's newest event.
 	var fill int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from search_text_versions_fill`).Scan(&fill); err != nil {
 		t.Fatalf("count search_text_versions_fill: %v", err)
@@ -426,18 +391,16 @@ func TestDerivedTablesRebuildAfterTheCopy(t *testing.T) {
 // fill recorded done - as a production clone is - is copied; the copy empties search_items (its omit
 // rule) and resets its fill cursor (copy_multiply.go's numbers step), so the server's fill
 // (store.FillSearchItems) then writes one row per item of the copy, replicas included, and
-// seed-finish's wait (waitSearchItems) returns once that pass is done and the queue is drained.
+// seed-finish's boot work wait returns once that pass is done and the queue is drained.
 // Without the cursor reset the clone's done survives the copy, the fill does nothing and search_items
 // stays empty, which the per-kind counts below catch.
 func TestCopyResetsTheSearchItemsFillSoTheServerRebuildsIt(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeResumeCopySource(t, database)
-	// Fill search_items for the source as the running server does: its triggers queued every item as
-	// it was written, and the worker drains the queue into search_items. The migration recorded the
-	// fill done on the empty database, so a production clone holds search_items full with done true.
 	for {
-		n, err := database.DrainSearchItemsQueue(ctx)
+		n, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
 		if err != nil {
 			t.Fatalf("drain search_items_queue for the source: %v", err)
 		}
@@ -445,7 +408,7 @@ func TestCopyResetsTheSearchItemsFillSoTheServerRebuildsIt(t *testing.T) {
 			break
 		}
 	}
-	if done, err := database.SearchItemsFillDone(ctx); err != nil {
+	if done, err := store.SearchItemsFillDone(ctx, database.Pool); err != nil {
 		t.Fatalf("read the source fill's done: %v", err)
 	} else if !done {
 		t.Fatal("the source's search-items fill is not recorded done")
@@ -458,22 +421,17 @@ func TestCopyResetsTheSearchItemsFillSoTheServerRebuildsIt(t *testing.T) {
 		}
 	}
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
-		CopyID: "search-items-rebuild", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true,
+		CopyID: "search-items-rebuild", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
 	}); err != nil {
 		t.Fatalf("copyDatabase: %v", err)
 	}
 	if emptied := countTable(t, ctx, database.Pool, "search_items"); emptied != 0 {
 		t.Fatalf("search_items holds %d rows after the copy, want 0 until the server's fill reruns", emptied)
 	}
-	// The server boots on the copy and fills again over the multiplied items.
 	if _, err := database.FillSearchItems(ctx); err != nil {
 		t.Fatalf("fill search_items over the copy: %v", err)
 	}
-	// seed-finish's wait returns once the fill is done and the queue is drained.
-	fin, _ := fakeFinisher(15*time.Minute, &logtest.Buffer{})
-	if err := fin.waitSearchItems(ctx, database.Pool); err != nil {
-		t.Fatalf("seed-finish's search-items wait: %v", err)
-	}
+	requireBootWorkSettled(t, ctx, database.Pool, "search_items_fill", "search_items_queue")
 	after := searchItemsByKind(t, ctx, database.Pool)
 	for _, kind := range searchKinds {
 		if after[kind] != copyTestMultiple*before[kind] {
@@ -490,6 +448,7 @@ func TestCopyResetsTheSearchItemsFillSoTheServerRebuildsIt(t *testing.T) {
 // grandchild its inherited row (inherited true), matching the source's counts times 3, while
 // keeping the priority_members_fill singleton row intact.
 func TestCopyKeepsPriorityMembersAcrossReplicas(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 
@@ -555,6 +514,7 @@ func TestCopyKeepsPriorityMembersAcrossReplicas(t *testing.T) {
 		Multiple:        multiple,
 		PrivateProjects: []string{},
 		SkipMigrate:     true,
+		RecoveryPoint:   time.Now().UTC(),
 	}); err != nil {
 		t.Fatalf("copyDatabase: %v", err)
 	}
@@ -619,13 +579,288 @@ func TestCopyKeepsPriorityMembersAcrossReplicas(t *testing.T) {
 	if _, err := database.FillPriorityMembers(ctx); err != nil {
 		t.Fatalf("FillPriorityMembers after copy: %v", err)
 	}
-	fin, _ := fakeFinisher(15*time.Minute, &logtest.Buffer{})
-	if err := fin.waitProjectionFill(ctx, database.Pool, seedProjectionFills[0]); err != nil {
-		t.Fatalf("seed-finish's priority-members wait: %v", err)
+	requireBootWorkSettled(t, ctx, database.Pool, "priority_members_fill")
+}
+
+// TestTheCopyLeavesTheOneSourceWorkOwed copies a source whose one source seed committed its owed
+// texts and moved its cursor before the forms duty drained them, with a text of the live queue
+// owed as well. Each queue's row stays owed, beside one for its source's replica at multiple 2, by
+// the replica's id, and names a comment the copy holds. With the seed finished, its cursor stays
+// finished. With the seed stopped inside the comments, past a comment whose bootstrap row the live
+// drain then settled, the copy at multiple 1 keeps the cursor where the clone holds it, and the
+// copy at multiple 2 finishes the comments over the clone's sources before the first replica. Run
+// to its end on the copy, the seed owes what the clone's whole seed owed but the settled comment,
+// with replicas: the replica of a comment past the cursor that sorts behind it is owed, and the
+// settled comment's replica, which sorts past the cursor, is not; and that is what a seed of the
+// whole copy owes but the settled comment's rows. The copy.json the copy writes records where the
+// seed stood and how many sources of the comments' tail the copy read itself: none where the seed
+// had finished, and none at multiple 1, whose run reads the tail.
+func TestTheCopyLeavesTheOneSourceWorkOwed(t *testing.T) {
+	t.Parallel()
+	const (
+		late    = "ffffffff-ffff-4fff-bfff-fffffffffffe"
+		settled = "00000000-0000-4000-8000-000000000010"
+	)
+	for _, tc := range []struct {
+		name     string
+		multiple int
+		finished bool
+	}{
+		{"seed finished", 2, true},
+		{"seed inside the comments at multiple 1", 1, false},
+		{"seed inside the comments at multiple 2", 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			ctx := context.Background()
+			writeSmallCopySource(t, database, "OSRC", 2)
+			exec := func(sql string, args ...any) {
+				t.Helper()
+				if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
+					t.Fatalf("%s: %v", sql, err)
+				}
+			}
+			replicaID := func(id string) string {
+				t.Helper()
+				var replica string
+				if err := database.Pool.QueryRow(ctx, `select md5($1::uuid::text || ':' || 1)::uuid::text`, id).Scan(&replica); err != nil {
+					t.Fatal(err)
+				}
+				return replica
+			}
+			owed := func(table string) []string {
+				t.Helper()
+				rows, err := database.Pool.Query(ctx, `select kind || ' ' || id::text from `+quoteIdent(table)+` order by 1`)
+				if err != nil {
+					t.Fatalf("read %s: %v", table, err)
+				}
+				out, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				if err != nil {
+					t.Fatalf("read %s: %v", table, err)
+				}
+				return out
+			}
+			withReplicas := func(rows []string) []string {
+				t.Helper()
+				out := slices.Clone(rows)
+				if tc.multiple > 1 {
+					for _, row := range rows {
+						kind, id, _ := strings.Cut(row, " ")
+						out = append(out, kind+" "+replicaID(id))
+					}
+				}
+				slices.Sort(out)
+				return out
+			}
+			seed := func() {
+				t.Helper()
+				for {
+					batch, err := refs.SeedOneSourceBatch(ctx, database.Pool, 1000, text.Origins{}, clock.Real())
+					if err != nil {
+						t.Fatalf("a batch of the one source seed: %v", err)
+					}
+					if batch.Done {
+						return
+					}
+				}
+			}
+			exec(`insert into comments (id, issue_key, author, body) values ($1, 'OSRC-1', '{"kind":"user","id":"alice"}', 'Run `+"`OSRC-2`"+` again.')`, late)
+			exec(`insert into comments (issue_key, author, body) values ('OSRC-2', '{"kind":"user","id":"alice"}', 'See ` + "`OSRC-1`" + ` first.')`)
+			exec(`insert into comments (id, issue_key, author, body) values ($1, 'OSRC-2', '{"kind":"user","id":"alice"}', 'Close `+"`OSRC-1`"+` too.')`, settled)
+			seed()
+			whole := owed("refs_one_source_seed_owed")
+			if len(whole) != 3 || !slices.Contains(whole, "comment "+late) || !slices.Contains(whole, "comment "+settled) {
+				t.Fatalf("the source's seed owes %v, want the three comments that write a key in code, %s and %s among them", whole, late, settled)
+			}
+			cursor := replicaID(late)
+			if !tc.finished {
+				if settledReplica := replicaID(settled); settled >= cursor || cursor >= late || settledReplica <= cursor {
+					t.Fatalf("the cursor %s, %s's replica, does not stand past the settled %s and behind both %s and the settled comment's replica %s", cursor, late, settled, late, settledReplica)
+				}
+				exec(`update refs_one_source_seed_cursor set after_id = case when kind = 'comment' then $1::uuid end, done_at = null where kind <> 'ask'`, cursor)
+				exec(`delete from refs_one_source_seed_owed where (kind = 'comment' and id > $1::uuid) or kind in ('message', 'artifact')`, cursor)
+				exec(`insert into refs_one_source_owed (kind, id) values ('comment', $1)`, settled)
+				drain, err := refs.ListOwed(ctx, database.Pool, refs.RefsOneSourceOwed, 10)
+				if err != nil || len(drain) != 1 {
+					t.Fatalf("the live queue holds %v (%v), want the settled comment alone", drain, err)
+				}
+				if indexed, err := refs.ReindexOwed(ctx, database.Pool, drain[0], text.Origins{}); err != nil || !indexed {
+					t.Fatalf("the live drain's index of %s: indexed %v, %v", settled, indexed, err)
+				}
+				if got := owed("refs_one_source_seed_owed"); slices.Contains(got, "comment "+settled) {
+					t.Fatalf("the live drain's index of %s leaves its bootstrap row: %v", settled, got)
+				}
+			}
+			exec(`insert into refs_one_source_owed (kind, id) select 'comment', min(id::text)::uuid from comments where issue_key = 'OSRC-1' and id <> $1`, late)
+			live := owed("refs_one_source_owed")
+			source := owed("refs_one_source_seed_owed")
+			want := copyOneSourceSeed{Multiple: tc.multiple}
+			if !tc.finished {
+				want.Inside, want.Kind = true, "comment"
+				if tc.multiple > 1 {
+					if err := database.Pool.QueryRow(ctx, `select count(*) from comments where id > $1::uuid`, cursor).Scan(&want.TailRead); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			outDir := t.TempDir()
+
+			if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+				Multiple: tc.multiple, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(), OutDir: outDir,
+			}); err != nil {
+				t.Fatalf("copyDatabase: %v", err)
+			}
+			facts, err := readStepCopyFacts(outDir)
+			var recorded *copyOneSourceSeed
+			if facts != nil {
+				recorded = facts.OneSourceSeed
+			}
+			if err != nil || recorded == nil || *recorded != want {
+				t.Errorf("the copy's %s reads the one-source seed %+v (%v), want %+v", copyRecordFile, recorded, err, want)
+			}
+			for _, table := range []string{"refs_one_source_owed", "refs_one_source_seed_owed"} {
+				var gone int
+				if err := database.Pool.QueryRow(ctx, `select count(*) from `+quoteIdent(table)+` o where not exists (select 1 from comments c where c.id = o.id)`).Scan(&gone); err != nil || gone != 0 {
+					t.Errorf("%s holds %d rows that name no comment of the copy (%v), want none", table, gone, err)
+				}
+			}
+			if got, want := owed("refs_one_source_owed"), withReplicas(live); !slices.Equal(got, want) {
+				t.Errorf("the copy's live one source queue holds %v, want the clone's rows and their replicas' %v", got, want)
+			}
+			if tc.finished {
+				if got, want := owed("refs_one_source_seed_owed"), withReplicas(source); !slices.Equal(got, want) {
+					t.Errorf("the copy's seed queue holds %v, want the clone's rows and their replicas' %v", got, want)
+				}
+				var left int
+				if err := database.Pool.QueryRow(ctx, `select count(*) from refs_one_source_seed_cursor where done_at is null`).Scan(&left); err != nil || left != 0 {
+					t.Errorf("the copy's seed cursor holds %d kinds not finished (%v), want the clone's finished seed", left, err)
+				}
+				return
+			}
+			var after string
+			var finished bool
+			if err := database.Pool.QueryRow(ctx, `select coalesce(after_id::text, ''), done_at is not null from refs_one_source_seed_cursor where kind = 'comment'`).Scan(&after, &finished); err != nil {
+				t.Fatal(err)
+			}
+			if tc.multiple == 1 {
+				if after != cursor || finished {
+					t.Errorf("the copy's seed cursor stands at comment %q, finished %v, want the clone's %s, unfinished", after, finished, cursor)
+				}
+				if got := owed("refs_one_source_seed_owed"); !slices.Equal(got, source) {
+					t.Errorf("the copy's seed queue holds %v, want the clone's rows %v", got, source)
+				}
+			} else if !finished {
+				t.Errorf("the copy leaves the comments, which the clone's seed stopped inside, unfinished at %q", after)
+			}
+			seed()
+			settledRows := withReplicas([]string{"comment " + settled})
+			finishedOnTheCopy := owed("refs_one_source_seed_owed")
+			if want := withReplicas(slices.DeleteFunc(slices.Clone(whole), func(row string) bool { return row == "comment "+settled })); !slices.Equal(finishedOnTheCopy, want) {
+				t.Errorf("the seed finished on the copy owes %v, want what the clone's whole seed owed but the settled %s, with replicas: %v", finishedOnTheCopy, settled, want)
+			}
+			exec(`truncate refs_one_source_seed_owed`)
+			exec(`update refs_one_source_seed_cursor set after_id = null, done_at = null`)
+			seed()
+			wholeCopy := slices.DeleteFunc(owed("refs_one_source_seed_owed"), func(row string) bool { return slices.Contains(settledRows, row) })
+			if !slices.Equal(finishedOnTheCopy, wholeCopy) {
+				t.Errorf("the seed finished on the copy owes %v, and a seed of the whole copy, but the settled comment's rows %v, owes %v", finishedOnTheCopy, settledRows, wholeCopy)
+			}
+		})
 	}
 }
 
-// searchItemsByKind counts search_items rows by kind.
+// TestTheCopyOwesEachOwedQueueAtTheMultiple copies, at multiple 2, a snapshot in which every owed
+// queue holds one row, a comment of a public project, beside a private project whose comment the
+// scrub rewrites. Each queue of the copy holds exactly the snapshot's row and the row of its
+// source's replica, by the replica's id: none of the rows the scrub's rewrite and the replicas'
+// inserts owe through the triggers.
+func TestTheCopyOwesEachOwedQueueAtTheMultiple(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSmallCopySource(t, database, "OWED", 2)
+	writeSmallCopySource(t, database, "OWEDP", 1)
+	queues := copyOwedTables()
+	if len(queues) != 9 {
+		t.Fatalf("copyRules names %d owed queues, %v, want the 9 the copy owes production's backlog of", len(queues), queues)
+	}
+	var owedComment, privateComment string
+	if err := database.Pool.QueryRow(ctx, `select (select id::text from comments where issue_key = 'OWED-1'), (select id::text from comments where issue_key = 'OWEDP-1')`).Scan(&owedComment, &privateComment); err != nil {
+		t.Fatal(err)
+	}
+	for _, queue := range queues {
+		if _, err := database.Pool.Exec(ctx, `truncate `+quoteIdent(queue)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := database.Pool.Exec(ctx, `insert into `+quoteIdent(queue)+` (kind, id) values ('comment', $1)`, owedComment); err != nil {
+			t.Fatalf("plant a row of %s: %v", queue, err)
+		}
+	}
+	var replica string
+	if err := database.Pool.QueryRow(ctx, `select md5($1::uuid::text || ':' || 1)::uuid::text`, owedComment).Scan(&replica); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		Multiple: 2, PrivateProjects: []string{"OWEDP"}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+	var scrubbed bool
+	if err := database.Pool.QueryRow(ctx, `select body <> 'A comment on the copied issue.' from comments where id = $1`, privateComment).Scan(&scrubbed); err != nil || !scrubbed {
+		t.Fatalf("the private project's comment %s is not rewritten by the scrub (%v), so the copy's scrub owed nothing", privateComment, err)
+	}
+	want := slices.Sorted(slices.Values([]string{"comment " + owedComment, "comment " + replica}))
+	for _, queue := range queues {
+		rows, err := database.Pool.Query(ctx, `select kind || ' ' || id::text from `+quoteIdent(queue)+` order by 1`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("the copy's %s holds %v, want the snapshot's row and its replica's, %v", queue, got, want)
+		}
+	}
+}
+
+// TestTheCopySavesItsOwedQueuesOnce: the save of the owed queues is a step of the copy's progress,
+// so a second run of it after a restart keeps the rows the first saved and saves no row written
+// since; and a copy whose scrub ran before the save refuses, since the scrub's own rows can no
+// longer be told from the snapshot's.
+func TestTheCopySavesItsOwedQueuesOnce(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	exec(`truncate refs_forms_owed`)
+	exec(`insert into refs_forms_owed (kind, id) values ('comment', gen_random_uuid())`)
+	progress := copyProgress{pool: database.Pool, copyID: "owed-once"}
+	if err := progress.ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveOwedQueues(ctx, database.Pool, copyProgress{pool: database.Pool, copyID: "owed-after-scrub"}, true); err == nil {
+		t.Error("the save after a scrub answered no error, want a refusal")
+	}
+	for range 2 {
+		if err := saveOwedQueues(ctx, database.Pool, progress, false); err != nil {
+			t.Fatalf("save the owed queues: %v", err)
+		}
+		exec(`insert into refs_forms_owed (kind, id) values ('comment', gen_random_uuid())`)
+	}
+	var saved int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from `+copyOwedSchema+`.refs_forms_owed`).Scan(&saved); err != nil || saved != 1 {
+		t.Errorf("the owed queues saved twice hold %d rows of refs_forms_owed (%v), want the 1 the first save read", saved, err)
+	}
+}
+
 func searchItemsByKind(t *testing.T, ctx context.Context, pool *store.Pool) map[string]int64 {
 	t.Helper()
 	rows, err := pool.Query(ctx, `select kind, count(*) from search_items group by kind`)

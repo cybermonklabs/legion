@@ -1,40 +1,40 @@
-// Package accesslogtest reads Dispatch's access-log lines back in a test: the lines a log holds
-// (Lines), one member of a line as text (Field), every member of a line in its order (Members) and
-// the four timings a line carries after bytes (Timings). A line is one JSON object, as accesslog
-// writes it to its output, or one line of a logger a test hands its server (accesslog.HandlerOn),
-// in that logger's form: slog's text form in api's tests. accesslog's own tests, whose lines they
-// write, and the tests of every package whose routes write the line or add to it read them so. It
-// is an ordinary package rather than a _test.go file because Go cannot share test-only code across
-// packages (internal/logtest says the same), and it imports nothing of accesslog, whose own tests
-// import it: they hold Message to accesslog.Message.
+// Package accesslogtest reads JSON and text access lines and their ordered fields in tests.
 package accesslogtest
 
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
-// Message is the message every access-log line carries, accesslog.Message, which accesslog's own
-// tests hold this copy to.
 const Message = "dispatch: request"
 
-// Lines are the access-log lines of logged, in order: each line that is a JSON object whose
-// message is Message, as accesslog writes the line (logging.NewCloudHandler), or a text line whose
-// msg is Message, as slog's text handler writes it. A line of another message (the
-// previous-shared-token warning's message starts with the same words) is left out.
+const ShareMessage = "dispatch: caller share"
+
+// Lines returns access lines in logged, omitting records with other messages.
 func Lines(logged string) []string {
+	return linesOf(logged, Message)
+}
+
+// ShareLines returns caller-share records in logged.
+func ShareLines(logged string) []string {
+	return linesOf(logged, ShareMessage)
+}
+
+func linesOf(logged, message string) []string {
 	var lines []string
 	for line := range strings.SplitSeq(logged, "\n") {
 		if strings.HasPrefix(line, "{") {
-			if Field(line, "message") == Message {
+			if Field(line, "message") == message {
 				lines = append(lines, line)
 			}
 			continue
 		}
-		if textField(line, "msg") == Message {
+		if textField(line, "msg") == message {
 			lines = append(lines, line)
 		}
 	}
@@ -71,8 +71,6 @@ func Members(line string) [][2]string {
 	return textMembers(line)
 }
 
-// memberText is a JSON member's value as text: a string its string, any other value the JSON text
-// it is written as.
 func memberText(raw json.RawMessage) string {
 	var text string
 	if json.Unmarshal(raw, &text) == nil {
@@ -81,7 +79,6 @@ func memberText(raw json.RawMessage) string {
 	return string(bytes.TrimSpace(raw))
 }
 
-// jsonMembers is the members of the JSON object line, in order.
 func jsonMembers(line string) [][2]string {
 	decoder := json.NewDecoder(strings.NewReader(line))
 	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
@@ -102,7 +99,6 @@ func jsonMembers(line string) [][2]string {
 	return members
 }
 
-// textField is the value of key in a line of slog's text handler, its first member of that key.
 func textField(line, key string) string {
 	for _, member := range textMembers(line) {
 		if member[0] == key {
@@ -112,8 +108,6 @@ func textField(line, key string) string {
 	return ""
 }
 
-// textMembers is the members of a line of slog's text handler, in order: `key=value` pairs apart by
-// one space, a value with a space, a quote or an equals sign written as a Go quoted string.
 func textMembers(line string) [][2]string {
 	var members [][2]string
 	rest := line
@@ -140,9 +134,18 @@ func textMembers(line string) [][2]string {
 	return members
 }
 
-// Timings is the four timings an access-log line carries, as numbers: db_ms, db_calls,
-// db_wait_ms and roster_wait_ms, in that order. A line that lacks one, or holds one that is no
-// number, fails t.
+func ShareLine(minute time.Time, kind, caller string, milliseconds int64, share string, total int64) string {
+	return fmt.Sprintf(`msg="%s" minute=%s caller_kind=%s caller=%s db_ms=%d share=%s process_db_ms=%d`,
+		ShareMessage, minute.UTC().Format(time.RFC3339), kind, caller, milliseconds, share, total)
+}
+
+// Charge is one charge a ledger reports through accesslog.Shares.OnChargeForTest.
+type Charge struct {
+	Kind, Key    string
+	Milliseconds int64
+}
+
+// Timings returns the four numeric database and roster timing fields of line.
 func Timings(t testing.TB, line string) [4]int64 {
 	t.Helper()
 	var read [4]int64

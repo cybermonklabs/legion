@@ -9,6 +9,7 @@ go_library(
         "//packages/envoy/internal/dispatch/docs/docspeer",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/loadtest/signin",
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//sync",
     ],
@@ -22,6 +23,7 @@ go_binary(
 
 go_test(
     name = "browsertype_test",
+    size = "small",
     srcs = [
         "keystroke_test.go",
         "main_test.go",

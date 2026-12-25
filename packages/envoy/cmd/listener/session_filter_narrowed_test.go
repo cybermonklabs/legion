@@ -19,36 +19,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// A session's consumer filter keeps every topic of its interest row while a hub move's quiesce has
-// narrowed the stream, so that a message stored on such a topic once the narrowing ends is
-// delivered: every build of the filter (a registration, each rebuild from the stored row, both
-// passes of a fenced write) holds the row's topics whatever the deployed stream captures, and none
-// is refused for a topic the stream does not capture now. The filter leaves out only five fixed
-// kinds: a topic the server refuses as a filter subject, a role lane or its exception lane, a
-// topic with a wildcard token reaching another session's private subjects (a literal topic is
-// never of this kind, so a controller notice lane the session holds stays), a topic that does not
-// begin with the literal notifications., and a wildcard topic that fed a merge of the filter's
-// reduction reaching another session's private subjects. The last two are named, logged and kept
-// out of the row (TestATopicTheFilterLeavesOutIsNamedLoggedAndKeptOutOfTheRow), and the
-// reduction's cases are TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut.
-//
-// Before, the filter carried only the topics the deployed stream captured as the listener last
-// read it: a rebuild while narrowed dropped the session's stored topics, and once the stream
-// captured them again a message stored on one was stored and answered 200 and never delivered,
-// until a later registration put the topic back, the consumer having passed the message by.
-//
-// A registration adds every followed topic to the row (uncapturedTopics only warns), and warns of
-// a topic that neither this build nor the deployed stream captures with
-// listenerwire.UncapturedTopicWarning, never of a topic this build stores: the stream stores it
-// again once the narrowing ends.
-//
-// notifications.x.* stands for a subject only a newer build compiles: the stream is stamped with a
-// generation above this build's before the listener starts, so the listener leaves it as it is,
-// and a topic under it is one the deployed stream captures and this build does not store. Each
-// step reports its own result, so a step that fails does not hide the steps after it.
+//nolint:paralleltest // step 5 keeps a fenced write's budget (sessionConsumerCallTimeout) open while it narrows the stream and reads the new subjects in the write's second pass (afterStoredRowRead).
 func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing.T) {
-	// Not parallel: step 5 keeps a fenced write's budget (sessionConsumerCallTimeout) open while it
-	// narrows the stream and reads the new subjects in the write's second pass (afterStoredRowRead).
 	const (
 		teamT      = "notifications.team.t"
 		teamU      = "notifications.team.u"
@@ -72,7 +44,7 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 	}
 	t.Cleanup(client.Close)
 	rig := newSessionConsumerRigOn(t, client, url)
-	relays, err := startSessionRelays(rig.deps.consumers, rig.harness.config)
+	relays, err := startSessionRelays(rig.deps.consumers, rig.harness.config, nil)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}
@@ -80,7 +52,7 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 	registry := rig.harness.registry
 	raw := testnats.Connect(t, url)
 	t.Cleanup(raw.Close)
-	js, err := raw.JetStream()
+	js, err := raw.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -129,8 +101,6 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 			}
 		}
 	}
-	// Pull through a marker stored after the messages under test. The consumer
-	// returns messages in stream order, so an extra match precedes the marker.
 	delivered := func(t *testing.T, sessionID, markerSubject string) []string {
 		t.Helper()
 		ctx := testwait.Context(t)
@@ -182,7 +152,7 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 		rig.deps.consumers.afterStoredRowRead = func() { reads++ }
 		defer func() { rig.deps.consumers.afterStoredRowRead = nil }()
 
-		if _, outcome, _ := rig.deps.consumers.storedFilterStep(ctx, registry, sesA, "narrowed test"); outcome != filterWriteLanded || reads != 1 {
+		if _, outcome, _ := rig.deps.consumers.storedFilterStep(ctx, registry, sesA, "narrowed test", rig.deps.consumers.bucketRow(registry, rig.deps.sessions, sesA, "narrowed test")); outcome != filterWriteLanded || reads != 1 {
 			t.Errorf("storedFilterStep read the row %d times and answered %v, want one read and a write that landed", reads, outcome)
 		}
 		filterHolds(t, "storedFilterStep", sesA, teamT, newerX)
@@ -199,8 +169,8 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 		built := 0
 		rig.deps.consumers.afterRepairPlan = func() { built++ }
 		defer func() { rig.deps.consumers.afterRepairPlan = nil }()
-		if err := rig.deps.consumers.repairRegistered(ctx, rig.deps, sesA, 0, "narrowed test"); err != nil {
-			t.Errorf("the repair lost its connection: %v", err)
+		if repair := rig.deps.consumers.repairRegistered(ctx, rig.deps, sesA, 0, "narrowed test"); repair.lost != nil {
+			t.Errorf("the repair lost its connection: %v", repair.lost)
 		}
 		if built == 0 {
 			t.Errorf("the repair built no target through registeredTarget")
@@ -238,17 +208,15 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 			passes++
 			switch passes {
 			case 1:
-				// Another listener's registration adds a topic under the first pass's write.
 				if _, err := registry.Upsert(store.Interest{SessionID: sesA, MachineID: "test-machine"}, []string{teamU}); err != nil {
 					t.Errorf("store %s on %s's row: %v", teamU, sesA, err)
 				}
 			case 2:
-				// The correction must build its filter from the newly narrowed subjects.
 				narrow(t, teamT, "notifications.team.>", "notifications.x.*")
 			}
 		}
 		defer func() { rig.deps.consumers.afterStoredRowRead = nil }()
-		if err := rig.deps.consumers.storedFilterWrite(testwait.Context(t), registry, sesA, "narrowed test"); err != nil {
+		if err := rig.deps.consumers.storedFilterWrite(testwait.Context(t), registry, rig.deps.sessions, sesA, "narrowed test"); err != nil {
 			t.Errorf("the fenced write did not settle: %v", err)
 		}
 		if passes != 2 {
@@ -299,7 +267,7 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 			t.Fatalf("store %s's row as an earlier build stored it: %v", sesD, err)
 		}
 		ctx := testwait.Context(t)
-		if _, outcome, _ := rig.deps.consumers.storedFilterStep(ctx, registry, sesD, "narrowed test"); outcome != filterWriteLanded {
+		if _, outcome, _ := rig.deps.consumers.storedFilterStep(ctx, registry, sesD, "narrowed test", rig.deps.consumers.bucketRow(registry, rig.deps.sessions, sesD, "narrowed test")); outcome != filterWriteLanded {
 			t.Errorf("storedFilterStep for %s answered %v, want a write that landed", sesD, outcome)
 		}
 		filters := rig.filters(t, sesD)

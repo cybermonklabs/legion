@@ -1,0 +1,23 @@
+# stub-broker.yaml: the Service the copy's Dispatch reaches its secrets broker at (dispatch.yaml's
+# DISPATCH_AGENT_SECRETS_URL, http://stub-broker.<namespace>.svc:8781): loadgen stub-broker, which
+# cluster.sh up starts in the runner pod on every run, before any Dispatch pod, with the run's
+# throwaway token and the answer time up recorded (a sample of production's request lines of the
+# routes that call the broker, or the fallback). cluster.sh fills every placeholder from validated
+# values.
+apiVersion: v1
+kind: Service
+metadata:
+  name: stub-broker
+  namespace: __NAMESPACE__
+  labels:
+    app.kubernetes.io/part-of: dispatch-loadtest
+    dispatch-loadtest/run: __RUN_ID__
+spec:
+  type: ClusterIP
+  selector:
+    dispatch-loadtest/run: __RUN_ID__
+    dispatch-loadtest/role: runner
+  ports:
+    - name: http
+      port: 8781
+      targetPort: 8781

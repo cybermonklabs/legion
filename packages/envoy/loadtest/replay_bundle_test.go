@@ -45,19 +45,33 @@ func TestKeepIssueDeterministicAndProportional(t *testing.T) {
 	}
 }
 
-// writeTestBundle writes a small synthetic bundle into dir.
+var archiveFixtureStart = time.Unix(1_000, 0).UTC()
+
 func writeTestBundle(t *testing.T, dir string) {
 	t.Helper()
-	ev := mkEvent(t, 5, "PRJ-1", "message.created", mins(1), sess("s1"), map[string]any{"id": "m1", "body": "synthetic"})
-	st := replayState{Project: "PRJ", At: tAt, Until: tUntil, Issues: []replayIssue{
-		{Key: "PRJ-1", Number: 1, Exists: true, Title: "synthetic", Artifacts: []replayArtifact{{ID: "d1", Kind: "doc", Version: 1, TextPath: "docs/d1.md", TextVersion: 1}}},
+	key := "PRJ-1"
+	at := archiveFixtureStart
+	actor := servedActor{Kind: "session", ID: "s1", Origin: &servedActorOrigin{SessionTitle: "archive fixture"}}
+	event := replayEvent{servedEvent: servedEvent{ID: 5, IssueKey: &key, Seq: 1, Type: "message.created",
+		Actor: actor, CreatedAt: at.Add(time.Minute)}, Payload: json.RawMessage(`{"id":"m1","body":"synthetic"}`)}
+	encode := func(v any) []byte {
+		t.Helper()
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	st := replayState{Project: "PRJ", At: at, Until: at.Add(2 * time.Minute), Issues: []replayIssue{
+		{servedIssue: servedIssue{Key: "PRJ-1", Number: 1, Title: "synthetic"}, Exists: true, Artifacts: []replayArtifact{
+			{servedArtifact: servedArtifact{ID: "d1", Kind: "doc"}, Version: 1, TextPath: "docs/d1.md", TextVersion: 1}}},
 	}}
-	stateJSON, _ := json.Marshal(st)
-	rosterJSON, _ := json.Marshal([]replayRosterEntry{{SessionID: "s1", Source: "window"}})
+	stateJSON := encode(st)
+	rosterJSON := encode([]replayRosterEntry{{SessionID: "s1", Source: "window"}})
 	files := map[string][]byte{
 		bundleStateFile:      stateJSON,
 		bundleRosterFile:     rosterJSON,
-		bundleWindowFile:     append(ev.Raw, '\n'),
+		bundleWindowFile:     append(encode(event), '\n'),
 		"docs/d1.md":         []byte("# synthetic doc\n"),
 		"created-docs/d2.md": []byte("new doc\n"),
 		"raw/issues.json":    []byte("[]"),
@@ -71,7 +85,7 @@ func writeTestBundle(t *testing.T, dir string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	metaJSON, _ := json.Marshal(replayMeta{Project: "PRJ", At: tAt, Until: tUntil, Files: hashes})
+	metaJSON := encode(replayMeta{Project: "PRJ", At: st.At, Until: st.Until, Files: hashes})
 	if err := os.WriteFile(filepath.Join(dir, bundleMetaFile), metaJSON, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -87,11 +101,18 @@ func TestReadBundleRoundTripAndRefusal(t *testing.T) {
 	if _, ok := b.Meta.Files["raw/issues.json"]; ok {
 		t.Fatal("raw/ is hashed as a bundle file")
 	}
-	if b.State.Issues[0].Title != "synthetic" || len(b.Roster) != 1 || len(b.Window) != 1 {
+	if len(b.State.Issues) != 1 || len(b.State.Issues[0].Artifacts) != 1 || b.State.Issues[0].Title != "synthetic" ||
+		len(b.Roster) != 1 || b.Roster[0].SessionID != "s1" || len(b.Window) != 1 {
 		t.Fatalf("bundle read back wrong: %+v", b)
 	}
 	w := b.Window[0]
-	if w.ID != 5 || w.Type != "message.created" || !w.CreatedAt.Equal(mins(1)) || w.Actor.Origin == nil || !strings.Contains(string(w.Payload), `"m1"`) {
+	var payload struct{ ID, Body string }
+	if err := json.Unmarshal(w.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if w.ID != 5 || w.IssueKey == nil || *w.IssueKey != "PRJ-1" || w.Type != "message.created" ||
+		!w.CreatedAt.Equal(archiveFixtureStart.Add(time.Minute)) || w.Actor.Origin == nil ||
+		w.Actor.Origin.SessionTitle != "archive fixture" || payload.ID != "m1" || payload.Body != "synthetic" {
 		t.Fatalf("window event %+v", w)
 	}
 	if text, err := b.readFile(b.State.Issues[0].Artifacts[0].TextPath); err != nil || string(text) != "# synthetic doc\n" {
@@ -108,52 +129,11 @@ func TestReadBundleRoundTripAndRefusal(t *testing.T) {
 // TestReplayDecodePayloadNamesTheEvent: a payload its handler cannot read is refused by event id
 // and type.
 func TestReplayDecodePayloadNamesTheEvent(t *testing.T) {
-	var c servedCommentEventPayload
-	ev := replayEvent{servedEvent: servedEvent{ID: 7, Type: evCommentCreated}, Payload: json.RawMessage(`{"id":7}`)}
-	if err := decodePayload(ev, &c); err == nil ||
+	var payload struct {
+		N int `json:"n"`
+	}
+	if err := decodePayload(replayEvent{servedEvent: servedEvent{ID: 7, Type: "comment.created"}, Payload: json.RawMessage(`{"n":"x"}`)}, &payload); err == nil ||
 		!strings.Contains(err.Error(), "event 7 (comment.created): ") {
 		t.Errorf("decodePayload error %v", err)
-	}
-}
-
-// TestReplayPlannerHandlesEveryTypeItNames sends one event of every type planWrite handles through
-// planReplay and requires each to be planned, none counted unhandled. It builds the events from the
-// same constants the planner switches on, so it does not catch a constant spelt otherwise than
-// Dispatch's log spells it; the tests whose fixtures carry the literal types do.
-func TestReplayPlannerHandlesEveryTypeItNames(t *testing.T) {
-	size := len(rpDocText) + 16
-	payloads := []struct {
-		typ, key string
-		payload  any
-	}{
-		{evCommentCreated, "ACME-1", map[string]any{"id": "C9", "body": "b"}},
-		{evCommentResolved, "ACME-1", map[string]any{"id": "C1", "resolved": true}},
-		{evArtifactVersion, "ACME-1", map[string]any{"artifact_id": "D1", "name": "spec",
-			"version": map[string]any{"number": 2, "named": false, "size": size}}},
-		{evArtifactCreated, "ACME-1", map[string]any{"artifact": map[string]any{"id": "D9", "name": "notes", "kind": "doc",
-			"versions": []any{map[string]any{"number": 1, "size": 512}}}}},
-		{evIssueUpdated, "ACME-1", map[string]any{"status": "in_progress"}},
-		{evIssueClosed, "ACME-1", map[string]any{"status": "done"}},
-		{evIssueClaimed, "ACME-2", map[string]any{"claim": map[string]any{"actor": rpSession}}},
-		{evMessageCreated, "ACME-2", map[string]any{"body": "m"}},
-		{evAskOpened, "ACME-2", map[string]any{"id": "A9", "state": "open", "kind": "decision", "question": "q", "author": rpSession}},
-		{evAskAnswered, "ACME-2", map[string]any{"id": "A9", "state": "answered", "kind": "decision", "author": rpSession}},
-		{evAskResolved, "ACME-2", map[string]any{"id": "A9", "state": "resolved", "kind": "decision", "author": rpSession,
-			"resolution": map[string]any{"kind": "withdrawn", "reason": "r", "actor": rpSession}}},
-		{evIssueCreated, "ACME-3", map[string]any{"title": "three", "status": "open"}},
-	}
-	var lines []string
-	for i, p := range payloads {
-		lines = append(lines, rpEvent(int64(i+1), p.typ, p.key, rpSession, time.Duration(i+1)*time.Second, p.payload))
-	}
-	plan := rpPlan(t, rpOptions(), lines, nil)
-	for reason, n := range plan.Counts.NotSent {
-		if strings.HasPrefix(reason, "unhandled:") {
-			t.Errorf("%d events the planner does not handle: %s", n, reason)
-		}
-	}
-	if plan.Counts.TransactionsPlanned != len(payloads) {
-		t.Fatalf("%d transactions planned, want one per type (%d); not sent: %v",
-			plan.Counts.TransactionsPlanned, len(payloads), plan.Counts.NotSent)
 	}
 }

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # capture-github-latency.sh: GitHub's time for the reads the load test's GitHub fake answers, as
-# github-latency.json holds it, written to standard output.
+# the fake's sample holds it, written to standard output. The sample is githubfake/github-latency.json,
+# beside the code that embeds it; from the repository root:
 #
-#   capture-github-latency.sh <source> <raw-dir> > github-latency.json
+#   capture-github-latency.sh <source> <raw-dir> > packages/envoy/loadtest/githubfake/github-latency.json
 #
 # <source> names the class of machine the reads ran from, never its host name: the fixture is
 # public, and the path from that machine to GitHub is not the path of a load Job. <raw-dir> is an
@@ -19,7 +20,7 @@
 set -euo pipefail
 
 if [[ $# -ne 2 || -z "$1" || -z "$2" ]]; then
-    echo "usage: capture-github-latency.sh <source> <raw-dir> > github-latency.json" >&2
+    echo "usage: capture-github-latency.sh <source> <raw-dir> > packages/envoy/loadtest/githubfake/github-latency.json" >&2
     exit 2
 fi
 source_class="$1"

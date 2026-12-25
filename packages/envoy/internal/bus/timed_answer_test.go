@@ -2,20 +2,19 @@ package bus
 
 import (
 	"errors"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// timedAnswerReadLate is how long a row waits after a send's answer has surely come before it
-// reads it, and how long it holds a request's inbox cleanup.
 const timedAnswerReadLate = time.Second
 
-// timedAnswerHold is how long a row keeps the stream's answer to its send in the server's relay
-// (testnats.Server.FreezeReplies) before it lets it through to the client.
 const timedAnswerHold = 500 * time.Millisecond
 
 // A timed send's answer carries the moment the stream's answer reached the bus, not the moment the
@@ -56,8 +55,6 @@ func TestATimedAnswerCarriesTheTimeTheStreamAnswered(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			w := client.WindowUntil(nil).(*window)
-			// The relay holds what the server sends from before the send, so the stream's answer,
-			// which the server writes only once the send has reached it, waits there until released.
 			release := server.FreezeReplies(t)
 			sent := time.Now()
 			answer := row.send(w)
@@ -111,4 +108,79 @@ func TestATimedAnswerCarriesTheTimeTheStreamAnswered(t *testing.T) {
 			t.Fatal("a send past the window's deadline had no answer when it returned")
 		}
 	})
+}
+
+func TestAStoredAckKeepsTheSuccessfulReplyTimeBeforeItsHandoff(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                string
+		duplicate, noStream bool
+		wantSends           int
+	}{
+		{name: "fresh", wantSends: 1},
+		{name: "duplicate", duplicate: true, wantSends: 2},
+		{name: "no stream then stored", noStream: true, wantSends: 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			client, counted := countedClient(t)
+			item := contracts.Envelope{
+				EventID: "stored-ack-time", Source: "agent",
+				Topic: "notifications.agent.stored-ack-time", DedupeKey: "stored-ack-time",
+			}
+			if row.duplicate {
+				if _, err := client.PublishAckWithin(testwait.Context(t), item); err != nil {
+					t.Fatalf("store the first copy: %v", err)
+				}
+			}
+			counted.off.Store(row.noStream)
+			var returned time.Time
+			counted.after = func(n int, err error) {
+				if row.noStream && n == 1 && errors.Is(err, nats.ErrNoStreamResponse) {
+					counted.off.Store(false)
+				}
+				if err == nil {
+					returned = time.Now()
+				}
+			}
+			held := make(chan time.Time, 1)
+			release := make(chan struct{})
+			var releaseOnce sync.Once
+			t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+			hold := func() {
+				held <- time.Now()
+				<-release
+			}
+			client.storedReplyTaken.Store(&hold)
+			type answer struct {
+				ack StoredAck
+				err error
+			}
+			answered := make(chan answer, 1)
+			ctx := testwait.Context(t)
+			go func() {
+				ack, err := client.PublishAckWithin(ctx, item)
+				answered <- answer{ack: ack, err: err}
+			}()
+			handoff := testwait.Receive(t, "the successful stored reply before its handoff", held)
+			select {
+			case got := <-answered:
+				t.Fatalf("the publish answered %+v, %v while its reply handoff was held", got.ack, got.err)
+			default:
+			}
+			releaseOnce.Do(func() { close(release) })
+			got := testwait.Receive(t, "the stored acknowledgement after releasing its handoff", answered)
+			if got.err != nil || got.ack.Sequence == 0 || got.ack.Duplicate != row.duplicate || got.ack.Resent {
+				t.Fatalf("the stored publish answered %+v, %v; want a sequence, duplicate=%t and no ambiguous resend",
+					got.ack, got.err, row.duplicate)
+			}
+			if returned.IsZero() || got.ack.At.Before(returned) || got.ack.At.After(handoff) {
+				t.Fatalf("the stored acknowledgement has At %s, the successful publish returned at %s and its handoff was held at %s; want the successful reply's time before the hold",
+					got.ack.At.Format(time.RFC3339Nano), returned.Format(time.RFC3339Nano), handoff.Format(time.RFC3339Nano))
+			}
+			if sent := counted.messages(); len(sent) != row.wantSends {
+				t.Fatalf("the stored publish sent %d requests (%v), want %d", len(sent), sent, row.wantSends)
+			}
+		})
+	}
 }
