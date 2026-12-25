@@ -14,6 +14,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -59,6 +60,8 @@ type laneRecordingPublisher struct {
 	// reads the stream before the lane sends again.
 	firstGate chan struct{}
 	release   sync.Once
+	stopped   chan struct{}
+	stopOnce  sync.Once
 }
 
 func (p *laneRecordingPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
@@ -89,6 +92,15 @@ func (p *laneRecordingPublisher) snapshot() ([]laneBatchCall, []contracts.Envelo
 type laneRecordingSender struct {
 	bus.Sender
 	publisher *laneRecordingPublisher
+}
+
+func (s laneRecordingSender) Stop() {
+	s.Sender.Stop()
+	s.publisher.stopOnce.Do(func() {
+		if s.publisher.stopped != nil {
+			close(s.publisher.stopped)
+		}
+	})
 }
 
 func (s laneRecordingSender) BatchRefusals(items []bus.BatchItem) ([]error, error) {
@@ -243,9 +255,13 @@ type laneScan struct {
 // rest before the test reads the stream.
 func (s *laneScene) scan(t *testing.T) *laneScan {
 	t.Helper()
+	return s.scanUntil(t.Context())
+}
+
+func (s *laneScene) scanUntil(ctx context.Context) *laneScan {
 	run := &laneScan{done: make(chan struct{})}
 	go func() {
-		run.end = s.outbox.scan(t.Context(), unfenced{})
+		run.end = s.outbox.scan(ctx, unfenced{})
 		close(run.done)
 	}()
 	return run
@@ -760,4 +776,136 @@ func laneOldServer(t *testing.T, scene *laneScene) {
 			t.Fatalf("a batch to the old server = %+v, want a stop with nothing sent", call.outcome)
 		}
 	}
+}
+
+func TestASinglePublishTimingOutAfterTheStopIsReleasedNotBackedOff(t *testing.T) {
+	t.Parallel()
+	acknowledgements := clocktest.New(time.Now())
+	scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(acknowledgements))
+	scene.publisher.stopped = make(chan struct{})
+	if _, err := scene.database.Pool.Exec(t.Context(), `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('T-2', 'TT', 2, 'Another issue', '{"kind":"user","id":"alice"}', 'V')
+	`); err != nil {
+		t.Fatalf("create the other owner's issue: %v", err)
+	}
+	written := scene.append(t, 2, 0, 0, 0)
+	other := appendEvent(t, scene.database, scene.broker, model.Event{
+		IssueKey: new("T-2"), Type: "message.created", Actor: model.Actor{Kind: "session", ID: "lane-writer"},
+		Payload: model.Message{ID: "lane-message-single", IssueKey: new("T-2"), Body: "lane-single-only"},
+	})
+	otherSubjects := []string{
+		contracts.LegacyDispatchIssueSubject("T-2", "message.created"),
+		contracts.DispatchIssueSubject("TT", "T-2", "message.created"),
+	}
+	commit := scene.proxy.Withhold(laneSubjects()[1], "lane-event-002-only")
+	defer commit.Drop()
+	single := scene.proxy.Withhold(otherSubjects[0], "lane-single-only")
+	defer single.Drop()
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	run := scene.scanUntil(ctx)
+	testwait.Receive(t, "the batch's commit withheld", commit.Held())
+	testwait.Receive(t, "the other owner's single publish withheld", single.Held())
+	acknowledgements.AwaitArmed(t, "the commit's and the single publish's acknowledgement waits", 2)
+	stop()
+	testwait.Receive(t, "the pass's window stopped", scene.publisher.stopped)
+	armed := acknowledgements.AwaitArmed(t, "the single publish's acknowledgement wait", 1)
+	acknowledgements.Set(armed[len(armed)-1])
+	testwait.Receive(t, "the stopped pass to return", run.done)
+	if row := readRefusedRow(t, scene.database, other.ID); row.attempts != 0 || row.nextAttempt != nil || row.publishedAt != nil {
+		t.Fatalf("event %d, whose single publish timed out after the stop, has %+v, want it released: unpublished, no attempt, no back-off",
+			other.ID, row)
+	}
+	if body := failureReasons(t, scene.registry); strings.Contains(body, "envoy_dispatch_outbox_publish_failures_total{") {
+		t.Fatalf("the stopped pass counted a publish failure:\n%s", body)
+	}
+	commit.Drop()
+	single.Drop()
+	scene.scan(t).await(t)
+	bySubject, _ := streamOrder(t, scene.conn)
+	for _, subject := range laneSubjects() {
+		if got := bySubject[subject]; !slices.Equal(got, []int64{written[0].ID, written[1].ID}) {
+			t.Fatalf("%s holds events %v, want each of %d and %d once, in order", subject, got, written[0].ID, written[1].ID)
+		}
+	}
+	for _, subject := range otherSubjects {
+		if got := bySubject[subject]; !slices.Equal(got, []int64{other.ID}) {
+			t.Fatalf("%s holds events %v, want event %d once", subject, got, other.ID)
+		}
+	}
+	scene.assertPublishedWithoutAttempts(t, append(slices.Clone(written), other))
+}
+
+func TestARunCutsBeforeASubjectOnlyASinglePublishTakes(t *testing.T) {
+	t.Parallel()
+	scene := newLaneScene(t)
+	longType := "message." + strings.Repeat("x", 3983)
+	long := []string{
+		contracts.LegacyDispatchIssueSubject("T-1", longType),
+		contracts.DispatchIssueSubject("TT", "T-1", longType),
+	}
+	written := make([]model.Event, 5)
+	for index := range written {
+		number := index + 1
+		eventType := "message.created"
+		if number == 3 {
+			eventType = longType
+		}
+		written[index] = model.Event{
+			IssueKey: new("T-1"), Type: eventType, Actor: model.Actor{Kind: "session", ID: "lane-writer"},
+			Payload: model.Message{ID: fmt.Sprintf("lane-message-%03d", number), IssueKey: new("T-1"), Body: fmt.Sprintf("lane-event-%03d-only", number)},
+		}
+	}
+	written = appendEvents(t, scene.database, scene.broker, written...)
+	scene.scan(t).await(t)
+	asked := false
+	for _, preflight := range scene.publisher.preflights {
+		for index, item := range preflight.items {
+			if !slices.Contains(long, item.Item.Topic) {
+				continue
+			}
+			asked = true
+			if refusal := preflight.refusals[index]; !errors.Is(refusal, bus.ErrBatchSubjectTooLong) {
+				t.Fatalf("the window answered %v for a batch message on %d bytes of subject, want %v", refusal, len(item.Item.Topic), bus.ErrBatchSubjectTooLong)
+			}
+		}
+	}
+	if !asked {
+		t.Fatal("no run asked the window about the long subjects")
+	}
+	scene.requireCovered(t, 4, 4)
+	calls, singles := scene.publisher.snapshot()
+	for index, call := range calls {
+		first := []int{0, 3}[index]
+		for item, sent := range call.items {
+			if want := fmt.Sprint(written[first+item/2].ID); sent.Item.SourceEventID != want {
+				t.Fatalf("batch %d's item %d is of event %s, want %s: the run cuts before the third event", index, item, sent.Item.SourceEventID, want)
+			}
+		}
+	}
+	if len(singles) != 2 || singles[0].Topic != long[0] || singles[1].Topic != long[1] ||
+		singles[0].SourceEventID != fmt.Sprint(written[2].ID) || singles[1].SourceEventID != fmt.Sprint(written[2].ID) {
+		t.Fatalf("the single publishes are %d, want the third event's two sends alone, in order", len(singles))
+	}
+	for _, single := range singles {
+		if strings.Contains(single.Payload, `"payload_omitted":true`) {
+			t.Fatalf("the third event went alone as a stand-in on %d bytes of subject, want its own envelope", len(single.Topic))
+		}
+	}
+	bySubject, all := streamOrder(t, scene.conn)
+	for _, subject := range laneSubjects() {
+		if got, want := bySubject[subject], []int64{written[0].ID, written[1].ID, written[3].ID, written[4].ID}; !slices.Equal(got, want) {
+			t.Fatalf("%s holds events %v, want each once in order %v", subject, got, want)
+		}
+	}
+	for _, subject := range long {
+		if got := bySubject[subject]; !slices.Equal(got, []int64{written[2].ID}) {
+			t.Fatalf("the long subject of %d bytes holds events %v, want the third event %d once", len(subject), got, written[2].ID)
+		}
+	}
+	if at := firstDescent(all); at >= 0 || len(all) != 2*len(written) {
+		t.Fatalf("the stream holds the lane's events %v, want each event's two sends once, in id order", all)
+	}
+	scene.assertPublishedWithoutAttempts(t, written)
 }

@@ -389,7 +389,7 @@ func TestAnIntentFencedByThePublisherHoldStopsItsChainWithoutCounting(t *testing
 			}})
 			first := &chainSend{dest: destination{intent: &model.DeliveryIntent{ID: "first"}}}
 			second := &chainSend{dest: destination{intent: &model.DeliveryIntent{ID: "second"}}}
-			sendChains(t.Context(), deps, row.hold, uuid.Nil, nil,
+			sendChains(t.Context(), deps, row.hold, uuid.Nil, &laneStateSender{},
 				[]*chain{{owner: "owner", sends: []*chainSend{first, second}}}, func(string) {})
 			if calls.Load() != row.wantCalls {
 				t.Fatalf("relay calls = %d, want %d", calls.Load(), row.wantCalls)

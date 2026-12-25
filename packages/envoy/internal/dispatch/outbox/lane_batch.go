@@ -44,40 +44,47 @@ func laneRun(c *chain, window int) []*chainSend {
 }
 
 // issueRun sends the run of plain publishes of the owner's topic family from c's next send as one
-// fast batch of the window (laneRun, Deps.LaneWindow) and answers the run, which sendChains waits
-// for before it returns, so no batch of a lane outlives the pass that sent it; it answers nil where
-// c's next send goes alone. A lane sends its next run only once every send of the run before it is
-// answered: one batch in flight per lane. The sends the batch's answers cover settle as reached, in
-// the chain's order. Where the batch stopped (bus.ErrBatchStopped), the rest goes again at once,
-// one at a time, before the lane's next run (chain.alone, chain.stopRun), and the stop counts
-// nothing; any other outcome settles the first send it does not cover as a single send's answer
-// settles. An event an earlier pass or holder may have sent goes one publish at a time (laneRun).
-// A run's outcome reaches its sends through a goroutine of its own, which holds no lane and writes
-// no state of the batch's (launchRun). A chain takes on a later send of a run only once it has read
-// an earlier answer of it, so the run's outcome is in by then, and a stop still reads every answer
-// the batch gave (issue).
+// fast batch of the window (laneRun, Deps.LaneWindow), each send of the run taking the batch's own
+// answer for it (bus.BatchSends.Answers), and reports whether c's next send is in flight, false
+// where it goes alone. Where the batch's outcome is not in as PublishBatchAsync returns, it answers
+// that outcome too, which sendChains counts once the window has stopped (countWindow, noteBatches).
+// A lane sends its next run only once every send of the run before it is answered: one batch in
+// flight per lane. Each send the stream's answers cover settles reached, in the chain's order, as
+// the bus reads the acknowledgement that covers it. Where the batch stopped (bus.ErrBatchStopped),
+// the rest goes again at once, one at a time, before the lane's next run (chain.alone,
+// chain.stopRun), and the stop counts nothing; any other answer settles the first send the batch
+// did not cover as a single send's answer settles. An event an earlier pass or holder may have sent
+// goes one publish at a time (laneRun).
 //
 // A send the bus refuses before it is sent (bus.ErrRefused) goes in the batch in its own place as
-// its stand-in (standInEnvelope), so the batch has no gap. Any other refusal, or a stand-in refused
-// in its turn, cuts the run there, and the sends from the cut on go one at a time. A batch refused
-// before it sent anything, answered as PublishBatchAsync returns, sends its run one at a time at
-// once: read in its turn instead, another chain's lost connection could stop the pass first and
-// leave the run unsent.
-func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, window int) *batchRun {
+// its stand-in (standInEnvelope), so the batch has no gap. Any other refusal of a send - among them
+// bus.ErrBatchSubjectTooLong, a subject a single publish takes and a batch message's longer reply
+// leaves no room for - or a stand-in refused in its turn, cuts the run before that send, which goes
+// alone, as it is, before the lane's next run. A refusal of the window itself, BatchRefusals'
+// second answer (the hold's deadline, a failed pin, the window's stop or its fence), is c's next
+// send's answer, and no send of the run goes, in a batch or alone. A batch refused before it sent
+// anything, answered as PublishBatchAsync returns, sends its run one at a time at once: read in its
+// turn instead, another chain's lost connection could stop the pass first and leave the run unsent.
+func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, window int) (bool, <-chan bus.BatchOutcome) {
 	if c.next < c.alone {
-		return nil
+		return false, nil
 	}
 	run := laneRun(c, window)
 	if len(run) < minLaneBatch {
-		return nil
+		return false, nil
 	}
 	items := make([]bus.BatchItem, len(run))
 	for i, send := range run {
 		items[i] = runItem(send)
 	}
+	refusals, refused := sender.BatchRefusals(items)
+	if refused != nil {
+		run[0].answer = failedAnswer(refused)
+		return true, nil
+	}
 	cut := len(run)
 	var standIns []int
-	for i, err := range batchRefusals(sender, items) {
+	for i, err := range refusals {
 		if err == nil {
 			continue
 		}
@@ -94,7 +101,12 @@ func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, windo
 		for j, i := range standIns {
 			checked[j] = items[i]
 		}
-		for j, err := range batchRefusals(sender, checked) {
+		refusals, refused := sender.BatchRefusals(checked)
+		if refused != nil {
+			run[0].answer = failedAnswer(refused)
+			return true, nil
+		}
+		for j, err := range refusals {
 			if err != nil {
 				cut = min(cut, standIns[j])
 			}
@@ -104,78 +116,34 @@ func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, windo
 		c.alone = c.next + cut + 1
 	}
 	if cut < minLaneBatch {
-		return nil
+		return false, nil
 	}
-	outcome := sender.PublishBatchAsync(ctx, items[:cut]).Outcome
-	var completed bus.BatchOutcome
-	available := false
+	sends := sender.PublishBatchAsync(ctx, items[:cut])
+	outcome := sends.Outcome
 	select {
-	case completed = <-outcome:
+	case completed := <-sends.Outcome:
+		deps.countWindow(completed)
+		deps.noteBatches(completed.Err)
 		if completed.Sent == 0 && errors.Is(completed.Err, bus.ErrBatchStopped) {
-			deps.countWindow(completed)
-			deps.noteBatches(completed.Err)
 			c.alone = max(c.alone, c.next+cut)
-			return nil
+			return false, nil
 		}
-		available = true
+		outcome = nil
 	default:
 	}
-	return launchRun(run[:cut], func() (int, error) {
-		answered := completed
-		if !available {
-			answered = <-outcome
-		}
-		deps.countWindow(answered)
-		deps.noteBatches(answered.Err)
-		return answered.Stored, answered.Err
-	})
-}
-
-func batchRefusals(sender bus.Sender, items []bus.BatchItem) []error {
-	refusals, window := sender.BatchRefusals(items)
-	if window == nil {
-		return refusals
+	for i, send := range run[:cut] {
+		send.answer, send.batched = sends.Answers[i], true
 	}
-	refusals = make([]error, len(items))
-	for i := range refusals {
-		refusals[i] = window
-	}
-	return refusals
+	return true, outcome
 }
 
 func (c *chain) stopRun() {
-	run, end := c.sends[c.next].run, c.next
-	for end < len(c.sends) && c.sends[end].run == run {
-		c.sends[end].run = nil
+	end := c.next
+	for end < len(c.sends) && c.sends[end].batched {
+		c.sends[end].batched = false
 		end++
 	}
 	c.alone = max(c.alone, end)
-}
-
-type batchRun struct {
-	done chan struct{}
-}
-
-// Buffered answers let a held-back chain leave them unread without leaking the batch's goroutine.
-func launchRun(sends []*chainSend, outcome func() (covered int, err error)) *batchRun {
-	run := &batchRun{done: make(chan struct{})}
-	answers := make([]chan error, len(sends))
-	for i, send := range sends {
-		answers[i] = make(chan error, 1)
-		send.answer, send.run = answers[i], run
-	}
-	go func() {
-		defer close(run.done)
-		covered, err := outcome()
-		for i, answer := range answers {
-			if i < covered {
-				answer <- nil
-			} else {
-				answer <- err
-			}
-		}
-	}()
-	return run
 }
 
 func (d Deps) countWindow(outcome bus.BatchOutcome) {

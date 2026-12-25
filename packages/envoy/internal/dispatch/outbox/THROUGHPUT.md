@@ -161,6 +161,17 @@ against main with #2225.
 | `TestAnIssuesEventsGoToEachDestinationOneAtATime` | n/a | n/a | Passes: nothing of an owner is marked or backed off until every answer of that owner is in |
 | `TestAnOutboxStoppedMidBatchMarksTheAnsweredAndReleasesTheRest` | n/a | Passes; fails if the outcome write uses the cancelled context | Passes |
 
+A stopped pass counts an answer only if it came before its stop. Once a batch reads its context's
+end it stops its window (`bus.Sender.Stop`): every send the window had not answered by then, a
+run's send whose acknowledgement the bus had not yet read among them, settles lost and is
+released with no attempt counted, whatever comes after, an acknowledgement, a refusal or a
+timeout alike. A relay's answer counts if it was in when the stop read it. Until this rule a
+stopped pass settled an answer that came after the stop by its value, and a timeout after it as
+a failure that backed the event off. Each released send goes again under its own message id, so
+the stream still holds each event once and in order
+(`TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop`,
+`TestASinglePublishTimingOutAfterTheStopIsReleasedNotBackedOff`).
+
 ## What order consumers rely on
 
 - The Legion daemon applies an issue's facts by their per-issue `seq` and drops one at or below the
