@@ -180,6 +180,8 @@ const tables = [
   "merge_window_post_attempts",
   "check_run_post_attempts",
   "merge_window_queues",
+  "merge_window_readiness_check_runs",
+  "merge_window_readiness_policy_fences",
   "merge_window_reconcile_attempts",
   "merge_window_repairs",
   "merge_window_repositories",
@@ -313,6 +315,8 @@ const kept: Readonly<Record<string, string>> = {
     "kept for one release by migration 20261221082654_owner_lock_gate_retired for in-flight last-release owner_lock calls; after retirement, the server's owner-lock statements and protocol-0 refusal functions do not use this marker",
   duty_holds:
     "a live process's leases, keyed by no row a scenario writes: a renewal that finds no row drops the hold (internal/dispatch/duty/hold.go)",
+  duty_lease_generations:
+    "a live holder's generation of its lease, keyed by no row a scenario writes: with its row gone, every fenced write of that holder is refused (internal/dispatch/duty/fence.go)",
   duty_passes:
     "the period each leased loop of a live process last served, keyed by no row a scenario writes",
   ci_reconcile_passes:

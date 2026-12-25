@@ -350,7 +350,7 @@ func (c *checkStatesSettler) nextDue(ctx context.Context) (time.Duration, bool, 
 }
 
 func (c *checkStatesSettler) settle(ctx context.Context, issue string) (ran, failed, owed bool) {
-	ran = duty.Exclusive(ctx, nil, c.leases, checkStatesLeasePrefix+issue, time.Time{}, 0, func(ctx context.Context) {
+	ran = duty.ExclusiveFenced(ctx, nil, c.leases, checkStatesLeasePrefix+issue, time.Time{}, 0, func(ctx context.Context) {
 		for range c.schedule.rounds {
 			more, err := c.settleRound(ctx, issue)
 			if err != nil {
@@ -400,7 +400,7 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 	}
 	var published []model.Event
 	if !exists {
-		if _, err := c.pool.Exec(ctx, `delete from check_states_owed where id = any($1)`, marks); err != nil {
+		if _, err := duty.ExecFenced(ctx, c.pool, `delete from check_states_owed where id = any($1)`, marks); err != nil {
 			return false, fmt.Errorf("delete the marks of %s, which no longer exists: %w", issue, err)
 		}
 	} else {
@@ -431,7 +431,7 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 }
 
 func (c *checkStatesSettler) dropRefused(ctx context.Context, issue string, marks []int64, refusal *checkStateRefusal) (more bool, err error) {
-	if _, err := c.pool.Exec(ctx, `delete from check_states_owed where id = any($1)`, marks); err != nil {
+	if _, err := duty.ExecFenced(ctx, c.pool, `delete from check_states_owed where id = any($1)`, marks); err != nil {
 		return false, fmt.Errorf("delete the marks of %s, whose check states Postgres refused: %w", issue, err)
 	}
 	c.refused.hold(issue)
@@ -913,7 +913,7 @@ func readyByRemoval(head headStates, before []string, published map[checkStateKe
 }
 
 func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) ([]model.Event, error) {
-	tx, err := c.pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, c.pool, pgx.TxOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("begin the settle of %s: %w", issue, err)
 	}

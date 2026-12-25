@@ -115,7 +115,7 @@ func TestCommandBarRunMaintenanceKeepsYoungRun(t *testing.T) {
 	if _, err := db.Pool.Exec(t.Context(), `update going_runs set created_at = now() - interval '8 days' where id = $1`, old); err != nil {
 		t.Fatal(err)
 	}
-	maintenancePass(t.Context(), db.Pool, nil)
+	maintenancePass(t.Context(), db.Pool)
 	for _, tc := range []struct {
 		id    string
 		count int

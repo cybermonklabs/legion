@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/httpoutage"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -315,14 +316,15 @@ func markHeadNotStored(err error) error {
 // delivery reconcile or a read-through learns, which carry no `before`, records no former head.
 //
 // Every error this function answers is ErrHeadNotStored: nothing of the row, the seed and the
-// events was written, and the caller may write all three again.
+// events was written, and the caller may write all three again. One that is duty.ErrFenced too
+// ended ctx, whose lease's generation has moved past its holder's, and only a later pass can write.
 func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events.Broker, head PullRequestHead) error {
 	_, err := upsertPullRequestHead(ctx, pool, broker, head)
 	return err
 }
 
 func upsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events.Broker, head PullRequestHead) (string, error) {
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return "", fmt.Errorf("%w: open the write of the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
 	}

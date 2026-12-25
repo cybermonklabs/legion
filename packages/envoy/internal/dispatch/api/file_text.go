@@ -20,7 +20,7 @@ const fileTextExtractorInterval = time.Second
 // before this one inserts during a roll. Every fileTextExtractorInterval it runs a batch, and runs
 // another at once while a batch comes back full (store.FileTextBatch), until ctx ends. objects is
 // the file store a row with no bytes is read from, nil where none is configured. The boot starts
-// it in every process (cmd/dispatch/startup_store_loops.go).
+// it in every process whose roles include worker (cmd/dispatch/roles.go).
 //
 // It takes no lease. A lease is a session lock held on one connection for the whole pass
 // (duty.Exclusive), and this pass waits on the network for as long as each read of the file store
@@ -32,7 +32,7 @@ const fileTextExtractorInterval = time.Second
 // own; it holds no transaction and no connection while it reads a file; and each write is made
 // only while the row still owes the version read, so even two reads of one row write one right
 // answer. That is the search items worker's shape (RunSearchItemsWorker): unleased in every
-// process, its batches kept apart by the database itself.
+// worker process, its batches kept apart by the database itself.
 //
 // A batch that fails is logged and its claimed rows wait out their claim; ctx ending is how the
 // loop stops and is no failure.

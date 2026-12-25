@@ -26,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -1150,6 +1152,47 @@ func (r *legacyCheckStatesRig) legacySuccess(t *testing.T, repository, sha, job 
 		t.Fatalf("read the legacy key %s: %v", key, err)
 	}
 	return key, entry.Created().Add(bus.CIStateBucketMaxAge)
+}
+
+func TestALegacyCIExpiryOfAHolderThatLostItsLeaseIsNotStored(t *testing.T) {
+	t.Parallel()
+	rig := newLegacyCheckStatesRig(t, checkStatesWithCI, true)
+	pool, lease := rig.database.Pool, checkStatesLeasePrefix+rig.issue
+	pushHead(t, rig.database, ciJobRepository, 70, "", eachHeadH1, rig.issue, formerSecond(0))
+	rig.legacySuccess(t, ciJobRepository, eachHeadH1, checkStatesJob, 7)
+	stored := func() *time.Time {
+		t.Helper()
+		var expires *time.Time
+		if err := pool.QueryRow(t.Context(), `select ci_record_expires_at from pull_request_heads
+			where repo = $1 and number = 70`, ciJobRepository).Scan(&expires); err != nil {
+			t.Fatal(err)
+		}
+		return expires
+	}
+	held := newHoldOnce(t)
+	rig.settler.hooks.afterMarks = held.hook
+	settled := make(chan [3]bool, 1)
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	go func() {
+		ran, failed, owed := rig.settler.settle(ctx, rig.issue)
+		settled <- [3]bool{ran, failed, owed}
+	}()
+	held.await(t, "the former holder's settle")
+	dutytest.LoseLease(t, pool, lease)
+	if _, err := duty.AdvanceGeneration(t.Context(), pool, lease); err != nil {
+		t.Fatalf("the successor's take of the lease: %v", err)
+	}
+	held.release()
+	if outcome := testwait.Receive(t, "the former holder's settle", settled); outcome != [3]bool{false, true, false} {
+		t.Fatalf("the former holder's settle answered ran, failed, owed = %v, want a settle its refused write ended", outcome)
+	}
+	if expires := stored(); expires != nil {
+		t.Fatalf("the former holder stored the legacy record's expiry %s after a successor took its lease", expires)
+	}
+	settleOwed(t, rig.checkStatesRig)
+	if stored() == nil {
+		t.Fatal("control: a settle that holds its lease stored no expiry of the legacy record")
+	}
 }
 
 func TestCheckStatesSwitchAndRollbackUseOnlyTheSelectedCIRecord(t *testing.T) {

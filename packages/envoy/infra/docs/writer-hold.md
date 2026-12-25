@@ -35,9 +35,10 @@ beside a new pod that never becomes ready. With `true`:
   metadata, so the apply does not wait for its rollout. A check of the running pods, not the
   apply, shows the replacement.
 
-The creators are the hub's listener, `<n>-listener`, and Dispatch's app, `<hostname>`, and
-listener, `<hostname>-listener`. The pod template does not change, so the rule by itself rolls no
-pod. Dispatch's front door keeps the strategy its replica count gives it. With `false`, each
+The creators are the hub's listener, `<n>-listener`, and Dispatch's app, `<hostname>` (with
+`roles`, each role entry's Deployment), and listener, `<hostname>-listener`. The pod template
+does not change, so the rule by itself rolls no pod. Dispatch's front door keeps the strategy its
+replica count gives it. With `false`, each
 Deployment uses its default strategy, and the provider waits for it: the hub's listener rolls
 with `maxSurge: 1` and `maxUnavailable: 0`, and each Dispatch Deployment is recreated at one
 replica and rolls with those bounds above one. Each of those rolling strategies writes its bounds

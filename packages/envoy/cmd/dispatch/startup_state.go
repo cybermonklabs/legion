@@ -8,8 +8,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -19,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
@@ -61,6 +58,11 @@ type startupState struct {
 	observer     *accesslog.Observer
 	registration *processes.Registration
 
+	runner          jobRunner
+	leaseCallers    *store.LeaseCallers
+	leases          bootLeases
+	declaredCallers []string
+
 	natsClient     *bus.Client
 	presence       *streamPresence
 	agentStream    agentstream.Source
@@ -89,6 +91,7 @@ type startupState struct {
 	specForm               api.SpecForm
 	decisionStep           *docs.DecisionStep
 	serviceTokens          *oidc.VerifierSet
+	issuerHealth           issuers
 	embedder               embed.Embedder
 	gitHubCalls            *githubrate.Counter
 	githubRatePublications *metrics.Counter
@@ -97,12 +100,10 @@ type startupState struct {
 	met                    *metrics.Registry
 	shares                 *accesslog.Shares
 
-	leaseCallers *store.LeaseCallers
-	leases       startupLeases
-	appCtx       *routes.AppContext
+	appCtx *routes.AppContext
 
 	outboxPublisher *outbox.Outbox
-	outboxStopped   chan struct{}
+	outboxStopped   <-chan struct{}
 
 	listenerHub *pglisten.Hub
 	wakes       startupWakes
@@ -132,41 +133,6 @@ type startupState struct {
 	routesHandler    http.Handler
 	serving          chan struct{}
 	exitDeadline     time.Time
-}
-
-type startupLeases struct {
-	settlementResumption    duty.Leases
-	searchTermStats         duty.Leases
-	referenceExcerpt        duty.Leases
-	documentCompaction      duty.Leases
-	hnswFreeze              duty.Leases
-	editNotices             duty.Leases
-	blockIndex              duty.Leases
-	refsForms               duty.Leases
-	issueAskRepair          duty.Leases
-	redeliver               duty.Leases
-	ciReconcile             duty.Leases
-	windowReconcile         duty.Leases
-	windowReadinessRepair   duty.Leases
-	windowReadinessSweep    duty.Leases
-	mergeWindow             duty.Leases
-	ciVerify                duty.Leases
-	architectureImport      duty.Leases
-	deliveryReconcile       duty.Leases
-	maintenanceSweep        duty.Leases
-	registryPrune           duty.Leases
-	embeddingProjectKeyFill duty.Leases
-	meaningVectorsFill      duty.Leases
-	searchItemsFill         duty.Leases
-	textTreeFill            duty.Leases
-	checkStates             duty.Leases
-	bootRepairs             duty.Leases
-	legionFacts             duty.Leases
-	intake                  delivery.IntakeLeases
-	legionIntake            delivery.DurableLeases
-	ciIntake                delivery.DurableLeases
-	textVersions            *pgxpool.Pool
-	pushSender              *pgxpool.Pool
 }
 
 type startupWakes struct {

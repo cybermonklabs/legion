@@ -54,6 +54,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
@@ -84,6 +85,19 @@ func signInEnvironment(overrides map[string]string) map[string]string {
 		values[name] = value
 	}
 	return values
+}
+
+func TestResolveBootConfigRunsAllWithNoRolesAndRefusesAnUnknownWord(t *testing.T) {
+	t.Parallel()
+	unset := resolveWith(t, nil)
+	all := resolveWith(t, map[string]string{"DISPATCH_ROLES": "all"})
+	if unset.Roles != roles.All || !reflect.DeepEqual(unset, all) {
+		t.Errorf("unset roles = %v, explicit all = %v, want identical boot configs with all roles", unset.Roles, all.Roles)
+	}
+	if boot := resolveWith(t, map[string]string{"DISPATCH_ROLES": "api,rooms"}); boot.Roles != roles.Of(roles.API, roles.Rooms) {
+		t.Errorf("DISPATCH_ROLES=api,rooms: roles = %v", boot.Roles)
+	}
+	refusedWith(t, map[string]string{"DISPATCH_ROLES": "web"}, `DISPATCH_ROLES: unknown role "web"`)
 }
 
 func headerIdentityEnvironment(overrides map[string]string) map[string]string {
@@ -1740,9 +1754,13 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	lazyTemplates, set := os.LookupEnv(lazyTemplatesEnv)
-	if set && lazyTemplates != "1" {
-		fmt.Fprintf(os.Stderr, "%s=%q is invalid; set 1 or leave it unset\n", lazyTemplatesEnv, lazyTemplates)
+	if set && lazyTemplates != "1" && lazyTemplates != "filled" {
+		fmt.Fprintf(os.Stderr, "%s=%q is invalid; set 1 or filled, or leave it unset\n", lazyTemplatesEnv, lazyTemplates)
 		os.Exit(1)
+	}
+	eager, filled := !set, []storetest.Filled{issueSessionsBootTemplate, restoreTemplate}
+	if lazyTemplates == "filled" {
+		eager, filled = true, nil
 	}
 	if dispatchTestParallelism > 0 {
 		if err := flag.Set("test.parallel", strconv.Itoa(dispatchTestParallelism)); err != nil {
@@ -1756,7 +1774,7 @@ func TestMain(m *testing.M) {
 			return storetest.RunProcesses(testlimits.MaxProcessesAtOnce, testlimits.FewestProcesses, func(processes int) int {
 				dispatchSlots = newProcessSlots(processes)
 				return testwait.Run(m)
-			}, !set, issueSessionsBootTemplate, restoreTemplate)
+			}, eager, filled...)
 		})
 		wait()
 		if dir := newerBuildOverlay.dir; dir != "" {

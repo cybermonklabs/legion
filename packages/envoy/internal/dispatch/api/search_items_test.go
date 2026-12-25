@@ -247,7 +247,7 @@ func TestSearchTableFillHoldsItsLease(t *testing.T) {
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		runSearchItemsFillOn(fillCtx, fake, database, leases)
+		runSearchItemsFillOn(fillCtx, fake, database, leases, 0)
 	}()
 
 	firstTryReturned := testwait.Until(t, "the fill's first try to arm its wait before the next, or to return (whether it returned)", func() (bool, bool) {
@@ -326,17 +326,21 @@ func TestBM25CountFillSharesLeaseAndResumes(t *testing.T) {
 	})
 	fake := clocktest.New(fillClockStart)
 	leases := sweepLeases(t, database)
-	runSearchItemsFillOn(ctx, fake, database, leases)
+	runSearchItemsFillOn(ctx, fake, database, leases, 0)
 
 	holder, releaseHolder := holdBM25CountsFillLease(t, database, "BM25 counts lease test")
 	fillCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	returned := make(chan struct{})
+	const retry = 2 * time.Second
 	go func() {
 		defer close(returned)
-		runBM25CountsFillOn(fillCtx, fake, database, leases, nil)
+		runBM25CountsFillOn(fillCtx, fake, database, leases, nil, retry)
 	}()
 	armed := fake.AwaitArmed(t, "count fill retry after held lease", 1)
+	if wait := armed[0].Sub(fake.Now()); wait < retry || wait > retry+retry/10 {
+		t.Fatalf("the count fill tries the held lease again after %v, want the given %v and at most a tenth more", wait, retry)
+	}
 	missing := func() bool {
 		t.Helper()
 		var none bool
@@ -382,7 +386,7 @@ func TestBM25CountFillDoneTakesNoLease(t *testing.T) {
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		runBM25CountsFillOn(fillCtx, fake, database, leases, nil)
+		runBM25CountsFillOn(fillCtx, fake, database, leases, nil, 0)
 	}()
 	testwait.Receive(t, "the finished count fill to return without trying for the lease", returned)
 	if armed := fake.Armed(); len(armed) != 0 {
@@ -394,7 +398,7 @@ func TestBM25CountFillDoneTakesNoLease(t *testing.T) {
 	reopened := make(chan struct{})
 	go func() {
 		defer close(reopened)
-		runBM25CountsFillOn(fillCtx, fake, database, leases, nil)
+		runBM25CountsFillOn(fillCtx, fake, database, leases, nil, 0)
 	}()
 	fake.AwaitArmed(t, "control: the reopened count fill's wait after the held lease turned it away", 1)
 	cancel()
@@ -404,6 +408,86 @@ func TestBM25CountFillDoneTakesNoLease(t *testing.T) {
 		t.Fatal("negative control: the other process never held the lease")
 	}
 	t.Log("control: the reopened count fill tried the held lease and armed its wait")
+}
+
+// The BM25 count fill tries the lease it shares with the search items fill only once that fill's
+// record reads done (awaitSearchItemsFill). A record that reads not done keeps it reading again
+// after each retry until ctx ends. A record that is gone stops it for good, at once: the search
+// items fill stops on the same gone record without recording itself done
+// (TestSearchTableFillStopsWhenItsRecordRowIsGone), and waiting brings neither the row nor its
+// table back.
+//
+// Negative control: awaitSearchItemsFill reading the gone record as done (`case done,
+// errors.Is(err, store.ErrSearchItemsFillGone)`) answers true there.
+func TestBM25CountFillTriesTheLeaseOnlyOnceTheSearchItemsFillReadsDone(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	const retry = 2 * time.Second
+	start := func(ctx context.Context, fake *clocktest.Fake) <-chan bool {
+		answer := make(chan bool, 1)
+		go func() { answer <- awaitSearchItemsFill(ctx, fake, database, retry) }()
+		return answer
+	}
+	type reading struct {
+		answered, ready bool
+		armed           []time.Time
+	}
+	next := func(what string, fake *clocktest.Fake, answer <-chan bool) reading {
+		t.Helper()
+		return testwait.Until(t, what+" (whether it answered, and its answer)", func() (reading, bool) {
+			select {
+			case ready := <-answer:
+				return reading{answered: true, ready: ready}, true
+			default:
+				armed := fake.Armed()
+				return reading{armed: armed}, len(armed) > 0
+			}
+		})
+	}
+
+	searchItemsCommit(t, database, "a search items fill not done", []searchItemsStatement{
+		searchItemsSQL(`update search_items_fill set kind = '', id = '', done = false, completed_at = null`),
+	})
+	waiting, stopWaiting := context.WithCancel(context.Background())
+	defer stopWaiting()
+	fake := clocktest.New(fillClockStart)
+	answer := start(waiting, fake)
+	for read := 1; read <= 3; read++ {
+		got := next(fmt.Sprintf("read %d of a search items fill not done to answer or arm the wait before the next", read), fake, answer)
+		if got.answered {
+			t.Fatalf("the wait answered %t at read %d of a search items fill not done; want it to read again after each retry until its context ends",
+				got.ready, read)
+		}
+		fake.Set(got.armed[0])
+	}
+	stopWaiting()
+	if testwait.Receive(t, "the wait on a search items fill not done to end with its context", answer) {
+		t.Fatal("the wait answered true when its context ended with the search items fill not done")
+	}
+
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	searchItemsCommit(t, database, "a search items fill done", []searchItemsStatement{
+		searchItemsSQL(`update search_items_fill set done = true, completed_at = now()`),
+	})
+	fake = clocktest.New(fillClockStart)
+	if got := next("the wait on a finished search items fill to answer", fake, start(ctx, fake)); !got.answered || !got.ready {
+		t.Fatalf("the wait on a finished search items fill answered=%t ready=%t and armed %v; want it to answer true without waiting",
+			got.answered, got.ready, got.armed)
+	}
+
+	searchItemsCommit(t, database, "take the search items fill's record away", []searchItemsStatement{
+		searchItemsSQL(`delete from search_items_fill`),
+	})
+	fake = clocktest.New(fillClockStart)
+	got := next("the wait on a deleted search items fill record to answer, or to arm its wait before another read", fake, start(ctx, fake))
+	switch {
+	case !got.answered:
+		t.Fatalf("the wait armed %v to read the deleted search items fill record again; want it to stop for good at once", got.armed)
+	case got.ready:
+		t.Fatal("the wait answered true with the search items fill's record deleted, so the BM25 count fill would take the lease " +
+			"that the search items fill, which stops on the same gone record, never records itself done under")
+	}
 }
 
 func holdBM25CountsFillLease(t *testing.T, database *store.Store, caller string) (<-chan bool, func()) {
@@ -483,7 +567,7 @@ func searchItemsFillStopsWhenItsRecordIsGone(t *testing.T, gone string) {
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		runSearchItemsFillOn(fillCtx, fake, database, leases)
+		runSearchItemsFillOn(fillCtx, fake, database, leases, 0)
 	}()
 	errorLines := func() []string {
 		var failures []string

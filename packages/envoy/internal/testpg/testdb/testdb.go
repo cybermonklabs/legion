@@ -276,6 +276,17 @@ func WithConnectEnd(databaseURL string, end time.Time, bounded bool) (string, er
 	return parsed.String(), nil
 }
 
+func WithApplicationName(t testing.TB, databaseURL, name string) string {
+	t.Helper()
+	parsed, err := url.Parse(databaseURL)
+	if err != nil {
+		t.Fatal("the URL of the test database does not parse")
+	}
+	escapedName := strings.ReplaceAll(url.QueryEscape(name), "+", "%20")
+	parsed.RawQuery = strings.Join(append(otherPairs(parsed.RawQuery, "application_name"), "application_name="+escapedName), "&")
+	return parsed.String()
+}
+
 func ServerKey(adminURL string) string {
 	parsed, err := url.Parse(adminURL)
 	if err != nil {

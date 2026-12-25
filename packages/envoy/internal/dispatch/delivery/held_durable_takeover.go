@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 func (d *heldDurable) consumerInfo(call context.Context) (*natsgo.ConsumerInfo, error) {
@@ -186,10 +187,27 @@ func (d *heldDurable) updateDurable(call context.Context, config natsgo.Consumer
 }
 
 func (d *heldDurable) subscribeHeld(finish context.Context, config natsgo.ConsumerConfig) bool {
-	return d.retryHeld(finish, "bind NATS consumer", func(context.Context) error {
-		_, err := d.subscribe(config.DeliverSubject)
+	return d.retryHeld(finish, "bind NATS consumer", func(call context.Context) error {
+		handling, abandon, err := d.handlingContext(call)
+		if err != nil {
+			return err
+		}
+		_, err = d.subscribeWith(handling, abandon, config.DeliverSubject)
 		return err
 	}, "subject", filterOf(config)) == nil
+}
+
+func (d *heldDurable) handlingContext(call context.Context) (context.Context, context.CancelFunc, error) {
+	if !d.tuning.fencedHold {
+		handling, abandon := context.WithCancel(context.Background())
+		return handling, abandon, nil
+	}
+	fence, err := duty.AdvanceGeneration(call, d.leases, intakeHoldName(d.name))
+	if err != nil {
+		return nil, nil, err
+	}
+	handling, abandon := duty.WithFence(context.Background(), fence)
+	return handling, abandon, nil
 }
 
 func (d *heldDurable) recordBound(finish context.Context, config natsgo.ConsumerConfig, resumeAt uint64, attributes ...any) {

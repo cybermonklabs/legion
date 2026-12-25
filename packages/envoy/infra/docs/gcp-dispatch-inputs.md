@@ -457,19 +457,23 @@ only on purpose. The container runs as uid 999, the envoy image's `envoy` user, 
 container of a front-door pod shares, since tailscaled writes its certificate cache readable by
 its own uid alone.
 
-`databaseTier`, `db-custom-4-15360` (4 vCPU and 15 GB) by default, is sized by connections. Cloud
-SQL's default `max_connections` follows the instance's memory, and from 15 to under 30 GB it is
-500 ([Configure database flags](https://cloud.google.com/sql/docs/postgres/flags),
-`max_connections`). Every app pod opens up to `ConnectionsPerProcess` connections
-(`packages/envoy/internal/dispatch/store/pool.go`: the sum of its counted pools, its
-`LISTEN` connections and the direct HNSW freeze connection); the listener's and the front door's pods open none. During a roll, every
-app pod that holds connections, the replicas, the surge pod and pods still terminating for up to
-their grace period, times `ConnectionsPerProcess` must fit in the instance's `max_connections` less
-PostgreSQL's 3 superuser-reserved slots, so a consumer sets `databaseTier` for its replica count.
+`databaseTier`, `db-custom-4-15360` (4 vCPU and 15 GB) by default, is sized by connections.
+Cloud SQL's default `max_connections` follows the instance's memory, and from 15 to under 30 GB it is 500 ([Configure database flags](https://cloud.google.com/sql/docs/postgres/flags), `max_connections`).
+An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (140), among them a shared pool of 51 (`store.sharedPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (48), a health retirement allowance of 1, dedicated Postgres listener and sender connections and the direct HNSW freeze connection.
+The delivery hub and event stream relay open their listeners only while subscribed.
+The listener and front door open none.
+With `roles`, each entry counts only its roles' pools and dedicated connections at their configured sizes.
+Use the fixed replica count or the autoscaler's maximum as the pod count for each entry.
+For a rolling update, count that many new and terminating pods plus the entry's `maxSurge` pods (one by default).
+For `Recreate`, including under `replaceUnderHold`, count only the new pods.
+Multiply each entry's peak pod count by its per-pod demand and add the results.
+With `migrateStep`, count one more pod in the entry that runs `api`: the migrate Job runs that entry's pod beside the entry's pods, at the same per-pod demand; without `roles`, that demand is `ConnectionsPerProcess`.
+Choose a `databaseTier` whose `max_connections`, less PostgreSQL's three superuser-reserved slots,
+can fit that total and the connections used by any other clients.
 On an instance that `existingDatabaseInstance` names, every Dispatch and every other program on
 the instance share its `max_connections`, and the component cannot set the tier there: the
-program that owns the instance sizes it for all of them, each Dispatch's app pods during its own
-roll times `ConnectionsPerProcess` added to the rest.
+program that owns the instance sizes it for all of them, each Dispatch's total, counted as above,
+added to the rest.
 The previous default was `db-custom-1-3840` (3.75 GB, 100 connections), whose one vCPU served
 every query. A deployment that left `databaseTier` unset moves to the new default on its next
 update; one whose instance runs another tier, set by hand, sets `databaseTier` to that tier so the
@@ -532,10 +536,11 @@ naming the input and never echoing the value. `clusterOnly` refuses all three in
 
 ### Replicas and graceful shutdown
 
-`replicas`, `frontDoorReplicas` and `listenerReplicas` are the pod counts of the app, the front
-door and the listener: 1, 2 and 1 by default, each refused by name below 1 before the component
-registers a resource. Each Deployment takes its update strategy from its own count, but for the
-app's and the listener's while `replaceUnderHold` is `true` ([The pods](gcp-dispatch-operations.md#the-pods)). The front door
+Without `roles`, `replicas` sets the app's pod count (1 by default).
+`frontDoorReplicas` and `listenerReplicas` set those workloads' pod counts (2 and 1 by default).
+The component refuses each count below 1 before it registers a resource.
+Each Deployment takes its update strategy from its own count, except when `replaceUnderHold`
+applies to the app or listener ([The pods](gcp-dispatch-operations.md#the-pods)). The front door
 runs two by default, since with one pod every node drain,
 upgrade or scale-down that moves it takes Dispatch off the tailnet until its replacement is ready.
 Raise `replicas` above 1 only on an envoy image that meets "Running more than one process" in
@@ -554,33 +559,33 @@ With both unset the app pod renders as it did before they existed.
 
 ### Connection budget
 
-`connectionBudget`, unset by default, renders the server's connection budget, `DISPATCH_CONNECTION_BUDGET` and `DISPATCH_CONNECTION_PROCESSES` on the app's `envoy-dispatch` container ("Connection budget" in `packages/envoy/cmd/dispatch/doc.go`), and checks at preview that every Dispatch process fits the database instance.
+`connectionBudget`, unset by default, renders `DISPATCH_CONNECTION_BUDGET` and `DISPATCH_CONNECTION_PROCESSES` on each Deployment's `envoy-dispatch` container ("Connection budget" in `packages/envoy/cmd/dispatch/doc.go`) and checks at preview that Dispatch fits the database instance.
 Its fields:
 
 - `maxConnections`, at least 1: the instance's `max_connections`.
 
 - `otherDatabases`, 0 or more: the connections the instance keeps for its databases other than Dispatch's.
 
-- `roles`: each Dispatch role's budget, at least 1, the most connections all the role's processes may hold together.
-  `server`, the app Deployment's pods, is required, and is the `DISPATCH_CONNECTION_BUDGET` the app renders.
-  A role the component runs no Deployment for counts in the instance's check alone and renders nothing.
+- `roles`: each Deployment's budget, at least 1, for all of its pods together. Use each role entry's name as the key, except that the entry which runs `api` uses `server`. Without role entries, the single app Deployment uses `server`.
+  The matching budget is required for each Deployment and renders as `DISPATCH_CONNECTION_BUDGET`. A budget with no matching Deployment counts only against the instance.
+  A non-API entry cannot be named `server` when `connectionBudget` is set: that key is reserved for the API entry.
 
 - `otherProcesses`, optional: one entry for each other kind of Dispatch process that opens connections to the database, with its `kind`, the `count` that hold connections at one time and the `connections` one of them opens, each at least 1, such as the migration runner's lock watch and a file backfill Job.
 
-`DISPATCH_CONNECTION_PROCESSES` is the most of the server's processes that hold connections at one time under the update rule the app Deployment renders with ([The pods](gcp-dispatch-operations.md#the-pods)).
-Rolled, above one replica, that is the `replicas` new pods, the `maxSurge` pods above them, and as many old pods as the replicas still in their grace period.
-Recreated, at one replica or under `replaceUnderHold`, it is the `replicas` pods alone.
-With `migrateStep`, the migrate Job counts as one more, at `dispatchConnectionsPerPod` connections, in either rule: it runs beside the earlier build's pods before the roll, and can run beside a roll that an earlier apply left unfinished.
-The component refuses two accounts, each refusal naming every term, its count and its connections:
-`connectionBudget.roles` when those processes, at `dispatchConnectionsPerPod` connections each (`store.ConnectionsPerProcess`, which `TestDispatchConnectionsPerPodIsTheServers` holds it to), pass `roles.server`, naming the least `roles.server` that fits;
-and `connectionBudget` when every role's budget and every other process's count times its connections pass the instance's budget, `maxConnections` less `otherDatabases` less the 3 connections PostgreSQL reserves for a superuser.
-It refuses a field out of its range, a `roles` with no `server`, and an empty role name, naming the field.
+`DISPATCH_CONNECTION_PROCESSES` is the most pods of that Deployment that hold connections at one time under its update rule ([The pods](gcp-dispatch-operations.md#the-pods)).
+Rolled, that is the new replicas, the `maxSurge` pods, and as many old pods as the replicas still in their grace period. Recreated, it is the replicas alone.
+An autoscaled Deployment uses its minimum to select the update rule and its maximum to count the pods.
+With `migrateStep`, the Deployment of the entry that runs `api`, or the single app Deployment without role entries, counts the migrate Job as one more process in either rule: it runs beside the earlier build's pods before the roll, and can run beside a roll that an earlier apply left unfinished.
+The Job runs that Deployment's pod, so it counts at that Deployment's demand per pod: the entry's with role entries, and `dispatchConnectionsPerPod` (`store.ConnectionsPerProcess`, which `TestDispatchConnectionsPerPodIsTheServers` holds it to) for the single app.
+The component refuses `connectionBudget.roles` if an entry's peak pod count times its demand per pod, with the migrate Job's connections in the entry that runs `api`, exceeds the entry's budget, naming the least budget that fits. Demand uses that entry's roles and configured pool sizes, or all roles at default sizes when there are no role entries.
+It refuses `connectionBudget` if the sum of all role budgets and each other process's count times its connections exceeds `maxConnections` less `otherDatabases` less the 3 connections PostgreSQL reserves for a superuser.
+The refusal shows the account, naming every term, its count and its connections. It also refuses out-of-range fields, missing required budget keys and empty role names.
 Unset, neither variable renders and nothing is checked, and `clusterOnly` refuses it, as it refuses every input that configures Dispatch.
 
 Production's values, from its instance (`max_connections` 800, 3 reserved for a superuser, and each database's backends) and the configuration of each process that connects, each at the most connections it is configured to open:
 the other databases keep 165, four Legion daemons at a pool of 32 each, the secrets broker's 33 during its roll (two replicas and a surge pod, each at 10 pooled connections and one `LISTEN`) and 1 for its lock watch, and 3 of `cloudsqladmin`.
 The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time, and `roles.server` is 5 times `dispatchConnectionsPerPod`: raise it with that constant.
-This account assumes `migrateStep` off: with it on, the migrate Job is a sixth process, `roles.server` is 6 times `dispatchConnectionsPerPod`, 828 in this build, the account and the `maxConnections` that covers it each grow by one `dispatchConnectionsPerPod`, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=6`.
+This account assumes `migrateStep` off: with it on, the migrate Job is a sixth process, `roles.server` is 6 times `dispatchConnectionsPerPod`, 840 in this build, the account and the `maxConnections` that covers it each grow by one `dispatchConnectionsPerPod`, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=6`.
 The other Dispatch processes in this baseline are the migration runner's lock watch (1), `versions` (1) and the operator's read login (2), which are 4 together, and two Jobs, each while it is declared: `backfill-files`, during a file move or restore, and `backfill-graph-store`, during the graph-store backfill.
 Each migrates the database before it runs, as `keyword-versions-restore` does below, so its shared pool of 51 (`store.sharedPoolSize`) and two GitHub GraphQL lanes of 4 (`store.githubGraphQLLanePoolSize`), which open only if it calls GitHub's GraphQL API, one detached migration connection and one lock watch total at most 61, though `backfill-files`'s loop holds about 2 of the pool, and nothing stops the deployment from declaring both in one apply.
 
@@ -605,7 +610,7 @@ connectionBudget:
   maxConnections: 880
   otherDatabases: 165
   roles:
-    server: 690 # 5 × dispatchConnectionsPerPod
+    server: 700 # 5 × dispatchConnectionsPerPod
   otherProcesses:
     - { kind: migration-lock-watch, count: 1, connections: 1 }
     - { kind: versions, count: 1, connections: 1 }
@@ -615,7 +620,7 @@ connectionBudget:
 With one of the two Jobs declared, `- { kind: backfill-files, count: 1, connections: 61 }` or `- { kind: backfill-graph-store, count: 1, connections: 61 }` adds 61 to the account, and with both 122; the preview refuses each account that passes the instance's budget, naming each kind with its count and connections, the total and the budget.
 The other databases' backends also pass 165 while the daemons roll: over 24 hours the four daemon databases each reached 53 to 63 and all the other databases together 193, which at today's 800 leaves a budget of 604.
 So the deployment either raises the instance's `max_connections` to cover the account beside the other databases' backends and PostgreSQL's 3, with each declared Job's 61 on top;
-or lowers the app's pools once `DISPATCH_POOL_SIZE_*` makes them settings, to the peaks a measurement under the deployment's own load reads for each pod's `requests` and `leases` pools (the `leases` pool opens at most `store.LeasePoolSize`);
+or lowers the app's shared pool with `roles` and an entry's `poolSizes` ([Dispatch role Deployments](gcp-dispatch.md#dispatch-role-deployments)) to the `requests` pool's peak that a measurement under the deployment's own load reads, while the `leases` pool stays at its entry's lease callers, its floor;
 or keeps the daemons' pools within the 165, or each Job out of a roll and the two Jobs out of one apply.
 
 Once the account fits, the app pods render `roles.server` as `DISPATCH_CONNECTION_BUDGET`, and `DISPATCH_CONNECTION_PROCESSES=5`.
@@ -795,13 +800,17 @@ template does.
 ### Migration jobs and the event store
 
 `migrateStep`, false by default, runs the image's `envoy-dispatch migrate` in a Kubernetes Job
-before updating the app Deployment and sets `DISPATCH_MIGRATE_STEP=on` on both workloads.
+before updating the app Deployment, or with `roles` every entry's Deployment, and sets
+`DISPATCH_MIGRATE_STEP=on` on the Job and on every app workload. With `roles`, the Job runs the
+pod of the entry that runs `api` ([Dispatch role Deployments](gcp-dispatch.md#dispatch-role-deployments)).
 Set it only with an `envoyImage` that contains the migrate command.
 The Job uses the app's database credentials and the Cloud SQL Proxy, not a transaction pooler.
-The Job can use up to one app pod's Postgres connections while the existing pods still serve:
-allow for that demand when sizing the instance. With `connectionBudget`, the server's roll counts
-the Job as one more process, so `roles.server` holds one more `dispatchConnectionsPerPod`, and the
-preview refuses a smaller one, naming the Job's term. With `clusterOnly`, the component refuses
+The Job can use up to one pod's Postgres connections, of the entry that runs `api` or of the
+single app, while the existing pods still serve: allow for that demand when sizing the instance.
+With `connectionBudget`, the Deployment that `roles.server` budgets, the entry that runs `api` or
+the single app, counts the Job as one more process at that Deployment's demand per pod, so
+`roles.server` holds one more pod's demand, `dispatchConnectionsPerPod` for the single app, and
+the preview refuses a smaller one, naming the Job's term. With `clusterOnly`, the component refuses
 `migrateStep: true`.
 
 `migrateDeadlineSeconds`, 1800 by default, is the migrate Job's `activeDeadlineSeconds` and the
@@ -821,7 +830,8 @@ the program that runs its store; that store meets "What a deployment must provid
 `packages/envoy/internal/dispatch/telemetry/REFERENCE.md`. The component sets
 `DISPATCH_CLICKHOUSE_URL` and `DISPATCH_CLICKHOUSE_SCHEMA_USER` to the first two on the
 `envoy-dispatch` container alone, and `DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD` from the key of that
-name it adds to the Secret `<hostname>-dispatch`. Dispatch applies the schema in the background
+name it adds to the Secret `<hostname>-dispatch`.
+With `roles`, only the Deployments of the entries whose roles include `worker` get the three, since only the `worker` role applies the schema. Dispatch applies the schema in the background
 once its Postgres migrations have run, and runs it again every 5 minutes until every migration has
 applied, so the app starts and serves while the store is down or not yet made. Once each value
 resolves, the component refuses what Dispatch refuses at its start, naming the field, such as
@@ -904,8 +914,13 @@ first. Changing it replaces the pods of each Deployment.
 `appPdbMinAvailable`, from 1 to `replicas`, registers the PodDisruptionBudget `<hostname>` over
 the app's pods; `frontDoorPdbMinAvailable`, from 1 to `frontDoorReplicas`, registers
 `<hostname>-tailnet` over the front door's; and `listenerPdbMinAvailable`, from 1 to
-`listenerReplicas`, registers `<hostname>-listener` over the listener's. Each selects its own
-Deployment's `app` label alone and sets that `minAvailable`. A Deployment with a budget loses the
+`listenerReplicas`, registers `<hostname>-listener` over the listener's.
+
+With `roles`, use each entry's `pdbMinAvailable` instead of `appPdbMinAvailable`.
+The front door and listener budgets do not change.
+
+Each budget sets `minAvailable` and selects only its own Deployment's `app` label.
+A Deployment with a budget loses the
 `safe-to-evict` annotation ([The pods](gcp-dispatch-operations.md#the-pods)): the budget bounds every voluntary eviction,
 the cluster autoscaler's scale-down among them, and lets the autoscaler move those pods as far as
 the budget allows. It also makes a drain wait, a manual upgrade, a node repair or an auto-upgrade

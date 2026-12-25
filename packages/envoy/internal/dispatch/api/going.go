@@ -354,7 +354,8 @@ var goingOverdueRuns = `
 	from going_requests r
 	where ` + goingRunPastGrace("coalesce($1::timestamptz, now())") + `
 	  and ` + graphstore.RunEndingSQL("r.id") + ` is null
-	order by r.ends_at, r.id`
+	order by r.ends_at, r.id
+	limit $2`
 
 func sweepGoingRequests(ctx context.Context, pool *store.Pool, cut *time.Time) error {
 	return errors.Join(endOverdueGoingRuns(ctx, pool, cut), goRunsPastTheHour(ctx, pool, cut))
@@ -362,7 +363,7 @@ func sweepGoingRequests(ctx context.Context, pool *store.Pool, cut *time.Time) e
 
 func endOverdueGoingRuns(ctx context.Context, pool *store.Pool, cut *time.Time) error {
 	deadline := going.Fault(contracts.GoingErrorAnswerDidNotArrive)
-	return eachGoingRun(ctx, pool, "read the overdue runs", goingOverdueRuns, []any{cut}, func(id string) error {
+	return eachGoingRun(ctx, pool, "read the overdue runs", goingOverdueRuns, []any{cut, maintenanceSweepBatch}, func(id string) error {
 		if _, err := endGoingRun(ctx, pool, id, deadline); err != nil && !errors.Is(err, errGoingRunGone) {
 			return err
 		}
@@ -371,6 +372,12 @@ func endOverdueGoingRuns(ctx context.Context, pool *store.Pool, cut *time.Time) 
 }
 
 func eachGoingRun(ctx context.Context, pool *store.Pool, read, statement string, args []any, take func(id string) error) error {
+	if sweepStopped(ctx) {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("%s: %w", read, err)
+		}
+		return nil
+	}
 	rows, err := pool.Query(ctx, statement, args...)
 	if err != nil {
 		return fmt.Errorf("%s: %w", read, err)
@@ -383,6 +390,9 @@ func eachGoingRun(ctx context.Context, pool *store.Pool, read, statement string,
 	for _, id := range ids {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(append(failed, err)...)
+		}
+		if sweepStopped(ctx) {
+			break
 		}
 		if err := take(id); err != nil {
 			failed = append(failed, err)

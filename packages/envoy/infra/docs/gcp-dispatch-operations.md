@@ -113,12 +113,12 @@ timeout) gates `envoy-dispatch`'s start, and its liveness probe (`/liveness`, ev
 restarts a hung proxy rather than leaving the pod unready for ever. The kubelet probes from the
 pod's own node, which the app's NetworkPolicy does not fence, and no other pod reaches port 9801.
 
-With `migrateStep` on, the app Deployment waits for the Job to complete.
-The Job shares the app's environment, image, secret checksums, volumes and service account.
+With `migrateStep` on, the app Deployment, or with `roles` every entry's Deployment, waits for the Job to complete.
+The Job shares the app's environment, image, secret checksums, volumes and service account; with `roles`, those of the entry that runs `api`.
 It has no app probes or pre-stop hook, and the native proxy sidecar shuts down after `migrate` exits.
 Any change to the shared part of the pod template replaces the Job; an unchanged apply does not run it again.
 The Job's deadline is `migrateDeadlineSeconds`, 30 minutes by default, and its backoff limit is two.
-If it fails, Pulumi does not update the app Deployment and replaces the failed Job on the next apply.
+If it fails, Pulumi updates no app Deployment and replaces the failed Job on the next apply.
 
 The front door's `tailscale` container's liveness probe runs
 `tailscale --socket=<socket> version --daemon`, which asks tailscaled's LocalAPI for its status,
@@ -130,23 +130,23 @@ before tailscaled starts, and `cert-publish` and the advertiser have no liveness
 no traffic, their loops log a failure and try again, and `cert-publish` exits on the one state it
 cannot recover from, a certificate cache it cannot read.
 
-An apply that creates or updates the app Deployment waits for its rollout up to that Deployment's
+An apply that creates or updates the app Deployment, or with `roles` each entry's Deployment, waits for its rollout up to that Deployment's
 Create and Update timeouts, which the component sets through Pulumi's `customTimeouts` resource
 option. They add the app pod's `terminationGracePeriodSeconds`, 300 seconds for
 `cloud-sql-proxy` startup (60 attempts with a 5-second timeout), `envoy-dispatch`'s startup
 bound (1,800 seconds, or 60 with `migrateStep`) and a 600-second margin: 2,735 seconds with the
 default grace period, 995 with `migrateStep`, and longer with a longer grace period. With
-`replaceUnderHold: true`, the app Deployment carries `pulumi.com/skipAwait: "true"`: the timeouts
+`replaceUnderHold: true`, each app Deployment carries `pulumi.com/skipAwait: "true"`: the timeouts
 stay registered, but the apply does not wait for its readiness
 ([writer hold update rule](writer-hold.md#the-consumer-name-mode-and-the-writer-holds-update-rule)).
 The margin covers scheduling, image pulls, readiness and any `minReadySeconds`. In a roll above
 one replica it also covers the pods after the first, which run no migration; the budget does not
 grow with the replica count, so at a high count those pods can need more than the margin. A
-delete of the app Deployment keeps the provider's default timeout, and so does every other
+delete of an app Deployment keeps the provider's default timeout, and so does every other
 Deployment. The timeouts are no part of the object: no Deployment and no pod template carries an
 annotation for them, so a change to them rolls no pod.
 
-With `migrateStep`, the app Deployment depends on the migrate Job, so an apply that creates or
+With `migrateStep`, every app Deployment depends on the migrate Job, so an apply that creates or
 updates the Job waits for it first, up to the Job's Create and Update timeouts, which equal its
 `activeDeadlineSeconds` (`migrateDeadlineSeconds`, 1,800 seconds by default), and only then for
 the app's rollout. The two waits add up: 2,795 seconds with the default grace period and deadline.
@@ -154,8 +154,9 @@ The Job's wait is not part of the app's `customTimeouts`, which would count it t
 
 A consumer's apply job must budget for those waits: its deadline must exceed the app's wait, with
 `migrateStep` the migrate Job's wait too, plus the job's Preview, its other work and the reserves
-it keeps after the apply. Nothing bounds the rest of an apply, so a job with a finite deadline can
-still stop Pulumi in the middle of another operation and leave the stack's lock held.
+it keeps after the apply.
+With `roles`, the Deployment of the entry that runs `api` waits for each other entry's Deployment, so its rollout wait starts only once theirs end: the deadline must cover the other entries' wait and then the `api` entry's, two of these waits in turn, after the migrate Job's with `migrateStep`.
+Nothing bounds the rest of an apply, so a job with a finite deadline can still stop Pulumi in the middle of another operation and leave the stack's lock held.
 
 With `migrateStep` off, the app readiness probe is `curl -fsS` of `/healthz` every 10 seconds,
 with three failures allowed. With the step on, the app uses `/readyz` as described above.

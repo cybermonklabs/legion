@@ -99,6 +99,25 @@ func TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes(t *testing.
 	}
 }
 
+func TestABootWhoseRolesLackWorkerLeavesTheSearchIndexesToAWorkerProcess(t *testing.T) {
+	t.Parallel()
+	database := withoutSearchIndexesForBoot(t)
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: map[string]string{
+		"DISPATCH_ROLES":                        "api,rooms",
+		"DISPATCH_TEST_SEARCH_INDEX_BACKGROUND": "1",
+	}})
+	process.waitHealthy(t)
+	if lines := process.logLines(searchIndexesWorkerBuildsLine); len(lines) != 1 {
+		t.Fatalf("the boot logged %q %d times: %q; want once", searchIndexesWorkerBuildsLine, len(lines), lines)
+	}
+	if lines := process.logLines(searchIndexesBackgroundLine); len(lines) != 0 {
+		t.Fatalf("a process of roles api,rooms logged %q: %q; want a worker process named as the builder", searchIndexesBackgroundLine, lines)
+	}
+	if jobs := process.logLines(`msg="dispatch: jobs"`); len(jobs) != 1 || strings.Contains(jobs[0], "search index build") {
+		t.Fatalf("a process of roles api,rooms logged its jobs as %q; want one line without the search index build", jobs)
+	}
+}
+
 const presentSearch = "/api/v1/search?q=orrery&keywords_only=true"
 
 func requireNoSearchIndexBuildLogged(t *testing.T, process *dispatchProcess, when string, messages ...string) {

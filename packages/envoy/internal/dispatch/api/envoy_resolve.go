@@ -187,7 +187,7 @@ func settleDeliveryAttempt[T any](
 	stated func(b *store.WriteBatch, attempt T) error,
 ) (T, error) {
 	var zero T
-	tx, err := s.begin(ctx)
+	tx, err := s.beginDeliverySettlement(ctx)
 	if err != nil {
 		return zero, err
 	}

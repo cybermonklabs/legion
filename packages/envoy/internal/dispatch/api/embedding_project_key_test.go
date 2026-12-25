@@ -185,7 +185,7 @@ func TestTheEmbeddingProjectKeyFillIsFinishedByTheProcessThatSkippedWhenTheHolde
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		runEmbeddingProjectKeyFillOn(fillCtx, fake, database, leases)
+		runEmbeddingProjectKeyFillOn(fillCtx, fake, database, leases, 0)
 	}()
 
 	for range 20 {
@@ -263,7 +263,7 @@ func fillStopsWhenItsProgressIsGone(t *testing.T, gone string) {
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		runEmbeddingProjectKeyFillOn(fillCtx, fake, database, leases)
+		runEmbeddingProjectKeyFillOn(fillCtx, fake, database, leases, 0)
 	}()
 	errorLines := func() []string {
 		var failures []string

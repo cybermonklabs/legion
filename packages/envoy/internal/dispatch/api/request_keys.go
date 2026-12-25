@@ -1454,8 +1454,9 @@ func (a *keyedAnswer) deliver() {
 }
 
 func sweepRequestKeys(ctx context.Context, pool *store.Pool) error {
-	_, err := pool.Exec(ctx, `
-		delete from request_keys where created_at < now() - make_interval(secs => $1)
-	`, contracts.IdempotencyKeyTTL.Seconds())
-	return err
+	return deleteSweepBatches(ctx, pool, `
+		delete from request_keys where ctid in (
+			select ctid from request_keys where created_at < now() - make_interval(secs => $1) limit $2
+		)
+	`, contracts.IdempotencyKeyTTL.Seconds(), maintenanceSweepBatch)
 }

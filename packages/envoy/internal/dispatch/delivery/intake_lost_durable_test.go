@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -16,6 +17,16 @@ import (
 // If this test fails because it is brittle, delete it.
 func TestADurableLostOutsideATakeOverIsCreatedAgainAfterTheLastAckFloorRead(t *testing.T) {
 	t.Parallel()
+	loseDurableOutsideATakeOver(t, false)
+}
+
+func TestADurableLostOnceItsHandlingWasFencedIsCreatedAgainAfterTheLastAckFloorRead(t *testing.T) {
+	t.Parallel()
+	loseDurableOutsideATakeOver(t, true)
+}
+
+func loseDurableOutsideATakeOver(t *testing.T, fenced bool) {
+	t.Helper()
 	logs := captureIntakeLogs(t)
 	pool, ctx := deliveryTestPool(t)
 	key := seedHeadIssue(t, ctx, pool, 61)
@@ -29,6 +40,9 @@ func TestADurableLostOutsideATakeOverIsCreatedAgainAfterTheLastAckFloorRead(t *t
 		}
 	}
 	tuningFor(t).checked.Store(&checked)
+	if fenced {
+		WithFencedHold()(tuningFor(t))
+	}
 	holdClock := fakeIntakeClock()
 	start := holdClock.Now()
 	intake := newIntake(tuningFor(t), natsClient, pool, leases, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
@@ -60,6 +74,17 @@ func TestADurableLostOutsideATakeOverIsCreatedAgainAfterTheLastAckFloorRead(t *t
 	t.Cleanup(releaseLease)
 	testwait.Receive(t, fmt.Sprintf("the test to take the %s lease", consumerLease(bus.DispatchDeliveryDurable)), taken)
 
+	if fenced {
+		if _, err := duty.AdvanceGeneration(ctx, pool, intakeHoldName(bus.DispatchDeliveryDurable)); err != nil {
+			t.Fatal(err)
+		}
+		intake.mu.Lock()
+		handling := intake.delivering.handling
+		intake.mu.Unlock()
+		if _, err := duty.ExecFenced(handling, pool, `select 1`); !errors.Is(err, duty.ErrFenced) || !intake.fenced() {
+			t.Fatalf("control: a write of the handling after its generation moved answered %v, want its refusal to end the handling", err)
+		}
+	}
 	if err := natsClient.JS().DeleteConsumer(bus.Stream, bus.DispatchDeliveryDurable); err != nil {
 		t.Fatalf("delete the delivery durable: %v", err)
 	}

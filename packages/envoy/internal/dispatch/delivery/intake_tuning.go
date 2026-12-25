@@ -20,6 +20,7 @@ type intakeTuning struct {
 	takeDeadline            clock.Deadline
 	shortHolds              bool
 	reportEveryStandby      bool
+	fencedHold              bool
 	clock                   intakeClock
 	callClock               intakeClock
 	headWriteMaxDeliveries  uint64
@@ -88,6 +89,15 @@ func WithShortTestHolds(enabled bool) IntakeOption {
 // WithTestStandbyReports reports every actual standby decision without changing timers or ownership.
 func WithTestStandbyReports(enabled bool) IntakeOption {
 	return func(tuning *intakeTuning) { tuning.reportEveryStandby = enabled }
+}
+
+// WithFencedHold fences the handling of what the durable delivers by its hold's generation: each
+// subscription a take-over makes first advances the hold's generation (duty.AdvanceGeneration), and
+// the handling of what that subscription delivers runs under it (duty.WithFence), so a write the
+// handling makes through duty.BeginFenced commits only while no later take-over of the durable has
+// advanced it.
+func WithFencedHold() IntakeOption {
+	return func(tuning *intakeTuning) { tuning.fencedHold = true }
 }
 
 func (t *intakeTuning) holdSchedule() (ttl, renew, poll time.Duration) {

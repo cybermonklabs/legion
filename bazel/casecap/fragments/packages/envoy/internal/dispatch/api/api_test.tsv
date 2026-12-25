@@ -4156,7 +4156,6 @@
 ["TestTheLiveSocketUpgradesForACallerThatTakesGzip"]	300
 ["TestTheLiveSocketWritesNoDataFrameOnceItsContextIsDone"]	300
 ["TestTheMaintenanceLoopKeepsAKeyForItsWholeWindow"]	300
-["TestTheMaintenanceLoopResumesOwedDeliveries"]	300
 ["TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners"]	300
 ["TestTheMaintenancePassEndsAGoingRunNobodyReads"]	300
 ["TestTheMaintenancePassSweepsSearchRecords"]	300

@@ -1,6 +1,10 @@
 package gcp
 
-import corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
+import (
+	"slices"
+
+	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
+)
 
 type CloudConfig = cloudConfig
 
@@ -130,8 +134,8 @@ const (
 	ClusteredHubListenerGraceSeconds    = clusteredHubListenerGraceSeconds
 )
 
-// DispatchConnectionsPerPod is the most connections one app pod opens (dispatchConnectionsPerPod),
-// for the connection budget's tests outside the package, which count every pod at it.
+// DispatchConnectionsPerPod is the default connection demand of an app pod running all roles
+// (dispatchConnectionsPerPod), for the connection budget's tests outside the package.
 const DispatchConnectionsPerPod = dispatchConnectionsPerPod
 
 type DispatchSettings struct {
@@ -164,6 +168,7 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 	if err != nil {
 		return DispatchSettings{}, err
 	}
+	budget := s.connectionBudgets[s.hostname]
 	settings := DispatchSettings{
 		DatabaseVersion:        s.databaseVersion,
 		DatabaseName:           s.databaseName,
@@ -182,13 +187,46 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 		ServerURL:              s.serverURL(),
 		SignInDomain:           s.signIn.domain,
 		SignInWorkspaceDomains: s.signInWorkspaceDomains,
-		ConnectionBudget:       s.connectionBudget.budget,
-		ConnectionProcesses:    s.connectionBudget.processes,
+		ConnectionBudget:       budget.budget,
+		ConnectionProcesses:    budget.processes,
 
 		GitHubLinkClientSecretName: s.githubLinkClientSecretName,
 		GitHubLinkClientSecretKey:  s.githubLinkClientSecretKey,
 	}
 	return settings, nil
+}
+
+type DispatchRoleConnectionTerm = dispatchRoleConnectionTerm
+
+func DispatchRoleConnections(args *DispatchArgs) ([]DispatchRoleConnectionTerm, int, error) {
+	s, err := newDispatchSettings(args)
+	if err != nil {
+		return nil, 0, err
+	}
+	terms := slices.Collect(dispatchRoleConnectionTerms(s))
+	var total int
+	for _, term := range terms {
+		total += int(term.held().Int64())
+	}
+	return terms, total, nil
+}
+
+type DispatchPoolSetting struct {
+	Setting string
+	Set     func(*DispatchPoolSizesArgs, *int)
+}
+
+func DispatchPoolSettings() []DispatchPoolSetting {
+	var settings []DispatchPoolSetting
+	for _, row := range &dispatchPoolTable {
+		if row.configurable {
+			settings = append(settings, DispatchPoolSetting{
+				Setting: row.setting,
+				Set:     func(sizes *DispatchPoolSizesArgs, value *int) { *row.field(sizes) = value },
+			})
+		}
+	}
+	return settings
 }
 
 func DispatchKubeconfig(endpoint, ca, name string) string {

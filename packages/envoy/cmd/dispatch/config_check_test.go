@@ -255,6 +255,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_REDELIVERY_INTERVAL":          {"invalid-secret", nil},
 	"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL":  {"invalid-secret", nil},
 	"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL":   {"invalid-secret", nil},
+	"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD":    {"invalid-secret", nil},
 	"DISPATCH_TEST_PROCESS_HEARTBEAT":            {"invalid-secret", nil},
 	"DISPATCH_TEST_COVERAGE_FILL_TIMEOUT":        {"invalid-secret", nil},
 	"DISPATCH_TEST_COVERAGE_FILL_BACKOFF":        {"invalid-secret", nil},
@@ -1161,6 +1162,11 @@ func TestConfigCheckNamesEachRefusedSettingOfAPair(t *testing.T) {
 		{"a reader naming an issuer beside a refused issuer", map[string]string{issuer: configCheckCases[issuer].value, audience: "agents", readers: "reader=cipher"}, []string{issuer}},
 		{"a broker URL, a proxy URL and a CA file", map[string]string{broker: configCheckCases[broker].value, proxy: configCheckCases[proxy].value, caFile: configCheckCases[caFile].value}, []string{caFile, proxy, broker}},
 		{"a broker URL beside a stand-in IAM without the test hooks", map[string]string{broker: configCheckCases[broker].value, proxy: "https://proxy.example", caFile: ca, iam: "http://127.0.0.1:4242"}, []string{broker, iam}},
+		{"an unknown role beside a connection budget", map[string]string{"DISPATCH_ROLES": "web", "DISPATCH_CONNECTION_BUDGET": "1000", "DISPATCH_CONNECTION_PROCESSES": "1"}, []string{"DISPATCH_ROLES"}},
+		{"a pool size below its floor for the roles, with no connection budget", map[string]string{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_COMPACTION": "0"}, []string{"DISPATCH_POOL_SIZE_COMPACTION"}},
+		{"a pool size for a pool the roles do not open, with no connection budget", map[string]string{"DISPATCH_ROLES": "api", "DISPATCH_POOL_SIZE_OUTBOX": "2"}, []string{"DISPATCH_POOL_SIZE_OUTBOX"}},
+		{"two pool sizes, one below its floor and one for a pool the roles do not open", map[string]string{"DISPATCH_ROLES": "api", "DISPATCH_POOL_SIZE_COMPACTION": "0", "DISPATCH_POOL_SIZE_OUTBOX": "2"}, []string{"DISPATCH_POOL_SIZE_COMPACTION", "DISPATCH_POOL_SIZE_OUTBOX"}},
+		{"a pool size that is no number beside one below its floor", map[string]string{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_COMPACTION": "0", "DISPATCH_POOL_SIZE_SHARED": "many"}, []string{"DISPATCH_POOL_SIZE_COMPACTION", "DISPATCH_POOL_SIZE_SHARED"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"}
@@ -1173,7 +1179,7 @@ func TestConfigCheckNamesEachRefusedSettingOfAPair(t *testing.T) {
 		})
 	}
 	if n := calls.Load(); n != 0 {
-		t.Errorf("commands with refused pacing or GitHub link settings made %d connections, want none", n)
+		t.Errorf("commands with a refused setting of a pair made %d connections, want none", n)
 	}
 }
 

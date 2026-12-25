@@ -23,8 +23,8 @@ import (
 // A binary that takes fewer slots than it asks lowers its -test.parallel and no process count,
 // since FewestProcesses is this number.
 //
-// A server needs 8 x 137 test process connections + 20 suite connections + 3 reserved
-// superuser connections = 1119 to run all eight processes without shrinking their pools.
+// A server needs 8 x 141 test process connections + 20 suite connections + 3 reserved
+// superuser connections = 1151 to run all eight processes without shrinking their pools.
 // Every CI Postgres service allows 1255 (.github/scripts/postgres-service-settings.sh).
 //
 // A test that comes to need more than MaxProcessesAtOnce is refused by name, and
@@ -45,9 +45,9 @@ const MaxProcessesAtOnce = 8
 // is free, is refused by name (processSlots.poolSlot).
 const FewestProcesses = MaxProcessesAtOnce
 
-// RequiredConnections is what MaxProcessesAtOnce Dispatch processes would open together at
-// production's pool sizes as a deployment runs them, store.ConnectionsPerProcess each: without the
-// test hooks' listener a process started with DISPATCH_TEST_HOOKS=1 holds besides
+// RequiredConnections is what MaxProcessesAtOnce Dispatch processes running all roles would open
+// together at the default pool sizes, store.ConnectionsPerProcess each: without the test hooks'
+// listener a process started with DISPATCH_TEST_HOOKS=1 holds besides
 // (store.ConnectionsPerTestProcess).
 const RequiredConnections = MaxProcessesAtOnce * store.ConnectionsPerProcess
 
@@ -64,8 +64,9 @@ const RequiredConnections = MaxProcessesAtOnce * store.ConnectionsPerProcess
 const SuiteHeadroom = 20
 
 // ServerConnections gives the ceiling check a sizing reference for older builds that do not read
-// a pool budget: it leaves out the test hooks' listeners. The pod's legion-testpg allows
-// FullSizeServerConnections plus the superuser reserve, so PoolBudget does not scale down its pools.
+// a pool budget: it leaves out the test hooks' listeners. The pod's legion-testpg allows it plus the
+// superuser reserve, fewer than FullSizeServerConnections, so PoolBudget gives each process there its
+// share, ConnectionsPerProcess.
 const ServerConnections = RequiredConnections + SuiteHeadroom
 
 // FullSizeServerConnections is the fewest connections beyond its superuser reserve

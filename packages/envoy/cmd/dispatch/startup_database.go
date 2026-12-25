@@ -24,8 +24,8 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error) {
-	var opts []store.OpenOption
+func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers) (*store.Store, error) {
+	opts := []store.OpenOption{store.WithRoles(boot.Roles), store.WithPoolSizes(boot.PoolSizes), store.WithLeaseCallers(leaseCallers)}
 	if boot.PoolBudget > 0 {
 		opts = append(opts, store.WithPoolBudget(boot.PoolBudget))
 	}
@@ -60,7 +60,7 @@ func (startup *startupState) openDatabase() {
 
 	var database *store.Store
 	if boot.MigrateStep {
-		database = openStepDatabase(ctx, boot)
+		database = openStepDatabase(ctx, boot, startup.leaseCallers)
 		if database == nil {
 			startup.exitBoot()
 		}
@@ -71,7 +71,7 @@ func (startup *startupState) openDatabase() {
 			startup.exitBoot()
 		}
 	} else {
-		database, err = openServerStore(ctx, boot)
+		database, err = openServerStore(ctx, boot, startup.leaseCallers)
 		if err != nil {
 			slog.Error("dispatch: open database", "error", err)
 			os.Exit(1)
@@ -98,7 +98,7 @@ func (startup *startupState) openDatabase() {
 	logExtensionVersions(ctx, database.Pool, slog.Default(), "pg_textsearch")
 	var searchIndexesInBackground bool
 	if !boot.MigrateStep {
-		searchIndexesInBackground = buildSearchIndexesAtBoot(ctx, database, boot.SearchIndexBackground)
+		searchIndexesInBackground = buildSearchIndexesAtBoot(ctx, database, &startup.runner, boot.SearchIndexBackground)
 	}
 
 	if boot.CreateStaged {

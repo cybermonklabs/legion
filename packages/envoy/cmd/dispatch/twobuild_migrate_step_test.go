@@ -163,7 +163,7 @@ func TestTheFirstCandidateIsReadyThoughAnOlderBuildWroteAnAskAfterTheStep(t *tes
 	b.b = b.launchCurrent(t, releaseDSN(t, b.databaseURL(t), "application_name", candidateTickApplication), nil)
 	testwait.Eventually(t, "the candidate's registration waiting on the held registry", func() bool {
 		return migrateRead[bool](t, b.database, `select exists (select from pg_stat_activity
-			where datname = current_database() and application_name = $1
+			where datname = current_database() and split_part(application_name, '/', 1) = $1
 			and query like '%pg_advisory_xact_lock($1)%' and `+lockwaittest.WaitingOn("advisory")+`)`, candidateTickApplication)
 	})
 	waitReadyz(t, b.b, "registry")

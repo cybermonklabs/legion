@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -583,5 +584,77 @@ func TestTheSettlerReadsNoCIRecordWithoutAMark(t *testing.T) {
 	}
 	if reads := counting.reads.Load(); reads != 0 {
 		t.Fatalf("ten passes with no mark read %d CI records, want none", reads)
+	}
+}
+
+func TestASettleOfAHolderThatLostItsLeaseStoresNothing(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                string
+		noMark              bool
+		endState, endReason string
+	}{
+		{"a round with a mark", false, "no", "no_result"},
+		{"a round with no mark", true, "yes", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCheckStatesRig(t, checkStatesTwoChecks)
+			a, b := rig.settler, rig.newSettler(t, "check states of a second process")
+			settleOwedBy(t, rig.database, b)
+			ctx := poolguard.WithTransactionTracking(t.Context())
+			writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+			settleBy(t, rig, b)
+			wantK1 := func(step, state, reason string) {
+				t.Helper()
+				if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, "k1"); !held || row.state != state || row.reason != reason {
+					t.Fatalf("%s: k1 at H1 is %s/%s (held %v), want %s/%s", step, row.state, row.reason, held, state, reason)
+				}
+			}
+
+			var change string
+			if row.noMark {
+				rig.exec(t, `update check_states set event_seq = 0 where issue_key = $1 and check_block_id = 'k1'`, rig.issue)
+			} else {
+				change = eachHeadResult(t, rig.handler, rig.issue, "k1", "implementer", "pass", eachHeadH1)
+			}
+			holdA := newHoldOnce(t)
+			a.hooks.afterCompute = holdA.hook
+			a.schedule.rounds = 1
+			settled := make(chan [3]bool, 1)
+			go func() {
+				ran, failed, owed := a.settle(ctx, rig.issue)
+				settled <- [3]bool{ran, failed, owed}
+			}()
+			holdA.await(t, "A's settle")
+			dutytest.LoseLease(t, rig.database.Pool, checkStatesLeasePrefix+rig.issue)
+			if row.noMark {
+				eachHeadResult(t, rig.handler, rig.issue, "k1", "implementer", "pass", eachHeadH1)
+			} else if retracted := retractAsPerson(t, rig.handler, change, "Writer 2 retracts the pass."); retracted.Code != http.StatusCreated {
+				t.Fatalf("writer 2's retraction: status=%d body=%s", retracted.Code, retracted.Body.String())
+			}
+			settleBy(t, rig, b)
+			wantK1("after B's settle", row.endState, row.endReason)
+
+			after := lastEventID(t, rig.database)
+			serial, err := checkStatesSerial(ctx, rig.database.Pool, rig.issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			holdA.release()
+			if outcome := testwait.Receive(t, "A's settle", settled); outcome != [3]bool{false, true, false} {
+				t.Fatalf("A's settle answered ran, failed, owed = %v, want a settle its refused commit ended", outcome)
+			}
+			if events := checkStateEventsAfter(t, rig.database, after); len(events) != 0 {
+				t.Fatalf("A's refused settle published %v, want nothing", eventLines(events))
+			}
+			if now, err := checkStatesSerial(ctx, rig.database.Pool, rig.issue); err != nil || now != serial {
+				t.Fatalf("A's refused settle left the serial at %d (%v), want %d", now, err, serial)
+			}
+			wantK1("at the end", row.endState, row.endReason)
+			if marks := marksHeld(t, rig.database, rig.issue); len(marks) != 0 {
+				t.Fatalf("%d marks of %s are left, want none", len(marks), rig.issue)
+			}
+		})
 	}
 }

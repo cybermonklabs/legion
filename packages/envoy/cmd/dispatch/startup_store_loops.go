@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"log/slog"
 	"time"
 
@@ -25,79 +26,115 @@ func (startup *startupState) startStoreLoops() {
 	if boot.CursorFillBatchSize != 0 {
 		database.CursorFillBatchSize = boot.CursorFillBatchSize
 	}
-	listenerHub, wakes, leases := startup.listenerHub, startup.wakes, startup.leases
+	listenerHub, wakes, leases, runner := startup.listenerHub, startup.wakes, startup.leases, &startup.runner
 	schemaWake := wakes.schema
 	excerptsWake, editNoticesWake := wakes.excerpts, wakes.editNotices
-	settlementResumptionLeases, searchTermStatsLeases := leases.settlementResumption, leases.searchTermStats
-	referenceExcerptLeases, documentCompactionLeases, editNoticesLeases := leases.referenceExcerpt, leases.documentCompaction, leases.editNotices
-	blockIndexLeases, refsFormsLeases := leases.blockIndex, leases.refsForms
-	embeddingProjectKeyFillLeases, searchItemsFillLeases := leases.embeddingProjectKeyFill, leases.searchItemsFill
-	meaningVectorsFillLeases := leases.meaningVectorsFill
+
 	registered := &startup.registered
-	go (&schemanodes.Installer{
-		Store: database.Pool,
-		Wake:  schemaWake,
-		OnSwitch: func() {
-			if registration := registered.Load(); registration != nil {
-				refreshRegistrySchema(ctx, registration)
-			}
-			documentService.CloseDocumentSockets()
-		},
-	}).Run(poolguard.WithTransactionTracking(ctx))
-	go api.RunEmbeddingProjectKeyFill(ctx, database, embeddingProjectKeyFillLeases)
-	go api.RunMeaningVectorsFill(ctx, database, meaningVectorsFillLeases, boot.MeaningVectorsFillPacing)
+	runner.startJob(jobSchemaInstaller, func() {
+		(&schemanodes.Installer{
+			Store: database.Pool,
+			Wake:  schemaWake,
+			OnSwitch: func() {
+				if registration := registered.Load(); registration != nil {
+					refreshRegistrySchema(ctx, registration)
+				}
+				documentService.CloseDocumentSockets()
+			},
+		}).Run(poolguard.WithTransactionTracking(ctx))
+	})
+	runner.startJob(jobEmbeddingProjectKeyFill, func() {
+		api.RunEmbeddingProjectKeyFill(ctx, database, leases.jobs[jobEmbeddingProjectKeyFill], boot.LeaseInterval)
+	})
+	runner.startJob(jobMeaningVectorsFill, func() {
+		api.RunMeaningVectorsFill(ctx, database, leases.jobs[jobMeaningVectorsFill], boot.MeaningVectorsFillPacing, boot.LeaseInterval)
+	})
 	if !boot.MigrateStep {
 		startup.startMeaningVectorIndexBuild()
 	}
-	go api.RunSearchItemsWorker(ctx, database, wakes.searchItemsEvents)
-	go func() {
-		api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
-		api.RunBM25CountsFill(ctx, database, searchItemsFillLeases, startup.answersLatency, startup.serving)
-	}()
-	go api.RunFileTextExtractor(ctx, database, startup.fileStore)
+	runner.startJob(jobSearchItemsWorker, func() { api.RunSearchItemsWorker(ctx, database, wakes.searchItemsEvents) })
+	runner.startJob(jobFileTextExtractor, func() { api.RunFileTextExtractor(ctx, database, startup.fileStore) })
+	runner.startJob(jobSearchItemsFill, func() {
+		api.RunSearchItemsFill(ctx, database, leases.jobs[jobSearchItemsFill], boot.LeaseInterval)
+	})
+	runner.startJob(jobBM25CountsFill, func() {
+		api.RunBM25CountsFillAfterSearchItems(ctx, database, leases.jobs[jobBM25CountsFill], startup.answersLatency, startup.serving, boot.LeaseInterval)
+	})
 	startup.startSearchIndexBuild()
-	go api.RunIndexRetirement(ctx, database, api.IndexRetirementRetry, startup.serving)
-	go api.RunPriorityMembersFill(ctx, database)
-	go api.RunIssueResolvedFill(ctx, database)
-	go api.RunPriorityMembersFieldsFill(ctx, database)
-	go api.RunPriorityMembersOrderFill(ctx, database)
-	go mergewindow.RunJournalPrune(ctx, database.Pool, slog.Default())
-	go documentService.RunSettlementResumption(ctx, settlementResumptionLeases)
-	runRoomSync := documentService.RegisterRoomSync(listenerHub)
-	go runRoomSync(ctx)
-	go documentService.RunSchemaAdmission(ctx)
-	go api.RunSearchTermStatsRefresh(ctx, database.Pool, api.SearchTermStatsInterval, searchTermStatsLeases)
-	go documentService.RunTaskProgressReconciliation(ctx, wakes.taskProgressOwed, wakes.taskProgressMembership)
-	go documentService.RunReferenceExcerptReconciliation(ctx, referenceExcerptLeases, excerptsWake)
-	go documentService.RunCompactionSweep(ctx, documentCompactionLeases)
-	if boot.TextTreeFillOff {
-		slog.Info(textTreeFillDeferredLine, "setting", "DISPATCH_TEXT_TREE_FILL", "value", "off")
-	} else if !boot.MigrateStep {
-		startup.startTextTreeFill()
+	runner.startJob(jobIndexRetirement, func() {
+		api.RunIndexRetirement(ctx, database, api.IndexRetirementRetry, startup.serving)
+	})
+	runner.startJob(jobPriorityMembersFill, func() { api.RunPriorityMembersFill(ctx, database) })
+	runner.startJob(jobIssueResolvedFill, func() { api.RunIssueResolvedFill(ctx, database) })
+	runner.startJob(jobPriorityMembersFieldsFill, func() { api.RunPriorityMembersFieldsFill(ctx, database) })
+	runner.startJob(jobPriorityMembersOrderFill, func() { api.RunPriorityMembersOrderFill(ctx, database) })
+	runner.startJob(jobMergeWindowJournalPrune, func() { mergewindow.RunJournalPrune(ctx, database.Pool, slog.Default()) })
+	runner.startJob(jobSettlementResumption, func() {
+		documentService.RunSettlementResumption(ctx, leases.jobs[jobSettlementResumption], boot.LeaseInterval)
+	})
+	if runner.allows(jobRoomSync) {
+		runRoomSync := documentService.RegisterRoomSync(listenerHub)
+		runner.startJob(jobRoomSync, func() { runRoomSync(ctx) })
 	}
-	go (&hnswfreeze.Worker{Pool: database.Pool, Threshold: boot.HNSWFreezeThreshold,
-		Every: boot.HNSWFreezeInterval}).Run(ctx, leases.hnswFreeze)
-	go documentService.RunEditNotices(ctx, editNoticesLeases, editNoticesWake)
-	if wakes.blockIndexTest == nil {
-		go documentService.RunBlockIndexReconciliation(ctx, blockIndexLeases)
-	} else {
-		go documentService.RunBlockIndexReconciliationOnWake(ctx, blockIndexLeases, wakes.blockIndexTest)
+	runner.startJob(jobSchemaAdmission, func() { documentService.RunSchemaAdmission(ctx) })
+	runner.startJob(jobTermStatisticsRefresh, func() {
+		api.RunSearchTermStatsRefresh(ctx, database.Pool, cmp.Or(boot.LeaseInterval, api.SearchTermStatsInterval), leases.jobs[jobTermStatisticsRefresh])
+	})
+	runner.startJob(jobTaskProgressReconciliation, func() {
+		documentService.RunTaskProgressReconciliation(ctx, wakes.taskProgressOwed, wakes.taskProgressMembership)
+	})
+	runner.startJob(jobReferenceExcerptReconciliation, func() {
+		documentService.RunReferenceExcerptReconciliation(ctx, leases.jobs[jobReferenceExcerptReconciliation], excerptsWake, boot.LeaseInterval)
+	})
+	runner.startJob(jobCompactionSweep, func() {
+		documentService.RunCompactionSweep(ctx, leases.jobs[jobCompactionSweep], boot.LeaseInterval)
+	})
+	if runner.allows(jobDisplayTreeFill) {
+		if boot.TextTreeFillOff {
+			slog.Info(textTreeFillDeferredLine, "setting", "DISPATCH_TEXT_TREE_FILL", "value", "off")
+		} else if !boot.MigrateStep {
+			startup.startTextTreeFill()
+		}
 	}
-	go documentService.RunRefsFormsReconciliation(ctx, refsFormsLeases)
+	runner.startJob(jobHNSWFreeze, func() {
+		(&hnswfreeze.Worker{Pool: database.Pool, Threshold: boot.HNSWFreezeThreshold,
+			Every: boot.HNSWFreezeInterval}).Run(ctx, leases.jobs[jobHNSWFreeze])
+	})
+	runner.startJob(jobEditNotices, func() {
+		documentService.RunEditNotices(ctx, leases.jobs[jobEditNotices], editNoticesWake, boot.LeaseInterval)
+	})
+	runner.startJob(jobBlockIndexReconciliation, func() {
+		if wakes.blockIndexTest == nil {
+			documentService.RunBlockIndexReconciliation(ctx, leases.jobs[jobBlockIndexReconciliation], boot.LeaseInterval)
+		} else {
+			documentService.RunBlockIndexReconciliationOnWake(ctx, leases.jobs[jobBlockIndexReconciliation], wakes.blockIndexTest)
+		}
+	})
+	runner.startJob(jobRefsFormsReconciliation, func() {
+		documentService.RunRefsFormsReconciliation(ctx, leases.jobs[jobRefsFormsReconciliation], boot.LeaseInterval)
+	})
 	// kept for one release: decisions-step
 	if !boot.MigrateStep && !boot.HoldDecisionsStep {
-		go decisionStep.Run(ctx, decisionsStepInterval(boot))
+		runner.startJob(jobDecisionStep, func() { decisionStep.Run(ctx, decisionsStepInterval(boot)) })
 	}
 }
 
 func (startup *startupState) startTextTreeFill() {
+	if !startup.runner.allows(jobDisplayTreeFill) {
+		return
+	}
 	slog.Info(textTreeFillStartLine)
-	go texttreefill.Run(startup.ctx, startup.database.Pool, startup.leases.textTreeFill, buildCommit)
+	startup.runner.startJob(jobDisplayTreeFill, func() {
+		texttreefill.Run(startup.ctx, startup.database.Pool, startup.leases.jobs[jobDisplayTreeFill], buildCommit, startup.boot.LeaseInterval)
+	})
 }
 
 func (startup *startupState) startMeaningVectorIndexBuild() {
+	if !startup.runner.allows(jobMeaningVectorIndexBuild) {
+		return
+	}
 	slog.Info(meaningVectorIndexBuildStartLine)
-	go api.RunMeaningVectorIndexBuild(startup.ctx, startup.database)
+	startup.runner.startJob(jobMeaningVectorIndexBuild, func() { api.RunMeaningVectorIndexBuild(startup.ctx, startup.database) })
 }
 
 // kept for one release: decisions-step

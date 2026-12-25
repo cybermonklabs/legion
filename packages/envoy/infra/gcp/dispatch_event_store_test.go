@@ -72,6 +72,38 @@ func TestDispatchEventStoreRendersItsThreeSettings(t *testing.T) {
 	require.Equal(t, readGolden(t, "dispatch-registrations.golden"), dispatchRegistrations(m))
 }
 
+func TestOnlyARolesEntryThatRunsWorkerReadsTheEventStore(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		entries []gcp.DispatchRoleArgs
+		readers []string
+	}{
+		{"api and worker apart", dispatchRoleArgs().Roles, []string{roleDispatchWorker}},
+		{"one entry runs all three", []gcp.DispatchRoleArgs{{Name: roleDispatchName, Roles: []string{"api", "rooms", "worker"}, Replicas: pulumi.IntRef(2)}}, []string{roleDispatchName}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			args := dispatchRoleArgs()
+			args.Roles = row.entries
+			setEventStore(args)
+			m := renderDispatchRoles(t, args)
+			for _, entry := range row.entries {
+				env := dispatchRoleEnv(t, m, entry.Name)
+				if slices.Contains(row.readers, entry.Name) {
+					require.Equal(t, eventStoreURL, env["DISPATCH_CLICKHOUSE_URL"], entry.Name)
+					require.Equal(t, eventStoreUser, env["DISPATCH_CLICKHOUSE_SCHEMA_USER"], entry.Name)
+					require.Equal(t, map[string]any{"name": roleDispatchName + "-dispatch", "key": "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"}, env["DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"], entry.Name)
+					continue
+				}
+				for name := range env {
+					require.NotContains(t, name, "CLICKHOUSE", "%s (roles %v) reads a setting of the store", entry.Name, entry.Roles)
+				}
+			}
+		})
+	}
+}
+
 func TestDispatchRendersNoEventStoreUnset(t *testing.T) {
 	t.Parallel()
 	m, err := runDispatch(t, dispatchArgs(), true)

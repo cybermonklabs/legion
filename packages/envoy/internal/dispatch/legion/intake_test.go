@@ -64,7 +64,8 @@ type intakeRig struct {
 	changes *rigChanges
 	// stateOptions are the options each intake the rig starts calls its daemons with
 	// (Intake.stateOptions): none, or the window a test gives its daemons' answers (windowed).
-	stateOptions []Option
+	stateOptions   []Option
+	durableOptions []delivery.IntakeOption
 	// run is the daemon run the rig's messages name unless a test names another.
 	run string
 	// published numbers the rig's messages, so each has an id and a dedupe key of its own.
@@ -526,7 +527,7 @@ func (r *intakeRig) begin(source timeSource, set func(*Intake)) {
 		r.t.Fatalf("connect the intake: %v", err)
 	}
 	r.t.Cleanup(client.Close)
-	intake := NewIntake(client, r.database.Pool, r.leases, r.wake, StateReaders{})
+	intake := NewIntake(client, r.database.Pool, r.leases, r.wake, StateReaders{}, r.durableOptions...)
 	intake.clock = source
 	// No hand-back of the test's own (intakeRun.handBackAfter) until set gives one.
 	intake.handBackAfter = nil

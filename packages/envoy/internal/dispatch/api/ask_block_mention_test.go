@@ -83,7 +83,7 @@ func drainBlockIndexes(t *testing.T, database *store.Store, service *docs.Servic
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		service.RunBlockIndexReconciliation(ctx, leases)
+		service.RunBlockIndexReconciliation(ctx, leases, 0)
 	}()
 	defer func() {
 		stop()

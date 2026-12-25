@@ -1,7 +1,9 @@
 package api
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -29,8 +31,8 @@ const (
 // lock, and drains only where it does. Between passes it sends no statement. The boot registers
 // wake on the process's listener hub before the hub runs (cmd/dispatch's configureWakes), and the
 // hub signals it after each LISTEN too (pglisten.Hub.Wake), so rows whose notification reached no
-// process while the hub had no connection are drained then. The boot starts it in every process
-// (cmd/dispatch/startup_store_loops.go).
+// process while the hub had no connection are drained then. Every process whose roles include
+// worker starts it (cmd/dispatch/roles.go).
 //
 // It takes no lease. Each batch takes, first in its own transaction, the one advisory lock every
 // writer of search_items takes, the fill's batches too (store's lockSearchItemsQuery), so two
@@ -90,26 +92,28 @@ const searchItemsFillRetry = 5 * time.Minute
 // starts it in the background (cmd/dispatch/startup_store_loops.go); this is the lease around it.
 //
 // Its loop is runLeasedFill's (api/leased_fill.go), for the reasons given there:
-// duty.Exclusive makes one attempt, so the process that skipped tries again every
-// searchItemsFillRetry, jittered; duty's loops tick for ever and gate on a period, and a pass made
-// once in the life of a release has no period. A failure is logged and the process serves on,
-// refusing a search of the present until a later try finishes the fill (searchItemsReady); ctx
-// ending is no failure. The one failure it stops on for good is the fill's record not being there
-// to read (store.ErrSearchItemsFillGone, progressRowGone): waiting brings neither the row nor its
-// table back.
+// duty.Exclusive makes one attempt, so the process that skipped tries again after a wait,
+// jittered; duty's loops tick for ever and gate on a period, and a pass made once in the life of a
+// release has no period. A zero retry uses searchItemsFillRetry. A nonzero retry, which only a
+// test sets (the server's DISPATCH_TEST_LEASE_INTERVAL), replaces that wait before jitter. A
+// failure is logged and the process serves on, refusing a search of the present until a later try
+// finishes the fill (searchItemsReady); ctx ending is no failure. The one failure it stops on for
+// good is the fill's record not being there to read (store.ErrSearchItemsFillGone,
+// progressRowGone): waiting brings neither the row nor its table back.
 //
 // store.Store.FillSearchItems resumes from its saved position under the worker's transaction
 // lock. It starts every pass and every kind at one item so a worker need not wait behind an
 // unmeasured batch.
-func RunSearchItemsFill(ctx context.Context, database *store.Store, leases duty.Leases) {
-	runSearchItemsFillOn(ctx, clock.Real(), database, leases)
+func RunSearchItemsFill(ctx context.Context, database *store.Store, leases duty.Leases, retry time.Duration) {
+	runSearchItemsFillOn(ctx, clock.Real(), database, leases, retry)
 }
 
-func runSearchItemsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases) {
+func runSearchItemsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, retry time.Duration) {
+	retry = cmp.Or(retry, searchItemsFillRetry)
 	runLeasedFill(ctx, c, leases, searchItemsFillLease, fillLoop{
 		fill:           database.FillSearchItems,
 		done:           database.SearchItemsFillDone,
-		retry:          searchItemsFillRetry,
+		retry:          retry,
 		gone:           store.ErrSearchItemsFillGone,
 		table:          "search_items_fill",
 		failedLine:     "dispatch: the search items fill failed",
@@ -125,9 +129,8 @@ var bm25CountsFillPauseLines = sessionanswers.PauseLines{
 
 // RunBM25CountsFill makes the BM25 counts fill's pass (store.FillBM25CountsWhen) under
 // searchItemsFillLease, pausing before each batch while the answers reads latency times are slow
-// (sessionanswers.Pause). The boot runs it on the search items fill's goroutine once
-// RunSearchItemsFill returns, so it holds that fill's reservation and lease after that fill is done
-// (cmd/dispatch/startup_store_loops.go).
+// (sessionanswers.Pause). The boot runs it in a process whose roles include api, on a lease caller
+// of its own, once the search items fill has finished (RunBM25CountsFillAfterSearchItems).
 //
 // It takes nothing and writes nothing until serving closes, once the process listens and the
 // registry of live server processes admitted it, as the keyword fill does (textversions'
@@ -135,16 +138,53 @@ var bm25CountsFillPauseLines = sessionanswers.PauseLines{
 // registry has not admitted serves none, so before then the pause would never hold the fill back.
 // So it writes nothing in a process the registry refuses or still waits to admit. ctx ending
 // before serving closes returns at once.
-func RunBM25CountsFill(ctx context.Context, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency, serving <-chan struct{}) {
+func RunBM25CountsFill(ctx context.Context, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency, serving <-chan struct{}, retry time.Duration) {
 	select {
 	case <-ctx.Done():
 		return
 	case <-serving:
 	}
-	runBM25CountsFillOn(ctx, clock.Real(), database, leases, latency)
+	runBM25CountsFillOn(ctx, clock.Real(), database, leases, latency, retry)
 }
 
-func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency) {
+// RunBM25CountsFillAfterSearchItems runs RunBM25CountsFill once the search items fill's record
+// reads done, reading it every retry (searchItemsFillRetry when retry is zero), and the pass tries
+// the lease again after the same retry. The two fills share searchItemsFillLease, and a BM25 pass
+// that took it first would hold it through its pauses while search answers
+// SEARCH_ITEMS_NOT_FILLED until the search items fill takes it. A record that is not there to read
+// (store.ErrSearchItemsFillGone) stops it for good without a pass, as it stops RunSearchItemsFill:
+// waiting brings neither the row nor its table back, so that fill never reads done.
+func RunBM25CountsFillAfterSearchItems(ctx context.Context, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency, serving <-chan struct{}, retry time.Duration) {
+	retry = cmp.Or(retry, searchItemsFillRetry)
+	if awaitSearchItemsFill(ctx, clock.Real(), database, retry) {
+		RunBM25CountsFill(ctx, database, leases, latency, serving, retry)
+	}
+}
+
+func awaitSearchItemsFill(ctx context.Context, c clock.Clock, database *store.Store, retry time.Duration) bool {
+	for {
+		done, err := database.SearchItemsFillDone(ctx)
+		switch {
+		case ctx.Err() != nil:
+			return false
+		case done:
+			return true
+		case errors.Is(err, store.ErrSearchItemsFillGone):
+			slog.Error("dispatch: the search items fill has no record to read, so this process will not run the BM25 count fill",
+				"error", err, "progress_table", "search_items_fill")
+			return false
+		case err != nil:
+			slog.Warn("dispatch: BM25 count fill could not read whether the search items fill is done", "error", err)
+		default:
+			slog.Info("dispatch: BM25 count fill waits for the search items fill to finish")
+		}
+		if c.Sleep(ctx, duty.Jittered(retry)) != nil {
+			return false
+		}
+	}
+}
+
+func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency, retry time.Duration) {
 	var pause func(context.Context) error
 	if latency != nil {
 		pause = sessionanswers.Pause(latency, c.Now, c.Sleep, slog.Default(), bm25CountsFillPauseLines)
@@ -152,7 +192,7 @@ func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Sto
 	loop := fillLoop{
 		fill:           func(ctx context.Context) (int64, error) { return database.FillBM25CountsWhen(ctx, pause) },
 		done:           database.BM25CountsFillDone,
-		retry:          searchItemsFillRetry,
+		retry:          cmp.Or(retry, searchItemsFillRetry),
 		gone:           store.ErrBM25CountsFillGone,
 		table:          "search_items_bm25_terms_fill",
 		failedLine:     "dispatch: BM25 count fill failed",
