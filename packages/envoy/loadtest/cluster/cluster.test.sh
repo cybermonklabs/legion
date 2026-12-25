@@ -6014,27 +6014,32 @@ no_create || fail "up created something before refusing a preStop wait above the
 pass "the grace and preStop wait default to production's 35 s and 5 s and a wait above the grace is refused; rollout.json gives each pod's build, its start and readiness, and its deletion from its deletionTimestamp or the first listing it was gone from"
 }
 
-part_tenfold_seed() {
-
+# tenfold_seed_setup: the in-cluster loadgen and fixturebuckets a tenfold --seed part runs, exported
+# as the in-cluster environment, and the images and flags of its runs in the calling part's
+# envimg, oldimg, incluster_args, mix_args and seed_fake_args.
+tenfold_seed_setup() {
 local incluster_loadgen=$tmp/incluster-loadgen incluster_fixturebuckets=$tmp/incluster-fixturebuckets
-local envimg oldimg mix_args incluster_env incluster_args seed_fake_args bad seed_flags flags run_dir created seedfin_at mult_at run_at
-local seed_create head_create head_complete head_scale readyz build img want doc kind name file rendered got lists
 go build -o "$incluster_loadgen" ./loadtest
 chmod +x "$incluster_loadgen"
 go build -o "$incluster_fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+export LOADTEST_CLUSTER_IN_CLUSTER=1 "LOADTEST_CLUSTER_LOADGEN=$incluster_loadgen" "LOADTEST_CLUSTER_FIXTUREBUCKETS=$incluster_fixturebuckets"
 envimg=ghcr.io/cybermonklabs/legion/envoy@sha256:$(printf 'b%.0s' {1..64})
 oldimg=ghcr.io/cybermonklabs/legion/envoy@sha256:$(printf 'a%.0s' {1..64})
-incluster_env=(LOADTEST_CLUSTER_IN_CLUSTER=1 "LOADTEST_CLUSTER_LOADGEN=$incluster_loadgen" "LOADTEST_CLUSTER_FIXTUREBUCKETS=$incluster_fixturebuckets")
 incluster_args=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --dispatch-commit "$commit_ok" "${stand_in_args[@]}"
   --dispatch-image "$envimg" --listener-image "ghcr.io/cybermonklabs/legion/envoy@sha256:$(printf 'c%.0s' {1..64})"
   --legion-sample "$legion_sample")
 mix_args=(--mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 2m --name ts "${embed_args[@]}")
 seed_fake_args=(--github-fake sample --github-fake-image "ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})"
   --merge-window-no-record "the test's merge window worker has no record of the day" --merges-per-day 100)
+}
+
+part_tenfold_seed() {
+
+local envimg oldimg mix_args incluster_args seed_fake_args bad seed_flags flags run_dir created seedfin_at mult_at run_at
+tenfold_seed_setup
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-seed-refusals
-export "${incluster_env[@]}"
 for bad in "--seed --dump-bucket $restore_bucket --dump-prefix $restore_prefix|are two sources of the copy's data" \
   "--seed ${cloudsql_args[*]}|not into --database cloudsql" \
   "--seed --multiple 2|it takes no --multiple" \
@@ -6089,7 +6094,15 @@ grep '^replay-mix-ts ' "$fake/runner-starts" | grep -qF -- ' -attribution-stage 
   fail "tenfold --seed's replay does not stage the attribution pass as its window opens: $(grep '^replay-mix-ts ' "$fake/runner-starts")"
 grep -q 'create database dispatch template dispatch_seed' "$fake/kubectl.log" || fail "tenfold --seed did not make database dispatch again from the seed"
 [ ! -f "$fake/lock.json" ] || fail "tenfold --seed did not run down (the lock is still there)"
-pass "in-cluster tenfold --seed runs up, the seed (loadgen seed, seed-refs, seed-finish) and no restore, makes database dispatch again from it, copies at multiple 1 with no private project from the seed's own created_at, then replay-mix, whose run stages the attribution pass as its window opens, and down; it refuses the dump's flags, --database cloudsql and copy's flags beside it, --seed-image without it, and --seed with no --github-fake or no --merges-per-day, before anything is created"
+pass "in-cluster tenfold --seed runs up, the seed (loadgen seed, seed-refs, seed-finish) and no restore, makes database dispatch again from it, copies at multiple 1 with no private project from the seed's own created_at, then replay-mix, whose run stages the attribution pass as its window opens, and down; it refuses the dump's flags, --database cloudsql and copy's flags beside it, --seed-image without it, --seed with no --github-fake or no --merges-per-day, and a --background-multiple above --seed-multiple, before anything is created"
+}
+
+part_tenfold_seed_stops() {
+
+local envimg oldimg mix_args incluster_args seed_fake_args
+tenfold_seed_setup
+export FAKE_FAST_SLEEP=$replay_fast_sleep FAKE_COPY_SOURCE=seed
+export "${pod_dsn_env[@]}"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-seed-term
@@ -6100,6 +6113,22 @@ grep -qF 'tenfold: exiting with status 143; tearing run' "$tmp/out" || fail "ten
 ! grep -q '^seed-refs ' "$fake/runner-starts" || fail "tenfold went on to loadgen seed-refs after the TERM"
 [ ! -f "$fake/lock.json" ] || fail "tenfold --seed stopped by a TERM did not run down (the lock is still there)"
 pass "a TERM mid-seed ends tenfold with 143, starts nothing after the seed, and tears the run down"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-seed-runner-log
+FAKE_STAND_IN_DOWN=stub-broker run_cluster tenfold "${incluster_args[@]}" "${seed_fake_args[@]}" --seed "${mix_args[@]}"
+{ ((RC != 0)) && grep -qF 'its log is /work/logs/stub-broker.log in the runner pod' "$tmp/out" &&
+  grep -qF 'the last 40 lines of /work/logs/stub-broker.log in the runner pod:' "$tmp/out" && grep -qxF 'fake runner log tail' "$tmp/out"; } ||
+  fail "in-cluster, the stop that names the stand-in's log in the runner pod did not print its last lines (exit $RC): $(tail -n 5 "$tmp/out")"
+pass "in-cluster, a stop of tenfold --seed that names a stand-in's log in the runner pod prints its last lines"
+}
+
+part_tenfold_seed_image() {
+
+local envimg oldimg mix_args incluster_args seed_fake_args run_dir seed_create seedfin_at head_create head_complete head_scale readyz
+tenfold_seed_setup
+export FAKE_FAST_SLEEP=$replay_fast_sleep FAKE_COPY_SOURCE=seed
+export "${pod_dsn_env[@]}"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-seed-image
@@ -6127,7 +6156,15 @@ grep -qxF "          image: $envimg" <<<"$(doc_of Job migrate-dispatch "$fake/jo
 awk -v c="$head_create" 'NR < c && /scale deployment dispatch --replicas [1-9]/' "$fake/kubectl.log" | grep -q . ||
   fail "the older build served no seed before the head's migrate Job"
 [ ! -f "$fake/lock.json" ] || fail "tenfold --seed --seed-image did not run down"
-unset FAKE_MIGRATE_IMAGE
+pass "tenfold --seed --seed-image makes the seed with the older build, then applies the head's build in its place, whose migrate Job runs on the seed and completes before any pod of the head's build is scaled, and the head's servers are waited for on /readyz; --seed-multiple 2 multiplies the seed twice"
+}
+
+part_tenfold_seed_image_settings() {
+
+local envimg oldimg mix_args incluster_args seed_fake_args build img want doc kind name file rendered got lists
+tenfold_seed_setup
+export FAKE_FAST_SLEEP=$replay_fast_sleep FAKE_COPY_SOURCE=seed
+export "${pod_dsn_env[@]}"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-seed-image-settings
@@ -6151,15 +6188,7 @@ grep -qF "the image $oldimg lists no DISPATCH_FINAL_METRICS_LOG" "$tmp/out" ||
   fail "tenfold's log does not name the older build $oldimg as one whose pods and Jobs run without DISPATCH_FINAL_METRICS_LOG: $(grep -F DISPATCH_FINAL_METRICS_LOG "$tmp/out")"
 ! grep -qF "the image $envimg lists no DISPATCH_FINAL_METRICS_LOG" "$tmp/out" ||
   fail "tenfold's log names the head's build $envimg, whose probe lists DISPATCH_FINAL_METRICS_LOG, as one without it"
-unset FAKE_MIGRATE FAKE_NO_FINAL_METRICS_IMAGE
-
-reset_fake
-export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-seed-runner-log
-FAKE_STAND_IN_DOWN=stub-broker run_cluster tenfold "${incluster_args[@]}" "${seed_fake_args[@]}" --seed "${mix_args[@]}"
-{ ((RC != 0)) && grep -qF 'its log is /work/logs/stub-broker.log in the runner pod' "$tmp/out" &&
-  grep -qF 'the last 40 lines of /work/logs/stub-broker.log in the runner pod:' "$tmp/out" && grep -qxF 'fake runner log tail' "$tmp/out"; } ||
-  fail "in-cluster, the stop that names the stand-in's log in the runner pod did not print its last lines (exit $RC): $(tail -n 5 "$tmp/out")"
-pass "tenfold --seed --seed-image makes the seed with the older build, then applies the head's build in its place, whose migrate Job runs on the seed and completes before any pod of the head's build is scaled, and the head's servers are waited for on /readyz; each build's Deployment and migrate Job carry DISPATCH_FINAL_METRICS_LOG only where that build's own probe lists it, so an older build whose migrate step refuses the setting makes the seed, and the log names that build; --seed-multiple 2 multiplies the seed twice; --background-multiple above --seed-multiple is refused; in-cluster, a stop naming a log in the runner pod prints its last lines"
+pass "each build's Deployment and migrate Job of tenfold --seed --seed-image carry DISPATCH_FINAL_METRICS_LOG only where that build's own probe lists it, so an older build whose migrate step refuses the setting makes the seed, and the log names that build"
 }
 
 cat >"$tmp/cluster-override.sh" <<EOF

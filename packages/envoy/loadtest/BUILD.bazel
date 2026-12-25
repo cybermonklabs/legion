@@ -950,6 +950,7 @@ go_test(
 # gazelle:exclude mix_plan_test.go
 # gazelle:exclude mix_replay_test.go
 # gazelle:exclude mix_targets_test.go
+# gazelle:exclude seed_test.go
 # gazelle:exclude server_routes_test.go
 # keep
 go_test(
@@ -976,9 +977,14 @@ go_test(
         "mix_replay_test.go",
         "mix_targets_test.go",
         "oidc_subjects_test.go",
+        "seed_test.go",
         "server_routes_test.go",
         "testmain_test.go",
         "version_delta_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(["TestTheKeptDayPlansOverACopyOfTheSeedWithNoRefusal"]),
     ],
     data = ["//packages/envoy:go_tree"],
     embed = [":loadtest_lib"],
@@ -1023,28 +1029,13 @@ go_test(
     ],
 )
 
-# gazelle:exclude seed_test.go
 # keep
-go_test(
+go_test_part(
     name = "loadtest_seed_test",
-    size = "small",
-    srcs = [
-        "seed_test.go",
-        "testmain_test.go",
-    ],
-    data = [
-        "testdata/mix/mix-2026-11-30-routes.json",
-        "//packages/envoy:go_tree",
-    ],
-    embed = [":loadtest_lib"],
-    services = ["postgres"],
-    deps = [
-        "//packages/envoy/internal/cmdtest",
-        "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/dispatch/versions",
-        "//packages/envoy/internal/testwait",
-        "@com_github_jackc_pgx_v5//:pgx",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheKeptDayPlansOverACopyOfTheSeedWithNoRefusal"]),
     ],
 )
 
