@@ -18,7 +18,6 @@ func givenUpOptions(t testing.TB) []bus.ConnectOption {
 	t.Helper()
 	return []bus.ConnectOption{
 		bus.WithRequestWait(untilGiveUp(t)),
-		bus.WithClock(clocktest.TimeoutsAtGiveUp(t, envoyclock.Real())),
 		bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, envoyclock.Real())),
 	}
 }
