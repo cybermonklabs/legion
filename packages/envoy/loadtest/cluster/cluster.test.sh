@@ -6681,6 +6681,7 @@ local -A classes=(
   [replay_prepare_start_dispatch]=guarded
   [replay_fleet_build_up]=guarded
   [replay_rollback_after_ddl]=guarded
+  [after_hour_servers_up]=guarded
   [up_run]="exempt: it renders each Deployment at 0 replicas once the probe of the build's image has set the render's migrate step setting and readiness path; dispatch_start runs the migrate step before it scales any of them"
   [redeploy_apply]="exempt: it renders each Deployment at 0 replicas once the probe of the build's image has set the render's migrate step setting and readiness path; dispatch_start runs the migrate step before it scales any of them"
   [github_fake_start]="exempt: it renders each Deployment at 0 replicas again with the merge window, of the build state.json names, whose probe set its migrate step setting and readiness path; dispatch_start, which its callers run next, runs the migrate step before it scales any of them"
