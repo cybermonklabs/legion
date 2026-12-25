@@ -207,6 +207,7 @@ var copyRunShapes = []struct{ name, change string }{
 	{"replay-mix", `.stub_embed = {answer_time: "fallback", latency: "300ms", why: "a test"} | .secrets.stub_embed_key = $hex`},
 	{"--legion-sample", `.stub_legion_projects = [{project: "LGA"}]`},
 	{"migrate step", `.migrate_step = true`},
+	{"final metrics log", `.final_metrics_log = true`},
 }
 
 const copyTestNamespace = "loadtest"
@@ -298,10 +299,12 @@ const (
 )
 
 var copyConditionalSettings = map[string]copyConditional{
-	"DATABASE_URL": {[]string{copyUpShape, "--github-fake", "replay-mix", "--legion-sample", "migrate step"},
+	"DATABASE_URL": {[]string{copyUpShape, "--github-fake", "replay-mix", "--legion-sample", "migrate step", "final metrics log"},
 		"the copy's Postgres pod's URL, from the run's Secret; under --database cloudsql the container's command composes it from DSN_HOST, DSN_PORT, DSN_USER and DSN_PASSWORD before envoy-dispatch starts, so no env line names it"},
 	"DISPATCH_MIGRATE_STEP": {[]string{"migrate step"},
 		"only a build whose image carries envoy-dispatch migrate (cluster.sh migrate_probe_result, state.json migrate_step) runs the migrate Job first and its servers with the step on, as production's pod with the migrate step; an older build migrates at boot and gets no line"},
+	"DISPATCH_FINAL_METRICS_LOG": {[]string{"final metrics log"},
+		"only a build whose envoy-dispatch settings lists it (cluster.sh migrate_probe_result, state.json final_metrics_log) gets the line, since a build stops its migrate step on a DISPATCH_* setting it does not define; the head's build lists it, an older --seed-image may not"},
 	"DISPATCH_APP_CLIENT_ID":           {[]string{"--github-fake"}, whenFake},
 	"DISPATCH_APP_ID":                  {[]string{"--github-fake"}, whenFake},
 	"DISPATCH_APP_PEM_B64":             {[]string{"--github-fake"}, whenFake},
