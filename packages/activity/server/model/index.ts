@@ -399,12 +399,20 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       refreshing = true;
       publishMs = null;
       let previous: Generation | null = null;
+      // A progress report only informs the service; a report that fails must not stop the refresh.
+      let reportFailed = false;
       const stage = (name: string) => {
-        onOperation?.(name);
+        try {
+          onOperation?.(name);
+        } catch (cause) {
+          if (!reportFailed) console.warn("Activity could not report the refresh stage.", cause);
+          reportFailed = true;
+        }
         return name;
       };
-      let operation = stage("validating the refresh cut");
+      let operation = "validating the refresh cut";
       try {
+        operation = stage(operation);
         previous = reader.current();
         if (![from, to, observedAt].every(Number.isSafeInteger) || from >= to || to > observedAt)
           throw new Error("Invalid refresh cut.");

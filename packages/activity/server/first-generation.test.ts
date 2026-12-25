@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { errorSchema } from "../shared/contract";
 import { firstGenerationGate, firstGenerationWatch } from "./first-generation";
 import { openModel, refreshOperations } from "./model";
@@ -39,11 +39,35 @@ test("a refresh names each stage it starts, in the order of the published list",
   } finally {
     model.close();
   }
-  expect(seen[0]).toBe(refreshOperations[0]);
-  expect(seen.at(-1)).toBe("publishing the generation");
-  const positions = seen.map((operation) => refreshOperations.indexOf(operation));
-  expect(positions.every((position) => position >= 0)).toBe(true);
-  expect(positions).toEqual([...positions].sort((a, b) => a - b));
+  // This source has no experiments, classifier revisions, session changes or transcript spans,
+  // so the refresh skips those stages and names every other one.
+  const skipped = [
+    "reading experiment memberships",
+    "reading classifier revisions",
+    "reading session changes",
+    "reading transcript spans",
+  ];
+  expect(seen).toEqual(refreshOperations.filter((operation) => !skipped.includes(operation)));
+});
+
+test("a progress callback that throws neither stops the refresh nor holds the model", async () => {
+  const model = openModel(":memory:");
+  const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+  const range = { from: 0, to: 100, observedAt: 200 };
+  const signal = new AbortController().signal;
+  const fail = () => {
+    throw new Error("The service went away.");
+  };
+  try {
+    expect((await model.refresh(source(), range, signal, [], fail)).to).toBe(100);
+    const next = { from: 100, to: 200, observedAt: 300 };
+    expect((await model.refresh(source(), next, signal, [], fail)).to).toBe(200);
+    // One warning per refresh, not one per stage.
+    expect(warn).toHaveBeenCalledTimes(2);
+  } finally {
+    warn.mockRestore();
+    model.close();
+  }
 });
 
 test("before the first generation, health and data reads say warming with the stage", async () => {
