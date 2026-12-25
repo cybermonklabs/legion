@@ -1363,7 +1363,7 @@
         "typing at a collaborator's cursor keeps what was typed: the start of a code line @webkit": 3.48
       },
       "collaborators.e2e.ts": {
-        "a stopped role's mention is stored as a link to the role and fails at once, with Retry": 3.55,
+        "a stopped role's mention is stored as a link to the role and queued for the role, with no Retry": 3.55,
         "the Collaborators tab lists an issue's people and its Legion agents, running or not": 4.03,
         "the Collaborators tab lists the issue's Legion agents while the Envoy listener is unreachable": 2.28,
         "the mention picker offers the issue's stopped roles and sends one as a role mention": 3.88

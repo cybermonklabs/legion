@@ -6,10 +6,11 @@ import (
 )
 
 func KeptDeliveryFailure(role string, forwardUnconfirmed bool, cause, mode string) string {
-	if forwardUnconfirmed {
-		return contracts.KeptForwardUnconfirmedCause
-	}
 	address := "role:" + role
+	if forwardUnconfirmed {
+		return "The listener deferred the message, and its forward to the holder of " + address +
+			" was not confirmed. " + contracts.KeptForwardUnconfirmedCause
+	}
 	switch cause {
 	case listenerwire.KeptExpiryCauseDeliveryMode:
 		return "The listener deferred the message, and the session that is now the holder of " + address +

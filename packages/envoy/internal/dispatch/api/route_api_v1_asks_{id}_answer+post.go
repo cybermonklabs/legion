@@ -38,7 +38,7 @@ var _ = declareRoute(routeDecl{
 		"answered and when. Dispatch reads the answer’s party references in text order. named_targets lists " +
 		"each session:<id> or role:<token> once and is absent when none qualifies. Unroutable references are " +
 		"ignored, and so is a Legion role of a project the answerer may not reach, one it does not see outside the " +
-		"ask's own project, and a session that holds one. The route does not limit the number of named parties or refuse an answer because of them. " +
+		"ask's own project. The route does not limit the number of named parties or refuse an answer because of them. " +
 		"The outbox sends the event to each named session’s topic and forwards role copies to the role " +
 		"holder. A session that also asked or follows receives one copy. The outbox records publication in " +
 		"published_destinations and retries failed sends with backoff. The outbox can keep a role copy for " +

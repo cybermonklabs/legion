@@ -181,7 +181,7 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 				"The listener deferred the message, and did not forward it to the holder of role:" + role + ": the Envoy hub already stores a message for another role under its id."},
 			{"the outbox read the notice that the copy's forward may have reached the holder", role, envelope,
 				store.KeptDeliveryEnd{ForwardUnconfirmed: true, Cause: "expired"},
-				contracts.KeptForwardUnconfirmedCause},
+				"The listener deferred the message, and its forward to the holder of role:" + role + " was not confirmed. " + contracts.KeptForwardUnconfirmedCause},
 			{"the notice is another role's", another, envelope, store.KeptDeliveryEnd{ForwardUnconfirmed: true}, ""},
 			{"the notice is another copy's", role, "another-envelope", store.KeptDeliveryEnd{ForwardUnconfirmed: true}, ""},
 		} {
@@ -325,7 +325,7 @@ func forwardExpiredKeptAttempt(t *testing.T, deps Deps, client *bus.Client, atte
 // API records the attempt queued: the role's holder can claim the role and take the copy while the
 // send's report waits on a transaction of its own. The outbox records the forward under the post's
 // owner lock, and the API's settle, which takes the same lock, reads it before it writes queued
-// (settleDeliveryAttempt, keptDeliveryEnded) and settles the attempt sent to that session instead,
+// (settleRelayIntent, keptDeliveryEnded) and settles the attempt sent to that session instead,
 // its envelope kept, its receipt saying the same and the session a node of the graph store, so the
 // attempt ends delivered in either order, for a comment and for a message alike. A copy recorded
 // as forwarded and as ended is the session's. A forward of another role's copy, or of another copy,

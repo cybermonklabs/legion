@@ -26,7 +26,7 @@ func RecordKeptDeliveryForward(ctx context.Context, tx pgx.Tx, kept KeptDelivery
 // ReadKeptDeliveryForward reads in tx the session the copy kept was recorded as reaching
 // (RecordKeptDeliveryForward), and whether it was. It is the API's, in the transaction that would
 // record an attempt of the copy's post queued under the copy's envelope (internal/dispatch/api,
-// settleDeliveryAttempt), made under the lock on the post's owner, which the outbox's record is
+// settleRelayIntent), made under the lock on the post's owner, which the outbox's record is
 // made under as well: a record made before the attempt settled is found here, and one made after
 // it finds the attempt queued and settles it.
 func ReadKeptDeliveryForward(ctx context.Context, tx pgx.Tx, kept KeptDeliveryCopy) (session string, found bool, err error) {

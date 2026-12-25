@@ -1,4 +1,4 @@
--- 20261224031856_kept_expiry_envelope_comments.up.sql
+-- 20261224234619_kept_expiry_envelope_comments.up.sql
 --
 -- comment_deliveries.kept_expiry_envelope_id: the envelope of the kept copy whose expiry failed
 -- this attempt, written in the statement that fails it (the outbox's expiry settle, or the API's
@@ -6,7 +6,7 @@
 -- envelope_id, so the page offers Retry; this column keeps the copy, so a later confirmed forward
 -- of that same copy can settle the attempt sent. Null on every other attempt.
 --
--- Its own migration, apart from message_deliveries' (20261224031857): GET /api/v1/agents/known
+-- Its own migration, apart from message_deliveries' (20261224234620): GET /api/v1/agents/known
 -- reads message_deliveries and then comment_deliveries in one statement, so a migration that held
 -- one of the two ACCESS EXCLUSIVE while it waited for the other could deadlock with it. This one
 -- locks comment_deliveries alone.

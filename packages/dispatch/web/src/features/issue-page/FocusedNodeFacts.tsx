@@ -26,12 +26,12 @@ import { AskHandOn } from "../ask-body/AskHandOn";
 import { markdownText } from "../ask-body/ask-text";
 import {
   type DeliveryOutcome,
+  deferredForRole,
   deliveryMode,
   deliveryOutcomeState,
   duplicateText,
   failureGuidance,
   isSafeRetry,
-  keptForRole,
   queuedAttemptParts,
   rowAnsweredWithError,
   withGuidance,
@@ -222,7 +222,7 @@ function AskThreadFacts({
 interface Delivery extends DeliveryOutcome {
   readonly error: string | null;
   readonly key: string;
-  readonly keptFor: string | undefined;
+  readonly deferredFor: string | undefined;
   readonly recipient: AgentPart;
   readonly retry: (bounds: WriteBounds) => Promise<unknown>;
   readonly surface: "card" | "mention";
@@ -312,7 +312,7 @@ function ItemControls({
         duplicate: row.duplicate,
         error: row.error,
         key: `${row.target}:${row.attempt}`,
-        keptFor: keptForRole(row.target, row.session_id) ? row.target : undefined,
+        deferredFor: deferredForRole(row.target, row.session_id) ? row.target : undefined,
         recipient: recipient(row.session_id, undefined, row.target),
         retry: (bounds: WriteBounds) =>
           api.createCommentDelivery(row.comment_id, row.target, mode, bounds),
@@ -329,7 +329,7 @@ function ItemControls({
         duplicate: row.duplicate,
         error: row.error,
         key: `${row.message_id}:${index}`,
-        keptFor: keptForRole(target, row.session_id) ? target : undefined,
+        deferredFor: deferredForRole(target, row.session_id) ? target : undefined,
         recipient: recipient(row.session_id, undefined, target),
         retry: (bounds: WriteBounds) => api.createMessageDelivery(row.message_id, mode, bounds),
         state: deliveryOutcomeState(row.state),
@@ -455,8 +455,8 @@ function ItemControls({
                   {delivery.state === "queued" ? (
                     <AgentParts
                       parts={queuedAttemptParts(
-                        delivery.keptFor ?? delivery.recipient,
-                        delivery.keptFor !== undefined
+                        delivery.deferredFor ?? delivery.recipient,
+                        delivery.deferredFor !== undefined
                       )}
                     />
                   ) : delivery.duplicate === true ? (

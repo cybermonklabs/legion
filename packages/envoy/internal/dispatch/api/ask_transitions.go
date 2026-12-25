@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -297,13 +296,10 @@ func (s *server) answerPartiesReached(ctx context.Context, actor model.Actor, as
 	}
 	reached := slices.DeleteFunc(named, func(target string) bool {
 		route, err := model.ParseRoute(target)
-		if err != nil {
+		if err != nil || route.Kind != "role" {
 			return false
 		}
-		reached, err := s.routeReached(ctx, writer, route)
-		if err != nil {
-			slog.Warn("dispatch: read whether an answer's party is one its answerer may reach", "party", target, "error", err)
-		}
+		_, _, reached := s.roleReach(ctx, writer, route.ID)
 		return !reached
 	})
 	if len(reached) == 0 {

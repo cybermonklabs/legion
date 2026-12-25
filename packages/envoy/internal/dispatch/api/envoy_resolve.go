@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -68,9 +67,6 @@ func (s *server) resolveDeliveryTarget(ctx context.Context, writer postWriter, r
 		target, err = s.deps.Envoy.SessionIncludingStopped(ctx, route.ID)
 		if errors.Is(err, dispatchenvoy.ErrNotFound) {
 			return unknownSessionTarget(route.ID, err)
-		}
-		if err == nil && !s.sessionReach(ctx, writer, target.Roles) {
-			return deliveryTarget{resolveError: contracts.NoLiveSession + " " + route.ID}
 		}
 	}
 	if err != nil {
@@ -140,105 +136,6 @@ func (s *server) roleReach(ctx context.Context, writer postWriter, token string)
 		return role, known, true
 	}
 	return role, known, s.writerSeesProject(ctx, writer, token, project)
-}
-
-func (s *server) sessionReach(ctx context.Context, writer postWriter, roles []string) bool {
-	for _, token := range roles {
-		if _, _, reached := s.roleReach(ctx, writer, token); !reached {
-			return false
-		}
-	}
-	return true
-}
-
-func (s *server) routeReached(ctx context.Context, writer postWriter, route model.Route) (bool, error) {
-	if route.Kind == "role" {
-		_, _, reached := s.roleReach(ctx, writer, route.ID)
-		return reached, nil
-	}
-	if route.Kind != "session" || s.deps.Envoy == nil {
-		return true, nil
-	}
-	viewer, err := access.RecordedViewer(ctx, s.deps.Store.Pool, writer.author)
-	if err != nil {
-		return false, err
-	}
-	if viewerSeesEveryRow(viewer) {
-		return true, nil
-	}
-	session, err := s.deps.Envoy.SessionIncludingStopped(ctx, route.ID)
-	if errors.Is(err, dispatchenvoy.ErrNotFound) {
-		return true, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return s.sessionReach(ctx, writer, session.Roles), nil
-}
-
-func holdALegionRole(listed []dispatchenvoy.Session) bool {
-	for _, session := range listed {
-		for _, token := range session.Roles {
-			if _, ok := cutLegionRole(token); ok {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func (s *server) hiddenSessions(ctx context.Context, viewer model.Viewer, listed []dispatchenvoy.Session) (map[string]bool, error) {
-	if viewerSeesEveryRow(viewer) {
-		return nil, nil
-	}
-	byProject := map[string][]string{}
-	controllers := map[string]string{}
-	for _, session := range listed {
-		for _, token := range session.Roles {
-			role, ok := cutLegionRole(token)
-			if !ok {
-				continue
-			}
-			if role.issue == "" {
-				project, read := controllers[role.project]
-				if !read {
-					found, held, err := legion.ControllerProject(ctx, s.deps.Store.Pool, role.project)
-					if err != nil {
-						return nil, err
-					}
-					if held {
-						project = found
-					}
-					controllers[role.project] = project
-				}
-				if project != "" && !viewerReads(viewer, project) {
-					byProject[project] = append(byProject[project], session.SessionID)
-				}
-				continue
-			}
-			if project, ok := contracts.IssueProject(role.issue); ok && !viewerReads(viewer, project) {
-				byProject[project] = append(byProject[project], session.SessionID)
-			}
-		}
-	}
-	if len(byProject) == 0 {
-		return nil, nil
-	}
-	rows, err := s.deps.Store.Pool.Query(ctx, `select key from projects where key = any($1)`, slices.Collect(maps.Keys(byProject)))
-	if err != nil {
-		return nil, fmt.Errorf("read the projects of the sessions' Legion roles: %w", err)
-	}
-	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read the projects of the sessions' Legion roles: %w", err)
-	}
-	hidden := map[string]bool{}
-	for _, project := range held {
-		for _, id := range byProject[project] {
-			hidden[id] = true
-		}
-	}
-	return hidden, nil
 }
 
 type legionRole struct {

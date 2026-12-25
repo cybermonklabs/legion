@@ -134,33 +134,37 @@ export const duplicateText = `Delivered by an earlier attempt, so not delivered 
 
 export const endedByDeleteText = "Ended by the post's delete";
 
-export const queuedWait = `is stopped; it gets the message if it runs again within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours`;
+export const queuedWait = `Its agent is not running. The listener delivers the message if the agent starts within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours.`;
 
 export function queuedParts(session: AgentPart): AgentPart[] {
-  return ["Queued: ", session, ` ${queuedWait}`];
+  return ["Queued for ", session, `. ${queuedWait}`];
 }
 
-export const keptForRoleWait =
-  "the role's next session gets it if one takes the role within one hour";
+export const deferredForRoleWait =
+  "No live session is its holder. The listener defers the message for its next holder, for one hour.";
 
-export function keptForRole(
+export function deferredForRole(
   target: string | null | undefined,
   sessionId: string | null | undefined
 ): boolean {
   return (sessionId ?? "") === "" && target?.startsWith("role:") === true;
 }
 
-export function keptForRoleParts(role: AgentPart): AgentPart[] {
-  return ["Kept for ", role, `: ${keptForRoleWait}`];
+export function deferredForRoleParts(role: AgentPart): AgentPart[] {
+  return ["Queued for ", role, `. ${deferredForRoleWait}`];
 }
 
-export function queuedAttemptParts(recipient: AgentPart, kept: boolean): AgentPart[] {
-  return kept ? keptForRoleParts(recipient) : queuedParts(recipient);
+export function queuedAttemptParts(recipient: AgentPart, deferred: boolean): AgentPart[] {
+  return deferred ? deferredForRoleParts(recipient) : queuedParts(recipient);
+}
+
+function isPossiblyDeliveredCause(cause: string): boolean {
+  return POSSIBLY_DELIVERED_CAUSES.some((known) => cause === known || cause.endsWith(` ${known}`));
 }
 
 export function safeRetryGuidance(surface: "card" | "mention", cause?: string | null): string {
   const safe = `Retry won't deliver it twice ${unlessRestarted}`;
-  if (surface === "mention" || cause == null || !POSSIBLY_DELIVERED_CAUSES.includes(cause)) {
+  if (surface === "mention" || cause == null || !isPossiblyDeliveredCause(cause)) {
     return `${safe}.`;
   }
   return `${safe}; sending in a different mode delivers it again.`;

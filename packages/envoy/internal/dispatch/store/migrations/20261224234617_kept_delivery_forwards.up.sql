@@ -1,4 +1,4 @@
--- 20261224031854_kept_delivery_forwards.up.sql
+-- 20261224234617_kept_delivery_forwards.up.sql
 --
 -- The copies of Dispatch's delivery of a post that the listener kept for a role's next holder and
 -- told Dispatch it forwarded to the session that holds the role (bus.KeptCopyForwarded, read by
@@ -7,7 +7,7 @@
 -- queued under the copy's envelope yet, and the cursor of that read.
 --
 -- The attempt a copy carries is recorded queued, with the copy's envelope id, when the API's send
--- reports (internal/dispatch/api, settleDeliveryAttempt), and a listener's notice can be read
+-- reports (internal/dispatch/api, settleRelayIntent), and a listener's notice can be read
 -- before that: the role's holder can claim the role and take the copy while the send's report waits
 -- on the API's own transaction. The notice then finds the attempt still pending and settles
 -- nothing, so the API reads this table, in the transaction that would write queued and under the

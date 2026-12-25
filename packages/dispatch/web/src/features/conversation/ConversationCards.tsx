@@ -75,12 +75,12 @@ import {
   type MessageConversation,
 } from "./conversation-model";
 import {
+  deferredForRole,
   deliveryMode,
   duplicateText,
   endedByDeleteText,
   failureGuidance,
   isSafeRetry,
-  keptForRole,
   MODE_LABELS,
   queuedAttemptParts,
   resendable,
@@ -581,7 +581,7 @@ function CommentDeliveryList({
                 <AgentParts
                   parts={queuedAttemptParts(
                     recipient,
-                    keptForRole(delivery.target, delivery.session_id)
+                    deferredForRole(delivery.target, delivery.session_id)
                   )}
                 />
               ) : delivery.duplicate === true ? (

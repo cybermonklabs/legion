@@ -2,7 +2,7 @@
 import {
   collaboratorRowNameSelector,
   expectCollaboratorsWhileListenerDown,
-  issueRoleToken,
+  getPublishedMessages,
   listedSession,
   liveTester,
   newReviewer,
@@ -13,7 +13,7 @@ import {
   setListsState,
   setLiveSessions,
 } from "./agents";
-import { createComment, createIssue, listComments } from "./api";
+import { createComment, listComments } from "./api";
 import { nextFrames } from "./frames";
 import { gotoIssue } from "./issue-page";
 import { DESKTOP, PHONE } from "./issue-page-g";
@@ -427,7 +427,7 @@ test("an inline conversation reply keeps the active picker option visible as its
   }
 });
 
-test("a stopped role's mention is stored as a link to the role and kept for its next session", async ({
+test("a stopped role's mention is stored as a link to the role and queued for the role, with no Retry", async ({
   browser,
 }) => {
   const { issueKey, tokens } = await seedCollaboratorsFixture();
@@ -463,45 +463,25 @@ test("a stopped role's mention is stored as a link to the role and kept for its 
 
     const deliveries = card.getByRole("list", { name: "Mention deliveries" });
     await expect(deliveries).toContainText(
-      `role:${tokens.implementer} · Kept for role:${tokens.implementer}: the role's next session gets it if one takes the role within one hour`
+      `Queued for role:${tokens.implementer}. No live session is its holder. The listener defers the message for its next holder, for one hour.`
     );
+    await expect(deliveries).not.toContainText("failed");
     await expect(deliveries).not.toContainText("no holder");
     await expect(deliveries.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
     const stored = (await listComments(issueKey)).find((comment) =>
       comment.body.endsWith("please take the fix")
     );
     expect(stored?.deliveries).toMatchObject([
-      { state: "queued", target: `role:${tokens.implementer}` },
+      { error: null, session_id: null, state: "queued", target: `role:${tokens.implementer}` },
     ]);
-  } finally {
-    await alice.close();
-  }
-});
-
-test("a mention of another issue's stopped role fails at once, with Retry", async ({ browser }) => {
-  const { issueKey } = await seedCollaboratorsFixture();
-  const other = (await createIssue({ project: "E2E", title: "Another issue's roles" })).key;
-  const token = issueRoleToken(other, "implementer");
-  const body = "Can the other issue's implementer take this?";
-  await createComment(issueKey, { body, delivery: "btw", mentions: [{ target: `role:${token}` }] });
-  const alice = await asUser(browser, "alice");
-
-  try {
-    const page = await alice.newPage();
-    await page.goto(`/issues/${issueKey}/conversation`);
-    const card = page
-      .getByRole("list", { name: "Conversation turns" })
-      .locator(":scope > li")
-      .filter({ hasText: body });
-    const deliveries = card.getByRole("list", { name: "Mention deliveries" });
-    await expect(deliveries).toContainText(`role:${token} · failed`);
-    await expect(deliveries).toContainText(`no holder for role ${token}`);
-    await expect(deliveries).not.toContainText("Kept for");
-    await expect(deliveries.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
-    const stored = (await listComments(issueKey)).find((comment) => comment.body === body);
-    expect(stored?.deliveries).toMatchObject([
-      { error: `no holder for role ${token}`, state: "failed" },
-    ]);
+    const published = await getPublishedMessages();
+    expect(published).toHaveLength(1);
+    expect(published[0]).toMatchObject({
+      dispatch_post: { id: stored?.id, kind: "comment" },
+      keep: true,
+      source: "dispatch",
+      topic: `notifications.role.${tokens.implementer}`,
+    });
   } finally {
     await alice.close();
   }

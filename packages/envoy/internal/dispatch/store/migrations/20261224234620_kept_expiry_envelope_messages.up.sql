@@ -1,7 +1,7 @@
--- 20261224031857_kept_expiry_envelope_messages.up.sql
+-- 20261224234620_kept_expiry_envelope_messages.up.sql
 --
 -- message_deliveries.kept_expiry_envelope_id: what comment_deliveries.kept_expiry_envelope_id is
--- for a targeted message's attempt (20261224031856_kept_expiry_envelope_comments).
+-- for a targeted message's attempt (20261224234619_kept_expiry_envelope_comments).
 --
 -- Its own migration, so no migration holds comment_deliveries while it waits for
 -- message_deliveries: GET /api/v1/agents/known reads the two in the other order in one statement.

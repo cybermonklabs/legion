@@ -1377,7 +1377,7 @@ for (const [write, aim, words] of [
       await page.press(user, "message-1", "r");
       await waitFor(() => expect(targetWords()).toBe(replyingTo("bob", "message")));
     },
-    "not told",
+    "not running",
   ],
   [
     "a reply to bob's message in a thread aimed at nobody",
@@ -1391,7 +1391,7 @@ for (const [write, aim, words] of [
       await page.press(user, "message-1", "r");
       await waitFor(() => expect(targetWords()).toBe(replyingTo("bob", "message")));
     },
-    "not told",
+    "not running",
   ],
   [
     "a question",
@@ -1401,10 +1401,10 @@ for (const [write, aim, words] of [
       );
       expect(kinds().map((chip) => chip.pressed)).toEqual(["false", "true"]);
     },
-    "not told",
+    "not running",
   ],
-] satisfies readonly (readonly [string, BoxAim, "kept" | "not told"])[]) {
-  test(`the box's picker, writing ${write}, says of a role nobody runs that a mention ${words === "kept" ? "waits for its next session" : "tells nobody"}`, async () => {
+] satisfies readonly (readonly [string, BoxAim, "kept" | "not running"])[]) {
+  test(`the box's picker, writing ${write}, says of a role nobody runs that ${words === "kept" ? "a mention waits for its next session" : "it is not running"}`, async () => {
     const detail = await boxStoppedReviewerDetail(aim);
     if (words === "kept") {
       expect(detail).toContain(
@@ -1413,7 +1413,7 @@ for (const [write, aim, words] of [
       expect(detail).not.toContain("not told");
     } else {
       expect(detail).toContain(`${STOPPED_ROLE.role} · ${BOX_PICKER_LINES.stopped_role}`);
-      expect(detail).toContain("not told");
+      expect(detail).not.toContain("not told");
       expect(detail).not.toContain("waits");
     }
   });

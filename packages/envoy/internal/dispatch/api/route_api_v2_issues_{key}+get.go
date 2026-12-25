@@ -25,8 +25,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"document each design-gate step records and whether the deployment's gate holds the issue's tree on it, null " +
 			"where the daemon said " +
 			"nothing, in step order; reach, where its route reaches now and what state the session holding its " +
-			"claim is in, read from the Envoy listener, each null where there is none (a route's holder that holds a " +
-			"Legion role of a project the caller does not see is none: route_status no_holder); where the listener did not " +
+			"claim is in, read from the Envoy listener, each null where there is none; where the listener did not " +
 			"answer, a route's route_status is unknown with route_status_reason unreachable or refilling, a session " +
 			"holder's holder_state is unknown, and route_holder, last_seen and takeable_at are null; " +
 			"referenced_by_count, how many references to it stand; and legion, " +

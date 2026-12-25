@@ -7,8 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,7 +14,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -119,58 +116,6 @@ func (s *server) routeRosterOrUnknown(ctx context.Context) routeRoster {
 		roster.reason = model.RouteReasonUnreachable
 	}
 	return roster
-}
-
-func (s *server) rosterSeenBy(ctx context.Context, viewer model.Viewer, roster routeRoster) (routeRoster, error) {
-	if !roster.answered {
-		return roster, nil
-	}
-	hidden, err := s.hiddenSessions(ctx, viewer, roster.sessions)
-	if err != nil || len(hidden) == 0 {
-		return roster, err
-	}
-	return buildRouteRoster(slices.DeleteFunc(slices.Clone(roster.sessions), func(session envoy.Session) bool {
-		return hidden[session.SessionID]
-	})), nil
-}
-
-func (s *server) callerRoster(r *http.Request, roster routeRoster) (routeRoster, error) {
-	if !roster.answered || !holdALegionRole(roster.sessions) {
-		return roster, nil
-	}
-	viewer, err := s.callerViewer(r)
-	if err != nil {
-		return roster, err
-	}
-	return s.rosterSeenBy(r.Context(), viewer, roster)
-}
-
-func (s *server) seenByCaller(r *http.Request, roster routeRoster) routeRoster {
-	return s.seenBy(r.Context(), roster, func() (model.Viewer, error) { return s.callerViewer(r) })
-}
-
-func (s *server) seenBy(ctx context.Context, roster routeRoster, viewerOf func() (model.Viewer, error)) routeRoster {
-	if !roster.answered || !holdALegionRole(roster.sessions) {
-		return roster
-	}
-	viewer, err := viewerOf()
-	if err == nil {
-		roster, err = s.rosterSeenBy(ctx, viewer, roster)
-	}
-	if err != nil {
-		if ctx.Err() == nil {
-			slog.Warn("dispatch: routes read unknown", "error", err)
-		}
-		return routeRoster{reason: model.RouteReasonUnreachable}
-	}
-	return roster
-}
-
-func (s *server) readerViewer(ctx context.Context, who model.Actor) (model.Viewer, error) {
-	if viewer, err := s.requestViewer(ctx); !errors.Is(err, errNoRequestViewer) {
-		return viewer, err
-	}
-	return access.RecordedViewer(ctx, s.deps.Store.Pool, who)
 }
 
 const routeRosterQuery = `

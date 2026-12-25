@@ -10,24 +10,26 @@ body: |-
     published. Before the listener is asked anything of a Legion role, a role of a project the
     post's author may not reach (the author does not see the project, and the post is not in it)
     fails at once with `no holder for role <role>`, whatever holder the listener would name, and
-    nothing is read, sent or published for it. A message to a session by its id that the
-    listener's record names the holder of such a role fails with `no live session <id>`. An ask's
-    answer is sent to no such role, and no session that holds one, that its text names. An issue's
-    route write to such a role or session is refused `400 ROUTE_INVALID`. An issue's or a
-    document's subscriber list, and an issue's or an ask's route reach and route_status listings,
-    leave out, or read as no holder, a session that holds a Legion role of a project the caller does
-    not see.
+    nothing is read, sent or published for it. An ask's answer is sent to no such role that its
+    text names.
     When a listener forwards a kept copy of Dispatch's delivery to the role's session, or finds
     that session took it already, it stores a notice on `notifications.envoy.kept.forwarded.<role>`,
     and Dispatch's outbox settles each attempt the copy carried as sent to that session (store
-    migration `20261224031854_kept_delivery_forwards`), also after the copy's expiry failed it
-    (store migrations `20261224031856_kept_expiry_envelope_comments` and
-    `20261224031857_kept_expiry_envelope_messages`). The listener's expiry notice of a kept copy
+    migration `20261224234617_kept_delivery_forwards`), also after the copy's expiry failed it
+    (store migrations `20261224234619_kept_expiry_envelope_comments` and
+    `20261224234620_kept_expiry_envelope_messages`). The listener's expiry notice of a kept copy
     names its cause in the optional `cause` field (`expired`, `delivery_mode` with the mode in
     `mode`, or `key_conflict`), and Dispatch records it (store migration
-    `20261224031855_kept_delivery_expiry_causes`) and words the attempt's failure by it; a notice
-    with no cause reads as the end of the hour. A stop now also marks withdrawn the newest attempt
-    of a message queued for a role the stopping session holds.
+    `20261224234618_kept_delivery_expiry_causes`) and words the attempt's failure by it; a notice
+    with no cause reads as the end of the hour. An attempt whose copy's forward to the holder may
+    have reached it fails with `The listener deferred the message, and its forward to the holder
+    of role:<token> was not confirmed. The holder may already have the message.` The dashboard
+    reads a queued attempt for a role as `Queued for <role>. No live session is its holder. The
+    listener defers the message for its next holder, for one hour.`, one for a session as `Queued
+    for <session>. Its agent is not running. The listener delivers the message if the agent starts
+    within 72 hours.`, and a role nobody runs in a reference picker as `not running`. A stop now
+    also marks withdrawn the newest attempt of a message queued for a role the stopping session
+    holds.
 time: 2026-12-02T07:50:03Z
 custom:
     Issue: INFRA-6630

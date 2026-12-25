@@ -141,7 +141,8 @@ func TestAKeptDeliverysForwardNoticeSettlesItsAttemptsDelivered(t *testing.T) {
 	for _, kind := range keptDeliveryKinds {
 		role := "kept-delivery-forwarded-" + kind.post
 		hourEnded := hourEndedFailure(role)
-		unconfirmed := contracts.KeptForwardUnconfirmedCause
+		unconfirmed := "The listener deferred the message, and its forward to the holder of role:" + role + " was not confirmed. " +
+			contracts.KeptForwardUnconfirmedCause
 		deliveryMode := "The listener deferred the message, and the session that is now the holder of role:" + role +
 			" does not advertise the delivery mode steer."
 		keyConflict := "The listener deferred the message, and did not forward it to the holder of role:" + role +

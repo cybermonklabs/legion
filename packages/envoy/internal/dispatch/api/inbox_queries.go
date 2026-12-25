@@ -157,7 +157,7 @@ func (s *server) loadAskThreads(ctx context.Context, who model.Actor, askIDs []s
 	if err != nil {
 		return nil, err
 	}
-	resolveRoute := s.askRouteReachReader(ctx, who)
+	resolveRoute := s.askRouteReachReader(ctx)
 	for askID, thread := range threads {
 		resolveRoute(&thread.askReach)
 		threads[askID] = thread
@@ -165,12 +165,12 @@ func (s *server) loadAskThreads(ctx context.Context, who model.Actor, askIDs []s
 	return threads, nil
 }
 
-func (s *server) loadAskReaches(ctx context.Context, who model.Actor, askIDs []string) (map[string]askReach, error) {
+func (s *server) loadAskReaches(ctx context.Context, askIDs []string) (map[string]askReach, error) {
 	reaches, err := scanAskReaches(ctx, s.deps.Store.Pool, askIDs)
 	if err != nil {
 		return nil, err
 	}
-	resolveRoute := s.askRouteReachReader(ctx, who)
+	resolveRoute := s.askRouteReachReader(ctx)
 	for askID, reach := range reaches {
 		resolveRoute(&reach)
 		reaches[askID] = reach
@@ -178,7 +178,7 @@ func (s *server) loadAskReaches(ctx context.Context, who model.Actor, askIDs []s
 	return reaches, nil
 }
 
-func (s *server) askRouteReachReader(ctx context.Context, who model.Actor) func(*askReach) {
+func (s *server) askRouteReachReader(ctx context.Context) func(*askReach) {
 	_, atCut := asof.CutFrom(ctx)
 	var roster routeRoster
 	loaded := false
@@ -187,7 +187,7 @@ func (s *server) askRouteReachReader(ctx context.Context, who model.Actor) func(
 			return
 		}
 		if !loaded {
-			roster = s.seenBy(ctx, s.routeRosterOrUnknown(ctx), func() (model.Viewer, error) { return s.readerViewer(ctx, who) })
+			roster = s.routeRosterOrUnknown(ctx)
 			loaded = true
 		}
 		reach.IssueRouteReach = roster.reach(reach.Route)

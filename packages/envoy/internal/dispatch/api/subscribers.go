@@ -227,25 +227,6 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...
 		}
 		result = append(result, entry)
 	}
-	listed := make([]envoy.Session, len(result))
-	for index, entry := range result {
-		listed[index] = envoy.Session{SessionID: entry.SessionID}
-		if session, ok := registered[entry.SessionID]; ok {
-			listed[index] = session
-		}
-	}
-	if holdALegionRole(listed) {
-		viewer, err := s.callerViewer(r)
-		var hidden map[string]bool
-		if err == nil {
-			hidden, err = s.hiddenSessions(r.Context(), viewer, listed)
-		}
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return nil, false
-		}
-		result = slices.DeleteFunc(result, func(entry subscriber) bool { return hidden[entry.SessionID] })
-	}
 	sort.SliceStable(result, func(left, right int) bool {
 		if result[left].LastSeen != result[right].LastSeen {
 			return result[left].LastSeen > result[right].LastSeen

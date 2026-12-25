@@ -35,13 +35,8 @@ func (s *server) routeStatusRoster(w http.ResponseWriter, r *http.Request, route
 		if roster, err = s.readRouteRoster(r.Context()); err != nil || !roster.answered {
 			return nil, nil, true
 		}
-		roster, err = s.callerRoster(r, roster)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return nil, nil, false
-		}
 	} else {
-		roster = s.seenByCaller(r, s.routeRosterOrUnknown(r.Context()))
+		roster = s.routeRosterOrUnknown(r.Context())
 	}
 	argument := routeStatusArgument{Status: routeStatus, Answered: roster.answered, Live: []string{}, Unresponsive: []string{}}
 	if roster.answered {

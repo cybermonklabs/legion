@@ -690,26 +690,37 @@ export const STORE_UNCONFIRMED_CAUSE =
   "The listener sent the message but could not confirm it was stored; the message may already have been delivered.";
 
 /**
- * The cause a delivery attempt of a post to a role records when the copy the Envoy listener kept
- * for the role ended after a forward of it to the role's holder began and was never confirmed
- * (the expiry notice's `forward_unconfirmed`): the stream may hold that forward, so the holder may
- * already have the message, as a receipt timeout's recipient may. Dispatch settles such an
- * attempt `failed` with it (`model.KeptDeliveryExpiredError` in
- * packages/envoy/internal/dispatch/model), and the dashboard gives it the receipt timeout's
- * possible-second-delivery warning (`POSSIBLY_DELIVERED_CAUSES`). Generated into Go as
- * `contracts.KeptForwardUnconfirmedCause`.
- *
- * It is the CAUSE only, as `RECEIPT_TIMEOUT_CAUSE` is.
+ * The last sentence of the failure Dispatch writes (`model.KeptDeliveryFailure` in
+ * packages/envoy/internal/dispatch/model) when a copy the Envoy listener deferred for a role ended
+ * after a forward of it to the role's holder began and was never confirmed (the expiry notice's
+ * `forward_unconfirmed`): the stream may hold that forward, so the holder may already have the
+ * message, as a receipt timeout's recipient may. Dispatch settles such an attempt `failed` with
+ * `The listener deferred the message, and its forward to the holder of <role> was not confirmed.
+ * The holder may already have the message.`, ending in this literal, and the dashboard gives it
+ * the receipt timeout's possible-second-delivery warning (`POSSIBLY_DELIVERED_CAUSES`). Generated
+ * into Go as `contracts.KeptForwardUnconfirmedCause`.
  */
-export const KEPT_FORWARD_UNCONFIRMED_CAUSE =
+export const KEPT_FORWARD_UNCONFIRMED_CAUSE = "The holder may already have the message.";
+
+/**
+ * The failure an earlier release of Dispatch settled an attempt with when a deferred copy's forward
+ * to the role's holder was not confirmed. Attempts that release stored still carry it, so the
+ * dashboard still warns of a second delivery for it; this build never writes it.
+ */
+const EARLIER_RELEASE_KEPT_FORWARD_UNCONFIRMED_CAUSE =
   "The Envoy listener kept this message for the role, and a forward to its holder was not confirmed before the listener dropped it; the message may already have been delivered.";
 
-/** The causes whose send may already have reached the recipient, so that re-sending it in another
- * mode delivers it a second time: the one list the dashboard keys that warning on. */
+/**
+ * The causes whose send may already have reached the recipient, so that re-sending it in another
+ * mode delivers it a second time: the one list the dashboard keys that warning on (by exact match
+ * or by sentence-ending match, since `KEPT_FORWARD_UNCONFIRMED_CAUSE` is the last sentence of a
+ * failure naming its role).
+ */
 export const POSSIBLY_DELIVERED_CAUSES: readonly string[] = [
   RECEIPT_TIMEOUT_CAUSE,
   STORE_UNCONFIRMED_CAUSE,
   KEPT_FORWARD_UNCONFIRMED_CAUSE,
+  EARLIER_RELEASE_KEPT_FORWARD_UNCONFIRMED_CAUSE,
 ];
 
 /** The kinds a search result and a write suggestion are one of. The route table carries `kind`

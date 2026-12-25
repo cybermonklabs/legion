@@ -14,9 +14,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Sight: sightPath,
 		Description: fmt.Sprintf("Change an issue, a bearer naming its session in actor: title (over %d "+
 			"characters is 400 CAP_EXCEEDED), status, priority, labels (or labels_add, which adds to the labels the "+
-			"issue holds when the write commits rather than replacing them; not with labels), route (a route that does "+
-			"not parse, and a Legion role of a project the writer may not reach or a session that holds one, are 400 "+
-			"ROUTE_INVALID), parent, "+
+			"issue holds when the write commits rather than replacing them; not with labels), route, parent, "+
 			"needs, blocked_by, advances (with advances_revision, the revision the read gave, for a whole-set write), rank, "+
 			"assignee (the email of a person who has signed in, or null), external_links, repo, "+
 			"due_date (YYYY-MM-DD, 0001-01-01 to 9999-12-31, or null to clear; a day in the past is taken; any other "+

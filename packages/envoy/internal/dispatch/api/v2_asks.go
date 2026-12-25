@@ -262,7 +262,7 @@ func (s *server) completeAsksV2(ctx context.Context, r *http.Request, who model.
 			return err
 		}
 	}
-	return s.finishAsksV2Read(ctx, who, rows, reader)
+	return s.finishAsksV2Read(ctx, rows, reader)
 }
 
 func (s *server) readAsksV2Threads(ctx context.Context, q queryer, who model.Actor, rows []askV2, reader *displayTreeReader) error {
@@ -286,8 +286,8 @@ func (s *server) readAsksV2Threads(ctx context.Context, q queryer, who model.Act
 	return nil
 }
 
-func (s *server) finishAsksV2Read(ctx context.Context, who model.Actor, rows []askV2, reader *displayTreeReader) error {
-	resolveRoute := s.askRouteReachReader(ctx, who)
+func (s *server) finishAsksV2Read(ctx context.Context, rows []askV2, reader *displayTreeReader) error {
+	resolveRoute := s.askRouteReachReader(ctx)
 	for index := range rows {
 		if thread := rows[index].Thread; thread != nil {
 			resolveRoute(&thread.askReach)
@@ -627,7 +627,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.finishAsksV2Read(ctx, who, rows, reader); err != nil {
+	if err := s.finishAsksV2Read(ctx, rows, reader); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

@@ -992,15 +992,12 @@ func (s *server) finishIssueListing(
 		if listed != nil {
 			roster = *listed
 		} else if judged {
-			if roster, err = s.readRouteRoster(r.Context()); err == nil {
-				roster, err = s.callerRoster(r, roster)
-			}
-			if err != nil {
+			if roster, err = s.readRouteRoster(r.Context()); err != nil {
 				s.writeHandlerError(w, r, err)
 				return nil, false
 			}
 		} else {
-			roster = s.seenByCaller(r, s.routeRosterOrUnknown(r.Context()))
+			roster = s.routeRosterOrUnknown(r.Context())
 		}
 		if judged && !roster.answered {
 			if roster.reason == model.RouteReasonRefilling {
@@ -1591,7 +1588,7 @@ func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 		}
 	} else if read.Route != nil || issueClaimSession(read.Claim) != "" {
 		roster := s.routeRosterOrUnknown(r.Context())
-		read.IssueRouteReach = s.seenByCaller(r, roster).reach(read.Route)
+		read.IssueRouteReach = roster.reach(read.Route)
 		read.IssueClaimLiveness = roster.claimLiveness(read.Claim, time.Now())
 	}
 	WriteJSON(w, http.StatusOK, read)

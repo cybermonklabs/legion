@@ -7,11 +7,9 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -200,22 +198,19 @@ func seedRestrictedCarol(t *testing.T, handler http.Handler, database *store.Sto
 	}
 }
 
-// An ask's answer is sent to each agent and role its text names (named_targets), and a Legion role,
-// or a session that holds one, is among them only where the answerer may reach it, by the rule a
-// message or a mention is held to (roleReach, sessionReach): the answerer sees the role's project,
-// or the ask is in it. Carol, restricted and listed on TEST alone, answers an ask of TEST-1 with a
-// text that names the reviewers of TEST-1 and of PRIV-1, a private project she does not see, and the
-// live session that holds each. The answer is taken, and records only the role and the session of
-// TEST, so the outbox sends her text to no agent of PRIV. Those of TEST, recorded beside them, are
-// the control.
+// An ask's answer is sent to each agent and role its text names (named_targets), and a Legion role
+// is among them only where the answerer may reach it, by the rule a message or a mention is held to
+// (roleReach): the answerer sees the role's project, or the ask is in it. Carol, restricted and
+// listed on TEST alone, answers an ask of TEST-1 with a text that names the reviewers of TEST-1 and
+// of PRIV-1, a private project she does not see. The answer is taken, and records only the role of
+// TEST, so the outbox sends her text to no role of PRIV. The role of TEST is the control.
 func TestAnAnswerNamesNoRoleOfAProjectItsAnswererMayNotReach(t *testing.T) {
 	t.Parallel()
 	listener := newQueueingListener(t, privateAndPublicHolders())
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.url})
 	seedRestrictedCarol(t, handler, database, deps)
 	ask := createChangeableAsk(t, handler, "TEST-1")
-	text := "Ship it. [@Reviewer](dispatch://role/legion-test-test-1-reviewer) and [@Private](dispatch://role/legion-priv-priv-1-reviewer) confirm, " +
-		"and so do [@Held](dispatch://agent/test-held-session) and [@PrivateHeld](dispatch://agent/priv-held-session)."
+	text := "Ship it. [@Reviewer](dispatch://role/legion-test-test-1-reviewer) and [@Private](dispatch://role/legion-priv-priv-1-reviewer) confirm."
 	answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{
 		"selected": []string{"Ship"}, "text": text, "expected_answer_at": nil,
 	}, restrictedCarol)
@@ -223,9 +218,9 @@ func TestAnAnswerNamesNoRoleOfAProjectItsAnswererMayNotReach(t *testing.T) {
 		t.Fatalf("carol's answer: status=%d body=%s, want 200", answered.Code, answered.Body.String())
 	}
 	recorded := answeredParties(t, database, ask.ID)
-	want := []string{"role:legion-test-test-1-reviewer", "session:test-held-session"}
+	want := []string{"role:legion-test-test-1-reviewer"}
 	if len(recorded) != 1 || !slices.Equal(slices.Sorted(slices.Values(recorded[0].targets)), want) {
-		t.Fatalf("carol's answer records named_targets %+v, want %v: the role and the session of TEST she sees, and none of PRIV", recorded, want)
+		t.Fatalf("carol's answer records named_targets %+v, want %v: the role of TEST she sees, and none of PRIV", recorded, want)
 	}
 }
 
@@ -234,130 +229,6 @@ func privateAndPublicHolders() map[string]fakeSession {
 	return map[string]fakeSession{
 		"priv-held-session": {title: "reviewer of PRIV-1", capabilities: capabilities, roles: []string{"legion-priv-priv-1-reviewer"}},
 		"test-held-session": {title: "reviewer of TEST-1", capabilities: capabilities, roles: []string{"legion-test-test-1-reviewer"}},
-	}
-}
-
-func issueRoute(t *testing.T, handler http.Handler, key string) *string {
-	t.Helper()
-	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
-	if read.Code != http.StatusOK {
-		t.Fatalf("read %s: status=%d body=%s", key, read.Code, read.Body.String())
-	}
-	return decodeBody[struct {
-		Route *string `json:"route"`
-	}](t, read).Route
-}
-
-// An issue's route is held to the rule a message is: a writer may route an issue to a Legion role,
-// or to a session that holds one, only of a project the writer may reach, the issue being the post
-// (roleReach, sessionReach). Carol, restricted and listed on TEST alone, routes TEST-1 to the
-// reviewer of PRIV-1, a private project she does not see, and to priv-held-session, the live
-// session that holds that role. Each write is refused as a route that names nobody is, and the
-// issue keeps no route, since the outbox would send every notify event of TEST-1 to that agent.
-// The controls in the same run are bob's two same writes, which bob, PRIV's owner, may make.
-func TestARestrictedMembersRouteWriteToAPrivateProjectsRoleOrSessionIsRefused(t *testing.T) {
-	t.Parallel()
-	listener := newQueueingListener(t, privateAndPublicHolders())
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.url})
-	seedRestrictedCarol(t, handler, database, deps)
-	targets := []string{"role:legion-priv-priv-1-reviewer", "session:priv-held-session"}
-
-	for _, target := range targets {
-		patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/TEST-1", map[string]any{"route": target}, restrictedCarol)
-		if patched.Code != http.StatusBadRequest || !strings.Contains(patched.Body.String(), "ROUTE_INVALID") {
-			t.Fatalf("carol's route write %s: status=%d body=%s, want 400 ROUTE_INVALID", target, patched.Code, patched.Body.String())
-		}
-		if route := issueRoute(t, handler, "TEST-1"); route != nil {
-			t.Fatalf("after carol's refused route write %s TEST-1's route is %q, want none", target, *route)
-		}
-	}
-	for _, target := range targets {
-		patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/TEST-1", map[string]any{"route": target}, "bob")
-		if patched.Code != http.StatusOK {
-			t.Fatalf("bob's route write %s: status=%d body=%s, want 200", target, patched.Code, patched.Body.String())
-		}
-		if route := issueRoute(t, handler, "TEST-1"); route == nil || *route != target {
-			t.Fatalf("after bob's route write %s TEST-1's route is %v, want it", target, route)
-		}
-	}
-}
-
-// An issue's route reach names no session that holds a Legion role of a project the caller does
-// not see: it reads no holder for such a session. Bob, PRIV's owner, routes TEST-1 to the reviewer
-// of PRIV-1, whose holder priv-held-session is live. Carol, restricted and listed on TEST alone,
-// reads TEST-1's route as reaching nobody. Bob's same read, the control, names the route's live
-// holder.
-func TestARestrictedMembersReadsNameNoSessionThatHoldsAPrivateProjectsRole(t *testing.T) {
-	t.Parallel()
-	listener := newQueueingListener(t, privateAndPublicHolders())
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.url})
-	seedRestrictedCarol(t, handler, database, deps)
-	if patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/TEST-1",
-		map[string]any{"route": "role:legion-priv-priv-1-reviewer"}, "bob"); patched.Code != http.StatusOK {
-		t.Fatalf("bob's route write: status=%d body=%s", patched.Code, patched.Body.String())
-	}
-	read := func(path, reader string) *httptest.ResponseRecorder {
-		t.Helper()
-		response := dispatchRequest(t, handler, http.MethodGet, path, nil, reader)
-		if response.Code != http.StatusOK {
-			t.Fatalf("%s reads %s: status=%d body=%s", reader, path, response.Code, response.Body.String())
-		}
-		return response
-	}
-	reach := func(reader string) model.IssueRouteReach {
-		t.Helper()
-		answer := decodeBody[struct {
-			Reach *model.IssueRouteReach `json:"reach"`
-		}](t, read("/api/v2/issues/TEST-1?include=reach", reader))
-		if answer.Reach == nil {
-			t.Fatalf("%s's read of TEST-1 with its reach carries none", reader)
-		}
-		return *answer.Reach
-	}
-	if got := reach("bob"); deref(got.RouteStatus) != model.RouteLive || deref(got.RouteHolder) != "priv-held-session" {
-		t.Fatalf("bob reads TEST-1's route as %s held by %q, want live held by priv-held-session", deref(got.RouteStatus), deref(got.RouteHolder))
-	}
-	if got := reach(restrictedCarol); deref(got.RouteStatus) != model.RouteNoHolder || got.RouteHolder != nil {
-		t.Errorf("carol reads TEST-1's route as %s held by %q, want no_holder held by nobody", deref(got.RouteStatus), deref(got.RouteHolder))
-	}
-}
-
-// A session that holds a Legion role is held to the rule its role is held to: a restricted member's
-// message to the session by its id reaches it only where the member may reach the role. Carol,
-// restricted and listed on TEST alone, messages session:priv-held-session, the live holder of the
-// reviewer of PRIV-1, a private project she does not see. The attempt fails with the text of a
-// session the listener holds no record of, names no session and no title, and nothing is sent. The
-// control, sent first, is bob's message to the same session, which is sent to it.
-func TestARestrictedMembersMessageToASessionThatHoldsAPrivateProjectsRoleReachesNothing(t *testing.T) {
-	t.Parallel()
-	const holder = "priv-held-session"
-	listener := newStoppedAgentListener(t)
-	front := newRoleHolderFront(t, listener, "legion-priv-priv-1-reviewer", holder, "live")
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: front.URL})
-	seedRestrictedCarol(t, handler, database, deps)
-	message := func(writer string) model.MessageDelivery {
-		t.Helper()
-		sent := createIssueMessage(t, handler, "TEST-1", map[string]any{
-			"body": "Read this.", "target": "session:" + holder, "delivery": "aside",
-		}, writer)
-		if len(sent.Deliveries) != 1 {
-			t.Fatalf("%s's message to session:%s has attempts %#v, want one", writer, holder, sent.Deliveries)
-		}
-		return settledMessageDelivery(t, database, sent.ID, 1)
-	}
-
-	if bobs := message("bob"); bobs.State != model.DeliveryStateSent || bobs.SessionID != holder || len(listener.sent()) != 1 {
-		t.Fatalf("bob's message to session:%s is %s (session %q, error %q) with sends %v, want it sent to the session",
-			holder, bobs.State, bobs.SessionID, deref(bobs.Error), listener.sent())
-	}
-	refused := contracts.NoLiveSession + " " + holder
-	carols := message(restrictedCarol)
-	if carols.State != model.DeliveryStateFailed || carols.SessionID != "" || deref(carols.Error) != refused || carols.EnvelopeID != nil {
-		t.Fatalf("carol's message to session:%s is %s (session %q, error %q, envelope %q), want it failed %q with no session",
-			holder, carols.State, carols.SessionID, deref(carols.Error), deref(carols.EnvelopeID), refused)
-	}
-	if sent := listener.sent(); len(sent) != 1 {
-		t.Fatalf("the listener took sends %v, want bob's one alone", sent)
 	}
 }
 
@@ -414,46 +285,5 @@ func TestASendToAnUnheldRoleOfAnotherIssueIsKeptForTheRole(t *testing.T) {
 	}
 	if kept := rolePublishes(t, listener, otherRole); len(kept) != 2 || kept["message/"+messageID] == "" || kept["comment/"+commentID] == "" {
 		t.Fatalf("the listener took publishes %v on role:%s, want the message and the comment", kept, otherRole)
-	}
-}
-
-// The subscriber lists of an issue and of a project document leave out a session that holds a
-// Legion role of a project the caller does not see. priv-held-session, the holder of PRIV-1's
-// reviewer, and test-held-session, the holder of TEST-1's, each follow TEST-1 and a TEST document.
-// Carol, restricted and listed on TEST alone, reads test-held-session alone in both lists; bob's
-// same reads, the control, list both.
-func TestARestrictedMembersSubscriberListsLeaveOutAPrivateProjectsAgent(t *testing.T) {
-	t.Parallel()
-	setup := newQueueingListener(t, nil)
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: setup.url})
-	seedRestrictedCarol(t, handler, database, deps)
-	document := createProjectDocument(t, handler, "TEST", "A TEST document", "Its words.")
-	topics := []string{"notifications.dispatch.issue.TEST-1.>", documentSubscriberBase(document.Project, document.Slug) + ".>"}
-	url, _ := newFakeListener(t, map[string][]string{"priv-held-session": topics, "test-held-session": topics}, []map[string]any{
-		liveRow("priv-held-session", privateAndPublicHolders()["priv-held-session"]),
-		liveRow("test-held-session", privateAndPublicHolders()["test-held-session"]),
-	})
-	handler = newSubscribersHandler(t, database, url)
-	subscribers := func(path, reader string) []string {
-		t.Helper()
-		read := dispatchRequest(t, handler, http.MethodGet, path, nil, reader)
-		if read.Code != http.StatusOK {
-			t.Fatalf("%s reads %s: status=%d body=%s", reader, path, read.Code, read.Body.String())
-		}
-		var ids []string
-		for _, row := range decodeBody[[]subscriber](t, read) {
-			ids = append(ids, row.SessionID)
-		}
-		slices.Sort(ids)
-		return ids
-	}
-	both := []string{"priv-held-session", "test-held-session"}
-	for _, path := range []string{"/api/v1/issues/TEST-1/subscribers", "/api/v1/artifacts/" + document.ID + "/subscribers"} {
-		if got := subscribers(path, "bob"); !slices.Equal(got, both) {
-			t.Fatalf("bob reads %s as %v, want %v", path, got, both)
-		}
-		if got := subscribers(path, restrictedCarol); !slices.Equal(got, []string{"test-held-session"}) {
-			t.Errorf("carol reads %s as %v, want test-held-session alone", path, got)
-		}
 	}
 }

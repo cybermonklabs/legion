@@ -58,7 +58,7 @@ export interface TargetedMessageAttempt {
   readonly delivery: MessageDeliveryMode;
   readonly duplicate?: boolean;
   readonly error?: string | null;
-  readonly keptForRole?: boolean;
+  readonly deferredForRole?: boolean;
   readonly state: DeliveryAttemptState;
   readonly targetName?: AgentPart;
   readonly withdrawnAt?: string | null;
@@ -101,7 +101,7 @@ function deliveryHeadline(
   }
   if (delivery?.state === "queued") {
     return {
-      parts: queuedAttemptParts(targetName, delivery.keptForRole === true),
+      parts: queuedAttemptParts(targetName, delivery.deferredForRole === true),
       asking: false,
     };
   }
@@ -119,7 +119,8 @@ function attemptSummary(attempt: TargetedMessageAttempt, targetName: AgentPart):
   if (attempt.withdrawnAt != null) return [WITHDRAWN];
   const reached = attempt.targetName ?? targetName;
   if (attempt.state === "failed") return [failedText(attempt)];
-  if (attempt.state === "queued") return queuedAttemptParts(reached, attempt.keptForRole === true);
+  if (attempt.state === "queued")
+    return queuedAttemptParts(reached, attempt.deferredForRole === true);
   if (attempt.duplicate === true) return [duplicateText];
   const verb = attempt.state === "pending" ? "Sending" : "Sent";
   return [`${verb} to `, reached, ` (${MODE_LABELS[attempt.delivery]})`];

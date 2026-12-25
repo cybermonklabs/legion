@@ -15,7 +15,7 @@ import type {
 import { compareTimestamps } from "../../lib/timestamps";
 import { activityDescription, dateKey, dayLabel } from "../activity/activity-model";
 import type { SentencePart } from "../activity/SentenceParts";
-import { keptForRole } from "../conversation/delivery";
+import { deferredForRole } from "../conversation/delivery";
 import type { AgentPart } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
@@ -579,7 +579,7 @@ function deliveredTo(
   title: string | undefined,
   target: string | undefined
 ): AgentPart {
-  return state === "queued" && target !== undefined && keptForRole(target, sessionId)
+  return state === "queued" && target !== undefined && deferredForRole(target, sessionId)
     ? target
     : recipient(sessionId, title, target);
 }
