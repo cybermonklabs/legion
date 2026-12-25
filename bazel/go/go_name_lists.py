@@ -426,18 +426,22 @@ def group_names(path: Path) -> tuple:
     and a failure of this reader, of Python's parser or of the file's own bytes becomes a refusal
     of its own (read_group_file, read_statement), so no input ends this check by raising and no
     refusal stands in for a name: the names a file's lines hold are reported whatever else it
-    holds. A path this check cannot read as a regular file, a directory, a dangling or looping
-    symlink, a named pipe or a file it cannot open or read, is one refusal of that path
-    (file_bytes), and the other files' findings stand."""
+    holds. Everything this check does with one file, the open, the stat, the read, the close and
+    the decode of the bytes read, stands inside one guard, so an OSError from any of them, and a
+    path that is no regular file, a directory, a dangling or looping symlink or a named pipe among
+    them, is one refusal of that path (file_bytes) and no path raises: the other files' findings
+    stand."""
     try:
         raw = file_bytes(path)
+        try:
+            text = raw.decode()
+        except UnicodeDecodeError as error:
+            return sorted(line_names(raw.decode(errors="replace"))), [
+                (1, f"bytes this check cannot read as UTF-8 text ({error.reason})")]
     except Unsupported as error:
         return [], [(1, str(error))]
-    try:
-        text = raw.decode()
-    except UnicodeDecodeError as error:
-        return sorted(line_names(raw.decode(errors="replace"))), [
-            (1, f"bytes this check cannot read as UTF-8 text ({error.reason})")]
+    except OSError as error:
+        return [], [(1, f"a path this check cannot read ({error.strerror or type(error).__name__})")]
     names = line_names(text)
     try:
         built, unread = read_group_file(text, path, {name for _, name in names})
@@ -452,7 +456,7 @@ def file_bytes(path: Path) -> bytes:
     the question and the read: a path replaced by a pipe after the look is still read as the file
     this descriptor holds, or refused. The open takes O_NONBLOCK, so a pipe that wins that race
     opens and is refused rather than holding the run. Unsupported, naming the path's shape or the
-    system's own words, where the open, the stat or the read fails."""
+    system's own words, where the open, the stat, the read or the close fails."""
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     except OSError as error:
@@ -467,7 +471,10 @@ def file_bytes(path: Path) -> bytes:
     except OSError as error:
         raise Unsupported(f"a path this check cannot read ({error.strerror or type(error).__name__})") from None
     finally:
-        os.close(descriptor)
+        try:
+            os.close(descriptor)
+        except OSError as error:
+            raise Unsupported(f"a path this check cannot close ({error.strerror or type(error).__name__})") from None
     return b"".join(read)
 
 
