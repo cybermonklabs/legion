@@ -340,6 +340,7 @@ func bootReadsAwait(t *testing.T, what string, read func() (string, bool)) {
 
 func bootReadsAwaitFor(t *testing.T, bound time.Duration, what string, read func() (string, bool)) {
 	t.Helper()
+	bound = testwait.Bounded(t, bound, testwait.Margin())
 	var last string
 	if !testwait.Holds(bound, testwait.Poll, func() bool {
 		var holds bool
@@ -353,7 +354,7 @@ func bootReadsAwaitFor(t *testing.T, bound time.Duration, what string, read func
 func bootReadsAwaitBound(t *testing.T, js nats.JetStreamContext, pool *store.Pool) *nats.ConsumerInfo {
 	t.Helper()
 	var bound *nats.ConsumerInfo
-	bootReadsAwait(t, "the CI intake to make dispatch-ci and store its position", func() (string, bool) {
+	bootReadsAwait(t, "the CI intake to bind dispatch-ci and store its position", func() (string, bool) {
 		info, err := js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
 		if err != nil {
 			return "dispatch-ci: " + err.Error(), false

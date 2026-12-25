@@ -316,7 +316,7 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/delivery/ci_event_intake_gaps.go": {
 		"ciPositionReadForUpdate": {{"from ci_event_positions where durable = $1 and worker = 0 for update", rowLockReadsItsAnswer}},
 		"readCIPosition":          {{"from ci_event_positions where durable = $1 and worker = 0 for update", rowLockReadsItsAnswer}},
-		"storeCIGaps":             {{"select id from ci_event_gaps where stream_epoch = $1 and closed_at is null order by id desc limit 1 for update", lockInsideALargerStatement}}},
+		"writeCIGap":              {{"select id from ci_event_gaps where stream_epoch = $1 and closed_at is null and (not $6 or (first_seq <= $3 + 1 and last_seq + 1 >= $2)) order by id desc limit 1 for update", lockInsideALargerStatement}}},
 	"internal/dispatch/delivery/deploys.go": {
 		"RecordProductionDeploys": {{"from delivery_settings where singleton for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/pull_request_heads.go": {

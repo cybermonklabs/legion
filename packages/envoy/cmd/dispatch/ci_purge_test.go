@@ -48,12 +48,17 @@ func addPurgeCopyConsumer(t *testing.T, js nats.JetStreamContext) {
 func TestTheCIPurgeCommandWritesItsGapRowBeforeItPurges(t *testing.T) {
 	for _, tc := range []struct {
 		name                             string
-		denyPurge, denyGap               bool
+		denyPurge, denyGap, denyMark     bool
+		wantMarked                       bool
 		wantCode, wantGaps, wantMessages int
+		wantStderr                       string
 	}{
-		{"success", false, false, 0, 1, 1},
-		{"purge refused", true, false, 1, 1, 3},
-		{"gap write refused", false, true, 1, 0, 3},
+		{name: "success", wantMarked: true, wantGaps: 1, wantMessages: 1},
+		{name: "purge refused", denyPurge: true, wantCode: 1, wantGaps: 1, wantMessages: 3,
+			wantStderr: "ci-purge: gap rows retained, not marked as purged; purge failed: "},
+		{name: "gap write refused", denyGap: true, wantCode: 1, wantMessages: 3},
+		{name: "mark refused after the purge", denyMark: true, wantCode: 1, wantGaps: 1, wantMessages: 1,
+			wantStderr: "is not marked as purged, so the intake counts the loss again: "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := storetest.Open(t)
@@ -77,6 +82,12 @@ func TestTheCIPurgeCommandWritesItsGapRowBeforeItPurges(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if tc.denyMark {
+				_, err = db.Pool.Exec(context.Background(), `create function reject_ci_purge_mark() returns trigger language plpgsql as $$ begin raise exception 'mark rejected'; end $$; create trigger reject_ci_purge_mark before update of operator_purge on ci_event_gaps for each row execute function reject_ci_purge_mark()`)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 			if _, err := db.Pool.Exec(context.Background(), `insert into projects (key, name, default_assignee) values ('PURGE', 'PURGE', 'alice');
 				insert into issues (key, project_key, number, title, status, created_by, rank)
 					values ('PURGE-1', 'PURGE', 1, 'PURGE-1', 'todo', '{"kind":"system","id":"test"}', 'PURGE-1');
@@ -91,6 +102,9 @@ func TestTheCIPurgeCommandWritesItsGapRowBeforeItPurges(t *testing.T) {
 			if code != tc.wantCode {
 				t.Fatalf("code %d, stdout %s, stderr %s; want %d", code, &out, &errOut, tc.wantCode)
 			}
+			if !strings.Contains(errOut.String(), tc.wantStderr) {
+				t.Fatalf("stderr %q, want it to hold %q", &errOut, tc.wantStderr)
+			}
 			var gaps int
 			if err := db.Pool.QueryRow(context.Background(), `select count(*) from ci_event_gaps`).Scan(&gaps); err != nil {
 				t.Fatal(err)
@@ -100,11 +114,13 @@ func TestTheCIPurgeCommandWritesItsGapRowBeforeItPurges(t *testing.T) {
 			}
 			if gaps > 0 {
 				var first, last int64
-				if err := db.Pool.QueryRow(context.Background(), `select first_seq, last_seq from ci_event_gaps`).Scan(&first, &last); err != nil {
+				var marked bool
+				if err := db.Pool.QueryRow(context.Background(), `select first_seq, last_seq, operator_purge from ci_event_gaps`).Scan(&first, &last, &marked); err != nil {
 					t.Fatal(err)
 				}
-				if first != 1 || last != 2 {
-					t.Fatalf("gap %d..%d, want 1..2", first, last)
+				if first != 1 || last != 2 || marked != tc.wantMarked {
+					t.Fatalf("gap %d..%d with operator_purge %t, want 1..2 with operator_purge %t: only a purge that succeeded marks its row, which then holds the range against a later loss",
+						first, last, marked, tc.wantMarked)
 				}
 			}
 			var marks int

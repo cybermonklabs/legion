@@ -23,6 +23,9 @@ It holds:
 
 Put the pinned executor image in the execution platform so a change to the image changes remote action keys.
 
+Tests that use `postgres_dispatch`, `postgres_daemon`, `postgres_autovacuum`, or `postgres_pg_stat` restore a prepared PostgreSQL cluster.
+Their `no-remote-exec` tag keeps the tests on the Bazel client whose collation runtime built the snapshot, without disabling archive cache reuse.
+
 Keep the file outside this checkout: every file of the checkout is an input of the tests that read the whole tree.
 
 ## GitHub Actions

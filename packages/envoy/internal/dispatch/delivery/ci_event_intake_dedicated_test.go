@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -57,7 +58,6 @@ func TestDedicatedCIIntakeWaitsForProvisionedCopyConsumerWithoutBlockingRepairsO
 		})
 	}
 	await(bus.Stream, bus.DispatchCINotificationsDurable, bus.DispatchCINotificationsDurable, 0)
-	// The repair durable must not consume a GitHub notification copy reference.
 	r.standIn()
 	outside := r.publish(ciEnvelope(contracts.GithubCheckRun, "outside-repair-lane", `{}`))
 	repair := r.publish(ciEnvelope(contracts.GithubCIRepair, "repair-lane", `{}`))
@@ -185,6 +185,198 @@ func TestAnUnchangedExpiredCopyPrefixDoesNotExtendTheGapTime(t *testing.T) {
 	var last time.Time
 	if err := pool.QueryRow(ctx, `select count(*), max(gap_to) from ci_event_gaps`).Scan(&count, &last); err != nil || count != 1 || !last.Equal(gapEnd) {
 		t.Fatalf("gap count=%d, last=%v, err=%v; want one gap ending at %v", count, last, err, gapEnd)
+	}
+}
+
+func TestAPrefixThatCIPurgeRecordedWritesNoSecondGap(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	reading := ciStreamReading{epoch: 101, consumerCreated: 101, metadataOnly: true, quiet: true, firstSeq: 1, now: now}
+	watch := func(at time.Time) []ciGap {
+		t.Helper()
+		reading.now = at
+		_, counted, err := watchCIPosition(ctx, pool, bus.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+			return reading, nil
+		}, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return counted
+	}
+	rows := func() (int, time.Time) {
+		t.Helper()
+		var count int
+		var last time.Time
+		if err := pool.QueryRow(ctx, `select count(*), max(gap_to) from ci_event_gaps`).Scan(&count, &last); err != nil {
+			t.Fatal(err)
+		}
+		return count, last
+	}
+	watch(now)
+	purgedAt := now.Add(time.Minute)
+	if _, err := pool.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, operator_purge)
+		values (101, 1, 2, $1, $2, $2, true)`, now, purgedAt); err != nil {
+		t.Fatal(err)
+	}
+	reading.firstSeq, reading.lastSeq = 3, 2
+	if counted := watch(now.Add(2 * time.Minute)); len(counted) != 1 || counted[0].reason != ciGapRecordedOutside ||
+		counted[0].firstSeq != 1 || counted[0].lastSeq != 2 {
+		t.Fatalf("the watch after ci-purge counted %+v, want ci-purge's row 1..2 once", counted)
+	}
+	if counted := watch(now.Add(3 * time.Minute)); len(counted) != 0 {
+		t.Fatalf("a later watch of the same prefix counted %+v, want nothing", counted)
+	}
+	if count, last := rows(); count != 1 || !last.Equal(purgedAt) {
+		t.Fatalf("ci_event_gaps holds %d rows ending at %v, want ci-purge's row alone, ending at %v", count, last, purgedAt)
+	}
+	if _, err := pool.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, operator_purge)
+		values (202, 1, 4, $1, $2, $2, true)`, now, purgedAt); err != nil {
+		t.Fatal(err)
+	}
+	grownAt := now.Add(4 * time.Minute)
+	reading.firstSeq, reading.lastSeq = 5, 4
+	if counted := watch(grownAt); len(counted) != 1 || counted[0].reason != ciGapRetentionPrefix ||
+		counted[0].firstSeq != 3 || counted[0].lastSeq != 4 {
+		t.Fatalf("the watch of a prefix past ci-purge's row, which only another stream epoch's row also covers, counted %+v, want a new row 3..4 once", counted)
+	}
+	if count, last := rows(); count != 3 || !last.Equal(grownAt) {
+		t.Fatalf("ci_event_gaps holds %d rows ending at %v, want ci-purge's row, the other epoch's and the grown prefix's, ending at %v", count, last, grownAt)
+	}
+}
+
+func TestALaterLossWritesOnlyWhatNoMarkedPurgeHolds(t *testing.T) {
+	t.Parallel()
+	type span struct{ first, last int64 }
+	for _, row := range []struct {
+		name   string
+		purges []span
+		marked bool
+		lost   int64
+		want   []span
+	}{
+		{"a purge left unmarked by its failed purge holds nothing", []span{{1, 2}}, false, 2, []span{{1, 2}}},
+		{"a marked purge holds its own range", []span{{1, 2}}, true, 2, nil},
+		{"two adjacent marked purges hold their union", []span{{1, 2}, {3, 4}}, true, 4, nil},
+		{"a marked purge holds the start of a longer loss", []span{{1, 2}}, true, 4, []span{{3, 4}}},
+		{"a marked purge holds the middle of a longer loss", []span{{3, 4}}, true, 6, []span{{1, 2}, {5, 6}}},
+		{"marked purges around a hole leave the hole", []span{{1, 2}, {5, 6}}, true, 6, []span{{3, 4}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			reading := ciStreamReading{epoch: 101, consumerCreated: 101, metadataOnly: true, quiet: true, firstSeq: 1, now: now}
+			watch := func(at time.Time) {
+				t.Helper()
+				reading.now = at
+				if _, _, err := watchCIPosition(ctx, pool, bus.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+					return reading, nil
+				}, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			watch(now)
+			purgedAt := now.Add(time.Minute)
+			var purgeIDs []int64
+			for _, purge := range row.purges {
+				var id int64
+				if err := pool.QueryRow(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, operator_purge)
+					values (101, $1, $2, $3, $4, $4, $5) returning id`, purge.first, purge.last, now, purgedAt, row.marked).Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+				purgeIDs = append(purgeIDs, id)
+			}
+			watch(now.Add(2 * time.Minute))
+			lostAt := now.Add(time.Hour)
+			reading.firstSeq, reading.lastSeq = uint64(row.lost)+1, uint64(row.lost)
+			watch(lostAt)
+			read, err := pool.Query(ctx, `select first_seq, last_seq, gap_to from ci_event_gaps where id <> all($1) order by first_seq`, purgeIDs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer read.Close()
+			var got []span
+			for read.Next() {
+				var s span
+				var to time.Time
+				if err := read.Scan(&s.first, &s.last, &to); err != nil {
+					t.Fatal(err)
+				}
+				if !to.Equal(lostAt) {
+					t.Errorf("the row %d..%d ends at %v, want the loss's watch at %v", s.first, s.last, to, lostAt)
+				}
+				got = append(got, s)
+			}
+			if err := read.Err(); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, row.want) {
+				t.Fatalf("the loss of 1..%d beside the purges %v (marked %t) wrote the rows %v, want %v", row.lost, row.purges, row.marked, got, row.want)
+			}
+		})
+	}
+}
+
+func TestAClosedMarkerRowHoldsNoLaterLossOfItsSequence(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		reason string
+		marks  []func(*ciStreamReading)
+	}{
+		{ciGapConsumerRecreated, []func(*ciStreamReading){
+			func(r *ciStreamReading) { r.consumerCreated = 202 },
+		}},
+		{ciGapOldestUncommitted, []func(*ciStreamReading){
+			func(r *ciStreamReading) { r.quiet, r.lastSeq, r.maxAge = false, 1, time.Hour },
+			func(r *ciStreamReading) { r.quiet = true },
+		}},
+	} {
+		t.Run(row.reason, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			reading := ciStreamReading{epoch: 101, consumerCreated: 101, metadataOnly: true, quiet: true, firstSeq: 1, now: now}
+			watch := func(at time.Time) []ciGap {
+				t.Helper()
+				reading.now = at
+				_, counted, err := watchCIPosition(ctx, pool, bus.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+					return reading, nil
+				}, at)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return counted
+			}
+			rows := func() (count, closed int, last time.Time) {
+				t.Helper()
+				if err := pool.QueryRow(ctx, `select count(*), count(closed_at), max(gap_to) from ci_event_gaps`).Scan(&count, &closed, &last); err != nil {
+					t.Fatal(err)
+				}
+				return count, closed, last
+			}
+			if counted := watch(now); len(counted) != 0 {
+				t.Fatalf("the first bind counted %+v, want nothing", counted)
+			}
+			var marked []ciGap
+			for i, mark := range row.marks {
+				mark(&reading)
+				marked = append(marked, watch(now.Add(2*time.Hour+time.Duration(i)*time.Minute))...)
+			}
+			if count, closed, _ := rows(); len(marked) != 1 || marked[0].reason != row.reason || marked[0].firstSeq != 1 || marked[0].lastSeq != 1 ||
+				count != 1 || closed != 1 {
+				t.Fatalf("the marks counted %+v and left %d rows, %d closed, want one %s marker row at sequence 1, closed", marked, count, closed, row.reason)
+			}
+			lostAt := now.Add(13 * time.Hour)
+			reading.firstSeq, reading.lastSeq, reading.quiet = 2, 2, false
+			if counted := watch(lostAt); len(counted) != 1 || counted[0].reason != ciGapRetentionPrefix ||
+				counted[0].firstSeq != 1 || counted[0].lastSeq != 1 {
+				t.Fatalf("the watch after sequence 1 alone left the stream unread counted %+v, want a retention_prefix row 1..1 once", counted)
+			}
+			if count, _, last := rows(); count != 2 || !last.Equal(lostAt) {
+				t.Fatalf("ci_event_gaps holds %d rows ending at %v, want the closed marker row and a row ending at %v", count, last, lostAt)
+			}
+		})
 	}
 }
 

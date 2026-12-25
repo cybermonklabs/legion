@@ -21,7 +21,7 @@ func windowGitHubReadsOf(fake *windowTestGitHub) windowGitHubReads {
 // which reads acme/widgets whole because no complete read of it is recorded, each period's repair
 // pass reads no list of open pull requests and no pull request either, since none owes a repair,
 // until the attempt an hour after the cold start, the slow reconcile, which reads it whole again
-// (windowColdReadPeriods): so no event lost without a trace leaves a pull request's state wrong
+// (coldReadPeriods): so no event lost without a trace leaves a pull request's state wrong
 // longer than an hour. The repair pass's one fixed read is the merge queue (which also answers the
 // default branch and its head, the one repair of a lost push to the base and of a lost queue
 // move): one a period. Today's Run reads the repository whole at its first attempt and at each of

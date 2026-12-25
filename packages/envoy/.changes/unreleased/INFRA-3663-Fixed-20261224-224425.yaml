@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  After `envoy-dispatch ci-purge`, the CI intake no longer writes a second gap row for the
+  prefix that the purge already recorded. That row was counted again in
+  `envoy_dispatch_ci_intake_gap_messages_total`, and its later end marked as incomplete the
+  statuses stored between the purge and the next check. The intake now writes a row only for
+  the parts of a lost prefix that no open row of the same stream epoch, and no purge's row,
+  holds. `ci-purge` marks its row as a purge only once the purge succeeded: the row of a purge
+  that failed holds nothing, so a later loss of those messages is still recorded, at its time.
+time: 2026-12-24T22:44:25Z
+custom:
+  Issue: INFRA-3663
