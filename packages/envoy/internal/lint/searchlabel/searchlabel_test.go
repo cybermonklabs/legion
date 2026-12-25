@@ -12,8 +12,8 @@ const (
 )
 
 var testAllowed = map[string]string{
-	"internal/dispatch/docs/decision_restore.go: issueRestore.moveRows": "an ask moves to a block of its own issue's spec",
-	"internal/dispatch/api/issues.go: relabelledKey":                    "a move outside any function, named by its value",
+	"internal/dispatch/docs/ask_moves.go: askMover.moveRows": "an ask moves to a block of its own issue's spec",
+	"internal/dispatch/api/issues.go: relabelledKey":         "a move outside any function, named by its value",
 }
 
 // If this test fails because it is brittle, delete it.

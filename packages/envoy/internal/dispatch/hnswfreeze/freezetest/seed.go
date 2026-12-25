@@ -52,8 +52,7 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) (legionfacts
 			return identity, err
 		}
 		var health struct {
-			Commit    *string `json:"commit"`
-			Decisions *int64  `json:"decisions_step_owed"`
+			Commit *string `json:"commit"`
 		}
 		decoded := json.NewDecoder(response.Body).Decode(&health)
 		_, _ = io.Copy(io.Discard, response.Body)
@@ -83,7 +82,7 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) (legionfacts
 		} else if identity.Commit != build {
 			return identity, fmt.Errorf("the observed server's health commit changed from %q to %q", identity.Commit, build)
 		}
-		probes["health_commit"], probes["decisions_step_owed"] = health.Commit, health.Decisions
+		probes["health_commit"] = health.Commit
 		if identity.FactsLoopStartUpperBound.IsZero() && p.Logs != nil {
 			raw, bound, err := factsStartBound(p.Logs())
 			identity.FactsPassStartedRaw, identity.FactsLoopStartUpperBound = raw, bound
@@ -173,7 +172,7 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) (legionfacts
 			ready = ready && len(items) == 0
 		}
 		probes["at"] = time.Now().UTC()
-		ready = ready && response.StatusCode == http.StatusOK && health.Decisions != nil && *health.Decisions == 0
+		ready = ready && response.StatusCode == http.StatusOK
 		if err := h.record(label+"-completion-probes", probes); err != nil {
 			return identity, err
 		}

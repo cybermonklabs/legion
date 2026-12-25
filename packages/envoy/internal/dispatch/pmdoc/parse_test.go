@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -631,104 +630,6 @@ func TestParseWithSourceStartsPlacesEveryTopLevelBlock(t *testing.T) {
 	}
 }
 
-func TestRenderingOutlinePlacesHeadingsAndTypedBlocksAsTheParserDoes(t *testing.T) {
-	type heading struct {
-		prefix, line, container string
-		within                  int
-	}
-	type typedBlock struct {
-		text   string
-		within int
-	}
-	for _, test := range []struct {
-		name, markdown string
-		headings       []heading
-		typedBlocks    []typedBlock
-	}{
-		{
-			name: "headings and typed blocks at the document's level",
-			markdown: "---\ntitle: x\n---\n\n# Top\n\n::::callout{#outer kind=\"note\" title=\"\"}\n## Inside\n\n" +
-				":::callout{#nested kind=\"note\" title=\"\"}\n### Nested\n:::\n::::\n\n## After\n",
-			headings: []heading{{"", "# Top", "", -1}, {"", "## Inside", "", 0}, {"", "### Nested", "", 1}, {"", "## After", "", -1}},
-			typedBlocks: []typedBlock{
-				{"::::callout{#outer kind=\"note\" title=\"\"}\n## Inside\n\n:::callout{#nested kind=\"note\" title=\"\"}\n### Nested\n:::\n::::", -1},
-				{":::callout{#nested kind=\"note\" title=\"\"}\n### Nested\n:::", 0},
-			},
-		},
-		{
-			name: "headings and typed blocks in other containers",
-			markdown: "> ## Quoted\n\n- ## Listed\n\n```\n## In code\n```\n\nSetext\n------\n\nSee [^1].\n\n[^1]: ## Defined\n\n" +
-				"- :::callout{#item kind=\"note\" title=\"\"}\n  ## In the item's block\n  :::\n",
-			headings: []heading{
-				{"> ", "## Quoted", "## Quoted", -1},
-				{"- ", "## Listed", "## Listed", -1},
-				{"[^1]: ", "## Defined", "## Defined", -1},
-				{"  ", "## In the item's block", "## In the item's block\n  :::", -1},
-			},
-		},
-		{
-			name: "headings in a list in a quote and in a list in a typed block",
-			markdown: "> - An item.\n>\n>   ## In a quoted item\n>\n> More of the quote.\n\n" +
-				":::callout{#aside kind=\"note\" title=\"\"}\n## Direct\n\n- Item.\n\n  ## In the list\n\n- Other.\n:::\n",
-			headings: []heading{
-				{">   ", "## In a quoted item", "## In a quoted item\n>\n> More of the quote.", -1},
-				{"", "## Direct", "", 0},
-				{"  ", "## In the list", "## In the list\n\n- Other.", 0},
-			},
-			typedBlocks: []typedBlock{{":::callout{#aside kind=\"note\" title=\"\"}\n## Direct\n\n- Item.\n\n  ## In the list\n\n- Other.\n:::", -1}},
-		},
-		{
-			name: "list items that open with fenced code",
-			markdown: "- ```\n  code\n  ```\n\n:::callout{#aside kind=\"note\" title=\"\"}\n- ```\n  code\n  ```\n\n## D\n:::\n\n" +
-				"1. ```\n   code\n   ```\n\n## E\n",
-			headings:    []heading{{"", "## D", "", 0}, {"", "## E", "", -1}},
-			typedBlocks: []typedBlock{{":::callout{#aside kind=\"note\" title=\"\"}\n- ```\n  code\n  ```\n\n## D\n:::", -1}},
-		},
-		{
-			name:     "a typed block no line of its own closes",
-			markdown: "::::callout{#outer kind=\"note\" title=\"\"}\n:::callout{#inner kind=\"note\" title=\"\"}\n## Inner\n::::\n\n## After\n",
-			headings: []heading{{"", "## Inner", "", 1}, {"", "## After", "", -1}},
-			typedBlocks: []typedBlock{
-				{"::::callout{#outer kind=\"note\" title=\"\"}\n:::callout{#inner kind=\"note\" title=\"\"}\n## Inner\n::::", -1},
-				{":::callout{#inner kind=\"note\" title=\"\"}\n## Inner\n::::", 0},
-			},
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			outline, err := RenderingOutline(test.markdown)
-			if err != nil {
-				t.Fatalf("RenderingOutline(%q): %v", test.markdown, err)
-			}
-			headings := []heading{}
-			for _, at := range outline.Headings {
-				line, _, _ := strings.Cut(test.markdown[at.Start:], "\n")
-				container := ""
-				if at.ContainerEnd >= 0 {
-					container = test.markdown[at.Start:at.ContainerEnd]
-				}
-				headings = append(headings, heading{test.markdown[at.LineStart:at.Start], line, container, at.Within})
-			}
-			typedBlocks := []typedBlock{}
-			for _, block := range outline.TypedBlocks {
-				typedBlocks = append(typedBlocks, typedBlock{test.markdown[block.Start:block.End], block.Within})
-			}
-			if !slices.Equal(headings, test.headings) || !slices.Equal(typedBlocks, test.typedBlocks) {
-				t.Fatalf("RenderingOutline(%q) places headings %+v and typed blocks %+v, want %+v and %+v",
-					test.markdown, headings, typedBlocks, test.headings, test.typedBlocks)
-			}
-		})
-	}
-}
-
-func TestRenderingOutlineAnswersTheParsersRefusal(t *testing.T) {
-	const markdown = ":::callout{#b7 kind=\"note\" title=\"T\"}\n## Inside\n"
-	outline, err := RenderingOutline(markdown)
-	if _, parseErr := ParseRendering(markdown); !errors.Is(err, ErrSchema) || err.Error() != fmt.Sprint(parseErr) ||
-		outline.Headings != nil || outline.TypedBlocks != nil {
-		t.Fatalf("RenderingOutline(%q) = %#v, %v, want no outline and ParseRendering's refusal %v", markdown, outline, err, parseErr)
-	}
-}
-
 func TestAWholeTextDropsOneLeadingByteOrderMark(t *testing.T) {
 	t.Parallel()
 	const task = "- [x] <!-- -->\n"
@@ -836,69 +737,6 @@ func TestAPieceReadAloneReadsAsInItsText(t *testing.T) {
 	const unmarked = "_a_ without the mark"
 	if got := PieceMarkdown(unmarked); got != unmarked {
 		t.Errorf("PieceMarkdown(%q) = %q, want the piece as it came", unmarked, got)
-	}
-}
-
-func TestRenderingOutlineCountsTheByteOrderMark(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct{ name, text string }{
-		{
-			name: "front matter, a typed block and a list",
-			text: "---\ntitle: x\n---\n\n# Top\n\n:::callout{#c kind=\"note\" title=\"\"}\n## Inside\n:::\n\n" +
-				"- Item.\n\n  ## In the list\n\n- Other.\n",
-		},
-		{
-			name: "U+0000 after the mark",
-			text: "\x00\x00 first.\n\n# A \x00\n\n:::callout{#c kind=\"note\" title=\"\"}\n\x00 in the callout.\n\n## B\n:::\n\n" +
-				"- \x00 item.\n\n  ## D\n\n- Other \x00.\n",
-		},
-		{name: "CR LF after the mark", text: "# A\r\n\r\npara\r\n\r\n## B\r\n"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			plain, err := RenderingOutline(test.text)
-			if err != nil {
-				t.Fatalf("RenderingOutline(%q): %v", test.text, err)
-			}
-			markdown := "\ufeff" + test.text
-			outline, err := RenderingOutline(markdown)
-			if err != nil {
-				t.Fatalf("RenderingOutline(%q): %v", markdown, err)
-			}
-			shifted := func(at int) int {
-				if at < 0 {
-					return at
-				}
-				return at + 3
-			}
-			var headings []OutlineHeading
-			for _, heading := range plain.Headings {
-				headings = append(headings, OutlineHeading{
-					LineStart: shifted(heading.LineStart), Start: shifted(heading.Start),
-					Within: heading.Within, ContainerEnd: shifted(heading.ContainerEnd),
-				})
-			}
-			var typedBlocks []OutlineTypedBlock
-			for _, block := range plain.TypedBlocks {
-				typedBlocks = append(typedBlocks, OutlineTypedBlock{Start: shifted(block.Start), End: shifted(block.End), Within: block.Within})
-			}
-			if !slices.Equal(outline.Headings, headings) || !slices.Equal(outline.TypedBlocks, typedBlocks) {
-				t.Fatalf("RenderingOutline(%q) = %+v, want %+v and %+v, the outline without the mark three bytes on",
-					markdown, outline, headings, typedBlocks)
-			}
-			if len(outline.Headings) < 2 {
-				t.Fatalf("RenderingOutline(%q) places %d headings, so the row places too few to hold", markdown, len(outline.Headings))
-			}
-			for _, heading := range outline.Headings {
-				if !strings.HasPrefix(markdown[heading.Start:], "#") || strings.TrimLeft(markdown[heading.LineStart:heading.Start], " -") != "" {
-					t.Errorf("a heading of %q has its line at %d and its `#` at %d, which hold %q", markdown, heading.LineStart, heading.Start, markdown[heading.LineStart:])
-				}
-			}
-			for _, block := range outline.TypedBlocks {
-				if cut := markdown[block.Start:block.End]; !strings.HasPrefix(cut, ":::callout") || !strings.HasSuffix(cut, ":::") {
-					t.Errorf("a typed block of %q cuts %q, want its lines from its opener to its closing fence", markdown, cut)
-				}
-			}
-		})
 	}
 }
 

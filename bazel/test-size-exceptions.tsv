@@ -750,7 +750,6 @@
 //packages/envoy/internal/dispatch/docs:docs_edit_rebuild_refusal_test	medium	moderate	120
 //packages/envoy/internal/dispatch/docs:docs_edit_rebuild_test	medium	moderate	120
 //packages/envoy/internal/dispatch/docs:docs_norace_conditional_placement_test	medium	moderate	120
-//packages/envoy/internal/dispatch/docs:docs_norace_decisions_rebuild_test	medium	moderate	120
 //packages/envoy/internal/dispatch/docs:docs_norace_placement_test	medium	moderate	120
 //packages/envoy/internal/dispatch/docs:docs_norace_rebuild_test	medium	moderate	120
 //packages/envoy/internal/dispatch/docs:docs_norace_render_test	medium	moderate	120

@@ -75,8 +75,6 @@ func (startup *startupState) prepareServices() {
 		startup.exitBoot()
 	}
 	publishRoomFigures(documentService)
-	// kept for one release: decisions-step
-	startup.decisionStep.UseDocuments(documentService)
 	startup.signIn = signIn
 	startup.people = people
 	startup.signingKey = signingKey

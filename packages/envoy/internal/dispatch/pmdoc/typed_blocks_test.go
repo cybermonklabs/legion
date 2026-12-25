@@ -390,9 +390,6 @@ func TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged(t *
 				tree, err := read()
 				holds(name+" of "+markdown, tree, err)
 			}
-			if outline, err := RenderingOutline(markdown); err != nil || len(outline.TypedBlocks) != 1 {
-				t.Errorf("RenderingOutline of %q = %+v, %v; want its one typed block", markdown, outline, err)
-			}
 			listed, err := VersionSource(markdown)
 			if err != nil || len(listed) == 0 || listed[0].Typed == nil || len(listed[0].Typed.Attributes) != 1 {
 				t.Fatalf("VersionSource of %q = %+v, %v; want the typed block and its one attribute", markdown, listed, err)

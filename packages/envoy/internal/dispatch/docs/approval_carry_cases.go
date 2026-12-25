@@ -54,56 +54,7 @@ var checkMarksCase = carryCase{
 	},
 }
 
-// kept for one release: decisions-step
-var restoreCase = carryCase{
-	change: "the ask blocks its Decisions part holds again, which changed where they stand and not their words",
-	neutral: func(tree *pmdoc.Node, input carryInput, approved bool) (*pmdoc.Node, bool) {
-		if !input.steps.restore {
-			return tree, false
-		}
-		tree, took := withoutBlocksFilled(tree, func(node *pmdoc.Node) bool {
-			return pmdoc.TypeWaitsOnPerson(node.Type) && input.restored[node.ID()]
-		})
-		restored, restoredTook := withoutDecisionsPartBlocks(tree, input.pointerLinesTaken(approved), !approved && input.stepsOwnHeading())
-		return restored, took || restoredTook
-	},
-}
-
-// kept for one release: decisions-step
-var conversionCase = carryCase{
-	change: "the decisions its Decisions part holds in place of the pointer line to the issue's decisions document, " +
-		"and the spec nodes its answered asks shaped, which an approval of a spec does not cover",
-	neutral: func(tree *pmdoc.Node, input carryInput, approved bool) (*pmdoc.Node, bool) {
-		if !input.steps.conversion {
-			return tree, false
-		}
-		if approved {
-			return withoutDecisionsPartBlocks(tree, input.pointerLinesTaken(true), false)
-		}
-		tree, took := withoutAddedShapedPointers(tree, input.steps.shaped, input.decided)
-		converted, convertedTook := withoutDecisionsPartBlocks(tree, func(node *pmdoc.Node) bool {
-			return node.Type == decisionType && input.steps.decisions[node.ID()]
-		}, input.stepsOwnHeading())
-		return converted, took || convertedTook
-	},
-}
-
-// kept for one release: decisions-step
-func (input carryInput) stepsOwnHeading() bool {
-	return !hasDecisionsPart(input.approved) && (input.steps.headingAdded || len(input.steps.pointerLines) > 0)
-}
-
-var carryCases = [...]carryCase{answerCase, readingCase, attributeRemovalCase, checkMarksCase, restoreCase, conversionCase}
-
-// kept for one release: decisions-step
-type decisionStepCases struct {
-	restore, conversion bool
-	restored, decisions map[string]bool
-	restoredShaped      map[string]restoredShape
-	shaped              map[string][]string
-	headingAdded        bool
-	pointerLines        []string
-}
+var carryCases = [...]carryCase{answerCase, readingCase, attributeRemovalCase, checkMarksCase}
 
 type carryInput struct {
 	approved              *pmdoc.Node
@@ -113,37 +64,6 @@ type carryInput struct {
 	approverAnswered      map[string]bool
 	answered              map[string]bool
 	carriedTo             int
-	// kept for one release: decisions-step
-	decided map[string]bool
-	// kept for one release: decisions-step
-	restored map[string]bool
-	// kept for one release: decisions-step
-	steps decisionStepCases
-	// kept for one release: decisions-step
-	pointersLeft *[]string
-}
-
-// kept for one release: decisions-step
-func (input carryInput) pointerLinesTaken(approved bool) func(*pmdoc.Node) bool {
-	if !approved || input.pointersLeft == nil || len(*input.pointersLeft) == 0 {
-		return func(*pmdoc.Node) bool { return false }
-	}
-	left := input.pointersLeft
-	return func(node *pmdoc.Node) bool {
-		if node.Type != "paragraph" || len(*left) == 0 {
-			return false
-		}
-		markdown, err := blockMarkdown(node)
-		if err != nil {
-			return false
-		}
-		index := slices.Index(*left, markdown)
-		if index < 0 {
-			return false
-		}
-		*left = slices.Delete(*left, index, index+1)
-		return true
-	}
 }
 
 func withoutAskServerAttributes(tree *pmdoc.Node) (*pmdoc.Node, bool) {
@@ -282,15 +202,7 @@ func withoutReadings(tree *pmdoc.Node, answered map[string]bool) (*pmdoc.Node, b
 	return &copied, true
 }
 
-func withoutBlocks(tree *pmdoc.Node, drop func(*pmdoc.Node) bool) (*pmdoc.Node, bool) {
-	return cutBlocks(tree, drop, false)
-}
-
 func withoutBlocksFilled(tree *pmdoc.Node, drop func(*pmdoc.Node) bool) (*pmdoc.Node, bool) {
-	return cutBlocks(tree, drop, true)
-}
-
-func cutBlocks(tree *pmdoc.Node, drop func(*pmdoc.Node) bool, fill bool) (*pmdoc.Node, bool) {
 	if tree.Type == "text" || len(tree.Children) == 0 {
 		return tree, false
 	}
@@ -304,7 +216,7 @@ func cutBlocks(tree *pmdoc.Node, drop func(*pmdoc.Node) bool, fill bool) (*pmdoc
 			took = true
 			continue
 		}
-		next, tookBelow := cutBlocks(child, drop, fill)
+		next, tookBelow := withoutBlocksFilled(child, drop)
 		if tookBelow && children == nil {
 			children = slices.Clone(tree.Children[:index])
 		}
@@ -316,7 +228,7 @@ func cutBlocks(tree *pmdoc.Node, drop func(*pmdoc.Node) bool, fill bool) (*pmdoc
 	if !took {
 		return tree, false
 	}
-	if fill && len(children) == 0 {
+	if len(children) == 0 {
 		children = append(children, &pmdoc.Node{Type: "paragraph"})
 	}
 	copied := *tree
@@ -367,8 +279,6 @@ func carryVerdictOver(input carryInput, cases []carryCase) (string, bool, error)
 }
 
 func (input carryInput) neutral(cases []carryCase, skipped []bool) (approved, version *pmdoc.Node, took bool) {
-	left := slices.Clone(input.steps.pointerLines)
-	input.pointersLeft = &left
 	approved, version = input.approved, input.version
 	for index, carried := range cases {
 		if skipped[index] {

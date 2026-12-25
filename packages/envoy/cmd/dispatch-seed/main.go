@@ -16,10 +16,7 @@
 // server started on the seeded database rewrites none of those; a server that rewrote them would
 // make the two sides of a before-and-after measurement two different data sets. Each asks and
 // ask_followers row names its ask's node, and no issue holds an ask the server's ask repair
-// (api.RunIssueAskRepair) would withdraw or restore, so neither the decisions step's first phase
-// (graphcensus.BackfillAsks) nor that repair acts on a seeded row. No block ask names its issue's
-// spec (planAsks), so the step's ticks find no work for its restore (graphcensus.ReadRestoreWork)
-// and /healthz answers decisions_step_owed 0. Where the schema has meaning vectors, the seed
+// (api.RunIssueAskRepair) would withdraw or restore. Where the schema has meaning vectors, the seed
 // creates each project's partition after creating its projects and before writing vectors, so the
 // server's first partition pass has no seeded vectors to move or owners to repair. The release
 // step (envoy-dispatch migrate, or a step-off boot) still runs, from their start, the release

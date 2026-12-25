@@ -2,10 +2,8 @@ package main
 
 import (
 	"log/slog"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
@@ -21,7 +19,7 @@ const meaningVectorIndexBuildStartLine = "dispatch: starting the meaning vector 
 
 func (startup *startupState) startStoreLoops() {
 	ctx, database, documentService := startup.ctx, startup.database, startup.documentService
-	boot, decisionStep := startup.boot, startup.decisionStep
+	boot := startup.boot
 	if boot.CursorFillBatchSize != 0 {
 		database.CursorFillBatchSize = boot.CursorFillBatchSize
 	}
@@ -84,10 +82,6 @@ func (startup *startupState) startStoreLoops() {
 		go documentService.RunBlockIndexReconciliationOnWake(ctx, blockIndexLeases, wakes.blockIndexTest)
 	}
 	go documentService.RunRefsFormsReconciliation(ctx, refsFormsLeases)
-	// kept for one release: decisions-step
-	if !boot.MigrateStep && !boot.HoldDecisionsStep {
-		go decisionStep.Run(ctx, decisionsStepInterval(boot))
-	}
 }
 
 func (startup *startupState) startTextTreeFill() {
@@ -98,12 +92,4 @@ func (startup *startupState) startTextTreeFill() {
 func (startup *startupState) startMeaningVectorIndexBuild() {
 	slog.Info(meaningVectorIndexBuildStartLine)
 	go api.RunMeaningVectorIndexBuild(startup.ctx, startup.database)
-}
-
-// kept for one release: decisions-step
-func decisionsStepInterval(boot bootConfig) time.Duration {
-	if boot.DecisionsStepInterval > 0 {
-		return boot.DecisionsStepInterval
-	}
-	return docs.BlockIndexReconcileInterval
 }

@@ -497,11 +497,14 @@ func TestAnAnswerIsHeldOnceOnTheAskNode(t *testing.T) {
 		source: blockAskOf(t, current, issue, "source"), sourceBlock: "source", sourceMarkdown: oneAnswerSourceBlock,
 	})
 
+	if code, out := runDispatchCommand(t, head, databaseURL, "backfill-graph-store"); code != 0 {
+		t.Fatalf("backfill-graph-store exited %d:\n%s", code, out)
+	}
 	for id, want := range captured {
 		var question string
 		var marked bool
 		if err := database.QueryRow(ctx, `select question, node_kind is not null from asks where id = $1::uuid`, id).Scan(&question, &marked); err != nil || !marked || question != want.question {
-			t.Fatalf("the carried ask %s reads %q, marked %t (%v), want the captured question %q on a node the boot step stated", id, question, marked, err, want.question)
+			t.Fatalf("the carried ask %s reads %q, marked %t (%v), want the captured question %q on a node backfill-graph-store stated", id, question, marked, err, want.question)
 		}
 		if state := askNodeHolds(t, ctx, database, id)[graphstore.TupleAnswerState].ToID; state != want.state {
 			t.Errorf("the carried ask %s's node holds answer_state %q, want the captured %q", id, state, want.state)

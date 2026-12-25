@@ -266,7 +266,7 @@
     },
     {
       "id": "G21",
-      "reads": "the issue restore's report of its documents' approvals: newestApproval and reportApprovals read a document's newest review (docs.NewestReview)",
+      "reads": "newestApproval reads a document's newest review (docs.NewestReview)",
       "anchors": [],
       "mode": "go typed",
       "held": [],

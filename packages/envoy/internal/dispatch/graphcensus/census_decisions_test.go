@@ -301,19 +301,10 @@ func TestTheCensusReadsTheStoresLogThroughItsIndexes(t *testing.T) {
 		t.Errorf("the session row side reads graph_tuples through %d scan(s), want none: the stored authors are bound", keyed)
 	}
 
-	for _, read := range []struct {
-		name      string
-		statement string
-		arguments []any
-	}{
-		{"the store-only read", storeOnlyRead, nil},
-		{"the dangling-citation counter", danglingRead, []any{[]string{}, []string{}}},
-	} {
-		if keyed := requireKeyedTupleReads(t, keys, read.name,
-			planWithoutSeqScans(t, database, read.statement, read.arguments...), "graph_tuples_current"); keyed != 3 {
-			t.Errorf("%s reads graph_tuples through %d keyed scan(s), want 3: the walk's first node of each kind, its next node and the probe of each node's tuples",
-				read.name, keyed)
-		}
+	if keyed := requireKeyedTupleReads(t, keys, "the store-only read",
+		planWithoutSeqScans(t, database, storeOnlyRead), "graph_tuples_current"); keyed != 3 {
+		t.Errorf("the store-only read reads graph_tuples through %d keyed scan(s), want 3: the walk's first node of each kind, its next node and the probe of each node's tuples",
+			keyed)
 	}
 
 	var edges []string
@@ -564,5 +555,21 @@ func TestTheCensusCountsATieEdgePastTheBoundApart(t *testing.T) {
 		if held := censusKind(t, report, kind); held.PastBound != 1 {
 			t.Errorf("the census counts %d row(s) of kind %s past the bound, want the shaped row", held.PastBound, kind)
 		}
+	}
+}
+
+func writeTestTuples(t *testing.T, database *store.Store, nodes []graphstore.Node, tuples []graphstore.Tuple) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the store write: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
+		t.Fatalf("write the store: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the store write: %v", err)
 	}
 }

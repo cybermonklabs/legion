@@ -290,7 +290,7 @@ func requireOneInDocumentPerBlock(t *testing.T, database *store.Store) {
 
 func takeStoreCensus(t *testing.T, database *store.Store) *graphcensus.StoreReport {
 	t.Helper()
-	report, err := graphcensus.StoreCensus(context.Background(), database.Pool.Config().ConnString(), false, ReturnDeclined)
+	report, err := graphcensus.StoreCensus(context.Background(), database.Pool.Config().ConnString(), false)
 	if err != nil {
 		t.Fatalf("take the store census: %v", err)
 	}

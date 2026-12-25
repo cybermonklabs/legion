@@ -604,14 +604,6 @@ func typeOver(t *testing.T, peer *docstest.Peer, old, replacement string) {
 	}
 }
 
-func typeOverRecorded(t *testing.T, service *Service, artifactID string, peer *docstest.Peer, old, replacement string) {
-	t.Helper()
-	recorded, unsubscribe := observeBrowserUpdate(t, service, artifactID, peer)
-	defer unsubscribe()
-	typeOver(t, peer, old, replacement)
-	testwait.Receive(t, "the room to record the browser's keystroke", recorded)
-}
-
 func waitForSettlementOwed(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
 	waitFor(t, 10*time.Second, "the document to owe a settlement", func() bool {

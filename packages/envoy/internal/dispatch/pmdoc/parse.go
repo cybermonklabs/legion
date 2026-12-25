@@ -113,34 +113,6 @@ func ParseWithSourceStarts(markdown string) (*Node, []int, error) {
 	return doc, starts, nil
 }
 
-type Outline struct {
-	Headings    []OutlineHeading
-	TypedBlocks []OutlineTypedBlock
-}
-
-type OutlineHeading struct {
-	LineStart    int
-	Start        int
-	Within       int
-	ContainerEnd int
-}
-
-type OutlineTypedBlock struct {
-	Start, End int
-	Within     int
-}
-
-func RenderingOutline(markdown string) (Outline, error) {
-	var outline Outline
-	_, err := parseMarkdown(blockReader, markdown, fromStart, dropLeadingMark, true, "", readBackBudget(), func(_ *Node, root ast.Node, source []byte, rest int, offsets markdownOffsets) {
-		outline = outlineOf(root, source, rest, offsets)
-	})
-	if err != nil {
-		return Outline{}, err
-	}
-	return outline, nil
-}
-
 func parseStamped(markdown string, leading leadingMark, budget *WriteBudget) (*Node, error) {
 	return parseStampedAt(markdown, fromStart, leading, budget, mintBlockID)
 }
@@ -385,86 +357,6 @@ func sourceStarts(doc *Node, root ast.Node, offset int) []int {
 		block = block.NextSibling()
 	}
 	return starts
-}
-
-func outlineOf(root ast.Node, source []byte, rest int, offsets markdownOffsets) Outline {
-	var outline Outline
-	addHeading := func(start, within, containerEnd int) {
-		outline.Headings = append(outline.Headings, OutlineHeading{
-			LineStart: rest + lineStart(source, start), Start: rest + start, Within: within, ContainerEnd: containerEnd,
-		})
-	}
-	var held func(node ast.Node, within, containerEnd int)
-	held = func(node ast.Node, within, containerEnd int) {
-		for child := node.FirstChild(); child != nil; child = child.NextSibling() {
-			if _, heading := child.(*ast.Heading); heading {
-				if start := sourceStart(child); start >= 0 && opensATXHeading(source[start:]) {
-					addHeading(start, within, rest+containerEnd)
-				}
-			} else if first := child.FirstChild(); first != nil && first.Type() == ast.TypeBlock {
-				held(child, within, containerEnd)
-			}
-		}
-	}
-	var walk func(parent ast.Node, within, last int)
-	walk = func(parent ast.Node, within, last int) {
-		for child := parent.FirstChild(); child != nil; child = child.NextSibling() {
-			start := sourceStart(child)
-			if start < 0 {
-				continue
-			}
-			switch block := child.(type) {
-			case *ast.Heading:
-				if opensATXHeading(source[start:]) {
-					addHeading(start, within, -1)
-				}
-			case *typedDirective:
-				closer, end := last, rest+len(source)
-				switch {
-				case block.Closed:
-					closer, end = block.closer, rest+block.end
-				case within >= 0:
-					end = outline.TypedBlocks[within].End
-				}
-				outline.TypedBlocks = append(outline.TypedBlocks, OutlineTypedBlock{Start: rest + lineStart(source, start), End: end, Within: within})
-				walk(block, len(outline.TypedBlocks)-1, closer)
-			case *ast.List, *ast.Blockquote, *extensionast.Footnote:
-				containerEnd := last
-				for next := child.NextSibling(); next != nil; next = next.NextSibling() {
-					if at := sourceStart(next); at >= 0 {
-						containerEnd = lineStart(source, at)
-						break
-					}
-				}
-				containerEnd = start + len(bytes.TrimRight(source[start:containerEnd], "\n"))
-				held(child, within, containerEnd)
-			}
-		}
-	}
-	walk(root, -1, len(source))
-	if !offsets.moves() {
-		return outline
-	}
-	for index := range outline.Headings {
-		heading := &outline.Headings[index]
-		offsets.inMarkdown(&heading.LineStart)
-		offsets.inMarkdown(&heading.Start)
-		offsets.inMarkdown(&heading.ContainerEnd)
-	}
-	for index := range outline.TypedBlocks {
-		block := &outline.TypedBlocks[index]
-		offsets.inMarkdown(&block.Start)
-		offsets.inMarkdown(&block.End)
-	}
-	return outline
-}
-
-func opensATXHeading(text []byte) bool {
-	marker := 0
-	for marker < len(text) && text[marker] == '#' {
-		marker++
-	}
-	return marker >= 1 && marker <= 6 && (marker == len(text) || util.IsSpace(text[marker]))
 }
 
 func startsInMarkdown(starts []int, offsets markdownOffsets) []int {

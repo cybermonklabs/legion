@@ -68,19 +68,6 @@ func AskFacts(id, project string, parties []string, author model.Actor, at time.
 	return nodes, tuples, marked
 }
 
-func AskClaims(id string, places AskPlaces, who model.Actor, at time.Time, event int64) []Claim {
-	relations := askRelations(places)
-	claims := make([]Claim, 0, len(relations))
-	for _, relation := range relations {
-		claims = append(claims, Claim{
-			FromKind: KindAsk, FromID: id, Kind: relation.kind,
-			ToKind: KindArtifact, ToID: relation.address,
-			At: at, Who: who, SourceEvent: event,
-		})
-	}
-	return claims
-}
-
 func askRelations(places AskPlaces) [3]struct{ kind, address string } {
 	return [3]struct{ kind, address string }{
 		{TupleAnchoredTo, places.Anchor}, {TupleOwnedBy, places.Owner}, {TuplePartOf, places.Document},

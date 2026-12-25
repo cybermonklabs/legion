@@ -470,7 +470,7 @@ func setAskActivity(t *testing.T, db *store.Store, id, column string, at time.Ti
 	}
 	change := asks.Recorded(state, answer, resolution)
 	change.Who, change.At, change.Event = who, at, graphstore.NoEvent
-	settleAskAsTheCatchUp(t, db, id, change)
+	settleAskAsRecorded(t, db, id, change)
 }
 
 func walkAskPages(t *testing.T, h http.Handler, db *store.Store, key string) {

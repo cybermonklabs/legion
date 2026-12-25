@@ -15,44 +15,32 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// If this test fails because it is brittle, delete it.
-func TestAnIssueWhoseDecisionsDocumentTheStepRetiredClosesAndReopensWithItsOpenAskAndASweepThatLogsNoError(t *testing.T) {
+func TestAnIssueWhoseDecisionsDocumentIsRetiredClosesAndReopensWithItsOpenAskAndASweepThatLogsNoError(t *testing.T) {
 	t.Parallel()
 	logs, logger := serverLog()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, logger: logger, documentLogger: logger})
 	documents := deps.Docs.(*docs.Service)
 	createReferenceAPIProject(t, handler, "CORE")
-	type converted struct {
+	type retired struct {
 		what, key, ask, decisions string
 		version                   int
 	}
-	var issues []*converted
+	var issues []*retired
 	for _, spec := range []struct{ what, markdown string }{
 		{"with an open ask", "A spec.\n\n:::ask{#q1 urgency=\"low\" multiple=\"false\"}\nShould the census print the corpus size?\n:::\n"},
 		{"with no ask", "A spec with no ask.\n"},
 	} {
 		issue := createSpecIssue(t, handler, "CORE", spec.markdown)
 		settleIssue(t, documents, issue.Key)
-		held := &converted{what: spec.what, key: issue.Key}
+		held := &retired{what: spec.what, key: issue.Key}
 		if strings.Contains(spec.markdown, ":::ask") {
 			held.ask = blockAskID(t, handler, issue.Key, "q1")
 		}
 		held.decisions = seedDecisionsDocument(t, database, documents, issue.Key, "# Decisions\n\n## Transport\n\nHTTP it is.\n")
 		issues = append(issues, held)
 	}
-	step := docs.NewDecisionStep(database, "", nil)
-	step.UseDocuments(documents)
-	pass, err := step.RestoreAndConvert(context.Background(), "CORE", true, false)
-	done, failed := pass.Done, pass.Failed
-	if err != nil || len(failed) > 0 || len(done) != len(issues) {
-		t.Fatalf("the decisions step answered %+v, %+v, %v, want each of the %d issues converted", done, failed, err, len(issues))
-	}
-	for _, result := range done {
-		if !result.Retired {
-			t.Fatalf("the decisions step did %+v, want the issue's decisions document retired", result)
-		}
-	}
 	for _, issue := range issues {
+		retireTestDocument(t, database, issue.decisions)
 		issue.version = latestVersion(t, database, issue.decisions).Number
 	}
 	mark := logs.Len()
@@ -61,7 +49,7 @@ func TestAnIssueWhoseDecisionsDocumentTheStepRetiredClosesAndReopensWithItsOpenA
 		for _, move := range []struct{ status, askState string }{{"done", "resolved"}, {"todo", "open"}} {
 			response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.key, map[string]any{"status": move.status}, "alice")
 			if response.Code != http.StatusOK {
-				t.Fatalf("PATCH /api/v1/issues/%s (%s) to %s, the decisions step having retired its decisions document %s: status=%d body=%s, want 200",
+				t.Fatalf("PATCH /api/v1/issues/%s (%s) to %s, its decisions document %s retired: status=%d body=%s, want 200",
 					issue.key, issue.what, move.status, issue.decisions, response.Code, response.Body.String())
 			}
 			if issue.ask == "" {

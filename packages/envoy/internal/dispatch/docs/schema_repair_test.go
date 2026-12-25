@@ -163,12 +163,12 @@ func TestSchemaRepairKeepsOpenAskBlocks(t *testing.T) {
 func TestAnAgentsRepairIsRefusedOnlyForTheAnsweredAsksTheDocumentStillHeld(t *testing.T) {
 	t.Parallel()
 	const head = "# Spec\n\nThe corpus is written once.\n\n"
-	kept := removedRestoreAsk("q-kept", "Which build writes the corpus?")
-	issue := newRestoreIssue(t, head+removedRestoreAsk("q-gone", "Which store holds the corpus?")+kept)
+	kept := specAskBlock("q-kept", "Which build writes the corpus?")
+	issue := newSpecIssue(t, head+specAskBlock("q-gone", "Which store holds the corpus?")+kept)
 	issue.answer(issue.spec, "q-gone", "The database we run.")
 	issue.answer(issue.spec, "q-kept", "The base release.")
 	issue.replaceAsPerson(issue.spec, head+kept)
-	if removals := heldRemovalsOf(t, issue, blockAskOn(t, issue.service, issue.spec, "q-gone").ID); len(removals) != 1 || removals[0].ToID != "alice" {
+	if removals := heldRemovalsOf(t, issue.database, blockAskOn(t, issue.service, issue.spec, "q-gone").ID); len(removals) != 1 || removals[0].ToID != "alice" {
 		t.Fatalf("alice's removal of q-gone left the removals %+v, want one to alice", removals)
 	}
 	writeSchemaInvalidElement(t, issue.service, issue.spec)

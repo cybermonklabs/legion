@@ -116,12 +116,6 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "Set to `1` so a test process runs the delivery reconcile's first pass as it starts, rather than at a random moment within its first 5 minutes, for an end-to-end test that must see a pass inside its window. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_MIGRATE_WAIT_ONCE", Required: "no",
 			Description: "Set to `1` to make `migrate wait` report the result of its first database check without applying `--timeout`. The test that starts the command must bound the process. Set only with `DISPATCH_TEST_HOOKS=1`."},
-		// kept for one release: decisions-step
-		{Name: "DISPATCH_TEST_HOLD_DECISIONS_STEP", Required: "no",
-			Description: "Set to `1` to skip both phases of the decisions step in a test: the backfill in `migrate` or step-off boot and the serving process's catch-up tick. This lets the test driver use `envoy-dispatch backfill-graph-store` to make the first change. Set only with `DISPATCH_TEST_HOOKS=1`."},
-		// kept for one release: decisions-step
-		{Name: "DISPATCH_TEST_DECISIONS_STEP_INTERVAL", Default: "`30s`", Required: "no",
-			Description: "Pause between decisions step ticks in a test process, instead of the 30 seconds a deployment waits; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", Required: "no",
 			Description: "Set to `1` so a test process runs the architecture import's first pass as it starts, rather than at a random moment within its first 5 minutes, for an end-to-end test that must see a pass inside its window. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_MERGE_BOT_FAST", Required: "no",

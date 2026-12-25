@@ -9,7 +9,6 @@ go_library(
         "causes.go",
         "check_rows.go",
         "clones.go",
-        "document_storage.go",
         "elsewhere.go",
         "holds.go",
         "judgements.go",

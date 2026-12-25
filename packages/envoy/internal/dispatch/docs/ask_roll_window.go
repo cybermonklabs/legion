@@ -152,21 +152,6 @@ func onItsNode(ask model.Ask, nodes map[string]askNodeAnswer) model.Ask {
 }
 
 // kept for one release: stored-ask-state
-// kept for one release: catch-up
-func keptFromItsNode(ask model.Ask, nodes map[string]askNodeAnswer) model.Ask {
-	if held, stated := nodes[ask.ID]; stated && !held.planned && (held.State != ask.State || answeredOtherwise(ask, held.NodeAnswer)) {
-		return ask
-	}
-	return onItsNode(ask, nodes)
-}
-
-// kept for one release: stored-ask-state
-// kept for one release: catch-up
-func answeredOtherwise(ask model.Ask, node asks.NodeAnswer) bool {
-	return ask.State == asks.StateAnswered && ask.Answer != nil && !node.Gave(*ask.Answer)
-}
-
-// kept for one release: stored-ask-state
 func shownAsks(ctx context.Context, tx pgx.Tx, twoBuilds bool, read blockAsks) (func(model.Ask) model.Ask, error) {
 	// kept for one release: roll-window-attributes
 	if twoBuilds {
@@ -176,7 +161,7 @@ func shownAsks(ctx context.Context, tx pgx.Tx, twoBuilds bool, read blockAsks) (
 	if err != nil {
 		return nil, err
 	}
-	return func(ask model.Ask) model.Ask { return keptFromItsNode(ask, nodes) }, nil
+	return func(ask model.Ask) model.Ask { return onItsNode(ask, nodes) }, nil
 }
 
 func fleetAskAttributes(twoBuilds bool, ask model.Ask, copied string) func(*pmdoc.Node) bool {

@@ -114,21 +114,6 @@ func destinationPredicate(since, topic string) string {
 // delivery of an item in the window was created in or after the transaction that wrote the item,
 // and no such transaction runs for an hour.
 //
-// Each source names a row by its id, and each kind's ids are a set, so an item reached several ways
-// is one row. Every row is then read at its current words: an ask's current answer as every read
-// of an answer shows it (R3, asks.NodeAnswerJSONOf) - the answer its node holds on an ask it holds
-// answered, null on an ask it holds otherwise, and the row's own answer where the row names no
-// node, its answer's one record until the boot step's backfill marks it - when that answer's own
-// time is in the window; a comment or message's current body, with its edit time and deletion
-// mark. The answer is read in the statement rather than through the decoder every reader in Go
-// shares (asks.NodeAnswer), since the window and the order take its time (the answer arm's
-// `(n.answer->>'at')::timestamptz`), whose cast refuses an answered_at that is no time and so
-// fails the read as that decoder fails it. A decline is read from its ask.resolved event, whose
-// published_destinations hold the session's topic. The asks row supplies the question, owner and
-// whether the session owns the ask. The read excludes agent and system posts. IDs are compared as
-// text through the asks_id_text, comments_id_text and messages_id_text indexes, so an event with a
-// non-UUID payload ID cannot fail the read.
-//
 // owns, on the three arms that name an ask, says whether the session owns that ask (ownsAsk): the
 // answer's ask, the decline's ask, and the ask whose thread a comment is in (none outside one).
 // scan tells the session that an ask is its own only then. The follower route reaches the ask's

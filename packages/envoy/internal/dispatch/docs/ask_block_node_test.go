@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -200,4 +201,13 @@ func TestTheCensusHoldsTheShapedTieOfAnAskWhoseBlockIsPastTheBound(t *testing.T)
 	}
 
 	requireNoCensusDifference(t, takeStoreCensus(t, database), refs.TupleShaped, refs.TupleShaped+"_edge")
+}
+
+func askMarked(t *testing.T, database *store.Store, ask string) bool {
+	t.Helper()
+	var marked bool
+	if err := database.Pool.QueryRow(context.Background(), `select node_kind is not null from asks where id = $1::uuid`, ask).Scan(&marked); err != nil {
+		t.Fatalf("read whether ask %s names its node: %v", ask, err)
+	}
+	return marked
 }

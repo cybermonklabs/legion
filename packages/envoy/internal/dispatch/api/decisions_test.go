@@ -307,7 +307,7 @@ func TestBothOldMembersNameTheOldestOfAnIssuesTwoDecisionsDocuments(t *testing.T
 	}
 }
 
-func TestAHeadingOfAStandingDecisionsDocumentIsKeptUntilItIsRetired(t *testing.T) {
+func TestAHeadingOfADecisionsDocumentIsNoDecisionAKeepActsOn(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	ctx := context.Background()
@@ -330,42 +330,28 @@ func TestAHeadingOfAStandingDecisionsDocumentIsKeptUntilItIsRetired(t *testing.T
 		return count
 	}
 	sum := decisionread.TextSum("## Transport\n\nHTTP it is.")
-
-	changed := dispatchRequest(t, handler, http.MethodPost, keepPath(transport), map[string]any{"text_sha256": decisionread.TextSum("## Transport\n\nHTTP/2 it is.")}, "alice")
-	if changed.Code != http.StatusConflict || !strings.Contains(changed.Body.String(), "DECISION_CHANGED") || keeps() != 0 {
-		t.Fatalf("a Keep of words the section does not hold: status=%d body=%s, %d Keeps; want 409 DECISION_CHANGED and none written",
-			changed.Code, changed.Body.String(), keeps())
-	}
-	keep := keepBlock(t, handler, decisions, transport, sum)
-	var keptSum string
-	if err := database.Pool.QueryRow(ctx, `select text_sha256 from decision_keeps where artifact_id = $1 and block_id = $2`,
-		decisions, transport).Scan(&keptSum); err != nil {
-		t.Fatalf("read the Keep's row: %v", err)
-	}
-	if keep.BlockID != transport || keptSum != sum || keep.KeptBy != "alice" || keeps() != 1 {
-		t.Fatalf("the Keep of the heading = %#v with the row's sum %q, %d Keeps; want %s kept by alice at %s, one decision_keeps row",
-			keep, keptSum, keeps(), transport, sum)
-	}
-	for _, refusal := range []struct{ what, block string }{
-		{"a heading under `## Replaced`", files},
-		{"a block that opens no section", paragraph},
-	} {
-		response := dispatchRequest(t, handler, http.MethodPost, keepPath(refusal.block), map[string]any{"text_sha256": sum}, "alice")
-		if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "TARGET_NOT_FOUND") {
-			t.Fatalf("a Keep on %s: status=%d body=%s, want 404 TARGET_NOT_FOUND", refusal.what, response.Code, response.Body.String())
+	refused := func(when string) {
+		t.Helper()
+		for _, block := range []struct{ what, id string }{
+			{"a heading", transport},
+			{"a heading under `## Replaced`", files},
+			{"a block that opens no section", paragraph},
+		} {
+			response := dispatchRequest(t, handler, http.MethodPost, keepPath(block.id), map[string]any{"text_sha256": sum}, "alice")
+			if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "TARGET_NOT_FOUND") || keeps() != 0 {
+				t.Fatalf("%s, a Keep on %s: status=%d body=%s, %d Keeps; want 404 TARGET_NOT_FOUND and none written",
+					when, block.what, response.Code, response.Body.String(), keeps())
+			}
 		}
 	}
+	refused("while the document stands")
 	bearer := sessionRequest(t, handler, http.MethodPost, keepPath(transport), map[string]any{"text_sha256": sum, "actor": sessionActor()})
 	if bearer.Code != http.StatusForbidden || !strings.Contains(bearer.Body.String(), apicode.OAuthScopeRequired.V1Name()) {
 		t.Fatalf("a bearer's Keep: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 
 	retireTestDocument(t, database, decisions)
-	retired := dispatchRequest(t, handler, http.MethodPost, keepPath(transport), map[string]any{"text_sha256": sum}, "alice")
-	if retired.Code != http.StatusNotFound || !strings.Contains(retired.Body.String(), "TARGET_NOT_FOUND") {
-		t.Fatalf("a Keep on a heading of the retired document: status=%d body=%s, want 404 TARGET_NOT_FOUND",
-			retired.Code, retired.Body.String())
-	}
+	refused("once the document is retired")
 }
 
 func TestDocumentReadRecordsEachPersonsLastReadVersion(t *testing.T) {

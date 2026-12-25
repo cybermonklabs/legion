@@ -135,29 +135,21 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 			awaitThisBuildsCure(t, builds, ref)
 		}
 		objectNodes := regexp.MustCompile(`\bobject_nodes=([0-9]+)\b`)
-		documentRows := regexp.MustCompile(`\bkind=artifact\b.*\brows=([0-9]+)\b`)
-		var ticks, steps []string
+		var ticks []string
 		written := 0
 		for _, line := range strings.Split(current.Output.String(), "\n") {
-			var field []string
-			switch {
-			case strings.Contains(line, `msg="dispatch: block index"`):
-				ticks = append(ticks, line)
-				field = objectNodes.FindStringSubmatch(line)
-			case strings.Contains(line, `msg="dispatch: decisions step stated rows written before this release on the store"`):
-				if field = documentRows.FindStringSubmatch(line); field != nil {
-					steps = append(steps, line)
-				}
+			if !strings.Contains(line, `msg="dispatch: block index"`) {
+				continue
 			}
-			if field != nil {
+			ticks = append(ticks, line)
+			if field := objectNodes.FindStringSubmatch(line); field != nil {
 				count, _ := strconv.Atoi(field[1])
 				written += count
 			}
 		}
 		t.Logf("this build's block-index ticks: %q", ticks)
-		t.Logf("this build's decisions step's document rows: %q", steps)
 		if written < len(forTheTick) {
-			t.Errorf("this build's block-index ticks (object_nodes=) and its decisions step's phase 1 (rows= of kind=artifact) wrote %d node(s) in all, want at least the %d the orders left: no envoy-dispatch backfill-graph-store ran after those rows were made, so this build's own passes have to be what cured them",
+			t.Errorf("this build's block-index ticks (object_nodes=) wrote %d node(s) in all, want at least the %d the orders left: no envoy-dispatch backfill-graph-store ran after those rows were made, so this build's own passes have to be what cured them",
 				written, len(forTheTick))
 		}
 	})
@@ -239,7 +231,7 @@ func awaitThisBuildsCure(t *testing.T, builds *twoBuilds, ref string) {
 				return
 			}
 			if expired {
-				t.Fatalf("this build left the node of %s %s and the census naming %q after a wait of %s, with no backfill run: neither the block-index tick's object pass nor the decisions step's phase 1 cured it",
+				t.Fatalf("this build left the node of %s %s and the census naming %q after a wait of %s, with no backfill run: the block-index tick's object pass did not cure it",
 					ref, held, incompleteLines(census), 3*docs.BlockIndexReconcileInterval+30*time.Second)
 			}
 		}

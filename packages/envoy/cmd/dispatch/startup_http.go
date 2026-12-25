@@ -219,7 +219,6 @@ func (state *startupState) serve() {
 	outboxStopped := state.outboxStopped
 	appCfg, sweeper := state.appCfg, state.sweeper
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
-	decisionStep := state.decisionStep
 	var reads *gitHubReads
 	if appCfg != nil {
 		reads = &gitHubReads{recordCopy: gitHubReadCopy, runs: map[githubreads.Read]bool{
@@ -233,8 +232,6 @@ func (state *startupState) serve() {
 		release = &state.release
 	}
 	handler := dispatchHandler(routesHandler, met, database, release, clock.Deadline{}, natsHealth{client: natsClient, presence: state.presence}, outboxPublisher, fileStore, buildCommit, announcer,
-		// kept for one release: decisions-step
-		decisionStep,
 		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
 	if !boot.MigrateStep {
 		state.server = newHTTPServer(handler, time.Now, accesslog.NewObserver(met, mountedMethods()))
@@ -284,10 +281,6 @@ func (state *startupState) serve() {
 		}
 		state.startMeaningVectorIndexBuild()
 		state.startAnnouncer()
-		// kept for one release: decisions-step
-		if !boot.HoldDecisionsStep {
-			go decisionStep.Run(ctx, decisionsStepInterval(boot))
-		}
 	}
 	var repairWorkers sync.WaitGroup
 	startBootRepairs(ctx, &repairWorkers, leases.bootRepairs, &bootRepairDeps{
