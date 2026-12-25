@@ -181,12 +181,17 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	}
 	if len(parts) == 0 {
 		for _, part := range p.Parts {
-			if part.Arch == "arm64" && len(t.Settings.ArmJob) == 0 {
+			switch {
+			case part.Arch == BuildArchArm && len(t.Settings.ArmJob) == 0:
 				return t.abandon(ctx, s, push.N, jobs, "the plan has an Arm part, and the deployment gives no Arm Job")
+			case part.Arch == BuildArchKata && len(t.Settings.KataJob) == 0:
+				return t.abandon(ctx, s, push.N, jobs, "the plan has a Kata part, and the deployment gives no Kata Job")
 			}
 		}
 		for _, part := range p.Parts {
-			if err := t.launch(ctx, s, push.N, buildJobRequest{Role: BuildRolePart, Part: part.Part, Parts: len(p.Parts), Arch: part.Arch, PlanJob: plan.name}, now); err != nil {
+			req := buildJobRequest{Role: BuildRolePart, Part: part.Part, Parts: len(p.Parts), Arch: part.Arch, PlanJob: plan.name,
+				Ref: push.Ref, TargetsSHA256: p.TargetsSHA256, Labels: part.Targets}
+			if err := t.launch(ctx, s, push.N, req, now); err != nil {
 				return BuildRead{}, err
 			}
 		}
@@ -242,13 +247,20 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 }
 
 func (t *BuildTester) launch(ctx context.Context, s Staging, push int, req buildJobRequest, now time.Time) error {
-	stem, err := buildJobStem(s, push)
-	if err != nil {
-		return err
-	}
-	if req.Role == BuildRolePlan {
+	var stem string
+	var err error
+	switch {
+	case req.Role == BuildRolePlan:
+		if stem, err = buildJobStem("mbb-", s, push); err != nil {
+			return err
+		}
 		req.Name = stem + "-plan"
-	} else {
+	case req.Arch == BuildArchKata:
+		if stem, err = buildJobStem("mbb-kata-", s, push); err != nil {
+			return err
+		}
+		req.Name = stem + fmt.Sprintf("-p%d", req.Part)
+	default:
 		req.Name = strings.TrimSuffix(req.PlanJob, "-plan") + fmt.Sprintf("-p%d", req.Part)
 	}
 	if req.Token, err = newBuildToken(); err != nil {

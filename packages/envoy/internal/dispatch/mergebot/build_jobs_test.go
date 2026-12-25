@@ -2,6 +2,7 @@ package mergebot
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,8 +14,6 @@ import (
 // annotations and other containers' env, and each becomes the dispatched Job's.
 func TestBuildJobRenderMakesEveryRunNameTheJobs(t *testing.T) {
 	t.Parallel()
-	// The route's rendered Job: its pod template's deadline is the route's 10800 seconds, and the
-	// test container keeps the run's store key.
 	template := strings.Replace(string(rigNativeJob), `"spec":{"initContainers"`, `"spec":{"activeDeadlineSeconds":10800,"initContainers"`, 1)
 	template = strings.Replace(template, `{"name":"RT_CMD","value":"x"}`, `{"name":"RT_CMD","value":"x"},{"name":"RT_STORE_KEY","value":"store-key-of-the-template"}`, 1)
 	s := BuildSettings{Namespace: "builds", TokenLabel: "example.invalid/run-token", Bucket: "bucket", Prefix: "out/legion/", NativeJob: json.RawMessage(template), Deadline: time.Hour}
@@ -77,7 +76,52 @@ func TestBuildJobRenderMakesEveryRunNameTheJobs(t *testing.T) {
 		t.Fatalf("the test container's env %v", env)
 	}
 	_ = uuid.Nil
-	// A Job deadline above the template's keeps the template's shorter pod deadline.
+	kata := strings.Replace(string(rigNativeJob), `"name":"RT_CMD","value":"x"`, `"name":"RT_STORE_KEY","value":"store-key"`, 1)
+	s.KataJob = json.RawMessage(kata)
+	kataRaw, err := s.renderJob(buildJobRequest{Name: "mbb-kata-1a2b3c4d-2-k9x0qa-p5", Token: "token", Role: BuildRolePart, Part: 5, Arch: BuildArchKata,
+		Commit: commit, Base: strings.Repeat("b", 40), Ref: "automation/merge-bot-build/x/2", TargetsSHA256: strings.Repeat("e", 64),
+		Labels: []string{"//p:userns_test", "//q:userns_test"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kataJob struct {
+		Metadata struct {
+			GenerateName string `json:"generateName"`
+		} `json:"metadata"`
+		Spec struct {
+			Template struct {
+				Spec struct {
+					Containers []struct {
+						Name string
+						Args []string                       `json:"args"`
+						Env  []struct{ Name, Value string } `json:"env"`
+					} `json:"containers"`
+				} `json:"spec"`
+			} `json:"template"`
+		} `json:"spec"`
+	}
+	if err := json.Unmarshal(kataRaw, &kataJob); err != nil {
+		t.Fatal(err)
+	}
+	container := kataJob.Spec.Template.Spec.Containers[0]
+	wantArgs := []string{"automation/merge-bot-build/x/2", commit, strings.Repeat("b", 40), "mbb-kata-1a2b3c4d-2-k9x0qa-p5",
+		strings.Repeat("e", 64), "5", "//p:userns_test", "//q:userns_test"}
+	if !slices.Equal(container.Args, wantArgs) {
+		t.Fatalf("the Kata container's args are %q, want %q", container.Args, wantArgs)
+	}
+	kataEnv := map[string]string{}
+	for _, e := range container.Env {
+		kataEnv[e.Name] = e.Value
+	}
+	if _, ok := kataEnv["RT_CMD"]; ok {
+		t.Fatalf("the Kata Job carries a command of Dispatch's: %v", kataEnv)
+	}
+	if kataEnv["RT_RUN"] != "mbb-kata-1a2b3c4d-2-k9x0qa-p5" || kataEnv["RT_REF"] != commit || kataEnv["RT_STORE_KEY"] != "mbb-kata-1a2b3c4d-2-k9x0qa-p5" {
+		t.Fatalf("the Kata container's env is %v", kataEnv)
+	}
+	if kataJob.Metadata.GenerateName != "mbb-kata-1a2b3c4d-2-k9x0qa-p5-" {
+		t.Fatalf("the Kata Job's generateName is %q", kataJob.Metadata.GenerateName)
+	}
 	s.Deadline = 4 * time.Hour
 	raw, err = s.renderJob(buildJobRequest{Name: "mbb-1-plan", Token: "token", Role: BuildRolePlan, Arch: "amd64", Parts: 2, Commit: commit, Base: strings.Repeat("b", 40)})
 	if err != nil {
