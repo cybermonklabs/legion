@@ -1,6 +1,8 @@
 /** @stack real every row writes and then reads its own write: parents, ranks, epics and merges
  *  patched through the API and read back through `getIssue`, plus a refused write retried from the
  *  store and an interrupted action finished after a reload */
+import type { DispatchServiceErrorShape } from "@legion/contracts";
+import { ISSUE_CHECKS_NOT_PASSING } from "@legion/contracts/dispatch-api-constants";
 import type { Issue } from "../web/src/api/types";
 import { CONTROL } from "../web/src/components/control-names";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
@@ -14,6 +16,7 @@ import {
 import {
   createAsk,
   createIssue,
+  createIssueArtifact,
   createMessage,
   createPriority,
   createProject,
@@ -21,6 +24,7 @@ import {
   listIssueMessages,
   listIssues,
   patchIssue,
+  putProjectDefaultRepository,
   seedAgentStreamConversations,
 } from "./api";
 import {
@@ -55,7 +59,13 @@ import {
 import { nextFrames } from "./frames";
 import { inboxPane, selectedRow } from "./inbox-pane";
 import { APPROVAL_FOOT, inboxAt, seedApprovalPlace } from "./inbox-pane-scroll";
-import { distinctKeys, dropFirstAnswer, pendingWrites, watchWrites } from "./keyed-writes";
+import {
+  distinctKeys,
+  dropFirstAnswer,
+  pendingWrites,
+  watchWrites,
+  watchWritesUnder,
+} from "./keyed-writes";
 import { expectConversationInFront } from "./live-view-cost";
 import {
   expectReadWhileHeld,
@@ -68,7 +78,9 @@ import {
   watchCell,
   watchShown,
 } from "./pick-writes";
+import { sql } from "./psql";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
+import { sqlLiteral } from "./seed";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -1511,6 +1523,89 @@ test("an unavailable ancestor uses one retry policy per attempt @phone", async (
   }
 });
 
+// SLOW(>=2s): upload Verification, open the table and confirm a merge.
+test("a merge whose source's close the checks refuse writes nothing", async ({ browser }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  await putProjectDefaultRepository("CORE", "acme/widgets");
+  const source = await createIssue({ project: "CORE", title: "Merge source" });
+  const target = await createIssue({ project: "CORE", title: "Merge destination" });
+  await patchIssue(source.key, { labels: ["epic"] });
+  await patchIssue(target.key, { labels: ["epic"] });
+  const member = await createIssue({
+    project: "CORE",
+    parent: source.key,
+    title: "Keep this member",
+  });
+  const seeded = await sql(`
+    WITH merged AS (
+      INSERT INTO pull_request_heads
+        (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, checked_at, merged_at)
+      VALUES ('acme/widgets', 70, '${"7".repeat(40)}', 'work', 'main', 'merged', ${sqlLiteral(source.key)},
+        'title_body', 'The source epic work', now(), now())
+      RETURNING issue_key
+    )
+    SELECT issue_key FROM merged
+  `);
+  expect(seeded).toBe(source.key);
+  await createIssueArtifact(source.key, {
+    name: "verification.md",
+    content: `:::check{#release when="before_merge" negative_control="Remove the release and the check fails."}
+The release is available.
+:::
+`,
+  });
+
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.goto("/projects/CORE/issues?group=epic");
+    const heading = page.locator("tr", {
+      has: page.getByRole("link", { name: /Merge source/ }),
+    });
+    await heading.getByRole("button", { name: "Epic actions ▾" }).click();
+    await page.getByRole("button", { name: "Merge into another epic" }).click();
+    await page.getByRole("option", { name: target.title, exact: true }).click();
+    await page.getByRole("button", { name: "Merge…" }).click();
+    const confirmation = page.getByRole("dialog", { name: "Merge this epic?" });
+    await expect(confirmation).toBeVisible();
+
+    const root = `/api/v1/issues/${source.key}`;
+    const dryRun = `${root}/status-change`;
+    const writes = watchWritesUnder(page, [
+      root,
+      `/api/v1/issues/${target.key}`,
+      `/api/v1/issues/${member.key}`,
+    ]);
+    const refused = page.waitForResponse((response) => {
+      const path = new URL(response.url()).pathname;
+      const method = response.request().method();
+      return (
+        response.status() === 409 &&
+        ((path === dryRun && method === "POST") || (path === root && method === "PATCH"))
+      );
+    });
+    await confirmation.getByRole("button", { name: "Merge", exact: true }).click();
+    const response = await refused;
+    const answer: DispatchServiceErrorShape = await response.json();
+    expect(answer.code).toBe(ISSUE_CHECKS_NOT_PASSING);
+    const message = answer.error ?? "";
+    expect(message).toContain("release");
+    const alert = page.getByRole("alert");
+    await expect(alert).toContainText(message);
+    expect((await getIssue(member.key)).parent, "the refused merge must not move the member").toBe(
+      source.key
+    );
+    expect((await getIssue(target.key)).status).toBe(target.status);
+    expect((await getIssue(source.key)).status).toBe(source.status);
+    expect(await listIssueMessages(source.key)).toHaveLength(0);
+    await expect(alert).toHaveText(`The source epic ${source.key} remains open: ${message}`);
+    expect(writes).toEqual([{ method: "POST", path: dryRun, key: expect.any(String) }]);
+    expect(response.request().postDataJSON()).toEqual({ status: "done", dry_run: true });
+  } finally {
+    await context.close();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("a refused merge move leaves the source open without a close reason", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1706,6 +1801,22 @@ test("reload mid merge moves current open descendants then records one reason an
     const page = await context.newPage();
     const completed = watchWrites(page, "PATCH", `/api/v1/issues/${completedChild.key}`);
     let mode: "hold" | "refuse" | "through" = "hold";
+    const sourcePath = `/api/v1/issues/${source.key}`;
+    const closePreview = `${sourcePath}/status-change`;
+    const unreadableMessage = "Dispatch could not read the release check. Retry the close.";
+    let checksUnreadable = false;
+    await page.route(`**${closePreview}`, async (route) => {
+      if (
+        !checksUnreadable ||
+        route.request().method() !== "POST" ||
+        route.request().postDataJSON()?.dry_run !== true
+      )
+        return route.fallback();
+      await route.fulfill({
+        status: 503,
+        json: { code: "ISSUE_CHECKS_UNREADABLE", error: unreadableMessage, changed: [] },
+      });
+    });
     await page.route(`**/api/v1/issues/${pendingChild.key}`, async (route) => {
       if (route.request().method() !== "PATCH" || mode === "through") return route.fallback();
       if (mode === "hold") return;
@@ -1738,6 +1849,32 @@ test("reload mid merge moves current open descendants then records one reason an
       title: "New descendant created during interruption",
     });
     mode = "through";
+    checksUnreadable = true;
+    const attempts = watchWritesUnder(page, [
+      sourcePath,
+      `/api/v1/issues/${target.key}`,
+      ...[pendingChild, completedChild, added].map(({ key }) => `/api/v1/issues/${key}`),
+    ]);
+    const next = page.waitForResponse((response) => {
+      const path = new URL(response.url()).pathname;
+      return (
+        (path === closePreview && response.status() === 503) ||
+        (path === `/api/v1/issues/${pendingChild.key}` &&
+          response.request().method() === "PATCH" &&
+          response.ok())
+      );
+    });
+    await interrupted.getByRole("button", { name: "Finish", exact: true }).click();
+    await next;
+    expect((await getIssue(pendingChild.key)).parent).toBe(bridge.key);
+    expect((await getIssue(added.key)).parent).toBe(bridge.key);
+    expect((await getIssue(source.key)).status).toBe(source.status);
+    expect(await listIssueMessages(source.key)).toHaveLength(0);
+    await expect(page.getByRole("alert")).toHaveText(
+      `The source epic ${source.key} remains open: ${unreadableMessage}`
+    );
+    expect(attempts).toEqual([{ method: "POST", path: closePreview, key: expect.any(String) }]);
+    checksUnreadable = false;
     await interrupted.getByRole("button", { name: "Finish", exact: true }).click();
     await expect.poll(() => getIssue(source.key).then((issue) => issue.status)).toBe("done");
     for (const child of [pendingChild, completedChild, added])

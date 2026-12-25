@@ -178,10 +178,11 @@ export const issueFieldWrites = ({
         "catalogue it is CLI-only: the catalogue refuses it with 400 GOING_INPUT, naming dispatch " +
         "issue-update --remove-external-link. " +
         "components replaces the issue's own attachment. Closing an issue " +
-        "(status done) requires reason, the note that says why: it is posted on the issue as a " +
-        "message, then the issue closes, so the close carries its note; closing an issue that is " +
-        "already closed is refused (ISSUE_CLOSED) before anything is posted. Reason goes only " +
-        "with status done. Closing an issue withdraws every open ask " +
+        "(status done) requires reason, the note that says why. The CLI checks the close with a dry " +
+        "run before posting that note. Any dry-run refusal except PARENT_STATUS_CONFLICT stops the " +
+        "command before it posts the reason. Otherwise the CLI posts the reason as a message before " +
+        "sending the close. An already closed issue is refused (ISSUE_CLOSED) before anything is posted. " +
+        "Reason goes only with status done. Closing an issue withdraws every open ask " +
         "it holds (resolution kind withdrawn, naming the closer), and reopening it brings exactly " +
         "those asks back. " +
         "A close of an issue with a merged pull request is refused with " +

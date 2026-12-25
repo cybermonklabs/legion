@@ -1,7 +1,8 @@
-import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, jest, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { StatusChangeEntry } from "@legion/contracts";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { keyedLayer } from "../../test/keyed-layer";
@@ -18,6 +19,7 @@ interface Recorded {
   readonly path: string;
   readonly search: string;
   readonly body: unknown;
+  readonly key: string | null;
 }
 
 interface Answer {
@@ -149,6 +151,7 @@ let statusChange: Answer | "no route" = changed;
 let statusDryRun: Answer = dryRun;
 let patchAnswer: Answer | undefined;
 let createAnswer: Answer | undefined;
+let noteRecipients: unknown;
 
 const systemComment = {
   id: COMMENT_ID,
@@ -171,7 +174,13 @@ const server = Bun.serve({
       if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
       const text = await request.text();
       const body = text === "" ? undefined : JSON.parse(text);
-      requests.push({ method: request.method, path: pathname, search, body });
+      requests.push({
+        method: request.method,
+        path: pathname,
+        search,
+        body,
+        key: request.headers.get("Idempotency-Key"),
+      });
       const answer = (sent: Answer): Response => Response.json(sent.body, { status: sent.status });
       if (pathname === "/api/v1/issues" && request.method === "GET") {
         const rows = listing.map(summary);
@@ -211,6 +220,7 @@ const server = Bun.serve({
             to: [],
             created_at: AT,
             deliveries: [],
+            write_recipients: noteRecipients,
           },
           { status: 201 }
         );
@@ -242,6 +252,7 @@ beforeEach(() => {
   statusDryRun = dryRun;
   patchAnswer = undefined;
   createAnswer = undefined;
+  noteRecipients = undefined;
   stateDir = makeDirectory();
   resetAdviceMemory();
 });
@@ -250,7 +261,8 @@ const omp = { DISPATCH_HOST: "omp", DISPATCH_SESSION_ID: "ses-1" };
 
 async function run(
   argv: readonly string[],
-  host: Record<string, string> = omp
+  host: Record<string, string> = omp,
+  fetchImpl?: typeof fetch
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   let stdout = "";
   let stderr = "";
@@ -272,9 +284,27 @@ async function run(
       },
       readText: (path) => readFileSync(path, "utf-8"),
       cwd: stateDir,
+      ...(fetchImpl === undefined ? {} : { fetchImpl }),
     }
   );
   return { code, stdout, stderr };
+}
+
+async function runOnRetryClock(argv: readonly string[]) {
+  const fetchImpl = (async (input, init) => server.fetch(new Request(input, init))) as typeof fetch;
+  jest.useFakeTimers();
+  try {
+    let finished = false;
+    const result = run(argv, omp, fetchImpl).finally(() => {
+      finished = true;
+    });
+    await turnsUntil("the close to finish its retries", () => finished, {
+      each: () => jest.advanceTimersByTime(25),
+    });
+    return await result;
+  } finally {
+    jest.useRealTimers();
+  }
 }
 
 function sent(method: string, path: string): Recorded {
@@ -289,6 +319,184 @@ function sent(method: string, path: string): Recorded {
 function made(): string[] {
   return requests.map((request) => `${request.method} ${request.path}`);
 }
+
+describe("dispatch issue-update closes with a reason", () => {
+  const issuePath = "/api/v1/issues/ACME-4";
+  const dryRunPath = `${issuePath}/status-change`;
+  const close = ["issue-update", "--issue", "ACME-4", "--status", "done", "--reason", "Shipped."];
+
+  test.each([
+    [409, "ISSUE_CHECKS_NOT_PASSING"],
+    [503, "ISSUE_CHECKS_UNREADABLE"],
+  ] as const)(
+    "a close the dry run refuses with %i %s posts no reason and sends no close",
+    async (status, refusal) => {
+      const message = `Dispatch could not clear the release check (${status}).`;
+      statusDryRun = { status, body: { code: refusal, error: message } };
+
+      const { code, stdout } = await (status === 503 ? runOnRetryClock(close) : run(close));
+
+      expect(made()[0]).toBe(`GET ${issuePath}`);
+      const preflights = requests.slice(1);
+      expect(preflights.length).toBeGreaterThan(0);
+      for (const request of preflights) {
+        expect(request).toMatchObject({
+          method: "POST",
+          path: dryRunPath,
+          body: { dry_run: true, status: "done" },
+        });
+      }
+      expect(code, stdout).toBe(1);
+      expect(stdout).toContain(`${refusal}: ${message}`);
+      expect(stdout).toContain("the reason was not posted and the close was not sent");
+    }
+  );
+
+  test("a close whose link change the dry run refuses for its basis posts no reason and sends no close", async () => {
+    const message = "Save your pull request link, repository and parent before closing.";
+    const url = "https://github.com/acme/worker/pull/42";
+    statusDryRun = { status: 409, body: { code: "ISSUE_CLOSE_BASIS_CHANGED", error: message } };
+
+    const { code, stdout } = await run([
+      ...close,
+      "--external-link",
+      url,
+      "--repo",
+      "acme/worker",
+      "--clear-parent",
+    ]);
+
+    expect(made()).toEqual([`GET ${issuePath}`, `POST ${dryRunPath}`]);
+    expect(sent("POST", dryRunPath).body).toMatchObject({
+      dry_run: true,
+      status: "done",
+      external_links: [{ url }],
+      repo: "acme/worker",
+      parent: null,
+    });
+    expect(code, stdout).toBe(1);
+    expect(stdout).toContain(`ISSUE_CLOSE_BASIS_CHANGED: ${message}`);
+    expect(stdout).toContain("the reason was not posted and the close was not sent");
+  });
+
+  test.each(["passes", "answers PARENT_STATUS_CONFLICT"] as const)(
+    "a plain close whose dry run %s posts the reason, then closes",
+    async (answer) => {
+      if (answer !== "passes") statusDryRun = conflict;
+      patchAnswer = movedTo(dryRun, "done");
+
+      const { code, stdout } = await run(close);
+
+      expect(made()).toEqual([
+        `GET ${issuePath}`,
+        `POST ${dryRunPath}`,
+        `POST ${issuePath}/messages`,
+        `PATCH ${issuePath}`,
+      ]);
+      expect(sent("POST", dryRunPath).body).toMatchObject({ dry_run: true, status: "done" });
+      expect(code, stdout).toBe(0);
+    }
+  );
+
+  test("a close whose final PATCH Dispatch keeps answering 503 ISSUE_CHECKS_CHANGED says the reason was posted", async () => {
+    const message = "The inputs to the release check keep changing. Try the close again.";
+    patchAnswer = { status: 503, body: { code: "ISSUE_CHECKS_CHANGED", error: message } };
+    noteRecipients = dryRun.body.write_recipients;
+
+    const { code, stdout } = await runOnRetryClock(close);
+
+    expect(made().slice(0, 3)).toEqual([
+      `GET ${issuePath}`,
+      `POST ${dryRunPath}`,
+      `POST ${issuePath}/messages`,
+    ]);
+    const patches = requests.slice(3);
+    expect(patches.length).toBeGreaterThan(1);
+    const key = patches[0]?.key;
+    expect(key).toBeTruthy();
+    expect(patches).toEqual(
+      patches.map(() => ({
+        method: "PATCH",
+        path: issuePath,
+        search: "",
+        body: expect.anything(),
+        key,
+      }))
+    );
+    expect(code, stdout).toBe(1);
+    expect(stdout).toContain(`ISSUE_CHECKS_CHANGED: ${message}`);
+    expect(stdout).toContain("The reason was posted; the issue stayed open");
+    expect(stdout).toContain("Retrying this call posts its reason again");
+    expect(stdout).toContain("Recipients: nobody.");
+  });
+
+  test.each([
+    [409, "ISSUE_CHECKS_NOT_PASSING", "The release check failed."],
+    [409, "ISSUE_CLOSE_BASIS_CHANGED", "Save your new repository before closing."],
+    [503, "ISSUE_CHECKS_UNREADABLE", "Dispatch could not read the release check."],
+  ] as const)(
+    "a final PATCH refused with %i %s reports the posted reason and its recipients",
+    async (status, refusal, message) => {
+      patchAnswer = { status, body: { code: refusal, error: message } };
+      noteRecipients = {
+        known: true,
+        items: [{ kind: "session", id: "ses-9", state: "routed" }],
+        event_ids: [7],
+      };
+
+      const { code, stdout } = await (status === 503 ? runOnRetryClock(close) : run(close));
+
+      expect(made().slice(0, 3)).toEqual([
+        `GET ${issuePath}`,
+        `POST ${dryRunPath}`,
+        `POST ${issuePath}/messages`,
+      ]);
+      const patches = made().slice(3);
+      if (status === 409) expect(patches).toHaveLength(1);
+      else expect(patches.length).toBeGreaterThan(1);
+      expect(patches).toEqual(patches.map(() => `PATCH ${issuePath}`));
+      expect(code, stdout).toBe(1);
+      expect(stdout).toContain(`${refusal}: ${message}`);
+      expect(stdout).toContain("The reason was posted; the issue stayed open");
+      expect(stdout).toContain(
+        status === 409
+          ? "Retrying this call posts its reason again, so fix what refused the close, then retry with a reason"
+          : "Retrying this call posts its reason again, so retry with a reason"
+      );
+      expect(stdout).toContain("Recipients: session:ses-9 (routed).");
+    }
+  );
+
+  test("an include-children close refused after preview reports the posted reason and its recipients", async () => {
+    const message = "A child's release check failed.";
+    statusChange = {
+      status: 409,
+      body: { code: "ISSUE_CHECKS_NOT_PASSING", error: message, changed: [] },
+    };
+    noteRecipients = dryRun.body.write_recipients;
+
+    const { code, stdout } = await run([...close, "--include-children"]);
+
+    expect(made()).toEqual([
+      `GET ${issuePath}`,
+      "GET /api/v1/issues",
+      `POST ${dryRunPath}`,
+      `POST ${issuePath}/messages`,
+      `POST ${dryRunPath}`,
+    ]);
+    expect(requests[2]?.body).toMatchObject({
+      dry_run: true,
+      include_children: true,
+      status: "done",
+    });
+    expect(requests[4]?.body).not.toHaveProperty("dry_run");
+    expect(code, stdout).toBe(1);
+    expect(stdout).toContain(`ISSUE_CHECKS_NOT_PASSING: ${message}`);
+    expect(stdout).toContain("The reason was posted; the issue stayed open");
+    expect(stdout).toContain("Retrying this call posts its reason again");
+    expect(stdout).toContain("Recipients: nobody.");
+  });
+});
 
 describe("dispatch issue-update with an option of the status change", () => {
   test("issue-update --include-children sends the status change and no PATCH", async () => {
