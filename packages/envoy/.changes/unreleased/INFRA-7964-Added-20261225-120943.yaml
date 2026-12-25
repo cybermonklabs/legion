@@ -3,20 +3,22 @@ body: |-
   `merge-bot-check staging --ref-prefix <prefix> --since <RFC 3339> --until <RFC 3339>` judges a
   window of the merge bot's GitHub tester. It lists the pushes under `refs/heads/<prefix>` (a
   prefix that ends in `/`) from GitHub's repository activity, independently of the journal, and
-  reads each push's runs, their attempt-1 jobs with `total_count`, their `bazel-bep` artifact
-  (`bep.json` and `build.json`), and the bot's staging journal. The window fails with no push, a
-  push with no run of `ci.yaml`, more than one, or a run of another workflow, a push or run at
-  another commit than its staging's, a run of another event or actor or with any job but `ci`, a
-  journal that names another run for a push or no run for its evidence push, an evidence run with
-  no `bazel-bep` artifact of that run and commit, a run whose `Build and test` step concluded with
-  no artifact (a lost run included) or a lost run whose job record does not show the loss, an
-  ended run with no journal staging, a staging of the window (one that pushed in it, or started in
-  it with its first push pending) that has not settled by `--until`, a journal verdict the run does
-  not give, a recorded push outside the window or prefix, or a Bazel invocation without the shared
-  cache. An unread source, an activity read that misses a journal push, an unknown verdict, a run
-  that has not completed, a partial job list, a job with no status, a run with no artifact whose
-  jobs hold no steps, or a run whose latest attempt is not 1 gives UNKNOWN. `--record` writes a
-  window record that `--from-file` replays. The `--run` mode is unchanged.
+  reads each push's runs with `total_count`, their attempt-1 jobs with `total_count`, their
+  `bazel-bep` artifact (`bep.json` and `build.json`), and the bot's staging journal. The window
+  fails with no push, a push with no run of `ci.yaml`, more than one, or a run of another
+  workflow, a push or run at another commit than its staging's, a run of another event or actor
+  or with any job but `ci`, a journal that names another run for a push or no run for its
+  evidence push, an evidence run with no `bazel-bep` artifact of that run and commit, a run whose
+  `Build and test` step concluded with no artifact (a lost run included) or a lost run whose job
+  record does not show the loss, an ended run with no journal staging, a staging with activity in
+  the window (it started in it, or a push of it was intended or sent in it) that has not settled
+  by `--until`, a journal verdict the run does not give, a recorded push outside the window or
+  prefix, or a Bazel invocation without the shared cache. An unread source, an activity read that
+  misses a journal push, an unknown verdict, a journal row with no pushes, a run that has not
+  completed, a partial run or job list, a `bazel-bep` artifact with no build invocation, a job
+  with no status, a run with no artifact whose jobs hold no steps, or a run whose latest attempt
+  is not 1 gives UNKNOWN. `--record` writes a window record that `--from-file` replays. The
+  `--run` mode is unchanged.
 time: 2026-12-25T12:09:43Z
 custom:
   Issue: INFRA-7964

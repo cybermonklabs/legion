@@ -36,6 +36,7 @@ type windowPush struct {
 	Actor     *runActor   `json:"actor"`
 	Timestamp time.Time   `json:"timestamp"`
 	Runs      []windowRun `json:"runs"`
+	RunsTotal *int        `json:"runs_total_count"`
 }
 
 type windowRun struct {
@@ -89,7 +90,7 @@ func collectStagingWindow(ctx context.Context, c *apiClient, o options, w *stagi
 		return err
 	}
 	for i := range w.Pushes {
-		if w.Pushes[i].Runs, err = c.windowRuns(ctx, w.Repo, w.Pushes[i]); err != nil {
+		if w.Pushes[i].Runs, w.Pushes[i].RunsTotal, err = c.windowRuns(ctx, w.Repo, w.Pushes[i]); err != nil {
 			return err
 		}
 	}
@@ -132,36 +133,55 @@ func readWindowActivity(ctx context.Context, c *apiClient, w *stagingWindowRecor
 	return nil
 }
 
-func (c *apiClient) windowRuns(ctx context.Context, repo string, p windowPush) ([]windowRun, error) {
-	runs, err := pageList[workflowRun](ctx, c, fmt.Sprintf("/repos/%s/actions/runs?branch=%s&head_sha=%s", repo, url.QueryEscape(p.branch()), url.QueryEscape(p.After)), "workflow_runs")
-	if err != nil {
-		return nil, err
+func (c *apiClient) windowRuns(ctx context.Context, repo string, p windowPush) ([]windowRun, *int, error) {
+	runs := []workflowRun{}
+	var total *int
+	for next := fmt.Sprintf("/repos/%s/actions/runs?branch=%s&head_sha=%s&per_page=100", repo, url.QueryEscape(p.branch()), url.QueryEscape(p.After)); next != ""; {
+		b, headers, err := c.request(ctx, http.MethodGet, next, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		var page struct {
+			Total *int          `json:"total_count"`
+			Runs  []workflowRun `json:"workflow_runs"`
+		}
+		if err := json.Unmarshal(b, &page); err != nil || page.Runs == nil {
+			return nil, nil, fmt.Errorf("the runs at the push of %s: invalid page", p.branch())
+		}
+		if total == nil {
+			total = page.Total
+		}
+		runs = append(runs, page.Runs...)
+		if next, err = nextLink(headers.Get("Link"), c.github); err != nil {
+			return nil, nil, err
+		}
 	}
 	out := make([]windowRun, len(runs))
 	for i, run := range runs {
 		out[i].Run = run
+		var err error
 		if out[i].Jobs, out[i].JobsTotal, err = c.windowJobs(ctx, repo, run.ID); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		artifacts, err := c.artifacts(ctx, repo, run.ID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, a := range artifacts {
 			if a.Name != runner.BazelBEPArtifact {
 				continue
 			}
 			if out[i].BazelBEP != nil {
-				return nil, fmt.Errorf("run %d has multiple %s artifacts", run.ID, a.Name)
+				return nil, nil, fmt.Errorf("run %d has multiple %s artifacts", run.ID, a.Name)
 			}
 			evidence, err := c.windowBEP(ctx, repo, a)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			out[i].BazelBEP = &evidence
 		}
 	}
-	return out, nil
+	return out, total, nil
 }
 
 func (c *apiClient) windowJobs(ctx context.Context, repo string, run int64) ([]job, *int, error) {
@@ -304,10 +324,14 @@ func checkStagingWindow(w *stagingWindowRecord) result {
 	}
 	for i := range w.Journal {
 		s := &w.Journal[i]
+		if s.Pushes == nil {
+			out.unread("the bot's journal row of staging %s holds no list of pushes", s.ID)
+			continue
+		}
 		if s.Tester != "" && s.Tester != "github" {
 			continue
 		}
-		if startedIn(s, w) {
+		if activeIn(s, w) {
 			add(s)
 		}
 		for _, p := range s.Pushes {
@@ -348,8 +372,15 @@ func checkStagingWindow(w *stagingWindowRecord) result {
 
 func checkWindowPush(out *result, p windowPush, at windowJournalPush) int {
 	subject := fmt.Sprintf("push of %s at %s", p.branch(), stamp(p.Timestamp))
-	if p.Runs == nil {
+	switch {
+	case p.Runs == nil:
 		out.unread("the runs at the %s were not read", subject)
+		return 0
+	case p.RunsTotal == nil:
+		out.unread("the runs at the %s record no total_count, so the list may be partial", subject)
+		return 0
+	case *p.RunsTotal != len(p.Runs):
+		out.unread("the runs at the %s list %d of their total_count %d", subject, len(p.Runs), *p.RunsTotal)
 		return 0
 	}
 	n := 0
@@ -438,6 +469,9 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 		out.fail("run %d ended, and the bot's journal holds no staging that pushed %s", id, p.branch())
 	}
 	if bep := r.BazelBEP; bep != nil && r.Run.HeadSHA != "" && bep.Identity == (cacheIdentity{RunID: id, HeadSHA: r.Run.HeadSHA}) {
+		if !slices.ContainsFunc(bep.Invocations, func(i cacheInvocation) bool { return i.Command == "build" }) {
+			out.unread("the %s artifact of run %d holds no build invocation, so the cache settings of the build that ci.yaml runs before its test are unread", runner.BazelBEPArtifact, id)
+		}
 		checkNativeCache(fmt.Sprintf("%s of run %d", runner.BazelBEPArtifact, id), bep.Invocations, out)
 	} else {
 		build := windowStepConclusion(r.Jobs, runner.BazelBuildStep)
@@ -505,11 +539,14 @@ func windowLossShown(jobs []job) bool {
 	return false
 }
 
-func startedIn(s *stagingRead, w *stagingWindowRecord) bool {
-	if s.StartedAt.IsZero() || s.StartedAt.Before(w.Since) || s.StartedAt.After(w.Until) {
+func activeIn(s *stagingRead, w *stagingWindowRecord) bool {
+	if len(s.Pushes) > 0 && !slices.ContainsFunc(s.Pushes, func(p stagingPushRead) bool { return strings.HasPrefix(p.Ref, w.RefPrefix) }) {
 		return false
 	}
-	return len(s.Pushes) == 0 || slices.ContainsFunc(s.Pushes, func(p stagingPushRead) bool { return strings.HasPrefix(p.Ref, w.RefPrefix) })
+	in := func(at time.Time) bool { return !at.IsZero() && !at.Before(w.Since) && !at.After(w.Until) }
+	return in(s.StartedAt) || slices.ContainsFunc(s.Pushes, func(p stagingPushRead) bool {
+		return in(p.IntendedAt) || p.SentAt != nil && in(*p.SentAt)
+	})
 }
 
 func checkWindowSettled(out *result, s *stagingRead, until time.Time) {

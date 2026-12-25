@@ -102,7 +102,9 @@ func TestStagingWindowFromFile(t *testing.T) {
 		{"no-push", func(_ *testing.T, w *stagingWindowRecord) {
 			w.Pushes, w.Journal = []windowPush{}, w.Journal[:1]
 		}, 1, "GitHub's repository activity lists no push under refs/heads/automation/merge-bot/ from 2026-12-20T00:00:00Z to 2026-12-20T12:00:00Z"},
-		{"push-without-ci-run", func(_ *testing.T, w *stagingWindowRecord) { w.Pushes[2].Runs = []windowRun{} }, 1,
+		{"push-without-ci-run", func(_ *testing.T, w *stagingWindowRecord) {
+			w.Pushes[2].Runs, w.Pushes[2].RunsTotal = []windowRun{}, new(0)
+		}, 1,
 			"push of " + ref(windowS1, 1) + " at 2026-12-20T01:01:05Z started no run of .github/workflows/ci.yaml"},
 		{"run-at-other-commit", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9001)
@@ -116,7 +118,7 @@ func TestStagingWindowFromFile(t *testing.T) {
 		{"run-of-other-workflow", func(t *testing.T, w *stagingWindowRecord) {
 			other := *windowRunOf(t, w, 9001)
 			other.Run.ID, other.Run.Path, other.BazelBEP = 9101, ".github/workflows/other.yaml", nil
-			w.Pushes[2].Runs = append(w.Pushes[2].Runs, other)
+			w.Pushes[2].Runs, w.Pushes[2].RunsTotal = append(w.Pushes[2].Runs, other), new(2)
 		}, 1, "push of " + ref(windowS1, 1) + " at 2026-12-20T01:01:05Z started run 9101 of .github/workflows/other.yaml, not .github/workflows/ci.yaml"},
 		{"evidence-without-bazel-bep", func(t *testing.T, w *stagingWindowRecord) { windowRunOf(t, w, 9001).BazelBEP = nil }, 1,
 			"run 9001 is the run staging " + windowS1 + " ended on with verdict passed, and it has no bazel-bep artifact of that run and commit"},
@@ -159,7 +161,7 @@ func TestStagingWindowFromFile(t *testing.T) {
 		{"passed-run-recorded-as-splits", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS1).Verdict = "splits" }, 1,
 			"the journal records staging " + windowS1 + "'s verdict splits, but run 9001's ci job concluded success, not a failure"},
 		{"bazel-bep-without-shared-cache", func(t *testing.T, w *stagingWindowRecord) {
-			delete(windowRunOf(t, w, 9001).BazelBEP.Invocations[0].Options, "remote_cache")
+			delete(windowRunOf(t, w, 9001).BazelBEP.Invocations[1].Options, "remote_cache")
 		}, 1, "artifact bazel-bep of run 9001 invocation invocation-9001 has no remote cache"},
 		{"bazel-bep-without-native-writes", func(t *testing.T, w *stagingWindowRecord) {
 			windowRunOf(t, w, 9003).BazelBEP.Invocations[1].Options["remote_upload_local_results"] = "false"
@@ -203,7 +205,7 @@ func TestStagingWindowFromFile(t *testing.T) {
 		{"two-ci-runs-at-one-push", func(t *testing.T, w *stagingWindowRecord) {
 			second := *windowRunOf(t, w, 9001)
 			second.Run.ID, second.BazelBEP = 9005, nil
-			w.Pushes[2].Runs = append(w.Pushes[2].Runs, second)
+			w.Pushes[2].Runs, w.Pushes[2].RunsTotal = append(w.Pushes[2].Runs, second), new(2)
 		}, 1, "push of " + ref(windowS1, 1) + " at 2026-12-20T01:01:05Z started 2 runs of .github/workflows/ci.yaml, not one"},
 		{"a-recorded-push-before-the-window", func(_ *testing.T, w *stagingWindowRecord) {
 			w.Pushes[2].Timestamp = time.Date(2026, 12, 19, 23, 59, 0, 0, time.UTC)
@@ -216,6 +218,22 @@ func TestStagingWindowFromFile(t *testing.T) {
 			delete(windowRunOf(t, w, 9003).BazelBEP.Invocations[0].Options, "remote_cache")
 		}, 1, "artifact bazel-bep of run 9003 invocation invocation-9003-build has no remote cache"},
 
+		{"a-partial-run-list", func(_ *testing.T, w *stagingWindowRecord) { w.Pushes[2].RunsTotal = new(2) }, 3,
+			"the runs at the push of " + ref(windowS1, 1) + " at 2026-12-20T01:01:05Z list 1 of their total_count 2"},
+		{"a-run-list-with-no-total", func(_ *testing.T, w *stagingWindowRecord) { w.Pushes[2].RunsTotal = nil }, 3,
+			"the runs at the push of " + ref(windowS1, 1) + " at 2026-12-20T01:01:05Z record no total_count"},
+		{"started-before-the-window-with-its-first-push-pending-in-it", func(_ *testing.T, w *stagingWindowRecord) {
+			w.Journal = append(w.Journal, stagingRead{ID: windowS3, SHA: windowSHA, StartedAt: time.Date(2026, 12, 19, 23, 59, 0, 0, time.UTC),
+				Pushes: []stagingPushRead{{N: 1, Ref: ref(windowS3, 1), Reason: "first", IntendedAt: time.Date(2026, 12, 20, 0, 1, 0, 0, time.UTC)}}})
+		}, 1, "staging " + windowS3 + " has not settled: its journal verdict is empty or it records no end"},
+		{"a-journal-row-with-no-pushes", func(_ *testing.T, w *stagingWindowRecord) {
+			w.Journal = append(w.Journal, stagingRead{ID: windowS3, SHA: windowSHA, StartedAt: time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC),
+				EndedAt: new(time.Date(2026, 12, 20, 3, 30, 0, 0, time.UTC)), Verdict: "passed"})
+		}, 3, "the bot's journal row of staging " + windowS3 + " holds no list of pushes"},
+		{"an-artifact-with-no-build-invocation", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9001)
+			r.BazelBEP.Invocations = r.BazelBEP.Invocations[1:]
+		}, 3, "the bazel-bep artifact of run 9001 holds no build invocation"},
 		{"activity-unread", func(_ *testing.T, w *stagingWindowRecord) { w.Pushes = nil }, 3, "GitHub's repository activity was not read"},
 		{"activity-not-read-past-since", func(_ *testing.T, w *stagingWindowRecord) {
 			w.ActivityReadTo = new(time.Date(2026, 12, 20, 0, 10, 0, 0, time.UTC))
@@ -314,11 +332,12 @@ func writeWindowStream(t *testing.T, z *zip.Writer, name string, invocations []c
 }
 
 type windowStandIn struct {
-	mu        sync.Mutex
-	days      []string
-	runsReads []string
-	fail      string
-	buildOff  bool
+	mu         sync.Mutex
+	days       []string
+	runsReads  []string
+	fail       string
+	buildOff   bool
+	hiddenRuns int
 }
 
 func (s *windowStandIn) handler(t *testing.T, fixture stagingWindowRecord) http.HandlerFunc {
@@ -384,7 +403,7 @@ func (s *windowStandIn) handler(t *testing.T, fixture stagingWindowRecord) http.
 					}
 				}
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(list), "workflow_runs": list})
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(list) + s.hiddenRuns, "workflow_runs": list})
 		case sscan(r.URL.Path, "/repos/acme/widgets/actions/runs/%d/attempts/1/jobs", &id):
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(runs[id].Jobs), "jobs": runs[id].Jobs})
 		case sscan(r.URL.Path, "/repos/acme/widgets/actions/runs/%d/artifacts", &id):
@@ -429,15 +448,17 @@ func TestStagingWindowLiveRecordsWhatItReads(t *testing.T) {
 		name, fail, fault string
 		code              int
 		buildOff          bool
+		hiddenRuns        int
 	}{
-		{"pass", "", "PASS: staging", 0, false},
-		{"build-json-without-shared-cache", "", "artifact bazel-bep of run 9003 invocation invocation-9003-build has no remote cache", 1, true},
-		{"journal-unreadable", "/api/v2/merge-bot/staging", "Dispatch merge-bot/staging: HTTP 503", 3, false},
-		{"activity-unreadable", "/repos/acme/widgets/activity", "GitHub GET /repos/acme/widgets/activity", 3, false},
-		{"runs-unreadable", "/repos/acme/widgets/actions/runs", "HTTP 403", 3, false},
+		{"pass", "", "PASS: staging", 0, false, 0},
+		{"run-list-reports-a-run-it-does-not-return", "", "list 1 of their total_count 2", 3, false, 1},
+		{"build-json-without-shared-cache", "", "artifact bazel-bep of run 9003 invocation invocation-9003-build has no remote cache", 1, true, 0},
+		{"journal-unreadable", "/api/v2/merge-bot/staging", "Dispatch merge-bot/staging: HTTP 503", 3, false, 0},
+		{"activity-unreadable", "/repos/acme/widgets/activity", "GitHub GET /repos/acme/widgets/activity", 3, false, 0},
+		{"runs-unreadable", "/repos/acme/widgets/actions/runs", "HTTP 403", 3, false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			standIn := &windowStandIn{fail: tc.fail, buildOff: tc.buildOff}
+			standIn := &windowStandIn{fail: tc.fail, buildOff: tc.buildOff, hiddenRuns: tc.hiddenRuns}
 			server := httptest.NewServer(standIn.handler(t, fixture))
 			defer server.Close()
 			t.Setenv("DISPATCH_URL", server.URL)

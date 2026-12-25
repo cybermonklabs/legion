@@ -114,21 +114,21 @@ Both help forms accept `-h` and exit successfully without reading an API.
   until an entry older than `--since`), independently of the journal: each `push`, `force_push`
   or `branch_creation` of a ref under `refs/heads/<prefix>` timed from `--since` through
   `--until`. A recorded push outside that population fails. For each push it reads the runs of
-  every workflow on that branch at that commit (`GET /repos/{repo}/actions/runs?branch=&head_sha=`),
-  each run's attempt-1 jobs with their steps and `total_count`, and the run's `bazel-bep`
-  artifact, both `bep.json` and, where the test invocation followed a separate build invocation,
-  `build.json`. It reads the bot's journal (`GET /api/v2/merge-bot/staging`) for each UTC day
-  from the day before `--since` through the day of `--until`.
+  every workflow on that branch at that commit (`GET /repos/{repo}/actions/runs?branch=&head_sha=`)
+  with their `total_count`, each run's attempt-1 jobs with their steps and `total_count`, and the
+  run's `bazel-bep` artifact, both `bep.json` and, where the test invocation followed a separate
+  build invocation, `build.json`. It reads the bot's journal (`GET /api/v2/merge-bot/staging`)
+  for each UTC day from the day before `--since` through the day of `--until`.
   The window fails when it holds no push; when a push started no run of `ci.yaml`, more than
   one, or a run of another workflow; when the push moved its ref to another commit than its
   staging's; when a run of `ci.yaml` tests another commit, has an event other than `push`, an
   actor other than the bot user, or lists any job but the one job `ci`; when a run ended and no
   journal staging pushed its ref; and when the journal names another run for a push, or no run
-  for the push a staging ended on. The stagings of the window are those that pushed under the
-  prefix in it and those that started in it, also with their first push still pending. Each
-  must have settled by `--until`: a verdict and an `ended_at` no later than `--until`, and no
-  push after it, as a window that ends at the cutover needs while a GitHub staging or its
-  restart is in flight.
+  for the push a staging ended on. The stagings of the window are those with activity in it:
+  they started in it, or a push of them was intended or sent in it, also a first push still
+  pending at `--until` of a staging that started before `--since`. Each must have settled by
+  `--until`: a verdict and an `ended_at` no later than `--until`, and no push after it, as a
+  window that ends at the cutover needs while a GitHub staging or its restart is in flight.
   The run of a staging's last push is its evidence when the verdict is one a run gives: `passed`
   needs the `ci` job's success, and `lands`, `leaves`, `splits` and `unknown` (a failed run whose
   evidence names no member, or is incomplete) need its failure. The other verdicts,
@@ -140,13 +140,15 @@ Both help forms accept `-h` and exit successfully without reading an API.
   `retry`. A lost run with no artifact passes only where its attempt-1 job record shows why: a
   step before `Build and test` failed, a job was cancelled, or a job failed with no failed step,
   the lost runner. Each Bazel invocation in a run's `bazel-bep` must use the shared cache, as
-  above. UNKNOWN: a read that fails; a record whose activity, runs, jobs or journal were not
-  read; an activity read that ended before `--since`; a journal push under the prefix sent inside
-  the window that the activity read does not list; a verdict the check does not know; a run that
-  has not completed or records no status; a job list shorter than its `total_count`, or with no
-  `total_count`; a job with no status; a run with no artifact whose jobs hold no steps; and a run
-  whose latest attempt is not 1, since the check reads attempt 1's jobs. Window mode does not
-  test that a BEP stream ran to its end; it reads each invocation's command options.
+  above, and the artifact must hold the build invocation that `ci.yaml` runs before its test.
+  UNKNOWN: a read that fails; a record whose activity, runs, jobs or journal were not read; an
+  activity read that ended before `--since`; a journal push under the prefix sent inside the
+  window that the activity read does not list; a journal row with no list of pushes; a verdict
+  the check does not know; a run list or a job list shorter than its `total_count`, or with no
+  `total_count`; a run that has not completed or records no status; a job with no status; a run
+  with no artifact whose jobs hold no steps; a `bazel-bep` artifact with no build invocation; and
+  a run whose latest attempt is not 1, since the check reads attempt 1's jobs. Window mode does
+  not test that a BEP stream ran to its end; it reads each invocation's command options.
   `--record` writes a window record with `ref_prefix`, which `--from-file` tells from a run record.
 - `writer` checks that the merge bot made every merge of a UTC day into `main`, as its journal
   (`GET /api/v2/merge-bot/journal`) records it. Run it soon after the day, from a checkout whose
