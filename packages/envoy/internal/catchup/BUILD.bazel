@@ -318,6 +318,7 @@ go_test(
         "stored_read_subscriptions_live_test.go",
         "tail_landing_live_test.go",
         "tail_live_test.go",
+        "tail_mailboxes_live_test.go",
         "tail_transfer_challenge_live_test.go",
         "takeover_live_test.go",
         "test_service_test.go",

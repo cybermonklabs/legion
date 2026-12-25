@@ -493,6 +493,14 @@ Otherwise it lists the bucket, reads the private projects again, and lists again
 A write that deleted a key reads the private projects a third time, lists the bucket again after that read, and puts each key of that read the new list lacks, a key another write deleted since its first list among them.
 So a project private at a write's last read of the private projects holds its key once that write, and every write that deleted the key before that read, has ended; a write whose last read came before the project turned private may delete its key, and the next write whose last read comes after it - at the next event commit, or within 5 seconds - puts it back.
 
+## Native catch-up tail checks
+
+A registered context's tail check names the newest item in the mailboxes its next read would read, never above the stream tail captured with the mailbox identity, and zero where those mailboxes hold none.
+Until the context's position says activated under its current registration and mailbox stream, the check covers all the session's mailboxes; after that it covers only the context's own.
+Mail sent only to other sessions therefore starts no read or position write on a quiet context's heartbeat; its periodic watermark refresh still applies.
+A restore's `restored_through` may exceed this mailbox-specific `tail_seq`, but the service refuses it if it exceeds the captured stream tail.
+Gap numbers that have no returned copy to name still use the captured stream tail plus one, not `tail_seq` plus one.
+
 ## Local end-to-end
 
 `scripts/e2e-local.sh` runs the listener end to end against a NATS server of this checkout's own build, with no container runtime.

@@ -1160,7 +1160,7 @@ func TestTailReportsOnlyTheCurrentMailboxRestoresBoundary(t *testing.T) {
 	}
 	blocked.Release()
 	tail = testwait.Receive(t, "the tail to retry under the new recovery identity", got)
-	if tail.Result == nil || tail.Result.MailboxStreamID != replaced || tail.Result.TailSeq != copied || tail.Result.RestoredThrough == nil || *tail.Result.RestoredThrough != copied || !tail.Result.PredecessorMail {
+	if tail.Result == nil || tail.Result.MailboxStreamID != replaced || tail.Result.TailSeq != seq || tail.Result.RestoredThrough == nil || *tail.Result.RestoredThrough != copied || !tail.Result.PredecessorMail {
 		t.Fatalf("tail used facts from different mailbox identities: %+v", tail)
 	}
 }

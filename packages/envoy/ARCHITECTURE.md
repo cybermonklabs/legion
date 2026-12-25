@@ -260,6 +260,11 @@ The four share one module, which pins their dependency versions, and one image; 
   A write is never sent again so, and a pull that no server answers ends its reader, since its consumer may have counted lost copies as delivered.
   An empty subject index proves absence, not expiry; only the context's watermark decides whether to report a retention gap.
 
+- A tail check names the newest item of the mailboxes the context's next read would read, capped at the stream tail captured with its identity, and zero when those mailboxes hold none.
+  The context's own mailbox is the whole set only when its position says activated under the current mailbox identity and resolved registration pair; otherwise the set is all the session's mailboxes.
+  A restore's `restored_through` is checked against the captured stream tail, not this mailbox-specific `tail_seq`, which may be lower.
+  An answer's gap number still uses the captured stream tail where no returned copy supplies its number.
+
 - Bazel's Go analysis checks Dispatch’s imports of Envoy internals and selections of raw bus handles in each production package.
   An existing exception names the exact import or member and its issue in a `//envoyboundary:allow` directive above that file’s `package` declaration.
   It does not exempt other imports or members in the file.
