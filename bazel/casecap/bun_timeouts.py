@@ -139,14 +139,14 @@ def inherited_default(words, limit, preloads, ids, scanned, problems, *, histori
         unchanged = source is not None and base_preload_ids is not None and base_preload_ids.get(path) == source
         field = "resolved" if historical or unchanged else "literal"
         for call in scanned.get(source, {}).get("calls", ()):
-            if call.get("preloadMode") not in ("always", "parallel"):
+            if call["kind"] != "default":
                 continue
             value = call[field]
             if field == "literal" and (value is None or not 0 < value < 2**32):
                 problems.append(
                     f"{path}:{call['line']}: Bun preload timeout must be a positive integer literal, got {call['raw']}"
                 )
-            elif value is not None:
+            elif value is not None and call.get("preloadMode") in ("always", "parallel"):
                 limit = value
     return limit
 

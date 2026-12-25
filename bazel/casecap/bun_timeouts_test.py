@@ -218,7 +218,8 @@ class BunTimeoutTest(TestCase):
             }})])
 
         old_graph = command_graph(args)
-        graph = command_graph([*args, "--preload=./worker-clock.ts"])
+        preload_args = ["--preload=./worker-clock.ts", "--preload=./conditional-clock.ts"]
+        graph = command_graph([*args, *preload_args])
         with (
             TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as directory,
             contextlib.chdir(directory),
@@ -229,10 +230,15 @@ class BunTimeoutTest(TestCase):
                 "bazel/test-case-exceptions.tsv": "",
                 "test/BUILD.bazel": (
                     'bun_test(name="control", script="", bun_args=["--parallel=4"] + '
-                    '(["--preload=./worker-clock.ts"] if glob(["enable-clock.txt"], allow_empty=True) else []))\n'
+                    '(["--preload=./worker-clock.ts", "--preload=./conditional-clock.ts"] '
+                    'if glob(["enable-clock.txt"], allow_empty=True) else []))\n'
                 ),
                 "test/bunfig.toml": '[test]\npreload = ["./setup.ts"]\n',
                 "test/worker-clock.ts": 'import {setDefaultTimeout} from "bun:test"; const bound = 300000; setDefaultTimeout(bound);',
+                "test/conditional-clock.ts": (
+                    'import {setDefaultTimeout} from "bun:test"; const bound = 300000;'
+                    'if (true) { setDefaultTimeout(bound); }'
+                ),
                 "test/setup.ts": "export const fixture = 1;\n",
                 path: 'import {test} from "bun:test";\ntest("existing row", () => {});\n',
             }
@@ -259,6 +265,10 @@ class BunTimeoutTest(TestCase):
                 "test/worker-clock.ts:1: Bun preload timeout must be a positive integer literal, got bound",
                 errors.getvalue(),
             )
+            self.assertIn(
+                "test/conditional-clock.ts:1: Bun preload timeout must be a positive integer literal, got bound",
+                errors.getvalue(),
+            )
 
             Path(path).write_text(files[path] + 'test("new row", () => {}, 55000);\n')
             errors = io.StringIO()
@@ -270,7 +280,7 @@ class BunTimeoutTest(TestCase):
             build = Path("test/BUILD.bazel")
             build.write_text(files[build.as_posix()].replace('name="control"', 'name="renamed"'))
             Path(path).write_text(files[path].replace('() => {});', '() => {}, 55000);'))
-            renamed_graph = command_graph([*args, "--preload=./worker-clock.ts"], "//test:renamed")
+            renamed_graph = command_graph([*args, *preload_args], "//test:renamed")
             errors = io.StringIO()
             with contextlib.redirect_stderr(errors), self.assertRaises(SystemExit) as refused:
                 check(renamed_graph, Path(directory), "HEAD", base_graph=old_graph)
@@ -283,7 +293,7 @@ class BunTimeoutTest(TestCase):
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
                 check(numeric_graph, Path(directory), "HEAD", base_graph=old_graph)
-            self.assertIn("compared 1 commands and 2 registration sources", output.getvalue())
+            self.assertIn("compared 1 commands and 3 registration sources", output.getvalue())
 
             build.write_text(files[build.as_posix()])
             Path(path).write_text(files[path] + 'test("new row", () => {}, 55000);\n')
@@ -297,7 +307,7 @@ class BunTimeoutTest(TestCase):
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
                 check(graph, Path(directory), "HEAD", base_graph=graph)
-            self.assertIn("compared 1 commands and 2 registration sources", output.getvalue())
+            self.assertIn("compared 1 commands and 3 registration sources", output.getvalue())
 
             preload = Path("test/worker-clock.ts")
             preload.write_text(files[preload.as_posix()].replace("300000", "400000"))
