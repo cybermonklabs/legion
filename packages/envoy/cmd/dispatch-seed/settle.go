@@ -246,22 +246,11 @@ func (r *seedRun) checkNoOwedWindows(ctx context.Context) error {
 	return nil
 }
 
-// vacuumJobs is how many relations the vacuum step works on at once, each in a backend of its own,
-// as vacuumdb --jobs does: a database-wide vacuum runs every relation in one backend, one after the
-// other, on one CPU.
 const vacuumJobs = 4
 
-// vacuumedRelations lists what a database-wide `vacuum (analyze)` processes (PostgreSQL's
-// get_all_vacuum_rels and vacuum_is_permitted_for_relation): every table, materialized view and
-// partitioned table the role may maintain, which is any relation it holds MAINTAIN on and, when the
-// role owns the database, every relation that is not shared. A partition whose root the role may
-// maintain is left to the root's vacuum, which takes every partition. No temporary table outlives
-// the transaction that makes it here. The largest come first, a partitioned table by the size of
-// its partition tree, so no job is left with a large one at the end. The second column is whether
-// the role may use the relation's schema, without which a statement cannot name it.
 const vacuumedRelations = `
 	with maintained as (
-		select c.oid, c.relispartition, format('%I.%I', n.nspname, c.relname) as name,
+		select c.oid, format('%I.%I', n.nspname, c.relname) as name,
 		       has_schema_privilege(n.oid, 'USAGE') as nameable
 		  from pg_class c
 		  join pg_namespace n on n.oid = c.relnamespace
@@ -271,7 +260,8 @@ const vacuumedRelations = `
 		        or has_table_privilege(c.oid, 'MAINTAIN')))
 	select m.name, m.nameable
 	  from maintained m
-	 where not m.relispartition or pg_partition_root(m.oid)::oid not in (select oid from maintained)
+	 where not exists (select 1 from pg_partition_ancestors(m.oid) a
+	                   where a.relid::oid <> m.oid and a.relid::oid in (select oid from maintained))
 	 order by coalesce((select sum(pg_total_relation_size(t.relid)) from pg_partition_tree(m.oid) t),
 	                   pg_total_relation_size(m.oid)) desc, 1`
 
@@ -280,10 +270,6 @@ type vacuumedRelation struct {
 	Nameable bool
 }
 
-// relationsToVacuum is what vacuumedRelations lists, or false where vacuuming them one at a time
-// would not leave what a database-wide vacuum leaves: on a server before PostgreSQL 17, which has
-// no MAINTAIN privilege to list them by, or where the role may maintain a relation in a schema it
-// may not use, which the database-wide vacuum reaches by its OID and a statement cannot name.
 func (r *seedRun) relationsToVacuum(ctx context.Context) ([]string, bool, error) {
 	var version int
 	if err := r.database.Pool.QueryRow(ctx, `select current_setting('server_version_num')::int`).Scan(&version); err != nil {
@@ -310,10 +296,6 @@ func (r *seedRun) relationsToVacuum(ctx context.Context) ([]string, bool, error)
 	return relations, true, nil
 }
 
-// vacuum runs `vacuum (analyze)` on every relation relationsToVacuum lists, vacuumJobs at a time,
-// each job on a connection of its own (vacuumOn). Each one skips the database's frozen-xid update
-// that a vacuum statement ends with, which runs once after all of them (only_database_stats). Where
-// relationsToVacuum answers false, one database-wide `vacuum (analyze)` runs instead.
 func (r *seedRun) vacuum(ctx context.Context) error {
 	relations, eachRelation, err := r.relationsToVacuum(ctx)
 	if err != nil {

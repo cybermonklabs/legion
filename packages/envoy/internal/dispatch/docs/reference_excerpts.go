@@ -61,7 +61,7 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	index, err := heldBlockIndex(ctx, tx, artifactID)
+	index, err := holdFor(ctx, tx).BlockIndex(ctx, tx, artifactID)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
@@ -69,7 +69,7 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	recordBlockIndex(ctx, tx, artifactID, decisions.Held())
+	holdFor(ctx, tx).Hold(artifactID, decisions.Held())
 	if err := write(ctx, tx, decisions.Queue); err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
@@ -313,14 +313,6 @@ func planBlockIndex(ctx context.Context, tx pgx.Tx, rule int, version refs.Versi
 		return nil
 	}
 	return moved, indexBlocks, indexing.Stated(), indexing.Won(), nil
-}
-
-func heldBlockIndex(ctx context.Context, tx pgx.Tx, artifactID string) (refs.BlockIndex, error) {
-	return holdFor(ctx, tx).BlockIndex(ctx, tx, artifactID)
-}
-
-func recordBlockIndex(ctx context.Context, tx pgx.Tx, artifactID string, index refs.BlockIndex) {
-	holdFor(ctx, tx).Hold(artifactID, index)
 }
 
 func indexedVersionOf(ctx context.Context, tx pgx.Tx, artifactID string, version int) (refs.IndexedVersion, error) {

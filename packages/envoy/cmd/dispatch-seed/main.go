@@ -52,6 +52,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -74,8 +75,6 @@ const (
 	maxScale float64 = 1000
 )
 
-// run is the command on args; its seed does not take the steps and parts leftOut names
-// (sizes.leftOut).
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, leftOut ...string) int {
 	flags := flag.NewFlagSet("dispatch-seed", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -179,7 +178,8 @@ func Seed(ctx context.Context, options Options) error {
 	if s.expertPress {
 		s.inboxReader = model.CanonicalLogin(options.InboxReader)
 	}
-	s.leftOut = options.leftOut
+	s.olderBlockIndexesLeftOut = slices.Contains(options.leftOut, olderBlockIndexes)
+	s.leftOut = slices.DeleteFunc(slices.Clone(options.leftOut), func(name string) bool { return name == olderBlockIndexes })
 	out := options.Out
 	if out == nil {
 		out = io.Discard

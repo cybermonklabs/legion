@@ -202,10 +202,6 @@ func (l *Ledger) SeedNow(now time.Time) {
 	l.hold.SeedNow(now)
 }
 
-func transactionNow(ctx context.Context, tx pgx.Tx) (time.Time, error) {
-	return holdFor(ctx, tx).Now(ctx, tx)
-}
-
 func (l *Ledger) NextVersion(ctx context.Context, artifactID string) (int, time.Time, error) {
 	if l.writer == nil {
 		return 0, time.Time{}, errUnjoined

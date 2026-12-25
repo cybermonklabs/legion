@@ -130,7 +130,7 @@ func (r *seedRun) do(ctx context.Context) error {
 		{"vacuum", r.vacuum},
 	}
 	for _, name := range r.sizes.leftOut {
-		if name != olderBlockIndexes && !slices.ContainsFunc(steps, func(step seedStep) bool { return step.name == name }) {
+		if !slices.ContainsFunc(steps, func(step seedStep) bool { return step.name == name }) {
 			return fmt.Errorf("the seed has no step or part %q to leave out", name)
 		}
 	}

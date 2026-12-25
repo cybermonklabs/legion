@@ -52,6 +52,9 @@ The other filler events take types the keyword fill passes over (`child.added`, 
 It ends with one full `search_term_stats` build for every project, so no measured related-terms pass is a first-use full build, and with `vacuum (analyze)`, not `analyze`:
 a freshly loaded table has no all-visible pages, so the planner avoids an index-only scan on it however good the statistics are.
 The vacuum takes every relation a database-wide `vacuum (analyze)` takes, four at a time on connections of their own, as `vacuumdb --jobs` does, and updates the database's frozen-xid horizon once after them.
+Each of those connections sets `statement_timeout` to 0, since the 30 s default that migration `20261224031500_role_statement_timeout` gives the role would end the vacuum of a large relation.
+A partition is left out when one of its ancestors is on the list, since the vacuum of a partitioned table takes each of its partitions.
+The largest relations start first, a partitioned table by the size of its partition tree, so no job is left with a large one at the end.
 That vacuum needs PostgreSQL 17 or later, for the `MAINTAIN` privilege it lists the relations by.
 On an older server, or where the role may maintain a relation in a schema it may not use and so cannot name it, the seed runs one database-wide `vacuum (analyze)` instead.
 

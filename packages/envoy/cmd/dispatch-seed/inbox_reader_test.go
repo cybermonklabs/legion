@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,26 +22,22 @@ func TestInboxReaderSeedsAHeavyReadersInbox(t *testing.T) {
 	ctx := t.Context()
 	database := storetest.Open(t)
 	var stdout, stderr bytes.Buffer
-	// The checks read no search table row, no term statistic, no planner statistic, and no block
-	// text or indexed-version row of a document's older versions, so the seed leaves out the three
-	// steps that write only those and the older versions' block-index passes; every row a check
-	// reads is written as the command writes it.
 	if code := run(ctx, []string{"--database-url", databaseURLOf(t, database), "--profile", "expert-press",
 		"--scale", "0.001", "--no-migrate", "--inbox-reader", reader}, &stdout, &stderr,
 		"search table", "term statistics", "vacuum", olderBlockIndexes); code != 0 {
 		t.Fatalf("seed exited %d: %s\n%s", code, stderr.String(), stdout.String())
 	}
-	var versionRows, blocks, blockRefs, references, blockVersions, indexedVersions, blockTexts int
-	if err := database.Pool.QueryRow(ctx, `
-		select (select count(*) from artifact_versions), (select count(*) from document_blocks),
-		       (select count(*) from block_refs), (select count(*) from refs),
-		       (select count(*) from document_block_versions), (select count(*) from document_indexed_versions),
-		       (select count(*) from document_block_texts)`).Scan(
-		&versionRows, &blocks, &blockRefs, &references, &blockVersions, &indexedVersions, &blockTexts); err != nil {
-		t.Fatalf("count the seeded document rows: %v", err)
+	_, counted, _ := strings.Cut(stdout.String(), "\nrow counts\n")
+	counted, _, _ = strings.Cut(counted, "\n\n")
+	documentTables := []string{"artifact_versions", "document_blocks", "block_refs", "refs",
+		"document_block_versions", "document_indexed_versions", "document_block_texts"}
+	var documentRows []string
+	for line := range strings.Lines(counted) {
+		if fields := strings.Fields(line); len(fields) == 2 && slices.Contains(documentTables, fields[0]) {
+			documentRows = append(documentRows, fields[1]+" "+fields[0])
+		}
 	}
-	t.Logf("seeded document rows: %d artifact_versions, %d document_blocks, %d block_refs, %d refs, %d document_block_versions, %d document_indexed_versions, %d document_block_texts",
-		versionRows, blocks, blockRefs, references, blockVersions, indexedVersions, blockTexts)
+	t.Logf("seeded document rows: %s", strings.Join(documentRows, ", "))
 	if _, err := database.Pool.Exec(ctx, `insert into people (email, member_kind) values ($1, 'full')`, reader); err != nil {
 		t.Fatalf("register the Inbox reader: %v", err)
 	}

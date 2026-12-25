@@ -472,7 +472,7 @@ func approvedVersion(ctx context.Context, logger *slog.Logger, q store.Queryer, 
 }
 
 func answerApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, ask *model.Ask, actor model.Actor, reason, spec string, origins text.Origins, sink func(model.Event)) error {
-	answeredAt, err := transactionNow(ctx, tx)
+	answeredAt, err := holdFor(ctx, tx).Now(ctx, tx)
 	if err != nil {
 		return err
 	}

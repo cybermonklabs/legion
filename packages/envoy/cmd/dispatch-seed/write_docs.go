@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -18,7 +17,7 @@ import (
 )
 
 func (r *seedRun) writeDocuments(ctx context.Context) error {
-	if slices.Contains(r.sizes.leftOut, olderBlockIndexes) {
+	if r.sizes.olderBlockIndexesLeftOut {
 		fmt.Fprintf(r.out, "%s: left out\n", olderBlockIndexes)
 	}
 	return r.inBatches(ctx, "documents", len(r.plan.documents), batchDocuments,
@@ -136,13 +135,12 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, hold *refs.Trans
 
 	latest := drawn.latest()
 	located := refs.DocumentIndexed(latest.markdown, text.ExtractAt(latest.markdown, seedOrigins))
-	olderLeftOut := slices.Contains(r.sizes.leftOut, olderBlockIndexes)
 	for _, rendered := range drawn.indexed {
 		var citations []text.Located
 		switch {
 		case rendered.number == document.Versions:
 			citations = located
-		case olderLeftOut:
+		case r.sizes.olderBlockIndexesLeftOut:
 			continue
 		}
 		record, err := refs.ReadIndexedVersion(ctx, tx, document.ID, rendered.number)

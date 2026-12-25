@@ -581,9 +581,11 @@ func (p NewItemPlan) For(itemID string, at time.Time) ItemIndexing {
 
 // QueueNewItems writes the index of new items of one kind, which the caller inserted in the
 // transaction that runs the batch. No other transaction can see those items yet, so it takes no
-// lock on their state rows. It writes the blocks, revision texts, references and state that each
-// ItemIndexing.Queue would write. A plan that reconciles an existing index or settles a repair
-// queue needs Queue instead.
+// lock on their state rows. Each item's insert fired the item_blocks_owe trigger, which inserted
+// the item's state row owed a block index and its windows; the batch records that row indexed and
+// leaves the windows owed, and inserts no state row of its own. It writes the blocks, revision
+// texts, references and state that each ItemIndexing.Queue would write. A plan that reconciles an
+// existing index or settles a repair queue needs Queue instead.
 func QueueNewItems(b *store.WriteBatch, indexings []ItemIndexing) error {
 	if len(indexings) == 0 {
 		return nil
@@ -1046,16 +1048,6 @@ func replyListsRaiseStatement(values []any) (string, string, []any) {
 // reconciliation tick after the write rather than within it, and a window of text an edit removed
 // stands until that tick rewrites the owner's set.
 //
-// The two markers part here. owed_at is this write's to settle: the blocks it names are the
-// blocks this transaction wrote. windows_owed_at is not, since this index does not write the
-// windows of those blocks, and only a statement that writes them clears it, for one item
-// (clearItemWindowsOwed) or for a batch of items (itemsWindowsStatement); ItemsOwedWindows reads
-// it. It is left at the time it already carries - the trigger of the write that owes these
-// blocks set it in that write's own transaction - and set to now() for an index no such write
-// marked, a rebuild or an item an older build left behind, so that an index and the marker for
-// the windows it did not write are one statement of one transaction: a crash after it leaves the
-// item owed its windows rather than silently windowless.
-//
 // An item indexed to no block is marked like any other, and the arm lists it: a comment whose
 // body is empty holds none (api's writeComment takes such a comment when it carries a
 // suggestion), and so does one whose last block an edit removed, which still holds the windows
@@ -1134,12 +1126,6 @@ func ItemWindows(context string, blocks []itemblocks.Block, ids []string) []item
 // read (20261107194001.up.sql, "Rolling deploy").
 const itemBlockState = `coalesce(s.body_sha256, '')`
 
-// clearItemWindowsOwed is the query a write of one item's windows runs for its stamp
-// (WriteItemWindows, TombstoneItem), and itemsWindowsStatement runs the same update for each item
-// of a batch: it keeps the state the item's state row already holds, which is the state the
-// blocks those windows cover are indexed at, and clears windows_owed_at. It is an update rather
-// than a read so that clearing that marker and writing the windows it stands for are one
-// statement, which is the whole of the marker's rule (ItemsOwedWindows).
 func clearItemWindowsOwed(tables itemTables, itemID string) blockState {
 	return blockState{
 		query: `update ` + tables.state + ` s set windows_owed_at = null
@@ -1710,9 +1696,9 @@ func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID stri
 }
 
 // WriteItemsWindows requires distinct item IDs of one kind. It takes their owner locks before
-// reading their text and indexes, then writes their windows and stamps their state together.
-// Missing items are ignored; an index that no longer matches its text is marked owed, as in
-// WriteItemWindows.
+// reading their text and indexes, which it reads with no row lock, as WriteItemWindows does, then
+// writes their windows and stamps their state together. Missing items are ignored; an index that
+// no longer matches its text is marked owed, as in WriteItemWindows.
 func WriteItemsWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemIDs []string) error {
 	tables, err := kind.tables()
 	if err != nil {
@@ -1805,10 +1791,6 @@ type itemWindowSource struct {
 	context string
 }
 
-// itemsWindowText is itemWindowText for a batch of items of one kind, in one statement and keyed
-// by item id: a comment's or a message's body under its issue's title, or an ask's parts under its
-// question. An item gone is absent from it. The read takes no row lock: the caller holds the owner
-// lock of every item (WriteItemsWindows), and the read comes in a statement after those locks.
 func itemsWindowText(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemIDs []string) (map[string]itemWindowSource, error) {
 	texts := make(map[string]itemWindowSource, len(itemIDs))
 	if kind == ItemAsk {
@@ -1880,14 +1862,6 @@ func storedItemsBlocks(ctx context.Context, q store.Queryer, kind ItemKind, tabl
 // answers. A comment on a document and an agent's direct message stand on no issue and have no
 // context: their blocks are embedded with their own text alone. found is false when the item is
 // gone.
-//
-// A comment's and a message's two texts are one statement rather than two reads of the same row
-// by the same key: WriteItemWindows runs this path for every item it windows, which for the
-// window arm is once per comment, message and ask write. The read takes no row lock, which would
-// give the transaction a transaction id to hold through everything it then reads and plans: the
-// caller holds the item's owner lock, which every writer of the item takes (WriteItemWindows,
-// LockItemOwner), and the read comes in a statement after it, so it sees what the lock's previous
-// holder committed.
 func itemWindowText(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTables, itemID string) ([]itemblocks.Block, string, bool, error) {
 	if kind == ItemAsk {
 		read, found, err := askForParts(ctx, tx, itemID)
@@ -1910,12 +1884,6 @@ func itemWindowText(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTa
 	return itemblocks.Split(body), title, true, nil
 }
 
-// alignedItemBlockIDs is the id the index holds for each of blocks, the item's stored text as it
-// splits now, paired as api's readItemBlockRows pairs them: stored, the item's block rows in
-// storedItemBlocks' order, holds its current rows in body order, one for each block, each
-// standing at that block's identity hash. aligned is false where they do not pair - another count
-// of blocks, or a block whose hash moved - which says the rows were written from another reading
-// of the text than this one.
 func alignedItemBlockIDs(stored []itemblocks.Stored, blocks []itemblocks.Block) ([]string, bool) {
 	ids := make([]string, 0, len(blocks))
 	for index, block := range blocks {
@@ -1962,12 +1930,14 @@ func markItemBlocksOwed(ctx context.Context, tx pgx.Tx, kind ItemKind, tables it
 //     once for every item whose windows were already stale when the column arrived, which no
 //     later write would have marked.
 //   - the one statement that writes an item's windows clears it, beside the stamp of the
-//     state those windows were written from (writeWindows, clearItemWindowsOwed), so the clear
-//     and the windows cannot come apart. An index of the item's blocks writes no window and
-//     clears nothing of this arm's (queueRecordIndexed), so every item an index records is
-//     left here for this arm, which windows it one tick behind. That statement's own
-//     `dropped` is the only delete of a window row in the server; a route that removes one
-//     otherwise marks its owner here, or this read will not see it.
+//     state those windows were written from (writeWindows with clearItemWindowsOwed, or
+//     itemsWindowsStatement for a batch of items), so the clear and the windows cannot come
+//     apart. An index of the item's blocks writes no window and clears nothing of this arm's
+//     (queueRecordIndexed), so every item an index records is left here for this arm, which
+//     windows it one tick behind; where no write marked the item, the index sets the marker in
+//     the statement that records it, so a crash after the index leaves the item owed its windows.
+//     The windows statement's own `dropped` is the only delete of a window row in the server; a
+//     route that removes one otherwise marks its owner here, or this read will not see it.
 //
 // owed_at is no answer to this question: it marks the items owed a block index, which is
 // nearly the complement of the items whose windows do not stand for the blocks the index

@@ -50,9 +50,6 @@ func (hold timeHold) String() string {
 	}
 }
 
-// newestTimeExpression is the newest time column holds over the rows of `seeded`, an aggregate of
-// the one pass newestTimesQuery makes over its table. pattern names the two patterns a held time
-// is read by.
 func newestTimeExpression(column string, hold timeHold) string {
 	value := "seeded." + pgx.Identifier{column}.Sanitize()
 	heldIn := func(document string) string {
@@ -73,8 +70,6 @@ func newestTimeExpression(column string, hold timeHold) string {
 	}
 }
 
-// newestTimesQuery reads the newest time of each of columns, all of table, in one pass over the
-// table, with wholeTimestamp and documentStart as $1 and $2.
 func newestTimesQuery(table string, columns []*timeColumn) string {
 	newest := make([]string, len(columns))
 	for index, c := range columns {
@@ -106,10 +101,6 @@ func sampledColumns() map[string]map[string]bool {
 	return sampled
 }
 
-// timeColumnsOf lists the time-holding columns of the public schema's base tables, each with the
-// data_type information_schema.columns gives it (the same CASE), read from the catalogue itself:
-// the information_schema views take over a second to list a seeded database's columns, and the
-// catalogue some milliseconds.
 func timeColumnsOf(ctx context.Context, database *store.Store) ([]timeColumn, error) {
 	rows, err := database.Pool.Query(ctx, `
 		select c.relname::text, a.attname::text,

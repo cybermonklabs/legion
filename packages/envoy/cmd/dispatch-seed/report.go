@@ -365,8 +365,6 @@ func (r *seedRun) reportWords(ctx context.Context) error {
 		return fmt.Errorf("count the candidate words: %w", err)
 	}
 	sort.Slice(hits, func(a, b int) bool { return hits[a].docs < hits[b].docs })
-	// In a corpus smaller than search's per-arm limit, a word under that limit can be in every
-	// document, which leaves the rare word's check no document that lacks it.
 	limit := min(contracts.SearchKindDepth, len(r.plan.documents))
 	rarest := 0
 	for index, found := range hits {

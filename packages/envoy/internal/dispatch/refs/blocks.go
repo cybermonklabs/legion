@@ -966,7 +966,8 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 // the whole transaction, and the block index each document's last pass left
 // (BlockIndexing.Held), written or still queued. A writer keeps one only where every write of a
 // document's blocks in the transaction holds the index it leaves (Hold). The zero hold holds
-// nothing yet; a nil hold reads both on every call.
+// nothing yet. Now, BlockIndex and Hold take a nil hold, which holds nothing, so Now and
+// BlockIndex read on every call; SeedNow and DropBlockIndexes dereference the hold and need one.
 type TransactionHold struct {
 	now          *time.Time
 	blockIndexes map[string]BlockIndex

@@ -257,10 +257,6 @@ const makeCopiedVersions = `
 		created_at timestamptz, schema_version integer
 	) on commit drop`
 
-// writeCopiedVersions inserts each document's versions newest first. The rows written are the
-// same in any order, since the document_search trigger keeps the highest number (its guard,
-// excluded.number >= document_search.number); newest first, that guard refuses each older
-// version's rewrite of the search row, which oldest first would write and the next row replace.
 const writeCopiedVersions = `
 	with copied as (
 		delete from pg_temp.artifact_versions_copied returning *
@@ -273,6 +269,11 @@ const writeCopiedVersions = `
 	insert into public.artifact_version_forms (version_id, schema_version)
 	select copied.id, copied.schema_version from copied join written on written.id = copied.id`
 
+// CopyVersions writes rows, each made by CopyRow, as artifact_versions rows in tx. On HeadForm's
+// schema it writes each row's artifact_version_forms row too, and inserts each document's versions
+// newest first: the document_search trigger keeps the highest number whatever the order, so the
+// rows written are the same, and newest first the trigger's guard refuses each older version's
+// rewrite of the search row.
 func (f Form) CopyVersions(ctx context.Context, tx Copier, rows [][]any) error {
 	if f.schema == noSchema {
 		return errUnsetForm
