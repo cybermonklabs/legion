@@ -4,6 +4,7 @@ import { join, resolve } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import {
@@ -16,6 +17,7 @@ import {
   processesWhere,
   runs,
 } from "@legion/test-fixtures/process-end"
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import {
   type TemporaryDirectoryMaker,
@@ -40,6 +42,7 @@ const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 
 export const A = "019a0f3c-5b1e-7d2a-9c4f-0b1d2e3f4a5b"
 export const B = "019b7e21-6c2f-7e3b-8d5a-1c2e3f4a5b6c"
+const socketPrefix = "codex-shared-socket"
 
 export function sharedCodexFixture() {
   const stops: Stop[] = []
@@ -48,10 +51,24 @@ export function sharedCodexFixture() {
     await runStops(stops)
   }, 60_000)
   const makeDirectory = temporaryDirectories("codex-shared")
+  const makePreloadDirectory = temporaryDirectories("codex-shared-preload", {
+    root: bunModuleRoot(),
+  })
+  const makeSocketDirectory = temporaryDirectories(socketPrefix, {
+    root: socketRoot("the shared-Codex fixture's tool socket", (parent) =>
+      socketPathRefusal(join(parent, `${socketPrefix}-XXXXXX`, "codex-envoy-XXXXXX", "tools.sock")),
+    ),
+  })
   return {
     makeDirectory,
+    makePreloadDirectory,
     stops,
-    startSharedAppServer: startSharedAppServer.bind(null, { makeDirectory, stops }),
+    startSharedAppServer: startSharedAppServer.bind(null, {
+      makeDirectory,
+      makePreloadDirectory,
+      makeSocketDirectory,
+      stops,
+    }),
   }
 }
 
@@ -82,9 +99,13 @@ function standbysOf(pid: number, started: string): Owned[] {
 async function startSharedAppServer(
   {
     makeDirectory,
+    makePreloadDirectory,
+    makeSocketDirectory,
     stops,
   }: {
     makeDirectory: TemporaryDirectoryMaker
+    makePreloadDirectory: TemporaryDirectoryMaker
+    makeSocketDirectory: TemporaryDirectoryMaker
     stops: Stop[]
   },
   servers: number,
@@ -163,6 +184,7 @@ async function startSharedAppServer(
   const env = {
     PATH: process.env["PATH"] ?? "",
     HOME: root,
+    TMPDIR: makeSocketDirectory(),
     ENVOY_NATS_URL: hub.url,
     ENVOY_URL: listener.url.origin,
     PLUGIN_DATA: state,
@@ -180,7 +202,7 @@ async function startSharedAppServer(
     return reader
   }
   const stderr = (): string => readers.map((reader) => reader.text()).join("")
-  const limits = join(root, "held-limits.ts")
+  const limits = join(makePreloadDirectory(), "held-limits.ts")
   writeFileSync(
     limits,
     `
@@ -194,7 +216,11 @@ async function startSharedAppServer(
         held("delete")
         return new AbortController().signal
       })
-      if (process.argv.includes("--codex-standby")) spyOn(performance, "now").mockReturnValue(0)
+      if (process.argv.includes("--codex-standby"))
+        spyOn(performance, "now").mockReturnValue(0).mockImplementationOnce(() => {
+          held("standby")
+          return 0
+        })
       const delay = timers.setTimeout
       let ending = ${options.endingCatchUps ?? 0}
       spyOn(timers, "setTimeout").mockImplementation((ms, value, options) => {
@@ -413,7 +439,7 @@ async function startSharedAppServer(
     if ("error" in outcome) throw outcome.error
     return outcome.value
   }
-  const send = (thread: string, seq: number, text: string, reply: string, delivered = 1): void => {
+  const send = (thread: string, seq: number, text: string, reply: string): void => {
     hub.deliverRelay(thread, {
       subject: legacyAgentSubject(thread),
       seq,
@@ -427,7 +453,6 @@ async function startSharedAppServer(
         payload_summary: text,
       }),
       reply,
-      delivered,
     })
   }
   const relaySubscribed = (thread: string): boolean =>

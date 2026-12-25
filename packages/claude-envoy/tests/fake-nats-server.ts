@@ -85,9 +85,9 @@ export class FakeNatsServer {
     return (this.held ?? []).filter((socket) => this.clients.has(socket)).length
   }
 
-  subscribedNow(subject: string): boolean {
-    return [...this.clients].some((socket) =>
-      [...socket.data.subscriptions.values()].includes(subject),
+  openSubscribers(subject: string): Socket<Client>[] {
+    return [...this.clients].flatMap((socket) =>
+      [...socket.data.subscriptions.values()].filter((each) => each === subject).map(() => socket),
     )
   }
 
