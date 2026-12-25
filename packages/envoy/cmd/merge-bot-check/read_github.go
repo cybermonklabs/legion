@@ -39,8 +39,8 @@ type listPages struct {
 }
 
 type listEnvelope struct {
-	Total      *int  `json:"total_count"`
-	Incomplete *bool `json:"incomplete_results"`
+	Total      *int  `json:"total_count,omitempty"`
+	Incomplete *bool `json:"incomplete_results,omitempty"`
 }
 
 func (c *apiClient) readListPages(ctx context.Context, spec listRead, path string) (listPages, error) {
@@ -93,13 +93,16 @@ func (c *apiClient) readListPages(ctx context.Context, spec listRead, path strin
 }
 
 func listPageRows(source, key string, body []byte) ([]json.RawMessage, listEnvelope, error) {
-	var envelope listEnvelope
-	var rows []json.RawMessage
 	if key == "" {
-		if err := json.Unmarshal(body, &rows); err != nil || rows == nil {
-			return nil, envelope, fmt.Errorf("GitHub %s: invalid page", source)
+		rows, g := decodeStrict[[]json.RawMessage](source, body, false)
+		if len(g) > 0 {
+			return nil, listEnvelope{}, fmt.Errorf("GitHub %s: %s %s", source, g[0].path, g[0].reason)
 		}
-		return rows, envelope, nil
+		return rows, listEnvelope{}, nil
+	}
+	envelope, g := decodeStrict[listEnvelope](source, body, false)
+	if len(g) > 0 {
+		return nil, listEnvelope{}, fmt.Errorf("GitHub %s: %s %s", source, g[0].path, g[0].reason)
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(body, &fields); err != nil || fields == nil {
@@ -109,10 +112,8 @@ func listPageRows(source, key string, body []byte) ([]json.RawMessage, listEnvel
 	if !listed {
 		return nil, envelope, fmt.Errorf("GitHub %s: missing %s", source, key)
 	}
+	var rows []json.RawMessage
 	if err := json.Unmarshal(raw, &rows); err != nil || rows == nil {
-		return nil, envelope, fmt.Errorf("GitHub %s: invalid page", source)
-	}
-	if err := json.Unmarshal(body, &envelope); err != nil {
 		return nil, envelope, fmt.Errorf("GitHub %s: invalid page", source)
 	}
 	return rows, envelope, nil

@@ -325,16 +325,18 @@ func TestReadJUnitPositionsNeedsEveryPosition(t *testing.T) {
 	}
 	target := "//pkg:a_test"
 	for _, tc := range []struct {
-		name  string
-		files map[string]string
-		gapAt string
+		name        string
+		files       map[string]string
+		gapAt       string
+		finalStatus string
 	}{
-		{"every position parsed", map[string]string{"shard_1_of_2": junitOneCase, "shard_2_of_2": junitOneCase}, ""},
-		{"one listed position cannot be fetched", map[string]string{"shard_1_of_2": junitOneCase}, "//pkg:a_test.shard_2_of_2"},
-		{"one position zero bytes", map[string]string{"shard_1_of_2": junitOneCase, "shard_2_of_2": ""}, "//pkg:a_test.shard_2_of_2"},
-		{"one position unparseable", map[string]string{"shard_1_of_2": junitOneCase, "shard_2_of_2": "<testsuites>"}, "//pkg:a_test.shard_2_of_2"},
-		{"one position holds another root", map[string]string{"shard_1_of_2": junitOneCase, "shard_2_of_2": "<coverage/>"}, "//pkg:a_test.shard_2_of_2"},
-		{"one position holds a second root", map[string]string{"shard_1_of_2": junitOneCase, "shard_2_of_2": junitEmptySuite + "<coverage/>"}, "//pkg:a_test.shard_2_of_2"},
+		{"every position parsed", map[string]string{"shard_1_of_2": junitOneCase, "shard_2_of_2": junitOneCase}, "", "PASSED"},
+		{"one listed position cannot be fetched", map[string]string{"shard_1_of_2": junitOneCase}, "//pkg:a_test.shard_2_of_2", ""},
+		{"one position zero bytes", map[string]string{"shard_1_of_2": junitOneCase, "shard_2_of_2": ""}, "//pkg:a_test.shard_2_of_2", ""},
+		{"one position unparseable", map[string]string{"shard_1_of_2": junitOneCase, "shard_2_of_2": "<testsuites>"}, "//pkg:a_test.shard_2_of_2", ""},
+		{"one position holds another root", map[string]string{"shard_1_of_2": junitOneCase, "shard_2_of_2": "<coverage/>"}, "//pkg:a_test.shard_2_of_2", ""},
+		{"one position holds a second root", map[string]string{"shard_1_of_2": junitOneCase, "shard_2_of_2": junitEmptySuite + "<coverage/>"}, "//pkg:a_test.shard_2_of_2", ""},
+		{"one position holds a suppressed case", map[string]string{"shard_1_of_2": junitOneCase, "shard_2_of_2": `<testsuite><testcase name="DISABLED_test_not_run" status="notrun" result="suppressed"/></testsuite>`}, "", "SKIPPED"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -352,6 +354,9 @@ func TestReadJUnitPositionsNeedsEveryPosition(t *testing.T) {
 				}
 				if len(cases) != 2 {
 					t.Fatalf("read %d cases over two positions", len(cases))
+				}
+				if cases[0].Status != "PASSED" || cases[1].Status != tc.finalStatus {
+					t.Fatalf("position results %q and %q, want PASSED and %s", cases[0].Status, cases[1].Status, tc.finalStatus)
 				}
 				return
 			}
@@ -746,5 +751,37 @@ func TestReadJUnitMatchesProducerCaseStatus(t *testing.T) {
 		if cases[i].Status != want {
 			t.Errorf("case %s has status %q, want %q", cases[i].Name, cases[i].Status, want)
 		}
+	}
+}
+
+func TestReadListPagesRejectsAmbiguousEnvelope(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, key, body, field string
+	}{
+		{"repeated workflow incomplete flag", "workflow_runs", `{"total_count":0,"incomplete_results":true,"incomplete_results":false,"workflow_runs":[]}`, "incomplete_results"},
+		{"repeated jobs incomplete flag", "jobs", `{"total_count":0,"incomplete_results":true,"incomplete_results":false,"jobs":[]}`, "incomplete_results"},
+		{"incomplete flag case alias", "jobs", `{"total_count":0,"incomplete_results":true,"Incomplete_Results":false,"jobs":[]}`, "Incomplete_Results"},
+		{"repeated total", "jobs", `{"total_count":1,"total_count":0,"jobs":[]}`, "total_count"},
+		{"repeated row list", "jobs", `{"total_count":0,"jobs":null,"jobs":[]}`, "jobs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprint(w, tc.body)
+			}))
+			defer srv.Close()
+			c := apiClient{github: srv.URL, http: srv.Client()}
+			var err error
+			switch tc.key {
+			case "workflow_runs":
+				_, _, err = c.windowRuns(t.Context(), "acme/project", windowPush{})
+			default:
+				_, _, err = c.windowJobs(t.Context(), "acme/project", 123)
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.field) {
+				t.Fatalf("the read returned %v, want a gap naming the ambiguous %s member", err, tc.field)
+			}
+		})
 	}
 }

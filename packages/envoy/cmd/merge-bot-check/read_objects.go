@@ -224,6 +224,8 @@ func readJUnit(raw []byte) ([]junitCase, error) {
 			var read struct {
 				Name    string    `xml:"name,attr"`
 				Class   string    `xml:"classname,attr"`
+				Status  string    `xml:"status,attr"`
+				Result  string    `xml:"result,attr"`
 				Failure *struct{} `xml:"failure"`
 				Error   *struct{} `xml:"error"`
 				Skipped *struct{} `xml:"skipped"`
@@ -236,7 +238,7 @@ func readJUnit(raw []byte) ([]junitCase, error) {
 			switch {
 			case failed:
 				status = "FAILED"
-			case read.Skipped != nil:
+			case read.Skipped != nil || read.Status == "notrun" || read.Result == "suppressed":
 				status = "SKIPPED"
 			}
 			cases = append(cases, junitCase{Name: read.Name, Class: read.Class, Status: status, Failed: failed})
