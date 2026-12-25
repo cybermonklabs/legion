@@ -1,0 +1,321 @@
+name: INFRA-7302 v67 Docker proof
+
+on:
+  push:
+    branches:
+      - legion/INFRA-7302-v67-docker-positive-6713338f
+      - legion/INFRA-7302-v67-docker-control-6713338f
+
+permissions:
+  contents: read
+
+jobs:
+  docker-proof:
+    name: v67 Docker four-label proof
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 45
+    steps:
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf -- \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.event.after }}
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Find the comparison base
+        run: |
+          set -euo pipefail
+          tested_sha=6713338f66751951476aceaa1de03cc8ed85b602
+          base_sha=1ea46dc51e839b846ed66dab3f4fd26d7ca43bd0
+          workflow_path=.github/workflows/infra7302-v67-docker.yaml
+          workflow_sha=$(git rev-parse HEAD)
+          test "$workflow_sha" = "$GITHUB_SHA"
+          git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin \
+            "$workflow_sha" "$tested_sha" "$base_sha"
+          test "$(git rev-list --parents -n 1 HEAD)" = "$workflow_sha $tested_sha"
+          test "$(git merge-base "$tested_sha" "$base_sha")" = "$base_sha"
+          test "$(git diff --name-status "$tested_sha" "$workflow_sha")" = "$(printf 'A\t%s' "$workflow_path")"
+          mkdir -p "$RUNNER_TEMP/bazel-bep"
+          git diff --binary "$tested_sha" "$workflow_sha" > "$RUNNER_TEMP/bazel-bep/workflow-only.patch"
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+
+          tested_sha = "6713338f66751951476aceaa1de03cc8ed85b602"
+          base_sha = "1ea46dc51e839b846ed66dab3f4fd26d7ca43bd0"
+          workflow_path = ".github/workflows/infra7302-v67-docker.yaml"
+          root = Path(os.environ["RUNNER_TEMP"]) / "bazel-bep"
+          workflow = Path(workflow_path).read_text()
+          head_ci = subprocess.check_output(
+              ["git", "show", tested_sha + ":.github/workflows/ci.yaml"], text=True,
+          )
+
+          def docker_step(text):
+              rows = text.splitlines(keepends=True)
+              start = rows.index("      - name: Start isolated test Docker\n")
+              end = start + 1
+              while end < len(rows) and not rows[end].startswith("      - "):
+                  end += 1
+              return "".join(rows[start:end])
+
+          actual = docker_step(workflow)
+          expected = docker_step(head_ci)
+          writable = [row for row in expected.splitlines(keepends=True)
+                      if 'echo "build --sandbox_writable_path=/sys/fs/cgroup' in row]
+          assert len(writable) == 1, "The head must name exactly one writable cgroup line"
+          if actual == expected:
+              variant = "positive"
+          else:
+              assert actual == expected.replace(writable[0], "", 1), "Docker setup differs beyond the control line"
+              variant = "control"
+          workflow_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          evidence = {
+              "tested_head": tested_sha,
+              "comparison_base": base_sha,
+              "workflow_commit": workflow_sha,
+              "workflow_path": workflow_path,
+              "variant": variant,
+              "tested_tree": subprocess.check_output(["git", "rev-parse", tested_sha + "^{tree}"], text=True).strip(),
+              "workflow_tree": subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip(),
+              "head_ci_blob": subprocess.check_output(["git", "rev-parse", tested_sha + ":.github/workflows/ci.yaml"], text=True).strip(),
+              "workflow_blob": subprocess.check_output(["git", "rev-parse", "HEAD:" + workflow_path], text=True).strip(),
+              "head_docker_sha256": hashlib.sha256(expected.encode()).hexdigest(),
+              "actual_docker_sha256": hashlib.sha256(actual.encode()).hexdigest(),
+              "docker_step_equal_to_head": actual == expected,
+              "docker_step_equal_except_writable_line": actual == expected.replace(writable[0], "", 1),
+              "workflow_sha256": hashlib.sha256(workflow.encode()).hexdigest(),
+              "workflow_only_diff": subprocess.check_output(["git", "diff", "--name-status", tested_sha, "HEAD"], text=True),
+              "github_run_id": os.environ["GITHUB_RUN_ID"],
+              "github_run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+              "github_ref": os.environ["GITHUB_REF"],
+              "runner_os": os.environ["RUNNER_OS"],
+              "runner_arch": os.environ["RUNNER_ARCH"],
+          }
+          (root / "provenance.json").write_text(json.dumps(evidence, indent=2) + "\n")
+          (root / "head-ci.yaml").write_text(head_ci)
+          (root / "workflow.yaml").write_text(workflow)
+          (root / "head-docker-step.txt").write_text(expected)
+          (root / "actual-docker-step.txt").write_text(actual)
+          print(json.dumps(evidence, indent=2))
+          PY
+          {
+            printf 'LEGION_BASE_SHA=%s\n' "$base_sha"
+            printf 'LEGION_BASE_KIND=pull-request\n'
+            printf 'REGISTRY_MODE=head\n'
+            printf 'REGISTRY_BASE_SHA=%s\n' "$base_sha"
+            printf 'REGISTRY_HEAD_SHA=%s\n' "$tested_sha"
+            printf 'BEP_DIR=%s/bazel-bep\n' "$RUNNER_TEMP"
+            printf 'TESTED_SHA=%s\n' "$tested_sha"
+          } >> "$GITHUB_ENV"
+
+      - uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+          # A same-repository run without a cache setting fails and names it. A fork's run and a run
+          # Dependabot starts (its secret store holds no cache setting) run uncached, as forks do.
+          require-remote-cache: 'true'
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+
+      - name: Locate Bazel test reports
+        run: bazel info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"
+
+      - name: Start isolated test Docker
+        id: test-docker
+        run: |
+          set -euo pipefail
+          settings=$(bash bazel/tools/test-docker.sh start)
+          if [[ -z "$settings" ]]; then
+            echo '::error::The GitHub runner did not start the isolated test Docker.' >&2
+            exit 1
+          fi
+          printf '%s\n' "$settings" >> "$GITHUB_ENV"
+          # with-tools.sh moves each requires-docker test into this cgroup to close its network,
+          # and linux-sandbox mounts /sys read-only, so the test may write this one directory.
+          net=$(sed -n 's/^LEGION_TEST_NET_CGROUP=//p' <<< "$settings")
+          echo "build --sandbox_writable_path=/sys/fs/cgroup${net:?test-docker.sh named no LEGION_TEST_NET_CGROUP}" >> "$HOME/.bazelrc"
+
+      - name: Test the four Docker labels
+        id: four-labels
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          mkdir -p "$BEP_DIR"
+          .github/scripts/ci-oom-kills.sh > "$RUNNER_TEMP/oom-kills-before"
+          bazel_flags=(--config=ci --remote_download_minimal
+            --skip_incompatible_explicit_targets
+            "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA"
+            "--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND"
+            "--repo_env=REGISTRY_MODE=$REGISTRY_MODE"
+            "--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA"
+            "--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA"
+            "--build_metadata=COMMIT_SHA=$TESTED_SHA"
+            --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion
+            --jobs=64)
+          status=0
+          bazel test "${bazel_flags[@]}" \
+            --build_tests_only \
+            --test_tag_filters=-manual \
+            --test_size_filters=small \
+            --test_timeout=60,300,900,4200 \
+            --nocache_test_results \
+            //bazel/go/testdata/wrapped:docker_test \
+            //bazel/go/testdata/wrapped:docker_part_test \
+            //bazel/go/testdata/wrapped:docker_service_test \
+            //bazel/go/testdata/wrapped:docker_shared_service_part_test \
+            --build_event_json_file="$BEP_DIR/bep.json" \
+            --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
+          printf '%s\n' "$status" > "$BEP_DIR/bazel-exit-code.txt"
+          exit "$status"
+
+      - name: Stop isolated test Docker
+        if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
+        run: bash bazel/tools/test-docker.sh stop
+
+      - name: Record raw step outcomes
+        if: always()
+        env:
+          DOCKER_OUTCOME: ${{ steps.test-docker.outcome }}
+          TEST_OUTCOME: ${{ steps.four-labels.outcome }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/bazel-bep"
+          printf '{"docker_step_outcome":"%s","test_step_outcome":"%s"}\n' \
+            "$DOCKER_OUTCOME" "$TEST_OUTCOME" > "$RUNNER_TEMP/bazel-bep/step-outcomes.json"
+
+      - name: Collect test reports
+        if: always()
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          export BEP_DIR="$RUNNER_TEMP/bazel-bep"
+          # Run after a failure or step timeout as well as after a successful Bazel exit.
+          if [[ -s "$RUNNER_TEMP/oom-kills-before" ]]; then
+            .github/scripts/ci-oom-kills.sh "$RUNNER_TEMP/oom-kills-before" > "$BEP_DIR/oom-kills.json"
+          fi
+          [[ -f "$BEP_DIR/bep.json" ]] || exit 0
+          [[ -s "$RUNNER_TEMP/testlogs-path" ]] || exit 0
+          TESTLOGS=$(<"$RUNNER_TEMP/testlogs-path")
+          export TESTLOGS
+          python3 - <<'PY'
+          import hashlib
+          import http.client
+          import json
+          import os
+          import re
+          import shutil
+          from pathlib import Path
+          from concurrent.futures import ThreadPoolExecutor
+          from urllib.parse import unquote, urlsplit
+
+          dest = Path(os.environ['BEP_DIR'])
+          testlogs = Path(os.environ['TESTLOGS']).resolve()
+          reports = {'test.log', 'test.xml'}
+          cache_uri = re.compile(r'bytestream://127\.0\.0\.1:9092/blobs/([0-9a-f]{64})/([0-9]+)')
+
+          def copy_cached_report(uri, report):
+              match = cache_uri.fullmatch(uri)
+              if not match:
+                  return False
+              digest, size = match.groups()
+              cache = http.client.HTTPConnection('127.0.0.1', 9093, timeout=30)
+              report.parent.mkdir(parents=True, exist_ok=True)
+              partial = report.with_suffix('.part')
+              try:
+                  cache.request('GET', f'/cas/{digest}')
+                  with cache.getresponse() as response:
+                      if response.status != 200:
+                          print(f'::warning::Test report {report.name} unavailable: HTTP {response.status}')
+                          return False
+                      with partial.open('wb') as output:
+                          shutil.copyfileobj(response, output)
+                  with partial.open('rb') as output:
+                      actual = hashlib.file_digest(output, 'sha256').hexdigest()
+                  if partial.stat().st_size != int(size) or actual != digest:
+                      raise ValueError(f'Bazel cache returned the wrong bytes for {report.name}')
+                  partial.replace(report)
+                  return True
+              finally:
+                  cache.close()
+                  partial.unlink(missing_ok=True)
+
+          failed = set()
+          attempts = []
+          with (dest / 'bep.json').open() as events:
+              for line in events:
+                  try:
+                      event = json.loads(line)
+                  except json.JSONDecodeError:
+                      if line.endswith('\n'):
+                          raise
+                      print('::warning::Bazel stopped before it wrote the last build event.')
+                      break
+                  summary = event.get('testSummary')
+                  if summary and summary.get('overallStatus') != 'PASSED':
+                      failed.add(event['id']['testSummary']['label'])
+                  result = event.get('testResult')
+                  if result:
+                      attempts.append((event['id']['testResult'], result))
+
+          def collect(entry):
+              identity, result = entry
+              label = identity['label']
+              package, sep, target = label.removeprefix('//').partition(':')
+              relative = Path(package) / target
+              if (not label.startswith('//') or not sep or not target
+                  or relative.is_absolute() or '..' in relative.parts):
+                  return
+              logs = (testlogs / relative).resolve()
+              if not logs.is_relative_to(testlogs):
+                  return
+              failed_attempt = label in failed or result.get('status') != 'PASSED'
+              root = dest / ('failed-tests' if failed_attempt else 'test-reports')
+              run, shard, attempt = (identity.get(key, 1) for key in ('run', 'shard', 'attempt'))
+              if not all(isinstance(n, int) and n >= 1 for n in (run, shard, attempt)):
+                  return
+              suffix = Path(f'run-{run}-shard-{shard}-attempt-{attempt}') if (run, shard, attempt) != (1, 1, 1) else Path()
+              for output in result.get('testActionOutput', []):
+                  name = output.get('name')
+                  if name not in reports:
+                      continue
+                  uri = output.get('uri', '')
+                  report = root / relative / suffix / name
+                  parsed = urlsplit(uri)
+                  if parsed.scheme == 'file' and not parsed.netloc:
+                      source = Path(unquote(parsed.path)).resolve()
+                      if source.is_relative_to(logs) and source.is_file():
+                          report.parent.mkdir(parents=True, exist_ok=True)
+                          shutil.copyfile(source, report)
+                          continue
+                  if not copy_cached_report(uri, report):
+                      print(f'::warning::No {name} available for {label} (run {run}, shard {shard}, attempt {attempt})')
+
+          with ThreadPoolExecutor(max_workers=12) as workers:
+              for _ in workers.map(collect, attempts):
+                  pass
+          PY
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: v67-docker-proof
+          path: ${{ runner.temp }}/bazel-bep/
+          retention-days: 14
+          if-no-files-found: warn
