@@ -176,7 +176,7 @@ func (s *Service) changeProgress(ctx context.Context, conn *bus.Client, sid, cid
 			return false, fmt.Errorf("encode the predecessor progress %s: %w", key.subject, err)
 		}
 		write := func(ctx context.Context, expected uint64) (uint64, error) {
-			attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+			attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 			defer cancel()
 			return conn.UpdateKey(attempt, native.PositionsBucket, key.name, data, expected)
 		}
