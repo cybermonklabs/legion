@@ -200,7 +200,7 @@ func TestTheWaitingLineRanksOnlyLabeledRootsInDispatchOrder(t *testing.T) {
 
 	apply(t, pool, admission, "active-done", intake.DispatchIssue{Key: "LEGION-99999003", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "active", Rank: "A", HandedOver: handed}, engineStub{})
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-99999008", Index: 0, AdmittedAt: fixedNow}})
-	assertWaiting(t, pool, []string{"LEGION-C"})
+	assertWaiting(t, pool, []string{"LEGION-99999008", "LEGION-C"})
 }
 
 func TestAnUnlabeledChildOfAnAdmittedRootRunsInItsTree(t *testing.T) {

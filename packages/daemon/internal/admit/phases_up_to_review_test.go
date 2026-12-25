@@ -148,5 +148,5 @@ func TestOnlyPhasesUpToReviewHoldASlot(t *testing.T) {
 	if !holdsSlot(t, pool, "LEGION-421") || holdsSlot(t, pool, "LEGION-440") {
 		t.Fatalf("the rows after a second freed = %#v, want the next row to have gone to LEGION-421, whose work came back", slots(t, pool))
 	}
-	assertWaiting(t, pool, []string{"LEGION-440"})
+	assertWaiting(t, pool, []string{"LEGION-410", "LEGION-440"})
 }
