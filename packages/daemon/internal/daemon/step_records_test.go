@@ -284,6 +284,10 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	}
 	r.onTodaysLine(true)
 	tester := r.worker(claim.RoleTester)
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/task",
+		api.ClaimTaskRequest{ClaimToken: tester.token, SessionID: tester.session, Secret: tester.secret}, false); status != http.StatusOK {
+		t.Fatalf("%s asking claims/task after the reboot = %d %s, want 200", tester.token, status, body)
+	}
 	tester.take()
 	r.finish(tester, "test", testCompletion(stepRecordsHead), phase.Reviewing)
 	r.review("APPROVED", phase.Accepting)
