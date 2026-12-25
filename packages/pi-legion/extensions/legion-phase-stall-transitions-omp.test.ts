@@ -95,7 +95,10 @@ test.skipIf(skip)(
         text: expect.stringContaining("HANDOFF_NOT_CURRENT_PHASE"),
       })
     );
-    expectOwedAnswers(pane, [OWES_NOTHING, OWES_NOTHING]);
+    expectOwedAnswers(pane, pane.owedAnswers(), {
+      2: { turnEnd: [OWES_NOTHING] },
+      3: { turnEnd: [OWES_NOTHING] },
+    });
     await expectRemindedOfNothing(pane);
   },
   COLD_PANE_GUARD_MS
@@ -141,7 +144,10 @@ test.skipIf(skip)(
         "refs/heads/legion/STALL-2",
       ])
     ).toBe(pushed);
-    expectOwedAnswers(pane, [OWES_NOTHING, OWES_NOTHING]);
+    expectOwedAnswers(pane, pane.owedAnswers(), {
+      2: { turnEnd: [OWES_NOTHING] },
+      4: { turnEnd: [OWES_NOTHING] },
+    });
     await expectRemindedOfNothing(pane);
   },
   COLD_PANE_GUARD_MS
@@ -186,7 +192,10 @@ test.skipIf(skip)(
 
     expect(pane.turns()).toHaveLength(4);
     expect(pane.completions()).toEqual([]);
-    expectOwedAnswers(pane, [OWES_NOTHING, OWES_NOTHING]);
+    expectOwedAnswers(pane, pane.owedAnswers(), {
+      3: { turnEnd: [OWES_NOTHING] },
+      4: { turnEnd: [OWES_NOTHING] },
+    });
     await expectRemindedOfNothing(pane);
   },
   COLD_PANE_GUARD_MS
@@ -237,7 +246,7 @@ test.skipIf(skip)(
         .map((request) => request.body.to)
     ).toEqual(["implementing"]);
     expect(record.phase).toBe("implementing");
-    expectOwedAnswers(pane, [OWES_NOTHING]);
+    expectOwedAnswers(pane, pane.owedAnswers(), { 3: { turnEnd: [OWES_NOTHING] } });
     await expectRemindedOfNothing(pane);
   },
   COLD_PANE_GUARD_MS

@@ -473,7 +473,7 @@ test("a fresh launch whose first turn ends in StopFailure is reported by the tim
     expect(await record()).toEqual({ state: "active", count: 0, reported: false })
 
     await waitFor(
-      async () => reports.length === 1 && readsAtReport !== undefined,
+      async () => readsAtReport !== undefined,
       "the refused turn's timer's report to reach the daemon",
     )
     expect(readsAtReport).toBe(1)
@@ -501,7 +501,7 @@ test("a fresh launch whose refused turn ran a tool is reported by the timer as b
         lastAssistantMessage: "API Error: Overloaded",
       }),
     ).toEqual({})
-    await waitFor(async () => reports.length === 1, "the refused turn's timer's report")
+    await waitFor(async () => reports.length > 0, "the refused turn's timer's report")
     expect(reports[0]?.activity.phase).toEqual({ nextReminderAt: null })
     expect(reports[0]?.activity.backgroundWork).toEqual({
       running: true,
@@ -521,7 +521,7 @@ test("a server restarted inside its launch repeats that launch's background work
   })
   try {
     boot()
-    await waitFor(async () => reports.length === 1, "the resume timer's report")
+    await waitFor(async () => reports.length > 0, "the resume timer's report")
     expect(reports[0]?.activity.phase).toEqual({ nextReminderAt: null })
     expect(reports[0]?.activity.backgroundWork).toEqual({
       running: true,
@@ -541,7 +541,7 @@ test("a relaunch whose record holds the background work of the launch before it 
   })
   try {
     boot()
-    await waitFor(async () => reports.length === 1, "the resume timer's report")
+    await waitFor(async () => reports.length > 0, "the resume timer's report")
     expect(reports[0]?.activity.phase).toEqual({ nextReminderAt: null })
     expect(reports[0]?.activity.backgroundWork).toEqual({ running: false, kinds: [] })
   } finally {
@@ -591,7 +591,7 @@ test("a timer that clears the wake after a Stop repeats the background work that
       kinds: ["claude-background-task"],
     })
     expect(await record()).toMatchObject(backgroundReading(true, false))
-    await waitFor(async () => reports.length === 2, "the timer's report")
+    await waitFor(async () => reports.length > 1, "the timer's report")
     expect(reports[1]?.activity.phase).toEqual({ nextReminderAt: null })
     expect(reports[1]?.activity.backgroundWork).toEqual({
       running: true,
