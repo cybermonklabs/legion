@@ -2,9 +2,12 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -86,5 +89,25 @@ func TestALookStartWhoseIssueIsParkedWhileItStoresItsClaimStartsNoChecker(t *tes
 	if got := machine.Claim(); got.LastStartRow == start.ID || len(rt.CallsOf("Spawn")) != 0 || len(rt.CallsOf("Resume")) != 0 {
 		t.Fatalf("the checker of %s after a park that committed while its start stored the claim = %s with last start %d, %d spawns and %d resumes, want no start: the second look at the stored issue sees the park",
 			issue.Key, got.State, got.LastStartRow, len(rt.CallsOf("Spawn")), len(rt.CallsOf("Resume")))
+	}
+}
+
+func TestAListedStatusOutOfAParkIsAppliedWithTheSessionThatWroteIt(t *testing.T) {
+	t.Parallel()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	parked := checkRoot()
+	parked.Phase, parked.Status, parked.DispatchStatus, parked.LastDispatchSeq, parked.LingerUntil = phase.Verifying, "backlog", "backlog", 2, nil
+	putOutboxIssue(t, pool, records, parked)
+	written := json.RawMessage(fmt.Sprintf(`{"id":3,"issue_key":%q,"seq":3,"type":"issue.updated","actor":{"kind":"session","id":"ses-outside"},`+
+		`"payload":{"key":%q,"status":"in_progress","changed":["status"]}}`, parked.Key, parked.Key))
+	client := &eventLogDispatch{logs: map[string][]json.RawMessage{parked.Key: {written}}}
+	w := &workflowRuntime{pool: pool, records: records, dispatch: client, log: quietLogger()}
+	change, err := w.listedWrite(context.Background(), parked, intake.DispatchIssue{Key: parked.Key, Seq: 3, Status: "in_progress"}, false)
+	if err != nil {
+		t.Fatalf("the listed write of %s's in_progress: %v", parked.Key, err)
+	}
+	if change == nil || change.Actor.Kind != "session" || change.Actor.ID != "ses-outside" || client.logReads[parked.Key] != 1 {
+		t.Fatalf("the listed write of %s's in_progress out of its park = %+v after %d reads of its event log, want the session ses-outside that wrote it, read once",
+			parked.Key, change, client.logReads[parked.Key])
 	}
 }
