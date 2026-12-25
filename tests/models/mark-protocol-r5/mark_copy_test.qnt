@@ -1545,7 +1545,7 @@ module mark_copy_test {
     .then(wholeRestore).expect(allInvariants)
     .then(fanStarts).expect(allInvariants)
     .then(land("T")).expect(allInvariants)
-    .expect(gh.paths.contains("deposedCopyLanded") and gh.acrossRestore.contains("T") and not(gh.deposedCopy))
+    .expect(gh.paths.contains("deposedCopyLanded") and gh.acrossRestore == Set() and not(gh.deposedCopy))
 
   /// The same across a repair of envoy_fanout alone (focused failure initEndAndRaiseRefused, seed 68).
   run deposedCopyAcrossRepairTest = init
@@ -1557,6 +1557,48 @@ module mark_copy_test {
     .then(repairFanout).expect(allInvariants)
     .then(fanStarts).expect(allInvariants)
     .then(land("T")).expect(allInvariants)
-    .expect(gh.paths.contains("deposedCopyLanded") and gh.acrossRestore.contains("T") and not(gh.deposedCopy))
+    .expect(gh.paths.contains("deposedCopyLanded") and gh.acrossRestore == Set() and not(gh.deposedCopy))
+
+  /// Copy rules v7 line 16 after CR3: T's copy batch is in flight across a repair of envoy_fanout and is lost, which
+  /// ends its exemption; the reconcile settles; T's mark is created again, and an ordinary takeover deposes that
+  /// create's copy batch, which the owner key's revision then refuses. With a copy put outside the owner-key batch
+  /// it would land and count against noDeposedCopy, which an exemption keyed by session would have hidden.
+  action deposedCopyAfterRestoreTakeoverTest_1 = init
+    .expect(noDeposedCopy)
+    .expect(allInvariants)
+    .then(takeBackup).expect(noDeposedCopy)
+    .expect(allInvariants)
+    .then(takeover).expect(noDeposedCopy)
+    .expect(allInvariants)
+    .then(ownerSuspend("T")).expect(noDeposedCopy)
+    .expect(allInvariants)
+    .then(fanMark).expect(noDeposedCopy)
+    .expect(allInvariants)
+    .then(repairFanout).expect(noDeposedCopy)
+    .expect(allInvariants)
+    .then(fanStarts).expect(noDeposedCopy)
+    .expect(allInvariants)
+    .then(lose("T")).expect(noDeposedCopy)
+    .expect(allInvariants)
+    .then(reconSettle("S")).expect(noDeposedCopy)
+    .expect(allInvariants)
+    .then(reconSettle("T")).expect(noDeposedCopy)
+    .expect(allInvariants)
+    .then(reconNextPass).expect(noDeposedCopy)
+    .expect(allInvariants)
+  run deposedCopyAfterRestoreTakeoverTest = deposedCopyAfterRestoreTakeoverTest_1
+    .then(reconSettle("S")).expect(noDeposedCopy)
+    .expect(allInvariants)
+    .then(reconSettle("T")).expect(noDeposedCopy)
+    .expect(allInvariants)
+    .then(reconFinishes).expect(noDeposedCopy)
+    .expect(allInvariants)
+    .then(fanMark).expect(noDeposedCopy)
+    .expect(allInvariants)
+    .then(takeover).expect(noDeposedCopy)
+    .expect(allInvariants)
+    .then(resolve("T")).expect(noDeposedCopy)
+    .expect(allInvariants)
+    .expect(w.flights == Set() and gh.acrossRestore == Set() and not(gh.deposedCopy))
 
 }

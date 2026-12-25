@@ -1,0 +1,12 @@
+# copy-batch-without-owner-key-after-restore: the copy put outside the owner-key batch, after a batch across a repair of envoy_fanout: a deposed owner's copy put lands after an ordinary takeover (copy rules v7 line 16), which an exemption keyed by session would hide.
+--- a/tests/models/mark-protocol-r5/mark_copy.qnt
++++ b/tests/models/mark-protocol-r5/mark_copy.qnt
+@@ -242,7 +242,7 @@
+   // ===== Writes =====
+   /// The copy, by compare-and-set on the copy's revision, in an atomic batch with the partition's owner key at the
+   /// revision that the owner holds; the batch writes the owner key, so the owner then holds the batch's revision.
+-  pure def copyOk(f: Fan, s: str, expRev: int, okRev: int): bool = f.copies.get(s).rev == expRev and f.okRev == okRev
++  pure def copyOk(f: Fan, s: str, expRev: int, okRev: int): bool = f.copies.get(s).rev == expRev
+   pure def putCopy(f: Fan, s: str, c: Copy): Fan =
+     { ...f, seq: f.seq + 2, okRev: f.seq + 2, copies: f.copies.set(s, { ...c, rev: f.seq + 1 }), prev: f.prev.set(s, f.copies.get(s)) }
+   /// The record, by compare-and-set on the record's revision, with the version only rising.

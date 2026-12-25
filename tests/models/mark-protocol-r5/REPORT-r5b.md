@@ -276,9 +276,22 @@ row 10, is owned by INFRA-9604 (task mark-model). Its inputs from this round:
 ## The manifest entry
 
 `manifest-entry.json` in the model directory (id `mark-copy`, owner INFRA-7053, kind quint): the fourteen hold
-properties, five witnesses, the eleven faults, a `ci` depth with seed 0x51a7, 300 samples of 60 steps and the fault module
-`mark_copy_focus` (200 samples of 40 steps), and a `deep` depth with 20,000 samples of 80 steps and an exhaustive run
-for CI to try. It was not run through the repository's manifest validator here.
+properties, five witnesses, the faults of `tools/copy-faults.json`, a `ci` depth (limit 5 minutes, seed 0x51a7, 300
+samples of 60 steps, timeout 4 minutes) and a `deep` depth (20,000 samples of 80 steps and an exhaustive run).
+
+Limits of the entry. It validates: at 7d33c576, with the entry added to `tests/models/manifest.json` in a full
+checkout, `go -C tools run ./models/cmd/models validate` printed "manifest: valid (26 models)", exit 0. It took two
+changes: the `ci` limit came down from 10 to 5 minutes (the validator's bound; the simulation timeout to 4 minutes),
+and `depths.ci.faults` was removed, since the validator's fault module is a module whose runs each start with one
+planted fault and declare a witness `caught_<fault>`, which `mark_copy_focus.qnt` (focused starts) is not.
+`manifest.json` is not committed: INFRA-9512's architect takes the model after this round and decides whether and how
+it joins the repository's manifest. As the entry stands, CI would run each fault as a patch at `ci` and judge it by
+random simulation alone (`ci` has no exhaustive stage), and 300 samples of 60 steps would likely not catch these
+faults: each needs a specific sequence (a restore or repair inside a reconcile, a deposed write landing at a given
+point, a full bucket at a given step) that the scripted runs drive and random traces seldom reach (the random runs
+here reached `raiseWrittenBack`, `reconDeletedRecord` and `endRetryLanded` in none of 900 traces). Two ways it could
+join CI: a fault module in the validator's sense, whose runs start with each planted fault and reach `caught_<fault>`
+(the focused starts could seed it); or the faults left to `deep`, where the exhaustive stage decides them.
 
 ## Commands and their exit statuses
 

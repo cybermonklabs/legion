@@ -68,6 +68,11 @@ FAULTS["claims-end-by-n-alone"] = (
     [("    val release = (r.has and r.ended and r.g == c.g) or not(r.has)\n",
       "    val release = (r.has and r.ended and r.g == c.g) or not(r.has)\n"
       "      or (w.rs.seenEnd.get(s).has and w.rs.seenEnd.get(s).n == r.n)\n")])
+FAULTS["copy-batch-without-owner-key-after-restore"] = (
+    "the copy put outside the owner-key batch, after a batch across a repair of envoy_fanout: a deposed owner's copy "
+    "put lands after an ordinary takeover (copy rules v7 line 16), which an exemption keyed by session would hide",
+    "noDeposedCopy", "deposedCopyAfterRestoreTakeoverTest",
+    [("f.copies.get(s).rev == expRev and f.okRev == okRev", "f.copies.get(s).rev == expRev")])
 FAULTS["prior-of-live-copy-absent"] = (
     "the rule before the Q1 decision: a create over a live create copy takes no prior, so a refused create's "
     "write-back drops the older binding's tombstone that copy held (dispatch://INFRA-8633/comment/"

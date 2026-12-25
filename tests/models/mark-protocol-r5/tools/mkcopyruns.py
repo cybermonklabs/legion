@@ -292,11 +292,20 @@ RUNS = {
         "  /// backup's; the restart's owner-key write takes the batch's revision again, and the batch lands.\n"
         "  /// noDeposedCopy does not count it (focused failure initDeposedCreateInFlight, seed 61).",
         ['takeBackup', 'takeover', 'ownerSuspend("T")', 'fanMark', 'wholeRestore', 'fanStarts', 'land("T")'],
-        'gh.paths.contains("deposedCopyLanded") and gh.acrossRestore.contains("T") and not(gh.deposedCopy)', None),
+        'gh.paths.contains("deposedCopyLanded") and gh.acrossRestore == Set() and not(gh.deposedCopy)', None),
     "deposedCopyAcrossRepairTest": (
         "The same across a repair of envoy_fanout alone (focused failure initEndAndRaiseRefused, seed 68).",
         ['takeBackup', 'takeover', 'ownerSuspend("T")', 'fanMark', 'repairFanout', 'fanStarts', 'land("T")'],
-        'gh.paths.contains("deposedCopyLanded") and gh.acrossRestore.contains("T") and not(gh.deposedCopy)', None),
+        'gh.paths.contains("deposedCopyLanded") and gh.acrossRestore == Set() and not(gh.deposedCopy)', None),
+    "deposedCopyAfterRestoreTakeoverTest": (
+        "Copy rules v7 line 16 after CR3: T's copy batch is in flight across a repair of envoy_fanout and is lost, which\n"
+        "  /// ends its exemption; the reconcile settles; T's mark is created again, and an ordinary takeover deposes that\n"
+        "  /// create's copy batch, which the owner key's revision then refuses. With a copy put outside the owner-key batch\n"
+        "  /// it would land and count against noDeposedCopy, which an exemption keyed by session would have hidden.",
+        ['takeBackup', 'takeover', 'ownerSuspend("T")', 'fanMark', 'repairFanout', 'fanStarts', 'lose("T")',
+         'reconSettle("S")', 'reconSettle("T")', 'reconNextPass', 'reconSettle("S")', 'reconSettle("T")', 'reconFinishes',
+         'fanMark', 'takeover', 'resolve("T")'],
+        'w.flights == Set() and gh.acrossRestore == Set() and not(gh.deposedCopy)', "noDeposedCopy"),
 }
 
 HEADER = '''// -*- mode: Bluespec; -*-

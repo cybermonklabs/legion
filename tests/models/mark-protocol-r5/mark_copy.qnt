@@ -91,7 +91,7 @@ module mark_copy {
     appliedAfterAbandon: bool, appliedNoHead: bool, endedUntrue: bool, recordBeforeKey: bool, versionLowered: bool,
     deposedCopy: bool, releasedWhileStanding: bool, mEndWithHead: bool, refusedForward: bool,
     refused: Set[(str, int, int)], refusedExempt: Set[(str, int, int)], deleted: str -> Set[(int, int)],
-    realEnded: str -> Set[(int, int)], copyLost: Set[str], paths: Set[str], acrossRestore: Set[str], priorDropped: bool,
+    realEnded: str -> Set[(int, int)], copyLost: Set[str], paths: Set[str], acrossRestore: Set[Flight], priorDropped: bool,
   }
 
   pure val NOREC: MarkRec = { has: false, g: 0, n: 0, ended: false, kind: "", endAt: 0, ver: 0, term: 0, rev: 0 }
@@ -702,15 +702,18 @@ module mark_copy {
           realEnded: if (fl.rec.ended) gh.realEnded.set(fl.s, gh.realEnded.get(fl.s).union(Set((fl.rec.g, fl.rec.n)))) else gh.realEnded })
     else
       emit(A("deposedCopyLands", fl.s, fl.copy.n), { ...w, fn: putCopy(w.fn, fl.s, fl.copy), flights: w.flights.exclude(Set(fl)) },
-        { ...addPath(gh, "deposedCopyLanded"), deposedCopy: gh.deposedCopy or (w.fo.up and not(gh.acrossRestore.contains(fl.s))) }),
+        { ...addPath(gh, "deposedCopyLanded"), deposedCopy: gh.deposedCopy or (w.fo.up and not(gh.acrossRestore.contains(fl))),
+          acrossRestore: gh.acrossRestore.exclude(Set(fl)) }),
   }
   action flightRefused(fl: Flight): bool = all {
     not(flightOk(fl)),
-    emit(A("deposedWriteRefused", fl.s, fl.rec.n), { ...w, flights: w.flights.exclude(Set(fl)) }, addPath(gh, "deposedRefused")),
+    emit(A("deposedWriteRefused", fl.s, fl.rec.n), { ...w, flights: w.flights.exclude(Set(fl)) },
+      { ...addPath(gh, "deposedRefused"), acrossRestore: gh.acrossRestore.exclude(Set(fl)) }),
   }
   /// The old process's write never reaches the server.
   action flightLost(fl: Flight): bool = all {
-    emit(A("deposedWriteLost", fl.s, fl.rec.n), { ...w, flights: w.flights.exclude(Set(fl)) }, gh),
+    emit(A("deposedWriteLost", fl.s, fl.rec.n), { ...w, flights: w.flights.exclude(Set(fl)) },
+      { ...gh, acrossRestore: gh.acrossRestore.exclude(Set(fl)) }),
   }
 
   // ===== Fan-out: the reconcile (section 2) =====
@@ -878,8 +881,9 @@ module mark_copy {
     { ...x, flights: inFlight(x), fo: { ...x.fo, up: false, work: NOWORK, pendv: SESSIONS.mapBy(s => NOPEND) } }
   /// A copy batch in flight across a restore, repair or forced recovery of `envoy_fanout` can land on a reused revision
   /// of the owner key, since the new stream's sequences start again from the backup's (copy rules v7 line 151, CR3):
-  /// the term then settles it, and `noDeposedCopy` does not count it.
-  def acrossFanout(x: World): Set[str] = x.flights.filter(f => f.kind == "copy").map(f => f.s)
+  /// the term then settles it, and `noDeposedCopy` does not count that batch. The exemption names those batches and
+  /// ends when each lands, is refused or is lost; a later deposed copy of the session counts (copy rules line 16).
+  def acrossFanout(x: World): Set[Flight] = x.flights.filter(f => f.kind == "copy")
   /// A record of session s at or below the N of one of s's records that fan-out deleted before.
   def deletedRec(s: str, r: MarkRec): bool = r.has and gh.deleted.get(s).exists(d => d._1 == r.g and r.n <= d._2)
   /// A repair of `envoy_session_marks` alone, from a backup at most 72 hours older than the hold's start. Where an

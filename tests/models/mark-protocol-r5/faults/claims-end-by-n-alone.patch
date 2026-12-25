@@ -1,7 +1,7 @@
 # claims-end-by-n-alone: a role service that matches an end by N alone: it takes the ended state of binding 1's mark N, which it read, as the end of binding 2's standing mark of the same N (contract v3's case for F2's history).
 --- a/tests/models/mark-protocol-r5/mark_copy.qnt
 +++ b/tests/models/mark-protocol-r5/mark_copy.qnt
-@@ -845,6 +845,7 @@
+@@ -848,6 +848,7 @@
      val r = rec(s)
      val c = w.rs.claims.get(s)
      val release = (r.has and r.ended and r.g == c.g) or not(r.has)

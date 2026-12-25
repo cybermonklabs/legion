@@ -54,6 +54,12 @@
   "run": "otherBindingReturnTest"
  },
  {
+  "name": "copy-batch-without-owner-key-after-restore",
+  "control": "the copy put outside the owner-key batch, after a batch across a repair of envoy_fanout: a deposed owner's copy put lands after an ordinary takeover (copy rules v7 line 16), which an exemption keyed by session would hide",
+  "violates": "noDeposedCopy",
+  "run": "deposedCopyAfterRestoreTakeoverTest"
+ },
+ {
   "name": "prior-of-live-copy-absent",
   "control": "the rule before the Q1 decision: a create over a live create copy takes no prior, so a refused create's write-back drops the older binding's tombstone that copy held (dispatch://INFRA-8633/comment/1d565e7a-688c-48a8-b022-c1942ff69dea)",
   "violates": "priorKeepsTombstone",
