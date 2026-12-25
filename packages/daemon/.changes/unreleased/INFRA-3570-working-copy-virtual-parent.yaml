@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  A task can make its first working copy from a virtual issue workspace before the issue
+  volume has a workspace directory for that repository.
+time: 2026-12-25T14:05:01Z
+custom:
+    Issue: INFRA-3570
