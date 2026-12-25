@@ -105,8 +105,6 @@ go_module_proxy_repository(
     name = "go_module_proxy_graph",
     srcs = ["@@//:go_work"],
     graph = True,
-    skeleton = "@@//bazel/go:workspace_import_skeleton",
-    worker_drops = "@@//bazel/go:worker_workspace_drops",
 )
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
