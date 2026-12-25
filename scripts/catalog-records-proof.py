@@ -284,7 +284,13 @@ class Proof:
         server, _ = self.output_file(directory, 'server-output', '//bazel/postgres:pg_server')
         postgres, postgres_path = self.output_file(directory, 'postgres-output', '//bazel/postgres:bin_postgres')
         _, locale_path = self.output_file(directory, 'locale-output', '//bazel/postgres:locale_ctype')
-        psql, _ = self.output_file(directory, 'psql-output', '@postgresql//:psql')
+        _, psql_path = self.output_file(directory, 'psql-output', '@postgresql//:psql')
+        # A source file of an external repository is linked into the execution root only when an action
+        # reads it, so this one is read from the output base, where the repository was fetched.
+        _, base_output = self.bazel_command(directory, 'psql-output-base', 'info', 'output_base')
+        psql = Path([line for line in base_output.splitlines() if line.startswith('/')][-1]) / psql_path
+        if not psql.is_file():
+            raise RuntimeError('The pinned psql wrapper is not in the output base: ' + str(psql))
         runfiles = Path(str(server) + '.runfiles')
         if not runfiles.is_dir():
             raise RuntimeError('The built pg_server has no runfiles directory: ' + str(runfiles))
