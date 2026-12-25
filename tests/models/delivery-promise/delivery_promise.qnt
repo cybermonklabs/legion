@@ -377,7 +377,7 @@ module promise {
   action rebuildStep(t: int): bool =
     val p = proc(t)
     val at = fanout.rebuildAt
-    val ws = if (at < fanout.rebuildTo) writesFor(t, at).select(w => w.kind != "register" and not(heldInWindow(w)))
+    val ws = if (at < fanout.rebuildTo) writesFor(t, at).select(w => not(heldInWindow(w)))
       else COPY_ORDER.foldl([], (acc, c) =>
         if (registeredIn(p.applied, c, fanout.rebuildTo)) acc.append(newItem(c, "rebuild_complete", 0, Set(), t, now)) else acc)
     val out = appendItems(ws)

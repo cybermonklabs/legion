@@ -37,7 +37,7 @@ This model specifies the delivery promise of Envoy's native delivery: fan-out's 
   A restore of `envoy_fanout` returns its checkpoint, its context and follow state and its owner key to those of an older checkpoint's snapshot.
   Where that owner key is the one in force, it stops the old writers and starts the owner's process again from that checkpoint; where it is an older one, the owner stops, as a forced stop below says.
   After any of them, fan-out rebuilds from a source at or before the oldest source whose copies the mailbox stream may lack, never from a newer checkpoint or position, and writes new records only after the rebuild.
-  The rebuild applies again the context records it passes, and the mailbox stream drops each copy whose id its duplicate window holds, which a restore keeps, so the rebuild stores again only a copy that the restore lost, or one that expired, which is then a repeat that the receiver's digest record answers as already applied.
+  The rebuild applies again the context records it passes, and the mailbox stream drops each copy or registration marker whose id its duplicate window holds, which a restore keeps, so the rebuild stores again only a registration marker or a copy that the restore lost, or a copy that expired, which is then a repeat that the receiver's digest record answers as already applied.
   Once the rebuild passes the restore boundary, fan-out writes a `rebuild_complete` marker in each registered mailbox.
 
 - A restart of the owner's process with the streams kept: neither stream nor `envoy_fanout` is restored or replaced, and there is no takeover.
@@ -169,7 +169,7 @@ A new context takes the older watermark of its registration's and O's, and none 
 Only the epochs that freshness and expiry read are kept: a repository source's and a pass record's, and a copy's; every other record and every marker carries epoch 0.
 
 Message ids: a copy's id is its mailbox, its kind and its source, and the mailbox stream drops a write whose id its duplicate window holds, an unexpired message of the same mailbox, kind and source; normal copying and the rebuild after a restore follow this one rule, so each stores again a copy that expired, which the window no longer holds.
-The duplicate window holds across a restore through a snapshot (`TestTheDuplicateWindowHoldsAcrossASnapshotRestore` in [`packages/envoy/internal/testnats`](../../../packages/envoy/internal/testnats/duplicate_window_live_test.go) pins it on three replicas of nats-server 2.15.4), so the rebuild after a restore also drops a copy that the stream holds unexpired, and stores again only a copy that the restore lost or that expired.
+The duplicate window holds across a restore through a snapshot (`TestTheDuplicateWindowHoldsAcrossASnapshotRestore` in [`packages/envoy/internal/testnats`](../../../packages/envoy/internal/testnats/duplicate_window_live_test.go) pins it on three replicas of nats-server 2.15.4), so the rebuild after a restore also drops a copy or registration marker that the stream holds unexpired, and stores again only a registration marker or a copy that the restore lost, or a copy that expired.
 Each session's digest record is keyed by the source, so a copy handled through another mailbox, or a copy that expired and that fan-out stored again, is a repeat.
 The records fan-out stores carry no message id; the fences condition them instead.
 
@@ -192,7 +192,6 @@ The model keeps the checkpoint recovery and marker recipients, but leaves out re
 An identity-change gap is counted in the client's `streamGaps`, and its `store_loss` entries in `fate` name the messages it covers.
 A `stream_replaced` gap names the messages it covers, which the model computes from the lost records themselves; fan-out and the library read none of them, and the gap's interval, from `restored_through` + 1, stands for them.
 After the source lands a lost registration record again, the registration's resolved pair is the record's new position; the library's answer to a changed pair, `read_seq` again at 0 with the new pair's marker as its activation point, is left out, so the context keeps its first pair, and where fan-out never stored that pair's marker it reads its merged view, its own mailbox included, from then on.
-The rebuild stores no registration marker again; normal copying handles a registration above its boundary after `rebuild_complete`.
 Normal copying, as the rebuild does, drops a write whose id the duplicate window holds, also after a restore, and stores again a copy that expired; a marker never expires.
 So where a restarted owner applies again a registration whose marker a restore of ENVOY_MAILBOXES kept, the model stores no marker again above `restored_through`: the context gets no `rebuild_complete` and reads its merged view, its own mailbox included, from then on.
 No source expires before fan-out copies it.
