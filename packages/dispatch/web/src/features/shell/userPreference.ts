@@ -10,6 +10,7 @@ export type UserPreference =
   | "issue.details"
   | "issue.margin-sections"
   | "issue.page"
+  | "issues.across"
   | "project.board-edges"
   | "project.board-lanes"
   | "project.issue-filters"

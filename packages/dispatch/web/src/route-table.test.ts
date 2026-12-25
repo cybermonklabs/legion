@@ -125,6 +125,7 @@ void ({
 } satisfies RouteEntry);
 
 test("T15: routeAt answers the entry the router draws at a path, with its Markdown mark", () => {
+  expect(routeAt("/issues")).toMatchObject({ id: "issues", markdown: false });
   expect(routeAt("/issues/CORE-1/spec")).toMatchObject({ id: "issue", markdown: true });
   expect(routeAt(INBOX_PATH)?.markdown).toBe(true);
   expect(routeAt("/settings")).toMatchObject({ id: "settings", markdown: false });
