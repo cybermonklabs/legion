@@ -392,9 +392,9 @@ func (rec *recorder) startResponse(status int) {
 	header.Set(contracts.DispatchTimingIDHeader, rec.browserTimingID)
 }
 
-// Write passes body on to the server's writer and counts what it took. A write puts its bytes in
-// the server's buffer, where they wait for a flush, so on a streamed answer it marks no first byte
-// (FlushError does).
+// Write passes body on to the server's writer and counts what it took. On a streamed answer
+// (StartStream) the first write that passes a byte on is the answer's first byte, read on the
+// request's clock.
 func (rec *recorder) Write(body []byte) (int, error) {
 	if rec.status == 0 {
 		rec.startResponse(http.StatusOK)
@@ -402,6 +402,9 @@ func (rec *recorder) Write(body []byte) (int, error) {
 	rec.sending()
 	written, err := rec.ResponseWriter.Write(body)
 	rec.written += int64(written)
+	if written > 0 && rec.stream.streamed && rec.stream.firstByte.IsZero() {
+		rec.stream.firstByte = rec.clock.Now()
+	}
 	rec.sent()
 	if err != nil {
 		rec.browserTimingID = ""
@@ -443,9 +446,7 @@ type writerOnly struct{ io.Writer }
 // the implicit 200's headers where the writer beneath can flush, so there it starts the response
 // as that write would; through one that cannot, it sends nothing, and the status the handler
 // writes after it is still the answer's. It notes that the answer has been flushed, which
-// serveLogged's last flush reads. On a streamed answer (StartStream) the first flush that
-// succeeds after a body byte was written is the answer's first byte, read on the request's clock:
-// the client has the byte from then on, and not from the write that buffered it.
+// serveLogged's last flush reads.
 func (rec *recorder) FlushError() error {
 	if !flushes(rec.ResponseWriter) {
 		return http.ErrNotSupported
@@ -456,9 +457,6 @@ func (rec *recorder) FlushError() error {
 	rec.flushed = true
 	rec.sending()
 	err := http.NewResponseController(rec.ResponseWriter).Flush()
-	if err == nil && rec.written > 0 && rec.stream.streamed && rec.stream.firstByte.IsZero() {
-		rec.stream.firstByte = rec.clock.Now()
-	}
 	rec.sent()
 	return err
 }
@@ -953,11 +951,10 @@ func NoteAdvancesForm(ctx context.Context, priorities int, keyword bool) {
 // took its pooled connection (Hold) and stream_hold_ms how long it held it (Release): a reader
 // builds each hold's interval from the line's time less elapsed_ms, never from the line's end,
 // which a gzip trailer written after the release moves. stream_fetches counts the blocks it
-// fetched (Fetched). first_byte_ms is the first flush that carried a body byte to the client, a
-// moment the recorder reads itself (FlushError), named only where the stream reported that a fetch
-// after its first issue's write returned a row (RowsAfterFirstWrite): an answer whose every row was
-// read before its first byte, or whose bytes no flush carried before it ended, is judged to its
-// last. stream_end is the cause of an early end (End). The zero
+// fetched (Fetched). first_byte_ms is the first body byte the recorder passed on, a moment the
+// recorder reads itself, named only where the stream reported that a fetch after its first
+// issue's write returned a row (RowsAfterFirstWrite): an answer whose every row was read before
+// its first byte is judged to its last. stream_end is the cause of an early end (End). The zero
 // Stream, which a context that carries no line gets, records nothing. Call its methods on the
 // handler's goroutine, where the recorder's writes are made: the line reads what they recorded
 // when the handler returns.
@@ -965,10 +962,9 @@ type Stream struct{ rec *recorder }
 
 // StartStream says that ctx's request answers with a stream, and gives the stream its hand on the
 // line: a streamed answer's line names stream_fetches and the fields Stream's methods record, and
-// the line of any other answer names none of them. The stream calls it before it writes, writes
-// its body through the writer's Write and flushes it through its Flush, whose first flush after a
-// body byte is the answer's first byte. A context that carries no line, or one Detached masks,
-// gets the zero Stream.
+// the line of any other answer names none of them. The stream calls it before it writes, and
+// writes its body through the writer's Write, whose first byte passed on is the answer's first
+// byte. A context that carries no line, or one Detached masks, gets the zero Stream.
 func StartStream(ctx context.Context) Stream {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec != nil {
@@ -1002,7 +998,7 @@ func (s Stream) Fetched() {
 
 // RowsAfterFirstWrite records that a fetch after the stream's first issue's write returned a row:
 // the stream wrote an issue before it read the list's last row, so its line names first_byte_ms
-// wherever a flush carried a byte. A stream whose fetch after its first write returned no
+// wherever the recorder passed a byte on. A stream whose fetch after its first write returned no
 // row, or that read every row before it wrote one, does not call it.
 func (s Stream) RowsAfterFirstWrite() {
 	if s.rec != nil {
