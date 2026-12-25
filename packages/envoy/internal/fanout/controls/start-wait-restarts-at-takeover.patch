@@ -1,0 +1,19 @@
+Control start-wait-restarts-at-takeover of f-resolver part (9): an owner that recovers a start wait
+an earlier owner began counts envoy_fanout_landing_wait_seconds{wait="start"} from its own start.
+It must fail TestAStartBelowTheFirstSequenceCopiesNothingUntilItsHeadValuesLand at replica C's first reading of the series:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAStartBelowTheFirstSequenceCopiesNothingUntilItsHeadValuesLand$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -592,9 +592,8 @@
+ 
+ func (p *Partition) awaitStartLanding(ctx context.Context, rec *store.Recovery, heads *store.StartHeads) error {
+ 	since := p.clock.Now()
+-	if rec != nil && rec.Checkpoint != nil && !rec.Checkpoint.StartWaitSince.IsZero() {
+-		since = rec.Checkpoint.StartWaitSince
+-	}
++	// Control start-wait-restarts-at-takeover: an owner that recovers a start wait an earlier owner
++	// began counts it from its own start.
+ 	partition := strconv.FormatUint(uint64(p.partition), 10)
+ 	waiting := false
+ 	for {

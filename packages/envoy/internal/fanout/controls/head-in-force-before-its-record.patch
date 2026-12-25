@@ -1,0 +1,21 @@
+Control head-in-force-before-its-record of f-resolver part (9): a start below the first sequence
+puts a head whose change a retained record names in force from the first retained source, so the
+context takes copies before that record.
+It must fail TestARestartBelowTheFirstSequenceSetsEachContextAtTheFirstRetainedSource:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestARestartBelowTheFirstSequenceSetsEachContextAtTheFirstRetainedSource$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/protocol/heads.go
++++ b/packages/envoy/internal/fanout/protocol/heads.go
+@@ -316,9 +316,9 @@
+ 			continue
+ 		}
+ 		st.Epoch = min(st.Epoch, rec.Epoch)
+-		if rec.Head != nil && rec.Head.Change.ID == inForce.Change {
+-			st.Status, st.UnknownUntil = StatusLost, inForce.Change
+-		}
++		// Control head-in-force-before-its-record: a head whose change a retained record names is in
++		// force from the first retained source, before that record.
++		_ = inForce.Change
+ 	}
+ 	return st
+ }

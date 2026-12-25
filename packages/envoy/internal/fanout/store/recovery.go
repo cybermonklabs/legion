@@ -158,6 +158,7 @@ type Recovery struct {
 	sourceGap int
 	open      *listenerwire.FanoutOpenRebuild
 	waitSince time.Time
+	below     bool
 }
 
 // OpenRebuild is the rebuild the recovery decided from a restore, as the partition's checkpoint
@@ -168,13 +169,20 @@ type Recovery struct {
 // ended, each with the last source the rebuild has settled as its progress.
 func (r *Recovery) OpenRebuild() *listenerwire.FanoutOpenRebuild { return r.open }
 
+// BelowFirst reports whether ENVOY_NOTIFICATIONS no longer holds its first source, and the
+// partition has no checkpoint or the recovered checkpoint is below the stream's first sequence: the
+// owner then reads every head key of its partition (Owner.ReadStartHeads) and sets each context's
+// state at the first retained source (HeadRecords.StartState) before it copies a source.
+func (r *Recovery) BelowFirst() bool { return r.below }
+
 // StoreOpenRebuild commits checkpoint, the partition's checkpoint as the owner's activation
-// recovered it, carrying the rebuild the recovery decided (Recovery.OpenRebuild), as a state batch
+// recovered it, carrying the rebuild the recovery decided (Recovery.OpenRebuild) or the start of
+// the start's wait for its head values to land (FanoutCheckpoint.StartWaitSince), as a state batch
 // of the checkpoint alone, before the rebuild's first marker: an owner that recovers the partition
-// before the rebuild passes its boundary, on any replica, finds the decision there. The checkpoint
-// names the position before the restore, so the batch sets no floor for the owner's Advance, whose
-// first checkpoint names the rebuild's end. It refuses once the owner has advanced, and a batch
-// that fails answers as Owner.Checkpoint's does.
+// before the rebuild passes its boundary, or before the wait ends, on any replica, finds them
+// there. The checkpoint names the position before the restore, so the batch sets no floor for the
+// owner's Advance, whose first checkpoint names the rebuild's end. It refuses once the owner has
+// advanced, and a batch that fails answers as Owner.Checkpoint's does.
 func (w *CopyWriter) StoreOpenRebuild(ctx context.Context, checkpoint listenerwire.FanoutCheckpoint) error {
 	o := w.owner
 	o.mu.Lock()
@@ -330,6 +338,7 @@ func (w *CopyWriter) recoverFrom(ctx context.Context, streams recoveryStreams, t
 		restored = true
 		rec.Restores = append(rec.Restores, link)
 	}
+	rec.below = floor > 0 && (checkpoint == nil || rec.After.Seq < floor)
 	if rec.After.Seq < floor {
 		rec.Gaps = append(rec.Gaps, retentionGap(source.Identity, rec.After.Seq+1))
 		rec.After.Seq = floor

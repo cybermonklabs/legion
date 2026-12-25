@@ -36,9 +36,9 @@ import (
 //     resolver gives it (ContextRecord.Resolution) and never the head's own registration_seq, its
 //     accepted set, its follows and its retirement, at seq; a registered one whose registration the
 //     resolver gives unknown makes the context lost instead;
-//   - a context a start found unknown until the record of its head's change
-//     (ContextState.UnknownUntil) takes no record but that one, which puts its head in force as
-//     for a context no head has spoken for.
+//   - a context a start found unknown until the record of its head's change (RetainedState)
+//     takes no record but that one, which puts its head in force as for a context no head has
+//     spoken for.
 func ApplyHead(before ContextState, known bool, rec ContextRecord, seq uint64) (ContextState, bool) {
 	if known && rec.Epoch < before.Epoch {
 		return before, false
@@ -292,6 +292,35 @@ func FollowStateAt(at uint64, inForce ContextState, known bool, later []Source) 
 		return FollowState{Texts: texts}
 	}
 	return f
+}
+
+// RetainedState is the state the core holds of a context from the first retained source after at,
+// at a start below ENVOY_NOTIFICATIONS' first sequence (R6), with inForce, the state the head key's
+// value puts in force, and later, the context's head records the stream holds after at. A head that
+// has not changed within the stream's age, whose change no record of later names, is in force from
+// the first retained source, its registration's cut and any retirement at at, so a record that
+// repeats its change takes no effect. A head whose change a record of later names is unknown from
+// the first retained source until that record (ContextState.UnknownUntil): the context is lost, is
+// copied nothing and counted context_lost, takes no other record, and that record puts the head in
+// force (ApplyHead). The newest head read is at the oldest epoch of later's records, so each of them
+// is read in order.
+func RetainedState(at uint64, inForce ContextState, later []Source) ContextState {
+	st := inForce
+	st.Cut = at
+	if st.Status == listenerwire.FanoutContextStatusRetired {
+		st.RetiredSeq = at
+	}
+	for _, src := range later {
+		rec := src.Context
+		if rec == nil || src.Seq <= at {
+			continue
+		}
+		st.Epoch = min(st.Epoch, rec.Epoch)
+		if rec.Head != nil && rec.Head.Change.ID == inForce.Change {
+			st.Status, st.UnknownUntil = StatusLost, inForce.Change
+		}
+	}
+	return st
 }
 
 // ErrDecidedByAuthority refuses DecideAt a repository's event: the authority at the event's own

@@ -1,0 +1,20 @@
+Control start-reads-no-head-key of f-resolver part (9): a start below ENVOY_NOTIFICATIONS' first
+sequence reads no head key, waits for no value to land and sets no context at the first retained
+source, so a registration whose record left the stream copies nothing.
+It must fail TestARestartBelowTheFirstSequenceSetsEachContextAtTheFirstRetainedSource:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestARestartBelowTheFirstSequenceSetsEachContextAtTheFirstRetainedSource$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -548,6 +548,11 @@
+ }
+ 
+ func (p *Partition) startHeads(ctx context.Context, rec *store.Recovery, state *protocol.State) error {
++	// Control start-reads-no-head-key: the start reads no head key, waits for nothing and sets no
++	// context at the first retained source.
++	if rec != nil {
++		return nil
++	}
+ 	var newest uint64
+ 	for _, st := range state.Contexts {
+ 		newest = max(newest, st.Epoch)

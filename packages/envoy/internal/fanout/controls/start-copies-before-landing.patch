@@ -1,0 +1,20 @@
+Control start-copies-before-landing of f-resolver part (9): a start below the first sequence sets
+each context at the first retained source without waiting for the head values it read to land, so
+a follow whose record lands later counts as in force from the first retained source, and no start
+wait is stored.
+It must fail TestAStartBelowTheFirstSequenceCopiesNothingUntilItsHeadValuesLand:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAStartBelowTheFirstSequenceCopiesNothingUntilItsHeadValuesLand$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -591,6 +591,10 @@
+ }
+ 
+ func (p *Partition) awaitStartLanding(ctx context.Context, rec *store.Recovery, heads *store.StartHeads) error {
++	// Control start-copies-before-landing: the owner waits for no head value it read to land.
++	if heads != nil {
++		return nil
++	}
+ 	since := p.clock.Now()
+ 	if rec != nil && rec.Checkpoint != nil && !rec.Checkpoint.StartWaitSince.IsZero() {
+ 		since = rec.Checkpoint.StartWaitSince
