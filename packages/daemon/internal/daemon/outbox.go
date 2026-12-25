@@ -899,8 +899,10 @@ func (r *outbox) coreOutage(ctx context.Context, outage record.CoreOutage) error
 func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	if row.Kind == record.OutboxKindControllerNotice {
 		if stored := record.StoredNoticeOf(row); record.RetiredControllerNoticeKind(stored.Kind) {
-			r.log.Warn(retiredNoticeDropped, "row", row.ID, "issue", row.Issue, "kind", stored.Kind,
-				"role", stored.Role, "reason", stored.Reason)
+			if record.RetiredNoticeHasNoOtherReader(stored.Kind) {
+				r.log.Warn(retiredNoticeDropped, "row", row.ID, "issue", row.Issue, "kind", stored.Kind,
+					"role", stored.Role, "reason", stored.Reason)
+			}
 			return nil
 		}
 	}
