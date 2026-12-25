@@ -30,19 +30,29 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const exampleAccount = "merge-writer@example-project.iam.gserviceaccount.com"
+
 var everyProfile = brokertokens.Profiles
 
 func newClient(t *testing.T, rig *accountsessiontest.Rig) *brokertokens.Client {
 	t.Helper()
 	client, err := brokertokens.New(brokertokens.Config{
-		BrokerURL: rig.BrokerURL, ProxyURL: rig.ProxyURL, CAFile: rig.CAFile, IAMCredentialsURL: rig.IAMURL,
+		BrokerURL: rig.BrokerURL, ProxyURL: rig.ProxyURL, CAFile: rig.CAFile, Account: exampleAccount, IAMCredentialsURL: rig.IAMURL,
 	})
 	require.NoError(t, err)
 	return client
 }
 
+func TestBrokerTokensCannotOpenWithoutAnAccount(t *testing.T) {
+	rig := accountsessiontest.NewRig(t, exampleAccount)
+	_, err := brokertokens.New(brokertokens.Config{
+		BrokerURL: rig.BrokerURL, ProxyURL: rig.ProxyURL, CAFile: rig.CAFile, IAMCredentialsURL: rig.IAMURL,
+	})
+	require.ErrorContains(t, err, "no account")
+}
+
 func TestBrokerTokensGrantEachProfileToTheDispatchWriterSession(t *testing.T) {
-	rig := accountsessiontest.NewRig(t, brokertokens.Account)
+	rig := accountsessiontest.NewRig(t, exampleAccount)
 	client := newClient(t, rig)
 	for _, profile := range everyProfile {
 		grant, err := client.Grant(t.Context(), profile)
@@ -67,17 +77,17 @@ func TestBrokerTokensGrantNothingToAnotherIdentity(t *testing.T) {
 		want  string
 	}{
 		{"an account the broker maps to another service", func(rig *accountsessiontest.Rig) {
-			rig.MapAccount(brokertokens.Account, "box")
+			rig.MapAccount(exampleAccount, "box")
 		}, "GITHUB_MERGE_BOT_LAND: requester-not-listed"},
 		{"an account the broker lists under no service", func(rig *accountsessiontest.Rig) {
-			rig.MapAccount(brokertokens.Account, "")
-		}, "no entry lists the Google account " + brokertokens.Account},
+			rig.MapAccount(exampleAccount, "")
+		}, "no entry lists the Google account " + exampleAccount},
 		{"a profile the broker refuses", func(rig *accountsessiontest.Rig) {
 			rig.Refuse(brokertokens.GITHUB_MERGE_BOT_LAND, "requester-not-listed")
 		}, "GITHUB_MERGE_BOT_LAND: requester-not-listed"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			rig := accountsessiontest.NewRig(t, brokertokens.Account)
+			rig := accountsessiontest.NewRig(t, exampleAccount)
 			row.setup(rig)
 			_, err := newClient(t, rig).Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_LAND)
 			require.ErrorContains(t, err, row.want)
@@ -87,7 +97,7 @@ func TestBrokerTokensGrantNothingToAnotherIdentity(t *testing.T) {
 }
 
 func TestBrokerTokensRegisterAgainOnceTheSessionEnds(t *testing.T) {
-	rig := accountsessiontest.NewRig(t, brokertokens.Account)
+	rig := accountsessiontest.NewRig(t, exampleAccount)
 	client := newClient(t, rig)
 	_, err := client.Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_STAGE)
 	require.NoError(t, err)
@@ -105,7 +115,7 @@ func TestBrokerTokensRegisterAgainOnceTheSessionEnds(t *testing.T) {
 }
 
 func TestBrokerTokensDropTheGrantsOfASessionThatEnded(t *testing.T) {
-	rig := accountsessiontest.NewRig(t, brokertokens.Account)
+	rig := accountsessiontest.NewRig(t, exampleAccount)
 	client := newClient(t, rig)
 	stage, err := client.Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_STAGE)
 	require.NoError(t, err)
@@ -126,7 +136,7 @@ func TestBrokerTokensDropTheGrantsOfASessionThatEnded(t *testing.T) {
 }
 
 func TestBrokerTokensAskAgainForAGrantOnceItEnds(t *testing.T) {
-	rig := accountsessiontest.NewRig(t, brokertokens.Account)
+	rig := accountsessiontest.NewRig(t, exampleAccount)
 	rig.GrantLifetime(brokertokens.GITHUB_MERGE_BOT_STAGE, 30*time.Second)
 	client := newClient(t, rig)
 	now := time.Now()
@@ -157,7 +167,7 @@ func TestBrokerTokensAskAgainForAGrantOnceItEnds(t *testing.T) {
 }
 
 func TestBrokerTokensGrantWaiterGivesUpWithItsContext(t *testing.T) {
-	rig := accountsessiontest.NewRig(t, brokertokens.Account)
+	rig := accountsessiontest.NewRig(t, exampleAccount)
 	client := newClient(t, rig)
 	taken, resume := rig.StallTrades()
 	holder := make(chan error, 1)
@@ -188,7 +198,7 @@ func TestBrokerTokensGrantWaiterGivesUpWithItsContext(t *testing.T) {
 }
 
 func TestBrokerTokensProbeReadsEachRepositoryThroughTheProxy(t *testing.T) {
-	rig := accountsessiontest.NewRig(t, brokertokens.Account)
+	rig := accountsessiontest.NewRig(t, exampleAccount)
 	rig.GitHub("api.github.test")
 	rig.Refuse(brokertokens.GITHUB_DISPATCH_CHECKS, "requester-not-listed")
 	client := newClient(t, rig)
@@ -211,7 +221,7 @@ func TestBrokerTokensProbeReadsEachRepositoryThroughTheProxy(t *testing.T) {
 }
 
 func TestBrokerTokensClientSpeaksHTTP1Alone(t *testing.T) {
-	rig := accountsessiontest.NewRig(t, brokertokens.Account)
+	rig := accountsessiontest.NewRig(t, exampleAccount)
 	wrapper, ok := newClient(t, rig).HTTPClient().Transport.(*brokertokens.PolicyProxyTransport)
 	require.True(t, ok, "the client's transport retries stale policy refusals")
 	transport := wrapper.Transport
@@ -224,7 +234,7 @@ func TestBrokerTokensClientSpeaksHTTP1Alone(t *testing.T) {
 }
 
 func TestBrokerTokensClientKeepsEachTunnelToItsGrant(t *testing.T) {
-	rig := accountsessiontest.NewRig(t, brokertokens.Account)
+	rig := accountsessiontest.NewRig(t, exampleAccount)
 	rig.GitHub("api.github.test")
 	client := newClient(t, rig)
 	httpClient := client.HTTPClient()
@@ -265,7 +275,7 @@ func TestBrokerTokensClientKeepsEachTunnelToItsGrant(t *testing.T) {
 }
 
 func TestBrokerTokensPushThroughTheProxy(t *testing.T) {
-	rig := accountsessiontest.NewRig(t, brokertokens.Account)
+	rig := accountsessiontest.NewRig(t, exampleAccount)
 	origin := newHTTPOrigin(t, rig)
 	grant, err := newClient(t, rig).Grant(t.Context(), brokertokens.GITHUB_MERGE_BOT_STAGE)
 	require.NoError(t, err)

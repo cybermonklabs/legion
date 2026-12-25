@@ -154,6 +154,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"brokerUrl", func(a *gcp.DispatchArgs) { a.BrokerUrl = "https://example-broker.internal.example" }},
 		{"brokerProxyUrl", func(a *gcp.DispatchArgs) { a.BrokerProxyUrl = "http://example-broker.internal.example:3128" }},
 		{"brokerCaConfigMap", func(a *gcp.DispatchArgs) { a.BrokerCaConfigMap = "example-airlock-ca-cert" }},
+		{"brokerServiceAccount", func(a *gcp.DispatchArgs) { a.BrokerServiceAccount = dispatchBrokerAccount }},
 		{"oidcAudience", func(a *gcp.DispatchArgs) { a.OidcAudience = dispatchOidcAudience }},
 		{"oidcIssuer", func(a *gcp.DispatchArgs) { a.OidcIssuer = dispatchOidcIssuer }},
 		{"sessionMoveConsumers", func(a *gcp.DispatchArgs) {

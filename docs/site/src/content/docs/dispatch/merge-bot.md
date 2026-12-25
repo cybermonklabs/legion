@@ -63,10 +63,11 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   `stack_not_proven`, and the other pull requests go as before; print and stage mode take stacks
   either way. Name a repository only after a run in a scratch repository has proven the stack
   route: one squash `merge-async` call on the top layer.
-- `DISPATCH_BROKER_URL`, `DISPATCH_BROKER_PROXY_URL` and `DISPATCH_BROKER_CA_FILE` name the secrets
-  broker the bot writes to GitHub through, its airlock proxy and the proxy's authority, all three
-  or none. Dispatch trades its purpose account's identity token for a session the broker serves as
-  `dispatch-writer`, and takes each write's token from a profile of App 5341240: a staging push and
+- Set `DISPATCH_BROKER_URL`, `DISPATCH_BROKER_PROXY_URL`, `DISPATCH_BROKER_CA_FILE` and
+  `DISPATCH_BROKER_SERVICE_ACCOUNT` together or leave all four unset. Dispatch trades the named
+  Google service account's identity token for a session the broker serves as `dispatch-writer`.
+  The account must already be authorized by the broker; there is no default. The bot takes each
+  write's token from a profile of App 5341240: a staging push and
   the forward-merge fetch take `GITHUB_MERGE_BOT_STAGE`, the `merge-bot` check
   `GITHUB_DISPATCH_CHECKS`, and a squash merge or a stack merge `GITHUB_MERGE_BOT_LAND`. A staging
   push or a merge whose unit has a member that changes a file under `.github/workflows/` takes the

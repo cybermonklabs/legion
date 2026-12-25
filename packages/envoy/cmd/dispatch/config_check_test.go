@@ -163,9 +163,10 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_MERGE_BOT_GROUP_SIZES":             {"invalid-secret", nil},
 	"DISPATCH_MERGE_BOT_STACKS":                  {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_CI_GATE":              {"invalid-secret", nil},
-	"DISPATCH_BROKER_URL":                        {"invalid-secret", map[string]string{"DISPATCH_BROKER_PROXY_URL": "https://proxy.example", "DISPATCH_BROKER_CA_FILE": "unread-on-purpose"}},
-	"DISPATCH_BROKER_PROXY_URL":                  {"https://user:secret@proxy.example", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_CA_FILE": "unread-on-purpose"}},
-	"DISPATCH_BROKER_CA_FILE":                    {"/nonexistent/invalid-secret.pem", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_PROXY_URL": "https://proxy.example"}},
+	"DISPATCH_BROKER_URL":                        {"invalid-secret", map[string]string{"DISPATCH_BROKER_PROXY_URL": "https://proxy.example", "DISPATCH_BROKER_CA_FILE": "unread-on-purpose", "DISPATCH_BROKER_SERVICE_ACCOUNT": exampleBrokerServiceAccount}},
+	"DISPATCH_BROKER_PROXY_URL":                  {"https://user:secret@proxy.example", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_CA_FILE": "unread-on-purpose", "DISPATCH_BROKER_SERVICE_ACCOUNT": exampleBrokerServiceAccount}},
+	"DISPATCH_BROKER_CA_FILE":                    {"/nonexistent/invalid-secret.pem", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_PROXY_URL": "https://proxy.example", "DISPATCH_BROKER_SERVICE_ACCOUNT": exampleBrokerServiceAccount}},
+	"DISPATCH_BROKER_SERVICE_ACCOUNT":            {"", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_PROXY_URL": "https://proxy.example", "DISPATCH_BROKER_CA_FILE": "unread-on-purpose"}},
 	"DISPATCH_TEST_BROKER_IAM_URL":               {"https://user:secret@iam.example", nil},
 	"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":       {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID":      {"invalid-secret", map[string]string{"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK": "dispatch-approval"}},
@@ -803,6 +804,33 @@ func TestConfigCheckWeighsBesideRefusedRulesAgainstTheLeastChargeUnderAnyRuleSet
 	}
 }
 
+func TestReleaseCommandsRefuseAMergeBotBrokerWithoutItsAccount(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, false)
+	ca := filepath.Join(t.TempDir(), "ca.crt")
+	if err := os.WriteFile(ca, testAuthorityPEM(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"stage", "drain", "land"} {
+		t.Run(mode, func(t *testing.T) {
+			requireReleaseCommandRefusal(t, map[string]string{
+				"DATABASE_URL":                     "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch?connect_timeout=1",
+				"DISPATCH_MERGE_WINDOW_REPOS":      "acme/widgets",
+				"DISPATCH_MERGE_WINDOW_WORKER_URL": peer.URL,
+				"DISPATCH_MERGE_BOT_MODES":         "acme/widgets=" + mode,
+				"DISPATCH_MERGE_BOT_GROUP_SIZES":   "acme/widgets=4",
+				"DISPATCH_BROKER_URL":              "https://secrets.example",
+				"DISPATCH_BROKER_PROXY_URL":        peer.URL,
+				"DISPATCH_BROKER_CA_FILE":          ca,
+			}, "DISPATCH_BROKER_SERVICE_ACCOUNT: invalid\n")
+		})
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("commands refusing the missing broker account made %d connections, want none", n)
+	}
+}
+
 func TestConfigCheckNamesAWrongBrokerSettingBesideTheUnsetOnes(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -817,19 +845,19 @@ func TestConfigCheckNamesAWrongBrokerSettingBesideTheUnsetOnes(t *testing.T) {
 		set  map[string]string
 		want []string
 	}{
-		{"a plain-http broker on the network beside two unset", map[string]string{"DISPATCH_BROKER_URL": "http://secrets.example"},
-			[]string{"DISPATCH_BROKER_CA_FILE: invalid", "DISPATCH_BROKER_PROXY_URL: invalid", "DISPATCH_BROKER_URL: invalid"}},
+		{"a plain-http broker on the network beside three unset", map[string]string{"DISPATCH_BROKER_URL": "http://secrets.example"},
+			[]string{"DISPATCH_BROKER_CA_FILE: invalid", "DISPATCH_BROKER_PROXY_URL: invalid", "DISPATCH_BROKER_SERVICE_ACCOUNT: invalid", "DISPATCH_BROKER_URL: invalid"}},
 		{"a plain-http broker on the network beside a proxy and no certificate file",
-			map[string]string{"DISPATCH_BROKER_URL": "http://secrets.example", "DISPATCH_BROKER_PROXY_URL": proxy},
+			map[string]string{"DISPATCH_BROKER_URL": "http://secrets.example", "DISPATCH_BROKER_PROXY_URL": proxy, "DISPATCH_BROKER_SERVICE_ACCOUNT": exampleBrokerServiceAccount},
 			[]string{"DISPATCH_BROKER_CA_FILE: invalid", "DISPATCH_BROKER_URL: invalid"}},
-		{"a proxy that is no http(s) URL beside two unset", map[string]string{"DISPATCH_BROKER_PROXY_URL": "socks5://secrets.internal.example:1080"},
-			[]string{"DISPATCH_BROKER_CA_FILE: invalid", "DISPATCH_BROKER_PROXY_URL: invalid", "DISPATCH_BROKER_URL: invalid"}},
+		{"a proxy that is no http(s) URL beside three unset", map[string]string{"DISPATCH_BROKER_PROXY_URL": "socks5://secrets.internal.example:1080"},
+			[]string{"DISPATCH_BROKER_CA_FILE: invalid", "DISPATCH_BROKER_PROXY_URL: invalid", "DISPATCH_BROKER_SERVICE_ACCOUNT: invalid", "DISPATCH_BROKER_URL: invalid"}},
 		{"a certificate file with no certificate beside a proxy and no broker",
-			map[string]string{"DISPATCH_BROKER_PROXY_URL": proxy, "DISPATCH_BROKER_CA_FILE": empty},
+			map[string]string{"DISPATCH_BROKER_PROXY_URL": proxy, "DISPATCH_BROKER_CA_FILE": empty, "DISPATCH_BROKER_SERVICE_ACCOUNT": exampleBrokerServiceAccount},
 			[]string{"DISPATCH_BROKER_CA_FILE: invalid", "DISPATCH_BROKER_URL: invalid"}},
 		{"a stand-in IAM without the test hooks beside a broker alone",
 			map[string]string{"DISPATCH_BROKER_URL": "https://secrets.internal.example", "DISPATCH_TEST_BROKER_IAM_URL": "http://127.0.0.1:4242"},
-			[]string{"DISPATCH_BROKER_CA_FILE: invalid", "DISPATCH_BROKER_PROXY_URL: invalid", "DISPATCH_TEST_BROKER_IAM_URL: invalid"}},
+			[]string{"DISPATCH_BROKER_CA_FILE: invalid", "DISPATCH_BROKER_PROXY_URL: invalid", "DISPATCH_BROKER_SERVICE_ACCOUNT: invalid", "DISPATCH_TEST_BROKER_IAM_URL: invalid"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"}
@@ -1142,6 +1170,7 @@ func TestConfigCheckNamesEachRefusedSettingOfAPair(t *testing.T) {
 		broker   = "DISPATCH_BROKER_URL"
 		proxy    = "DISPATCH_BROKER_PROXY_URL"
 		caFile   = "DISPATCH_BROKER_CA_FILE"
+		account  = "DISPATCH_BROKER_SERVICE_ACCOUNT"
 		iam      = "DISPATCH_TEST_BROKER_IAM_URL"
 	)
 	ca := filepath.Join(t.TempDir(), "ca.crt")
@@ -1159,8 +1188,8 @@ func TestConfigCheckNamesEachRefusedSettingOfAPair(t *testing.T) {
 		{"an origin and a callback", map[string]string{origin: configCheckCases[origin].value, callback: configCheckCases[callback].value}, []string{callback, origin}},
 		{"a reader with no subject beside a refused issuer", map[string]string{issuer: configCheckCases[issuer].value, audience: "agents", readers: "=cipher"}, []string{issuer, readers}},
 		{"a reader naming an issuer beside a refused issuer", map[string]string{issuer: configCheckCases[issuer].value, audience: "agents", readers: "reader=cipher"}, []string{issuer}},
-		{"a broker URL, a proxy URL and a CA file", map[string]string{broker: configCheckCases[broker].value, proxy: configCheckCases[proxy].value, caFile: configCheckCases[caFile].value}, []string{caFile, proxy, broker}},
-		{"a broker URL beside a stand-in IAM without the test hooks", map[string]string{broker: configCheckCases[broker].value, proxy: "https://proxy.example", caFile: ca, iam: "http://127.0.0.1:4242"}, []string{broker, iam}},
+		{"a broker URL, a proxy URL and a CA file", map[string]string{broker: configCheckCases[broker].value, proxy: configCheckCases[proxy].value, caFile: configCheckCases[caFile].value, account: exampleBrokerServiceAccount}, []string{caFile, proxy, broker}},
+		{"a broker URL beside a stand-in IAM without the test hooks", map[string]string{broker: configCheckCases[broker].value, proxy: "https://proxy.example", caFile: ca, account: exampleBrokerServiceAccount, iam: "http://127.0.0.1:4242"}, []string{broker, iam}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"}
