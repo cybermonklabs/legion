@@ -5,8 +5,8 @@ It must fail TestTheRestoreBoundaryWaitsForTheBucketsValuesToLandAndCopiesMeanwh
 
 --- a/packages/envoy/internal/fanout/store/recovery.go
 +++ b/packages/envoy/internal/fanout/store/recovery.go
-@@ -686,6 +686,10 @@ func (r *Rebuilding) Step(ctx context.Context) (bool, error) {
- 				go r.awaitBoundary(ctx)
+@@ -694,6 +694,10 @@ func (r *Rebuilding) Step(ctx context.Context) (bool, error) {
+ 				go r.awaitBoundary(r.ctx)
  			}
  		}
 +		// Control holds-copies-on-landing: no source is handed while the boundary waits.
