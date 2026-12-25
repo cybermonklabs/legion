@@ -155,6 +155,7 @@ type Service struct {
 	shutdownRooms               sync.Map
 	nextConnection              atomic.Uint64
 	stopping                    atomic.Bool
+	evictionRetriesDone         chan struct{}
 	quiescing                   atomic.Bool
 	afterSettleWarm             func(room string)
 	afterSettleLock             func(room string)
@@ -601,34 +602,35 @@ func New(deps Deps) *Service {
 		persist = pg
 	}
 	service := &Service{
-		store:              deps.Store,
-		persistence:        persist,
-		processID:          processID,
-		events:             deps.Events,
-		identity:           deps.Identity,
-		origins:            deps.Origins,
-		settle:             settle,
-		resumePeriod:       deps.SettlementResumePeriod,
-		markWait:           markWait,
-		now:                time.Now,
-		markTimer:          markTimerOn(deps.Clock),
-		timers:             make(map[uint64]clock.Timer),
-		unrecordedMarkTTL:  unrecordedMarkTTL,
-		editNoticeQuiet:    editNoticeQuiet,
-		clock:              serviceClock,
-		excerptClock:       deps.Clock,
-		shutdownDrain:      deps.ShutdownDrainDeadline,
-		buildCommit:        deps.BuildCommit,
-		markingRule:        refs.BlockIndexMarkingRule,
-		blockIndexBound:    blockIndexBound,
-		reads:              newDocumentReads(readBudget),
-		roomCap:            roomCap,
-		connectionCap:      connectionCap,
-		maxPendingItems:    maxUpdateItems,
-		logger:             deps.Logger,
-		safeDeleteHooks:    deps.SafeDeleteHooks,
-		documentDeleteFile: deps.DocumentDeleteFile,
-		storeDelivery:      cmp.Or(deps.StoreDeliveryLimit, documentStoreDeliveryLimit),
+		store:               deps.Store,
+		persistence:         persist,
+		processID:           processID,
+		events:              deps.Events,
+		identity:            deps.Identity,
+		origins:             deps.Origins,
+		settle:              settle,
+		resumePeriod:        deps.SettlementResumePeriod,
+		markWait:            markWait,
+		now:                 time.Now,
+		markTimer:           markTimerOn(deps.Clock),
+		timers:              make(map[uint64]clock.Timer),
+		unrecordedMarkTTL:   unrecordedMarkTTL,
+		editNoticeQuiet:     editNoticeQuiet,
+		clock:               serviceClock,
+		excerptClock:        deps.Clock,
+		shutdownDrain:       deps.ShutdownDrainDeadline,
+		buildCommit:         deps.BuildCommit,
+		markingRule:         refs.BlockIndexMarkingRule,
+		blockIndexBound:     blockIndexBound,
+		reads:               newDocumentReads(readBudget),
+		roomCap:             roomCap,
+		connectionCap:       connectionCap,
+		maxPendingItems:     maxUpdateItems,
+		logger:              deps.Logger,
+		safeDeleteHooks:     deps.SafeDeleteHooks,
+		documentDeleteFile:  deps.DocumentDeleteFile,
+		evictionRetriesDone: make(chan struct{}),
+		storeDelivery:       cmp.Or(deps.StoreDeliveryLimit, documentStoreDeliveryLimit),
 	}
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"max_live_rooms", roomCap, "max_doc_connections", connectionCap)
@@ -1753,7 +1755,9 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 func (s *Service) stopAccepting() {
 	s.gateMu.Lock()
 	defer s.gateMu.Unlock()
-	s.stopping.Store(true)
+	if !s.stopping.Swap(true) && s.evictionRetriesDone != nil {
+		close(s.evictionRetriesDone)
+	}
 	s.settles.Stop()
 	s.evictions.Stop()
 	s.refusals.Stop()
@@ -1910,7 +1914,7 @@ func (s *Service) closeRefusedAppend(room string, instance *roomInstance, refusa
 		ctx := poolguard.WithTransactionTracking(context.Background())
 		if instance == nil {
 			if refusal == appendCloseIssue {
-				s.setRoomIssueOpen(ctx, room, issueRead{at: time.Now()}, true)
+				s.setRoomIssueOpen(ctx, room, issueRead{open: false, at: time.Now()}, true)
 			} else {
 				s.documentRemoved(ctx, room)
 			}
@@ -1938,15 +1942,17 @@ func (s *Service) dropOutlivedInstance(room string, instance *roomInstance, dele
 
 func (s *Service) evictRefusedInstance(ctx context.Context, room string, instance *roomInstance) {
 	var state *roomState
-	err := s.srv.closeOwned(ctx, room,
-		func() bool {
-			if s.instanceOf(s.srv.GetDoc(room)) != instance {
-				return false
-			}
-			state = s.invalidateForEviction(room)
-			return true
-		},
-		func(err error) error { return s.forgetEvicted(room, state, err) })
+	err := s.retryRoomEviction(ctx, func(attempt context.Context) error {
+		return s.srv.closeOwned(attempt, room,
+			func(live *crdt.Doc) bool {
+				if live == nil || s.instanceOf(live) != instance {
+					return false
+				}
+				state = s.invalidateForEviction(room)
+				return true
+			},
+			func(err error) error { return s.forgetEvicted(room, state, err) })
+	})
 	if err != nil {
 		s.log().Error("dispatch: close the editor room whose append was refused", "room", room, "error", err)
 	}
@@ -1957,15 +1963,18 @@ func (s *Service) closeRefusedAppendRoom(ctx context.Context, room string, insta
 		snapshot closeSnapshot
 		recorded bool
 	)
-	err := s.srv.closeOwned(ctx, room,
-		func() bool {
-			if s.instanceOf(s.srv.GetDoc(room)) != instance {
+	err := s.retryRoomEviction(ctx, func(attempt context.Context) error {
+		return s.srv.closeOwned(attempt, room, func(live *crdt.Doc) bool {
+			if live == nil || s.instanceOf(live) != instance {
 				return false
 			}
 			if !recorded {
-				row := s.readCloseRowFacts(ctx, room)
+				row := s.readCloseRowFacts(attempt, room)
 				if s.betweenCloseSnapshotReads != nil {
 					s.betweenCloseSnapshotReads(room)
+				}
+				if attempt.Err() != nil {
+					return true
 				}
 				if state := s.lockExistingState(room); state != nil {
 					alreadyClosed := state.closed
@@ -1977,8 +1986,8 @@ func (s *Service) closeRefusedAppendRoom(ctx context.Context, room string, insta
 				}
 			}
 			return true
-		},
-		func(err error) error { return err })
+		}, func(err error) error { return err })
+	})
 	if err != nil && !errors.Is(err, websocket.ErrRoomNotFound) {
 		s.log().Warn("dispatch: close a document room of an issue that closed or reopened; its browsers keep the admission they had",
 			"room", room, "error", err)
@@ -2174,14 +2183,40 @@ func (s *Service) Evict(ctx context.Context, artifactID string) error {
 	return s.evictRoom(ctx, artifactID, s.invalidateForEviction(artifactID))
 }
 
-func (s *Service) evictFailed(room string, state *roomState) error {
-	return s.srv.closeOwned(context.Background(), room,
-		func() bool {
+func (s *Service) evictFailed(ctx context.Context, room string, state *roomState, failed weak.Pointer[crdt.Doc]) error {
+	return s.srv.closeOwned(ctx, room,
+		func(live *crdt.Doc) bool {
 			state.mu.Lock()
 			defer state.mu.Unlock()
-			return !state.released
+			return !state.released && (live == nil || weak.Make(live) == failed)
 		},
 		func(err error) error { return s.forgetEvicted(room, state, err) })
+}
+
+func (s *Service) retryRoomEviction(ctx context.Context, close func(context.Context) error) error {
+	var delay time.Duration
+	for {
+		attempt, cancel := context.WithTimeout(ctx, store.ServerTransactionBound)
+		err := close(attempt)
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) || s.stopping.Load() || ctx.Err() != nil {
+			return err
+		}
+		delay = removedRoomBackoff.Next(delay)
+		timer := time.NewTimer(delay)
+		select {
+		case <-timer.C:
+			if s.stopping.Load() {
+				return err
+			}
+		case <-s.evictionRetriesDone:
+			timer.Stop()
+			return err
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		}
+	}
 }
 
 func (s *Service) invalidateForEviction(room string) *roomState {
@@ -2244,7 +2279,8 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 	state.roomGeneration = s.nextRoomGeneration()
 	s.stopSettleTimer(state.settle)
 	s.purgeSuppressedPersistence(room)
-	failed := s.liveInstance(room)
+	failedDoc := weak.Make(s.srv.GetDoc(room))
+	failed := s.instanceOf(failedDoc.Value())
 	failed.failDelivery(cause)
 	state.shadow = nil
 	tracked := s.admit(&s.evictions)
@@ -2255,8 +2291,13 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 		if s.beforeFailedEviction != nil {
 			s.beforeFailedEviction(room)
 		}
-		s.awaitCloseFrames(context.Background(), room, failed)
-		if err := s.evictFailed(room, state); err != nil {
+		frameCtx, cancel := context.WithTimeout(context.Background(), store.ServerTransactionBound)
+		s.awaitCloseFrames(frameCtx, room, failed)
+		cancel()
+		err := s.retryRoomEviction(context.Background(), func(ctx context.Context) error {
+			return s.evictFailed(ctx, room, state, failedDoc)
+		})
+		if err != nil {
 			s.log().Warn("dispatch: a failed document room's eviction failed", "room", room, "error", err)
 		}
 		close(done)

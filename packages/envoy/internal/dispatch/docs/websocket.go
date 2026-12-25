@@ -341,6 +341,9 @@ func (s *Service) allowWriteInject(ctx context.Context, info websocket.InjectInf
 }
 
 func (s *Service) allowInjectOf(ctx context.Context, info websocket.InjectInfo, open *bool) error {
+	if info.Op == websocket.OpApply && ctx.Value(roomCloseContextKey{}) != nil {
+		return nil
+	}
 	if err := s.refuseIfRebuilding(info.Room); err != nil {
 		return err
 	}

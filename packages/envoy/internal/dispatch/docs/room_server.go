@@ -149,17 +149,40 @@ func (r *roomServer) retireInstance(ctx context.Context, room string, doc *crdt.
 	return false, err
 }
 
-func (r *roomServer) closeOwned(ctx context.Context, room string, owns func() bool, after func(error) error) error {
+func (r *roomServer) closeOwned(ctx context.Context, room string, owns func(*crdt.Doc) bool, after func(error) error) error {
 	return r.closeWhenFree(ctx, room, func() error {
-		if !owns() {
+		live := r.GetDoc(room)
+		if !owns(live) {
 			return nil
 		}
-		err := r.closeHeld(room, func() error { return r.Server.CloseRoomContext(ctx, room, true) })
+		err := r.closeHeld(room, func() error { return r.closeLoaded(ctx, room, live) })
+		if ctx.Err() != nil && r.GetDoc(room) != live {
+			err = nil
+		}
 		if errors.Is(err, websocket.ErrRoomInUse) {
 			return err
 		}
 		return after(err)
 	})
+}
+
+type roomCloseContextKey struct{}
+
+func (r *roomServer) closeLoaded(ctx context.Context, room string, live *crdt.Doc) error {
+	if live == nil || r.GetDoc(room) != live {
+		return websocket.ErrRoomNotFound
+	}
+	closing := withResidentRoom(context.WithValue(ctx, roomCloseContextKey{}, true))
+	closeErr := websocket.ErrRoomNotFound
+	err := r.Server.Apply(closing, room, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
+		if live == doc {
+			closeErr = r.Server.CloseRoomWithinContext(ctx, room, doc, true)
+		}
+	})
+	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
+		return err
+	}
+	return closeErr
 }
 
 func (r *roomServer) holdOpen(room string, doc *crdt.Doc) (release func(), open bool) {

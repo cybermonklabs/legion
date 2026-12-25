@@ -226,13 +226,23 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 }
 
 func (s *Service) broadcastCaughtUp(ctx context.Context, room string, live *crdt.Doc, update []byte) error {
-	ctx = withResidentRoom(withOwnerVerified(WithoutRecoveryWait(ctx)))
+	if s.srv.GetDoc(room) != live {
+		return websocket.ErrRoomNotFound
+	}
+	// Once the update is in the room, connected browsers must receive it.
+	// Bound acquisition of the provider room, not the fan-out after it is pinned.
+	delivery := withResidentRoom(withOwnerVerified(WithoutRecoveryWait(context.WithoutCancel(ctx))))
+	pin, cancel := context.WithTimeout(delivery, store.ServerTransactionBound)
+	defer cancel()
 	var broadcastErr error
-	err := s.srv.Apply(ctx, room, func(held *crdt.Doc, _ func(func(*crdt.Transaction))) {
+	err := s.srv.Apply(pin, room, func(held *crdt.Doc, _ func(func(*crdt.Transaction))) {
 		if held == live {
-			broadcastErr = s.srv.BroadcastUpdate(ctx, room, update)
+			broadcastErr = s.srv.BroadcastUpdate(delivery, room, update)
 		}
 	})
+	if pin.Err() != nil && s.srv.GetDoc(room) != live {
+		return websocket.ErrRoomNotFound
+	}
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		return err
 	}

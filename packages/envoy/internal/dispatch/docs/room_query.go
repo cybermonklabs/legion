@@ -327,11 +327,7 @@ func (s *Service) backgroundRoomShare(ctx context.Context, room string) ([]byte,
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	updates, err := s.unstoredShare(room, live)
-	if err != nil {
-		return nil, err
-	}
-	return updates, ctx.Err()
+	return s.unstoredShare(room, live)
 }
 
 func (r *roomQueries) send(ctx context.Context, query roomQuery, answer roomAnswerPart, actors []model.Actor, updates []byte) {
