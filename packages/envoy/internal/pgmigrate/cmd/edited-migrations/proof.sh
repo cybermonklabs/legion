@@ -21,6 +21,10 @@ binary=$("$bazel" cquery --config=ci --output=files "$command_label")
 postgres=$("$bazel" cquery --config=ci --output=files //bazel/postgres:bin_postgres)
 binary=$execution_root/$binary
 postgres=$execution_root/$postgres
+if [[ ${1:-} == --history-only ]]; then
+  time "$binary" --history-after "$history_base" --postgres "$postgres"
+  exit
+fi
 if [[ ${1:-} == --owner-lines-only ]]; then
   python3 packages/envoy/internal/pgmigrate/cmd/edited-migrations/cli_proof.py "$binary" "$postgres" --owner-lines-only
   exit

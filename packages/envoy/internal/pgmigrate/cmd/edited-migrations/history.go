@@ -34,6 +34,7 @@ func (o *ownership) changedOwners(state *schemaState, parts []statement) []strin
 		count[o.sequences[name]]++
 	}
 	function := func(name string) { count[o.functions[name]]++ }
+	triggers := map[string]string{}
 	for _, stmt := range parts {
 		if stmt.node.GetDoStmt() != nil {
 			if effects, err := catalogstore.ReadMigrationEffects(stmt.node, stmt.sql); err == nil {
@@ -56,7 +57,22 @@ func (o *ownership) changedOwners(state *schemaState, parts []statement) []strin
 			case *pg.ViewStmt:
 				relation(n.View.Relname)
 			case *pg.AlterTableStmt:
-				relation(n.Relation.Relname)
+				tableChange := false
+				for _, command := range n.Cmds {
+					cmd := command.GetAlterTableCmd()
+					switch cmd.Subtype {
+					case pg.AlterTableType_AT_EnableTrig, pg.AlterTableType_AT_EnableAlwaysTrig,
+						pg.AlterTableType_AT_EnableReplicaTrig, pg.AlterTableType_AT_DisableTrig:
+						if name := triggers[n.Relation.Relname+"/"+cmd.Name]; name != "" {
+							function(name)
+							continue
+						}
+					}
+					tableChange = true
+				}
+				if tableChange {
+					relation(n.Relation.Relname)
+				}
 			case *pg.IndexStmt:
 				relation(n.Relation.Relname)
 			case *pg.CreateSeqStmt:
@@ -68,6 +84,7 @@ func (o *ownership) changedOwners(state *schemaState, parts []statement) []strin
 					relation(n.Relation.Relname)
 				}
 			case *pg.CreateTrigStmt:
+				triggers[n.Relation.Relname+"/"+n.Trigname] = functionName(n.Funcname)
 				function(functionName(n.Funcname))
 			case *pg.CreateFunctionStmt:
 				function(functionName(n.Funcname))

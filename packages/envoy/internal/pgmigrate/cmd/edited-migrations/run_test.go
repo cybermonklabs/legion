@@ -186,3 +186,15 @@ func TestHistoryMissingRevisionReportsCounts(t *testing.T) {
 		t.Fatalf("missing history counts: %s", &out)
 	}
 }
+
+func TestHistoryInfersCreatedTriggerOwner(t *testing.T) {
+	parts, err := statements(`create trigger a_other after update on b_table for each row execute function a_touch();
+		alter table b_table enable always trigger a_other;`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owners := fixtureOwnership().changedOwners(&schemaState{}, parts)
+	if len(owners) != 1 || owners[0] != "alpha" {
+		t.Fatalf("changed owners %v, want alpha alone for its trigger on beta's table", owners)
+	}
+}
