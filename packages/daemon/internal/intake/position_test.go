@@ -93,7 +93,7 @@ func TestTheHoldReadFindsPendingIssueEventsInBothSubjectForms(t *testing.T) {
 	js, stream := testJetStream(t)
 	feed := newDispatchFeed()
 	pool := testpg.ForProject(migratedPool(t))
-	consumers := &Consumers{pool: pool, stream: stream, spec: ConsumerSpec{
+	consumers := &Consumers{pool: pool, js: js, stream: stream, spec: ConsumerSpec{
 		Project: "CAPTURE", Clock: clock.Real(), ReadDispatchEvent: feed.read,
 	}}
 	send := func(subject, event string) uint64 {
@@ -123,7 +123,7 @@ func TestTheHoldHistoryNeedsItsOwnAdmissionEventsThroughTheListing(t *testing.T)
 	ctx := t.Context()
 	js, stream := testJetStream(t)
 	pool := testpg.ForProject(migratedPool(t))
-	consumers := &Consumers{pool: pool, stream: stream, spec: ConsumerSpec{Project: "CAPTURE", Clock: clock.Real()}}
+	consumers := &Consumers{pool: pool, js: js, stream: stream, spec: ConsumerSpec{Project: "CAPTURE", Clock: clock.Real()}}
 	const claimed = "CAPTURE-24"
 	if _, err := ApplyFact(ctx, pool, "dispatch", "dispatch-204", DispatchClaim{Key: claimed, Seq: 3, ClaimedBy: "user:operator"}); err != nil {
 		t.Fatal(err)
@@ -158,7 +158,7 @@ func TestHoldReceiptReadersCanOverlapOnTheSupervisionPool(t *testing.T) {
 	js, stream := testJetStream(t)
 	pool := testpg.ForProject(migratedPool(t))
 	overlap := &overlappingHoldReads{BeginPool: pool, firstHeld: make(chan struct{}), secondTried: make(chan struct{})}
-	consumers := &Consumers{pool: overlap, stream: stream, spec: ConsumerSpec{Project: "CAPTURE", Clock: clock.Real()}}
+	consumers := &Consumers{pool: overlap, js: js, stream: stream, spec: ConsumerSpec{Project: "CAPTURE", Clock: clock.Real()}}
 	feed := newDispatchFeed()
 	candidates := map[string]DispatchHold{}
 	var target uint64

@@ -9,6 +9,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/streamfloor"
 	"github.com/sjawhar/envoy/subjectforms"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -27,10 +28,14 @@ type DispatchHoldProof struct {
 
 type dispatchHistoryPage func(context.Context, string, int64) (dispatch.EventPage, error)
 
-func (c *Consumers) CheckDispatchHolds(ctx context.Context, floor, target int64, candidates map[string]DispatchHold, page dispatchHistoryPage) (DispatchHoldProof, error) {
+func (c *Consumers) CheckDispatchHolds(ctx context.Context, ackFloor, target int64, candidates map[string]DispatchHold, page dispatchHistoryPage) (DispatchHoldProof, error) {
 	read, cancel := c.spec.Clock.WithTimeout(ctx, consumerOldestBound)
 	defer cancel()
 	confirmed := DispatchHoldProof{Target: target, Keys: make(map[string]DispatchHold)}
+	floor, err := c.readFloor(read)
+	if err != nil {
+		return confirmed, fmt.Errorf("read the notification stream floor: %w", err)
+	}
 	var mu sync.Mutex
 	var group errgroup.Group
 	group.SetLimit(consumerOldestReads)
@@ -43,7 +48,7 @@ func (c *Consumers) CheckDispatchHolds(ctx context.Context, floor, target int64,
 		}
 		group.Go(func() error {
 			worker := pg.ForConcurrentWorker(read)
-			pending, err := c.holdEventsPending(worker, key, uint64(floor), uint64(target))
+			pending, err := c.holdEventsPending(worker, key, floor, uint64(ackFloor), uint64(target))
 			if err != nil {
 				return fmt.Errorf("read the pending Dispatch events of %s: %w", key, err)
 			}
@@ -62,15 +67,15 @@ func (c *Consumers) CheckDispatchHolds(ctx context.Context, floor, target int64,
 			return nil
 		})
 	}
-	err := group.Wait()
+	err = group.Wait()
 	return confirmed, errors.Join(err, read.Err())
 }
 
-func (c *Consumers) holdEventsPending(ctx context.Context, key string, floor, target uint64) (bool, error) {
+func (c *Consumers) holdEventsPending(ctx context.Context, key string, floor streamfloor.Floor, after, target uint64) (bool, error) {
 	prefix := subjectforms.IssueTopicPrefix
 	filters := []string{prefix + c.spec.Project + "." + key + ".>", prefix + key + ".>"}
-	for floor < target {
-		next, err := c.firstStoredFor(ctx, floor, filters)
+	for after < target {
+		next, err := c.firstStoredFor(ctx, floor, after+1, filters)
 		if err != nil || next == nil || next.Sequence > target {
 			return false, err
 		}
@@ -78,7 +83,7 @@ func (c *Consumers) holdEventsPending(ctx context.Context, key string, floor, ta
 		if err != nil || pending {
 			return pending, err
 		}
-		floor = next.Sequence
+		after = next.Sequence
 	}
 	return false, nil
 }

@@ -2,6 +2,7 @@ package intake
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -76,6 +77,49 @@ func TestTheConsumersReadNoStoredMessageBySubjectBelowTheReadFloor(t *testing.T)
 	}
 	if len(below) != 0 {
 		t.Fatalf("the consumers read the stream by subject from %v, below the floor %d", below, floor)
+	}
+}
+
+func TestAHeldKeyStaysHeldWhenItsPendingEventsStartBelowTheReadFloor(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	js, stream := testJetStream(t)
+	spec := consumerSpec(&lockedBuffer{})
+	for range 4 {
+		publish(t, js, "notifications.team.floor-filler", pullRequestOpenedEnvelope(t, 2))
+	}
+	info, err := stream.Info(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := info.State
+	if state.Msgs != 4 || state.FirstSeq != 1 || state.LastSeq != 4 {
+		t.Fatalf("fixture stream holds %d messages from %d through %d, want four from 1 through 4", state.Msgs, state.FirstSeq, state.LastSeq)
+	}
+	spec.ReadFloor = streamfloor.Bounds{Window: time.Hour, Bytes: 2*state.Bytes/state.Msgs + 1}
+	consumers, err := OpenConsumers(ctx, js, testpg.ForProject(migratedPool(t)), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire := watchReadsBySubject(t, js.Conn())
+	key := spec.Project + "-11"
+	candidates := map[string]DispatchHold{key: {Stamp: 1, AppliedSeq: 2, ListedSeq: 2}}
+
+	proof, err := consumers.CheckDispatchHolds(ctx, 1, 4, candidates, nil)
+	if !errors.Is(err, errBelowFloor) || len(proof.Keys) != 0 {
+		t.Errorf("held key below the read floor yielded %v, error %v, want no proof and %v", proof.Keys, err, errBelowFloor)
+	}
+	if starts := wire.since(t, js.Conn()); len(starts) != 0 {
+		t.Errorf("the below-floor proof issued subject reads from %v, want none", starts)
+	}
+
+	proof, err = consumers.CheckDispatchHolds(ctx, 2, 4, candidates, nil)
+	if _, confirmed := proof.Keys[key]; !confirmed || err != nil {
+		t.Errorf("the same key with its unread range starting at the read floor yielded %v, error %v, want %s confirmed", proof.Keys, err, key)
+	}
+	starts := wire.since(t, js.Conn())
+	if len(starts) == 0 || slices.ContainsFunc(starts, func(start uint64) bool { return start != 3 }) {
+		t.Errorf("the proof within the floor issued subject reads from %v, want at least one from 3 and none from elsewhere", starts)
 	}
 }
 

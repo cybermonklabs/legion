@@ -666,10 +666,10 @@ func (c *Consumers) firstStoredFrom(ctx context.Context, info *jetstream.Consume
 	if info.Config.FilterSubject != "" {
 		filters = append(filters, info.Config.FilterSubject)
 	}
-	return c.firstStoredFor(ctx, after, filters)
+	return c.firstStoredFor(ctx, floor, start, filters)
 }
 
-func (c *Consumers) firstStoredFor(ctx context.Context, after uint64, filters []string) (*jetstream.RawStreamMsg, error) {
+func (c *Consumers) firstStoredFor(ctx context.Context, floor streamfloor.Floor, start uint64, filters []string) (*jetstream.RawStreamMsg, error) {
 	var (
 		mu     sync.Mutex
 		first  *jetstream.RawStreamMsg
