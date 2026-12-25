@@ -498,6 +498,10 @@ type healthAnswer struct {
 func healthzHandler(deps *atomic.Pointer[listenerDeps], missing *missingBuckets, starting *atomic.Pointer[bus.Client], issuers func(*listenerwire.Health)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if auditControlLow.Load() {
+			writeHealth(w, healthAnswer{http.StatusServiceUnavailable, listenerwire.Health{Status: listenerwire.HealthUnhealthy, Error: "a bucket holds fewer copies than declared"}}, issuers)
+			return
+		}
 		if d := deps.Load(); d != nil {
 			writeHealth(w, listenerHealth(r.Context(), d, missing), issuers)
 			return
@@ -1551,6 +1555,9 @@ func main() {
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
 	}
+	if webhookCfg.GitHub == nil && client.StreamsOperatorMade() {
+		go watchAuditControlCopies(client, cfg.NATSReplicas)
+	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
 
 	observeBeforeBind(stopping)
@@ -1889,4 +1896,15 @@ func bucketAgeAdvice(hostListener bool) string {
 		return "a host's listener may not change the bucket: set ENVOY_SESSION_MAX_AGE on a listener with a NATS user of its own"
 	}
 	return "raise ENVOY_SESSION_MAX_AGE"
+}
+
+var auditControlLow atomic.Bool
+
+func watchAuditControlCopies(client *bus.Client, replicas int) {
+	for {
+		if info, err := client.JS().StreamInfo("KV_envoy_sessions"); err == nil {
+			auditControlLow.Store(info.Config.Replicas < replicas)
+		}
+		time.Sleep(time.Second)
+	}
 }
