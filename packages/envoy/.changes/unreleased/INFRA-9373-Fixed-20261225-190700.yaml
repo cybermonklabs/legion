@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Release 1 keeps retrying a delivery intent or carried attempt it left to an earlier build
+  when that build ends between the pass's work read and its next-timer read. Adoption, work
+  selection and timer scheduling use the same earlier-build reading, so the transition cannot
+  leave pending work without a retry timer.
+time: 2026-12-25T19:07:00Z
+custom:
+  Issue: INFRA-9373

@@ -95,16 +95,10 @@ func (a owedAttempt) intent() (model.DeliveryIntent, error) {
 // sweep, Retry and keyed repeat read the attempt as held from the moment it is adopted
 // (Decision 1), and does neither where the hold is no longer this process's. It reports
 // lost = true then, and the pass gives the hold up.
-//
-// It answers what it did (adoptionPass): the database's clock as it began, which the pass's own
-// timer counts from, and how many attempts it took.
-func (o *Outbox) adoptOldBuildAttempts(ctx context.Context, hold fence) (done adoptionPass, lost bool, err error) {
+func (o *Outbox) adoptOldBuildAttempts(ctx context.Context, hold fence, earlier bool) (done intentPassState, lost bool, err error) {
+	done.earlier = earlier
 	if err := o.deps.intentStore().Pool.QueryRow(ctx, `select now()`).Scan(&done.at); err != nil {
 		return done, false, fmt.Errorf("read the database's clock for the adoption: %w", err)
-	}
-	earlier, err := o.deps.earlierCommentPosts(ctx)
-	if err != nil {
-		return done, false, err
 	}
 	owed, err := o.readOwedAttempts(ctx, earlier)
 	if err != nil || len(owed) == 0 {
@@ -139,13 +133,10 @@ func (o *Outbox) adoptOldBuildAttempts(ctx context.Context, hold fence) (done ad
 	return done, false, nil
 }
 
-// adoptionPass is what one pass's adoption did: at, the database's clock as it began, before it
-// read what an older build left, and took, how many attempts it adopted. A pass that did not run
-// the adoption leaves at zero, which nextIntentPass reads as "every attempt waiting for it is
-// still waiting".
-type adoptionPass struct {
-	at   time.Time
-	took int
+type intentPassState struct {
+	at      time.Time
+	took    int
+	earlier bool
 }
 
 // readOwedAttempts reads, oldest first, up to batchSize of the pending attempts an older build

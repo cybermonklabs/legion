@@ -324,7 +324,7 @@ func TestAnExistingIntentWaitsForAnOldSendersClaimToLapse(t *testing.T) {
 			if sends := listener.sendsUnder(intent.DedupeID); len(sends) != 0 {
 				t.Fatalf("the relay sent while the old claim was live: %v", sends)
 			}
-			due := box.nextIntentPass(ctx, false, time.Time{})
+			due := box.nextIntentPass(ctx, false, intentPassState{})
 			if !due.relaying || due.relay <= 0 || due.relay > model.DeliveryClaimLapse {
 				t.Fatalf("the next intent pass is %+v, want a timer at the old claim's lapse", due)
 			}
@@ -336,7 +336,7 @@ func TestAnExistingIntentWaitsForAnOldSendersClaimToLapse(t *testing.T) {
 				}
 				return free
 			})
-			due = box.nextIntentPass(ctx, false, time.Time{})
+			due = box.nextIntentPass(ctx, false, intentPassState{})
 			if !due.relaying || due.relay <= 0 {
 				t.Fatalf("the next intent pass is %+v after the claim lapsed, want a retry timer", due)
 			}
