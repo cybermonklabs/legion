@@ -301,9 +301,7 @@ type Server struct {
 	jetStream bool
 	monitor   string
 	started   time.Time
-	// routing is what routeSet checks of the Options the member last started or reloaded with:
-	// /routez reports only each route's negotiated compression, and nothing of the first PING.
-	routing routeOptions
+	routing   routeOptions
 }
 
 func (s *Server) URL() string { return s.url }
@@ -644,9 +642,6 @@ type routeOptions struct {
 	shortFirstPingOff bool
 }
 
-// routeOptionsOf reads opts' cluster compression, where an unset mode is accept, which nats-server
-// sets in its stead (nats-server v2.15.4 server/opts.go:6297-6302), and whether the short first
-// PING is off, as serverOptions turns it off for a member with an auth callout.
 func routeOptionsOf(opts *natsserver.Options) routeOptions {
 	compression := opts.Cluster.Compression.Mode
 	if compression == "" {
@@ -872,10 +867,6 @@ func (s *Server) begin(t testing.TB) *launching {
 	return launch
 }
 
-// abandon shuts down a member whose start failed. It first waits, until testnats' bound, for the
-// member's Start to return: Shutdown runs once (nats-server v2.15.4 server/server.go:3369), and a
-// Start still inside startMonitoring can open its monitor listener after it (:3913-4009). A test
-// with no deadline has no bound, so its member shuts down at once.
 func (l *launching) abandon(t testing.TB) {
 	if l.launched {
 		return
@@ -1033,11 +1024,6 @@ func serverOptions(path string, serverArgs []string, store, host string, authent
 		opts.LameDuckDuration = rigLameDuck
 		opts.LameDuckGracePeriod = rigLameDuckGrace
 	}
-	// With the short first PING off, a route's first PING waits the full ping interval (2 min by
-	// default, nats-server v2.15.4 server/const.go:125) plus a random delay of up to a fifth of it
-	// (client.go:7397-7409), so its round trip cannot show the route live in time (SettledRoutes).
-	// Such a member runs one pooled route connection, which carries $G (route.go:545-548), and a
-	// request and reply in $G between two members proves that connection instead (routeProbe).
 	if opts.AuthCallout != nil && !settings.keepShortFirstPing {
 		opts.DisableShortFirstPing = true
 		opts.Cluster.PoolSize = 1

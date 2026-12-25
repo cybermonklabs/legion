@@ -100,6 +100,7 @@ type hub struct {
 	callout  *cmdtest.Process
 	http     *http.Client
 	ctx      context.Context
+	interest map[int]*nats.Conn
 }
 
 func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
@@ -347,6 +348,7 @@ type route struct {
 	Account    string   `json:"account"`
 	RTT        string   `json:"rtt"`
 	Subjects   []string `json:"subscriptions_list"`
+	NumSubs    uint32   `json:"subscriptions"`
 }
 
 func (h *hub) routes(i int, query string) ([]route, error) {
@@ -473,6 +475,9 @@ func (h *hub) awaitCluster(t *testing.T) {
 		return ""
 	}
 	testwait.Until(t, "settled routes, on which the meta leader places a three-copy stream", func() (string, bool) {
+		if err := h.holdInterest(t); err != nil {
+			return err.Error(), false
+		}
 		before, err := h.settledRoutes()
 		if err != nil {
 			return err.Error(), false
@@ -489,6 +494,113 @@ func (h *hub) awaitCluster(t *testing.T) {
 		}
 		return "", true
 	})
+}
+
+const hubInterestSubject = "_testnats.route.interest.held.here"
+
+func (h *hub) holdInterest(t *testing.T) error {
+	t.Helper()
+	if h.interest == nil {
+		h.interest = make(map[int]*nats.Conn, len(h.urls))
+	}
+	for i, server := range h.urls {
+		if conn := h.interest[i]; conn != nil {
+			if !conn.IsClosed() {
+				cid, err := conn.GetClientID()
+				if err != nil {
+					conn.Close()
+					delete(h.interest, i)
+					return fmt.Errorf("read member n%d's connection holding %s in account $G: %w", i+1, hubInterestSubject, err)
+				}
+				account, subscribed, err := h.heldSubscription(i, cid)
+				if err != nil {
+					conn.Close()
+					delete(h.interest, i)
+					return fmt.Errorf("read member n%d's subscription to %s in account $G: %w", i+1, hubInterestSubject, err)
+				}
+				if subscribed && account == "$G" {
+					continue
+				}
+			}
+			conn.Close()
+			delete(h.interest, i)
+		}
+		option, err := nats.NkeyOptionFromSeed(h.seeds["admin"])
+		if err != nil {
+			return fmt.Errorf("read the static admin credential for member n%d's interest in %s in account $G: %w", i+1, hubInterestSubject, err)
+		}
+		conn, err := testnats.ConnectSeed(t, server, "", option, nats.Name(t.Name()+"/route-interest"))
+		if err != nil {
+			return fmt.Errorf("connect to member n%d to hold %s in account $G as admin: %w", i+1, hubInterestSubject, err)
+		}
+		t.Cleanup(conn.Close)
+		if _, err := conn.SubscribeSync(hubInterestSubject); err != nil {
+			conn.Close()
+			return fmt.Errorf("hold member n%d's interest in %s in account $G: %w", i+1, hubInterestSubject, err)
+		}
+		if err := conn.FlushWithContext(h.ctx); err != nil {
+			conn.Close()
+			return fmt.Errorf("hold member n%d's interest in %s in account $G: %w", i+1, hubInterestSubject, err)
+		}
+		cid, err := conn.GetClientID()
+		if err != nil {
+			conn.Close()
+			return fmt.Errorf("read the id of member n%d's connection holding %s in account $G: %w", i+1, hubInterestSubject, err)
+		}
+		account, subscribed, err := h.heldSubscription(i, cid)
+		if err != nil {
+			conn.Close()
+			return fmt.Errorf("read member n%d's subscription to %s in account $G: %w", i+1, hubInterestSubject, err)
+		}
+		switch {
+		case !subscribed:
+			if err := conn.FlushWithContext(h.ctx); err != nil {
+				conn.Close()
+				return fmt.Errorf("member n%d's connection %d stopped answering after its subscription to %s in account %s was absent: %w", i+1, cid, hubInterestSubject, account, err)
+			}
+			conn.Close()
+			t.Fatalf("member n%d holds no subscription to %s from the admin connection in account %s: the member's config refuses the interest required in account $G", i+1, hubInterestSubject, account)
+		case account != "$G":
+			conn.Close()
+			t.Fatalf("member n%d's admin connection holding %s landed in account %s, not $G", i+1, hubInterestSubject, account)
+		}
+		h.interest[i] = conn
+	}
+	return nil
+}
+
+func (h *hub) heldSubscription(i int, cid uint64) (string, bool, error) {
+	var conns struct {
+		Conns []struct {
+			CID     uint64 `json:"cid"`
+			Account string `json:"account"`
+		} `json:"connections"`
+	}
+	if err := h.monitor(i, fmt.Sprintf("/connz?cid=%d&auth=1", cid), &conns); err != nil {
+		return "", false, err
+	}
+	if len(conns.Conns) != 1 || conns.Conns[0].CID != cid {
+		return "", false, fmt.Errorf("the server lists no connection %d", cid)
+	}
+	account := conns.Conns[0].Account
+	if account == "" {
+		account = "$G"
+	}
+	var subs struct {
+		Subs []struct {
+			CID     uint64 `json:"cid"`
+			Subject string `json:"subject"`
+		} `json:"subscriptions_list"`
+	}
+	if err := h.monitor(i, "/subsz?subs=1&acc="+url.QueryEscape(account)+"&test="+url.QueryEscape(hubInterestSubject)+"&limit=2147483647", &subs); err != nil {
+		return account, false, err
+	}
+	for _, sub := range subs.Subs {
+		if sub.CID == cid && sub.Subject == hubInterestSubject {
+			return account, true, nil
+		}
+	}
+	return account, false, nil
 }
 
 func (h *hub) settledRoutes() (string, error) {
@@ -511,10 +623,13 @@ func (h *hub) settledRoutes() (string, error) {
 		}
 		pools[members[i]] = varz.Cluster.PoolSize
 		for _, route := range routes {
-			conns[members[i]] = append(conns[members[i]], testnats.RouteConn{Rid: route.Rid, Peer: route.RemoteName, Account: route.Account, RTT: route.RTT})
+			conns[members[i]] = append(conns[members[i]], testnats.RouteConn{Rid: route.Rid, Peer: route.RemoteName, Account: route.Account, RTT: route.RTT, NumSubs: route.NumSubs})
 		}
 	}
-	return testnats.SettledRoutes(members, conns, pools)
+	return testnats.SettledRoutes(members, conns, pools, []testnats.RouteAccount{
+		{Name: "$G"},
+		{Name: "$SYS", Pinned: true},
+	})
 }
 
 func (h *hub) request(reads *testnats.ReadLimit, conn *nats.Conn, subject string, body []byte) (*nats.Msg, error) {

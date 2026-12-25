@@ -170,6 +170,20 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   The scripts and stacks read those endpoints instead of adding a port to a fixed host.
   The `nats-server` processes that `packages/envoy/infra/gcp`'s natslive tests run as the clustered hub's pods, route servers and rogue servers also listen at such addresses (`-a`).
 
+- `packages/envoy/internal/testnats` and the real-hub fixture require the whole route pool and a positive round trip on every ordinary route before checking cluster readiness.
+  Under the supported default compression mode, `accept`, a route's round trip alone can precede the peer's registration.
+  Registration is proved for each account the caller actually uses: peer interest must appear on that account's dedicated route, or its pooled route at FNV-1a(account name) modulo the larger configured pool size of the pair.
+  Route monitors list pooled connections in slot order; readers preserve that order until the account's route is selected.
+  The evaluator reads subscription counts per peer and per route, not local subscriptions or an aggregate subject map.
+  The global account's otherwise-unused route gets interest from one retained subscription per member, validated by its own connection ID, actual account and subject.
+  The real-hub fixture uses its existing static admin credential for that hold; it adds no account or credential.
+  A local hold supplies interest but does not prove peer registration.
+  Other empty pool slots still need the whole-pool and round-trip checks, not fabricated subscriptions; the system account requires its pinned route.
+  Callout configurations with one pooled connection and no short first PING retain their existing global- and system-account request probes.
+  Readiness compares route identities before and after the members' statistics and records, or the real hub's unchanged placement probe.
+  A missing subscription on a fresh hold is a configuration refusal only after a new flush succeeds on the same no-reconnect connection: supported legacy teardown removes subscriptions before unregistering the connection ID.
+  A failed flush retries within the existing absolute bound, and a lost established hold is rebuilt.
+
 - Of those, the route check's staged hub (`clusteredhub_routecheck_fixture_live_test.go`) keeps each server's route port, and each peer's, on the `127.0.0.x` address the rows name it by, `127.0.0.1` being the pods' IP:
   the check takes a route connection from a pod IP as the hub's own, and a route from `127.0.0.1` reads as from `127.0.0.1` on any loopback (the Linux kernel's sources every loopback connection from `127.0.0.1` whatever `127/8` address it dials;
   gVisor's sources it from the address dialed).

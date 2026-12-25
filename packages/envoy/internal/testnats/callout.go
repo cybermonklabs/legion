@@ -92,8 +92,6 @@ func CalloutAuthorization(keys CalloutKeys, static ...StaticUser) string {
 	return calloutAuthorization(keys, static, nil)
 }
 
-// calloutAuthorization is CalloutAuthorization with the users in bypass also left out of the
-// callout, by name: the cluster's system user, which the start asks as (askStatistics).
 func calloutAuthorization(keys CalloutKeys, static []StaticUser, bypass []string) string {
 	return strings.TrimPrefix(calloutConfig(keys, nil, static, bypass), "jetstream {}\n")
 }

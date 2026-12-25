@@ -387,9 +387,6 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 	args := websocketArgs(t, keys, adminKey, fallbackKey)
 	machineID := clusteredHubListenerLiveMachineID
 	args.Users = append(args.Users, gcp.NATSUserArgs{Name: "roll-listener", NKey: listenerKey, ListenerMachineID: &machineID})
-	// testnats proves the routes of members that run an auth callout with two users that skip the
-	// callout (testnats.RouteProbeUsers): its probe user among the hub's users, and its system user
-	// by name in auth_users, which the hub renders from its users' nkeys alone.
 	probe := testnats.NewRouteProbeUsers(t)
 	args.Users = append(args.Users, gcp.NATSUserArgs{Name: "testnats-route-probe", NKey: probe.Probe.NKey, Permissions: &gcp.PermissionsArgs{
 		Publish: nats.RulesArgs{Allow: probe.Probe.Publish}, Subscribe: nats.RulesArgs{Allow: probe.Probe.Subscribe},

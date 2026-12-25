@@ -214,12 +214,6 @@ func HoldStreamWithoutLeader(t testing.TB, cluster *Cluster, stream string) *Lea
 	return &LeaderlessStream{cluster: cluster, Info: answer, Stopped: stopped, Kept: kept}
 }
 
-// awaitLeaderNamed waits until member kept names member leader the leader of Raft group group. A
-// copy with no leader answers a read of its stream naming none only by nats-server's rule (v2.15.4
-// server/jetstream_cluster.go:1578-1592): one that has had a leader (raft.go:4829-4830), once its
-// server's JetStream has run startupThreshold, 10 s (:1580-1586); one that never had a leader, only
-// once its group is older than lostQuorumInterval, 10 s (:1589-1591, raft.go:333). So the hold
-// stops the leader only once the copy it leaves running has heard it.
 func (c *Cluster) awaitLeaderNamed(t testing.TB, kept, leader int, group string) {
 	t.Helper()
 	what := fmt.Sprintf("member %s, the copy of Raft group %s to be left running, to name member %s its leader", c.Name(kept), group, c.Name(leader))
@@ -311,15 +305,6 @@ func (c *Cluster) stepDownMeta(t testing.TB, leader, to int) error {
 	return nil
 }
 
-// firstStreamInfo is the first stream info that a read of stream on the server at url draws. It
-// sends the read again at each poll without dropping the reads already sent, all answered on one
-// inbox: a copy whose stream has no leader stays silent until it finds the group leaderless, then
-// answers at once (nats-server v2.15.4 server/jetstream_api.go:2105-2138), so a read is never cut
-// off before its answer comes. An error answer is read past. On return the inbox is unsubscribed
-// and the connection closed, which drops the answers to the other reads. It dials without
-// AwaitJetStream, whose account-info read waits a fixed time for the meta leader's answer and spends
-// it whole when a meta handover drops the read; the stream info it waits for shows JetStream
-// answering.
 func firstStreamInfo(t testing.TB, url, stream, what string) *natsgo.StreamInfo {
 	t.Helper()
 	conn := dialAs(t, url, "")

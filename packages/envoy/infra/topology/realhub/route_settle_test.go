@@ -13,19 +13,14 @@ import (
 )
 
 // The hub's settle check reads each member's /routez and /varz as nats-server serves them, and
-// counts a peer as routed only over its whole pool of connections, the larger of the two members'
-// pool sizes: the system account's pinned connection ("account": "$SYS") stays up while every pool
-// connection between two members is down, and the pool's next registration, the first again,
-// clears each one's record of the other. Two members that solicited each other at once can each
-// hold one pool connection that the other is closing; only the whole pool shows a connection both
-// hold, so a pool of 1 is refused. Every connection a member lists, pooled or pinned, must also
-// report a measured round trip ("rtt"): one that its dialer lists after the other member closed it
-// as a duplicate never gets the PONG that measures it. Each row serves three members' /routez, and
-// its pool size on /varz, from stand-in monitors through the hub's own reader.
+// requires the whole route pool, a positive round trip ("rtt") on every route, and peer interest
+// ("subscriptions") on each required account's route ($G's pool slot and pinned $SYS). These rows
+// supply positive subscription counts so each case isolates the whole-pool, pinned-route and RTT
+// failures through the hub's own reader.
 func TestTheHubsSettleCheckCountsOnlyAPoolConnectionAsARouteToAPeer(t *testing.T) {
 	t.Parallel()
 	route := func(rid int, peer, account string) map[string]any {
-		r := map[string]any{"rid": rid, "remote_name": peer, "rtt": "1.2ms"}
+		r := map[string]any{"rid": rid, "remote_name": peer, "rtt": "1.2ms", "subscriptions": 1}
 		if account != "" {
 			r["account"] = account
 		}
@@ -45,14 +40,11 @@ func TestTheHubsSettleCheckCountsOnlyAPoolConnectionAsARouteToAPeer(t *testing.T
 			"n3": append(pool("n1", 11, 8, 9, 10), pool("n2", 15, 12, 13, 14)...),
 		}
 	}
-	// unmeasured is a connection as a member lists it before its first PONG.
 	unmeasured := func(rid int, peer, account string) map[string]any {
 		r := route(rid, peer, account)
 		r["rtt"] = "0s"
 		return r
 	}
-	// crossed is a connection as its dialer lists it after the other member closed it as a
-	// duplicate: it never gets the PONG that measures it.
 	crossed := func(rid int, peer, account string) map[string]any {
 		r := unmeasured(rid, peer, account)
 		r["did_solicit"] = true

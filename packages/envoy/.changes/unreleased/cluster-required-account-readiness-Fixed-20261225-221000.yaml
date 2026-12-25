@@ -1,0 +1,7 @@
+kind: Fixed
+body: |
+  Test cluster readiness verifies peer registration on each required account's
+  route, including the real-hub fixture, while retaining full route-pool and
+  round-trip checks. A connection whose subscriptions disappear during legacy
+  server teardown is retried instead of reported as a configuration refusal.
+time: 2026-12-25T22:10:00Z

@@ -23,7 +23,6 @@ func toArmedPeriod(now time.Time, armed []time.Time) (time.Time, bool) {
 	return armed[0], true
 }
 
-// movedKeepClock is the clock a keeper keeps its period on when the test moves it (keptOnFake).
 func movedKeepClock(keeper *Client) (*clocktest.Fake, bool) {
 	keeps, ok := keeper.keepClock.(*clocktest.Fake)
 	return keeps, ok
