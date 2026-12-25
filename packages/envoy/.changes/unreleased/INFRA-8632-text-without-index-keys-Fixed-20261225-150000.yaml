@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A context change that names a topic whose text catch-up holds without its index keys, as a
+  topic unfollowed 72 hours ago is left, charges and stores those index keys in the topic's place
+  in the request. Before, one such topic ahead of the point where the context's byte budget ran out
+  made the change answer `unavailable` with every topic it had paid for given back and none stored.
+  The index keys of all such topics of a change, a registration in parts among them, are now charged
+  in one write of the budget record, where each topic took a write of its own.
+time: 2026-12-25T15:00:00Z
+custom:
+    Issue: INFRA-8632
