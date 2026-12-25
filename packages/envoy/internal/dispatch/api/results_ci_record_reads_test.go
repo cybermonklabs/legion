@@ -213,7 +213,6 @@ func TestAFailedReadOfGitHubTheRecordHoldsIsTheCauseOfTheUnreadItLeaves(t *testi
 		{cievents.GapSuiteRunning, "", false},
 	} {
 		t.Run(row.reason, func(t *testing.T) {
-			t.Parallel()
 			options, _ := resultsGitHubCountedOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
 				func(string, string) (int, string) { return http.StatusOK, "diverged" })
 			options.ciEvidence = gapCIEvidence{gap: cievents.Gap{SuiteID: 41, Reason: row.reason}}

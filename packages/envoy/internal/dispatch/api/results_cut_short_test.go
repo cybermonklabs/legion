@@ -289,7 +289,6 @@ const cutQuietSpan = 500 * time.Millisecond
 func TestACutReadStoresTheWholeAnswersThatLandWithinItsDeadline(t *testing.T) {
 	t.Parallel()
 	t.Run("a writer's read", func(t *testing.T) {
-		t.Parallel()
 		standIn := newReadThroughStandIn(t, parityRepo)
 		clock := clocktest.New(historyClockStart)
 		first, database, served := standIn.process(t, nil, onTheClock(clock, cutReadSlots))
@@ -402,7 +401,6 @@ func TestACutReadStoresTheWholeAnswersThatLandWithinItsDeadline(t *testing.T) {
 		}
 	})
 	t.Run("a read-only caller's read", func(t *testing.T) {
-		t.Parallel()
 		rig, standIn, pair, issue := readOnlyCutShortRig(t, "SHUT")
 		github := newCutShortGitHub(t, issue, 0)
 		standIn.fake.answers(github.answer(t.Context()))
@@ -569,69 +567,25 @@ func TestAnAnswerStoredAsTheCallerLeavesIsRecordedForEveryProcess(t *testing.T) 
 	}
 }
 
-func TestACommitPullsAskCutByTheReadsDeadlineReleasesTheClaim(t *testing.T) {
-	t.Parallel()
+type commitPullsCut struct {
+	name, project string
+	plant         func(rig *diagnosticsRig) string
+	before        func(t *testing.T, rig *diagnosticsRig, mark int)
+	refused       int
+	wants         []causeWant
+	failed        bool
+}
+
+var (
+	unheadedPulls       = pullsKey(parityRepo, unheadedCommit)
+	historyPastDeadline = causeWant{dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(62)}, githubDeadlineCause}
+)
+
+func cutCommitPullsAsks(t *testing.T, rows []commitPullsCut) {
+	t.Helper()
 	appKey := fixtureAppPEM(t)
-	pulls := pullsKey(parityRepo, unheadedCommit)
-	pastDeadline := causeWant{dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(62)}, githubDeadlineCause}
-	for _, row := range []struct {
-		name, project string
-		plant         func(rig *diagnosticsRig) string
-		before        func(t *testing.T, rig *diagnosticsRig, mark int)
-		refused       int
-		wants         []causeWant
-		failed        bool
-	}{
-		{name: "the commit's pull requests held past the deadline", project: "CPA",
-			plant: func(*diagnosticsRig) string { return pulls },
-			wants: []causeWant{{dependencyCommitPulls, map[string]any{"repo": parityRepo, "commit": unheadedCommit}, githubDeadlineCause}}},
-		{name: "the commit list of the pull request GitHub names past the commit held past the deadline", project: "CPB",
-			plant: func(rig *diagnosticsRig) string {
-				rig.namesPullPast()
-				return messagesKey(parityRepo, 62)
-			},
-			wants: []causeWant{pastDeadline}},
-		{name: "the commit list of the pull request GitHub names past the commit held past the deadline, and the store of the answer failing", project: "CPD",
-			plant: func(rig *diagnosticsRig) string {
-				rig.namesPullPast()
-				return messagesKey(parityRepo, 62)
-			},
-			refused: 62,
-			wants: []causeWant{pastDeadline,
-				{dependencyStore, map[string]any{"repo": parityRepo, "commit": unheadedCommit}, "this test refuses the write of pull request 62"}}},
-		{name: "the commit list of the pull request GitHub names at the commit held past the deadline", project: "CPE",
-			plant: func(rig *diagnosticsRig) string {
-				rig.namesUnattributedPull()
-				return messagesKey(parityRepo, 62)
-			},
-			wants: []causeWant{pastDeadline}},
-		{name: "the commit list of one pull request GitHub names past the commit held past the deadline, and another's answering 500", project: "CPF",
-			plant: func(rig *diagnosticsRig) string {
-				rig.github.answer(pulls, discoveryAnswered("["+parityOpenPullTitled(63, pastHeadCommit, "Tidy the docs")+","+
-					parityOpenPullTitled(62, pastHeadCommit, "Tidy the build")+"]"))
-				rig.github.answer(messagesKey(parityRepo, 63), discoveryServerError)
-				return messagesKey(parityRepo, 62)
-			},
-			before: failedHistoryLine(63),
-			wants:  []causeWant{pastDeadline, {dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(63)}, "500"}}, failed: true},
-		{name: "the commit list of the pull request GitHub names at the commit held past the deadline, and that of one it names past it answering 500", project: "CPG",
-			plant: func(rig *diagnosticsRig) string {
-				rig.github.answer(pulls, discoveryAnswered("["+parityOpenPullTitled(63, pastHeadCommit, "Tidy the docs")+","+
-					parityOpenPullTitled(62, unheadedCommit, "Tidy the build")+"]"))
-				rig.github.answer(messagesKey(parityRepo, 63), discoveryServerError)
-				return messagesKey(parityRepo, 62)
-			},
-			before: failedHistoryLine(63),
-			wants:  []causeWant{{dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(63)}, "500"}}, failed: true},
-		{name: "the commit's pull requests answering 502 at every try", project: "CPC",
-			plant: func(rig *diagnosticsRig) string {
-				rig.github.answer(pulls, discoveryBadGateway)
-				return ""
-			},
-			wants: []causeWant{{dependencyCommitPulls, map[string]any{"repo": parityRepo, "commit": unheadedCommit}, "502"}}, failed: true},
-	} {
+	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			clock := clocktest.New(historyClockStart)
 			rig := newDiagnosticsRig(t, appKey, row.project, onTheClock(clock, 0))
 			rig.upload(t, parityBeforeMergeCheck)
@@ -687,15 +641,86 @@ func TestACommitPullsAskCutByTheReadsDeadlineReleasesTheClaim(t *testing.T) {
 				t.Errorf("the first read recorded %v answered for every process, want nothing recorded", answered)
 			}
 			rig.github.holds(nil)
-			rig.github.answer(pulls, discoveryAnswered("[]"))
+			rig.github.answer(unheadedPulls, discoveryAnswered("[]"))
 			want := 1
 			if row.failed {
 				want = 0
 			}
 			_, asked := rig.read(t, discoveryWriter, "the second read")
-			wantAsked(t, asked, pulls, want)
+			wantAsked(t, asked, unheadedPulls, want)
 		})
 	}
+}
+
+func TestACommitPullsAskCutByTheReadsDeadlineReleasesTheClaim(t *testing.T) {
+	t.Parallel()
+	cutCommitPullsAsks(t, []commitPullsCut{
+		{name: "the commit's pull requests held past the deadline", project: "CPA",
+			plant: func(*diagnosticsRig) string { return unheadedPulls },
+			wants: []causeWant{{dependencyCommitPulls, map[string]any{"repo": parityRepo, "commit": unheadedCommit}, githubDeadlineCause}}},
+		{name: "the commit list of the pull request GitHub names at the commit held past the deadline", project: "CPE",
+			plant: func(rig *diagnosticsRig) string {
+				rig.namesUnattributedPull()
+				return messagesKey(parityRepo, 62)
+			},
+			wants: []causeWant{historyPastDeadline}},
+	})
+}
+
+func TestACommitListPastTheCommitCutByTheReadsDeadlineReleasesTheClaim(t *testing.T) {
+	t.Parallel()
+	cutCommitPullsAsks(t, []commitPullsCut{
+		{name: "the commit list of the pull request GitHub names past the commit held past the deadline", project: "CPB",
+			plant: func(rig *diagnosticsRig) string {
+				rig.namesPullPast()
+				return messagesKey(parityRepo, 62)
+			},
+			wants: []causeWant{historyPastDeadline}},
+		{name: "the commit list of the pull request GitHub names past the commit held past the deadline, and the store of the answer failing", project: "CPD",
+			plant: func(rig *diagnosticsRig) string {
+				rig.namesPullPast()
+				return messagesKey(parityRepo, 62)
+			},
+			refused: 62,
+			wants: []causeWant{historyPastDeadline,
+				{dependencyStore, map[string]any{"repo": parityRepo, "commit": unheadedCommit}, "this test refuses the write of pull request 62"}}},
+	})
+}
+
+func TestAHistoryAnswering500BesideACutAskFailsTheCommitPullsClaim(t *testing.T) {
+	t.Parallel()
+	cutCommitPullsAsks(t, []commitPullsCut{
+		{name: "the commit list of one pull request GitHub names past the commit held past the deadline, and another's answering 500", project: "CPF",
+			plant: func(rig *diagnosticsRig) string {
+				rig.github.answer(unheadedPulls, discoveryAnswered("["+parityOpenPullTitled(63, pastHeadCommit, "Tidy the docs")+","+
+					parityOpenPullTitled(62, pastHeadCommit, "Tidy the build")+"]"))
+				rig.github.answer(messagesKey(parityRepo, 63), discoveryServerError)
+				return messagesKey(parityRepo, 62)
+			},
+			before: failedHistoryLine(63),
+			wants:  []causeWant{historyPastDeadline, {dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(63)}, "500"}}, failed: true},
+		{name: "the commit list of the pull request GitHub names at the commit held past the deadline, and that of one it names past it answering 500", project: "CPG",
+			plant: func(rig *diagnosticsRig) string {
+				rig.github.answer(unheadedPulls, discoveryAnswered("["+parityOpenPullTitled(63, pastHeadCommit, "Tidy the docs")+","+
+					parityOpenPullTitled(62, unheadedCommit, "Tidy the build")+"]"))
+				rig.github.answer(messagesKey(parityRepo, 63), discoveryServerError)
+				return messagesKey(parityRepo, 62)
+			},
+			before: failedHistoryLine(63),
+			wants:  []causeWant{{dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(63)}, "500"}}, failed: true},
+	})
+}
+
+func TestACommitPullsReadAnswering502AtEveryTryFailsTheClaim(t *testing.T) {
+	t.Parallel()
+	cutCommitPullsAsks(t, []commitPullsCut{
+		{name: "the commit's pull requests answering 502 at every try", project: "CPC",
+			plant: func(rig *diagnosticsRig) string {
+				rig.github.answer(unheadedPulls, discoveryBadGateway)
+				return ""
+			},
+			wants: []causeWant{{dependencyCommitPulls, map[string]any{"repo": parityRepo, "commit": unheadedCommit}, "502"}}, failed: true},
+	})
 }
 
 func failedHistoryLine(number int) func(t *testing.T, rig *diagnosticsRig, mark int) {

@@ -265,71 +265,51 @@ const (
 	comparedWithMainAlone = "compared with main at no merge commit"
 )
 
-// TestAnUnprovenMergeLeavesABranchCheckNotKnownOnlyWhereItCouldBeTheNewest: k5, an after_merge
-// check, k6, a default_branch check, and k7 and k8, the same checks scoped by ci_repo to the issue's
-// own repository, each hold a pass at a commit of main that holds every merge into main below. Each
-// merge carries its merge commit and its time of merge, and each unproven one is credited to the
-// issue by a commit trailer no whole read proved, whose read again GitHub answers 502. Where every
-// merge is proven, or the unproven merge into main is older than the proven one, no answer about a
-// credit can displace the proven merge as the newest, so every check compares with main at the
-// proven merge and every pass stands; where a proven merge into an integration branch landed on
-// main after the proven merge into main, every check compares with main at the landing. Where the
-// unproven merge is the newer, or where a landing of the integration branch onto main after the
-// proven merge holds the unproven merge's commit, the unproven merge could be the newest: k5 and k7
-// compare with nothing for read_failed, k6 and k8 with main at no merge commit, and every pass
-// reads unknown. Where the unproven merge is the only one, whether the issue merged at all is not
-// known, so every check compares with nothing for read_failed. k5 and k7 take the newest merge that
-// reached main, so their passes stand where an unproven merge into an integration branch never
-// landed; k6 and k8 follow the issue's newest merge, which that unproven merge could be, so they
-// read unknown there. Control: the unproven gate before any selection (every check reads not
-// known in each row that holds an unproven merge).
-func TestAnUnprovenMergeLeavesABranchCheckNotKnownOnlyWhereItCouldBeTheNewest(t *testing.T) {
-	t.Parallel()
-	const (
-		repo        = "acme/widgets"
-		integration = "legion/ACME-0"
-		olderMerge  = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
-		olderHead   = "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2"
-		onMain      = "d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3"
-		sideMerge   = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
-		sideHead    = "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5"
-		landingHead = "d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6"
-		landing     = "d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7"
-	)
-	older := func(unproven bool) issueMerge {
-		return issueMerge{69, olderHead, "work/69", "main", olderMerge, true, unproven, 0}
-	}
-	newer := func(unproven bool) issueMerge {
-		return issueMerge{70, afterMergeH1, "work/70", "main", afterMergeM, true, unproven, time.Hour}
-	}
-	side := func(unproven bool) issueMerge {
-		return issueMerge{71, sideHead, "work/71", integration, sideMerge, true, unproven, 2 * time.Hour}
-	}
-	landed := issueMerge{5, landingHead, integration, "main", landing, false, false, 3 * time.Hour}
-	for _, row := range []struct {
-		name                      string
-		merges                    []issueMerge
-		afterMerge, defaultBranch string
-	}{
-		{"both merges proven", []issueMerge{older(false), newer(false)}, afterMergeM, afterMergeM},
-		{"an unproven merge older than the proven one", []issueMerge{older(true), newer(false)}, afterMergeM, afterMergeM},
-		{"an unproven merge newer than the proven one", []issueMerge{older(false), newer(true)}, comparedWithNothing, comparedWithMainAlone},
-		{"an unproven merge alone", []issueMerge{newer(true)}, comparedWithNothing, comparedWithNothing},
-		{"a proven merge into an integration branch that landed after the proven merge",
-			[]issueMerge{newer(false), side(false), landed}, landing, landing},
-		{"an unproven merge into an integration branch that landed after the proven merge",
-			[]issueMerge{newer(false), side(true), landed}, comparedWithNothing, comparedWithMainAlone},
-		{"an unproven merge into an integration branch that never landed", []issueMerge{newer(false), side(true)}, afterMergeM, comparedWithMainAlone},
-	} {
+const (
+	unprovenIntegration = "legion/ACME-0"
+	unprovenOlderMerge  = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+	unprovenOlderHead   = "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2"
+	unprovenOnMain      = "d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3"
+	unprovenSideMerge   = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
+	unprovenSideHead    = "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5"
+	unprovenLandingHead = "d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6"
+	unprovenLanding     = "d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7"
+)
+
+func newerMainMerge(unproven bool) issueMerge {
+	return issueMerge{70, afterMergeH1, "work/70", "main", afterMergeM, true, unproven, time.Hour}
+}
+
+func olderMainMerge(unproven bool) issueMerge {
+	return issueMerge{69, unprovenOlderHead, "work/69", "main", unprovenOlderMerge, true, unproven, 0}
+}
+
+func integrationBranchMerge(unproven bool) issueMerge {
+	return issueMerge{71, unprovenSideHead, "work/71", unprovenIntegration, unprovenSideMerge, true, unproven, 2 * time.Hour}
+}
+
+func integrationBranchLanding() issueMerge {
+	return issueMerge{5, unprovenLandingHead, unprovenIntegration, "main", unprovenLanding, false, false, 3 * time.Hour}
+}
+
+type unprovenMergeRow struct {
+	name                      string
+	merges                    []issueMerge
+	afterMerge, defaultBranch string
+}
+
+func readUnprovenMergeRows(t *testing.T, rows []unprovenMergeRow) {
+	t.Helper()
+	const repo = "acme/widgets"
+	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			rig := newAfterMergeRig(t)
 			issue := rig.issue(t, "Two merges, one of them unproven", scopedBranchChecks)
-			rig.github.carry("main", olderMerge, afterMergeM, landing, onMain)
-			rig.github.hold(olderMerge, afterMergeM, onMain)
-			rig.github.hold(afterMergeM, onMain)
-			rig.github.hold(sideMerge, landingHead)
-			rig.github.hold(landing, onMain)
+			rig.github.carry("main", unprovenOlderMerge, afterMergeM, unprovenLanding, unprovenOnMain)
+			rig.github.hold(unprovenOlderMerge, afterMergeM, unprovenOnMain)
+			rig.github.hold(afterMergeM, unprovenOnMain)
+			rig.github.hold(unprovenSideMerge, unprovenLandingHead)
+			rig.github.hold(unprovenLanding, unprovenOnMain)
 			for _, merged := range row.merges {
 				storeIssueMerge(t, rig.database, repo, issue, merged)
 				if merged.unproven {
@@ -338,13 +318,12 @@ func TestAnUnprovenMergeLeavesABranchCheckNotKnownOnlyWhereItCouldBeTheNewest(t 
 			}
 			passes := map[string]string{}
 			for _, id := range []string{"k5", "k6", "k7", "k8"} {
-				passes[id] = rig.record(t, issue, id, "tester", "pass", onMain)
+				passes[id] = rig.record(t, issue, id, "tester", "pass", unprovenOnMain)
 			}
 			read := rig.read(t, issue)
 			wants := map[string]string{"k5": row.afterMerge, "k6": row.defaultBranch, "k7": row.afterMerge, "k8": row.defaultBranch}
 			for _, id := range []string{"k5", "k6", "k7", "k8"} {
 				t.Run(id, func(t *testing.T) {
-					t.Parallel()
 					got, want, what := read[id], wants[id], row.name+": "+id
 					switch want {
 					case comparedWithNothing:
@@ -354,15 +333,82 @@ func TestAnUnprovenMergeLeavesABranchCheckNotKnownOnlyWhereItCouldBeTheNewest(t 
 						}
 					case comparedWithMainAlone:
 						wantBases(t, what, got, branchBasis("main", ""))
-						wantStands(t, what, got.PassStands, "unknown", "not_placed", []string{passes[id]}, onMain)
+						wantStands(t, what, got.PassStands, "unknown", "not_placed", []string{passes[id]}, unprovenOnMain)
 					default:
 						wantBases(t, what, got, branchBasis("main", want))
-						wantStands(t, what, got.PassStands, "yes", "", []string{passes[id]}, onMain)
+						wantStands(t, what, got.PassStands, "yes", "", []string{passes[id]}, unprovenOnMain)
 					}
 				})
 			}
 		})
 	}
+}
+
+// TestAnUnprovenMergeIntoMainOlderThanTheProvenOneLeavesEveryBranchPassStanding: k5, an after_merge
+// check, k6, a default_branch check, and k7 and k8, the same checks scoped by ci_repo to the issue's
+// own repository, each hold a pass at a commit of main that holds every merge into main below. Each
+// merge carries its merge commit and its time of merge, and each unproven one is credited to the
+// issue by a commit trailer no whole read proved, whose read again GitHub answers 502. Where every
+// merge is proven, or the unproven merge into main is older than the proven one, no answer about a
+// credit can displace the proven merge as the newest, so every check compares with main at the
+// proven merge and every pass stands. Control: the unproven gate before any selection (every check
+// reads not known in each row that holds an unproven merge).
+func TestAnUnprovenMergeIntoMainOlderThanTheProvenOneLeavesEveryBranchPassStanding(t *testing.T) {
+	t.Parallel()
+	readUnprovenMergeRows(t, []unprovenMergeRow{
+		{"both merges proven", []issueMerge{olderMainMerge(false), newerMainMerge(false)}, afterMergeM, afterMergeM},
+		{"an unproven merge older than the proven one", []issueMerge{olderMainMerge(true), newerMainMerge(false)}, afterMergeM, afterMergeM},
+	})
+}
+
+// TestAnUnprovenMergeIntoMainThatCouldBeTheNewestLeavesABranchCheckNotKnown: k5, k6, k7 and k8 hold
+// their passes, and the issue's merges carry their commits, times and credits, as in
+// TestAnUnprovenMergeIntoMainOlderThanTheProvenOneLeavesEveryBranchPassStanding. Where the unproven
+// merge is the newer, it could be the newest: k5 and k7 compare with nothing for read_failed, k6 and
+// k8 with main at no merge commit, and every pass reads unknown. Where the unproven merge is the only
+// one, whether the issue merged at all is not known, so every check compares with nothing for
+// read_failed. Control: the unproven gate before any selection (every check reads not known in each
+// row that holds an unproven merge).
+func TestAnUnprovenMergeIntoMainThatCouldBeTheNewestLeavesABranchCheckNotKnown(t *testing.T) {
+	t.Parallel()
+	readUnprovenMergeRows(t, []unprovenMergeRow{
+		{"an unproven merge newer than the proven one", []issueMerge{olderMainMerge(false), newerMainMerge(true)}, comparedWithNothing, comparedWithMainAlone},
+		{"an unproven merge alone", []issueMerge{newerMainMerge(true)}, comparedWithNothing, comparedWithNothing},
+	})
+}
+
+// TestAProvenMergeIntoAnIntegrationBranchThatLandedOnMainMovesEveryBranchCheckToTheLanding: k5, k6,
+// k7 and k8 hold their passes, and the issue's merges carry their commits, times and credits, as in
+// TestAnUnprovenMergeIntoMainOlderThanTheProvenOneLeavesEveryBranchPassStanding, and a proven merge
+// into main sits beside a proven merge into an integration branch. Where that merge landed on main
+// after the proven merge into main, every check compares with main at the landing.
+func TestAProvenMergeIntoAnIntegrationBranchThatLandedOnMainMovesEveryBranchCheckToTheLanding(t *testing.T) {
+	t.Parallel()
+	readUnprovenMergeRows(t, []unprovenMergeRow{
+		{"a proven merge into an integration branch that landed after the proven merge",
+			[]issueMerge{newerMainMerge(false), integrationBranchMerge(false), integrationBranchLanding()}, unprovenLanding, unprovenLanding},
+	})
+}
+
+// TestAnUnprovenMergeIntoAnIntegrationBranchLeavesABranchCheckNotKnownOnlyWhereItCouldBeTheNewest:
+// k5, k6, k7 and k8 hold their passes, and the issue's merges carry their commits, times and
+// credits, as in TestAnUnprovenMergeIntoMainOlderThanTheProvenOneLeavesEveryBranchPassStanding, and
+// a proven merge into main sits beside an unproven merge into an integration branch. Where a landing
+// of the integration branch onto main after the proven merge holds the unproven merge's commit, the
+// unproven merge could be the newest: k5 and k7 compare with nothing for read_failed, k6 and k8 with
+// main at no merge commit, and every pass reads unknown. k5 and k7 take the newest merge that
+// reached main, so their passes stand where an unproven merge into an integration branch never
+// landed; k6 and k8 follow the issue's newest merge, which that unproven merge could be, so they
+// read unknown there. Control: the unproven gate before any selection (every check reads not known
+// in each row that holds an unproven merge).
+func TestAnUnprovenMergeIntoAnIntegrationBranchLeavesABranchCheckNotKnownOnlyWhereItCouldBeTheNewest(t *testing.T) {
+	t.Parallel()
+	readUnprovenMergeRows(t, []unprovenMergeRow{
+		{"an unproven merge into an integration branch that landed after the proven merge",
+			[]issueMerge{newerMainMerge(false), integrationBranchMerge(true), integrationBranchLanding()}, comparedWithNothing, comparedWithMainAlone},
+		{"an unproven merge into an integration branch that never landed",
+			[]issueMerge{newerMainMerge(false), integrationBranchMerge(true)}, afterMergeM, comparedWithMainAlone},
+	})
 }
 
 func TestAnAfterMergeLinkedPassSurvivesAnUnreadableOwnDefaultBranch(t *testing.T) {
@@ -408,22 +454,18 @@ func TestALinkedPassStandsWhereOnlyAnOwnMergeIsUnproven(t *testing.T) {
 		toolsHead   = "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2"
 	)
 	toolsMain := afterMergeBasis{Kind: "branch", Repo: linked, Branch: "main", MergeCommit: toolsMerge}
-	newer := func(unproven bool) issueMerge {
-		return issueMerge{70, afterMergeH1, "work/70", "main", afterMergeM, true, unproven, time.Hour}
-	}
 	for _, row := range []struct {
 		name   string
 		merges []issueMerge
 		k5, k6 []afterMergeBasis
 	}{
 		{"an unproven own merge older than a proven one",
-			[]issueMerge{{69, olderHead, "work/69", "main", olderMerge, true, true, 0}, newer(false)},
+			[]issueMerge{{69, olderHead, "work/69", "main", olderMerge, true, true, 0}, newerMainMerge(false)},
 			[]afterMergeBasis{branchBasis("main", afterMergeM), toolsMain}, []afterMergeBasis{branchBasis("main", afterMergeM), toolsMain}},
-		{"an unproven own merge alone", []issueMerge{newer(true)},
+		{"an unproven own merge alone", []issueMerge{newerMainMerge(true)},
 			[]afterMergeBasis{toolsMain}, []afterMergeBasis{branchBasis("main", ""), toolsMain}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			handler, database := linkedRepositoriesGitHub(t, &linkedGitHub{
 				held:     map[string][]string{linked: {toolsMerge, toolsHead}},
 				pulls:    map[string]string{linked + "#9": "merged"},
@@ -448,47 +490,23 @@ func TestALinkedPassStandsWhereOnlyAnOwnMergeIsUnproven(t *testing.T) {
 	}
 }
 
-// TestALinkedScopedCheckReadsAnUnprovenOwnMergeOnlyWhereItDecidesWhetherTheIssueMerged: d1, a
-// default_branch check scoped by ci_repo to acme/tools, a repository the issue links an open pull
-// request in, holds a pass at a commit of acme/tools' main, where nothing of the issue merged. With
-// no merge of the issue anywhere, any commit of that main counts and the pass stands; once the issue
-// merged in its own repository acme/widgets, no commit of acme/tools' main counts and d1 reads no.
-// An unproven own merge, credited by a commit trailer no whole read proved, whose read again GitHub
-// answers 500, changes neither answer where it is older than a proven one, so d1 reads no; alone,
-// it decides whether the issue merged at all, so d1 compares with nothing for read_failed and its
-// pass reads unknown. Where acme/tools' default branch cannot be read, d1 compares with nothing for
-// repository_unreadable whatever an unproven own merge older than a proven one. Control: the
-// unproven gate before any selection (each row with an unproven merge compares with nothing for
-// read_failed).
-func TestALinkedScopedCheckReadsAnUnprovenOwnMergeOnlyWhereItDecidesWhetherTheIssueMerged(t *testing.T) {
-	t.Parallel()
+type linkedScopedRow struct {
+	name   string
+	merges []issueMerge
+	hidden bool
+	answer string
+}
+
+func readLinkedScopedRows(t *testing.T, rows []linkedScopedRow) {
+	t.Helper()
 	const (
 		own, linked = "acme/widgets", "acme/tools"
-		olderMerge  = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
-		olderHead   = "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2"
 		toolsOnMain = "e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3"
 		scopedCheck = ":::check{#d1 when=\"default_branch\" ci_repo=\"acme/tools\"}\nThe trunk of acme/tools answers.\n:::\n"
 	)
 	toolsMain := afterMergeBasis{Kind: "branch", Repo: linked, Branch: "main"}
-	newer := func(unproven bool) issueMerge {
-		return issueMerge{70, afterMergeH1, "work/70", "main", afterMergeM, true, unproven, time.Hour}
-	}
-	for _, row := range []struct {
-		name   string
-		merges []issueMerge
-		hidden bool
-		answer string
-	}{
-		{"no own merge", nil, false, model.PassStandsYes},
-		{"a proven own merge", []issueMerge{newer(false)}, false, model.PassStandsNo},
-		{"an unproven own merge older than a proven one",
-			[]issueMerge{{69, olderHead, "work/69", "main", olderMerge, true, true, 0}, newer(false)}, false, model.PassStandsNo},
-		{"an unproven own merge alone", []issueMerge{newer(true)}, false, model.ReasonReadFailed},
-		{"an unproven own merge older than a proven one, the linked default branch unread",
-			[]issueMerge{{69, olderHead, "work/69", "main", olderMerge, true, true, 0}, newer(false)}, true, model.ReasonRepositoryUnreadable},
-	} {
+	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			github := &linkedGitHub{
 				held:     map[string][]string{linked: {toolsOnMain}},
 				pulls:    map[string]string{linked + "#9": "open"},
@@ -522,6 +540,43 @@ func TestALinkedScopedCheckReadsAnUnprovenOwnMergeOnlyWhereItDecidesWhetherTheIs
 			}
 		})
 	}
+}
+
+// TestALinkedScopedCheckCountsTheLinkedDefaultBranchOnlyUntilTheIssueMerges: d1, a default_branch
+// check scoped by ci_repo to acme/tools, a repository the issue links an open pull request in, holds
+// a pass at a commit of acme/tools' main, where nothing of the issue merged. With no merge of the
+// issue anywhere, any commit of that main counts and the pass stands; once the issue merged in its
+// own repository acme/widgets, no commit of acme/tools' main counts and d1 reads no.
+func TestALinkedScopedCheckCountsTheLinkedDefaultBranchOnlyUntilTheIssueMerges(t *testing.T) {
+	t.Parallel()
+	readLinkedScopedRows(t, []linkedScopedRow{
+		{"no own merge", nil, false, model.PassStandsYes},
+		{"a proven own merge", []issueMerge{newerMainMerge(false)}, false, model.PassStandsNo},
+	})
+}
+
+// TestALinkedScopedCheckReadsAnUnprovenOwnMergeOnlyWhereItDecidesWhetherTheIssueMerged: d1 holds its
+// pass as in TestALinkedScopedCheckCountsTheLinkedDefaultBranchOnlyUntilTheIssueMerges. An unproven
+// own merge, credited by a commit trailer no whole read proved, whose read again GitHub answers 500,
+// changes neither of that test's answers where it is older than a proven one, so d1 reads no; alone,
+// it decides whether the issue merged at all, so d1 compares with nothing for read_failed and its
+// pass reads unknown. Where acme/tools' default branch cannot be read, d1 compares with nothing for
+// repository_unreadable whatever an unproven own merge older than a proven one. Control: the
+// unproven gate before any selection (each row with an unproven merge compares with nothing for
+// read_failed).
+func TestALinkedScopedCheckReadsAnUnprovenOwnMergeOnlyWhereItDecidesWhetherTheIssueMerged(t *testing.T) {
+	t.Parallel()
+	const (
+		olderMerge = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
+		olderHead  = "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2"
+	)
+	readLinkedScopedRows(t, []linkedScopedRow{
+		{"an unproven own merge older than a proven one",
+			[]issueMerge{{69, olderHead, "work/69", "main", olderMerge, true, true, 0}, newerMainMerge(false)}, false, model.PassStandsNo},
+		{"an unproven own merge alone", []issueMerge{newerMainMerge(true)}, false, model.ReasonReadFailed},
+		{"an unproven own merge older than a proven one, the linked default branch unread",
+			[]issueMerge{{69, olderHead, "work/69", "main", olderMerge, true, true, 0}, newerMainMerge(false)}, true, model.ReasonRepositoryUnreadable},
+	})
 }
 
 func TestAnAfterMergeCheckCannotRuleOutAMergeWithoutTheLinkedDefaultBranch(t *testing.T) {

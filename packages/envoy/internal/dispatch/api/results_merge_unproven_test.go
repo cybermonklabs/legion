@@ -36,7 +36,6 @@ func TestANoAppReadOfABranchCheckNamesTheStampOfAnUnprovenMerge(t *testing.T) {
 		{"62 beside a proven merge", true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
 			forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
 				rig := newDiagnosticsRig(t, appKey, "UMD", func(options *testServerOptions) { options.app = nil })
 				rig.upload(t, verification)

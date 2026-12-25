@@ -180,7 +180,6 @@ func TestTheSettlerReadsNoProofForACheckWhoseCIRepoIsNotARepository(t *testing.T
 		{"pull request 2 unproven", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			rig := newCheckStatesRig(t, valid)
 			writeSettlerBranchHead(t, rig, ciJobRepository, 1, settlerWholeBranch, "", formerA, formerSecond(0))
 			if row.unproven {
