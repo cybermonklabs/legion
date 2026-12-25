@@ -24,12 +24,15 @@ func TestScanCountsAnActionsTokensRefusalsAsOnePrimaryFinding(t *testing.T) {
 }
 
 // Each shape a client prints GitHub's refusal in counts, under its class and credential; the same
-// words in another shape, a test's fixture or another service's answer count nothing. Mutants: the
-// line-start rule dropped (the fixture lines count; fails); the host rule dropped (another host's
-// 429, or curl's 429 that names no host, counts; fails); git's RPC failed form dropped (curl 92
-// missed; fails); gh's status not read (the GraphQL error gh api graphql prints counts as primary;
-// fails); gh's HTTPError form not read (the refusals of gh's other commands are missed; fails); its
-// host not read (another host's answer counts; fails).
+// words in another shape, a test's fixture or another service's answer count nothing. GitHub's
+// sentence with its own request ID counts wherever the line starts, as does an annotation that
+// starts with it, which a JavaScript action prints. Mutants: the line-start rule dropped (the
+// fixture lines count; fails); the host rule dropped (another host's 429, or curl's 429 that names
+// no host, counts; fails); git's RPC failed form dropped (curl 92 missed; fails); gh's status not
+// read (the GraphQL error gh api graphql prints counts as primary; fails); gh's HTTPError form not
+// read (the refusals of gh's other commands are missed; fails); its host not read (another host's
+// answer counts; fails); the request ID rule dropped (sessions-pin's and CodeQL's lines missed;
+// fails); a bare 429 not read (gh's Too Many Requests missed; fails).
 func TestClassifyCountsOnlyTheShapesAClientPrintsARefusalIn(t *testing.T) {
 	for _, c := range []struct {
 		line, class, credential string
@@ -57,6 +60,12 @@ func TestClassifyCountsOnlyTheShapesAClientPrintsARefusalIn(t *testing.T) {
 		{"warning: rate limited, waiting 30 seconds before retry", GitTransport, UnknownCredential},
 		{"github-rate-refusal class=secondary credential=installation:9", Secondary, "installation:9"},
 		{"2026-12-20T21:49:45.1507657Z github-rate-refusal class=git_transport", GitTransport, UnknownCredential},
+		{"##[error]pin-move: gh could not read the check changes of #14848 with GH_CHECKS_TOKEN: gh: API rate limit exceeded for installation. If you reach out to GitHub Support for help, please include the request ID 4C16:3A1F9B:1B2C3D4:4E5F6A7:6B284E1A and timestamp 2026-12-20 21:52:03 UTC. (HTTP 403)", Primary, "installation"},
+		{"##[warning]Failed to load repository properties: Request failed: HttpError: API rate limit exceeded for installation. If you reach out to GitHub Support for help, please include the request ID 0400:2B9E1C:5A6B7C8:9D0E1F2:6741A0B3 and timestamp 2025-11-22 10:15:31 UTC.", Primary, "installation"},
+		{"##[error]API rate limit exceeded for installation ID 171974194.", Primary, "installation:171974194"},
+		{"RequestError [HttpError]: API rate limit exceeded for installation ID 9.", Primary, "installation:9"},
+		{"build: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. If you reach out to GitHub Support for help, please include the request ID 1440:6B63A:1C5BBB2:51AE5D4:6B284D83.", Secondary, UnknownCredential},
+		{"gh: Too Many Requests (HTTP 429)", Secondary, UnknownCredential},
 	} {
 		class, credential, ok := Classify([]byte(c.line))
 		if !ok || class != c.class || credential != c.credential {
@@ -81,6 +90,9 @@ func TestClassifyCountsOnlyTheShapesAClientPrintsARefusalIn(t *testing.T) {
 		"HTTP 403: Resource not accessible by integration (https://api.github.com/repos/acme/widgets/issues)",
 		"HTTP 500: API rate limit exceeded for installation ID 8. (https://api.github.com/repos/acme/widgets)",
 		"gh: Resource not accessible by integration",
+		"API rate limit exceeded for installation ID 1.",
+		"    fixture: API rate limit exceeded for installation, request ID none",
+		"gh: Too Many Requests (HTTP 503)",
 	} {
 		if class, _, ok := Classify([]byte(line)); ok {
 			t.Errorf("Classify(%q) = %q, want no refusal", line, class)
@@ -177,9 +189,11 @@ func TestScanCountsNothingAFailedTestQuotes(t *testing.T) {
 
 // GraphQL's refusal counts once, as graphql, in each form gh and Octokit print it: compact JSON,
 // gh's indented JSON with the type and the message on lines of their own, Octokit's error name
-// with the message on the next line, and a message after a "GraphQL: " error. Mutants: the window
-// not opened (the pretty and Octokit forms count as primary; fails); a "GraphQL: " line not
-// opening it (the message after it counts as primary; fails).
+// with the message on the next line, and a message after a "GraphQL: " error; a REST answer
+// within those lines keeps the class its own status gives it. Mutants: the window not opened (the
+// pretty and Octokit forms count as primary; fails); a "GraphQL: " line not opening it (the
+// message after it counts as primary; fails); the window taking a REST answer (it counts as
+// graphql; fails).
 func TestScanCountsGraphQLsRefusalInEachFormItIsPrinted(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -210,8 +224,12 @@ func TestScanCountsGraphQLsRefusalInEachFormItIsPrinted(t *testing.T) {
 		}, Finding{Class: GraphQL, Credential: "installation:7", Lines: 2}},
 		{"a GraphQL error, then the limit's message", []string{
 			"2026-12-21T10:00:00.0000000Z GraphQL: Something went wrong while executing your query. (repository)",
-			"2026-12-21T10:00:00.0000001Z gh: API rate limit exceeded for installation ID 7. (HTTP 403)",
+			"2026-12-21T10:00:00.0000001Z API rate limit exceeded for installation ID 7.",
 		}, Finding{Class: GraphQL, Credential: "installation:7", Lines: 1}},
+		{"a GraphQL error, then a REST answer", []string{
+			"2026-12-21T10:00:00.0000000Z GraphQL: Something went wrong while executing your query. (repository)",
+			"2026-12-21T10:00:00.0000001Z gh: API rate limit exceeded for installation ID 7. (HTTP 403)",
+		}, Finding{Class: Primary, Credential: "installation:7", Lines: 1}},
 	} {
 		if got := scanLines(t, c.lines...); !slices.Equal(got, []Finding{c.want}) {
 			t.Errorf("%s: Scan = %+v, want %+v", c.name, got, []Finding{c.want})
