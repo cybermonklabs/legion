@@ -3145,7 +3145,7 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 			pg.OnCommit(ctx, behind)
 		}
 	}
-	if err := a.retryFailedArchitects(ctx, tx, read); err != nil {
+	if err := a.retryFailedArchitects(ctx, tx, read, owed); err != nil {
 		return err
 	}
 	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, false)

@@ -83,8 +83,14 @@ func failedArchitects(read slotReading) []record.Issue {
 	return failed
 }
 
-func (a *Admission) retryFailedArchitects(ctx context.Context, tx pgx.Tx, read slotReading) error {
+func (a *Admission) retryFailedArchitects(ctx context.Context, tx pgx.Tx, read slotReading, sent []owedEntryRole) error {
+retry:
 	for _, root := range failedArchitects(read) {
+		for i := range sent {
+			if role := &sent[i]; role.Role == claim.RoleArchitect && role.Issue.Key == root.Key {
+				continue retry
+			}
+		}
 		if err := a.enqueue(ctx, tx, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect,
 			Generation: root.GenerationOf("start", claim.RoleArchitect)}, a.now()); err != nil {
 			return err
