@@ -3,6 +3,7 @@ import {
   isRecoveryReadFailure,
   recoveryFailureSummary,
   StoreUnavailableError,
+  UnreadSessionsError,
 } from "../sources/store";
 import type {
   MarkerRecord,
@@ -602,6 +603,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const revision = db.query(`INSERT INTO stage_interval_revisions VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(host, session_id) DO UPDATE SET revision = excluded.revision,
       certified = excluded.certified, refused = excluded.refused`);
+  // A session whose revision the store did not answer keeps its last one, as a pending certificate.
+  const keepLastRevision = db.query(`INSERT OR IGNORE INTO stage_interval_revisions
+    SELECT 0, 0, host, session_id, revision FROM interval_revisions WHERE host = ? AND session_id = ?`);
   const certifiable = db.query<{ certified: number; revision: string }, [string, string]>(
     "SELECT certified, revision FROM stage_interval_revisions WHERE host = ? AND session_id = ?"
   );
@@ -998,30 +1002,37 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         const experimentSessions = experimentKeys.all();
         if (sources.intervalRevisions) {
           operation = stage("reading classifier revisions");
-          for await (const row of sources.intervalRevisions(cut, signal)) {
-            signal.throwIfAborted();
-            revision.run(
-              row.certified === true ? 1 : 0,
-              row.refused === true ? 1 : 0,
-              row.host,
-              row.sessionId,
-              row.revision
-            );
-          }
-          if (experimentSessions.length > 0) {
-            for await (const row of sources.intervalRevisions(
-              { ...cut, sessions: experimentSessions },
-              signal
-            )) {
-              signal.throwIfAborted();
-              revision.run(
-                row.certified === true ? 1 : 0,
-                row.refused === true ? 1 : 0,
-                row.host,
-                row.sessionId,
-                row.revision
-              );
+          const unread: SessionKey[] = [];
+          let unreadCode = 0;
+          const readRevisions = async (revisionCut: ReadCut) => {
+            try {
+              for await (const row of sources.intervalRevisions?.(revisionCut, signal) ?? []) {
+                signal.throwIfAborted();
+                revision.run(
+                  row.certified === true ? 1 : 0,
+                  row.refused === true ? 1 : 0,
+                  row.host,
+                  row.sessionId,
+                  row.revision
+                );
+              }
+            } catch (error) {
+              if (signal.aborted || !(error instanceof UnreadSessionsError)) throw error;
+              unread.push(...error.sessions);
+              unreadCode = error.clickHouseCode;
             }
+          };
+          await readRevisions(cut);
+          if (experimentSessions.length > 0)
+            await readRevisions({ ...cut, sessions: experimentSessions });
+          if (unread.length > 0) {
+            // The store did not answer for these sessions. Each keeps its last revision as a
+            // certificate that waits: its certified work stays counted through its last frontier,
+            // as for any pending certificate, and the next refresh reads its revision again.
+            for (const { host, sessionId } of unread) keepLastRevision.run(host, sessionId);
+            console.error(
+              `Activity could not read the classifier revisions of ${unread.length} sessions (ClickHouse ${unreadCode}); they keep their last certified work.`
+            );
           }
         }
         const delta =

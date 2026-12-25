@@ -25,6 +25,21 @@ export class StoreResponseError extends Error {
 }
 
 /**
+ * A read in parts whose parts for these sessions failed after their tries, while the other parts
+ * were read. The reader throws it after the last part, so its caller has every row that it read.
+ */
+export class UnreadSessionsError extends Error {
+  constructor(
+    readonly sessions: readonly { host: string; sessionId: string }[],
+    readonly clickHouseCode: number
+  ) {
+    super(
+      `The activity store did not answer the read of ${sessions.length} sessions (ClickHouse ${clickHouseCode}).`
+    );
+  }
+}
+
+/**
  * An answer with status 200 whose rows stop before the server's own count of them (`result_rows`
  * in `X-ClickHouse-Summary`). ClickHouse sends the whole answer only after the query ends
  * (`wait_end_of_query`), and our login throws on every overflow, so a short answer can come only
@@ -113,7 +128,7 @@ export function recoveryFailureSummary(error: unknown) {
 }
 
 /** Waits `ms`, or rejects with the abort reason once `signal` aborts, also before the wait starts. */
-function wait(ms: number, signal: AbortSignal): Promise<void> {
+export function wait(ms: number, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();
   const { promise, resolve, reject } = Promise.withResolvers<void>();
   const abort = () => {

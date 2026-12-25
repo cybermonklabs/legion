@@ -7,6 +7,8 @@ import {
   defaultExecutionSeconds,
   isRecoveryReadFailure,
   StoreResponseError,
+  UnreadSessionsError,
+  wait,
 } from "./store";
 import type {
   CoverageRecord,
@@ -283,9 +285,18 @@ export class TranscriptObservationError extends Error {
   }
 }
 
+/**
+ * Sessions in one part of the classifier revisions read: at today's speed (about 148,000 rows in
+ * 22.5 s) a part takes well under a second, far below the store's 30 s limit on a busy store.
+ */
+export const revisionPartSessions = 2_048;
+/** The waits before a part that the store stopped (time or memory limit) is tried again. */
+export const revisionRetryDelaysMs: readonly number[] = [2_000, 5_000];
+
 export function createSources(
   env: NodeJS.ProcessEnv = process.env,
-  read = createReader(env)
+  read = createReader(env),
+  { revisionRetryDelays = revisionRetryDelaysMs }: { revisionRetryDelays?: readonly number[] } = {}
 ): Sources {
   const legacy = parseLegacyExperimentConfig(env);
   const decodeInterval = decoder("interval", interval);
@@ -544,12 +555,38 @@ export function createSources(
     },
     async *intervalRevisions(cut, signal) {
       const decode = decoder("interval revision", revision);
-      if (cut.sessions === undefined) {
-        yield* read(queries.intervalRevisions, parameters(cut), decode, signal);
-      } else {
-        for await (const params of batches(cut, signal))
-          yield* read(queries.selectedIntervalRevisions, params, decode, signal);
+      // One read of every member's revisions ran into the store's 30 s limit on a busy store, and
+      // it grows with the members. So it is read in parts, each far below that limit, and a part
+      // that the store stops (time or memory limit) is tried again. Sessions whose part still
+      // fails are named after the last part, so the writer keeps their last certified work.
+      const unread: SessionKey[] = [];
+      let lastCode = 0;
+      for await (const params of batches(cut, signal, revisionPartSessions)) {
+        let rows: z.output<typeof revision>[] | null = null;
+        for (let attempt = 0; rows === null; attempt++) {
+          try {
+            rows = await Array.fromAsync(
+              read(queries.selectedIntervalRevisions, params, decode, signal)
+            );
+          } catch (cause) {
+            signal.throwIfAborted();
+            const code = cause instanceof StoreResponseError ? cause.clickHouseCode : undefined;
+            if (code !== 159 && code !== 241) throw cause;
+            lastCode = code;
+            const delayMs = revisionRetryDelays[attempt];
+            if (delayMs === undefined) break;
+            await wait(delayMs, signal);
+          }
+        }
+        if (rows === null) {
+          params.sessions.forEach((sessionId, index) =>
+            unread.push({ host: params.hosts[index] ?? "", sessionId })
+          );
+          continue;
+        }
+        yield* rows;
       }
+      if (unread.length > 0) throw new UnreadSessionsError(unread, lastCode);
     },
     async *activity(cut, signal) {
       const decode = decoder("activity", activity);
