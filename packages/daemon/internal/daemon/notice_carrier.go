@@ -161,41 +161,47 @@ func noticeOnIssueText(issue string, to notice.Target, n record.Notice) string {
 		recipient = string(agent)
 	}
 	words := alertText(n)
-	prefix := string(n.Kind) + ": "
-	if len(prefix)+len(words) >= noticeBlockUnits {
-		units := noticeTextUnits(words)
-		room := noticeBlockUnits - noticeTextUnits(prefix) - 1
-		if units > room {
-			suffix := fmt.Sprintf("… (cut: the notice is %d UTF-16 units, over what one block of a Dispatch message holds)", units)
-			room -= noticeTextUnits(suffix)
-			for offset, r := range words {
-				room--
-				if r > 0xffff {
-					room--
-				}
-				if room < 0 {
-					words = words[:offset] + suffix
-					break
-				}
-			}
-		}
+	text := string(n.Kind) + ": " + words
+	fence, end := noticeQuoteBoundary(text, noticeBlockUnits)
+	if end < len(text) {
+		suffix := fmt.Sprintf("… (cut: the notice is %d UTF-16 units, over what one block of a Dispatch message holds)", noticeTextUnits(words))
+		fence, end = noticeQuoteBoundary(text, noticeBlockUnits-noticeTextUnits(suffix))
+		text = text[:end] + suffix
 	}
 	return fmt.Sprintf("Architect of %s: read the notice below. The notice stays on this issue; Legion does not send it again.\n\nLegion could not give it to the %s of %s.\n\n%s",
-		issue, recipient, issue, quoteNotice(prefix+words))
+		issue, recipient, issue, fence+"\n"+text+"\n"+fence)
 }
 
-func quoteNotice(text string) string {
-	width, run := 3, 0
-	for _, r := range text {
-		if r == '`' {
-			run++
-			width = max(width, run+1)
-		} else {
-			run = 0
+func noticeQuoteBoundary(text string, limit int) (fence string, end int) {
+	backticks, tildes := 3, 3
+	mark, width := "`", 3
+	var previous rune
+	run, units := 0, 0
+	for offset, r := range text {
+		if r != previous {
+			previous, run = r, 0
 		}
+		run++
+		switch r {
+		case '`':
+			backticks = max(backticks, run+1)
+		case '~':
+			tildes = max(tildes, run+1)
+		}
+		units++
+		if r > 0xffff {
+			units++
+		}
+		nextMark, nextWidth := "`", backticks
+		if tildes < backticks {
+			nextMark, nextWidth = "~", tildes
+		}
+		if units+2*nextWidth+2 > limit {
+			return strings.Repeat(mark, width), offset
+		}
+		mark, width = nextMark, nextWidth
 	}
-	fence := strings.Repeat("`", width)
-	return fence + "\n" + text + "\n" + fence
+	return strings.Repeat(mark, width), len(text)
 }
 
 func noticeAlertKey(id int64, createdAt time.Time) string {

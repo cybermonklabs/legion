@@ -81,13 +81,13 @@ func (r *outbox) setNoticeOperation(ctx context.Context, tx pgx.Tx, id string, a
 	return nil
 }
 
-func (r *outbox) noticeStartFailed(ctx context.Context, row record.OutboxRow, f notice.Effect, cause error) (noticeRun, error) {
+func (r *outbox) noticeHeldOperationFailed(ctx context.Context, f notice.Effect, op noticeOperation) (noticeRun, error) {
 	return r.stepNotice(ctx, func(ctx context.Context, tx pgx.Tx, run *noticeRun, _ core.Time) ([]notice.Event, error) {
 		if !slices.Contains(run.Owed, f) || !coreHolds(run.State, f.ID) {
 			return nil, nil
 		}
 		a := run.Attempts[f.ID]
-		if err := r.setNoticeOperation(ctx, tx, f.ID, &a, noticeOperation{carrier: noticeStartCarrier, issue: row.Issue, cause: cause}); err != nil {
+		if err := r.setNoticeOperation(ctx, tx, f.ID, &a, op); err != nil {
 			return nil, err
 		}
 		if a != run.Attempts[f.ID] {

@@ -507,13 +507,16 @@ func scanOutbox(row scanner, extra ...any) (OutboxRow, error) {
 	if first != nil {
 		var publish struct {
 			FirstPublish
-			Pending *PendingRoleNotice `json:"pending_role_notice"`
+			Attempted bool               `json:"publish_attempted"`
+			Recorded  bool               `json:"notice_recorded"`
+			Pending   *PendingRoleNotice `json:"pending_role_notice"`
 		}
 		if err := json.Unmarshal(first, &publish); err != nil {
 			return OutboxRow{}, fmt.Errorf("read the first publish of outbox row %d: %w", out.ID, err)
 		}
 		out.FirstPublish = &publish.FirstPublish
 		out.PendingRoleNotice = publish.Pending
+		out.ControllerPublishAttempted = publish.Attempted || publish.Recorded || publish.Pending != nil
 	}
 	return out, nil
 }

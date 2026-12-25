@@ -94,7 +94,7 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 		}
 	}
 	id := record.NoticeID(row.ID)
-	unpublishedController := job.target.Controller() && (row.FirstPublish == nil || row.FirstPublish.PreparedOnly)
+	unpublishedController := job.target.Controller() && !row.ControllerPublishAttempted
 	run, err := r.stepNotice(ctx, func(ctx context.Context, tx pgx.Tx, run *noticeRun, at core.Time) ([]notice.Event, error) {
 		paused, err := r.projectPaused(ctx, tx)
 		if err != nil {
@@ -130,13 +130,7 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 		}
 		var events []notice.Event
 		if retryUnsentController {
-			var held int64
-			err := tx.QueryRow(ctx, `select id from outbox where id = $1 and lease_token = $2
-				and (first_publish is null or first_publish ? 'prepared_only') for update`, row.ID, row.LeaseToken).Scan(&held)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil, record.ErrOutboxLeaseLost
-			}
-			if err != nil {
+			if err := record.FenceUnsentControllerNotice(ctx, tx, row.ID, row.LeaseToken); err != nil {
 				return nil, fmt.Errorf("fence the unsent controller notice %d: %w", row.ID, err)
 			}
 			run.Owed = slices.DeleteFunc(run.Owed, func(f notice.Effect) bool { return f.ID == id && f.Kind == notice.Escalate })
@@ -273,6 +267,14 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 				var attempted bool
 				o, attempted, cause = r.escalate(ctx, row, job.escalation, job.key, keep)
 				if unpublishedController && !attempted && cause != nil {
+					if errors.Is(cause, wait.ErrWaiting) {
+						return wait.Routine(cause)
+					}
+					if op := noticePublishResult(row.Issue, o, cause); op.cause != nil {
+						if _, err := r.noticeHeldOperationFailed(ctx, f, op); err != nil {
+							return err
+						}
+					}
 					return cause
 				}
 			} else {
@@ -293,7 +295,7 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 			}
 			if cause := r.startTarget(ctx, f.Target, job); cause != nil {
 				if failedNoticeOperation(cause) {
-					if run, err = r.noticeStartFailed(ctx, row, f, cause); err != nil {
+					if run, err = r.noticeHeldOperationFailed(ctx, f, noticeOperation{carrier: noticeStartCarrier, issue: row.Issue, cause: cause}); err != nil {
 						return err
 					}
 					if operationFailure == nil {

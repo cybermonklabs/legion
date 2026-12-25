@@ -279,15 +279,15 @@ type OutboxRow struct {
 	StateAt  time.Time
 	StateTx  int64
 
-	FirstPublish      *FirstPublish
-	PendingRoleNotice *PendingRoleNotice
+	FirstPublish               *FirstPublish
+	PendingRoleNotice          *PendingRoleNotice
+	ControllerPublishAttempted bool
 }
 
 type FirstPublish struct {
-	Message      string `json:"message"`
-	Payload      string `json:"payload"`
-	DedupeKey    string `json:"dedupe_key"`
-	PreparedOnly bool   `json:"prepared_only,omitempty"`
+	Message   string `json:"message"`
+	Payload   string `json:"payload"`
+	DedupeKey string `json:"dedupe_key"`
 }
 
 type PendingRoleNotice struct {

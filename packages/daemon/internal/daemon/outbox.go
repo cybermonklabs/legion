@@ -218,7 +218,7 @@ func (r *outbox) publishRoleNotice(ctx context.Context, row record.OutboxRow, to
 	if before, sent := r.sentBefore(ctx, row); sent {
 		return notify.Delivery{Holder: before.holder, Kept: before.kept}, true, nil
 	}
-	if row.Kind == record.OutboxKindControllerNotice && (row.FirstPublish == nil || row.FirstPublish.PreparedOnly) {
+	if row.Kind == record.OutboxKindControllerNotice && !row.ControllerPublishAttempted {
 		writing, cancel := pg.BoundAfterAcquire(ctx, firstPublishAcquire, firstPublishWrite)
 		defer cancel()
 		if err := store.Transact(writing, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -245,8 +245,7 @@ func (r *outbox) firstPublish(ctx context.Context, row record.OutboxRow, message
 	if err != nil {
 		return "", nil, "", fmt.Errorf("encode the payload of outbox row %d: %w", row.ID, err)
 	}
-	composed := record.FirstPublish{Message: message, Payload: string(encoded), DedupeKey: dedupeKey,
-		PreparedOnly: row.Kind == record.OutboxKindControllerNotice}
+	composed := record.FirstPublish{Message: message, Payload: string(encoded), DedupeKey: dedupeKey}
 	var kept record.FirstPublish
 	keeping, cancel := pg.BoundAfterAcquire(ctx, firstPublishAcquire, firstPublishWrite)
 	defer cancel()
