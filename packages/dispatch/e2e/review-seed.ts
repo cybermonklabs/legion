@@ -600,6 +600,9 @@ export async function seedReviewRoutes({
   await setLiveSessions(reviewSessions);
   const issue = workspace.issues.workflow;
 
+  await sql(
+    `INSERT INTO projects (key, name, default_assignee) VALUES ('ACME', 'Acme', 'alice') ON CONFLICT DO NOTHING`
+  );
   await seedDeliverySettings();
 
   const requirements = await createIssueArtifact(issue, {
