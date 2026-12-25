@@ -17,6 +17,9 @@ body: |-
   the relay's refusals of these under the reasons `another_session_form`, `lane_header_block`,
   `lane_direct_get` and `lane_message_id`. While a hand-over is pending, unread mail on
   a replaced session's own forms raises the pending line as mail on its agent subject does.
+  A direct Send on Dispatch's project or `_` form keeps its first-handling receipt for the named
+  session; other forms and another session's form do not qualify. The receipt still requires its
+  enrolled receiver and independent authenticated origin record. No writer moves to a form yet.
 time: 2026-12-23T10:00:00Z
 custom:
     Issue: INFRA-9529
