@@ -40,6 +40,8 @@ func (b memoryBucket) Value(_ context.Context, key string, _ uint64) ([]byte, bo
 
 func (memoryBucket) SourcePrefix(context.Context) (string, error) { return "", nil }
 
+func (memoryBucket) SourceEpoch(context.Context) (uint64, error) { return 1, nil }
+
 // holdContext fills bucket with h's context's authority parts and the text of each topic h named,
 // as the catch-up service stores them.
 func holdContext(t *testing.T, bucket memoryBucket, h *contextHeads) {

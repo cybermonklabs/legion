@@ -23,6 +23,8 @@ func (vectorBucket) Value(context.Context, string, uint64) ([]byte, bool, error)
 
 func (b vectorBucket) SourcePrefix(context.Context) (string, error) { return b.prefix, nil }
 
+func (vectorBucket) SourceEpoch(context.Context) (uint64, error) { return 2, nil }
+
 // Each of contextstate's shared vectors reads through the adapter's head reading as
 // contextstate.ReadSourceOrigin reads it, under the prefix the vector's source names: a value the
 // reader refuses is no record, one through no consumer is no record, since every head comes through

@@ -16,9 +16,11 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -728,5 +730,73 @@ func requireOwnersSync(t *testing.T, l *headLanding) {
 	}
 	if fanouttest.SourcedRevision(t, msg.Header) != entry.Revision() {
 		t.Fatalf("%s's newest record names the revision %d; want h.sync's %d", native.ContextSyncSubject, fanouttest.SourcedRevision(t, msg.Header), entry.Revision())
+	}
+}
+
+// A head of an epoch that catch-up's rule does not give, even read again, holds the partition's
+// source, and the owner decides it again, reading the rule again and logging the hold, only once
+// each retry interval, however many turns come first. The owner of partition 1 activates on a fake
+// clock knowing epoch 1; the bucket's source moves to epoch 2, which lands context c's
+// registration, and back to epoch 1, so the rule gives epoch 1 again. The owner is handed c's
+// first head and takes five turns: it logs the hold once. The clock moves one retry interval and
+// it takes five more: it logs the hold once more, and settles nothing of c's head.
+func TestAHeadOfAnEpochTheRuleDoesNotGiveIsReadAgainOnceEachRetryInterval(t *testing.T) {
+	w := startWorld(t)
+	ctx := testnats.Context(t)
+	heads := fanouttest.ContextHeads(t, w.ops)
+	fake := clocktest.New(time.Now())
+	logs := &logtest.Recorder{}
+	conn, proxy := w.rig.ConnectFanout(t, 0)
+	cfg := routedConfig(holderA, w.rig.KeepPinned(t, proxy.URL()))
+	cfg.Clock, cfg.Logger = fake, slog.New(logs)
+	owner, err := scan.ActivateRouted(ctx, conn, cfg, 1)
+	if err != nil {
+		t.Fatalf("activate the owner of partition 1: %v", err)
+	}
+	t.Cleanup(owner.Close)
+	session := ""
+	for n := range uint32(10000) {
+		if candidate := sid(n); native.FanoutPartition(candidate, 2) == 1 {
+			session = candidate
+			break
+		}
+	}
+	heads.DetachEpoch()
+	heads.AttachNextEpochAfterBucket()
+	c := heads.Context(session, testScope.Scope, testScope.ReadOnly, testScope.Projects...)
+	c.Register(backfillTopic)
+	heads.DetachEpoch()
+	fanouttest.ContextHeads(t, w.ops)
+	subject, err := native.ContextSubject(c.SID, c.Ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := w.messagesOn(t, bus.Stream, subject)[0].Sequence
+	if err := owner.Offer(w.storedSource(t, first)); err != nil {
+		t.Fatalf("hand the owner c's first head at %d: %v", first, err)
+	}
+	const heldHead = "the owner could not read a head it cannot resolve; the source is held and read again"
+	turns := func(want int) {
+		t.Helper()
+		for range 5 {
+			if err := owner.Turn(ctx); err != nil {
+				t.Fatalf("a turn of the owner: %v", err)
+			}
+		}
+		logged := 0
+		for _, record := range logs.Records() {
+			if record.Message == heldHead {
+				logged++
+			}
+		}
+		if logged != want {
+			t.Fatalf("the owner logged the held head %d times, want %d: it decides it again only once each retry interval", logged, want)
+		}
+	}
+	turns(1)
+	fake.Advance(scan.DefaultRetryEvery)
+	turns(2)
+	if owner.Settled() >= first {
+		t.Fatalf("the owner settled through %d, past c's head at %d, whose epoch it does not know", owner.Settled(), first)
 	}
 }

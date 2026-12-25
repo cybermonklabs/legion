@@ -71,10 +71,15 @@
 // digest, and reads its scope and texts again from the bucket. The epoch of the bucket's source the
 // adapter knows is the one ENVOY_NOTIFICATIONS' source names, by catch-up's rule
 // (store.ReadContextEpoch), which the owner reads at its activation and again at each recovery in
-// place. A registration the core would apply with no position is confirmed first; a confirmation
-// the head key does not settle yet holds its source, and the partition with it, until it is
-// stored, since it is no head the resolver cannot resolve. A head of a session of the partition
-// whose reads the bucket does not answer yet holds its session (below), not the partition.
+// place, and its adapter again for a head of an epoch it does not know. A registration the core
+// would apply with no position is confirmed first; a confirmation the head key does not settle yet
+// holds its source, and the partition with it, until it is stored, since it is no head the
+// resolver cannot resolve. A head of a session of the partition whose reads the bucket does not
+// answer yet holds its session (below), not the partition, except where the core holds no state of
+// its context and the owner cannot read the head's value either, as for a head of an epoch
+// catch-up's rule does not give even when read again: no context value can then carry a session
+// hold's position, so the head holds the partition's source, and is decided again, its epoch read
+// again and the hold logged once more, only a retry interval after it was held.
 //
 // # Session holds
 //
