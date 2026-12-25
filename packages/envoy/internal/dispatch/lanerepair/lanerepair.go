@@ -79,11 +79,13 @@ type Read struct {
 
 // Fields are what a caller adds to every message of a read: its reason (one of contracts' repair
 // reasons), the need of D7 that started it ("1" to "10"), the listing's outcome (on a SuiteRuns
-// read's last message alone), and W1-D's marker delivery and cuts (reason
-// contracts.RepairBodyOmitted alone).
+// read's last message alone), W1-D's marker delivery and cuts (reason contracts.RepairBodyOmitted
+// alone), and the CI lane activation a backfill run read under (reason contracts.RepairColdStart),
+// which the CI intake applies the message under alone.
 type Fields struct {
 	Reason, Need, ListingResult, Delivery string
 	Cut                                   []contracts.Cut
+	Activation                            int64
 }
 
 // ReadCheckRun is the Reader of a check run: GET /repos/{owner}/{repo}/check-runs/{id}
@@ -201,7 +203,7 @@ func (r Read) inputs(f Fields, traceID string) []contracts.RepairInput {
 			Boundary: r.Boundary, BoundaryEpoch: r.BoundaryEpoch, ReadAt: r.ReadAt,
 			Status: answer.Status, Phase: phase, TooLarge: answer.TooLarge,
 			ListingLast: last, Delivery: f.Delivery, Cut: f.Cut,
-			BackfillStartedAt: r.ReadAt, Body: answer.Body,
+			BackfillStartedAt: r.ReadAt, Activation: f.Activation, Body: answer.Body,
 			EventID: newID(), TraceID: traceID,
 		}
 		if last {

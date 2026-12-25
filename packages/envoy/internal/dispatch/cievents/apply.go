@@ -284,8 +284,11 @@ func payloadKind(payload string) string {
 // integrity error (SQLSTATE class 22 or 23), rolls back to the message's savepoint and parks it
 // poison with the error text; RetryLater rolls back to the savepoint and hands the message back
 // later; Held keeps the message's writes and leaves its acknowledgement to the holder. A parked
-// repair answer that names its object records its read (RecordParkedRead). Any other error is the
-// whole batch's, which the caller hands back: its transaction has to be rolled back.
+// repair answer that names its object records its read (RecordParkedRead). A backfill's answer
+// (contracts.RepairColdStart) that names the CI lane activation it was read under is acknowledged
+// and applies nothing where that activation is no longer the lane's latest control (CheckLane),
+// since a suspension or a later activation followed it. Any other error is the whole batch's, which
+// the caller hands back: its transaction has to be rolled back.
 func ApplyBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []Raw) ([]Result, error) {
 	messages := make([]decoded, len(batch))
 	for i, raw := range batch {
@@ -350,6 +353,14 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 	if duplicate {
 		result.Refused, result.Err = RefusedDuplicate, &Refusal{Reason: RefusedDuplicate, Err: errApplied}
 		return result, nil
+	}
+	if r := msg.Repair; r != nil && r.Reason == contracts.RepairColdStart && r.Activation > 0 {
+		switch err := CheckLane(ctx, tx, r.Activation); {
+		case errors.Is(err, ErrLaneChanged):
+			return result, nil
+		case err != nil:
+			return result, err
+		}
 	}
 	if len(handlers) == 0 {
 		result.Parked, result.Err = ParkedNoHandler, ErrNoHandler

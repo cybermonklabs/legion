@@ -171,10 +171,23 @@ func holdReplacedHead(ctx context.Context, tx pgx.Tx, repo, sha string, replaced
 
 const holdingLane = `select coalesce((select generation = $1 and op = 'activate' from ci_lane_controls order by generation desc limit 1), false)`
 
-// ErrLaneChanged is HoldHead's answer where the activation it was to hold a head after is no longer
-// the CI lane's latest control, since a suspension or a later activation followed it: it writes
-// nothing, and the backfill run that began on that activation stops before it publishes again.
+// ErrLaneChanged is the answer of CheckLane, and of HoldHead, where the activation named is no
+// longer the CI lane's latest control, since a suspension or a later activation followed it: the
+// backfill run that began on that activation publishes nothing more.
 var ErrLaneChanged = errors.New("cievents: the CI lane's latest control is no longer the activation the backfill run began on")
+
+// CheckLane answers ErrLaneChanged where the CI lane's latest control, read in q, is not the
+// activation: the backfill checks it before each answer it publishes.
+func CheckLane(ctx context.Context, q store.Queryer, activation int64) error {
+	var latest bool
+	if err := q.QueryRow(ctx, holdingLane, activation).Scan(&latest); err != nil {
+		return err
+	}
+	if !latest {
+		return fmt.Errorf("%w: activation %d", ErrLaneChanged, activation)
+	}
+	return nil
+}
 
 const holdBackfillHead = `insert into ci_lane_head_holds (generation, repo, head_sha, held_at, cause_kind, cause_delivery)
 	select $1, lower($2), $3, clock_timestamp(), $4, $5
@@ -246,12 +259,8 @@ func HoldHead(ctx context.Context, pool *store.Pool, hold HeadHold) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var latest bool
-	if err := tx.QueryRow(ctx, holdingLane, hold.Activation).Scan(&latest); err != nil {
+	if err := CheckLane(ctx, tx, hold.Activation); err != nil {
 		return err
-	}
-	if !latest {
-		return fmt.Errorf("%w: activation %d", ErrLaneChanged, hold.Activation)
 	}
 	held, err := tx.Exec(ctx, holdBackfillHead, hold.Activation, hold.Repo, hold.SHA, hold.Kind, hold.Cause, hold.Replaces)
 	if err != nil {
@@ -320,19 +329,19 @@ func madeAfter(source *time.Time, cutoff time.Time) bool {
 //
 //   - the answer is a cold-start read (contracts.RepairColdStart) that says it is complete;
 //   - its read began on the stream epoch it was published on (no stale epoch), at or after the
-//     position of the activation it names, epoch first, which is the latest activation the record
-//     holds;
+//     position of the activation it names, epoch first, which is the lane's latest control: a cover
+//     applied after a suspension, or after a later activation, records nothing;
 //   - every answer it names (contracts.LaneStartCover.Components) is applied: a claim in
 //     applied_deliveries with no hold pending. While one is neither applied nor parked, it hands
 //     the answer back to come again later (RetryLater), before any write; one that was parked
 //     (undecodable, no handler, poison) was never applied, so the answer covers nothing.
 //
 // The cover is of the activation the answer names alone: a read that began before a later
-// activation covers none of it, on the same epoch too, and a cover that arrives after a later
-// activation records nothing, since no read of that activation can count it. A cover of a head the
-// record already covers for that activation takes the row's place where its position is after the
-// row's, or the row has none: a cover ends the head's holds whose position is before its own
-// (HoldHead), so a later cover ends a hold written after an earlier one.
+// activation covers none of it, on the same epoch too, and a cover that arrives after a suspension
+// or a later activation records nothing, since no read of that activation can count it. A cover of
+// a head the record already covers for that activation takes the row's place where its position is
+// after the row's, or the row has none: a cover ends the head's holds whose position is before its
+// own (HoldHead), so a later cover ends a hold written after an earlier one.
 func LaneStartCoverHandler() Handler {
 	return Handler{Kind: contracts.GithubLaneStartCoverKind, Effect: laneStartCoverEffect, Version: 1, Apply: applyLaneStartCover}
 }
@@ -355,7 +364,7 @@ func applyLaneStartCover(ctx context.Context, tx pgx.Tx, msg Message) (Applied, 
 	var after bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from ci_lane_controls where generation = $3 and op = 'activate'
 		and (stream_epoch, stream_seq) <= ($1::bigint, $2::bigint)
-		and generation = (select max(generation) from ci_lane_controls where op = 'activate'))`,
+		and generation = (select max(generation) from ci_lane_controls))`,
 		r.BoundaryEpoch, int64(r.Boundary), cover.Activation).Scan(&after); err != nil || !after {
 		return applied, err
 	}

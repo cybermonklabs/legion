@@ -429,10 +429,13 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 				return publishErr
 			}
 			hold = false
+		} else if err := r.checkLane(ctx); err != nil {
+			publishErr = err
+			return err
 		}
 		answer := lanerepair.Answer{Kind: object.Kind, ID: object.ID, Status: 200, Phase: contracts.RepairPhaseObject, Body: body}
 		answered := lanerepair.Read{Object: object, Boundary: seq, BoundaryEpoch: epoch, ReadAt: r.started, Answers: []lanerepair.Answer{answer}}
-		last, ids, err := r.lane.publish(ctx, subject, answered, lanerepair.Fields{Reason: contracts.RepairColdStart})
+		last, ids, err := r.lane.publish(ctx, subject, answered, r.fields())
 		components = append(components, ids...)
 		if err != nil {
 			publishErr = err
@@ -587,14 +590,25 @@ func (r *ciBackfillRun) readingCause(h backfillHead) string {
 }
 
 func (r *ciBackfillRun) hold(ctx context.Context, h backfillHead, kind, cause, replaces string) error {
-	err := cievents.HoldHead(ctx, r.pool, cievents.HeadHold{
+	return r.noteLane(cievents.HoldHead(ctx, r.pool, cievents.HeadHold{
 		Activation: r.generation, Repo: h.repo, SHA: h.sha, Kind: kind, Cause: cause, Replaces: replaces,
 		StreamEpoch: r.startEpoch, StreamSeq: r.startSeq,
-	})
+	}))
+}
+
+func (r *ciBackfillRun) checkLane(ctx context.Context) error {
+	return r.noteLane(cievents.CheckLane(ctx, r.pool, r.generation))
+}
+
+func (r *ciBackfillRun) noteLane(err error) error {
 	if errors.Is(err, cievents.ErrLaneChanged) {
 		r.laneChanged = true
 	}
 	return err
+}
+
+func (r *ciBackfillRun) fields() lanerepair.Fields {
+	return lanerepair.Fields{Reason: contracts.RepairColdStart, Activation: r.generation}
 }
 
 func (r *ciBackfillRun) publishCover(ctx context.Context, subject string, h backfillHead, seq uint64, epoch int64, components []string) error {
@@ -607,7 +621,10 @@ func (r *ciBackfillRun) publishCover(ctx context.Context, subject string, h back
 		Boundary: seq, BoundaryEpoch: epoch, ReadAt: r.started,
 		Answers: []lanerepair.Answer{{Kind: contracts.GithubLaneStartCoverKind, Status: 200, Phase: contracts.RepairPhaseObject, Body: body}},
 	}
-	last, tooLarge, err := r.lane.publishWhole(ctx, subject, cover, lanerepair.Fields{Reason: contracts.RepairColdStart})
+	if err := r.checkLane(ctx); err != nil {
+		return err
+	}
+	last, tooLarge, err := r.lane.publishWhole(ctx, subject, cover, r.fields())
 	switch {
 	case err != nil:
 		return err
