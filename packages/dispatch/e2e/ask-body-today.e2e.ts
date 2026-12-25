@@ -1411,7 +1411,15 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   }
   if (surface === "ThreadBody") expect(paths).toContain(askRead(data.records.thread));
   if (done) expect(paths).toContain(askRead(data.records.changed));
-  if (decisionsTab || specSurface) expect(paths).toContain(`${issue}/decisions`);
+  if (decisionsTab) expect(paths).toContain(`${issue}/decisions`);
+  if (specSurface) {
+    // A document's surface reads the marks of its decisions, and only those: the whole decisions
+    // list is what the Decisions tab reads.
+    const marks = paths.filter((path) => path.startsWith(`${issue}/decisions`));
+    expect(marks, `${surface} read its decisions in another shape`).toEqual([
+      `${issue}/decisions?view=spec-marks`,
+    ]);
+  }
 }
 
 interface Control {
