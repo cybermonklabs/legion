@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/refs/backlink_worker.go
++++ b/packages/envoy/internal/dispatch/refs/backlink_worker.go
+@@ -927,7 +927,6 @@
+ 		`select i.parent_key from public.issues i where node.kind = 'issue' and i.key = node.id and i.parent_key is not null`,
+ 		`select l.target_key from public.issue_links l where node.kind = 'issue' and l.issue_key = node.id and l.kind = 'blocked_by'`,
+ 		`select b.to_id from public.block_refs b where node.kind = 'block' and b.from_node = node.id and b.to_kind = 'issue'`,
+-		`select t.to_id from public.graph_tuples t where t.from_kind = node.kind and t.from_id = node.id and t.to_kind = 'issue'`,
+ 	}
+ 	for _, kind := range itemKinds {
+ 		tables, _ := kind.tables()

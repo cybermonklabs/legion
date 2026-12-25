@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/api/backlink_count_relay.go
++++ b/packages/envoy/internal/dispatch/api/backlink_count_relay.go
+@@ -284,7 +284,6 @@
+ 	}
+ 	if len(subscription.owed) > 0 {
+ 		g := subscription.generation
+-		g.dirty[subscription.issue] = struct{}{}
+ 		signal(g.owed)
+ 	}
+ }

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -109,9 +110,10 @@ func TestRestoreWithTriggersOffThenMarkEveryIssue(t *testing.T) {
 // mark-backlink-counts` calls: over the correctness seed, with two definitions registered and
 // settled and a stored part planted for ACME-9, a key no issue holds, it writes one raw mark whose
 // issues are exactly the union of the keys of issues and the keys with a stored part, ACME-5,
-// which no row names, among them; each definition takes it into an issue mark of every one of
-// those keys; and each definition counts every one of them again, after which every stored count
-// is Q(a) and ACME-9 holds none.
+// which no row names, among them, and sends one notice on BacklinkMarksChannel, which wakes a mark
+// loop that no write would; each definition takes it into an issue mark of every one of those keys;
+// and each definition counts every one of them again, after which every stored count is Q(a) and
+// ACME-9 holds none.
 func TestMarkEveryIssueMarksEveryIssue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -130,9 +132,13 @@ func TestMarkEveryIssueMarksEveryIssue(t *testing.T) {
 		t.Fatalf("the seed's issues and stored keys are %q, want %q", every, want)
 	}
 
+	noticesBefore := backlinkNotices(t, database)
 	before := lastMark(t, database.Pool)
 	if err := MarkEveryIssue(ctx, database.Pool, "check"); err != nil {
 		t.Fatalf("mark every issue: %v", err)
+	}
+	if notices := noticesBefore("after the mark"); !maps.Equal(notices, map[string]int{BacklinkMarksChannel: 1}) {
+		t.Errorf("the mark of every issue sent the notices %v, want one on %s", notices, BacklinkMarksChannel)
 	}
 	requireMarks(t, readMarks(t, database.Pool, before), []backlinkMark{newBacklinkMark("", "check", want)})
 	mark := markIDsAbove(t, database.Pool, before)[0]
@@ -363,13 +369,20 @@ func TestAReplacedRelationMarksOldAndNewTargets(t *testing.T) {
 
 var corpusCopyPath = filepath.Join("..", "..", "..", "scripts", "corpus-copy.sh")
 
-func corpusCopyMark(t *testing.T) string {
+var corpusCopyStage = regexp.MustCompile(`(?m)^run_stage \S+ (\S+)`)
+
+func corpusCopyScript(t *testing.T) string {
 	t.Helper()
 	text, err := os.ReadFile(corpusCopyPath)
 	if err != nil {
 		t.Fatalf("read the copy run's restore script: %v", err)
 	}
-	_, stage, found := strings.Cut(string(text), "\nmark_every_issue() {\n  psql_copy >/dev/null <<'SQL'\n")
+	return string(text)
+}
+
+func corpusCopyMark(t *testing.T) string {
+	t.Helper()
+	_, stage, found := strings.Cut(corpusCopyScript(t), "\nmark_every_issue() {\n  psql_copy >/dev/null <<'SQL'\n")
 	if !found {
 		t.Fatalf("%s holds no stage mark_every_issue whose psql_copy reads a heredoc", corpusCopyPath)
 	}
@@ -385,6 +398,9 @@ func corpusCopyMark(t *testing.T) string {
 // itself. The script loads and prunes each table's rows under session_replication_role = replica,
 // so no trigger of the count fires for them, and then runs its stage mark_every_issue:
 //
+//   - the-script-runs-the-stage: the script's stages, in the order it runs them, hold
+//     mark_every_issue, after the two that write counted rows with the triggers off, load_rows and
+//     prune_and_validate. It reads the script's run_stage lines, and does not run the script.
 //   - marks-every-issue: the correctness seed with every count stored, and ACME-4's first part
 //     planted one off Q (a stored count no mark names, as rows loaded with the triggers off leave
 //     one). After the stage's statement the database holds one restore mark, which names every
@@ -394,8 +410,8 @@ func corpusCopyMark(t *testing.T) string {
 //     holds no issue_backlink_mark_every_issue; the statement succeeds and leaves no table of the
 //     count.
 //   - control-without-the-stage: the same seed and plant with no statement run: no restore mark,
-//     and ACME-4's planted count stays off Q once the worker settles, so a script without the stage
-//     fails marks-every-issue.
+//     and ACME-4's planted count stays off Q once the worker settles, so nothing but the stage
+//     repairs it.
 func TestTheCorpusCopyEndsByMarkingEveryIssue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -412,6 +428,22 @@ func TestTheCorpusCopyEndsByMarkingEveryIssue(t *testing.T) {
 		return database, worker
 	}
 
+	t.Run("the-script-runs-the-stage", func(t *testing.T) {
+		t.Parallel()
+		var stages []string
+		for _, stage := range corpusCopyStage.FindAllStringSubmatch(corpusCopyScript(t), -1) {
+			stages = append(stages, stage[1])
+		}
+		marked := slices.Index(stages, "mark_every_issue")
+		if marked < 0 {
+			t.Fatalf("%s runs the stages %q, want mark_every_issue among them", corpusCopyPath, stages)
+		}
+		for _, writes := range []string{"load_rows", "prune_and_validate"} {
+			if at := slices.Index(stages, writes); at < 0 || at > marked {
+				t.Errorf("%s runs the stages %q, want %s, whose writes leave no mark, before mark_every_issue", corpusCopyPath, stages, writes)
+			}
+		}
+	})
 	t.Run("marks-every-issue", func(t *testing.T) {
 		t.Parallel()
 		database, worker := plantedSeed(t)

@@ -387,6 +387,41 @@ func silenceBacklinkNotice(before, after backlinkPoint) func(ctx context.Context
 	}
 }
 
+func backlinkNotices(t *testing.T, database *store.Store) (before func(marker string) map[string]int) {
+	t.Helper()
+	ctx := context.Background()
+	listener, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire the listener: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = listener.Exec(ctx, `unlisten *`)
+		listener.Release()
+	})
+	for _, channel := range []string{BacklinkCountsChannel, BacklinkClaimsChannel, BacklinkMarksChannel} {
+		if _, err := listener.Exec(ctx, `listen `+channel); err != nil {
+			t.Fatalf("listen on %s: %v", channel, err)
+		}
+	}
+	return func(marker string) map[string]int {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, `select pg_notify($1, $2)`, BacklinkClaimsChannel, marker); err != nil {
+			t.Fatalf("notify %q from another connection: %v", marker, err)
+		}
+		notices := map[string]int{}
+		for {
+			notification, err := listener.Conn().WaitForNotification(testwait.Context(t))
+			if err != nil {
+				t.Fatalf("wait for the notification %q: %v", marker, err)
+			}
+			if notification.Payload == marker {
+				return notices
+			}
+			notices[notification.Channel]++
+		}
+	}
+}
+
 type backlinkRelease struct {
 	name, transaction string
 	claimed           backlinkPoint
@@ -425,34 +460,7 @@ func TestEveryClaimReleaseNotifies(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database, _, worker := backlinkSettledSeed(t, "definition")
-	listener, err := database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire the listener: %v", err)
-	}
-	defer listener.Release()
-	for _, channel := range []string{BacklinkCountsChannel, BacklinkClaimsChannel, BacklinkMarksChannel} {
-		if _, err := listener.Exec(ctx, `listen `+channel); err != nil {
-			t.Fatalf("listen on %s: %v", channel, err)
-		}
-	}
-	defer func() { _, _ = listener.Exec(context.Background(), `unlisten *`) }()
-	noticesBefore := func(marker string) map[string]int {
-		t.Helper()
-		if _, err := database.Pool.Exec(ctx, `select pg_notify($1, $2)`, BacklinkClaimsChannel, marker); err != nil {
-			t.Fatalf("notify %q from another connection: %v", marker, err)
-		}
-		notices := map[string]int{}
-		for {
-			notification, err := listener.Conn().WaitForNotification(testwait.Context(t))
-			if err != nil {
-				t.Fatalf("wait for the notification %q: %v", marker, err)
-			}
-			if notification.Payload == marker {
-				return notices
-			}
-			notices[notification.Channel]++
-		}
-	}
+	noticesBefore := backlinkNotices(t, database)
 	settle := func(t *testing.T) {
 		t.Helper()
 		settleBacklinks(t, database, worker)

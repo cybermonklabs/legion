@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/refs/backlink_worker.go
++++ b/packages/envoy/internal/dispatch/refs/backlink_worker.go
+@@ -978,7 +978,6 @@
+ 	sources = append(sources,
+ 		`select 'issue', i.key from public.issues i where i.parent_key = $1`,
+ 		`select 'issue', l.issue_key from public.issue_links l where l.kind = 'blocked_by' and l.target_key = $1`,
+-		`select 'artifact', a.ref_key from public.artifacts a where a.issue_key = $1`,
+ 	)
+ 	comparesCredential := "false"
+ 	if len(credentialComparedKinds) > 0 {

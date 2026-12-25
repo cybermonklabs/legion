@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/api/status_change.go
++++ b/packages/envoy/internal/dispatch/api/status_change.go
+@@ -123,6 +123,7 @@
+ 		return
+ 	}
+ 	ctx, key := r.Context(), r.PathValue("key")
++	_, _ = s.deps.Store.Pool.Exec(ctx, `select public.issue_backlink_mark_issues(array[$1]::text[], 'status')`, key)
+ 	resumed, err := s.resumedStatusChange(ctx)
+ 	if err != nil {
+ 		s.writeStatusChangeRefusal(w, r, err, none)

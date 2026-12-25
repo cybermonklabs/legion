@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/visibility.go
++++ b/packages/envoy/internal/dispatch/refs/visibility.go
+@@ -449,7 +449,7 @@
+ 
+ func readStoredBacklinkCount(ctx context.Context, q store.Queryer, key, definition string, who model.Actor) (StoredBacklinkCount, error) {
+ 	statement, args := storedBacklinkCountStatement(key, definition, thisBacklinkBuild(), VisibilityArg(who))
+-	rows, err := q.Query(ctx, statement, args...)
++	rows, err := q.Query(ctx, strings.Replace(statement, "pg_catalog.sum(c.count)", "sum(c.count)", 1), args...)
+ 	if err != nil {
+ 		return StoredBacklinkCount{}, fmt.Errorf("read the stored backlink count of %s: %w", key, err)
+ 	}

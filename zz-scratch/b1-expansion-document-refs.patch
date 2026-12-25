@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/backlink_worker.go
++++ b/packages/envoy/internal/dispatch/refs/backlink_worker.go
+@@ -920,8 +920,6 @@
+ 	branches := []string{
+ 		`select r.to_id from public.refs r where r.from_kind = node.kind and r.from_id = node.id and r.to_kind = 'issue'`,
+ 		`select r.to_id from public.refs r where node.kind = 'artifact-id' and r.from_kind = 'artifact' and r.from_id = node.id and r.to_kind = 'issue'`,
+-		`select r.to_id from public.artifacts a join public.refs r on r.from_kind = 'artifact' and r.from_id = a.id::text
+-			where node.kind = 'artifact' and a.ref_key = node.id and r.to_kind = 'issue'`,
+ 		`select a.issue_key from public.artifacts a where node.kind = 'artifact' and a.ref_key = node.id and a.issue_key is not null`,
+ 		`select node.id where node.kind = 'issue'`,
+ 		`select i.parent_key from public.issues i where node.kind = 'issue' and i.key = node.id and i.parent_key is not null`,

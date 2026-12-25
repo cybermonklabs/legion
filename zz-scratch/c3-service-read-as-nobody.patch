@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/api/issue_queries.go
++++ b/packages/envoy/internal/dispatch/api/issue_queries.go
+@@ -1778,6 +1778,9 @@
+ 	}
+ 	var stored refs.StoredBacklinkCount
+ 	if storedRead {
++		if who.Owner == nil && who.Service != nil {
++			who = model.Actor{}
++		}
+ 		statement, rowArgs := issueRowStoredCountRead(ctx, parts.progress)
+ 		refs.QueueStoredBacklinkCountRow(first, statement, key, definition, who, &stored, func(row pgx.Row, count **int) error {
+ 			return scanRow(row, count)

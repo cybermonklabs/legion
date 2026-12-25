@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/dispatch/subcommands.go
++++ b/packages/envoy/cmd/dispatch/subcommands.go
+@@ -785,7 +785,7 @@
+ 		return 1
+ 	}
+ 	defer database.Pool.Close()
+-	if err := refs.MarkEveryIssue(ctx, database.Pool, markBacklinkCountsReason); err != nil {
++	if err := error(nil); err != nil {
+ 		_, _ = fmt.Fprintf(stderr, "mark-backlink-counts: %v\n", err)
+ 		return 1
+ 	}

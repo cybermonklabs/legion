@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/backlink_sweep.go
++++ b/packages/envoy/internal/dispatch/refs/backlink_sweep.go
+@@ -33,7 +33,7 @@
+ 		select distinct c.issue_key, 0, true from public.issue_backlink_counts c
+ 		where c.definition_id = $1 and not exists (select 1 from public.issues i where i.key = c.issue_key)
+ 	) k
+-	order by k.gone, k.n desc, k.key collate "C"`
++	order by k.gone, k.n asc, k.key collate "C"`
+ 
+ const (
+ 	backlinkSweepRetry    = time.Minute

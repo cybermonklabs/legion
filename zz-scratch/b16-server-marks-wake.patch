@@ -1,0 +1,10 @@
+--- a/packages/envoy/cmd/dispatch/startup_wakes.go
++++ b/packages/envoy/cmd/dispatch/startup_wakes.go
+@@ -83,7 +83,6 @@
+ 	backlinkIdentityMembershipWake := listenerHub.Wake(processes.MembershipChannel)
+ 	var backlinkMarksWake, backlinkMarksMembershipWake <-chan struct{}
+ 	if !boot.BacklinkWorkerOff {
+-		backlinkMarksWake = listenerHub.Wake(refs.BacklinkMarksChannel)
+ 		backlinkMarksMembershipWake = listenerHub.Wake(processes.MembershipChannel)
+ 		listenerHub.Handle(refs.BacklinkCountsChannel, func(string) { backlinks.CountCommitted() })
+ 		listenerHub.Handle(refs.BacklinkClaimsChannel, func(string) { backlinks.CountCommitted() })

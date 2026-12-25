@@ -1,0 +1,10 @@
+--- a/packages/envoy/scripts/corpus-copy.sh
++++ b/packages/envoy/scripts/corpus-copy.sh
+@@ -580,7 +580,6 @@
+ run_stage load load_rows
+ run_stage sequences reset_sequences
+ run_stage keys prune_and_validate
+-run_stage mark mark_every_issue
+ run_stage state reset_backfill
+ run_stage rewrite rewrite_vectors
+ run_stage indexes rebuild_indexes

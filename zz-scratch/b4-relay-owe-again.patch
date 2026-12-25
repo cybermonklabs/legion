@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/backlink_count_relay.go
++++ b/packages/envoy/internal/dispatch/api/backlink_count_relay.go
+@@ -476,7 +476,7 @@
+ 	for i, frame := range frames {
+ 		may, err := r.server.mayReadBacklinkCount(ctx, frame.subscription.caller, issue)
+ 		if err != nil {
+-			r.oweAgain(issue, frames[i:])
++			_ = i
+ 			return sent, err
+ 		}
+ 		if !may {

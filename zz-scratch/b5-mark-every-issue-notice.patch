@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261224050000_issue_backlink_counts.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261224050000_issue_backlink_counts.up.sql
+@@ -1146,7 +1146,6 @@
+                             from (select i.key from public.issues i
+                                   union select c.issue_key from public.issue_backlink_counts c) k
+                             order by 1), '[]');
+-  perform pg_catalog.pg_notify('dispatch_issue_backlink_marks', '');
+ end $$;
+ 
+ -- The catalog's part of a definition, over the build's own lists ("The marks" above says what it

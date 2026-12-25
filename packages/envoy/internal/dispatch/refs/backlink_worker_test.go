@@ -194,12 +194,21 @@ func commitBacklinkWrite(t *testing.T, database *store.Store, write func(tx pgx.
 	}
 }
 
-func requireTheWorkerKeepsQ(t *testing.T, prepare func(t *testing.T, database *store.Store), write func(t *testing.T, tx pgx.Tx, seed markSeed)) {
+func requireTheWriteMovesQ(t *testing.T, tx pgx.Tx, issue string, by int, write func()) {
+	t.Helper()
+	before := baseBacklinkCount(t, tx, issue, nil)
+	write()
+	if after := baseBacklinkCount(t, tx, issue, nil); after != before+by {
+		t.Fatalf("the write moves %s's Q(NULL) from %d to %d, want it moved by %+d", issue, before, after, by)
+	}
+}
+
+func requireTheWorkerKeepsQ(t *testing.T, prepare func(t *testing.T, database *store.Store, seed markSeed), write func(t *testing.T, tx pgx.Tx, seed markSeed)) {
 	t.Helper()
 	database := storetest.Open(t)
 	seed := newBacklinkSeed(t, database)
 	if prepare != nil {
-		prepare(t, database)
+		prepare(t, database, seed)
 	}
 	worker := newBacklinkWorker(t, database, "definition")
 	settleBacklinks(t, database, worker)
@@ -244,7 +253,7 @@ func TestTheWorkerKeepsQ(t *testing.T) {
 	}
 	t.Run("partitioned-copy", func(t *testing.T) {
 		t.Parallel()
-		requireTheWorkerKeepsQ(t, func(t *testing.T, database *store.Store) {
+		requireTheWorkerKeepsQ(t, func(t *testing.T, database *store.Store, _ markSeed) {
 			partitionedRefs(t, database, "refs_partitioned_issues", "refs_partitioned_others")
 		}, func(t *testing.T, tx pgx.Tx, seed markSeed) {
 			before := lastMark(t, tx)
@@ -287,8 +296,22 @@ func TestTheWorkerKeepsQ(t *testing.T) {
 	})
 	t.Run("citing-node-state", func(t *testing.T) {
 		t.Parallel()
-		requireTheWorkerKeepsQ(t, nil, func(t *testing.T, tx pgx.Tx, seed markSeed) {
-			execFixture(t, tx, "state the spec's citing block gone", `update graph_nodes set state = 'gone' where kind = 'block' and id = $1`, seed.specBlock)
+		const constraint = "c0157a1e-0000-4000-8000-000000000001"
+		requireTheWorkerKeepsQ(t, func(t *testing.T, database *store.Store, _ markSeed) {
+			commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+				execFixture(t, tx, "store a constraint", `
+					insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+					values ('constraint', $1, 'constraint', 'project', 'live', now(), $2, 0)
+				`, constraint, backlinkAliceMadeBy)
+				execFixture(t, tx, "place the constraint under ACME-4", `
+					insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+					values ('constraint', $1, 'part_of', 'issue', 'ACME-4', now(), $2, 0)
+				`, constraint, backlinkAliceMadeBy)
+			})
+		}, func(t *testing.T, tx pgx.Tx, _ markSeed) {
+			requireTheWriteMovesQ(t, tx, "ACME-4", -1, func() {
+				execFixture(t, tx, "state the constraint gone", `update graph_nodes set state = 'gone' where kind = 'constraint' and id = $1`, constraint)
+			})
 		})
 	})
 	t.Run("citing-node-visibility", func(t *testing.T) {
@@ -299,6 +322,50 @@ func TestTheWorkerKeepsQ(t *testing.T) {
 			`, seed.specBlock, backlinkCarolMadeBy)
 		})
 	})
+}
+
+// A node every reader sees is reserved for carol, its new author, by one write of its graph_nodes
+// row alone, and the stored count of the issue it links into follows: one less to every reader but
+// carol, and her own part stored, so her count stays. The nodes, each a kind of source the write
+// reaches its issue from by a path of its own: a document that cites the issue in its own row of
+// refs, a document the issue holds, and a block of a message and of an ask that cites it. One
+// database holds the four, each on a write of its own.
+func TestTheWorkerFollowsANodeReservedForItsAuthor(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seed := newBacklinkSeed(t, database)
+	cases := []struct{ name, issue, kind, id, supertag string }{
+		{"citing-document", "ACME-4", "artifact", seed.notesRef, "doc"},
+		{"held-document", "ACME-1", "artifact", seed.specRef, "doc"},
+		{"citing-message-block", "ACME-2", ItemMessage.BlockKind(), itemBlockNodeID(ItemMessage, seed.items[ItemMessage][0], "b1"), "paragraph"},
+		{"citing-ask-block", "ACME-2", ItemAsk.BlockKind(), itemBlockNodeID(ItemAsk, seed.items[ItemAsk][0], "b1"), "paragraph"},
+	}
+	commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+		execFixture(t, tx, "cite ACME-4 from the notes", `
+			insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('artifact', $1, 'issue', 'ACME-4', 'mentions')
+		`, seed.notesID)
+		for _, c := range cases {
+			execFixture(t, tx, "store the node of the "+c.name, `
+				insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+				values ($1, $2, $3, 'project', 'live', now(), $4, 0)
+			`, c.kind, c.id, c.supertag, backlinkAliceMadeBy)
+		}
+	})
+	worker := newBacklinkWorker(t, database, "definition")
+	settleBacklinks(t, database, worker)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+				requireTheWriteMovesQ(t, tx, c.issue, -1, func() {
+					execFixture(t, tx, "reserve the node for carol", `
+						update graph_nodes set visibility = 'author', made_by = $3 where kind = $1 and id = $2
+					`, c.kind, c.id, backlinkCarolMadeBy)
+				})
+			})
+			settleBacklinks(t, database, worker)
+			requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders, c.issue)
+		})
+	}
 }
 
 func backlinkSettledSeed(t *testing.T, definition string) (*store.Store, markSeed, *BacklinkWorker) {

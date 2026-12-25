@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/backlink_worker.go
++++ b/packages/envoy/internal/dispatch/refs/backlink_worker.go
+@@ -971,7 +971,7 @@
+ 		`select 'block', r.from_node from public.block_refs r where r.to_kind = 'issue' and r.to_id = $1`,
+ 		`select t.from_kind, t.from_id from public.graph_tuples t where t.to_kind = 'issue' and t.to_id = $1`,
+ 	}
+-	for _, kind := range itemKinds {
++	for _, kind := range itemKinds[:1] {
+ 		tables, _ := kind.tables()
+ 		sources = append(sources, `select '`+kind.BlockKind()+`', r.from_node from public.`+tables.refs+` r where r.to_kind = 'issue' and r.to_id = $1`)
+ 	}

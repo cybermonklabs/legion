@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/backlink_sweep.go
++++ b/packages/envoy/internal/dispatch/refs/backlink_sweep.go
+@@ -31,7 +31,7 @@
+ 		left join links on links.key = i.key
+ 		union all
+ 		select distinct c.issue_key, 0, true from public.issue_backlink_counts c
+-		where c.definition_id = $1 and not exists (select 1 from public.issues i where i.key = c.issue_key)
++		where c.definition_id = $1 and not exists (select 1 from public.issues i where i.key = c.issue_key) and false
+ 	) k
+ 	order by k.gone, k.n desc, k.key collate "C"`
+ 
