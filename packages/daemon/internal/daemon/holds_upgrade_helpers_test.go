@@ -42,15 +42,6 @@ func openHeldUpgradePredecessor(t *testing.T) *store.Store {
 		t.Fatal("the obsolete-holds migration and its predecessor schema must both be embedded")
 	}
 	applyMigrationsByHand(t, st, all[:at])
-	// These tests run the daemon of this build against the schema of the release before the
-	// obsolete-holds migration, which is older than every migration after it, this build's
-	// included. The reads of this build's code name the columns its own migration adds, so the
-	// predecessor carries them here, empty, as a store the migration has not reached yet.
-	if _, err := st.Pool().Exec(t.Context(), `alter table dispatch_issues
-		add column if not exists eligible boolean,
-		add column if not exists order_place integer`); err != nil {
-		t.Fatalf("give the predecessor schema the Dispatch columns this build's reads name: %v", err)
-	}
 	return st
 }
 

@@ -107,10 +107,11 @@ func heldReviewHandoffRelease(t *testing.T, state string) {
 		}); err != nil {
 			t.Fatalf("record the reviewer's submission to GitHub: %v", err)
 		}
-		applyFact(t, pool, "github", "held-review-approved", intake.PullRequestReview{
-			Repo: repo, Number: 42, ID: submitted.ReviewID, State: state, CommitID: head, HeadSHA: head,
-			Author: reviewApp, Body: "Approved.", SubmittedAt: approvalAt, Submitted: &submitted,
-		}, engine)
+		if _, err := pool.Exec(ctx, `update phases set decision = jsonb_build_object('state', $6::text, 'head', $7::text)
+			where (issue,step_task,step_place,role,claim)=($1,$2,$3,$4,$5)`,
+			key, task, place, role, token, state, head); err != nil {
+			t.Fatalf("record the verdict the release before this one left on the review: %v", err)
+		}
 	}
 
 	assertHandoff := func() {
