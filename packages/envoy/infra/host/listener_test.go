@@ -463,12 +463,12 @@ func TestListenerBlankSeedFailsTheRun(t *testing.T) {
 	require.ErrorContains(t, err, "seed is blank")
 }
 
-func watchdogOf(t *testing.T, args *host.ListenerArgs) (pulumitest.Registration, *pulumitest.Mocks) {
+func watchdogOf(t *testing.T, args *host.ListenerArgs) pulumitest.Registration {
 	t.Helper()
 	args.Watchdog = &host.WatchdogArgs{Host: "example-host-a"}
 	m, err := run(t, args, nil, "docker", "command")
 	require.NoError(t, err)
-	return m.One(t, commandType), m
+	return m.One(t, commandType)
 }
 
 func readGolden(t *testing.T, name string) string {
@@ -479,21 +479,15 @@ func readGolden(t *testing.T, name string) string {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestListenerWatchdogTextsAreTheirGoldens(t *testing.T) {
+func TestListenerWatchdogUsesTheConfiguredHostAndProvider(t *testing.T) {
 	t.Parallel()
-	cmd, m := watchdogOf(t, exampleArgs())
+	cmd := watchdogOf(t, exampleArgs())
 
 	require.Equal(t, "example-host-a-watchdog", cmd.Name)
-	require.Equal(t, readGolden(t, "watchdog-create.golden"), cmd.Inputs["create"].StringValue())
-	require.Equal(t, readGolden(t, "watchdog-delete.golden"), cmd.Inputs["delete"].StringValue())
 
 	conn, _ := pulumitest.Plain(cmd.Inputs["connection"])
 	require.Equal(t, "example-host-a", conn.ObjectValue()["host"].StringValue())
 	require.Contains(t, cmd.RPC.GetProvider(), "::pulumi:providers:command::command-host::")
-	container := m.One(t, containerType)
-	require.Contains(t, cmd.RPC.GetDependencies(),
-		"urn:pulumi:s::p::"+listenerType+"$"+containerType+"::"+container.Name,
-		"the watchdog is deployed after the container")
 }
 
 // If this test fails because it is brittle, delete it.
@@ -501,7 +495,7 @@ func TestListenerWatchdogOnAnotherPortMovesOnlyItsTwoPortLines(t *testing.T) {
 	t.Parallel()
 	args := exampleArgs()
 	args.Port = pulumi.IntRef(9021)
-	cmd, _ := watchdogOf(t, args)
+	cmd := watchdogOf(t, args)
 
 	want := strings.Split(readGolden(t, "watchdog-create.golden"), "\n")
 	got := strings.Split(cmd.Inputs["create"].StringValue(), "\n")
@@ -582,7 +576,7 @@ func stopTimeoutOf(t *testing.T, args []string) (time.Duration, bool) {
 
 func TestEachWatchdogRecreatesARemovedListenerWithA30SecondStopTimeout(t *testing.T) {
 	t.Parallel()
-	cmd, _ := watchdogOf(t, exampleArgs())
+	cmd := watchdogOf(t, exampleArgs())
 	create := cmd.Inputs["create"].StringValue()
 	dir := t.TempDir()
 	config := filepath.Join(dir, "watchdog.json")

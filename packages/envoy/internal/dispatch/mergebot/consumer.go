@@ -184,6 +184,7 @@ func (c *RunnerConsumer) Bind(ctx context.Context) error {
 	// nats.go requires the single filter as the bind subject, and an empty subject for a plural
 	// filter. A bind never asks nats.go to create or delete the durable.
 	sub, err := c.js.PullSubscribe(info.Config.FilterSubject, "", natsgo.Bind(bus.Stream, bus.DispatchMergeBotRunnerDurable), natsgo.Context(ctx))
+	eventline.APIError("RunnerConsumer.Bind", "CONSUMER.INFO", err)
 	if err != nil {
 		return fmt.Errorf("subscribe to runner durable: %w", err)
 	}

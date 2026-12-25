@@ -25,11 +25,12 @@ func baseCommit(t *testing.T, root string) string {
 	t.Helper()
 	rev := os.Getenv("LEGION_BASE_SHA")
 	if rev == "" {
-		base, err := git(root, "merge-base", "HEAD", "origin/main")
+		const originMain = "refs/remotes/origin/main"
+		base, err := git(root, "merge-base", "HEAD", originMain)
 		if err != nil {
-			t.Fatalf("LEGION_BASE_SHA is unset, and the merge base of HEAD and origin/main could not be read: %v", err)
+			t.Fatalf("LEGION_BASE_SHA is unset, and the merge base of HEAD and %s could not be read: %v", originMain, err)
 		}
-		t.Log("LEGION_BASE_SHA is unset, so the base is the merge base of HEAD and origin/main")
+		t.Logf("LEGION_BASE_SHA is unset, so the base is the merge base of HEAD and %s", originMain)
 		return base
 	}
 	full, err := git(root, "rev-parse", "--verify", "--end-of-options", rev+"^{commit}")

@@ -1314,7 +1314,9 @@ func describeSubscription(subject, queue string) string {
 
 func bind(registration recoverableSubscription, conn *nats.Conn, js nats.JetStreamContext) (*nats.Subscription, error) {
 	if registration.transport == jetStreamSubscription {
-		return js.Subscribe(registration.subject, registration.handler, registration.opts...)
+		sub, err := js.Subscribe(registration.subject, registration.handler, registration.opts...)
+		eventline.APIError("bind", "CONSUMER.INFO", err)
+		return sub, err
 	}
 	var sub *nats.Subscription
 	var err error

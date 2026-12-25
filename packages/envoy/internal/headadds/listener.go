@@ -32,11 +32,6 @@ const (
 	listenerToken      = "headadds-listener-token"
 )
 
-// listenerRunLength is the length of each listener run. The kept-lane sweep passes at a fixed phase
-// of the wall clock's five-minute interval (cmd/listener's roleWakeInterval), so one interval and a
-// margin hold a pass in every run however its start falls, and the three runs observe windows of one
-// length: a run that ended at its first pass could end early and miss a periodic request a longer
-// run sends.
 const listenerRunLength = 5*time.Minute + 20*time.Second
 
 const relayPaused = "session relay paused: the session answered no frame within the receipt wait"
@@ -45,7 +40,7 @@ const keptSweepPasses = "envoy_role_kept_sweep_passes_total"
 
 func listenerProgram() program {
 	return program{
-		name: "listener", module: "packages/envoy", pkg: "./cmd/listener",
+		name: "listener", module: "packages/envoy", pkg: "./cmd/listener", stopStatus: 1,
 		sessions: []string{listenerSession, listenerHolder, listenerKeptHolder, listenerSender},
 		provision: func(t *testing.T, r *run) {
 			listenertest.Provision(t, r.uri, nil)
@@ -114,9 +109,7 @@ func driveListener(t *testing.T, r *run, binary string) (*process, string) {
 	listenerCall(t, url, http.MethodDelete, "/v1/sessions/"+listenerSession, nil, http.StatusOK)
 
 	p.holdUntil(t, started.Add(listenerRunLength))
-	if names, _ := seriesNames(t, url+"/metrics"); !slices.Contains(names, keptSweepPasses) {
-		t.Fatalf("%s: the listener ran %s with no kept-lane sweep pass: %s", r.kind.label, listenerRunLength, names)
-	}
+	p.awaitSeries(t, url+"/metrics", keptSweepPasses)
 	if strings.Contains(p.stderr.String()+p.stdout.String(), relayPaused) {
 		t.Fatalf("%s: a relay paused, so the run's requests hold its probe", r.kind.label)
 	}

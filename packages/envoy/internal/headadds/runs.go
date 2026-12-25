@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"os"
 	"os/exec"
 	"regexp"
 	"slices"
@@ -105,7 +106,7 @@ func startProcess(t *testing.T, name string, cmd *exec.Cmd) *process {
 		close(p.exited)
 	}()
 	t.Cleanup(func() {
-		p.stop()
+		_ = p.stop()
 		if t.Failed() {
 			t.Logf("%s's standard output:\n%s\n%s's standard error:\n%s", name, p.stdout.String(), name, p.stderr.String())
 		}
@@ -113,21 +114,40 @@ func startProcess(t *testing.T, name string, cmd *exec.Cmd) *process {
 	return p
 }
 
-func (p *process) stop() {
+func (p *process) stop() error {
 	select {
 	case <-p.exited:
-		return
+		return fmt.Errorf("%s exited before the run stopped it: %s", p.name, p.cmd.ProcessState)
 	default:
 	}
-	_ = p.cmd.Process.Signal(syscall.SIGTERM)
+	if err := p.cmd.Process.Signal(syscall.SIGTERM); errors.Is(err, os.ErrProcessDone) {
+		<-p.exited
+		return fmt.Errorf("%s exited before the run stopped it: %s", p.name, p.cmd.ProcessState)
+	}
 	timer := time.NewTimer(stopBound)
 	defer timer.Stop()
 	select {
 	case <-p.exited:
+		return nil
 	case <-timer.C:
 		_ = p.cmd.Process.Kill()
 		<-p.exited
+		return fmt.Errorf("%s had not exited %s after SIGTERM, so the run killed it", p.name, stopBound)
 	}
+}
+
+func (p *process) stopCleanly(status int) error {
+	if err := p.stop(); err != nil {
+		return err
+	}
+	state := p.cmd.ProcessState
+	if wait, ok := state.Sys().(syscall.WaitStatus); ok && wait.Signaled() && wait.Signal() == syscall.SIGTERM {
+		return nil
+	}
+	if state.ExitCode() != status {
+		return fmt.Errorf("%s ended with %s after SIGTERM, where a clean stop exits with status %d", p.name, state, status)
+	}
+	return nil
 }
 
 func (p *process) running(t *testing.T) {
@@ -149,6 +169,15 @@ func (p *process) awaitHealthy(t *testing.T, url, healthy string) {
 		}
 		served := status == http.StatusOK && (healthy == "" || json.Unmarshal([]byte(body), &report) == nil && report.Status == healthy)
 		return fmt.Sprintf("%d %s", status, body), served
+	})
+}
+
+func (p *process) awaitSeries(t *testing.T, url, name string) {
+	t.Helper()
+	testwait.Until(t, p.name+" to serve "+name+" at "+url, func() ([]string, bool) {
+		p.running(t)
+		names, _ := seriesNames(t, url)
+		return names, slices.Contains(names, name)
 	})
 }
 
@@ -191,7 +220,7 @@ type observation struct {
 	took                     time.Duration
 }
 
-func (r *run) observe(t *testing.T, program string, p *process, metrics string, before []string, started time.Time) observation {
+func (r *run) observe(t *testing.T, program string, stopStatus int, p *process, metrics string, before []string, started time.Time) observation {
 	t.Helper()
 	var o observation
 	if metrics != "" {
@@ -200,7 +229,9 @@ func (r *run) observe(t *testing.T, program string, p *process, metrics string, 
 	o.held = r.state(t)
 	o.made = without(o.held, before)
 	o.censusKeys = r.censusKeys(t)
-	p.stop()
+	if err := p.stopCleanly(stopStatus); err != nil {
+		t.Errorf("%s: %v", r.kind.label, err)
+	}
 	for _, request := range r.proxy.Traffic().APIRequests {
 		if o.requests == nil {
 			o.requests = map[string]int{}
