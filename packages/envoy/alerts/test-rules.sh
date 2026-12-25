@@ -95,14 +95,14 @@ fi
 
 if $checks; then
   command -v go >/dev/null || die "the checks need go on PATH"
-  echo "test-rules.sh: the committed render and envoy_marks_fanout_lag's groups are fresh generations"
+  echo "test-rules.sh: the committed renders and envoy_marks_fanout_lag's groups are fresh generations"
   go -C "$envoy" test -count=1 -run '^(TestTheCommittedRenderIsAFreshRender|TestTheLagRuleTestsAreAFreshGeneration)$' ./alertrules/
 
   echo "test-rules.sh: the check module's five tests"
   GOWORK=off go -C "$alerts/check" test -count=1 -run "$CHECKS" .
 
   echo "test-rules.sh: promtool check rules"
-  (cd -- "$alerts" && "$promtool" check rules delivery.rules.rendered.yaml)
+  (cd -- "$alerts" && "$promtool" check rules delivery.rules.rendered.yaml delivery.rules.test-stack.yaml)
 fi
 
 if $every; then

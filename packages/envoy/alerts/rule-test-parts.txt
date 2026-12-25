@@ -3,9 +3,11 @@
 # then the regular expression of promtool's --run that selects the part's groups by name.
 # TestEveryRuleTestGroupRunsInOnePart (check/) holds each group to one part, and test_rules holds
 # these parts to BUILD.bazel's RULE_TEST_PARTS. README.md, "The parts", says why the lag rule's
-# groups are parts of their own.
-rules ^(envoy_registration_refused|envoy_session_without_consumer|envoy_session_consumer_restart|envoy_probe_delivery_overdue|envoy_probe_stopped|both probe rules|envoy_marks_copy_unhandled_hour|envoy_marks_restored_untouched|envoy_marks_reconcile_held|envoy_marks_guard_failing|the four guarded mark rules):
-fanout_lag_reports ^envoy_marks_fanout_lag: (a reporting partition at|during a takeover,|after the gate opens,)
+# groups are parts of their own, and why the guarded rules' groups whose case starts "our", ours
+# beside another stack's series, are a part of their own.
+rules ^(envoy_registration_refused|envoy_session_without_consumer|envoy_session_consumer_restart|envoy_probe_delivery_overdue|envoy_probe_stopped|both probe rules|envoy_marks_copy_unhandled_hour|envoy_marks_restored_untouched|envoy_marks_reconcile_held|envoy_marks_guard_failing|the four guarded mark rules): [^o]
+guarded_beside_other_stack ^(envoy_marks_copy_unhandled_hour|envoy_marks_restored_untouched|envoy_marks_reconcile_held|envoy_marks_guard_failing|the four guarded mark rules): our
+fanout_lag_reports ^envoy_marks_fanout_lag: (a reporting partition at|during a takeover,|after the gate opens,|ours stopped at 49 hours of lag beside)
 fanout_lag_stops_at_30h ^envoy_marks_fanout_lag: a fan-out that stops at 30 hours of lag$
 fanout_lag_stops_at_30h_on_ends ^envoy_marks_fanout_lag: a fan-out that stops at 30 hours of lag on ends$
 fanout_lag_stops_at_0 ^envoy_marks_fanout_lag: a fan-out that stops at 0 lag, every series with it$

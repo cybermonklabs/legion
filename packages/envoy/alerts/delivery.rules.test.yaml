@@ -1,15 +1,17 @@
 # The rule tests of delivery.rules.yaml, which run under promtool test rules on its committed
-# render, from this directory (test-rules.sh). README.md, "The rule tests", says what they give
-# and what TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot holds them to.
+# render for the test stack, delivery.rules.test-stack.yaml, from this directory (test-rules.sh).
+# README.md, "The rule tests", says what they give and what
+# TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot holds them to.
 #
 # Each group's input samples are the listener's, every 60 s, or the probe's, every 10 s, and every
 # evaluation is 30 s apart. A group that tests a rule of a count gives, in a promql_expr_test, the
 # value the rule compares with its threshold at the evaluation its alert_rule_test names, and every
 # alert that fires is listed at the evaluation it fires at and empty at each evaluation before it.
 # The input series carry the scrape's target labels (pod, instance), which every rule aggregates
-# away.
+# away, and fan-out's carry the stack's labels (project_id, cluster, namespace), the test stack's
+# unless a group gives another stack's series beside them.
 rule_files:
-  - delivery.rules.rendered.yaml
+  - delivery.rules.test-stack.yaml
 
 evaluation_interval: 30s
 
@@ -643,17 +645,17 @@ tests:
   - name: 'envoy_marks_copy_unhandled_hour: a copy unhandled past the hour'
     interval: 30s
     input_series:
-      - series: 'envoy_marks_copy_unhandled_age_seconds{pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_copy_unhandled_age_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '3300+30x20'
-      - series: 'envoy_marks_copy_unhandled_age_seconds{pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
+      - series: 'envoy_marks_copy_unhandled_age_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
         values: '0x20'
     promql_expr_test:
-      - expr: max(envoy_marks_copy_unhandled_age_seconds)
+      - expr: max(envoy_marks_copy_unhandled_age_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})
         eval_time: 5m
         exp_samples:
           - labels: '{}'
             value: 3600
-      - expr: max(envoy_marks_copy_unhandled_age_seconds)
+      - expr: max(envoy_marks_copy_unhandled_age_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})
         eval_time: 5m30s
         exp_samples:
           - labels: '{}'
@@ -682,12 +684,12 @@ tests:
   - name: 'envoy_marks_copy_unhandled_hour: a copy unhandled for exactly the hour'
     interval: 30s
     input_series:
-      - series: 'envoy_marks_copy_unhandled_age_seconds{pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_copy_unhandled_age_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '3600x20'
-      - series: 'envoy_marks_copy_unhandled_age_seconds{pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
+      - series: 'envoy_marks_copy_unhandled_age_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
         values: '0x20'
     promql_expr_test:
-      - expr: max(envoy_marks_copy_unhandled_age_seconds)
+      - expr: max(envoy_marks_copy_unhandled_age_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})
         eval_time: 10m
         exp_samples:
           - labels: '{}'
@@ -703,12 +705,124 @@ tests:
   - name: 'envoy_marks_copy_unhandled_hour: the age series stood and went'
     interval: 30s
     input_series:
-      - series: 'envoy_marks_copy_unhandled_age_seconds{pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_copy_unhandled_age_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x10'
-      - series: 'envoy_marks_copy_unhandled_age_seconds{pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
+      - series: 'envoy_marks_copy_unhandled_age_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
         values: '0x10'
     promql_expr_test:
-      - expr: max(absent_over_time(envoy_marks_copy_unhandled_age_seconds[10m]) and on () count_over_time(envoy_marks_copy_unhandled_age_seconds[20h]))
+      - expr: max(absent_over_time(envoy_marks_copy_unhandled_age_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[10m]) and on () count_over_time(envoy_marks_copy_unhandled_age_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[20h]))
+        eval_time: 15m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 7m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 8m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 8m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 9m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 11m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 11m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 12m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 12m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 13m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 13m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 14m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 14m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - eval_time: 15m
+        alertname: envoy_marks_copy_unhandled_hour
+        exp_alerts:
+          - exp_annotations:
+              summary: A copy at a marked session, or a pending copy age read, has waited an hour unhandled, or fan-out's series of that age has gone.
+              owner: marks
+
+  # Both our replicas serve the age at 0 until 5m and then serve nothing, while another namespace's
+  # fan-out serves an age of 7200 s throughout. The rule reads none of that fan-out's series: its
+  # age fires nothing while ours stands at 0, and its presence leaves our guard to find our series
+  # absent, so the alert fires at 15m as for ours alone.
+  - name: 'envoy_marks_copy_unhandled_hour: ours stood and went beside another namespace''s age past the hour'
+    interval: 30s
+    input_series:
+      - series: 'envoy_marks_copy_unhandled_age_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '0x10'
+      - series: 'envoy_marks_copy_unhandled_age_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
+        values: '0x10'
+      - series: 'envoy_marks_copy_unhandled_age_seconds{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="envoy-fanout-a",instance="10.0.1.31:8090"}'
+        values: '7200x30'
+    promql_expr_test:
+      - expr: max(absent_over_time(envoy_marks_copy_unhandled_age_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[10m]) and on () count_over_time(envoy_marks_copy_unhandled_age_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[20h]))
+        eval_time: 15m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 7m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 8m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 8m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 9m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 11m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 11m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 12m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 12m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 13m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 13m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 14m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 14m30s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - eval_time: 15m
+        alertname: envoy_marks_copy_unhandled_hour
+        exp_alerts:
+          - exp_annotations:
+              summary: A copy at a marked session, or a pending copy age read, has waited an hour unhandled, or fan-out's series of that age has gone.
+              owner: marks
+
+  # The same, the other fan-out's series in another project and in our namespace: its age fires
+  # nothing, and its presence quiets nothing.
+  - name: 'envoy_marks_copy_unhandled_hour: ours stood and went beside another project''s age past the hour'
+    interval: 30s
+    input_series:
+      - series: 'envoy_marks_copy_unhandled_age_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '0x10'
+      - series: 'envoy_marks_copy_unhandled_age_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
+        values: '0x10'
+      - series: 'envoy_marks_copy_unhandled_age_seconds{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '7200x30'
+    promql_expr_test:
+      - expr: max(absent_over_time(envoy_marks_copy_unhandled_age_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[10m]) and on () count_over_time(envoy_marks_copy_unhandled_age_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[20h]))
         eval_time: 15m
         exp_samples:
           - labels: '{}'
@@ -756,12 +870,12 @@ tests:
   - name: 'envoy_marks_restored_untouched: a restored record untouched for 60 minutes, above 0'
     interval: 30s
     input_series:
-      - series: 'envoy_marks_restored_untouched{pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_restored_untouched{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0 1x121'
-      - series: 'envoy_marks_restored_untouched{pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
+      - series: 'envoy_marks_restored_untouched{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
         values: '0x122'
     promql_expr_test:
-      - expr: sum(envoy_marks_restored_untouched)
+      - expr: sum(envoy_marks_restored_untouched{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})
         eval_time: 1h30s
         exp_samples:
           - labels: '{}'
@@ -899,12 +1013,12 @@ tests:
   - name: 'envoy_marks_restored_untouched: no restored record untouched'
     interval: 30s
     input_series:
-      - series: 'envoy_marks_restored_untouched{pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_restored_untouched{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x122'
-      - series: 'envoy_marks_restored_untouched{pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
+      - series: 'envoy_marks_restored_untouched{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
         values: '0x122'
     promql_expr_test:
-      - expr: sum(envoy_marks_restored_untouched)
+      - expr: sum(envoy_marks_restored_untouched{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})
         eval_time: 1h30s
         exp_samples:
           - labels: '{}'
@@ -918,12 +1032,364 @@ tests:
   - name: 'envoy_marks_restored_untouched: the count stood and went'
     interval: 30s
     input_series:
-      - series: 'envoy_marks_restored_untouched{pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_restored_untouched{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x10'
-      - series: 'envoy_marks_restored_untouched{pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
+      - series: 'envoy_marks_restored_untouched{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
         values: '0x10'
     promql_expr_test:
-      - expr: max(absent_over_time(envoy_marks_restored_untouched[10m]) and on () count_over_time(envoy_marks_restored_untouched[20h]))
+      - expr: max(absent_over_time(envoy_marks_restored_untouched{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[10m]) and on () count_over_time(envoy_marks_restored_untouched{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[20h]))
+        eval_time: 1h15m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 7m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 8m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 8m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 9m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 11m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 11m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 12m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 12m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 13m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 13m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 14m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 14m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 15m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 15m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 16m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 16m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 17m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 17m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 18m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 18m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 19m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 19m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 20m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 21m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 21m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 22m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 22m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 23m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 23m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 24m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 24m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 25m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 25m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 26m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 26m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 27m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 27m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 28m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 28m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 29m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 29m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 30m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 30m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 31m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 31m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 32m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 32m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 33m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 33m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 34m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 34m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 35m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 35m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 36m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 36m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 37m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 37m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 38m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 38m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 39m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 39m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 40m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 40m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 41m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 41m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 42m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 42m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 43m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 43m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 44m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 44m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 45m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 45m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 46m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 46m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 47m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 47m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 48m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 48m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 49m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 49m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 50m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 50m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 51m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 51m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 52m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 52m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 53m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 53m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 54m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 54m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 55m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 55m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 56m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 56m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 57m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 57m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 58m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 58m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 59m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 59m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h1m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h1m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h2m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h2m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h3m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h3m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h4m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h4m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h5m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h5m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h6m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h6m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h7m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h7m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h8m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h8m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h9m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h9m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h10m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h10m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h11m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h11m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h12m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h12m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h13m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h13m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h14m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h14m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - eval_time: 1h15m
+        alertname: envoy_marks_restored_untouched
+        exp_alerts:
+          - exp_annotations:
+              summary: Restored mark records that no owner's mark or end has touched have stood for the restored-record window, or fan-out's series of them has gone.
+              owner: marks
+
+  # Both our replicas serve the count at 0 until 5m and then serve nothing, while another
+  # namespace's fan-out serves a count of 1 throughout. The rule reads none of that fan-out's
+  # series: its count fires nothing, held as it is past the 60 minutes, and its presence leaves our
+  # guard to hold from 15m, so the alert fires at 1h15m as for ours alone.
+  - name: 'envoy_marks_restored_untouched: ours stood and went beside another namespace''s count above 0'
+    interval: 30s
+    input_series:
+      - series: 'envoy_marks_restored_untouched{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '0x10'
+      - series: 'envoy_marks_restored_untouched{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
+        values: '0x10'
+      - series: 'envoy_marks_restored_untouched{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="envoy-fanout-a",instance="10.0.1.31:8090"}'
+        values: '1x150'
+    promql_expr_test:
+      - expr: max(absent_over_time(envoy_marks_restored_untouched{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[10m]) and on () count_over_time(envoy_marks_restored_untouched{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[20h]))
+        eval_time: 1h15m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 7m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 8m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 8m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 9m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 11m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 11m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 12m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 12m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 13m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 13m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 14m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 14m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 15m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 15m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 16m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 16m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 17m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 17m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 18m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 18m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 19m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 19m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 20m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 21m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 21m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 22m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 22m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 23m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 23m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 24m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 24m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 25m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 25m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 26m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 26m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 27m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 27m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 28m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 28m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 29m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 29m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 30m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 30m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 31m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 31m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 32m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 32m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 33m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 33m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 34m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 34m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 35m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 35m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 36m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 36m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 37m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 37m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 38m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 38m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 39m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 39m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 40m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 40m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 41m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 41m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 42m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 42m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 43m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 43m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 44m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 44m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 45m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 45m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 46m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 46m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 47m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 47m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 48m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 48m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 49m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 49m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 50m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 50m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 51m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 51m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 52m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 52m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 53m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 53m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 54m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 54m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 55m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 55m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 56m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 56m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 57m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 57m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 58m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 58m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 59m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 59m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h1m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h1m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h2m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h2m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h3m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h3m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h4m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h4m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h5m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h5m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h6m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h6m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h7m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h7m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h8m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h8m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h9m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h9m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h10m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h10m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h11m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h11m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h12m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h12m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h13m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h13m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h14m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h14m30s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - eval_time: 1h15m
+        alertname: envoy_marks_restored_untouched
+        exp_alerts:
+          - exp_annotations:
+              summary: Restored mark records that no owner's mark or end has touched have stood for the restored-record window, or fan-out's series of them has gone.
+              owner: marks
+
+  # The same, the other fan-out's series in another project and in our namespace: its count fires
+  # nothing, and its presence quiets nothing.
+  - name: 'envoy_marks_restored_untouched: ours stood and went beside another project''s count above 0'
+    interval: 30s
+    input_series:
+      - series: 'envoy_marks_restored_untouched{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '0x10'
+      - series: 'envoy_marks_restored_untouched{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
+        values: '0x10'
+      - series: 'envoy_marks_restored_untouched{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '1x150'
+    promql_expr_test:
+      - expr: max(absent_over_time(envoy_marks_restored_untouched{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[10m]) and on () count_over_time(envoy_marks_restored_untouched{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[20h]))
         eval_time: 1h15m
         exp_samples:
           - labels: '{}'
@@ -1091,14 +1557,14 @@ tests:
   - name: 'envoy_marks_reconcile_held: a reconcile hold for an hour, with no held-session series'
     interval: 30s
     input_series:
-      - series: 'envoy_marks_reconcile_held{partition="0",step="fence",key="",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_reconcile_held{partition="0",step="fence",key="",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0 1x121'
-      - series: 'envoy_marks_reconcile_held{partition="0",step="planted_key",key="",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_reconcile_held{partition="0",step="planted_key",key="",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x122'
-      - series: 'envoy_marks_reconcile_held{partition="0",step="reconcile_put",key="",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_reconcile_held{partition="0",step="reconcile_put",key="",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x122'
     promql_expr_test:
-      - expr: sum(envoy_marks_reconcile_held)
+      - expr: sum(envoy_marks_reconcile_held{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})
         eval_time: 1h30s
         exp_samples:
           - labels: '{}'
@@ -1237,12 +1703,12 @@ tests:
   - name: 'envoy_marks_reconcile_held: a held session for an hour, with no reconcile-hold series'
     interval: 30s
     input_series:
-      - series: 'envoy_marks_held_sessions{partition="0",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_held_sessions{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x122'
-      - series: 'envoy_marks_held_sessions{partition="1",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
+      - series: 'envoy_marks_held_sessions{partition="1",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
         values: '0 1x121'
     promql_expr_test:
-      - expr: sum(envoy_marks_held_sessions)
+      - expr: sum(envoy_marks_held_sessions{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})
         eval_time: 1h30s
         exp_samples:
           - labels: '{}'
@@ -1381,21 +1847,21 @@ tests:
   - name: 'envoy_marks_reconcile_held: a hold and a held session under the hour'
     interval: 30s
     input_series:
-      - series: 'envoy_marks_reconcile_held{partition="0",step="fence",key="",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_reconcile_held{partition="0",step="fence",key="",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0 1x118 0x13'
-      - series: 'envoy_marks_reconcile_held{partition="0",step="planted_key",key="",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_reconcile_held{partition="0",step="planted_key",key="",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x132'
-      - series: 'envoy_marks_reconcile_held{partition="0",step="reconcile_put",key="",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_reconcile_held{partition="0",step="reconcile_put",key="",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x132'
-      - series: 'envoy_marks_held_sessions{partition="0",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_held_sessions{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0 1x118 0x13'
     promql_expr_test:
-      - expr: sum(envoy_marks_reconcile_held)
+      - expr: sum(envoy_marks_reconcile_held{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})
         eval_time: 1h30s
         exp_samples:
           - labels: '{}'
             value: 0
-      - expr: sum(envoy_marks_held_sessions)
+      - expr: sum(envoy_marks_held_sessions{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})
         eval_time: 1h30s
         exp_samples:
           - labels: '{}'
@@ -1412,16 +1878,200 @@ tests:
   - name: 'envoy_marks_reconcile_held: the reconcile-hold series stood and went'
     interval: 30s
     input_series:
-      - series: 'envoy_marks_reconcile_held{partition="0",step="fence",key="",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_reconcile_held{partition="0",step="fence",key="",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x10'
-      - series: 'envoy_marks_reconcile_held{partition="0",step="planted_key",key="",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_reconcile_held{partition="0",step="planted_key",key="",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x10'
-      - series: 'envoy_marks_reconcile_held{partition="0",step="reconcile_put",key="",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_reconcile_held{partition="0",step="reconcile_put",key="",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x10'
-      - series: 'envoy_marks_held_sessions{partition="0",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_held_sessions{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x150'
     promql_expr_test:
-      - expr: max(absent_over_time(envoy_marks_reconcile_held[10m]) and on () count_over_time(envoy_marks_reconcile_held[20h]))
+      - expr: max(absent_over_time(envoy_marks_reconcile_held{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[10m]) and on () count_over_time(envoy_marks_reconcile_held{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[20h]))
+        eval_time: 1h15m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 7m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 8m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 8m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 9m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 11m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 11m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 12m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 12m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 13m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 13m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 14m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 14m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 15m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 15m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 16m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 16m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 17m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 17m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 18m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 18m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 19m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 19m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 20m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 21m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 21m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 22m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 22m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 23m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 23m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 24m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 24m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 25m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 25m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 26m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 26m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 27m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 27m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 28m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 28m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 29m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 29m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 30m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 30m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 31m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 31m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 32m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 32m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 33m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 33m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 34m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 34m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 35m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 35m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 36m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 36m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 37m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 37m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 38m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 38m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 39m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 39m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 40m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 40m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 41m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 41m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 42m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 42m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 43m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 43m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 44m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 44m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 45m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 45m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 46m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 46m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 47m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 47m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 48m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 48m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 49m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 49m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 50m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 50m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 51m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 51m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 52m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 52m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 53m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 53m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 54m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 54m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 55m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 55m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 56m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 56m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 57m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 57m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 58m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 58m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 59m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 59m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h1m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h1m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h2m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h2m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h3m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h3m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h4m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h4m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h5m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h5m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h6m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h6m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h7m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h7m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h8m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h8m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h9m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h9m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h10m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h10m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h11m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h11m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h12m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h12m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h13m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h13m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h14m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h14m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - eval_time: 1h15m
+        alertname: envoy_marks_reconcile_held
+        exp_alerts:
+          - exp_annotations:
+              summary: A reconcile hold or a held session has stood for an hour, or fan-out's series of them has gone.
+              owner: marks
+
+  # Our reconcile's hold series stand at 0 until 5m and then go, while our held-session count goes
+  # on at 0, and another namespace's fan-out serves a reconcile hold and a held session at 1
+  # throughout. The rule reads none of that fan-out's series: its counts fire nothing, held as they
+  # are past the hour, and its reconcile-hold series leaves our reconcile-hold guard to hold from
+  # 15m, so the alert fires at 1h15m as for ours alone.
+  - name: 'envoy_marks_reconcile_held: our reconcile-hold series stood and went beside another namespace''s holds'
+    interval: 30s
+    input_series:
+      - series: 'envoy_marks_reconcile_held{partition="0",step="fence",key="",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '0x10'
+      - series: 'envoy_marks_reconcile_held{partition="0",step="planted_key",key="",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '0x10'
+      - series: 'envoy_marks_reconcile_held{partition="0",step="reconcile_put",key="",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '0x10'
+      - series: 'envoy_marks_held_sessions{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '0x150'
+      - series: 'envoy_marks_reconcile_held{partition="0",step="fence",key="",project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="envoy-fanout-a",instance="10.0.1.31:8090"}'
+        values: '1x150'
+      - series: 'envoy_marks_held_sessions{partition="0",project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="envoy-fanout-a",instance="10.0.1.31:8090"}'
+        values: '1x150'
+    promql_expr_test:
+      - expr: max(absent_over_time(envoy_marks_reconcile_held{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[10m]) and on () count_over_time(envoy_marks_reconcile_held{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[20h]))
         eval_time: 1h15m
         exp_samples:
           - labels: '{}'
@@ -1589,16 +2239,200 @@ tests:
   - name: 'envoy_marks_reconcile_held: the held-session series stood and went'
     interval: 30s
     input_series:
-      - series: 'envoy_marks_reconcile_held{partition="0",step="fence",key="",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_reconcile_held{partition="0",step="fence",key="",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x150'
-      - series: 'envoy_marks_reconcile_held{partition="0",step="planted_key",key="",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_reconcile_held{partition="0",step="planted_key",key="",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x150'
-      - series: 'envoy_marks_reconcile_held{partition="0",step="reconcile_put",key="",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_reconcile_held{partition="0",step="reconcile_put",key="",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x150'
-      - series: 'envoy_marks_held_sessions{partition="0",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_held_sessions{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x10'
     promql_expr_test:
-      - expr: max(absent_over_time(envoy_marks_held_sessions[10m]) and on () count_over_time(envoy_marks_held_sessions[20h]))
+      - expr: max(absent_over_time(envoy_marks_held_sessions{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[10m]) and on () count_over_time(envoy_marks_held_sessions{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[20h]))
+        eval_time: 1h15m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 7m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 8m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 8m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 9m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 11m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 11m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 12m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 12m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 13m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 13m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 14m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 14m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 15m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 15m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 16m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 16m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 17m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 17m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 18m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 18m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 19m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 19m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 20m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 21m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 21m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 22m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 22m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 23m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 23m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 24m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 24m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 25m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 25m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 26m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 26m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 27m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 27m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 28m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 28m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 29m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 29m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 30m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 30m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 31m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 31m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 32m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 32m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 33m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 33m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 34m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 34m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 35m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 35m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 36m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 36m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 37m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 37m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 38m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 38m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 39m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 39m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 40m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 40m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 41m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 41m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 42m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 42m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 43m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 43m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 44m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 44m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 45m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 45m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 46m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 46m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 47m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 47m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 48m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 48m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 49m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 49m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 50m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 50m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 51m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 51m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 52m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 52m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 53m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 53m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 54m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 54m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 55m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 55m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 56m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 56m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 57m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 57m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 58m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 58m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 59m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 59m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h1m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h1m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h2m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h2m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h3m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h3m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h4m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h4m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h5m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h5m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h6m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h6m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h7m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h7m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h8m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h8m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h9m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h9m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h10m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h10m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h11m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h11m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h12m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h12m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h13m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h13m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h14m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h14m30s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - eval_time: 1h15m
+        alertname: envoy_marks_reconcile_held
+        exp_alerts:
+          - exp_annotations:
+              summary: A reconcile hold or a held session has stood for an hour, or fan-out's series of them has gone.
+              owner: marks
+
+  # Our held-session count stands at 0 until 5m and then goes, while our reconcile's holds go on at
+  # 0, and another project's fan-out, in our namespace, serves a reconcile hold and a held session
+  # at 1 throughout. The rule reads none of that fan-out's series: its counts fire nothing, held as
+  # they are past the hour, and its held-session series leaves our held-session guard to hold from
+  # 15m, so the alert fires at 1h15m as for ours alone.
+  - name: 'envoy_marks_reconcile_held: our held-session series stood and went beside another project''s holds'
+    interval: 30s
+    input_series:
+      - series: 'envoy_marks_reconcile_held{partition="0",step="fence",key="",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '0x150'
+      - series: 'envoy_marks_reconcile_held{partition="0",step="planted_key",key="",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '0x150'
+      - series: 'envoy_marks_reconcile_held{partition="0",step="reconcile_put",key="",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '0x150'
+      - series: 'envoy_marks_held_sessions{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '0x10'
+      - series: 'envoy_marks_reconcile_held{partition="0",step="fence",key="",project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '1x150'
+      - series: 'envoy_marks_held_sessions{partition="0",project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '1x150'
+    promql_expr_test:
+      - expr: max(absent_over_time(envoy_marks_held_sessions{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[10m]) and on () count_over_time(envoy_marks_held_sessions{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[20h]))
         eval_time: 1h15m
         exp_samples:
           - labels: '{}'
@@ -1767,14 +2601,14 @@ tests:
   - name: 'envoy_marks_guard_failing: a guard refused for 5 minutes, above 0'
     interval: 30s
     input_series:
-      - series: 'envoy_marks_start_guard_failing{last_answer="answered",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_start_guard_failing{last_answer="answered",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0 stale'
-      - series: 'envoy_marks_start_guard_failing{last_answer="refused",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_start_guard_failing{last_answer="refused",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '_ 1x20'
-      - series: 'envoy_marks_start_guard_failing{last_answer="answered",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
+      - series: 'envoy_marks_start_guard_failing{last_answer="answered",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
         values: '0x21'
     promql_expr_test:
-      - expr: max(envoy_marks_start_guard_failing)
+      - expr: max(envoy_marks_start_guard_failing{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})
         eval_time: 5m30s
         exp_samples:
           - labels: '{}'
@@ -1802,12 +2636,12 @@ tests:
   - name: 'envoy_marks_guard_failing: guards that answer, at 0'
     interval: 30s
     input_series:
-      - series: 'envoy_marks_start_guard_failing{last_answer="answered",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_start_guard_failing{last_answer="answered",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x21'
-      - series: 'envoy_marks_start_guard_failing{last_answer="answered",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
+      - series: 'envoy_marks_start_guard_failing{last_answer="answered",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
         values: '0x21'
     promql_expr_test:
-      - expr: max(envoy_marks_start_guard_failing)
+      - expr: max(envoy_marks_start_guard_failing{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})
         eval_time: 5m30s
         exp_samples:
           - labels: '{}'
@@ -1821,12 +2655,144 @@ tests:
   - name: 'envoy_marks_guard_failing: the guard series stood and went'
     interval: 30s
     input_series:
-      - series: 'envoy_marks_start_guard_failing{last_answer="answered",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_start_guard_failing{last_answer="answered",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x10'
-      - series: 'envoy_marks_start_guard_failing{last_answer="answered",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
+      - series: 'envoy_marks_start_guard_failing{last_answer="answered",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
         values: '0x10'
     promql_expr_test:
-      - expr: max(absent_over_time(envoy_marks_start_guard_failing[10m]) and on () count_over_time(envoy_marks_start_guard_failing[20h]))
+      - expr: max(absent_over_time(envoy_marks_start_guard_failing{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[10m]) and on () count_over_time(envoy_marks_start_guard_failing{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[20h]))
+        eval_time: 20m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 7m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 8m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 8m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 9m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 11m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 11m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 12m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 12m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 13m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 13m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 14m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 14m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 15m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 15m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 16m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 16m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 17m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 17m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 18m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 18m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 19m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 19m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - eval_time: 20m
+        alertname: envoy_marks_guard_failing
+        exp_alerts:
+          - exp_annotations:
+              summary: A fan-out partition's start guard has refused its probe of envoy_session_marks for 5 minutes, or fan-out's series of it has gone.
+              owner: marks
+
+  # Both our replicas serve the guard's series at 0 until 5m and then serve nothing, while another
+  # namespace's fan-out serves a refused guard at 1 throughout. The rule reads none of that
+  # fan-out's series: its refused guard fires nothing, held as it is past the 5 minutes, and its
+  # presence leaves our guard term to hold from 15m, so the alert fires at 20m as for ours alone.
+  - name: 'envoy_marks_guard_failing: ours stood and went beside another namespace''s guard refused'
+    interval: 30s
+    input_series:
+      - series: 'envoy_marks_start_guard_failing{last_answer="answered",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '0x10'
+      - series: 'envoy_marks_start_guard_failing{last_answer="answered",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
+        values: '0x10'
+      - series: 'envoy_marks_start_guard_failing{last_answer="refused",project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="envoy-fanout-a",instance="10.0.1.31:8090"}'
+        values: '1x40'
+    promql_expr_test:
+      - expr: max(absent_over_time(envoy_marks_start_guard_failing{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[10m]) and on () count_over_time(envoy_marks_start_guard_failing{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[20h]))
+        eval_time: 20m
+        exp_samples:
+          - labels: '{}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 7m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 8m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 8m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 9m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 10m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 11m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 11m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 12m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 12m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 13m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 13m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 14m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 14m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 15m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 15m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 16m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 16m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 17m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 17m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 18m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 18m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 19m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 19m30s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - eval_time: 20m
+        alertname: envoy_marks_guard_failing
+        exp_alerts:
+          - exp_annotations:
+              summary: A fan-out partition's start guard has refused its probe of envoy_session_marks for 5 minutes, or fan-out's series of it has gone.
+              owner: marks
+
+  # The same, the other fan-out's series in another project and in our namespace: its refused guard
+  # fires nothing, and its presence quiets nothing.
+  - name: 'envoy_marks_guard_failing: ours stood and went beside another project''s guard refused'
+    interval: 30s
+    input_series:
+      - series: 'envoy_marks_start_guard_failing{last_answer="answered",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '0x10'
+      - series: 'envoy_marks_start_guard_failing{last_answer="answered",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
+        values: '0x10'
+      - series: 'envoy_marks_start_guard_failing{last_answer="refused",project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '1x40'
+    promql_expr_test:
+      - expr: max(absent_over_time(envoy_marks_start_guard_failing{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[10m]) and on () count_over_time(envoy_marks_start_guard_failing{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[20h]))
         eval_time: 20m
         exp_samples:
           - labels: '{}'
@@ -1884,9 +2850,9 @@ tests:
   - name: 'the four guarded mark rules: series that never stood'
     interval: 30s
     input_series:
-      - series: 'envoy_marks_partitions_configured{pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_partitions_configured{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '1x160'
-      - series: 'envoy_marks_partitions_configured{pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
+      - series: 'envoy_marks_partitions_configured{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
         values: '1x160'
     alert_rule_test:
       - {eval_time: 0s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
@@ -1902,6 +2868,78 @@ tests:
       - {eval_time: 1h20m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
       - {eval_time: 1h20m, alertname: envoy_marks_guard_failing, exp_alerts: []}
 
+  # Another namespace's fan-out serves each of the four guarded rules' series past its threshold
+  # until 10m and then serves nothing, while ours serves its partition count alone, none of our
+  # guarded rules' series ever standing. The rules read none of the other fan-out's series: neither
+  # its values nor its history within 20 hours fire an alert, at the first evaluation or past each
+  # rule's for.
+  - name: 'the four guarded mark rules: ours never stood beside another namespace''s series that stood and went'
+    interval: 30s
+    input_series:
+      - series: 'envoy_marks_partitions_configured{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '1x160'
+      - series: 'envoy_marks_copy_unhandled_age_seconds{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="envoy-fanout-a",instance="10.0.1.31:8090"}'
+        values: '7200x20'
+      - series: 'envoy_marks_restored_untouched{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="envoy-fanout-a",instance="10.0.1.31:8090"}'
+        values: '1x20'
+      - series: 'envoy_marks_reconcile_held{partition="0",step="fence",key="",project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="envoy-fanout-a",instance="10.0.1.31:8090"}'
+        values: '1x20'
+      - series: 'envoy_marks_held_sessions{partition="0",project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="envoy-fanout-a",instance="10.0.1.31:8090"}'
+        values: '1x20'
+      - series: 'envoy_marks_start_guard_failing{last_answer="refused",project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="envoy-fanout-a",instance="10.0.1.31:8090"}'
+        values: '1x20'
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 0s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 0s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 0s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 1h, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 1h, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 1h20m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 1h20m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h20m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h20m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+
+  # The same, the other fan-out's series in another project and in our namespace.
+  - name: 'the four guarded mark rules: ours never stood beside another project''s series that stood and went'
+    interval: 30s
+    input_series:
+      - series: 'envoy_marks_partitions_configured{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '1x160'
+      - series: 'envoy_marks_copy_unhandled_age_seconds{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '7200x20'
+      - series: 'envoy_marks_restored_untouched{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '1x20'
+      - series: 'envoy_marks_reconcile_held{partition="0",step="fence",key="",project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '1x20'
+      - series: 'envoy_marks_held_sessions{partition="0",project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '1x20'
+      - series: 'envoy_marks_start_guard_failing{last_answer="refused",project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '1x20'
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 0s, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 0s, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 0s, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 1h, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 1h, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h, alertname: envoy_marks_guard_failing, exp_alerts: []}
+      - {eval_time: 1h20m, alertname: envoy_marks_copy_unhandled_hour, exp_alerts: []}
+      - {eval_time: 1h20m, alertname: envoy_marks_restored_untouched, exp_alerts: []}
+      - {eval_time: 1h20m, alertname: envoy_marks_reconcile_held, exp_alerts: []}
+      - {eval_time: 1h20m, alertname: envoy_marks_guard_failing, exp_alerts: []}
+
   # The groups below are envoy_marks_fanout_lag's at production values, which
   # TestTheLagRuleTestsAreAFreshGeneration (packages/envoy/alertrules) writes from its table under
   # -update: change the table, not them.
@@ -1910,14 +2948,14 @@ tests:
   - name: 'envoy_marks_fanout_lag: a reporting partition at 49 hours of lag'
     interval: 30s
     input_series:
-      - series: 'envoy_fanout_partition_lag_seconds{partition="0",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '176400x20'
-      - series: 'envoy_marks_ends_lag_seconds{partition="0",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_ends_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x20'
-      - series: 'envoy_marks_partitions_configured{pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_partitions_configured{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '1x20'
     promql_expr_test:
-      - expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[24h55m]) + time() - max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) and (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]))))
+      - expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[24h55m]) + time() - max_over_time(timestamp(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]) and (max_over_time(timestamp(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]))))
         eval_time: 0s
         exp_samples:
           - labels: '{partition="0"}'
@@ -1953,14 +2991,14 @@ tests:
   - name: 'envoy_marks_fanout_lag: a reporting partition at exactly 48 hours of lag'
     interval: 30s
     input_series:
-      - series: 'envoy_fanout_partition_lag_seconds{partition="0",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '172800x20'
-      - series: 'envoy_marks_ends_lag_seconds{partition="0",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_ends_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x20'
-      - series: 'envoy_marks_partitions_configured{pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_partitions_configured{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '1x20'
     promql_expr_test:
-      - expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[24h55m]) + time() - max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) and (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]))))
+      - expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[24h55m]) + time() - max_over_time(timestamp(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]) and (max_over_time(timestamp(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]))))
         eval_time: 10m
         exp_samples:
           - labels: '{partition="0"}'
@@ -1975,14 +3013,14 @@ tests:
   - name: 'envoy_marks_fanout_lag: a reporting partition at 47 hours of lag'
     interval: 30s
     input_series:
-      - series: 'envoy_fanout_partition_lag_seconds{partition="0",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '169200x20'
-      - series: 'envoy_marks_ends_lag_seconds{partition="0",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_ends_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x20'
-      - series: 'envoy_marks_partitions_configured{pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_partitions_configured{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '1x20'
     promql_expr_test:
-      - expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[24h55m]) + time() - max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) and (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]))))
+      - expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[24h55m]) + time() - max_over_time(timestamp(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]) and (max_over_time(timestamp(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]))))
         eval_time: 10m
         exp_samples:
           - labels: '{partition="0"}'
@@ -2016,19 +3054,19 @@ tests:
   - name: 'envoy_marks_fanout_lag: a fan-out that stops at 30 hours of lag'
     interval: 30s
     input_series:
-      - series: 'envoy_fanout_partition_lag_seconds{partition="0",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '108000x20'
-      - series: 'envoy_marks_ends_lag_seconds{partition="0",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_ends_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x20'
-      - series: 'envoy_marks_partitions_configured{pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_partitions_configured{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '1x20'
     promql_expr_test:
-      - expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[24h55m]) + time() - max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) and (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]))))
+      - expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[24h55m]) + time() - max_over_time(timestamp(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]) and (max_over_time(timestamp(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]))))
         eval_time: 18h10m
         exp_samples:
           - labels: '{partition="0"}'
             value: 172800
-      - expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[24h55m]) + time() - max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) and (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]))))
+      - expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[24h55m]) + time() - max_over_time(timestamp(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]) and (max_over_time(timestamp(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]))))
         eval_time: 18h10m30s
         exp_samples:
           - labels: '{partition="0"}'
@@ -4230,20 +5268,20 @@ tests:
   - name: 'envoy_marks_fanout_lag: a fan-out that stops at 0 lag, every series with it'
     interval: 30s
     input_series:
-      - series: 'envoy_fanout_partition_lag_seconds{partition="0",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x20'
-      - series: 'envoy_marks_ends_lag_seconds{partition="0",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_ends_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x20'
-      - series: 'envoy_marks_partitions_configured{pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_partitions_configured{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '1x20'
     promql_expr_test:
-      - expr: absent_over_time(envoy_fanout_partition_lag_seconds[24h])
+      - expr: absent_over_time(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[24h])
         eval_time: 24h9m30s
         exp_samples: []
-      - expr: absent_over_time(envoy_fanout_partition_lag_seconds[24h])
+      - expr: absent_over_time(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[24h])
         eval_time: 24h10m
         exp_samples:
-          - labels: '{}'
+          - labels: '{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}'
             value: 1
     alert_rule_test:
       - {eval_time: 0s, alertname: envoy_marks_fanout_lag, exp_alerts: []}
@@ -7149,19 +8187,31 @@ tests:
       - eval_time: 24h10m
         alertname: envoy_marks_fanout_lag
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              cluster: "test-cluster"
+              namespace: "test-namespace"
+              project_id: "test-project"
+            exp_annotations:
               summary: A fan-out partition's lag or its lag on ends, counted from its newest report plus the time since it, has passed 48 hours, or a partition has not reported for 24 hours.
               owner: marks
       - eval_time: 30h10m
         alertname: envoy_marks_fanout_lag
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              cluster: "test-cluster"
+              namespace: "test-namespace"
+              project_id: "test-project"
+            exp_annotations:
               summary: A fan-out partition's lag or its lag on ends, counted from its newest report plus the time since it, has passed 48 hours, or a partition has not reported for 24 hours.
               owner: marks
       - eval_time: 48h10m
         alertname: envoy_marks_fanout_lag
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              cluster: "test-cluster"
+              namespace: "test-namespace"
+              project_id: "test-project"
+            exp_annotations:
               summary: A fan-out partition's lag or its lag on ends, counted from its newest report plus the time since it, has passed 48 hours, or a partition has not reported for 24 hours.
               owner: marks
 
@@ -7171,25 +8221,25 @@ tests:
   - name: 'envoy_marks_fanout_lag: one partition silent at 0 lag while the other reports'
     interval: 30s
     input_series:
-      - series: 'envoy_fanout_partition_lag_seconds{partition="0",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x5780'
-      - series: 'envoy_marks_ends_lag_seconds{partition="0",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_ends_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x5780'
-      - series: 'envoy_marks_partitions_configured{pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_partitions_configured{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '2x5780'
-      - series: 'envoy_fanout_partition_lag_seconds{partition="1",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="1",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
         values: '0x20'
-      - series: 'envoy_marks_ends_lag_seconds{partition="1",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
+      - series: 'envoy_marks_ends_lag_seconds{partition="1",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
         values: '0x20'
-      - series: 'envoy_marks_partitions_configured{pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
+      - series: 'envoy_marks_partitions_configured{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
         values: '2x5780'
     promql_expr_test:
-      - expr: count(count by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[24h])))
+      - expr: count(count by (partition) (last_over_time(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[24h])))
         eval_time: 24h10m
         exp_samples:
           - labels: '{}'
             value: 1
-      - expr: max(last_over_time(envoy_marks_partitions_configured[24h]))
+      - expr: max(last_over_time(envoy_marks_partitions_configured{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[24h]))
         eval_time: 24h10m
         exp_samples:
           - labels: '{}'
@@ -10120,20 +11170,20 @@ tests:
   - name: 'envoy_marks_fanout_lag: during a takeover, the old owner''s last report at 49 hours'
     interval: 30s
     input_series:
-      - series: 'envoy_fanout_partition_lag_seconds{partition="0",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '176400x20'
-      - series: 'envoy_marks_ends_lag_seconds{partition="0",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_ends_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x20'
-      - series: 'envoy_marks_partitions_configured{pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_partitions_configured{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '1x20'
-      - series: 'envoy_fanout_partition_lag_seconds{partition="0",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
         values: '_x21 3600x339'
-      - series: 'envoy_marks_ends_lag_seconds{partition="0",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
+      - series: 'envoy_marks_ends_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
         values: '_x21 0x339'
-      - series: 'envoy_marks_partitions_configured{pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
+      - series: 'envoy_marks_partitions_configured{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
         values: '_x21 1x339'
     promql_expr_test:
-      - expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[24h55m]) + time() - max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) and (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]))))
+      - expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[24h55m]) + time() - max_over_time(timestamp(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]) and (max_over_time(timestamp(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]))))
         eval_time: 11m
         exp_samples:
           - labels: '{partition="0"}'
@@ -10188,17 +11238,17 @@ tests:
   - name: 'envoy_marks_fanout_lag: after a finished takeover, both owners at 0 lag'
     interval: 30s
     input_series:
-      - series: 'envoy_fanout_partition_lag_seconds{partition="0",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x20'
-      - series: 'envoy_marks_ends_lag_seconds{partition="0",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_ends_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x20'
-      - series: 'envoy_marks_partitions_configured{pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_partitions_configured{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '1x20'
-      - series: 'envoy_fanout_partition_lag_seconds{partition="0",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
         values: '_x21 0x3599'
-      - series: 'envoy_marks_ends_lag_seconds{partition="0",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
+      - series: 'envoy_marks_ends_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
         values: '_x21 0x3599'
-      - series: 'envoy_marks_partitions_configured{pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
+      - series: 'envoy_marks_partitions_configured{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
         values: '_x21 1x3599'
     alert_rule_test:
       - {eval_time: 24h10m, alertname: envoy_marks_fanout_lag, exp_alerts: []}
@@ -10210,14 +11260,14 @@ tests:
   - name: 'envoy_marks_fanout_lag: a reporting partition at 0 lag and 49 hours of lag on ends'
     interval: 30s
     input_series:
-      - series: 'envoy_fanout_partition_lag_seconds{partition="0",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x20'
-      - series: 'envoy_marks_ends_lag_seconds{partition="0",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_ends_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '176400x20'
-      - series: 'envoy_marks_partitions_configured{pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_partitions_configured{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '1x20'
     promql_expr_test:
-      - expr: max by (partition) (last_over_time(envoy_marks_ends_lag_seconds[24h55m]) + time() - max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) and (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]))))
+      - expr: max by (partition) (last_over_time(envoy_marks_ends_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[24h55m]) + time() - max_over_time(timestamp(envoy_marks_ends_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]) and (max_over_time(timestamp(envoy_marks_ends_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_marks_ends_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]))))
         eval_time: 0s
         exp_samples:
           - labels: '{partition="0"}'
@@ -10253,14 +11303,14 @@ tests:
   - name: 'envoy_marks_fanout_lag: a reporting partition at 0 lag and exactly 48 hours of lag on ends'
     interval: 30s
     input_series:
-      - series: 'envoy_fanout_partition_lag_seconds{partition="0",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x20'
-      - series: 'envoy_marks_ends_lag_seconds{partition="0",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_ends_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '172800x20'
-      - series: 'envoy_marks_partitions_configured{pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_partitions_configured{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '1x20'
     promql_expr_test:
-      - expr: max by (partition) (last_over_time(envoy_marks_ends_lag_seconds[24h55m]) + time() - max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) and (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]))))
+      - expr: max by (partition) (last_over_time(envoy_marks_ends_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[24h55m]) + time() - max_over_time(timestamp(envoy_marks_ends_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]) and (max_over_time(timestamp(envoy_marks_ends_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_marks_ends_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]))))
         eval_time: 10m
         exp_samples:
           - labels: '{partition="0"}'
@@ -10275,14 +11325,14 @@ tests:
   - name: 'envoy_marks_fanout_lag: a reporting partition at 0 lag and 47 hours of lag on ends'
     interval: 30s
     input_series:
-      - series: 'envoy_fanout_partition_lag_seconds{partition="0",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x20'
-      - series: 'envoy_marks_ends_lag_seconds{partition="0",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_ends_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '169200x20'
-      - series: 'envoy_marks_partitions_configured{pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_partitions_configured{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '1x20'
     promql_expr_test:
-      - expr: max by (partition) (last_over_time(envoy_marks_ends_lag_seconds[24h55m]) + time() - max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) and (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]))))
+      - expr: max by (partition) (last_over_time(envoy_marks_ends_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[24h55m]) + time() - max_over_time(timestamp(envoy_marks_ends_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]) and (max_over_time(timestamp(envoy_marks_ends_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_marks_ends_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]))))
         eval_time: 10m
         exp_samples:
           - labels: '{partition="0"}'
@@ -10316,19 +11366,19 @@ tests:
   - name: 'envoy_marks_fanout_lag: a fan-out that stops at 30 hours of lag on ends'
     interval: 30s
     input_series:
-      - series: 'envoy_fanout_partition_lag_seconds{partition="0",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x20'
-      - series: 'envoy_marks_ends_lag_seconds{partition="0",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_ends_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '108000x20'
-      - series: 'envoy_marks_partitions_configured{pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_partitions_configured{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '1x20'
     promql_expr_test:
-      - expr: max by (partition) (last_over_time(envoy_marks_ends_lag_seconds[24h55m]) + time() - max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) and (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]))))
+      - expr: max by (partition) (last_over_time(envoy_marks_ends_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[24h55m]) + time() - max_over_time(timestamp(envoy_marks_ends_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]) and (max_over_time(timestamp(envoy_marks_ends_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_marks_ends_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]))))
         eval_time: 18h10m
         exp_samples:
           - labels: '{partition="0"}'
             value: 172800
-      - expr: max by (partition) (last_over_time(envoy_marks_ends_lag_seconds[24h55m]) + time() - max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) and (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]))))
+      - expr: max by (partition) (last_over_time(envoy_marks_ends_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[24h55m]) + time() - max_over_time(timestamp(envoy_marks_ends_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]) and (max_over_time(timestamp(envoy_marks_ends_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_marks_ends_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]))))
         eval_time: 18h10m30s
         exp_samples:
           - labels: '{partition="0"}'
@@ -12530,20 +13580,20 @@ tests:
   - name: 'envoy_marks_fanout_lag: after the gate opens, the old owner''s last report at 49 hours of lag on ends'
     interval: 30s
     input_series:
-      - series: 'envoy_fanout_partition_lag_seconds{partition="0",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '0x20'
-      - series: 'envoy_marks_ends_lag_seconds{partition="0",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_ends_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '176400x20'
-      - series: 'envoy_marks_partitions_configured{pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+      - series: 'envoy_marks_partitions_configured{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
         values: '1x20'
-      - series: 'envoy_fanout_partition_lag_seconds{partition="0",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
         values: '_x21 0x339'
-      - series: 'envoy_marks_ends_lag_seconds{partition="0",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
+      - series: 'envoy_marks_ends_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
         values: '_x21 0x339'
-      - series: 'envoy_marks_partitions_configured{pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
+      - series: 'envoy_marks_partitions_configured{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-b",instance="10.0.0.32:8090"}'
         values: '_x21 1x339'
     promql_expr_test:
-      - expr: max by (partition) (last_over_time(envoy_marks_ends_lag_seconds[24h55m]) + time() - max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) and (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]))))
+      - expr: max by (partition) (last_over_time(envoy_marks_ends_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[24h55m]) + time() - max_over_time(timestamp(envoy_marks_ends_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]) and (max_over_time(timestamp(envoy_marks_ends_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_marks_ends_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]))))
         eval_time: 11m
         exp_samples:
           - labels: '{partition="0"}'
@@ -12591,3 +13641,157 @@ tests:
       - {eval_time: 1h, alertname: envoy_marks_fanout_lag, exp_alerts: []}
       - {eval_time: 2h, alertname: envoy_marks_fanout_lag, exp_alerts: []}
       - {eval_time: 3h, alertname: envoy_marks_fanout_lag, exp_alerts: []}
+
+  # Our fan-out stops at 10m, partition 0's last report a lag of 49 hours. Another namespace's
+  # fan-out reports its partition 0 at a lag of 0 on to 30m, the newer report from 11m, and its
+  # partition 1 at 49 hours of lag and of lag on ends, under a partition count of 2. The rule reads
+  # none of those, so they neither quiet our partition 0's lag, which fires from the first
+  # evaluation and on past 11m, nor fire the alert for partition 1 or for a silent partition.
+  - name: 'envoy_marks_fanout_lag: ours stopped at 49 hours of lag beside another namespace''s newer report'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_partition_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '176400x20'
+      - series: 'envoy_marks_ends_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '0x20'
+      - series: 'envoy_marks_partitions_configured{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '1x20'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '0x60'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="1",project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '176400x60'
+      - series: 'envoy_marks_ends_lag_seconds{partition="1",project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '176400x60'
+      - series: 'envoy_marks_partitions_configured{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '2x60'
+    promql_expr_test:
+      - expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[24h55m]) + time() - max_over_time(timestamp(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]) and (max_over_time(timestamp(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]))))
+        eval_time: 11m
+        exp_samples:
+          - labels: '{partition="0"}'
+            value: 176460
+    alert_rule_test:
+      - eval_time: 0s
+        alertname: envoy_marks_fanout_lag
+        exp_alerts:
+          - exp_labels:
+              partition: "0"
+            exp_annotations:
+              summary: A fan-out partition's lag or its lag on ends, counted from its newest report plus the time since it, has passed 48 hours, or a partition has not reported for 24 hours.
+              owner: marks
+      - eval_time: 5m
+        alertname: envoy_marks_fanout_lag
+        exp_alerts:
+          - exp_labels:
+              partition: "0"
+            exp_annotations:
+              summary: A fan-out partition's lag or its lag on ends, counted from its newest report plus the time since it, has passed 48 hours, or a partition has not reported for 24 hours.
+              owner: marks
+      - eval_time: 10m
+        alertname: envoy_marks_fanout_lag
+        exp_alerts:
+          - exp_labels:
+              partition: "0"
+            exp_annotations:
+              summary: A fan-out partition's lag or its lag on ends, counted from its newest report plus the time since it, has passed 48 hours, or a partition has not reported for 24 hours.
+              owner: marks
+      - eval_time: 11m
+        alertname: envoy_marks_fanout_lag
+        exp_alerts:
+          - exp_labels:
+              partition: "0"
+            exp_annotations:
+              summary: A fan-out partition's lag or its lag on ends, counted from its newest report plus the time since it, has passed 48 hours, or a partition has not reported for 24 hours.
+              owner: marks
+      - eval_time: 20m
+        alertname: envoy_marks_fanout_lag
+        exp_alerts:
+          - exp_labels:
+              partition: "0"
+            exp_annotations:
+              summary: A fan-out partition's lag or its lag on ends, counted from its newest report plus the time since it, has passed 48 hours, or a partition has not reported for 24 hours.
+              owner: marks
+      - eval_time: 30m
+        alertname: envoy_marks_fanout_lag
+        exp_alerts:
+          - exp_labels:
+              partition: "0"
+            exp_annotations:
+              summary: A fan-out partition's lag or its lag on ends, counted from its newest report plus the time since it, has passed 48 hours, or a partition has not reported for 24 hours.
+              owner: marks
+
+  # The same reports, the other fan-out's in another project and in our namespace. The rule reads
+  # none of its reports, and our partition 0's lag fires from the first evaluation and on past 11m,
+  # alone.
+  - name: 'envoy_marks_fanout_lag: ours stopped at 49 hours of lag beside another project''s newer report'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_partition_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '176400x20'
+      - series: 'envoy_marks_ends_lag_seconds{partition="0",project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '0x20'
+      - series: 'envoy_marks_partitions_configured{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '1x20'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="0",project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '0x60'
+      - series: 'envoy_fanout_partition_lag_seconds{partition="1",project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '176400x60'
+      - series: 'envoy_marks_ends_lag_seconds{partition="1",project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '176400x60'
+      - series: 'envoy_marks_partitions_configured{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="envoy-fanout-a",instance="10.0.0.31:8090"}'
+        values: '2x60'
+    promql_expr_test:
+      - expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[24h55m]) + time() - max_over_time(timestamp(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]) and (max_over_time(timestamp(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_fanout_partition_lag_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})[24h55m:1m]))))
+        eval_time: 11m
+        exp_samples:
+          - labels: '{partition="0"}'
+            value: 176460
+    alert_rule_test:
+      - eval_time: 0s
+        alertname: envoy_marks_fanout_lag
+        exp_alerts:
+          - exp_labels:
+              partition: "0"
+            exp_annotations:
+              summary: A fan-out partition's lag or its lag on ends, counted from its newest report plus the time since it, has passed 48 hours, or a partition has not reported for 24 hours.
+              owner: marks
+      - eval_time: 5m
+        alertname: envoy_marks_fanout_lag
+        exp_alerts:
+          - exp_labels:
+              partition: "0"
+            exp_annotations:
+              summary: A fan-out partition's lag or its lag on ends, counted from its newest report plus the time since it, has passed 48 hours, or a partition has not reported for 24 hours.
+              owner: marks
+      - eval_time: 10m
+        alertname: envoy_marks_fanout_lag
+        exp_alerts:
+          - exp_labels:
+              partition: "0"
+            exp_annotations:
+              summary: A fan-out partition's lag or its lag on ends, counted from its newest report plus the time since it, has passed 48 hours, or a partition has not reported for 24 hours.
+              owner: marks
+      - eval_time: 11m
+        alertname: envoy_marks_fanout_lag
+        exp_alerts:
+          - exp_labels:
+              partition: "0"
+            exp_annotations:
+              summary: A fan-out partition's lag or its lag on ends, counted from its newest report plus the time since it, has passed 48 hours, or a partition has not reported for 24 hours.
+              owner: marks
+      - eval_time: 20m
+        alertname: envoy_marks_fanout_lag
+        exp_alerts:
+          - exp_labels:
+              partition: "0"
+            exp_annotations:
+              summary: A fan-out partition's lag or its lag on ends, counted from its newest report plus the time since it, has passed 48 hours, or a partition has not reported for 24 hours.
+              owner: marks
+      - eval_time: 30m
+        alertname: envoy_marks_fanout_lag
+        exp_alerts:
+          - exp_labels:
+              partition: "0"
+            exp_annotations:
+              summary: A fan-out partition's lag or its lag on ends, counted from its newest report plus the time since it, has passed 48 hours, or a partition has not reported for 24 hours.
+              owner: marks

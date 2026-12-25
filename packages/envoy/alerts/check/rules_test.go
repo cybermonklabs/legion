@@ -33,7 +33,15 @@ var (
 	ciTools       = filepath.Join("..", "..", "..", "..", ".github", "ci-tools.yaml")
 )
 
-const renderedFile = "delivery.rules.rendered.yaml"
+const renderedFile = "delivery.rules.test-stack.yaml"
+
+// testStack is the stack of renderedFile.
+var testStack = alertrules.Stack{
+	ProjectID:         "test-project",
+	Cluster:           "test-cluster",
+	Namespace:         "test-namespace",
+	CatchupDeployment: "test-catchup",
+}
 
 const evaluationInterval = 30 * time.Second
 
@@ -75,7 +83,7 @@ func freshRender(t *testing.T) (alertrules.File, []rule) {
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	group, err := file.Render(nil)
+	group, err := file.RenderForStack(nil, testStack)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
@@ -267,12 +275,12 @@ func TestEveryRuleAggregatesAwayTargetLabels(t *testing.T) {
 	}
 }
 
-// The rule tests name the committed render and evaluate every 30 s, each group gives one program's
-// series at that program's scrape interval, and each rule has a group whose input passes its
-// production threshold, where its alert fires after an empty alert list at every evaluation
-// before, and a group whose input stands at that threshold, where its alert list is empty. A
-// group shows where its input stands by a promql_expr_test of the expression the rule compares
-// with its threshold, at the evaluation its alert_rule_test names.
+// The rule tests name the test stack's render and evaluate every 30 s, each group gives one
+// program's series at that program's scrape interval, and each rule has a group whose input passes
+// its production threshold, where its alert fires after an empty alert list at every evaluation
+// before, and a group whose input stands at that threshold, where its alert list is empty. A group
+// shows where its input stands by a promql_expr_test of the expression the rule compares with its
+// threshold, at the evaluation its alert_rule_test names.
 func TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot(t *testing.T) {
 	t.Parallel()
 	file, rules := freshRender(t)
@@ -287,7 +295,7 @@ func TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot(t *testing.T) {
 	}
 	var problems []string
 	if !slices.Equal(tests.RuleFiles, []string{renderedFile}) {
-		problems = append(problems, fmt.Sprintf("its rule_files are %q, and the rule tests run on the committed render alone, %s", tests.RuleFiles, renderedFile))
+		problems = append(problems, fmt.Sprintf("its rule_files are %q, and the rule tests run on the test stack's committed render alone, %s", tests.RuleFiles, renderedFile))
 	}
 	if d, err := duration(tests.EvaluationInterval); err != nil || d != evaluationInterval {
 		problems = append(problems, fmt.Sprintf("its evaluation_interval is %q, and the rules are evaluated every %s", tests.EvaluationInterval, evaluationInterval))
@@ -513,7 +521,7 @@ func thresholds(file alertrules.File, r rule) ([]threshold, []string) {
 		markers[param] = marker
 		markerParam[marker] = param
 	}
-	group, err := file.Render(alertrules.Values{name: markers})
+	group, err := file.RenderForStack(alertrules.Values{name: markers}, testStack)
 	if err != nil {
 		return nil, []string{fmt.Sprintf("%s: a render with a marker for each parameter: %v", name, err)}
 	}

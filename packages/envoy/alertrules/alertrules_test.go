@@ -13,11 +13,12 @@ import (
 	"github.com/sjawhar/envoy/alertrules"
 )
 
-var update = flag.Bool("update", false, "write ../alerts/delivery.rules.rendered.yaml from a fresh render of ../alerts/delivery.rules.yaml with its production values, and envoy_marks_fanout_lag's generated groups of ../alerts/delivery.rules.test.yaml")
+var update = flag.Bool("update", false, "write ../alerts/delivery.rules.rendered.yaml and ../alerts/delivery.rules.test-stack.yaml from fresh renders of ../alerts/delivery.rules.yaml with its production values, and envoy_marks_fanout_lag's generated groups of ../alerts/delivery.rules.test.yaml")
 
 var (
-	rulesFile    = filepath.Join("..", "alerts", "delivery.rules.yaml")
-	renderedFile = filepath.Join("..", "alerts", "delivery.rules.rendered.yaml")
+	rulesFile     = filepath.Join("..", "alerts", "delivery.rules.yaml")
+	renderedFile  = filepath.Join("..", "alerts", "delivery.rules.rendered.yaml")
+	testStackFile = filepath.Join("..", "alerts", "delivery.rules.test-stack.yaml")
 )
 
 const twoRules = `rules:
@@ -334,35 +335,48 @@ func TestAFileOfMoreThanOneDocumentIsRefused(t *testing.T) {
 	})
 }
 
-// The committed render of the rules file, delivery.rules.rendered.yaml, is byte for byte a fresh
-// render with the production values, so a change to the rules file that does not commit its render
-// fails here. With -update the test writes the committed render instead.
+// Each committed render of the rules file is byte for byte a fresh render with the production
+// values: delivery.rules.rendered.yaml with the stack placeholders as written, and
+// delivery.rules.test-stack.yaml with the rule tests' fixed stack. A change to the rules file that
+// does not commit both renders fails here. With -update the test writes them instead.
 func TestTheCommittedRenderIsAFreshRender(t *testing.T) {
 	t.Parallel()
 	f, err := alertrules.Load(rulesFile)
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	g, err := f.Render(nil)
+	production, err := f.Render(nil)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
-	fresh, err := g.Marshal()
+	stack, err := f.RenderForStack(nil, testStack)
 	if err != nil {
-		t.Fatalf("marshal: %v", err)
+		t.Fatalf("render for the test stack: %v", err)
 	}
-	if *update {
-		if err := os.WriteFile(renderedFile, fresh, 0o644); err != nil {
-			t.Fatalf("write %s: %v", renderedFile, err)
+	for _, row := range []struct {
+		path  string
+		group alertrules.Group
+	}{
+		{renderedFile, production},
+		{testStackFile, stack},
+	} {
+		fresh, err := row.group.Marshal()
+		if err != nil {
+			t.Fatalf("marshal %s: %v", row.path, err)
 		}
-		return
-	}
-	committed, err := os.ReadFile(renderedFile)
-	if err != nil {
-		t.Fatalf("read %s (go test -run '^TestTheCommittedRenderIsAFreshRender$' ./alertrules/ -update writes it, from packages/envoy): %v", renderedFile, err)
-	}
-	if !bytes.Equal(committed, fresh) {
-		t.Fatalf("%s is not a fresh render of %s: commit the render with the change (go test -run '^TestTheCommittedRenderIsAFreshRender$' ./alertrules/ -update writes it, from packages/envoy)\n--- committed\n%s--- fresh\n%s",
-			renderedFile, rulesFile, committed, fresh)
+		if *update {
+			if err := os.WriteFile(row.path, fresh, 0o644); err != nil {
+				t.Fatalf("write %s: %v", row.path, err)
+			}
+			continue
+		}
+		committed, err := os.ReadFile(row.path)
+		if err != nil {
+			t.Fatalf("read %s (go test -run '^TestTheCommittedRenderIsAFreshRender$' ./alertrules/ -update writes it, from packages/envoy): %v", row.path, err)
+		}
+		if !bytes.Equal(committed, fresh) {
+			t.Errorf("%s is not a fresh render of %s: commit the render with the change (go test -run '^TestTheCommittedRenderIsAFreshRender$' ./alertrules/ -update writes it, from packages/envoy)\n--- committed\n%s--- fresh\n%s",
+				row.path, rulesFile, committed, fresh)
+		}
 	}
 }
