@@ -124,7 +124,7 @@ interface PageAddress {
  *  margin: neither the Inbox, whose phone layout draws a bar of its own, nor an issue, whose
  *  frame replaces the sidebar with its icon rail. */
 const PAIR = [
-  { address: "/answers", heading: "Answered by you" },
+  { address: "/agents/broadcasts", heading: "Broadcasts" },
   { address: "/priorities", heading: "Priorities" },
 ] as const satisfies readonly PageAddress[];
 
@@ -248,7 +248,7 @@ function replayFrames(views: ReadonlyMap<string, LiveSubscribe>): string[] {
   });
 }
 
-/** One every-page request served again through the hook, and what its SQL read. */
+/** One captured request served again through the hook, and what its SQL read. */
 interface Replay {
   readonly request: string;
   readonly phase: "normal" | "cold" | "warm";
@@ -379,6 +379,7 @@ test("every relation the shell's every-page requests read, at the desktop and th
     const shell = new Map<string, SentRequest>();
     const views = new Map<string, LiveSubscribe>();
     let socket: SentRequest | undefined;
+    let inbox: SentRequest | undefined;
     for (const { compact, name, size } of VIEWPORTS) {
       const context = await asUser(browser, "alice", { viewport: size });
       contexts.push(context);
@@ -416,6 +417,12 @@ test("every relation the shell's every-page requests read, at the desktop and th
         if (!views.has(kind)) views.set(kind, frame);
       }
       socket ??= both.socket;
+      if (inbox === undefined) {
+        const inboxPage = await pageReads(context, compact, { address: "/", heading: "Inbox" });
+        inbox = [...inboxPage.requests.values()].find(
+          (request) => request.method === "GET" && request.path.split("?")[0] === "/api/v1/inbox"
+        );
+      }
     }
 
     expect(
@@ -428,9 +435,8 @@ test("every relation the shell's every-page requests read, at the desktop and th
     }
     if (socket !== undefined) await replayed(socket, replays, "normal", replayFrames(views));
 
-    const inbox = shell.get("GET /api/v1/inbox");
     if (inbox === undefined) {
-      throw new Error("No captured common GET /api/v1/inbox to replay cold and warm");
+      throw new Error("No captured GET /api/v1/inbox from the auxiliary Inbox page");
     }
     expect(inbox.headers["dispatch-trees"], "the captured Inbox requests display trees").toBe("1");
     expect(
@@ -462,6 +468,13 @@ test("every relation the shell's every-page requests read, at the desktop and th
     console.log(
       "EVERY-PAGE-TABLES: each request every page sends, and the relations its SQL reads\n" +
         replays
+          .filter(({ phase }) => phase === "normal")
+          .map(({ phase, relations, request }) => `${phase} ${request}: ${relations.join(", ")}`)
+          .join("\n")
+    );
+    console.log(
+      "AUXILIARY-INBOX-TABLES: the captured Inbox request replayed cold and warm\n" +
+        [cold, warm]
           .map(({ phase, relations, request }) => `${phase} ${request}: ${relations.join(", ")}`)
           .join("\n")
     );
