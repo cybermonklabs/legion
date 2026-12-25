@@ -263,6 +263,7 @@ go_test(
         "merges_read_only_test.go",
         "merges_test.go",
         "parent_agent_test.go",
+        "parent_pull_request_history_repo_test.go",
         "parent_pull_requests_owed_test.go",
         "parent_pull_requests_test.go",
         "parent_pull_requests_timer_test.go",
