@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
-load("//bazel/sh:defs.bzl", "step_test")  # keep
 load(":writerhold_cases.bzl", "NAMED", "writerhold_test_parts")  # keep
 
 # gazelle:build_tags odatrace
@@ -240,29 +239,3 @@ go_test(
 
 # keep
 writerhold_test_parts()
-
-# The same whole-package race tests as writerhold_test and buckets_test, linked to 2.15.3.
-# The linked Bazel targets use 2.15.4. This host-Go run uses a temporary module file only.
-# keep
-step_test(
-    name = "writerhold_buckets_2153_race_test",
-    timeout = "long",
-    command = [
-        "bash",
-        "writerhold/run_2153_race.sh",
-    ],
-    data = [
-        "run_2153_race.sh",
-        "//packages/envoy:tree",
-        "//packages/envoy/infra:go.mod",
-        "//packages/envoy/infra:go.sum",
-        "//packages/envoy/infra:tree",
-    ],
-    directory = "packages/envoy/infra",
-    services = ["postgres"],
-    shard_count = 4,
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
-)

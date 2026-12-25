@@ -37,7 +37,7 @@ const (
 	productionRenderImageID = "mirror.gcr.io/library/nats@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523"
 
 	// compatibilityRenderImage is the hub's earlier render image, 2.15.3-alpine pinned by its sha256
-	// digest: the release writerhold_buckets_2153_race_test links.
+	// digest: the release the race2153 targets link.
 	compatibilityRenderImage = "mirror.gcr.io/library/nats:2.15.3-alpine@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a"
 
 	// compatibilityRenderImageID is the imageID the kubelet reports for a container started from
@@ -69,7 +69,7 @@ var (
 		imageID:       productionRenderImageID,
 	}
 	compatibilityBindingTuple = bindingTuple{
-		name:          "compatibility (v2.15.3, writerhold_buckets_2153_race_test)",
+		name:          "compatibility (v2.15.3, race2153)",
 		moduleVersion: "v2.15.3",
 		repository:    "mirror.gcr.io/library/nats",
 		tag:           "2.15.3-alpine",

@@ -447,26 +447,35 @@ skip, without it.
 
 | Check | Targets |
 |---|---|
-| `c-writer-hold-ci` | `//packages/envoy/infra/writerhold:writerhold_test`, `:writerhold_buckets_2153_race_test`, `//packages/envoy/infra/buckets:buckets_test`, `//packages/envoy/infra/writerhold/holdnative:holdnative_test`, and the two forced-order targets below |
-| `c-runtime-exclusion` | `//packages/envoy/infra/writerhold/holdnative/holddriver:holddriver_test`, with the five error-path tests of `writerhold_test` as its controls |
+| `c-writer-hold-ci` | `//packages/envoy/infra/writerhold:writerhold_test` and its parts, every target of `//packages/envoy/infra/writerhold/race2153`, `//packages/envoy/infra/buckets:buckets_test` and its parts, `//packages/envoy/infra/writerhold/holdnative:holdnative_test`, and the two forced-order targets below |
+| `c-runtime-exclusion` | `//packages/envoy/infra/writerhold/holdnative/holddriver`'s 26 `holddriver_<release>_<case>_test` parts and `holddriver_census_test`, with the five error-path tests of `writerhold_test` as its controls |
 | `c-streams-operator-made-ci` | `TestForcedOrderCensusBarrier` in the two forced-order targets, with `natsgrant`, `internal/bus`, `internal/streamset`, `internal/cipher/natscallout`, `infra/core` and `infra/streams` run whole by their own targets |
 
-The Go targets build with the race detector (`race = "on"`). `writerhold_test` links the nats-server
-the infra module requires, 2.15.4, the release the clustered hub runs.
-`writerhold_buckets_2153_race_test` runs `./writerhold/` and `./buckets/` under `-race` on 2.15.3,
-the hub's earlier release: `run_2153_race.sh` replaces nats-server with 2.15.3 in a temporary module
-file, lists the top-level tests of both packages with the same module, server version and race
-flags, sorts the names and assigns each one to one of the target's four shards. A skipped test fails
-it. `writerhold_test` takes four shards too, from the rules_go shard runner, which assigns each
-top-level test to one shard.
+Every target is small, with a short timeout, a 60 s deadline and one shard. The Go targets build
+with the race detector (`race = "on"`). `writerhold_test` links the nats-server the infra module
+requires, 2.15.4, the release the clustered hub runs. Its cases run in parts
+(`writerhold_cases.bzl`): each part names its top-level tests, or one subtest of a long test, by
+`-test.run`, and `writerhold_test` runs the rest. `streams_test` and `buckets_test` split the same
+way (`test_parts.bzl` beside each). Each part's required-cases check fails it when a test or
+subtest it names did not run and pass, so a renamed case cannot drop out unnoticed.
 
-`holddriver_test` runs `TestRuntimeExclusion`: one parent and 26 bounded parallel cases, at most four
-active at a time, not Bazel shards. It covers each of these 13 cases on 2.15.4, the release
-`testnats.HubImage` pins as the clustered hub's image, and on 2.15.3:
+`//packages/envoy/infra/writerhold/race2153` runs `./writerhold/` and `./buckets/` under `-race` on
+2.15.3, the hub's earlier release: one cached action (`race_2153_binaries`) builds both race test
+binaries with nats-server replaced in a copy of the module file, offline from `@go_module_proxy`;
+`race2153_<part>` runs each part of `writerhold_test` and `buckets_test` with the same selection,
+and `race2153_writerhold_test` and `race2153_buckets_test` run the rest. A skipped test fails its
+target.
+
+`holddriver_test`'s `TestRuntimeExclusion` runs one subtest per part: each of these 13 cases on
+2.15.4, the release `testnats.HubImage` pins as the clustered hub's image, and on 2.15.3, each part
+in a port window of its own (`HOLDDRIVER_PORTS`):
 
 - `existing-client`, `new-client`, `reconnect`, `new-ordinary-credential`;
 - `operator-auth-only`, `queued-work`, `server-originated-write`, `unknown-row`;
 - `unenforcing-replica`, `incomplete-restart`, `unsupported-topology`, `release`, `abort`.
+
+`holddriver_census_test` fails when a case of the table has no part under either release, or a
+part names a case the table lacks.
 
 `//packages/envoy/scripts:forced_order_writer_hold_linked_test` and
 `:forced_order_writer_hold_v2_10_29_test` run the `TestForcedOrder` tests of `./writerhold` and
