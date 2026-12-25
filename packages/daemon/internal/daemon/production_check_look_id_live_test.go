@@ -841,13 +841,25 @@ func (a *lookIDAgent) begin(prompt string) {
 	a.startTurn(prompt)
 }
 
+func (a *lookIDAgent) reportIdle() bool {
+	a.f.t.Helper()
+	d, ok := any(a.f.d).(activityPoster)
+	if !ok {
+		return false
+	}
+	stored, err := d.postActivity(a.token, a.session, a.secret, claim.BackgroundWork{})
+	switch {
+	case err != nil:
+		a.f.t.Logf("the activity report of %s was not stored: %v", a.token, err)
+	case !stored:
+		a.f.t.Logf("the activity report of %s was not stored: the daemon refused it as a retired claim's", a.token)
+	}
+	return stored
+}
+
 func (a *lookIDAgent) finish() {
 	a.f.t.Helper()
-	if d, ok := any(a.f.d).(activityReporter); ok {
-		if err := d.reportActivity(a.token, a.session, a.secret, claim.BackgroundWork{}); err != nil {
-			a.f.t.Logf("the turn's report of %s was not sent: %v", a.token, err)
-		}
-	}
+	a.reportIdle()
 	a.mu.Lock()
 	a.inTurn = false
 	a.mu.Unlock()
@@ -858,8 +870,8 @@ func (a *lookIDAgent) finish() {
 	a.turn = ""
 }
 
-type activityReporter interface {
-	reportActivity(token claim.Token, session, secret string, background claim.BackgroundWork) error
+type activityPoster interface {
+	postActivity(token claim.Token, session, secret string, background claim.BackgroundWork) (bool, error)
 }
 
 func (a *lookIDAgent) awaitIdle(what string) {
@@ -2654,6 +2666,10 @@ func (r *lookIDLive) upgradeStrippedLookTask() {
 		r.t.Fatalf("the tester's claim holds %q, want this release's task of look 1, which gives the look id that reached the tester", firstLine(given))
 	}
 	r.note("look 1's task, which gives the look id this release made for it, reached the tester, which does not answer it")
+	if !tester.reportIdle() {
+		r.t.Fatalf("the daemon did not store the tester's report that its session runs nothing (no 204), which the boot's stale-plugin lane reads before it relaunches the claim")
+	}
+	r.note("the tester's plugin reported between turns that its session runs nothing, as its first reading after the session's start reports it, and the daemon stored the report (204)")
 	r.note("%s stays out of the workflow, as its merge left it", f.key)
 	stopped, launched := r.bootOver(f, tester, lookIDSeed{task: given, look: 1,
 		then: "when it runs a start row of look 1 that this release queued and the way back stripped of its look id, the root out of the workflow, the row's text giving the id the way back kept", keepsID: true},

@@ -303,8 +303,10 @@ bun_test(
 filegroup(
     name = "reads_scripts_e2e_lib",
     srcs = [
+        "scripts/role-takeover/host-stub.ts",
         "src/dispatch-session.ts",
         "src/stop-withdrawn.ts",
+        "test/stand-in-host.ts",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )

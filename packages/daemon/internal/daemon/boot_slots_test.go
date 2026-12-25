@@ -214,7 +214,8 @@ func migrateBeforeDaemonTaskWritesRemoval(t *testing.T, st *store.Store, version
 	}
 	applyMigrationsByHand(t, st, slices.DeleteFunc(all[:cut+1], func(migration migrations.Migration) bool {
 		switch migration.Version {
-		case treeFenceMigration, sharedReturnReportsFenceMigration, blockerMergeReadsMigration, workerEventsFenceMigration, flowRunsMigration:
+		case treeFenceMigration, sharedReturnReportsFenceMigration, blockerMergeReadsMigration, workerEventsFenceMigration, flowRunsMigration,
+			staleRefreshHoldsMigration:
 			return true
 		default:
 			return slices.Contains(versions, migration.Version)

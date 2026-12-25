@@ -1,0 +1,15 @@
+diff --git a/packages/daemon/internal/api/activity.go b/packages/daemon/internal/api/activity.go
+index 2d374a87d84..9f35498c2d3 100644
+--- a/packages/daemon/internal/api/activity.go
++++ b/packages/daemon/internal/api/activity.go
+@@ -71,6 +71,10 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
+ 		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", reason)
+ 		return
+ 	}
++	// Control arm d-activity: the stale refusal of before the drain.
++	if s.refuseIfStaleClaim(w, r, m.Claim()) {
++		return
++	}
+ 	if supervise.StaleRefusesCalls(held, DaemonAPIVersion(), s.pluginRelaunchable, s.noPluginInstall) {
+ 		if !s.storeStaleActivity(w, r, m, held.Generation, req) {
+ 			return

@@ -24,6 +24,15 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	trace := &claimsTrace{}
 	sup.store = tracedStore(t, pool.Config().ConnString(), trace)
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
+	var mu sync.Mutex
+	var posted []supervise.StalePlugin
+	sup.beforeDecision = func(_ claim.Token, ev supervise.Event) {
+		if refresh, ok := ev.(supervise.StalePlugin); ok {
+			mu.Lock()
+			defer mu.Unlock()
+			posted = append(posted, refresh)
+		}
+	}
 	retired := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer,
 		Generation: 1, State: supervise.StateRetired, Session: "ses-208", SessionFile: "/sessions/208.jsonl", PluginContract: 1}
 	if err := sup.store.PutClaim(ctx, retired); err != nil {
@@ -32,14 +41,7 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	if _, err := sup.restore(ctx, []supervise.Claim{retired}); err != nil {
 		t.Fatalf("restore the retired claim: %v", err)
 	}
-	var mu sync.Mutex
-	var admitted []claim.Token
-	s := &supervision{log: quietLogger(), supervisor: sup, plan: plan{pluginRelaunchable: true}, refreshGate: supervise.NewRefreshGate(4),
-		afterRefreshAdmit: func(token claim.Token, _ *supervise.RefreshCredit) {
-			mu.Lock()
-			defer mu.Unlock()
-			admitted = append(admitted, token)
-		}}
+	s := &supervision{log: quietLogger(), supervisor: sup, plan: plan{pluginRelaunchable: true}, refreshGate: supervise.NewRefreshGate(4)}
 
 	mark := trace.mark()
 	claims, err := s.sweepClaims(ctx)
@@ -68,16 +70,22 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 
 	live := slices.DeleteFunc(slices.Clone(claims), func(c supervise.Claim) bool { return c.Token == token })
 	s.refreshStalePlugins(ctx, live, "sweep")
+	fence := make(chan struct{})
+	sup.drained(token, fence)
+	testwait.Receive(t, "supervision to drain the live-only sweep", fence)
 	mu.Lock()
-	if len(admitted) != 0 {
-		t.Errorf("a refresh handed the live claims alone admitted %v, want nothing: this case proves nothing", admitted)
+	if len(posted) != 0 {
+		t.Errorf("a refresh handed the live claims alone posted %v, want nothing: this case proves nothing", posted)
 	}
 	mu.Unlock()
 	s.refreshStalePlugins(ctx, claims, "sweep")
+	fence = make(chan struct{})
+	sup.drained(token, fence)
+	testwait.Receive(t, "supervision to drain the sweep's refresh", fence)
 	mu.Lock()
 	defer mu.Unlock()
-	if !slices.Equal(admitted, []claim.Token{token}) {
-		t.Errorf("the sweep's refresh admitted %v, want the claim retried during its reconciliation, %s", admitted, token)
+	if len(posted) != 1 || posted[0].Claim != token || posted[0].Trigger != "sweep" || posted[0].Credit != nil {
+		t.Errorf("the sweep posted %#v, want one uncredited sweep refresh of the retried claim %s", posted, token)
 	}
 }
 

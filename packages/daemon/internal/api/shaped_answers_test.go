@@ -1165,13 +1165,20 @@ func TestTheHeaderRefusesNoCallerAndMovesNoStaleRefusal(t *testing.T) {
 	stated := http.Header{pluginContractHeader: []string{strconv.Itoa(ServingFloor)}}
 
 	wantRefusal(t,
-		h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-			ClaimToken: token, SessionID: session, Secret: current.Secret, Generation: current.Generation,
+		h.request(http.MethodPost, "/legion/v1/claims/turn-outcome", claim.TurnOutcomeRequest{
+			AgentCaller: claim.AgentCaller{ClaimToken: token, SessionID: session, Secret: current.Secret},
+			Generation:  current.Generation, Sequence: 1, Outcome: claim.TurnClean,
 		}, stated),
 		http.StatusConflict, claim.StalePluginContract(recorded, DaemonAPIVersion()).Message)
 	refused(t, h.request(http.MethodPost, "/legion/v1/grants", GrantRequest{
 		SessionID: session, Secret: current.Secret, Tree: "LEGION-208", Issue: "LEGION-208",
 	}, stated), http.StatusConflict, "STALE_PLUGIN_CONTRACT")
+	if ready := h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+		ClaimToken: token, SessionID: session, Secret: current.Secret, Generation: current.Generation,
+	}, stated); ready.Code != http.StatusNoContent {
+		t.Errorf("ready from the stale claim stating contract %d = %d, want 204: a stale claim's ready is served; body %s",
+			ServingFloor, ready.Code, ready.Body)
+	}
 
 	logged := logs.String()
 	if !strings.Contains(logged, fmt.Sprintf(`"pluginContract":%d`, recorded)) {

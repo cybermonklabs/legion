@@ -12,6 +12,7 @@ func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testin
 		h.m.deps.PluginContract = PodUpdateContract
 		recorded := h.locator()
 
+		h.reportActivity()
 		h.must(StalePlugin{Claim: h.token, Trigger: "boot"})
 
 		h.wantState(StateLaunching)
@@ -47,6 +48,7 @@ func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testin
 			t.Errorf("the task was taken back as interrupted while its turn still runs: %+v", p)
 		}
 
+		h.reportActivity()
 		h.must(StreamTurnEnd{Claim: h.token})
 
 		h.wantState(StateLaunching)
@@ -67,6 +69,7 @@ func TestAStalePluginBelowTheUpdateContractRetiresTheFinishedTaskBeforeItRelaunc
 	h.m.deps.PluginContract = PodUpdateContract
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 
+	h.reportActivity()
 	h.must(StreamTurnEnd{Claim: h.token})
 
 	h.wantState(StateLaunching)

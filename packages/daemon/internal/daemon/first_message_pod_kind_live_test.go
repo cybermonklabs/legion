@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"gopkg.in/yaml.v3"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -54,7 +53,7 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	issue := firstMessageIssue(t, r, "First-message pod proof", false)
 	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
 
-	configPath := writeBurstableLiveConfig(t, t.TempDir(), r.cfg.Project, host, image, kubeconfig, kubecontext, firstMessagePodBroker(t, kindBrokerFromEnv(t)))
+	configPath := writeBurstableLiveConfig(t, t.TempDir(), r.cfg.Project, host, image, kubeconfig, kubecontext, kindBrokerMembers(t, kindBrokerFromEnv(t), map[string]any{}))
 	podConfig, err := config.LoadForValidation(configPath, nil)
 	if err != nil {
 		t.Fatalf("load kind configuration: %v", err)
@@ -357,21 +356,6 @@ func configureKindPodModel(t *testing.T, r *rig, client *kubernetes.Clientset, e
 	for _, file := range files {
 		pod.VolumeMounts = append(pod.VolumeMounts, corev1.VolumeMount{Name: volume, MountPath: file.mountPath, SubPath: file.name, ReadOnly: true})
 	}
-}
-
-func firstMessagePodBroker(t *testing.T, b kindBroker) string {
-	t.Helper()
-	body, err := yaml.Marshal(map[string]any{"agent_secrets": b.agentSecrets(), "pod": b.trustedBy(map[string]any{})})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var block strings.Builder
-	for _, line := range strings.SplitAfter(string(body), "\n") {
-		if line != "" {
-			block.WriteString("    " + line)
-		}
-	}
-	return block.String()
 }
 
 func podURLForward(t *testing.T, host, raw string) string {

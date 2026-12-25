@@ -51,6 +51,7 @@ type Options struct {
 	StreamPoint             func(ctx context.Context) (intake.StreamPoint, error)
 	PodUpdateRounds         func() PodUpdateRounds
 	RequestPodUpdate        func(ctx context.Context, issue string) (PodUpdateResponse, error)
+	RaiseStaleRefresh       func(ctx context.Context, token claim.Token, trigger string)
 	BootTokens              *BootTokens
 	Project                 string
 	DispatchProject         string
@@ -149,6 +150,7 @@ type server struct {
 	streamPoint               func(ctx context.Context) (intake.StreamPoint, error)
 	podUpdateRounds           func() PodUpdateRounds
 	requestPodUpdate          func(ctx context.Context, issue string) (PodUpdateResponse, error)
+	raiseStaleRefresh         func(ctx context.Context, token claim.Token, trigger string)
 	bootTokens                *BootTokens
 	project                   string
 	dispatchProject           string
@@ -249,6 +251,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		streamPoint:              opts.StreamPoint,
 		podUpdateRounds:          opts.PodUpdateRounds,
 		requestPodUpdate:         opts.RequestPodUpdate,
+		raiseStaleRefresh:        opts.RaiseStaleRefresh,
 		bootTokens:               opts.BootTokens,
 		project:                  opts.Project,
 		dispatchProject:          opts.DispatchProject,

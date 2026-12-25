@@ -368,9 +368,7 @@
 ["TestARelaunchRecordsAReportOlderThanABusyAnswersTurnAsNoReport"]	300
 ["TestARelaunchRecordsAReportOlderThanATurnTheAgentSaysItIsInAsNoReport"]	300
 ["TestARelaunchRecordsAReportOlderThanTheCutTurnAsNoReport"]	300
-["TestARelaunchRecordsAStalePluginRelaunch"]	300
 ["TestARelaunchRecordsASuspension"]	300
-["TestARelaunchRecordsAndDoesNotWait"]	300
 ["TestARelaunchRecordsAtAParkedWakesTurn"]	300
 ["TestARelaunchRecordsEveryLetGoKindInEveryClaimState"]	300
 ["TestARelaunchRecordsNoReportOfAnEarlierLaunch"]	300
