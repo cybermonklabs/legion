@@ -14,8 +14,15 @@ import { withSelection } from "../../selection";
 import { createSources } from "../../sources";
 import type { StoreReader } from "../../sources/store";
 import type { SurfaceChannel, SurfaceDependencies } from "../../surface-modules";
-import { linksInWindow, readingLinks, type StoreTrace, selected } from "./evidence";
-import { canBeFollowed, runQuery, withPrior } from "./query";
+import {
+  experimentMembers,
+  linksInWindow,
+  readingLinks,
+  requireExperimentCoverage,
+  type StoreTrace,
+  selected,
+} from "./evidence";
+import { canBeFollowed, runQuery, SqlPlanRefusal, withPrior } from "./query";
 import { checkQuestion, parseQuestion } from "./question";
 
 /** The main process sends one question to a fresh Ask child process after it reports ready. */
@@ -91,9 +98,20 @@ function existing(model: ReadModel) {
       .map(({ issue_key }) => issue_key);
 }
 
-/** The named sessions linked to the issues the answer reads (the focus, else the selection) on the
- * named host, by the same rule as the read, so a session the read cannot see is refused here
- * instead of giving a verified zero. */
+function knownExperiments(model: ReadModel, words: readonly string[]): string[] {
+  if (!words.length) return [];
+  return model.db
+    .query<{ experiment_id: string }, [string]>(
+      `SELECT DISTINCT experiment_id FROM experiment_memberships
+       WHERE lower(experiment_id) IN (SELECT value FROM json_each(?))
+       ORDER BY experiment_id`
+    )
+    .all(JSON.stringify(words))
+    .map(({ experiment_id }) => experiment_id);
+}
+
+/** Use the answer's membership rule so a session outside it is refused before a read can report
+ * a verified zero. */
 function sessionsInSelection(
   model: ReadModel,
   selection: Selection,
@@ -103,11 +121,16 @@ function sessionsInSelection(
   return (ids: string[]) =>
     withSelection(model, selection, (read) =>
       readingLinks(() => {
-        const { cte, params } = selected(read, focus);
+        requireExperimentCoverage(read);
+        const { scope, generation } = read.receipt;
+        const experiment =
+          scope.kind === "experiments" ? experimentMembers(model.db, read, scope) : undefined;
+        const { cte, params } = experiment ?? selected(read, focus);
+        const members = experiment?.table ?? linksInWindow(model.db, generation, "selected");
         return model.db
           .query<{ session_id: string }, Record<string, string | number | null>>(
             `${cte} SELECT DISTINCT lower(m.session_id) AS session_id
-           FROM ${linksInWindow(model.db, read.receipt.generation, "selected")} m
+           FROM ${members} m
            WHERE lower(m.session_id) IN (SELECT value FROM json_each($ids))
              AND ($host IS NULL OR m.host = $host)`
           )
@@ -135,7 +158,12 @@ export async function answer(
     input.question,
     projectsOf(deps.model),
     Date.now(),
-    existing(deps.model)
+    existing(deps.model),
+    undefined,
+    {
+      findExperiments: (words) => knownExperiments(deps.model, words),
+      experimentIds: selection.scope.kind === "experiments" ? selection.scope.ids : undefined,
+    }
   );
   const { parsed, focus } = withPrior(asked, prior);
   checkQuestion(parsed, selection, {
@@ -214,7 +242,9 @@ export async function runJob(
           });
           return;
         }
-        if (!(cause instanceof HttpError))
+        if (cause instanceof SqlPlanRefusal)
+          console.warn("Ask refused a SQL plan", { id: run.data.id, reason: cause.reason });
+        else if (!(cause instanceof HttpError))
           console.error(
             "Ask could not read an answer",
             cause instanceof Error ? cause.name : "unknown error"

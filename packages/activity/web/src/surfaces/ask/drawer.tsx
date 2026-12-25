@@ -19,18 +19,12 @@ import {
   useState,
 } from "react";
 import { type AskInput, type AskJob, askInputSchema } from "../../../../shared/ask";
-import { type Scope, type Selection, selectionParams } from "../../../../shared/contract";
+import { type Selection, selectionParams } from "../../../../shared/contract";
 import { ActivityReadError } from "../../api";
 import { Answer, AskSelection, duration } from "./answer";
 import { AskNoResponseError, cancelAsk, isBusy, readAsk, startAsk } from "./api";
 
 export type AskRequest = { selection: Selection; question?: string };
-
-export function askRefusal(scope: Scope) {
-  return scope.kind === "experiments"
-    ? "Ask reads issue scopes. Select issues or a project to ask a question."
-    : undefined;
-}
 
 type Mode = NonNullable<AskInput["mode"]>;
 type Turn = {
@@ -269,11 +263,12 @@ export function AskDrawer({
   }, [key, open, turnCount, phase]);
 
   const { scope } = selection;
-  const refusal = askRefusal(scope);
   const starters =
-    scope.kind === "roots" && scope.roots.length === 1
-      ? [`What happened on ${scope.roots[0]}?`, ...STARTERS]
-      : STARTERS;
+    scope.kind === "experiments"
+      ? ["How many sessions are there?", "Which sessions recorded activity?"]
+      : scope.kind === "roots" && scope.roots.length === 1
+        ? [`What happened on ${scope.roots[0]}?`, ...STARTERS]
+        : STARTERS;
   const question = thread.draft.trim();
   const input = askInputSchema.safeParse({
     question,
@@ -384,27 +379,25 @@ export function AskDrawer({
           className="min-w-0 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5"
         >
           {thread.turns.length === 0 ? (
-            refusal === undefined && (
-              <section aria-label="Starter questions" className="space-y-3">
-                <h2 className="text-sm font-medium">Try a question</h2>
-                <ul className="space-y-2">
-                  {starters.map((starter) => (
-                    <li key={starter}>
-                      <button
-                        type="button"
-                        className="min-h-11 rounded-md border border-border-strong px-3 py-2 text-left text-sm font-medium hover:bg-surface-hover"
-                        onClick={() => {
-                          update(key, (current) => ({ ...current, draft: starter }));
-                          composer.current?.focus();
-                        }}
-                      >
-                        {starter}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            )
+            <section aria-label="Starter questions" className="space-y-3">
+              <h2 className="text-sm font-medium">Try a question</h2>
+              <ul className="space-y-2">
+                {starters.map((starter) => (
+                  <li key={starter}>
+                    <button
+                      type="button"
+                      className="min-h-11 rounded-md border border-border-strong px-3 py-2 text-left text-sm font-medium hover:bg-surface-hover"
+                      onClick={() => {
+                        update(key, (current) => ({ ...current, draft: starter }));
+                        composer.current?.focus();
+                      }}
+                    >
+                      {starter}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
           ) : (
             <ol ref={turns} aria-label="Conversation" className="space-y-4">
               {thread.turns.map((turn, index) => (
@@ -418,74 +411,66 @@ export function AskDrawer({
           )}
         </div>
 
-        {refusal !== undefined ? (
-          <p className="border-t border-border px-4 py-3 text-sm sm:px-5">{refusal}</p>
-        ) : (
-          <form className="space-y-2 border-t border-border px-4 py-3 sm:px-5" onSubmit={submit}>
-            <p role="status" className="sr-only">
-              {last ? statusText(last) : ""}
-            </p>
-            <Field label={previous ? "Follow-up question" : "Question"} error={inputIssue}>
-              <Textarea
-                ref={composer}
-                rows={2}
-                value={thread.draft}
-                onChange={(event) => {
-                  const draft = event.target.value;
-                  update(key, (current) => ({ ...current, draft }));
-                }}
-              />
-            </Field>
-            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-              <Checkbox
-                label="Explore with SQL"
-                checked={thread.mode === "exploratory"}
-                onCheckedChange={(checked) =>
-                  update(key, (current) => ({
-                    ...current,
-                    mode: checked ? "exploratory" : "scoped",
-                  }))
-                }
-              />
-              <div className="flex flex-wrap items-center gap-2">
-                {last?.pollError && working && (
-                  <Button
-                    onClick={() => {
-                      update(key, (current) => updateLast(current, { pollError: undefined }));
-                      cancelButton.current?.focus();
-                    }}
-                  >
-                    Check progress
-                  </Button>
-                )}
-                {job && working && (
-                  <Button
-                    ref={cancelButton}
-                    pending={last?.cancelling}
-                    onClick={() => void cancel()}
-                  >
-                    Cancel question
-                  </Button>
-                )}
+        <form className="space-y-2 border-t border-border px-4 py-3 sm:px-5" onSubmit={submit}>
+          <p role="status" className="sr-only">
+            {last ? statusText(last) : ""}
+          </p>
+          <Field label={previous ? "Follow-up question" : "Question"} error={inputIssue}>
+            <Textarea
+              ref={composer}
+              rows={2}
+              value={thread.draft}
+              onChange={(event) => {
+                const draft = event.target.value;
+                update(key, (current) => ({ ...current, draft }));
+              }}
+            />
+          </Field>
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+            <Checkbox
+              label="Explore with SQL"
+              checked={thread.mode === "exploratory"}
+              onCheckedChange={(checked) =>
+                update(key, (current) => ({
+                  ...current,
+                  mode: checked ? "exploratory" : "scoped",
+                }))
+              }
+            />
+            <div className="flex flex-wrap items-center gap-2">
+              {last?.pollError && working && (
                 <Button
-                  ref={send}
-                  type="submit"
-                  variant="primary"
-                  pending={working}
-                  refused={!question ? "Enter a question." : inputIssue}
+                  onClick={() => {
+                    update(key, (current) => updateLast(current, { pollError: undefined }));
+                    cancelButton.current?.focus();
+                  }}
                 >
-                  {previous ? "Send follow-up" : "Ask"}
+                  Check progress
                 </Button>
-              </div>
+              )}
+              {job && working && (
+                <Button ref={cancelButton} pending={last?.cancelling} onClick={() => void cancel()}>
+                  Cancel question
+                </Button>
+              )}
+              <Button
+                ref={send}
+                type="submit"
+                variant="primary"
+                pending={working}
+                refused={!question ? "Enter a question." : inputIssue}
+              >
+                {previous ? "Send follow-up" : "Ask"}
+              </Button>
             </div>
-            {thread.mode === "exploratory" && (
-              <p className="border-l-2 border-attention pl-2 text-xs text-text-muted">
-                A model writes SQL over the selected rows. Check the query and rows before you rely
-                on the answer.
-              </p>
-            )}
-          </form>
-        )}
+          </div>
+          {thread.mode === "exploratory" && (
+            <p className="border-l-2 border-attention pl-2 text-xs text-text-muted">
+              A model writes SQL over the selected rows. Check the query and rows before you rely on
+              the answer.
+            </p>
+          )}
+        </form>
       </DialogPopup>
     </Dialog>
   );

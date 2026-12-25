@@ -6,10 +6,13 @@ Use the same preview URL as the browser. On the preview, the private network edg
 2. Read `GET /api/openapi.json` for the paths, inputs and response fields of this build.
 3. Use the steps below to select the work and check the evidence for your briefing.
 
+Authenticated Activity responses carry `Activity-Revision`, so read `/api/openapi.json` again when the revision changes.
+
 ## Select the work
 
 - `root=DEMO-17&related=DEMO-25` selects both issues and their descendants. Repeat `related` for each other root.
 - `project=DEMO` selects one project. `scope=all` selects all projects that the reader can see. Do not combine these with issue roots.
+- `experiment=exp-alpha&experiment=exp-beta` selects a set of experiments. Use it on its own, with a window.
 - `hours=24` or `hours=168` selects the hours that end at the latest snapshot's data cut, not at your clock. A new snapshot moves this window. To read the same bounds again, send `from` and `to` in UTC from `receipt.window`. The start is inclusive. The end is exclusive.
 
 Each response has a `receipt`. In a briefing, report its scope, window and generation. Read `receipt.coverage` before you report a zero or an empty list. If a source could not read the data, report the result as unknown, not as zero. `receipt.dataThrough` is the exclusive end of the snapshot's read window. `receipt.window` is the part of your selection that was read. Check each source's `state` in `receipt.coverage`: complete, partial or unknown. A source's `through` is a separate value from its completeness.
@@ -67,33 +70,53 @@ The URL selection is the only scope and window. Ask refuses a question that asks
 - All projects ("across all projects", "fleet-wide", "globally"), or a project named in any case ("in the LINUX project", "LINUX issues") unless the selection is that whole project: `scope_conflict`.
 - A word that widens the question beyond the selection, unless the selection is all projects: for example "overall", "total", "the rest", "other", "another", "whole", "entire", "company", "team", "team-wide", "in Dispatch", "outside", "beyond", "store" or "database". Ask checks a fixed list of these words, so it also refuses some questions that mean only the selection: `scope_conflict`.
 - An issue outside the selection, or an issue key used in any way other than after "on", "under", "below", "beneath", "within", "in", "for", "about", "of", "to", "regarding", "concerning", "investigate" or "investigating" in a clause with no other condition, unless the key is a selected root and the question names every selected root and no other issue. For example, "without X", "not counting X", "compare X", "X plus Y", "the epic of X" and "X has no pull request" return `scope_conflict`. Ask reads "DEMO 17", "DEMO17" and "demo_17" as DEMO-17. It refuses other wordings that may name an issue: a word shaped like an issue key whose project the snapshot lacks ("ENG-12", also "UTF-8"), an unknown prefix and a number ("ENG 12", "ENG12"), "issue 16" and "#16" (except after "pull request"): `scope_conflict`.
-- A period that is not the selected window, for example "today", "yesterday", "this week", "this month", "on Monday", "in 2025", "since December 1", "two days ago", "the last 7 days" or "the weekend": `window_conflict`. Ask also refuses any word from a fixed list of time words that it cannot place, such as "before", "after", "recently", "ever", "so far", "history", "weekly", "morning", "release" or a month name. A part of the selected window ("the last hour of the window") and "in this window" are allowed.
+- A period that is not the selected window, for example "today", "yesterday", "this week", "this month", "on Monday", "in 2025", "since December 1", "two days ago", "the last 7 days" or "the weekend": `window_conflict`. Ask also refuses any word from a fixed list of time words that it cannot place, such as "before", "after", "recently", "ever", "so far", "history", "weekly", "morning", "release" or a month name. A part of the selected window ("the last hour of the window") and "in this window" are allowed. A unit such as "hours" is an amount, not a period, in "how many hours", "the number of hours", "hours of work", "per hour" and "in hours" at the end of a clause. A threshold such as "more than 2 hours" returns `window_conflict`.
 
-A period, all-projects or wide-scope conflict returns 409 from `POST /api/ask`. A project or issue conflict needs the snapshot, so the question starts and then fails with that code before any model call. Change the URL, or edit the question. Ask does not recognize every way to name a scope or period: report the receipt's scope and window, not the wording of the question.
+A period, all-projects or wide-scope conflict returns 409 from `POST /api/ask`.
+A question that uses the word "experiment" outside an experiment selection also returns 409.
+A named project, issue or experiment ID that needs the snapshot check starts a job that fails before any model call.
+Change the URL or edit the question.
+Ask does not recognize every way to name a scope or period: report the receipt's scope and window, not the wording of the question.
 
 To ask about one issue in the selection, write one of these questions with nothing else in it (case and the final mark do not matter): "Why is X stuck?", "What is X waiting on?", "What happened on X?", "Is X done?", "Where is X?" or "Investigate X.". Ask answers each with the verified investigation of X and its source links. "on X" or "under X" in a longer question also reads only that issue and its descendants. `answer.focus` lists the issue with the number of issues read, and is `null` when Ask read the whole selection. To ask about an issue in another way, select it as the scope.
 
-### Verified and exploratory answers
+### Verified and exploratory answers for issues
 
 `answer.kind` is `verified` when a server-owned read answered a question whose whole wording the server recognizes: a bare count ("How many issues are there?", "How many issues are under X?"), a pull request number ("Merged pull request number 31"), one of the one-issue questions above, a named session ("What did session S on host H do?"), and "Show the evidence." or "Show the transcript." right after a verified one-issue question, a verified named-session answer, or such a follow-up. The server binds the selected issues and the window. Every other question runs as exploratory SQL, also when the model picks a server-owned read. Each answer shows the scope and window it read in `answer.receipt`.
 
-`answer.kind` is `exploratory` when a model wrote the SQL. This happens when no server-owned read fits the question, or when you send `"mode":"exploratory"`. The SQL runs on a copy of the selection's rows only, so it cannot read outside the scope and window. These tables are available: `issues`, `issue_parents`, `session_links`, `session_activity`, `issue_events` and `pull_request_events`. Work time is not available. Check the SQL and the rows in `answer.queries` before you use an exploratory answer. Report it as a lead, not as a verified result.
+`answer.kind` is `exploratory` when a model wrote the SQL. Report it as a lead, not as a verified result. This happens when no server-owned read fits the question, or when you send `"mode":"exploratory"`. The SQL runs on a copy of the selection's rows so it cannot read outside the scope and window. Issue selections offer `issues`, `issue_parents`, `session_links`, `session_activity`, `session_time`, `issue_session_time`, `issue_events` and `pull_request_events`. Check the SQL and the rows in `answer.queries` before using an exploratory answer.
 
 An exploratory result holds at most 50 rows and about 1 MB of data. If more rows match, the query's `truncated` is `true`. Ask copies only the tables that the SQL reads, and lists only those copies and reads in `answer.queries`.
 
-Each entry in `answer.queries` shows the source, the SQL, the bound parameters, the returned rows and `truncated` (more rows matched than the entry shows). A store read also has `queryId`, the ID of that query in the store's query log. An empty result from the correct source is a real zero for that source. Read the coverage before you say that nothing happened.
+Each entry in `answer.queries` shows the source, SQL, bound parameters, returned rows and whether more rows matched than the entry shows (`truncated`). A store read also has `queryId`, the ID in the store's query log. Read the coverage before reporting a zero.
 
 A session row's `belongingFrom` and `belongingTo` bound the period in which the session belongs to the issue: the session's observed span, or, when a claim is the only link, the parts of that span inside its claims, from the first claim's start to the last claim's end. They are not the times the session worked on the issue. Each link is one row, and an exploratory `session_activity` copy holds only activity inside a belonging period.
+
+For issue and experiment selections, `session_time` holds each measured session once, with its classified time in milliseconds over all of its belonging periods in the selection and window. For issue selections, `issue_session_time` holds a measured session's time inside one issue's own belonging periods, one row per issue and session; each row equals the Timeline's figure for that session in that issue. A session linked to two issues has a row in each, so do not add `issue_session_time` rows across issues for a selection total: use `session_time`. SQL that reads `session_time` together with a table that has an issue key (`issues`, `issue_parents`, `session_links`, `issue_events`, `pull_request_events` or `issue_session_time`) returns `unsupported_question`. Ask gives the number of unmeasured sessions before the answer. If any sessions are unmeasured and the result is empty or has no nonzero number, Ask reports the result as unknown. A text cell is not a number for this rule, even when it holds digits such as an ID "42" or a formatted "35.00". `session_activity` records moments of activity. A duration query that uses those points or omits a time source returns `unsupported_question`. Use `session_time` or `issue_session_time` for working or waiting time, or the session relation's recorded endpoints for an elapsed span.
 
 Pull request events come from `events.issue_pull_requests_public`, which holds only pull requests linked to an issue key. A zero there means that no linked pull request matched; a pull request that names no issue key is not in the source. The receipt's "pull requests (live read)" coverage row is `unknown` because the source reports no completeness watermark.
 
 Links in answers are web addresses: Dispatch comments, asks and artifacts as `https://…/issues/<key>/comments|asks|artifacts/<id>`, pull requests on GitHub, and transcripts as a relative `/api/ask/transcript?…` path on this service.
 
+### Experiment selections
+
+Use the same `POST /api/ask` with `experiment=exp-alpha&experiment=exp-beta` and the window in the URL.
+Ask verifies a bare session count ("How many sessions are there?", "How many sessions ran?", "How many sessions are in scope?" or "Count sessions."), a named session's transcript, and "Show the transcript." after a verified session answer.
+The same session on two hosts counts twice. A session that belongs to two selected experiments on one host counts once.
+Use `experiment_sessions`, `session_activity` and `session_time` in exploratory SQL.
+Issue counts, numbered pull requests and evidence requests return `unsupported_question` for a nonempty experiment selection.
+If the selected experiments have no sessions in the window, the verified answer says so when at least one selected ID is recorded anywhere in this snapshot; when none is, it says that no experiment with those IDs is recorded in this snapshot. A selected ID with no recorded session is named in either case.
+When no experiment refresh has finished, Ask returns `source_unavailable`.
+
 ### Follow-ups, transcripts and cancel
 
 To ask a follow-up, send the new `question` and `previous` (the ID of the last completed question) with the same URL selection. "Show the evidence." and "Show the transcript." keep the issue and the session of the previous answer only when that answer was a verified one-issue question, a verified named-session answer, or such a follow-up, and Ask checks again that the issue is in the selection. After a count or any other answer, and for any other follow-up, Ask reads what the question names, else the whole selection.
 
-A transcript link (`/api/ask/transcript?...&host=...&session=...`) reads the first 20 entries of that session on the current snapshot, with `truncated` when more exist. It stays valid after a new snapshot while the session is still linked to the selected issues. If the transcript store refuses the read, the link returns 503 `unavailable` with `Retry-After`: try it again after that many seconds. To read the rest, page through `GET /api/timeline/transcript` with its cursor.
+A transcript link (`/api/ask/transcript?...&host=...&session=...`) reads the first 20 entries of that session on the current snapshot, with `truncated` when more exist.
+The response gives the issue the session belongs to in `issue`; for an experiment selection, `issue` is `null` and `experiment` gives the experiment.
+The link stays valid after a new snapshot while the session still belongs to the selection during the window.
+If the transcript store refuses the read, the link returns 503 `unavailable` with `Retry-After`. Try again after that many seconds.
+To read the rest, page through `GET /api/timeline/transcript` with its cursor.
 
 To stop a question, send `POST /api/ask/cancel?id=<id>` with `Content-Type: application/json`. You can read or cancel only your own questions. Each caller can run two questions at a time, and the service runs at most eight; a start beyond either limit returns 429 `ask_busy`. Questions are temporary and are lost when the service restarts. If a question is no longer available (404 `ask_not_found`), ask it again.
 

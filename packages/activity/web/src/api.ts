@@ -1,6 +1,33 @@
 import type { ZodType } from "zod";
 import { errorSchema, type Receipt, type Selection, selectionParams } from "../../shared/contract";
 
+const revisionHeader = "Activity-Revision";
+const unreadableBody = Symbol("unreadable Activity response body");
+const activityRevisions = new Set<(revision: string | null) => void>();
+
+export function watchActivityRevision(onUpdate: () => void): () => void {
+  let first: string | undefined;
+  let updated = false;
+  function observe(revision: string | null) {
+    if (updated) return;
+    if (revision === null || (first !== undefined && revision !== first)) {
+      updated = true;
+      onUpdate();
+    } else first = revision;
+  }
+  activityRevisions.add(observe);
+  return () => {
+    activityRevisions.delete(observe);
+  };
+}
+
+export async function fetchActivity(url: string, init: RequestInit): Promise<Response> {
+  const response = await fetch(url, init);
+  const revision = response.headers.get(revisionHeader);
+  if (revision !== null) for (const observe of activityRevisions) observe(revision);
+  return response;
+}
+
 export class ActivityReadError extends Error {
   constructor(
     message: string,
@@ -82,7 +109,7 @@ export async function untilWarm(
   const read = Symbol(url);
   try {
     while (true) {
-      const response = await fetch(url, init);
+      const response = await fetchActivity(url, init);
       if (response.status !== 503) return response;
       const body: unknown = await response
         .clone()
@@ -102,6 +129,29 @@ export async function untilWarm(
   }
 }
 
+export async function readActivityResponse<T>(
+  response: Response,
+  schema: ZodType<T>,
+  invalid: string,
+  signal?: AbortSignal | null
+): Promise<T> {
+  const body: unknown = await response.json().catch(() => unreadableBody);
+  signal?.throwIfAborted();
+  if (body !== unreadableBody) {
+    if (response.ok) {
+      const result = schema.safeParse(body);
+      if (result.success) return result.data;
+    } else {
+      const error = errorSchema.safeParse(body);
+      if (error.success)
+        throw new ActivityReadError(error.data.error.message, error.data.error.code);
+    }
+    if (response.headers.has(revisionHeader))
+      for (const observe of activityRevisions) observe(null);
+  }
+  throw new Error(response.ok ? invalid : `The server returned HTTP ${response.status}.`);
+}
+
 export async function readActivity<T extends { receipt: Receipt }>(
   path: string,
   schema: ZodType<T>,
@@ -112,16 +162,14 @@ export async function readActivity<T extends { receipt: Receipt }>(
   const params = selectionParams(selection);
   for (const [key, value] of Object.entries(query)) params.set(key, value);
   const response = await untilWarm(`${path}?${params}`, { signal });
-  const body: unknown = await response.json().catch(() => null);
-  if (!response.ok) {
-    const error = errorSchema.safeParse(body);
-    if (error.success) throw new ActivityReadError(error.data.error.message, error.data.error.code);
-    throw new Error(`The server returned HTTP ${response.status}.`);
-  }
-  const result = schema.safeParse(body);
-  if (!result.success) throw new Error("The server returned an invalid activity response.");
-  if (query.generation && query.generation !== result.data.receipt.generation) {
+  const result = await readActivityResponse(
+    response,
+    schema,
+    "The server returned an invalid activity response.",
+    signal
+  );
+  if (query.generation && query.generation !== result.receipt.generation) {
     throw new ActivityReadError("The data changed. Reload this view.", "stale_generation");
   }
-  return result.data;
+  return result;
 }
