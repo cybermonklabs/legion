@@ -50,18 +50,14 @@ func (b Bounds) orDefault() Bounds {
 	return b
 }
 
-// Floor is a stream's read floor as one read found it.
+// Floor is a stream's read floor as one read found it. Seq is the lowest sequence a read that
+// names a subject may start at, First when the whole stream lies within the bounds; At is the
+// store time of the message at Seq, zero when the stream no longer holds it or held no message.
 type Floor struct {
-	// Stream is the stream's identity, "" for a stream that carries none.
 	Stream string
-	// First is the stream's first sequence at the read.
-	First uint64
-	// Seq is the floor: the lowest sequence a read that names a subject may start at. It is First
-	// when the whole stream lies within the bounds.
-	Seq uint64
-	// At is the store time of the message at Seq, zero when the stream no longer holds it or held
-	// no message at the read.
-	At time.Time
+	First  uint64
+	Seq    uint64
+	At     time.Time
 }
 
 // Admits reports whether a read that names a subject may start at start: at or above the floor,
@@ -80,16 +76,12 @@ type State struct {
 	Bytes    uint64
 }
 
-// Reader reads a stream for Read.
+// Reader reads a stream for Read. SequenceAt is a start_time read that names no subject, which
+// the server answers from each block's time range by loading one block; TimeAt reads one sequence
+// alone. Each found is false when the stream holds no such message.
 type Reader interface {
-	// State is one stream info read.
 	State(ctx context.Context) (State, error)
-	// SequenceAt is the first message the stream stored at or after t, read by a start_time
-	// request that names no subject, which the server answers from each block's time range by
-	// loading one block; found is false when the stream stored nothing since t.
 	SequenceAt(ctx context.Context, t time.Time) (seq uint64, at time.Time, found bool, err error)
-	// TimeAt is the store time of the message at seq, read by that sequence alone; found is false
-	// when the stream holds no message there.
 	TimeAt(ctx context.Context, seq uint64) (at time.Time, found bool, err error)
 }
 
