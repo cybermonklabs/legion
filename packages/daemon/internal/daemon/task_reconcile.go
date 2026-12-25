@@ -714,7 +714,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		Admitted:       local.admitted,
 		Approved:       !snapshot.Approval.Required || snapshot.Approval.Approved,
 		Selected:       snapshot.Plan != nil || snapshot.PlanTask != nil && snapshot.PlanTask.TeamRun != "" && snapshot.PlanTask.TeamRun != team,
-		DefaultBlocked: origin != nil && origin.Kind != "issue" && snapshot.OpeningPullRequest == nil,
+		DefaultBlocked: origin != nil && origin.Kind != "issue" && snapshot.OpeningPullRequest == nil || awaitingIssueAnswer(snapshot),
 		TeamRun:        team,
 		Slots:          make([]taskgraph.Slot, 0, len(snapshot.Tasks)),
 		SelectedWork:   selectedTaskWork(snapshot),
@@ -766,6 +766,15 @@ func taskPlanAttempt(snapshot dispatch.WorkflowSnapshot) string {
 		return ""
 	}
 	return snapshot.PlanTask.Attempt
+}
+
+func awaitingIssueAnswer(snapshot dispatch.WorkflowSnapshot) bool {
+	if snapshot.People == nil {
+		return false
+	}
+	return slices.ContainsFunc(snapshot.People.Waits, func(wait dispatch.WorkflowWait) bool {
+		return wait.Current && wait.AskID != "" && wait.TaskKey == nil && wait.Attempt == nil && wait.Answered == nil
+	})
 }
 
 func selectedTaskWork(snapshot dispatch.WorkflowSnapshot) []taskgraph.TaskSettlement {
