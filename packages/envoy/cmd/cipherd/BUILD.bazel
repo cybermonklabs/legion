@@ -172,6 +172,7 @@ go_test(
         "airlock_mint_live_test.go",
         "airlock_reread_test.go",
         "airlock_settings_test.go",
+        "airlock_tls_test.go",
         "answer_record_test.go",
         "app_operations_check_test.go",
         "approval_page_test.go",
