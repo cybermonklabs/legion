@@ -203,7 +203,7 @@ class Proof:
         _, commit = self.git(directory, 'test-head', 'rev-parse', 'HEAD')
         code, _ = self.bazel_command(directory, 'catalogstore-test', 'test', LABEL,
                                      '--nocache_test_results', '--test_output=all',
-                                     '--test_arg=-test.v', '--zip_undeclared_test_outputs',
+                                     '--test_arg=-test.v',
                                      '--build_metadata=COMMIT_SHA=' + commit.strip(),
                                      '--build_event_json_file=' + str(directory / 'bep.json'),
                                      '--nobuild_event_json_file_path_conversion', expected=None)
