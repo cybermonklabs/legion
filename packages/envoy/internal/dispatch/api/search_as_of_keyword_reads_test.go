@@ -17,7 +17,9 @@ import (
 // If this test fails because it is brittle, delete it.
 func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 	t.Parallel()
-	fixture := newDocumentSearchFixture(t)
+	// The cut uses keyword versions, not search_items. Analyze after the
+	// replacement bodies are in place, when cutReadsCutNow fills the versions.
+	fixture := seedDocumentSearchFixture(t)
 	database := fixture.database
 	ctx := t.Context()
 	if _, err := database.Pool.Exec(ctx, `update public.artifact_versions

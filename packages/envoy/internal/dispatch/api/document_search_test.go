@@ -73,6 +73,13 @@ const (
 
 func newDocumentSearchFixture(t *testing.T) documentSearchFixture {
 	t.Helper()
+	fixture := seedDocumentSearchFixture(t)
+	drainThenAnalyze(t, context.Background(), fixture.database, "analyze")
+	return fixture
+}
+
+func seedDocumentSearchFixture(t *testing.T) documentSearchFixture {
+	t.Helper()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{
 		issueEmbeddingText(documentSearchTitle, documentSearchSpec): angledVector(0.9, 2),
 		documentSearchNotesNew: angledVector(0.8, 3),
@@ -123,7 +130,6 @@ func newDocumentSearchFixture(t *testing.T) documentSearchFixture {
 	}
 
 	processAllPending(t, database, embedder)
-	drainThenAnalyze(t, ctx, database, "analyze")
 	return documentSearchFixture{
 		handler: handler, database: database, embedder: embedder,
 		project: "DOCS", issueKey: issue.Key, spec: issue.PrimaryArtifactID, notes: notes.ID, atlas: atlas.ID,
