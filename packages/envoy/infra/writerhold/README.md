@@ -462,17 +462,18 @@ top-level test to one shard.
 
 `holddriver_test` runs `TestRuntimeExclusion`: one parent and 26 bounded parallel cases, at most four
 active at a time, not Bazel shards. It covers each of these 13 cases on 2.15.4, the release
-`.github/ci-images.yaml` pins as the clustered hub's image, and on 2.15.3:
+`testnats.HubImage` pins as the clustered hub's image, and on 2.15.3:
 
 - `existing-client`, `new-client`, `reconnect`, `new-ordinary-credential`;
 - `operator-auth-only`, `queued-work`, `server-originated-write`, `unknown-row`;
 - `unenforcing-replica`, `incomplete-restart`, `unsupported-topology`, `release`, `abort`.
 
 `//packages/envoy/scripts:forced_order_writer_hold_linked_test` and
-`:forced_order_writer_hold_v2_10_29_test` run `forced-order.sh -C packages/envoy/infra -noskip` over
-`./writerhold/ ./streams/`, on the linked server and on v2.10.29, the two servers
-`internal/testnats/testdata/hooked` holds hooks for. With `-noskip`, one skipped forced-order test
-fails the target. They run every forced row and its control:
+`:forced_order_writer_hold_v2_10_29_test` run the `TestForcedOrder` tests of `./writerhold` and
+`./streams` with `forced-order-run.sh`, from race binaries that one cached action per server
+(`forced_order_writer_hold_*_binaries`) builds on the hooked linked server and on v2.10.29, the two
+servers `internal/testnats/testdata/hooked` holds hooks for. One skipped forced-order test fails the
+target. They run every forced row and its control:
 
 - `TestForcedOrderHoldACreateAcrossTheRestart`;
 - `TestForcedOrderHoldTheMetaBarrierListsOnceItsStreamIsGone`;

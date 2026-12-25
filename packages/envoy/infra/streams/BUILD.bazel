@@ -15,6 +15,7 @@ go_library(
     deps = [
         "//packages/envoy/infra/internal/flagerr",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/intake/stores",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/streamset",
@@ -41,7 +42,7 @@ go_test(
     ],
     embed = [":streams"],
     race = "on",  # keep
-    # The writer hold's forced-order targets run these tests with the host go
+    # The writer hold's forced-order binaries build these tests on the hooked servers
     # (go_srcs of //packages/envoy:writer_hold_proof_go_srcs).
     visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [

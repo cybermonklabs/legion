@@ -163,6 +163,7 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":writerhold"],
     race = "on",  # keep
+    services = ["postgres"],
     # rules_go's testsInShard assigns each top-level test to exactly one shard.
     shard_count = 4,  # keep
     # external: Bazel reuses no cached result, so each run CI selects proves the hold at its head.
@@ -171,7 +172,7 @@ go_test(
         "no-sandbox",
         "requires-network",
     ],  # keep
-    # The writer hold's forced-order targets run these tests with the host go
+    # The writer hold's forced-order binaries build these tests on the hooked servers
     # (go_srcs of //packages/envoy:writer_hold_proof_go_srcs).
     visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [
@@ -246,6 +247,7 @@ step_test(
         "//packages/envoy/infra:tree",
     ],
     directory = "packages/envoy/infra",
+    services = ["postgres"],
     shard_count = 4,
     tags = [
         "no-sandbox",

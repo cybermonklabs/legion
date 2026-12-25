@@ -40,6 +40,7 @@ go_test(
     ],
     deadline = 60,  # keep
     embed = [":buckets"],
+    services = ["postgres"],
     shards = 3,  # keep
     # external: Bazel reuses no cached result, so each run CI selects proves the hold at its head.
     tags = [

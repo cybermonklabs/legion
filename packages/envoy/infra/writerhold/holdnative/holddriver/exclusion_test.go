@@ -20,8 +20,8 @@ import (
 
 	"github.com/nats-io/nkeys"
 	"github.com/sjawhar/envoy/infra/writerhold/holdnative"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/testcheckout"
-	"gopkg.in/yaml.v3"
 )
 
 const runtimeDriverLabel = "//packages/envoy/infra/writerhold/holdnative/holddriver:holddriver_test"
@@ -78,24 +78,6 @@ func TestRuntimeExclusion(t *testing.T) {
 	if err := json.Unmarshal(raw, &releases); err != nil {
 		t.Fatalf("decode nats-server releases: %v", err)
 	}
-	imageFile := strings.TrimSpace(os.Getenv("HOLDDRIVER_CI_IMAGES"))
-	if imageFile == "" {
-		t.Fatalf("HOLDDRIVER_CI_IMAGES must name the declared .github/ci-images.yaml runfile")
-	}
-	raw, err = os.ReadFile(testcheckout.Runfile(imageFile))
-	if err != nil {
-		t.Fatalf("read declared CI image pins: %v", err)
-	}
-	var pins struct {
-		Images []struct {
-			Upstream string `yaml:"upstream"`
-			Tag      string `yaml:"tag"`
-			Digest   string `yaml:"digest"`
-		} `yaml:"images"`
-	}
-	if err := yaml.Unmarshal(raw, &pins); err != nil {
-		t.Fatalf("decode CI image pins: %v", err)
-	}
 	cases := []string{
 		"existing-client", "new-client", "reconnect", "new-ordinary-credential",
 		"operator-auth-only", "queued-work", "server-originated-write", "unknown-row",
@@ -110,7 +92,7 @@ func TestRuntimeExclusion(t *testing.T) {
 		t.Fatalf("initialize runtime NATS ports: %v", err)
 	}
 	slots := make(chan struct{}, runtimeCaseConcurrency)
-	// 2.15.4 is the release the clustered hub runs, which .github/ci-images.yaml pins as its
+	// 2.15.4 is the release the clustered hub runs, which testnats.HubImage pins by digest as its
 	// deployment image. 2.15.3, its earlier release, has no deployment pin left; its tarball's and
 	// binary's SHA-256 are its only pins.
 	for _, deployment := range []struct{ version, env, hub string }{
@@ -119,17 +101,11 @@ func TestRuntimeExclusion(t *testing.T) {
 	} {
 		source := "no deployment pin: the clustered hub's earlier release"
 		if deployment.hub != "" {
-			source = ""
-			prefix := "docker.io/library/nats:" + deployment.version + "-alpine@"
-			for _, image := range pins.Images {
-				if strings.HasPrefix(image.Upstream, prefix) && strings.TrimPrefix(image.Upstream, prefix) == image.Digest && image.Digest != "" {
-					source = ".github/ci-images.yaml: " + deployment.hub + " upstream=" + image.Upstream + " tag=" + image.Tag + " digest=" + image.Digest
-					break
-				}
+			prefix := "docker.io/library/nats:" + deployment.version + "-alpine@sha256:"
+			if !strings.HasPrefix(testnats.HubImage, prefix) || len(testnats.HubImage) == len(prefix) {
+				t.Fatalf("testnats.HubImage %q pins no digest of nats:%s-alpine", testnats.HubImage, deployment.version)
 			}
-			if source == "" {
-				t.Fatalf(".github/ci-images.yaml has no pinned deployment image for %s", deployment.version)
-			}
+			source = deployment.hub + " " + testnats.HubImage
 		}
 		platform := runtime.GOOS + "-" + runtime.GOARCH
 		server, digest := declaredNATSServer(t, deployment.version, platform, deployment.env, releases[deployment.version][platform])

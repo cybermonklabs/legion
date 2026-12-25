@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/intake/stores"
 	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/legiontasks"
@@ -155,6 +156,7 @@ func DeclaredConsumers(set ConsumerSet) []ConsumerShape {
 	ci, clickHouse, retention := bus.DispatchCIDurableConfig(), bus.ClickHouseDurableConfig(), bus.RetentionDurableConfig()
 	shapes = append(shapes,
 		ConsumerShape{Stream: bus.Stream, Name: ci.Durable, FilterSubjects: filterSubjects(ci), AckPolicy: ci.AckPolicy},
+		ConsumerShape{Stream: bus.Stream, Name: bus.DispatchCINotificationsDurable, FilterSubjects: []string{contracts.GithubCIRepairFilter()}, AckPolicy: nats.AckExplicitPolicy},
 		ConsumerShape{Stream: bus.Stream, Name: bus.DispatchMergeBotRunnerDurable, AnyFilter: true, AckPolicy: nats.AckExplicitPolicy},
 		ConsumerShape{Stream: bus.Stream, Name: natsgrant.OSSVFindDurable, AnyFilter: true, AckPolicy: nats.AckExplicitPolicy},
 		ConsumerShape{Stream: bus.Stream, Name: natsgrant.ConsumerDrillDurable, AnyFilter: true, AckPolicy: nats.AckExplicitPolicy},

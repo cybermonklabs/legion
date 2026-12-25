@@ -90,7 +90,6 @@ go_test(
     ],
     data = [
         "testdata/nats-server-releases.json",
-        "//:.github/ci-images.yaml",
         "//bazel/tools:nats_server_2_15_4",
         "//packages/envoy/cmd/cipherd",
         "//packages/envoy/cmd/dev-oidc-issuer",
@@ -98,7 +97,6 @@ go_test(
     ],
     embed = [":holddriver"],
     env = {
-        "HOLDDRIVER_CI_IMAGES": "$(rootpath //:.github/ci-images.yaml)",
         "HOLDDRIVER_CIPHERD": "$(rootpath //packages/envoy/cmd/cipherd)",
         "HOLDDRIVER_NATS_2_15_3": "$(rlocationpath @nats_server_2_15_3//:nats-server)",
         "HOLDDRIVER_NATS_2_15_4": "$(rlocationpath //bazel/tools:nats_server_2_15_4)",
@@ -106,6 +104,7 @@ go_test(
     },
     env_inherit = ["GITHUB_SHA"],
     race = "on",  # keep
+    services = ["postgres"],
     # external: Bazel reuses no cached result, so each run CI selects proves the exclusion at its
     # head.
     tags = [
@@ -118,10 +117,10 @@ go_test(
         "//packages/envoy/infra/writerhold/holdnative",
         "//packages/envoy/infra/writerhold/internal/dialobserve",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/testnats",
         "//packages/envoy/testcheckout",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nkeys//:nkeys",
-        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

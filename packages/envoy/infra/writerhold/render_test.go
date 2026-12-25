@@ -28,8 +28,8 @@ import (
 )
 
 // renderImage is the nats image matching the nats-server version packages/envoy/infra/go.mod names,
-// 2.15.4-alpine, by its upstream's name (the tag and digest .github/ci-images.yaml records, and no
-// registry CI fetches from). It makes no claim about production.
+// 2.15.4-alpine, by its upstream's name (testnats.HubImage's tag and digest, and no registry CI
+// fetches from). It makes no claim about production.
 const renderImage = "docker.io/library/nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523"
 
 // renderRevision is the fixture StatefulSet's status.updateRevision.
