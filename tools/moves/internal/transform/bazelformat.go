@@ -238,7 +238,14 @@ func generatedRules(f *build.File) []*build.Rule {
 func keptVisibility(rl *build.Rule) bool {
 	kept := false
 	if visibility := rl.AttrDefn("visibility"); visibility != nil {
-		build.Walk(visibility, func(e build.Expr, _ []build.Expr) { kept = kept || rule.ShouldKeep(e) })
+		build.Walk(visibility, func(e build.Expr, _ []build.Expr) {
+			kept = kept || rule.ShouldKeep(e)
+			for _, comments := range [][]build.Comment{e.Comment().Before, e.Comment().After, e.Comment().Suffix} {
+				for _, comment := range comments {
+					kept = kept || strings.Contains(comment.Token, "keep")
+				}
+			}
+		})
 	}
 	return kept
 }
