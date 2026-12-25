@@ -693,7 +693,7 @@ For each added `module_merge` map, it keeps the root `go.work.sum` and the `go.s
 Bazel downloads every module version these files name into a module tree (`bazel/go/module_proxy.bzl`, mode `sums`), and the map's `go mod tidy` reads only that tree, with `GOPROXY=off` and `GOSUMDB=off`, so a fold whose tidy needs a version none of them names fails the test.
 The test runs each added map's `splitter` and `joiner` as the carry runs them, as written, from a `GOCACHE` seeded with the prebuilt standard library that the target declares (`//bazel/tools:go_stdlib_trimpath_cache`, a `-trimpath` build of all of it) and with `CGO_ENABLED=0`, so a `go run` command compiles only the map's own files.
 It runs them offline, with the standard library alone, so a map whose program imports a package outside the standard library fails the test with a problem that names the import; write such a program with the standard library only.
-Before any map runs, the test checks with `go list` that the seeded `GOCACHE` serves every public standard-library package and its dependencies, and otherwise fails, naming the first stale package and why, since each `go run` would then compile the standard library.
+Before any map runs, the test checks with `go list` that every public standard-library package loads and that the seeded `GOCACHE` serves it and its dependencies, and otherwise fails, naming the first package that does not load or is stale and why, since each `go run` would then fail or compile the standard library.
 The test reads these declared inputs in the sandbox, not the live Git checkout.
 Set `CI_COMPARISON_KIND=none` only for a run with no comparison base; it skips the comparison, not the registry unit tests.
 

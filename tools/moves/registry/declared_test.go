@@ -1,12 +1,14 @@
 package registry_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"go/parser"
 	"go/token"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -221,7 +223,7 @@ var standardLibrary struct {
 }
 
 func servesStandardLibrary(ctx context.Context, dir string) error {
-	list := func(args ...string) ([]string, error) {
+	list := func(args ...string) ([]byte, error) {
 		cmd := exec.CommandContext(ctx, "go", append([]string{"list"}, args...)...)
 		cmd.Dir = dir
 		cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off", "GOWORK=off",
@@ -232,19 +234,38 @@ func servesStandardLibrary(ctx context.Context, dir string) error {
 		if err != nil {
 			return nil, fmt.Errorf("go list %s: %w\n%s", args[0], err, stderr.String())
 		}
-		return strings.FieldsFunc(string(out), func(c rune) bool { return c == '\n' }), nil
+		return out, nil
 	}
-	packages, err := list("-e", "-f", "{{if not .Error}}{{.ImportPath}}{{end}}", "std")
+	out, err := list("-e", "-json=ImportPath,Error", "std")
 	if err != nil {
 		return err
 	}
-	public := slices.DeleteFunc(packages, func(p string) bool {
-		return strings.HasPrefix(p, "vendor/") || slices.Contains(strings.Split(p, "/"), "internal")
-	})
-	stale, err := list(append([]string{"-deps", "-f", "{{if .Stale}}{{.ImportPath}}:{{.StaleReason}}{{end}}"}, public...)...)
+	var public []string
+	decoder := json.NewDecoder(bytes.NewReader(out))
+	for {
+		var pkg struct {
+			ImportPath string
+			Error      *struct{ Err string }
+		}
+		if err := decoder.Decode(&pkg); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			return fmt.Errorf("read go list -e -json std: %w", err)
+		}
+		if strings.HasPrefix(pkg.ImportPath, "vendor/") || slices.Contains(strings.Split(pkg.ImportPath, "/"), "internal") {
+			continue
+		}
+		if pkg.Error != nil {
+			return fmt.Errorf("the standard library that a map can import does not load: %s: %s: the declared Go SDK (LEGION_REGISTRY_GO) cannot build it, "+
+				"so a map's go run that imports it fails and the test cannot check that the seeded GOCACHE serves it", pkg.ImportPath, pkg.Error.Err)
+		}
+		public = append(public, pkg.ImportPath)
+	}
+	out, err = list(append([]string{"-deps", "-f", "{{if .Stale}}{{.ImportPath}}:{{.StaleReason}}{{end}}"}, public...)...)
 	if err != nil {
 		return err
 	}
+	stale := strings.FieldsFunc(string(out), func(c rune) bool { return c == '\n' })
 	if len(stale) > 0 {
 		path, reason, _ := strings.Cut(stale[0], ":")
 		return fmt.Errorf("the seeded GOCACHE does not serve the standard library that a map can import: %d packages are stale, first %s (%s): "+
