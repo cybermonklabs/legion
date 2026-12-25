@@ -142,8 +142,6 @@ func (s *Service) SettleRestoredDocument(ctx context.Context, artifactID string)
 	if err := markSettlementPending(ctx, tx, []string{artifactID}, nil, false, true, nil, false); err != nil {
 		return err
 	}
-	ledger := ledgerFrom(ctx)
-	ledger.owedSettlements = append(ledger.owedSettlements, artifactID)
 	return nil
 }
 
