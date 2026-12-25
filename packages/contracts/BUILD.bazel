@@ -227,6 +227,7 @@ filegroup(
         "fixtures/dispatch-frame-verdicts.json",
         "fixtures/dispatch-public-url.json",
         "fixtures/dispatch-targeted-delivery.json",
+        "fixtures/envelope-blank-fields.json",
         "fixtures/envelope-without-role.json",
         "fixtures/envoy-session-no-interests.json",
         "fixtures/github-named-only-follow.json",
@@ -589,6 +590,12 @@ exports_files(
         "//packages/envoy/internal/contracts:__pkg__",
         "//packages/envoy/internal/dispatch/telemetry:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    ["fixtures/envelope-blank-fields.json"],
+    visibility = ["//packages/envoy/listenerwire:__pkg__"],
 )
 
 # keep
