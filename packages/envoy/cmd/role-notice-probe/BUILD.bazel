@@ -21,6 +21,7 @@ go_binary(
 
 go_test(
     name = "role-notice-probe_test",
+    size = "small",
     srcs = ["main_test.go"],
     embed = [":role-notice-probe_lib"],
     deps = [
