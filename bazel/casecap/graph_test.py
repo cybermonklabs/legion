@@ -259,9 +259,12 @@ class CaseGraphTests(unittest.TestCase):
         retained = rows(*(row(case=json.dumps([case])) for case in [*removed, "TestKept", "TestReused"]))
         with TemporaryDirectory() as temp:
             root = Path(temp)
-            base = commit_base(root, {"a/a_test.go": "package a\n" + "".join(
-                f"func {name}(t *testing.T) {{}}\n" for name in [*removed, "TestKept"]
-            )})
+            base = commit_base(root, {
+                "a/a_test.go": "package a\n" + "".join(
+                    f"func {name}(t *testing.T) {{}}\n" for name in [*removed, "TestKept"]
+                ),
+                "a/b_test.go": "package a\nfunc TestReused(t *testing.T) {}\n",
+            })
             for names, reuse, expected_warnings in (
                 (["TestKept"], False, 18),
                 (["TestKept", "TestReused"], True, 18),

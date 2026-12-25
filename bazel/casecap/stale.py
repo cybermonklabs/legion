@@ -31,17 +31,10 @@ def changed_go_actions(graph, actions, changes):
     return selected
 
 
-def base_go_names(root, base, label, files=()):
-    """The base's case names in the label's package and in its own census test files.
-
-    A test can compile test files that another package exports, so its own package can hold none.
-    Those files are read by path: another target's test files can sit beside them.
-    """
-    package = label[2:].partition(":")[0]
-    paths = [
-        f":(top,glob){package}/*_test.go" if package else ":(top,glob)*_test.go",
-        *(f":(top,literal){file}" for file in files if file.endswith("_test.go")),
-    ]
+def base_go_names(root, base, files):
+    paths = [f":(top,literal){file}" for file in files if file.endswith("_test.go")]
+    if not paths:
+        return set()
     pattern = r"^func[[:space:]]+((Test|Fuzz|Example)[[:alnum:]_]*)[[:space:]]*\("
     result = subprocess.run(
         ["git", "grep", "-h", "-E", "-o", pattern, base, "--", *paths],
@@ -111,7 +104,7 @@ def check_go(graph, root, rows, changes, additional, owners, problems, warnings,
             problems.append(str(error))
             continue
         if all(found):
-            files[owner] = [file for req in found for file in req["Files"]]
+            files[owner] = sorted({file for req in found for file in req["Files"]})
             requests.extend(
                 (owner, request)
                 for req in found
@@ -146,7 +139,7 @@ def check_go(graph, root, rows, changes, additional, owners, problems, warnings,
             source_label, _, source_case = source
             if source_label not in base_names:
                 base_names[source_label] = base_go_names(
-                    root, base, source_label, files.get(source_label, ()),
+                    root, base, files.get(source_label, ()),
                 )
             if json.loads(source_case)[0] not in base_names[source_label]:
                 problems.append(
