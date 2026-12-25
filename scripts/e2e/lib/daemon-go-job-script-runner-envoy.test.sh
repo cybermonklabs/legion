@@ -37,5 +37,7 @@ expect "packages/envoy, Go output that does not parse: its error log, with Go's 
   "$(grep -cx GO_STDERR_MARK "$dest/step-1.stderr.log" 2>/dev/null || true)" 1
 expect "packages/envoy, Go output that does not parse: the error log at the destination is all of the runner's own, which the Envoy check wrote to" \
   "$(cmp -s "$scratch/malformed-out/step-1.stderr.log" "$dest/step-1.stderr.log" && echo the-same || echo differs)" the-same
+expect "packages/envoy, Go output that does not parse: the error log at the destination holds more than Go's own stderr" \
+  "$(grep -cvx GO_STDERR_MARK "$dest/step-1.stderr.log" 2>/dev/null || true)" 1
 
 exit "$failed"
