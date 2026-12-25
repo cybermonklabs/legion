@@ -726,6 +726,9 @@ user that could would write a whole record, a floor and the stream's id, which
 while it was away. The listener sets and `HostPermissions` keep the lane. This set keeps the kept
 lane, `notifications.envoy.kept.>`, and the wake subjects, `notifications.legion.wake` and each
 project's `notifications.legion.<project>.wake`, since this user publishes them.
+It also publishes each private project's lane, `private.*.notifications.legion.*.wake`, where the
+listener beside `envoy-dispatch` stores the project copy of a wake for a project that
+`ENVOY_PRIVATE_WAKE_PROJECTS` names.
 The outbox keeps a role route's copy on the kept lane.
 The listener beside `envoy-dispatch` keeps a role message with no holder there and moves the kept
 lane's drain cursors.
