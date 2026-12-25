@@ -75,6 +75,7 @@ type memoryClaims struct {
 	rowsMu sync.Mutex
 	rows   map[legionclaim.Token]supervise.Claim
 	supervisetest.Holds
+	supervisetest.AnsweredMarks
 	retirementMark int64
 }
 

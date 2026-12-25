@@ -105,6 +105,8 @@ func requireLiveUploadSettles(t *testing.T) {
 		t.Fatalf("live upload answered %d %.300s, want 201 and an artifact ID", created.status, created.body)
 	}
 	t.Log("live upload returned HTTP 201")
+	h.waitForSettlement(t, created)
+	t.Log("live fresh upload settled before its named lookup")
 	base, err := writer.uploadBase(h.issue, name)
 	if err != nil {
 		t.Fatal(err)
