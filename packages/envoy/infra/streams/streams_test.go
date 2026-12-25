@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -151,12 +152,7 @@ const leaderRead = 5 * time.Second
 // mean anything. It fails naming the stream and the last thing it read.
 func (h *hub) awaitLeader(t *testing.T, stream, not string) {
 	t.Helper()
-	deadline, ok := t.Deadline()
-	if !ok {
-		deadline = time.Now().Add(10 * time.Minute)
-	}
-	ctx, cancel := context.WithDeadline(t.Context(), deadline.Add(-time.Minute))
-	defer cancel()
+	ctx := testwait.Context(t)
 	last := "no info was read"
 	for {
 		read, cancelRead := context.WithTimeout(ctx, leaderRead)
@@ -195,8 +191,9 @@ func (h *hub) redialTo(t *testing.T, url string) {
 
 // electionHold is how long TestStreamsCheckChangesNothing holds the routes between the members it
 // keeps running after it stops the notification stream's leader, so that stream's election cannot
-// finish sooner: a slow election, as a loaded box makes one.
-const electionHold = 20 * time.Second
+// finish sooner: a slow election, as a loaded box makes one. It outlasts the wait check gives each
+// read, so a check sent inside the election loses one.
+const electionHold = streams.RequestWait + 2*time.Second
 
 // phase is a hold row that reads p.
 func phase(p natsgrant.OperatorPhase) streams.Phase {

@@ -61,6 +61,7 @@ go_test(
         "//packages/envoy/internal/intake/stores",
         "//packages/envoy/internal/streamset",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/topology",
         "//packages/envoy/legiontasks",
         "//packages/envoy/natscred",
