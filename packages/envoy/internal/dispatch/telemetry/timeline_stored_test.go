@@ -327,15 +327,18 @@ func TestTheStoredTimelineFollowsEachChange(t *testing.T) {
 }
 
 func TestTimelineHistoryAndCredits(t *testing.T) {
-	store := migratedStore(t)
-	// The cases read live views and the insert-triggered change feed, not refreshed rows.
-	holdTimelineRefreshes(t, store)
+	store := historyReadStore(t)
 	runStoreCases(t, store,
 		storeCase{"TestAGithubDeliveryInsertReadsOnlyItsPullRequestsCredits", githubDeliveryInsertReadsOnlyItsPullRequestsCredits},
-		storeCase{"TestALiveDispatchEventOutranksItsHistoryCopy", liveDispatchEventOutranksItsHistoryCopy},
-		storeCase{"TestAVisibilityChangeOnlyInHistoryGuardsTheReaders", visibilityChangeOnlyInHistoryGuardsTheReaders},
 		storeCase{"TestTheHistoryCheckFindsACrossKeyPairUntilTheRepair", historyCheckFindsACrossKeyPairUntilTheRepair},
 	)
+}
+
+func historyReadStore(t *testing.T) *telemetrytest.Store {
+	t.Helper()
+	store := migratedStoreNoReader(t)
+	holdTimelineRefreshes(t, store)
+	return store
 }
 
 func historyControlFeed(t *testing.T, store *telemetrytest.Store, view string, replacements ...string) func() {
@@ -472,48 +475,69 @@ func historyPair(t *testing.T, store *telemetrytest.Store, historyFirst bool, id
 	dispatchRow(t, store, historyEvents, id, kind, history.project, history.issue, at, history.payload)
 }
 
-func liveDispatchEventOutranksItsHistoryCopy(t *testing.T, store *telemetrytest.Store) {
-	const filed, asked, defaulted = "2026-12-15 09:00:00", "2026-12-15 10:00:00", "2026-12-15 08:00:00"
-	const credited, defaultChange = "issue.pull_request_attribution_changed", "settings.project_default_assignee.updated"
-	dispatchRow(t, store, liveEvents, 9100900, "project.created", "PUB", "", filed, `{"visibility":"public"}`)
-	dispatchRow(t, store, liveEvents, 9100901, "project.created", "PRIV", "", filed, `{"visibility":"private"}`)
-	issue := func(project, key, title string) historyCopy { return historyCopy{project, key, wholeIssue(key, title)} }
-	credit := func(project, key string, number int) historyCopy {
-		return historyCopy{project, key, fmt.Sprintf(`{"repo":"acme/history","number":%d,"to":"%s"}`, number, key)}
-	}
-	assignee := func(project, login string) historyCopy {
-		return historyCopy{project, "", `{"assignee":"` + login + `"}`}
-	}
-	waitingIssue := func(project string, id int) {
-		t.Helper()
-		key := project + "-1"
-		dispatchRow(t, store, liveEvents, id, "issue.created", project, key, filed, wholeIssue(key, key+" title"))
-		dispatchRow(t, store, liveEvents, id+1, "ask.opened", project, key, asked, `{"id":"a1","kind":"question","state":"open","asked_of":""}`)
-	}
+const (
+	historyFiled     = "2026-12-15 09:00:00"
+	historyAsked     = "2026-12-15 10:00:00"
+	historyDefaulted = "2026-12-15 08:00:00"
+	historyCredited  = "issue.pull_request_attribution_changed"
+	historyDefault   = "settings.project_default_assignee.updated"
+)
+
+func historyIssue(project, key, title string) historyCopy {
+	return historyCopy{project, key, wholeIssue(key, title)}
+}
+
+func historyCredit(project, key string, number int) historyCopy {
+	return historyCopy{project, key, fmt.Sprintf(`{"repo":"acme/history","number":%d,"to":"%s"}`, number, key)}
+}
+
+func historyAssignee(project, login string) historyCopy {
+	return historyCopy{project, "", `{"assignee":"` + login + `"}`}
+}
+
+func seedHistoryVisibility(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	dispatchRow(t, store, liveEvents, 9100900, "project.created", "PUB", "", historyFiled, `{"visibility":"public"}`)
+	dispatchRow(t, store, liveEvents, 9100901, "project.created", "PRIV", "", historyFiled, `{"visibility":"private"}`)
+}
+
+func seedHistoryWaitingIssue(t *testing.T, store *telemetrytest.Store, project string, id int) {
+	t.Helper()
+	key := project + "-1"
+	dispatchRow(t, store, liveEvents, id, "issue.created", project, key, historyFiled, wholeIssue(key, key+" title"))
+	dispatchRow(t, store, liveEvents, id+1, "ask.opened", project, key, historyAsked, `{"id":"a1","kind":"question","state":"open","asked_of":""}`)
+}
+
+func historyWithoutIssue(copy historyCopy) historyCopy {
+	return historyCopy{copy.project, "", copy.payload}
+}
+
+func TestALiveDispatchEventOutranksItsHistoryCopy(t *testing.T) {
+	store := historyReadStore(t)
+	seedHistoryVisibility(t, store)
 	for i, project := range []string{"HA", "HB", "HC", "HE", "HF", "HG", "HH"} {
-		waitingIssue(project, 9101000+10*i)
+		seedHistoryWaitingIssue(t, store, project, 9101000+10*i)
 	}
 
-	historyPair(t, store, true, 9100001, "issue.created", filed, issue("HX", "HX-1", "HX-1 history"), issue("HX", "HX-1", "HX-1 live"))
-	historyPair(t, store, false, 9100002, "issue.created", filed, issue("HX", "HX-2", "HX-2 history"), issue("HX", "HX-2", "HX-2 live"))
-	dispatchRow(t, store, historyEvents, 9100003, "issue.created", "HX", "HX-3", filed, wholeIssue("HX-3", "HX-3 history"))
-	historyPair(t, store, true, 9100011, credited, asked, credit("HX", "HX-3", 1), credit("HX", "HX-1", 1))
-	historyPair(t, store, false, 9100012, credited, asked, credit("HX", "HX-3", 2), credit("HX", "HX-2", 2))
-	dispatchRow(t, store, historyEvents, 9100013, credited, "HX", "HX-3", asked, credit("HX", "HX-3", 3).payload)
-	historyPair(t, store, true, 9100021, defaultChange, defaulted, assignee("HA", "history@example.com"), assignee("HA", "live@example.com"))
-	historyPair(t, store, false, 9100022, defaultChange, defaulted, assignee("HB", "history@example.com"), assignee("HB", "live@example.com"))
-	dispatchRow(t, store, historyEvents, 9100023, defaultChange, "HC", "", defaulted, assignee("HC", "history@example.com").payload)
-	historyPair(t, store, true, 9100007, "issue.created", filed, issue("PUB", "PUB-7", "PUB-7 history"), issue("PRIV", "PRIV-7", "PRIV-7 live"))
-	historyPair(t, store, false, 9100008, "issue.created", filed, issue("PUB", "PUB-8", "PUB-8 history"), issue("PRIV", "PRIV-8", "PRIV-8 live"))
-	historyPair(t, store, true, 9100017, credited, asked, credit("PUB", "PUB-7", 7), credit("PRIV", "PRIV-7", 7))
-	historyPair(t, store, false, 9100018, credited, asked, credit("PUB", "PUB-8", 8), credit("PRIV", "PRIV-8", 8))
-	historyPair(t, store, true, 9100027, defaultChange, defaulted, assignee("HE", "history@example.com"), assignee("HF", "live@example.com"))
-	historyPair(t, store, false, 9100028, defaultChange, defaulted, assignee("HH", "history@example.com"), assignee("HG", "live@example.com"))
-	noIssue := func(copy historyCopy) historyCopy { return historyCopy{copy.project, "", copy.payload} }
-	historyPair(t, store, true, 9100031, "issue.created", filed, issue("PUB", "PUB-31", "PUB-31 history"), noIssue(issue("PRIV", "PRIV-31", "PRIV-31 live")))
-	historyPair(t, store, false, 9100032, "issue.created", filed, issue("PUB", "PUB-32", "PUB-32 history"), noIssue(issue("PRIV", "PRIV-32", "PRIV-32 live")))
-	historyPair(t, store, true, 9100033, credited, asked, credit("PUB", "PUB-33", 33), noIssue(credit("PRIV", "PRIV-33", 33)))
-	historyPair(t, store, false, 9100034, credited, asked, credit("PUB", "PUB-34", 34), noIssue(credit("PRIV", "PRIV-34", 34)))
+	historyPair(t, store, true, 9100001, "issue.created", historyFiled, historyIssue("HX", "HX-1", "HX-1 history"), historyIssue("HX", "HX-1", "HX-1 live"))
+	historyPair(t, store, false, 9100002, "issue.created", historyFiled, historyIssue("HX", "HX-2", "HX-2 history"), historyIssue("HX", "HX-2", "HX-2 live"))
+	dispatchRow(t, store, historyEvents, 9100003, "issue.created", "HX", "HX-3", historyFiled, wholeIssue("HX-3", "HX-3 history"))
+	historyPair(t, store, true, 9100011, historyCredited, historyAsked, historyCredit("HX", "HX-3", 1), historyCredit("HX", "HX-1", 1))
+	historyPair(t, store, false, 9100012, historyCredited, historyAsked, historyCredit("HX", "HX-3", 2), historyCredit("HX", "HX-2", 2))
+	dispatchRow(t, store, historyEvents, 9100013, historyCredited, "HX", "HX-3", historyAsked, historyCredit("HX", "HX-3", 3).payload)
+	historyPair(t, store, true, 9100021, historyDefault, historyDefaulted, historyAssignee("HA", "history@example.com"), historyAssignee("HA", "live@example.com"))
+	historyPair(t, store, false, 9100022, historyDefault, historyDefaulted, historyAssignee("HB", "history@example.com"), historyAssignee("HB", "live@example.com"))
+	dispatchRow(t, store, historyEvents, 9100023, historyDefault, "HC", "", historyDefaulted, historyAssignee("HC", "history@example.com").payload)
+	historyPair(t, store, true, 9100007, "issue.created", historyFiled, historyIssue("PUB", "PUB-7", "PUB-7 history"), historyIssue("PRIV", "PRIV-7", "PRIV-7 live"))
+	historyPair(t, store, false, 9100008, "issue.created", historyFiled, historyIssue("PUB", "PUB-8", "PUB-8 history"), historyIssue("PRIV", "PRIV-8", "PRIV-8 live"))
+	historyPair(t, store, true, 9100017, historyCredited, historyAsked, historyCredit("PUB", "PUB-7", 7), historyCredit("PRIV", "PRIV-7", 7))
+	historyPair(t, store, false, 9100018, historyCredited, historyAsked, historyCredit("PUB", "PUB-8", 8), historyCredit("PRIV", "PRIV-8", 8))
+	historyPair(t, store, true, 9100027, historyDefault, historyDefaulted, historyAssignee("HE", "history@example.com"), historyAssignee("HF", "live@example.com"))
+	historyPair(t, store, false, 9100028, historyDefault, historyDefaulted, historyAssignee("HH", "history@example.com"), historyAssignee("HG", "live@example.com"))
+	historyPair(t, store, true, 9100031, "issue.created", historyFiled, historyIssue("PUB", "PUB-31", "PUB-31 history"), historyWithoutIssue(historyIssue("PRIV", "PRIV-31", "PRIV-31 live")))
+	historyPair(t, store, false, 9100032, "issue.created", historyFiled, historyIssue("PUB", "PUB-32", "PUB-32 history"), historyWithoutIssue(historyIssue("PRIV", "PRIV-32", "PRIV-32 live")))
+	historyPair(t, store, true, 9100033, historyCredited, historyAsked, historyCredit("PUB", "PUB-33", 33), historyWithoutIssue(historyCredit("PRIV", "PRIV-33", 33)))
+	historyPair(t, store, false, 9100034, historyCredited, historyAsked, historyCredit("PUB", "PUB-34", 34), historyWithoutIssue(historyCredit("PRIV", "PRIV-34", 34)))
 
 	check := func(when string) {
 		t.Helper()
@@ -541,13 +565,21 @@ func liveDispatchEventOutranksItsHistoryCopy(t *testing.T, store *telemetrytest.
 		}
 	}
 	check("after OPTIMIZE ... FINAL")
+}
+
+func TestHistoryRankingControlsRejectTheWrongCopy(t *testing.T) {
+	store := historyReadStore(t)
+	seedHistoryVisibility(t, store)
+	dispatchRow(t, store, historyEvents, 9100003, "issue.created", "HX", "HX-3", historyFiled, wholeIssue("HX-3", "HX-3 history"))
 
 	twins := []string{"issue_facts_history_mv", "pull_request_credit_events_history_mv", "project_default_assignees_history_mv"}
 	control := func(what, query, live string) {
 		t.Helper()
-		if got := timelineRows(t, store, query); got == live {
-			t.Errorf("control: %s still gives the live answer %q", what, got)
+		got := timelineRows(t, store, query)
+		if got == "" || got == live {
+			t.Errorf("control: %s got %q, want a nonempty answer other than %q", what, got, live)
 		}
+		t.Logf("control: %s gives %q rather than live %q", what, got, live)
 	}
 	restoreAll := func(restores []func()) {
 		for _, restore := range restores {
@@ -559,10 +591,10 @@ func liveDispatchEventOutranksItsHistoryCopy(t *testing.T, store *telemetrytest.
 	for _, twin := range twins {
 		restores = append(restores, historyControlFeed(t, store, twin, "0 AS source_rank", "2 AS source_rank"))
 	}
-	historyPair(t, store, true, 9100004, "issue.created", filed, issue("HX", "HX-4", "HX-4 history"), issue("HX", "HX-4", "HX-4 live"))
-	historyPair(t, store, true, 9100014, credited, asked, credit("HX", "HX-3", 4), credit("HX", "HX-4", 4))
-	waitingIssue("HD", 9101100)
-	historyPair(t, store, true, 9100024, defaultChange, defaulted, assignee("HD", "history@example.com"), assignee("HD", "live@example.com"))
+	historyPair(t, store, true, 9100004, "issue.created", historyFiled, historyIssue("HX", "HX-4", "HX-4 history"), historyIssue("HX", "HX-4", "HX-4 live"))
+	historyPair(t, store, true, 9100014, historyCredited, historyAsked, historyCredit("HX", "HX-3", 4), historyCredit("HX", "HX-4", 4))
+	seedHistoryWaitingIssue(t, store, "HD", 9101100)
+	historyPair(t, store, true, 9100024, historyDefault, historyDefaulted, historyAssignee("HD", "history@example.com"), historyAssignee("HD", "live@example.com"))
 	control("with history ranked above live, events.issue_lives of HX-4", "SELECT title FROM events.issue_lives WHERE project = 'HX' AND issue_key = 'HX-4'", "HX-4 live")
 	control("with history ranked above live, events.pull_request_credits of pull request 4", "SELECT issue_key FROM events.pull_request_credits WHERE repo = 'acme/history' AND number = 4", "HX-4")
 	control("with history ranked above live, events.person_waits of HD", "SELECT person FROM events.person_waits WHERE project = 'HD'", "live@example.com")
@@ -572,10 +604,10 @@ func liveDispatchEventOutranksItsHistoryCopy(t *testing.T, store *telemetrytest.
 	for _, superseding := range []string{"issue_facts_superseded_mv", "pull_request_credit_events_superseded_mv", "project_default_assignees_superseded_mv"} {
 		restores = append(restores, historyControlFeed(t, store, superseding))
 	}
-	historyPair(t, store, true, 9100009, "issue.created", filed, issue("PUB", "PUB-9", "PUB-9 history"), issue("PRIV", "PRIV-9", "PRIV-9 live"))
-	historyPair(t, store, true, 9100019, credited, asked, credit("PUB", "PUB-9", 9), credit("PRIV", "PRIV-9", 9))
-	waitingIssue("HI", 9101200)
-	historyPair(t, store, true, 9100029, defaultChange, defaulted, assignee("HI", "history@example.com"), assignee("HJ", "live@example.com"))
+	historyPair(t, store, true, 9100009, "issue.created", historyFiled, historyIssue("PUB", "PUB-9", "PUB-9 history"), historyIssue("PRIV", "PRIV-9", "PRIV-9 live"))
+	historyPair(t, store, true, 9100019, historyCredited, historyAsked, historyCredit("PUB", "PUB-9", 9), historyCredit("PRIV", "PRIV-9", 9))
+	seedHistoryWaitingIssue(t, store, "HI", 9101200)
+	historyPair(t, store, true, 9100029, historyDefault, historyDefaulted, historyAssignee("HI", "history@example.com"), historyAssignee("HJ", "live@example.com"))
 	control("with no superseding views, events.issue_lives of PUB-9", "SELECT count() FROM events.issue_lives WHERE project = 'PUB' AND issue_key = 'PUB-9'", "0")
 	control("with no superseding views, events.pull_request_credits of pull request 9 under PUB", "SELECT count() FROM events.pull_request_credits WHERE project = 'PUB' AND repo = 'acme/history' AND number = 9", "0")
 	control("with no superseding views, events.person_waits of HI", "SELECT person FROM events.person_waits WHERE project = 'HI'", "unknown")
@@ -585,10 +617,10 @@ func liveDispatchEventOutranksItsHistoryCopy(t *testing.T, store *telemetrytest.
 	for _, twin := range twins {
 		restores = append(restores, historyControlFeed(t, store, twin, "source_rank = 1 AND is_deleted = 0", "source_rank = 9 AND is_deleted = 0"))
 	}
-	historyPair(t, store, false, 9100010, "issue.created", filed, issue("PUB", "PUB-10", "PUB-10 history"), issue("PRIV", "PRIV-10", "PRIV-10 live"))
-	historyPair(t, store, false, 9100020, credited, asked, credit("PUB", "PUB-10", 10), credit("PRIV", "PRIV-10", 10))
-	waitingIssue("HK", 9101300)
-	historyPair(t, store, false, 9100030, defaultChange, defaulted, assignee("HK", "history@example.com"), assignee("HL", "live@example.com"))
+	historyPair(t, store, false, 9100010, "issue.created", historyFiled, historyIssue("PUB", "PUB-10", "PUB-10 history"), historyIssue("PRIV", "PRIV-10", "PRIV-10 live"))
+	historyPair(t, store, false, 9100020, historyCredited, historyAsked, historyCredit("PUB", "PUB-10", 10), historyCredit("PRIV", "PRIV-10", 10))
+	seedHistoryWaitingIssue(t, store, "HK", 9101300)
+	historyPair(t, store, false, 9100030, historyDefault, historyDefaulted, historyAssignee("HK", "history@example.com"), historyAssignee("HL", "live@example.com"))
 	control("with twins that find no live row, events.issue_lives of PUB-10", "SELECT count() FROM events.issue_lives WHERE project = 'PUB' AND issue_key = 'PUB-10'", "0")
 	control("with twins that find no live row, events.pull_request_credits of pull request 10 under PUB", "SELECT count() FROM events.pull_request_credits WHERE project = 'PUB' AND repo = 'acme/history' AND number = 10", "0")
 	control("with twins that find no live row, events.person_waits of HK", "SELECT person FROM events.person_waits WHERE project = 'HK'", "unknown")
@@ -600,14 +632,15 @@ func liveDispatchEventOutranksItsHistoryCopy(t *testing.T, store *telemetrytest.
 	for _, twin := range []string{"issue_facts_history_mv", "pull_request_credit_events_history_mv"} {
 		restores = append(restores, historyControlFeed(t, store, twin, liveNoIssue, ""))
 	}
-	historyPair(t, store, false, 9100035, "issue.created", filed, issue("PUB", "PUB-35", "PUB-35 history"), noIssue(issue("PRIV", "PRIV-35", "PRIV-35 live")))
-	historyPair(t, store, false, 9100036, credited, asked, credit("PUB", "PUB-36", 36), noIssue(credit("PRIV", "PRIV-36", 36)))
+	historyPair(t, store, false, 9100035, "issue.created", historyFiled, historyIssue("PUB", "PUB-35", "PUB-35 history"), historyWithoutIssue(historyIssue("PRIV", "PRIV-35", "PRIV-35 live")))
+	historyPair(t, store, false, 9100036, historyCredited, historyAsked, historyCredit("PUB", "PUB-36", 36), historyWithoutIssue(historyCredit("PRIV", "PRIV-36", 36)))
 	control("with twins that do not look in events.dispatch_events, events.issue_lives of PUB-35", "SELECT count() FROM events.issue_lives WHERE project = 'PUB' AND issue_key = 'PUB-35'", "0")
 	control("with twins that do not look in events.dispatch_events, events.pull_request_credits of pull request 36 under PUB", "SELECT count() FROM events.pull_request_credits WHERE project = 'PUB' AND repo = 'acme/history' AND number = 36", "0")
 	restoreAll(restores)
 }
 
-func visibilityChangeOnlyInHistoryGuardsTheReaders(t *testing.T, store *telemetrytest.Store) {
+func TestAVisibilityChangeOnlyInHistoryGuardsTheReaders(t *testing.T) {
+	store := historyReadStore(t)
 	const at = "2026-12-15 09:00:00"
 	const changed = "project.access_changed"
 	shown := func(project string) string {
