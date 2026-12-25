@@ -455,14 +455,18 @@ test("Activity mounts one window of 650 events and reads the next page only at t
     const opened = await expectMountedRows(page, bounds);
     expect(reads, "a page was read before the reader reached the end").toHaveLength(1);
 
-    for (const pages of [2, 3]) {
+    const events = newest?.seq ?? 0;
+    for (const pages of [2, 3, 4]) {
       await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
       await expect.poll(() => reads.length).toBe(pages);
-      await expect.poll(() => order.length).toBe(pages * 200);
+      await expect.poll(() => order.length).toBe(Math.min(pages * 200, events));
       await expectMountedRows(page, bounds);
     }
-    await expect(list.locator(`[data-event-seq="${order[0]}"]`)).toHaveCount(0);
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     await expect(list.locator(`[data-event-seq="${order.at(-1)}"]`)).toBeInViewport();
+    await expect(list.locator(`[data-event-seq="${order[0]}"]`)).toHaveCount(0);
+    await expectMountedRows(page, bounds);
+    expect(reads, "a page was read past the end of the list").toHaveLength(4);
 
     await page.evaluate(() => window.scrollTo(0, 0));
     const first = list.locator(`[data-event-seq="${order[0]}"]`);
