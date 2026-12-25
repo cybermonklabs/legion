@@ -382,23 +382,16 @@ func begunTaskStops(t *testing.T, inputPassed bool) {
 			return len(textRows(t, pool, `select event_id from processed_events where source = 'daemon' and event_id like $1`, "boot:"+cfg.Project+":%")) == boot
 		})
 	}
-	dRow := func() []string {
-		t.Helper()
-		return textRows(t, pool, `select row(state, running_kind, position, step_wait, join_attempt, agent_wait_effect)::text
-			from plan_tasks where issue = $1 and generation = 1 and task = 'd'`, key)
-	}
-	t.Logf("task d as seeded: %q", dRow())
 	first := startDaemon(t, cfg, o)
 	booted(1)
 	first.stop()
 	rebindHeldPorts(t, &cfg)
-	t.Logf("task d after boot 1: %q; its starts written: %q", dRow(), textRows(t, pool,
-		`select payload::text from outbox_written where issue = $1 and kind = 'supervise' and payload->>'planTask' = 'd' order by id`, key))
-
 	if !inputPassed {
+		if got := textRows(t, pool, `select state || ' ' || step_wait from plan_tasks where issue = $1 and generation = 1 and task = 'd'`, key); !slices.Equal(got, []string{"running join"}) {
+			t.Fatalf("task d stands %q after the first boot, want still running and waiting for its join: its input a has not passed", got)
+		}
 		passInput(t, ctx, pool, records, cfg, key)
 	}
-	t.Logf("the core's events of %s: %q", key, textRows(t, pool, `select key || ' ' || effects::text from core_events where subject = $1 order by at, key`, key))
 	if got := textRows(t, pool, `select state from plan_tasks where issue = $1 and generation = 1 and task = 'd'`, key); !slices.Equal(got, []string{"stopped"}) {
 		t.Fatalf("task d stands %q once its input a passed, want stopped: nobody joined a into its branch, and no step of it before step 1 does", got)
 	}
