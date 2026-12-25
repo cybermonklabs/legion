@@ -359,7 +359,6 @@ const legionWaitingLineView = z.object({
   rootRank: nonEmptyString.optional(),
   ownRank: nonEmptyString.optional(),
   rootKey: issueKey.optional(),
-  priority: dispatchPriority,
   reason: nonEmptyString.optional(),
   waitingOn: z.string().optional(),
 });

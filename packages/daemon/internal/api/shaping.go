@@ -559,11 +559,6 @@ const priorityContract = 250
 func withoutPriority(issue Issue) (Issue, bool) {
 	moved := issue.Priority != nil
 	issue.Priority = nil
-	if issue.WaitingLine != nil && issue.WaitingLine.Priority != nil {
-		line := *issue.WaitingLine
-		line.Priority = nil
-		issue.WaitingLine, moved = &line, true
-	}
 	return issue, moved
 }
 

@@ -1029,7 +1029,6 @@ type WaitingLineView struct {
 	Since      *time.Time    `json:"since,omitempty"`
 	OwnRank    string        `json:"ownRank,omitempty"`
 	RootKey    string        `json:"rootKey,omitempty"`
-	Priority   *PriorityView `json:"priority,omitempty"`
 	Reason     string        `json:"reason,omitempty"`
 	WaitingOn  string        `json:"waitingOn,omitempty"`
 

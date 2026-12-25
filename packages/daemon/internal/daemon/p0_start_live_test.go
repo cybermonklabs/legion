@@ -141,7 +141,7 @@ func (r *p0StartLive) quote(what string, answer *stateAnswer) {
 		}
 		line := "none"
 		if issue.WaitingLine != nil {
-			line = fmt.Sprintf("place %d at %s: %s", issue.WaitingLine.Place, priorityText(issue.WaitingLine.Priority), issue.WaitingLine.Reason)
+			line = fmt.Sprintf("place %d: %s", issue.WaitingLine.Place, issue.WaitingLine.Reason)
 		}
 		r.note("   issues.%s: phase %s, slot %s, priority %s, resolvedPriority %s, priorityFrom %q, waitingLine %s",
 			key, issue.Phase, slotOf(issue), priorityText(issue.Priority), priorityText(issue.ResolvedPriority), issue.PriorityFrom, line)

@@ -162,7 +162,7 @@ func TestWaveReleaseListsTheChildrenDispatchReportsNotEligibleAndTheFreeChildSta
 
 	want := WaveReleaseResponse{
 		Released: []string{held, free, waiting},
-		Started:  []string{},
+		Started:  []string{free},
 		Held:     []HeldChild{{Issue: held}, {Issue: waiting}},
 	}
 	if !reflect.DeepEqual(response, want) {
@@ -233,7 +233,7 @@ func TestWaveReleaseRecordsABacklogChildFromItsOwnWrite(t *testing.T) {
 
 	want := WaveReleaseResponse{
 		Released: []string{blocked, free},
-		Started:  []string{},
+		Started:  []string{free},
 		Held:     []HeldChild{{Issue: blocked}},
 	}
 	if !reflect.DeepEqual(response, want) {
@@ -355,7 +355,7 @@ func TestWaveReleaseRecordsAChildWhoseDispatchDetailReadFails(t *testing.T) {
 
 	response, _ := releaseWave(t, h, architect, alreadyTodo, unreleased)
 
-	want := WaveReleaseResponse{Released: []string{alreadyTodo, unreleased}, Started: []string{}, Held: []HeldChild{}}
+	want := WaveReleaseResponse{Released: []string{alreadyTodo, unreleased}, Started: []string{unreleased}, Held: []HeldChild{}}
 	if !reflect.DeepEqual(response, want) {
 		t.Fatalf("release answered %#v, want %#v", response, want)
 	}
@@ -487,7 +487,7 @@ func TestWaveReleaseRecordsWrittenDescendantsOfATodoChildOfTheWave(t *testing.T)
 
 	response, _ := releaseWave(t, h, architect, bottom, middle, top)
 
-	want := WaveReleaseResponse{Released: []string{bottom, middle, top}, Started: []string{}, Held: []HeldChild{}}
+	want := WaveReleaseResponse{Released: []string{bottom, middle, top}, Started: []string{bottom}, Held: []HeldChild{}}
 	if !reflect.DeepEqual(response, want) {
 		t.Fatalf("release answered %#v, want %#v", response, want)
 	}
@@ -515,7 +515,7 @@ func TestWaveReleaseRecordsALabelledChildUnderAnUnrecordedTodoChildInItsTree(t *
 
 	response, _ := releaseWave(t, h, architect, labelled, parent)
 
-	want := WaveReleaseResponse{Released: []string{labelled, parent}, Started: []string{}, Held: []HeldChild{}}
+	want := WaveReleaseResponse{Released: []string{labelled, parent}, Started: []string{labelled}, Held: []HeldChild{}}
 	if !reflect.DeepEqual(response, want) {
 		t.Fatalf("release answered %#v, want %#v", response, want)
 	}
@@ -540,7 +540,7 @@ func TestWaveReleaseRecordsATodoChildUnderAWrittenChildOfTheWaveInItsTree(t *tes
 
 	response, _ := releaseWave(t, h, architect, bottom, middle, top)
 
-	want := WaveReleaseResponse{Released: []string{bottom, middle, top}, Started: []string{}, Held: []HeldChild{}}
+	want := WaveReleaseResponse{Released: []string{bottom, middle, top}, Started: []string{bottom}, Held: []HeldChild{}}
 	if !reflect.DeepEqual(response, want) {
 		t.Fatalf("release answered %#v, want %#v", response, want)
 	}
