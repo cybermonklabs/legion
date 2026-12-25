@@ -50,8 +50,11 @@ const (
 	// made it owed (ci_repair_needs' gave_up_at), the object still owed.
 	GapRepairGaveUp = "repair_gave_up"
 	// GapStatusBeforeLaneGap: at an open pull request's current head or a merge-group head, a status
-	// context last stored before the greatest gap_to of the recorded lane gaps (ci_event_gaps): a
-	// newer status of it may have been lost in the gap.
+	// context last stored before the greatest gap_to of the recorded lane gaps (ci_event_gaps) that
+	// no covered loss range holds (ci_lane_gap_to): a newer status of it may have been lost in the
+	// gap. A covered range holds a receipt for every copy it lost, since the listener stores each
+	// receipt before its copy, so a context with an unanswered receipt there reads
+	// GapCICopyNotApplied instead, and one with none is current.
 	GapStatusBeforeLaneGap = "status_before_lane_gap"
 	// GapLaneNotActive: no activation of the lane is recorded yet (ci_lane_controls; INFRA-7179
 	// spec v25), so the record reads no head whole. It touches every name of the head.
@@ -245,7 +248,8 @@ const runPlacements = `select r.check_run_id, coalesce(j.run_attempt, r.listed_a
 //   - a suite stored from a marker with no read since, or gone;
 //   - a status context stored from a marker with no later status of it since (GapBodyOmitted);
 //   - at an open pull request's current head or a merge-group head, a status context last stored
-//     before the greatest gap_to of the recorded lane gaps (GapStatusBeforeLaneGap);
+//     before the greatest gap_to of the recorded lane gaps that no covered loss range holds
+//     (GapStatusBeforeLaneGap);
 //   - an object whose repair gave up (GapRepairGaveUp, readGaveUp);
 //   - while the lane is active and no backfill read made after its latest activation covered the
 //     head, each stored fact made before that activation by its GitHub source time, of a name or

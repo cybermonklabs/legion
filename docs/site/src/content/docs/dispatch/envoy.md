@@ -83,6 +83,7 @@ It copies `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_gro
 Only the merge window's App (`ENVOY_MERGE_WINDOW_APP_ID`) can supply a `status` copy.
 A body past the bus's maximum payload is stored as a marker that names the delivery and object.
 Dispatch reads a body-free receipt for every copy from `ENVOY_CI_RECEIPTS`, which retains receipts for up to 72 hours.
+The listener stores a delivery's receipt before its copy and answers GitHub with success only once both are stored; where the copy lands at another sequence than the receipt names, a second receipt names the copy's own sequence.
 
 Follow `notifications.github.<owner>.<repo>.ci.>` explicitly to receive these events; an ordinary repository wildcard receives neither the copy nor the receipt.
 The webhook listener writes session references and receipts only when a registered `ci` subscription matches the delivery. The subscription still matches while its session is disconnected.

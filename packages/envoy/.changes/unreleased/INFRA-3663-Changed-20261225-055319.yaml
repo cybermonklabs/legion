@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  Dispatch's CI record no longer reads a status as `status_before_lane_gap` because of a lane gap
+  that a covered loss range holds: a range of the copy stream whose receipt coverage was proved at
+  or after the range was observed holds a receipt for every copy it lost. A context with no receipt
+  in such a gap reads its stored status, and one with an unanswered receipt reads
+  `ci_copy_not_applied` until the repair answers it. A gap that no covered range holds still marks
+  every status stored before its end, and the window evidence stamp reads the same end
+  (`ci_lane_gap_to`). A range whose coverage becomes proved, or that becomes unknown after it was,
+  marks every open head owed. The clear relies on every listener that stores copies running this
+  release.
+time: 2026-12-25T05:53:19Z
+custom:
+  Issue: INFRA-3663

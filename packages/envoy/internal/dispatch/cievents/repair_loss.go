@@ -478,11 +478,32 @@ func (s *RepairStep) dedicatedReceiptsReady(ctx context.Context, c lossCursor, r
 		_, err := s.Pool.Exec(ctx, `update ci_loss_recovery set checked_at=now() where id=$1 and phase in ('waiting','ready')`, c.id)
 		return false, err
 	}
-	tag, err := s.Pool.Exec(ctx, `update ci_loss_recovery set phase='ready',
-		receipt_covered_at=greatest(receipt_covered_at,$2), receipt_covered_epoch=$3
-		where id=$1 and phase in ('waiting','ready') and receipt_covered_epoch=$4`,
+	return s.recordLossCover(ctx, `update ci_loss_recovery l set phase='ready',
+		receipt_covered_at=greatest(l.receipt_covered_at,$2), receipt_covered_epoch=$3
+		from ci_loss_recovery prior
+		where l.id=$1 and prior.id=l.id and l.phase in ('waiting','ready') and l.receipt_covered_epoch=$4
+		returning ci_loss_range_covered(prior), ci_loss_range_covered(l)`,
 		c.id, r.coveredAt, state.Epoch, c.receiptEpoch)
-	return err == nil && tag.RowsAffected() != 0, err
+}
+
+func (s *RepairStep) recordLossCover(ctx context.Context, change string, args ...any) (bool, error) {
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	var before, after bool
+	if err := tx.QueryRow(ctx, change, args...).Scan(&before, &after); errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	if before != after {
+		if err := MarkOpenHeadsOwed(ctx, tx); err != nil {
+			return false, err
+		}
+	}
+	return true, tx.Commit(ctx)
 }
 
 func (s *RepairStep) markLossReady(ctx context.Context, c lossCursor) (bool, error) {
@@ -491,9 +512,11 @@ func (s *RepairStep) markLossReady(ctx context.Context, c lossCursor) (bool, err
 }
 
 func (s *RepairStep) unknownLoss(ctx context.Context, c lossCursor, reason string) error {
-	tag, err := s.Pool.Exec(ctx, `update ci_loss_recovery set phase='unknown', unknown_reason=$2
-		where id=$1 and phase in ('waiting','ready')`, c.id, reason)
-	if err == nil && tag.RowsAffected() != 0 {
+	changed, err := s.recordLossCover(ctx, `update ci_loss_recovery l set phase='unknown', unknown_reason=$2
+		from ci_loss_recovery prior
+		where l.id=$1 and prior.id=l.id and l.phase in ('waiting','ready')
+		returning ci_loss_range_covered(prior), ci_loss_range_covered(l)`, c.id, reason)
+	if changed && err == nil {
 		if reason == CIReceiptWindowIncomplete {
 			LogCIReceiptWindowIncomplete(s.log(), c.epoch, uint64(c.first), uint64(c.last))
 		} else {

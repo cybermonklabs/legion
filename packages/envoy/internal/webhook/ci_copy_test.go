@@ -214,29 +214,42 @@ func TestUnfollowedCIDeliveryStillStoresADispatchReceipt(t *testing.T) {
 	rig := newCILaneRig(t, nil, WithCICopies(true, func() int64 { return epoch }, nil), WithCILane(nil, nil), WithCISessionFollowers(nil))
 	epoch = addCopyStream(t, rig.js, 12*time.Hour)
 	delivery := uuid.NewString()
-	for range 2 {
+	send := func() {
+		t.Helper()
 		if rec := rig.postFrom(t, "workflow_job", delivery, recordedJob(t, "completed"), "", ""); rec.Code != http.StatusOK {
 			t.Fatalf("send with no follower: HTTP %d: %s", rec.Code, rec.Body.String())
 		}
 	}
-	if held := rig.notificationSubjects(t); len(held) != 0 {
-		t.Errorf("unfollowed repository generated notification records: %v", held)
+	nameTheCopy := func(receipts []*nats.RawStreamMsg, stored *nats.RawStreamMsg) {
+		t.Helper()
+		for _, msg := range receipts {
+			receipt, err := contracts.DecodeGitHubCIReceipt(msg.Subject, envelopeOf(t, msg))
+			if err != nil || msg.Subject != receiptSubject || msg.Header.Get("Nats-TTL") != "" ||
+				receipt.RawStream != "ENVOY_CI_COPIES" || receipt.RawSequence != stored.Sequence || receipt.RawEpoch != epoch || receipt.DeliveryGUID != delivery {
+				t.Fatalf("Dispatch receipt %d does not name the acknowledged copy: %+v, %v", msg.Sequence, receipt, err)
+			}
+		}
 	}
+	send()
 	copies, receipts := rig.streamMessages(t, "ENVOY_CI_COPIES"), rig.streamMessages(t, receiptStream)
 	if len(receipts) != 1 || len(copies) != 1 {
 		t.Fatalf("retained %d receipts and %d copies; want one of each", len(receipts), len(copies))
 	}
-	item := envelopeOf(t, receipts[0])
-	receipt, err := contracts.DecodeGitHubCIReceipt(receipts[0].Subject, item)
-	if err != nil || receipts[0].Subject != receiptSubject || receipts[0].Header.Get("Nats-TTL") != "" ||
-		receipt.RawStream != "ENVOY_CI_COPIES" || receipt.RawSequence != copies[0].Sequence || receipt.RawEpoch != epoch || receipt.DeliveryGUID != delivery {
-		t.Fatalf("Dispatch receipt does not name the acknowledged copy: %+v, %v", receipt, err)
-	}
+	nameTheCopy(receipts, copies[0])
 	info, err := rig.js.StreamInfo(receiptStream, testnats.MaxWait(t))
 	if err != nil || info.State.Msgs != 1 || info.State.Bytes == 0 || info.Config.Storage != nats.FileStorage {
 		t.Fatalf("need the stored byte count of exactly one file-backed receipt: %+v, %v", info, err)
 	}
 	t.Logf("file-backed Dispatch receipt STREAM.INFO state.bytes=%d", info.State.Bytes)
+	send()
+	if held := rig.notificationSubjects(t); len(held) != 0 {
+		t.Errorf("unfollowed repository generated notification records: %v", held)
+	}
+	copies, receipts = rig.streamMessages(t, "ENVOY_CI_COPIES"), rig.streamMessages(t, receiptStream)
+	if len(copies) != 1 || len(receipts) != 2 {
+		t.Fatalf("after a redelivery the streams retain %d copies and %d receipts; want the one copy and a second receipt of it", len(copies), len(receipts))
+	}
+	nameTheCopy(receipts, copies[0])
 }
 
 func TestCICopyAndReceiptUseSeparateAgeRetainedStreams(t *testing.T) {
@@ -612,7 +625,10 @@ func (p *copyFailingPublisher) PublishEachWithin(ctx context.Context, item contr
 	return p.mockPublisher.PublishEachWithin(ctx, item, published)
 }
 
-func (p *copyFailingPublisher) PublishStoredEachWithin(context.Context, contracts.Envelope, string, string, func(string, bool, bool, int)) (uint64, error) {
+func (p *copyFailingPublisher) PublishStoredEachWithin(_ context.Context, _ contracts.Envelope, stream, _ string, _ func(string, bool, bool, int)) (uint64, error) {
+	if stream == "ENVOY_CI_RECEIPTS" {
+		return 1, nil
+	}
 	return 0, p.copyErr
 }
 

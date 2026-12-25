@@ -22,6 +22,20 @@ A stream identity change or insufficient receipt coverage leaves the record unkn
 
 Elapsed time alone does not record a known loss or authorize a GitHub request.
 
+## What a covered range proves
+
+The webhook listener stores each delivery's receipt in `ENVOY_CI_RECEIPTS` before it stores the copy in `ENVOY_CI_COPIES`, and answers GitHub with success only once both are stored, so GitHub redelivers a delivery whose copy failed.
+No copy is stored without a receipt before it.
+A receipt names the copy sequence the listener expects the copy to take.
+Where the copy lands at another sequence, or the receipt was stored by an earlier attempt of the delivery, the listener stores a second receipt that names the copy's own sequence, and Dispatch moves the delivery's receipt row to the greater sequence.
+A receipt whose copy was never stored names an object the repair reads once when a loss range holds the sequence it names.
+
+A loss range is covered once Dispatch has applied every receipt stored up to a time at or after it observed the range (phase `ready` or `finished`, with a receipt stream incarnation).
+Every copy the range lost was stored before that time, so its receipt was stored and applied too.
+A lane gap that a covered range holds whole stops marking statuses `status_before_lane_gap`:
+a context with no receipt in it had no delivery, so its stored status is current, and a context with a receipt the repair has not answered reads `ci_copy_not_applied` until it does.
+A gap that no covered range holds, such as one whose range is waiting, unknown or on the legacy stream, still marks every status stored before its end.
+
 ## How it reads
 
 Each delivery reconcile pass scans at most 128 candidate receipt rows and sends at most 100 GitHub requests, including credentials and redirects.

@@ -26,6 +26,7 @@ type githubOptions struct {
 	ciCounted          *metrics.Counter
 	ciCopyEpoch        func() int64
 	refreshCICopyEpoch func(context.Context)
+	ciCopySequences    *ciCopySequences
 	ciSessionFollowers func(context.Context, string) (bool, error)
 	ciCopySizes        map[string][2]*metrics.HistogramSeries
 	statusApp          string

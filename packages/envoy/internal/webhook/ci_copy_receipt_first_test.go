@@ -157,7 +157,8 @@ func TestAReceiptThatIsNotStoredStoresNoCopy(t *testing.T) {
 // When another copy takes that sequence first, the copy lands later and the listener stores a second
 // receipt naming the copy's own sequence, which Dispatch keeps in place of the first; a copy that
 // lands where the receipt said gets no second receipt.
-// Mutant: the copy published before the receipt (the receipt's broker time is after the copy's; fails).
+// Mutants: the copy published before the receipt (one receipt, stored after the copy; fails); no
+// second receipt where the copy landed elsewhere (the only receipt names another copy; fails).
 func TestAReceiptThatExpectedAnotherSequenceIsFollowedByOneNamingTheCopy(t *testing.T) {
 	t.Parallel()
 	rig := newCILaneRig(t, nil)

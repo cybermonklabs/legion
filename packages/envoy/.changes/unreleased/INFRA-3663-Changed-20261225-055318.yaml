@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The webhook listener stores a CI delivery's receipt in `ENVOY_CI_RECEIPTS` before it stores the
+  copy in `ENVOY_CI_COPIES`, and answers GitHub with success only once both are stored, so no copy
+  is ever stored without a receipt and a failed copy is redelivered. The receipt names the copy
+  sequence the listener expects; where the copy lands at another sequence, or the receipt was
+  stored by an earlier attempt of the delivery, a second receipt of the delivery names the copy's
+  own sequence, and Dispatch moves the delivery's receipt row to the greater sequence. The receipt
+  and copy wire forms are unchanged.
+time: 2026-12-25T05:53:18Z
+custom:
+  Issue: INFRA-3663
