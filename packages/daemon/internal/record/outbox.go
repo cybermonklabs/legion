@@ -52,6 +52,7 @@ const (
 	OutboxKindRoleHoldersPublish       OutboxKind = "role_holders_publish"
 	OutboxKindStateChange              OutboxKind = stateevent.KindChange
 	OutboxKindStateAdmission           OutboxKind = stateevent.KindAdmission
+	OutboxKindStateFlow                OutboxKind = stateevent.KindFlow
 	OutboxKindStateBoot                OutboxKind = stateevent.KindBoot
 	OutboxKindWorkerEvent              OutboxKind = "worker_event"
 	OutboxKindStepRecord               OutboxKind = "step_record"
@@ -92,7 +93,7 @@ var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneClaim:        {OutboxKindClaimRelease},
 	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead},
 	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord},
-	LaneState:        {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
+	LaneState:        {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateFlow, OutboxKindStateBoot},
 	LaneWorker:       {OutboxKindWorkerEvent},
 	LaneCorePoint:    {OutboxKindCorePoint},
 	LaneGatewayClass: {OutboxKindGatewayClass},
@@ -444,6 +445,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindStateAdmission:
 		value := StateAdmission{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindStateFlow:
+		value := StateFlow{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+    Dispatch's Legion state intake takes the state event kind `flow`, which carries one admission pass's flow decisions. It observes nothing of them and leaves the admission block as the admission event of the same transaction left it. The history store keeps a `flow` event in `events.legion_state_events` as it keeps every other kind.
+time: 2026-12-25T18:05:38Z
+custom:
+    Issue: INFRA-5899

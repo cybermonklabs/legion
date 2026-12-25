@@ -578,7 +578,7 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 			log("outbox role-holders publish refused by Dispatch and its run ended; the set Dispatch holds for the issue is the last one it took; a change of a claim on the issue queued during the run runs the row again, and the next ready or end of one queues it again",
 				"row", row.ID, "issue", row.Issue, "status", refusal.Status, "code", refusal.Code, "error", kept)
 		}
-	case record.StateChange, record.StateAdmission, record.StateBoot:
+	case record.StateChange, record.StateAdmission, record.StateFlow, record.StateBoot:
 		told = func() {
 			r.log.Error("outbox state event refused by the listener and dropped; its events reach Dispatch at the next whole read of the project",
 				"row", row.ID, "project", row.Issue, "seq", row.StateSeq, "kind", row.Kind, "error", cause)
@@ -847,7 +847,7 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 			return false
 		}
 		return refusal.Status == http.StatusBadRequest || (refusal.Status == http.StatusNotFound && refusal.Code == dispatch.IssueNotFound)
-	case record.OutboxKindStateChange, record.OutboxKindStateAdmission, record.OutboxKindStateBoot:
+	case record.OutboxKindStateChange, record.OutboxKindStateAdmission, record.OutboxKindStateFlow, record.OutboxKindStateBoot:
 		return fault.EnvoyStatePublishFailure(err).Class == fault.Permanent
 	case record.OutboxKindWorkerEvent:
 		return fault.EnvoyWorkerPublishFailure(err).Class == fault.Permanent
@@ -1022,7 +1022,7 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.mergeRead(ctx, row, value)
 	case record.ForwardMergeRead:
 		return r.forwardMergeRead(ctx, row, value)
-	case record.StateChange, record.StateAdmission, record.StateBoot:
+	case record.StateChange, record.StateAdmission, record.StateFlow, record.StateBoot:
 		return r.stateEvents(ctx, row, payload)
 	case record.WorkerEvent:
 		if r.notices == nil {
@@ -2589,6 +2589,7 @@ type stateEvent struct {
 	Issue         string                    `json:"issue,omitempty"`
 	Changes       []record.StateFieldChange `json:"changes,omitempty"`
 	Admission     json.RawMessage           `json:"admission,omitempty"`
+	Entries       json.RawMessage           `json:"entries,omitempty"`
 	Settings      json.RawMessage           `json:"settings,omitempty"`
 	SchemaVersion *int64                    `json:"schemaVersion,omitempty"`
 }
@@ -2602,6 +2603,9 @@ func stateEventOf(row record.OutboxRow, payload record.OutboxPayload) (json.RawM
 		project, run = value.Project, value.Run
 	case record.StateAdmission:
 		event = stateEvent{Kind: "admission", Admission: value.Admission}
+		project, run = value.Project, value.Run
+	case record.StateFlow:
+		event = stateEvent{Kind: "flow", Entries: value.Entries}
 		project, run = value.Project, value.Run
 	case record.StateBoot:
 		version := value.SchemaVersion

@@ -145,7 +145,7 @@ func TestTheWaysBackAboveAVersionRunNewestFirst(t *testing.T) {
 
 func TestFlowRollbacksContainOnlyTheirTransaction(t *testing.T) {
 	t.Parallel()
-	for _, version := range []int{20261223185352, 20261223192637} {
+	for _, version := range []int{20261223185352, 20261223192637, 20261225173657} {
 		sql, err := WayBack(version)
 		if err != nil {
 			t.Errorf("flow migration %d: %v", version, err)

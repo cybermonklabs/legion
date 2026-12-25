@@ -178,14 +178,14 @@ func TestFlowPassLargerThanOneStateMessagePublishesEachEntryOnce(t *testing.T) {
 	var entries []json.RawMessage
 	for _, state := range statesPublished(t, r.publisher, 0) {
 		for _, event := range state.events {
-			if event.Kind != "admission" {
+			if event.Kind != "flow" {
 				continue
 			}
-			var value struct{ FlowEntries []json.RawMessage }
-			if err := json.Unmarshal(event.Admission, &value); err != nil {
+			var value []json.RawMessage
+			if err := json.Unmarshal(event.Entries, &value); err != nil {
 				t.Fatal(err)
 			}
-			for _, raw := range value.FlowEntries {
+			for _, raw := range value {
 				var entry struct{ ID int64 }
 				if err := json.Unmarshal(raw, &entry); err != nil {
 					t.Fatal(err)
@@ -250,15 +250,14 @@ func TestFlowEntriesBesideAFullAdmissionBlockEachFitOneStateMessage(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	wrap := stateCarried([]byte(`,"flowEntries":[]`))
-	block.Waiting = slices.Repeat([]string{waiting}, (stateevent.AdmissionBound-wrap-stateCarried(empty))/stateCarried([]byte(`"`+waiting+`",`)))
+	block.Waiting = slices.Repeat([]string{waiting}, (stateevent.EventBound-stateCarried(empty))/stateCarried([]byte(`"`+waiting+`",`)))
 	bare, err := json.Marshal(block)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if room := stateevent.AdmissionBound - wrap - stateCarried(bare); room < 0 || room >= smallest {
-		t.Fatalf("the admission block leaves %d bytes under the admission bound of %d, want 0 to %d, less than one entry: the case tests nothing",
-			room, stateevent.AdmissionBound, smallest-1)
+	if room := stateevent.EventBound - stateCarried(bare); room < 0 || room >= smallest {
+		t.Fatalf("the admission block leaves %d bytes under the event bound of %d, want 0 to %d, less than one entry: the case tests nothing",
+			room, stateevent.EventBound, smallest-1)
 	}
 	block.FlowEntries = entries
 	r.seed(t, func(ctx context.Context, tx pgx.Tx, _ *record.Postgres) error {
@@ -268,6 +267,7 @@ func TestFlowEntriesBesideAFullAdmissionBlockEachFitOneStateMessage(t *testing.T
 	r.drain(t)
 	published := r.publisher.publishes()
 	var carried []int64
+	var blocks []any
 	for i, state := range statesPublished(t, r.publisher, 0) {
 		encoded, err := json.Marshal(published[i].payload)
 		if err != nil {
@@ -279,23 +279,29 @@ func TestFlowEntriesBesideAFullAdmissionBlockEachFitOneStateMessage(t *testing.T
 			t.Fatalf("state message %d (%s) takes %d bytes as the envelope carries it, past the bound of %d", i, state.summary, size, stateMessageBound)
 		}
 		for _, event := range state.events {
-			if event.Kind != "admission" {
-				continue
-			}
-			var value struct{ FlowEntries []struct{ ID int64 } }
-			if err := json.Unmarshal(event.Admission, &value); err != nil {
-				t.Fatal(err)
-			}
-			admission := stateCarried(event.Admission)
-			t.Logf("admission event %d carries %d flow entries in %d bytes", event.Seq, len(value.FlowEntries), admission)
-			if admission > stateevent.AdmissionBound && len(value.FlowEntries) > 1 {
-				t.Fatalf("admission event %d carries %d flow entries in %d bytes, past the admission bound of %d: a row takes an entry past the bound only when its block alone leaves no room for one",
-					event.Seq, len(value.FlowEntries), admission, stateevent.AdmissionBound)
-			}
-			for _, entry := range value.FlowEntries {
-				carried = append(carried, entry.ID)
+			switch event.Kind {
+			case "admission":
+				t.Logf("admission event %d carries the block in %d bytes", event.Seq, stateCarried(event.Admission))
+				blocks = append(blocks, decodedJSON(t, event.Admission))
+			case "flow":
+				var value []struct{ ID int64 }
+				if err := json.Unmarshal(event.Entries, &value); err != nil {
+					t.Fatal(err)
+				}
+				room := stateCarried(event.Entries)
+				t.Logf("flow event %d carries %d flow entries in %d bytes", event.Seq, len(value), room)
+				if room > stateevent.EventBound {
+					t.Fatalf("flow event %d carries %d flow entries in %d bytes, past the event bound of %d: a row takes an entry only while its message stays within the bound",
+						event.Seq, len(value), room, stateevent.EventBound)
+				}
+				for _, entry := range value {
+					carried = append(carried, entry.ID)
+				}
 			}
 		}
+	}
+	if want := []any{decodedJSON(t, bare)}; !reflect.DeepEqual(blocks, want) {
+		t.Fatalf("the pass published %d admission events: got %v, want the one block alone, as main queues it", len(blocks), blocks)
 	}
 	if want := []int64{entries[0].ID, entries[1].ID, entries[2].ID}; !slices.Equal(carried, want) {
 		t.Fatalf("flow entry ids of the published states, in order: got %v, want %v, each once in order", carried, want)
@@ -367,21 +373,22 @@ func TestFlowResumeEntryTellsAVerificationResumeFromAnOrdinaryStart(t *testing.T
 		t.Fatal(err)
 	}
 	var published []map[string]any
-	for _, block := range r.publishedBlocks(t) {
-		body, err := json.Marshal(block)
-		if err != nil {
-			t.Fatal(err)
+	for _, message := range statesPublished(t, r.publisher, 0) {
+		for _, event := range message.events {
+			if event.Kind != "flow" {
+				continue
+			}
+			var value []map[string]any
+			if err := json.Unmarshal(event.Entries, &value); err != nil {
+				t.Fatal(err)
+			}
+			published = append(published, value...)
 		}
-		var value struct{ FlowEntries []map[string]any }
-		if err := json.Unmarshal(body, &value); err != nil {
-			t.Fatal(err)
-		}
-		published = append(published, value.FlowEntries...)
 	}
 	for _, served := range []struct {
 		name    string
 		entries []map[string]any
-	}{{"state", state.Admission.Flow.Entries}, {"admission events", published}} {
+	}{{"state", state.Admission.Flow.Entries}, {"flow events", published}} {
 		starts := map[string]map[string]any{}
 		for _, entry := range served.entries {
 			if issue, _ := entry["issue"].(string); entry["kind"] == "start" {
@@ -412,16 +419,8 @@ func TestFlowResumeEntryTellsAVerificationResumeFromAnOrdinaryStart(t *testing.T
 func publishedFlowEntries(t *testing.T, r *admissionStateRig) []flowEntryProof {
 	t.Helper()
 	var all []flowEntryProof
-	for _, block := range r.publishedBlocks(t) {
-		body, err := json.Marshal(block)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var value struct{ FlowEntries []flowEntryProof }
-		if err := json.Unmarshal(body, &value); err != nil {
-			t.Fatal(err)
-		}
-		all = append(all, value.FlowEntries...)
+	for _, carried := range publishedFlowEntriesByState(t, r) {
+		all = append(all, carried...)
 	}
 	return all
 }
@@ -432,14 +431,14 @@ func publishedFlowEntriesByState(t *testing.T, r *admissionStateRig) [][]flowEnt
 	for _, state := range statesPublished(t, r.publisher, 0) {
 		var carried []flowEntryProof
 		for _, event := range state.events {
-			if event.Kind != "admission" {
+			if event.Kind != "flow" {
 				continue
 			}
-			var value struct{ FlowEntries []flowEntryProof }
-			if err := json.Unmarshal(event.Admission, &value); err != nil {
+			var value []flowEntryProof
+			if err := json.Unmarshal(event.Entries, &value); err != nil {
 				t.Fatal(err)
 			}
-			carried = append(carried, value.FlowEntries...)
+			carried = append(carried, value...)
 		}
 		states = append(states, carried)
 	}

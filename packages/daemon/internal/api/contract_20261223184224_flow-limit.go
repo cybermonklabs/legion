@@ -12,7 +12,14 @@ package api
 // strings, or null when unset), holding, and since (the first hold's time, or null). The entries
 // record the reading at the decision, including its exact target and limit, and resume, true only
 // on the start entry of the workflow's direct resume of a verification-parked issue, which no
-// flow limit holds. Incremental admission events carry those entries in flowEntries.
+// flow limit holds. The incremental state events carry those entries in state events of the kind
+// `flow`, one `entries` array each, which a reader applies without replacing the admission block
+// the events of the kind `admission` carry; an admission event carries the block alone, as it did
+// before this entry. Every reader of the state stream takes the kind in the release that first
+// carries this entry, the one the daemon that writes it ships in: Dispatch's state intake
+// (packages/envoy/internal/dispatch/legion/state_message.go, which observes nothing for it), the
+// TypeScript `legionStateMessage` union (packages/contracts/src/legion-api.ts) and the history
+// store's state lane (events.legion_state_events), which keeps an event of any kind.
 // The older-contract band keeps the flow runs and repository counts while omitting the new flow
 // fields, so a caller that only knows the flow-runs entry receives the shape it already reads.
 const flowLimitContract = 20261223184224
@@ -23,7 +30,6 @@ func init() {
 		bands: []stateNarrowing{{contract: flowLimitContract, state: withoutFlowLimit, dropped: "flow limits and entries"}},
 		enumeratedFields: []EnumeratedField{
 			{Answer: AnswerState, KeyPath: "admission.flow.entries.*.kind", Values: valuesFrom(flowLimitContract, "start", "hold")},
-			{Answer: AnswerState, KeyPath: "admission.flowEntries.*.kind", Values: valuesFrom(flowLimitContract, "start", "hold")},
 		},
 	})
 }

@@ -42,11 +42,6 @@ func init() {
 		entry:  flowLimitContract,
 		states: func(*testing.T) []State { return []State{carry(State{})} },
 		carry:  carry,
-		answers: func(*testing.T) map[AnswerID]answerFixture {
-			return map[AnswerID]answerFixture{
-				AnswerState: {bodies: []any{map[string]any{"admission": record.AdmissionBlock{FlowEntries: entries()}}}},
-			}
-		},
 	})
 }
 

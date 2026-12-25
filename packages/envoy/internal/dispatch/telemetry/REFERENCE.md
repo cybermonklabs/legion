@@ -182,9 +182,9 @@ Each event of a Legion daemon's state messages, one row for each deployment, pro
 | `last_seq` | `UInt64` | The last sequence of that message. |
 | `at` | `DateTime64(3, 'UTC')` | When the daemon's transaction committed, on the daemon's clock. |
 | `more` | `UInt8` | 1 where the message is a part of a transaction whose next part is still to come. |
-| `kind` | `LowCardinality(String)` | `change`, `admission` or `boot`. |
+| `kind` | `LowCardinality(String)` | `change`, `admission`, `flow` or `boot`. |
 | `issue_key` | `String` | The issue a `change` names; empty for the other kinds. |
-| `event` | `String` | The event as the daemon sent it, JSON: a change's `changes`, an admission's block, a boot's settings. |
+| `event` | `String` | The event as the daemon sent it, JSON: a change's `changes`, an admission's block, a flow event's `entries`, a boot's settings. |
 | `project_key` | `String` | The project the message names, as `project`. |
 | `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row's bus row. |
 

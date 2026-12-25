@@ -101,7 +101,8 @@ The periodic tick does not start a new run in a repository where the flow limit 
   A check of ordinary starts against the limit must leave them out, but nothing in `legion state --json` tells them apart from ordinary starts.
   The entry also gives its `limit` as an exact integer string, or null if no target was configured.
   The daemon also logs these values as `admit: flow start` or `admit: flow hold`.
-  Incremental admission events include the entries written since the previous published state.
+  The state stream carries the entries written since the previous published state in events of the kind `flow`, after the admission event of the same transaction.
+  An admission event carries the admission block alone, and a reader applies the `flow` events without replacing that block.
 
 ## Turn the holds off or on
 

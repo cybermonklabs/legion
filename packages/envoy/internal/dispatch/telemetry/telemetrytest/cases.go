@@ -307,7 +307,7 @@ type TypedTable struct {
 var TypedTables = map[string]TypedTable{
 	"dispatch_events":      {Owner: "event_id", Content: "type, issue_key, payload", Lane: "notifications.dispatch.>"},
 	"dispatch_records":     {Owner: "event_id", Lane: "notifications.dispatch.>"},
-	"legion_state_events":  {Owner: "deployment, project, state_id, run, seq", Content: "kind, issue_key, JSONExtractRaw(event, 'changes'), JSONExtractRaw(event, 'admission')", Lane: "notifications.legion.*.state"},
+	"legion_state_events":  {Owner: "deployment, project, state_id, run, seq", Content: "kind, issue_key, JSONExtractRaw(event, 'changes'), JSONExtractRaw(event, 'admission'), JSONExtractRaw(event, 'entries')", Lane: "notifications.legion.*.state"},
 	"legion_worker_events": {Owner: "deployment, project, run, outbox_key, event_index", Lane: "notifications.legion.*.worker"},
 	"github_deliveries":    {Owner: "fact_key", Lane: "notifications.github.>"},
 	"ci_jobs":              {Owner: "repository, run_id, run_attempt, job_id", Lane: "notifications.ci.>"},

@@ -86,6 +86,8 @@ func stateRowOf(t *testing.T, project string, kind OutboxKind, at time.Time) Out
 		return stateChangeRow(t, project, project+"-1", at)
 	case OutboxKindStateAdmission:
 		payload = StateAdmission{Project: project, Run: stateRun, Admission: json.RawMessage(`{"cap":4}`)}
+	case OutboxKindStateFlow:
+		payload = StateFlow{Project: project, Run: stateRun, Entries: json.RawMessage(`[{"id":1,"kind":"hold","issue":"` + project + `-1"}]`)}
 	case OutboxKindStateBoot:
 		payload = StateBoot{Project: project, Run: stateRun, Settings: json.RawMessage(`{"dispatch_url":"https://dispatch.example"}`)}
 	default:
@@ -100,6 +102,7 @@ var stateKindSets = [][]OutboxKind{
 	LaneKinds(LaneState),
 	{OutboxKindStateChange},
 	{OutboxKindStateAdmission},
+	{OutboxKindStateFlow},
 	{OutboxKindStateBoot},
 	{OutboxKindStateChange, OutboxKindStateAdmission},
 }

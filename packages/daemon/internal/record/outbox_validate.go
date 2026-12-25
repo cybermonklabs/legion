@@ -425,6 +425,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := stateevent.Admission(value).Validate(); err != nil {
 			return err
 		}
+	case StateFlow:
+		if err := stateevent.Flow(value).Validate(); err != nil {
+			return err
+		}
 	case StateBoot:
 		if err := stateevent.Boot(value).Validate(); err != nil {
 			return err

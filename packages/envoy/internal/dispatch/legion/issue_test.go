@@ -38,6 +38,44 @@ func TestAdmissionHoldSurvivesAStateEventWithoutChangingThePublicBlock(t *testin
 	}
 }
 
+// TestAFlowEventKeepsTheAdmissionBlockTheAdmissionEventObserved: a transaction's flow event
+// carries the pass's flow decisions, which Dispatch observes nothing of. The admission block
+// stays the one the admission event of the same transaction left, and a flow event alone, as a
+// later transaction sends it, observes nothing at all.
+func TestAFlowEventKeepsTheAdmissionBlockTheAdmissionEventObserved(t *testing.T) {
+	t.Parallel()
+	const entries = `[{"id":1,"at":"2026-12-25T10:00:00Z","kind":"hold","issue":"INFRA-2","runId":null,"repo":"acme/widgets",
+		"inFlight":2,"delivered":1,"targetHours":"24","limit":"2","holdsOn":true,"known":true,"reasons":[],"force":false,"resume":false}]`
+	at := time.Now().UTC().Format(time.RFC3339Nano)
+	payload := fmt.Sprintf(`{"project":"INFRA","stateId":%q,"firstSeq":1,"seq":2,"at":%q,
+		"events":[{"seq":1,"kind":"admission","admission":{"cap":2}},{"seq":2,"kind":"flow","entries":%s}]}`,
+		rigStateID, at, entries)
+	message, err := decodeStateMessage(&contracts.Envelope{Payload: payload}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observations := lastValues(message.Events)
+	if len(observations) != 1 || observations[0].IssueKey != AdmissionKey || observations[0].Field != FieldAdmission {
+		t.Fatalf("the transaction's events made the observations %+v, want the admission block alone", observations)
+	}
+	encoded, err := json.Marshal(AdmissionOf(observations[0].Value))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(encoded) != `{"cap":2}` {
+		t.Errorf("the observed admission block = %s, want the one the admission event carried", encoded)
+	}
+	alone := fmt.Sprintf(`{"project":"INFRA","stateId":%q,"firstSeq":3,"seq":3,"at":%q,
+		"events":[{"seq":3,"kind":"flow","entries":%s}]}`, rigStateID, at, entries)
+	later, err := decodeStateMessage(&contracts.Envelope{Payload: alone}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if made := lastValues(later.Events); len(made) != 0 {
+		t.Fatalf("a flow event of its own made the observations %+v, want none: its entries replace no field Dispatch observes", made)
+	}
+}
+
 // TestAnIssuesRolesAreTheKnownRolesInTheirOrderThenTheRestByName: Roles lists every claim with its
 // state, a `retired` one and a role legionclaim.Roles does not name included, the known roles in
 // that list's order (planner before implementer, which no sort by name gives) and the rest after

@@ -263,6 +263,7 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 			{Field: StateFieldClaim, Role: claim.RoleImplementer, Old: json.RawMessage(`"launching"`), New: json.RawMessage(`"working"`)},
 		}},
 		StateAdmission{Project: "LEGION", Run: stateRun, Admission: json.RawMessage(`{}`)},
+		StateFlow{Project: "LEGION", Run: stateRun, Entries: json.RawMessage(`[{"id":1,"kind":"hold","issue":"LEGION-208"}]`)},
 		StateBoot{Project: "LEGION", Run: stateRun, Settings: json.RawMessage(`{}`), SchemaVersion: 20261126163320},
 		GatewayClass{Issue: "LEGION-208"},
 		GatewayClass{Issue: "LEGION-208", SandboxUID: "uid-sandbox-1"},
@@ -452,7 +453,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindConflictConfirm,
 		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
 		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
-		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
+		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateFlow, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
 		OutboxKindCorePoint, OutboxKindGatewayClass, OutboxKindWorkerEvent)
 	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneCorePoint, LaneDocuments, LaneGatewayClass, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState, LaneWorker}
 	if got := OutboxLanes(); !reflect.DeepEqual(got, oracle) {
@@ -549,6 +550,7 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindRetroBound:               "",
 		OutboxKindStateChange:              "",
 		OutboxKindStateAdmission:           "",
+		OutboxKindStateFlow:                "",
 		OutboxKindStateBoot:                "",
 		OutboxKindWorkerEvent:              "",
 		OutboxKindGatewayClass:             "",
@@ -863,6 +865,9 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a state admission of no project", payload: StateAdmission{Run: "run", Admission: json.RawMessage(`{}`)}, reason: "which is no bare Dispatch project key"},
 		{name: "a state admission with no block", payload: StateAdmission{Project: "LEGION", Run: "run"}, reason: "carries no admission block"},
 		{name: "a state admission whose block is null", payload: StateAdmission{Project: "LEGION", Run: "run", Admission: json.RawMessage(`null`)}, reason: "carries no admission block"},
+		{name: "a state flow row of no project", payload: StateFlow{Run: "run", Entries: json.RawMessage(`[{"id":1}]`)}, reason: "which is no bare Dispatch project key"},
+		{name: "a state flow row with no entries", payload: StateFlow{Project: "LEGION", Run: "run"}, reason: "carries no flow entries"},
+		{name: "a state flow row whose entries are empty", payload: StateFlow{Project: "LEGION", Run: "run", Entries: json.RawMessage(`[]`)}, reason: "carries no flow entries"},
 		{name: "a state boot of no run", payload: StateBoot{Project: "LEGION", Settings: json.RawMessage(`{}`)}, reason: "names no run"},
 		{name: "a state boot with no settings", payload: StateBoot{Project: "LEGION", Run: "run"}, reason: "carries no settings"},
 		{name: "a state boot with a negative schema version", payload: StateBoot{Project: "LEGION", Run: "run", Settings: json.RawMessage(`{}`), SchemaVersion: -1}, reason: "which no store records"},
