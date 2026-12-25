@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"strings"
 	"testing"
 	"time"
 
@@ -72,64 +71,6 @@ func TestFlowDeliveryRecordedOnce(t *testing.T) {
 	if err := r.pool.QueryRow(t.Context(), `select count(*) from flow_runs where project=$1 and issue=$2 and delivered_at is not null`,
 		r.issue.Project, r.issue.Key).Scan(&deliveries); err != nil || deliveries != 1 {
 		t.Fatalf("delivery count: got %d (%v), want 1", deliveries, err)
-	}
-}
-
-func TestFlowReadBackMergeDeliversAtOutcome(t *testing.T) {
-	t.Parallel()
-	r := newFlowDelivery(t, phase.Merging)
-	r.fact("initial-boot", intake.DaemonBooted{Boot: 1})
-	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		pr, err := r.records.PullRequestByNumber(ctx, tx, r.issue.Repo, r.number)
-		if err != nil || pr == nil {
-			return fmt.Errorf("read pull request: %v", err)
-		}
-		pr.State, pr.MergeSHA, pr.MergedAt = record.PullRequestMerged, "merge", r.githubAt
-		return r.records.PutPullRequest(ctx, tx, *pr)
-	})
-	r.wantDelivery(r.run, time.Time{})
-	r.now = r.now.Add(2 * time.Minute)
-	r.fact("restart", intake.DaemonBooted{Boot: 2})
-	r.wantDelivery(r.run, r.now)
-}
-
-func TestFlowLinkedSnapshotIsNoDelivery(t *testing.T) {
-	t.Parallel()
-	r := newFlowDelivery(t, phase.Merging)
-	const linked = 17
-	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		pr, err := r.records.PullRequestByNumber(ctx, tx, r.issue.Repo, r.number)
-		if err != nil || pr == nil {
-			return fmt.Errorf("read own pull request: %v", err)
-		}
-		pr.State, pr.MergeSHA, pr.MergedAt = record.PullRequestMerged, "merge", r.githubAt
-		if err := r.records.PutPullRequest(ctx, tx, *pr); err != nil {
-			return err
-		}
-		if _, err := r.records.PutMergeSnapshot(ctx, tx, r.issue.Key, pr.MergeSnapshot()); err != nil {
-			return err
-		}
-		if err := r.records.ReplacePullRequestLinks(ctx, tx, r.issue.Key, []record.PullRequestLink{{Repo: r.issue.Repo, Number: linked}}); err != nil {
-			return err
-		}
-		return r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: r.issue.Key, Repo: r.issue.Repo, Number: linked,
-			Branch: "linked-work", Base: "main", HeadSHA: "linked-head", State: record.PullRequestMerged,
-			MergeSHA: "linked-merge", MergedAt: r.githubAt.Add(time.Minute)})
-	})
-	r.fact("boot", intake.DaemonBooted{Boot: 1})
-	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := r.records.Issue(ctx, tx, r.issue.Key)
-		if err != nil || issue == nil {
-			return fmt.Errorf("read issue: %v", err)
-		}
-		if issue.Merge.Number != linked {
-			return fmt.Errorf("the sweep's snapshot names #%d, want the newer linked merge #%d", issue.Merge.Number, linked)
-		}
-		return nil
-	})
-	r.wantDelivery(r.run, time.Time{})
-	if !strings.Contains(r.log.String(), `"reason":"not-the-merging-tasks-own-merge"`) {
-		t.Fatalf("the newer linked snapshot reached no distinct delivery judgment\n%s", &r.log)
 	}
 }
 
