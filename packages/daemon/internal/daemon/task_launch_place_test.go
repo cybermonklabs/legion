@@ -1,8 +1,10 @@
 package daemon
 
 import (
+	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
@@ -10,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -98,5 +101,91 @@ func TestATaskInItsOwnCopyIsToldItsBranch(t *testing.T) {
 				t.Fatalf("the task text's working copy lines = %q, want %q; text:\n%s", lines, tc.line, text)
 			}
 		})
+	}
+}
+
+type placedRelaunchClient struct {
+	taskConfirmationTestClient
+	dispatch.RunReports
+}
+
+// ConfirmTaskLaunch answers every launch of the attempt with the first launch's place, as Dispatch's
+// binding does.
+func (c *placedRelaunchClient) ConfirmTaskLaunch(_ context.Context, issue, attempt string, _ uint64, binding report.Binding) (report.Confirmation, error) {
+	if issue != custodyTestIssue || attempt != custodyTestAttempt || binding.TeamRun != c.team || binding.BindingID == "" {
+		return report.Confirmation{}, &dispatch.Error{Status: 409}
+	}
+	return report.Confirmation{Placement: &report.Placement{Workspace: "worktree", PlaceKey: custodyTestIssue + "/build",
+		Repository: "acme/widgets", Revision: placedRevision}}, nil
+}
+
+func (*placedRelaunchClient) RetireReportLaunch(context.Context, string, string, uint64) (report.Retirement, error) {
+	return report.Retirement{}, nil
+}
+
+// A placed task's process that dies is started again, as the next launch of the same attempt, in
+// the place its launch binding keeps, though the attempt's definition now says issue.
+func TestARelaunchOfAPlacedTaskStartsInItsBindingsPlace(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("compose the shipped prompts: %v", err)
+	}
+	st := taskCustodyTestStore(t)
+	r := newIssueRig(t)
+	r.sup.store, r.sup.deps.Store = st, st
+	r.sup.deps.TaskClaim = st.HasTaskClaim
+	r.sup.deps.Specs = specs{stateDir: t.TempDir(), project: "legion", prompts: composer, appOwners: noAppOwners}
+	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "build", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	client := &placedRelaunchClient{taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun}}
+	w := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
+	amended := "issue"
+	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
+		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun,
+			Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Workspace: &amended}}}}
+	slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
+	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+		t.Fatal(err)
+	}
+	first, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, "build", custodyTestAttempt)
+	if err != nil || !found || first.ProcessGeneration == 0 {
+		t.Fatalf("the first launch = %+v, %t, %v, want one with a process", first, found, err)
+	}
+	m, unpin, exists, err := r.sup.MachineOf(ctx, first.Claim)
+	if err != nil || !exists {
+		t.Fatalf("the task claim's machine: %t, %v", exists, err)
+	}
+	defer unpin()
+	loc := m.View().Claim.Locator
+	if loc == nil {
+		t.Fatal("the first launch left its claim with no locator")
+	}
+	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+	if err := m.Handle(ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *loc, Kind: runtime.Gone, At: time.Now()}}); err != nil {
+		t.Fatalf("the death of the first launch's process: %v", err)
+	}
+	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+		t.Fatal(err)
+	}
+	again, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, "build", custodyTestAttempt)
+	if err != nil || !found || again.Launch != first.Launch+1 {
+		t.Fatalf("the launch after the death = %+v, %t, %v, want launch %d of the same attempt", again, found, err, first.Launch+1)
+	}
+	spawns := r.rt.CallsOf("Spawn")
+	if len(spawns) != 2 {
+		t.Fatalf("the death and the next launch spawned %d processes in all, want 2", len(spawns))
+	}
+	want := runtime.Place{Kind: runtime.PlaceWorktree, Task: "build", Branch: "legion/" + custodyTestIssue + ".build", At: placedRevision}
+	for i, spawn := range spawns {
+		if spawn.Spec.Place != want {
+			t.Errorf("launch %d started at %+v, want %+v", i+1, spawn.Spec.Place, want)
+		}
 	}
 }
