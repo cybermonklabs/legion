@@ -428,8 +428,6 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			w.Header().Set(dispatch.IdempotencyKeyHeader, idempotencyKey)
 		}
 		b.record(liveDispatchWrite{Issue: key, Body: b.decode(req, w)}, w)
-	case req.Method == http.MethodPost && key != "" && path == "/api/v2/issues/"+key+"/status-writes":
-		b.takeStatusWrite(key, true, req, w)
 	case req.Method == http.MethodPatch && key != "" && path == "/api/v1/issues/"+key:
 		b.mu.Lock()
 		refusing := b.refusing[key]
@@ -442,7 +440,7 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			answerRefusal(w, http.StatusConflict, "ISSUE_CHANGED", "issue "+key+" changed since the sequence the write names")
 			return
 		}
-		b.takeStatusWrite(key, false, req, w)
+		b.takeStatusWrite(key, req, w)
 	case req.Method == http.MethodPost && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/handoffs/"):
 		b.writeHandoff(key, strings.TrimPrefix(path, "/api/v1/issues/"+key+"/handoffs/"), req, w)
 	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/artifacts/") && strings.Contains(path, "/versions/") &&

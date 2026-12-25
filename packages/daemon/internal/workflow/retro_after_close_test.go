@@ -840,6 +840,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			if result := r.apply("close-root", intake.CloseRoot{Issue: "LEGION-208", Reason: "the person decided the tree is done"}); result.Refusal != nil {
 				t.Fatalf("close_root was refused: %+v", result.Refusal)
 			}
+			closeAskedThenClosed(t, r.pool, r.apply, "LEGION-208")
 			lingering(t, r.pool, "LEGION-208")
 			assertRetroOwed(t, r.pool, "LEGION-208", 1, mark)
 		}},
@@ -890,6 +891,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			mark := lastOutboxID(t, r.pool)
 			r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
 			r.closeOnChecks(t, "LEGION-209", 3)
+			closeAskedThenClosed(t, r.pool, r.apply, "LEGION-209")
 			assertNoRetroQueued(t, r.pool, "LEGION-209", mark)
 			assertClosedAsToday(t, r.pool, "LEGION-209", mark, 1, 1)
 			assertRetroHad(t, r.pool, "LEGION-209", 3)
@@ -905,6 +907,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			mark := lastOutboxID(t, r.pool)
 			r.person(t, "LEGION-210", "done")
 			r.closeOnChecks(t, "LEGION-209", 3)
+			closeAskedThenClosed(t, r.pool, r.apply, "LEGION-209")
 			assertNoRetroQueued(t, r.pool, "LEGION-209", mark)
 			assertClosedAsToday(t, r.pool, "LEGION-209", mark, 1, 1)
 			assertRetroHad(t, r.pool, "LEGION-209", 3)
@@ -940,6 +943,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			if result := r.apply("close-root", intake.CloseRoot{Issue: "LEGION-208", Reason: "the person decided no change is needed"}); result.Refusal != nil {
 				t.Fatalf("close_root was refused: %+v", result.Refusal)
 			}
+			closeAskedThenClosed(t, r.pool, r.apply, "LEGION-208")
 			lingering(t, r.pool, "LEGION-208")
 			assertNoRetroQueued(t, r.pool, "LEGION-208", mark)
 			assertClosedAsToday(t, r.pool, "LEGION-208", mark, 1, 1)
@@ -1093,6 +1097,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r.at(bound + 4*time.Minute)
 			mark := r.mark(t)
 			r.closeOnChecks(t, "LEGION-208", 2, passing("c-after", "merge-42"))
+			closeAskedThenClosed(t, r.pool, r.apply, "LEGION-208")
 			lingering(t, r.pool, "LEGION-208")
 			assertRetroOwed(t, r.pool, "LEGION-208", 2, mark)
 			if got := rowsSince(t, r.pool, "LEGION-208", string(record.OutboxKindIssueSuspend), mark); len(got) != 0 {

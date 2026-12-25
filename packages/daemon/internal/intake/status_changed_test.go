@@ -170,6 +170,13 @@ func TestTheNewestStatusChangeNamesItsStatusAndItsActorsKind(t *testing.T) {
 	t.Parallel()
 	raw := readDispatchEvents(t, scratchStatusWalk)
 	events, _ := capturedIssueEvents(t, scratchStatusWalk)
+	statusAt := make(map[int64]string)
+	for event, err := range walkIssueEvents(raw) {
+		if err != nil {
+			t.Fatalf("read the captured status walk: %v", err)
+		}
+		statusAt[event.Seq] = event.Status
+	}
 	var sessionRetro int64
 	for _, event := range events {
 		if event.movedStatus() && event.actorKind == "session" && event.status == "retro" {
@@ -203,7 +210,7 @@ func TestTheNewestStatusChangeNamesItsStatusAndItsActorsKind(t *testing.T) {
 				want = &events[i]
 			}
 		}
-		got, err := NewestStatusChangeTo(page)
+		got, err := NewestStatusChange(page, seqOf(raw[end]))
 		if err != nil {
 			t.Fatalf("the page after %d through %d: %v", sessionRetro, seqOf(raw[end]), err)
 		}
@@ -212,7 +219,7 @@ func TestTheNewestStatusChangeNamesItsStatusAndItsActorsKind(t *testing.T) {
 			t.Fatalf("the page after %d through %d answers %+v, want nil: it moved no status", sessionRetro, seqOf(raw[end]), got)
 		case want == nil:
 			continue
-		case got == nil || got.Seq != want.seq || !got.Changed || got.Status != want.status || got.Actor.Kind != want.actorKind:
+		case got == nil || got.Seq != want.seq || !got.Changed || statusAt[got.Seq] != want.status || got.Actor.Kind != want.actorKind:
 			t.Fatalf("the page after %d through %d answers %+v, want the move at %d to %s by a %s", sessionRetro, seqOf(raw[end]), got, want.seq, want.status, want.actorKind)
 		}
 		if seqOf(raw[end]) == want.seq {
@@ -224,7 +231,7 @@ func TestTheNewestStatusChangeNamesItsStatusAndItsActorsKind(t *testing.T) {
 			t.Errorf("no page of the captured walk after the session's retro ends on a %s's move to %s", strings.Fields(want)[0], strings.Fields(want)[1])
 		}
 	}
-	if got, err := NewestStatusChangeTo(nil); err != nil || got != nil {
+	if got, err := NewestStatusChange(nil, sessionRetro); err != nil || got != nil {
 		t.Fatalf("an empty page answers %+v, %v; want nil", got, err)
 	}
 }

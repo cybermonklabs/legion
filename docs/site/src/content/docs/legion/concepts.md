@@ -94,9 +94,7 @@ The daemon wakes it when something needs a judgment no tree owns:
 
 The daemon also wakes it when an admission slot frees and on a timer, every
 `controller_wake_interval_seconds` (an hour by default), and on its first turn of each UTC day the
-controller posts a report on what Legion finished, closed and is running. That same timer runs the
-daemon's status repair, which puts back the Dispatch status of any issue Legion works whose status
-is not the status of the phase it stands in, so a longer interval slows that repair as well. A free
+controller posts a report on what Legion finished, closed and is running. A free
 slot is never a reason for the controller to take an issue: it takes only what a person hands over
 and the clear defects Legion's agents report.
 
@@ -792,25 +790,12 @@ and Legion closes nothing over a fail.
 Work that is owed after the merge and is no defect is a check of the Verification document whose
 `when` is after the merge, which the owning architect adds before its acceptance.
 Legion keeps no second list.
-When merged work awaits verification, Legion sets back an agent session's `done`, `backlog`,
-`icebox` or `triage`, even when that session has no claim in the tree. The controller can pause
-verification with `backlog` or `icebox`. The pause keeps the agreed checks, and `todo` resumes
-verification. A controller cannot mark merged work done. The owning architect's `done` on a merged
-child is also set back.
-A child held with its task stopped before its merge does not await its merge, so the merge moves it
-nowhere, and its owning architect's `done` then stands it in `verifying` at that merge, where its
-checks decide its close.
-Where that cannot be done (a next change of it has merged no pull request of its own, another task
-of its plan is not done, a pull request of its set holds the close, or the daemon's boot has still
-to take the running issues' links), the child stays held and the set-back says why.
-`close_root` is refused for a root whose own pull request merged, which closes by its checks.
-Where its architect judges the rest moot, it withdraws each defect with its reason and asks a
-person, whose `done` closes the root.
-A root held before any of its work ran — its task stopped before any worker of it began a turn —
-closes by its architect's `close_root`, as a root that started no phase does:
-no claim of the root but its architect's ever began a turn, no branch of its plan holds a commit
-its default branch lacks, and no pull request of it is open. Every other held root ends through
-its workflow or a person.
+When merged work awaits verification, the controller can pause verification with `backlog` or
+`icebox`; the pause keeps the agreed checks, and `todo` resumes verification.
+The daemon closes nothing itself and sets no status back: `close_root`, on a root or a child, and
+the issue's own close on its checks ask Dispatch's verified close, which closes the issue only
+when its pull requests have merged into their protected bases, its checks pass, and no child,
+defect or ask of it is open. The daemon leaves the workflow when Dispatch's close reaches it.
 At the close, Legion may open the [retro after a close](#the-retro-after-a-close).
 A later request for new work can start the next change described below.
 A `fail` recorded later on an issue that Legion closed by its checks sends the controller one
@@ -828,7 +813,7 @@ that run after the merge.
 It reads that work in the comment that begins `Reopened after an early close:`, or else in the
 reason of whoever asked.
 A request of a person ends with no pull request only on that person's `done`.
-Another person's `done` closes the issue and leaves that request open; a session's is set back.
+Another person's or a session's `done` closes the issue and leaves that request open.
 Legion's comment on the issue names each request left open and who ends it: that person sets the
 issue to `icebox`, then to `done`, which starts no change.
 The next request on the issue carries an open request on.

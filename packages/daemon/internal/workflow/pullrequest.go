@@ -842,7 +842,7 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	if err := e.moveTask(ctx, tx, &s, row.To, row.ToPlace, record.TaskDone); err != nil {
 		return nil, err
 	}
-	if status != "" {
+	if status != "" && status != record.DoneStatus {
 		s.issue.Status = status
 	}
 	if _, err := e.putScope(ctx, tx, &s); err != nil {

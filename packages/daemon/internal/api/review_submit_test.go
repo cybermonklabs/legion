@@ -189,7 +189,7 @@ func newReviewHarnessOn(t *testing.T, client dispatch.Client, clock ...func() ti
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
-		Handlers: []intake.Handler{engine}, Completions: h.completions, Dispatch: client, Acceptance: engine, AcceptanceRetryWait: time.Millisecond,
+		Handlers: []intake.Handler{engine}, Completions: h.completions, Dispatch: client, Acceptance: engine,
 		Tokens: reviewTokens{}, GitHubAPI: github.url, Deployment: plan.Deployment{Roles: plan.BuiltinRoles()},
 		Now: now,
 	}).Handler

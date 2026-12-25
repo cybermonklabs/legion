@@ -2506,15 +2506,10 @@ moment of the move, which `legion state --json` also shows on the issue as `repo
 
 ## A status change did not stick
 
-The daemon owns a running tree's status. A status an agent session writes on a running root is set
-back, and the tree's architect is told who wrote it. A person's move in the Dispatch dashboard, the
-controller's `set_status`, or `legion issue status` from an operator's shell, is what takes a
-tree out.
-
-A person's move between the workflow's own statuses on a running issue does not stick either. The
-daemon's status repair runs at each boot and then every `controller_wake_interval_seconds` (an
-hour by default), and writes back the status of the phase the issue stands in. `backlog` or
-`icebox` takes the tree out of the workflow, and the repair leaves it there.
+Dispatch alone commits an issue's status. A status that a session or a person writes on a running
+issue stands; one that takes the issue out of the workflow (`done`, `backlog`, `icebox` or `triage`)
+stops the tree. The daemon writes `in_progress` when it starts an issue and asks Dispatch's verified
+close when the issue's work is done; it writes no other status and sets none back.
 
 When the daemon's own status writes to Dispatch are failing, `legion state` says so on its
 `pending Dispatch status writes` line:

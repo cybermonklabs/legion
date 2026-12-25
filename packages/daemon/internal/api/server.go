@@ -41,82 +41,80 @@ const readHeaderTimeout = 10 * time.Second
 const stateReadBound = 60 * time.Second
 
 type Options struct {
-	State                   StateSource
-	StateTransactions       store.TxPool
-	StateReadBound          time.Duration
-	ConsumerLag             func(ctx context.Context) []intake.ConsumerLag
-	Intake                  GiveUps
-	Supervisor              Supervisor
-	AwaitStream             func(ctx context.Context, token claim.Token)
-	StreamPoint             func(ctx context.Context) (intake.StreamPoint, error)
-	PodUpdateRounds         func() PodUpdateRounds
-	RequestPodUpdate        func(ctx context.Context, issue string) (PodUpdateResponse, error)
-	BootTokens              *BootTokens
-	Project                 string
-	DispatchProject         string
-	OperatorToken           string
-	StateToken              string
-	Controller              ControllerStore
-	Steps                   []record.DesignStep
-	Deployment              plan.Deployment
-	ProductionCheckRole     *string
-	RepositoryRoles         func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
-	ControllerRepository    func(ctx context.Context) (ControllerRepository, error)
-	ControllerSkills        func() []RepositorySkillFile
-	ControllerLaunched      bool
-	ControllerRegistered    func(ctx context.Context, c supervise.Claim)
-	PluginRelaunchable      bool
-	NoPluginInstall         func(c supervise.Claim) bool
-	Backend                 func(role claim.Role) runtime.Backend
-	CallerPod               func(addr netip.Addr) (runtime.CallerPod, bool)
-	Ready                   func() bool
-	Stopping                context.Context
-	ProjectReleaseHolds     func() bool
-	ProjectRelease          ProjectRelease
-	Drained                 context.Context
-	Decisions               *RouteDecisions
-	Log                     *slog.Logger
-	Tokens                  appauth.Source
-	Served                  func(ghrepo.Repository) bool
-	RepositoryVisibility    RepositoryVisibilityReader
-	RepositoryRenames       ghrepo.Renames
-	Serving                 func(recorded ghrepo.Repository) ghrepo.Repository
-	Releaser                store.TreeReleaser
-	Trees                   TreeLifecycles
-	Experiments             []config.Experiment
-	ExperimentSource        func(uint64) (uint64, error)
-	Now                     func() time.Time
-	GitHubAPI               string
-	Grants                  *credential.Grants
-	Pool                    *store.Pool
-	Handlers                []intake.Handler
-	PrepareRepository       func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
-	RepositoryUnread        func(resolved string) bool
-	AwaitRecovery           func(repo, tree, child, parent string) bool
-	Record                  record.Store
-	Dispatch                dispatch.Client
-	ClaimReady              func(c supervise.Claim)
-	ClaimRegistered         func(c supervise.Claim)
-	HandoffCompleted        func(issue, task string)
-	ConfirmReportedMerge    func(ctx context.Context, pr record.PullRequest, head, mergeCommit string) (bool, error)
-	WorkingCopyArg          func(issue record.Issue, branch string) string
-	PromptAgents            []string
-	CapabilityReported      func(ctx context.Context, c supervise.Claim, report capabilities.Report)
-	RoleHoldersChanged      func(ctx context.Context, c supervise.Claim) error
-	ReleaseRecords          ReleaseRecordStore
-	ClaimActivity           ClaimActivityStore
-	GateRegistrationRead    func(ctx context.Context, issue string)
-	AfterSignOffStatusWrite func(ctx context.Context, issue string)
-	AcceptanceRetryWait     time.Duration
-	Acceptance              AcceptanceJudge
-	ClaimTasks              ClaimTaskReader
-	Completions             workflowcore.CompletionRunner
-	IssueLocks              *issuelock.Locks
-	StatusWriteRead         func(ctx context.Context, route, issue string)
-	Pause                   PauseService
-	P0BoundConfigured       *int
-	PodReleases             PodReleaseConfirmer
-	IssuePods               runtime.IssuePodReader
+	State                StateSource
+	StateTransactions    store.TxPool
+	StateReadBound       time.Duration
+	ConsumerLag          func(ctx context.Context) []intake.ConsumerLag
+	Intake               GiveUps
+	Supervisor           Supervisor
+	AwaitStream          func(ctx context.Context, token claim.Token)
+	StreamPoint          func(ctx context.Context) (intake.StreamPoint, error)
+	PodUpdateRounds      func() PodUpdateRounds
+	RequestPodUpdate     func(ctx context.Context, issue string) (PodUpdateResponse, error)
+	BootTokens           *BootTokens
+	Project              string
+	DispatchProject      string
+	OperatorToken        string
+	StateToken           string
+	Controller           ControllerStore
+	Steps                []record.DesignStep
+	Deployment           plan.Deployment
+	ProductionCheckRole  *string
+	RepositoryRoles      func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
+	ControllerRepository func(ctx context.Context) (ControllerRepository, error)
+	ControllerSkills     func() []RepositorySkillFile
+	ControllerLaunched   bool
+	ControllerRegistered func(ctx context.Context, c supervise.Claim)
+	PluginRelaunchable   bool
+	NoPluginInstall      func(c supervise.Claim) bool
+	Backend              func(role claim.Role) runtime.Backend
+	CallerPod            func(addr netip.Addr) (runtime.CallerPod, bool)
+	Ready                func() bool
+	Stopping             context.Context
+	ProjectReleaseHolds  func() bool
+	ProjectRelease       ProjectRelease
+	Drained              context.Context
+	Decisions            *RouteDecisions
+	Log                  *slog.Logger
+	Tokens               appauth.Source
+	Served               func(ghrepo.Repository) bool
+	RepositoryVisibility RepositoryVisibilityReader
+	RepositoryRenames    ghrepo.Renames
+	Serving              func(recorded ghrepo.Repository) ghrepo.Repository
+	Releaser             store.TreeReleaser
+	Trees                TreeLifecycles
+	Experiments          []config.Experiment
+	ExperimentSource     func(uint64) (uint64, error)
+	Now                  func() time.Time
+	GitHubAPI            string
+	Grants               *credential.Grants
+	Pool                 *store.Pool
+	Handlers             []intake.Handler
+	PrepareRepository    func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
+	RepositoryUnread     func(resolved string) bool
+	AwaitRecovery        func(repo, tree, child, parent string) bool
+	Record               record.Store
+	Dispatch             dispatch.Client
+	ClaimReady           func(c supervise.Claim)
+	ClaimRegistered      func(c supervise.Claim)
+	HandoffCompleted     func(issue, task string)
+	ConfirmReportedMerge func(ctx context.Context, pr record.PullRequest, head, mergeCommit string) (bool, error)
+	WorkingCopyArg       func(issue record.Issue, branch string) string
+	PromptAgents         []string
+	CapabilityReported   func(ctx context.Context, c supervise.Claim, report capabilities.Report)
+	RoleHoldersChanged   func(ctx context.Context, c supervise.Claim) error
+	ReleaseRecords       ReleaseRecordStore
+	ClaimActivity        ClaimActivityStore
+	GateRegistrationRead func(ctx context.Context, issue string)
+	Acceptance           AcceptanceJudge
+	ClaimTasks           ClaimTaskReader
+	Completions          workflowcore.CompletionRunner
+	IssueLocks           *issuelock.Locks
+	StatusWriteRead      func(ctx context.Context, route, issue string)
+	Pause                PauseService
+	P0BoundConfigured    *int
+	PodReleases          PodReleaseConfirmer
+	IssuePods            runtime.IssuePodReader
 }
 
 type TreeLifecycles interface {
@@ -135,7 +133,7 @@ type ClaimActivityStore interface {
 }
 
 type AcceptanceJudge interface {
-	SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (refusal *intake.Refusal, accepts bool, err error)
+	SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (*intake.Refusal, error)
 	CloseRootRefusal(ctx context.Context, tx pgx.Tx, fact intake.CloseRoot) (*intake.Refusal, error)
 }
 
@@ -201,9 +199,7 @@ type server struct {
 	releaseRecordStore        ReleaseRecordStore
 	claimActivity             ClaimActivityStore
 	gateRead                  func(ctx context.Context, issue string)
-	signOffWritten            func(ctx context.Context, issue string)
 	statusWriteRead           func(ctx context.Context, route, issue string)
-	acceptanceRetryWait       time.Duration
 	acceptance                AcceptanceJudge
 	claimTasks                ClaimTaskReader
 	completions               workflowcore.CompletionRunner
@@ -306,9 +302,7 @@ func newServer(opts Options) *server {
 		releaseRecordStore:       opts.ReleaseRecords,
 		claimActivity:            opts.ClaimActivity,
 		gateRead:                 opts.GateRegistrationRead,
-		signOffWritten:           opts.AfterSignOffStatusWrite,
 		statusWriteRead:          opts.StatusWriteRead,
-		acceptanceRetryWait:      cmp.Or(opts.AcceptanceRetryWait, time.Second),
 		acceptance:               opts.Acceptance,
 		claimTasks:               opts.ClaimTasks,
 		completions:              opts.Completions,

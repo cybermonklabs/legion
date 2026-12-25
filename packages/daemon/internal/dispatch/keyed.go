@@ -3,19 +3,7 @@ package dispatch
 import (
 	"errors"
 	"net/http"
-	"strconv"
 )
-
-type AcceptanceWrite struct {
-	Key      string
-	Issue    string
-	Status   string
-	Sequence int64
-}
-
-func statusWriteKey(writeID string, readSeq int64, keyRound int) string {
-	return "legion:status-write:" + writeID + ":" + strconv.FormatInt(readSeq, 10) + ":" + strconv.Itoa(keyRound)
-}
 
 type Verdict int
 

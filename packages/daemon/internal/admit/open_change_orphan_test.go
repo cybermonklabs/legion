@@ -131,23 +131,23 @@ func TestATodoOnARunningNextChangeIsKeptInALiveTreeAndIsAnOrphanOfALingeringOne(
 					Requester: claim.RoleController}, engine)
 			}
 			got := issue(t, pool, child)
-			reasserts := 0
+			written := 0
 			for _, effect := range effects(t, pool) {
-				if write, ok := effect.payload.(record.StatusWrite); ok && effect.issue == child && write.Kind == record.ReassertStatusRow {
-					reasserts++
+				if _, ok := effect.payload.(record.StatusWrite); ok && effect.issue == child {
+					written++
 				}
 			}
 			if !tc.lingering {
 				if got.Tree != root || got.Generation != 2 || got.NextChange != 2 || got.NextChanges != 1 || got.Phase != phase.Implementing ||
-					got.Status != "in_progress" || got.DispatchStatus != "todo" || got.LastDispatchSeq != 3 || reasserts != 1 {
-					t.Fatalf("the child under its live tree = %#v with %d re-assertions, want it in tree %s at generation 2 on its first next change 2, "+
-						"implementing at in_progress, Dispatch at todo at sequence 3, and one re-assertion", got, reasserts, root)
+					got.Status != "in_progress" || got.DispatchStatus != "todo" || got.LastDispatchSeq != 3 || written != 0 {
+					t.Fatalf("the child under its live tree = %#v with %d status writes, want it in tree %s at generation 2 on its first next change 2, "+
+						"implementing at in_progress, Dispatch at todo at sequence 3, and no status written", got, written, root)
 				}
 				return
 			}
-			if got.Tree != child || got.Phase != phase.Implementing || reasserts != 0 {
-				t.Fatalf("the child under its lingering tree = %#v with %d re-assertions, want admission's orphan door to make it a root of its own "+
-					"that carries its run in implementing, with no re-assertion", got, reasserts)
+			if got.Tree != child || got.Phase != phase.Implementing {
+				t.Fatalf("the child under its lingering tree = %#v, want admission's orphan door to make it a root of its own "+
+					"that carries its run in implementing", got)
 			}
 			assertSlots(t, pool, []record.Slot{{Issue: child, Index: 0, AdmittedAt: fixedNow}})
 		})

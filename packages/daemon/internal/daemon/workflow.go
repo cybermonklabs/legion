@@ -57,6 +57,7 @@ type workflowRuntime struct {
 	startFailures                                                      *startFailureQueue
 	alerts                                                             *alertline.Route
 	putProjectController                                               func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
+	requestClose                                                       func(context.Context, string, dispatch.CloseRequest) (dispatch.CloseRecord, error)
 	controllerP0                                                       bool
 	blockerEvidence                                                    func(context.Context, string) (dispatch.BlockerEvidence, error)
 	recordStore                                                        *record.Postgres
@@ -261,7 +262,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	}
 	client := daemonDispatchClient(cfg, dispatchTransport, release, log)
 	w := &workflowRuntime{
-		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, repositories: repos,
+		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, requestClose: client.RequestClose, repositories: repos,
 		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, acts: acts, log: log, release: release,
 		failed:     make(chan error, 1),
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1),
@@ -520,9 +521,6 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 					}
 					if change.Actor.Kind == "session" && !change.DaemonActor {
 						fact.ActorSession = change.Actor.ID
-					}
-					if change.WriteID != "" {
-						fact.WriteID, fact.WriteSeq = change.WriteID, change.Seq
 					}
 				}
 			}

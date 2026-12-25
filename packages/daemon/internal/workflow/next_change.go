@@ -57,9 +57,6 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return nil, err
 	}
-	if err := e.nextChangeStatus(ctx, tx, issue); err != nil {
-		return nil, err
-	}
 	start, err := e.branchStartOf(ctx, tx, issue)
 	if err != nil {
 		return nil, err
@@ -147,13 +144,6 @@ func (e *Engine) followKeptMerge(ctx context.Context, tx pgx.Tx, key string) err
 	}
 	issue.NextChangeFollows, issue.NextChangeFollowsRepo = issue.Merge.Number, issue.Merge.Repo
 	return e.WriteIssue(ctx, tx, *issue)
-}
-
-func (e *Engine) nextChangeStatus(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	if issue.Status == "todo" {
-		return nil
-	}
-	return e.enqueue(ctx, tx, issue.Key, record.NextChangeStatusWrite("todo", issue.Status))
 }
 
 func nextChangeReason(issue record.Issue, reasons []record.Defect) string {

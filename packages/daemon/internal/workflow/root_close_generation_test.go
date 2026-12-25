@@ -61,6 +61,10 @@ func TestARootsCloseIsFencedOnItsOwnGeneration(t *testing.T) {
 	}
 
 	apply("api", "close-4", intake.CloseRoot{Issue: root, Reason: "the change is made"})
+	closeAskedThenClosed(t, pool, func(id string, fact intake.Fact) intake.Result {
+		apply("dispatch", id, fact)
+		return intake.Result{}
+	}, root)
 	if generation, treeGeneration, lingers := generations(); generation != 4 || treeGeneration != 4 || !lingers {
 		t.Fatalf("after the close, %s stands at generation %d, tree generation %d, lingering %t; want 4, 4, lingering", root, generation, treeGeneration, lingers)
 	}
