@@ -8,6 +8,20 @@ import type {
 } from "./dispatch-api-v2.generated";
 
 export type * from "./dispatch-api-v2.generated";
+export {
+  IssueClosedDispositionSchema,
+  type IssueClosedDisposition,
+  PullRequestFinalizedPayloadSchema,
+  type PullRequestFinalizedPayload,
+  VerifiedCloseRecordSchema,
+  type VerifiedCloseRecord,
+  type VerifiedCloseRefusalCode,
+  VerifiedCloseRefusalCodes,
+  VerifiedCloseRequestSchema,
+  type VerifiedCloseRequest,
+  VerifiedCloseStateSchema,
+  type VerifiedCloseState,
+} from "./dispatch-verified-close";
 
 export type WorkflowRunReportInput = Omit<Submission, "session"> & { readonly session?: never };
 
