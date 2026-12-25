@@ -374,7 +374,9 @@ function heightChanges(samples: readonly Sample[], last: number): HeightChange[]
   };
   for (let index = 1; index <= last; index += 1) {
     const [move] = movesInto(samples, index, ["height"]);
-    const retargeted = samples[index]?.content !== samples[index - 1]?.content;
+    const retargeted = [index, index - 1].some(
+      (at) => at >= 1 && samples[at]?.content !== samples[at - 1]?.content
+    );
     if (retargeted) close();
     if (move !== undefined && Math.abs(move.px) > 0.5) steps.push(move.px);
     else close();
