@@ -283,7 +283,7 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 			continue
 		}
 		if !legacy {
-			if !c.proved && (stream.FirstSeq <= uint64(c.last) || stream.LastSeq < uint64(c.watermark)) {
+			if stream.FirstSeq <= uint64(c.last) || stream.LastSeq < uint64(c.watermark) {
 				continue
 			}
 			if !readCoverage {

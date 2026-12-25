@@ -141,16 +141,14 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, frontier ciDeliveryF
 		tooOld = false
 	}
 	var lost []ciGap
+	_ = lost
 	finding.consumerChanged = createdChanged
-	if !createdChanged && reading.proveLoss {
-		finding.frontier, lost, finding.unattributed = findDeliveredLoss(stored, reading, frontier)
-		finding.gaps = append(finding.gaps, lost...)
-		finding.unattributedReason = ciGapUnattributedJump
-		if !reading.filterCovers {
-			finding.unattributedReason = ciGapFilterNarrowed
-		}
-	}
-	if createdChanged || tooOld && !reading.metadataOnly {
+	if !createdChanged && reading.metadataOnly && reading.firstSeq > stored.lastAppliedSeq+1 {
+		finding.gaps = append(finding.gaps, ciGap{
+			epoch: stored.epoch, firstSeq: stored.lastAppliedSeq + 1, lastSeq: reading.firstSeq - 1,
+			count: 1, from: stored.lastAppliedPublishedAt, to: now, reason: ciGapRetentionPrefix,
+		})
+	} else if createdChanged || tooOld {
 		seq := stored.fetchedSeq + 1
 		from, to := stored.behindSince, ruleNow.Add(-reading.maxAge)
 		reason := ciGapOldestUncommitted
