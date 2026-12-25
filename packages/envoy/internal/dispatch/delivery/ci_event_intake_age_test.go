@@ -204,14 +204,14 @@ func TestCIGapEpisodesCloseOnlyAtQuietChecks(t *testing.T) {
 	}
 }
 
-// A gap whose extent the intake cannot measure, a consumer or a stream re-created under it, is
-// recorded unmeasured, so no covered loss range clears it (ci_lane_gap_to); a measured prefix and an
-// oldest-uncommitted marker, which a prefix measures once its messages leave, record a measured row.
+// A gap whose extent the intake cannot measure, a consumer or a stream re-created under it, or a
+// message left unworked past the stream's maximum age at a guessed sequence, is recorded unmeasured,
+// so no covered loss range clears it (ci_lane_gap_to); a measured prefix records a measured row.
 // Rows of the two kinds never merge: a measured loss joined to an unmeasured row would never clear,
 // and an unmeasured finding joined to a measured row would let that row clear a loss of unknown
 // extent.
 // Mutants: a re-creation recorded measured (fails); a re-creation merged into an open measured row
-// (one row; fails).
+// (one row; fails); an oldest-uncommitted marker recorded measured (fails).
 func TestAGapOfUnknownExtentIsRecordedUnmeasured(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
@@ -243,8 +243,8 @@ func TestAGapOfUnknownExtentIsRecordedUnmeasured(t *testing.T) {
 	}
 	store(ciGap{epoch: 1, firstSeq: 5, lastSeq: 7, reason: ciGapRetentionPrefix})
 	store(ciGap{epoch: 3, firstSeq: 9, lastSeq: 9, reason: ciGapOldestUncommitted})
-	if rows(1) != "5..7" || rows(3) != "9..9" {
-		t.Fatalf("a measured prefix and an oldest-uncommitted marker recorded %q and %q, want measured rows", rows(1), rows(3))
+	if rows(1) != "5..7" || rows(3) != "9..9?" {
+		t.Fatalf("a measured prefix and an oldest-uncommitted marker recorded %q and %q, want a measured row and an unmeasured one", rows(1), rows(3))
 	}
 	store(ciGap{epoch: 1, firstSeq: 6, lastSeq: 6, reason: ciGapConsumerRecreated})
 	if got := rows(1); got != "5..7 6..6?" {
@@ -258,6 +258,83 @@ func TestAGapOfUnknownExtentIsRecordedUnmeasured(t *testing.T) {
 	store(ciGap{epoch: 2, firstSeq: 4, lastSeq: 6, reason: ciGapRetentionPrefix})
 	if got := rows(2); got != "3..3? 4..6" {
 		t.Errorf("a measured loss adjacent to an open unmeasured row recorded %q, want its own measured row", got)
+	}
+}
+
+// A message left unworked past the copy stream's maximum age is one the alarm guesses at: it records
+// the sequence after the intake's fetch, which the lost copies need not be at, so the row stays
+// unmeasured. It is located once the intake measures a lost prefix, after the alarm, that starts at
+// or before the first copy the durable had not acknowledged at the alarm and reaches past it: every
+// copy the alarm feared lost had left the stream by then, so the prefix holds them, and the row
+// becomes measured over the prefix's range. A prefix that starts past that copy, as when the
+// intake's checkpoint has passed it, locates nothing, and neither does any prefix locate the row of
+// a re-created consumer, which the alarm never merges into.
+// Mutants: the alarm recorded measured at its guess (13..13 measured; fails); the row located by any
+// later prefix (the prefix past the first unacknowledged copy locates it; fails); a re-creation row
+// located (fails); the alarm merged into an open re-creation row (one unmeasured row; fails).
+func TestAnAgeOnlyGapStaysUnmeasuredUntilAPrefixLocatesIt(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	ctx := t.Context()
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	store := func(finding ciGapFinding) {
+		t.Helper()
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, _, _, err := storeCIGaps(ctx, tx, finding); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows := func(epoch int64) string {
+		t.Helper()
+		var got string
+		if err := pool.QueryRow(ctx, `select coalesce(string_agg(first_seq || '..' || last_seq || case when unmeasured then '?' else '' end,
+			' ' order by first_seq, unmeasured, id), '') from ci_event_gaps where stream_epoch = $1`, epoch).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	behind := func(epoch int64, applied uint64) ciPosition {
+		return ciPosition{stored: true, epoch: epoch, fetchedSeq: 12, lastAppliedSeq: applied, consumerCreated: 7,
+			lastAppliedPublishedAt: base, behindSince: base}
+	}
+	reading := func(epoch int64, first uint64, at time.Time) ciStreamReading {
+		return ciStreamReading{epoch: epoch, firstSeq: first, lastSeq: 20, ackFloor: 9, consumerCreated: 7, metadataOnly: true,
+			now: at, maxAge: time.Hour, oldest: base, oldestFound: true}
+	}
+	alarm := findCIGaps(behind(1, 9), reading(1, 1, base.Add(2*time.Hour)), time.Time{})
+	if len(alarm.gaps) != 1 || alarm.gaps[0].reason != ciGapOldestUncommitted {
+		t.Fatalf("control: the copy left unworked past the maximum age found %+v, want one oldest-uncommitted gap", alarm.gaps)
+	}
+	store(alarm)
+	if got := rows(1); got != "13..13?" {
+		t.Fatalf("the age alarm at the guessed sequence 13 recorded %q, want it unmeasured", got)
+	}
+	store(findCIGaps(behind(1, 9), reading(1, 15, base.Add(3*time.Hour)), time.Time{}))
+	if got := rows(1); got != "10..14 10..14" {
+		t.Errorf("a later prefix 10..14 from the first unacknowledged copy 10 left %q, want the alarm's row located and measured over it", got)
+	}
+
+	store(findCIGaps(behind(2, 9), reading(2, 1, base.Add(2*time.Hour)), time.Time{}))
+	store(findCIGaps(behind(2, 11), reading(2, 15, base.Add(3*time.Hour)), time.Time{}))
+	if got := rows(2); got != "12..14 13..13?" {
+		t.Errorf("a prefix 12..14 past the first unacknowledged copy 10 left %q, want the alarm's row unmeasured", got)
+	}
+
+	store(ciGapFinding{gaps: []ciGap{{epoch: 3, firstSeq: 10, lastSeq: 10, count: 1, from: base, to: base.Add(time.Minute), reason: ciGapConsumerRecreated}}})
+	store(findCIGaps(behind(3, 9), reading(3, 1, base.Add(2*time.Hour)), time.Time{}))
+	if got := rows(3); got != "10..10? 13..13?" {
+		t.Fatalf("an age alarm beside an open re-creation row recorded %q, want two unmeasured rows", got)
+	}
+	store(findCIGaps(behind(3, 9), reading(3, 15, base.Add(3*time.Hour)), time.Time{}))
+	if got := rows(3); got != "10..14 10..14 10..10?" {
+		t.Errorf("a prefix 10..14 left %q, want the alarm's row located and the re-creation row unmeasured", got)
 	}
 }
 
