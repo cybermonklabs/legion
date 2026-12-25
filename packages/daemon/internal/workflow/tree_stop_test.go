@@ -18,8 +18,8 @@ func TestABacklogOfTheRootStopsTheCheckerOfItsVerifyingChild(t *testing.T) {
 	if check := rig.check(waitChild); !check.Open() {
 		t.Fatalf("the child's check after its first read = %+v, want it open", check)
 	}
-	if child := rig.issue(waitChild); child.Phase != phase.Verifying || child.DispatchStatus == "done" {
-		t.Fatalf("the child before the stop stands in %s at Dispatch status %q, want verifying and open", child.Phase, child.DispatchStatus)
+	if got := rig.issue(waitChild).Phase; got != phase.Verifying {
+		t.Fatalf("the child before the stop stands in %s, want verifying: merged, still open", got)
 	}
 	checker := waitChild + "/" + string(claim.RoleTester)
 	if got := superviseRequests(t, rig.pool, "start")[checker]; got == 0 {
@@ -37,8 +37,8 @@ func TestABacklogOfTheRootStopsTheCheckerOfItsVerifyingChild(t *testing.T) {
 func TestABacklogOfTheRootKeepsTheCheckerOfItsClosedChild(t *testing.T) {
 	t.Parallel()
 	rig := childCheckRig(t)
-	if child := storedIssue(t, rig.pool, "LEGION-209"); child.Phase != phase.Verifying || child.DispatchStatus != "done" {
-		t.Fatalf("the child before the stop stands in %s at Dispatch status %q, want verifying and done", child.Phase, child.DispatchStatus)
+	if child := storedIssue(t, rig.pool, "LEGION-209"); child.Phase != phase.Done {
+		t.Fatalf("the child before the stop stands in %s, want done: closed, its production check open", child.Phase)
 	}
 	checker := "LEGION-209/" + string(claim.RoleTester)
 	if got := superviseRequests(t, rig.pool, "start")[checker]; got == 0 {

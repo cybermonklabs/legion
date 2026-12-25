@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Moving a root issue to backlog or icebox now stops the production-check agent of each member that is still open in Dispatch.
+  A member that Dispatch shows done keeps its production check.
+time: 2026-12-25T05:22:26Z
+custom:
+  Issue: INFRA-3570
