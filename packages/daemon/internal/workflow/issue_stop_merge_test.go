@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -35,11 +36,23 @@ func TestAMergeDuringAStopIsRecordedAndStartsNoAgent(t *testing.T) {
 				t.Fatalf("the pull request after its merge = %+v, want it recorded merged at merge1", pr)
 			}
 			starts := superviseRowsOf(t, rig.pool, "LEGION-208", "start")[before:]
-			if stopped && len(starts) != 0 {
-				t.Fatalf("the merge of the stopped issue's pull request queued %+v, want no start: the stop holds until the issue's own todo", starts)
+			if len(starts) != 0 {
+				t.Fatalf("the merge of the pull request queued %+v, want no start: a merge records itself and starts no agent", starts)
 			}
-			if !stopped && len(starts) == 0 {
-				t.Fatal("the merge of the running issue's pull request queued no start, want the work after the merge started: the control's premise")
+			if !stopped && len(outboxOf(t, rig.pool, string(record.OutboxKindNotice))) == 0 {
+				t.Fatal("the merge of the running issue's pull request queued no notice, want its pr-merged notice: the control's premise that the merge was taken")
+			}
+			if !stopped {
+				return
+			}
+			var after *record.Issue
+			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+				var err error
+				after, err = record.NewStore().Issue(t.Context(), tx, "LEGION-208")
+				return err
+			})
+			if after == nil || after.Phase != phase.Done || record.InWorkflow(*after) {
+				t.Fatalf("the stopped issue after its pull request merged = %+v, want it still stopped: a merge does not restart it", after)
 			}
 		})
 	}
