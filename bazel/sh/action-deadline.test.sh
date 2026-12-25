@@ -75,32 +75,37 @@ run_action() {
   stderr=$(<"$work/stderr")
 }
 
+timed_action() {
+  launched=${EPOCHREALTIME/[.,]/}
+  run_action "$@"
+  since_fork=$((${EPOCHREALTIME/[.,]/} - $(<"$work/forking")))
+}
+
+slack_ms=$((10 + 10 + 1))
+slack="$slack_ms ms: 10 ms for each of /proc/uptime and the start ticks and 1 ms for the stamp's whole milliseconds"
+
 start_ms() {
   [[ $stamp =~ ^[1-9][0-9]*$ ]] || fail "the test got LEGION_ACTION_DEADLINE_MS=$stamp, want epoch milliseconds; test-path.sh wrote: $stderr"
   printf '%s\n' $((stamp - $1 * 1000 + 1000))
 }
 
 if ((BASH_VERSINFO[0] >= 5)) && [ -r /proc/uptime ] && [ -r "/proc/$$/stat" ]; then
-  launched=${EPOCHREALTIME/[.,]/}
-  run_action "$work/runner/process-wrapper" 60 1
-  took=$((${EPOCHREALTIME/[.,]/} - launched))
+  timed_action "$work/runner/process-wrapper" 60 1
   start=$(start_ms 60)
   forking=$(($(<"$work/forking") / 1000))
-  earliest=$(((launched - took) / 1000 - 21))
+  earliest=$(((launched - since_fork) / 1000 - slack_ms))
   latest=$((forking - 1000 + 50))
   if ((start < earliest || start > latest)); then
-    fail "under process-wrapper the stamp counts from $start, want from the runner's start, between $earliest (the launch less the $((took / 1000)) ms the action took, which bound a pause between test-path.sh's clock read and its /proc/uptime read, less 10 ms for each of /proc/uptime and the start ticks and 1 ms for the stamp's whole milliseconds) and $latest; test-setup.sh started at $(($(<"$work/setup-started") / 1000))"
+    fail "under process-wrapper the stamp counts from $start, want from the runner's start, between $earliest (the launch less the $((since_fork / 1000)) ms since the fork, which bound a pause between test-path.sh's clock read and its /proc/uptime read, less $slack) and $latest; test-setup.sh started at $(($(<"$work/setup-started") / 1000))"
   fi
   [ -z "$stderr" ] || fail "under process-wrapper test-path.sh wrote: $stderr"
 
-  launched=${EPOCHREALTIME/[.,]/}
-  run_action "$bash" 60 1
-  took=$((${EPOCHREALTIME/[.,]/} - launched))
+  timed_action "$bash" 60 1
   start=$(start_ms 60)
-  earliest=$((($(<"$work/forking") - took) / 1000 - 21))
+  earliest=$((($(<"$work/forking") - since_fork) / 1000 - slack_ms))
   started=$(($(<"$work/setup-started") / 1000))
   if ((start < earliest || start > started + 50)); then
-    fail "under an unknown runner the stamp counts from $start, want from test-setup.sh's start, between $earliest (the fork less the $((took / 1000)) ms the action took, less 10 ms for each of /proc/uptime and the start ticks and 1 ms for the stamp's whole milliseconds) and $((started + 50))"
+    fail "under an unknown runner the stamp counts from $start, want from test-setup.sh's start, between $earliest (the fork less the $((since_fork / 1000)) ms since it, less $slack) and $((started + 50))"
   fi
   [[ $stderr == 'test-path.sh: '* ]] || fail "under an unknown runner test-path.sh wrote '$stderr', want its warning"
 else

@@ -145,6 +145,7 @@ func TestFullDeadline(t *testing.T) {
 	}
 }
 
+// packageStart is taken at package initialization, before the test main sets -test.timeout.
 var packageStart = time.Now()
 
 func TestAlarmAtTheActionDeadline(t *testing.T) {
@@ -165,13 +166,14 @@ func TestAlarmAtTheActionDeadline(t *testing.T) {
 	}
 	end := time.UnixMilli(stamp)
 	deadline, bounded := t.Deadline()
+	sinceInit := time.Since(packageStart)
 	switch {
 	case !bounded:
 		t.Fatalf("the test binary has no alarm; want it at LEGION_ACTION_DEADLINE_MS, %s", end.UTC().Format(time.RFC3339Nano))
 	case !deadline.After(end.Add(-time.Millisecond)):
 		t.Fatalf("the alarm comes at %s, %s before LEGION_ACTION_DEADLINE_MS; want it there, less the millisecond the cut truncates", deadline.UTC().Format(time.RFC3339Nano), end.Sub(deadline))
-	case deadline.After(end.Add(time.Since(packageStart))):
-		t.Fatalf("the alarm comes at %s, %s past LEGION_ACTION_DEADLINE_MS, more than the %s since the test package initialized, before any set of -test.timeout; want it there plus at most the pause between the flag's last set and m.Run", deadline.UTC().Format(time.RFC3339Nano), deadline.Sub(end), time.Since(packageStart))
+	case deadline.After(end.Add(sinceInit)):
+		t.Fatalf("the alarm comes at %s, %s past LEGION_ACTION_DEADLINE_MS, more than the %s since the test package initialized, before any set of -test.timeout; want it there plus at most the pause between the flag's last set and m.Run", deadline.UTC().Format(time.RFC3339Nano), deadline.Sub(end), sinceInit)
 	}
 }
 
