@@ -89,6 +89,25 @@ func TestTaskPreparationMigrationKeepsAncestryReadsAndRecoverableWaits(t *testin
 	assertRows(wait, beforeWait...)
 }
 
+func TestTheTaskPreparationWayBackRunsOnAStoreThatKeptNoBranchRows(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	migrateThrough(t, st, taskPreparationRemovedVersion)
+	if _, err := st.Pool().Exec(t.Context(), `drop table task_branch_rows_removed`); err != nil {
+		t.Fatalf("leave the store as an earlier text of the migration left it: %v", err)
+	}
+	if _, err := st.Pool().Exec(t.Context(), wayBackOf(t, taskPreparationRemovedVersion, "the release that removes daemon task preparation")); err != nil {
+		t.Fatalf("the way back on a store with no kept branch rows: %v", err)
+	}
+	const named = `select (position('''task_branch''' in pg_get_indexdef('outbox_project_kind_due'::regclass)) > 0)::text`
+	if got := rowsAsText(t, st, named); !slices.Equal(got, []string{"true"}) {
+		t.Fatalf("the due index after the way back names task_branch: %q, want true", got)
+	}
+	if got := rowsAsText(t, st, `select count(*)::text from schema_version where version = 20261224031758`); !slices.Equal(got, []string{"0"}) {
+		t.Fatalf("the migration's version rows after the way back = %q, want none", got)
+	}
+}
+
 func TestALegionV34StoreWithAnUnpreparedTaskMigratesAndKeepsItsPlan(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

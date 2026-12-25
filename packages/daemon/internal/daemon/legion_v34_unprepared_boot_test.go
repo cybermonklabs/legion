@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -245,9 +246,10 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 	if launched := launchesOf(rt, implementer); len(launched) != 1 || launched[0].Spec.Role != claim.RoleImplementer || launched[0].Spec.Issue != key {
 		t.Fatalf("the third boot launched %s %d times (%+v), want once, as the implementer of %s", implementer, len(launched), launched, key)
 	}
-	startDaemon(t, cfg, o)
+	fourth := startDaemon(t, cfg, o)
 	booted(4)
 	testwait.Eventually(t, "the fourth boot's outbox to hold no notice of "+key, sent)
+	fourth.stop()
 	if n := received(); n != 1 {
 		t.Fatalf("the architect received the notice of the added implementer %d times after the fourth boot, want once", n)
 	}
@@ -263,5 +265,118 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 	}
 	if launched := launchesOf(rt, tester); len(launched) != 0 {
 		t.Fatalf("the boots launched cutover's tester %s %d times, want none before its implementer prepares the branch", tester, len(launched))
+	}
+}
+
+func TestABegunTaskThatMustStopIsToldToItsArchitectOnceAcrossABoot(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	dsn := testdb.Database(t, "legion_v34_stopped_join")
+	st, err := testpg.OpenStore(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	applyMigrationsByHand(t, st, all)
+	pool := st.Pool()
+
+	rt := fake.NewRuntime()
+	rt.InPod = true
+	o := fakeRuntime(rt, &built{})
+	o.workflowTokens = &workflowTokenRecorder{}
+	o.githubAPI = startedAgainGitHub(t)
+	o.controllerFirstWake = stopTickInterval
+	o.outboxSweep = time.Second
+	cfg := workflowConfigOn(t, workflowNATS(t), func(t *testing.T, project string) string {
+		return startedAgainDispatchShowing(t, project, &shownApprovals{})
+	})
+	cfg.PostgresDSN = dsn
+	cfg.ControllerWakeInterval = stopTickInterval
+	listener := newNoticeListener()
+	envoy := httptest.NewServer(listener)
+	t.Cleanup(envoy.Close)
+	cfg.EnvoyURL = envoy.URL
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := cfg.Project + "-1425"
+	architect, err := claim.NewToken(project, key, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewer, err := claim.AgentToken(project, key, "reviewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedWorkflowTreeIn(t, st, project, startedAgainIssue(cfg, key, key, phase.Reviewing))
+	records := record.NewStore()
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-doc", Source: record.PlanSourceOwner,
+			GivenBy: architect, GivenAt: time.Now().UTC()}
+		tasks := []record.PlanTask{
+			{Issue: key, Generation: 1, PlanVersion: 1, Task: "a", BlockText: "Port one part.", State: record.TaskDone,
+				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+			{Issue: key, Generation: 1, PlanVersion: 1, Task: "d", BlockText: "Review the port.", Needs: []string{"a"}, State: record.TaskRunning,
+				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+		}
+		steps := []record.PlanStep{
+			{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
+			{Issue: key, Generation: 1, Task: "d", Position: 1, Role: "reviewer", Type: "review", Agent: "reviewer"},
+		}
+		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+			return err
+		}
+		if err := records.SetPassedHead(ctx, tx, key, 1, "a", "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"); err != nil {
+			return err
+		}
+		if _, err := recordtest.SeedLegacyJoinWait(ctx, tx, key, 1, "d", time.Now().UTC()); err != nil {
+			return err
+		}
+		return records.KeepWaitedStart(ctx, tx, key, 1, "d",
+			record.WaitedStart{StepWaitFrom: phase.Reviewing, StartMovedBack: true, StartTask: "Continue with the saved review brief."})
+	}); err != nil {
+		t.Fatalf("seed task d of %s waiting for its join as legion-v34.1.0 left it: %v", key, err)
+	}
+	recordOutboxWrites(t, pool)
+
+	told := "task d of " + key + " was stopped before its step 1"
+	received := func() int {
+		t.Helper()
+		n := 0
+		for _, published := range listener.acceptedOn(notify.RoleTopicPrefix + string(architect)) {
+			if kind, reason := decodeNotice(t, published.Payload); kind == "task-stopped" && strings.Contains(reason, told) {
+				n++
+			}
+		}
+		return n
+	}
+	for boot := 1; boot <= 2; boot++ {
+		d := startDaemon(t, cfg, o)
+		testwait.Eventually(t, "boot "+strconv.Itoa(boot)+" to apply its fact", func() bool {
+			return len(textRows(t, pool, `select event_id from processed_events where source = 'daemon' and event_id like $1`, "boot:"+cfg.Project+":%")) == boot
+		})
+		testwait.Eventually(t, "the architect to receive the stop of task d", func() bool { return received() > 0 })
+		testwait.Eventually(t, "boot "+strconv.Itoa(boot)+"'s outbox to hold no notice of "+key, func() bool {
+			return len(textRows(t, pool, `select id::text from outbox where issue = $1 and kind = 'notice'`, key)) == 0
+		})
+		d.stop()
+		rebindHeldPorts(t, &cfg)
+		if got := textRows(t, pool, `select state from plan_tasks where issue = $1 and generation = 1 and task = 'd'`, key); !slices.Equal(got, []string{"stopped"}) {
+			t.Fatalf("task d stands %q after boot %d, want stopped: nobody joined a into its branch, and no step of it before step 1 does", got, boot)
+		}
+		if n := received(); n != 1 {
+			t.Fatalf("the architect received the stop of task d %d times after boot %d, want once", n, boot)
+		}
+		if stopped := writtenNotices(t, pool, key, "task-stopped"); len(stopped) != 1 {
+			t.Fatalf("the task-stopped notices queued after boot %d = %d, want one", boot, len(stopped))
+		}
+		if launched := launchesOf(rt, reviewer); len(launched) != 0 {
+			t.Fatalf("boot %d launched d's reviewer %d times, want none", boot, len(launched))
+		}
 	}
 }
