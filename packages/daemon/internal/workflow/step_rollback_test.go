@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -91,38 +90,6 @@ func TestAStepTheEarlierReleaseStartedEndsInARecordOfItsOwn(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestAMembersMergeRunsOnThroughARootReadmittedAcrossARollback(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	root := stepRoot(t, pool, phase.Reviewing)
-	seedAt(t, pool, root, phase.Reviewing)
-	stepChild(t, pool, "LEGION-209", phase.Retro, nil)
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 43,
-		Branch: "legion/LEGION-209", HeadSHA: "head-43", Failing: []string{}})
-	engine := stepEngine(nil)
-	move(t, pool, engine, "LEGION-209", TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
-	apply := applyFacts(t, pool, engine)
-	apply("park-root", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
-		Status: "backlog", Title: "root", Rank: "U"})
-	writes := stepWrites(t, pool, "LEGION-209")
-	if len(writes) != 2 || !isStart(writes[1]) || writes[1].Kind != "merge" {
-		t.Fatalf("the member's writes before the rollback = %+v, want the retro's end and the merge's start, open", writes)
-	}
-	merge := writes[1].ID
-	rollBackStepRecords(t, pool)
-	execSQL(t, pool, `update issues set generation = generation + 1, linger_until = null, phase = 'admitted', status = 'todo' where key = $1`, root.Key)
-	rollForwardStepRecords(t, pool)
-	if after := stepWrites(t, pool, "LEGION-209")[len(writes):]; len(after) != 0 {
-		t.Fatalf("the roll forward wrote %+v for LEGION-209, whose merge still runs", after)
-	}
-	apply("merge", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, HeadSHA: "head-43", MergeSHA: "merge-43"})
-	after := stepWrites(t, pool, "LEGION-209")[len(writes):]
-	if len(after) != 1 || after[0].ID != merge {
-		t.Fatalf("the merge's writes after the roll forward = %+v, want the one end of the record %s this release counted", after, merge)
-	}
-	assertEnd(t, after[0], "merge", 0, 3, "passed", nil)
 }
 
 func execSQL(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {

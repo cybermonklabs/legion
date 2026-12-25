@@ -1052,36 +1052,6 @@ func TestATaskWhoseOwnPullRequestMergedStandsAndHoldsNoDependent(t *testing.T) {
 	}
 }
 
-func TestATaskThatMergesWhoseOwnPullRequestMergedStandsAtTheGateAndGoesOn(t *testing.T) {
-	t.Parallel()
-	f := newAttestationFixture(t,
-		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
-		planTask{id: "d", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"impl-d", "owner"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(2)})
-	seedRecord(t, f.pool, func(tx pgx.Tx) error {
-		if err := f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "d", "head-d"); err != nil {
-			return err
-		}
-		since := stepClock
-		return f.engine.store.SetStepWait(t.Context(), tx, f.issue.Key, 1, "d", record.StepWaitAttestation, &since)
-	})
-	pr := f.pulls["d"]
-	pr.State = record.PullRequestMerged
-	seedPR(t, f.pool, pr)
-	onTask(t, f.pool, f.engine, f.issue.Key, "d", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		return f.engine.transition(ctx, tx, s, TriggerSignOff, record.TaskPlace{}, record.PhaseRow{}, &pr, "")
-	})
-	if d := tasksOf(t, f.pool, f.engine, f.issue.Key)["d"]; d.Place == stepPlace(2) && d.StepWait == record.StepWaitAttestation {
-		if read, queued := f.queuedRead("d"); queued {
-			f.answerRead(read, "head-d", map[string]string{"a": "head-a"}, map[string]string{"head:d": "head-d"})
-		}
-	}
-	d := tasksOf(t, f.pool, f.engine, f.issue.Key)["d"]
-	if d.Place == stepPlace(2) || d.Place == stepPlace(1) || d.Counts.Pass != 0 {
-		t.Fatalf("D, whose own pull request merged at head-d, = %+v, want it past the merge's gate, not returned", d)
-	}
-	issueStandsIn(t, f.pool, f.issue.Key, phase.Verifying)
-}
-
 func TestTheGateOfATaskThatMergesMergedStaysShutWhileAnotherTaskRuns(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,

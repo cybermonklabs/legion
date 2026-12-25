@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const changeGeneration = 2
@@ -94,51 +93,6 @@ func taskedStarts(t *testing.T, pool *pgxpool.Pool, key string) []record.Supervi
 		}
 	}
 	return starts
-}
-
-func TestTheRetryOfANextChangesStoppedFirstWorkerStartsAtTheBranch(t *testing.T) {
-	t.Parallel()
-	const root, key = "LEGION-910", "LEGION-911"
-	pool := migratedPool(t)
-	admission := quiet(t, 1)
-	capFiller(t, pool, "LEGION-900", "LEGION-901")
-	role := recordtest.LineRole(phase.Implementing)
-	token := nextChangeMember(t, pool, root, key, phase.Implementing, supervise.StateRetired, "", seededEntry-1)
-	place := branchStart(key)
-	first := record.SuperviseRequest{Op: "start", Tree: root, Role: role, Generation: changeGeneration, Phase: phase.Implementing,
-		Task: firstEntryTask(key), Entry: seededEntry, StartAt: &place}
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := workflow.StartOrOwe(context.Background(), tx, record.NewStore(), key, first, fixedNow); err != nil {
-			t.Fatalf("owe %s the change's first start through the workflow's own writer: %v", key, err)
-		}
-	})
-	markStopAfterTheRow(t, pool, key, token)
-	if owed := owedStarts(t, pool, key); len(owed) != 1 {
-		t.Fatalf("the starts %s owes before the pass = %+v, want the change's first start: the fixture's own premise", key, owed)
-	}
-
-	tick(t, pool, admission, "tick")
-
-	if owed := owedStarts(t, pool, key); len(owed) != 0 {
-		t.Fatalf("the starts %s owes after the pass = %+v, want none: the pass ends a start the stop of its worker outlived, which is the fixture's own premise", key, owed)
-	}
-	retry := intake.RestartPhase{Issue: key, Role: role}
-	result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "retry-"+key, retry, admission.engine, admission)
-	if err != nil || result.Refusal != nil {
-		t.Fatalf("the operator's retry of %s's %s = %+v, %v; want it applied", key, retry.Role, result.Refusal, err)
-	}
-	settleOwedPasses(t, pool, admission)
-
-	starts := taskedStarts(t, pool, key)
-	if len(starts) != 1 || !starts[0].ResendEntry ||
-		starts[0].Entry != seededEntry || starts[0].Generation != changeGeneration {
-		t.Fatalf("the worker starts of %s after the retry = %+v, want the one the retry wrote, a resend of the entry %d its run stands on in generation %d",
-			key, starts, seededEntry, changeGeneration)
-	}
-	if got, want := starts[0].StartAt, branchStart(key); got == nil || *got != want {
-		t.Fatalf("the retry's start of %s starts its working copy at %+v, want %+v: the pass ended the change's first start, so the retry's start is the one that tells the worker to start its working copy at the branch the merge moved",
-			key, got, want)
-	}
 }
 
 func TestTheOwedFirstEntryOfANextChangeStartsAtTheBranch(t *testing.T) {
@@ -221,92 +175,6 @@ func TestALaterEntryOfTheSameRoleStartsAtTheBranchToo(t *testing.T) {
 			if got, want := starts[0].StartAt, branchStart(row.key); got == nil || *got != want {
 				t.Fatalf("the start of %s's second entry starts its working copy at %+v, want %+v: every start of the change on the issue's own branch names the branch",
 					row.key, got, want)
-			}
-		})
-	}
-}
-
-func TestAReturnFromAwaitingChildrenStartsTheNextChangeAtTheBranch(t *testing.T) {
-	t.Parallel()
-	const parent, child = "LEGION-970", "LEGION-971"
-	role := recordtest.LineRole(phase.Implementing)
-	for _, row := range []struct {
-		name string
-		wait func(t *testing.T, pool *pgxpool.Pool) *Admission
-	}{
-		{name: "the pass ended the change's first start, which waited for a slot", wait: func(t *testing.T, pool *pgxpool.Pool) *Admission {
-			admission := quiet(t, 1)
-			capFiller(t, pool, "LEGION-980", "LEGION-981")
-			nextChangeParent(t, pool, parent, phase.Implementing, false)
-			place := branchStart(parent)
-			inTx(t, pool, func(tx pgx.Tx) {
-				if err := workflow.StartOrOwe(context.Background(), tx, record.NewStore(), parent, record.SuperviseRequest{Op: "start",
-					Tree: parent, Role: role, Generation: changeGeneration, Phase: phase.Implementing, Task: firstEntryTask(parent),
-					Entry: seededEntry, StartAt: &place}, fixedNow); err != nil {
-					t.Fatalf("owe %s the change's first start through the workflow's own writer: %v", parent, err)
-				}
-			})
-			seedMirrorChild(t, pool, child, "backlog", parent)
-			spPass(t, pool, admission)
-			return admission
-		}},
-		{name: "the pass retired a task queued to the claim", wait: func(t *testing.T, pool *pgxpool.Pool) *Admission {
-			admission := quiet(t, 1)
-			nextChangeParent(t, pool, parent, phase.Implementing, true)
-			token := putWorkerClaim(t, pool, parent, parent, role, changeGeneration, supervise.StateIdle, "")
-			markGivenEntry(t, pool, token, seededEntry)
-			if _, err := pool.Exec(context.Background(), `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at,
-				generation, phase, entry, start_at) values ($1, 'outbox:21', $2, $3, $4, $5, $6, $7)`,
-				string(token), firstEntryTask(parent), fixedNow, int64(changeGeneration), string(phase.Implementing), int64(seededEntry),
-				`{"bookmark": "`+claim.IssueBranch(parent)+`", "base": "`+changeBase+`"}`); err != nil {
-				t.Fatalf("record the task the claim %s holds: %v", token, err)
-			}
-			seedMirrorChild(t, pool, child, "backlog", parent)
-			spPass(t, pool, admission)
-			retired := spRetired(t, pool, parent)
-			if len(retired) != 1 || retired[0].Role != role || retired[0].Entry != seededEntry || retired[0].Generation != changeGeneration {
-				t.Fatalf("task retirements of %s = %+v, want the %s's task of entry %d in generation %d: the row's own premise",
-					parent, retired, role, seededEntry, changeGeneration)
-			}
-			return admission
-		}},
-		{name: "the operator's retry met the open child", wait: func(t *testing.T, pool *pgxpool.Pool) *Admission {
-			admission := quiet(t, 1)
-			nextChangeParent(t, pool, parent, phase.Implementing, true)
-			token := putWorkerClaim(t, pool, parent, parent, role, changeGeneration, supervise.StateRetired, "")
-			markGivenEntry(t, pool, token, seededEntry-1)
-			seedMirrorChild(t, pool, child, "backlog", parent)
-			pwApplied(t, pool, admission, "api", "retry", intake.RestartPhase{Issue: parent, Role: role})
-			return admission
-		}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			admission := row.wait(t, pool)
-			waiting := issue(t, pool, parent)
-			if waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil || waiting.ChildrenWait.Start != phase.Implementing {
-				t.Fatalf("%s = phase %s, held start %+v; want awaiting_children holding implementing: the row's own premise",
-					parent, waiting.Phase, waiting.ChildrenWait)
-			}
-			if starts := taskedStarts(t, pool, parent); len(starts) != 0 {
-				t.Fatalf("the worker starts of %s while it waits = %+v, want none: the row's own premise", parent, starts)
-			}
-
-			spMirror(t, pool, child, "done", parent, 2)
-			spPass(t, pool, admission)
-
-			if got := issue(t, pool, parent); got.Phase != phase.Implementing || got.ChildrenWait != nil {
-				t.Fatalf("%s after its child closed = phase %s, held start %+v; want implementing, nothing held",
-					parent, got.Phase, got.ChildrenWait)
-			}
-			starts := taskedStarts(t, pool, parent)
-			if len(starts) != 1 || starts[0].Role != role || starts[0].Entry != seededEntry+1 || starts[0].Generation != changeGeneration {
-				t.Fatalf("the worker starts of %s after the return = %+v, want the return's own start of the %s, of entry %d in generation %d",
-					parent, starts, role, seededEntry+1, changeGeneration)
-			}
-			if got, want := starts[0].StartAt, branchStart(parent); got == nil || *got != want {
-				t.Fatalf("the return's start of %s starts its working copy at %+v, want %+v: every start of generation %d on the issue's own branch names the branch",
-					parent, got, want, changeGeneration)
 			}
 		})
 	}

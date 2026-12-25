@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -65,7 +67,7 @@ func childCheckRig(t *testing.T) checkRig {
 	t.Helper()
 	rig := newCheckRig(t)
 	seedMergingChild(t, rig.pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
-	rig.apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
+	takeMergeOf(t, rig, "LEGION-209", 43, "merge-43")
 	rig.closeChild()
 	return rig
 }
@@ -1003,4 +1005,23 @@ func outboxKindCount(t *testing.T, pool *pgxpool.Pool, issue string, kind record
 		t.Fatalf("count outbox rows of kind %s for %s: %v", kind, issue, err)
 	}
 	return count
+}
+
+// takeMergeOf records the pull request as merged and takes its merge as the core's merge take does,
+// which opens the issue's production check; GitHub's merge event no longer reaches the engine.
+func takeMergeOf(t *testing.T, rig checkRig, issue string, number int, mergeSHA string) {
+	t.Helper()
+	if _, err := rig.pool.Exec(t.Context(), `update pull_requests set state = 'merged', merge_sha = $3 where repo = 'sjawhar/legion' and number = $1 and issue = $2`,
+		number, issue, mergeSHA); err != nil {
+		t.Fatalf("record the merge of #%d: %v", number, err)
+	}
+	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		stored, err := record.NewStore().Issue(ctx, tx, issue)
+		if err != nil || stored == nil {
+			return fmt.Errorf("read %s: %v", issue, err)
+		}
+		return rig.engine.TakeMerge(ctx, tx, *stored, "default", "sjawhar/legion", number, false)
+	}); err != nil {
+		t.Fatalf("take the merge of #%d for %s: %v", number, issue, err)
+	}
 }

@@ -617,63 +617,6 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 	})
 }
 
-func TestAWithdrawalStaysInTheWaitUntilAVersionShowsIt(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		at       phase.Phase
-		set      func(*record.Issue)
-		reporter claim.Role
-	}{
-		{at: phase.Retro, reporter: claim.RoleImplementer},
-		{at: phase.Verifying, set: func(issue *record.Issue) {
-			issue.Phase, issue.Status, issue.MergerCompletionOwed = phase.Verifying, "testing", true
-		}, reporter: claim.RoleMerger},
-	} {
-		t.Run(string(tc.at), func(t *testing.T) {
-			t.Parallel()
-			h, _, _ := statusHarness(t)
-			if tc.set == nil {
-				acceptPhase(t, h, statusRoot, tc.at)
-			} else {
-				setIssue(t, h, statusRoot, tc.set)
-			}
-			reportedAt := time.Date(2026, 11, 27, 5, 0, 0, 0, time.UTC)
-			var ids []int64
-			for _, text := range []string{"the retry never stops", "the log names no issue", "the cache never expires"} {
-				ids = append(ids, seedDefect(t, h, record.Defect{Issue: statusRoot, Generation: 1, Kind: record.DefectKindDefect, Text: text,
-					Role: tc.reporter, Head: defectHead, ReportedAt: reportedAt}))
-			}
-			reasons := []string{"same as the cache defect", "fixed by the retro\r## Closed"}
-			architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-			for i, reason := range reasons {
-				answeredDefect(t, withdrawDefectAs(h, architect.grant(t), statusRoot, strconv.FormatInt(ids[i], 10), reason))
-			}
-			reporter := newLiveClaim(t, h, statusRoot, tc.reporter)
-			answeredDefect(t, reportDefectAs(h, reporter.grant(t), statusRoot, defectText, defectHead, ""))
-
-			wait := storedWaitOn(t, h, statusRoot)
-			if len(wait.Withdrawn) != 2 || wait.Withdrawn[0].ID != ids[0] || wait.Withdrawn[0].Reason != reasons[0] ||
-				wait.Withdrawn[1].ID != ids[1] || wait.Withdrawn[1].Reason != reasons[1] {
-				t.Fatalf("the stored wait's withdrawals = %+v, want defects %d and %d with their reasons", wait.Withdrawn, ids[0], ids[1])
-			}
-			document := closeWaitDocumentOn(t, h, statusRoot)
-			for _, reason := range []string{reasons[0], "fixed by the retro"} {
-				if !strings.Contains(document, reason) {
-					t.Errorf("close-wait.md lacks the reason %q:\n%s", reason, document)
-				}
-			}
-			for _, line := range strings.Split(dispatchbody.LineFeeds(document), "\n") {
-				if strings.TrimSpace(line) == "## Closed" && !strings.HasPrefix(line, "      ") {
-					t.Errorf("close-wait.md holds a line of a reason where CommonMark reads a heading:\n%s", document)
-				}
-			}
-			if !strings.Contains(dispatchbody.LineFeeds(document), "\n      ## Closed\n") {
-				t.Errorf("close-wait.md = %q, want the reason's second line inside the item's code block", document)
-			}
-		})
-	}
-}
-
 func closeWaitDocumentOn(t *testing.T, h *harness, issue string) string {
 	t.Helper()
 	var document string

@@ -153,7 +153,7 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 		}
 	})
 
-	t.Run("at merging the merger stops, and a merge GitHub still lands takes the issue into verifying, as it takes an upgraded default plan's hold", func(t *testing.T) {
+	t.Run("at merging the merger stops", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Admitted)
@@ -169,41 +169,6 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 		}
 		if stops := superviseRowsOf(t, pool, root.Key, "step_stop"); len(stops) != 1 || stops[0].Role != claim.RoleMerger {
 			t.Fatalf("the step stops = %+v, want one of the merger", stops)
-		}
-
-		if result := apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"}); result.Refusal != nil {
-			t.Fatalf("the merge was refused: %+v", result.Refusal)
-		}
-		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Verifying || issue.Hold != nil {
-			t.Fatalf("%s stands in %s (hold %+v) after its merge, want verifying: its close waits for its checks", root.Key, issue.Phase, issue.Hold)
-		}
-		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskDone {
-			t.Fatalf("task a is %s after its issue's merge, want done", task.State)
-		}
-		var ends []string
-		for _, write := range stepWrites(t, pool, root.Key) {
-			if isEnd(write) && write.Role == "merger" {
-				ends = append(ends, resultOf(write))
-			}
-		}
-		if !reflect.DeepEqual(ends, []string{"stopped"}) {
-			t.Fatalf("the merger's step record ends %v, want the one end of the stop, stopped", ends)
-		}
-
-		unplanned := migratedPool(t)
-		held := stepRoot(t, unplanned, phase.Held)
-		held.Hold = &record.Hold{From: phase.Merging}
-		seedAt(t, unplanned, held, phase.Held)
-		rollForwardWithoutPlan(t, unplanned, held.Key)
-
-		if result := applyFacts(t, unplanned, engine)("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"}); result.Refusal != nil {
-			t.Fatalf("the merge of the upgraded issue's default task was refused: %+v", result.Refusal)
-		}
-		if issue := issueOf(t, unplanned, engine, held.Key); issue.Phase != phase.Verifying || issue.Hold != nil {
-			t.Fatalf("%s on the upgraded default plan stands in %s (hold %+v) after its merge, want verifying", held.Key, issue.Phase, issue.Hold)
-		}
-		if notices := noticesOf(t, unplanned, held.Key, "pr-merged"); len(notices) != 0 {
-			t.Fatalf("the pr-merged notices = %+v, want none: the merge was taken from the hold from merging", notices)
 		}
 	})
 

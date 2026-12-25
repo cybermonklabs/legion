@@ -16,7 +16,7 @@ func TestALooksRetirementReachesTheClaimItsStartReached(t *testing.T) {
 	second := walkSecondAgent(t, "LEGION-209", claim.RoleTester)
 	seedPhase(t, rig.pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: second,
 		StepTask: "test", StepPlace: 2, Entry: 2, EntryTask: "Test the change."})
-	rig.apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
+	takeMergeOf(t, rig, "LEGION-209", 43, "merge-43")
 	rig.closeChild()
 
 	var started []claim.Token

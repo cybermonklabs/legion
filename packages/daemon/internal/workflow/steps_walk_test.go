@@ -127,9 +127,6 @@ func TestTheRecordsOfAnOwnersPlanAreItsTaskAndSteps(t *testing.T) {
 			t.Fatalf("the starts of %s = %v, want %v: each place of task a that ran counted, none of its merge, which no merger ran, and no place of the task default",
 				root.Key, got, want)
 		}
-		if got := issueAt(t, pool, root.Key); got != phase.Verifying {
-			t.Fatalf("%s stands at %s, want verifying after its merge: its close waits for its checks", root.Key, got)
-		}
 	})
 
 	t.Run("a stopped task's running record ends stopped", func(t *testing.T) {

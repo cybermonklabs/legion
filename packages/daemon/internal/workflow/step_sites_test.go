@@ -541,52 +541,6 @@ func TestTheEndNamesTheModelThatAnswered(t *testing.T) {
 	}
 }
 
-func TestAcceptingAndAMergeGitHubMadeGetAStart(t *testing.T) {
-	t.Parallel()
-	t.Run("accepting", func(t *testing.T) {
-		pool := migratedPool(t)
-		seedAt(t, pool, stepRoot(t, pool, phase.Reviewing), phase.Reviewing)
-		move(t, pool, stepEngine(nil), "LEGION-208", TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
-		writes := stepWrites(t, pool, "LEGION-208")
-		if len(writes) != 2 {
-			t.Fatalf("step rows = %+v, want the end of reviewing and the start of accepting", writes)
-		}
-		start := writes[1]
-		if !isStart(start) || start.Step != 5 || start.Role != "acceptance" || start.Type != "review" || start.Agent != treeRoleToken(t, "LEGION-208", claim.RoleArchitect) {
-			t.Fatalf("the start of accepting = %+v, want step 5, acceptance, review, the root's architect", start)
-		}
-	})
-	t.Run("a merge GitHub made", func(t *testing.T) {
-		pool := migratedPool(t)
-		seedAt(t, pool, stepRoot(t, pool, phase.Retro), phase.Retro)
-		seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
-			Branch: "legion/LEGION-208", HeadSHA: "head", MergeSHA: "merge", Failing: []string{}})
-		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleMerger})
-		releaseBeforeEntry(t, pool, "LEGION-208", claim.RoleMerger, 4, stepClock.Add(-48*time.Hour))
-		move(t, pool, stepEngine(nil), "LEGION-208", TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
-		writes := stepWrites(t, pool, "LEGION-208")
-		if len(writes) != 3 {
-			t.Fatalf("step rows = %+v, want the end of the retro, the start of the merge and its end", writes)
-		}
-		assertEnd(t, writes[0], "retro", 0, 1, "passed", nil)
-		start, end := writes[1], writes[2]
-		if !isStart(start) || start.Kind != "merge" || start.Agent != "" || start.Role != "merger" {
-			t.Fatalf("the merge's start = %+v, want a merge with no agent", start)
-		}
-		assertEnd(t, end, "merge", 0, 1, "passed", nil)
-		assertMadeMergePullRequest(t, start, end)
-		if end.ID != start.ID || end.Agent != "" || end.StartedAt == nil || !end.StartedAt.Equal(*start.StartedAt) {
-			t.Fatalf("the merge's end = %+v, want the start's id %s, no agent and the start's moment %v", end, start.ID, start.StartedAt)
-		}
-		if got := issueAt(t, pool, "LEGION-208"); got != phase.Verifying {
-			t.Fatalf("LEGION-208 stands at %s, want verifying: its close waits for its checks", got)
-		}
-		if runs := mergeRuns(t, pool, "LEGION-208"); runs != 0 {
-			t.Fatalf("step_starts holds %d runs of LEGION-208's merge, want none: no merger ran it", runs)
-		}
-	})
-}
-
 func assertMadeMergePullRequest(t *testing.T, start, end record.StepRecord) {
 	t.Helper()
 	if start.StepPullRequest != nil {
@@ -712,66 +666,6 @@ func TestAnIssueRunningAtTheUpgradeEndsWithOneRecord(t *testing.T) {
 	if end.ID != StepID("LEGION-208", 1, placeOf("step", 3), 0) || end.StartedAt == nil || !end.StartedAt.Equal(t0) ||
 		end.Role != "tester" || end.Type != "testing" || end.Agent != treeRoleToken(t, "LEGION-208", claim.RoleTester) {
 		t.Fatalf("the end = %+v, want count 0, the tester's identity and its start at %s", end, t0)
-	}
-}
-
-func TestAnUpgradedMergeNamesOnlyAMergerOfItsOwnVisit(t *testing.T) {
-	t.Parallel()
-	retroCompleted := stepClock.Add(-2 * time.Hour)
-	for _, tc := range []struct {
-		name   string
-		entry  time.Time
-		merger bool
-	}{
-		{name: "the merger of an earlier visit", entry: stepClock.Add(-48 * time.Hour)},
-		{name: "the merger of this visit, entered at the completion's moment", entry: retroCompleted, merger: true},
-		{name: "the merger of this visit, entered after the completion", entry: retroCompleted.Add(time.Minute), merger: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedAt(t, pool, stepRoot(t, pool, phase.Merging), phase.Merging)
-			startedUncounted(t, pool, "LEGION-208", placeOf("merge", 0))
-			seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
-				Branch: "legion/LEGION-208", HeadSHA: "head", MergeSHA: "merge", Failing: []string{}})
-			stepChild(t, pool, "LEGION-209", phase.Testing, nil)
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, CompletedAt: retroCompleted})
-			releaseBeforeEntry(t, pool, "LEGION-208", claim.RoleImplementer, 5, retroCompleted.Add(-time.Hour))
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleMerger})
-			releaseBeforeEntry(t, pool, "LEGION-208", claim.RoleMerger, 2, tc.entry)
-			applyFacts(t, pool, stepEngine(nil))("boot", intake.DaemonBooted{Boot: 1})
-			if got := issueAt(t, pool, "LEGION-208"); got != phase.Verifying {
-				t.Fatalf("LEGION-208 stands at %s after the boot took its merge, want verifying", got)
-			}
-			writes := stepWrites(t, pool, "LEGION-208")
-			if !tc.merger {
-				id := StepID("LEGION-208", 1, placeOf("merge", 0), 1)
-				if len(writes) != 2 || writes[0].ID != id || writes[1].ID != id {
-					t.Fatalf("step rows = %+v, want the merge's start and end at the count 1", writes)
-				}
-				start, end := writes[0], writes[1]
-				if !isStart(start) || start.Kind != "merge" || start.Role != "merger" || start.Agent != "" {
-					t.Fatalf("the merge's start = %+v, want a merge with no agent", start)
-				}
-				assertEnd(t, end, "merge", 0, 1, "passed", nil)
-				assertMadeMergePullRequest(t, start, end)
-				if end.Agent != "" || end.Role != "merger" || end.StartedAt == nil || !end.StartedAt.Equal(*start.StartedAt) {
-					t.Fatalf("the merge's end = %+v, want no agent and the start's moment %v: the merger's entry %s is an earlier visit's",
-						end, start.StartedAt, tc.entry)
-				}
-				if runs := mergeRuns(t, pool, "LEGION-208"); runs != 0 {
-					t.Fatalf("step_starts holds %d runs of LEGION-208's merge, want none: no merger ran it", runs)
-				}
-				return
-			}
-			if len(writes) != 1 || writes[0].ID != StepID("LEGION-208", 1, placeOf("merge", 0), 0) {
-				t.Fatalf("step rows = %+v, want the merge's one end at the count 0", writes)
-			}
-			end := writes[0]
-			assertEnd(t, end, "merge", 0, 1, "passed", nil)
-			if end.Agent != treeRoleToken(t, "LEGION-208", claim.RoleMerger) || end.StartedAt == nil || !end.StartedAt.Equal(tc.entry) {
-				t.Fatalf("the merge's end = %+v, want the merger of this visit, started at its entry %s", end, tc.entry)
-			}
-		})
 	}
 }
 
