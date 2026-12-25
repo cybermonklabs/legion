@@ -16,7 +16,6 @@ go_library(
         "scan.go",
         "scanl.go",
         "set.go",
-        "sources.go",
         "touched.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/pgmigrate",
@@ -27,9 +26,7 @@ go_library(
         "//packages/envoy/oplimit",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
-        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
-        "@com_github_wasilibs_go_pgquery//:go-pgquery",
-        "@org_golang_google_protobuf//reflect/protoreflect",
+        "@com_github_wasilibs_go_pgquery//parser",
     ],
 )
 
@@ -60,7 +57,6 @@ go_test(
         "scan_test.go",
         "scanl_test.go",
         "set_test.go",
-        "sources_test.go",
         "testmain_test.go",
         "touched_test.go",
     ],
@@ -88,8 +84,6 @@ go_test(
         "//packages/envoy/lockwaittest",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
-        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
         "@com_github_wasilibs_go_pgquery//parser",
-        "@org_golang_google_protobuf//reflect/protoreflect",
     ],
 )

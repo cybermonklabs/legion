@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  `internal/pgmigrate` reads a marked migration's statement from libpg_query's JSON output and
+  no longer imports `github.com/pganalyze/pg_query_go/v6`, which compiles under cgo with
+  libpg_query's C parser and runs its init in every process that links it. Every Dispatch and
+  broker binary links pgmigrate, so none of them, and none of their test binaries, links that
+  parser now. `pgmigrate.ColumnSources`, which still reads the typed tree, moved to the package
+  `internal/pgmigrate/columnsource` as `columnsource.Find`. `pgmigrate.Load` admits and refuses
+  each migration of the repository as before, with one difference: a marked statement nested so
+  deep that the protobuf form of its tree made the WebAssembly parser trap (a SELECT nested 2,500
+  levels, which PostgreSQL refuses too) is now refused as a text that does not parse, and no
+  longer stops every later parse in the process.
+time: 2026-12-25T09:11:41Z
+custom:
+    Issue: INFRA-9656

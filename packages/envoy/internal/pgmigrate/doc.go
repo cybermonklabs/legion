@@ -30,6 +30,11 @@
 // Postgres's SQL (scanConcurrentIndex) when its turn comes, so a bad statement can fail at its
 // turn after earlier pending Dispatch migrations have applied. When a marked broker migration is
 // pending, the broker parses the set with [Load] before applying any migration.
+// [Load] reads that parse from libpg_query's JSON output (go-pgquery's parser package), never
+// from the typed tree of github.com/pganalyze/pg_query_go/v6: that package compiles under cgo with
+// libpg_query's C parser, whose init would run in every Dispatch and broker binary and test that
+// links this package. Code that needs the typed tree lives in a package of its own, as
+// columnsource does, and runs its parse under [GuardParse].
 //
 // Both stores embed with all:, which includes names starting with an underscore or a dot.
 // An embedded editor swap file therefore fails the load until it is removed and the binary is

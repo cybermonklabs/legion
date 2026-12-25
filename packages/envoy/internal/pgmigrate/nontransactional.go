@@ -3,6 +3,7 @@ package pgmigrate
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,18 +11,25 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	pg_query "github.com/pganalyze/pg_query_go/v6"
 )
 
 type indexStatement struct {
-	Idxname     string
-	Concurrent  bool
-	IfNotExists bool
-	Unique      bool
+	Idxname     string `json:"idxname"`
+	Concurrent  bool   `json:"concurrent"`
+	IfNotExists bool   `json:"if_not_exists"`
+	Unique      bool   `json:"unique"`
 	Relation    struct {
-		Relname    string
-		Schemaname string
-	}
+		Relname    string `json:"relname"`
+		Schemaname string `json:"schemaname"`
+	} `json:"relation"`
+}
+
+type dropStatement struct {
+	Objects    []node `json:"objects"`
+	RemoveType string `json:"removeType"`
+	Behavior   string `json:"behavior"`
+	MissingOK  bool   `json:"missing_ok"`
+	Concurrent bool   `json:"concurrent"`
 }
 
 type concurrentStatement struct {
@@ -46,20 +54,21 @@ func concurrentIndex(sql string) (concurrentStatement, error) {
 	if len(statements) != 1 {
 		return admitted, errors.New(oneStatementRefusal)
 	}
-	if drop := statements[0].GetDropStmt(); drop != nil {
+	if raw, ok := statements[0]["DropStmt"]; ok {
+		var drop dropStatement
+		if err := json.Unmarshal(raw, &drop); err != nil {
+			return admitted, concurrentIndexParseError(err)
+		}
 		return concurrentStatement{Drop: true}, concurrentDropRefusal(drop)
 	}
-	build := statements[0].GetIndexStmt()
-	if build == nil {
+	build, ok := statements[0]["IndexStmt"]
+	if !ok {
 		return admitted, errors.New("non-transactional migration must be " + buildShape + " or " + dropShape)
 	}
+	if err := json.Unmarshal(build, &admitted.Build); err != nil {
+		return concurrentStatement{}, concurrentIndexParseError(err)
+	}
 	index := &admitted.Build
-	index.Idxname = build.GetIdxname()
-	index.Concurrent = build.GetConcurrent()
-	index.IfNotExists = build.GetIfNotExists()
-	index.Unique = build.GetUnique()
-	index.Relation.Relname = build.GetRelation().GetRelname()
-	index.Relation.Schemaname = build.GetRelation().GetSchemaname()
 	if !index.Concurrent || !index.IfNotExists || index.Idxname == "" || index.Relation.Relname == "" {
 		return admitted, errors.New("non-transactional migration must be " + buildShape)
 	}
@@ -81,15 +90,15 @@ func concurrentIndexParseError(err error) error {
 	return fmt.Errorf("parse non-transactional migration: %w", err)
 }
 
-func concurrentDropRefusal(drop *pg_query.DropStmt) error {
+func concurrentDropRefusal(drop dropStatement) error {
 	switch {
-	case drop.GetRemoveType() != pg_query.ObjectType_OBJECT_INDEX:
+	case drop.RemoveType != "OBJECT_INDEX":
 		return errors.New("non-transactional migration may drop nothing but an index, as " + dropShape)
-	case len(drop.GetObjects()) != 1:
+	case len(drop.Objects) != 1:
 		return errors.New("non-transactional migration must drop exactly one index, as " + dropShape)
-	case drop.GetBehavior() != pg_query.DropBehavior_DROP_RESTRICT:
+	case drop.Behavior != "DROP_RESTRICT":
 		return errors.New("non-transactional migration must drop with RESTRICT, the default, as " + dropShape + "; CASCADE drops objects the statement does not name")
-	case !drop.GetConcurrent() || !drop.GetMissingOk():
+	case !drop.Concurrent || !drop.MissingOK:
 		return errors.New("non-transactional migration must be " + dropShape)
 	}
 	return nil

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/pgmigrate/columnsource"
 )
 
 // kind is a kind of value that differs between two replays of a set: the functions whose call in
@@ -96,7 +97,7 @@ type varyingKind struct {
 	versions []int
 }
 
-func kindOf(c column, sources []pgmigrate.ColumnSource) (*kind, error) {
+func kindOf(c column, sources []columnsource.Source) (*kind, error) {
 	var matched []*kind
 	for _, k := range kinds {
 		for _, source := range sources {
@@ -127,7 +128,7 @@ func kindOf(c column, sources []pgmigrate.ColumnSource) (*kind, error) {
 		c, what, describeSources(sources), strings.Join(names, "; "))
 }
 
-func describeSources(sources []pgmigrate.ColumnSource) string {
+func describeSources(sources []columnsource.Source) string {
 	if len(sources) == 0 {
 		return "no statement of the set writes it"
 	}
@@ -140,13 +141,13 @@ func describeSources(sources []pgmigrate.ColumnSource) string {
 
 func kindsOf(migrations []pgmigrate.Migration, varying map[column][]key) (map[column]varyingKind, []string, []error) {
 	columns := sortedColumns(varying)
-	var listed []pgmigrate.TableColumn
+	var listed []columnsource.TableColumn
 	for _, c := range columns {
 		if c.Schema == "public" {
-			listed = append(listed, pgmigrate.TableColumn{Table: c.Table, Column: c.Column})
+			listed = append(listed, columnsource.TableColumn{Table: c.Table, Column: c.Column})
 		}
 	}
-	sources, err := pgmigrate.ColumnSources(migrations, listed)
+	sources, err := columnsource.Find(migrations, listed)
 	if err != nil {
 		return nil, nil, []error{fmt.Errorf("read the sources of the varying columns: %w", err)}
 	}
@@ -158,9 +159,9 @@ func kindsOf(migrations []pgmigrate.Migration, varying map[column][]key) (map[co
 	var records []string
 	var problems []error
 	for _, c := range columns {
-		var written []pgmigrate.ColumnSource
+		var written []columnsource.Source
 		if c.Schema == "public" {
-			written = sources[pgmigrate.TableColumn{Table: c.Table, Column: c.Column}]
+			written = sources[columnsource.TableColumn{Table: c.Table, Column: c.Column}]
 		}
 		k, err := kindOf(c, written)
 		if err != nil {

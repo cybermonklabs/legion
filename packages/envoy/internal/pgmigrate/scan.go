@@ -169,20 +169,27 @@ func blankComments(text string, out []byte, at int, body bool) {
 func Statements(text string) []string {
 	blanked := WithoutComments(text)
 	var statements []string
-	from := 0
-	cut := func(to int) {
-		if statement := strings.TrimSpace(blanked[from:to]); statement != "" {
+	for _, span := range StatementSpans(text) {
+		if statement := strings.TrimSpace(blanked[span[0]:span[1]]); statement != "" {
 			statements = append(statements, statement)
 		}
 	}
+	return statements
+}
+
+// StatementSpans cuts text at each semicolon that this package's lexer reads as the end of a
+// statement, with standard_conforming_strings on, and returns each piece's start and end offset;
+// the last piece runs to the end of the text.
+func StatementSpans(text string) [][2]int {
+	var spans [][2]int
+	from := 0
 	lexSQL(text, true, func(token sqlToken) {
 		if token.kind == sqlOther && text[token.start:token.end] == ";" {
-			cut(token.start)
+			spans = append(spans, [2]int{from, token.start})
 			from = token.end
 		}
 	}, nil)
-	cut(len(text))
-	return statements
+	return append(spans, [2]int{from, len(text)})
 }
 
 func isDigit(c byte) bool { return '0' <= c && c <= '9' }

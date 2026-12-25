@@ -1,4 +1,12 @@
-package pgmigrate
+// Package columnsource finds each statement of a migration set that writes a column a caller
+// lists, and the functions its expression calls, from libpg_query's typed parse tree.
+//
+// It is a package of its own, apart from pgmigrate, because the typed tree's package,
+// github.com/pganalyze/pg_query_go/v6, compiles under cgo with libpg_query's C parser, whose init
+// runs in every process that links it; pgmigrate, which every Dispatch and broker binary and their
+// tests link, reads libpg_query's JSON instead. Each parse runs under pgmigrate.GuardParse, so a
+// trap of the parser here or in pgmigrate refuses every later parse in the process.
+package columnsource
 
 import (
 	"cmp"
@@ -8,28 +16,31 @@ import (
 	"unicode"
 
 	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pgquery "github.com/wasilibs/go-pgquery"
 	"google.golang.org/protobuf/reflect/protoreflect"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 type TableColumn struct {
 	Table, Column string
 }
 
-type ColumnSource struct {
+type Source struct {
 	File  string
 	Line  int
 	Text  string
 	Calls []string
 }
 
-func ColumnSources(migrations []Migration, columns []TableColumn) (map[TableColumn][]ColumnSource, error) {
+func Find(migrations []pgmigrate.Migration, columns []TableColumn) (map[TableColumn][]Source, error) {
 	listed := map[string][]string{}
 	for _, column := range columns {
 		if !slices.Contains(listed[column.Table], column.Column) {
 			listed[column.Table] = append(listed[column.Table], column.Column)
 		}
 	}
-	sources := map[TableColumn][]ColumnSource{}
+	sources := map[TableColumn][]Source{}
 	for _, migration := range migrations {
 		if migration.Baseline != nil {
 			continue
@@ -40,7 +51,7 @@ func ColumnSources(migrations []Migration, columns []TableColumn) (map[TableColu
 		}
 		for _, place := range places {
 			line, text := lineAt(migration.SQL, place.offset)
-			sources[place.column] = append(sources[place.column], ColumnSource{
+			sources[place.column] = append(sources[place.column], Source{
 				File: migration.Name, Line: line, Text: text, Calls: place.calls,
 			})
 		}
@@ -54,11 +65,11 @@ type columnPlace struct {
 	calls  []string
 }
 
-func filePlaces(migration Migration, listed map[string][]string) ([]columnPlace, error) {
+func filePlaces(migration pgmigrate.Migration, listed map[string][]string) ([]columnPlace, error) {
 	sql := migration.SQL
-	blanked := WithoutComments(sql)
+	blanked := pgmigrate.WithoutComments(sql)
 	var places []columnPlace
-	for _, span := range statementSpans(sql) {
+	for _, span := range pgmigrate.StatementSpans(sql) {
 		from, to := span[0], span[1]
 		if !namesListedTable(strings.ToLower(blanked[from:to]), listed) {
 			continue
@@ -86,16 +97,33 @@ func filePlaces(migration Migration, listed map[string][]string) ([]columnPlace,
 	return places, nil
 }
 
-func statementSpans(text string) [][2]int {
-	var spans [][2]int
-	from := 0
-	lexSQL(text, true, func(token sqlToken) {
-		if token.kind == sqlOther && text[token.start:token.end] == ";" {
-			spans = append(spans, [2]int{from, token.start})
-			from = token.end
+func parseTree(sql string) (*pg_query.ParseResult, error) {
+	var tree *pg_query.ParseResult
+	err := pgmigrate.GuardParse(sql, func(sql string) error {
+		var err error
+		tree, err = pgquery.Parse(sql)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return tree, nil
+}
+
+func statementsOf(sql string, tree *pg_query.ParseResult) ([]*pg_query.Node, bool) {
+	statements := make([]*pg_query.Node, len(tree.GetStmts()))
+	for i, s := range tree.GetStmts() {
+		location := int(s.GetStmtLocation())
+		end := len(sql)
+		if s.GetStmtLen() > 0 {
+			end = location + int(s.GetStmtLen())
 		}
-	}, nil)
-	return append(spans, [2]int{from, len(text)})
+		if s.GetStmt().GetNode() == nil || location < 0 || location > end || end > len(sql) {
+			return nil, false
+		}
+		statements[i] = s.GetStmt()
+	}
+	return statements, true
 }
 
 func namesListedTable(lower string, listed map[string][]string) bool {
@@ -339,6 +367,10 @@ func walk(m protoreflect.Message, visit func(protoreflect.Message)) {
 		}
 		return true
 	})
+}
+
+func isIdentCont(c byte) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || c == '_' || c >= 0x80 || '0' <= c && c <= '9' || c == '$'
 }
 
 func lineAt(text string, offset int) (int, string) {

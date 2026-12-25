@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/pgmigrate/columnsource"
 )
 
 func TestColumnSourcesReadTheShippedSet(t *testing.T) {
@@ -16,7 +17,7 @@ func TestColumnSourcesReadTheShippedSet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[pgmigrate.TableColumn]*kind{
+	want := map[columnsource.TableColumn]*kind{
 		{Table: "graph_nodes", Column: "made_at"}:                        &transactionTime,
 		{Table: "graph_tuples", Column: "at"}:                            &transactionTime,
 		{Table: "embeddings_rate_limit", Column: "last_refill_at"}:       &transactionTime,
@@ -27,13 +28,13 @@ func TestColumnSourcesReadTheShippedSet(t *testing.T) {
 		{Table: "priority_members_order_fill", Column: "migration_xid"}:  &transactionID,
 		{Table: "meaning_vectors_fill", Column: "progress_at"}:           &clockTime,
 	}
-	var columns []pgmigrate.TableColumn
+	var columns []columnsource.TableColumn
 	for c := range want {
 		columns = append(columns, c)
 	}
-	sources, err := pgmigrate.ColumnSources(set, columns)
+	sources, err := columnsource.Find(set, columns)
 	if err != nil {
-		t.Fatalf("ColumnSources refuses the shipped set: %v", err)
+		t.Fatalf("columnsource.Find refuses the shipped set: %v", err)
 	}
 	for c, wantKind := range want {
 		got, err := kindOf(column{Schema: "public", Table: c.Table, Column: c.Column}, sources[c])
@@ -49,17 +50,17 @@ func TestColumnSourcesReadTheShippedSet(t *testing.T) {
 
 func TestAColumnTakesTheKindThatCoversEveryOtherKindItsSourcesCall(t *testing.T) {
 	t.Parallel()
-	source := func(calls ...string) pgmigrate.ColumnSource {
-		return pgmigrate.ColumnSource{File: "0001_t.up.sql", Line: 1, Text: "t", Calls: calls}
+	source := func(calls ...string) columnsource.Source {
+		return columnsource.Source{File: "0001_t.up.sql", Line: 1, Text: "t", Calls: calls}
 	}
 	for _, tc := range []struct {
 		name    string
-		sources []pgmigrate.ColumnSource
+		sources []columnsource.Source
 		want    *kind
 	}{
-		{"a clock alone", []pgmigrate.ColumnSource{source("clock_timestamp")}, &clockTime},
-		{"a transaction time and a clock", []pgmigrate.ColumnSource{source("now"), source("statement_timestamp")}, &clockTime},
-		{"a transaction id and a clock", []pgmigrate.ColumnSource{source("pg_current_xact_id"), source("clock_timestamp")}, nil},
+		{"a clock alone", []columnsource.Source{source("clock_timestamp")}, &clockTime},
+		{"a transaction time and a clock", []columnsource.Source{source("now"), source("statement_timestamp")}, &clockTime},
+		{"a transaction id and a clock", []columnsource.Source{source("pg_current_xact_id"), source("clock_timestamp")}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

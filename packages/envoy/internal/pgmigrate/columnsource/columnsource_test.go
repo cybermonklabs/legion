@@ -1,21 +1,23 @@
-package pgmigrate
+package columnsource
 
 import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-func TestColumnSourcesFindEachCallThatWritesAColumn(t *testing.T) {
+func TestFindNamesEachCallThatWritesAColumn(t *testing.T) {
 	t.Parallel()
 	const a = "0001_a.up.sql"
-	file := func(sql string) []Migration { return []Migration{{Version: 1, Name: a, SQL: sql}} }
+	file := func(sql string) []pgmigrate.Migration { return []pgmigrate.Migration{{Version: 1, Name: a, SQL: sql}} }
 	tc := func(table, column string) TableColumn { return TableColumn{Table: table, Column: column} }
 	for _, row := range []struct {
 		name       string
-		migrations []Migration
+		migrations []pgmigrate.Migration
 		columns    []TableColumn
-		want       map[TableColumn][]ColumnSource
+		want       map[TableColumn][]Source
 		wantErr    string
 	}{
 		{
@@ -25,7 +27,7 @@ func TestColumnSourcesFindEachCallThatWritesAColumn(t *testing.T) {
 				"values (1, 'x', now()),\n" +
 				"  (2, 'y', 'epoch');\n"),
 			columns: []TableColumn{tc("t", "b"), tc("t", "c")},
-			want: map[TableColumn][]ColumnSource{
+			want: map[TableColumn][]Source{
 				tc("t", "b"): {
 					{File: a, Line: 3, Text: "values (1, 'x', now()),"},
 					{File: a, Line: 4, Text: "(2, 'y', 'epoch');"},
@@ -43,7 +45,7 @@ func TestColumnSourcesFindEachCallThatWritesAColumn(t *testing.T) {
 				"  coalesce(h.at, statement_timestamp())\n" +
 				"from h;\n"),
 			columns: []TableColumn{tc("t", "a"), tc("t", "c")},
-			want: map[TableColumn][]ColumnSource{
+			want: map[TableColumn][]Source{
 				tc("t", "a"): {{File: a, Line: 2, Text: "select h.a,"}},
 				tc("t", "c"): {{File: a, Line: 3, Text: "coalesce(h.at, statement_timestamp())", Calls: []string{"statement_timestamp"}}},
 			},
@@ -55,7 +57,7 @@ func TestColumnSourcesFindEachCallThatWritesAColumn(t *testing.T) {
 				"union all\n" +
 				"select 2, transaction_timestamp();\n"),
 			columns: []TableColumn{tc("t", "c")},
-			want: map[TableColumn][]ColumnSource{
+			want: map[TableColumn][]Source{
 				tc("t", "c"): {
 					{File: a, Line: 2, Text: "select 1, now()", Calls: []string{"now"}},
 					{File: a, Line: 4, Text: "select 2, transaction_timestamp();", Calls: []string{"transaction_timestamp"}},
@@ -67,7 +69,7 @@ func TestColumnSourcesFindEachCallThatWritesAColumn(t *testing.T) {
 			migrations: file("insert into t (c)\n" +
 				"select case when not h.s then now() end from h;\n"),
 			columns: []TableColumn{tc("t", "c")},
-			want: map[TableColumn][]ColumnSource{
+			want: map[TableColumn][]Source{
 				tc("t", "c"): {{File: a, Line: 2, Text: "select case when not h.s then now() end from h;", Calls: []string{"now"}}},
 			},
 		},
@@ -77,7 +79,7 @@ func TestColumnSourcesFindEachCallThatWritesAColumn(t *testing.T) {
 				"  'epoch'::timestamptz\n" +
 				"  + interval '1 day';\n"),
 			columns: []TableColumn{tc("t", "c")},
-			want: map[TableColumn][]ColumnSource{
+			want: map[TableColumn][]Source{
 				tc("t", "c"): {{File: a, Line: 2, Text: "'epoch'::timestamptz"}},
 			},
 		},
@@ -85,7 +87,7 @@ func TestColumnSourcesFindEachCallThatWritesAColumn(t *testing.T) {
 			name:       "an update's set",
 			migrations: file("update priority_members_fill set migration_xid = pg_current_xact_id();\n"),
 			columns:    []TableColumn{tc("priority_members_fill", "migration_xid")},
-			want: map[TableColumn][]ColumnSource{
+			want: map[TableColumn][]Source{
 				tc("priority_members_fill", "migration_xid"): {{File: a, Line: 1, Text: "update priority_members_fill set migration_xid = pg_current_xact_id();", Calls: []string{"pg_current_xact_id"}}},
 			},
 		},
@@ -94,7 +96,7 @@ func TestColumnSourcesFindEachCallThatWritesAColumn(t *testing.T) {
 			migrations: file("update t set a = 1, c = current_timestamp;\n" +
 				"UPDATE T SET C = LOCALTIMESTAMP(3);\n"),
 			columns: []TableColumn{tc("t", "c")},
-			want: map[TableColumn][]ColumnSource{
+			want: map[TableColumn][]Source{
 				tc("t", "c"): {
 					{File: a, Line: 1, Text: "update t set a = 1, c = current_timestamp;", Calls: []string{"current_timestamp"}},
 					{File: a, Line: 2, Text: "UPDATE T SET C = LOCALTIMESTAMP(3);", Calls: []string{"localtimestamp"}},
@@ -106,7 +108,7 @@ func TestColumnSourcesFindEachCallThatWritesAColumn(t *testing.T) {
 			migrations: file("update t set c = greatest(clock_timestamp(), now(),\n" +
 				"  (select max(pg_catalog.now()) from h), clock_timestamp());\n"),
 			columns: []TableColumn{tc("t", "c")},
-			want: map[TableColumn][]ColumnSource{
+			want: map[TableColumn][]Source{
 				tc("t", "c"): {{File: a, Line: 1, Text: "update t set c = greatest(clock_timestamp(), now(),", Calls: []string{"clock_timestamp", "now", "max"}}},
 			},
 		},
@@ -117,7 +119,7 @@ func TestColumnSourcesFindEachCallThatWritesAColumn(t *testing.T) {
 				"  c timestamptz not null default now()\n" +
 				");\n"),
 			columns: []TableColumn{tc("t", "c")},
-			want: map[TableColumn][]ColumnSource{
+			want: map[TableColumn][]Source{
 				tc("t", "c"): {{File: a, Line: 3, Text: "c timestamptz not null default now()", Calls: []string{"now"}}},
 			},
 		},
@@ -126,7 +128,7 @@ func TestColumnSourcesFindEachCallThatWritesAColumn(t *testing.T) {
 			migrations: file("alter table t alter column c set default clock_timestamp();\n" +
 				"alter table t alter column c drop default;\n"),
 			columns: []TableColumn{tc("t", "c")},
-			want: map[TableColumn][]ColumnSource{
+			want: map[TableColumn][]Source{
 				tc("t", "c"): {{File: a, Line: 1, Text: "alter table t alter column c set default clock_timestamp();", Calls: []string{"clock_timestamp"}}},
 			},
 		},
@@ -134,7 +136,7 @@ func TestColumnSourcesFindEachCallThatWritesAColumn(t *testing.T) {
 			name:       "an added column's default",
 			migrations: file("alter table t add column a int, add column d timestamptz default statement_timestamp();\n"),
 			columns:    []TableColumn{tc("t", "d")},
-			want: map[TableColumn][]ColumnSource{
+			want: map[TableColumn][]Source{
 				tc("t", "d"): {{File: a, Line: 1, Text: "alter table t add column a int, add column d timestamptz default statement_timestamp();", Calls: []string{"statement_timestamp"}}},
 			},
 		},
@@ -142,7 +144,7 @@ func TestColumnSourcesFindEachCallThatWritesAColumn(t *testing.T) {
 			name:       "a generated column's expression",
 			migrations: file("alter table t add column e text generated always as (md5(a::text)) stored;\n"),
 			columns:    []TableColumn{tc("t", "e")},
-			want: map[TableColumn][]ColumnSource{
+			want: map[TableColumn][]Source{
 				tc("t", "e"): {{File: a, Line: 1, Text: "alter table t add column e text generated always as (md5(a::text)) stored;", Calls: []string{"md5"}}},
 			},
 		},
@@ -150,7 +152,7 @@ func TestColumnSourcesFindEachCallThatWritesAColumn(t *testing.T) {
 			name:       "an alter column type's USING expression",
 			migrations: file("alter table t alter column c type timestamptz using to_timestamp(a);\n"),
 			columns:    []TableColumn{tc("t", "c")},
-			want: map[TableColumn][]ColumnSource{
+			want: map[TableColumn][]Source{
 				tc("t", "c"): {{File: a, Line: 1, Text: "alter table t alter column c type timestamptz using to_timestamp(a);", Calls: []string{"to_timestamp"}}},
 			},
 		},
@@ -159,7 +161,7 @@ func TestColumnSourcesFindEachCallThatWritesAColumn(t *testing.T) {
 			migrations: file("insert into t values (1,\n" +
 				"  now());\n"),
 			columns: []TableColumn{tc("t", "a"), tc("t", "c")},
-			want: map[TableColumn][]ColumnSource{
+			want: map[TableColumn][]Source{
 				tc("t", "a"): {
 					{File: a, Line: 1, Text: "insert into t values (1,"},
 					{File: a, Line: 2, Text: "now());", Calls: []string{"now"}},
@@ -175,7 +177,7 @@ func TestColumnSourcesFindEachCallThatWritesAColumn(t *testing.T) {
 			migrations: file("insert into t (a, c) values (1, now())\n" +
 				"on conflict (a) do update set c = clock_timestamp();\n"),
 			columns: []TableColumn{tc("t", "c")},
-			want: map[TableColumn][]ColumnSource{
+			want: map[TableColumn][]Source{
 				tc("t", "c"): {
 					{File: a, Line: 1, Text: "insert into t (a, c) values (1, now())", Calls: []string{"now"}},
 					{File: a, Line: 2, Text: "on conflict (a) do update set c = clock_timestamp();", Calls: []string{"clock_timestamp"}},
@@ -187,7 +189,7 @@ func TestColumnSourcesFindEachCallThatWritesAColumn(t *testing.T) {
 			migrations: file("update t set (a, c) = (1, now());\n" +
 				"update t set (c, a) = (select clock_timestamp(), 2);\n"),
 			columns: []TableColumn{tc("t", "a"), tc("t", "c")},
-			want: map[TableColumn][]ColumnSource{
+			want: map[TableColumn][]Source{
 				tc("t", "a"): {
 					{File: a, Line: 1, Text: "update t set (a, c) = (1, now());"},
 					{File: a, Line: 2, Text: "update t set (c, a) = (select clock_timestamp(), 2);"},
@@ -202,7 +204,7 @@ func TestColumnSourcesFindEachCallThatWritesAColumn(t *testing.T) {
 			name:       "an insert inside a with clause",
 			migrations: file("with moved as (insert into t (c) values (now()) returning a) select count(*) from moved;\n"),
 			columns:    []TableColumn{tc("t", "c")},
-			want: map[TableColumn][]ColumnSource{
+			want: map[TableColumn][]Source{
 				tc("t", "c"): {{File: a, Line: 1, Text: "with moved as (insert into t (c) values (now()) returning a) select count(*) from moved;", Calls: []string{"now"}}},
 			},
 		},
@@ -217,16 +219,16 @@ func TestColumnSourcesFindEachCallThatWritesAColumn(t *testing.T) {
 				"end\n" +
 				"$$;\n"),
 			columns: []TableColumn{tc("t", "c")},
-			want:    map[TableColumn][]ColumnSource{},
+			want:    map[TableColumn][]Source{},
 		},
 		{
 			name: "the sources follow the migrations' order, each naming its file",
-			migrations: []Migration{
+			migrations: []pgmigrate.Migration{
 				{Version: 1, Name: "0001_a.up.sql", SQL: "create table t (c timestamptz default now());\n"},
 				{Version: 2, Name: "0002_b.up.sql", SQL: "-- the second\nupdate t set c = clock_timestamp();\n"},
 			},
 			columns: []TableColumn{tc("t", "c")},
-			want: map[TableColumn][]ColumnSource{
+			want: map[TableColumn][]Source{
 				tc("t", "c"): {
 					{File: "0001_a.up.sql", Line: 1, Text: "create table t (c timestamptz default now());", Calls: []string{"now"}},
 					{File: "0002_b.up.sql", Line: 2, Text: "update t set c = clock_timestamp();", Calls: []string{"clock_timestamp"}},
@@ -238,7 +240,7 @@ func TestColumnSourcesFindEachCallThatWritesAColumn(t *testing.T) {
 			migrations: file("insert into graph_nodes (kind, made_at) values ('a', now());\n" +
 				"update public.priority_members_fill set migration_xid = pg_current_xact_id();\n"),
 			columns: []TableColumn{tc("graph_nodes", "made_at"), tc("priority_members_fill", "migration_xid")},
-			want: map[TableColumn][]ColumnSource{
+			want: map[TableColumn][]Source{
 				tc("graph_nodes", "made_at"):                 {{File: a, Line: 1, Text: "insert into graph_nodes (kind, made_at) values ('a', now());", Calls: []string{"now"}}},
 				tc("priority_members_fill", "migration_xid"): {{File: a, Line: 2, Text: "update public.priority_members_fill set migration_xid = pg_current_xact_id();", Calls: []string{"pg_current_xact_id"}}},
 			},
@@ -248,22 +250,22 @@ func TestColumnSourcesFindEachCallThatWritesAColumn(t *testing.T) {
 			migrations: file("update other.t set c = now();\n" +
 				"update public.t set c = clock_timestamp();\n"),
 			columns: []TableColumn{tc("t", "c")},
-			want: map[TableColumn][]ColumnSource{
+			want: map[TableColumn][]Source{
 				tc("t", "c"): {{File: a, Line: 2, Text: "update public.t set c = clock_timestamp();", Calls: []string{"clock_timestamp"}}},
 			},
 		},
 		{
 			name:       "a baseline is no source",
-			migrations: []Migration{{Version: 1, Name: a, SQL: "update t set c = now();\n", Baseline: &Baseline{}}},
+			migrations: []pgmigrate.Migration{{Version: 1, Name: a, SQL: "update t set c = now();\n", Baseline: &pgmigrate.Baseline{}}},
 			columns:    []TableColumn{tc("t", "c")},
-			want:       map[TableColumn][]ColumnSource{},
+			want:       map[TableColumn][]Source{},
 		},
 		{
 			name: "a statement the parser refuses on a table no listed column is of is not parsed",
 			migrations: file("alter table other frobnicate;\n" +
 				"update t set c = now();\n"),
 			columns: []TableColumn{tc("t", "c")},
-			want: map[TableColumn][]ColumnSource{
+			want: map[TableColumn][]Source{
 				tc("t", "c"): {{File: a, Line: 2, Text: "update t set c = now();", Calls: []string{"now"}}},
 			},
 		},
@@ -286,18 +288,18 @@ func TestColumnSourcesFindEachCallThatWritesAColumn(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := ColumnSources(row.migrations, row.columns)
+			got, err := Find(row.migrations, row.columns)
 			if row.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), row.wantErr) {
-					t.Fatalf("ColumnSources = %#v, %v; want an error naming %q", got, err, row.wantErr)
+					t.Fatalf("Find = %#v, %v; want an error naming %q", got, err, row.wantErr)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("ColumnSources: %v", err)
+				t.Fatalf("Find: %v", err)
 			}
 			if !reflect.DeepEqual(got, row.want) {
-				t.Errorf("ColumnSources =\n%#v\nwant\n%#v", got, row.want)
+				t.Errorf("Find =\n%#v\nwant\n%#v", got, row.want)
 			}
 		})
 	}

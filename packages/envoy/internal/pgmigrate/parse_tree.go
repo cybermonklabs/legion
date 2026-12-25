@@ -1,14 +1,14 @@
 package pgmigrate
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
 	"unicode/utf8"
 
-	pg_query "github.com/pganalyze/pg_query_go/v6"
-	pgquery "github.com/wasilibs/go-pgquery"
+	pgparser "github.com/wasilibs/go-pgquery/parser"
 )
 
 var errNotUTF8 = errors.New("the text is not valid UTF-8")
@@ -23,21 +23,50 @@ func (e parserTrappedError) Error() string {
 	return fmt.Sprintf("the parser trapped earlier in this process, on a text whose first line of SQL is %q", e.first)
 }
 
-func parseTree(sql string) (tree *pg_query.ParseResult, err error) {
+// GuardParse runs parse, a parse of sql with libpg_query's WebAssembly, under the guard every such
+// parse in the process shares: it refuses a text that is not valid UTF-8, answers a trap of the
+// parser with an error, and refuses every later text once the parser has trapped.
+func GuardParse(sql string, parse func(sql string) error) (err error) {
 	if first := trappedLine.Load(); first != nil {
-		return nil, parserTrappedError{first: *first}
+		return parserTrappedError{first: *first}
 	}
 	if !utf8.ValidString(sql) {
-		return nil, errNotUTF8
+		return errNotUTF8
 	}
 	defer func() {
 		if recover() != nil {
 			line := firstLine(sql)
 			trappedLine.CompareAndSwap(nil, &line)
-			tree, err = nil, errParserPanicked
+			err = errParserPanicked
 		}
 	}()
-	return pgquery.Parse(sql)
+	return parse(sql)
+}
+
+type parseResult struct {
+	Stmts []struct {
+		Stmt         node `json:"stmt"`
+		StmtLocation int  `json:"stmt_location"`
+		StmtLen      int  `json:"stmt_len"`
+	} `json:"stmts"`
+}
+
+type node map[string]json.RawMessage
+
+func parseTree(sql string) (*parseResult, error) {
+	var tree *parseResult
+	err := GuardParse(sql, func(sql string) error {
+		out, err := pgparser.ParseToJSON(sql)
+		if err != nil {
+			return err
+		}
+		tree = &parseResult{}
+		return json.Unmarshal([]byte(out), tree)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return tree, nil
 }
 
 func firstLine(sql string) string {
@@ -64,18 +93,18 @@ func firstLine(sql string) string {
 	return chosen[:end]
 }
 
-func statementsOf(sql string, tree *pg_query.ParseResult) ([]*pg_query.Node, bool) {
-	statements := make([]*pg_query.Node, len(tree.GetStmts()))
-	for i, s := range tree.GetStmts() {
-		location := int(s.GetStmtLocation())
+func statementsOf(sql string, tree *parseResult) ([]node, bool) {
+	statements := make([]node, len(tree.Stmts))
+	for i, s := range tree.Stmts {
+		location := s.StmtLocation
 		end := len(sql)
-		if s.GetStmtLen() > 0 {
-			end = location + int(s.GetStmtLen())
+		if s.StmtLen > 0 {
+			end = location + s.StmtLen
 		}
-		if s.GetStmt().GetNode() == nil || location < 0 || location > end || end > len(sql) {
+		if len(s.Stmt) == 0 || location < 0 || location > end || end > len(sql) {
 			return nil, false
 		}
-		statements[i] = s.GetStmt()
+		statements[i] = s.Stmt
 	}
 	return statements, true
 }

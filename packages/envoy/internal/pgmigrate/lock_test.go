@@ -2,8 +2,10 @@ package pgmigrate
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"reflect"
 	"slices"
@@ -16,8 +18,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	pg_query "github.com/pganalyze/pg_query_go/v6"
-	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -881,8 +881,7 @@ func TestExecReadsAMigrationUnderItsTextSettings(t *testing.T) {
 			if !ok || len(statements) != 1 {
 				t.Fatalf("libpg_query read %d statements (ok %v), want one", len(statements), ok)
 			}
-			var parsed []string
-			stringConstants(statements[0], &parsed)
+			parsed := stringConstants(t, statements[0])
 			if !reflect.DeepEqual(parsed, []string{row.want}) {
 				t.Fatalf("libpg_query read the string constants %q, want %q", parsed, row.want)
 			}
@@ -2419,24 +2418,33 @@ func TestACuttingReadingAfterAFailedOneKeepsItsScanPastTheStop(t *testing.T) {
 	}
 }
 
-func stringConstants(node *pg_query.Node, found *[]string) {
-	var visit func(protoreflect.Message)
-	visit = func(m protoreflect.Message) {
-		if s, ok := m.Interface().(*pg_query.String); ok {
-			*found = append(*found, s.GetSval())
-		}
-		m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
-			switch {
-			case fd.Kind() != protoreflect.MessageKind:
-			case fd.IsList():
-				for i := range v.List().Len() {
-					visit(v.List().Get(i).Message())
-				}
-			default:
-				visit(v.Message())
-			}
-			return true
-		})
+func stringConstants(t *testing.T, statement node) []string {
+	t.Helper()
+	raw, err := json.Marshal(statement)
+	if err != nil {
+		t.Fatalf("encode the statement's node: %v", err)
 	}
-	visit(node.ProtoReflect())
+	var tree any
+	if err := json.Unmarshal(raw, &tree); err != nil {
+		t.Fatalf("decode the statement's node: %v", err)
+	}
+	var found []string
+	var visit func(any)
+	visit = func(value any) {
+		switch value := value.(type) {
+		case map[string]any:
+			if sval, ok := value["sval"].(string); ok {
+				found = append(found, sval)
+			}
+			for _, key := range slices.Sorted(maps.Keys(value)) {
+				visit(value[key])
+			}
+		case []any:
+			for _, item := range value {
+				visit(item)
+			}
+		}
+	}
+	visit(tree)
+	return found
 }

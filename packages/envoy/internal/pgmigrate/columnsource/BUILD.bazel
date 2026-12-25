@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "columnsource",
+    srcs = ["columnsource.go"],
+    importpath = "github.com/sjawhar/envoy/internal/pgmigrate/columnsource",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/pgmigrate",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
+        "@org_golang_google_protobuf//reflect/protoreflect",
+    ],
+)
+
+go_test(
+    name = "columnsource_test",
+    size = "small",
+    srcs = ["columnsource_test.go"],
+    embed = [":columnsource"],
+    deps = ["//packages/envoy/internal/pgmigrate"],
+)

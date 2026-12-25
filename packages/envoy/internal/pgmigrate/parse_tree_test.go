@@ -46,8 +46,9 @@ func TestTheTypedReaderRefusesEveryTextAfterATrap(t *testing.T) {
 		t.Fatalf("run testdata/trapchild: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, &stderr)
 	}
 	want := "ok 1\n" +
-		"migration 1_deep.up.sql: cannot parse non-transactional migration\n" +
-		fmt.Sprintf("migration 1_index.up.sql: parse non-transactional migration: the parser trapped earlier in this process, on a text whose first line of SQL is %q\n", strings.Repeat("SELECT (", 10))
+		"migration 1_deep.up.sql: parse non-transactional migration: exceeded max depth\n" +
+		"migration 1_long.up.sql: cannot parse non-transactional migration\n" +
+		fmt.Sprintf("migration 1_index.up.sql: parse non-transactional migration: the parser trapped earlier in this process, on a text whose first line of SQL is %q\n", "select 1"+strings.Repeat("+1", 36))
 	if string(stdout) != want {
 		t.Errorf("testdata/trapchild printed:\n%s\nwant:\n%s\nstderr:\n%s", stdout, want, &stderr)
 	}
