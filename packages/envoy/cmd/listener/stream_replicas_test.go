@@ -51,12 +51,12 @@ func TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsThe
 			}
 			deployed := bustest.DeployedThreeCopyStream(drift.Change)
 			cluster.CreateStream(t, deployed)
-			before := testnats.AwaitSettledStream(t, js, bus.Stream).Config
+			before := testnats.AwaitSettledStream(t, js, bus.Stream).Config; held := testnats.HoldStreamRequests(t, bus.Stream)
 
 			startListenerStream(t, listenerSettings(t, cluster.URLs(), map[string]string{
 				bus.ReplicasEnvVar:       "3",
 				bus.StreamMaxBytesEnvVar: strconv.Itoa(bustest.StreamMaxBytes),
-			}))
+			})); held("the start")
 
 			bustest.RequireKeptThreeCopyStream(t, before, testnats.AwaitSettledStream(t, js, bus.Stream))
 		})
