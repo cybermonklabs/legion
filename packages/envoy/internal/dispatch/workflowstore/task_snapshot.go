@@ -571,7 +571,7 @@ func (w *TaskWorkflow) derive() {
 		_, generated := generatedTaskOf(a.TaskKey)
 		a.Delivered = !generated && pull != nil && pull.Protected && pull.holdsReport(a.Report)
 		latest := a.LatestLaunch()
-		if latest != nil && latest.Placement != nil && uint64(latest.Number) == a.Report.Launch &&
+		if a.Report != nil && latest != nil && latest.Placement != nil && uint64(latest.Number) == a.Report.Launch &&
 			a.Definition.Testing() && a.storedDecision == "pass" && !w.testingDecisionFinal(a) {
 			decision, serial := w.TestingDecision(latest.Placement, a.Report.Commit, false)
 			if decision != "pass" || serial < a.CheckSerial {
