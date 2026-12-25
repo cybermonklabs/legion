@@ -24,10 +24,8 @@ import (
 // (filler.batch), and in passes, each up to one read of the event log's safe horizon
 // (filler.pass).
 const (
-	// batchEvents, batchBytes and batchEntries bound one batch: at most 500 events, at most 2 MB
-	// of the text their vectors are made from, and at most batchEntries entries of the keyword
-	// index those vectors write. This is the one statement of what the bytes and the entries
-	// count.
+	// batchEvents and batchBytes bound one batch: at most 500 events, and at most 2 MB of the text
+	// their vectors are made from. This is the one statement of what the bytes count.
 	//
 	// The read of the events counts first (readEventsQuery): each event of a type a rule reads
 	// counts the bytes of its payload, and a post whose event cut its body counts that body as
@@ -145,9 +143,7 @@ type filler struct {
 	// takes at most half of one backend's time: clock.Sleep, which FillToHorizonUnpaced replaces
 	// with no wait and a test may replace with its own, such as testFiller's, which waits for
 	// nothing, or a fake clock's Sleep.
-	rest func(ctx context.Context, d time.Duration) error
-	// maxEvents bounds the events of one batch (batchEvents), and bound what one batch counts of
-	// their bytes and of the entries their rows write (batchBytes, batchEntries).
+	rest      func(ctx context.Context, d time.Duration) error
 	maxEvents int
 	bound     batchBound
 	// reachMargin is the margin each batch computes the reach with
@@ -305,8 +301,7 @@ func (f *filler) batchesTo(ctx context.Context, safe int64) (bool, error) {
 // batchResult is what one batch did.
 type batchResult struct {
 	// events is how many events it wrote the rows of, from first to the cursor it moved to;
-	// bytes the text they count against the batch's bound (batchBytes), entries the entries of
-	// the keyword index their rows write, which count against batchEntries, rows the rows they
+	// bytes the text they count against the batch's bound (batchBytes), rows the rows they
 	// started, cut how many of those hold a body cut short.
 	events      int
 	first       int64
@@ -339,9 +334,8 @@ const (
 	batchBoundsQuery = `select set_config('lock_timeout', '5s', true),
 	       set_config('idle_in_transaction_session_timeout', '10s', true),
 	       set_config('statement_timeout', $1, true)`
-	// batchStatementQuery sets each statement's time from the bytes of the batch the rules
-	// admitted ($1): before the exact count of its specs (decider.exactSpecs), and once the rules
-	// have decided the batch, before its insert, the statement that makes the vectors; a batch
+	// batchStatementQuery sets each statement's time once the rules have decided the batch and
+	// counted its bytes ($1), before its insert, the statement that makes the vectors; a batch
 	// that holds no text keeps the time batchBoundsQuery set, which is the same.
 	batchStatementQuery = `select set_config('statement_timeout', $1, true)`
 	// lockCursorQuery locks the fill's cursor row for the batch's transaction, so two fills write
@@ -474,14 +468,13 @@ select s.id, s.type, s.issue_key, s.artifact_id::text,
 // this one (rereadBatch), and nothing above the cursor until the re-read raises it; reads the
 // events above the cursor up to safe within the batch's bounds on what that read counts
 // (readEventsQuery); decides their versions with the rules, which count what the versions read
-// and the entries of the keyword index they write, and end the batch where either reaches its
-// bound (decideVersions, batchBytes, batchEntries); bounds its statements by the bytes the rules
-// counted (statementTimeout) and writes the versions; moves the cursor to the last event decided;
-// computes the reach (store.ComputeTextVersionsReach) and stores it where it is later than the
-// one stored; and commits, keeping the keys of the issues whose versions it wrote for the pass
-// (keep). A batch that reads no event still stores the reach, so a fill caught up keeps it
-// current. An event whose payload the rules cannot read stops the batch there: the events before
-// it are written and answered, with the error that names it.
+// and end the batch where its bytes reach the bound (decideVersions, batchBytes); bounds its
+// statements by the bytes the rules counted (statementTimeout) and writes the versions; moves the
+// cursor to the last event decided; computes the reach (store.ComputeTextVersionsReach) and
+// stores it where it is later than the one stored; and commits, keeping the keys of the issues
+// whose versions it wrote for the pass (keep). A batch that reads no event still stores the
+// reach, so a fill caught up keeps it current. An event whose payload the rules cannot read stops
+// the batch there: the events before it are written and answered, with the error that names it.
 // batchBoundsQuery sets lock_timeout and idle_in_transaction_session_timeout; the latter frees
 // the cursor lock if the holder freezes inside a transaction. statementTimeout starts at
 // batchStatementBase and adds batchStatementPerMB for each MiB counted for the write.
@@ -621,12 +614,6 @@ func insertVersionsQuery(form versions.Form) string {
 const insertAgainSQL = `
 	    on conflict (kind, id, event_seq) do nothing`
 
-// versionReads are the fill's statements that read a document version's text or its size, on a
-// database of one form: the read of an issue's rows (issueRowsQuery), the measure of the primary
-// document versions a batch's rows name by their stored vectors (specVersions) and the exact count
-// of the specs a batch admitted (specEntries, specMeasureQuery), and the insert of a batch's versions,
-// whose issue vectors read that text (insertVersionsQuery), with the re-read's own end of it
-// (insertAgainSQL). No other statement of a batch or of a re-read batch reads artifact_versions.
 type versionReads struct {
 	issueRows, specVersions, specEntries, insert, insertAgain string
 }
