@@ -56,12 +56,20 @@ func TestTheIssueTreeKeepsItsRulesOverRandomWrites(t *testing.T) {
 	t.Parallel()
 	met := &treeCases{counts: map[string]int{}}
 	t.Run("seeds", func(t *testing.T) {
-		for seed := range uint64(8) {
-			t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
-				t.Parallel()
-				runTreeProperty(t, seed, 200, met)
+		// Keep the seed workers in this test's slot. A queued seed can otherwise
+		// spend most of the case deadline waiting for unrelated parallel subtests.
+		const workers = uint64(2)
+		var running sync.WaitGroup
+		for first := range workers {
+			running.Go(func() {
+				for seed := first; seed < 8; seed += workers {
+					t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
+						runTreeProperty(t, seed, 200, met)
+					})
+				}
 			})
 		}
+		running.Wait()
 	})
 	if t.Failed() {
 		return
