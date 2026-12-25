@@ -255,6 +255,10 @@ Its foreground step closes the newest quarter before looking for older changes b
 It records how far it has checked for changes separately from the published observation, so a deferred read can resume where it stopped.
 The page keeps the last prepared counts and shows the number of known affected sessions and whether a check for further changes is pending.
 Agent work rereads each queued session across its prepared span and replaces its old cells in one write.
+While earlier data is missing, Agent work uses at most half of each idle turn to find and repair changed sessions.
+It does those repairs first and uses at least the other half to load earlier parts even when repairs are still queued.
+Repairs update hours readers can already see.
+Loading earlier parts extends the period a reader can use.
 The writer sizes repair and history batches from measured read and write time and records which intervals have complete coverage.
 It uses the same shell command classification for grouped counts and transcript evidence.
 A shell call contributes its duration to the first identifiable command in the recorded line.

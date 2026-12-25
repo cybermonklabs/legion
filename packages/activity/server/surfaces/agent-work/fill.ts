@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import type { Migration, PartialWrite, SurfaceStepContext, WriteGeneration } from "../../model";
 import { belongingPeriods } from "../../model/session-spans";
-import type { HistoryWrite } from "../../model/surface-steps";
+import type { HistoryWrite, SurfacePreparation } from "../../model/surface-steps";
 import { createSources } from "../../sources";
 import { type StoreReader, StoreResponseError, StoreUnavailableError } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
@@ -199,6 +199,26 @@ function uncoveredRanges(covered: readonly Part[], { from: start, to }: Window) 
   }
   if (from < to) gaps.push({ from, to });
   return gaps;
+}
+
+/** Reports a retained gap before the newest closed quarter. */
+export function hasEarlierAgentWorkHistory(
+  db: Database,
+  cut: ReadCut,
+  last: SurfacePreparation | null
+): boolean {
+  const closed = completeCut(cut);
+  const to = closed.to - agentWorkQuarterMs;
+  if (to <= closed.from) return false;
+  const previous = savedFill(db);
+  if (
+    !previous ||
+    previous.generation !== last?.generation ||
+    previous.observedAt > closed.observedAt ||
+    previous.from > closed.from
+  )
+    return true;
+  return uncoveredRanges(coveredParts(db), { from: closed.from, to }).length > 0;
 }
 
 /** Returns the available bounds and uncovered ranges for a stamped fill. */
@@ -452,13 +472,13 @@ async function prepareWithinBudget<T>(
   }
 }
 
-function readLearning(db: Database, kind: BatchKind): BatchLearning {
+function readLearning(db: Database, kind: BatchKind, firstRepairSize = 8): BatchLearning {
   return (
     db
       .query<BatchLearning, [string]>(`SELECT size, read_each AS readEach, write_each AS writeEach
     FROM agent_work_batch_state WHERE kind = ?`)
       .get(kind) ?? {
-      size: kind === "repair" ? 8 : kind === "history" ? 4 : discoveryWindowMs,
+      size: kind === "repair" ? firstRepairSize : kind === "history" ? 4 : discoveryWindowMs,
       readEach: kind === "repair" ? 100 : kind === "history" ? 1_000 : 0.002,
       writeEach: 0.05,
     }
@@ -506,10 +526,11 @@ async function preparePendingRepairs(
   sessions: Sessions,
   hosts: ReadonlyMap<string, string[]>,
   budget: PreparationBudget,
-  samples: BatchSample[]
+  samples: BatchSample[],
+  halfTurn: boolean
 ): Promise<PreparedRepair | null> {
   if (pending.size === 0) return null;
-  const prior = readLearning(db, "repair");
+  const prior = readLearning(db, "repair", halfTurn ? 4 : 8);
   const size = batchSize(budget, prior, Math.min(pending.size, repairBatchSize));
   if (size === 0) return null;
   const entries = [...pending].slice(0, size);
@@ -689,8 +710,10 @@ function publishPreparedParts({
   const ranges = repaired.flatMap((session) =>
     (repair?.ranges ?? []).map(({ from, to }) => [...session, from, to] as const)
   );
+  const extendsCoverage = prepared.length > 0 && checkpoint != null && completeFrom < checkpoint;
   const stableHistoryWrite =
     history &&
+    !extendsCoverage &&
     previous !== null &&
     checkpoint !== undefined &&
     (adopting ||
@@ -823,16 +846,15 @@ function publishPreparedParts({
   return { write, completeFrom, stableHistoryWrite };
 }
 
-type PreparationContext = SurfaceStepContext & { historyGeneration?: string };
-
 async function preparePublication(
   store: StoreReader,
   cut: ReadCut,
   signal: AbortSignal,
-  { db, last, budgetEndsAt, inputs, historyGeneration }: PreparationContext,
+  { db, last, budgetEndsAt, inputs, historyGeneration, historyPhase }: SurfaceStepContext,
   history: boolean
 ) {
   const started = performance.now();
+  const earlierOnly = historyPhase === "earlier";
   signal.throwIfAborted();
   const closed = completeCut(cut);
   const previous = savedFill(db);
@@ -859,8 +881,8 @@ async function preparePublication(
   if (!budget) return null;
   const samples: BatchSample[] = [];
   const prepared: PreparedPart[] = [];
-  if (adopting) {
-    const edge = Math.max(closed.from, closed.to - agentWorkQuarterMs);
+  const edge = Math.max(closed.from, closed.to - agentWorkQuarterMs);
+  if (adopting && !earlierOnly) {
     const latest = { from: covered.get(floorPart(edge))?.to ?? edge, to: closed.to };
     if (latest.from < latest.to) {
       const read = await prepareWithinBudget(budget, 0, (readSignal) =>
@@ -881,6 +903,7 @@ async function preparePublication(
   let discoveryTimedOut = false;
   if (scannedRoster) cursor = desired;
   if (
+    !earlierOnly &&
     prior &&
     !scannedRoster &&
     (cursor.observedAt < desired.observedAt || cursor.from < desired.from || added.length > 0)
@@ -934,7 +957,7 @@ async function preparePublication(
     pending.set(key, pair);
   }
   const repair =
-    !history && discoveryTimedOut
+    earlierOnly || (!history && discoveryTimedOut)
       ? null
       : await preparePendingRepairs(
           db,
@@ -945,7 +968,8 @@ async function preparePublication(
           sessions,
           hosts,
           budget,
-          samples
+          samples,
+          historyPhase === "repairs"
         );
   const discoveryFinished =
     cursor.observedAt === desired.observedAt && cursor.from === desired.from;
@@ -953,14 +977,17 @@ async function preparePublication(
     [...covered.values()].sort((a, b) => a.start - b.start),
     closed
   );
-  if (history && !adopting && pending.size === 0 && discoveryFinished) {
-    const gap = gaps.at(-1);
+  if (
+    earlierOnly ||
+    (history && historyPhase !== "repairs" && !adopting && pending.size === 0 && discoveryFinished)
+  ) {
+    const gap = earlierOnly ? gaps.findLast(({ from }) => from < edge) : gaps.at(-1);
     if (gap) {
       const earlier = await prepareEarlierPart(
         db,
         store,
         closed,
-        gap,
+        earlierOnly ? { from: gap.from, to: Math.min(gap.to, edge) } : gap,
         sessions,
         hosts,
         budget,
@@ -1058,7 +1085,7 @@ export async function prepareAgentWorkHistory(
   store: StoreReader,
   cut: ReadCut,
   signal: AbortSignal,
-  context: PreparationContext
+  context: SurfaceStepContext
 ): Promise<HistoryWrite | null> {
   const result = await preparePublication(store, cut, signal, context, true);
   if (!result) return null;

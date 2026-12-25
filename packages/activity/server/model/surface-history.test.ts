@@ -434,6 +434,140 @@ test("history saves retry sizing without adopting a stale surface or clearing it
   }
 });
 
+test("a divided history turn shares one midpoint and reuses spare time after older coverage", async () => {
+  const path = join(await directories(), "history-half-turn.sqlite");
+  let now = Date.now();
+  let start = now;
+  const clock = spyOn(Date, "now").mockImplementation(() => now);
+  const calls: [string | undefined, number, number][] = [];
+  const model = writer(path, [
+    {
+      surface: "probe",
+      async prepare() {
+        return initialPart();
+      },
+      hasEarlierHistory(_db, _cut, last) {
+        return last?.completeFrom != null;
+      },
+      hasHistoryRepairs(db, generation) {
+        return nextRepair(db, this.surface, generation) !== undefined;
+      },
+      async prepareHistory(_cut, _signal, { db, last, budgetEndsAt, historyPhase }) {
+        calls.push([historyPhase, now - start, budgetEndsAt - start]);
+        if (historyPhase === "earlier") {
+          now += 5_000;
+          return (written) => {
+            written.run("INSERT INTO probe_parts VALUES (0)");
+            return undefined;
+          };
+        }
+        const at = last?.generation ? nextRepair(db, this.surface, last.generation) : undefined;
+        if (at === undefined) return null;
+        if (historyPhase === "repairs" && at === 11) {
+          now += 6_000;
+          return {
+            progressed: false,
+            repair(written) {
+              written.run("INSERT INTO probe_parts VALUES (99)");
+              return undefined;
+            },
+          };
+        }
+        now += historyPhase === "repairs" ? 4_000 : 2_000;
+        return {
+          repair(written, id) {
+            applyRepair(written, "probe", id, at);
+            return undefined;
+          },
+        };
+      },
+    },
+  ]);
+  try {
+    const first = await model.refresh(sources, range, signal);
+    queueRepair(model.db, "probe", first.id, 10);
+    queueRepair(model.db, "probe", first.id, 11);
+    start = now;
+    await model.fillHistory(start + 28_000, signal);
+    expect(calls).toEqual([
+      ["repairs", 0, 14_000],
+      ["repairs", 4_000, 14_000],
+      ["earlier", 10_000, 28_000],
+      [undefined, 15_000, 28_000],
+    ]);
+    expect(parts(model.db)).toEqual([0, 10, 11, 99, 2 * hour]);
+    expect(nextRepair(model.db, "probe", first.id)).toBeUndefined();
+    expect(surfacePreparation(model.db, "probe")).toMatchObject({
+      generation: first.id,
+      completeFrom: null,
+    });
+  } finally {
+    model.close();
+    clock.mockRestore();
+  }
+});
+
+test("earlier history can adopt a stale surface after its repair phase expires", async () => {
+  const path = join(await directories(), "stale-history-half-turn.sqlite");
+  let time = Date.now();
+  const clock = spyOn(Date, "now").mockImplementation(() => time);
+  let failForeground = false;
+  let repairWriteCalled = false;
+  const model = writer(path, [
+    {
+      surface: "probe",
+      recoverHistory: true,
+      hasEarlierHistory(_db, _cut, last) {
+        return last?.completeFrom === 2 * hour;
+      },
+      async prepare() {
+        if (failForeground) throw new Error("Fixture stale preparation.");
+        return initialPart();
+      },
+      async prepareHistory(_cut, _signal, { last, historyPhase }) {
+        if (historyPhase === "repairs") {
+          time += 15_000;
+          return {
+            repair() {
+              repairWriteCalled = true;
+              return undefined;
+            },
+          };
+        }
+        if (historyPhase !== "earlier") return null;
+        expect(last?.failedAt).toBe(range.observedAt + 1);
+        return {
+          completeFrom: hour,
+          write(db) {
+            db.run("INSERT INTO probe_parts VALUES (?)", [hour]);
+            return undefined;
+          },
+        };
+      },
+    },
+  ]);
+  try {
+    await model.refresh(sources, range, signal);
+    failForeground = true;
+    const current = await model.refresh(
+      sources,
+      { ...range, observedAt: range.observedAt + 1 },
+      signal
+    );
+    await model.fillHistory(time + 28_000, signal);
+    expect(repairWriteCalled).toBe(false);
+    expect(parts(model.db)).toEqual([hour, 2 * hour]);
+    expect(surfacePreparation(model.db, "probe")).toMatchObject({
+      generation: current.id,
+      completeFrom: hour,
+      failedAt: null,
+    });
+  } finally {
+    model.close();
+    clock.mockRestore();
+  }
+});
+
 test("a completed surface hands off spare time without counting a failed full turn", async () => {
   const path = join(await directories(), "spare-time.sqlite");
   let time = Date.now();

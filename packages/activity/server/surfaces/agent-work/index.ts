@@ -19,6 +19,7 @@ import {
   agentWorkRevisionMigration,
   agentWorkSurface,
   hasAgentWorkRepairs,
+  hasEarlierAgentWorkHistory,
   prepareAgentWorkFill,
   prepareAgentWorkHistory,
 } from "./fill";
@@ -65,6 +66,7 @@ export function refresh(store: StoreReader) {
     {
       surface: agentWorkSurface,
       hasHistoryRepairs: hasAgentWorkRepairs,
+      hasEarlierHistory: hasEarlierAgentWorkHistory,
       recoverHistory: true,
       prepare: (cut: ReadCut, signal: AbortSignal, context: SurfaceStepContext) =>
         prepareAgentWorkFill(store, cut, signal, context),

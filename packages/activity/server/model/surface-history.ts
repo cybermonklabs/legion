@@ -7,6 +7,7 @@ import {
   type RefreshStep,
   readFailureCause,
   type SurfacePreparation,
+  type SurfaceStepContext,
   surfacePreparation,
 } from "./surface-steps";
 
@@ -92,6 +93,27 @@ function saveTurn(db: Database, surface: string, startedAt: number, reason: stri
   );
 }
 
+async function readHistory(
+  prepare: NonNullable<RefreshStep["prepareHistory"]>,
+  cut: ReadCut,
+  signal: AbortSignal,
+  context: SurfaceStepContext
+) {
+  signal.throwIfAborted();
+  const { promise, reject } = Promise.withResolvers<never>();
+  const abort = () => reject(signal.reason);
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    const work = Promise.resolve().then(() => {
+      signal.throwIfAborted();
+      return prepare(cut, signal, context);
+    });
+    return await Promise.race([work, promise]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+
 /** Extends and repairs surfaces during the wait before the next core refresh. */
 export async function fillSurfaceHistory(
   model: Writer,
@@ -128,10 +150,6 @@ export async function fillSurfaceHistory(
   const reader = openReadModel(path, { preload: false });
   const deadline = AbortSignal.timeout(Math.max(1, budgetEndsAt - Date.now()));
   const stop = AbortSignal.any([signal, deadline]);
-  const { promise: stopped, reject } = Promise.withResolvers<never>();
-  stopped.catch(() => undefined);
-  const abort = () => reject(stop.reason);
-  stop.addEventListener("abort", abort, { once: true });
   const cut: ReadCut = {
     from: generation.from,
     to: generation.to,
@@ -142,6 +160,8 @@ export async function fillSurfaceHistory(
     for (const [index, { step, prepare }] of eligible.entries()) {
       const startedAt = Date.now();
       if (stop.aborted || startedAt >= budgetEndsAt || model.current()?.id !== generation.id) break;
+      const repairEndsAt = startedAt + Math.floor((budgetEndsAt - startedAt) / 2);
+      let repairsFinished = false;
       let progressed = false;
       let completed = false;
       let reason = noProgress;
@@ -151,28 +171,42 @@ export async function fillSurfaceHistory(
           completed = progressed;
           break;
         }
+        const hasEarlier = step.hasEarlierHistory?.(model.db, cut, last) === true;
+        if (Date.now() >= repairEndsAt) repairsFinished = true;
+        const repairing = hasEarlier && !repairsFinished;
+        const historyPhase = hasEarlier ? (repairing ? "repairs" : "earlier") : undefined;
+        const phaseEndsAt = repairing ? repairEndsAt : budgetEndsAt;
+        const phaseSignal = repairing
+          ? AbortSignal.any([stop, AbortSignal.timeout(Math.max(1, repairEndsAt - Date.now()))])
+          : stop;
         let ready: HistoryWrite | null;
         try {
-          ready = await Promise.race([
-            prepare(cut, stop, {
-              db: reader.db,
-              last: last && { ...last },
-              budgetEndsAt,
-              historyGeneration: generation.id,
-            }),
-            stopped,
-          ]);
+          ready = await readHistory(prepare, cut, phaseSignal, {
+            db: reader.db,
+            last: last && { ...last },
+            budgetEndsAt: phaseEndsAt,
+            historyGeneration: generation.id,
+            ...(historyPhase ? { historyPhase } : {}),
+          });
         } catch (error) {
           reason = deadline.aborted ? timeoutReason : readFailureCause(error);
-          if (!stop.aborted)
+          if (!phaseSignal.aborted)
             console.error(`Activity could not prepare ${step.surface} history.`, error);
+          if (repairing && !stop.aborted) {
+            repairsFinished = true;
+            continue;
+          }
           break;
         }
         if (stop.aborted || Date.now() >= budgetEndsAt) {
           reason = timeoutReason;
           break;
         }
-        if (ready === null) break;
+        if (ready === null || phaseSignal.aborted || Date.now() >= phaseEndsAt) {
+          if (!repairing) break;
+          repairsFinished = true;
+          continue;
+        }
         try {
           const published = publishHistory(
             model,
@@ -180,20 +214,32 @@ export async function fillSurfaceHistory(
             step.surface,
             last,
             ready,
-            stop,
-            budgetEndsAt
+            phaseSignal,
+            phaseEndsAt
           );
           if (!published) {
             reason =
               Date.now() >= budgetEndsAt
                 ? timeoutReason
                 : "its prepared checkpoint changed before it could publish";
+            if (repairing) {
+              repairsFinished = true;
+              continue;
+            }
             break;
           }
-          if (published === "tuned") break;
+          if (published === "tuned") {
+            if (!repairing) break;
+            repairsFinished = true;
+            continue;
+          }
         } catch (error) {
           reason = Date.now() >= budgetEndsAt ? timeoutReason : "its history write failed";
           console.error(`Activity could not write ${step.surface} history.`, error);
+          if (repairing && !stop.aborted) {
+            repairsFinished = true;
+            continue;
+          }
           break;
         }
         progressed = true;
@@ -204,7 +250,6 @@ export async function fillSurfaceHistory(
       if (!completed) break;
     }
   } finally {
-    stop.removeEventListener("abort", abort);
     reader.close();
   }
 }

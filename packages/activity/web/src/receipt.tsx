@@ -92,12 +92,14 @@ export function CoverageNotice({
   id,
   panelRef,
   notices,
+  showDataAge = true,
 }: {
   receipt: Receipt;
   selectionIncomplete?: boolean;
   id?: string;
   panelRef?: Ref<HTMLDetailsElement>;
   notices?: readonly string[];
+  showDataAge?: boolean;
 }) {
   const unknown =
     selectionIncomplete === undefined && receipt.coverage.every((item) => item.state === "unknown");
@@ -120,7 +122,7 @@ export function CoverageNotice({
           </span>
         )}
         {surface.loading && <span className="surface-loading">{surface.loading}</span>}
-        <DataAge receipt={receipt} />
+        {showDataAge && <DataAge receipt={receipt} />}
       </summary>
       <div className="coverage-detail">
         {receipt.refreshError && (

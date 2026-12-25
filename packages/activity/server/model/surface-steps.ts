@@ -54,6 +54,8 @@ export interface SurfaceStepContext {
   budgetEndsAt: number;
   /** The core generation whose published cut `prepareHistory` reads. */
   historyGeneration?: string;
+  /** For a divided history turn, the work admitted before this callback's deadline. */
+  historyPhase?: "repairs" | "earlier";
   /** Candidate membership and change keys. Native recovery uses the surface's own observation. */
   inputs?: RefreshInputs;
 }
@@ -96,6 +98,8 @@ export interface RefreshStep {
   ): Promise<HistoryWrite | null>;
   /** Reads the committed queue for repairs to this generation, including when coverage is complete. */
   hasHistoryRepairs?(db: Database, generation: string): boolean;
+  /** Reports missing older ranges so repairs and earlier history can share one idle turn. */
+  hasEarlierHistory?(db: Database, cut: ReadCut, last: SurfacePreparation | null): boolean;
   /** Called after each kept write commits, including history parts and repairs within one generation. */
   published?(generation: string): void;
 }

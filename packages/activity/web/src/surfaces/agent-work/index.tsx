@@ -662,6 +662,7 @@ function Summary({
             .join(" "),
         }}
         selectionIncomplete={!available || measurementIncomplete || scopeIncomplete}
+        showDataAge={summary.availability.window === "complete"}
         notices={repairNotices}
       />
     </div>
