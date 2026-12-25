@@ -62,10 +62,14 @@ const interval = session
     revision: revisionId,
     classifiedFrom: integer,
     classifiedTo: integer,
+    completeThrough: integer.optional(),
   })
   .refine(
     (row) => row.from < row.to && row.classifiedFrom <= row.from && row.classifiedTo >= row.to
   );
+const recoverableInterval = interval.refine(
+  (row) => row.completeThrough !== undefined && row.to <= row.completeThrough
+);
 const intervalSize = session.extend({ intervals: integer.refine((value) => value >= 0) });
 const span = session.extend({ from: integer, to: integer }).refine((row) => row.from < row.to);
 const flag = z.union([z.literal(0), z.literal(1)]).transform((value) => value === 1);
@@ -116,11 +120,23 @@ function bounds(from: number, to: number) {
   return { from, to };
 }
 
-function parameters(cut: ReadCut) {
+type CutParameters = { from: number; to: number; observedAt: number; issueKeys: readonly string[] };
+
+function parameters(cut: ReadCut): CutParameters {
   const observedAt = cut.observedAt ?? cut.to;
   if (!Number.isSafeInteger(observedAt))
     throw new RangeError("Use an integer source observation time.");
   return { ...bounds(cut.from, cut.to), observedAt, issueKeys: cut.issueKeys ?? [] };
+}
+
+type SessionBatch = CutParameters & { hosts: string[]; sessions: string[] };
+
+function sliceBatch(params: SessionBatch, start: number, end?: number): SessionBatch {
+  return {
+    ...params,
+    hosts: params.hosts.slice(start, end),
+    sessions: params.sessions.slice(start, end),
+  };
 }
 
 export class TranscriptObservationError extends Error {
@@ -138,6 +154,7 @@ export function createSources(
 ): Sources {
   const legacy = parseLegacyExperimentConfig(env);
   const decodeInterval = decoder("interval", interval);
+  const decodeRecoverable = decoder("recoverable interval", recoverableInterval);
   const decodeIntervalSize = decoder("interval size", intervalSize);
 
   async function* batches(cut: ReadCut, signal: AbortSignal) {
@@ -161,12 +178,26 @@ export function createSources(
   }
 
   async function* readIntervals(
-    params: ReturnType<typeof parameters> & { hosts: string[]; sessions: string[] },
-    signal: AbortSignal
+    params: SessionBatch,
+    signal: AbortSignal,
+    revisionLimits?: ReadonlyMap<string, string>
   ): AsyncIterable<z.output<typeof interval>> {
     let emitted = false;
     try {
-      for await (const row of read(queries.intervals, params, decodeInterval, signal)) {
+      const rows = revisionLimits
+        ? read(
+            queries.recoverableWork,
+            {
+              ...params,
+              revisions: params.sessions.map(
+                (sessionId, i) => revisionLimits.get(`${params.hosts[i]}\u0000${sessionId}`) ?? ""
+              ),
+            },
+            decodeRecoverable,
+            signal
+          )
+        : read(queries.intervals, params, decodeInterval, signal);
+      for await (const row of rows) {
         emitted = true;
         yield row;
       }
@@ -180,26 +211,46 @@ export function createSources(
         throw cause;
       // The store can reach its memory ceiling before sending any rows. Each half is disjoint.
       const middle = Math.floor(params.sessions.length / 2);
-      yield* readIntervals(
-        {
-          ...params,
-          hosts: params.hosts.slice(0, middle),
-          sessions: params.sessions.slice(0, middle),
-        },
-        signal
-      );
-      yield* readIntervals(
-        { ...params, hosts: params.hosts.slice(middle), sessions: params.sessions.slice(middle) },
-        signal
-      );
+      yield* readIntervals(sliceBatch(params, 0, middle), signal, revisionLimits);
+      yield* readIntervals(sliceBatch(params, middle), signal, revisionLimits);
+    }
+  }
+
+  async function* intervalBatches(cut: ReadCut, signal: AbortSignal) {
+    const maxIntervals = 1_000_000;
+    const maxKeys = 64;
+    for await (const params of batches(cut, signal)) {
+      const sizes = new Map<string, Map<string, number>>();
+      for await (const row of read(queries.intervalSizes, params, decodeIntervalSize, signal)) {
+        let sessions = sizes.get(row.host);
+        if (sessions === undefined) {
+          sessions = new Map();
+          sizes.set(row.host, sessions);
+        }
+        sessions.set(row.sessionId, row.intervals);
+      }
+      let start = 0;
+      let intervals = 0;
+      for (const [i, sessionId] of params.sessions.entries()) {
+        const host = params.hosts[i];
+        if (host === undefined) throw new Error("The classifier batch has an unmatched session.");
+        const size = sizes.get(host)?.get(sessionId) ?? 0;
+        if (i > start && (i - start >= maxKeys || intervals + size > maxIntervals)) {
+          yield sliceBatch(params, start, i);
+          start = i;
+          intervals = 0;
+        }
+        intervals += size;
+      }
+      yield sliceBatch(params, start);
     }
   }
 
   // The store can interleave rows of the sessions in one batch, so regroup the batch.
   async function* bySession(
     rows: AsyncIterable<z.output<typeof interval>>
-  ): AsyncIterable<SessionIntervals> {
-    const sessions = new Map<string, SessionIntervals>();
+  ): AsyncIterable<SessionIntervals & { completeThrough?: number }> {
+    const sessions = new Map<string, SessionIntervals & { completeThrough?: number }>();
     const labels = new Map<string, string>();
     const label = (value: string) => {
       const shared = labels.get(value);
@@ -216,9 +267,17 @@ export function createSources(
           sessionId: row.sessionId,
           classified: { from: row.classifiedFrom, to: row.classifiedTo },
           intervals: [],
+          ...(row.completeThrough === undefined ? {} : { completeThrough: row.completeThrough }),
         };
         sessions.set(key, group);
       }
+      if (
+        group.completeThrough !== row.completeThrough ||
+        (group.completeThrough !== undefined &&
+          group.intervals.length > 0 &&
+          group.intervals[0]?.revision !== row.revision)
+      )
+        throw new Error("The store returned more than one recovered classifier result for a session.");
       group.classified.from = Math.min(group.classified.from, row.classifiedFrom);
       group.classified.to = Math.max(group.classified.to, row.classifiedTo);
       group.intervals.push({
@@ -309,49 +368,22 @@ export function createSources(
         yield* read(queries.activity, params, decode, signal);
     },
     async *intervals(cut, signal) {
-      // Count stored versions, including ones FINAL discards. The store's peak memory grows
-      // with this count; this budget keeps one batch well under the 1 GiB per-query budget.
-      const maxIntervals = 1_000_000;
-      const maxKeys = 64;
-      for await (const params of batches(cut, signal)) {
-        const sizes = new Map<string, Map<string, number>>();
-        for await (const row of read(queries.intervalSizes, params, decodeIntervalSize, signal)) {
-          let sessions = sizes.get(row.host);
-          if (sessions === undefined) {
-            sessions = new Map();
-            sizes.set(row.host, sessions);
-          }
-          sessions.set(row.sessionId, row.intervals);
-        }
-        let start = 0;
-        let intervals = 0;
-        for (const [i, sessionId] of params.sessions.entries()) {
-          const host = params.hosts[i];
-          if (host === undefined) throw new Error("The classifier batch has an unmatched session.");
-          const size = sizes.get(host)?.get(sessionId) ?? 0;
-          if (i > start && (i - start >= maxKeys || intervals + size > maxIntervals)) {
-            yield* bySession(
-              readIntervals(
-                {
-                  ...params,
-                  hosts: params.hosts.slice(start, i),
-                  sessions: params.sessions.slice(start, i),
-                },
-                signal
-              )
-            );
-            start = i;
-            intervals = 0;
-          }
-          intervals += size;
-        }
-        yield* bySession(
-          readIntervals(
-            { ...params, hosts: params.hosts.slice(start), sessions: params.sessions.slice(start) },
-            signal
-          )
-        );
+      for await (const params of intervalBatches(cut, signal))
+        yield* bySession(readIntervals(params, signal));
+    },
+    async *recoverableWork(cut, signal) {
+      const revisionLimits = new Map<string, string>();
+      for (const { host, sessionId, revision } of cut.sessions) {
+        if (revision === undefined) continue;
+        if (!revisionId.safeParse(revision).success) throw new Error("Invalid classifier revision.");
+        revisionLimits.set(`${host}\u0000${sessionId}`, revision);
       }
+      for await (const params of intervalBatches(cut, signal))
+        for await (const group of bySession(readIntervals(params, signal, revisionLimits))) {
+          if (group.completeThrough === undefined)
+            throw new Error("The recovered classifier result has no coverage.");
+          yield { ...group, completeThrough: group.completeThrough };
+        }
     },
     async *transcriptSpans(cut, signal) {
       const decode = decoder("transcript span", span);

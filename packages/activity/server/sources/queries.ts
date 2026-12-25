@@ -251,6 +251,91 @@ export const queries = {
   WHERE outcome = 'ok' AND i.clock = 'whole' AND i.counted = 1 AND i.ended_at > i.started_at
     AND i.started_at < ${upper} AND i.ended_at > ${lower}`,
 
+  // A cut fences classifier inputs. The revision ceiling also excludes results absent from an
+  // earlier observation, even when their input cut was already recorded.
+  recoverableWork: `WITH
+    (SELECT maxOrNull(epoch) FROM events.session_intervals_epochs) AS active_epoch,
+    (SELECT argMaxOrNull(cut_loads, taken_at) FROM events.session_intervals_cuts
+      WHERE taken_at < ${observed}) AS observed_loads,
+    (SELECT argMaxOrNull(cut_inval, taken_at) FROM events.session_intervals_cuts
+      WHERE taken_at < ${observed}) AS observed_invalidations,
+    requested AS (
+      SELECT key.1 AS host, key.2 AS session_id, toUInt64OrNull(key.3) AS revision_ceiling
+      FROM (SELECT arrayJoin(arrayZip(
+        {hosts:Array(String)}, {sessions:Array(String)}, {revisions:Array(String)}
+      )) AS key)
+    ), host_commits AS (
+      SELECT host, groupArray((toInt64(_block_number), loaded_at)) AS commits
+      FROM transcripts.loads WHERE host IN {hosts:Array(String)} AND loaded_at < ${observed}
+      GROUP BY host
+    ), member_batches AS (
+      SELECT DISTINCT host, session_id, batch FROM events.session_batches
+      WHERE (host, session_id) IN ${pairs}
+    ), session_commits AS (
+      SELECT b.host AS host, b.session_id AS session_id,
+        groupArray((toInt64(l._block_number), l.loaded_at)) AS commits
+      FROM member_batches AS b INNER JOIN (
+        SELECT host, batch, _block_number, loaded_at FROM transcripts.loads
+        WHERE (host, batch) IN (SELECT host, batch FROM member_batches)
+      ) AS l ON (b.host, b.batch) = (l.host, l.batch)
+      GROUP BY b.host, b.session_id
+    ), reset_batches AS (
+      SELECT DISTINCT host, session_id, batch FROM transcripts.resets FINAL
+      WHERE host IN {hosts:Array(String)} AND (host, session_id) IN ${pairs}
+        AND ifNull(scope, '') != 'usage'
+    ), latest_reset AS (
+      SELECT b.host AS host, b.session_id AS session_id, maxOrNull(l.block) AS latest_block,
+        countIf(isNull(l.loaded_at) OR l.loaded_at >= ${observed}) AS unproven_resets
+      FROM reset_batches AS b LEFT JOIN (
+        SELECT host, batch, toInt64(_block_number) AS block, toNullable(loaded_at) AS loaded_at
+        FROM transcripts.loads WHERE (host, batch) IN (SELECT host, batch FROM reset_batches)
+      ) AS l ON (b.host, b.batch) = (l.host, l.batch)
+      GROUP BY b.host, b.session_id
+    ), invalidations AS (
+      SELECT host, session_id, maxOrNull(toInt64(_block_number)) AS latest_block,
+        countIf(at >= ${observed}) AS future_invalidations
+      FROM events.session_invalidations WHERE (host, session_id) IN ${pairs}
+      GROUP BY host, session_id
+    ), candidates AS (
+      SELECT s.host AS host, s.session_id AS session_id, s.classifier AS classifier,
+        s.version AS version, s.intervals AS intervals,
+        arrayMax(x -> if(x.1 <= s.cut_loads, x.2, ${earliestTime}), h.commits) AS frontier
+      FROM (
+        SELECT host, session_id, classifier, version, intervals, cut_loads, cut_inval
+        FROM events.session_state_sets
+        PREWHERE (host, session_id) IN ${pairs} AND outcome = 'ok'
+        WHERE epoch = active_epoch AND cut_loads <= observed_loads
+          AND cut_inval <= observed_invalidations
+      ) AS s
+      INNER JOIN requested AS r ON (s.host, s.session_id) = (r.host, r.session_id)
+      INNER JOIN host_commits AS h ON s.host = h.host
+      INNER JOIN session_commits AS l ON (s.host, s.session_id) = (l.host, l.session_id)
+      LEFT JOIN latest_reset AS z ON (s.host, s.session_id) = (z.host, z.session_id)
+      LEFT JOIN invalidations AS v ON (s.host, s.session_id) = (v.host, v.session_id)
+      WHERE (isNull(r.revision_ceiling) OR s.version <= r.revision_ceiling)
+        AND arrayExists(x -> x.1 <= s.cut_loads AND x.2 < ${observed}, l.commits)
+        AND NOT arrayExists(x -> x.1 <= s.cut_loads AND x.2 >= ${observed}, l.commits)
+        AND ifNull(z.unproven_resets, 0) = 0
+        AND (isNull(z.latest_block) OR s.cut_loads >= z.latest_block)
+        AND ifNull(v.future_invalidations, 0) = 0
+        AND (isNull(v.latest_block) OR s.cut_inval >= v.latest_block)
+      QUALIFY row_number() OVER (PARTITION BY s.host, s.session_id ORDER BY s.version DESC) = 1
+    )
+    SELECT toString(host) AS host, session_id AS sessionId,
+      toUnixTimestamp64Milli(i.started_at) AS \`from\`, toUnixTimestamp64Milli(least(i.ended_at, frontier)) AS \`to\`,
+      toString(i.state) AS state, toString(classifier) AS classifier, toString(version) AS revision,
+      toUnixTimestamp64Milli(classified_from) AS classifiedFrom,
+      toUnixTimestamp64Milli(least(classified_to, frontier)) AS classifiedTo,
+      toUnixTimestamp64Milli(frontier) AS completeThrough
+    FROM (
+      SELECT *,
+        arrayMin(x -> if(${countedInterval}, tupleElement(x, 'started_at'), ${latestTime}), intervals) AS classified_from,
+        arrayMax(x -> if(${countedInterval}, tupleElement(x, 'ended_at'), ${earliestTime}), intervals) AS classified_to
+      FROM candidates
+    ) ARRAY JOIN intervals AS i
+    WHERE i.clock = 'whole' AND i.counted = 1 AND i.ended_at > i.started_at
+      AND i.started_at < least(${upper}, frontier) AND least(i.ended_at, frontier) > ${lower}`,
+
   transcriptSpans: transcriptSpans(pairs),
   allTranscriptSpans: transcriptSpans(memberPairs),
   compactions: compactions(`AND (host, session_id) IN ${pairs}`),

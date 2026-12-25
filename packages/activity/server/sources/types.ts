@@ -69,6 +69,14 @@ export interface SessionIntervals extends SessionKey {
   intervals: ClassifiedInterval[];
 }
 
+/** The revision caps recovery at the newest result observed for this session. */
+export type RecoverableWorkCut = ReadCut & {
+  sessions: readonly (SessionKey & { revision?: string })[];
+};
+
+/** The commit time through which the stored result can count work. */
+export type RecoverableWork = SessionIntervals & { completeThrough: number };
+
 export interface MarkerRecord {
   issueKey: string;
   id: string;
@@ -112,6 +120,7 @@ export interface Sources {
   experimentHosts?: { modern: string; legacy: string | null };
   activity(cut: ReadCut, signal: AbortSignal): AsyncIterable<ActivityRecord>;
   intervals(cut: ReadCut, signal: AbortSignal): AsyncIterable<SessionIntervals>;
+  recoverableWork?(cut: RecoverableWorkCut, signal: AbortSignal): AsyncIterable<RecoverableWork>;
   markers(cut: ReadCut, signal: AbortSignal): AsyncIterable<MarkerRecord>;
   /**
    * The stage visit marks of one project's issues. Stage marks are marks, not measures: a writer

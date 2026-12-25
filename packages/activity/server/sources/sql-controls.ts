@@ -158,8 +158,8 @@ const localFunctions = new Set(
   `and any argmax argmaxif argmaxornull arraydistinct arrayexists arrayfilter arrayjoin arraymap arraymax arraymin arraypushback arrayzip
    as assumenotnull cast coalesce concat count countif distinct empty extract from
    fromunixtimestamp64milli grouparray groupuniqarray has hex if ifnull in isnull join jsonextract jsonextractstring
-   length match max maxornull min minornull multiif not nullif on or over qualify select sha256 startswith substring substringutf8
-   sum todatetime64 toint64 tojsonstring tonullable tostartofminute tostring touint8 touint64 tounixtimestamp64milli tuple
+   least length match max maxornull min minornull multiif not nullif on or over qualify row_number select sha256 startswith substring substringutf8
+   sum todatetime64 toint64 tojsonstring tonullable tostartofminute tostring touint8 touint64 touint64ornull tounixtimestamp64milli tuple
    tupleelement upper prewhere where with`.split(/\s+/)
 );
 
@@ -168,7 +168,10 @@ export function fixtureQuery(
   params: BoundParameters,
   replaced: Record<string, string> = {}
 ): string {
-  const relations = { ...tables, ...replaced };
+  const resetFixture =
+    sql === queries.recoverableWork &&
+    params.some(([name, value]) => name === "hosts" && value === recoveryHostsParam);
+  const relations = { ...tables, ...(resetFixture ? recoveryResetRelations : {}), ...replaced };
   const masked = sql.replace(/'(?:\\.|''|[^'\\])*'|`(?:from|to)`|\{\w+:[^}]+\}/g, (value) =>
     (value[0] === "{" ? "?" : "").padEnd(value.length)
   );
@@ -244,6 +247,7 @@ export function fixtureQuery(
   if (sql.includes(" PREWHERE ")) {
     assert.equal((sql.match(/\bPREWHERE\b/g) ?? []).length, 1);
     sql = sql.replace(" PREWHERE (host, session_id) IN ", " WHERE (host, session_id) IN ");
+    sql = sql.replace(/( AND outcome = 'ok')\s+WHERE /, "$1 AND ");
     assert(!/\bPREWHERE\b/.test(sql), "Unexpected synthetic prefilter");
   }
   const values = new Map(params);
@@ -260,10 +264,11 @@ export function fixtureQuery(
       return `CAST(${quote(value)}, 'String')`;
     }
     if (type === "Array(String)") {
-      assert(
-        /^\[(?:'[a-zA-Z0-9_-]+'(?:,'[a-zA-Z0-9_-]+')*)?\]$/.test(value),
-        "Unexpected synthetic fixture array"
-      );
+      const array =
+        key === "revisions"
+          ? /^\[(?:'\d*'(?:,'\d*')*)?\]$/
+          : /^\[(?:'[a-zA-Z0-9_-]+'(?:,'[a-zA-Z0-9_-]+')*)?\]$/;
+      assert(array.test(value), "Unexpected synthetic fixture array");
     } else {
       assert(
         /^(?:U?Int(?:8|32|64))$/.test(type) && /^-?\d+$/.test(value),
@@ -272,6 +277,65 @@ export function fixtureQuery(
     }
     return `CAST(${value}, '${type}')`;
   });
+}
+
+const recoveryHost = "fixture-recovery";
+const recoverySessions = ["append", "covered", "future", "held", "reset", "usage"];
+const recoveryHostsParam = `[${recoverySessions.map(() => quote(recoveryHost)).join(",")}]`;
+const recoveryResetRelations = {
+  "transcripts.loads": `values('host String, batch Int32, loaded_at DateTime64(3), _block_number UInt64',
+    ('${recoveryHost}',1,${time(1000)},10), ('${recoveryHost}',2,${time(5000)},20),
+    ('${recoveryHost}',4,${time(20_000)},15), ('fixture-neighbor',3,${time(500)},5))`,
+  "transcripts.resets": `values('host String, batch Int32, session_id String, scope Nullable(String)',
+    ('${recoveryHost}',2,'reset',NULL), ('${recoveryHost}',2,'covered','session'),
+    ('${recoveryHost}',3,'held',NULL), ('${recoveryHost}',4,'future',NULL),
+    ('${recoveryHost}',3,'usage','usage'), ('fixture-neighbor',3,'append',NULL))`,
+  "events.session_batches": `values('host String, batch Int32, session_id String',
+    ${recoverySessions.map((id) => `('${recoveryHost}',1,'${id}')`).join(",")},
+    ('${recoveryHost}',2,'append'), ('${recoveryHost}',2,'covered'))`,
+  "events.session_invalidations": `values('host String, session_id String, at DateTime64(3), _block_number UInt64',
+    ('fixture-neighbor','append',${time(7000)},30))`,
+  "events.session_intervals_cuts": `values('taken_at DateTime64(3), cut_loads Int64, cut_inval Int64',
+    (${time(10_000)},20,30))`,
+  "events.session_state_sets": `values('host String, session_id String, classifier String, outcome String, version UInt64, cut_loads Int64, cut_inval Int64, epoch UInt64, intervals Array(Tuple(state String, started_at DateTime64(3), ended_at DateTime64(3), clock String, counted UInt8))',
+    ${recoverySessions
+      .map((id) => `('${recoveryHost}','${id}','fixture','ok',1,${id === "future" ? 20 : 10},0,7,
+        [('model',${time(10)},${time(110)},'whole',1)])`)
+      .join(",")},
+    ('${recoveryHost}','covered','fixture','ok',2,20,0,7,[('model',${time(200)},${time(430)},'whole',1)]))`,
+};
+
+export async function verifyRecoveryResets(
+  read: (sql: string, params: BoundParameters) => string | Promise<string>
+) {
+  const ndjson = await read(
+    queries.recoverableWork,
+    Object.entries({
+      from: String(at),
+      to: String(at + 10_000),
+      observedAt: String(at + 20_000),
+      issueKeys: "[]",
+      hosts: recoveryHostsParam,
+      sessions: `[${recoverySessions.map(quote).join(",")}]`,
+      revisions: "['1','2','1','1','1','1']",
+    })
+  );
+  const rows = ndjson
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+    .sort((a, b) => a.sessionId.localeCompare(b.sessionId))
+    .map(({ sessionId, revision, from, to, completeThrough }) => [
+      sessionId,
+      revision,
+      Number(to) - Number(from),
+      Number(completeThrough),
+    ]);
+  assert.deepEqual(rows, [
+    ["append", "1", 100, 1_900_000_021_000],
+    ["covered", "2", 230, 1_900_000_025_000],
+    ["usage", "1", 100, 1_900_000_021_000],
+  ]);
 }
 
 function readClickHouse(tq: string, sql: string) {
@@ -390,6 +454,7 @@ if (import.meta.main) {
   console.log(
     `Experiment members: ${modernOnly} published without legacy config, ${configured} published with it, ${afterCut} read after the observation cut`
   );
+  await verifyRecoveryResets(recording.read);
   const rows = recording.recordings();
   console.log(
     `${rows.length} exact source requests: ClickHouse → reader → writer → Timeline and its summary`

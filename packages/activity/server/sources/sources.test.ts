@@ -599,6 +599,64 @@ test("interval groups carry the exact classifier revision and result bounds", as
   });
 });
 
+test("recovery keeps the historical revisions aligned when a read splits at the memory limit", async () => {
+  const sessions = [
+    { host: "first", sessionId: "same", revision: "19000000000000001" },
+    { host: "second", sessionId: "same", revision: "19000000000000004" },
+  ];
+  const reads: unknown[] = [];
+  const read: StoreReader = async function* (sql, params, decode) {
+    if (sql === queries.intervalSizes) return;
+    expect(sql).toBe(queries.recoverableWork);
+    reads.push([params.hosts, params.sessions, params.revisions, params.observedAt]);
+    if (Array.isArray(params.hosts) && params.hosts.length > 1) throw new StoreResponseError(500, 241);
+    if (Array.isArray(params.hosts) && params.hosts[0] === "first") {
+      yield decode({
+        host: "first",
+        sessionId: "same",
+        from: "1900000000001",
+        to: "1900000000005",
+        classifiedFrom: "1900000000000",
+        classifiedTo: "1900000000006",
+        completeThrough: "1900000000006",
+        state: "model",
+        classifier: "fixture",
+        revision: "19000000000000001",
+      });
+    }
+  };
+  const source = createSources({}, read);
+  if (!source.recoverableWork) throw new Error("Missing recoverable work source.");
+  const signal = new AbortController().signal;
+  const groups = await collect(source.recoverableWork({ ...cut, sessions }, signal));
+  expect(groups).toEqual([
+    {
+      host: "first",
+      sessionId: "same",
+      classified: { from: 1_900_000_000_000, to: 1_900_000_000_006 },
+      completeThrough: 1_900_000_000_006,
+      intervals: [
+        {
+          from: 1_900_000_000_001,
+          to: 1_900_000_000_005,
+          state: "model",
+          classifier: "fixture",
+          revision: "19000000000000001",
+        },
+      ],
+    },
+  ]);
+  expect(reads).toEqual([
+    [["first", "second"], ["same", "same"], ["19000000000000001", "19000000000000004"], cut.to],
+    [["first"], ["same"], ["19000000000000001"], cut.to],
+    [["second"], ["same"], ["19000000000000004"], cut.to],
+  ]);
+  await expect(
+    collect(source.recoverableWork({ ...cut, sessions: [{ ...sessions[0]!, revision: "bogus" }] }, signal))
+  ).rejects.toThrow("Invalid classifier revision");
+  expect(reads).toHaveLength(3);
+});
+
 test("a non-host source receipt reports the observation without claiming complete data", async () => {
   await fixture(async (source) => {
     const observedAt = cut.to + 100;

@@ -118,8 +118,8 @@ export async function runSqlWorkload(read: ReadSql) {
   });
   const env = { ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href };
   const reader = createReader(env);
-  const modernOnly = createSources(env, reader);
-  const sources = createSources(
+  const { recoverableWork: _modernRecovery, ...modernOnly } = createSources(env, reader);
+  const recoverySources = createSources(
     {
       ...env,
       ACTIVITY_LEGACY_EXPERIMENT_HOST: legacyHost,
@@ -127,6 +127,7 @@ export async function runSqlWorkload(read: ReadSql) {
     },
     reader
   );
+  const { recoverableWork: _legacyRecovery, ...sources } = recoverySources;
   const registry = registerSurfaces([timeline], reader);
   const model = registry.openWriter(":memory:");
   const headers = { "Tailscale-User-Login": "fixture@example.com" };
@@ -405,13 +406,44 @@ export async function runSqlWorkload(read: ReadSql) {
     assert.equal(beforeCommit.timeByState, null);
     assert.equal(beforeCommit.timeByPart, null);
     assert.equal(beforeCommit.partialWorkSessions, 1);
-    // Its stale classifier result is not counted, so the session has no observed time here.
+    // The session has no transcript span or activity to place it in the window.
     const staleSelection = new URLSearchParams(roleDetails);
     staleSelection.set("root", "DEMO-2");
     staleSelection.set("issue", "DEMO-2");
     const staleResponse = await get("/api/timeline/sessions", staleSelection);
     assert.equal(staleResponse.status, 404);
     assert.equal(errorSchema.parse(await staleResponse.json()).error.code, "role_not_in_scope");
+    const recoveredModel = registry.openWriter(":memory:");
+    try {
+      const recovered = await recoveredModel.refresh(recoverySources, sqlCut, signal);
+      staleSelection.set("generation", recovered.id);
+      const recoveredApp = createHandler(
+        registry.routes({ model: recoveredModel, sources: recoverySources })
+      );
+      const result = await recoveredApp(
+        new Request(`http://localhost/api/timeline/sessions?${staleSelection}`, { headers })
+      );
+      assert.equal(result.status, 200);
+      const { rows } = sessionsSchema.parse(await result.json()).sessions;
+      assert.deepEqual(
+        rows.map(({ sessionId, timeByState, partialWorkSessions }) => [
+          sessionId,
+          timeByState,
+          partialWorkSessions,
+        ]),
+        [["old-comment", { model: 490 }, 0]]
+      );
+      assert.deepEqual(
+        recoveredModel.db
+          .query(
+            "SELECT complete_through FROM session_work_coverage WHERE host = ? AND session_id = ?"
+          )
+          .get(h, "old-comment"),
+        { complete_through: 1_900_000_145_000 }
+      );
+    } finally {
+      recoveredModel.close();
+    }
     details.set("host", h);
     details.set("session", s);
     const markers = await get("/api/timeline/markers", details);

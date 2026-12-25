@@ -15,7 +15,7 @@ import { classifiedWaitingLabel } from "../../../web/src/surfaces/timeline/prese
 import { createHandler } from "../../http";
 import { openModel } from "../../model";
 import { TranscriptObservationError } from "../../sources";
-import type { Evidence, Sources } from "../../sources/types";
+import type { Evidence, RecoverableWorkCut, Sources } from "../../sources/types";
 import { migrations, routes, refresh as timelineRefresh } from "./index";
 
 const refresh = timelineRefresh();
@@ -726,6 +726,172 @@ test("every Timeline receipt states one work rule apart from its source coverage
       rules.add(receipt.workRule ?? "");
     }
     expect(rules.size).toBe(1);
+  } finally {
+    model.close();
+  }
+});
+
+function workRefreshSources(sessionIds: readonly string[]): Sources {
+  return {
+    ...fixture(),
+    async *memberships() {
+      for (const sessionId of sessionIds)
+        yield {
+          issueKey: "DEMO-1",
+          host: "worker",
+          sessionId,
+          title: null,
+          role: "worker",
+          startedAt: t,
+          endedAt: span.to,
+          evidence: ["title"],
+        };
+    },
+    async *activity() {},
+    async *markers() {},
+    async *changedSessions() {},
+    async *transcriptSpans(cut) {
+      for (const sessionId of sessionIds)
+        if (!cut.sessions || cut.sessions.some((key) => key.sessionId === sessionId))
+          yield { host: "worker", sessionId, from: t, to: span.to - 1 };
+    },
+    async coverage() {
+      return [
+        { source: "transcripts", host: "worker", through: span.to, state: "complete", detail: null },
+      ];
+    },
+  };
+}
+
+function workGroup(sessionId: string, end: number, revision: string) {
+  return {
+    host: "worker",
+    sessionId,
+    classified: { from: t + 60_000, to: end },
+    intervals: [
+      { from: t + 60_000, to: end, state: "model", classifier: classifierVersion, revision },
+    ],
+  };
+}
+
+test("recovers Timeline work for a published pending session with no saved coverage", async () => {
+  const model = openModel(":memory:", migrations);
+  const base = workRefreshSources(["pending", "never", "fresh"]);
+  let pendingCertified = false;
+  const sources = {
+    ...base,
+    async *intervalRevisions() {
+      yield { host: "worker", sessionId: "pending", revision: "5", certified: pendingCertified };
+      yield { host: "worker", sessionId: "fresh", revision: "5", certified: true };
+    },
+    async *intervals(cut: { sessions?: readonly { sessionId: string }[] }) {
+      if (!cut.sessions || cut.sessions.some(({ sessionId }) => sessionId === "pending"))
+        yield workGroup("pending", t + 240_000, "5");
+      if (!cut.sessions || cut.sessions.some(({ sessionId }) => sessionId === "fresh"))
+        yield workGroup("fresh", t + 210_000, "5");
+    },
+  };
+  const signal = new AbortController().signal;
+  try {
+    await model.refresh(sources, span, signal, refresh);
+    expect(
+      model.db.query("SELECT session_id FROM session_work_coverage ORDER BY session_id").all()
+    ).toEqual([{ session_id: "fresh" }]);
+    expect(
+      model.db.query("SELECT DISTINCT session_id FROM work_hours ORDER BY session_id").all()
+    ).toEqual([{ session_id: "fresh" }]);
+    const recovering = {
+      ...sources,
+      async *recoverableWork(cut: RecoverableWorkCut) {
+        expect(cut.sessions.map(({ sessionId, revision }) => [sessionId, revision])).toEqual(
+          pendingCertified ? [["never", undefined]] : [["never", undefined], ["pending", "5"]]
+        );
+        if (!pendingCertified)
+          yield { ...workGroup("pending", t + 195_000, "4"), completeThrough: t + 180_000 };
+      },
+    };
+    const publish = (offset: number) =>
+      model.refresh(recovering, { ...span, observedAt: span.observedAt + offset }, signal, refresh);
+    await publish(1);
+    const { id } = await publish(2);
+    const handle = createHandler(routes({ model, sources: recovering }));
+    const detail = `root=DEMO-1&issue=DEMO-1&role=worker&generation=${id}`;
+    const getRows = async (bounds: string) => {
+      const response = await handle(
+        new Request(`http://localhost/api/timeline/sessions?${detail}&${bounds}`, {
+          headers: header,
+        })
+      );
+      expect(response.status).toBe(200);
+      const { rows } = sessionsSchema.parse(await response.json()).sessions;
+      return Object.fromEntries(rows.map((row) => [row.sessionId, row]));
+    };
+    const inside = await getRows(window);
+    expect(inside.pending).toMatchObject({
+      timeByState: { model: 120_000 },
+      partialWorkSessions: 0,
+    });
+    const after = await getRows(window.replace("00:03:00.000", "00:04:00.000"));
+    expect(after.pending).toMatchObject({ timeByState: { model: 120_000 }, partialWorkSessions: 1 });
+    expect(after.never).toMatchObject({ timeByState: null, partialWorkSessions: 1 });
+    expect(after.fresh).toMatchObject({ timeByPart: { work: 150_000 }, partialWorkSessions: 0 });
+    expect(
+      model.db
+        .query(
+          `SELECT r.revision, c.complete_through FROM session_work_coverage c
+           JOIN interval_revisions r USING (host, session_id) WHERE c.session_id = 'pending'`
+        )
+        .get()
+    ).toEqual({ revision: "4", complete_through: 1_735_689_780_000 });
+    pendingCertified = true;
+    await publish(3);
+    expect(
+      model.db.query("SELECT revision FROM interval_revisions WHERE session_id = 'pending'").get()
+    ).toEqual({ revision: "5" });
+    const response = await handle(
+      new Request("http://localhost/api/timeline/summary?root=DEMO-1", { headers: header })
+    );
+    expect(response.status).toBe(200);
+    expect(summarySchema.parse(await response.json()).totals).toMatchObject({
+      timeByPart: { work: 330_000 },
+      partialWorkSessions: 1,
+    });
+  } finally {
+    model.close();
+  }
+});
+
+test("reclaims Timeline work when the same revision becomes certified without source changes", async () => {
+  const model = openModel(":memory:", migrations);
+  const sources = {
+    ...workRefreshSources(["pending"]),
+    async *intervalRevisions(cut: { observedAt?: number }) {
+      yield {
+        host: "worker",
+        sessionId: "pending",
+        revision: "4",
+        certified: cut.observedAt !== span.observedAt,
+      };
+    },
+    async *intervals(cut: { sessions?: readonly { sessionId: string }[] }) {
+      if (!cut.sessions || cut.sessions.some(({ sessionId }) => sessionId === "pending"))
+        yield workGroup("pending", t + 210_000, "4");
+    },
+  };
+  const signal = new AbortController().signal;
+  try {
+    await model.refresh(sources, span, signal, refresh);
+    const handle = createHandler(routes({ model, sources }));
+    const totals = async () => {
+      const response = await handle(
+        new Request("http://localhost/api/timeline/summary?root=DEMO-1", { headers: header })
+      );
+      expect(response.status).toBe(200);
+      return summarySchema.parse(await response.json()).totals;
+    };
+    expect(await totals()).toMatchObject({ timeByPart: null, partialWorkSessions: 1 });
+    await model.refresh(sources, { ...span, observedAt: span.observedAt + 1 }, signal, refresh);
+    expect(await totals()).toMatchObject({ timeByPart: { work: 150_000 }, partialWorkSessions: 0 });
   } finally {
     model.close();
   }
