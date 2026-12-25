@@ -105,26 +105,86 @@ export function measuredThroughLabel(through: string | null | undefined, windowT
     : null;
 }
 
-export function ActiveEffort({ receipt, totals }: { receipt: Receipt; totals: Summary["totals"] }) {
-  const coverage = workCoverageLabel(totals.partialWorkSessions, totals.sessions);
+function workLoss(detail: string) {
+  const sentenceEnd = detail.indexOf(". ");
+  const first = sentenceEnd === -1 ? detail : detail.slice(0, sentenceEnd + 1);
+  const rest = sentenceEnd === -1 ? "" : detail.slice(sentenceEnd + 2);
+  const [, project, day, amount, days] =
+    /^Working hours in (\S+)(?: for (.+?) \(UTC\))? fell by (.+?)(?: across (\d+) closed UTC days)? since the last update\.$/.exec(
+      first
+    ) ?? [];
+  if (!project || !amount) return { alarm: first, details: rest };
+
+  const comparison = "The app counts sessions that both updates hold.";
+  const evidence = rest.replace("The comparison uses sessions in both updates.", "").trim();
+  const when = day ? ` for ${day}` : "";
+  const shorter = amount.replace(/ hours?$/, " h");
+  return {
+    alarm: `${project}'s hours${when} fell by ${shorter} since the last update.${day ? ` ${comparison}` : ""}`,
+    details: [days && `The decrease covers ${days} closed UTC days. ${comparison}`, evidence]
+      .filter(Boolean)
+      .join(" "),
+  };
+}
+
+/** Places the scoped work notices in the Timeline coverage panel. */
+export function timelineCoverage(receipt: Receipt, totals: Summary["totals"]) {
+  const detail = (source: string) =>
+    receipt.coverage.find((item) => item.source === source)?.detail;
+  const comparison = detail(workComparisonSource);
+  const loss = comparison ? workLoss(comparison) : null;
+  return {
+    alarm: loss?.alarm,
+    notices: [
+      detail(workRemeasurementSource),
+      workCoverageLabel(totals.partialWorkSessions, totals.sessions),
+      detail(workNotMeasuredSource),
+      unknownTimeLabel(totals.timeByPart),
+      loss?.details,
+    ].filter((notice): notice is string => Boolean(notice)),
+    receipt: {
+      ...receipt,
+      coverage: receipt.coverage.filter(
+        ({ source }) =>
+          source !== workComparisonSource &&
+          source !== workRemeasurementSource &&
+          source !== workNotMeasuredSource
+      ),
+    },
+  };
+}
+
+export function ActiveEffort({
+  receipt,
+  totals,
+  coverageId,
+  onOpenCoverage,
+}: {
+  receipt: Receipt;
+  totals: Summary["totals"];
+  coverageId?: string;
+  onOpenCoverage: () => void;
+}) {
   const through = measuredThroughLabel(totals.activityThrough, receipt.window.to);
-  const unknown = unknownTimeLabel(totals.timeByPart);
+  const unmeasured = receipt.coverage.find(
+    ({ source }) => source === workNotMeasuredSource
+  )?.detail;
+  const notCounted = /^([\d,]+ sessions?) (?:is|are) not measured yet and not counted\.$/.exec(
+    unmeasured ?? ""
+  )?.[1];
   return (
     <span>
       Active effort: {activeEffortLabel(totals.timeByPart, totals.partialWorkSessions)}
-      {coverage && <small className="work-coverage-note"> ({coverage})</small>}
-      {through && <small className="work-coverage-note"> ({through})</small>}
-      {unknown && <small className="work-coverage-note"> ({unknown})</small>}
-      {receipt.coverage.map(({ source, detail }) =>
-        detail &&
-        (source === workComparisonSource ||
-          source === workRemeasurementSource ||
-          source === workNotMeasuredSource) ? (
-          <small key={source} className="work-coverage-note">
-            {" "}
-            ({detail})
-          </small>
-        ) : null
+      {through && <small className="work-coverage-note"> · {through}</small>}
+      {notCounted && (
+        <button
+          type="button"
+          className="text-link work-coverage-link"
+          aria-controls={coverageId}
+          onClick={onOpenCoverage}
+        >
+          {notCounted} not counted yet
+        </button>
       )}
     </span>
   );

@@ -1,5 +1,5 @@
 import { Button } from "@legion/design/ui";
-import { useEffect, useState } from "react";
+import { type Ref, useEffect, useState } from "react";
 import type { Coverage, Receipt } from "../../shared/contract";
 import { dataAge } from "./data-age";
 
@@ -89,16 +89,22 @@ function DataAge({ receipt }: { receipt: Receipt }) {
 export function CoverageNotice({
   receipt,
   selectionIncomplete,
+  id,
+  panelRef,
+  notices,
 }: {
   receipt: Receipt;
   selectionIncomplete?: boolean;
+  id?: string;
+  panelRef?: Ref<HTMLDetailsElement>;
+  notices?: readonly string[];
 }) {
   const unknown =
     selectionIncomplete === undefined && receipt.coverage.every((item) => item.state === "unknown");
   const partial = selectionIncomplete ?? receipt.coverage.some((item) => item.state !== "complete");
   const surface = surfaceDataText(receipt.surfaceData);
   return (
-    <details className="coverage">
+    <details className="coverage" id={id} ref={panelRef}>
       <summary>
         <span className="coverage-toggle" data-incomplete={partial || undefined}>
           {unknown ? "Unknown coverage" : partial ? "Partial coverage" : "Source coverage"}
@@ -119,6 +125,13 @@ export function CoverageNotice({
       <div className="coverage-detail">
         {receipt.refreshError && (
           <p className="form-error">Refresh failed: {receipt.refreshError}</p>
+        )}
+        {notices && notices.length > 0 && (
+          <ul className="coverage-notices">
+            {notices.map((notice) => (
+              <li key={notice}>{notice}</li>
+            ))}
+          </ul>
         )}
         {receipt.workRule && <p className="coverage-rule">{receipt.workRule}</p>}
         <ul>
