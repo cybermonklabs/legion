@@ -1,0 +1,634 @@
+import { expect, test } from "bun:test";
+import { type AskJob, askJobSchema } from "../../../shared/ask";
+import { callerHeader, createHandler } from "../../http";
+import { openModel } from "../../model";
+import { createSources } from "../../sources";
+import type { StoreReader } from "../../sources/store";
+import type { Sources } from "../../sources/types";
+import type {
+  MainRouteDependencies,
+  SurfaceChild,
+  SurfaceDependencies,
+} from "../../surface-modules";
+import { mainRoutes } from "./index";
+import { answer, failureCode, type RunMessage, runJob } from "./job";
+import { runQuery } from "./query";
+
+const time = Date.parse("2025-02-14T00:00:00.000Z");
+const base = "http://localhost/api/ask";
+const selection = "root=DEMO-1&related=NEXT-2&from=2025-02-13T00:00:00Z&to=2025-02-14T00:00:00Z";
+const window = { from: "2025-02-13T00:00:00.000Z", to: "2025-02-14T00:00:00.000Z" };
+const alice = "alice@example.com";
+const bob = "bob@example.com";
+const json = "application/json";
+
+function request(path: string, caller: string, body?: object, contentType = json) {
+  return new Request(`${base}${path}`, {
+    method: body ? "POST" : "GET",
+    headers: { [callerHeader]: caller, "Content-Type": contentType },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
+
+async function readModel() {
+  const model = openModel(":memory:");
+  const issue = (key: string, project: string, ancestors: string[] = []) => ({
+    key,
+    title: key,
+    status: "in_progress",
+    project,
+    ancestors,
+  });
+  const sources: Sources = {
+    async *issues() {
+      yield issue("DEMO-1", "DEMO");
+      yield issue("NEXT-2", "NEXT");
+      yield issue("NEXT-3", "NEXT", ["NEXT-2"]);
+      yield issue("OTHER-4", "OTHER");
+    },
+    async *memberships() {},
+    async *activity() {},
+    async transcript() {
+      return [];
+    },
+    async *intervals() {},
+    async *markers() {},
+    async coverage() {
+      return [];
+    },
+  };
+  await model.refresh(sources, { from: time - 86_400_000, to: time }, new AbortController().signal);
+  return model;
+}
+
+type Child = SurfaceChild & { killed: boolean; rss: number; message?: RunMessage };
+
+/** Runs the Ask child process in this process, so a test can see what each side sent. */
+async function service(query: typeof runQuery, store: StoreReader = async function* () {}) {
+  const model = await readModel();
+  const childDeps: SurfaceDependencies = { model, sources: createSources({}, store), store };
+  const children: Child[] = [];
+  const spawnSurface: MainRouteDependencies["spawnSurface"] = (name, receive) => {
+    expect(name).toBe("ask");
+    const exited = Promise.withResolvers<number>();
+    let handler: (message: unknown) => void = () => undefined;
+    const child: Child = {
+      pid: children.length + 1,
+      exited: exited.promise,
+      killed: false,
+      rss: 100_000_000,
+      residentBytes: () => child.rss,
+      send(message) {
+        child.message = message as RunMessage;
+        queueMicrotask(() => handler(message));
+      },
+      kill() {
+        child.killed = true;
+        exited.resolve(137);
+      },
+    };
+    children.push(child);
+    void runJob(
+      childDeps,
+      {
+        send: (message) => queueMicrotask(() => child.killed || receive(message)),
+        receive: (next) => {
+          handler = next;
+        },
+      },
+      query
+    );
+    return child;
+  };
+  const handle = createHandler(mainRoutes({ spawnSurface }));
+  return { handle, children, model };
+}
+
+async function status(handle: (request: Request) => Promise<Response>, id: string) {
+  return askJobSchema.parse(await (await handle(request(`/status?id=${id}`, alice))).json());
+}
+
+async function settle(handle: (request: Request) => Promise<Response>, id: string) {
+  let job: AskJob = await status(handle, id);
+  for (
+    let reads = 0;
+    reads < 50 && (job.status === "planning" || job.status === "reading");
+    reads++
+  ) {
+    await Promise.resolve();
+    job = await status(handle, id);
+  }
+  return job;
+}
+
+const neverQuery: typeof runQuery = () => {
+  throw new Error("generation must not run");
+};
+
+test("refuses another period or all projects with 409 before a job exists", async () => {
+  const { handle, children } = await service(neverQuery);
+  for (const [question, code] of [
+    ["Across the fleet, count issues. Use the selected tree only.", "scope_conflict"],
+    ["How many issues are in scope? Use the last 7 days.", "window_conflict"],
+  ] as const) {
+    const result = await handle(request(`?${selection}`, alice, { question }));
+    expect(result.status).toBe(409);
+    expect(await result.json()).toMatchObject({ error: { code } });
+  }
+  expect(children).toHaveLength(0);
+});
+
+test("fails a named project or issue outside the selection before any model call", async () => {
+  const { handle } = await service(neverQuery);
+  for (const question of [
+    "How many issues are in the OTHER project?",
+    "Investigate OTHER-4.",
+    "How many issues are in scope without NEXT-3?",
+  ]) {
+    // The main process refuses what the words alone show; the job refuses the rest.
+    const response = await handle(request(`?${selection}`, alice, { question }));
+    const body = await response.json();
+    const refusal =
+      response.status === 409 ? body : await settle(handle, askJobSchema.parse(body).id);
+    expect(refusal).toMatchObject({ error: { code: "scope_conflict" } });
+  }
+});
+
+test("requires JSON so a browser cannot start or cancel Ask with a cross-origin simple request", async () => {
+  const { handle } = await service(neverQuery);
+  const start = await handle(
+    request(`?${selection}`, alice, { question: "How many issues are in scope?" }, "text/plain")
+  );
+  expect(start.status).toBe(415);
+  const cancel = await handle(
+    request("/cancel?id=07859af4-4b77-4007-9390-d7017aaabe11", alice, {}, "text/plain")
+  );
+  expect(cancel.status).toBe(415);
+});
+
+test("names the field of an invalid body", async () => {
+  const { handle } = await service(neverQuery);
+  for (const [body, field] of [
+    [{ question: "How many?", mode: "wide" }, "mode"],
+    [{ question: "" }, "question"],
+    [{ question: "How many?", extra: true }, "extra"],
+    [{ question: "How many?", previous: "not-a-uuid" }, "previous"],
+  ] as const) {
+    const response = await handle(request(`?${selection}`, alice, body));
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { code: "invalid_question", field } });
+  }
+});
+
+test("acknowledges a negated widening at once and cancel kills only the owner's job process", async () => {
+  const entered = Promise.withResolvers<{ scope: unknown; focus: string[] }>();
+  const { handle, children } = await service(async (run) => {
+    run.onReading();
+    entered.resolve({ scope: run.selection.scope, focus: run.focus });
+    return Promise.withResolvers<never>().promise;
+  });
+  const started = await handle(
+    request(`?${selection}`, alice, {
+      question: "How many issues are in scope, not across all projects?",
+    })
+  );
+  expect(started.status).toBe(200);
+  const job = askJobSchema.parse(await started.json());
+  expect(job.status).toBe("planning");
+  expect(await entered.promise).toEqual({
+    scope: { kind: "roots", roots: ["DEMO-1", "NEXT-2"] },
+    focus: [],
+  });
+  expect((await handle(request(`/status?id=${job.id}`, bob))).status).toBe(404);
+  expect((await handle(request(`/cancel?id=${job.id}`, bob, {}))).status).toBe(404);
+  expect(children[0]?.killed).toBe(false);
+  expect((await settle(handle, job.id)).status).toBe("reading");
+  const stopped = await handle(request(`/cancel?id=${job.id}`, alice, {}));
+  expect(askJobSchema.parse(await stopped.json()).status).toBe("cancelled");
+  expect(children[0]?.killed).toBe(true);
+});
+
+// Fails if an answer that the question's process sends after a cancel (its read finished before
+// the kill took effect) replaces the cancelled state, so a person would see an answer they stopped.
+test("a cancelled question discards an answer that arrives after the cancel", async () => {
+  const model = await readModel();
+  const store: StoreReader = async function* () {};
+  const childDeps: SurfaceDependencies = { model, sources: createSources({}, store), store };
+  const reading = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const answered = Promise.withResolvers<void>();
+  const spawnSurface: MainRouteDependencies["spawnSurface"] = (_name, receive) => {
+    let handler: (message: unknown) => void = () => undefined;
+    // Unlike a killed process, this one still delivers what it sends after the kill.
+    void runJob(
+      childDeps,
+      {
+        send: (message) => {
+          queueMicrotask(() => receive(message));
+          if ((message as { type: string }).type === "complete") answered.resolve();
+        },
+        receive: (next) => {
+          handler = next;
+        },
+      },
+      async (run) => {
+        run.onReading();
+        reading.resolve();
+        await release.promise;
+        return runQuery(run);
+      }
+    );
+    return {
+      pid: 1,
+      exited: Promise.withResolvers<number>().promise,
+      residentBytes: () => 100_000_000,
+      send: (message) => queueMicrotask(() => handler(message)),
+      kill: () => undefined,
+    };
+  };
+  const handle = createHandler(mainRoutes({ spawnSurface }));
+  const job = askJobSchema.parse(
+    await (
+      await handle(request(`?${selection}`, alice, { question: "How many issues are in scope?" }))
+    ).json()
+  );
+  await reading.promise;
+  await handle(request(`/cancel?id=${job.id}`, alice, {}));
+  release.resolve();
+  // The main process received the late answer before this continuation runs.
+  await answered.promise;
+  const view = await status(handle, job.id);
+  expect(view.status).toBe("cancelled");
+  expect(view).not.toHaveProperty("answer");
+});
+
+// Fails if nothing stops a question whose process grows without bound, for example model SQL that
+// builds a huge string or sort; SQLite's own heap limit is not enforced in this build.
+test("a question process over its memory limit is killed and the question fails", async () => {
+  const { handle, children } = await service(() => Promise.withResolvers<never>().promise);
+  const started = askJobSchema.parse(
+    await (await handle(request(`?${selection}`, alice, { question: "What happened?" }))).json()
+  );
+  const child = children[0];
+  if (!child) throw new Error("No Ask process started.");
+  child.rss = 3 * 1024 ** 3;
+  await child.exited;
+  const job = await status(handle, started.id);
+  expect(job).toMatchObject({ status: "failed", error: { code: "memory_limit" } });
+  expect(child.killed).toBe(true);
+});
+
+test("a job process that stops before it answers gives an unknown result, not a hang", async () => {
+  const { handle, children } = await service(() => Promise.withResolvers<never>().promise);
+  const started = askJobSchema.parse(
+    await (await handle(request(`?${selection}`, alice, { question: "What happened?" }))).json()
+  );
+  children[0]?.kill();
+  expect(await settle(handle, started.id)).toMatchObject({
+    status: "failed",
+    error: { code: "answer_unavailable" },
+  });
+});
+
+test("gives each store read of a question a query ID and a limit inside the question's deadline", async () => {
+  const model = await readModel();
+  const limits: (number | undefined)[] = [];
+  const ids: (string | undefined)[] = [];
+  const store: StoreReader = async function* (_sql, _params, decode, _signal, limit, id) {
+    limits.push(limit);
+    ids.push(id);
+    if (ids.length === 2)
+      yield decode({ id: "entry", at: time - 1, kind: "assistant", text: "Fixture" });
+  };
+  const id = "07859af4-4b77-4007-9390-d7017aaabe11";
+  await expect(
+    answer(
+      { model, store, sources: createSources({}, store) },
+      {
+        type: "run",
+        id,
+        input: { question: "Read the evidence." },
+        selection: { scope: { kind: "roots", roots: ["DEMO-1"] }, window },
+        deadline: Date.now() + 60_000,
+      },
+      () => undefined,
+      async (run) => {
+        for await (const _ of run.store("SELECT 1", {}, (row) => row, run.signal, 5)) {
+        }
+        await run.sources.transcript("host", "session", time - 10, time, null, 1, run.signal, time);
+        throw new Error("Fixture stop");
+      }
+    )
+  ).rejects.toThrow("Fixture stop");
+  expect(ids).toEqual([`activity-ask-${id}-1`, `activity-ask-${id}-2`]);
+  expect(limits).toEqual([5, 3]);
+});
+
+test("a follow-up keeps the previous question's issue and refuses a changed selection", async () => {
+  const seen: string[][] = [];
+  const { handle, children } = await service(async (run) => {
+    seen.push(run.focus);
+    return {
+      kind: "verified",
+      text: "Fixture",
+      receipt: {
+        scope: run.selection.scope,
+        window,
+        label: "Fixture",
+        generation: "fixture",
+        publishedAt: new Date(time).toISOString(),
+        coverage: [
+          { source: "read model", host: null, through: null, state: "unknown", detail: null },
+        ],
+        refreshError: null,
+      },
+      focus: run.focus.length ? { named: run.focus, issues: run.focus.length } : null,
+      queries: [],
+      links: [],
+    };
+  });
+  const first = askJobSchema.parse(
+    await (
+      await handle(request(`?${selection}`, alice, { question: "Investigate NEXT-3." }))
+    ).json()
+  );
+  expect((await settle(handle, first.id)).status).toBe("complete");
+  const moved = await handle(
+    request("?root=DEMO-1&from=2025-02-13T00:00:00Z&to=2025-02-14T00:00:00Z", alice, {
+      question: "Show the evidence.",
+      previous: first.id,
+    })
+  );
+  expect(moved.status).toBe(409);
+  const follow = askJobSchema.parse(
+    await (
+      await handle(
+        request(`?${selection}`, alice, { question: "Show the evidence.", previous: first.id })
+      )
+    ).json()
+  );
+  expect((await settle(handle, follow.id)).status).toBe("complete");
+  expect(seen).toEqual([["NEXT-3"], ["NEXT-3"]]);
+  expect(children[1]?.message?.prior).toEqual({
+    question: "Investigate NEXT-3.",
+    focus: ["NEXT-3"],
+    sessions: [],
+    sessionHost: null,
+    followable: true,
+  });
+});
+
+// Fails if "Show the transcript." after a scoped count carries the count's issue into a verified
+// follow-up: the count read no session, so only an investigation or a named-session answer may be
+// followed (acceptance hold at e68fd737, item 1).
+test("a follow-up after a count does not carry the count's issue", async () => {
+  const seen: string[][] = [];
+  const { handle, children } = await service(async (run) => {
+    seen.push(run.focus);
+    return {
+      kind: "verified",
+      text: "Fixture",
+      receipt: {
+        scope: run.selection.scope,
+        window,
+        label: "Fixture",
+        generation: "fixture",
+        publishedAt: new Date(time).toISOString(),
+        coverage: [
+          { source: "read model", host: null, through: null, state: "unknown", detail: null },
+        ],
+        refreshError: null,
+      },
+      focus: run.focus.length ? { named: run.focus, issues: run.focus.length } : null,
+      queries: [],
+      links: [],
+    };
+  });
+  const ask = async (question: string, previous?: string) => {
+    const started = askJobSchema.parse(
+      await (await handle(request(`?${selection}`, alice, { question, previous }))).json()
+    );
+    expect((await settle(handle, started.id)).status).toBe("complete");
+    return started.id;
+  };
+  const count = await ask("How many issues are under NEXT-3?");
+  await ask("Show the transcript.", count);
+  expect(children[1]?.message?.prior).toMatchObject({ focus: ["NEXT-3"], followable: false });
+  expect(seen).toEqual([["NEXT-3"], []]);
+});
+
+// Fails if a follow-up that names no session reads a session other than the one its previous
+// question named.
+test("a follow-up keeps the session its previous question named", async () => {
+  const model = await readModel();
+  const session = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";
+  model.db.run(
+    "INSERT INTO memberships VALUES ('DEMO-1', 'host-b', ?, 'Named', 'tester', ?, NULL, 'title')",
+    [session, time - 3_600_000]
+  );
+  model.db.run("INSERT INTO session_spans VALUES ('host-b', ?, ?, ?)", [
+    session,
+    time - 3_600_000,
+    time,
+  ]);
+  const store: StoreReader = async function* () {};
+  const seen = Promise.withResolvers<string[]>();
+  await answer(
+    { model, store, sources: createSources({}, store) },
+    {
+      type: "run",
+      id: "07859af4-4b77-4007-9390-d7017aaabe11",
+      input: { question: "Show the evidence." },
+      selection: { scope: { kind: "roots", roots: ["DEMO-1"] }, window },
+      prior: {
+        question: `What did session ${session} do?`,
+        focus: [],
+        sessions: [session],
+        sessionHost: null,
+        followable: true,
+      },
+      deadline: Date.now() + 60_000,
+    },
+    () => undefined,
+    async (run) => {
+      seen.resolve(run.parsed.sessions);
+      throw new Error("Fixture stop");
+    }
+  ).catch(() => undefined);
+  expect(await seen.promise).toEqual([session]);
+});
+
+// Fails if the session that the first question named is lost after a follow-up that named none.
+test("a second follow-up still reads the session the first question named", async () => {
+  const session = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";
+  const seen: string[][] = [];
+  const { handle, model } = await service(async (run) => {
+    seen.push(run.parsed.sessions);
+    return {
+      kind: "verified",
+      text: "Fixture",
+      receipt: {
+        scope: run.selection.scope,
+        window,
+        label: "Fixture",
+        generation: "fixture",
+        publishedAt: new Date(time).toISOString(),
+        coverage: [
+          { source: "read model", host: null, through: null, state: "unknown", detail: null },
+        ],
+        refreshError: null,
+      },
+      focus: null,
+      queries: [],
+      links: [],
+    };
+  });
+  model.db.run(
+    "INSERT INTO memberships VALUES ('DEMO-1', 'host-b', ?, 'Named', 'tester', ?, NULL, 'title')",
+    [session, time - 3_600_000]
+  );
+  model.db.run("INSERT INTO session_spans VALUES ('host-b', ?, ?, ?)", [
+    session,
+    time - 3_600_000,
+    time,
+  ]);
+  let previous: string | undefined;
+  for (const question of [
+    `What did session ${session} do?`,
+    "Show the evidence links.",
+    "Show me the transcript.",
+  ]) {
+    const job = askJobSchema.parse(
+      await (await handle(request(`?${selection}`, alice, { question, previous }))).json()
+    );
+    expect((await settle(handle, job.id)).status).toBe("complete");
+    previous = job.id;
+  }
+  expect(seen).toEqual([[session], [session], [session]]);
+});
+
+// Fails if the job keeps the previous question's issue for a question that is not a bare evidence
+// or transcript follow-up of a verified answer (review-final B6).
+test("only a verified evidence follow-up inherits the previous question's issue", async () => {
+  const model = await readModel();
+  const store: StoreReader = async function* () {};
+  const focusOf = async (question: string, followable: boolean) => {
+    const seen = Promise.withResolvers<string[]>();
+    await answer(
+      { model, store, sources: createSources({}, store) },
+      {
+        type: "run",
+        id: "07859af4-4b77-4007-9390-d7017aaabe11",
+        input: { question },
+        selection: { scope: { kind: "roots", roots: ["DEMO-1", "NEXT-2"] }, window },
+        prior: {
+          question: "Investigate NEXT-3.",
+          focus: ["NEXT-3"],
+          sessions: [],
+          sessionHost: null,
+          followable,
+        },
+        deadline: Date.now() + 60_000,
+      },
+      () => undefined,
+      async (run) => {
+        seen.resolve(run.focus);
+        throw new Error("Fixture stop");
+      }
+    ).catch(() => undefined);
+    return seen.promise;
+  };
+  expect(await focusOf("How many issues are in scope?", true)).toEqual([]);
+  expect(await focusOf("Show the evidence.", false)).toEqual([]);
+  expect(await focusOf("Show the evidence.", true)).toEqual(["NEXT-3"]);
+});
+
+// Fails if a follow-up reads a carried issue that is no longer in the selection (the issue tree
+// changed between the two questions) instead of refusing it like a named one.
+test("a follow-up checks its carried issue against the selection", async () => {
+  const model = await readModel();
+  const store: StoreReader = async function* () {};
+  const follow = (question: string, focus: string[]) =>
+    answer(
+      { model, store, sources: createSources({}, store) },
+      {
+        type: "run",
+        id: "07859af4-4b77-4007-9390-d7017aaabe11",
+        input: { question },
+        selection: { scope: { kind: "roots", roots: ["DEMO-1", "NEXT-2"] }, window },
+        prior: { question: "Earlier.", focus, sessions: [], sessionHost: null, followable: true },
+        deadline: Date.now() + 60_000,
+      },
+      () => undefined,
+      async (run) => {
+        throw new Error(`Fixture stop: ${run.focus.join(",")}`);
+      }
+    );
+  await expect(follow("Show the transcript.", ["OTHER-4"])).rejects.toMatchObject({
+    code: "scope_conflict",
+    message: expect.stringContaining("OTHER-4 is not in the selected scope"),
+  });
+  await expect(follow("Show the evidence.", ["NEXT-3"])).rejects.toThrow("Fixture stop: NEXT-3");
+});
+
+// Fails if a named-session question over stale session spans answers "not linked", a fact Ask
+// does not know, instead of failing as unknown (review-final B7).
+test("a named session over stale session spans fails as unknown", async () => {
+  const model = await readModel();
+  model.db.run("UPDATE generation SET session_spans_generation_id = 'older-generation'");
+  const store: StoreReader = async function* () {};
+  await expect(
+    answer(
+      { model, store, sources: createSources({}, store) },
+      {
+        type: "run",
+        id: "07859af4-4b77-4007-9390-d7017aaabe11",
+        input: { question: "What did session 1b4e28ba-2fa1-11d2-883f-0016d3cca427 do?" },
+        selection: { scope: { kind: "roots", roots: ["DEMO-1"] }, window },
+        deadline: Date.now() + 60_000,
+      },
+      () => undefined,
+      async () => {
+        throw new Error("generation must not run");
+      }
+    )
+  ).rejects.toMatchObject({ code: "source_unavailable" });
+});
+
+// Fails if a question whose process cannot start stays counted as active until the deadline.
+test("a question whose process cannot start fails at once and frees its place", async () => {
+  const handle = createHandler(
+    mainRoutes({
+      spawnSurface: () => {
+        throw new Error("spawn failed");
+      },
+    })
+  );
+  for (let round = 0; round < 3; round++) {
+    const response = await handle(request(`?${selection}`, alice, { question: "What happened?" }));
+    expect(response.status).toBe(200);
+    const job = askJobSchema.parse(await response.json());
+    expect(job).toMatchObject({ status: "failed", error: { code: "answer_unavailable" } });
+  }
+});
+
+// Fails if callers together can start more question processes than the service allows.
+test("the service runs at most eight question processes across all callers", async () => {
+  const { handle, children } = await service(() => Promise.withResolvers<never>().promise);
+  const statuses: number[] = [];
+  for (let caller = 0; caller < 5; caller++)
+    for (let question = 0; question < 2; question++)
+      statuses.push(
+        (
+          await handle(
+            request(`?${selection}`, `caller-${caller}@example.com`, { question: "What happened?" })
+          )
+        ).status
+      );
+  expect(statuses).toEqual([200, 200, 200, 200, 200, 200, 200, 200, 429, 429]);
+  expect(children).toHaveLength(8);
+});
+
+test("a bad pull request number keeps its own failure code", () => {
+  expect(failureCode("invalid_pull_number")).toBe("invalid_pull_number");
+});

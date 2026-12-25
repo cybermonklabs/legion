@@ -2,6 +2,7 @@ import { mkdir, open } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
+import guide from "./agent-guide.md" with { type: "text" };
 import { serveAssets } from "./assets";
 import {
   firstGenerationGate,
@@ -87,6 +88,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
   const assets = serveAssets(web);
   const handlerOptions = {
     revision: settings.ACTIVITY_REVISION,
+    guide,
     asset: (_request: Request, path: string) => assets(path),
   };
   const server = Bun.serve({

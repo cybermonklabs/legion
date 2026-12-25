@@ -219,6 +219,30 @@ test("a reader with retry repeats a read the store's door refused before any row
   }
 });
 
+// Fails if a read loses its query ID, or if a retry reuses the first try's ID: the store's query
+// log then cannot tell the tries apart.
+test("a read sends its query ID and each retry sends its own", async () => {
+  const ids: (string | null)[] = [];
+  const store = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      ids.push(new URL(request.url).searchParams.get("query_id"));
+      return ids.length === 1 ? new Response("", { status: 503 }) : new Response('{"value":1}\n');
+    },
+  });
+  const read = createReader({ TRANSCRIPT_STORE_URL: store.url.href }, { retry: { delaysMs: [1] } });
+  try {
+    const rows = await Array.fromAsync(
+      read("SELECT 1 AS value", {}, decode, new AbortController().signal, 30, "ask-1")
+    );
+    expect(rows).toEqual([{ value: 1 }]);
+    expect(ids).toEqual(["ask-1", "ask-1-retry2"]);
+  } finally {
+    await store.stop(true);
+  }
+});
+
 test("a reader with retry repeats a read whose connection the store closed, and stops waiting on abort", async () => {
   let connections = 0;
   const door = Bun.listen({

@@ -262,6 +262,12 @@ h1 {
   box-shadow: 0 12px 30px color-mix(in oklab, var(--color-text) 12%, transparent);
   overflow-wrap: anywhere;
 }
+.issue-hours .coverage-detail {
+  position: static;
+  width: auto;
+  max-height: none;
+  margin-top: 8px;
+}
 .coverage-detail li {
   padding-block: 6px;
   border-bottom: 1px solid var(--color-border);
@@ -785,6 +791,15 @@ h1 {
 .activity-inspector-dialog .inspector {
   position: static;
   border: 0;
+}
+
+/* The popup clips its overflow, so a floating panel can land outside it; in the drawer the panel flows with the receipt. */
+.activity-ask-drawer .coverage-detail {
+  position: static;
+  width: auto;
+  max-height: none;
+  margin-top: 8px;
+  box-shadow: none;
 }
 
 @media (width < 660px) {
