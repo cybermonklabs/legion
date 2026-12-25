@@ -61,6 +61,9 @@ func TestTheConsumersReadNoStoredMessageBySubjectBelowTheReadFloor(t *testing.T)
 	if position, err := consumers.DispatchPosition(ctx); err != nil || !position.Idle {
 		t.Errorf("the Dispatch consumer, which holds nothing, reads %+v (%v), want idle", position, err)
 	}
+	if position, err := consumers.ReconcilePosition(ctx); err != nil || !position.Idle {
+		t.Errorf("the Dispatch consumer's reconcile read, its delivered sequence below the floor, reads %+v (%v), want idle from a read at the floor", position, err)
+	}
 	if caught, err := consumers.GitHubCaughtUp(ctx, int64(state.LastSeq)); err != nil || caught.CaughtUp || !caught.BelowFloor || caught.Waiting != 1 {
 		t.Errorf("the GitHub consumer with its waiting message at 1 below the floor %d reads %+v (%v), want not caught up, below the floor, 1 waiting", floor, caught, err)
 	}
@@ -79,8 +82,6 @@ func TestTheConsumersReadNoStoredMessageBySubjectBelowTheReadFloor(t *testing.T)
 	}
 }
 
-// readsBySubject records the stored-message reads of the notification stream that name a subject,
-// as the server receives them.
 type readsBySubject struct {
 	msgs chan *nats.Msg
 	mark string
@@ -102,8 +103,6 @@ func watchReadsBySubject(t *testing.T, conn *nats.Conn) *readsBySubject {
 	return w
 }
 
-// since is the starts of the reads by subject the server received since the last call, of those
-// conn sent before it.
 func (w *readsBySubject) since(t *testing.T, conn *nats.Conn) []uint64 {
 	t.Helper()
 	if err := conn.Publish(w.mark, nil); err != nil {
