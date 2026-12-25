@@ -118,6 +118,6 @@ func TestAcceptanceUpgradeRemovesLegacyAnswerFromCarriedAndShimNews(t *testing.T
 		}
 	}
 	check(false)
-	migrateThrough(t, st, 20261225012814)
+	migrateThrough(t, st, parkedAnswerCopiesRetiredVersion)
 	check(true)
 }

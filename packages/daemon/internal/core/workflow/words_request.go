@@ -156,8 +156,9 @@ func phaseNotRestartedWords(role, issue string, p Phase) string {
 
 func restartsStoppedWords(issue string, o Owe, limit int64) string {
 	return fmt.Sprintf("the %s's session of task %s of %s, the claim %s at run %d of the step at place %d, ended at least %d times, "+
-		"so the workflow starts it no more. Fix the cause before an operator retries it with legion claims retry --claim %s.",
-		o.Role, o.Task, issue, o.Claim, o.Entry, o.Place, limit, o.Claim)
+		"so the workflow starts it no more. Fix the cause, then send the project's controller a message to retry the claim %s, "+
+		"as an operator's legion claims retry --claim %s does.",
+		o.Role, o.Task, issue, o.Claim, o.Entry, o.Place, limit, o.Claim, o.Claim)
 }
 
 func stepMovedWords(role, issue, now, asked string) string {

@@ -137,8 +137,9 @@ Give the link with `--blocked-by <sibling>` on the `dispatch issue` that files t
 starts an architect on that child; no agent starts one. That architect owns the child to its close
 as the root's architect owns the root: it files the child's own children under the child, releases
 them, decides when a phase of the child gets stuck, and accepts the child. It registers no design
-gate and asks you nothing. The architect above it reviews each version of the child's spec, and a
-question only you can answer goes up to the root's architect, which asks it on the root. Until the
+gate: the architect above it reviews each version of the child's spec, and a change to what the
+child delivers goes up into the root's spec, which you approve on the root. For any other decision
+only you can make, the child's architect asks you itself, in a Dispatch ask on the child. Until the
 child's first phase starts, the architect above it keeps the child.
 
 A ready child can start after an ancestor signs off, without waiting for the ancestor to merge.
@@ -1422,7 +1423,7 @@ that. When a phase worker runs out of a budget, its claim fails without holding 
 The workflow core owes the worker another start until `launch_failure_limit` failed attempts of
 the same run.
 At the limit, the architect receives `worker-restarts-stopped`.
-An operator can retry the claim once the cause is fixed.
+Once the cause is fixed, the architect sends the project's controller a message to retry the claim.
 When a root's architect runs out while the daemon runs its tree, the daemon queues a start of it as
 it records the failure, and the outbox retries that start on its backoff until a launch takes.
 The architect's next session receives the `worker-died`, with the failure; the controller is told
@@ -1435,7 +1436,7 @@ child's next phase start.
 [Troubleshooting](/legion/legion/troubleshooting/) shows how to see each of these.
 
 An architect that needs a decision from the architect of its parent issue sends that architect a message.
-For a decision only a person can make, the architect opens a Dispatch ask itself.
+For a decision only a person can make, the architect opens a Dispatch ask on its own issue itself, a child's architect too.
 The daemon routes neither.
 
 **A claim whose launches keep failing waits out the hour.** The daemon also keeps the moment of

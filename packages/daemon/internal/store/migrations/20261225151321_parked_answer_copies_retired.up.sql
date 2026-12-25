@@ -1,4 +1,4 @@
--- 20261225012814_parked_answer_copies_retired.up.sql — the daemon keeps no copy of a person's
+-- 20261225151321_parked_answer_copies_retired.up.sql — the daemon keeps no copy of a person's
 -- answer on a parked root; the next architect reads that answer in Dispatch.
 --
 -- parked_decisions is dropped, and each queued controller notice of kind parked-decision is
@@ -9,8 +9,8 @@
 -- start can be composed again. A readmitted approval they name and every other field stay. A start
 -- whose task was that paragraph alone still starts its architect, with no task; a delivery not yet
 -- confirmed whose task was that paragraph alone, with no news, is deleted without changing the
--- claim's given entry. A catch-up that kept its first publish (outbox.first_publish)
--- would send those bytes again under the same dedupe key, so it is deleted rather than sent.
+-- claim's given entry. A catch-up keeps its row, with only the retired answer removed from
+-- its queued payload and any saved first publish.
 -- The same paragraph is removed from carried_news.task and from the task in the shim's
 -- base64-encoded news. The design news items and the receipt that names them stay.
 --
@@ -37,24 +37,46 @@
 --   for each row execute function legion_tree_fence('issue', 'issue');
 -- create or replace trigger parked_decisions_truncate_fence before truncate on parked_decisions
 --   for each statement execute function legion_tree_fence();
--- delete from schema_version where version = 20261225012814;
+-- delete from schema_version where version = 20261225151321;
 -- commit;
 drop table parked_decisions;
 
 delete from outbox where kind = 'controller_notice' and payload->>'kind' = 'parked-decision';
-
-delete from outbox where kind = 'notice' and first_publish is not null and (payload #> '{catch_up,kept}') ? 'decisions';
 
 create function pg_temp.without_parked_answer(said text) returns text language sql immutable as $fn$
   select regexp_replace(said,
     '^While nobody in [^ ]+?''s tree could hear it, a person decided on the tree: .*? Read each before you continue\.( |\n\n|$)', '')
 $fn$;
 
-update outbox set payload = jsonb_set(payload, '{catch_up}', ((payload->'catch_up') - array['decided', 'kept'])
-  || jsonb_strip_nulls(jsonb_build_object(
-    'decided', nullif(pg_temp.without_parked_answer(payload #>> '{catch_up,decided}'), ''),
-    'kept', nullif((payload #> '{catch_up,kept}') - 'decisions', '{}'))))
-where kind = 'notice' and (payload #> '{catch_up,kept}') ? 'decisions';
+create function pg_temp.without_parked_catch_up(notice jsonb) returns jsonb language sql immutable as $fn$
+  select case
+    when (notice #> '{catch_up,kept}') ? 'decisions'
+      or clean.decided is distinct from (notice #>> '{catch_up,decided}')
+    then jsonb_set(notice, '{catch_up}', ((notice->'catch_up') - array['decided', 'kept'])
+      || jsonb_strip_nulls(jsonb_build_object('decided', nullif(clean.decided, '')))
+      || case when clean.kept is null or clean.kept = '{}' then '{}'::jsonb else jsonb_build_object('kept', clean.kept) end)
+    else notice
+  end
+  from (select pg_temp.without_parked_answer(notice #>> '{catch_up,decided}') as decided,
+    case when (notice #> '{catch_up,kept}') ? 'decisions'
+      then (notice #> '{catch_up,kept}') - 'decisions' else notice #> '{catch_up,kept}' end as kept) as clean
+$fn$;
+
+with snapshots as materialized (
+  select id, payload, (first_publish->>'payload')::jsonb as frozen
+  from outbox where kind = 'notice' and payload->>'kind' = 'catch-up'
+), cleaned as materialized (
+  select id, payload, frozen, pg_temp.without_parked_catch_up(payload) as queued_notice,
+    pg_temp.without_parked_catch_up(frozen) as frozen_notice
+  from snapshots
+)
+update outbox as row set payload = cleaned.queued_notice,
+  first_publish = case when cleaned.frozen_notice is distinct from cleaned.frozen
+    then jsonb_set(row.first_publish, '{payload}', to_jsonb(cleaned.frozen_notice::text)) else row.first_publish end
+from cleaned where row.id = cleaned.id
+  and (cleaned.queued_notice is distinct from cleaned.payload or cleaned.frozen_notice is distinct from cleaned.frozen);
+
+drop function pg_temp.without_parked_catch_up(jsonb);
 
 update outbox set payload = (payload - 'task' - 'kept') || jsonb_strip_nulls(jsonb_build_object(
     'task', nullif(pg_temp.without_parked_answer(payload->>'task'), ''),
