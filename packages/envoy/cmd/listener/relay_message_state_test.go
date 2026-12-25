@@ -61,6 +61,9 @@ var cellStates = []struct {
 	{"A·c", "A·c", cellState{phase: cellA, receipt: relayReceiptClosed}, false},
 	{"A·c-r", "A·c", cellState{phase: cellA}, false},
 	{"A·c/seen", "A·c", cellState{phase: cellA, receipt: relayReceiptClosed, seen: true}, true},
+	{"S·c/seen", "S·c", cellState{phase: cellS, receipt: relayReceiptOpen, seen: true}, true},
+	{"C·c/seen", "C·c", cellState{phase: cellC, receipt: relayReceiptClosed, role: relayRoleOwed, seen: true}, true},
+	{"F/seen", "F", cellState{phase: cellF, receipt: relayReceiptClosed, role: relayRoleInFlight, seen: true}, true},
 	{"A·o", "A·o", cellState{phase: cellA, open: true, receipt: relayReceiptClosed}, false},
 	{"C·c", "C·c", cellState{phase: cellC, receipt: relayReceiptClosed, role: relayRoleOwed}, false},
 	{"C·c/none", "C·c", cellState{phase: cellC, receipt: relayReceiptClosed, direct: true}, false},
@@ -256,9 +259,10 @@ type cellEvent struct {
 	name  string
 	apply func(c *cellRig)
 	// answersW: the event gives W its first answer; provesW: it publishes W if pending; unseen: it
-	// leaves a new published whole token no answer has seen.
-	answersW, provesW, unseen bool
-	rows                      []cellRow
+	// leaves a new published whole token no answer has seen; only: the event covers only the
+	// states its rows name.
+	answersW, provesW, unseen, only bool
+	rows                            []cellRow
 }
 
 type cellRow struct {
@@ -268,12 +272,12 @@ type cellRow struct {
 
 // cellWant is a cell: the next state ("" the same), the counts it adds, the receipt mark and the
 // role receipt after it ("" the same), whether the event started a role receipt's publish, for E12
-// whether the forgotten token is kept (1) or dropped (-1), and for E2e whether the notice's
-// pending mark is set (1) or not (-1).
+// whether the forgotten token is kept (1) or dropped (-1), for E2e whether the notice's pending
+// mark is set (1) or not (-1), and whether W joined the open entry.
 type cellWant struct {
 	next, receipt, role string
 	counts              orderCounts
-	claims              bool
+	claims, joins       bool
 	kept, pending       int8
 }
 
@@ -352,6 +356,15 @@ var cellEvents = []cellEvent{
 		{"G/done", cellWant{counts: orderCounts{sent: 1, redelivered: 1}}},
 		{"G", cellWant{counts: orderCounts{sent: 1}}},
 		{"*", cellWant{}},
+	}},
+	{name: "E3 received through an answered token whose entry closed", only: true, apply: func(c *cellRig) { c.reply("W", bus.RelayReplyReceived, nil) }, rows: []cellRow{
+		{"S·c/seen D·c/seen", cellWant{next: "S·o", joins: true}},
+		{"A·c/seen", cellWant{next: "A·o", joins: true}},
+		{"C·c/seen", cellWant{next: "C·o", joins: true}},
+		{"F/seen", cellWant{next: "F·o", joins: true}},
+	}},
+	{name: "E3 received through an answered token of the open entry", only: true, apply: func(c *cellRig) { c.reply("E", bus.RelayReplyReceived, nil) }, rows: []cellRow{
+		{"S·o S·o-r D·o D·o+r A·o C·o F·o", cellWant{}},
 	}},
 	{name: "E4 progress", provesW: true, apply: func(c *cellRig) { c.reply("W", bus.RelayReplyProgress, nil) }, rows: []cellRow{
 		{"U", cellWant{next: "S·c", counts: orderCounts{sent: 1}}},
@@ -652,6 +665,11 @@ func cellWrong(t *testing.T, event cellEvent, from string, s cellState, want cel
 			wrong = append(wrong, fmt.Sprintf("the notice's pending mark set: %t, want %t", pending, want.pending > 0))
 		}
 	}
+	if want.joins {
+		if w := c.m.forgotten["W"]; w == nil || !w.is(relayTokenAnswered) || identity.entry == 0 || w.entry != identity.entry {
+			wrong = append(wrong, "W did not join the open entry")
+		}
+	}
 	receipt, role := want.receipt, want.role
 	if receipt == "" {
 		receipt = cellReceiptNames[s.receipt]
@@ -717,7 +735,7 @@ func TestTheRelayMovesAMessageAsTheTransitionTablesCellsSay(t *testing.T) {
 			case named:
 			case rest != nil && !state.optional:
 				cells[state.name] = *rest
-			case !state.optional && !(event.name == "E8 in-frame ack" && state.name == "U"):
+			case !state.optional && !event.only && !(event.name == "E8 in-frame ack" && state.name == "U"):
 				t.Fatalf("%s has no cell for %s", event.name, state.name)
 			}
 		}
@@ -1045,4 +1063,26 @@ func TestPiEnvoysOrderCountsOneCompletion(t *testing.T) {
 			requireRecordAfter(t, s, last, 0)
 		})
 	}
+}
+
+// A pause probe resends a copy under token T before the client answers. The client's received
+// through T opens its entry and its nak closes it; the probe's copy reaches the client after that,
+// so the client answers it received through T, an answered token whose entry closed, which opens a
+// new entry T joins, and its done through T is that entry's settling answer: one completion. A
+// RestartAtFloor forgets T after the probe's resend, since the session's live nak through T would
+// retire it. Control: a received through an answered token that changes nothing leaves the done
+// counting nothing.
+func TestAProbeCopyAnsweredAfterItsTokensEntryClosedCountsOneCompletion(t *testing.T) {
+	t.Parallel()
+	s := orderSequence{message: orderMessage{age: time.Hour, copies: []orderCopy{{frame: 0}, {frame: 0}}}, events: []orderEvent{
+		frameCopy(0, 1), publishCopy(0),
+		frameCopy(1, 0), publishCopy(1),
+		{kind: orderRestartAtFloor, priorDelivered: true},
+		replyTo(0, false, bus.RelayReplyReceived),
+		replyTo(0, false, bus.RelayReplyNak),
+		replyTo(0, false, bus.RelayReplyReceived),
+		replyTo(0, false, bus.RelayReplyDone),
+		{kind: orderRelayEnd},
+	}}
+	requireOrderAt(t, s, 8, orderCounts{sent: 2, redelivered: 1, handoverReceipts: 1, nak: 1, done: 1})
 }
