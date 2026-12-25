@@ -85,6 +85,21 @@ clickhouse_state(
     before = "20261224013000",
 )
 
+clickhouse_state(
+    name = "state_before_unknown_intervals",
+    before = "20261222150227",
+)
+
+clickhouse_state(
+    name = "state_before_check_attempts",
+    before = "20261222150341",
+)
+
+clickhouse_state(
+    name = "state_ci_wait_volume",
+    fill = "//packages/envoy/internal/dispatch/telemetry:testdata/ci-wait-volume/fill.sql",
+)
+
 [
     itest_service(
         name = name,
@@ -147,7 +162,11 @@ clickhouse_state(
         ("server_volume", "1717986918", "", ""),
         ("server_claims", "3435973836", "", ""),
         ("server_migrated", "858993459", "", ":state_migrated"),
+        ("server_volume_migrated", "1717986918", "", ":state_migrated"),
+        ("server_volume_ci_wait_volume", "1717986918", "", ":state_ci_wait_volume"),
         ("server_before_starting_state", "858993459", "", ":state_before_starting_state"),
+        ("server_before_unknown_intervals", "858993459", "", ":state_before_unknown_intervals"),
+        ("server_volume_before_check_attempts", "1717986918", "", ":state_before_check_attempts"),
         ("replica_1", "858993459", "clickhouse-1", ""),
         ("replica_2", "858993459", "clickhouse-2", ""),
     ]
