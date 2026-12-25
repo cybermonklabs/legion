@@ -29,6 +29,25 @@ type relayRoleReceipt struct {
 	delivered uint64
 }
 
+type roleReceiptResult uint8
+
+const (
+	roleReceiptStored roleReceiptResult = iota
+	roleReceiptRefused
+	roleReceiptNotStored
+	roleReceiptAgain
+)
+
+func (r roleReceiptResult) label() string {
+	switch r {
+	case roleReceiptStored:
+		return "stored"
+	case roleReceiptRefused:
+		return "refused"
+	}
+	return "not_stored"
+}
+
 // settleOwedReceipt publishes the role receipt a message owes (owed) and answers the consumer
 // through frame, the frame whose answer claimed it: an acknowledgement once the receipt is stored or
 // given up, a nak for a failure that can pass. A receipt claimed after an acknowledgement, or at a
@@ -43,7 +62,7 @@ func (m *sessionRelays) settleOwedReceipt(parent context.Context, sessionID stri
 	attrs := []slog.Attr{slog.String("role", owed.owed.Role), slog.String("event_id", owed.item.EventID),
 		slog.String("source_session", owed.item.SourceSession), slog.String("holder", sessionID),
 		slog.String("receipt", owed.owed.ID), slog.Uint64("delivered", delivered)}
-	result := relayReceiptRefused
+	result := roleReceiptRefused
 	err := errors.New("the message's sender is no Legion daemon's session, so its receipt has no report subject")
 	if daemon {
 		err = deadLetterRefusal(owed.item.SourceSession, receipt)
@@ -54,26 +73,26 @@ func (m *sessionRelays) settleOwedReceipt(parent context.Context, sessionID stri
 		cancel()
 		switch {
 		case err == nil:
-			result = relayReceiptStored
+			result = roleReceiptStored
 		case !forwardRefused(err):
-			result = relayReceiptUnstored
+			result = roleReceiptNotStored
 		}
 	}
 	m.framesMu.Lock()
 	counted, answer := m.receiptResultLocked(record, identity, frame, result)
 	m.framesMu.Unlock()
 	switch counted {
-	case "":
+	case roleReceiptAgain:
 		m.logger.Warn(roleReceiptAgainLine, append(attrs, slog.String("error", err.Error()))...)
-	case "stored":
+	case roleReceiptStored:
 		m.logger.Info(roleReceiptStoredLine, attrs...)
-	case "refused":
+	case roleReceiptRefused:
 		m.logger.Error(roleReceiptRefusedLine, append(attrs, slog.String("error", err.Error()))...)
-	default:
+	case roleReceiptNotStored:
 		m.logger.Warn(roleReceiptNotStoredLine, append(attrs, slog.String("error", err.Error()))...)
 	}
-	if counted != "" {
-		m.cfg.roleReceipts.Inc([2]string{"result", counted})
+	if counted != roleReceiptAgain {
+		m.cfg.roleReceipts.Inc([2]string{"result", counted.label()})
 	}
 	switch answer {
 	case bus.RelayReplyDone:

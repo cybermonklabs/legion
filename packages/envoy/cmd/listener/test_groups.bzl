@@ -49,6 +49,7 @@ ARCHITECTURE_DOC_READERS = [
 
 ORDER_TESTS = [
     "TestTheRelayCountsEveryOrderOfAClientThatChangesAfterANoticeAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfAClientThatChangesAfterAProbeAsTheOracleDoes",
     "TestTheRelayCountsEveryOrderOfAClientThatChangesAfterTwoWholeCopiesAsTheOracleDoes",
     "TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes",
     "TestTheRelayCountsEveryOrderOfTheRelaysOwnAcknowledgementsAsTheOracleDoes",

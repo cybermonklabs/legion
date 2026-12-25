@@ -1652,24 +1652,16 @@ answer reaches the relay while no entry of the message is open is one the client
 as a new delivery, since the notice carries nothing the client matches to the message, so its
 `done` sends the receipt; the edge's withheld answers close no entry, so the entry's settling
 `done` sends it after a withheld `done` too. The receipt
-goes out once for each message the relay records. Each transition that can make it due, the
-completion, every acknowledgement the relay sends, a frame's answer and a pause probe's
-settlement, runs one check (`receiptClaimLocked`): a completed message whose receipt is owed
-claims it under the relay's lock, which marks it in flight, and a receipt in flight is never
-claimed again, so a copy answered `done` while the publish runs is acknowledged at once and sends
-no second receipt. A whole copy's `done` that completes the message through a forgotten reply
-token acknowledges nothing, and the message's next acknowledgement claims the receipt: its next
-live frame's `done`, a withheld `done` included, a pause probe's settlement, or an
-acknowledgement outside a frame's answer, a role takeover's among them. Where the relay
-acknowledged the message before its completion, no copy of it comes again, so the completion
-claims the receipt itself and publishes it with no acknowledgement, and a publish of it that fails
-is given up for good. The publish's result reads the message as it stands at the result
-(`receiptResultLocked`): a receipt claimed in a frame's answer of a message still unacknowledged
-acknowledges that frame once it is stored, refused or given up, and a failure that can pass
-leaves it owed to the message's next `done` and naks the frame; a message another path
-acknowledged while the publish ran answers no frame and gives such a failure up. The record keeps
-the message's entry until the receipt is sent and the relay acknowledged the message. A copy
-framed after the receipt went out, whose message the record holds as a done sequence, sends none.
+goes out once for each message the relay records.
+Each transition that can make it due, the completion, every acknowledgement the relay sends, a frame's answer and a pause probe's settlement, runs one check (`receiptClaimLocked`): a completed message whose receipt is owed claims it under the relay's lock, which marks it in flight, and a receipt in flight is never claimed again, so a copy answered `done` while the publish runs is acknowledged at once and sends no second receipt.
+A whole copy's `done` that completes the message through a forgotten reply token acknowledges nothing, and the message's next acknowledgement claims the receipt: its next live frame's `done`, a withheld `done` included, a pause probe's settlement, or an acknowledgement outside a frame's answer, a role takeover's among them.
+A floor's drop of a completed message, or its removal below the stream's first sequence or on another stream, also claims the receipt and publishes it with no acknowledgement.
+A failure of that publish is given up at once as `not_stored`, since no later frame can retry it.
+Where the relay acknowledged the message before its completion, the completion claims the receipt itself with the same result rule.
+The publish's result reads the message as it stands at the result (`receiptResultLocked`): a receipt claimed in a frame's answer of a message still unacknowledged acknowledges that frame once it is stored, refused or given up, and a failure that can pass leaves it owed to the message's next `done` and naks the frame; a message another path acknowledged while the publish ran answers no frame and gives such a failure up.
+An acknowledgement that another path sent between its `Ack()` and its transition under the relay's lock is not yet in the record at the result, so a failure that can pass there leaves the receipt owed and naks the frame, and the acknowledgement's transition then claims and publishes it again: no receipt is stored twice, since the first publish stored nothing, and the first failure counts no result while the second publish counts its own.
+The record keeps a completed message's entry until the receipt is sent and the relay acknowledged the message, or until a floor passes it, which first claims a receipt still owed.
+A copy framed after the receipt went out, whose message the record holds as a done sequence, sends none.
 The answer stays the word `done`, which a
 relay of an earlier release acknowledges as before; a relay socket older still sets neither
 header, so during
@@ -1713,10 +1705,9 @@ ERROR and the frame acknowledged. A receipt that failed for a reason that can pa
 sent to the session again after its delay, so the session answers it done again, as at-least-once
 delivery allows (R4), and the receipt is sent again under the same id; at the frame's twentieth
 delivery (`relayReceiptDeliveries`) it is logged at WARN and the frame acknowledged.
-`envoy_role_receipts_total{result}` counts each publish's result: `stored`, `refused` and
-`not_stored`, so a receipt sent again under its id while its first publish ran, which the stream
-drops as a duplicate, counts `stored` twice. A receipt
-itself wakes nobody: on the agent subject of a session with no record, or one whose consumer did
+A receipt claimed after an acknowledgement or at a drop has no frame to retry it, so its first failure counts `not_stored` instead.
+`envoy_role_receipts_total{result}` counts each publish's result: `stored`, `refused` and `not_stored`.
+A receipt itself wakes nobody: on the agent subject of a session with no record, or one whose consumer did
 not take it, it is acknowledged with no wake and no hand-off (`envoyReceipt`). A frame that no
 relay sends sends no receipt, and its sender's notice core moves it on at its own bound: a frame
 to a session whose record names no consumer delivery.

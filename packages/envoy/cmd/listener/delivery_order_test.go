@@ -454,6 +454,7 @@ func (r *orderRelay) counts() orderCounts {
 		roleReceipts:      int(values[12+len(orderReasons)]),
 		receiptsRefused:   int(values[13+len(orderReasons)]),
 		receiptsNotStored: int(values[14+len(orderReasons)]),
+		receiptsInFlight:  int(r.held.Load()),
 		acks:              int(r.acks.Load()), consumerNaks: int(r.naks.Load()), inProgress: int(r.progress.Load()),
 	}
 	var reasons []string
@@ -725,11 +726,7 @@ func (w *orderWalk) explore(visit func([]orderEvent)) {
 }
 
 func (w *orderWalk) acknowledge(visit func([]orderEvent)) {
-	if w.removed || w.mustBreak {
-		return
-	}
-	if w.oracle.probing {
-		w.ackOutOfBand(visit)
+	if w.removed || w.mustBreak || w.oracle.probing {
 		return
 	}
 	if w.spare(orderRefusing) {
@@ -740,20 +737,16 @@ func (w *orderWalk) acknowledge(visit func([]orderEvent)) {
 			})
 		}
 	}
-	w.ackOutOfBand(visit)
-	if w.spare(orderFloorReading) && w.oracle.counts.acks > 0 && !w.oracle.belowFloor {
-		w.branch(visit, func(n *orderWalk) bool {
-			n.extras++
-			return n.relay(orderEvent{kind: orderPendingFloor})
-		})
-	}
-}
-
-func (w *orderWalk) ackOutOfBand(visit func([]orderEvent)) {
 	if w.oracle.made && w.spare(orderAckingOutOfBand) {
 		w.branch(visit, func(n *orderWalk) bool {
 			n.extras++
 			return n.relay(orderEvent{kind: orderAckedOutOfBand})
+		})
+	}
+	if w.spare(orderFloorReading) && w.oracle.counts.acks > 0 && !w.oracle.belowFloor {
+		w.branch(visit, func(n *orderWalk) bool {
+			n.extras++
+			return n.relay(orderEvent{kind: orderPendingFloor})
 		})
 	}
 }
@@ -1024,7 +1017,8 @@ func orderDifferences(want, got orderCounts) string {
 		{"done", want.done, got.done}, {"nak", want.nak, got.nak}, {"refused", want.refused, got.refused},
 		{"stream_removed", want.streamRemoved, got.streamRemoved}, {"open_receipts_total", want.openReceiptsTotal, got.openReceiptsTotal},
 		{"role_receipts", want.roleReceipts, got.roleReceipts}, {"role_receipts_refused", want.receiptsRefused, got.receiptsRefused},
-		{"role_receipts_not_stored", want.receiptsNotStored, got.receiptsNotStored}, {"acks", want.acks, got.acks},
+		{"role_receipts_not_stored", want.receiptsNotStored, got.receiptsNotStored}, {"role_receipts_in_flight", want.receiptsInFlight, got.receiptsInFlight},
+		{"acks", want.acks, got.acks},
 		{"consumer_naks", want.consumerNaks, got.consumerNaks}, {"in_progress", want.inProgress, got.inProgress},
 		{"open_receipts", want.openReceipts, got.openReceipts}, {"awaiting_receipt", want.awaiting, got.awaiting},
 	}
@@ -1207,14 +1201,15 @@ func checkOrderScope(t *testing.T, scope orderScope, floor int) {
 // message once it is acknowledged; a hand-over ends the run through the relay's own exit, which
 // naks each outstanding frame unless the run is paused on its probe; the presence observer can
 // find the message removed; and each order ends at the relay's end. The relay's own functions
-// count each order in process, with no NATS, and after every step each count, gauge and
-// acknowledgement matches the oracle. A failure names the step, the series, the oracle's value and
-// the relay's, and the shortest order of each cause; a walk that makes fewer orders than its
-// scope's floor fails too, and each test keeps a floor for its full scope and one for its cut. The
-// tests of two copies under one or two frames and of three copies walk a cut of their orders under
-// the race detector or -short, to keep each case inside its time cap, and CI walks only those
-// cuts. Run the full scopes with go test -count=1 -timeout 30m -run
-// '^TestTheRelayCountsEveryOrderOf' ./cmd/listener, without -race or -short, which takes minutes.
+// count each order in process, with no NATS, and after every step each count, gauge,
+// acknowledgement and role receipt publish in flight matches the oracle. A failure names the
+// step, the series, the oracle's value and the relay's, and the shortest order of each cause; a
+// walk that makes fewer orders than its scope's floor fails too, and each test keeps a floor for
+// its full scope and one for its cut. The tests of two copies under one or two frames and of three
+// copies walk a cut of their orders under the race detector or -short, to keep each case inside
+// its time cap, and CI walks only those cuts. Run the full scopes with
+// go test -count=1 -timeout 30m -run '^TestTheRelayCountsEveryOrderOf' ./cmd/listener, without
+// -race or -short, which takes minutes.
 func TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
 	checkOrderScope(t, orderScope{copies: 1, plain: true, firstHandling: true, extras: 3, breaks: 2, features: orderAll,
@@ -1354,9 +1349,9 @@ func TestTheRelayCountsEveryOrderOfThreeFirstHandlingCopiesUnderTwoFramesAsTheOr
 // finds it removed or swept, and a role receipt claimed in a frame's answer, after an
 // acknowledgement or at a drop stays in flight while other events land, until its publish is
 // stored, refused or not stored for a failure that can pass, before the relay's end or after it.
-// The second part frames each copy at its twentieth delivery, where a failure that can pass is
-// given up. The cut walks one copy with two extras and the role message's copy at its twentieth
-// delivery with one.
+// The second part frames the role message's copy, whole or as its notice, at its twentieth
+// delivery, where a failure that can pass is given up. The cut walks one copy with two extras and
+// the role message's copy at its twentieth delivery with one.
 func TestTheRelayCountsEveryOrderOfTheRelaysOwnAcknowledgementsAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
 	scope := orderScope{copies: 1, plain: true, firstHandling: true, extras: 3, breaks: 1,
@@ -1364,10 +1359,10 @@ func TestTheRelayCountsEveryOrderOfTheRelaysOwnAcknowledgementsAsTheOracleDoes(t
 		withholdings: orderWithheldAnswers[:2], roles: []bool{true, false}, receiptSteps: true,
 		forgets: []orderEventKind{orderRestartAtFloor, orderRestartPastFloor, orderHandOver}}
 	late := scope
-	late.deliveredFrom, late.roles = relayReceiptDeliveries-1, []bool{true}
-	floor, lateFloor := 108_700, 75_500
+	late.deliveredFrom, late.roles, late.firstHandling = relayReceiptDeliveries-1, []bool{true}, false
+	floor, lateFloor := 108_700, 64_700
 	if raceEnabled || testing.Short() {
-		scope.extras, late.extras, floor, lateFloor = 2, 1, 13_000, 770
+		scope.extras, late.extras, floor, lateFloor = 2, 1, 13_000, 635
 	}
 	checkOrderScope(t, scope, floor)
 	checkOrderScope(t, late, lateFloor)
@@ -1378,10 +1373,15 @@ func TestTheRelayCountsEveryOrderOfTheRelaysOwnAcknowledgementsAsTheOracleDoes(t
 // starts again as a new instance, which can receive a copy before its registration names its new
 // receiver, or registers again with the same receiver, a copy whose publish fails also reaches the
 // client, and the client closes; the role receipt's publish is a step of its own. This part sends
-// both copies whole; the cut walks one extra.
+// both copies whole. The cut walks one extra, and two extras of the sweep and of a client that
+// starts again as a new instance with a new receiver, with no restart of the relay.
 func TestTheRelayCountsEveryOrderOfAClientThatChangesAfterTwoWholeCopiesAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
-	checkClientChanges(t, [][]orderCopy{{{frame: 0}, {frame: 1}}}, 181_000, 15_500)
+	layouts := [][]orderCopy{{{frame: 0}, {frame: 1}}}
+	checkClientChanges(t, layouts, 181_000, 15_500)
+	if raceEnabled || testing.Short() {
+		checkOrderScope(t, replacedClient(layouts, nil), 7_100)
+	}
 }
 
 // As TestTheRelayCountsEveryOrderOfAClientThatChangesAfterTwoWholeCopiesAsTheOracleDoes, where
@@ -1393,6 +1393,25 @@ func TestTheRelayCountsEveryOrderOfAClientThatChangesAfterANoticeAsTheOracleDoes
 	}, 268_100, 22_400)
 }
 
+// As TestTheRelayCountsEveryOrderOfAClientThatChangesAfterTwoWholeCopiesAsTheOracleDoes, for a
+// role message sent as two copies under one frame, the second one by the frame's pause probe,
+// whole again or as its notice, where the edge can withhold a copy with done: the message settled
+// with no completion can be swept while an entry is open or while a copy no answer has seen is
+// held. The cut walks the copy sent whole again with two extras of the edge's withheld done, the
+// sweep and a client that starts again as a new instance with a new receiver, with no restart of
+// the relay.
+func TestTheRelayCountsEveryOrderOfAClientThatChangesAfterAProbeAsTheOracleDoes(t *testing.T) {
+	t.Parallel()
+	layouts := [][]orderCopy{{{frame: 0}, {frame: 0}}, {{frame: 0}, {frame: 0, notice: true}}}
+	withheld := orderWithheldAnswers[:1]
+	scope, floor := orderScope{copies: 2, chosen: layouts, plain: true, extras: 2, breaks: 1, features: orderClientChanges | orderClosing,
+		withholdings: withheld, roles: []bool{true}, receiptSteps: true, forgets: []orderEventKind{orderRestartAtFloor}}, 286_300
+	if raceEnabled || testing.Short() {
+		scope, floor = replacedClient(layouts[:1], withheld), 12_800
+	}
+	checkOrderScope(t, scope, floor)
+}
+
 func checkClientChanges(t *testing.T, layouts [][]orderCopy, floor, cutFloor int) {
 	t.Helper()
 	scope := orderScope{copies: 2, chosen: layouts, plain: true, extras: 2, breaks: 1, features: orderClientChanges | orderClosing,
@@ -1401,4 +1420,9 @@ func checkClientChanges(t *testing.T, layouts [][]orderCopy, floor, cutFloor int
 		scope.extras, floor = 1, cutFloor
 	}
 	checkOrderScope(t, scope, floor)
+}
+
+func replacedClient(layouts [][]orderCopy, withholdings []orderEvent) orderScope {
+	return orderScope{copies: 2, chosen: layouts, plain: true, extras: 2, features: orderSweeping | orderRestartingClient | orderReplacing,
+		withholdings: withholdings, roles: []bool{true}, receiptSteps: true, forgets: []orderEventKind{orderRestartAtFloor}}
 }

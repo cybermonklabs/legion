@@ -724,7 +724,6 @@ type relayFrame struct {
 	gapReason      bus.RelayGapReason
 	probed         bool
 	probeReply     string
-	probeReceipt   bool
 	nakUntil       time.Time
 	noticeReply    string
 	receipt        *relayRoleReceipt
@@ -734,6 +733,7 @@ type relayFrame struct {
 	identity       *relayIdentity
 	afterNak       bool
 	folded         bool
+	wholeDone      bool
 }
 
 const relayProofLimit = bus.SessionConsumerMaxAckPending
@@ -1982,10 +1982,7 @@ func (m *sessionRelays) settleProbeBeforeRewind(ctx context.Context, run *relayR
 	_, _, incarnation := m.probeIncarnationMatches(bus.WithLockHeld(callCtx), run, frame)
 	if incarnation == probeMatches {
 		m.framesMu.Lock()
-		owed := m.receiptClaimLocked(frame.relay, frame.identity)
-		if frame.identity == nil && frame.probeReceipt {
-			owed = frame.receipt
-		}
+		owed := m.receiptInFrameLocked(frame)
 		m.framesMu.Unlock()
 		if owed != nil {
 			nakUntil = m.settleOwedReceipt(bus.WithLockHeld(callCtx), run.sessionID, frame.relay, frame.identity, owed, frame)
@@ -2596,16 +2593,16 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 			return err == nil, err
 		}
 	}
-	noticeReply, fresh, wasPending := m.noticeReply(run, frame, msg)
+	noticeReply, fresh, wasPending := m.noticeReply(run, frame)
 	out.Reply = noticeReply
 	if err := m.publishTooLargeNotice(ctx, run.sessionID, out, msg, frame.streamID, tooLarge); err != nil {
-		m.noticeUnsent(run, frame, msg, fresh, wasPending)
+		m.noticeUnsent(frame, fresh, wasPending)
 		return false, err
 	}
 	return false, nil
 }
 
-func (m *sessionRelays) noticeReply(run *relayRun, frame *relayFrame, msg bus.SessionMessage) (string, bool, bool) {
+func (m *sessionRelays) noticeReply(run *relayRun, frame *relayFrame) (string, bool, bool) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
 	fresh := frame.noticeReply == ""
@@ -2622,7 +2619,7 @@ func (m *sessionRelays) noticeReply(run *relayRun, frame *relayFrame, msg bus.Se
 	}
 	frame.notice.again = frame.whole.again
 	var wasPending bool
-	if _, identity := m.messageIdentityLocked(run, frame.streamID, msg); identity != nil && !identity.phase.settled() {
+	if identity := frame.identity; m.heldLocked(frame.relay, identity) && !identity.phase.settled() {
 		token := frame.noticeToken()
 		if wasPending = slices.Contains(identity.notices, token); !wasPending {
 			identity.notices = append(identity.notices, token)
@@ -2637,7 +2634,7 @@ func (m *sessionRelays) noticeReply(run *relayRun, frame *relayFrame, msg bus.Se
 	return frame.noticeReply, fresh, wasPending
 }
 
-func (m *sessionRelays) noticeUnsent(run *relayRun, frame *relayFrame, msg bus.SessionMessage, fresh, wasPending bool) {
+func (m *sessionRelays) noticeUnsent(frame *relayFrame, fresh, wasPending bool) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
 	token := frame.noticeToken()
@@ -2645,7 +2642,7 @@ func (m *sessionRelays) noticeUnsent(run *relayRun, frame *relayFrame, msg bus.S
 	if fresh && frame.notice.is(relayTokenPublished) {
 		return
 	}
-	if _, identity := m.messageIdentityLocked(run, frame.streamID, msg); identity != nil && !wasPending {
+	if identity := frame.identity; m.heldLocked(frame.relay, identity) && !wasPending {
 		identity.notices = slices.DeleteFunc(identity.notices, func(pending string) bool { return pending == token })
 	}
 	if !fresh {
@@ -2890,10 +2887,11 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		} else {
 			takenLine = false
 		}
-		if frame.probed {
-			frame.probeReceipt = frame.identity == nil && m.receiptInFrameLocked(frame, notice, withheld) != nil
-		} else if owed = m.receiptInFrameLocked(frame, notice, withheld); owed != nil {
-			m.lines.Add()
+		frame.wholeDone = !notice && !withheld
+		if !frame.probed {
+			if owed = m.receiptInFrameLocked(frame); owed != nil {
+				m.lines.Add()
+			}
 		}
 	}
 	if reply == bus.RelayReplyDone || reply == bus.RelayReplyNak {

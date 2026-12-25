@@ -3,6 +3,7 @@ package main
 import (
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -64,6 +65,15 @@ func recordAfter(t *testing.T, s orderSequence, n int) (held, kept int) {
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()
 	return len(r.run.relay.identities), len(r.relays.forgotten)
+}
+
+// requireRecordAfter runs the relay through the first n events of s and fails unless its record
+// holds held messages.
+func requireRecordAfter(t *testing.T, s orderSequence, n, held int) {
+	t.Helper()
+	if got, _ := recordAfter(t, s, n); got != held {
+		t.Fatalf("after %d events the record holds %d messages, want %d", n, got, held)
+	}
 }
 
 // A first-handling copy w0 goes out and the client holds its received; a restart forgets w0's
@@ -716,4 +726,203 @@ func TestTheKeptFieldsOfARoleMessageMakeItsReceipt(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The session answers received, a restart forgets its token, and the listener withholds the next
+// copy itself and acknowledges it, which is the one Ack transition: the message is settled and
+// acknowledged and the entry stays open, so the session's done through the forgotten token counts
+// the completion and the record drops the finished message, a role message's once its receipt is
+// stored; its nak instead counts one nak, leaves the message unowed (the token was answered) and a
+// floor past the message drops it. Control: a refuse whose ack drops the message's identity leaves
+// the done counting nothing.
+func TestAClientsAnswerAfterRefusesAcknowledgementCountsAsTheTableSays(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		role  bool
+		reply string
+		want  orderCounts
+	}{
+		{"done", false, bus.RelayReplyDone, orderCounts{sent: 1, received: 1, refused: 1, refusal: withheldProjectNotHeld, done: 1, acks: 1}},
+		{"done to a role message", true, bus.RelayReplyDone, orderCounts{sent: 1, received: 1, refused: 1, refusal: withheldProjectNotHeld, done: 1, roleReceipts: 1, acks: 1}},
+		{"nak", false, bus.RelayReplyNak, orderCounts{sent: 1, received: 1, refused: 1, refusal: withheldProjectNotHeld, nak: 1, acks: 1}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := orderSequence{message: orderMessage{role: row.role, age: time.Hour, copies: []orderCopy{{frame: 0}}}, events: []orderEvent{
+				frameCopy(0, 1), publishCopy(0),
+				replyTo(0, false, bus.RelayReplyReceived),
+				{kind: orderRestart, priorDelivered: true},
+				{kind: orderRefused, reason: withheldProjectNotHeld, acked: true},
+				replyTo(0, false, row.reply),
+				{kind: orderRestartPastFloor, priorDelivered: true},
+				{kind: orderRelayEnd},
+			}}
+			requireOrderAt(t, s, 5, row.want)
+			requireOrderAt(t, s, 7, row.want)
+			requireRecordAfter(t, s, 7, 0)
+		})
+	}
+}
+
+// The edge withholds the copy with a live withheld done, which settles the message and whose
+// frame's ack acknowledges it, keeping its token forgotten; the client's received through that
+// token counts the receipt and opens an entry and the message stays acknowledged. The client's
+// nak then closes the entry (one nak); or the client is replaced, so the token loses its first
+// answer and the message is owed again; or the edge withholds the probe's resend and the probe's
+// settlement acknowledges it. Either way a floor past the message drops it. Control: a first
+// answer that unsettles an acknowledged message keeps it past the floor.
+func TestAClientsAnswerAfterTheEdgesSettlementCountsAsTheTableSays(t *testing.T) {
+	t.Parallel()
+	withheld := withheldTo(0, bus.RelayReplyDone, withheldProjectNotHeld)
+	received := replyTo(0, false, bus.RelayReplyReceived)
+	floor := orderEvent{kind: orderRestartPastFloor, priorDelivered: true}
+	end := orderEvent{kind: orderRelayEnd}
+	one := []orderCopy{{frame: 0}}
+	for _, row := range []struct {
+		name   string
+		copies []orderCopy
+		events []orderEvent
+		at     int
+		want   orderCounts
+	}{
+		{"the client's nak", one, []orderEvent{frameCopy(0, 1), publishCopy(0), withheld, received, replyTo(0, false, bus.RelayReplyNak), floor, end},
+			4, orderCounts{sent: 1, refused: 1, refusal: withheldProjectNotHeld, received: 1, nak: 1, acks: 1}},
+		{"the client replaced", one, []orderEvent{frameCopy(0, 1), publishCopy(0), withheld, received, {kind: orderClientReplaced}, floor, end},
+			4, orderCounts{sent: 1, refused: 1, refusal: withheldProjectNotHeld, received: 1, acks: 1, oldestOwed: time.Hour}},
+		{"through the probe", []orderCopy{{frame: 0}, {frame: 0}}, []orderEvent{
+			frameCopy(0, 1), publishCopy(0), frameCopy(1, 0), publishCopy(1), withheld, {kind: orderProbeSettled},
+			received, replyTo(0, false, bus.RelayReplyNak), floor, end},
+			7, orderCounts{sent: 2, redelivered: 1, refused: 1, refusal: withheldProjectNotHeld, received: 1, nak: 1, acks: 1}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := orderSequence{message: orderMessage{age: time.Hour, copies: row.copies}, events: row.events}
+			requireOrderAt(t, s, row.at, row.want)
+			last := len(s.events) - 1
+			row.want.oldestOwed = 0
+			requireOrderAt(t, s, last, row.want)
+			requireRecordAfter(t, s, last, 0)
+		})
+	}
+}
+
+// The session's done through a forgotten token completes a role message the relay has not
+// acknowledged, so no receipt is claimed and no consumer is answered; the role takeover's ack of
+// the redelivered copy is the Ack transition, whose receipt check claims the owed receipt once
+// and publishes it with no consumer answer. Through the probe, the forgotten done lands before the
+// probe's settlement, whose in-frame check claims the receipt and acknowledges after its result,
+// or after it, when the completion's own check claims it: one receipt either way. Control: an
+// acknowledgement outside a frame's answer that runs no receipt check sends none.
+func TestACompletionThroughAForgottenTokenSendsOneReceiptAsTheTableSays(t *testing.T) {
+	t.Parallel()
+	probeCopies := []orderCopy{{frame: 0}, {frame: 1}, {frame: 1}}
+	probing := []orderEvent{frameCopy(0, 1), publishCopy(0), replyTo(0, false, bus.RelayReplyReceived), frameCopy(1, 2), publishCopy(1), frameCopy(2, 0), publishCopy(2)}
+	withheld := withheldTo(1, bus.RelayReplyDone, withheldProjectNotHeld)
+	forgottenDone := replyTo(0, false, bus.RelayReplyDone)
+	end := orderEvent{kind: orderRelayEnd}
+	for _, row := range []struct {
+		name   string
+		copies []orderCopy
+		events []orderEvent
+		want   orderCounts
+	}{
+		{"the role takeover's ack", []orderCopy{{frame: 0}}, []orderEvent{
+			frameCopy(0, 1), publishCopy(0), replyTo(0, false, bus.RelayReplyReceived),
+			{kind: orderRestart, priorDelivered: true}, forgottenDone, {kind: orderAckedOutOfBand}, end},
+			orderCounts{sent: 1, received: 1, done: 1, roleReceipts: 1, acks: 1}},
+		{"the probe, the done before its settlement", probeCopies, append(slices.Clone(probing), forgottenDone, withheld, orderEvent{kind: orderProbeSettled}, end),
+			orderCounts{sent: 3, redelivered: 2, received: 1, done: 1, roleReceipts: 1, acks: 1}},
+		{"the probe, the done after its settlement", probeCopies, append(slices.Clone(probing), withheld, orderEvent{kind: orderProbeSettled}, forgottenDone, end),
+			orderCounts{sent: 3, redelivered: 2, received: 1, refused: 1, refusal: withheldProjectNotHeld, done: 1, roleReceipts: 1, acks: 1}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := orderSequence{message: orderMessage{role: true, age: time.Hour, copies: row.copies}, events: row.events}
+			last := len(s.events) - 1
+			requireOrderAt(t, s, last-1, row.want)
+			requireRecordAfter(t, s, last, 0)
+		})
+	}
+}
+
+// A role message settled by the edge's withheld done to the probe's resend and acknowledged by
+// the probe's settlement gets a copy again after a RestartAtFloor; the client's received joins
+// the entry, its done through the forgotten first token completes the acknowledged message, whose
+// receipt check claims the receipt, and while that receipt is in flight its done through the live
+// copy counts nothing and acknowledges at once with no second claim. One receipt, two acks.
+// Control: a claim that marks no receipt in flight claims it again at the second done.
+func TestASecondDoneWhileTheReceiptIsInFlightSendsNoSecondReceipt(t *testing.T) {
+	t.Parallel()
+	s := orderSequence{message: orderMessage{role: true, age: time.Hour, receiptSteps: true, copies: []orderCopy{{frame: 0}, {frame: 0}, {frame: 1}}}, events: []orderEvent{
+		frameCopy(0, 1), publishCopy(0),
+		frameCopy(1, 0), publishCopy(1),
+		replyTo(0, false, bus.RelayReplyReceived),
+		withheldTo(0, bus.RelayReplyDone, withheldProjectNotHeld),
+		{kind: orderProbeSettled},
+		{kind: orderRestartAtFloor, priorDelivered: true},
+		frameCopy(2, 3), publishCopy(2),
+		replyTo(1, false, bus.RelayReplyReceived),
+		replyTo(0, false, bus.RelayReplyDone),
+		replyTo(1, false, bus.RelayReplyDone),
+		{kind: orderReceiptResult, result: orderReceiptStored},
+		{kind: orderRelayEnd},
+	}}
+	requireOrderAt(t, s, 13, orderCounts{sent: 3, redelivered: 2, received: 1, refused: 1, refusal: withheldProjectNotHeld, done: 1, roleReceipts: 1, acks: 2})
+	requireRecordAfter(t, s, 14, 0)
+}
+
+// In pi-envoy's order, the new client instance answers received through a live token before its
+// registration names its new receiver, which closes the entry and clears the token's first answer,
+// so its done through the token is a new entry's first answer and settling answer: one completion,
+// acknowledged in the frame's answer. When the registration's restart forgets the token first, the
+// done through the forgotten token counts the same completion and acknowledges nothing, so the
+// next copy is a redelivery whose done counts nothing and acknowledges it. Control: a receiver
+// change that keeps the tokens' first answers leaves the done counting nothing.
+func TestPiEnvoysOrderCountsOneCompletion(t *testing.T) {
+	t.Parallel()
+	answered := []orderEvent{frameCopy(0, 1), publishCopy(0), replyTo(0, false, bus.RelayReplyReceived), {kind: orderClientReplaced}}
+	for _, row := range []struct {
+		name   string
+		copies []orderCopy
+		events []orderEvent
+		want   orderCounts
+	}{
+		{"through the live token", []orderCopy{{frame: 0}}, append(slices.Clone(answered), replyTo(0, false, bus.RelayReplyDone), orderEvent{kind: orderRelayEnd}),
+			orderCounts{sent: 1, received: 1, done: 1, acks: 1}},
+		{"through the forgotten token", []orderCopy{{frame: 0}, {frame: 1}}, append(slices.Clone(answered),
+			orderEvent{kind: orderRestart, priorDelivered: true}, replyTo(0, false, bus.RelayReplyDone),
+			frameCopy(1, 2), publishCopy(1), replyTo(1, false, bus.RelayReplyDone), orderEvent{kind: orderRelayEnd}),
+			orderCounts{sent: 2, redelivered: 1, received: 1, done: 1, acks: 1}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := orderSequence{message: orderMessage{age: time.Hour, copies: row.copies}, events: row.events}
+			last := len(s.events) - 1
+			requireOrderAt(t, s, last-1, row.want)
+			requireRecordAfter(t, s, last, 0)
+		})
+	}
+}
+
+// A pause probe resends a copy under token T before the client answers. The client's received
+// through T opens its entry and its nak closes it; the probe's copy reaches the client after that,
+// so the client answers it received through T, an answered token whose entry closed, which opens a
+// new entry T joins, and its done through T is that entry's settling answer: one completion. A
+// RestartAtFloor forgets T after the probe's resend, since the session's live nak through T would
+// retire it. Control: a received through an answered token that changes nothing leaves the done
+// counting nothing.
+func TestAProbeCopyAnsweredAfterItsTokensEntryClosedCountsOneCompletion(t *testing.T) {
+	t.Parallel()
+	s := orderSequence{message: orderMessage{age: time.Hour, copies: []orderCopy{{frame: 0}, {frame: 0}}}, events: []orderEvent{
+		frameCopy(0, 1), publishCopy(0),
+		frameCopy(1, 0), publishCopy(1),
+		{kind: orderRestartAtFloor, priorDelivered: true},
+		replyTo(0, false, bus.RelayReplyReceived),
+		replyTo(0, false, bus.RelayReplyNak),
+		replyTo(0, false, bus.RelayReplyReceived),
+		replyTo(0, false, bus.RelayReplyDone),
+		{kind: orderRelayEnd},
+	}}
+	requireOrderAt(t, s, 8, orderCounts{sent: 2, redelivered: 1, handoverReceipts: 1, nak: 1, done: 1})
 }

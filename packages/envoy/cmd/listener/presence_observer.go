@@ -122,10 +122,12 @@ func (m *sessionRelays) presenceSweep(streamID string, firstSeq uint64) []uint64
 	unseen := m.unseenLocked()
 	for record := range m.records {
 		for key, identity := range record.identities {
+			if key.streamID != streamID {
+				m.dropAfterReceiptCheckLocked(record, identity)
+				continue
+			}
 			owes := owedNow(identity, unseen)
 			switch {
-			case key.streamID != streamID:
-				m.removedLocked(record, identity, relayRemovalOtherStream, owes)
 			case key.seq < firstSeq:
 				if m.removedLocked(record, identity, relayRemovalBelowFirst, owes) {
 					removed++

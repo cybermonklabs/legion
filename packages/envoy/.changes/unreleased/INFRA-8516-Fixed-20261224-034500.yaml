@@ -13,8 +13,10 @@ body: |-
   to the host: it counts the receipt the relay had not counted for the message, the completion, and
   the role receipt it owes. A whole copy's `done` through a forgotten reply token leaves its role
   receipt to the message's next acknowledgement: its next live frame, a pause probe's settlement,
-  or an acknowledgement outside a frame's answer such as a role takeover's; it sends the receipt at
-  once, with no acknowledgement, where the relay already acknowledged the message. A message sends
+  or an acknowledgement outside a frame's answer such as a role takeover's, or the record's drop of
+  the message at a floor or at a removal that counts no expiry; it sends the receipt at once, with
+  no acknowledgement, where the relay already acknowledged the message, and gives up a failure of
+  that publish at once. A message sends
   one role receipt: the relay claims it once, and a `done` while its publish runs is acknowledged
   at once and sends no second receipt; the publish's result reads the message as it stands then,
   so a message another path acknowledged meanwhile is not naked for a failure that can pass. A
@@ -25,8 +27,9 @@ body: |-
   answer or at any of its own acknowledgements of a message it holds, which a role receipt whose
   publish failed does not do, and the copy after the edge's withheld nak to a whole copy counts as
   `redelivered`. A completed message keeps its record and its forgotten reply tokens until the
-  relay acknowledges it and owes no role receipt, whichever came last, and an ack floor past a
-  settled message drops it only once no client entry of it is open; a registration of a new
+  relay acknowledges it and owes no role receipt, whichever came last, or until a floor passes it,
+  which drops a completed message whatever its client entry, and an ack floor past a settled
+  message with no completion drops it only once no client entry of it is open; a registration of a new
   delivery epoch with a new receiver, a new client instance, closes the session's open entries.
   An acknowledgement the relay sends outside a frame's answer, for a role takeover's copy to the
   kept lane or an absent CI copy, also settles the message: it closes the open receipt, and the

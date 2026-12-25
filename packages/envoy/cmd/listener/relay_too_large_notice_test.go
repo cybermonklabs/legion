@@ -294,3 +294,72 @@ func TestANoticeWhosePublishFailsAfterItsFrameRetiredLeavesNothingPending(t *tes
 		t.Fatal(failure)
 	}
 }
+
+// A whole copy goes out too large after its message left the relay's record while its publish
+// ran: the presence observer found a new stream identity, or a registration's floor passed the
+// message an earlier copy completed. The notice sent in its place marks nothing pending and makes
+// the message no identity, so once the session answers the notice the record holds no identity,
+// and the relay's end counts no too_large refusal. Control: finding the message by its stream
+// sequence at the result makes a new identity holding the notice's pending mark, which the relay's
+// end counts as a too_large refusal.
+func TestATooLargeResultAfterItsMessageLeftTheRecordMarksNoNotice(t *testing.T) {
+	t.Parallel()
+	answer := func(token orderToken, reply string) orderEvent {
+		return orderEvent{kind: orderAnswered, answer: orderAnswer{token: token, reply: reply}}
+	}
+	for _, row := range []struct {
+		name   string
+		copies []orderCopy
+		before []orderEvent
+		leave  func(r *orderRelay)
+	}{
+		{
+			name:   "a new stream",
+			copies: []orderCopy{{frame: 0, notice: true}},
+			leave:  func(r *orderRelay) { r.relays.presenceSweep("stream-replacing", 1) },
+		},
+		{
+			name:   "a floor past the message",
+			copies: []orderCopy{{frame: 0}, {frame: 1, notice: true}},
+			before: []orderEvent{
+				{kind: orderFramed, copy: 0, delivered: 1}, {kind: orderPublished, copy: 0},
+				answer(orderToken{frame: 0}, bus.RelayReplyReceived), answer(orderToken{frame: 0}, bus.RelayReplyDone),
+			},
+			leave: func(r *orderRelay) { r.step(orderEvent{kind: orderPendingFloor}) },
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newOrderRelay(orderMessage{age: time.Hour, copies: row.copies})
+			defer close(r.abandoned)
+			held := func() int {
+				r.relays.framesMu.Lock()
+				defer r.relays.framesMu.Unlock()
+				n := 0
+				for record := range r.relays.records {
+					n += len(record.identities)
+				}
+				return n
+			}
+			for _, e := range row.before {
+				r.step(e)
+			}
+			last := len(row.copies) - 1
+			r.step(orderEvent{kind: orderFramed, copy: last, delivered: uint64(last) + 1})
+			row.leave(r)
+			if n := held(); n != 0 {
+				t.Fatalf("the record holds %d identities once the message left it during the publish, want none", n)
+			}
+			r.step(orderEvent{kind: orderTooLarge, copy: last})
+			r.step(orderEvent{kind: orderPublished, copy: last})
+			r.step(answer(row.copies[last].token(), bus.RelayReplyDone))
+			if n := held(); n != 0 {
+				t.Errorf("the record holds %d identities after the notice's done, want none", n)
+			}
+			r.step(orderEvent{kind: orderRelayEnd})
+			if got := r.counts(); got.refused != 0 {
+				t.Fatalf("the relay's end counted %d refusals (%q), want none", got.refused, got.refusal)
+			}
+		})
+	}
+}

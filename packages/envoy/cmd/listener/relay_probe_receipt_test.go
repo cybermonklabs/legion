@@ -34,7 +34,7 @@ func (a *probeTerminalAnswers) NakWithDelay(delay time.Duration) error {
 // receipt is sent once its message completed. A takeover that reserved the probe copies it to the
 // kept lane and acknowledges it; the session's done through the probe's forgotten token completed
 // the message first, so that acknowledgement sends the receipt the completion owes, with no answer
-// of its own (E9). A withheld done to the retained probe acknowledges it and sends none, and a done
+// of its own. A withheld done to the retained probe acknowledges it and sends none, and a done
 // during a failed claim read completes it and sends the receipt with the acknowledgement. Control:
 // an acknowledgement outside the frame's answer that runs no receipt check sends no receipt.
 func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {

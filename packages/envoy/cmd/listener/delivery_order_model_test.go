@@ -327,6 +327,7 @@ type orderCounts struct {
 	roleReceipts               int
 	receiptsRefused            int
 	receiptsNotStored          int
+	receiptsInFlight           int
 	acks, consumerNaks         int
 	inProgress                 int
 	openReceipts, awaiting     int
@@ -897,7 +898,7 @@ func (o *orderOracle) nak(record *orderTokenRecord, live bool) {
 
 func orderRefusalOf(e orderEvent) (string, bool) {
 	switch {
-	case e.answer.token.notice:
+	case e.answer.token.notice && e.answer.reply != bus.RelayReplyReceived:
 	case e.withheld == orderWithheldAnswer && slices.Contains(deliveryRefusalReasons, e.reason):
 		return e.reason, true
 	case e.withheld == orderWithheldAnswer, e.withheld == orderWithheldMark && e.answer.reply == bus.RelayReplyDone:
@@ -1015,7 +1016,7 @@ func (o *orderOracle) settleProbe(settles bool) error {
 	frame := o.frames[o.probe]
 	settles = settles && frame.probeReply == bus.RelayReplyDone
 	if settles && o.held() && o.completed && o.role == orderRoleOwed && (o.message.receiptSteps || o.receiptFails > 0) {
-		return errors.New("a probe whose settlement claims the role receipt waits inside the settlement for its publish, which no order interleaves, and after a failure for its retry delay, which no order waits out")
+		return errors.New("the harness settles a probe that claims the role receipt in one step, its publish and a failure's retry delay included, so it walks no event during that publish, though a forgotten done or a presence sweep can land there, since onReply and presenceSweep take no delivery lock")
 	}
 	o.probing = false
 	o.forgetFrames(-1)
@@ -1185,6 +1186,9 @@ func (o *orderOracle) gauged() orderCounts {
 	}
 	if owed {
 		counts.oldestOwed = o.message.age
+	}
+	if o.role == orderRoleInFlight {
+		counts.receiptsInFlight = 1
 	}
 	return counts
 }

@@ -69,6 +69,7 @@ go_library(
         "registration_refusals.go",
         "relay_ci_copy.go",
         "relay_log.go",
+        "relay_message_state.go",
         "relay_moves.go",
         "relay_receipt.go",
         "relay_socket.go",
