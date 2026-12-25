@@ -63,6 +63,8 @@ var unreadHeaders = []struct {
 	{"Content-Length", "the length of the body, which the body's own comparison holds; an addition, or a member unreadMembers leaves out, changes it with that member", true},
 }
 
+const addedCallerHeader = "Dispatch-Caller"
+
 type readingBuilds int
 
 const (
@@ -92,6 +94,9 @@ func answerDifference(route string, base, other versionAnswer, builds readingBui
 		}
 		baseHeader.Del(unread.name)
 		otherHeader.Del(unread.name)
+	}
+	if _, sent := baseHeader[addedCallerHeader]; builds == acrossBuilds && !sent {
+		otherHeader.Del(addedCallerHeader)
 	}
 	etag := http.CanonicalHeaderKey("ETag")
 	baseTag, baseTagged := baseHeader[etag]
@@ -638,6 +643,36 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 		if len(lines) != 1 || !names(lines[0], change.read) {
 			t.Errorf("%s fails the comparison with %q; want one line naming %s, %s", change.name, lines, change.read.subject, change.read)
 		}
+	}
+
+	callerRead := reads[0]
+	withCaller := manifest.withAnswer(callerRead, func(answer *versionAnswer) {
+		answer.header.Set("Dispatch-Caller", `kind="user", person="alice"`)
+	})
+	changedCaller := withCaller.withAnswer(callerRead, func(answer *versionAnswer) {
+		answer.header.Set("Dispatch-Caller", `kind="user", person="bob"`)
+	})
+	for _, caller := range []struct {
+		name           string
+		base, other    versionManifest
+		builds         readingBuilds
+		wantDifference bool
+	}{
+		{"introduced across builds", manifest, withCaller, acrossBuilds, false},
+		{"introduced within one build", manifest, withCaller, oneBuild, true},
+		{"changed after introduction", withCaller, changedCaller, acrossBuilds, true},
+		{"removed after introduction", withCaller, manifest, acrossBuilds, true},
+	} {
+		t.Run(caller.name, func(t *testing.T) {
+			line, _ := caller.base.difference(callerRead, caller.other, caller.builds)
+			if caller.wantDifference {
+				if !names(line, callerRead) || !strings.Contains(line, "Dispatch-Caller") {
+					t.Errorf("caller-header change differs with %q; want its read and header", line)
+				}
+			} else if line != "" {
+				t.Errorf("new caller header across builds differs with %q", line)
+			}
+		})
 	}
 
 	if lines, additions := manifest.differences(later, oneBuild); len(lines) != 3 ||
