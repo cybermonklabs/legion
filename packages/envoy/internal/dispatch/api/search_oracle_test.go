@@ -2999,7 +2999,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	const readerLimit = 4
 	workers := min(readerLimit, runtime.GOMAXPROCS(0), int(w.database.Pool.Stat().MaxConns()))
 	type readCutAnswer func(string, []any, []string) (statementAnswer, error)
-	readCases := func(check func(*cutCase, readCutAnswer) bool) {
+	readCases := func(check func(int, readCutAnswer) bool) {
 		var running sync.WaitGroup
 		for first := range workers {
 			running.Go(func() {
@@ -3047,7 +3047,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				}
 				for start := first * len(pages); start < len(cases); start += workers * len(pages) {
 					for at := start; at < start+len(pages); at++ {
-						if !check(&cases[at], read) {
+						if !check(at, read) {
 							endReads()
 						}
 					}
@@ -3057,7 +3057,20 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 		running.Wait()
 	}
 
-	readCases(func(c *cutCase, read readCutAnswer) bool {
+	readCases(func(at int, read readCutAnswer) bool {
+		c := &cases[at]
+		if next := at % len(pages); next != 0 {
+			first := &cases[at-next]
+			page := pages[next]
+			end := page.offset + page.limit
+			// The frozen query orders the same ranked rows before applying LIMIT/OFFSET.
+			// Read a separate frozen result when the first page does not cover the window,
+			// including its special row for a page with no hits.
+			if first.oracleErr == nil && c.oracleFull == "" && len(first.main.rows) == len(first.main.items) && len(first.main.rows) >= end {
+				c.main.rows = first.main.rows[page.offset:end]
+				return true
+			}
+		}
 		c.main, c.oracleErr = read(c.oracle, c.arguments, c.settings)
 		if c.oracleErr != nil {
 			return false
@@ -3107,7 +3120,8 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	if atTheCut != "version" {
 		t.Fatalf("%s's version at the cut is marked %q after the sweep, want 'version': the second phase would read no narrowed row at the cut", w.issue, atTheCut)
 	}
-	readCases(func(c *cutCase, read readCutAnswer) bool {
+	readCases(func(at int, read readCutAnswer) bool {
+		c := &cases[at]
 		return t.Run(c.name, func(t *testing.T) {
 			got, err := read(c.live, c.arguments, c.settings)
 			if err != nil {
