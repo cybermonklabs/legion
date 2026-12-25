@@ -35,7 +35,9 @@ export const receiptSchema = selectionSchema.safeExtend({
   // How the response counts each session's work, as plain text for a person to read.
   workRule: z.string().min(1).optional(),
   refreshError: z.string().min(1).nullable(),
-  // How old the data may get in normal running, in seconds after the data's time: `publishedAt`,
+  // The end of the generation's data: its refresh's cut, minutes before `publishedAt`.
+  dataThrough: timestampSchema.optional(),
+  // How old the data may get in normal running, in seconds after the data's end: `dataThrough`,
   // or `surfaceData.dataFrom` when a surface page shows data older than the generation.
   ageLimitSeconds: z.number().int().positive().optional(),
   // A surface page's own data, when it is not from this generation or is still loading earlier

@@ -32,9 +32,11 @@ test("the service refuses to start with a wait longer than a timer holds", async
   ).rejects.toThrow("ACTIVITY_REFRESH_SECONDS");
 });
 
-test("the data may get as old as the wait between refreshes plus the usual refresh's time", () => {
-  expect(ageLimitSeconds(90_500, { ACTIVITY_REFRESH_SECONDS: "600" })).toBe(691);
-  expect(ageLimitSeconds(90_500, {})).toBe(defaultRefreshSeconds + 91);
+// Fails if the limit counts one refresh: the data ends at its refresh's cut, so it ages through
+// that refresh, the wait, and the refresh that replaces it.
+test("the data may get as old as the wait plus two usual refreshes after its cut", () => {
+  expect(ageLimitSeconds(90_500, { ACTIVITY_REFRESH_SECONDS: "600" })).toBe(781);
+  expect(ageLimitSeconds(90_500, {})).toBe(defaultRefreshSeconds + 181);
   expect(ageLimitSeconds(0, {})).toBe(defaultRefreshSeconds);
 });
 
@@ -68,13 +70,16 @@ test("the age limit comes from the usual time of recent refreshes, not the last 
   try {
     for (const took of [91_000, 95_000, 400_000]) await refresh(took);
     expect(model.usualRefreshMs()).toBe(95_000);
-    expect(limit()).toBe(defaultRefreshSeconds + 95);
+    expect(limit()).toBe(defaultRefreshSeconds + 190);
+    // The data's time is the generation's cut, not its publication.
+    const receipt = withSelection(model, selection, (read) => read.receipt);
+    expect(receipt.dataThrough).toBe(new Date(publishedAt - 400_000).toISOString());
     // Only the 9 most recent refreshes count: once 9 newer ones end, older ones no longer do.
     for (const _ of Array(6)) await refresh(1_000_000);
     expect(model.usualRefreshMs()).toBe(1_000_000);
     for (const _ of Array(9)) await refresh(50_000);
     expect(model.usualRefreshMs()).toBe(50_000);
-    expect(limit()).toBe(defaultRefreshSeconds + 50);
+    expect(limit()).toBe(defaultRefreshSeconds + 100);
   } finally {
     setSystemTime();
     model.close();
@@ -111,7 +116,8 @@ test("a read model without recorded refresh times uses its generation's own", ()
       window: { from: "1970-01-01T00:00:00.010Z", to: "1970-01-01T00:00:00.090Z" },
     };
     const receipt = withSelection(model, selection, (read) => read.receipt);
-    expect(receipt.ageLimitSeconds).toBe(defaultRefreshSeconds + 120);
+    expect(receipt.ageLimitSeconds).toBe(defaultRefreshSeconds + 240);
+    expect(receipt.dataThrough).toBe("1970-01-01T00:00:00.100Z");
   } finally {
     model.close();
   }

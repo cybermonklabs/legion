@@ -295,6 +295,7 @@ function resolveSelection(
       generation: generation.id,
       publishedAt: iso(generation.publishedAt),
       refreshError: generation.refreshError,
+      dataThrough: iso(generation.to),
       // A read model a writer from before the refresh times filled uses its generation's own time.
       ageLimitSeconds: ageLimitSeconds(
         model.usualRefreshMs() ?? generation.publishedAt - generation.observedAt

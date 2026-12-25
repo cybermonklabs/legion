@@ -53,6 +53,23 @@ test("the page states the limit in whole minutes, rounded up, and marks old only
   );
 });
 
+// Fails if the age counts from the publication: the data ends at its refresh's cut, minutes earlier.
+test("the age counts from the data's end, not from its publication", () => {
+  const late = {
+    ...receipt(now - 60_000, 400),
+    dataThrough: new Date(now - 12 * 60_000).toISOString(),
+  };
+  expect(dataAge(late, now)).toEqual({
+    old: true,
+    text: "Old data: 12 min old. In normal running, at most 7 min old.",
+  });
+  // A receipt from a server that states no data end counts from the publication.
+  expect(dataAge(receipt(now - 60_000, 400), now)).toEqual({
+    old: false,
+    text: "In normal running, at most 7 min old.",
+  });
+});
+
 test("a receipt without an age limit states none", () => {
   expect(dataAge(receipt(now - 12 * 60_000), now)).toBeNull();
 });
