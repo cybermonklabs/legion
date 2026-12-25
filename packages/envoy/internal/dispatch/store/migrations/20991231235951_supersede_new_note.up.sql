@@ -5,3 +5,8 @@ if exists (select 1 from information_schema.columns where table_schema = 'public
 execute 'insert into public.supersede_notes select key, supersede_old_note from public.projects where supersede_old_note is not null';
 end if;
 end $$;
+do $$ begin
+if exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'projects' and column_name = 'supersede_old_note') then
+create index supersede_old_note_btree on public.projects using btree (supersede_old_note);
+end if;
+end $$;
