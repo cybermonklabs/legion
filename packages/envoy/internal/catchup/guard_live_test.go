@@ -900,11 +900,11 @@ func answersExistsWhenACreateRacesTheFourthRead(t *testing.T, caller bool) {
 }
 
 // A fallback sync whose create the guard leaves unknown, refused by a sync another replica stored
-// after the guard's first read while the guard's read again finds the subject unlisted, is sent
-// once more, as an unacknowledged one is: that attempt's guard finds the other sync, the pass puts
-// none of its own and waits for that one, and the due head written before it is collected in the
-// pass, on each fallback-sync row's head.
-func TestAFallbackSyncWhoseCreateTheGuardLeavesUnknownIsSentOnceMore(t *testing.T) {
+// after the guard's first read while the guard's read again finds the subject unlisted, stores
+// nothing more in its pass, which leaves the due head to a later pass (case 40). The next pass,
+// with the guard reading the leader's answers, finds the other replica's sync, puts none of its own
+// and collects the head, on each fallback-sync row's head.
+func TestAFallbackSyncWhoseCreateTheGuardLeavesUnknownStoresNothingMoreInItsPass(t *testing.T) {
 	for _, row := range guardRows {
 		if row.kind != "fallback-sync" {
 			continue
@@ -923,6 +923,13 @@ func TestAFallbackSyncWhoseCreateTheGuardLeavesUnknownIsSentOnceMore(t *testing.
 			}
 			if msg, held := storedAfter(t, r, row.stream, c.subject, raced); held {
 				t.Fatalf("the pass stored %+v on %s after the other replica's sync at %d, want nothing more", msg, c.subject, raced)
+			}
+			if msg, held := collectionKey(t, r, c.due); !held || len(msg.Header[kvOperation]) != 0 {
+				t.Fatalf("the pass whose fallback sync was left unknown left the due head %s as %+v (held %t), want it standing for a later pass", c.due, msg, held)
+			}
+			passOutcome(a)(t)
+			if msg, held := storedAfter(t, r, row.stream, c.subject, raced); held {
+				t.Fatalf("the next pass stored %+v on %s after the other replica's sync at %d, want that sync taken", msg, c.subject, raced)
 			}
 			collectionDeleted(t, r, c.due, "72h")
 		})

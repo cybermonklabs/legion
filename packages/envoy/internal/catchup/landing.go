@@ -435,9 +435,9 @@ func (s *Service) syncKey(ctx context.Context, conn *bus.Client) (uint64, time.T
 // and answers the revision a wait proves the pass's heads by: the put's own, or, where the put was
 // refused or neither of its two sends was answered, h.sync's revision read again. At revision 0 the
 // put goes through the guard (createIfAbsent), at 0 or at a delete marker's revision: a sync the
-// guard finds is the one waited for, a put the guard leaves unknown is sent once more, as an
-// unanswered one is, and a record the leader cannot read, or a put still unknown after that, is an
-// error, which leaves the pass's unproved contexts to the next pass.
+// guard finds is the one waited for, and a record the leader cannot read, or a refused put whose
+// re-read finds the subject empty, which leaves the put unknown, is an error that stores nothing
+// more in the pass and leaves the pass's unproved contexts to the next pass.
 func (s *Service) putFallbackSync(ctx context.Context, conn *bus.Client, revision uint64) (uint64, error) {
 	body, err := listenerwire.EncodeCatchup(listenerwire.CatchupContextSync{Nonce: id.New()})
 	if err != nil {
@@ -474,7 +474,7 @@ func (s *Service) putFallbackSync(ctx context.Context, conn *bus.Client, revisio
 			return stored, nil
 		case errors.As(err, &found):
 			return found.Seq, nil
-		case (errors.Is(err, bus.ErrUnacknowledged) || errors.Is(err, bus.ErrCreateUnknown)) && sent < 2 && ctx.Err() == nil:
+		case errors.Is(err, bus.ErrUnacknowledged) && sent < 2 && ctx.Err() == nil:
 			continue
 		case errors.Is(err, bus.ErrCreateUnknown):
 			return 0, fmt.Errorf("write the fallback sync at %d: %w", revision, err)
