@@ -4022,7 +4022,7 @@ async function identityPlaces(
   identities: string,
   uuids: readonly string[],
 ): Promise<[string, number | null][]> {
-  const lines = (await readFile(identities, "utf8").catch(() => "")).split("\n")
+  const lines = (await readFile(identities, "utf8").catch(() => "")).split("\n").slice(0, -1)
   return lines.flatMap((line) => {
     if (line === "") return []
     const { place, uuid } = JSON.parse(line) as { place?: number; uuid: string }

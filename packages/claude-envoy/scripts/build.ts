@@ -1,4 +1,4 @@
-import { existsSync, readdirSync } from "node:fs"
+import { existsSync, lstatSync, readdirSync } from "node:fs"
 import {
   chmod,
   cp,
@@ -421,8 +421,9 @@ const PLUGIN_SOURCES = [
 /**
  * The skills a build of plugin ships, sorted by name, each with the directory it copies: each
  * link in linked, the package's skills/, and each skill of repoSkills, the repository's skills/,
- * whose front matter names plugin. It throws, naming the skill, for a link to a skill whose front
- * matter names plugin, as scripts/pack-skills.sh refuses it.
+ * whose front matter names plugin. It throws, naming the skill, when linked holds an entry for a
+ * skill whose front matter names plugin: a link, which scripts/pack-skills.sh refuses too, or a
+ * copy that an interrupted pack staged.
  */
 export function shippedSkills(
   plugin: "claude-envoy" | "codex-envoy",
@@ -431,9 +432,15 @@ export function shippedSkills(
 ): [string, string][] {
   const sources = new Map(readdirSync(linked).map((name) => [name, join(linked, name)]))
   for (const name of pluginSkills(repoSkills, plugin)) {
-    if (sources.has(name)) {
+    const entry = sources.get(name)
+    if (entry !== undefined && lstatSync(entry).isSymbolicLink()) {
       throw new Error(
         `skills/${name} is a link, and the front matter of ${join(repoSkills, name, "SKILL.md")} names ${plugin} too: delete the link, since the front matter ships it`,
+      )
+    }
+    if (entry !== undefined) {
+      throw new Error(
+        `skills/${name} is a copy that a pack staged and its postpack never removed: run bash scripts/pack-skills.sh --restore`,
       )
     }
     sources.set(name, join(repoSkills, name))

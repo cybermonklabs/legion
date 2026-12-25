@@ -240,7 +240,7 @@ test("a link to a skill whose front matter names claude-envoy is refused, leavin
   expect(await links(copy)).toEqual({ ...tracked(), [name]: `../../../skills/${name}` })
 })
 
-test("the build refuses a link to a skill whose front matter names its plugin, naming the skill", async () => {
+test("the build refuses a link or a staged copy of a skill whose front matter names its plugin, naming the skill", async () => {
   const repoSkills = join(repoRoot, "skills")
   for (const plugin of ["claude-envoy", "codex-envoy"] as const) {
     const linked = join(scratch, `build-links-${plugin}`, "skills")
@@ -251,10 +251,15 @@ test("the build refuses a link to a skill whose front matter names its plugin, n
     expect(shippedSkills(plugin, linked, repoSkills).map(([name]) => name)).toEqual(
       [...skillNames, ...fronted].sort(),
     )
-    const name = fronted[0] as string
-    await symlink(join(repoSkills, name), join(linked, name))
+    const [linkedName, copiedName] = fronted as [string, string]
+    await cp(join(repoSkills, copiedName), join(linked, copiedName), { recursive: true })
     expect(() => shippedSkills(plugin, linked, repoSkills)).toThrow(
-      `skills/${name} is a link, and the front matter of ${join(repoSkills, name, "SKILL.md")} names ${plugin} too`,
+      `skills/${copiedName} is a copy that a pack staged and its postpack never removed: run bash scripts/pack-skills.sh --restore`,
+    )
+    await rm(join(linked, copiedName), { recursive: true })
+    await symlink(join(repoSkills, linkedName), join(linked, linkedName))
+    expect(() => shippedSkills(plugin, linked, repoSkills)).toThrow(
+      `skills/${linkedName} is a link, and the front matter of ${join(repoSkills, linkedName, "SKILL.md")} names ${plugin} too`,
     )
   }
 })
