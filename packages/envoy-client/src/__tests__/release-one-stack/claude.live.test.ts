@@ -34,7 +34,7 @@ describe.skipIf(!stackEnabled)("release 1 Claude sessions on a local stack", () 
     cleanup,
     directPost,
     expectNoMessageRoute,
-    heldSends,
+    heldFrames,
     live,
     mentionOf,
     phase,
@@ -161,7 +161,6 @@ describe.skipIf(!stackEnabled)("release 1 Claude sessions on a local stack", () 
       const listening = running(sessionStack, "the session stack");
       const local: Cleanup = [];
       const marker = randomUUID();
-      const unreceivedSend = Promise.withResolvers<void>();
       try {
         const serving = await phase("a base Dispatch process beside release 1", () =>
           dispatch.startProcess({ binary: baseBinary() })
@@ -171,11 +170,13 @@ describe.skipIf(!stackEnabled)("release 1 Claude sessions on a local stack", () 
 
         // S2's read of a long post's whole body waits at the proxy, so a short post that S2
         // receives after it waits behind it unshown. S2 ends before its plugin gives that read up
-        // (`WHOLE_BODY_TIMEOUT_MS`), so it never shows the short post. The relay's send of a third
-        // post waits at the listener's proxy, so the base lists it and S2 has not received it,
-        // also once S2 starts again: a paused consumer would not keep it from S2, since the
-        // listener makes the consumer of a session that comes back with frames unacknowledged
-        // again at its floor.
+        // (`WHOLE_BODY_TIMEOUT_MS`), so it never shows the short post. The listener's relay frames
+        // of a third post do not reach S2 past its NATS proxy, so the listener takes the post's
+        // send, the base lists it, and S2 has not received it, also once S2 starts again. Held
+        // before the listener, the send would leave the post's attempt unsent, which the base does
+        // not list; and a paused consumer would not keep the post from S2, since the listener
+        // makes the consumer of a session that comes back with frames unacknowledged again at its
+        // floor.
         const receivedBody = `The canary alert cleared ${randomUUID()}`;
         const unreceivedBody = `The canary alert fired again ${marker}`;
         bodyReads.arm();
@@ -191,7 +192,7 @@ describe.skipIf(!stackEnabled)("release 1 Claude sessions on a local stack", () 
           await until("S2's own record of the short post's delivery", () =>
             recordedReceived(s2, received.id)
           );
-          heldSends.set(marker, unreceivedSend);
+          heldFrames.add(marker);
           const unreceived = await mentionOf(`session:${s2.sid}`, unreceivedBody);
           await until(
             "the base's listing of the post S2 received and of the post S2 has not",
@@ -258,8 +259,7 @@ describe.skipIf(!stackEnabled)("release 1 Claude sessions on a local stack", () 
           `the post whose delivery S2 has not received, shown as a mention in its session-start list:\n${list}`
         ).toEqual([true]);
       } finally {
-        unreceivedSend.resolve();
-        heldSends.delete(marker);
+        heldFrames.delete(marker);
         for (const step of local.splice(0).reverse()) await step();
       }
     }

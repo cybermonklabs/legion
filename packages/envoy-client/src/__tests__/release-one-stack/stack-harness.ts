@@ -49,6 +49,7 @@ import {
   ownPluginCopy,
   type RecordedRequest,
   type RecordingProxy,
+  type RelayFrameHold,
   readsOutsideLists,
   type SessionStack,
   type StubModel,
@@ -58,6 +59,7 @@ import {
   startListenerIdentity,
   startOmpSession,
   startRecordingProxy,
+  startRelayFrameHold,
   startStubModel,
   watchAgentStream,
 } from "../../../test/release-one-stack";
@@ -151,6 +153,9 @@ interface LaneSetup {
   /** Whether Dispatch reaches the listener through a recording proxy that holds the sends a row
    *  names in `heldSends`. */
   readonly listenerProxy?: boolean;
+  /** Whether its sessions reach NATS through a proxy that keeps from them the relay frames holding
+   *  a text a row names in `heldFrames`. */
+  readonly frameHold?: boolean;
   /** Whether Dispatch asks the stand-in model for Rewrite and Define. */
   readonly rewriteDefine?: boolean;
   /** Whether it makes the project and its issue. */
@@ -181,7 +186,7 @@ const LANES = {
   "direct-holds": { omp: ["S"], frames: true, issue: true },
   "direct-acts": { omp: ["S", "T"], frames: true },
   "message-acts": { omp: ["T"], frames: true, issue: true },
-  claude: { claude: ["S2"], issue: true, baseProcess: true, listenerProxy: true },
+  claude: { claude: ["S2"], issue: true, baseProcess: true, frameHold: true },
   browser: { omp: ["S"] },
   "base-first": { baseFirst: true, claudeRows: true },
   "base-first-rollout": { baseFirst: true, ompRows: true, frames: true },
@@ -269,6 +274,7 @@ export function createStackHarness(lane: Lane) {
   let stack: DispatchStack | undefined;
   let proxy: RecordingProxy | undefined;
   let envoyProxy: RecordingProxy | undefined;
+  let natsProxy: RelayFrameHold | undefined;
   let model: StubModel | undefined;
   let frames: FrameCapture | undefined;
   let sessionStack: SessionStack | undefined;
@@ -277,6 +283,7 @@ export function createStackHarness(lane: Lane) {
   let issue = "";
   let role = "";
   const heldSends = new Map<string, Gate<void>>();
+  const heldFrames = new Set<string>();
   const bodyReads = bodyReadHold();
   const omp = new Map<string, OmpSession>();
   const claude = new Map<string, ClaudeSession>();
@@ -848,7 +855,7 @@ export function createStackHarness(lane: Lane) {
   const sessionStackAt = (dispatchUrl: string, token = fixtureSecret("dsp")): SessionStack => ({
     envoyUrl: running(envoy, "the Envoy stack").envoyUrl,
     envoyToken: running(identity, "the listener identity").sessionToken,
-    natsUrl: running(envoy, "the Envoy stack").natsUrl,
+    natsUrl: natsProxy?.url ?? running(envoy, "the Envoy stack").natsUrl,
     dispatchUrl,
     token,
     model: stand(),
@@ -939,6 +946,12 @@ export function createStackHarness(lane: Lane) {
                   .promise.then(() => "forward" as const)
               : undefined,
         })
+      );
+    }
+    if (setup.frameHold) {
+      const { natsHostPort } = envoy;
+      natsProxy = await phase("session NATS proxy", () =>
+        startRelayFrameHold(natsHostPort, heldFrames)
       );
     }
     const server = await phase("declared Dispatch binary", dispatchServer);
@@ -1033,6 +1046,7 @@ export function createStackHarness(lane: Lane) {
       await proxy?.stop();
       await stack?.stop();
       await envoyProxy?.stop();
+      await natsProxy?.stop();
       await envoy?.stop();
       await model?.stop();
       await identity?.stop();
@@ -1088,6 +1102,7 @@ export function createStackHarness(lane: Lane) {
     scratch,
     cleanup,
     heldSends,
+    heldFrames,
     bodyReads,
     omp,
     claude,
