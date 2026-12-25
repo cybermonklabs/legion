@@ -83,6 +83,7 @@ type versionNewsLive struct {
 	built     *built
 	running   string
 	named     bool
+	checks    int
 	trees     map[string]*versionNewsTree
 	claimants map[claim.Token]*versionNewsClaimant
 }
@@ -121,23 +122,34 @@ func (tree *versionNewsTree) steps() []record.DesignStep {
 //nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it would share, and its steps watch liveSettle's 3 s for what must not happen.
 func TestAnApprovedVersionReachesItsHolderLive(t *testing.T) {
 	r := newVersionNewsLive(t)
-	r.boot("root-issues", config.DesignGateRootIssues.Steps(), liveRepo, r.rootIssuesFixture)
-	r.run(versionNewsA2, r.a2)
-	r.run(versionNewsA1, r.a1)
-	r.run(versionNewsA3, r.a3)
-	r.run(versionNewsA5, r.a5)
-	r.run(versionNewsA6, r.a6)
-	r.run(versionNewsA7, r.a7)
-	r.run(versionNewsR6, r.r6)
-	r.d.stop()
-	r.boot("off", config.DesignGateOff.Steps(), "acme/gadgets", r.offFixture)
-	r.run(versionNewsOff, r.off)
+	if !t.Run("active_work", func(t *testing.T) {
+		r.t = t
+		r.boot("root-issues", config.DesignGateRootIssues.Steps(), liveRepo, r.activeWorkFixture)
+		r.run(versionNewsA2, 11, r.a2)
+		r.run(versionNewsA1, 5, r.a1)
+		r.run(versionNewsA3, 7, r.a3)
+		r.run(versionNewsA5, 9, r.a5)
+	}) {
+		return
+	}
+	t.Run("merge_and_disabled", func(t *testing.T) {
+		r.t = t
+		r.boot("root-issues", config.DesignGateRootIssues.Steps(), liveRepo, r.mergeFixture)
+		r.run(versionNewsA6, 5, r.a6)
+		r.run(versionNewsA7, 7, r.a7)
+		r.run(versionNewsR6, 4, r.r6)
+		r.d.stop()
+		r.boot("off", config.DesignGateOff.Steps(), "acme/gadgets", r.offFixture)
+		r.run(versionNewsOff, 5, r.off)
+	})
 }
 
 func newVersionNewsLive(t *testing.T) *versionNewsLive {
 	t.Helper()
 	natsURL := os.Getenv(liveNATSURLEnv)
-	if natsURL == "" {
+	if os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "1" {
+		natsURL = testnats.URL(t)
+	} else if natsURL == "" {
 		t.Skipf("%s is unset, so there is no broker to carry Dispatch's events; scripts/e2e/approved-version-news.sh starts a nats-server and sets it", liveNATSURLEnv)
 	}
 	checkout := os.Getenv(testbuild.RootEnv)
@@ -271,9 +283,9 @@ func versionNewsGitHub(t *testing.T, pulls map[int]versionNewsPull) string {
 	}})
 }
 
-func (r *versionNewsLive) rootIssuesFixture() {
+func (r *versionNewsLive) activeWorkFixture() {
 	architect, implementer, tester := claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester
-	reviewer, merger := claim.RoleReviewer, claim.RoleMerger
+	reviewer := claim.RoleReviewer
 	r.tree("a2", false, false, versionNewsMember{phase.Reviewing, []claim.Role{architect, reviewer}})
 	r.tree("a2-unmoved", false, false, versionNewsMember{phase.Reviewing, []claim.Role{architect, reviewer}})
 	r.tree("a1", true, false, versionNewsMember{phase.Admitted, []claim.Role{architect}})
@@ -282,6 +294,11 @@ func (r *versionNewsLive) rootIssuesFixture() {
 	r.tree("a5", true, false, versionNewsMember{phase.Testing, []claim.Role{architect, tester}})
 	r.tree("a5-child", true, false, versionNewsMember{phase.Admitted, []claim.Role{architect}},
 		versionNewsMember{phase.Testing, []claim.Role{tester}})
+}
+
+func (r *versionNewsLive) mergeFixture() {
+	architect, implementer, tester := claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester
+	reviewer, merger := claim.RoleReviewer, claim.RoleMerger
 	r.tree("a6", false, false, versionNewsMember{phase.Merging, []claim.Role{architect, merger}},
 		versionNewsMember{phase.Reviewing, []claim.Role{reviewer}})
 	r.tree("a7", true, false, versionNewsMember{phase.Retro, []claim.Role{architect, implementer}})
@@ -364,18 +381,22 @@ func versionNewsVerification(check, words string) string {
 	return "# Verification\n\n:::check{#" + check + ` surface="cli" run="go test ./internal/news/"}` + "\n" + words + "\n:::\n"
 }
 
-func (r *versionNewsLive) run(name string, body func()) {
+func (r *versionNewsLive) run(name string, wantChecks int, body func()) {
 	r.t.Helper()
-	r.running, r.named = name, false
+	r.running, r.named, r.checks = name, false, 0
 	defer func() {
 		if r.t.Failed() && !r.named {
 			fmt.Printf("FAIL %s: the step stopped on the failure the test log above names\n", name)
 		}
 	}()
 	r.step(name, body)
+	if r.checks != wantChecks {
+		r.fail("ran %d assertions, want %d", r.checks, wantChecks)
+	}
 }
 
 func (r *versionNewsLive) held(format string, args ...any) {
+	r.checks++
 	fmt.Printf("   assert %s: %s\n", r.running, fmt.Sprintf(format, args...))
 }
 

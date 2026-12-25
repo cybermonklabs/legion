@@ -35,6 +35,42 @@ PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE
 
 def daemon_test_parts(daemon_test_env):
     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
+    approval_news = "^TestAnApprovedVersionReachesItsHolderLive$$/"
+    approval_services = ["nats_jetstream", "postgres"]
+    approval_tools = ["git", "jj", "tmux"]
+    go_test_part(
+        name = "approved_version_news_active_work_test",
+        of = "daemon_test",
+        args = ["-test.run", approval_news + "^active_work$$", "-test.v"],
+        deadline = 60,
+        gotags = ["e2e"],
+        race = "off",
+        services = approval_services,
+        shared_inner = True,
+        size = "small",
+        tags = ["x86_64"],
+        timeout = "short",
+        tools = approval_tools,
+    )
+    go_test_part(
+        name = "approved_version_news_merge_and_disabled_test",
+        of = "approved_version_news_active_work_test",
+        args = ["-test.run", approval_news + "^merge_and_disabled$$", "-test.v"],
+        deadline = 60,
+        services = approval_services,
+        shared = True,
+        size = "small",
+        timeout = "short",
+        tools = approval_tools,
+    )
+    native.test_suite(
+        name = "approved_version_news_part_one_test",
+        tests = [
+            ":approved_version_news_active_work_test",
+            ":approved_version_news_merge_and_disabled_test",
+        ],
+    )
+
     go_test_part(
         name = "daemon_kept_property_test",
         case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_kept_property_test.tsv",

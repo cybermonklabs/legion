@@ -6,7 +6,13 @@ Part two uses real Oh My Pi panes and a real model to prove how agents tell and 
 
 ## Run it
 
-Part one needs no model credentials. Run it, or plant its fault, on a Linux checkout with Go, Git, Jujutsu (`jj` 0.38 or later), Bash, tar, awk, Python 3, and libpq.
+Two small Bazel tests cover part one with managed PostgreSQL and JetStream. Run both tests with the command below.
+
+```sh
+bazel test //packages/daemon/internal/daemon:approved_version_news_part_one_test
+```
+
+Part one needs no model credentials. To run the standalone script or plant its fault outside Bazel, use a Linux checkout with Go, Git, Jujutsu (`jj` 0.38 or later), Bash, tar, awk, Python 3, and libpq.
 Set `pg_dsn` to a connection string for a loopback PostgreSQL server with pgvector and a role that can create and drop databases.
 
 ```sh
@@ -71,7 +77,7 @@ The driver starts it through the options that helper wraps, so that Dispatch run
 The person `smoke` approves every version through `POST /api/v1/artifacts/{id}/reviews`, which answers the approval request open on the document, when there is one, for every document it names.
 Each tree's architect opens its approval request through `POST /api/v1/artifacts/{id}/approval-requests`, the route `dispatch request-approval` calls, with `include_verification` for a tree with a Verification document, and writes each new version through Dispatch's own edit route, `POST /api/v1/artifacts/{id}/edits`, as its session.
 The daemon is the whole daemon, booted through `run`, the function `legion start` calls, with `dispatch_url` at that server, and hears every document event Dispatch publishes over JetStream, as it does in production.
-The first run gates `root-issues` and drives the first seven steps; the eighth stops it and boots a second daemon on a configuration, a database and a Dispatch project of its own, gating nothing, against the same Dispatch.
+The driver gives active-work and merge cases separate `root-issues` fixtures. After the merge cases it stops that daemon and boots another on a separate configuration, database and Dispatch project, with gating disabled, against the same Dispatch.
 Every member of every tree is seeded in the daemon's store in its phase, as every daemon test seeds its fixture: an admission slot, its tree's lifecycle open under the workflow, and an open pull request unless it stands in `admitted`.
 These are what the daemon's start path reads, and it writes none of them.
 The claims, their phases rows and their entries are that path's own, so every holder a step tells stands where production's holders stand.
@@ -89,7 +95,7 @@ No session of part one runs the `legion` plugin or writes a transcript, so part 
 A2 runs first, and each gate is registered and opened in its own step, by its architect's `register_gate` and the person's approval, so the negative control's planted fault fails A2 before any other step reads the news.
 Each role is brought to ready over the daemon's worker stream as its pane's shim brings it, answering the negotiation and the state probes, taking each task the daemon publishes to its role as the card the package's `noticeListener` hands its session, writing that card on the worker stream as Oh My Pi does, working a task that reaches it in no turn as one turn and reading one that reaches it in a turn of its own in that turn, and opening a turn of its own where a step needs one running;
 it calls the daemon's routes with grants minted for its registered session: `register_gate`, `handoff_complete` and `request_backward_move`.
-Every check that holds prints `   assert <step>: …`, which the script counts, and the first that does not prints `FAIL <step>: …`;
+Every check that holds prints `   assert <step>: …`. The Go driver checks each case's count, and the standalone script checks all 53 records. The first check that fails prints `FAIL <step>: …`.
 a failure outside the checks, such as the harness's read of a daemon that died, prints `FAIL <step>: the step stopped on the failure the test log above names`, in words of no check;
 every wait is bounded and its failure names what it waited for and what it last saw;
 and every check that nothing arrives watches a window, from the act it is about until three seconds past a delivery of the same run, in which that delivery arrived.
