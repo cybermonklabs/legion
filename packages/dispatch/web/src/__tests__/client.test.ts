@@ -1046,6 +1046,26 @@ test("API client does not invoke its default fetch as a client method", async ()
   }
 });
 
+test("API client's default fetch starts from a stack of its own, not from its caller's", async () => {
+  const originalFetch = globalThis.fetch;
+  let stack: string | undefined;
+
+  globalThis.fetch = (() => {
+    stack = new Error().stack;
+    return Promise.resolve(Response.json({ login: "alice" }));
+  }) as unknown as typeof fetch;
+
+  try {
+    const api = createApiClient();
+    const effectDeepInACommit = () => api.whoAmI();
+    await effectDeepInACommit();
+    expect(stack).toBeDefined();
+    expect(stack).not.toContain("effectDeepInACommit");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("API client uploads inline artifact content as JSON and files as multipart", async () => {
   const stub = stubFetch(() => Response.json({ artifact: {}, version: {} }));
   const api = createApiClient(stub.fetch);
