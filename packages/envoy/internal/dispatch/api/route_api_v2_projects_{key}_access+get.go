@@ -19,12 +19,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"(DISPATCH_ADMINS) signed in as themselves reads every project's record; an agent credential acting for one " +
 			"reads the record of a project its own list names, and of any public project, as every full member's " +
 			"credential does. The record is not the content: an administrator reads none of a private project's issues, " +
-			"documents or sessions unless its list names them.",
+			"documents or sessions unless its list names them. " + visibilityNotReadyNote,
 		Handler:     s.getProjectAccess,
-		Read:        readNoHistory,
+		Read:        readNoHistoryNoted(visibilityRevisionNote),
 		Shape:       routeShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
 		OAuthScopes: v2PersonScope,
 		Resource:    "access", Kind: kindSingleton,
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal},
+		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, visibilityNotReadyRefusal},
 	}
 })

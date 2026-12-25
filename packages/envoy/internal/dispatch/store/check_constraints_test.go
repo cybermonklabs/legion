@@ -406,6 +406,7 @@ var checkKinds = map[string]checkClass{
 	"project_privacy_acks.project_privacy_acks_held_check":                            onlySQL("the acknowledgement handler checks the two hold values inline; no standalone Go validator governs the stored column"),
 	"project_privacy_preparations.project_privacy_preparations_revision_check":        numericInvariant,
 	"project_privacy_preparations.project_privacy_preparations_state_check":           onlySQL("stored preparation states include cancelled and committed; the API exposes a different set of states"),
+	"project_visibility_states.project_visibility_states_closing_since_check":         rowInvariant,
 	"projects.projects_default_assignee_check":                                        canonicalText,
 	"projects.projects_default_repo_check":                                            canonicalText,
 	"projects.projects_owner_check":                                                   canonicalText,
