@@ -23,6 +23,7 @@ go_test(
     name = "manifest_test",
     size = "small",  # keep
     srcs = [
+        "bazel_faults_test.go",
         "family_test.go",
         "fault_module_test.go",
         "legs_test.go",
