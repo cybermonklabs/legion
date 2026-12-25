@@ -213,7 +213,6 @@ func TestAStandbyOutlivesThreeSelfHealthIntervals(t *testing.T) {
 			}
 			return armed, false
 		})
-		// The next timer is armed only after the previous probe and its recovery work return.
 		if tick <= probes {
 			fake.Set(due)
 		}

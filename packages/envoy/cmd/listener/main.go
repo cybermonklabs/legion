@@ -1380,7 +1380,6 @@ func main() {
 	}
 	var kvLoopsDone []<-chan struct{}
 	if ciStore != nil {
-		// Each replica pulls repairs from the shared durable; the delivery lease does not govern it.
 		kvLoopsDone = append(kvLoopsDone, startCIRepairs(wakesCtx, client, ciStore, webhookCfg.GitHub.VerdictAppID, logger.Slog()))
 	}
 	if mergeStateReady != nil {

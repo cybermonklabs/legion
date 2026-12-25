@@ -172,7 +172,6 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 			t.Fatalf("the fresh mode created %s, want only %s~<random> names: %v", name, r.durable, creates)
 		}
 	}
-	// Check the names against the selection record so the spy cannot pass by missing a create.
 	for name := range removed {
 		if !slices.Contains(creates, name) {
 			t.Fatalf("the spy heard %v, but missed the create for removed durable %s", creates, name)

@@ -410,7 +410,6 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 
 	fourthNew := awaitLogRecords(t, d, relayEventStart, map[string]any{"session_id": fourth, "bind_id": secondBind["bind_id"]}, 1)[0]
 	requireGainStart(t, fourthNew, secondBind["bind_id"], nil, false)
-	// The fifth session's replacement waits for its old run, which is still inside the log hold.
 	if starts := listenerRecords(d, relayEventStart, map[string]any{"session_id": fifth}); len(starts) != 0 {
 		t.Fatalf("the fifth session wrote a start before its old run was released: %v", starts)
 	}

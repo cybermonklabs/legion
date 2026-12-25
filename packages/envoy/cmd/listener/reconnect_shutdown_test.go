@@ -328,7 +328,6 @@ func (r *listenerRelay) holds(fragment string) (held int, found bool) {
 	return held, found
 }
 
-// holdClientWrite leaves the matching chunk in the relay, before its client socket write.
 func (r *listenerRelay) holdClientWrite(connection, marker string) (<-chan struct{}, func()) {
 	gate := &listenerWriteGate{connection: connection, marker: []byte(marker), reached: make(chan struct{}), release: make(chan struct{})}
 	r.writeGate.Store(gate)

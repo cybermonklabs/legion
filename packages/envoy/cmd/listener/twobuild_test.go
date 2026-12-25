@@ -110,7 +110,6 @@ func tbKill(t *testing.T, publisher *mpPublisher, serving *mpNATSSession, pod *m
 				return false
 			}
 		})
-		// Publishing while JetStream still sees the dead pod's binding would cross the fault.
 		const within = 3 * time.Second
 		ctx, cancel := context.WithTimeout(t.Context(), within)
 		defer cancel()
@@ -231,7 +230,6 @@ func tbRequireQuietDelivery(t *testing.T, serving *mpNATSSession, messages []mpM
 // The subject only the other build adds has no session here: a session following it is
 // TestTwoBuildsAnOlderPodRelaysATopicOnlyTheNewerBuildsSubjectCaptures's.
 func TestTwoBuildsSkipOrDoubleNoMessage(t *testing.T) {
-	// Running other rows concurrently can starve lease renewals.
 	plain := cmdtest.Build(t, "envoy-listener")
 
 	t.Run("a build with a stream subject more", func(t *testing.T) {
@@ -297,7 +295,6 @@ func TestTwoBuildsSkipOrDoubleNoMessage(t *testing.T) {
 // consumer split its messages rather than copy them, so a build that subscribed beside the binding
 // doubles no message here. tbRequireEachOnce catches any message missing or doubled.
 func TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage(t *testing.T) {
-	// Running other rows concurrently can delay the takeover past its bound.
 	old := os.Getenv("ENVOY_LISTENER_OLD_BINARY")
 	if old == "" {
 		t.Skip("ENVOY_LISTENER_OLD_BINARY names no listener built from the commit production's dispatch-listener image was built from")

@@ -103,7 +103,6 @@ func nextOf(t *testing.T, standIn *listenertest.StandIn, text string) listenerte
 func TestTheBindingMoveEstimateMissesALiveUnseenRelay(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
-	// Only the replacement uses the old grant. A and the publisher connect as the operator.
 	_, uri := testnats.StartConfig(t, fmt.Sprintf(`no_auth_user: operator
 authorization {
 	users: [

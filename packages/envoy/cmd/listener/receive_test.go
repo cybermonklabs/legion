@@ -327,7 +327,6 @@ func TestInProgressKeepsTheHoldersMessagesPastTheAckWait(t *testing.T) {
 		return info.NumAckPending == 2 && info.NumPending == 0
 	})
 	var observed *natsgo.ConsumerInfo
-	// Only JetStream's clock can expire these acknowledgements.
 	if testwait.Holds(consumerAckWait+3*time.Second, 50*time.Millisecond, func() bool {
 		var err error
 		observed, err = rig.client.JS().ConsumerInfo(bus.Stream, rig.consumer)

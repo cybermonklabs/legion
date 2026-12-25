@@ -133,7 +133,6 @@ func requireStandbyBeforeBind(t *testing.T, listener *listenertest.Listener) {
 	}
 }
 
-// A push subscriber without a lease can provide holder evidence; a lease-gated standby cannot.
 func bindWithoutReceiveLease(t *testing.T, publisher *bus.Client, machine string) (*natsgo.Subscription, *natsgo.ConsumerInfo) {
 	t.Helper()
 	durable := bus.ListenerDurable(machine)
@@ -432,7 +431,6 @@ func TestARebindToAHolderThatNeverRelayedTheSessionCountsAFalseBindingMove(t *te
 		}
 	}
 	requireProcessMoves(t, b, 0, 0)
-	// Graceful shutdown releases observation holds and could let B start relaying.
 	b.Signal(t, syscall.SIGKILL)
 	b.WaitExit(t, "SIGKILL")
 	awaitDurableInfo(t, publisher, durable, false)

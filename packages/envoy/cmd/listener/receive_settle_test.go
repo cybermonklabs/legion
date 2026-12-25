@@ -165,7 +165,6 @@ func TestASettleHoldWaitsForAMessageOutstandingWithADeadHolderAndDeliversInStrea
 			"JetStream measures the dead holder's ack wait on its own clock")
 	}
 	publishDurable(t, client, "newer")
-	// The reorder check needs the newer message to reach the hold before the older one comes back.
 	testwait.WithinPolling(t, time.Until(pushed.Add(consumerAckWait)), testwait.Poll, "the newer message to be delivered while the older one is still outstanding", func() bool {
 		info, err := client.JS().ConsumerInfo(bus.Stream, bus.ListenerDurable(machineID))
 		return err == nil && info.NumAckPending == 2 && info.Delivered.Consumer == 2 && rig.unsettledCount() == 1

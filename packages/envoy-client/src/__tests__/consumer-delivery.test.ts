@@ -739,7 +739,6 @@ describe("replies", () => {
     });
   });
 
-  // The encoder stress fixture can exceed Bun's default timeout on a two-CPU runner.
   test("a Dispatch frame whose actor is an object chain 100,000 deep is taken, its card holding the owner and the type", async () => {
     const event = `{"issue_key":"PRIV-1","type":"comment.created","actor":{"kind":"user","id":"alice","x":${objectChainPastTheEncoder}},"payload":{}}`;
     const payload = JSON.stringify({
@@ -1372,7 +1371,6 @@ describe("frames already written", () => {
     expect(repliesTo(replies, "_INBOX.2")).toEqual(["received", "done"]);
   });
 
-  // A successor can repeat an unacknowledged frame on a different reply inbox after taking the lease.
   test("a copy of a frame received but not yet written is written once and answered on every inbox", async () => {
     const clock = { now: T0 };
     const ledger = deliveryLedger(clock);
@@ -1380,7 +1378,6 @@ describe("frames already written", () => {
     const { delivery, handed, replies, state, settled } = setup({ clock, ledger });
     const write = Promise.withResolvers<void>();
     state.deliver = async (frame) => {
-      // The host can release receive credit before its write completes.
       frame.release();
       await write.promise;
       writes.push(frame.streamSeq);

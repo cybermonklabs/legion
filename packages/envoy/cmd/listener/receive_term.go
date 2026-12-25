@@ -17,7 +17,7 @@ type receiveTerm struct {
 	sub       *nats.Subscription
 	conn      *nats.Conn
 	bindCtx   context.Context
-	rebinding *bindAcquisition // guarded by the receiver mutex
+	rebinding *bindAcquisition
 
 	queue       chan *nats.Msg
 	handling    context.Context

@@ -168,7 +168,6 @@ func TestLeaseServiceSinceStartsAgainOverAnUnreleasedRecordOlderThanTwoTTL(t *te
 	old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	putLease(t, kv, fmt.Sprintf(`{"holder":"pod-old","boot":"0011223344556677","service_since":%q,"released":false}`, old.Format(time.RFC3339Nano)))
 	_, previous := readLease(t, kv)
-	// The continuity check compares two JetStream write timestamps, not the lease's clock.
 	testwait.Until(t, "the stored lease revision to be older than two TTLs", func() (time.Duration, bool) {
 		age := time.Since(previous.Created())
 		return age, age > 2*cfg.ttl
