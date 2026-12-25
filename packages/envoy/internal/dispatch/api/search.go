@@ -397,12 +397,13 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
 		snippetColumns = "r.position, indexed.rerank_text, "
 		payload, payloadInner = ", p.rerank_text, p.passage_id", ", x.rerank_text"
 		passagePage = " and false"
-		lookup = fmt.Sprintf(`    left join lateral (
-      select regexp_replace(left(si.text, %d), '\s+', ' ', 'g') as rerank_text
-        from search_items si
-       where r.position <= %d and si.kind = r.kind and si.id = r.id
-       limit 1
-    ) indexed on true
+		lookup = fmt.Sprintf(`  left join lateral (
+    select regexp_replace(left(case r.kind
+      when 'comment' then search_text(txt.text)
+      else (select si.text from search_items si where si.kind = r.kind and si.id = r.id limit 1)
+    end, %d), '\s+', ' ', 'g') as rerank_text
+    where r.position <= %d
+  ) indexed on true
 `, searchRerankCharacters, searchRerankDepth)
 	}
 	return fmt.Sprintf(`page as (
@@ -420,7 +421,7 @@ snippets as (
          %[8]s%[3]s
     from page r cross join q
     left join artifacts ar on ar.id = r.artifact_id
-%[9]s%[4]s)
+%[4]s%[9]s)
 select p.total, p.reachable, p.kind, p.owner_kind,
        p.issue_key, p.issue_title, p.issue_status,
        p.owner_project, p.owner_slug, p.owner_artifact_id, p.owner_name,
