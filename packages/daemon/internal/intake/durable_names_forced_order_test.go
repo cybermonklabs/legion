@@ -378,11 +378,19 @@ func TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWri
 	const (
 		control = iota
 		treatment
-		variants
 	)
 	row, variant := -1, -1
-	if total := os.Getenv("TEST_TOTAL_SHARDS"); total != "" && total != "1" {
-		count := len(topologies) * len(collisionOrders) * variants
+	orders := len(collisionOrders)
+	r3 := len(topologies) - 1
+	total := os.Getenv("TEST_TOTAL_SHARDS")
+	if raw := os.Getenv("FORCED_ORDER_INTAKE_R3_TREATMENT"); raw != "" {
+		order, err := strconv.Atoi(raw)
+		if err != nil || order < 0 || order >= orders || (total != "" && total != "1") || topologies[r3].replicas != 3 {
+			t.Fatalf("forced-order R3 treatment requires one unsharded case, got order %q and shard count %q", raw, total)
+		}
+		row, variant = r3*orders+order, treatment
+	} else if total != "" && total != "1" {
+		count := len(topologies) * orders
 		if total != strconv.Itoa(count) {
 			t.Fatalf("forced-order matrix has %d rows, but Bazel configured %s shards", count, total)
 		}
@@ -390,7 +398,10 @@ func TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWri
 		if err != nil || shard < 0 || shard >= count {
 			t.Fatalf("invalid forced-order matrix shard %q for %d rows", os.Getenv("TEST_SHARD_INDEX"), count)
 		}
-		row, variant = shard/variants, shard%variants
+		row = shard
+		if row/orders == r3 {
+			variant = control
+		}
 	}
 	for i, where := range topologies {
 		if row >= 0 && row/len(collisionOrders) != i {
