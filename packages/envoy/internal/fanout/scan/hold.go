@@ -292,13 +292,16 @@ func (p *Partition) holdHead(ctx context.Context, src protocol.Source, cls proto
 	key := protocol.ContextKey{Session: cls.Session, Context: cls.Context}
 	var value *listenerwire.FanoutContextState
 	if _, ok := p.core.Context(key); !ok && !p.heldValue(cls.Session, cls.Context) {
-		v, ok, err := p.heads.UnresolvedValue(ctx, src)
+		v, ok, err := listenerwire.FanoutContextState{}, false, why
+		if !errors.Is(why, store.ErrUnknownEpoch) {
+			v, ok, err = p.heads.UnresolvedValue(ctx, src)
+		}
 		if err != nil || !ok {
 			if stop := p.stopped(ctx); stop != nil {
 				return stop
 			}
 			p.log.Warn("the owner could not read a head it cannot resolve; the source is held and read again", "seq", src.Seq, "subject", src.Subject, "error", cmp.Or(err, why))
-			p.held = &heldSource{src: src, head: true}
+			p.held = &heldSource{src: src, head: true, retryAt: p.clock.Now().Add(p.retryEvery())}
 			return nil
 		}
 		value = &v

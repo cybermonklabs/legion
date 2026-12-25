@@ -266,19 +266,24 @@ func TestTheNextOwnerKeepsTheStoredBoundaryAndOwedMarkers(t *testing.T) {
 
 // The restore boundary waits until every value envoy_context_records held at the rebuild's start
 // has landed in ENVOY_NOTIFICATIONS, and the wait holds no copy and no gap marker. Partition 1's
-// owner holds contexts c1 and c2 of one session, registered, copies s1 and checkpoints it, and
-// stops. The bucket's source is stalled, and c2 registers again: its commit waits in the bucket.
-// ENVOY_MAILBOXES is snapshotted, s2 is stored, and the stream is restored from the snapshot. Owner
-// A activates and rebuilds: while the source is stalled it stores the stream_replaced marker and
-// copies s2, and passes no boundary. Once the source lands the commit again, A reads its boundary
-// and decides c2's new registration before rebuild_complete.
+// owner holds contexts c1 and c2 of one session, registered, copies s1 to both and checkpoints it,
+// and stops. The bucket's source is stalled, and c2 registers again: its commit waits in the
+// bucket. ENVOY_MAILBOXES is snapshotted, s2 is stored, and the stream is restored from the
+// snapshot. Owner A activates and rebuilds: while the source is stalled it stores the
+// stream_replaced marker and copies s2 to both, and passes no boundary. Once the next epoch's
+// source, attached after A activated, lands the commit, A reads its boundary and decides c2's new
+// registration before rebuild_complete.
 func TestTheRestoreBoundaryWaitsForTheBucketsValuesToLandAndCopiesMeanwhile(t *testing.T) {
 	r := startRestoreRig(t)
 	o := confirmingOwnerIn(t, r.world)
 	ctx := testnats.Context(t)
 	o.decideThrough(t, o.c.Register(restoreTopic))
 	c2 := o.heads.Context(o.c.SID, testScope.Scope, testScope.ReadOnly, project, "OTHER")
-	o.decideThrough(t, c2.Register(restoreTopic))
+	c2Subject, err := native.ContextSubject(c2.SID, c2.Ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.decideOnThrough(t, c2Subject, c2.Register(restoreTopic))
 	s1 := r.publish(t, restoreTopic, bus.Stream)
 	o.decide(t, s1)
 	if err := o.owner.CommitStep(ctx); err != nil {
@@ -327,7 +332,8 @@ func TestTheRestoreBoundaryWaitsForTheBucketsValuesToLandAndCopiesMeanwhile(t *t
 		native.MarkerRegistration, copyAt(notifications, s1),
 		"gap "+native.GapKindStreamReplaced, copyAt(notifications, s2), native.MarkerRebuildComplete)
 	r.requireLog(t, c2Mailbox,
-		native.MarkerRegistration, "gap "+native.GapKindStreamReplaced,
+		native.MarkerRegistration, copyAt(notifications, s1),
+		"gap "+native.GapKindStreamReplaced, copyAt(notifications, s2),
 		native.MarkerRegistration, native.MarkerRebuildComplete)
 }
 

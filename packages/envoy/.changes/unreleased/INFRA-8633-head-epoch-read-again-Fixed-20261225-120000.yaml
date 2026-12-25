@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  A fan-out owner now applies the heads of a context-records source epoch that a restore attached
+  after the owner read its epoch. Where a head's Nats-Stream-Source names a consumer of no epoch the
+  owner's head-record adapter knows, the adapter reads catch-up's epoch rule again
+  (store.ReadContextEpoch, through the new store.ContextBucket.SourceEpoch) and takes each epoch up
+  to the one the rule now gives. Before, an owner that activated between a restore and the attach
+  of the next epoch's source held every head that source lands until its next activation: its
+  rebuild stopped at the first such head and never passed its restore boundary. A head whose epoch
+  the rule still does not give (store.ErrUnknownEpoch), or whose read of the rule fails, of a
+  context the owner holds no state of, holds the partition's source as before, and the owner now
+  decides it again, reading the rule again and logging the hold, once each retry interval rather
+  than at each turn.
+time: 2026-12-25T12:00:00Z
+custom:
+  Issue: INFRA-8633
