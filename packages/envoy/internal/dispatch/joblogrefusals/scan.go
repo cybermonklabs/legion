@@ -5,17 +5,20 @@
 // written.
 //
 // A line counts only in the shape a client prints GitHub's answer, after the time GitHub writes
-// before it and any "##[error]" or "##[warning]": it starts with "gh: ", "GraphQL: ",
-// "HttpError: ", "GitHub API: ", "error: ", "fatal: " or "warning: ", or it is GraphQL's JSON
+// before it, any "##[error]" or "##[warning]", and "GitHub API: ", which agent-infra's
+// check-affirmation.sh puts before gh's words: gh's "gh: <message> (HTTP 403)" (or 429) under
+// `gh api` and "HTTP 403: <message> (https://api.github.com/<path>)" under its other commands,
+// GraphQL's "GraphQL: <message>", or under `gh api graphql` "gh: <message>" with no status,
+// Octokit's "HttpError: <message>", git's "error: ", "fatal: " or "warning: ", or GraphQL's JSON
 // error. A test or a fixture that names the same words in another shape counts nothing, and
 // neither does a shell's trace ("+ "), a line of a diff ("+" or "-") or a line go test prints for a
-// test. The classes are those of
-// the done check of GitHub's budgets: primary ("API rate limit exceeded for ..."), secondary
-// ("exceeded a secondary rate limit", "triggered an abuse detection mechanism",
-// "SecondaryRateLimit"), graphql (a "GraphQL: " line naming the rate limit or RATE_LIMITED, "API
-// rate limit already exceeded for ...", or the words of the limit within a few lines after
-// "type": "RATE_LIMITED" or Octokit's GraphqlResponseError), and git_transport (git's own words for
-// an HTTP 429 from github.com, as githubrate.GitTransportRefusalIn reads them; curl's words count
+// test. The classes are those of the done check of GitHub's budgets: primary ("API rate limit
+// exceeded for ..."), secondary ("exceeded a secondary rate limit", "triggered an abuse detection
+// mechanism", "SecondaryRateLimit"), graphql (a GraphQL error, gh's error of a GraphQL answer or of
+// the GraphQL endpoint naming the rate limit, "API rate limit already exceeded for ...", or the
+// words of the limit within a few lines after a "GraphQL: " error, "type": "RATE_LIMITED" or
+// Octokit's GraphqlResponseError), and git_transport (git's own words for an HTTP 429 from
+// github.com, as https://github.com/cybermonklabs/legion/pull/13649 reads them; curl's words count
 // only with a github.com URL). A script that met a refusal and carried on writes a whole line of
 // its own, "github-rate-refusal class=<class> credential=<credential>", to
 // $RUNNER_TEMP/github-rate-refusals, and the job's last step, cievents.RefusalMarkStep, prints that
@@ -72,14 +75,20 @@ var (
 	quotedLine        = regexp.MustCompile(`^[+-]`)
 	goTestLine        = regexp.MustCompile(`^\s+\S+_test\.go:\d+: `)
 
-	answerPrefixes   = [][]byte{[]byte("gh: "), []byte("HttpError: "), []byte("GitHub API: ")}
+	ghPrefix         = []byte("gh: ")
+	octokitPrefix    = []byte("HttpError: ")
+	relayPrefix      = []byte("GitHub API: ")
+	restStatus       = regexp.MustCompile(` \(HTTP (?:403|429)\)$`)
+	ghHTTPError      = regexp.MustCompile(`(?:^|: )HTTP (?:403|429): (.*) \(https://api\.github\.com(/[^)\s]*)\)$`)
 	gitPrefixes      = [][]byte{[]byte("error: "), []byte("fatal: "), []byte("warning: ")}
 	graphQLPrefix    = []byte("GraphQL: ")
+	graphQLEndpoint  = []byte("/graphql")
 	annotations      = [][]byte{[]byte("##[error]"), []byte("##[warning]")}
-	secondaryPhrases = [][]byte{[]byte("exceeded a secondary rate limit"), []byte("triggered an abuse detection mechanism"), []byte("SecondaryRateLimit")}
+	secondaryWords   = [][]byte{[]byte("exceeded a secondary rate limit"), []byte("triggered an abuse detection mechanism"), []byte("SecondaryRateLimit")}
 	graphQLPhrase    = []byte("API rate limit already exceeded for ")
 	primaryPhrase    = []byte("API rate limit exceeded for ")
-	graphQLWords     = [][]byte{[]byte("API rate limit"), []byte("RATE_LIMITED")}
+	limitWords       = []byte("API rate limit")
+	rateLimitedType  = []byte("RATE_LIMITED")
 	bareInstallation = []byte("for installation.")
 
 	graphQLResponseError = []byte("GraphqlResponseError")
@@ -99,7 +108,7 @@ var (
 // Classify answers the class of the refusal a log line holds, and the credential it names, or
 // false where it holds none. The line may carry the time GitHub writes before each line of a log.
 func Classify(line []byte) (class, credential string, ok bool) {
-	text := afterStamp(line)
+	text := bytes.TrimRight(afterStamp(line), " \t\r")
 	if mark := markLine.FindSubmatch(text); mark != nil {
 		credential = UnknownCredential
 		if len(mark[2]) > 0 {
@@ -107,32 +116,59 @@ func Classify(line []byte) (class, credential string, ok bool) {
 		}
 		return string(mark[1]), credential, true
 	}
-	for _, annotation := range annotations {
-		text = bytes.TrimPrefix(text, annotation)
-	}
-	has := func(phrases [][]byte) bool {
-		return slices.ContainsFunc(phrases, func(phrase []byte) bool { return bytes.Contains(text, phrase) })
-	}
-	starts := func(prefixes [][]byte) bool {
-		return slices.ContainsFunc(prefixes, func(prefix []byte) bool { return bytes.HasPrefix(text, prefix) })
-	}
-	switch {
-	case bytes.HasPrefix(text, graphQLPrefix) && has(secondaryPhrases):
-		class = Secondary
-	case bytes.HasPrefix(text, graphQLPrefix) && has(graphQLWords):
-		class = GraphQL
-	case starts(answerPrefixes) && has(secondaryPhrases):
-		class = Secondary
-	case starts(answerPrefixes) && bytes.Contains(text, graphQLPhrase):
-		class = GraphQL
-	case starts(answerPrefixes) && bytes.Contains(text, primaryPhrase):
-		class = Primary
-	case starts(gitPrefixes) && gitTransportRefusal(text):
-		class = GitTransport
-	default:
+	text = bytes.TrimPrefix(withoutAnnotation(text), relayPrefix)
+	if class = answerClass(text); class == "" {
 		return "", "", false
 	}
 	return class, credentialOf(text), true
+}
+
+// answerClass answers the class of the refusal text holds where text is in a shape a client prints
+// GitHub's answer in, else "". gh prints a REST answer's error with its status after it and the
+// errors of a GraphQL answer with none, so a gh line that names the limit with no status is
+// GraphQL's.
+func answerClass(text []byte) string {
+	secondary := slices.ContainsFunc(secondaryWords, func(words []byte) bool { return bytes.Contains(text, words) })
+	switch {
+	case bytes.HasPrefix(text, graphQLPrefix), bytes.HasPrefix(text, ghPrefix) && !restStatus.Match(text):
+		switch {
+		case secondary:
+			return Secondary
+		case bytes.Contains(text, limitWords), bytes.HasPrefix(text, graphQLPrefix) && bytes.Contains(text, rateLimitedType):
+			return GraphQL
+		}
+	case bytes.HasPrefix(text, ghPrefix), bytes.HasPrefix(text, octokitPrefix):
+		return restClass(text, secondary, false)
+	default:
+		if answer := ghHTTPError.FindSubmatch(text); answer != nil {
+			return restClass(answer[1], secondary, bytes.Equal(answer[2], graphQLEndpoint))
+		}
+		if slices.ContainsFunc(gitPrefixes, func(prefix []byte) bool { return bytes.HasPrefix(text, prefix) }) && gitTransportRefusal(text) {
+			return GitTransport
+		}
+	}
+	return ""
+}
+
+// restClass answers the class of the refusal in message, GitHub's message in a REST answer, of the
+// GraphQL endpoint where graphQL.
+func restClass(message []byte, secondary, graphQL bool) string {
+	switch {
+	case secondary:
+		return Secondary
+	case graphQL && bytes.Contains(message, limitWords), bytes.Contains(message, graphQLPhrase):
+		return GraphQL
+	case bytes.Contains(message, primaryPhrase):
+		return Primary
+	}
+	return ""
+}
+
+func withoutAnnotation(text []byte) []byte {
+	for _, annotation := range annotations {
+		text = bytes.TrimPrefix(text, annotation)
+	}
+	return text
 }
 
 // gitTransportRefusal answers whether message is git's own refusal of an HTTP 429 from GitHub: the
@@ -194,9 +230,9 @@ func (t tally) add(h hit) {
 // of the step that prints $RUNNER_TEMP/github-rate-refusals (inMarkStep): a script prints its own
 // marks into that file, and a test that prints a mark elsewhere met no refusal. A shell's trace of
 // a command ("+ "), a line of a diff ("+" or "-") and a line go test prints for a test
-// ("    x_test.go:12: ") quote what a script, a file or a test holds, and count nothing. A line
-// that names GraphQL's RATE_LIMITED type, or Octokit's
-// GraphqlResponseError, with no words of the limit opens a window of graphQLLines lines in which
+// ("    x_test.go:12: ") quote what a script, a file or a test holds, and count nothing. A
+// "GraphQL: " error, a line that names GraphQL's RATE_LIMITED type, or Octokit's
+// GraphqlResponseError, with no words of the limit, opens a window of graphQLLines lines in which
 // the line that holds them counts as a GraphQL refusal: gh prints GraphQL's errors as indented
 // JSON, the type and the message on lines of their own, and Octokit prints the message on the line
 // after the error's name. It answers the window left.
@@ -208,22 +244,20 @@ func classifyIn(text []byte, inMarkStep bool, window int) (hit, int) {
 		class, credential, _ := Classify(text)
 		return hit{class, credential}, window
 	}
-	stripped := text
-	for _, annotation := range annotations {
-		stripped = bytes.TrimPrefix(stripped, annotation)
-	}
+	stripped := withoutAnnotation(text)
 	if quotedLine.Match(stripped) || goTestLine.Match(stripped) {
 		return hit{}, max(window-1, 0)
 	}
-	opens := graphQLType.Match(stripped) || bytes.HasPrefix(stripped, graphQLResponseError)
-	if (opens || window > 0) && bytes.Contains(stripped, graphQLWords[0]) {
+	opens := graphQLType.Match(stripped) || bytes.HasPrefix(stripped, graphQLResponseError) || bytes.HasPrefix(stripped, graphQLPrefix)
+	class, credential, ok := Classify(text)
+	if (opens || window > 0) && bytes.Contains(stripped, limitWords) && class != Secondary {
 		return hit{GraphQL, credentialOf(stripped)}, 0
+	}
+	if ok {
+		return hit{class, credential}, 0
 	}
 	if opens {
 		return hit{}, graphQLLines
-	}
-	if class, credential, ok := Classify(text); ok {
-		return hit{class, credential}, 0
 	}
 	return hit{}, max(window-1, 0)
 }
@@ -244,11 +278,11 @@ func Scan(log io.Reader) ([]Finding, error) {
 		if err != nil {
 			break
 		}
-		text := afterStamp(part)
+		text := bytes.TrimRight(afterStamp(part), " \t\r")
 		var line hit
 		switch {
 		case inTestOutput:
-			inTestOutput = !bytes.Equal(bytes.TrimRight(text, " \t"), testOutputEnd)
+			inTestOutput = !bytes.Equal(text, testOutputEnd)
 		case bytes.HasPrefix(text, testOutput):
 			inTestOutput = true
 		default:
