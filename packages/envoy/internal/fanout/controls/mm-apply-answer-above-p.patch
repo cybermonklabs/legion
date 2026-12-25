@@ -1,0 +1,20 @@
+Control mm-apply-answer-above-p of marks-v-mail (1): the applied answer also names a context the
+heads view holds registered once the answer may go whose mailbox holds nothing below P, one
+registered above P.
+It must fail TestApplyMarkAnswersEachContextsPositions/a_registration_above_P_stored_before_the_answer_goes:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -run '^TestApplyMarkAnswersEachContextsPositions$/^a_registration_above_P_stored_before_the_answer_goes$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_apply.go
++++ b/packages/envoy/internal/fanout/scan/marks_apply.go
+@@ -791,11 +791,6 @@
+ 			p.log.Warn("the owner could not read a context's last copy below a mark; it sends no answer, and the owner's retry decides the mark", "session", job.sid, "context", k.Context, "error", err)
+ 			return
+ 		}
+-		// A registration that takes effect stores its marker at its own source, so a context
+-		// registered since the decision with nothing below P in its mailbox was registered above P.
+-		if last == 0 && !decided[k] {
+-			continue
+-		}
+ 		var handled uint64
+ 		if h, ok := p.positions.Handled(k.Session, k.Context); ok && h.MailboxStreamID == job.mailboxes {
+ 			handled = h.MailboxSeq

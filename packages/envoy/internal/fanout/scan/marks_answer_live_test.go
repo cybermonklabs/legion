@@ -71,32 +71,65 @@ func TestTheAnswerWaitsForTheHeldWritesBelowTheMark(t *testing.T) {
 
 // After a takeover the new owner has stored no copy of its own, so a mark's answer names each
 // context's newest copy below P that ENVOY_MAILBOXES' leader holds; while that read fails, no answer
-// goes, and the owner's retry is answered once it reads.
+// goes, and the owner's retry is answered once it reads. With part (2) bound as the service binds
+// it, an owner that crashed with a mark's record unwritten kept its checkpoint below P with later
+// copies stored, so the restart replays P and its answer walks back past those copies to each
+// context's last copy below P.
 func TestTheAnswerNamesTheLastCopyAfterATakeover(t *testing.T) {
 	t.Parallel()
-	w := startMarksWorld(t, fanouttest.Options{})
-	sid := w.sessionIn(t, "ses_takeover_answer", 0)
-	c1, c2 := w.owned(t, sid, ctxN(1), 1), w.owned(t, sid, ctxN(2), 1)
-	a := w.activate(t, 0, w.marksConfig("fanout-a", marksOn()), 0)
-	w.directMail(t, sid)
-	second := w.directMail(t, sid)
-	last1 := w.awaitMailboxCopies(t, c1, 2)[1].Sequence
-	last2 := w.awaitMailboxCopies(t, c2, 2)[1].Sequence
-	w.awaitCheckpoint(t, 0, second)
-	a.crash()
-	b, proxy := w.startVia(t, w.marksConfig("fanout-b", marksOn()), nil)
-	awaitGate(t, b)
-	refused := proxy.RefuseRequests("$JS.API.STREAM.MSG.GET."+native.MailboxStream, "")
-	id, _ := w.mark(t, sid, 1, 1)
-	w.awaitRecord(t, sid, 1)
-	w.requireNoAnswer(t, "while the mailbox read fails", sid, id, 2*time.Second)
-	refused.Release()
-	answer := w.markAnswered(t, sid, 1, 1)
-	want := []native.MarkAppliedContext{{Context: c1.Ctx, LastBelowP: last1}, {Context: c2.Ctx, LastBelowP: last2}}
-	slices.SortFunc(want, func(x, y native.MarkAppliedContext) int { return strings.Compare(x.Context, y.Context) })
-	if answer.Applied == nil || !slices.Equal(answer.Applied.Contexts, want) {
-		t.Fatalf("after the takeover the retry is answered %+v (applied %+v), want applied with %+v", answer, answer.Applied, want)
+	// lastCopies is each context's copy at index i of its mailbox, once it holds one there, as the
+	// answer names them.
+	lastCopies := func(t *testing.T, w *marksWorld, i int, cs ...*fanouttest.HeadContext) []native.MarkAppliedContext {
+		t.Helper()
+		var want []native.MarkAppliedContext
+		for _, c := range cs {
+			seq := testwait.Until(t, "copy "+strconv.Itoa(i)+" in "+c.SID+"/"+c.Ctx+"'s mailbox", func() (uint64, bool) {
+				copies := w.mailboxCopies(t, c)
+				if len(copies) <= i {
+					return 0, false
+				}
+				return copies[i].Sequence, true
+			})
+			want = append(want, native.MarkAppliedContext{Context: c.Ctx, LastBelowP: seq})
+		}
+		slices.SortFunc(want, func(x, y native.MarkAppliedContext) int { return strings.Compare(x.Context, y.Context) })
+		return want
 	}
+
+	t.Run("a takeover", func(t *testing.T) {
+		w := startMarksWorld(t, fanouttest.Options{})
+		sid := w.sessionIn(t, "ses_takeover_answer", 0)
+		c1, c2 := w.owned(t, sid, ctxN(1), 1), w.owned(t, sid, ctxN(2), 1)
+		a := w.activate(t, 0, w.marksConfig("fanout-a", marksOn()), 0)
+		w.directMail(t, sid)
+		second := w.directMail(t, sid)
+		want := lastCopies(t, w, 1, c1, c2)
+		w.awaitCheckpoint(t, 0, second)
+		a.crash()
+		b, proxy := w.startVia(t, w.marksConfig("fanout-b", marksOn()), nil)
+		awaitGate(t, b)
+		refused := proxy.RefuseRequests("$JS.API.STREAM.MSG.GET."+native.MailboxStream, "")
+		id, _ := w.mark(t, sid, 1, 1)
+		w.awaitRecord(t, sid, 1)
+		w.requireNoAnswer(t, "while the mailbox read fails", sid, id, 2*time.Second)
+		refused.Release()
+		answer := w.markAnswered(t, sid, 1, 1)
+		if answer.Applied == nil || !slices.Equal(answer.Applied.Contexts, want) {
+			t.Fatalf("after the takeover the retry is answered %+v (applied %+v), want applied with %+v", answer, answer.Applied, want)
+		}
+	})
+
+	t.Run("a restart's replay at P, part (2) bound as the service binds it", func(t *testing.T) {
+		w := startMarksWorld(t, fanouttest.Options{})
+		sid := w.sessionIn(t, "ses_replay_answer", 0)
+		c1, c2 := w.owned(t, sid, ctxN(1), 1), w.owned(t, sid, ctxN(2), 1)
+		id, at := w.crashedHeldBelow(t, "fanout-a", 1, 1, 2, c1, c2)
+		want := lastCopies(t, w, 1, c1, c2)
+		w.startHoldingReplay(t, "fanout-a", sid)()
+		if answer := w.requireReplayed(t, sid, id, 1, at); !slices.Equal(answer.Applied.Contexts, want) {
+			t.Fatalf("the replay at P is answered %+v, want applied with each context's last copy below P %+v", answer.Applied, want)
+		}
+	})
 }
 
 // The answer's handled is the position the partition's positions reader holds: a reader that lags

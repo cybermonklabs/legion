@@ -5,8 +5,8 @@ It must fail TestRefusedOffComesAheadOfEveryHold, then TestMarksVMail10:
 
 --- a/packages/envoy/internal/fanout/scan/marks_loop.go
 +++ b/packages/envoy/internal/fanout/scan/marks_loop.go
-@@ -268,7 +268,7 @@
- 			l.pending = cfg.Pending
+@@ -334,7 +334,7 @@
+ 			l.holds, l.pending = cfg.Bind(p.partition, p)
  		}
  	}
 -	l.guard = store.NewStartGuard(p.client, l.cfg.Setting, p.clock, p.log)
@@ -14,7 +14,7 @@ It must fail TestRefusedOffComesAheadOfEveryHold, then TestMarksVMail10:
  	return l
  }
  
-@@ -281,8 +281,6 @@
+@@ -347,8 +347,6 @@
  // guard has not answered, or owner, where not empty, is not in OwnerLanes.
  func (l *marksLoop) offBeforeState(owner string) (Off, bool) {
  	switch {

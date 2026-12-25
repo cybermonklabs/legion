@@ -6,11 +6,11 @@ It must fail TestAMarkedSessionsContextsNeverRetireForAbsence:
 
 --- a/packages/envoy/internal/fanout/protocol/absence.go
 +++ b/packages/envoy/internal/fanout/protocol/absence.go
-@@ -122,9 +122,6 @@
+@@ -123,10 +123,7 @@
  	case Standing:
  		from, released := p.released[key]
  		if !released {
--			if absence >= AbsenceLimit {
+-			if absence >= p.absenceBound() {
 -				return absenceReadsRelease
 -			}
 -			return absenceOwesNothing

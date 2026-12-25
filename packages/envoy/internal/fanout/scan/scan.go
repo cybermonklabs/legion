@@ -248,6 +248,9 @@ type Config struct {
 	// FreshnessWindow is the core's freshness window (protocol.Config.FreshnessWindow), zero for the
 	// spec's 60 s.
 	FreshnessWindow time.Duration
+	// AbsenceBound is the core's absence bound (protocol.Config.AbsenceBound), zero for the spec's
+	// protocol.AbsenceLimit; only a test sets it.
+	AbsenceBound time.Duration
 	// Authority is partition 0's authority writer's configuration: its projects, Cipher and
 	// account, and its reader of each project's visibility, required, and its intervals. The arm
 	// fills its Stored from the state partition 0's owner recovers, and runs a pass at once on taking

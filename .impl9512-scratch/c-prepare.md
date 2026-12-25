@@ -1,0 +1,5 @@
+From INFRA-9512's implementer: **`forced-order-prepare.sh` is missing from the `srcs` of `lastseqfault_binaries` and `lastseqfault_listener_binaries` in `packages/envoy/scripts/BUILD.bazel` once INFRA-8633's line and INFRA-7052's targets meet.**
+
+- INFRA-8633's line (`legion/INFRA-8633.stage-b`, through the trial merge that brought `forced-order-prepare.sh`) makes `forced-order.sh` source `forced-order-prepare.sh` (`forced-order.sh:6-7`).
+- INFRA-7052's `hooked_test_binaries` targets `lastseqfault_binaries` and `lastseqfault_listener_binaries` (#11358's form, on main) list `forced-order.sh` but not `forced-order-prepare.sh`, so on a branch that holds both, the hooked build cannot find the script it sources. INFRA-9512's mm-faults build hit it on the remote route.
+- Each branch alone is short of nothing; the merge of the two is. INFRA-9512's branch adds `forced-order-prepare.sh` to both targets' `srcs` and to its own `lastseqfault_marks_binaries`. Whichever of INFRA-8633's and INFRA-7052's changes reaches main second needs the same line.

@@ -68,6 +68,9 @@ type OwnerOptions struct {
 	EndRetry time.Duration
 	// Now is the owner's clock, which times each end; nil for time.Now.
 	Now func() time.Time
+	// Token is the owner the stand-in acts as, one of the rig's owners (RigConfig.Owners); "" for
+	// nativeaccounts.RigOwner.
+	Token string
 }
 
 // LaneRefusal is a message on the owner's lane that the owner took and acted on in no way: its
@@ -103,8 +106,9 @@ type ownedSession struct {
 	wakes   int
 }
 
-// Owner stands in for the owner of nativeaccounts.RigOwner (INFRA-9380) in contract row 2's suspend
-// order, in nativeaccounts.OwnerAccount: it publishes each mark on its mark subject under a fresh
+// Owner stands in for an owner of the rig (INFRA-9380), nativeaccounts.RigOwner or one of
+// RigConfig.Owners, in contract row 2's suspend order, in that owner's account
+// (nativeaccounts.OwnerAccountOf): it publishes each mark on its mark subject under a fresh
 // 32-hex publication id, the mark's one header, and puts each end of case (a) or (b) on its end key
 // under a fresh one; and it reads its lane by pull through its own durable on ENVOY_NOTIFICATIONS
 // (OwnerLaneConsumer), never a core subscription, refusing a message whose decoded headers carry a
@@ -115,7 +119,9 @@ type Owner struct {
 	conn    *natsgo.Conn
 	js      jetstream.JetStream
 	options OwnerOptions
+	token   string
 	stop    context.Context
+	halt    func()
 
 	mu       sync.Mutex
 	changed  chan struct{}
@@ -126,18 +132,24 @@ type Owner struct {
 }
 
 // NewOwner is the owner stand-in on member, reading its lane, which a rig made with Options.Marks
-// holds, until the test ends.
+// holds, until the test ends or Stop.
 func NewOwner(t testing.TB, rig *Rig, member int, options OwnerOptions) *Owner {
 	t.Helper()
-	conn := rig.Connect(t, member, rig.Owner)
+	token, user := nativeaccounts.RigOwner, rig.Owner
+	if options.Token != "" {
+		if token, user = options.Token, rig.Owners[options.Token]; user.Public == "" {
+			t.Fatalf("the rig holds no owner %q", options.Token)
+		}
+	}
+	conn := rig.Connect(t, member, user)
 	js, err := jetstream.New(conn)
 	if err != nil {
 		t.Fatalf("open the owner's JetStream: %v", err)
 	}
 	stop, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	o := &Owner{conn: conn, js: js, options: options, stop: stop, changed: make(chan struct{}), sessions: map[string]*ownedSession{}}
-	lane, err := js.Consumer(testnats.Context(t), bus.Stream, OwnerLaneConsumer().Durable)
+	o := &Owner{conn: conn, js: js, options: options, token: token, stop: stop, changed: make(chan struct{}), sessions: map[string]*ownedSession{}}
+	lane, err := js.Consumer(testnats.Context(t), bus.Stream, OwnerLaneConsumer(token).Durable)
 	if err != nil {
 		t.Fatalf("read the owner's lane durable: %v", err)
 	}
@@ -145,9 +157,22 @@ func NewOwner(t testing.TB, rig *Rig, member int, options OwnerOptions) *Owner {
 	if err != nil {
 		t.Fatalf("pull the owner's lane: %v", err)
 	}
-	t.Cleanup(consuming.Stop)
+	var once sync.Once
+	o.halt = func() {
+		once.Do(func() {
+			consuming.Stop()
+			cancel()
+			conn.Close()
+		})
+	}
+	t.Cleanup(o.halt)
 	return o
 }
+
+// Stop stops the owner as a stopped process does: it reads its lane no more, acknowledging nothing
+// further, so its durable keeps each later message for the next owner (a NewOwner of the same
+// token), and closes its connection.
+func (o *Owner) Stop() { o.halt() }
 
 // Conn is the owner's connection.
 func (o *Owner) Conn() *natsgo.Conn { return o.conn }
@@ -282,11 +307,11 @@ func (o *Owner) publishMark(ctx context.Context, sid string, binding, n uint64) 
 	if err != nil {
 		return "", err
 	}
-	subject, err := native.MarkSubject(nativeaccounts.RigOwner, sid)
+	subject, err := native.MarkSubject(o.token, sid)
 	if err != nil {
 		return "", err
 	}
-	body, err := native.EncodeMarkSource(native.MarkSource{Owner: nativeaccounts.RigOwner, Session: sid, PublicationID: id, Actor: OwnerActor, N: n, BindingGeneration: binding})
+	body, err := native.EncodeMarkSource(native.MarkSource{Owner: o.token, Session: sid, PublicationID: id, Actor: OwnerActor, N: n, BindingGeneration: binding})
 	if err != nil {
 		return "", err
 	}
@@ -349,7 +374,7 @@ func (o *Owner) putEnd(ctx context.Context, sid string, end intent) (EndPut, err
 	if err != nil {
 		return EndPut{}, err
 	}
-	key, err := native.MarkEndKey(nativeaccounts.RigOwner, sid, false)
+	key, err := native.MarkEndKey(o.token, sid, false)
 	if err != nil {
 		return EndPut{}, err
 	}
