@@ -256,7 +256,6 @@ func newRolePushFixtureWithTiming(t *testing.T, form rolePushForm, behaviour str
 	fixturegit.CopyTree(t, filepath.Join(source, "origin.git"), f.bare)
 	fixturegit.CopyTree(t, filepath.Join(source, "repo"), f.repo)
 	run := f.runner(f.setupPath, rolePushImplementer)
-	run.Run(f.repo, f.git, "remote", "set-url", "origin", f.bare)
 	// Jujutsu records the workspace's original path. Initialize it after the
 	// copy so only tests that deliberately copy a Jujutsu workspace see that warning.
 	run.Run(f.repo, append([]string{f.real}, fixturegit.JJInit(f.repo, true)[1:]...)...)
