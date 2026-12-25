@@ -487,6 +487,47 @@ func TestACreateDoesNotDeadlockWithABoardMoveThatPublishesItsProjectsOrder(t *te
 	requirePublishedOrder(t, handler, database, "the board move of "+moving+" above "+anchor, "CORE", 1, moving, anchor)
 }
 
+// A link write takes the owner lock of each project whose committed order it can move, as a status
+// write does, so it reads that order only after a write already holding the project commits, and
+// it publishes the order both writes leave. The status write is held after it publishes and before
+// it commits, at its project's row, which the publication's event stamps; the link write is sent
+// beside it. Without the lock the link write reads the order without the status write's move and
+// publishes that order last.
+func TestALinkWriteBesideAStatusWriteOfItsTargetsProjectPublishesTheOrderBothLeave(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	keys := rankOrderIssues(t, handler, database, "CORE", "m", "n", "o")
+	a, b, c := keys[0], keys[1], keys[2]
+	seedExec(t, database, "a, b and c to do", `update issues set status = 'todo' where key = any($1)`, keys)
+	top := rankOrderIssues(t, handler, database, "SIDE", "a")[0]
+	gate, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Rollback(t.Context())
+	if _, err := gate.Exec(t.Context(), `select 1 from projects where key = 'CORE' for no key update`); err != nil {
+		t.Fatal(err)
+	}
+	responses := make(chan *httptest.ResponseRecorder, 2)
+	go func() {
+		responses <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+b, map[string]any{"status": "backlog"}, "alice")
+	}()
+	waitForDatabaseLocks(t, gate, 1)
+	go func() {
+		responses <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+top, map[string]any{"needs_add": []string{c}}, "alice")
+	}()
+	waitForDatabaseLocks(t, gate, 2)
+	if err := gate.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if response := awaitResponse(t, responses); response.Code != http.StatusOK {
+			t.Errorf("a status write and a link write of one project's order side by side: %d %s", response.Code, response.Body.String())
+		}
+	}
+	requirePublishedOrder(t, handler, database, "the move of "+b+" to backlog beside the link from "+top+" to "+c, "CORE", 2, c, a)
+}
+
 // A project's Legion daemon reads its project's committed order on its own broker token, which
 // proves legion-daemon:<project>, names the project and holds legion-status, as it reads the
 // project's issues; the shared agent token reads it too.
