@@ -1,7 +1,10 @@
 package tmux
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -9,7 +12,37 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+func TestOhMyPiStartsWithBarePaneVariables(t *testing.T) {
+	t.Parallel()
+	omp := testbin.OMP(t)
+	dir := testbin.OMPDirForChild(t)
+	home := filepath.Join(dir, "home")
+	testbin.OMPHome(t, omp, home)
+	variables, err := PaneVariables(testSpec(), PaneInputs{StateDir: dir, Workspace: dir}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(testwait.Context(t), omp, "config", "get", "eval.autoBackground.enabled", "--json")
+	cmd.Dir = dir
+	cmd.Env = append(testbin.OMPEnviron(home), variables...)
+	cmd.Env = append(cmd.Env, "TMPDIR="+dir)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	raw, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("omp config get with bare PaneVariables: %v\n%s%s", err, raw, stderr.String())
+	}
+	var result struct{ Value *bool }
+	if err := json.Unmarshal(raw, &result); err != nil || result.Value == nil {
+		t.Fatalf("omp config get printed %q (%v), want a boolean setting", raw, err)
+	}
+	if got, set := pairValue(variables, "PI_CONFIG_FILES"); !set || got != "" {
+		t.Errorf("bare PaneVariables gives PI_CONFIG_FILES=%q (set %t), want an empty list", got, set)
+	}
+}
 
 //nolint:paralleltest // testbin.OMPDir sets the process TMPDIR for the fixture.
 func TestPaneLaunchSettingsReachOhMyPiThroughTheWorkerShim(t *testing.T) {

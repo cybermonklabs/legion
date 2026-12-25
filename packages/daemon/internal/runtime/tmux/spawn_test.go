@@ -3,7 +3,6 @@ package tmux
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -107,8 +106,6 @@ func TestPanePairs(t *testing.T) {
 	spec.Secrets["NATS_NKEY_SEED"] = "SU-seed"
 	files := secretFiles("/state", spec)
 	got := panePairs(spec, in, files)
-	checkWorkerPaneOverlays(t, got, in.StateDir)
-	settings, _ := pairValue(got, "PI_CONFIG_FILES")
 	want := []string{
 		"-e", "LEGION_TREE=LEGION-42",
 		"-e", "LEGION_ISSUE=LEGION-43",
@@ -128,7 +125,7 @@ func TestPanePairs(t *testing.T) {
 		"-e", "LEGION_GH_OWNERS_DIR=/state/secrets/legion-omp-legion-43-tester-gh",
 		"-e", "LEGION_GH_PATH=/usr/bin/gh",
 		"-e", "PI_SHELL_PREFIX=" + shellprefix.For("/state/bin"),
-		"-e", "PI_CONFIG_FILES=" + settings,
+		"-e", "PI_CONFIG_FILES=",
 		"-e", "GIT_TERMINAL_PROMPT=0",
 		"-e", "PERSON_SIGNIN_TRADE=off",
 		"-e", "OTEL_RESOURCE_ATTRIBUTES=legion.issue=LEGION-43,legion.role=tester",
@@ -262,7 +259,7 @@ func TestTmuxRuntimeNeverReadsSpecPlugins(t *testing.T) {
 	}
 }
 
-func TestPaneVariablesNamesTheWorkerOverlayWithoutWritingIt(t *testing.T) {
+func TestPaneVariablesLeavesTheStateDirectoryUntouched(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
 	spec := testSpec()
@@ -270,24 +267,15 @@ func TestPaneVariablesNamesTheWorkerOverlayWithoutWritingIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkWorkerPaneOverlays(t, variables, stateDir)
-	var settings []string
-	if err := filepath.WalkDir(stateDir, func(path string, entry fs.DirEntry, err error) error {
-		switch {
-		case err != nil:
-			return err
-		case entry.IsDir():
-			return nil
-		}
-		if ext := filepath.Ext(path); ext == ".yml" || ext == ".yaml" {
-			settings = append(settings, path)
-		}
-		return nil
-	}); err != nil {
+	if got, set := pairValue(variables, "PI_CONFIG_FILES"); !set || got != "" {
+		t.Errorf("PaneVariables gives PI_CONFIG_FILES=%q (set %t), want an empty list", got, set)
+	}
+	entries, err := os.ReadDir(stateDir)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if len(settings) != 0 {
-		t.Errorf("PaneVariables wrote %q under the state directory, want no settings file of Legion's", settings)
+	if len(entries) != 0 {
+		t.Errorf("PaneVariables wrote %v under the state directory", entries)
 	}
 }
 

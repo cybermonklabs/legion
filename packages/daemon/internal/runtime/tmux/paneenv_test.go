@@ -45,7 +45,10 @@ func TestThePaneIsToldTheOperatorsVariablesAndOverlays(t *testing.T) {
 	for i := 1; i < len(pairs); i += 2 {
 		values = append(values, pairs[i])
 	}
-	checkWorkerPaneOverlays(t, values, in.StateDir, "/etc/legion-operator/overlay.yml", "/etc/legion-operator/project.yml")
+	const want = "/etc/legion-operator/overlay.yml:/etc/legion-operator/project.yml"
+	if got, set := pairValue(values, "PI_CONFIG_FILES"); !set || got != want {
+		t.Errorf("PI_CONFIG_FILES=%q (set %t), want %q", got, set, want)
+	}
 	order := []string{"PERSON_SIGNIN_TRADE=off", "DISPATCH_PUBLIC_URL=https://dispatch.example", "LAKE_CACHE_DIR=/legion/lake-cache", "JJ_USER=legion-tester"}
 	last := -1
 	for _, pair := range order {

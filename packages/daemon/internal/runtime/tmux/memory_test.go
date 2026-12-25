@@ -156,6 +156,9 @@ func TestPaneVariablesCarryTheMemoryOverlays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkWorkerPaneOverlays(t, variables, in.StateDir, "/etc/legion-operator/overlay.yml", "/etc/legion-operator/tester.yml",
-		"/etc/legion-memory/memory.yml", "/etc/legion-memory/recall.yml")
+	const want = "/etc/legion-operator/overlay.yml:/etc/legion-operator/tester.yml:" +
+		"/etc/legion-memory/memory.yml:/etc/legion-memory/recall.yml"
+	if got, set := pairValue(variables, "PI_CONFIG_FILES"); !set || got != want {
+		t.Errorf("PI_CONFIG_FILES=%q (set %t), want %q", got, set, want)
+	}
 }

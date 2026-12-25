@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
@@ -85,48 +84,27 @@ func pairValue(variables []string, name string) (string, bool) {
 
 func TestLaunchBaselineOfADeploymentWithNoExperiment(t *testing.T) {
 	t.Parallel()
-	launcher := NewOmpLauncher(nil, baselineInvocation)
 	baseline := map[string]launchBaseline{}
 	for _, role := range baselineRoles() {
 		stateDir := t.TempDir()
 		spec := baselineSpec(t, role)
-		in := PaneInputs{
-			StateDir:        stateDir,
-			Workspace:       filepath.Join(stateDir, "workspaces", spec.Issue),
-			DaemonURL:       "http://127.0.0.1:13370",
-			EnvoyURL:        "http://127.0.0.1:9020",
-			PiConfigFiles:   []string{baselineOperatorOverlay},
-			RoleConfigFiles: baselineRoleFiles[role],
-		}
-		files := secretFiles(stateDir, spec)
-		pairs := panePairs(spec, in, files)
-		variables, err := PaneVariables(spec, in, files)
-		if err != nil {
-			t.Fatalf("PaneVariables for the %s: %v", role, err)
-		}
-		told, ok := pairValue(pairs, "PI_CONFIG_FILES")
+		f := newFakeServerRuntimeWith(t, nil, nil, func(opts *Options) {
+			opts.StateDir = stateDir
+			opts.Launchers = ompOnly(baselineInvocation)
+			opts.PiConfigFiles = []string{baselineOperatorOverlay}
+			opts.RoleConfigFiles = baselineRoleFiles
+		})
+		argv, variables := newWindow(t, f, spec)
+		told, ok := pairValue(variables, "PI_CONFIG_FILES")
 		if !ok || told == "" {
-			t.Fatalf("the %s's pairs name no PI_CONFIG_FILES value: %q", role, pairs)
+			t.Fatalf("the %s's pane names no PI_CONFIG_FILES value: %q", role, variables)
 		}
-		if got, ok := pairValue(variables, "PI_CONFIG_FILES"); !ok || got != told {
-			t.Fatalf("PaneVariables tells the %s PI_CONFIG_FILES = %q (set %v), want the pane's own %q", role, got, ok, told)
-		}
-		prompt, err := runtime.ComposePrompt(spec.Prompt)
-		if err != nil {
-			t.Fatalf("the %s's system prompt: %v", role, err)
-		}
-		promptFile, err := runtime.WriteSystemPrompt(stateDir, string(spec.Claim), prompt, paneuser.Modes{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		inner, _, err := launcher.Launch(spec, Host{StateDir: stateDir, Legion: "/opt/legion/legion"}, promptFile)
-		if err != nil {
-			t.Fatalf("the %s's pane command: %v", role, err)
-		}
-		_, word, ok := strings.Cut(inner, "--append-system-prompt ")
+		command := argv[len(argv)-1]
+		_, word, ok := strings.Cut(command, "--append-system-prompt ")
 		if !ok || word == "" {
-			t.Fatalf("the %s's pane command names no --append-system-prompt word:\n%s", role, inner)
+			t.Fatalf("the %s's pane command names no --append-system-prompt word:\n%s", role, command)
 		}
+		promptFile := runtime.SecretFilePath(stateDir, runtime.ClaimFile(spec.Claim, runtime.SystemPromptFile))
 		atState := shellprefix.Word(strings.Replace(promptFile, stateDir, baselineStateDir, 1))
 		baseline[string(role)] = launchBaseline{
 			PiConfigFiles:      strings.Replace(told, stateDir, baselineStateDir, 1),
