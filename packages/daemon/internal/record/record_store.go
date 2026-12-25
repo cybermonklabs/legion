@@ -310,9 +310,6 @@ type Store interface {
 
 	RefreshMergeRead(ctx context.Context, tx pgx.Tx, issue string, now time.Time) (bool, error)
 	CancelMergeRead(ctx context.Context, tx pgx.Tx, issue string) error
-
-	UnreadMergeReads(ctx context.Context, tx pgx.Tx, project string) ([]PendingMergeRead, error)
-
 	MarkMergeUnreadTold(ctx context.Context, tx pgx.Tx, id int64, at time.Time) error
 
 	RecordOwnWriteAsker(ctx context.Context, tx pgx.Tx, asker OwnWriteAsker) (OwnWriteAsker, bool, error)

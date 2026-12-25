@@ -185,14 +185,11 @@ func (s projectRecords) Enqueue(ctx context.Context, tx pgx.Tx, row record.Outbo
 	return nil
 }
 
-func (s projectRecords) GiveUpGoneKeptReview(ctx context.Context, tx pgx.Tx, id int64, lastError string, now time.Time) (record.IntakeFailure, bool, error) {
-	given, ok, err := s.Store.GiveUpGoneKeptReview(ctx, tx, id, lastError, now)
-	if err == nil && ok && given.NoticeID != 0 {
-		s.wakeOnCommit(ctx, record.OutboxRow{Kind: record.OutboxKindControllerNotice, Issue: s.project})
-	}
-	return given, ok, err
-}
-
+// EnqueueStart wakes the row's lane as Enqueue does: a phase worker's start is written through
+// this statement since the start became a row of its own (workflow.StartOrOwe,
+// record.Store.EnqueueStart), so without the wake here the worker whose phase has just been
+// handed its work would wait for the lane's next sweep, up to one outbox lease after its
+// transition committed.
 func (s projectRecords) EnqueueStart(ctx context.Context, tx pgx.Tx, row record.OutboxRow) error {
 	if !s.ownsKey(row.Kind, row.Issue) {
 		return nil

@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clikit"
@@ -194,9 +193,7 @@ func watchedWorkflowsLine(key string, project config.Project) string {
 	for i, workflow := range project.WatchedWorkflows {
 		entries[i] = fmt.Sprintf("%q", workflow.String())
 	}
-	return fmt.Sprintf("projects.%s.watched_workflows: [%s] — each workflow's runs on its repository's default branch, of the events after its @, and no run a pull request names: "+
-		"the daemon alerts on each failed one where its %s names a topic, and where it names none logs each such alert as having no recipient",
-		key, strings.Join(entries, ", "), alertline.TopicVariable)
+	return fmt.Sprintf("projects.%s.watched_workflows: [%s] — accepted for compatibility; the daemon does not watch these workflows", key, strings.Join(entries, ", "))
 }
 
 func reservedUnder(request, limit string) string {

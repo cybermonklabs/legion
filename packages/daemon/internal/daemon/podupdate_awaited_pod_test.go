@@ -163,8 +163,8 @@ func TestPodUpdateReplacesThePodItsOnlyClaimsLaunchWaitsOn(t *testing.T) {
 	if messages, told := rig.messages(), rig.architectNotices(record.WorkspaceTakenNotice); len(messages) != 0 || len(told) != 0 {
 		t.Errorf("the issue was written %q and the architect told %+v, want nothing: the read found nothing that went with the pod", messages, told)
 	}
-	if notices := rig.notices(); len(notices) > 0 {
-		t.Errorf("the controller was told %+v, want nothing: the round ended before its bound", notices)
+	if stalls := rig.stalls(); len(stalls) > 0 {
+		t.Errorf("the stall was logged %+v, want nothing: the round ended before its bound", stalls)
 	}
 }
 
@@ -260,7 +260,6 @@ func TestAHeldPodItsWaitingLaunchNeedsIsKeptOnceAndTheControllerIsTold(t *testin
 	nowFindsWork := func(rig *podUpdateRig) { rig.rt.FailWorkspaceWork(podUpdateIssue, nil); findsWork(rig) }
 	for _, tc := range []struct {
 		name        string
-		before      func(rig *podUpdateRig)
 		read, retry func(rig *podUpdateRig)
 		found       string
 		retried     []string
@@ -268,19 +267,6 @@ func TestAHeldPodItsWaitingLaunchNeedsIsKeptOnceAndTheControllerIsTold(t *testin
 		{name: "the_read_finds_work", read: findsWork, found: work},
 		{name: "the_read_fails_and_fails_again", read: fails, found: unread, retry: fails, retried: []string{unread}},
 		{name: "the_read_fails_then_finds_work", read: fails, found: unread, retry: nowFindsWork, retried: []string{unread, work}},
-		{name: "a_silent_keep_of_the_pod_stands_first", before: func(rig *podUpdateRig) {
-			rig.declines(silentKeptDecline(podUpdatePod, rig.clock.Now(), roundUnpushed, nil))
-		}, read: findsWork, found: work},
-		{name: "the_architect_was_told_of_the_pod_first", before: func(rig *podUpdateRig) {
-			decline := silentKeptDecline(podUpdatePod, rig.clock.Now(), roundUnpushed, nil)
-			told, err := record.NewOutboxRow(podUpdateIssue, record.RoleMessage{Role: string(rig.tokens[claim.RoleImplementer]),
-				Body: "the architect's workspace-kept notice of this pod"}, rig.clock.Now())
-			if err != nil {
-				t.Fatal(err)
-			}
-			decline.Message = &store.IdleReleaseRow{Kind: string(told.Kind), Payload: told.Payload}
-			rig.declines(decline)
-		}, read: findsWork, found: work},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -291,29 +277,28 @@ func TestAHeldPodItsWaitingLaunchNeedsIsKeptOnceAndTheControllerIsTold(t *testin
 			pause := openLegionPause(t, rig.pool, podUpdateStart.Add(-time.Hour))
 			holdLegionPod(t, rig.st, pause, podUpdateIssue, podUpdateStart.Add(-time.Hour))
 			endLegionPause(t, rig.pool, pause, podUpdateStart.Add(-time.Minute))
-			if tc.before != nil {
-				tc.before(rig)
-			}
 			rig.diesRefused(claim.RoleImplementer)
 			reads := func() int { return len(rig.rt.CallsOf("PodWorkspaceWork")) }
 
 			rig.tick()
 			rig.awaitSwept(claim.RoleImplementer, "the round to read the held pod's disk and keep it",
 				func(c supervise.Claim) bool { return reads() == 1 && c.UpdateRound == "" })
-			told := func(when string, found ...string) {
+			kept := func(when string, found ...string) {
 				t.Helper()
-				notices := rig.notices()
-				if len(notices) != len(found) {
-					t.Fatalf("%s: the controller was told %d times, want %d: %+v", when, len(notices), len(found), notices)
+				if stalls := rig.stalls(); len(stalls) != 0 {
+					t.Fatalf("%s: the stall was logged %+v, want nothing: the keep ended the round", when, stalls)
 				}
-				for i, notice := range notices {
-					if notice.Kind != record.UpdateStalledNotice || notice.Update == nil || notice.Update.Pod != podUpdatePod ||
-						notice.Update.Round != podUpdateRound || len(notice.Update.Waiting) != 1 ||
-						notice.Update.Waiting[0].Role != claim.RoleImplementer ||
-						!strings.Contains(notice.Reason, found[i]) {
-						t.Fatalf("%s: the controller's notice %d = %+v, want an update-stalled notice of pod %s naming the waiting implementer and %q",
-							when, i, notice, podUpdatePod, found[i])
-					}
+				decline, err := rig.st.IdleDeclineOf(rig.ctx, podUpdateProject, podUpdateIssue)
+				if err != nil {
+					t.Fatalf("%s: read the issue's decline: %v", when, err)
+				}
+				wantReason, wantWork := pods.DeclineUnpushedWork, true
+				if found[len(found)-1] == unread {
+					wantReason, wantWork = pods.DeclineWorkspaceUnread, false
+				}
+				if decline.Reason != wantReason || decline.Work != wantWork || decline.PodUID != podUpdatePod {
+					t.Fatalf("%s: the issue's decline = %+v, want reason %s with work %t on pod %s",
+						when, decline, wantReason, wantWork, podUpdatePod)
 				}
 				if got := len(rig.replacements()) + len(rig.rt.CallsOf("ReplaceIssuePod")); got != 0 {
 					t.Fatalf("%s: the pod was replaced %d times, want it kept", when, got)
@@ -322,7 +307,7 @@ func TestAHeldPodItsWaitingLaunchNeedsIsKeptOnceAndTheControllerIsTold(t *testin
 					t.Fatalf("%s: the pause's hold of the kept pod ended %q, want it standing", when, end)
 				}
 			}
-			told("after the round's keep", tc.found)
+			kept("after the round's keep", tc.found)
 
 			rig.tick()
 			rig.tick()
@@ -335,7 +320,7 @@ func TestAHeldPodItsWaitingLaunchNeedsIsKeptOnceAndTheControllerIsTold(t *testin
 			if lines := loggedLines(t, rig.logs.String(), keptForWaitingLaunchLine); len(lines) == 0 || lines[0]["pod"] != podUpdatePod {
 				t.Fatalf("the sweep logged the hold-back %+v, want it naming pod %s", lines, podUpdatePod)
 			}
-			told("after two more sweeps", tc.found)
+			kept("after two more sweeps", tc.found)
 			if tc.retry == nil {
 				return
 			}
@@ -344,20 +329,13 @@ func TestAHeldPodItsWaitingLaunchNeedsIsKeptOnceAndTheControllerIsTold(t *testin
 			rig.clock.advance(pods.DeclineUnreadRetry)
 			rig.awaitSwept(claim.RoleImplementer, "the retry's round to read the disk again and keep it",
 				func(c supervise.Claim) bool { return reads() == 2 && c.UpdateRound == "" })
-			told("after the retry's keep", tc.retried...)
+			kept("after the retry's keep", tc.retried...)
 			rig.tick()
 			if got := reads(); got != 2 {
 				t.Fatalf("the disk was read %d times after a sweep past the retry, want twice", got)
 			}
-			told("after a sweep past the retry", tc.retried...)
+			kept("after a sweep past the retry", tc.retried...)
 		})
-	}
-}
-
-func (r *podUpdateRig) declines(decline store.IdleReleaseDecline) {
-	r.t.Helper()
-	if _, err := r.st.DeclinePodReplacement(r.ctx, r.s.plan.project, podUpdateIssue, decline); err != nil {
-		r.t.Fatalf("record the decline %+v: %v", decline, err)
 	}
 }
 

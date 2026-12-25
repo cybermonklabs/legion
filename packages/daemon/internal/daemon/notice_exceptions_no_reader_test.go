@@ -41,17 +41,15 @@ func newNoReaderReholdRig(t *testing.T, lingers bool, publisher outboxNotices) *
 	reason := "The daemon keeps the pod pod-a of LEGION-1. No path of the pod can read its workspace."
 	rig.notice = record.Notice{Kind: record.WorkspaceNoReaderNotice, Role: claim.RoleArchitect, Reason: reason}
 	architect := mustOutboxRow(t, "LEGION-1", rig.notice, rig.clock)
-	controller := mustOutboxRow(t, "LEGION-1", record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: reason}, rig.clock)
 	if told, err := st.DeclineLeftPodClose(ctx, "legion", "LEGION-1", store.IdleReleaseDecline{At: rig.clock, Role: claim.RoleArchitect,
 		Reason: pods.DeclineWorkspaceNoReader, PodUID: "pod-a", NoReader: &store.WorkspaceNoReader{Operation: store.PodReleaseLeftPodClose,
-			Evidence:   []string{"architect: the shim refused workspace-work in a response frame"},
-			Architect:  store.IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload},
-			Controller: store.IdleReleaseRow{Kind: string(controller.Kind), Payload: controller.Payload}}}); err != nil || !told {
-		t.Fatalf("record the read of pod-a = %t, %v; want its two notices queued", told, err)
+			Evidence:  []string{"architect: the shim refused workspace-work in a response frame"},
+			Architect: store.IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload}}}); err != nil || !told {
+		t.Fatalf("record the read of pod-a = %t, %v; want its architect's notice queued", told, err)
 	}
 	rig.row = rig.observed(t).Architect.OutboxID
 	if err := rig.pool.QueryRow(ctx, `select max(next_at) from outbox where issue = 'LEGION-1'`).Scan(&rig.clock); err != nil {
-		t.Fatalf("read when the two rows are due: %v", err)
+		t.Fatalf("read when the architect's row is due: %v", err)
 	}
 	rig.clock = rig.clock.UTC()
 	return rig

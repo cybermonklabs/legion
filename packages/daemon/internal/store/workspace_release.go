@@ -30,34 +30,30 @@ func (a PodReleaseAct) valid() bool {
 const workspaceNoReaderKind = "workspace-no-reader"
 
 type WorkspaceNoReader struct {
-	Operation  PodReleaseAct
-	Evidence   []string
-	Architect  IdleReleaseRow
-	Controller IdleReleaseRow
+	Operation PodReleaseAct
+	Evidence  []string
+	Architect IdleReleaseRow
 }
 
 func (w WorkspaceNoReader) check(issue string) error {
 	if !w.Operation.valid() {
 		return fmt.Errorf("the read of %s's pod that no path can read names no act the records know (%q)", issue, w.Operation)
 	}
-	if err := noReaderNoticeRow(w.Architect, "notice"); err != nil {
+	if err := noReaderNoticeRow(w.Architect); err != nil {
 		return fmt.Errorf("the architect's notice of %s's pod that no path can read: %w", issue, err)
-	}
-	if err := noReaderNoticeRow(w.Controller, "controller_notice"); err != nil {
-		return fmt.Errorf("the controller's notice of %s's pod that no path can read: %w", issue, err)
 	}
 	return nil
 }
 
-func noReaderNoticeRow(row IdleReleaseRow, kind string) error {
+func noReaderNoticeRow(row IdleReleaseRow) error {
 	var payload struct {
 		Kind string `json:"kind"`
 	}
 	if err := json.Unmarshal(row.Payload, &payload); err != nil {
 		return fmt.Errorf("decode its payload: %w", err)
 	}
-	if row.Kind != kind || row.Boundary || payload.Kind != workspaceNoReaderKind {
-		return fmt.Errorf("the row is a %s row of notice kind %q, want a %s row of kind %s", row.Kind, payload.Kind, kind, workspaceNoReaderKind)
+	if row.Kind != "notice" || row.Boundary || payload.Kind != workspaceNoReaderKind {
+		return fmt.Errorf("the row is a %s row of notice kind %q, want a notice row of kind %s", row.Kind, payload.Kind, workspaceNoReaderKind)
 	}
 	return nil
 }
@@ -84,14 +80,10 @@ func recordNoReader(ctx context.Context, tx pgx.Tx, project, issue string, decli
 	if err != nil {
 		return false, err
 	}
-	controller, err := insertOutboxRow(ctx, tx, project, issue, read.Controller)
-	if err != nil {
-		return false, err
-	}
 	if _, err := tx.Exec(ctx, `insert into workspace_no_reader_observations
-		(project, issue, pod_uid, operation, evidence, observed_at, architect_outbox_id, controller_outbox_id)
-		values ($1, $2, $3, $4, $5, $6, $7, $8)`,
-		project, issue, decline.PodUID, string(read.Operation), evidence, decline.At, architect, controller); err != nil {
+		(project, issue, pod_uid, operation, evidence, observed_at, architect_outbox_id)
+		values ($1, $2, $3, $4, $5, $6, $7)`,
+		project, issue, decline.PodUID, string(read.Operation), evidence, decline.At, architect); err != nil {
 		return false, fmt.Errorf("record the read of the pod %s of %s that no path can read: %w", decline.PodUID, issue, err)
 	}
 	return true, nil
@@ -459,7 +451,7 @@ func readWorkspaceReleaseRecords(ctx context.Context, tx pgx.Tx, project, issue 
 	rows, err := tx.Query(ctx, `select w.issue, w.pod_uid, w.operation, w.evidence, w.observed_at, w.last_read_at, w.last_evidence,
 		w.architect_outbox_id, a.id is not null, coalesce(a.attempts, 0), coalesce(a.last_error, ''), a.next_at,
 		w.architect_delivered_at, coalesce(w.architect_outcome, ''),
-		w.controller_outbox_id, c.id is not null, coalesce(c.attempts, 0), coalesce(c.last_error, ''), c.next_at,
+		coalesce(w.controller_outbox_id, 0), c.id is not null, coalesce(c.attempts, 0), coalesce(c.last_error, ''), c.next_at,
 		w.controller_delivered_at, coalesce(w.controller_outcome, '')
 		from workspace_no_reader_observations w
 		left join lateral (select o.id, o.attempts, o.last_error, o.next_at from outbox o

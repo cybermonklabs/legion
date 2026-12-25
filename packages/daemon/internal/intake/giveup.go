@@ -2,11 +2,13 @@ package intake
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,11 +18,13 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/subjectforms"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 const (
@@ -35,6 +39,7 @@ const (
 const (
 	giveUpLine        = "intake: a message was given up"
 	giveUpErrorInFull = "intake: a given-up message's error in full; the record and the give-up line keep its start"
+	droppedEventLine  = "intake: a failed issue event that names no Legion issue was dropped"
 )
 
 func nakDelay(delivered uint64, spec ConsumerSpec) time.Duration {
@@ -142,6 +147,112 @@ type consumerRun struct {
 	applied      *appliedEvents
 }
 
+type failedEventOwner struct {
+	Issue string
+	Claim claim.Token
+	Role  claim.Role
+}
+
+func ownerOfFailedEvent(ctx context.Context, tx pgx.Tx, failing record.IntakeMessage, decoded decodedMessage) (owner failedEventOwner, namesNoLegionIssue bool, err error) {
+	token, err := claim.ProjectToken(failing.Project)
+	if err != nil {
+		return failedEventOwner{}, false, err
+	}
+	if failing.Subject == legionWakeSubject || failing.Consumer == handoffConsumerName(token) {
+		owner, err := ownerClaimOfFailedEvent(ctx, tx, failing, decoded, token)
+		return owner, false, err
+	}
+	if !strings.HasPrefix(failing.Subject, subjectforms.IssueTopicPrefix) {
+		return failedEventOwner{}, false, nil
+	}
+	key, _, named := subjectforms.IssueEventKey(failing.Subject)
+	if !named {
+		return failedEventOwner{}, true, nil
+	}
+	if !projectIssueKey(key, failing.Project) {
+		_, watchedRank := decoded.Fact.(ForeignIssue)
+		return failedEventOwner{}, !watchedRank && !strings.HasPrefix(failing.EventID, rankEventID(failing.Project, "")), nil
+	}
+	issue, err := record.NewStore().Issue(ctx, tx, key)
+	if err != nil {
+		return failedEventOwner{}, false, err
+	}
+	if issue == nil || issue.Project != failing.Project {
+		return failedEventOwner{}, true, nil
+	}
+	return failedEventOwner{Issue: key, Role: claim.RoleArchitect}, false, nil
+}
+
+func ownerClaimOfFailedEvent(ctx context.Context, tx pgx.Tx, failing record.IntakeMessage, decoded decodedMessage, token string) (failedEventOwner, error) {
+	var session, role string
+	if failing.Subject == legionWakeSubject {
+		wake, ok := decoded.Fact.(ListenerWake)
+		if !ok {
+			var envelope envoyEnvelope
+			if json.Unmarshal(failing.Payload, &envelope) == nil && envelope.Source == "envoy" {
+				fact, _ := decodeListenerWake(envelope.EventID, failing.Project, envelope.Payload)
+				wake, _ = fact.(ListenerWake)
+			}
+		}
+		switch wake.Kind {
+		case ListenerWakeRole:
+			role = wake.Role
+		case ListenerWakeAgent, ListenerWakeFollowed:
+			session = wake.Session
+		}
+	} else if handoff, err := handoffOn(failing.Subject, token, failing.Payload); err == nil {
+		session = handoff.TargetSession
+	}
+	if session == "" && role == "" {
+		return failedEventOwner{}, nil
+	}
+	pods, err := new(store.Store).PodRecordsOf(failing.Project)
+	if err != nil {
+		return failedEventOwner{}, err
+	}
+	var named supervise.Claim
+	var found bool
+	if role != "" {
+		named, found, err = pods.ClaimByToken(ctx, tx, role)
+	} else {
+		named, found, err = pods.ClaimBySession(ctx, tx, session)
+	}
+	if err != nil || !found {
+		return failedEventOwner{}, err
+	}
+	return failedEventOwner{Issue: named.Issue, Claim: named.Token, Role: named.Role}, nil
+}
+
+func mayEnterWorkflow(fact Fact) bool {
+	issue, ok := fact.(DispatchIssue)
+	return ok && (issue.HandedOver || issue.AdmissionBound())
+}
+
+func queueGivenUpNotice(ctx context.Context, tx pgx.Tx, given record.IntakeFailure, owner failedEventOwner, now time.Time,
+	enqueue func(context.Context, pgx.Tx, record.OutboxRow) error) error {
+	if owner.Issue == "" {
+		return nil
+	}
+	if enqueue == nil {
+		enqueue = record.NewStore().Enqueue
+	}
+	reason := fmt.Sprintf("Legion could not process this event and stopped retrying it. Read the record with `legion intake` and act on the event yourself if it matters.\n\n"+
+		"Record %d; consumer %s; subject %s; stream sequence %d; event ID %q; deliveries %d; reason %s.",
+		given.ID, given.Consumer, storetext.Text(given.Subject), given.StreamSeq, given.EventID, given.Deliveries, given.GiveUpReason)
+	row, err := record.NewOutboxRow(owner.Issue, record.Notice{
+		Kind: record.EventGivenUpNotice, Role: owner.Role, Claim: owner.Claim, Reason: reason,
+	}, now)
+	if err != nil {
+		return err
+	}
+	return enqueue(ctx, tx, row)
+}
+
+func (r consumerRun) logDropped(message jetstream.Msg, metadata *jetstream.MsgMetadata, eventID, why string, attributes ...any) {
+	logMessage(r.spec.Logger, slog.LevelWarn, droppedEventLine, message, append([]any{
+		"event_id", eventID, "delivered", deliveredCount(metadata), "error", why}, attributes...)...)
+}
+
 func (r consumerRun) streamMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata) context.Context {
 	if metadata == nil {
 		return ctx
@@ -188,17 +299,20 @@ func (r consumerRun) cleared(ctx context.Context, metadata *jetstream.MsgMetadat
 
 func (r consumerRun) undecodable(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decodeErr error) bool {
 	spec := r.spec
-	var attributes []any
-	if errors.Is(decodeErr, errIssueNameInNeitherForm) {
-		attributes = append(attributes, "neither_form_count", r.names.neither.Add(1))
-	}
 	delivered := deliveredCount(metadata)
 	if metadata == nil {
 		nakResolve(spec, message, delivered, "", nakOutcome("a message that does not decode has no metadata to record it under",
 			"nak the message that does not decode", decodeErr))
 		return false
 	}
-	terminate, err := r.recordUndecodable(pg.Worker(ctx, pg.ClassSupervise), message, metadata, decodeErr, attributes)
+	terminate, dropped, err := r.recordUndecodable(pg.Worker(ctx, pg.ClassSupervise), message, metadata, decodeErr)
+	if dropped {
+		var attributes []any
+		if errors.Is(decodeErr, errIssueNameInNeitherForm) {
+			attributes = append(attributes, "neither_form_count", r.names.neither.Add(1))
+		}
+		r.logDropped(message, metadata, "", decodeErr.Error(), attributes...)
+	}
 	if terminate {
 		return termMessage(spec.Logger, message)
 	}
@@ -207,11 +321,20 @@ func (r consumerRun) undecodable(ctx context.Context, message jetstream.Msg, met
 	return false
 }
 
-func (r consumerRun) recordUndecodable(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decodeErr error, attributes []any) (bool, error) {
+func (r consumerRun) recordUndecodable(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decodeErr error) (terminate, dropped bool, err error) {
 	now := r.spec.Clock.Now()
+	failing := r.intakeMessage(message, metadata, "", "")
 	givenUp := false
-	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		given, recorded, err := record.NewStore().RecordUndecodable(ctx, tx, r.intakeMessage(message, metadata, "", ""), int(metadata.NumDelivered), decodeErr.Error(), now)
+	err = store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		owner, namesNoLegionIssue, err := ownerOfFailedEvent(ctx, tx, failing, decodedMessage{})
+		if err != nil {
+			return err
+		}
+		if namesNoLegionIssue {
+			dropped = true
+			return r.clearDropped(ctx, tx, metadata)
+		}
+		given, recorded, err := record.NewStore().RecordUndecodable(ctx, tx, failing, int(metadata.NumDelivered), decodeErr.Error(), now)
 		if err != nil {
 			return err
 		}
@@ -219,12 +342,23 @@ func (r consumerRun) recordUndecodable(ctx context.Context, message jetstream.Ms
 			givenUp = true
 			return nil
 		}
-		return r.recordGiveUp(ctx, tx, metadata, given, decodeErr.Error(), attributes...)
+		return r.recordGiveUp(ctx, tx, metadata, given, owner, now, decodeErr.Error())
 	})
-	if givenUp {
-		return true, nil
+	switch {
+	case givenUp:
+		return true, false, nil
+	case err != nil:
+		return false, false, err
 	}
-	return err == nil, err
+	return true, dropped, nil
+}
+
+func (r consumerRun) clearDropped(ctx context.Context, tx pgx.Tx, metadata *jetstream.MsgMetadata) error {
+	if !r.mayHaveFailed(metadata) {
+		return nil
+	}
+	_, err := record.NewStore().ClearIntakeFailure(ctx, tx, r.spec.Project, logicalConsumer(metadata), metadata.Sequence.Stream, metadata.Timestamp)
+	return err
 }
 
 func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage) (decided, handled bool) {
@@ -232,9 +366,10 @@ func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, 
 	delivered := metadata.NumDelivered
 	ctx = pg.Worker(ctx, pg.ClassSupervise)
 	now := spec.Clock.Now()
-	var givenUp, givingUp bool
+	failing := r.intakeMessage(message, metadata, decoded.Source, decoded.EventID)
+	var givenUp, givingUp, dropped bool
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		failure, err := record.NewStore().NoteRedelivery(ctx, tx, r.intakeMessage(message, metadata, decoded.Source, decoded.EventID), int(delivered), now)
+		failure, err := record.NewStore().NoteRedelivery(ctx, tx, failing, int(delivered), now)
 		if err != nil {
 			return err
 		}
@@ -250,7 +385,15 @@ func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, 
 			}
 			if !held {
 				givingUp = true
-				return r.giveUpOpen(ctx, tx, metadata, failure.ID, record.GiveUpDidNotEnd, didNotEndError(delivered-1, failure.LastError), now)
+				owner, unowned, err := ownerOfFailedEvent(ctx, tx, failing, decoded)
+				if err != nil {
+					return err
+				}
+				if unowned {
+					dropped = true
+					return r.clearDropped(ctx, tx, metadata)
+				}
+				return r.giveUpOpen(ctx, tx, metadata, failure.ID, owner, record.GiveUpDidNotEnd, didNotEndError(delivered-1, failure.LastError), now)
 			}
 		}
 		return nil
@@ -262,6 +405,9 @@ func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, 
 		nakResolve(spec, message, delivered, decoded.EventID, nakOutcome("give up a message whose delivery did not end",
 			"nak the message whose give-up was not recorded", err))
 		return true, false
+	case dropped:
+		r.logDropped(message, metadata, decoded.EventID, didNotEndError(delivered-1, ""))
+		return true, termMessage(spec.Logger, message)
 	case givingUp:
 		return true, termMessage(spec.Logger, message)
 	case err != nil:
@@ -312,8 +458,22 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 	failing := r.intakeMessage(message, metadata, decoded.Source, decoded.EventID)
 	heldBack := held != nil || waitsForRecording(outcome.err)
 	readFailed := held != nil && held.readFailed()
-	var givenUp, givingUp bool
+	mayDrop := outcome.applying != nil && !heldBack && !mayEnterWorkflow(outcome.applying)
+	var givenUp, givingUp, dropped bool
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var owner failedEventOwner
+		if mayDrop || retention {
+			var namesNoLegionIssue bool
+			var err error
+			owner, namesNoLegionIssue, err = ownerOfFailedEvent(ctx, tx, failing, decoded)
+			if err != nil {
+				return err
+			}
+			if namesNoLegionIssue {
+				dropped = true
+				return r.clearDropped(ctx, tx, metadata)
+			}
+		}
 		if readFailed {
 			if err := record.LockHeldReview(ctx, tx, held.rowID, spec.Project); err != nil {
 				return err
@@ -341,10 +501,24 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 			return nil
 		}
 		givingUp = true
-		return r.giveUpOpen(ctx, tx, metadata, failure.ID, reason, lastError, now)
+		if !mayDrop && !retention {
+			var unowned bool
+			if owner, unowned, err = ownerOfFailedEvent(ctx, tx, failing, decoded); err != nil {
+				return err
+			}
+			if unowned {
+				_, err := record.NewStore().ClearIntakeFailure(ctx, tx, failing.Project, failing.Consumer, failing.StreamSeq, failing.StoredAt)
+				dropped = true
+				return err
+			}
+		}
+		return r.giveUpOpen(ctx, tx, metadata, failure.ID, owner, reason, lastError, now)
 	})
 	switch {
 	case givenUp:
+		return true, nil
+	case err == nil && dropped:
+		r.logDropped(message, metadata, decoded.EventID, lastError)
 		return true, nil
 	case err == nil:
 		return givingUp, nil
@@ -361,7 +535,7 @@ func (r consumerRun) noteFailureAlone(ctx context.Context, failing record.Intake
 	})
 }
 
-func (r consumerRun) giveUpOpen(ctx context.Context, tx pgx.Tx, metadata *jetstream.MsgMetadata, id int64, reason record.IntakeGiveUpReason, lastError string, now time.Time) error {
+func (r consumerRun) giveUpOpen(ctx context.Context, tx pgx.Tx, metadata *jetstream.MsgMetadata, id int64, owner failedEventOwner, reason record.IntakeGiveUpReason, lastError string, now time.Time) error {
 	given, gaveUp, err := record.NewStore().GiveUpIntakeMessage(ctx, tx, r.spec.Project, id, reason, lastError, now)
 	if err != nil {
 		return err
@@ -369,7 +543,7 @@ func (r consumerRun) giveUpOpen(ctx context.Context, tx pgx.Tx, metadata *jetstr
 	if !gaveUp {
 		return fmt.Errorf("intake record %d was no open failure to give up", id)
 	}
-	return r.recordGiveUp(ctx, tx, metadata, given, lastError)
+	return r.recordGiveUp(ctx, tx, metadata, given, owner, now, lastError)
 }
 
 func (r consumerRun) noteFailed(message jetstream.Msg, decoded decodedMessage, step string, err error) {
@@ -377,20 +551,20 @@ func (r consumerRun) noteFailed(message jetstream.Msg, decoded decodedMessage, s
 		"step", step, "event_id", decoded.EventID, "error", err)
 }
 
-func (r consumerRun) recordGiveUp(ctx context.Context, tx pgx.Tx, metadata *jetstream.MsgMetadata, given record.IntakeFailure, whole string, attributes ...any) error {
+func (r consumerRun) recordGiveUp(ctx context.Context, tx pgx.Tx, metadata *jetstream.MsgMetadata, given record.IntakeFailure, owner failedEventOwner, now time.Time, whole string) error {
 	if err := r.position(metadata, false).record(ctx, tx); err != nil {
+		return err
+	}
+	if err := queueGivenUpNotice(ctx, tx, given, owner, now, r.spec.EnqueueGivenUpNotice); err != nil {
 		return err
 	}
 	wakeOnGiveUps(ctx, r.spec, []record.IntakeFailure{given})
 	delivered := deliveredCount(metadata)
-	pg.OnCommit(ctx, func() { logGiveUp(r.spec.Logger, given, delivered, whole, attributes...) })
+	pg.OnCommit(ctx, func() { logGiveUp(r.spec.Logger, given, delivered, whole) })
 	return nil
 }
 
 func wakeOnGiveUps(ctx context.Context, spec ConsumerSpec, given []record.IntakeFailure) {
-	if spec.WakeOutbox != nil && slices.ContainsFunc(given, func(failure record.IntakeFailure) bool { return failure.NoticeID != 0 }) {
-		pg.OnCommit(ctx, func() { spec.WakeOutbox(spec.Project, record.OutboxKindControllerNotice) })
-	}
 	if spec.DispatchGivenUp == nil {
 		return
 	}
@@ -542,9 +716,30 @@ func (s *failureSweep) giveUpPassed(ctx context.Context, passed []int64, listedA
 		if err != nil {
 			return err
 		}
-		wakeOnGiveUps(ctx, spec, given)
+		kept := given[:0]
+		for _, failure := range given {
+			owner, unowned, err := ownerOfFailedEvent(ctx, tx, failure.IntakeMessage, decodedMessage{})
+			if err != nil {
+				return err
+			}
+			if unowned {
+				if err := record.NewStore().DiscardSweptIntakeFailure(ctx, tx, failure); err != nil {
+					return err
+				}
+				pg.OnCommit(ctx, func() {
+					spec.Logger.Warn(droppedEventLine, "project", failure.Project, "consumer", failure.Consumer,
+						"subject", failure.Subject, "stream_seq", failure.StreamSeq, "event_id", failure.EventID, "ack_floor", floor)
+				})
+				continue
+			}
+			kept = append(kept, failure)
+			if err := queueGivenUpNotice(ctx, tx, failure, owner, now, spec.EnqueueGivenUpNotice); err != nil {
+				return err
+			}
+		}
+		wakeOnGiveUps(ctx, spec, kept)
 		pg.OnCommit(ctx, func() {
-			for _, failure := range given {
+			for _, failure := range kept {
 				logGiveUp(spec.Logger, failure, uint64(failure.Deliveries), failure.LastError, "ack_floor", floor)
 			}
 		})

@@ -123,5 +123,5 @@ func (e *Engine) statusRepairTick(ctx context.Context, tx pgx.Tx) (intake.Result
 	if err := e.tellEachStanding(ctx, tx, issues); err != nil {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.tellEachMergeUnread(ctx, tx)
+	return intake.Result{}, nil
 }

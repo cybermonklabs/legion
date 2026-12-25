@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-func TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt(t *testing.T) {
+func TestAKeptPodsNoticeNeverReachesTheController(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name          string
@@ -116,9 +116,9 @@ func TestAKeptPodsNoticeGoesToTheControllerWhenNoArchitectWillHearIt(t *testing.
 			if tc.controller == 0 {
 				wantArchitect = 2
 			}
-			if toController != tc.controller || toArchitect != wantArchitect {
-				t.Fatalf("the notice reached the controller %d times and the architect %d times, want %d and %d",
-					toController, toArchitect, tc.controller, wantArchitect)
+			if toController != 0 || toArchitect != wantArchitect {
+				t.Fatalf("the notice reached the controller %d times and the architect %d times, want 0 and %d",
+					toController, toArchitect, wantArchitect)
 			}
 		})
 	}

@@ -36,19 +36,7 @@ func TestWorkPointQueuesTheBoundOwnersNotice(t *testing.T) {
 	}
 }
 
-func alertsAndMessages(r *rig) (alerts, controllers []record.ControllerNotice, messages []record.MessagePost) {
-	for _, notice := range payloads[record.ControllerNotice](r, record.OutboxKindControllerNotice) {
-		switch notice.Kind {
-		case record.CoreObligationAlertNotice:
-			alerts = append(alerts, notice)
-		case record.CoreObligationControllerNotice:
-			controllers = append(controllers, notice)
-		}
-	}
-	return alerts, controllers, payloads[record.MessagePost](r, record.OutboxKindDispatchMessage)
-}
-
-func TestAlertPointQueuesTheIssueMessageAndOneAlert(t *testing.T) {
+func TestAlertPointQueuesTheIssueMessageWithoutAControllerCopy(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
 	runner := r.daemon()
@@ -59,19 +47,14 @@ func TestAlertPointQueuesTheIssueMessageAndOneAlert(t *testing.T) {
 	if n, err := runner.Sweep(t.Context()); err != nil || n != 2 {
 		t.Fatalf("the work and alert points delivered = %d, %v; want 2, nil", n, err)
 	}
-	alerts, controllers, messages := alertsAndMessages(r)
-	want := record.ObligationRef{Kind: "step", Subject: "LEGION-208/default/2/implementer/1", Episode: 1}
-	if len(alerts) != 1 || alerts[0].Obligation == nil || *alerts[0].Obligation != want {
-		t.Fatalf("alerts = %+v, want one for %+v", alerts, want)
+	copies := payloads[record.ControllerNotice](r, record.OutboxKindControllerNotice)
+	if len(copies) != 0 {
+		t.Fatalf("controller notices = %+v, want no copy of the alert", copies)
 	}
-	if class, _ := record.ControllerNoticeClass(alerts[0].Kind); class != record.ClassAlert {
-		t.Fatalf("the alert's class = %q, want %q: the outbox gives it the alert route, never the controller", class, record.ClassAlert)
-	}
-	if len(controllers) != 0 {
-		t.Fatalf("controller notices = %+v, want none: the alert point tells no controller", controllers)
-	}
-	if len(messages) != 1 || messages[0].Body != alerts[0].Reason {
-		t.Fatalf("issue messages = %+v, want one whose body is the alert's text %q", messages, alerts[0].Reason)
+	const want = "Obligation step LEGION-208/default/2/implementer/1 episode 1 remains open at its alert point; no agent carries it, and it joins the project's outage item if it is still open at its outage point."
+	messages := payloads[record.MessagePost](r, record.OutboxKindDispatchMessage)
+	if len(messages) != 1 || messages[0].Body != want {
+		t.Fatalf("issue messages = %+v, want one whose body is %q", messages, want)
 	}
 }
 
@@ -104,10 +87,7 @@ func TestTheAlertPointCarriesTheRecordedStartError(t *testing.T) {
 			if n, err := runner.Sweep(t.Context()); err != nil || n != 2 {
 				t.Fatalf("the work and alert points delivered = %d, %v; want 2, nil", n, err)
 			}
-			alerts, _, messages := alertsAndMessages(r)
-			if len(alerts) != 1 || alerts[0].Reason != tc.want {
-				t.Fatalf("alerts = %+v, want one whose text is exactly %q", alerts, tc.want)
-			}
+			messages := payloads[record.MessagePost](r, record.OutboxKindDispatchMessage)
 			if len(messages) != 1 || messages[0].Body != tc.want {
 				t.Fatalf("issue messages = %+v, want one whose body is exactly %q", messages, tc.want)
 			}

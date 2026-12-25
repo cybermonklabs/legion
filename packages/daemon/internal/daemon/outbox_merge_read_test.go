@@ -931,7 +931,7 @@ func (r *mergeReadRig) withWorkflow() {
 
 func (r *mergeReadRig) mergeUnreadReasons() []string {
 	r.t.Helper()
-	rows, err := r.pool.Query(r.ctx, `select payload->>'reason' from outbox where issue = $1 and kind = 'controller_notice'
+	rows, err := r.pool.Query(r.ctx, `select payload->>'reason' from outbox where issue = $1 and kind = 'notice'
 		and payload->>'kind' = 'merge-unread' order by id`, mergeReadIssue)
 	if err != nil {
 		r.t.Fatalf("read the merge-unread notices: %v", err)
@@ -1044,5 +1044,82 @@ func TestAKnownMergeReadThatKeepsFailingEndsAtItsBound(t *testing.T) {
 		Repo: "acme/widgets", MergedAt: merged}}}
 	if got := r.facts(); !slices.Equal(got, want) {
 		t.Fatalf("after a door's refresh the read posted %+v, want %+v", got, want)
+	}
+}
+
+func TestAMergeReadThatCannotTellQueuesOneArchitectNoticeAndNoAsk(t *testing.T) {
+	t.Parallel()
+	for _, tickFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tick-first=%t", tickFirst), func(t *testing.T) {
+			r := newMergeReadRig(t)
+			r.runner.engine = workflow.New(r.records, workflow.Config{Project: "ACME", Clock: r.clock}, quietLogger(), workflowtest.Core)
+			tick := func(id string) {
+				applyFact(t, r.pool, "controller", id, intake.ReconcileTick{}, r.runner.engine)
+			}
+			if !tickFirst {
+				r.withWorkflow()
+			}
+			r.productionCheck(70, "m70")
+			r.queue()
+			tick("while-reading")
+			asks := func(issue string) []string {
+				t.Helper()
+				rows, err := r.pool.Query(r.ctx, `select payload->>'question' from outbox where issue = $1 and kind = 'person_ask'`, issue)
+				if err != nil {
+					t.Fatal(err)
+				}
+				questions, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				if err != nil {
+					t.Fatal(err)
+				}
+				return questions
+			}
+			if got := asks(mergeReadIssue); len(got) != 0 {
+				t.Fatalf("a read still in progress queued asks: %q", got)
+			}
+			r.drain(5)
+			if tickFirst {
+				tick("first-tick-after-checkpoint")
+				replayed := false
+				for _, fact := range r.handler.facts() {
+					if unread, ok := fact.(intake.MergeUnread); ok {
+						applyFact(t, r.pool, "outbox", "delayed-merge-unread", unread, r.runner.engine)
+						replayed = true
+					}
+				}
+				if !replayed {
+					t.Fatal("the merge read produced no terminal fact to apply after the tick")
+				}
+			}
+			if questions := asks(mergeReadIssue); len(questions) != 0 {
+				t.Fatalf("person asks = %q, want none", questions)
+			}
+			var copies int
+			if err := r.pool.QueryRow(r.ctx, `select count(*) from outbox where issue = $1 and kind = 'controller_notice'
+				and payload->>'kind' = 'merge-unread'`, mergeReadIssue).Scan(&copies); err != nil || copies != 0 {
+				t.Fatalf("controller copies = %d, %v; want none", copies, err)
+			}
+			r.toldWhatTheRecordLacks()
+			const newRoot = "ACME-2"
+			putOutboxIssue(t, r.pool, r.records, record.Issue{Key: newRoot, Tree: newRoot, Project: "ACME", Title: newRoot,
+				Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "B", Repo: "acme/widgets",
+				DefaultBranch: "main", GitHubRepo: "acme/widgets", LastDispatchSeq: 1})
+			r.exec("update issues set tree = 'ACME-2' where key = 'ACME-1'")
+			r.at(r.clock().Add(24 * time.Hour))
+			tick("next-day")
+			if got := append(asks(mergeReadIssue), asks(newRoot)...); len(got) != 0 {
+				t.Fatalf("the next day's tick asked again after a change of tree: %q", got)
+			}
+			if notices := r.mergeUnreadReasons(); len(notices) != 1 {
+				t.Fatalf("the next day's tick left %d architect notices, want the original one only", len(notices))
+			}
+			r.exec("delete from outbox where kind = 'merge_read'")
+			r.queue()
+			r.runner.handlers = []intake.Handler{r.handler, r.runner.engine}
+			r.drain(5)
+			if got := asks(newRoot); len(got) != 0 {
+				t.Fatalf("a new read of the same generation queued asks on the new root %q, want none", got)
+			}
+		})
 	}
 }

@@ -1138,13 +1138,13 @@ func (r *doneByChecksRig) dispatchStatus(issue string) (string, error) {
 	return shown.Status, err
 }
 
-func (r *doneByChecksRig) controllerNotices(kind string) []listenerPublish {
+func (r *doneByChecksRig) roleNotices(role claim.Token, kind string) []listenerPublish {
 	r.t.Helper()
 	var got []listenerPublish
-	for _, published := range r.notices.acceptedOn(notify.RoleTopicPrefix + string(claim.ControllerToken(r.project))) {
+	for _, published := range r.notices.acceptedOn(notify.RoleTopicPrefix + string(role)) {
 		var payload record.Notice
 		if err := json.Unmarshal([]byte(published.Payload), &payload); err != nil {
-			r.t.Fatalf("decode the controller notice %q: %v", published.Payload, err)
+			r.t.Fatalf("decode the notice %q: %v", published.Payload, err)
 		}
 		if string(payload.Kind) == kind {
 			published.Payload = payload.Reason

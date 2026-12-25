@@ -141,6 +141,7 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
 	pool := migratedPool(t)
+	seedFailureRecipientIssue(t, pool)
 	refusals := func() string { return daemonGrantRefusals(logs, hub, spec.Project) }
 	connect := func(which string) jetstream.JetStream {
 		t.Helper()
@@ -202,9 +203,11 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	}
 
 	var calls atomic.Int32
-	stop := runConsumers(t, consumers, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
-		if calls.Add(1) == 1 {
-			return Result{}, errors.New("fail the first fact, so its consumer naks it")
+	var failedDispatch atomic.Bool
+	stop := runConsumers(t, consumers, handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
+		calls.Add(1)
+		if _, issue := fact.(DispatchIssue); issue && failedDispatch.CompareAndSwap(false, true) {
+			return Result{}, errors.New("fail the first delivery of the recorded issue's event")
 		}
 		return Result{}, nil
 	}))

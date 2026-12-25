@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 type PendingMergeRead struct {
@@ -78,38 +77,9 @@ func (s *Postgres) CancelMergeRead(ctx context.Context, tx pgx.Tx, issue string)
 	return nil
 }
 
-func (s *Postgres) UnreadMergeReads(ctx context.Context, tx pgx.Tx, project string) ([]PendingMergeRead, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return nil, err
-	}
-	rows, err := tx.Query(ctx, `select id, payload from outbox where kind = $1 and project = $2
-		and payload->'progress'->>'state' = any($3) order by issue, id`,
-		string(OutboxKindMergeRead), project, []string{MergeReadStateUnread, MergeReadStateStopped})
-	if err != nil {
-		return nil, fmt.Errorf("read the unread merge reads of %s: %w", project, err)
-	}
-	defer rows.Close()
-	var reads []PendingMergeRead
-	for rows.Next() {
-		var pending PendingMergeRead
-		var payload []byte
-		if err := rows.Scan(&pending.ID, &payload); err != nil {
-			return nil, fmt.Errorf("read the unread merge reads of %s: %w", project, err)
-		}
-		if err := json.Unmarshal(payload, &pending.Read); err != nil {
-			return nil, fmt.Errorf("decode merge read row %d: %w", pending.ID, err)
-		}
-		reads = append(reads, pending)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the unread merge reads of %s: %w", project, err)
-	}
-	return reads, nil
-}
-
 func (s *Postgres) MarkMergeUnreadTold(ctx context.Context, tx pgx.Tx, id int64, at time.Time) error {
 	if _, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{toldAt}', to_jsonb($2::timestamptz)) where id = $1`, id, at.UTC()); err != nil {
-		return fmt.Errorf("mark the controller told of merge read row %d: %w", id, err)
+		return fmt.Errorf("mark merge read row %d as reported: %w", id, err)
 	}
 	return nil
 }

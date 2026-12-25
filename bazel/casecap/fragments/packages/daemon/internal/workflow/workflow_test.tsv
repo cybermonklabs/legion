@@ -140,7 +140,7 @@
 ["TestAFactOfARolesOwnClaimNamesNoClaim"]	300
 ["TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt"]	300
 ["TestAFactsSettleHandsTheCoreNoStartOfAWaitItDoesNotOwn"]	300
-["TestAFailAfterACloseOnChecksTellsTheControllerOnce"]	300
+["TestAFailAfterACloseOnChecksNotifiesOnlyTheArchitect"]	300
 ["TestAFailAfterTheCloseOfAMergeWhoseChecksAlreadyPassedTellsTheController"]	300
 ["TestAFailReturningToAnEarlierStepOfItsRoleKeepsItsReportsPlace"]	300
 ["TestAFailWhereTheTaskStandsAtNoPlaceOfItsPhaseIsAnError"]	300
@@ -229,7 +229,7 @@
 ["TestAJoinThatWaitedAtAReadmissionStartsAgain"]	300
 ["TestAKeptApprovalALaterChangesRequestClearedIsNotNamed"]	300
 ["TestAKeptApprovalThatStoodOnAnOpenGateIsForgotten"]	300
-["TestAKernelKillInTheControllersPodTellsTheControllerTheKernelStoppedIt"]	300
+["TestAKernelKillInTheControllersPodIsLoggedWithItsCause"]	300
 ["TestAKernelKillOfARolesOwnProcessTellsItsRoleItsSessionWasStopped"]	300
 ["TestAKernelKillTellsItsRoleTheKernelStoppedItsProcess"]	300
 ["TestALastingFailureKeepsTheSinceOfACountedReadsUnread"]	300
@@ -725,7 +725,7 @@
 ["TestASelfReturnStartKeptForABusyAgentStartsWithItsReportOnceTheAgentIsFree"]	300
 ["TestASendWritesTheWorkingCopyLineUpToItsLineBreak"]	300
 ["TestASessionHandingTheLastQuestionToTheAgentAnswersTheWait"]	300
-["TestASessionStoreFaultIsToldOnTheIssueAndToTheController"]	300
+["TestASessionStoreFaultIsRecordedOnTheIssueWithoutAControllerCopy"]	300
 ["TestASessionsTodoOnAHeldRootKeepsTheHold"]	300
 ["TestASettleOnlyHoldWhileATaskVerifiesStandsTheIssueInVerifying"]	300
 ["TestASettlementMovesNothingAndTellsTheThreeRoles"]	300
@@ -1192,10 +1192,10 @@
 ["TestLingerExpiryHandsOverAnUnstartedGrandchildWhetherItsParentLeavesOrStays"]	300
 ["TestLingerHandsOver"]	300
 ["TestMainConflictsDoNotInterruptTesting"]	300
-["TestMemoryGuardAControllerKillIsOneControllerNoticeUnderTheProjectKey"]	300
 ["TestMemoryGuardAControllerKillOfATokenThatIsNotTheControllersIsLoggedAndDropped"]	300
 ["TestMemoryGuardAKillIsToldToTheReportingRoleAlone"]	300
 ["TestMemoryGuardAKillOfAnIssueTheDaemonDoesNotRecordIsLoggedAndDropped"]	300
+["TestMemoryGuardControllerKillsAreLoggedSeparatelyWithoutNotices"]	300
 ["TestMemoryGuardTheNoteKeepsTheExecutableInsideItsCodeSpan"]	300
 ["TestMemoryGuardTheNoteWritesSizesInBinaryUnits"]	300
 ["TestMoveBackTargetsAreThePhasesOfTheStepsBeforeTheAcceptance"]	300
