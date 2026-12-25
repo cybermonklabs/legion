@@ -1792,7 +1792,7 @@ func (r *WindowReconcile) readLinkedHeads(ctx context.Context, repo windowRepo, 
 	}
 	rows, err := r.pool.Query(ctx, `
 		select l.repo, l.number, l.generation, case when h.state = 'open' then h.repo else '' end,
-			exists (select from (`+pullRequestLinksQuery+`) link where link.repo = l.repo and link.number = l.number)
+			exists (select from (`+allIssueLinkPullRequests+`) link where link.repo = l.repo and link.number = l.number)
 		from pull_request_link_reads l
 		join lateral (
 			select h.repo, h.state from pull_request_heads h
