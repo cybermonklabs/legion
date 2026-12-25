@@ -811,9 +811,7 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, principal r
 		response.Locations = release.Locations
 		response.Airlock = airlockReleaseOf(release.Airlock)
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	if err := json.NewEncoder(w).Encode(response); err != nil {
+	if err := writeJSON(w, http.StatusOK, response); err != nil {
 		for account, expiry := range release.GoogleAccountHolds {
 			slog.Warn("broker: grant values response write failed, and the Google account is held until the token expires",
 				"grant", id, "account", account, "expires_at", expiry.UTC().Format(time.RFC3339Nano))
