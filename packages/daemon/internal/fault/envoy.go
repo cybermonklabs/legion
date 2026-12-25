@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
 )
@@ -36,6 +37,7 @@ const (
 	EnvoyNoContent
 	EnvoyRedirect
 	EnvoyRoleRefusal
+	EnvoyRetryAfter
 )
 
 func EnvoyStatus(op Op, status int) (EnvoyAnswer, Error) {
@@ -44,6 +46,10 @@ func EnvoyStatus(op Op, status int) (EnvoyAnswer, Error) {
 	}
 	if op == EnvoyPublishKept && status == http.StatusAccepted {
 		return EnvoyKept, Error{Boundary: EnvoyBoundary, Op: op}
+	}
+	publish := envoyPublishInput{status: status}
+	if r := matchRule(op, envoyPublishRows[:], publish); r != nil && r.input == envoyRetryAfterRule {
+		return EnvoyRetryAfter, classifyRuleValue(EnvoyBoundary, op, nil, r, publish)
 	}
 
 	r := matchRule(op, envoyStatusRows[:], status)
@@ -83,6 +89,7 @@ const (
 	EnvoyHolderUnresponsive = "holder_unresponsive"
 	EnvoyPublishDeniedCode  = "publish_denied"
 	EnvoyMessageRefusedCode = "message_refused"
+	EnvoyStreamRefusedCode  = listenerwire.CodeStreamRefused
 	envoyHolderCapability   = "holder_capability"
 )
 
@@ -100,10 +107,18 @@ func EnvoyPublishFailure(op Op, status int, body []byte, err error) EnvoyDeliver
 		result.Holder, result.EventID = input.sendFailure.Holder, input.sendFailure.EventID
 	case envoyHolderCapability:
 		result.Holder = input.capability.Holder
-	case EnvoyPublishDeniedCode, EnvoyMessageRefusedCode:
+	case EnvoyPublishDeniedCode, EnvoyMessageRefusedCode, EnvoyStreamRefusedCode:
 		result.Message = input.apiError.Error
 	}
 	return result
+}
+
+// EnvoyPublishFinal reports whether a publish refused with status is refused again however often
+// it is sent: a 4xx that is no outage (httpoutage.Is names the 408 and the 429). It reads the
+// status alone, so the refusals whose body or transport says another send can succeed are the
+// caller's to except.
+func EnvoyPublishFinal(status int) bool {
+	return status >= http.StatusBadRequest && !httpoutage.Is(status)
 }
 
 type envoyPublishInput struct {
@@ -126,7 +141,7 @@ func parseEnvoyPublishInput(status int, body []byte) envoyPublishInput {
 		if !envoyCapabilityRefused(input) {
 			input.apiError = decodeEnvoyPublishAnswer[listenerwire.APIError](body)
 		}
-	case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
+	case http.StatusBadRequest, http.StatusConflict, http.StatusRequestEntityTooLarge:
 		input.apiError = decodeEnvoyPublishAnswer[listenerwire.APIError](body)
 	}
 	return input
@@ -184,6 +199,12 @@ var envoyPublishRefusals = []rule[envoyPublishInput]{
 	{input: "400 or 413 listener message refused", class: Permanent, code: EnvoyMessageRefusedCode, matches: func(in envoyPublishInput) bool {
 		return (in.status == http.StatusBadRequest || in.status == http.StatusRequestEntityTooLarge) && in.apiError != nil && in.apiError.Error != ""
 	}},
+	{input: "409 stream refused", class: Permanent, code: EnvoyStreamRefusedCode, matches: func(in envoyPublishInput) bool {
+		return in.status == http.StatusConflict && in.apiError != nil && in.apiError.Code == listenerwire.CodeStreamRefused
+	}},
+	{input: envoyRetryAfterRule, class: Transient, code: "429", matches: func(in envoyPublishInput) bool {
+		return in.status == http.StatusTooManyRequests
+	}},
 }
 
 var envoyPublishRows = [...]ruleRow[envoyPublishInput]{
@@ -211,6 +232,7 @@ const (
 	envoyNoContentRule   = "204"
 	envoyRoleRefusalRule = "404 still needs its body"
 	envoyRedirectRule    = "3xx not followed"
+	envoyRetryAfterRule  = "429 names its wait"
 )
 
 var envoyRegistrationGone = rule[int]{input: "404", class: Gone, matches: envoyStatusIs(http.StatusNotFound)}

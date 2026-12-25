@@ -1,12 +1,21 @@
 import { afterEach, expect, jest, test } from "bun:test";
 import { EnvelopeSchema } from "@legion/contracts";
 import type { LegionClaimTask, LegionOwed, LegionWaitNews } from "@legion/contracts/legion-api";
+import { bearerCredential } from "@legion/envoy-client/bearer";
+import { brokerCredential, forgetBrokerClients } from "@legion/envoy-client/broker-credential";
 import {
   createEnvoyClient,
   EnvoyApiError,
   type PublishInput,
   type PublishResult,
 } from "@legion/envoy-client/transport";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { brokerStandIns } from "../../envoy-client/src/__tests__/broker-stand-ins";
+import {
+  rateLimitedReminderEntry,
+  reminderRateLimit,
+  reminderReplies,
+} from "../test/phase-reminder-replies";
 import {
   createLegionDaemonClient,
   type OwedInput,
@@ -28,6 +37,8 @@ import {
   reminderText,
 } from "./phase-stall";
 import { DEFAULT_STALL_LIMITS } from "./stall-limits";
+
+const brokerFixtures = brokerStandIns("phase-reminder-r7-");
 
 afterEach(() => {
   jest.useRealTimers();
@@ -97,7 +108,7 @@ test("the owed check aborts a daemon request that outlives its bound, and remind
     publisher: async () => undefined,
     project: "LEGION",
     limits: DEFAULT_STALL_LIMITS,
-    log: { debug: () => {}, warn: (message) => warned.push(message) },
+    log: { debug: () => {}, warn: (message) => warned.push(message), error: () => {} },
     wakeChanged: () => {},
     owedBoundMs: 20,
   });
@@ -140,7 +151,7 @@ function overDaemon(answer: typeof fetch) {
     publisher: async () => undefined,
     project: "LEGION",
     limits: DEFAULT_STALL_LIMITS,
-    log: { debug: () => {}, warn: (message) => warned.push(message) },
+    log: { debug: () => {}, warn: (message) => warned.push(message), error: () => {} },
     wakeChanged: () => {},
   });
   return { reminder, routes, warned };
@@ -194,6 +205,7 @@ interface Rig {
   readonly entries: PhaseStallEntry[];
   readonly published: PublishInput[];
   readonly warnings: WarnLine[];
+  readonly errors: WarnLine[];
   readonly asked: () => number;
   readonly wakesChanged: () => number;
   readonly taskReads: TaskInput[];
@@ -224,6 +236,7 @@ function rig(options: {
   const entries: PhaseStallEntry[] = [];
   const published: PublishInput[] = [];
   const warnings: WarnLine[] = [];
+  const errors: WarnLine[] = [];
   const taskReads: TaskInput[] = [];
   let asked = 0;
   let wakesChanged = 0;
@@ -263,6 +276,9 @@ function rig(options: {
       warn: (message, context) => {
         warnings.push({ message, context });
       },
+      error: (message, context) => {
+        errors.push({ message, context });
+      },
     },
     wakeChanged: () => {
       wakesChanged += 1;
@@ -281,6 +297,7 @@ function rig(options: {
     entries,
     published,
     warnings,
+    errors,
     asked: () => asked,
     wakesChanged: () => wakesChanged,
     taskReads,
@@ -1128,41 +1145,428 @@ test("a run whose claim has ended builds no publisher for its notice", async () 
   expect(published).toEqual([]);
 });
 
-test("a notice the listener failed is published again by the run's next reminder, under the same key", async () => {
-  let attempt = 0;
-  const { reminder, timers, entries, published, warnings } = rig({
-    publish: async () => {
-      attempt += 1;
-      if (attempt > 1) return {};
-      throw new EnvoyApiError({
-        method: "POST",
-        url: "http://listener.test/v1/messages/publish",
-        status: 503,
-        responseBody: JSON.stringify({ error: "the listener is restarting" }),
-      });
-    },
+function listenerAnswered(status: number, body: Record<string, unknown>): EnvoyApiError {
+  return new EnvoyApiError({
+    method: "POST",
+    url: "http://listener.test/v1/messages/publish",
+    status,
+    responseBody: JSON.stringify(body),
   });
+}
 
-  expect(await reminder.settle(said("Pushed."))).toBeString();
-  expect(await reminder.settle(said("Still here."))).toBeUndefined();
-  await fireLast(timers);
-  expect(published).toHaveLength(1);
-  expect(warnings).toMatchObject([
-    { message: "legion: the architect was not told its worker is stalled" },
-  ]);
-  const failed = entries.at(-1);
-  expect(failed).toMatchObject({ count: 2, reported: false });
-  expect(failed?.reportKey).toBe(published[0]?.idempotencyKey);
+test("a notice the listener failed is published again by the run's next reminder, under the same key", async () => {
+  for (const failure of [
+    listenerAnswered(503, { error: "the listener is restarting" }),
+    listenerAnswered(504, {
+      error: "no forward the stream stored for the holder",
+      reason: "delivery_failed",
+    }),
+    listenerAnswered(408, { error: "request timeout" }),
+    listenerAnswered(429, {
+      error:
+        "Your sending is rate limited. This message was not sent. You can send it again after 2 seconds.",
+      reason: "sender_rate_limited",
+      retry_after_seconds: 2,
+    }),
+    new TypeError("fetch failed"),
+  ]) {
+    let attempt = 0;
+    let clock = 1_793_000_000_000;
+    const { reminder, timers, entries, published, warnings, errors } = rig({
+      now: () => clock,
+      publish: async () => {
+        attempt += 1;
+        if (attempt > 1) return {};
+        throw failure;
+      },
+    });
 
-  expect(await reminder.settle(said("Still here."))).toBeUndefined();
-  await fireLast(timers);
-  expect(published).toHaveLength(2);
-  expect(published[1]?.idempotencyKey).toBe(failed?.reportKey);
-  expect(entries.at(-1)).toMatchObject({ count: 3, reported: true, reportKey: failed?.reportKey });
+    expect(await reminder.settle(said("Pushed."))).toBeString();
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(published).toHaveLength(1);
+    expect(warnings).toMatchObject([
+      { message: "legion: the architect was not told its worker is stalled" },
+    ]);
+    expect(errors).toEqual([]);
+    const failed = entries.at(-1);
+    expect(failed).toMatchObject({ count: 2, reported: false });
+    expect(failed?.reportKey).toBe(published[0]?.idempotencyKey);
 
-  expect(await reminder.settle(said("Still here."))).toBeUndefined();
-  await fireLast(timers);
-  expect(published).toHaveLength(2);
+    clock += DEFAULT_STALL_LIMITS.reminderMs;
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(published).toHaveLength(2);
+    expect(published[1]?.idempotencyKey).toBe(failed?.reportKey);
+    expect(entries.at(-1)).toMatchObject({
+      count: 3,
+      reported: true,
+      reportKey: failed?.reportKey,
+    });
+
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(published).toHaveLength(2);
+  }
+
+  {
+    const BASE = 1_793_000_000_000;
+    let clock = BASE;
+    let attempt = 0;
+    const httpDate = new Date(BASE + 15_000).toUTCString();
+    const { reminder, timers, sent, entries, published, warnings, errors } = rig({
+      now: () => clock,
+      publish: async () => {
+        attempt += 1;
+        if (attempt === 1) {
+          throw new EnvoyApiError(
+            {
+              method: "POST",
+              url: "http://listener.test/v1/messages/publish",
+              status: 429,
+              responseBody: JSON.stringify({
+                error: "too many access tokens checked from this address",
+              }),
+            },
+            { retryAfterHeader: "30" }
+          );
+        }
+        if (attempt === 2) {
+          throw new EnvoyApiError(
+            {
+              method: "POST",
+              url: "http://listener.test/v1/messages/publish",
+              status: 429,
+              responseBody: JSON.stringify({ error: "too many requests" }),
+            },
+            { retryAfterHeader: httpDate }
+          );
+        }
+        return {};
+      },
+    });
+
+    expect(await reminder.settle(said("Pushed."))).toBeString();
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(published).toHaveLength(1);
+    expect(errors).toEqual([]);
+    expect(warnings).toHaveLength(1);
+    const keyK = published[0]?.idempotencyKey;
+    expect(entries.at(-1)).toMatchObject({
+      count: 2,
+      reported: false,
+      reportKey: keyK,
+      reportNotBefore: BASE + 30_000,
+    });
+
+    clock = BASE + 29_999;
+    const sentBefore = sent.length;
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(sent).toHaveLength(sentBefore + 1);
+    expect(published).toHaveLength(1);
+    expect(entries.at(-1)).toMatchObject({
+      count: 3,
+      reported: false,
+      reportKey: keyK,
+      reportNotBefore: BASE + 30_000,
+    });
+
+    const savedForRestore = entries.at(-1);
+    if (savedForRestore === undefined) throw new Error("expected saved entry with reportNotBefore");
+    let restoredClock = BASE + 25_000;
+    const restoredRig = rig({
+      now: () => restoredClock,
+      restore: savedForRestore,
+      publish: async () => ({}),
+    });
+    expect(await restoredRig.reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(restoredRig.timers);
+    expect(restoredRig.sent).toHaveLength(1);
+    expect(restoredRig.published).toHaveLength(0);
+    restoredClock = BASE + 30_000;
+    expect(await restoredRig.reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(restoredRig.timers);
+    expect(restoredRig.published).toHaveLength(1);
+    expect(restoredRig.published[0]?.idempotencyKey).toBe(keyK);
+    expect(restoredRig.entries.at(-1)).toMatchObject({ reported: true, reportKey: keyK });
+
+    clock = BASE + 30_000;
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(published).toHaveLength(2);
+    expect(published[1]?.idempotencyKey).toBe(keyK);
+    expect(entries.at(-1)?.reportNotBefore).toBe(BASE + 30_000);
+
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(published).toHaveLength(3);
+    expect(published[2]?.idempotencyKey).toBe(keyK);
+    expect(entries.at(-1)).toMatchObject({ reported: true, reportKey: keyK });
+
+    const inFlight = Promise.withResolvers<Pick<PublishResult, "kept">>();
+    const started = Promise.withResolvers<void>();
+    let resetAttempt = 0;
+    const resetClock = BASE;
+    const resetRig = rig({
+      now: () => resetClock,
+      publish: () => {
+        resetAttempt += 1;
+        if (resetAttempt === 1) {
+          started.resolve();
+          return inFlight.promise;
+        }
+        return Promise.resolve({});
+      },
+    });
+    expect(await resetRig.reminder.settle(said("Pushed."))).toBeString();
+    expect(await resetRig.reminder.settle(said("Still here."))).toBeUndefined();
+    const firstFire = fireLast(resetRig.timers);
+    await started.promise;
+    resetRig.reminder.apply({ kind: "tool-call" });
+    inFlight.reject(
+      new EnvoyApiError(
+        {
+          method: "POST",
+          url: "http://listener.test/v1/messages/publish",
+          status: 429,
+          responseBody: JSON.stringify({ error: "too many requests" }),
+        },
+        { retryAfterHeader: "60" }
+      )
+    );
+    await firstFire;
+    expect(resetRig.entries.at(-1)).toMatchObject({ count: 0, reported: false });
+    expect(resetRig.entries.at(-1)?.reportNotBefore).toBeUndefined();
+
+    expect(await resetRig.reminder.settle(said("Working."))).toBeString();
+    expect(await resetRig.reminder.settle(said("Still working."))).toBeUndefined();
+    await fireLast(resetRig.timers);
+    expect(resetRig.published).toHaveLength(2);
+    expect(resetRig.published[1]?.idempotencyKey).not.toBe(resetRig.published[0]?.idempotencyKey);
+    expect(resetRig.entries.at(-1)).toMatchObject({ reported: true });
+
+    const buildGate = Promise.withResolvers<void>();
+    const building = Promise.withResolvers<void>();
+    const buildClock = BASE;
+    let builds = 0;
+    const buildRig = rig({
+      now: () => buildClock,
+      buildPublisher: () => {
+        builds += 1;
+        if (builds === 1) {
+          building.resolve();
+          return buildGate.promise;
+        }
+        return Promise.resolve();
+      },
+      publish: async () => ({}),
+    });
+    expect(await buildRig.reminder.settle(said("Pushed."))).toBeString();
+    expect(await buildRig.reminder.settle(said("Still here."))).toBeUndefined();
+    buildRig.reminder.restore({
+      state: "active",
+      count: 1,
+      reported: false,
+      reportKey: "restored-mid-build",
+    });
+    const pendingFire = fireLast(buildRig.timers);
+    await building.promise;
+    buildRig.reminder.restore({
+      state: "active",
+      count: 2,
+      reported: false,
+      reportKey: "restored-mid-build",
+      reportNotBefore: BASE + 60_000,
+    });
+    buildGate.resolve();
+    await pendingFire;
+    expect(buildRig.published).toHaveLength(0);
+  }
+
+  for (const row of [
+    { name: "longer-then-shorter", firstWait: 60, secondWait: 5, reverse: false },
+    { name: "shorter-then-longer", firstWait: 5, secondWait: 60, reverse: false },
+    { name: "429-then-late-503", firstWait: 60, secondWait: undefined, reverse: true },
+    { name: "429-then-transport-error", firstWait: 60, secondWait: undefined, reverse: false },
+    { name: "429-then-kept", firstWait: 60, secondWait: "kept", reverse: true },
+  ] as const) {
+    const base = 1_793_000_000_000;
+    const run = await reminderReplies(base);
+    const older = run.fire();
+    await run.entered(0);
+    const newer = run.fire();
+    await run.entered(1);
+    const first = row.reverse ? 1 : 0;
+    const second = 1 - first;
+    run.reply(first).reject(reminderRateLimit(row.firstWait));
+    await (first === 0 ? older : newer);
+    if (row.secondWait === "kept") {
+      run.reply(second).resolve({ kept: true, keptUntil: base + 3_600_000 });
+    } else {
+      run
+        .reply(second)
+        .reject(
+          row.secondWait === undefined
+            ? row.name === "429-then-late-503"
+              ? listenerAnswered(503, { error: "the listener restarted" })
+              : new TypeError("connection lost")
+            : reminderRateLimit(row.secondWait)
+        );
+    }
+    await (second === 0 ? older : newer);
+    const key = run.published[0]?.idempotencyKey;
+    expect(run.published[1]?.idempotencyKey, row.name).toBe(key);
+    expect(run.entries.at(-1), row.name).toMatchObject({
+      reported: false,
+      reportKey: key,
+      reportNotBefore: base + 60_000,
+    });
+    const reminded = run.sent.length;
+    run.setTime(base + 59_999);
+    await run.fire();
+    expect(run.sent.length, row.name).toBe(reminded + 1);
+    expect(run.published.length, row.name).toBe(2);
+    run.setTime(base + 60_000);
+    const eligible = run.fire();
+    await run.entered(2);
+    run.reply(2).resolve({});
+    await eligible;
+    expect(run.entries.at(-1), row.name).toMatchObject({ reported: true, reportKey: key });
+    expect(run.entries.at(-1)?.reportNotBefore, row.name).toBeUndefined();
+  }
+  for (const reset of [false, true]) {
+    for (const late of [
+      reminderRateLimit(60),
+      listenerAnswered(409, { error: "stream refused", code: "stream_refused" }),
+      listenerAnswered(404, { reason: "unclaimed", error: "nobody holds the role" }),
+      new TypeError("late transport error"),
+    ]) {
+      const run = await reminderReplies(1_793_000_000_000);
+      const older = run.fire();
+      await run.entered(0);
+      if (reset) {
+        run.reminder.apply({ kind: "tool-call" });
+        await run.reminder.settle(said("New work."));
+      }
+      const newer = run.fire();
+      await run.entered(1);
+      run.reply(1).resolve({});
+      await newer;
+      const saved = run.entries.at(-1);
+      const lines = [...run.lines];
+      run.reply(0).reject(late);
+      await older;
+      expect(run.entries.at(-1)).toEqual(saved);
+      expect(run.lines).toEqual(lines);
+      await run.fire();
+      expect(run.published).toHaveLength(2);
+    }
+  }
+
+  {
+    const BASE = 1_793_000_000_000;
+    const longest = `179${"0".repeat(303)}`;
+    for (const { retryAfter, floor } of [
+      { retryAfter: longest, floor: BASE + Number(longest) * 1_000 },
+      { retryAfter: "9".repeat(400), floor: Number.MAX_VALUE },
+    ]) {
+      const digits = `a Retry-After of ${retryAfter.length} digits`;
+      const saved = await rateLimitedReminderEntry(BASE, retryAfter);
+      const restored = phaseStallEntryFrom(JSON.parse(JSON.stringify(saved)));
+      if (restored === undefined) throw new Error(`the record after ${digits} did not restore`);
+      const relaunched = rig({
+        now: () => BASE + DEFAULT_STALL_LIMITS.reminderMs,
+        restore: restored,
+      });
+      expect(await relaunched.reminder.settle(said("Still here.")), digits).toBeUndefined();
+      await fireLast(relaunched.timers);
+      expect(relaunched.published, digits).toEqual([]);
+      expect(relaunched.sent, digits).toEqual([reminderText("Still here.", WORK)]);
+      expect(saved.reportKey, digits).toBeString();
+      expect(saved, digits).toMatchObject({ count: 2, reported: false, reportNotBefore: floor });
+      expect(Number.isFinite(restored.reportNotBefore), digits).toBe(true);
+      expect(restored.reportNotBefore, digits).toBe(floor);
+      expect(relaunched.entries.at(-1), digits).toMatchObject({
+        count: 3,
+        reported: false,
+        reportKey: saved.reportKey,
+        reportNotBefore: floor,
+      });
+    }
+  }
+});
+
+test("an unread refusal body leaves an architect reminder pending", async () => {
+  for (const status of [404, 429, 409]) {
+    for (const unread of [true, false]) {
+      const requests: { readonly topic: string; readonly idempotency_key: string }[] = [];
+      const client = createEnvoyClient({
+        baseUrl: "http://listener.test",
+        retry: false,
+        fetch: async (_input, init) => {
+          const request = JSON.parse(String(init?.body)) as (typeof requests)[number];
+          requests.push(request);
+          if (requests.length > 1) {
+            return Response.json({
+              event_id: "event-stored",
+              source: "agent",
+              source_event_id: "agent.ses_implementer.event-stored",
+              source_session: "ses_implementer",
+              topic: request.topic,
+              dedupe_key: "agent.architect.event-stored",
+              issued_at: 1,
+              payload_summary: "stalled",
+              trace_id: "trace-stored",
+              holder: "ses_architect",
+            });
+          }
+          if (!unread) {
+            return Response.json(
+              {
+                error: "the notice was refused",
+                ...(status === 409 ? { code: "stream_refused" } : {}),
+              },
+              { status }
+            );
+          }
+          return new Response(
+            new ReadableStream({
+              pull(controller) {
+                controller.error(new TypeError("body lost"));
+              },
+            }),
+            { status }
+          );
+        },
+      });
+      const { reminder, timers, entries, published, errors } = rig({ publish: client.publish });
+      expect(await reminder.settle(said("Pushed."))).toBeString();
+      expect(await reminder.settle(said("Still here."))).toBeUndefined();
+      await fireLast(timers);
+      expect(requests).toHaveLength(1);
+      const first = entries.at(-1);
+      const shouldRetry = unread || status === 429;
+      expect({ status, errors: errors.length }).toEqual({ status, errors: shouldRetry ? 0 : 1 });
+      expect(first).toMatchObject({ count: 2, reported: !shouldRetry });
+      expect(first?.reportKey).toBe(published[0]?.idempotencyKey);
+
+      expect(await reminder.settle(said("Still here."))).toBeUndefined();
+      await fireLast(timers);
+      expect(requests).toHaveLength(shouldRetry ? 2 : 1);
+      if (shouldRetry) {
+        expect(requests[1]).toMatchObject({
+          topic: requests[0]?.topic,
+          idempotency_key: requests[0]?.idempotency_key,
+        });
+        expect(entries.at(-1)).toMatchObject({ reported: true, reportKey: first?.reportKey });
+      }
+      expect(await reminder.settle(said("Still here."))).toBeUndefined();
+      await fireLast(timers);
+      expect(requests).toHaveLength(shouldRetry ? 2 : 1);
+    }
+  }
 });
 
 test("the owner notice is kept", async () => {
@@ -1274,36 +1678,135 @@ test("a notice whose key another sender's message holds is sent again under a ne
 });
 
 test("a notice no session held the architect role for is published again by the run's next reminder, under the same key", async () => {
-  let attempt = 0;
-  const { reminder, timers, entries, published, warnings } = rig({
-    publish: async () => {
-      attempt += 1;
-      if (attempt > 1) return {};
-      throw new EnvoyApiError({
-        method: "POST",
-        url: "http://listener.test/v1/messages/publish",
-        status: 404,
-        responseBody: JSON.stringify({
-          error: "no holder for role architect",
-          reason: "unclaimed",
-        }),
-      });
+  for (const body of [
+    { error: "no holder for role architect", reason: "unclaimed" },
+    {
+      error: "role architect holder ses_former lapsed; claim retained",
+      reason: "holder_lapsed",
+      holder: "ses_former",
+      holder_state: "gone",
     },
-  });
+    {
+      error: "role architect holder ses_former lapsed; claim retained",
+      reason: "holder_lapsed",
+      holder: "ses_former",
+      holder_state: "unresponsive",
+    },
+  ]) {
+    let attempt = 0;
+    const { reminder, timers, entries, published, warnings, errors } = rig({
+      publish: async () => {
+        attempt += 1;
+        if (attempt > 1) return {};
+        throw listenerAnswered(404, body);
+      },
+    });
 
-  expect(await reminder.settle(said("Pushed."))).toBeString();
-  expect(await reminder.settle(said("Still here."))).toBeUndefined();
-  await fireLast(timers);
-  expect(published).toHaveLength(1);
-  expect(warnings).toEqual([]);
-  const refused = entries.at(-1);
-  expect(refused).toMatchObject({ count: 2, reported: false });
+    expect(await reminder.settle(said("Pushed."))).toBeString();
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(published).toHaveLength(1);
+    expect({ holder_state: body.holder_state, warnings, errors }).toEqual({
+      holder_state: body.holder_state,
+      warnings: [],
+      errors: [],
+    });
+    const refused = entries.at(-1);
+    expect(refused).toMatchObject({ count: 2, reported: false });
 
-  expect(await reminder.settle(said("Still here."))).toBeUndefined();
-  await fireLast(timers);
-  expect(published).toHaveLength(2);
-  expect(published[1]?.idempotencyKey).toBe(refused?.reportKey);
-  expect(entries.at(-1)).toMatchObject({ count: 3, reported: true });
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(published).toHaveLength(2);
+    expect(published[1]?.idempotencyKey).toBe(refused?.reportKey);
+    expect(entries.at(-1)).toMatchObject({ count: 3, reported: true });
+    expect(errors).toEqual([]);
+  }
+});
+
+test("a notice the listener refuses for good leaves one ERROR line that names the status and code", async () => {
+  for (const { status, body, code } of [
+    {
+      status: 409,
+      body: {
+        code: "stream_refused",
+        error:
+          "envoy: the message bus stream refused the message, and refuses it however often it is sent: " +
+          "bus: the stream did not acknowledge storing the forward: nats: invalid operation on sealed stream",
+      },
+      code: "stream_refused",
+    },
+    {
+      status: 403,
+      body: {
+        error: "the role's holder does not advertise the delivery mode",
+        reason: "capability",
+        holder: "ses_architect",
+      },
+      code: "capability",
+    },
+    { status: 404, body: { error: "no holder" }, code: undefined },
+  ]) {
+    const { reminder, timers, entries, published, warnings, errors } = rig({
+      publish: async () => {
+        throw listenerAnswered(status, body);
+      },
+    });
+
+    expect(await reminder.settle(said("Pushed."))).toBeString();
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+
+    expect(published).toHaveLength(1);
+    expect(warnings).toEqual([]);
+    expect(errors).toEqual([
+      {
+        message: "legion: the listener refused the architect notice; it is not published again",
+        context: expect.objectContaining({ status, code, issue: "LEGION-208", reminders: 2 }),
+      },
+    ]);
+    expect(entries.at(-1)).toMatchObject({ reported: true });
+  }
+});
+
+test("a notice the listener refuses with a final 4xx is not published again", async () => {
+  for (const refusal of [
+    { status: 400, body: { error: "message is required", expected: ["message"] } },
+    {
+      status: 403,
+      body: {
+        error: "the role's holder does not advertise the delivery mode",
+        reason: "capability",
+        holder: "ses_architect",
+      },
+    },
+  ]) {
+    const { reminder, timers, sent, published } = rig({
+      publish: async () => {
+        throw new EnvoyApiError({
+          method: "POST",
+          url: "http://listener.test/v1/messages/publish",
+          status: refusal.status,
+          responseBody: JSON.stringify(refusal.body),
+        });
+      },
+    });
+
+    expect(await reminder.settle(said("Pushed."))).toBeString();
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(published).toHaveLength(1);
+
+    const delivered = sent.length;
+    expect(await reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(timers);
+    expect(sent).toHaveLength(delivered + 1);
+    expect({ status: refusal.status, published: published.length }).toEqual({
+      status: refusal.status,
+      published: 1,
+    });
+  }
 });
 
 test("a reminder the host failed to deliver is not counted, and the next is armed", async () => {
@@ -1427,6 +1930,111 @@ test("the wait an update answer creates arms no reminder, where background work 
 
   expect(timers).toHaveLength(1);
   expect(timers[0]?.delayMs).toBe(DEFAULT_STALL_LIMITS.reminderMs);
+});
+
+test("a broker-backed architect notice recovers from an inactive token while fixed credentials stay final", async () => {
+  const broker = brokerFixtures.stubBroker(600);
+  const trades = broker.trades;
+  try {
+    const credential = brokerCredential(
+      brokerFixtures.podEnvironment(broker.url, "http://listener.test"),
+      "ses_implementer"
+    );
+    const seenAuth: string[] = [];
+    const seenKeys: string[] = [];
+    const client = createEnvoyClient({
+      baseUrl: "http://listener.test",
+      credential,
+      fetch: async (_input, init) => {
+        const req = JSON.parse(String(init?.body)) as { topic: string; idempotency_key: string };
+        seenAuth.push(new Headers(init?.headers).get("Authorization") ?? "");
+        seenKeys.push(req.idempotency_key);
+        if (seenAuth.length === 1) {
+          return Response.json(
+            { code: "BROKER_TOKEN_NOT_ACTIVE", error: "unauthorized" },
+            { status: 401 }
+          );
+        }
+        return Response.json({
+          event_id: "event-stored",
+          source: "agent",
+          source_event_id: "agent.ses_implementer.event-stored",
+          source_session: "ses_implementer",
+          topic: req.topic,
+          dedupe_key: "agent.architect.event-stored",
+          issued_at: 1,
+          payload_summary: "stalled",
+          trace_id: "trace-stored",
+          holder: "ses_architect",
+        });
+      },
+    });
+    const brokerRig = rig({ publish: client.publish });
+    expect(await brokerRig.reminder.settle(said("Pushed."))).toBeString();
+    expect(await brokerRig.reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(brokerRig.timers);
+    expect(seenAuth).toHaveLength(1);
+    expect(brokerRig.errors).toEqual([]);
+    expect(brokerRig.entries.at(-1)).toMatchObject({ reported: false });
+
+    expect(await brokerRig.reminder.settle(said("Still here."))).toBeUndefined();
+    await fireLast(brokerRig.timers);
+    expect(seenAuth).toHaveLength(2);
+    expect(trades).toHaveLength(2);
+    expect(seenAuth[0] === `DPoP ${trades[0]?.token}`).toBe(true);
+    expect(seenAuth[1] === `DPoP ${trades[1]?.token}`).toBe(true);
+    expect(seenKeys[1]).toBe(seenKeys[0]);
+    expect(brokerRig.entries.at(-1)).toMatchObject({ reported: true });
+
+    for (const row of [
+      {
+        name: "fixed bearer coded 401",
+        cred: bearerCredential(fixtureSecret("fixed")),
+        status: 401,
+        body: { code: "BROKER_TOKEN_NOT_ACTIVE", error: "unauthorized" },
+      },
+      {
+        name: "absent credential coded 401",
+        cred: undefined,
+        status: 401,
+        body: { code: "BROKER_TOKEN_NOT_ACTIVE", error: "unauthorized" },
+      },
+      {
+        name: "broker generic 401",
+        cred: credential,
+        status: 401,
+        body: { error: "unauthorized" },
+      },
+      {
+        name: "broker 403",
+        cred: credential,
+        status: 403,
+        body: { error: "forbidden" },
+      },
+    ]) {
+      let attempts = 0;
+      const fixedClient = createEnvoyClient({
+        baseUrl: "http://listener.test",
+        credential: row.cred,
+        fetch: async () => {
+          attempts += 1;
+          return Response.json(row.body, { status: row.status });
+        },
+      });
+      const fixedRig = rig({ publish: fixedClient.publish });
+      expect(await fixedRig.reminder.settle(said("Pushed."))).toBeString();
+      expect(await fixedRig.reminder.settle(said("Still here."))).toBeUndefined();
+      await fireLast(fixedRig.timers);
+      expect(attempts, row.name).toBe(1);
+      expect(fixedRig.errors, row.name).toHaveLength(1);
+      expect(fixedRig.entries.at(-1), row.name).toMatchObject({ reported: true });
+      expect(await fixedRig.reminder.settle(said("Still here."))).toBeUndefined();
+      await fireLast(fixedRig.timers);
+      expect(attempts, row.name).toBe(1);
+    }
+  } finally {
+    forgetBrokerClients();
+  }
 });
 
 const DECLARED_AT = "2026-12-08T12:00:00Z";

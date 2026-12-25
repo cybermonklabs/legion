@@ -11,6 +11,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/cipher",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/httpwait",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/wakepace",
         "//packages/envoy/clock",

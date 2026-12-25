@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
@@ -144,8 +145,9 @@ func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
 	row := askRow(t, runner, claim.RoleImplementer)
 	for _, cause := range []error{
 		notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_i"},
-		notify.ErrRefusedByHolder{Holder: "ses_i"},
-		notify.ErrPublishDenied{Message: "envoy: the message bus denied the publish"},
+		notify.ErrPublishRefused{Status: http.StatusServiceUnavailable},
+		notify.ErrPublishRefused{Status: http.StatusRequestTimeout},
+		notify.ErrPublishRefused{Status: http.StatusTooManyRequests, Code: notify.ReasonSenderRateLimited},
 	} {
 		publisher.err = fmt.Errorf("publish to the implementer's topic: %w", cause)
 		err := runner.execute(context.Background(), row)
@@ -167,17 +169,36 @@ func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
 	}
 	token, tester := mustClaimToken(t, "LEGION-208", claim.RoleImplementer), mustClaimToken(t, "LEGION-208", claim.RoleTester)
 	keys := publisher.keys()
-	if len(keys) != 5 {
-		t.Fatalf("the attempts published under the keys %q, want five: row %d's four and row %d's one", keys, row.ID, second.ID)
+	if len(keys) != 6 {
+		t.Fatalf("the attempts published under the keys %q, want six: row %d's five and row %d's one", keys, row.ID, second.ID)
 	}
-	if first := keys[0]; keys[1] != first || keys[2] != first || keys[4] != first || keys[3] == first {
+	if first := keys[0]; keys[1] != first || keys[2] != first || keys[3] != first || keys[5] != first || keys[4] == first {
 		t.Fatalf("the attempts published under the keys %q, want row %d's one key on each of its attempts and row %d's own key",
 			keys, row.ID, second.ID)
 	}
-	for _, key := range []string{keys[0], keys[3]} {
+	for _, key := range []string{keys[0], keys[4]} {
 		if !record.IsUpdateAskKey(token, key) || record.IsUpdateAskKey(tester, key) {
 			t.Fatalf("the key %q is not the implementer's update-ask key alone", key)
 		}
+	}
+}
+
+// An ask the message bus stream refuses (409 stream_refused, which only a listener that tells the
+// stream's refusal apart answers: a sealed stream, an ask past its maxima) is refused however often
+// it is sent, until an operator changes the stream, so the row ends with one ERROR line naming it,
+// its issue, its round, its role, its topic and the stream's refusal, and no published line.
+func TestPodUpdateAskTheStreamRefusesEndsTheRow(t *testing.T) {
+	t.Parallel()
+	publisher := &outboxPublisher{err: fmt.Errorf("publish to the implementer's topic: listener returned 409 Conflict: %w",
+		notify.ErrStreamRefused{Message: streamRefusal})}
+	runner, logs := askRunner(t, publisher, map[claim.Role]string{claim.RoleImplementer: askedRound})
+	row := askRow(t, runner, claim.RoleImplementer)
+
+	settleFinalAnswer(t, runner, logs, row, runner.execute(context.Background(), row))
+	streamRefusedLine(t, logs.String(), map[string]any{"row": float64(row.ID), "issue": row.Issue, "round": askedRound,
+		"role": string(claim.RoleImplementer), "topic": notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleImplementer))})
+	if published := loggedLines(t, logs.String(), `"msg":"`+askPublishedLine+`"`); len(published) != 0 {
+		t.Fatalf("the refused ask logged %v, want no published line", published)
 	}
 }
 

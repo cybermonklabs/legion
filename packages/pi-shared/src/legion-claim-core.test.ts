@@ -377,6 +377,83 @@ test("a claim the listener answers 503 is claimed again after a growing wait, an
   }
 });
 
+function claimAnsweredStreamRefused(): EnvoyApiError {
+  const { response } = JSON.parse(
+    readFileSync(
+      path.resolve(
+        import.meta.dir,
+        "../../daemon/internal/notify/testdata/publish/409-stream-refused.json"
+      ),
+      "utf8"
+    )
+  ) as { response: { status: number; body: string } };
+  return new EnvoyApiError({
+    method: "POST",
+    url: "http://listener.test/v1/roles/set",
+    status: response.status,
+    responseBody: response.body,
+  });
+}
+
+test("a claim whose write the message bus stream refused (409) is claimed again on the 503's growing wait, and the session is not stopped", async () => {
+  let refused = 0;
+  const { host, steps, lines, firstTurn } = claimHost({
+    overrides: {
+      roleClaimRetryFirstDelayMs: 1,
+      claimRole: async (role) => {
+        steps.push(`claimRole ${role}`);
+        if (refused < 2) {
+          refused++;
+          throw claimAnsweredStreamRefused();
+        }
+      },
+    },
+  });
+  const booted = await bootLegionClaim(host);
+
+  firstTurn()?.();
+  await booted.claimed;
+
+  expect(steps).not.toContain("stop");
+  expect(steps.filter((step) => step === `claimRole ${claimToken}`)).toHaveLength(3);
+  expect(lines.map((line) => line.replace(/: .*$/, ""))).toEqual([
+    `claim of Envoy role ${claimToken} was answered 409 at attempt 1; claiming it again in 1 ms`,
+    `claim of Envoy role ${claimToken} was answered 409 at attempt 2; claiming it again in 2 ms`,
+  ]);
+  for (const line of lines) expect(line).toContain("invalid operation on sealed stream");
+});
+
+test("control: a 409 carrying the stream's refusal words with no code still stops the session at once", async () => {
+  let claims = 0;
+  const { host, steps, lines, firstTurn } = claimHost({
+    overrides: {
+      roleClaimRetryFirstDelayMs: 1,
+      claimRole: async (role) => {
+        steps.push(`claimRole ${role}`);
+        claims++;
+        if (claims > 1) return;
+        throw new EnvoyApiError({
+          method: "POST",
+          url: "http://listener.test/v1/roles/set",
+          status: 409,
+          responseBody: JSON.stringify({
+            error:
+              "envoy: the message bus stream refused the message, and refuses it however often it is sent: nats: invalid operation on sealed stream",
+          }),
+        });
+      },
+    },
+  });
+  const booted = await bootLegionClaim(host);
+
+  firstTurn()?.();
+  await booted.claimed;
+
+  expect(steps.slice(-2)).toEqual([`claimRole ${claimToken}`, "stop"]);
+  expect(lines).toHaveLength(1);
+  expect(claims).toBe(1);
+});
+
 test("a worker stops when a conditional claim answers 500 for an unreadable role", async () => {
   jest.useFakeTimers();
   const started = performance.now();

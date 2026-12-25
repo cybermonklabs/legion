@@ -269,6 +269,9 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	CoreObligationAlertNotice:      ClassAlert,
 }
 
+// OutboxRow is one row of the daemon's outbox. RetryAfterAt is the persisted server send floor.
+// NextAt is only the next evaluation; terminal and expiry checks may run earlier without granting
+// permission to publish.
 type OutboxRow struct {
 	ID             int64
 	Kind           OutboxKind
@@ -277,6 +280,7 @@ type OutboxRow struct {
 	Payload        json.RawMessage
 	Attempts       int
 	NextAt         time.Time
+	RetryAfterAt   *time.Time
 	LastError      string
 	CreatedAt      time.Time
 	LeaseToken     string
@@ -289,10 +293,45 @@ type OutboxRow struct {
 	FirstPublish   *FirstPublish
 }
 
+// FirstPublish is the message, payload and dedupe key of a row's first role publish, which every
+// later send of the row sends again (Postgres.KeepFirstPublish). The row's first_publish also holds
+// what it knows of the listener's answer to those bytes (AnswerClass) and when it sent them, which
+// OutboxSendState reads and FirstPublish does not carry, so two FirstPublish values are equal
+// exactly where they name the same bytes.
 type FirstPublish struct {
 	Message   string `json:"message"`
 	Payload   string `json:"payload"`
 	DedupeKey string `json:"dedupe_key"`
+}
+
+// OutboxRetry settles one leased evaluation. NextAt preserves ordinary backoff. RetryAfterAt
+// is a newly observed positive server floor, nil when this evaluation observed none. EvaluateAt
+// is an explicit earlier local evaluation (expiry or a typed floor deferral), never permission
+// to send. A retry without a new floor keeps the stored one. Now is the outbox's clock, which
+// Postgres.RetryOutbox reads the recovery window of a row of an ended notice against
+// (OutboxSendState.EndStops). NotStored marks a retry whose cause is the listener's answer that
+// it stored nothing of the send (its 429 sender_rate_limited), which turns a row's kept first
+// publish answered "sending" into "not stored" (AnswerNotStored).
+type OutboxRetry struct {
+	NextAt       time.Time
+	LastError    string
+	AwaitsPodAt  *time.Time
+	RetryAfterAt *time.Time
+	EvaluateAt   *time.Time
+	Now          time.Time
+	NotStored    bool
+}
+
+// OutboxSendState is the current lease, logical end and send floor read together just before
+// HTTP, with what the row knows of the listener's answer to its kept first publish (Answer) and
+// when it first sent those bytes (SentAt: first_publish's sent_at, else the row's created_at for a
+// row kept by a build that wrote none), from which EndStops decides whether the end stops the row.
+type OutboxSendState struct {
+	Leased       bool
+	Ended        bool
+	RetryAfterAt *time.Time
+	Answer       AnswerClass
+	SentAt       time.Time
 }
 
 func NewOutboxRow(issue string, payload OutboxPayload, nextAt time.Time) (OutboxRow, error) {

@@ -353,12 +353,15 @@ func (r *keptRun) isSoughtCatchUp(row record.OutboxRow) bool {
 }
 
 func (r *keptRun) reachesItsPublish(c keptSoughtCatchUp) (bool, int64) {
-	issue, tree, _, err := r.runner.readNoticeTree(r.ctx, c.row, c.notice)
-	if errors.Is(err, errNoticeRowGone) || errors.Is(err, errNoticeUnroutable) {
+	issue, tree, owed, err := r.readSoughtCatchUp(c)
+	if errors.Is(err, errNoticeUnroutable) {
 		return false, 0
 	}
 	if err != nil {
 		r.fatalf("read the tree of catch-up row %d for a seek: %v", c.row.ID, err)
+	}
+	if !owed {
+		return false, 0
 	}
 	architect, err := noticeArchitect(tree.project, tree.issues, issue, c.notice, r.runner.holdsItsRole)
 	if err != nil {
@@ -379,6 +382,30 @@ func (r *keptRun) reachesItsPublish(c keptSoughtCatchUp) (bool, int64) {
 		return false, earlier
 	}
 	return true, 0
+}
+
+func (r *keptRun) readSoughtCatchUp(c keptSoughtCatchUp) (record.Issue, treeSnapshot, bool, error) {
+	var issue record.Issue
+	var tree treeSnapshot
+	var owed bool
+	err := store.TransactWith(r.ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, "select exists (select 1 from outbox where id = $1)", c.row.ID).Scan(&owed); err != nil || !owed {
+			return err
+		}
+		state, err := r.records.OutboxSendState(ctx, tx, c.row.ID, "")
+		if err != nil {
+			return err
+		}
+		if owed = state.EndStops(r.runner.clockNow()) == nil; !owed {
+			return nil
+		}
+		if issue, tree.noticeRoute, err = r.runner.readNoticeRoute(ctx, tx, c.row.Issue, map[string]noticeRoute{}); err != nil {
+			return err
+		}
+		tree.earlier, err = r.records.EarlierNotices(ctx, tx, tree.root.Key, c.row.ID)
+		return err
+	})
+	return issue, tree, owed, err
 }
 
 type keptPlanRows struct {

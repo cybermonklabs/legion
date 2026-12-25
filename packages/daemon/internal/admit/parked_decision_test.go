@@ -384,7 +384,7 @@ func TestARetriedRowTellsTheArchitectEachKeptDecisionOnce(t *testing.T) {
 		t.Fatalf("the lane could not claim the architect start %d", id)
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().RetryOutbox(ctx, tx, id, row.LeaseToken, fixedNow, "a delivery is already pending", nil); err != nil {
+		if err := record.NewStore().RetryOutbox(ctx, tx, id, row.LeaseToken, record.OutboxRetry{NextAt: fixedNow, LastError: "a delivery is already pending"}); err != nil {
 			t.Fatalf("leave the architect start row for its backoff: %v", err)
 		}
 	})

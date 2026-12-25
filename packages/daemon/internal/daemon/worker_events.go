@@ -164,6 +164,13 @@ func (r *outbox) recordOwedNotice(ctx context.Context, tx pgx.Tx, row record.Out
 	return nil
 }
 
+func (r *outbox) lockOwedNotice(ctx context.Context, tx pgx.Tx, row record.OutboxRow, decisions bool) error {
+	if _, owed := r.owedNotice(row); !owed {
+		return nil
+	}
+	return record.LockNoticeBeforeRow(ctx, tx, row.ID, decisions)
+}
+
 func (r *outbox) sentBefore(ctx context.Context, row record.OutboxRow) (roleNotice, bool) {
 	notice, ok := r.owedNotice(row)
 	if !ok || notice.lease == row.LeaseToken {

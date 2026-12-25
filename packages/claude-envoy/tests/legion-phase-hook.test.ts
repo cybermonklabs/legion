@@ -16,10 +16,16 @@ import { ACTIVITY_REPORT_BOUND_MS } from "@legion/pi-shared/session-activity"
 import { answersNever } from "@legion/pi-shared/test/daemon-state"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { until } from "@legion/test-fixtures/wait"
+import {
+  competingReminderEntry,
+  rateLimitedReminderEntry,
+} from "../../pi-shared/test/phase-reminder-replies"
 import pkg from "../package.json" with { type: "json" }
 import {
   createPhaseHookEndpoint,
   PHASE_HOOK_REFUSAL,
+  type PhaseHookDeps,
   type PhaseHookEndpoint,
   paneReminderLog,
   phaseStallFile,
@@ -90,6 +96,7 @@ async function harness(
     readonly owed?: (init: RequestInit | undefined) => Response | Promise<Response>
     readonly task?: (init: RequestInit | undefined) => Response | Promise<Response>
     readonly activity?: (init: RequestInit | undefined) => Response | Promise<Response>
+    readonly scheduler?: Pick<PhaseHookDeps, "now" | "armTimer">
     readonly unreportedTaskBoundMs?: number
     readonly unlistedTaskSafetyBoundMs?: number
     readonly now?: () => number
@@ -185,6 +192,7 @@ async function harness(
       }),
     env: { LEGION_PROJECT: "legion", ...QUICK_LIMITS, ...options.env },
     log: paneReminderLog((line) => lines.push(line)),
+    ...options.scheduler,
     ...(options.unreportedTaskBoundMs === undefined
       ? {}
       : { unreportedTaskBoundMs: options.unreportedTaskBoundMs }),
@@ -1926,6 +1934,93 @@ test("the architect notice a resumed worker's reminder earns names what the work
     expect(JSON.parse(String(notice?.payload)).lastMessage).toBe("Still pushing the change.")
   } finally {
     await after.close()
+  }
+
+  const produced = await competingReminderEntry(1_793_000_000_000)
+  const floor = produced.reportNotBefore
+  if (floor === undefined) throw new Error("the competing replies lost their floor")
+  let clock = floor - 1
+  const timers: (() => void | Promise<void>)[] = []
+  const scheduler = {
+    now: () => clock,
+    armTimer: (callback: () => void | Promise<void>) => {
+      timers.push(callback)
+    },
+  }
+  const deferred = await harness({
+    record: JSON.stringify(produced),
+    claim: implementer,
+    env: { LEGION_STALL_ARCHITECT_AFTER: "3" },
+    scheduler,
+  })
+  let persisted: string
+  try {
+    deferred.boot()
+    await until("the restored worker's armed reminder", () => timers.length === 1)
+    await timers[0]?.()
+    expect(deferred.inbox).toEqual([REMINDER])
+    expect(deferred.published).toEqual([])
+    const saved = await deferred.record()
+    expect(saved).toMatchObject({
+      reported: false,
+      reportKey: produced.reportKey,
+      reportNotBefore: floor,
+    })
+    persisted = JSON.stringify(saved)
+  } finally {
+    await deferred.close()
+  }
+  clock = floor
+  timers.length = 0
+  const ready = await harness({
+    record: persisted,
+    claim: implementer,
+    env: { LEGION_STALL_ARCHITECT_AFTER: "3" },
+    scheduler,
+  })
+  try {
+    ready.boot()
+    await until("the eligible worker's armed reminder", () => timers.length === 1)
+    await timers[0]?.()
+    expect(ready.inbox).toEqual([REMINDER])
+    expect(ready.published).toHaveLength(1)
+    expect(ready.published[0]?.idempotencyKey).toBe(produced.reportKey)
+    expect(await ready.record()).toMatchObject({ reported: true, reportKey: produced.reportKey })
+  } finally {
+    await ready.close()
+  }
+})
+
+test("a relaunch from the state file keeps a 429 wait of 400 digits: the worker is still reminded, and its architect is not told before it ends", async () => {
+  const produced = await rateLimitedReminderEntry(1_793_000_000_000, "9".repeat(400))
+  const floor = produced.reportNotBefore
+  if (floor === undefined) throw new Error("the rate-limited reply set no floor")
+  const timers: (() => void | Promise<void>)[] = []
+  const relaunched = await harness({
+    record: JSON.stringify(produced),
+    claim: implementer,
+    env: { LEGION_STALL_ARCHITECT_AFTER: "2" },
+    scheduler: {
+      armTimer: (callback) => {
+        timers.push(callback)
+      },
+    },
+  })
+  try {
+    relaunched.boot()
+    await until("the relaunched worker's armed reminder", () => timers.length === 1)
+    await timers[0]?.()
+    expect(relaunched.published).toEqual([])
+    expect(relaunched.inbox).toEqual([REMINDER])
+    expect(await relaunched.record()).toMatchObject({
+      count: 3,
+      reported: false,
+      reportKey: produced.reportKey,
+      reportNotBefore: floor,
+    })
+    expect(Number.isFinite(floor)).toBe(true)
+  } finally {
+    await relaunched.close()
   }
 })
 

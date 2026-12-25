@@ -194,6 +194,7 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 		Replay:           spentProofs{kv: kv},
 		ServesDelegation: true,
 		Address:          listenerSourceAddress,
+		Now:              brokerTokenNow(),
 		Logger:           b.logger,
 	})
 	if err != nil {

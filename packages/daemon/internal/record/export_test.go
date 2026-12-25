@@ -32,6 +32,9 @@ var (
 	RecordOf            = recordOf
 	InLine              = inLine
 	KeysOf              = keysOf
+
+	FloorOperationConnection = floorOperationConnection
+	AwaitFloorOperationLock  = awaitFloorOperationLock
 )
 
 const (

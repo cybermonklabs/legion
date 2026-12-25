@@ -21,20 +21,46 @@ func (s *Postgres) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([
 	if err := LockCatchUps(ctx, tx, issue); err != nil {
 		return nil, err
 	}
-	rows, err := tx.Query(ctx, `delete from outbox where kind = $1 and issue = $2 and payload->>'kind' = 'catch-up'
+	eligible := `kind = $1 and issue = $2 and payload->>'kind' = 'catch-up'
 		and not exists (select 1 from processed_events where source = $3
 			and event_id = $4 || coalesce((outbox.payload->>'resend_of')::bigint, outbox.id))
 		and not (payload->'catch_up'->'kept' is not null and exists (select 1 from outbox live
 			where live.kind = outbox.kind and live.issue = outbox.issue
 			and coalesce((live.payload->>'resend_of')::bigint, live.id) = coalesce((outbox.payload->>'resend_of')::bigint, outbox.id)
-			and live.lease_token <> ''))
-		returning id`, string(OutboxKindNotice), issue, KeptToldSource, outboxKeyPrefix)
+			and live.lease_token <> ''))`
+	args := []any{string(OutboxKindNotice), issue, KeptToldSource, outboxKeyPrefix}
+	candidates, err := tx.Query(ctx, `select id from outbox where `+eligible+` order by id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	picked, err := pgx.CollectRows(candidates, pgx.RowTo[int64])
+	if err != nil {
+		return nil, err
+	}
+	if err := lockNoticeRows(ctx, tx, picked); err != nil {
+		return nil, err
+	}
+	args = append(args, picked)
+	rows, err := tx.Query(ctx, `delete from outbox where `+eligible+` and id=any($5)
+		returning id, `+noticeLogicalID, args...)
 	if err != nil {
 		return nil, fmt.Errorf("drop the queued catch-ups of %s: %w", issue, err)
 	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	type droppedNotice struct{ id, logical int64 }
+	dropped, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (droppedNotice, error) {
+		var dropped droppedNotice
+		err := row.Scan(&dropped.id, &dropped.logical)
+		return dropped, err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("read the dropped catch-ups of %s: %w", issue, err)
+	}
+	ids := make([]int64, 0, len(dropped))
+	for _, row := range dropped {
+		if err := endLogicalNotice(ctx, tx, row.logical, time.Now().UTC()); err != nil {
+			return nil, err
+		}
+		ids = append(ids, row.id)
 	}
 	return ids, nil
 }

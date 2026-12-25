@@ -38,6 +38,28 @@ The daemon is one pipeline, and each stage has one home:
   That holds for each migration after the base of `store`'s guard (`TestEveryMigrationAfterTheBaseLeavesTheIndexesOfClaimsAlone`); some migrations in the base build indexes of `claims`, `20261205105245_claims_reads` among them.
   The newest of them, `20261211045931_issues_lingering_roots`, builds `claims_issue_lifecycle`: claim writes wait for it within the migration step's own bound, and an operator may build it beforehand with `create index concurrently`, which the migration then skips.
 
+- Each logical role-message send keeps an absolute floor, `outbox.retry_after_at`, apart from `next_at`, its next local evaluation: a server's wait only moves the floor later, so a smaller wait, a restart or an expedite never sends before a wait a server set, while an obsolete or expired message can still end before its floor.
+  The floor's roll forward and its way back are `docs/rollbacks/20261209093533_outbox_retry_after.md`, and no floor-unaware sender runs beside it.
+
+- A notice's logical end deletes none of its rows: it writes the notice's ended marker and makes due each other unleased row that the end stops (`record.OutboxSendState.EndStops`), and each row then ends through its own lease-checked finish, which runs that row's own duties (the role notice the listener took for it, the settlement of what it claims, an owner-step's end).
+  A row that the end does not stop, one whose kept first publish has an unknown answer within the window, keeps its `next_at`: the end does not move it before its ordinary retry time.
+  The end stops every send a row has not made: each run of a notice row reads the marker before it publishes (`stillOwed`, `beforeRoleSend`) and when it retries (`record.Postgres.RetryOutbox`), and a row of an ended notice sends again only its own kept first publish, the same bytes under the same key, while the answer to it is unknown and the stream's 72-hour duplicate window since its first send lasts.
+  The listener's answer to a send lives only in the outbox's memory, so that resend is how a fresh process recovers it, and past the window a resend would be a first delivery.
+  What the row knows of the answer is durable on its `first_publish` (`record.AnswerClass`): written before each send, "not stored" after the listener's 429 `sender_rate_limited`, and "handled" by an end the row's own run commits under its lease, in the transaction that records what that run holds of it.
+
+- A stopped tree's re-hold of a kept catch-up releases the claims the row holds with its end, so a replay after a lost finish holds nothing to hand over, as the successful finish does; a key already told keeps them for `settleTold`, which commits after the end, since released first a start or a ready could name the told decisions again.
+
+- A write of a Notice row that owes a role notice (`lockOwedNotice`) takes the decisions the row claims and its logical key before the row (`record.LockNoticeBeforeRow`), since the notice's write updates the row (`record.AcceptRoleNotice`): a write that held the row while it waited for the key would close a cycle with a drop, which holds the key and then deletes the leased row (`record.Postgres.DropCatchUps`, `DropOutboxRows`), and PostgreSQL ends such a cycle by failing one of the two.
+  A settlement written on a Notice row's behalf (`lockSettlement`) takes its locks before the row's decisions, logical key and row (`record.LockLeasedNotice`): one that takes kept rows first holds the project barrier exclusive, which its transaction's runner takes before any other lock and `treelock.Ensure` refuses to take in a transaction the runner did not open, then takes in one ascending pass per table (`record.LockKept`) the kept rows of every tree it composes for and every one the row and, for a hand-over, the roots' catch-ups claim, then for a hand-over the catch-up lock of the row's issue (`record.LockCatchUps`); after the row's key it waits on no kept row it does not already hold.
+
+- A drop of catch-ups or outbox rows decides which logical notices it drops before it takes their keys, so it never waits for the key of a finishing leased telling while it holds the decisions that finish needs; it takes every key before its `DELETE`, so it takes no lock after an outbox-row lock; and it reads the rows again after the keys, so a finish that committed while it waited is no dropped telling.
+
+- The stream's refusal of an event on the state lane or the worker lane (`notify.ErrStreamRefused`: a sealed stream, a message past its maxima) is final, as the failure policy's permanent refusals are: each send meets the same answer, and those lanes publish a project's rows in order (`record.LaneState`, the worker lane's `outboxInOrder`), so a retried row would hold every later event of its lane behind it.
+
+- A send the floor defers is evaluated again at an absolute target (`sendDeferred`), which carries no publish error, so evaluating a held send again cannot add a server's wait a second time; the checks of validity and expiry run before that gate on every try.
+
+- A 429 is the one publish refusal its status alone sorts (`fault`'s Envoy policy), so its `Retry-After` is kept even where the answer's body cannot be read.
+
 - The rules that decide what an event does to the record are pure functions (`internal/classify`).
 
 - One state machine per role claim (`internal/supervise`) is the only place process facts, agent facts, timers and API requests meet.
@@ -172,6 +194,9 @@ The daemon is one pipeline, and each stage has one home:
   On a normal stop, supervision waits for this work before the daemon closes the store.
   Work that is still in flight at the shutdown's drain deadline is cancelled.
   A notice goes to the nearest architect at or above its issue whose claim holds its role, else the tree root; child status and close notices start at the parent, and catch-ups and owner-step notices stay with the issue's own architect, in order across a relaunch or an idle release.
+
+- A `workspace-kept` or `workspace-taken` notice whose architect will not hold its role again goes to the project's controller before its row ends undelivered.
+  The daemon counts a kept pod as told once it queues the notice and keeps the pod until a read finds it clean, and a `workspace-taken` notice is the only word that a disk is gone, so neither may end with nobody told.
 
 - The daemon sends no task on its own because an agent is silent.
   An agent between turns with no task gets its task through its plugin, which asks the daemon for it (`POST /legion/v1/claims/task`), and the daemon answers from its record: the task delivery the claim holds, the phase's resume task, or the owner step of an acceptance its architect owes.

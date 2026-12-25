@@ -30,11 +30,23 @@ type wireListener struct {
 	mu               sync.Mutex
 	maybeStored      int
 	receiptTimeoutAt int
+	answers          map[int]wireAnswer
 	sent             []wireEnvelope
+	taken            map[wireTaken]bool
 }
 
 type wireEnvelope struct {
 	topic, message, payload, key string
+}
+
+type wireAnswer struct {
+	status int
+	holder string
+}
+
+type wireTaken struct {
+	topic, key string
+	digest     [sha256.Size]byte
 }
 
 func (l *wireListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -50,7 +62,15 @@ func (l *wireListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		sent.payload = *request.Payload
 	}
 	l.sent = append(l.sent, sent)
-	if len(l.sent) <= l.maybeStored {
+	answer := l.answers[len(l.sent)]
+	if answer.status == http.StatusTooManyRequests {
+		w.Header().Set("Retry-After", "1")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_ = json.NewEncoder(w).Encode(listenerwire.SenderRateLimited{Error: "envoy: the sending session has sent its most messages for now",
+			Reason: notify.ReasonSenderRateLimited, RetryAfterSeconds: 1, MessagesPerMinute: 30, Burst: 10})
+		return
+	}
+	if len(l.sent) <= l.maybeStored || answer.status == http.StatusServiceUnavailable {
 		w.Header().Set("Retry-After", "1")
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_ = json.NewEncoder(w).Encode(listenerwire.APIError{Code: listenerwire.CodeMaybeStored,
@@ -63,7 +83,26 @@ func (l *wireListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Reason: notify.ReasonReceiptTimeout, DedupeKey: request.DedupeKey, Holder: "ses_architect"})
 		return
 	}
+	if l.taken == nil {
+		l.taken = map[wireTaken]bool{}
+	}
+	l.taken[wireTaken{topic: sent.topic, key: sent.key, digest: sha256.Sum256([]byte(sent.payload))}] = true
 	w.WriteHeader(http.StatusOK)
+	if answer.holder != "" {
+		_ = json.NewEncoder(w).Encode(listenerwire.PublishResponse{Holder: answer.holder})
+	}
+}
+
+func (l *wireListener) takenCopies(topic string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	copies := 0
+	for taken := range l.taken {
+		if taken.topic == topic {
+			copies++
+		}
+	}
+	return copies
 }
 
 func (l *wireListener) envelopes() []wireEnvelope {
@@ -132,7 +171,7 @@ func TestACatchUpRetriedAfterAMaybeStoredPublishSendsItsFirstBytesAgain(t *testi
 		t.Fatalf("listener did not take the notice, but the worker lane holds %+v", got)
 	}
 	d.write(t, "retry the catch-up", func(ctx context.Context, tx pgx.Tx) error {
-		return d.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, d.now, failed.Error(), nil)
+		return d.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, record.OutboxRetry{NextAt: d.now, LastError: failed.Error()})
 	})
 	d.putSpecGate(t, "artifact-spec", 8)
 	leased, queued = leaseCatchUp(t, d.pool, d.records, "LEGION-1", d.now)
@@ -270,7 +309,7 @@ func TestACatchUpRetriedAndNotConfirmedIsCopiedWithItsFirstBytes(t *testing.T) {
 		t.Fatal("the catch-up answered 503 maybe_stored finished, want it to fail so that the row retries")
 	}
 	d.write(t, "retry the catch-up", func(ctx context.Context, tx pgx.Tx) error {
-		return d.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, d.now, failed.Error(), nil)
+		return d.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, record.OutboxRetry{NextAt: d.now, LastError: failed.Error()})
 	})
 	d.putSpecGate(t, "artifact-spec", 8)
 	leased, queued = leaseCatchUp(t, d.pool, d.records, "LEGION-1", d.now)
@@ -323,7 +362,7 @@ func TestACopyTakesNoFieldTheKeptBytesDoNotNameFromItsQueuedPayload(t *testing.T
 		t.Fatal("the catch-up answered 503 maybe_stored finished, want it to fail so that the row retries")
 	}
 	d.write(t, "retry the catch-up", func(ctx context.Context, tx pgx.Tx) error {
-		return d.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, d.now, failed.Error(), nil)
+		return d.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, record.OutboxRetry{NextAt: d.now, LastError: failed.Error()})
 	})
 	d.write(t, "make the queued payload name what the kept bytes do not", func(ctx context.Context, tx pgx.Tx) error {
 		var encoded []byte

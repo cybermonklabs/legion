@@ -1065,6 +1065,7 @@ func main() {
 	met.NewGaugeFunc("envoy_kv_buckets_missing", "Copied KV buckets the listener last found missing; no listener creates one", func() int64 { return int64(missing.count()) })
 
 	mux := http.NewServeMux()
+	registerBrokerTokenClock(mux)
 
 	mux.Handle("/metrics", met.Handler())
 

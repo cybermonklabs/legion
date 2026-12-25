@@ -61,11 +61,11 @@ func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish De
 }
 
 const outboxColumns = `id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
-	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx, first_publish, write_mark`
+	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx, retry_after_at, first_publish, write_mark`
 
 const (
-	enqueueOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
-		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9)`
+	enqueueOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, retry_after_at)
+		values ($1, $2, $3, $4, $5, $6, coalesce($7::timestamptz, now()), $8, $9, $10)`
 	enqueueGatewayClassConflictSQL = `
 		on conflict (issue, payload) where kind = 'gateway_class'
 		do update set next_at = least(outbox.next_at, excluded.next_at), lease_token = ` + queueAgainLeaseSQL
@@ -91,7 +91,7 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 	}
 	var id int64
 	if err := tx.QueryRow(ctx, statement+" returning id",
-		string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, createdAt, row.LeaseToken, row.LeaseUntil).Scan(&id); err != nil {
+		string(row.Kind), row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError, createdAt, row.LeaseToken, row.LeaseUntil, row.RetryAfterAt).Scan(&id); err != nil {
 		return 0, fmt.Errorf("enqueue %s for %s: %w", row.Kind, row.Issue, err)
 	}
 	noticelog.Queued(ctx, id, string(row.Kind), row.Issue, row.Payload)
@@ -223,7 +223,24 @@ func (s *Postgres) DropOutboxRow(ctx context.Context, tx pgx.Tx, row OutboxRow) 
 }
 
 func (s *Postgres) DropOutboxRows(ctx context.Context, tx pgx.Tx, rows []int64) error {
-	if _, err := tx.Exec(ctx, "delete from outbox where id = any($1)", rows); err != nil {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return err
+	}
+	if err := lockNoticeRows(ctx, tx, rows); err != nil {
+		return err
+	}
+	keys, err := noticeKeysOfRows(ctx, tx, rows)
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		if err := endLogicalNotice(ctx, tx, key, time.Now().UTC()); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(ctx, `delete from outbox where id = any($1) and (kind <> 'notice'
+		or (not exists(select 1 from parked_decisions where claimed_by=outbox.id)
+			and not exists(select 1 from readmitted_approvals where claimed_by=outbox.id)))`, rows); err != nil {
 		return fmt.Errorf("delete the outbox rows %v: %w", rows, err)
 	}
 	return nil

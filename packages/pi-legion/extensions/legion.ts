@@ -11,7 +11,6 @@ import {
   sessionDispatchSettings,
   sessionEnvoySettings,
 } from "@legion/envoy-client/session-settings";
-import { createEnvoyClient } from "@legion/envoy-client/transport";
 import {
   createFailureLogGate,
   createLegionDaemonClient,
@@ -27,11 +26,7 @@ import {
   readEnvoyPluginInterface,
 } from "@legion/pi-shared/interface";
 import { mintClaimGrant } from "@legion/pi-shared/legion-phase-ops";
-import {
-  createPhaseReminder,
-  type EnvoyPublish,
-  ompReminderSender,
-} from "@legion/pi-shared/phase-reminder";
+import { createPhaseReminder, ompReminderSender } from "@legion/pi-shared/phase-reminder";
 import {
   assistantRanTool,
   isInbound,
@@ -100,9 +95,13 @@ import { sessionActivityPeriodMs } from "../src/session-activity-period";
 import { applySessionTitle, legionSessionTitle } from "../src/session-title";
 import { controllerProcess, daemonLaunchedController } from "../src/slack-channels";
 import { createStallAborter } from "../src/stall-abort";
-import { createStallTeller } from "../src/stall-evidence";
 import { createStallExits } from "../src/stall-exits";
 import { createStallProcesses, type StallProcessesDeps } from "../src/stall-recovery";
+import {
+  createNoticePublisher,
+  createStallPublisher,
+  createStallTeller,
+} from "../src/stall-teller";
 import { createLegionTool } from "../src/tools";
 import { createTurnOutcomeReporter } from "../src/turn-outcome";
 import {
@@ -231,24 +230,14 @@ export default function legionExtension(pi: PiApi): void {
       ? undefined
       : claimSession.capability(paneContext.sessionManager.getSessionId());
   const limits = stallLimits(process.env, logger, process.env.LEGION_ROLE);
-  let noticePublisher: Promise<EnvoyPublish | undefined> | undefined;
-  const publisher = (): Promise<EnvoyPublish | undefined> => {
-    noticePublisher ??= sessionEnvoySettings(sessionConfigFile("omp", process.env), process.env, {
+  const loadEnvoySettings = () =>
+    sessionEnvoySettings(sessionConfigFile("omp", process.env), process.env, {
       cwd: process.cwd(),
       nats: false,
       session: currentSessionID,
-    })
-      .then((envoy) =>
-        envoy.enabled
-          ? createEnvoyClient({ baseUrl: envoy.url, credential: envoy.credential, fetch }).publish
-          : undefined
-      )
-      .catch((error: unknown) => {
-        noticePublisher = undefined;
-        throw error;
-      });
-    return noticePublisher;
-  };
+    });
+  const publisher = createNoticePublisher({ loadSettings: loadEnvoySettings, fetch });
+  const stallPublisher = createStallPublisher({ loadSettings: loadEnvoySettings, fetch });
   const phaseReminder = createPhaseReminder({
     sendReminder: ompReminderSender(pi),
     turnPending: () =>
@@ -397,6 +386,7 @@ export default function legionExtension(pi: PiApi): void {
     void stallWatch?.sweep();
   };
   const armStallWatch = (session: LegionSessionKind): void => {
+    const openCalls = () => stallWatch?.openCalls() ?? [];
     const stateDir = requiredEnvironment(process.env, "LEGION_STATE_DIR");
     stallWatch = createStallWatchdog({
       now: Date.now,
@@ -407,7 +397,7 @@ export default function legionExtension(pi: PiApi): void {
           const file = paneContext?.sessionManager.getSessionFile();
           return file?.endsWith(".jsonl") === true ? file : undefined;
         },
-        openCalls: () => stallWatch?.openCalls() ?? [],
+        openCalls,
         backgroundJobs: () => paneContext?.getAsyncJobSnapshot?.()?.running ?? [],
         log: logger,
       }),
@@ -417,13 +407,14 @@ export default function legionExtension(pi: PiApi): void {
         claim: paneClaim,
         project: process.env.LEGION_PROJECT,
         readOwed: (input, signal) => roleDaemon().owed(input, { signal }),
-        publisher,
+        publisher: stallPublisher,
         reportStopped: async (claim, report) => {
           const daemon = roleDaemon();
           const grantId = await mintClaimGrant(daemon, claim);
           await daemon.stallStopped({ grantId, ...report });
         },
         appendEntry: (customType, data) => pi.appendEntry(customType, data),
+        openCalls,
         log: logger,
       }),
       aborter: createStallAborter({

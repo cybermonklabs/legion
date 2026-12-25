@@ -80,7 +80,9 @@ export function fileTokenCredential(
         DPoP: await key.proof({ method, url: proofUrl, accessToken: token }),
       };
     },
-    stale(): void {},
+    stale(): boolean {
+      return false;
+    },
     secret: () => presented,
   };
 }

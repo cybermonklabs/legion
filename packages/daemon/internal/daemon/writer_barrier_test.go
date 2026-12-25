@@ -367,7 +367,7 @@ var writerRows = []writerRow{
 		report := rig.report(t, "evt-failed", 0)
 		return rig.pool, func(ctx context.Context) error { return rig.runner.rehold(ctx, report) }
 	}},
-	{name: "outbox lane: the finish of a refused no-reader notice (endRefusedNoReader)", prepare: refusedNoReaderNotice},
+	{name: "outbox lane: the end of a refused no-reader notice (endNotice)", prepare: refusedNoReaderNotice},
 	onOwner("outbox lane: checkLeftPodWorkspace", leftPodCloseOwner),
 	{name: "outbox lane: declineRelease", prepare: declinedRelease},
 	onOwner("outbox lane: cancelRelease", releaseCancelOwner),

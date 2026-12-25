@@ -2,51 +2,25 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import {
-  type LegionOwed,
-  type LegionState,
-  LegionStateResponse,
-} from "@legion/contracts/legion-api";
-import {
-  EnvoyApiError,
-  type KeyTakenResult,
-  type PublishInput,
-  type PublishResult,
-} from "@legion/envoy-client/transport";
+import type { PublishInput } from "@legion/envoy-client/transport";
 import { LegionDaemonApiError, type OwedInput } from "@legion/pi-shared/daemon-client";
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
-import type { EnvoyPublish } from "@legion/pi-shared/phase-reminder";
-import { DEFAULT_STALL_LIMITS, defaultCallBoundMs } from "@legion/pi-shared/stall-limits";
-import {
-  createStallWatchdog,
-  type StallCall,
-  type StallEvidence,
-  type StallWatchdog,
-  type StallWatchdogTeller,
-} from "@legion/pi-shared/stall-watchdog";
-import { turn } from "@legion/test-fixtures/fake-clock";
+import type { StallWatchdogTeller } from "@legion/pi-shared/stall-watchdog";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { settled, until } from "@legion/test-fixtures/wait";
-import type { LegionSessionKind } from "./classify";
+import { until } from "@legion/test-fixtures/wait";
+import { callOf, claimOf, evidenceOf, MINUTE, SECOND, START } from "../test/stall-fixtures";
 import {
   boundedText,
-  createStallTeller,
   readStallProcesses,
   STALL_DIGEST_LIMIT,
   STALL_READ_ENVIRONMENT,
   STALL_WATCH_ENTRY,
-  type StallEvidenceRecord,
   type StallStoppedReport,
-  type StallWatchRecord,
   stallArgumentsDigest,
   stallEvidenceRecord,
-  stallNoticeTopic,
   stallProcessTree,
 } from "./stall-evidence";
-
-const SECOND = 1_000;
-const MINUTE = 60 * SECOND;
-const START = 1_793_000_000_000;
+import { createStallTeller } from "./stall-teller";
 
 const spawned: Bun.Subprocess[] = [];
 
@@ -155,7 +129,7 @@ test("a machine whose /proc cannot be read records that, never an empty tree", a
     expect(scan.reason).toContain(absent);
     expect(stallProcessTree(scan)).toEqual({ read: false, reason: scan.reason });
     const record = stallEvidenceRecord(evidenceOf({ tree: stallProcessTree(scan) }), START, {
-      session: { kind: "phase-worker", role: "tester", tree: "INFRA-1000", issue: "INFRA-1274" },
+      session: { kind: "phase-worker", role: "tester", tree: "ACME-1000", issue: "ACME-1274" },
       claim: claimOf(),
     });
     expect(record.tree).toEqual({ read: false, reason: scan.reason });
@@ -164,60 +138,18 @@ test("a machine whose /proc cannot be read records that, never an empty tree", a
   }
 });
 
-function callOf(over: Partial<StallCall> = {}): StallCall {
-  return {
-    toolCallId: "toolu_stuck",
-    toolName: "bash",
-    input: { command: "sleep 100000", pty: true },
-    startedAt: START,
-    deadlineMs: undefined,
-    step: 0,
-    steppedAt: undefined,
-    told: undefined,
-    ...over,
-  };
-}
-
-function evidenceOf(over: Partial<StallEvidence> = {}): StallEvidence {
-  return {
-    call: callOf(),
-    overdue: {
-      rule: { kind: "bound", boundMs: 60 * MINUTE },
-      openMs: 65 * MINUTE,
-      pastMs: 5 * MINUTE,
-    },
-    tree: { read: true, processes: [] },
-    ...over,
-  };
-}
-
-const CLAIM_SECRET = fixtureSecret("claim");
-
-function claimOf(over: Partial<ClaimCapability> = {}): ClaimCapability {
-  return {
-    sessionID: "ses_worker",
-    claimToken: "claim-token",
-    generation: 3,
-    tree: "INFRA-1000",
-    issue: "INFRA-1274",
-    role: "implementer",
-    secret: CLAIM_SECRET,
-    ...over,
-  };
-}
-
 test("the record names the tool, the digest, the start, the age and the real tree", async () => {
   const pid = await child({ PI_TOOL_CALL_ID: "toolu_stuck" });
   const tree = stallProcessTree(await readStallProcesses());
   const at = START + 65 * MINUTE;
   const record = stallEvidenceRecord(evidenceOf({ tree }), at, {
-    session: { kind: "phase-worker", role: "implementer", tree: "INFRA-1000", issue: "INFRA-1274" },
+    session: { kind: "phase-worker", role: "implementer", tree: "ACME-1000", issue: "ACME-1274" },
     claim: claimOf(),
   });
 
   expect(record.kind).toBe("evidence");
   expect(record.at).toBe(new Date(at).toISOString());
-  expect(record.issue).toBe("INFRA-1274");
+  expect(record.issue).toBe("ACME-1274");
   expect(record.role).toBe("implementer");
   expect(record.toolCallId).toBe("toolu_stuck");
   expect(record.tool).toBe("bash");
@@ -267,82 +199,40 @@ test("an argument far longer than the bound is cut to it rather than written who
   expect(stallArgumentsDigest({ command: "one\n  two\n" })).toBe('command="one\\n two\\n"');
 });
 
-type RigAnswer =
-  | Pick<PublishResult, "kept" | "keptUntil">
-  | KeyTakenResult
-  | string
-  | EnvoyApiError;
-
-interface TellerRig {
+interface StopReportRig {
   readonly teller: StallWatchdogTeller;
-  readonly entries: StallWatchRecord[];
   readonly published: PublishInput[];
   readonly warnings: { readonly message: string; readonly context?: Record<string, unknown> }[];
   readonly waits: number[];
-  publishAnswer: RigAnswer;
-  nextAnswers: RigAnswer[];
-  envoy: boolean;
-  transcriptWritable: boolean;
-  owed: LegionOwed | string;
   readonly asked: OwedInput[];
-  claim: ClaimCapability | undefined;
-  buildPublisher: (() => Promise<void>) | undefined;
   readonly reported: { readonly claim: ClaimCapability; readonly report: StallStoppedReport }[];
   reportAnswer: string | undefined;
   nextReportAnswers: (Error | undefined)[];
 }
 
-function tellerRig(
-  options: {
-    session?: LegionSessionKind;
-    claim?: ClaimCapability | undefined;
-    project?: string;
-    now?: () => number;
-  } = {}
-): TellerRig {
-  const state: Omit<TellerRig, "teller"> = {
-    entries: [],
+function rootArchitectRig(): StopReportRig {
+  const state: Omit<StopReportRig, "teller"> = {
     published: [],
     warnings: [],
     waits: [],
-    publishAnswer: {},
-    nextAnswers: [],
-    envoy: true,
-    transcriptWritable: true,
-    owed: owedNaming("legion-legion-infra-1274-architect"),
     asked: [],
-    claim: "claim" in options ? options.claim : claimOf(),
-    buildPublisher: undefined,
     reported: [],
     reportAnswer: undefined,
     nextReportAnswers: [],
   };
-  const publish: EnvoyPublish = async (input) => {
-    state.published.push(input);
-    const answer = state.nextAnswers.shift() ?? state.publishAnswer;
-    if (typeof answer === "string") throw new Error(answer);
-    if (answer instanceof EnvoyApiError) throw answer;
-    return answer;
-  };
   const teller = createStallTeller({
-    now: options.now ?? (() => START),
-    session: () =>
-      options.session ?? {
-        kind: "phase-worker",
-        role: "implementer",
-        tree: "INFRA-1000",
-        issue: "INFRA-1274",
-      },
-    claim: () => state.claim,
-    project: options.project ?? "legion",
+    now: () => START,
+    session: () => ({ kind: "root-architect", tree: "ACME-1000" }),
+    claim: () => claimOf({ issue: "ACME-1000", role: "architect", sessionID: "ses_root" }),
+    project: "legion",
     readOwed: async (input) => {
       state.asked.push(input);
-      if (typeof state.owed === "string") throw new Error(state.owed);
-      return state.owed;
+      return { owes: false, work: "" };
     },
-    publisher: async () => {
-      await state.buildPublisher?.();
-      return state.envoy ? publish : undefined;
+    publisher: async (beforeSend) => async (input) => {
+      beforeSend();
+      state.published.push(input);
+      return {};
     },
     reportStopped: async (claim, report) => {
       state.reported.push({ claim, report });
@@ -351,13 +241,13 @@ function tellerRig(
       if (next instanceof Error) throw next;
       if (next !== undefined) throw new Error(next);
     },
-    appendEntry: (customType, data) => {
+    appendEntry: (customType) => {
       expect(customType).toBe(STALL_WATCH_ENTRY);
-      if (!state.transcriptWritable) throw new Error("the transcript is not writable");
-      state.entries.push(data as StallWatchRecord);
     },
+    openCalls: () => [callOf()],
     log: {
       debug: () => {},
+      info: () => {},
       warn: (message, context) => state.warnings.push({ message, ...(context ? { context } : {}) }),
     },
     owedBoundMs: 200,
@@ -367,148 +257,6 @@ function tellerRig(
   });
   return Object.assign(state, { teller });
 }
-
-function owedNaming(architect: string | undefined): LegionOwed {
-  return {
-    owes: true,
-    work: "the implementing phase of INFRA-1274",
-    ...(architect === undefined ? {} : { architect }),
-  };
-}
-
-function stateGolden(): LegionState {
-  const file = path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api/state.json");
-  return LegionStateResponse.parse(JSON.parse(readFileSync(file, "utf8")));
-}
-
-test("a phase worker's session tells the issue's own live architect, with the evidence", async () => {
-  const rig = tellerRig();
-  const told = await rig.teller.tellOverdue(evidenceOf());
-
-  expect(told).toEqual({ evidenceWritten: true, ownerTold: true });
-  const written = rig.entries[0] as StallEvidenceRecord;
-  expect(written.kind).toBe("evidence");
-  expect(written.tool).toBe("bash");
-  expect(written.arguments).toBe('command="sleep 100000" pty=true');
-  expect(rig.published).toHaveLength(1);
-  const notice = rig.published[0] as PublishInput;
-  expect(notice.topic).toBe("notifications.role.legion-legion-infra-1274-architect");
-  expect(notice.message).toContain("The implementer of INFRA-1274 has a `bash` call");
-  expect(notice.message).toContain('command="sleep 100000" pty=true');
-  expect(JSON.parse(notice.payload as string)).toEqual(written);
-  expect(notice.idempotencyKey).toBe("legion-stall:toolu_stuck");
-  expect(notice).not.toHaveProperty("keep");
-  expect("sourceSessionID" in notice && notice.sourceSessionID).toBe("ses_worker");
-  expect(rig.asked).toEqual([
-    { claimToken: "claim-token", sessionId: "ses_worker", secret: CLAIM_SECRET },
-  ]);
-});
-
-test("a notice whose claim ended while the publisher was built is not sent under the ended claim", async () => {
-  const rig = tellerRig();
-  const building = Promise.withResolvers<void>();
-  const built = Promise.withResolvers<void>();
-  rig.buildPublisher = () => {
-    building.resolve();
-    return built.promise;
-  };
-  const telling = rig.teller.tellOverdue(evidenceOf());
-  await settled("the publisher's build to start", building.promise);
-  rig.claim = undefined;
-  built.resolve();
-
-  expect(await telling).toEqual({ evidenceWritten: true, ownerTold: false });
-  expect(rig.published).toEqual([]);
-  expect(rig.warnings.map((warning) => warning.message)).toContain(
-    "legion: this session's claim ended before its owner was told"
-  );
-});
-
-test("a notice whose claim changed while the publisher was built is not sent under the old claim", async () => {
-  const rig = tellerRig();
-  const building = Promise.withResolvers<void>();
-  const built = Promise.withResolvers<void>();
-  rig.buildPublisher = () => {
-    building.resolve();
-    return built.promise;
-  };
-  const telling = rig.teller.tellOverdue(evidenceOf());
-  await settled("the publisher's build to start", building.promise);
-  rig.claim = claimOf({ issue: "INFRA-1275" });
-  built.resolve();
-
-  expect(await telling).toEqual({ evidenceWritten: true, ownerTold: false });
-  expect(rig.published).toEqual([]);
-  expect(rig.warnings.map((warning) => warning.message)).toContain(
-    "legion: this session's claim changed before its owner was told"
-  );
-});
-
-test("a phase worker falls back to the tree's architect, as the reminder does", async () => {
-  const golden = stateGolden();
-  const child = golden.issues["LEGION-220"];
-  const architect = child?.architect;
-  if (child === undefined || architect === undefined) {
-    throw new Error("the state golden holds no LEGION-220 with an architect claim of its own");
-  }
-  expect(child.tree).toBe("LEGION-208");
-  expect(architect.state).toBe("failed");
-  const toldWith = async (owner: string) => {
-    const rig = tellerRig({
-      session: {
-        kind: "phase-worker",
-        role: "implementer",
-        tree: "LEGION-208",
-        issue: "LEGION-220",
-      },
-      claim: claimOf({ tree: "LEGION-208", issue: "LEGION-220" }),
-    });
-    rig.owed = { owes: true, work: "the implementing phase of LEGION-220", architect: owner };
-    await rig.teller.tellOverdue(evidenceOf());
-    return rig.published[0]?.topic;
-  };
-  expect(await toldWith("legion-legion-legion-208-architect")).toBe(
-    "notifications.role.legion-legion-legion-208-architect"
-  );
-  expect(await toldWith("legion-legion-legion-220-architect")).toBe(
-    "notifications.role.legion-legion-legion-220-architect"
-  );
-  const unnamed = tellerRig();
-  unnamed.owed = owedNaming(undefined);
-  await unnamed.teller.tellOverdue(evidenceOf());
-  expect(unnamed.published[0]?.topic).toBe("notifications.role.legion-legion-infra-1000-architect");
-  const silent = tellerRig();
-  silent.owed = "the daemon is unreachable";
-  await silent.teller.tellOverdue(evidenceOf());
-  expect(silent.published[0]?.topic).toBe("notifications.role.legion-legion-infra-1000-architect");
-});
-
-test("a phase worker on its tree's root issue tells that tree's architect too", async () => {
-  const rig = tellerRig({
-    session: { kind: "phase-worker", role: "tester", tree: "INFRA-1000", issue: "INFRA-1000" },
-    claim: claimOf({ issue: "INFRA-1000", role: "tester" }),
-  });
-  rig.owed = owedNaming("legion-legion-infra-1000-architect");
-  await rig.teller.tellOverdue(evidenceOf());
-  expect(rig.published[0]?.topic).toBe("notifications.role.legion-legion-infra-1000-architect");
-});
-
-function rootArchitectRig(): TellerRig {
-  return tellerRig({
-    session: { kind: "root-architect", tree: "INFRA-1000" },
-    claim: claimOf({ issue: "INFRA-1000", role: "architect", sessionID: "ses_root" }),
-  });
-}
-
-test("a root architect's overdue call publishes nothing, and its evidence is written", async () => {
-  const rig = rootArchitectRig();
-  expect(await rig.teller.tellOverdue(evidenceOf())).toEqual({
-    evidenceWritten: true,
-    ownerTold: false,
-  });
-  expect(rig.published).toEqual([]);
-  expect((rig.entries[0] as StallEvidenceRecord).kind).toBe("evidence");
-});
 
 test("a root architect's ladder that stops short is reported on the daemon's typed route, never to the controller", async () => {
   const rig = rootArchitectRig();
@@ -520,7 +268,7 @@ test("a root architect's ladder that stops short is reported on the daemon's typ
   expect(rig.published).toEqual([]);
   expect(rig.reported).toEqual([
     {
-      claim: claimOf({ issue: "INFRA-1000", role: "architect", sessionID: "ses_root" }),
+      claim: claimOf({ issue: "ACME-1000", role: "architect", sessionID: "ses_root" }),
       report: {
         toolCallId: callOf().toolCallId,
         tool: callOf().toolName,
@@ -617,310 +365,4 @@ test("a stopped report a daemon that predates the route answers 404 names the da
       why: "the daemon predates the stall/stopped route: upgrade the daemon before this plugin, and roll this plugin back before the daemon",
     }),
   });
-});
-
-test("the owner notice is kept", async () => {
-  const architect = tellerRig();
-  architect.publishAnswer = { kept: true, keptUntil: START + 60 * MINUTE };
-  expect(await architect.teller.tellOverdue(evidenceOf())).toEqual({
-    evidenceWritten: true,
-    ownerTold: false,
-  });
-  const topic = "notifications.role.legion-legion-infra-1274-architect";
-  expect(architect.published).toHaveLength(1);
-  expect(architect.published[0]?.topic).toBe(topic);
-  expect(architect.published[0]).not.toHaveProperty("keep");
-  expect(architect.warnings).toContainEqual({
-    message: "legion: the listener kept the stall notice; no owner has taken it",
-    context: expect.objectContaining({ topic }),
-  });
-});
-
-test("the controller's own session publishes nothing and writes its evidence instead", async () => {
-  const rig = tellerRig({ session: { kind: "controller" }, claim: undefined });
-  const told = await rig.teller.tellOverdue(evidenceOf());
-
-  expect(rig.published).toEqual([]);
-  expect(told).toEqual({ evidenceWritten: true, ownerTold: false });
-  expect((rig.entries[0] as StallEvidenceRecord).session).toBe("controller");
-  expect(rig.warnings.map((line) => line.message)).toContain(
-    "legion: a tool call of this session has not returned"
-  );
-  expect(rig.warnings.map((line) => line.message)).toContain(
-    "legion: nobody was told about this session's stuck tool call"
-  );
-});
-
-test("a session never publishes to the role its own session holds", async () => {
-  const rig = tellerRig({
-    session: { kind: "phase-worker", role: "architect", tree: "INFRA-1000", issue: "INFRA-1300" },
-    claim: claimOf({ issue: "INFRA-1300", role: "architect", sessionID: "ses_sub" }),
-  });
-  rig.owed = owedNaming("legion-legion-infra-1300-architect");
-  await rig.teller.tellOverdue(evidenceOf());
-  expect(rig.published[0]?.topic).toBe("notifications.role.legion-legion-infra-1000-architect");
-
-  expect(
-    stallNoticeTopic({
-      session: { kind: "phase-worker", role: "architect", tree: "INFRA-1000", issue: "INFRA-1000" },
-      claim: claimOf({ issue: "INFRA-1000", role: "architect" }),
-      project: "legion",
-      owner: "legion-legion-infra-1000-architect",
-      notice: "overdue",
-    })
-  ).toEqual({
-    kind: "none",
-    why: "this session holds the only architect role its notice could reach",
-  });
-
-  expect(
-    stallNoticeTopic({
-      session: { kind: "controller" },
-      claim: undefined,
-      project: "legion",
-      owner: undefined,
-      notice: "overdue",
-    })
-  ).toEqual({
-    kind: "none",
-    why: "the controller's own session is the owner, so its evidence is its transcript and its log",
-  });
-});
-
-test("a stall notice whose key another sender's message holds tells no owner", async () => {
-  const taken = tellerRig();
-  taken.publishAnswer = {
-    keyTaken: { eventId: "event-other", topic: "notifications.role.x", issuedAt: 1 },
-    delivered: false,
-  };
-  expect(await taken.teller.tellOverdue(evidenceOf())).toEqual({
-    evidenceWritten: true,
-    ownerTold: false,
-  });
-  expect(taken.warnings.map((line) => line.message)).toContain(
-    "legion: the owner was not told about this session's stuck tool call"
-  );
-
-  const told = tellerRig();
-  told.publishAnswer = {};
-  expect(await told.teller.tellOverdue(evidenceOf())).toMatchObject({ ownerTold: true });
-});
-
-// If this test fails because it is brittle, delete it.
-test("a refused publish and a session with Envoy off leave a line in the log", async () => {
-  const refused = tellerRig();
-  refused.publishAnswer = 'listener returned 404 Not Found: {"reason":"unclaimed"}';
-  expect(await refused.teller.tellOverdue(evidenceOf())).toEqual({
-    evidenceWritten: true,
-    ownerTold: false,
-  });
-  expect(refused.warnings.map((line) => line.message)).toContain(
-    "legion: the owner was not told about this session's stuck tool call"
-  );
-
-  const off = tellerRig();
-  off.envoy = false;
-  expect(await off.teller.tellOverdue(evidenceOf())).toEqual({
-    evidenceWritten: true,
-    ownerTold: false,
-  });
-  expect(off.published).toEqual([]);
-  expect(off.warnings.map((line) => line.message)).toContain(
-    "legion: Envoy is off for this session, so its owner was not told"
-  );
-
-  const unwritable = tellerRig();
-  unwritable.transcriptWritable = false;
-  expect(await unwritable.teller.tellOverdue(evidenceOf())).toEqual({
-    evidenceWritten: false,
-    ownerTold: true,
-  });
-
-  const unbuildable = tellerRig({ claim: claimOf({ issue: "not-an-issue-key" }) });
-  expect(await unbuildable.teller.tellOverdue(evidenceOf())).toEqual({
-    evidenceWritten: true,
-    ownerTold: false,
-  });
-  expect(unbuildable.published).toEqual([]);
-});
-
-test("each step and each stop is recorded, and a stop is told once", async () => {
-  const rig = tellerRig();
-  await rig.teller.recordStep({
-    call: callOf(),
-    step: "end-processes",
-    openMs: 65 * MINUTE,
-    outcome: "ended 1 process of the call",
-  });
-  expect(rig.entries[0]).toEqual({
-    kind: "step",
-    at: new Date(START).toISOString(),
-    toolCallId: "toolu_stuck",
-    tool: "bash",
-    step: "end-processes",
-    openMs: 65 * MINUTE,
-    outcome: "ended 1 process of the call",
-  });
-
-  await rig.teller.tellStopped(callOf(), {
-    kind: "exit-cap",
-    exits: 3,
-    reason: "the exit cap was reached",
-  });
-  await rig.teller.tellStopped(callOf(), {
-    kind: "exit-cap",
-    exits: 3,
-    reason: "the exit cap was reached",
-  });
-  expect(rig.entries.filter((entry) => entry.kind === "stopped")).toHaveLength(2);
-  expect(rig.published).toHaveLength(1);
-  expect(rig.published[0]?.message).toContain("cannot recover from on its own");
-  expect(rig.published[0]?.idempotencyKey).toBe("legion-stall-stopped:toolu_stuck");
-});
-
-function senderRateLimited(retryAfterSeconds: number): EnvoyApiError {
-  return refusal429({
-    error:
-      "Your sending is rate limited. This message was not sent. This listener lets one session " +
-      `send 4 messages a minute and 2 at once. You can send it again after ${retryAfterSeconds} seconds.`,
-    reason: "sender_rate_limited",
-    retry_after_seconds: retryAfterSeconds,
-    messages_per_minute: 4,
-    burst: 2,
-  });
-}
-
-function refusal429(body: Record<string, unknown>): EnvoyApiError {
-  return new EnvoyApiError({
-    method: "POST",
-    url: "http://listener.test/v1/messages/publish",
-    status: 429,
-    responseBody: JSON.stringify(body),
-  });
-}
-
-function resendEnded(rig: TellerRig, ending: string): Promise<unknown> {
-  return until(`the resend's last line, that ${ending}`, () =>
-    rig.warnings.find((line) => line.message.includes(ending))
-  );
-}
-
-const GIVEN_UP = "it was given up after 4 sends";
-
-test("a stall notice rate limited by the listener is sent again under its key after the wait", async () => {
-  const rig = tellerRig();
-  rig.nextAnswers = [senderRateLimited(2)];
-  expect(await rig.teller.tellOverdue(evidenceOf())).toEqual({
-    evidenceWritten: true,
-    ownerTold: false,
-  });
-  await resendEnded(rig, "its owner was told");
-
-  expect(rig.waits).toEqual([2 * SECOND]);
-  expect(rig.published).toHaveLength(2);
-  expect(rig.published[1]?.idempotencyKey).toBe("legion-stall:toolu_stuck");
-  expect(rig.published[1]).toEqual(rig.published[0] as PublishInput);
-  expect(await rig.teller.tellOverdue(evidenceOf())).toEqual({
-    evidenceWritten: true,
-    ownerTold: true,
-  });
-  expect(rig.published).toHaveLength(2);
-  expect(rig.warnings).toContainEqual({
-    message: expect.stringContaining("the wait the listener named"),
-    context: expect.objectContaining({ retryAfterSeconds: 2, sends: 1 }),
-  });
-  expect(rig.warnings).toContainEqual({
-    message: expect.stringContaining("its owner was told"),
-    context: expect.objectContaining({ sends: 2 }),
-  });
-});
-
-test("a stall notice rate limited 4 times is sent 4 times and then given up", async () => {
-  const rig = tellerRig();
-  rig.nextAnswers = [2, 3, 5, 7].map(senderRateLimited);
-  await rig.teller.tellOverdue(evidenceOf());
-  await resendEnded(rig, GIVEN_UP);
-
-  expect(rig.published).toHaveLength(4);
-  for (const input of rig.published) expect(input).toEqual(rig.published[0] as PublishInput);
-  expect(rig.waits).toEqual([2 * SECOND, 3 * SECOND, 5 * SECOND]);
-  expect(rig.warnings.filter((line) => line.message.includes(GIVEN_UP))).toHaveLength(1);
-  expect(rig.warnings.at(-1)?.message).toContain(GIVEN_UP);
-  expect(await rig.teller.tellOverdue(evidenceOf())).toEqual({
-    evidenceWritten: true,
-    ownerTold: false,
-  });
-});
-
-test("a 429 rate limited for another reason is not sent again", async () => {
-  for (const refusal of [
-    refusal429({ error: "too many requests", reason: "rate_limited", retry_after_seconds: 2 }),
-    refusal429({ error: "too many access tokens checked from this address" }),
-  ]) {
-    const rig = tellerRig();
-    rig.nextAnswers = [refusal];
-    expect(await rig.teller.tellOverdue(evidenceOf())).toEqual({
-      evidenceWritten: true,
-      ownerTold: false,
-    });
-    await turn();
-    expect(rig.waits).toEqual([]);
-    expect(rig.published).toHaveLength(1);
-    expect(rig.warnings.map((line) => line.message)).toContain(
-      "legion: the owner was not told about this session's stuck tool call"
-    );
-  }
-});
-
-function watchdogWith(teller: StallWatchdogTeller, clock: () => number): StallWatchdog {
-  return createStallWatchdog({
-    now: clock,
-    limits: { ...DEFAULT_STALL_LIMITS, callBoundMs: defaultCallBoundMs("tester") },
-    isIdle: () => false,
-    processes: { tree: () => ({ read: true, processes: [] }), endCall: () => 0 },
-    teller,
-    aborter: { abortTurn: () => {}, sendMessage: () => {} },
-    exits: { counter: { read: () => 0, write: () => true }, exitProcess: () => {} },
-    log: { debug: () => {}, warn: () => {} },
-  });
-}
-
-test("a second sweep of the same still-open call sends no second message", async () => {
-  let clock = START;
-  const rig = tellerRig({ now: () => clock });
-  const watchdog = watchdogWith(rig.teller, () => clock);
-  watchdog.callRequested({ toolName: "eval", toolCallId: "toolu_stuck", input: { code: "1" } });
-  watchdog.executionStarted({ toolName: "eval", toolCallId: "toolu_stuck", args: { code: "1" } });
-
-  clock += 61 * MINUTE;
-  await watchdog.sweep();
-  expect(rig.published).toHaveLength(1);
-
-  clock += 3 * MINUTE;
-  await watchdog.sweep();
-  clock += 3 * MINUTE;
-  await watchdog.sweep();
-  expect(rig.published).toHaveLength(1);
-  expect(rig.entries.filter((entry) => entry.kind === "evidence")).toHaveLength(1);
-  expect(rig.entries.filter((entry) => entry.kind === "step").length).toBeGreaterThan(1);
-
-  const again = await rig.teller.tellOverdue(evidenceOf({ call: callOf({ toolName: "eval" }) }));
-  expect(again).toEqual({ evidenceWritten: true, ownerTold: true });
-  expect(rig.published).toHaveLength(1);
-});
-
-test("a call that ends before the bound sends nothing at all", async () => {
-  let clock = START;
-  const rig = tellerRig({ now: () => clock });
-  const watchdog = watchdogWith(rig.teller, () => clock);
-  watchdog.callRequested({ toolName: "eval", toolCallId: "toolu_quick", input: {} });
-  watchdog.executionStarted({ toolName: "eval", toolCallId: "toolu_quick", args: {} });
-  clock += 59 * MINUTE;
-  await watchdog.sweep();
-  watchdog.executionEnded({ toolCallId: "toolu_quick" });
-  clock += 10 * MINUTE;
-  await watchdog.sweep();
-
-  expect(rig.published).toEqual([]);
-  expect(rig.entries).toEqual([]);
 });

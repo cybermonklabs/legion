@@ -66,7 +66,8 @@ func (s *Postgres) OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseT
 }
 
 func (s *Postgres) ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow, now time.Time) (bool, error) {
-	tag, err := tx.Exec(ctx, "update outbox set next_at = $2 where id = $1 and next_at > $2", row.ID, now)
+	tag, err := tx.Exec(ctx, `update outbox set next_at = greatest($2::timestamptz, retry_after_at)
+		where id = $1 and next_at > greatest($2::timestamptz, retry_after_at)`, row.ID, now)
 	if err != nil {
 		return false, fmt.Errorf("expedite outbox row %d: %w", row.ID, err)
 	}
@@ -83,6 +84,9 @@ func heldUnder(p string) string {
 }
 
 func finishLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error) {
+	if _, err := lockNoticeRow(ctx, tx, id, true); err != nil {
+		return false, err
+	}
 	tag, err := tx.Exec(ctx, "delete from outbox where id = $1 and lease_token = $2", id, leaseToken)
 	if err != nil {
 		return false, fmt.Errorf("finish outbox row %d: %w", id, err)
@@ -115,14 +119,25 @@ func (s *Postgres) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, 
 	return nil
 }
 
-func (s *Postgres) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, first FirstPublish) (FirstPublish, error) {
+// KeepFirstPublish runs under leaseToken before each send of row id and answers the bytes the send
+// sends: first, kept with the answer "sending" and sent_at at now where the row keeps none, or the
+// row's kept first publish. A kept one's answer moves for the send in the same statement: none or
+// "sending" becomes "maybe_stored", since an earlier send may have stored the bytes; "not_stored"
+// becomes "sending" with sent_at at now, since no earlier send stored anything; "maybe_stored" and
+// "handled" stay. It answers ErrOutboxLeaseLost where the lease no longer holds the row.
+func (s *Postgres) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, first FirstPublish, now time.Time) (FirstPublish, error) {
 	encoded, err := json.Marshal(first)
 	if err != nil {
 		return FirstPublish{}, fmt.Errorf("encode the first publish of outbox row %d: %w", id, err)
 	}
 	var kept []byte
-	err = tx.QueryRow(ctx, `update outbox set first_publish = coalesce(first_publish, $3::jsonb)
-		where id = $1 and `+heldUnder("$2")+` returning first_publish`, id, leaseToken, string(encoded)).Scan(&kept)
+	err = tx.QueryRow(ctx, `update outbox set first_publish = case
+			when first_publish is null then $3::jsonb || jsonb_build_object('answer', $5::text, 'sent_at', $4::timestamptz)
+			when first_publish->>'answer' = $7 then first_publish || jsonb_build_object('answer', $5::text, 'sent_at', $4::timestamptz)
+			when first_publish->>'answer' in ($6, $8) then first_publish
+			else first_publish || jsonb_build_object('answer', $6::text) end
+		where id = $1 and `+heldUnder("$2")+` returning first_publish`,
+		id, leaseToken, string(encoded), now.UTC(), answerSending, answerMaybeStored, answerNotStored, answerHandled).Scan(&kept)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return FirstPublish{}, fmt.Errorf("keep the first publish of outbox row %d: %w", id, ErrOutboxLeaseLost)
 	}
@@ -182,15 +197,9 @@ func (s *Postgres) RefreshQueuedTick(ctx context.Context, tx pgx.Tx, project str
 	return tag.RowsAffected() > 0, nil
 }
 
-func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error {
-	if _, err := tx.Exec(ctx, `update outbox set attempts = attempts + 1, next_at = $3, last_error = $4,
-		awaits_pod_since = case when $5::timestamptz is null then null else coalesce(awaits_pod_since, $5::timestamptz) end,
-		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, storetext.FarSideError(lastErr), awaitsPodAt); err != nil {
-		return fmt.Errorf("retry outbox row %d: %w", id, err)
-	}
-	return nil
-}
-
+// leaseToken holds it, a lease an enqueue marked queued again (queuedAgainMark) included. It
+// leaves the row's send floor (retry_after_at) as it stands, so the row's next send after the
+// release still waits for any floor a listener's 429 set (the daemon's beforeRoleSend).
 func (s *Postgres) HoldOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string) error {
 	if _, err := tx.Exec(ctx, `update outbox set next_at = $3, last_error = $4,
 		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, lastErr); err != nil {

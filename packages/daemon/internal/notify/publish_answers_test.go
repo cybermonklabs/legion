@@ -48,11 +48,11 @@ type capturedAnswerRule struct {
 var capturedAnswerRules = map[string]capturedAnswerRule{
 	"503-starting": {listener: capturedListener, reading: readRetried,
 		status: 503, fields: map[string]any{"error": "service starting"}},
-	"401-unauthorized": {listener: capturedListener, reading: readRetried,
+	"401-unauthorized": {listener: capturedListener, reading: readFinal,
 		status: 401, fields: map[string]any{"error": "unauthorized"}},
 	"503-identity-unchecked": {listener: capturedListener, reading: readRetried,
 		status: 503, retryAfter: "1", errorHas: "this identity token could not be checked"},
-	"421-host": {listener: capturedListener, reading: readRetried,
+	"421-host": {listener: capturedListener, reading: readFinal,
 		status: 421, errorHas: "is not a host this listener serves"},
 	"413-body": {listener: capturedListener, reading: readMessageRefused,
 		status: 413, errorHas: "body too large"},
@@ -91,6 +91,9 @@ var capturedAnswerRules = map[string]capturedAnswerRule{
 		status: 504, fields: map[string]any{"reason": ReasonDeliveryFailed}},
 	"504-receipt-timeout": {listener: capturedReceiptListener, reading: readNotDelivered,
 		status: 504, fields: map[string]any{"reason": ReasonReceiptTimeout}},
+	"409-stream-refused":           {reading: readStreamRefused},
+	"503-keep-failed":              {reading: readRetried},
+	"503-keep-failed-maybe-stored": {reading: readRetried},
 }
 
 var capturedCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)

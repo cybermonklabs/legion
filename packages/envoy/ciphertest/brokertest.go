@@ -36,3 +36,12 @@ func NewRig(t *testing.T, opts ...Option) *Rig {
 func WithAccessLifetime(d time.Duration) Option {
 	return internal.WithAccessLifetime(d)
 }
+
+// IntrospectionCacheExpiresAfter is the latest expiry of an affirmative answer already completed
+// at completed: the verifier keeps an answer for its ValidFor from its own send of the
+// introspection, and the broker writes no ValidFor above oauthwire.MaxValidFor. A fixture observes
+// completion of the listener response that used that answer, not the earlier broker request,
+// before waiting until this deadline.
+func IntrospectionCacheExpiresAfter(completed time.Time) time.Time {
+	return completed.Add(oauthwire.MaxValidFor)
+}

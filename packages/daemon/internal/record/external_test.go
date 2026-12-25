@@ -43,6 +43,9 @@ var (
 	recordOf            = record.RecordOf
 	inLine              = record.InLine
 	keysOf              = record.KeysOf
+
+	floorOperationConnection = record.FloorOperationConnection
+	awaitFloorOperationLock  = record.AwaitFloorOperationLock
 )
 
 const (

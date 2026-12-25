@@ -2,6 +2,7 @@ package cipherclient
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -9,6 +10,24 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
+
+type tokenInvalidatedKey struct{}
+
+// TokenInvalidated reports whether resp is a complete coded 401 BROKER_TOKEN_NOT_ACTIVE refusal
+// whose exact presented broker token tokenTransport then had the client drop (Drop): dropped, or
+// already superseded, since Drop keeps a newer token the client holds. Either way the refused
+// token is not presented again by a request that reads the client's token after this refusal.
+// A token-file client keeps no traded token to drop, and its next request reads the file again,
+// which can still hold the refused token, so its refusal is never marked.
+// Only tokenTransport marks resp.Request's context on that refusal path; successful and ordinary
+// responses allocate no metadata, and a server response header or body cannot forge it.
+func TokenInvalidated(resp *http.Response) bool {
+	if resp == nil || resp.Request == nil {
+		return false
+	}
+	invalidated, _ := resp.Request.Context().Value(tokenInvalidatedKey{}).(bool)
+	return invalidated
+}
 
 const refusalReadLimit = 64 << 10
 
@@ -62,13 +81,20 @@ func (t *tokenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		origin := url.URL{Scheme: presented.URL.Scheme, Host: presented.URL.Host}
 		t.client.logf(r.Context(), "a server answered that the broker's token presented to it is not live; the next request trades again",
 			"url", origin.String(), "code", oauthwire.TokenNotActiveCode)
+		if t.client.file == nil {
+			answered := resp.Request
+			if answered == nil {
+				answered = presented
+			}
+			resp.Request = answered.WithContext(context.WithValue(answered.Context(), tokenInvalidatedKey{}, true))
+		}
 	}
 	return resp, err
 }
 
 func refusedAsNotActive(resp *http.Response, additionalRefusal func([]byte) bool) bool {
 	body := resp.Body
-	read, err := io.ReadAll(io.LimitReader(body, refusalReadLimit))
+	read, err := io.ReadAll(io.LimitReader(body, refusalReadLimit+1))
 	resp.Body = struct {
 		io.Reader
 		io.Closer
@@ -76,7 +102,7 @@ func refusedAsNotActive(resp *http.Response, additionalRefusal func([]byte) bool
 	var answer struct {
 		Code string `json:"code"`
 	}
-	if err != nil {
+	if err != nil || len(read) > refusalReadLimit {
 		return false
 	}
 	if json.Unmarshal(read, &answer) == nil && answer.Code == oauthwire.TokenNotActiveCode {

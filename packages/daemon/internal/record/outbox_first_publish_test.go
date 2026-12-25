@@ -41,7 +41,7 @@ func TestARowKeepsItsFirstPublishUntilItIsGone(t *testing.T) {
 		t.Helper()
 		var kept FirstPublish
 		var err error
-		inTx(t, st, func(tx pgx.Tx) { kept, err = records.KeepFirstPublish(ctx, tx, id, lease, first) })
+		inTx(t, st, func(tx pgx.Tx) { kept, err = records.KeepFirstPublish(ctx, tx, id, lease, first, now) })
 		return kept, err
 	}
 	read := func() OutboxRow {
@@ -72,7 +72,7 @@ func TestARowKeepsItsFirstPublishUntilItIsGone(t *testing.T) {
 	}
 
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.RetryOutbox(ctx, tx, id, run.LeaseToken, now, "the listener answered 503", nil))
+		must(t, records.RetryOutbox(ctx, tx, id, run.LeaseToken, OutboxRetry{NextAt: now, LastError: "the listener answered 503"}))
 	})
 	again := claim(now)
 	if again.FirstPublish == nil || *again.FirstPublish != first {

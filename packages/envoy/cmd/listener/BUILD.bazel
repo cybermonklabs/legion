@@ -4,6 +4,7 @@ load(":test_groups.bzl", "GROUPS", "listener_test_parts")  # keep
 # gazelle:build_tags envoy_observation_test
 # gazelle:build_tags natslive
 # gazelle:build_tags odatrace
+# gazelle:build_tags role_publishers_auth_clock
 # gazelle:build_tags serverchange
 
 # keep
@@ -21,6 +22,8 @@ go_library(
         "api.go",
         "apiauth.go",
         "body_limit.go",
+        "broker_clock.go",
+        "broker_clock_fixture.go",
         "brokerauth.go",
         "ci_copy_epoch.go",
         "ci_lane.go",

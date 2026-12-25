@@ -1586,8 +1586,8 @@ func (r *keptRun) runTogether() {
 			if err := r.finishRow(row); err != nil {
 				r.fatalf("finish outbox row %d: %v", row.ID, err)
 			}
-		} else if err := r.retryRow(row, errs[i]); err != nil {
-			r.fatalf("retry outbox row %d: %v", row.ID, err)
+		} else if err := r.settleRow(row, errs[i]); err != nil {
+			r.fatalf("settle outbox row %d: %v", row.ID, err)
 		}
 		note(row, keptRunOutcome(true, errs[i], false))
 	}
@@ -1748,7 +1748,7 @@ func (r *keptRun) prepareRace(op keptRaceOp) *keptRace {
 				if err := r.finishRow(row); err != nil {
 					return err
 				}
-			} else if err := r.retryRow(row, runErr); err != nil {
+			} else if err := r.settleRow(row, runErr); err != nil {
 				return err
 			}
 			race.outcome = keptRunOutcome(true, runErr, false)
@@ -1780,8 +1780,8 @@ func (r *keptRun) runOne(site string, row *record.OutboxRow, payload record.Outb
 	runErr := r.runner.execute(r.ctx, *row)
 	r.waitMachines()
 	if runErr != nil {
-		if err := r.retryRow(*row, runErr); err != nil {
-			r.fatalf("retry outbox row %d: %v", row.ID, err)
+		if err := r.settleRow(*row, runErr); err != nil {
+			r.fatalf("settle outbox row %d: %v", row.ID, err)
 		}
 	}
 	r.noteRun(tree, state, answered, payload, runErr)
@@ -1815,8 +1815,37 @@ func (r *keptRun) finishRow(row record.OutboxRow) error {
 
 func (r *keptRun) retryRow(row record.OutboxRow, runErr error) error {
 	return store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.RetryOutbox(r.ctx, tx, row.ID, row.LeaseToken, time.Now().UTC(), runErr.Error(), nil)
+		return r.records.RetryOutbox(r.ctx, tx, row.ID, row.LeaseToken, record.OutboxRetry{NextAt: time.Now().UTC(), LastError: runErr.Error(),
+			Now: r.runner.nowFor(row.Kind)})
 	})
+}
+
+func (r *keptRun) settleRow(row record.OutboxRow, runErr error) error {
+	var end *roleRefusalEnd
+	if errors.As(runErr, &end) {
+		r.runner.settle(r.ctx, row, runErr)
+		var leased bool
+		if err := r.pool.QueryRow(r.ctx, "select exists (select 1 from outbox where id = $1 and lease_token = $2)",
+			row.ID, row.LeaseToken).Scan(&leased); err != nil {
+			return fmt.Errorf("read the lease of outbox row %d after its settle: %w", row.ID, err)
+		}
+		if leased {
+			r.tracef("finish-lost id=%d: the finish of its final answer failed and left its lease", row.ID)
+			r.noteCrash(row)
+		}
+		return nil
+	}
+	ended := runErr
+	if !errors.Is(runErr, record.ErrNoticeEnded) {
+		if ended = r.retryRow(row, runErr); !errors.Is(ended, record.ErrNoticeEnded) {
+			return ended
+		}
+	}
+	if err := r.runner.finishEndedNotice(r.ctx, row, ended); err != nil {
+		r.tracef("finish-lost id=%d: the finish of its ended notice failed and left its lease: %v", row.ID, err)
+		r.noteCrash(row)
+	}
+	return nil
 }
 
 type keptCrashLease struct {
@@ -1888,7 +1917,7 @@ func (r *keptRun) heldNoStaleLease() {
 			continue
 		}
 		r.fatalf("outbox row %d (%s) still holds lease %s when step %d has ended and no run holds it: a lane's "+
-			"settle clears the lease of every row it ran, and only a crash leaves one standing; %s",
+			"settle clears the lease of every row it ran, and only a crash or a failed finalizer leaves one standing; %s",
 			row.id, row.what, row.token, r.step, r.stepNames(row.id))
 	}
 }

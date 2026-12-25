@@ -1,6 +1,6 @@
 ---
 title: Oh My Pi Legion plugin
 parent: legion
-depends_on: {envoy-client: build, contracts: build, pi-shared: build}
+depends_on: {envoy-client: build, contracts: build, pi-shared: build, pi-envoy: runtime, skills: build, daemon-api: runtime, daemon-supervision: runtime, envoy-listener: runtime}
 paths: [packages/pi-legion]
 ---

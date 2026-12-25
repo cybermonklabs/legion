@@ -18,9 +18,7 @@
 // It imports the standard library and httpoutage, which imports nothing else (deps_test.go), so a
 // client links nothing of the server by reading its bodies, and clients_test.go holds each of those
 // clients to these types: one that encodes or decodes a body of its own, even one field of one,
-// fails it. The load-test harness's main package also calls Dispatch, NATS and Cloud SQL, so the
-// test reads its listener client instead, and holds the main package to naming no listener route
-// of its own.
+// fails it.
 //
 // A request's fields are omitempty but where the listener reads an absent field differently from
 // an empty one: the listener only decodes a request, so each client sends the fields it sets. A
@@ -96,6 +94,15 @@ const CodeRoleClaimNotWritten = "role_claim_not_written"
 const CodeRoleNotKept = "role_not_kept"
 
 const CodeMalformedRecord = "malformed_record"
+
+// CodeStreamRefused is the code of the 409 a send, a publish or a store write gets from a listener
+// that tells the stream's refusal apart, the only listener that answers it, when the message bus
+// stream refuses the message itself, however often it is sent: a message or headers past the
+// stream's maxima, a message too large for the store, a sealed stream, with no send of it that may
+// have stored it. A store write gets it for a sealed bucket, headers past the stream's maximum or
+// the store's refusal; a value past its bucket's largest value is that listener's 413 instead
+// (bus.ErrTooLarge). A caller reads the refusal by this code, never by the error's words.
+const CodeStreamRefused = "stream_refused"
 
 const (
 	ReadsHeader   = "Envoy-Reads"

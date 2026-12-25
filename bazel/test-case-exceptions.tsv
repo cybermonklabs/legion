@@ -3568,7 +3568,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestAHookPromptReachesItsRolesOwnTopicAndEndsTheRow"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_43","go",["TestAHookPromptReachesItsRolesOwnTopicAndEndsTheRow"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_55","go",["TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAHookPromptReachesTheClaimItNames"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_8","go",["TestAHookPromptReachesTheClaimItNames"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestAHookPromptRetriesEveryFailureAndWaitsOutNoHolder"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_48","go",["TestAHookPromptRetriesEveryFailureAndWaitsOutNoHolder"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_44","go",["TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAKeptAndARelayedChangesRequestAgreeOnAnApprovalOfALaterVersionMarkedBeforeIt"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_101","go",["TestAKeptAndARelayedChangesRequestAgreeOnAnApprovalOfALaterVersionMarkedBeforeIt"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAKeptDecidingReviewOfAPersonDecidesOnceItsPullRequestIsRecorded"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_103","go",["TestAKeptDecidingReviewOfAPersonDecidesOnceItsPullRequestIsRecorded"]]
@@ -3772,7 +3771,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestAPersonsApprovalIsToldFromACarryByDispatchsRecordNotItsReason"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_59","go",["TestAPersonsApprovalIsToldFromACarryByDispatchsRecordNotItsReason"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAPhaseEndedMessageFollowsAnOperatorsResumeOfItsParkedWakeWithinTheBound"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_32","go",["TestAPhaseEndedMessageFollowsAnOperatorsResumeOfItsParkedWakeWithinTheBound"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAPhaseEndedMessageReachesTheClaimItNames"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_9","go",["TestAPhaseEndedMessageReachesTheClaimItNames"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestAPhaseEndedMessageRetriesEveryFailureAndWaitsOutNoHolder"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_34","go",["TestAPhaseEndedMessageRetriesEveryFailureAndWaitsOutNoHolder"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_38","go",["TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAPhaseOwnerTheReleaseAskedMidTurnIsGivenItsTaskAgainAtTheBoot"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_83","go",["TestAPhaseOwnerTheReleaseAskedMidTurnIsGivenItsTaskAgainAtTheBoot"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestAPhaseTaskGoesAtOnceWhileAnotherClaimOfItsIssueSends"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_30","go",["TestAPhaseTaskGoesAtOnceWhileAnotherClaimOfItsIssueSends"]]
@@ -30522,30 +30520,13 @@ public_target	runner	case_id	cap_seconds	from
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/stall-abort.test.ts","the message the worker sends itself is steered, starts a turn and is no user message"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/stall-abort.test.ts","the second step ends the turn and sends the session a message naming the ended call"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/stall-abort.test.ts","waits for the host to finish aborting the current turn"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/stall-evidence.test.ts","a 429 rate limited for another reason is not sent again"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/stall-evidence.test.ts","a call that ends before the bound sends nothing at all"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/stall-evidence.test.ts","a machine whose /proc cannot be read records that, never an empty tree"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/stall-evidence.test.ts","a notice whose claim changed while the publisher was built is not sent under the old claim"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/stall-evidence.test.ts","a notice whose claim ended while the publisher was built is not sent under the ended claim"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/stall-evidence.test.ts","a phase worker falls back to the tree's architect, as the reminder does"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/stall-evidence.test.ts","a phase worker on its tree's root issue tells that tree's architect too"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/stall-evidence.test.ts","a phase worker's session tells the issue's own live architect, with the evidence"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/stall-evidence.test.ts","a refused publish and a session with Envoy off leave a line in the log"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/stall-evidence.test.ts","a root architect's ladder that stops short is reported on the daemon's typed route, never to the controller"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/stall-evidence.test.ts","a root architect's overdue call publishes nothing, and its evidence is written"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/stall-evidence.test.ts","a root architect's stopped ladder whose report the daemon refuses leaves one warning"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/stall-evidence.test.ts","a second sweep of the same still-open call sends no second message"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/stall-evidence.test.ts","a session never publishes to the role its own session holds"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/stall-evidence.test.ts","a stall notice rate limited 4 times is sent 4 times and then given up"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/stall-evidence.test.ts","a stall notice rate limited by the listener is sent again under its key after the wait"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/stall-evidence.test.ts","a stall notice whose key another sender's message holds tells no owner"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/stall-evidence.test.ts","a stopped report a daemon that predates the route answers 404 names the daemon-first order"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/stall-evidence.test.ts","a stopped report the daemon could not be reached for is sent again until the daemon takes it"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/stall-evidence.test.ts","a stopped report the daemon refuses leaves the stop untold, and the stop told again is reported again"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/stall-evidence.test.ts","an argument far longer than the bound is cut to it rather than written whole"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/stall-evidence.test.ts","each step and each stop is recorded, and a stop is told once"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/stall-evidence.test.ts","the controller's own session publishes nothing and writes its evidence instead"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/stall-evidence.test.ts","the owner notice is kept"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/stall-evidence.test.ts","the record names the tool, the digest, the start, the age and the real tree"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/stall-evidence.test.ts","the record's allowance is the call's own deadline plus the grace where it promised one"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/stall-evidence.test.ts","the tree names every process of the agent, read from this pod's own /proc"]	300	-

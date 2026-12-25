@@ -49,6 +49,10 @@ func TestTheEnvoyPolicySortsEachListenerAnswer(t *testing.T) {
 		{"proxy size limit", fault.EnvoyPublish, 413, `<html>too large</html>`, 0, fault.Transient, "unknown"},
 		{"no message error", fault.EnvoyPublish, 400, `{}`, 0, fault.Transient, "unknown"},
 		{"bus unavailable to publish", fault.EnvoyPublish, 503, `{"error":"bus failed"}`, 0, fault.Transient, "unknown"},
+		{"stream refused", fault.EnvoyPublish, 409, `{"error":"stream sealed","code":"stream_refused"}`, 0, fault.Permanent, "stream_refused"},
+		{"conflict with no stream code", fault.EnvoyPublishKept, 409, `{"error":"conflict"}`, 0, fault.Transient, "unknown"},
+		{"sender rate limited", fault.EnvoyPublish, 429, `{"reason":"sender_rate_limited","retry_after_seconds":3}`, fault.EnvoyRetryAfter, fault.Transient, "429"},
+		{"proxy rate limited a kept publish", fault.EnvoyPublishKept, 429, `<html>slow down</html>`, fault.EnvoyRetryAfter, fault.Transient, "429"},
 		{"registration", fault.EnvoyRegistrationGet, 200, `{}`, fault.EnvoyWithBody, 0, ""},
 		{"registration gone", fault.EnvoyRegistrationGet, 404, `{}`, 0, fault.Gone, "404"},
 		{"registration read refused", fault.EnvoyRegistrationGet, 401, `{}`, 0, fault.Transient, "unknown"},
@@ -121,6 +125,8 @@ func TestTheEnvoyPolicySortsEachListenerAnswer(t *testing.T) {
 					} else {
 						message = "too large"
 					}
+				case "stream_refused":
+					message = "stream sealed"
 				}
 				if delivery.Holder != holder || delivery.EventID != eventID || delivery.Message != message {
 					t.Errorf("delivery fields = (%q, %q, %q), want (%q, %q, %q)", delivery.Holder, delivery.EventID, delivery.Message, holder, eventID, message)
@@ -132,6 +138,19 @@ func TestTheEnvoyPolicySortsEachListenerAnswer(t *testing.T) {
 	refusal := errors.New("state publish failed")
 	stray := fault.EnvoyPublishFailure(fault.EnvoyStatePublish, http.StatusForbidden, []byte(denied), refusal)
 	checkFault(t, &stray.Error, fault.EnvoyBoundary, fault.EnvoyStatePublish, fault.Transient, fault.UnknownCode, refusal)
+	limited := errors.New("publish rate limited")
+	for _, op := range []fault.Op{fault.EnvoyPublish, fault.EnvoyPublishKept} {
+		got := fault.EnvoyPublishFailure(op, http.StatusTooManyRequests, []byte(`{"reason":"sender_rate_limited"}`), limited)
+		checkFault(t, &got.Error, fault.EnvoyBoundary, op, fault.Transient, "429", limited)
+	}
+	for status, final := range map[int]bool{
+		200: false, 202: false, 307: false, 400: true, 401: true, 403: true, 404: true, 408: false,
+		409: true, 413: true, 429: false, 500: false, 503: false, 504: false,
+	} {
+		if got := fault.EnvoyPublishFinal(status); got != final {
+			t.Errorf("EnvoyPublishFinal(%d) = %v, want %v", status, got, final)
+		}
+	}
 	if got, want := fault.EnvoyStatePublishFailure(nil), (fault.Error{Boundary: fault.EnvoyBoundary, Op: fault.EnvoyStatePublish}); got != want {
 		t.Errorf("nil state publish error = %+v, want %+v", got, want)
 	}

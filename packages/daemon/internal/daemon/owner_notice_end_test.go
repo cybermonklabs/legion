@@ -3,7 +3,9 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -136,6 +138,26 @@ func (c *endCase) rehold() {
 	}
 }
 
+func (c *endCase) queuedOwnerStep() (record.Notice, int64) {
+	c.t.Helper()
+	var id int64
+	var payload []byte
+	if err := c.pool.QueryRow(c.ctx, `select id, payload from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'owner-step'`,
+		c.key).Scan(&id, &payload); err != nil {
+		c.t.Fatalf("read the queued owner-step of %s: %v", c.key, err)
+	}
+	var queued record.Notice
+	if err := json.Unmarshal(payload, &queued); err != nil {
+		c.t.Fatalf("decode the queued owner-step of %s: %v", c.key, err)
+	}
+	published, key := queued.Published(id)
+	source, _, ok := record.ParseOutboxKey(key)
+	if !ok {
+		c.t.Fatalf("the key %q of the queued owner-step names no row", key)
+	}
+	return published, source
+}
+
 func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 	t.Parallel()
 	denied := fmt.Errorf("publish notice: listener returned 403 Forbidden: %w", notify.ErrPublishDenied{Message: "envoy: the message bus denied the publish"})
@@ -170,6 +192,26 @@ func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 				c.rehold()
 				return c.at
 			}},
+		{name: "(j) a waiting copy whose architect stopped with its finished tree, reported while it waits", shape: endAtLingering, starts: 1,
+			end: func(c *endCase) time.Time {
+				copied := ownerStepOf("default", 1, 1)
+				copied.ResendOf = 1
+				enqueueOutbox(c.t, c.pool, c.records, mustOutboxRow(c.t, c.key, copied, c.at.Add(time.Hour)))
+				runner := ownerRunner(c.pool, c.records, &outboxPublisher{}, c.sup, c.clock.Now)
+				c.clock.advance(time.Minute)
+				reported := reportedNotice{issue: c.key, notice: ownerStepOf("default", 1, 1), row: 1, architect: c.architect}
+				if err := runner.reholdNotice(context.Background(), reported, notify.ReasonReceiptTimeout, "ses-owner"); err != nil {
+					c.t.Fatalf("the report of the copy's publish: %v", err)
+				}
+				c.clock.advance(time.Minute)
+				if err := runner.RunOnce(context.Background()); err != nil {
+					c.t.Fatalf("run the outbox: %v", err)
+				}
+				if rows := outboxRows(c.t, c.pool); rows != 0 {
+					c.t.Fatalf("%d rows are left after the copy's run, want none", rows)
+				}
+				return c.clock.Now()
+			}},
 		{name: "(c) a holder that refuses the delivery mode", shape: endAtOwn, state: supervise.StateIdle, starts: 1,
 			end: endsAt(&outboxPublisher{err: fmt.Errorf("publish notice: listener returned 403 Forbidden: %w", notify.ErrRefusedByHolder{Holder: "ses-owner"})})},
 		{name: "(d) NATS denies the listener the forward", shape: endAtOwn, state: supervise.StateIdle, starts: 1,
@@ -196,6 +238,65 @@ func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 				t.Fatalf("owner_notice_ended_at of run %d of %s is %s after the end, want %s", tc.starts, c.key, got, want)
 			}
 		})
+	}
+}
+
+func TestALastCopyWhoseAnswerIsLostAndWhoseReportIsLateSendsItsKeptBytesAgain(t *testing.T) {
+	t.Parallel()
+	c := newEndCase(t, endAtOwn, supervise.StateIdle, 1)
+	enqueueOutbox(t, c.pool, c.records, mustOutboxRow(t, c.key, ownerStepOf("default", 1, 0), c.at.Add(-time.Minute)))
+	publisher := &outboxPublisher{err: confirmedAnswer(notify.ReasonReceiptTimeout, "ses-owner")}
+	runner := func(at time.Time) *outbox {
+		return ownerRunner(c.pool, c.records, publisher, c.sup, (&heldClock{at: at}).Now)
+	}
+	deliver := func(at time.Time) {
+		t.Helper()
+		if err := runner(at).RunOnce(c.ctx); err != nil {
+			t.Fatalf("run the outbox at %s: %v", at.Format(time.RFC3339), err)
+		}
+	}
+	at := c.at.Add(time.Minute)
+	for attempt := 0; ; attempt++ {
+		if queued, _ := c.queuedOwnerStep(); queued.Resends == len(noticeReholdDelays) {
+			break
+		}
+		if attempt > len(noticeReholdDelays) {
+			t.Fatalf("the owner-step's last copy is not queued after %d attempts", attempt)
+		}
+		deliver(at)
+		at = at.Add(time.Hour)
+	}
+	before := noticeEndedOf(t, c.pool, c.key, 1)
+	publisher.refuseWith(errors.New(`Post "http://listener/v1/publish": read: connection reset by peer`))
+	deliver(at)
+	last, source := c.queuedOwnerStep()
+	var encoded []byte
+	if err := c.pool.QueryRow(c.ctx, `select first_publish from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'owner-step'`,
+		c.key).Scan(&encoded); err != nil {
+		t.Fatalf("read the first publish the last copy keeps: %v", err)
+	}
+	var kept record.FirstPublish
+	if err := json.Unmarshal(encoded, &kept); err != nil || kept.DedupeKey == "" {
+		t.Fatalf("the last copy keeps the first publish %s, want the one it sent: %v", encoded, err)
+	}
+	reported := reportedNotice{issue: c.key, notice: last, row: source, architect: c.architect}
+	if err := runner(at.Add(2*time.Minute)).reholdNotice(c.ctx, reported, notify.ReasonReceiptTimeout, "ses-owner"); err != nil {
+		t.Fatalf("the late report of the last copy's publish: %v", err)
+	}
+	ended := at.Add(3 * time.Minute)
+	sent := len(publisher.publishes())
+	publisher.refuseWith(confirmedAnswer(notify.ReasonReceiptTimeout, "ses-owner"))
+	deliver(ended)
+	published := publisher.publishes()
+	if len(published) != sent+1 {
+		t.Fatalf("the last copy's run after the report published %+v, want its kept first publish once: its answer was lost, so the end leaves it that send", published[sent:])
+	}
+	if again := published[sent]; again.message != kept.Message || again.key != kept.DedupeKey ||
+		!reflect.DeepEqual(again.payload, unmarked(json.RawMessage(kept.Payload))) {
+		t.Fatalf("the last copy's run after the report published %+v, want its kept first publish %+v again", again, kept)
+	}
+	if got := noticeEndedOf(t, c.pool, c.key, 1); !got.Equal(ended) {
+		t.Fatalf("the run's notice ended at %s, want %s, the last copy's finish after the report; the copy before it ended at %s", got, ended, before)
 	}
 }
 

@@ -540,6 +540,57 @@ func (s *Postgres) ParkedDecisions(ctx context.Context, tx pgx.Tx, tree string) 
 	return parkedDecisions(ctx, tx, tree, false)
 }
 
+// KeptSet names what LockKept locks: every kept row of Trees and Trees' readmitted approvals; with
+// ClaimedBy (0 for none) every one that outbox row claims, whatever tree its issue stands in now;
+// and with CatchUps every one a catch-up row of a root of Trees claims, which a drop of that root's
+// catch-ups releases (DropCatchUps, from the catch-up a hand-over queues).
+type KeptSet struct {
+	Trees     []string
+	ClaimedBy int64
+	CatchUps  bool
+}
+
+// LockKept locks the kept rows and readmitted approvals of set, each table in one statement in the
+// stable issue/ref order every taker of them uses. One statement per table is one ascending pass,
+// so two takers of overlapping sets wait for each other rather than each holding a row the other
+// needs. A caller takes it before any catch-up, logical-key or outbox-row lock (the settlements a
+// notice row's run writes under its lease).
+func LockKept(ctx context.Context, tx pgx.Tx, set KeptSet) error {
+	decisions, approvals := "owner.tree = any($1)", "issue = any($1)"
+	args := []any{set.Trees}
+	if set.ClaimedBy != 0 || set.CatchUps {
+		claimers := `$2::bigint union all select id from outbox where $3::boolean and issue = any($1) and kind = 'notice' and payload->>'kind' = 'catch-up'`
+		decisions = "(owner.tree = any($1) or kept.claimed_by in (select " + claimers + "))"
+		approvals = "(issue = any($1) or claimed_by in (select " + claimers + "))"
+		args = append(args, set.ClaimedBy, set.CatchUps)
+	}
+	named := strings.Join(set.Trees, ", ")
+	if _, err := tx.Exec(ctx, `select 1 from parked_decisions kept left join issues owner on owner.key = kept.issue
+		where `+decisions+` order by kept.issue, kept.ref for update of kept`, args...); err != nil {
+		return fmt.Errorf("lock the decisions owed to %s: %w", named, err)
+	}
+	if _, err := tx.Exec(ctx, `select 1 from readmitted_approvals where `+approvals+` order by issue for update`, args...); err != nil {
+		return fmt.Errorf("lock the approval kept for %s: %w", named, err)
+	}
+	return nil
+}
+
+// KeptClaimTrees is every tree an issue of a kept row or readmitted approval that outbox row row
+// claims stands in now, read as a hand-over of those claims reads them (releasedTrees): the trees
+// whose catch-ups the hand-over composes (workflow.Engine.HandOverKept). Its caller holds the
+// project barrier exclusive (treelock.Ensure), so no issue moves tree between this read and the
+// hand-over, and locks those trees (LockKept) before its key.
+func KeptClaimTrees(ctx context.Context, tx pgx.Tx, row int64) ([]string, error) {
+	trees, err := releasedTrees(ctx, tx, `with released as (
+		select issue from parked_decisions where claimed_by = $1
+		union all select issue from readmitted_approvals where claimed_by = $1
+	)`, row)
+	if err != nil {
+		return nil, fmt.Errorf("read the trees of the claims of outbox row %d: %w", row, err)
+	}
+	return trees, nil
+}
+
 func (s *Postgres) UnclaimedKept(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, KeptApproval, error) {
 	if _, err := tx.Exec(ctx, `select 1 from parked_decisions kept join issues owner on owner.key = kept.issue
 		where owner.tree = $1 order by kept.issue, kept.ref for update of kept`, tree); err != nil {
@@ -680,8 +731,6 @@ func (s *Postgres) ArchitectStallsUntold(ctx context.Context, tx pgx.Tx, stalls 
 
 func (s *Postgres) DropDesignGateReminder(ctx context.Context, tx pgx.Tx, row OutboxRow, generation uint64) error {
 	const mark = `where issue = $1 and tree = $1 and generation = $2 and arm = $3`
-	// The original and a re-held copy can overlap. Lock the mark before deleting a row so
-	// two drops cannot both see the other copy and leave a mark with no reminder queued.
 	if _, err := tx.Exec(ctx, `select 1 from architect_stalled_notices `+mark+` for update`,
 		row.Issue, int64(generation), string(ArchitectSlowBeforeGate)); err != nil {
 		return fmt.Errorf("lock the design-gate reminder mark for %s: %w", row.Issue, err)

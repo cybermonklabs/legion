@@ -221,10 +221,11 @@ export async function claimRoleAgainOnBusy(
       await claim();
       return;
     } catch (error) {
-      if (!listenerAskedToClaimAgain(error) || options.signal?.aborted) throw error;
+      const status = claimAgainStatus(error);
+      if (status === undefined || options.signal?.aborted) throw error;
       if (options.maxAttempts !== undefined && attempt >= options.maxAttempts) throw error;
       options.log(
-        `${words.what} was answered 503 at attempt ${attempt}; ${words.again} in ${wait} ms: ${messageFor(error)}`,
+        `${words.what} was answered ${status} at attempt ${attempt}; ${words.again} in ${wait} ms: ${messageFor(error)}`,
         error
       );
       const waited = Promise.withResolvers<void>();
@@ -243,14 +244,22 @@ export async function claimRoleAgainOnBusy(
   }
 }
 
+export const STREAM_REFUSED_CODE = "stream_refused";
+
 export function listenerAskedToClaimAgain(error: unknown): boolean {
+  return claimAgainStatus(error) !== undefined;
+}
+
+function claimAgainStatus(error: unknown): 503 | 409 | undefined {
   if (!(error instanceof Error) || error.name !== "EnvoyApiError" || !("details" in error)) {
-    return false;
+    return undefined;
   }
   const { details } = error;
-  return (
-    typeof details === "object" && details !== null && "status" in details && details.status === 503
-  );
+  if (typeof details !== "object" || details === null || !("status" in details)) return undefined;
+  if (details.status === 503) return 503;
+  if (details.status !== 409) return undefined;
+  const { code } = error as Error & { readonly code?: unknown };
+  return code === STREAM_REFUSED_CODE ? 409 : undefined;
 }
 
 const HANDOVER_UNRECORDED_CODE = "handover_unrecorded";

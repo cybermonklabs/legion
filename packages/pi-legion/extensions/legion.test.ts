@@ -94,6 +94,10 @@ import { logger } from "@oh-my-pi/pi-utils";
 import type { ConnectionOptions, NatsConnection } from "nats";
 import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
 import type { resetNatsConnectForTests as ResetNatsConnectForTests } from "../../pi-envoy/extensions/envoy";
+import {
+  competingReminderEntry,
+  rateLimitedReminderEntry,
+} from "../../pi-shared/test/phase-reminder-replies";
 import pkg from "../package.json";
 import {
   type CapabilityHost,
@@ -2326,9 +2330,15 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       readonly asyncJobs?: () => AsyncJobSnapshot | null;
       readonly order?: "envoy.ts" | "legion.ts";
       readonly ensureOnDisk?: () => Promise<void>;
+      readonly architectAfter?: number;
+      readonly extraRoutes?: (
+        url: URL,
+        body: unknown,
+        init: RequestInit | undefined
+      ) => Response | Promise<Response> | undefined;
     }) => {
       let owed = options.owed ?? owesWork;
-      process.env.LEGION_STALL_ARCHITECT_AFTER = "99";
+      process.env.LEGION_STALL_ARCHITECT_AFTER = String(options.architectAfter ?? 99);
       const workspace = await createJjWorkspace();
       const state = {
         daemon: {
@@ -2373,7 +2383,9 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         asyncJobs: options.asyncJobs,
         order: options.order,
         ensureOnDisk: options.ensureOnDisk,
-        extraRoutes: (url, _body, init) => {
+        extraRoutes: (url, body, init) => {
+          const custom = options.extraRoutes?.(url, body, init);
+          if (custom !== undefined) return custom;
           if (url.pathname === "/legion/v1/issues/REPO-43/record") {
             const headers = new Headers(init?.headers);
             if (
@@ -4175,6 +4187,90 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
       await fires(resumedCounting);
       expect(steered(resumedCounting)).toEqual([steeredReminder(STALL_REMINDER)]);
+
+      const produced = await competingReminderEntry(1_793_000_000_000);
+      const floor = produced.reportNotBefore;
+      if (floor === undefined) throw new Error("the competing replies lost their floor");
+      const futurePublishes: unknown[] = [];
+      const futureBranch = [{ type: "custom", customType: PHASE_STALL_ENTRY, data: produced }];
+      setSystemTime(new Date(floor - 1));
+      try {
+        const resumedDeferred = await bootStalling({
+          branch: futureBranch,
+          architectAfter: 2,
+          extraRoutes: (url, body) => {
+            if (url.pathname === "/v1/messages/publish") {
+              futurePublishes.push(body);
+              return Response.json({
+                event_id: "evt-1",
+                source: "agent",
+                source_event_id: "agent.ses_stall.evt-1",
+                source_session: "ses_stall",
+                topic: "notifications.role.legion-omp-repo-42-architect",
+                dedupe_key: `publish.${typeof body === "object" && body !== null && "idempotency_key" in body ? body.idempotency_key : ""}`,
+                issued_at: 1,
+                payload_summary: "stalled",
+                trace_id: "t-1",
+                holder: "ses_arch",
+              });
+            }
+            return undefined;
+          },
+        });
+        expect(await resumedDeferred.settles("Still pushing.")).toBeUndefined();
+        await fires(resumedDeferred);
+        expect(steered(resumedDeferred)).toEqual([steeredReminder(STALL_REMINDER)]);
+        expect(futurePublishes).toEqual([]);
+        setSystemTime(new Date(floor));
+        expect(await resumedDeferred.settles("Still pushing.")).toBeUndefined();
+        await fires(resumedDeferred);
+        expect(futurePublishes).toHaveLength(1);
+        expect(futurePublishes[0]).toMatchObject({ idempotency_key: produced.reportKey });
+        expect(restorePhaseStallEntry(resumedDeferred.entries)).toMatchObject({
+          reported: true,
+          reportKey: produced.reportKey,
+        });
+      } finally {
+        setSystemTime();
+      }
+    });
+
+    test("a relaunch from the transcript keeps a 429 wait of 400 digits: the worker is still reminded, and its architect is not told before it ends", async () => {
+      const produced = await rateLimitedReminderEntry(1_793_000_000_000, "9".repeat(400));
+      const floor = produced.reportNotBefore;
+      if (floor === undefined) throw new Error("the rate-limited reply set no floor");
+      const publishes: unknown[] = [];
+      const resumed = await bootStalling({
+        branch: JSON.parse(JSON.stringify(branchAt(produced))),
+        architectAfter: 2,
+        extraRoutes: (url, body) => {
+          if (url.pathname !== "/v1/messages/publish") return undefined;
+          publishes.push(body);
+          return Response.json({
+            event_id: "evt-1",
+            source: "agent",
+            source_event_id: "agent.ses_stall.evt-1",
+            source_session: "ses_stall",
+            topic: "notifications.role.legion-omp-repo-42-architect",
+            dedupe_key: `publish.${produced.reportKey}`,
+            issued_at: 1,
+            payload_summary: "stalled",
+            trace_id: "t-1",
+            holder: "ses_arch",
+          });
+        },
+      });
+      expect(await resumed.settles("Still pushing.")).toBeUndefined();
+      await fires(resumed);
+      expect(publishes).toEqual([]);
+      expect(steered(resumed)).toEqual([steeredReminder(STALL_REMINDER)]);
+      expect(restorePhaseStallEntry(JSON.parse(JSON.stringify(resumed.entries)))).toMatchObject({
+        count: 3,
+        reported: false,
+        reportKey: produced.reportKey,
+        reportNotBefore: floor,
+      });
+      expect(Number.isFinite(floor)).toBe(true);
     });
 
     test("a sub-architect gets no continuation, and its timer steers nothing while the daemon records no task for it", async () => {
@@ -9266,10 +9362,20 @@ describe("the stall watch the plugin's entry arms", () => {
       { message: { role: "assistant", stopReason: "aborted" } },
       pane.context
     );
-    for (const tick of pane.intervals) tick();
+    await openCallWaitingToBeSwept(pane);
 
-    expect(records(pane.entries)).toEqual([]);
-    expect(ended).toEqual([]);
+    const { value: written } = await loggedWarnings(() => sweeps(pane.intervals, pane.entries, 2));
+
+    expect({
+      written: written.map((record) => [record.kind, record.toolCallId]),
+      ended: ended.map((call) => call.toolCallId),
+    }).toEqual({
+      written: [
+        ["evidence", "toolu_open"],
+        ["step", "toolu_open"],
+      ],
+      ended: ["toolu_open"],
+    });
   });
 
   const openCallWaitingToBeSwept = async (pane: ClaimPane): Promise<void> => {

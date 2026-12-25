@@ -33,6 +33,8 @@ Its `package.json`'s `exports` lists the modules a test of another package may i
 
 - No shipped code imports it: it is private, and no package lists it among its runtime dependencies.
 
+- `src/role-publishers-live.ts` prints each case's evidence line and pass line for the Bun live drivers of the role-publisher rows, and `scripts/e2e/role-publishers-retry.sh` reads the pass lines, so the words of every line it prints are that rig's contract.
+
 ## Build and deploy
 
 It is not built or released; other packages' test commands load it from the workspace.
@@ -49,4 +51,4 @@ The `//packages/test-fixtures/sleep-rule:policy` target checks that the allowlis
 
 ## Component notes
 
-No note in `.dispatch/architecture/` at the repository root describes this package.
+- `.dispatch/architecture/test-fixtures.md` at the repository root: this package.

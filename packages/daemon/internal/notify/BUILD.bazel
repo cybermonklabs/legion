@@ -8,7 +8,9 @@ go_library(
     deps = [
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/fault",
+        "//packages/daemon/internal/httpwait",
         "//packages/daemon/internal/redact",
+        "//packages/envoy/cipherclient",
         "//packages/envoy/listenerwire",
         "//packages/envoy/roleholder",
     ],
@@ -38,6 +40,12 @@ go_test(
         "//packages/daemon/internal/testport",
         "//packages/envoy/listenerwire",
     ],
+)
+
+# keep
+exports_files(
+    ["testdata/publish/409-stream-refused.json"],
+    visibility = ["//packages/pi-shared:__pkg__"],
 )
 
 # keep

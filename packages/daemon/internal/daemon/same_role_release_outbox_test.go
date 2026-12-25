@@ -394,6 +394,7 @@ func TestAMergeQueueNoticeGoesOnlyWhileTheIssueStandsInMerging(t *testing.T) {
 		Scan(&row.ID, &row.Payload); err != nil {
 		t.Fatalf("own open B merge did not produce a removal notice: %v", err)
 	}
+	row.LeaseToken = leaseOutboxRow(t, rig.pool, row.ID)
 	publish := func(want bool) func(t *testing.T) {
 		return func(t *testing.T) {
 			t.Helper()

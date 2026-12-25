@@ -73,6 +73,8 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
   The daemon keeps the record of each step and its task and sends no task because an agent is silent.
   No task is read while a declared wait stands.
 
+- The phase reminder saves a 429's `Retry-After` floor as its report key's not-before time, and a floor too long for a number is saved as `Number.MAX_VALUE`, not `Infinity`: the record's JSON writes `Infinity` as `null`, which the restore drops, so a relaunched host would tell the architect before the wait ends.
+
 ## Build and deploy
 
 Each plugin's bundle inlines this package; nothing builds it alone.

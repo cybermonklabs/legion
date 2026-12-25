@@ -208,6 +208,7 @@ export interface PhaseStallEntry {
   readonly count: number;
   readonly reported: boolean;
   readonly reportKey?: string;
+  readonly reportNotBefore?: number;
   readonly lastMessage?: string;
   readonly waitId?: string;
   readonly unsentNews?: readonly WaitNewsReport[];
@@ -216,11 +217,20 @@ export interface PhaseStallEntry {
 function phaseStallReportFrom(data: object): {
   readonly reported: boolean;
   readonly reportKey: string | undefined;
+  readonly reportNotBefore: number | undefined;
 } {
   const reported = "reported" in data && data.reported === true;
   const key =
     "reportKey" in data && typeof data.reportKey === "string" ? data.reportKey : undefined;
-  return { reported, reportKey: key };
+  const rawNotBefore = "reportNotBefore" in data ? data.reportNotBefore : undefined;
+  const reportNotBefore =
+    key !== undefined &&
+    typeof rawNotBefore === "number" &&
+    Number.isFinite(rawNotBefore) &&
+    rawNotBefore > 0
+      ? rawNotBefore
+      : undefined;
+  return { reported, reportKey: key, reportNotBefore };
 }
 
 export function phaseStallEntryFrom(data: object | undefined): PhaseStallEntry | undefined {
@@ -262,6 +272,7 @@ export function phaseStallEntryFrom(data: object | undefined): PhaseStallEntry |
     count: stall.count,
     reported: report.reported,
     ...(report.reportKey === undefined ? {} : { reportKey: report.reportKey }),
+    ...(report.reportNotBefore === undefined ? {} : { reportNotBefore: report.reportNotBefore }),
     ...(lastMessage === "" ? {} : { lastMessage }),
     ...(waitId === undefined ? {} : { waitId }),
     ...(unsentNews.length === 0 ? {} : { unsentNews }),

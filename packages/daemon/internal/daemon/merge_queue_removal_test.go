@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -407,6 +408,39 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		rig.nothingPublished(t, issue)
 		rig.nobodyWoken(t, issue)
 	})
+}
+
+// A removal message the message bus stream refuses (409 stream_refused, which only a listener
+// that tells the stream's refusal apart answers: a sealed stream, a message past its maxima) is
+// refused however often it is sent, until an operator changes the stream. The row is held for a
+// merger nobody holds, but held here it would retry the refusal for ever and tell the merger
+// nothing either way, so it ends undelivered with one ERROR line naming it, its issue, its pull
+// request, the merger's topic and the stream's refusal. A holder that did not confirm the message
+// in time is another failure, and keeps the row's retry.
+func TestAMergeQueueRemovalTheStreamRefusesEndsTheRow(t *testing.T) {
+	t.Parallel()
+	publisher := &outboxPublisher{err: fmt.Errorf("publish notice to the merger's topic: listener returned 409 Conflict: %w",
+		notify.ErrStreamRefused{Message: streamRefusal})}
+	logs := &syncBuffer{}
+	runner, sup, pool := runnerIn(t, phase.Merging, "in_progress", publisher, jsonLogger(logs))
+	launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleMerger)
+	seedOpenPullRequest(t, runner, pool)
+	row := leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.MergeQueueRemoval{Number: 86, Head: "sha-1"}, time.Now()))
+	topic := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleMerger))
+
+	err := runner.execute(context.Background(), row)
+	if published := publisher.publishes(); len(published) != 1 || published[0].topic != topic {
+		t.Fatalf("publishes = %#v, want the one to %s the stream refused", published, topic)
+	}
+	settleFinalAnswer(t, runner, logs, row, err)
+	streamRefusedLine(t, logs.String(), map[string]any{"row": float64(row.ID), "issue": row.Issue, "pullRequest": float64(86),
+		"head": "sha-1", "topic": topic})
+	cause := notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_m"}
+	publisher.err = fmt.Errorf("publish notice to the merger's topic: %w", cause)
+	retried := leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.MergeQueueRemoval{Number: 86, Head: "sha-1"}, time.Now()))
+	if err := runner.execute(context.Background(), retried); !errors.Is(err, cause) {
+		t.Fatalf("the merge-queue removal its merger did not confirm = %v, want the answer as a failure, retried", err)
+	}
 }
 
 type dequeueRig struct {

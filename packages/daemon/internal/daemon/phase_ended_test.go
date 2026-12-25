@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"testing"
 	"time"
 
@@ -57,7 +58,14 @@ func TestAPhaseEndedMessageToARelaunchParkedOverALiveProcessPublishesAtOnce(t *t
 	}
 }
 
-func TestAPhaseEndedMessageRetriesEveryFailureAndWaitsOutNoHolder(t *testing.T) {
+// A holder that did not confirm the message in time is a failure the ordinary retry can pass: it
+// can take the message on the next attempt. A holder that does not advertise the delivery mode and
+// a forward the listener's own NATS grant denies are answers the listener gives the message
+// however often it is sent (notify.FinalRefusal, carried on the 403 as notify.ErrPublishRefused): the row
+// ends with no retry. A role with no live holder is a wait while the hour after the row was made
+// runs (publishKeptToRole), since a listener that refuses to keep a publish naming no source
+// session keeps nothing for it.
+func TestAPhaseEndedMessageRetriesAnUnconfirmedDeliveryEndsFinalRefusalsAndWaitsOutNoHolder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool, records := isolatedOutboxPool(t), record.NewStore()
@@ -67,16 +75,25 @@ func TestAPhaseEndedMessageRetriesEveryFailureAndWaitsOutNoHolder(t *testing.T) 
 	runner := &outbox{project: "legion", pool: pool, records: records, notices: publisher, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	const denial = `envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to "notifications.agent.ses_t"`
 	for _, tc := range []struct {
-		name string
-		err  error
+		name  string
+		err   error
+		final bool
 	}{
 		{name: "a holder that did not confirm it", err: notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_t"}},
-		{name: "a holder that does not advertise the delivery mode", err: notify.ErrRefusedByHolder{Holder: "ses_t"}},
-		{name: "a forward the listener's grant denies", err: notify.ErrPublishDenied{Message: denial}},
+		{name: "a holder that does not advertise the delivery mode", final: true,
+			err: fmt.Errorf("%w (%w)", notify.ErrRefusedByHolder{Holder: "ses_t"}, notify.ErrPublishRefused{Status: http.StatusForbidden, Code: "capability"})},
+		{name: "a forward the listener's grant denies", final: true,
+			err: fmt.Errorf("%w (%w)", notify.ErrPublishDenied{Message: denial}, notify.ErrPublishRefused{Status: http.StatusForbidden})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			publisher.err = fmt.Errorf("publish notice to the tester's topic: %w", tc.err)
 			err := runner.execute(ctx, row)
+			if tc.final {
+				if !permanentRefusal(row, err) {
+					t.Fatalf("the phase-ended message answered %v = %v, want its final answer, which ends the row at its settle: the listener refuses it however often it is sent", tc.err, err)
+				}
+				return
+			}
 			if err == nil || !errors.Is(err, tc.err) {
 				t.Fatalf("the phase-ended message answered %v = %v, want the answer as a failure, retried", tc.err, err)
 			}

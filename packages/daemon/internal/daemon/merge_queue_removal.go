@@ -92,7 +92,8 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 		return nil
 	}
 	return r.deliverHeld(ctx, row, heldMessage{issue: issue, phase: issue.Phase, token: token, role: claim.RoleMerger,
-		what: "the merge-queue removal of " + row.Issue, message: payload.Message(row.Issue, pr.Repo), attributes: attributes,
+		what: "the merge-queue removal of " + row.Issue, noun: "merge-queue removal of " + row.Issue,
+		message: payload.Message(row.Issue, pr.Repo), attributes: attributes,
 		claimEnded: "outbox merge-queue removal finished undelivered: the merger's claim has failed or retired",
 		delivered:  "outbox merge-queue removal delivered to the merger"})
 }
@@ -103,6 +104,7 @@ type heldMessage struct {
 	token      claim.Token
 	role       claim.Role
 	what       string
+	noun       string
 	message    string
 	attributes []any
 	claimEnded string
@@ -170,7 +172,9 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 			return err
 		}
 	}
-	holder, published := r.publishTo(ctx, row, notify.RoleTopicPrefix+string(m.token), m.message, m.message, record.OutboxPublishKey(row.ID, row.CreatedAt), m.role)
+	topic := notify.RoleTopicPrefix + string(m.token)
+	holder, published := r.publishTo(ctx, row, topic, m.message, m.message, record.OutboxPublishKey(row.ID, row.CreatedAt), m.role)
+	refusal := classifyRoleRefusal(published)
 	switch {
 	case published == nil && holder != "" && launch.Session != "" && !launch.HoldsSession(holder):
 		return wait.Errorf("%s was stored for session %s, which is not %s, the session of its %s's launch %d: it waits for that session to hold the role",
@@ -189,6 +193,8 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		return wait.Errorf("%s waits for a session to hold its %s's role: %w", m.what, m.role, published)
 	case errors.Is(published, notify.ErrHolderUnresponsive):
 		return wait.Errorf("%s waits for its %s, whose session the listener reports %s: %w", m.what, m.role, notify.StateUnresponsive, published)
+	case refusal != nil:
+		return r.roleRefusalEndOf(refusal, m.noun, append(m.attributes, "topic", topic)...)
 	}
 	return fmt.Errorf("publish %s to its %s: %w", m.what, m.role, published)
 }

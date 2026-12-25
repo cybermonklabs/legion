@@ -249,8 +249,11 @@ export function heldTokenFor(env: BrokerEnvironment, own: string): TradedToken |
   };
 }
 
-function dropHeld(key: ClientKey, token: string | undefined): void {
-  CLIENTS.get(key.session)?.get(key.variables)?.made?.client?.drop(token);
+function dropHeld(key: ClientKey, token: string | undefined): boolean {
+  const client = CLIENTS.get(key.session)?.get(key.variables)?.made?.client;
+  if (client === undefined) return false;
+  client.drop(token);
+  return true;
 }
 
 export function dropTradedToken(env: BrokerEnvironment, traded: TradedToken): void {
@@ -293,10 +296,15 @@ export function brokerCredential(
       return headers;
     },
     identity: (headers) => presentedAs.get(headers)?.identity,
-    stale(acting?: string, headers?: Readonly<Record<string, string>>): void {
-      if (usesTokenFile(env)) return;
-      const told = headers === undefined ? undefined : presentedAs.get(headers);
-      dropHeld(told?.key ?? keyOf(env, own(acting), read), told?.token);
+    stale(acting?: string, headers?: Readonly<Record<string, string>>): boolean {
+      if (usesTokenFile(env)) return false;
+      if (headers !== undefined) {
+        const told = presentedAs.get(headers);
+        if (told === undefined) return false;
+        dropHeld(told.key, told.token);
+        return true;
+      }
+      return dropHeld(keyOf(env, own(acting), read), undefined);
     },
     async approveRoute(signal?: AbortSignal): Promise<ApproveRoute | undefined> {
       if (usesTokenFile(env)) return undefined;
