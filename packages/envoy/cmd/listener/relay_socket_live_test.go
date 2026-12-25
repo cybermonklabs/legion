@@ -718,9 +718,10 @@ watch:
 		})
 		var frame *websocket.CloseError
 		if !ok || !errors.As(ended.err, &frame) || frame.Code != relaySocketCloseExpired || frame.Text != relaySocketReasonExpired ||
-			ended.at.Before(relayLiveEarliestExpiryClose(expiring.answer.ExpiresAt)) || judgedAfter && !after.answer.Active {
-			t.Fatalf("%s's socket, whose login stands: the socket closed %s after the revoke (%v), want it open; a close counts as its token's expiry only as %d %q no earlier than exp %d less oauthwire.ValidForSkew and one whole second of valid_for, after no inactive answer asked for after the revoke (exp read: %t; first answer after the revoke read: %t, active: %t)",
-				relayLiveOtherPerson, ended.at.Sub(revoked).Round(time.Millisecond), ended.err, relaySocketCloseExpired, relaySocketReasonExpired, expiring.answer.ExpiresAt, ok, judgedAfter, after.answer.Active)
+			ended.at.Before(relayLiveEarliestExpiryClose(expiring.answer.ExpiresAt)) ||
+			judgedAfter && !after.answer.Active && after.relayed.Before(time.Unix(expiring.answer.ExpiresAt, 0)) {
+			t.Fatalf("%s's socket, whose login stands: the socket closed %s after the revoke (%v), want it open; a close counts as its token's expiry only as %d %q no earlier than exp %d less oauthwire.ValidForSkew and one whole second of valid_for, and not after an answer asked for after the revoke that said the token was not active before exp (exp read: %t; first answer after the revoke read: %t, active: %t, relayed %s)",
+				relayLiveOtherPerson, ended.at.Sub(revoked).Round(time.Millisecond), ended.err, relaySocketCloseExpired, relaySocketReasonExpired, expiring.answer.ExpiresAt, ok, judgedAfter, after.answer.Active, after.relayed.UTC().Format("15:04:05.000"))
 		}
 	}
 	rig.requireNoViolation(t)
