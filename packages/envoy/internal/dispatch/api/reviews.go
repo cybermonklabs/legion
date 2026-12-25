@@ -557,7 +557,8 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		return
 	}
 	owner := ownerForArtifact(artifact)
-	if err := s.requireOpenOwner(r.Context(), tx, owner); err != nil {
+	noAttachedPlan, err := s.lockApprovalRequestOwner(r.Context(), tx, owner, artifact.ID)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -672,9 +673,19 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		}
 		appended = []*model.Event{opened}
 	}
-	if err := taskApprovalRequestChanged(r.Context(), tx, previous, ask.Approval.Documents); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	if noAttachedPlan && open != nil {
+		noAttachedPlan = open.IssueKey != nil && *open.IssueKey == *owner.IssueKey &&
+			!slices.ContainsFunc(ask.Approval.Documents, func(named model.AskApprovalDocument) bool {
+				return !slices.ContainsFunc(documents, func(local model.AskApprovalDocument) bool {
+					return local.ArtifactID == named.ArtifactID
+				})
+			})
+	}
+	if !noAttachedPlan {
+		if err := taskApprovalRequestChanged(r.Context(), tx, previous, ask.Approval.Documents); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	ask.WaitingOnPerson = waitingOnPerson
 	approval := approvalAfterRequest(*artifact.Approval, *ask)
