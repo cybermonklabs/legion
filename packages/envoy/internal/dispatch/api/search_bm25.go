@@ -1069,7 +1069,7 @@ var searchBM25ReadPlanSettings, searchBM25ReadPlanReset = func() (string, string
 	return strings.Join(set, "; "), strings.Join(reset, "; ")
 }()
 
-func searchBM25StatementArguments(arguments []any, read searchBM25Read) []any {
+func searchBM25StatementArguments(arguments []any, read searchBM25Read, addedIssues bool) []any {
 	lists, kinds, ids, written := read.lists, read.kinds, read.ids, read.written
 	if lists == nil {
 		lists, kinds, ids, written = []string{}, []string{}, []string{}, []time.Time{}
@@ -1077,7 +1077,7 @@ func searchBM25StatementArguments(arguments []any, read searchBM25Read) []any {
 	if read.broadened {
 		arguments[0] = searchBroadenedSnippetQuery(read.engine.ranked)
 	}
-	addIssue := !read.broadened && read.engine.conditions == ""
+	addIssue := addedIssues && !read.broadened && read.engine.conditions == ""
 	arguments = append(arguments, read.engine.ranked, read.engine.conditions, lists, kinds, ids, written, addIssue)
 	if read.matched != nil {
 		arguments = append(arguments, *read.matched)

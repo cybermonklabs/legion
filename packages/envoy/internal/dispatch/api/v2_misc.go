@@ -207,7 +207,8 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"the count stopped at its cap, so more match), and reachable, how many the pages can reach "+
 	"(each list's best %d of each kind, and each issue added above its own document). A search of the "+
 	"present, keywords_only=true too, ranks an issue directly above the highest-ranked of its own documents "+
-	"that are hits, unless it already ranks higher, and adds there, as a row of kind issue, an issue that is "+
+	"that are hits, unless it already ranks higher, and, where the server sets DISPATCH_SEARCH_ADDED_ISSUES=on "+
+	"(off by default), adds there, as a row of kind issue, an issue that is "+
 	"not itself a hit, where the issue meets status=, author=, from and to and q writes no \"phrase\", -word "+
 	"or OR, since the issue's own text is not read to test it against them; where one or more of those "+
 	"documents are on the page, the issue's snippet is the matched passage of the highest-ranked of them on "+

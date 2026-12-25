@@ -1948,7 +1948,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 		if read, err = countBM25(ctx, tx, parameters, read); err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
-		arguments = searchBM25StatementArguments(arguments, read)
+		arguments = searchBM25StatementArguments(arguments, read, s.deps.SearchAddedIssues)
 		broadened = read.broadened
 	}
 	rows, err := tx.Query(ctx, statement, arguments...)
@@ -2060,7 +2060,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		}
 	}
 	if parameters.versions == nil {
-		arguments = searchBM25StatementArguments(arguments, read)
+		arguments = searchBM25StatementArguments(arguments, read, s.deps.SearchAddedIssues)
 	}
 	rows, err := tx.Query(ctx, statement, arguments...)
 	if err != nil {

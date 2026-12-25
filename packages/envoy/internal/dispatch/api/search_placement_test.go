@@ -11,8 +11,9 @@ import (
 )
 
 // RE9 (dispatch://INFRA-5540/spec#b-re9-placement): a search ranks each issue directly above the
-// highest-ranked of its own matching documents, unless it already ranks higher. An issue that is
-// not itself a hit is added there, as a row of kind issue; an issue that is itself a hit moves up
+// highest-ranked of its own matching documents, unless it already ranks higher. With
+// DISPATCH_SEARCH_ADDED_ISSUES on, an issue that is not itself a hit is added there, as a row of
+// kind issue; with it off no such row is added. An issue that is itself a hit moves up
 // to that place; an issue that already ranks above its document is not moved down. When one or
 // more of those documents are on the page, the issue shows the matched passage of the
 // highest-ranked of them on the page as its snippet, not the issue's title.
@@ -57,7 +58,7 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 	embedder := &fakeEmbedder{vectors: map[string][]float32{
 		word: queryVector(), tieWord: queryVector(), broadenedPhrase: queryVector(),
 	}}
-	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, searchAddedIssues: true})
 
 	issueAdded := createInteractionIssue(t, handler, "PLACE", "Pelican roster duties", "Weekly crew notes.")
 	planAdded := uploadSearchDocument(t, handler, issueAdded.Key, "rollout-plan.md",
@@ -229,6 +230,54 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 			if firstAt != firstPlanAt-1 || secondAt != secondPlanAt-1 {
 				t.Errorf("keywords_only=%s: issue %s at %d over its plan at %d, issue %s at %d over its plan at %d; want each issue directly above its own plan\n%s",
 					mode, tieFirst, firstAt, firstPlanAt, tieSecond, secondAt, secondPlanAt, dumpPlacement(results))
+			}
+		})
+	}
+
+	served.deps.SearchAddedIssues = false
+	addedStatus := readTestIssue(t, handler, issueAdded.Key).Status
+	if addedStatus == "" {
+		t.Fatalf("issue %s reads no status, so the owner check decides nothing", issueAdded.Key)
+	}
+	for _, mode := range []string{"true", "false"} {
+		t.Run("setting off adds no issue and keeps the lift, keywords_only="+mode, func(t *testing.T) {
+			body := searchResponse(t, handler, url.Values{"q": {word}, "keywords_only": {mode}}.Encode())
+			results := body.Results
+			issuePlace := func(key string) int {
+				return slices.IndexFunc(results, func(r displaymodel.SearchResult) bool { return r.Kind == "issue" && r.ID == key })
+			}
+			docPlace := func(ownerKey string) int {
+				return slices.IndexFunc(results, func(r displaymodel.SearchResult) bool { return r.Kind == "document" && r.Owner.Key == ownerKey })
+			}
+			if docPlace(issueAdded.Key) < 0 || docPlace(issueAuthor) < 0 {
+				t.Fatalf("keywords_only=%s: plans of %s and %s at %d and %d; want both on the page, so the case decides something\n%s",
+					mode, issueAdded.Key, issueAuthor, docPlace(issueAdded.Key), docPlace(issueAuthor), dumpPlacement(results))
+			}
+			for _, key := range []string{issueAdded.Key, issueAuthor} {
+				if at := issuePlace(key); at >= 0 {
+					t.Errorf("keywords_only=%s: issue %s, not itself a hit, stands at %d; want no row added for it with the setting off\n%s",
+						mode, key, at, dumpPlacement(results))
+				}
+			}
+			if owner := results[docPlace(issueAdded.Key)].Owner; owner.Kind != "issue" || owner.Title != "Pelican roster duties" || owner.Status != addedStatus {
+				t.Errorf("keywords_only=%s: the plan of %s names its owner as %+v; want the issue's key, title and status",
+					mode, issueAdded.Key, owner)
+			}
+			movedAt, specMovedAt := issuePlace(issueMoved), docPlace(issueMoved)
+			if movedAt < 0 || movedAt != specMovedAt-1 {
+				t.Errorf("keywords_only=%s: issue %s at %d and its spec document at %d; want the issue, itself a hit, directly above it\n%s",
+					mode, issueMoved, movedAt, specMovedAt, dumpPlacement(results))
+			}
+			if issuePlace(issueAbove) != 0 {
+				t.Errorf("keywords_only=%s: issue %s stands at %d; want it first\n%s", mode, issueAbove, issuePlace(issueAbove), dumpPlacement(results))
+			}
+
+			tied := searchResponse(t, handler, url.Values{"q": {tieWord}, "keywords_only": {mode}}.Encode())
+			if searchResultOf(tied, "document", tieFirstPlan.ID) == nil || searchResultOf(tied, "document", tieSecondPlan.ID) == nil {
+				t.Fatalf("keywords_only=%s: the tie word did not answer both plans, so the case decides nothing\n%s", mode, dumpPlacement(tied.Results))
+			}
+			if searchResultOf(tied, "issue", tieFirst) != nil || searchResultOf(tied, "issue", tieSecond) != nil {
+				t.Errorf("keywords_only=%s: the tie word added an issue with the setting off\n%s", mode, dumpPlacement(tied.Results))
 			}
 		})
 	}

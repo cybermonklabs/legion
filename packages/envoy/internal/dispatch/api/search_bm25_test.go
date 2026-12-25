@@ -598,7 +598,7 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 		if _, err := database.Pool.Exec(ctx, "update issues set status = 'done' where key = $1", key); err != nil {
 			t.Fatalf("change the issue's status on another connection: %v", err)
 		}
-		rows, err := tx.Query(ctx, parameters.kinds.statements().keyword, searchBM25StatementArguments(searchQueryArguments(ctx, parameters), read)...)
+		rows, err := tx.Query(ctx, parameters.kinds.statements().keyword, searchBM25StatementArguments(searchQueryArguments(ctx, parameters), read, true)...)
 		if err != nil {
 			t.Fatalf("run the page statement: %v", err)
 		}
@@ -683,7 +683,7 @@ func bm25ReadAnswered(t testing.TB, ctx context.Context, database *store.Store, 
 	if read, err = countBM25(ctx, tx, parameters, read); err != nil {
 		t.Fatalf("run the capped count for %q: %v", parameters.text, err)
 	}
-	return searchBM25StatementArguments(arguments, read)
+	return searchBM25StatementArguments(arguments, read, true)
 }
 
 func presentKeywordArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters) []any {

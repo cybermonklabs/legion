@@ -82,11 +82,9 @@ func TestAWordOnlyAnOldVersionHoldsFindsNothing(t *testing.T) {
 		t.Fatalf("search for %q answered %+v, want nothing: only the document's first version holds it",
 			triggerOldWord, response.Results)
 	}
-	if response := searchResponse(t, fixture.handler, "q="+triggerWord); len(response.Results) != 2 ||
-		response.Results[0].Kind != "issue" || response.Results[0].ID != fixture.issueKey ||
-		response.Results[1].ID != fixture.document {
-		t.Fatalf("search for %q answered %+v, want the document %s with its issue %s directly above it",
-			triggerWord, response.Results, fixture.document, fixture.issueKey)
+	if response := searchResponse(t, fixture.handler, "q="+triggerWord); len(response.Results) != 1 ||
+		response.Results[0].ID != fixture.document {
+		t.Fatalf("search for %q answered %+v, want the document %s alone", triggerWord, response.Results, fixture.document)
 	}
 }
 
