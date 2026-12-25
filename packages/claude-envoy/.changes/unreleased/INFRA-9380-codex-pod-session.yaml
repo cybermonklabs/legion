@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  Codex session pods sign in to Envoy, the NATS hub and Dispatch as the session recorded for the pod, without shared tokens. Only the launcher's Codex app server registers and receives the pod's messages. Codex keeps its own thread id for the transcript, inbox and message delivery.
+  Codex session pods sign in to Envoy, the NATS hub and Dispatch as the session recorded for the pod, without shared tokens. Only the Codex process the launcher names in `CODEX_ENVOY_POD_REGISTRATION_PID` registers and receives the pod's messages; the Envoy tools of any other Codex in the pod say so. Codex keeps its own thread id for the transcript, inbox and message delivery.
 time: 2026-12-25T03:42:32Z
 custom:
   Issue: INFRA-9380

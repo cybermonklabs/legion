@@ -446,7 +446,8 @@ and does not register.
   Outside a registered pod each shared thread shows on the Agents page with its directory name and short id.
   It leaves when Codex unloads it and registers again under the same id when resumed.
   A pod's watch registers one session for the pod, so `AGENT_SESSION_OMP_ID` names the one session the listener, the hub and Dispatch can authenticate through Cipher.
-  Only the launcher's app server can register that session, and only one loaded thread at a time receives its messages.
+  The pod's launcher puts the process ID of the Codex it starts in `CODEX_ENVOY_POD_REGISTRATION_PID`, and only that Codex's app server can register the session; where `AGENT_SESSION_OMP_ID` is set and that variable names no Codex, none registers.
+  Only one loaded thread at a time receives the session's messages.
   When that thread unloads, another loaded thread can take over.
   Envoy tools called by a loaded thread that does not hold the registration return `the calling Codex thread has no active session`; its `dispatch` tool remains available.
   The thread keeps its own Codex id for the transcript, inbox and delivery into Codex.
@@ -502,8 +503,8 @@ and does not register.
 - In a process of its own, `/new` switches to the new thread's transcript and inbox at its first prompt.
   Outside a registered pod it also moves the Envoy registration to the new thread's id.
   The new thread can receive messages while its MCP server waits for ownership; its Envoy tools become available when its MCP server takes over.
-  In a pod, an independent Codex process does not register with Envoy unless the launcher started it as the main process.
-  An additional process's `dispatch` tool still acts as the recorded session.
+  In a pod, a Codex process other than the one `CODEX_ENVOY_POD_REGISTRATION_PID` names does not register with Envoy, and neither does a standby for it.
+  Its Envoy tools answer `Envoy is off in this Codex`, with the process that variable names; its `dispatch` tool still acts as the recorded session.
 - The `dispatch` tool requires `_meta.threadId` to identify the calling thread; a call that names none is refused.
   Its child gets that thread as `CODEX_THREAD_ID`; when the launcher supplies `AGENT_SESSION_OMP_ID`, Dispatch uses that registered id instead for authentication and its session state.
   The child does not inherit `ENVOY_SESSION_ID`, `CLAUDE_CODE_SESSION_ID` or `DISPATCH_SESSION_ID` from the server.

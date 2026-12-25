@@ -585,12 +585,17 @@ async function codexRuntimeOptions(
   warn: (text: string) => void,
 ): Promise<CodexRuntimeOptions> {
   const stateDirectory = stateDirectoryFor(installRoot)
+  const podSession = registeredCodexSession(process.env)
+  const registrant = process.env["CODEX_ENVOY_POD_REGISTRATION_PID"]
   return {
     build: await runningBuild(installRoot, stateDirectory, warn),
     codexPid,
     configFile: sessionConfigFile("codex", process.env),
-    podSession: registeredCodexSession(process.env),
-    podRegistration: process.env["CODEX_ENVOY_POD_REGISTRATION_PID"] === String(codexPid),
+    podSession,
+    podRefusal:
+      podSession === undefined || registrant === String(codexPid)
+        ? undefined
+        : `CODEX_ENVOY_POD_REGISTRATION_PID names ${registrant === undefined ? "no process" : `process ${registrant}`}, not this Codex (process ${codexPid}): only the Codex the pod's launcher started registers the pod session and receives its messages`,
     stateDirectory,
     warn,
   }
@@ -705,6 +710,11 @@ async function serveCodex(): Promise<void> {
       }
     }
     const { name, arguments: args } = request.params
+    if (options.podRefusal !== undefined) {
+      throw new Error(
+        `Envoy is off in this Codex: ${options.podRefusal}; its dispatch tool still works`,
+      )
+    }
     if (await within(sharedness, signal)) {
       return mcpResult(
         await callSharedCodexTool(
@@ -781,9 +791,8 @@ async function serveCodex(): Promise<void> {
 
   try {
     await server.connect(new StdioServerTransport())
-    if (options.podSession !== undefined && !options.podRegistration) {
-      notReady = "only the launched Codex app server can register the pod session"
-      warn(notReady)
+    if (options.podRefusal !== undefined) {
+      warn(options.podRefusal)
       if (!stopped()) {
         const { promise, resolve } = Promise.withResolvers<void>()
         stopping.signal.addEventListener("abort", () => resolve(), { once: true })
@@ -867,7 +876,7 @@ async function standBy(codexPid: number, appServerStart: string, fromHook: boole
     codexPid,
     warn,
   )
-  if (options.podSession !== undefined && !options.podRegistration) return
+  if (options.podRefusal !== undefined) return
   const { stateDirectory } = options
   const serversDirectory = codexServersDirectory(stateDirectory, codexPid)
   const stopping = new AbortController()
@@ -982,7 +991,7 @@ interface CodexRuntimeOptions {
   readonly codexPid: number
   readonly configFile: ReturnType<typeof sessionConfigFile>
   readonly podSession?: string | undefined
-  readonly podRegistration: boolean
+  readonly podRefusal?: string | undefined
   readonly warn: (text: string) => void
 }
 

@@ -24,7 +24,7 @@ Trust the plugin's hooks when Codex asks.
 Outside a registered pod, Envoy and Dispatch use the thread's own id after its first prompt.
 Each shared thread gets its own messages, leaves the Agents page when Codex unloads it, and reappears under the same id when resumed.
 Outside a pod, sessions in their own process, such as `codex --no-daemon` or `codex exec`, also register.
-In a registered pod only the app server started by the launcher registers with Envoy and takes messages from the NATS hub, even when the app server runs inside the Codex terminal process.
+In a registered pod only the app server of the Codex whose process ID the launcher puts in `CODEX_ENVOY_POD_REGISTRATION_PID` registers with Envoy and takes messages from the NATS hub, even when the app server runs inside the Codex terminal process.
 It uses `AGENT_SESSION_OMP_ID` to sign in through Cipher, as do the Codex hooks and the `dispatch` tool, including in a second Codex process.
 One loaded thread receives the pod's messages at a time; its Codex id still selects its transcript, inbox and delivery into Codex.
 Codex asks again for each new version of the plugin. When Codex installs a new version, it deletes
