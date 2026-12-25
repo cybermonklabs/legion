@@ -3,7 +3,7 @@ body: |-
   The session reaper measures a pass's 5 s stored-message read budget on a clock a test can hold,
   and `ReapSessions` keeps the real clock. The session package's converted tests hold the clocks
   they judge record ages by and wait until the test's give-up for each answer whose bound they do
-  not measure; the waits some keep on purpose, such as the known store's 10 s serve wait, stay.
+  not measure. The known-store retry tests end denied moves on the broker's refusal.
 time: 2026-12-18T22:41:52Z
 custom:
     Issue: INFRA-8445

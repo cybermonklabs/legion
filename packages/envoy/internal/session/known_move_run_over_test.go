@@ -2,12 +2,14 @@ package session
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -66,10 +68,12 @@ func TestAMoveWhoseRunIsOverArmsNoRetry(t *testing.T) {
 			if buffer, reconnects := client.Conn.Opts.ReconnectBufSize, client.Conn.Opts.MaxReconnect; buffer != -1 || reconnects != -1 {
 				t.Fatalf("the connection has ReconnectBufSize %d and MaxReconnect %d, want -1 and -1 as the bus sets them", buffer, reconnects)
 			}
+			fake := clocktest.New(time.Now())
 			known, err := OpenKnownSessions(t.Context(), client.Conn, append(givenUpKnownOptions(t),
 				WithKnownSessionReplicas(1),
 				WithKnownSessionLogger(slog.New(slog.NewTextHandler(&lockedWriter{}, nil))),
-				withKnownSessionRetry(time.Hour, time.Hour))...)
+				WithKnownSessionTimers(fake),
+				withKnownSessionRetry(7*time.Second, time.Minute))...)
 			if err != nil {
 				t.Fatalf("open the known-session store: %v", err)
 			}
@@ -83,11 +87,18 @@ func TestAMoveWhoseRunIsOverArmsNoRetry(t *testing.T) {
 			}
 
 			ctx := tc.arrange(t, srv, client)
-			if err := known.Rewatch(ctx, client.Conn); err == nil {
+			err = known.Rewatch(ctx, client.Conn)
+			if err == nil {
 				t.Fatal("the move succeeded; the case needs one that fails")
 			}
 			if armed := repairRunning(known); armed != tc.arms {
 				t.Fatalf("the failed move armed the store's retry: %t, want %t", armed, tc.arms)
+			}
+			if tc.arms {
+				if errors.Is(err, nats.ErrPermissionViolation) || !errors.Is(err, nats.ErrBucketNotFound) {
+					t.Fatalf("the move failed with %v, want a missing-bucket error, not a permission error", err)
+				}
+				fake.AwaitArmedAt(t, "the generic retry after the bucket-gone move", fake.Now().Add(known.retryFirst))
 			}
 		})
 	}

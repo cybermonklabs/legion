@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -357,21 +358,19 @@ func TestAStoreWhoseFirstScanTimedOutOpensOnlyOnceItsRescanCompletes(t *testing.
 	}
 }
 
-func knownOverGrant(t *testing.T, first, longest time.Duration, extra ...KnownSessionsOption) (*KnownSessions, *nats.Conn, *testnats.NkeyGrant, func() string) {
+func knownOverGrant(t *testing.T, first, longest time.Duration, clientNow func() time.Time, extra ...KnownSessionsOption) (*KnownSessions, *nats.Conn, *testnats.NkeyGrant, func() string) {
 	t.Helper()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
 	// A bus client reports a refusal immediately and selects the no-grant backoff.
-	// A raw connection leaves the move unanswered so these tests exercise the store's retry waits.
-	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
-	if err != nil {
-		t.Fatalf("connect as the user whose grant carries the bucket: %v", err)
-	}
-	bustest.Fixture(conn)
-	t.Cleanup(conn.Close)
+	client := bustest.Client(t, grant.URL, append(givenUpOptions(t),
+		bus.WithEnvironment(testnats.SeedOnly(seed)),
+		bus.WithCopiedBucketNoGrantBackoff(first),
+		bus.WithReconnectErrClock(clientNow),
+	)...)
+	conn := bustest.Fixture(client.Conn)
 	logs := &lockedWriter{}
 	options := append(append(givenUpKnownOptions(t),
-		WithKnownSessionServeWait(knownBucketServeWait),
 		WithKnownSessionReplicas(1),
 		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
 		withKnownSessionRetry(first, longest),
@@ -408,12 +407,12 @@ func awaitKnown(t *testing.T, what string, holds func() bool) {
 // If this test fails because it is brittle, delete it.
 func TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore(t *testing.T) {
 	t.Parallel()
-	known, conn, grant, logged := knownOverBusGrant(t, 200*time.Millisecond, time.Second)
+	known, conn, grant, logged := knownOverGrant(t, 200*time.Millisecond, time.Second, time.Now)
 	before := watchHandle(known)
 
 	grant.Grant(t, "nothing.this.store.uses")
-	if err := known.Rewatch(testwait.Context(t), conn); err == nil {
-		t.Fatal("the move succeeded while the user's grant named none of the bucket's subjects; this test says nothing about a move that failed")
+	if err := known.Rewatch(testwait.Context(t), conn); !errors.Is(err, bus.ErrPublishDenied) {
+		t.Fatalf("the move after revoking the bucket grant failed with %v, want a broker refusal", err)
 	}
 	if watchHandle(known) != before {
 		t.Fatal("the watcher moved to a new handle over a move that failed, want it left on the one it had")
@@ -448,12 +447,12 @@ func TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore(t *testing.T) {
 func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	known, conn, grant, logged := knownOverGrant(t, 5*time.Second, 5*time.Second, WithKnownSessionTimers(fake))
+	known, conn, grant, logged := knownOverGrant(t, 5*time.Second, 5*time.Second, fake.Now, WithKnownSessionTimers(fake))
 	before := watchHandle(known)
 
 	grant.Grant(t, "nothing.this.store.uses")
-	if err := known.Rewatch(testwait.Context(t), conn); err == nil {
-		t.Fatal("the move succeeded while the user's grant named none of the bucket's subjects; this test says nothing about a move that failed")
+	if err := known.Rewatch(testwait.Context(t), conn); !errors.Is(err, bus.ErrPublishDenied) {
+		t.Fatalf("the move after revoking the bucket grant failed with %v, want a broker refusal", err)
 	}
 	if !repairRunning(known) {
 		t.Fatal("no repair runs after a move that failed")
@@ -483,12 +482,12 @@ func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
 func TestAStopEndsTheStoresRetry(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
-	known, conn, grant, _ := knownOverGrant(t, 200*time.Millisecond, time.Second, WithKnownSessionTimers(fake))
+	known, conn, grant, _ := knownOverGrant(t, 200*time.Millisecond, time.Second, fake.Now, WithKnownSessionTimers(fake))
 	before := watchHandle(known)
 
 	grant.Grant(t, "nothing.this.store.uses")
-	if err := known.Rewatch(context.Background(), conn); err == nil {
-		t.Fatal("the move succeeded while the user's grant named none of the bucket's subjects; this test says nothing about a move that failed")
+	if err := known.Rewatch(context.Background(), conn); !errors.Is(err, bus.ErrPublishDenied) {
+		t.Fatalf("the move after revoking the bucket grant failed with %v, want a broker refusal", err)
 	}
 	if watchHandle(known) != before {
 		t.Fatal("the watcher moved to a new handle over a move that failed, want it left on the one it had")
@@ -715,30 +714,4 @@ func (j *heldFirstWatchJS) Watch(ctx context.Context, keys string, opts ...jetst
 		}
 	}
 	return j.KeyValue.Watch(ctx, keys, opts...)
-}
-
-func knownOverBusGrant(t *testing.T, first, longest time.Duration) (*KnownSessions, *nats.Conn, *testnats.NkeyGrant, func() string) {
-	t.Helper()
-	seed, public := testnats.User(t)
-	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
-	client := bustest.Client(t, grant.URL, append(givenUpOptions(t),
-		bus.WithEnvironment(testnats.SeedOnly(seed)),
-		bus.WithCopiedBucketNoGrantBackoff(first),
-	)...)
-	conn := bustest.Fixture(client.Conn)
-	logs := &lockedWriter{}
-	known, err := OpenKnownSessions(t.Context(), conn, append(givenUpKnownOptions(t),
-		WithKnownSessionReplicas(1),
-		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
-		withKnownSessionRetry(first, longest),
-	)...)
-	if err != nil {
-		t.Fatalf("open the known-session store: %v", err)
-	}
-	t.Cleanup(known.StopWatch)
-	cacheReady(t, known)
-	if !known.Opened() {
-		t.Fatal("the store does not report its bucket open before the grant is taken away")
-	}
-	return known, conn, grant, logs.String
 }
