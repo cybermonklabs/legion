@@ -1268,6 +1268,26 @@ test("a previous issue-time writer cannot publish checks under the new recipe", 
   });
 });
 
+test("a generation whose issue-time step failed says the page is behind, and why", async () => {
+  await using app = await fixture();
+  app.model.db.run("UPDATE generation SET id = 'after-failure'");
+  // The fixture's refresh kept the step's write under its surface name; a later one failed.
+  const failed = app.model.db.run(
+    "UPDATE surface_preparations SET failed_at = 2, reason = 'its refresh took longer than 60 s' WHERE surface = 'issue-time'"
+  );
+  expect(failed.changes).toBe(1);
+  const response = await app.get(issueTime, { ...detail, generation: "after-failure" });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({
+    time: {
+      state: "unavailable",
+      reason: "generation_not_prepared",
+      detail:
+        "Issue time is behind this generation: its refresh took longer than 60 s. The next refresh tries again.",
+    },
+  });
+});
+
 test("a generation with no issue-time publication has no amounts", async () => {
   await using app = await fixture();
   app.model.db.run("UPDATE generation SET id = 'no-issue-time'");

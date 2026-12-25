@@ -13,13 +13,19 @@ import {
 } from "../../../shared/issue-time";
 import { workTimeParts } from "../../../shared/timeline";
 import { defineRoute, HttpError, type Route, type RouteContext } from "../../http";
+import { surfacePreparation } from "../../model";
 import { belongingPeriods } from "../../model/session-spans";
 import { transcriptCoverage, verifiedWorkCoverage, workIncomplete } from "../../model/work-sums";
 import { identifier, param } from "../../pages";
 import { type Bindings, iso, readHostCoverage, scopeFilter, withSelection } from "../../selection";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { workRule } from "../timeline/read";
-import { readSessionWork, type SourceCoverage, sourceCoverageSchema } from "./storage";
+import {
+  issueTimeSurface,
+  readSessionWork,
+  type SourceCoverage,
+  sourceCoverageSchema,
+} from "./storage";
 
 export { migrations, refresh } from "./storage";
 
@@ -370,7 +376,17 @@ export function routes({ model }: SurfaceDependencies): Route[] {
             time: { state: "unavailable", reason, detail },
           };
         }
-        if (saved === null) return unavailable("generation_not_prepared");
+        if (saved === null) {
+          // The page joins its tables with the core's, so it cannot show an older preparation:
+          // when its step failed, it says it is behind, and why.
+          const reason = surfacePreparation(db, issueTimeSurface)?.reason;
+          return reason
+            ? unavailable(
+                "generation_not_prepared",
+                `Issue time is behind this generation: ${reason}. The next refresh tries again.`
+              )
+            : unavailable("generation_not_prepared");
+        }
         const source =
           saved.coverage_receipt === null
             ? null

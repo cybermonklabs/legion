@@ -46,8 +46,17 @@ Each read worker holds a read-only connection and reads the last committed gener
 Every read-model connection waits up to 5 s for a lock.
 When the last connection closes, SQLite removes the WAL index, and the next connection to open the file rebuilds it; read workers that start together wait for that one instead of failing with `SQLITE_BUSY_RECOVERY`.
 A failed refresh leaves the last complete generation available and records the refresh error separately.
-Stage marks are the one exception, because they are marks, not measures: the writer reads stage visits one project at a time (the store's view reaches its stored key only through a project predicate), and a project whose read fails publishes without its stage marks. The coverage then says "Stage marks of <project> are missing since <time> UTC: <cause>", with the time of the first refresh that failed and the cause of the last one, such as "the store refused the read because it ran out of memory (ClickHouse 241)"; the next refresh whose read works has the marks again. The reader retries only an unavailable store, so a read the store refuses costs one try. A missing measure would make numbers wrong, so every other read keeps the rule above.
-The writer repeats a store read that the store's door refused with 502, 503 or 504, or whose connection closed, before it returned a row: five tries over about two minutes, at the same pinned cut.
+That rule holds for the core's own reads.
+A surface's refresh step never stops the generation: when its preparation or its write fails, or both together take longer than the budget (`surfaceStepBudgetMs`, 60 s, counted from the start of the surface phase), the generation publishes without that surface's write, the surface's tables keep their last good preparation, and the next refresh tries again.
+Surfaces prepare at the same time, and each write runs in a savepoint of its own, so a write that fails half way leaves its tables as they were.
+The steps of one surface are kept or dropped together: when one fails, the others are stopped.
+`surface_preparations` keeps, for each surface, the generation of its last kept write, from which UTC day its data is complete, and its last failure; a surface page shows them in its coverage notice ("This page's data is from <time>: <reason>", or "Data from <day>; earlier days are loading").
+A first fill larger than the budget goes in parts, one UTC day at a time, newest first; a part is no failure.
+Stage marks are the one exception, because they are marks, not measures: the writer reads stage visits one project at a time (the store's view reaches its stored key only through a project predicate), and a project whose read fails publishes without its stage marks.
+The coverage then says "Stage marks of <project> are missing since <time> UTC: <cause>", with the time of the first refresh that failed and the cause of the last one, such as "the store refused the read because it ran out of memory (ClickHouse 241)"; the next refresh whose read works has the marks again.
+The reader retries only an unavailable store, so a read the store refuses costs one try; after a read finds the store not answering (past those retries), the other projects are marked missing without a read, so an outage does not hold the writer for each project in turn.
+A missing measure would make numbers wrong, so every other core read keeps the rule above.
+The writer repeats a store read that the store's door refused with 502, 503 or 504, or whose connection closed, before it returned a row: for the core's reads, five tries over about two minutes, at the same pinned cut; for a surface step's reads, four tries over 17 s at most, so a refusal fails only that surface inside its budget.
 A read worker makes one try, so a request still answers inside its deadline; when the door refuses that read or its connection fails before a row, the request answers 503 `unavailable` with `Retry-After`, and the browser tries it again.
 The service reports the selected window, generation, and source coverage together.
 The age of a generation is not the import age of its sources.
@@ -160,15 +169,20 @@ A session's inspector starts reading the first transcript page when it opens, an
    A migration whose change a file may already have under another ID names a `presentWhen` query that returns a row when the change is there; then the migration is recorded without running.
 
 4. Export `refresh(store)` from the server surface entry.
-   Return the steps that prepare the surface data.
-   Use the injected store reader in the asynchronous `prepare` phase.
-   Pass the supplied abort signal to each read.
-   The writer supplies the new generation's host and session keys.
-   On an incremental refresh it supplies changed keys, including removals, and the previous generation ID and window end.
-   Return a synchronous function to write the prepared records to SQLite.
-   The writer runs that function in the transaction that publishes the core generation.
+   Return the steps that prepare the surface data, each with the surface's name as `surface`.
+   Use the injected store reader in the asynchronous `prepare(cut, signal, context)` phase.
+   Pass the supplied abort signal to each read. It also aborts when the step passes its budget.
+   `context.db` is the read model, read only while steps prepare.
+   `context.inputs` supplies the candidate generation's host and session keys.
+   On an incremental refresh it supplies changed keys, including removals, and the preceding core generation and window end.
+   Read native changes since the surface's `context.last` so a failed surface refresh loses no records.
+   Return a synchronous SQLite write, or `{ write, completeFrom }` to publish a completed part of a fill.
+   The writer runs that function in a savepoint inside the transaction that publishes the core generation. Write only the surface's own tables.
    The new core data and its generation stamps are visible to the surface steps inside that transaction.
-   Do not call a source or retain the writer connection in that function.
+   Do not call a source or retain the writer connection in that function; change state outside the database only in the step's `published(generation)`, which runs after the commit when the write was kept.
+   A surface page calls `markSurfaceAge(receipt, surfacePreparation(db, name))` so its coverage notice says when its data is older or still loading.
+   A page that joins its tables with the core's checks that the surface's last kept write is in the receipt's generation; otherwise it computes from the current core tables (as the Timeline's issue ranks do) or says that it is behind (as issue time does).
+   A fill in parts that a page joins with the core's tables stores what each part needs with the part, or joins at read time against the current core tables, so a page never mixes generations.
 
 5. Export `mainRoutes(deps)` from the server surface entry for routes that keep state between requests, such as a job.
    The service builds them once, in its main process, and calls `routes(deps)` only in read workers.

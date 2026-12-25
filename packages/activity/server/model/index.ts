@@ -1,5 +1,5 @@
 import { Database, SQLiteError } from "bun:sqlite";
-import { StoreResponseError, StoreUnavailableError } from "../sources/store";
+import { StoreUnavailableError } from "../sources/store";
 import type {
   MarkerRecord,
   ReadCut,
@@ -24,6 +24,16 @@ import {
   stageSessionSpansSql,
 } from "./session-spans";
 import {
+  announcePublished,
+  prepareSurfaces,
+  type RefreshInputs,
+  type RefreshStep,
+  readFailureCause,
+  surfaceStepBudgetMs,
+  type WriteGeneration,
+  writeSurfaces,
+} from "./surface-steps";
+import {
   createSavedWorkExtent,
   createWorkStager,
   publishWorkSums,
@@ -31,6 +41,17 @@ import {
 } from "./work-sums";
 
 export { type Migration, migrate } from "./schema";
+export {
+  type PartialWrite,
+  type RefreshInputs,
+  type RefreshStep,
+  readFailureCause,
+  type SurfacePreparation,
+  type SurfaceStepContext,
+  surfacePreparation,
+  surfaceStepBudgetMs,
+  type WriteGeneration,
+} from "./surface-steps";
 
 const utc = new Intl.DateTimeFormat("en-GB", {
   day: "numeric",
@@ -39,19 +60,6 @@ const utc = new Intl.DateTimeFormat("en-GB", {
   minute: "2-digit",
   timeZone: "UTC",
 });
-
-/** Plain words for why the writer could not read a project's stage marks. */
-export function stageMarksCause(error: unknown) {
-  if (error instanceof StoreUnavailableError) return "the store did not answer";
-  if (error instanceof StoreResponseError) {
-    if (error.clickHouseCode === 241)
-      return "the store refused the read because it ran out of memory (ClickHouse 241)";
-    return error.clickHouseCode === undefined
-      ? `the store refused the read (HTTP ${error.status})`
-      : `the store refused the read (ClickHouse ${error.clickHouseCode})`;
-  }
-  return "the store's answer could not be read";
-}
 
 /** The coverage note for a project whose stage marks the writer could not read since `since`. */
 export function stageMarksMissingDetail(project: string, since: number, cause: string) {
@@ -71,16 +79,10 @@ export interface Generation {
   publishedAt: number;
   refreshError: string | null;
 }
-export type WriteGeneration = (db: Database, generation: string) => undefined;
-/** Session keys for the candidate generation and its incremental predecessor, if one exists. */
-export type RefreshInputs = {
-  allSessions: readonly (readonly [host: string, sessionId: string])[];
-  changedSessions: readonly (readonly [host: string, sessionId: string])[];
-  previousGeneration: string | null;
-  previousTo: number | null;
-};
-export interface RefreshStep {
-  prepare(cut: ReadCut, signal: AbortSignal, inputs?: RefreshInputs): Promise<WriteGeneration>;
+/** Settings a test can narrow; a deployment uses the defaults. */
+export interface RefreshOptions {
+  /** The time a surface's preparation and write may take together (`surfaceStepBudgetMs`). */
+  surfaceBudgetMs?: number;
 }
 export interface ReadModel {
   db: Database;
@@ -107,7 +109,8 @@ export interface Model extends ReadModel {
     sources: Sources,
     range: TimeRange,
     signal: AbortSignal,
-    steps?: readonly RefreshStep[]
+    steps?: readonly RefreshStep[],
+    options?: RefreshOptions
   ): Promise<Generation>;
 }
 
@@ -335,7 +338,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     transcriptThrough: number | null;
   };
   const pendingWork = db.query<WorkCandidate, []>(
-    workCandidates("r.certified IS NOT 1 AND (r.revision IS NOT NULL OR w.complete_through IS NOT NULL)")
+    workCandidates(
+      "r.certified IS NOT 1 AND (r.revision IS NOT NULL OR w.complete_through IS NOT NULL)"
+    )
   );
   const freshWork = db.query<WorkCandidate, [number, number, number]>(
     workCandidates(`r.certified = 1 AND c.through IS NOT NULL AND (
@@ -354,7 +359,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     WHERE (host, session_id) IN (
       SELECT host, session_id FROM changed_sessions UNION SELECT host, session_id FROM stage_changed_work
     )`);
-  const savedWorkProof = db.query<{ savedRevision: string; savedThrough: number }, [string, string]>(`
+  const savedWorkProof = db.query<
+    { savedRevision: string; savedThrough: number },
+    [string, string]
+  >(`
     SELECT r.revision AS savedRevision, w.complete_through AS savedThrough
     FROM session_work_coverage w JOIN interval_revisions r USING (host, session_id)
     WHERE w.host = ? AND w.session_id = ?`);
@@ -413,7 +421,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const stagedWorkCoverage = db.query(
     "SELECT 1 FROM stage_session_work_coverage WHERE host = ? AND session_id = ?"
   );
-  const clearStagedWork = db.query("DELETE FROM stage_work_hours WHERE host = ? AND session_id = ?");
+  const clearStagedWork = db.query(
+    "DELETE FROM stage_work_hours WHERE host = ? AND session_id = ?"
+  );
   const countedSessions = db.query<{ host: string; sessionId: string }, []>(
     "SELECT host, session_id AS sessionId FROM stage_session_work_coverage"
   );
@@ -460,11 +470,15 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     return true;
   });
 
+  // The surfaces whose writes the last publish kept, for their `published` callbacks.
+  let keptSteps: RefreshStep[] = [];
   const publish = db.transaction(function publishGeneration(
     cut: ObservedCut,
     previous: Generation | null,
     incremental: boolean,
-    apply: WriteGeneration[]
+    apply: WriteGeneration[],
+    surfaces: Awaited<ReturnType<typeof prepareSurfaces>>,
+    surfaceBudgetMs: number
   ): Generation {
     if ((reader.current()?.id ?? null) !== (previous?.id ?? null))
       throw new Error("The published generation changed during refresh.");
@@ -499,6 +513,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     for (const write of apply) {
       if (write(db, id) !== undefined) throw new Error("A refresh step must write synchronously.");
     }
+    keptSteps = writeSurfaces(db, surfaces, id, cut.observedAt, surfaceBudgetMs);
     const publishedAt = Date.now();
     db.run("UPDATE generation SET published_at = ?", [publishedAt]);
     return {
@@ -516,7 +531,13 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     lastPublishMs: () => publishMs,
     ensureTimelineIndexes: () => ensureTimelineIndexes.immediate(),
     hasCertifiedGeneration,
-    async refresh(sources, { from, to, observedAt = Date.now() }, signal, steps = []) {
+    async refresh(
+      sources,
+      { from, to, observedAt = Date.now() },
+      signal,
+      steps = [],
+      { surfaceBudgetMs = surfaceStepBudgetMs } = {}
+    ) {
       if (refreshing) throw new Error("A refresh is already in progress.");
       refreshing = true;
       publishMs = null;
@@ -644,15 +665,18 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             changed.run(row.host, row.sessionId);
           }
         }
-        const readProofs = sources.recoverableWork && sources.recoverableWorkProofs
-          ? sources.recoverableWorkProofs.bind(sources)
-          : undefined;
+        const readProofs =
+          sources.recoverableWork && sources.recoverableWorkProofs
+            ? sources.recoverableWorkProofs.bind(sources)
+            : undefined;
         const freshKeys: (SessionKey & { revision: string })[] = [];
         const recoveryKeys: RecoverableWorkCut["sessions"][number][] = [];
         const readRecoveryCatalog = async (sessions: RecoverableWorkCut["sessions"]) => {
           const proofs = new Map<string, RecoverableWorkProof>();
           if (readProofs && sessions.length > 0) {
-            const wanted = new Set(sessions.map(({ host, sessionId }) => `${host}\u0000${sessionId}`));
+            const wanted = new Set(
+              sessions.map(({ host, sessionId }) => `${host}\u0000${sessionId}`)
+            );
             operation = "reading recoverable classifier proofs";
             for await (const proof of readProofs({ ...cut, sessions }, signal)) {
               signal.throwIfAborted();
@@ -669,7 +693,12 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           }
           return proofs;
         };
-        const keep = ({ host, sessionId }: SessionKey, revisionId: string, through: number, certified: number) => {
+        const keep = (
+          { host, sessionId }: SessionKey,
+          revisionId: string,
+          through: number,
+          certified: number
+        ) => {
           recoveredCoverage.run(host, sessionId, through);
           revision.run(certified, 0, host, sessionId, revisionId);
           retainedWork.run(host, sessionId);
@@ -747,9 +776,12 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             }
           }
           for (const row of freshWork.all(delta === null ? 0 : 1, to, previousTo)) {
-            const { host, sessionId, revision, savedRevision, savedThrough, transcriptThrough } = row;
+            const { host, sessionId, revision, savedRevision, savedThrough, transcriptThrough } =
+              row;
             if (revision === null || transcriptThrough === null)
-              throw new Error("A certified session is missing its revision or transcript coverage.");
+              throw new Error(
+                "A certified session is missing its revision or transcript coverage."
+              );
             if (
               delta &&
               savedRevision === revision &&
@@ -795,7 +827,15 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           // The view files each visit under one project, but a visit that two project reads
           // both return must not fail the publish on the markers key.
           const stored = new Set<string>();
+          // After a read finds the store not answering (past the reader's retries, about two
+          // minutes), the other projects are not read: in an outage each would wait as long.
+          let unavailable: string | null = null;
           for (const project of [...projects].sort()) {
+            const since = missing.get(project) ?? observedAt;
+            if (unavailable !== null) {
+              stageGaps.set(project, { since, cause: unavailable });
+              continue;
+            }
             const rows: MarkerRecord[] = [];
             try {
               for await (const row of sources.stageMarkers(sessionCut, project, signal)) {
@@ -804,10 +844,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               }
             } catch (error) {
               if (signal.aborted) throw error;
-              stageGaps.set(project, {
-                since: missing.get(project) ?? observedAt,
-                cause: stageMarksCause(error),
-              });
+              const cause = readFailureCause(error);
+              stageGaps.set(project, { since, cause });
+              if (error instanceof StoreUnavailableError) unavailable = cause;
               console.error(`Activity could not read the stage marks of ${project}.`, error);
               continue;
             }
@@ -927,14 +966,21 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           operation = "recovering classifier intervals";
           const sessions = readProofs
             ? recoveryKeys
-            : recoverableSessions.all(delta === null ? 0 : 1).map(({ host, sessionId, revision }) => ({
-                host,
-                sessionId,
-                ...(revision === null ? {} : { revision }),
-              }));
-          const wanted = new Set(sessions.map(({ host, sessionId }) => `${host}\u0000${sessionId}`));
+            : recoverableSessions
+                .all(delta === null ? 0 : 1)
+                .map(({ host, sessionId, revision }) => ({
+                  host,
+                  sessionId,
+                  ...(revision === null ? {} : { revision }),
+                }));
+          const wanted = new Set(
+            sessions.map(({ host, sessionId }) => `${host}\u0000${sessionId}`)
+          );
           const recoveryRevisions = new Map(
-            recoveryKeys.map(({ host, sessionId, revision }) => [`${host}\u0000${sessionId}`, revision])
+            recoveryKeys.map(({ host, sessionId, revision }) => [
+              `${host}\u0000${sessionId}`,
+              revision,
+            ])
           );
           if (sessions.length > 0)
             for await (const group of sources.recoverableWork({ ...cut, sessions }, signal)) {
@@ -961,7 +1007,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
                 throw new Error("A recovered interval group must have one classifier revision.");
               if (readProofs) {
                 const limit = recoveryRevisions.get(key);
-                if (!limit || !/^\d+$/.test(effectiveRevision) || BigInt(effectiveRevision) > BigInt(limit))
+                if (
+                  !limit ||
+                  !/^\d+$/.test(effectiveRevision) ||
+                  BigInt(effectiveRevision) > BigInt(limit)
+                )
                   throw new Error("A recovered interval group exceeded its revision limit.");
                 if (effectiveRevision !== limit && delta) {
                   const saved = savedWorkProof.get(host, sessionId);
@@ -1011,27 +1061,39 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             for (const [project, { since }] of stageGaps) keep.run(project, since);
             return undefined;
           });
+        // A surface's step never stops the generation (see surface-steps.ts); only an abort does.
         operation = "preparing surface data";
-        if (steps.length > 0) {
-          const inputs: RefreshInputs = {
-            allSessions: allSessionKeys.all().map(({ host, sessionId }) => [host, sessionId]),
-            changedSessions: delta
-              ? allChanges.all().map(({ host, sessionId }) => [host, sessionId])
-              : [],
-            previousGeneration: delta ? (previous?.id ?? null) : null,
-            previousTo: delta?.previousTo ?? null,
-          };
-          for (const step of steps) apply.push(await step.prepare(cut, signal, inputs));
-        }
+        const inputs: RefreshInputs | undefined =
+          steps.length === 0
+            ? undefined
+            : {
+                allSessions: allSessionKeys.all().map(({ host, sessionId }) => [host, sessionId]),
+                changedSessions: delta
+                  ? allChanges.all().map(({ host, sessionId }) => [host, sessionId])
+                  : [],
+                previousGeneration: delta ? (previous?.id ?? null) : null,
+                previousTo: delta?.previousTo ?? null,
+              };
+        const surfaces = await prepareSurfaces(db, steps, cut, signal, surfaceBudgetMs, inputs);
         signal.throwIfAborted();
         operation = "publishing the generation";
         const started = performance.now();
         let published: Generation;
         try {
-          published = publish.immediate(cut, previous, delta !== null, apply);
+          published = publish.immediate(
+            cut,
+            previous,
+            delta !== null,
+            apply,
+            surfaces,
+            surfaceBudgetMs
+          );
         } finally {
           publishMs = performance.now() - started;
         }
+        // The publish committed: kept surfaces hear it before anything after it can throw.
+        announcePublished(keptSteps, published.id);
+        keptSteps = [];
         // A publish writes the whole generation into the WAL. Once it is checkpointed, truncating
         // it gives its page-cache pages back to the read model file, which reads need resident.
         const checkpointed = walCheckpoint.get();

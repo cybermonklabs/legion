@@ -205,6 +205,20 @@ const stageMarksMissing: Migration = {
   ) WITHOUT ROWID, STRICT;`,
 };
 
+// Each surface's last good preparation and its last failure (surface-steps.ts): a surface's step
+// never stops the generation, so its page says from when its data is, and why.
+const surfacePreparations: Migration = {
+  id: "core.018",
+  sql: `CREATE TABLE surface_preparations (
+    surface TEXT PRIMARY KEY,
+    generation_id TEXT,
+    observed_at INTEGER,
+    complete_from INTEGER,
+    failed_at INTEGER,
+    reason TEXT
+  ) WITHOUT ROWID, STRICT;`,
+};
+
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
   const registered = [
     core,
@@ -222,6 +236,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     membershipClaims,
     membershipClaimsStamp,
     stageMarksMissing,
+    surfacePreparations,
     ...migrations,
   ];
   const ids = new Set<string>();

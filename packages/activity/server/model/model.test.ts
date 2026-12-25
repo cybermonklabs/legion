@@ -6,7 +6,14 @@ import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { Sources } from "../sources/types";
 import { loadActivityPointsSlice } from "./activity-index";
-import { type Model, migrate, openModel, openReadModel, type RefreshStep } from "./index";
+import {
+  type Model,
+  migrate,
+  openModel,
+  openReadModel,
+  type RefreshStep,
+  surfacePreparation,
+} from "./index";
 import { belongingPeriods } from "./session-spans";
 import { readWork, type Work } from "./work-sums";
 
@@ -52,13 +59,14 @@ test("runs registered migrations once, rolls back a failing migration, and prese
   });
 });
 
-test("keeps the old generation available during fetch and rolls back a registered step that writes then fails", async () => {
+test("keeps the old generation available during fetch, and publishes it without a surface whose write fails", async () => {
   const model = openModel(":memory:", [
     { id: "timeline.001", sql: "CREATE TABLE extension (generation TEXT)" },
   ]);
   const release = Promise.withResolvers<void>();
   const prepared = Promise.withResolvers<void>();
   const step: RefreshStep = {
+    surface: "extension",
     async prepare() {
       return (db, generation) => {
         db.run("INSERT INTO extension VALUES (?)", [generation]);
@@ -78,6 +86,7 @@ test("keeps the old generation available during fetch and rolls back a registere
       yield { key: "DEMO-2", project: "DEMO", title: null, status: null, ancestors: [] };
     };
     const broken: RefreshStep = {
+      surface: "broken",
       async prepare(cut) {
         expect(cut.previous).toBe(200);
         return (db, generation) => {
@@ -86,7 +95,7 @@ test("keeps the old generation available during fetch and rolls back a registere
         };
       },
     };
-    const failed = model.refresh(nextSource, second, signal(), [step, broken]);
+    const next = model.refresh(nextSource, second, signal(), [step, broken]);
     await prepared.promise;
     let entered = false;
     const overlapping = source();
@@ -102,21 +111,26 @@ test("keeps the old generation available during fetch and rolls back a registere
     expect(model.current()).toEqual(before);
     expect(model.db.query("SELECT issue_key FROM issues").all()).toEqual([{ issue_key: "DEMO-1" }]);
     release.resolve();
-    await expect(failed).rejects.toThrow("publishing the generation");
-    expect(model.current()).toEqual({
-      ...before,
-      refreshError: "The activity data refresh failed.",
-    });
-    expect(model.db.query("SELECT issue_key FROM issues").all()).toEqual([{ issue_key: "DEMO-1" }]);
-    expect(model.db.query("SELECT generation FROM extension").all()).toEqual([
-      { generation: before.id },
-    ]);
-    const after = await model.refresh(nextSource, second, signal(), [step]);
-    expect(after.id).not.toBe(before.id);
-    expect(after.refreshError).toBeNull();
+    // The broken surface's write is rolled back to its savepoint; the core and the other surface
+    // publish.
+    const published = await next;
+    expect(model.current()).toEqual(published);
+    expect(published.id).not.toBe(before.id);
+    expect(published.refreshError).toBeNull();
     expect(model.db.query("SELECT issue_key FROM issues").all()).toEqual([{ issue_key: "DEMO-2" }]);
     expect(model.db.query("SELECT generation FROM extension ORDER BY rowid").all()).toEqual([
       { generation: before.id },
+      { generation: published.id },
+    ]);
+    expect(surfacePreparation(model.db, "broken")).toMatchObject({
+      generation: null,
+      reason: "its write failed",
+    });
+    const after = await model.refresh(nextSource, second, signal(), [step]);
+    expect(after.id).not.toBe(published.id);
+    expect(model.db.query("SELECT generation FROM extension ORDER BY rowid").all()).toEqual([
+      { generation: before.id },
+      { generation: published.id },
       { generation: after.id },
     ]);
   } finally {
@@ -175,8 +189,39 @@ test("replaces changed session rows, retains unchanged pairs, and prunes expired
     yield { ...marker, kind: "comment", id: cut.sessions ? "new-issue" : "old-issue" };
   };
   try {
-    await model.refresh(input, first, signal());
-    await model.refresh(input, second, signal());
+    const inputs: unknown[] = [];
+    const capture: RefreshStep = {
+      surface: "probe",
+      async prepare(_cut, _signal, context) {
+        inputs.push(context.inputs);
+        return () => undefined;
+      },
+    };
+    const before = await model.refresh(input, first, signal(), [capture]);
+    await model.refresh(input, second, signal(), [capture]);
+    expect(inputs).toEqual([
+      {
+        allSessions: [
+          ["a", "same"],
+          ["b", "same"],
+        ],
+        changedSessions: [],
+        previousGeneration: null,
+        previousTo: null,
+      },
+      {
+        allSessions: [
+          ["a", "same"],
+          ["b", "same"],
+        ],
+        changedSessions: [
+          ["a", "same"],
+          ["c", "unlinked"],
+        ],
+        previousGeneration: before.id,
+        previousTo: 100,
+      },
+    ]);
     expect(model.db.query("SELECT * FROM activity ORDER BY host, session_id, at").all()).toEqual([
       { host: "a", session_id: "same", at: 40, count: 6 },
       { host: "b", session_id: "same", at: 40, count: 4 },
@@ -511,6 +556,7 @@ test("a readonly WAL connection sees the old snapshot during publication and adv
           yield { key: "DEMO-2", project: "DEMO", title: null, status: null, ancestors: [] };
         };
         const whilePublishing: RefreshStep = {
+          surface: "observer",
           async prepare() {
             return (db) => {
               expect(db.inTransaction).toBe(true);
@@ -526,6 +572,11 @@ test("a readonly WAL connection sees the old snapshot during publication and adv
           },
         };
         const after = await model.refresh(replacement, second, signal(), [whilePublishing]);
+        // A failed check inside the write would only drop the surface, so check it was kept.
+        expect(surfacePreparation(model.db, "observer")).toMatchObject({
+          generation: after.id,
+          reason: null,
+        });
         expect(reader.current()).toEqual(after);
         expect(reader.db.query("SELECT issue_key FROM issues").get()).toEqual({
           issue_key: "DEMO-2",
@@ -757,6 +808,7 @@ test("records each host-qualified interval proof only if that version was read",
   };
   let workSeenByRefreshStep: Work[] = [];
   const readPreparedWork: RefreshStep = {
+    surface: "prepared-work",
     async prepare({ from, to }) {
       return (db) => {
         workSeenByRefreshStep = readWork(

@@ -325,9 +325,13 @@ function publishWindow(db: Database, { from, to, split }: PreparedWindow) {
   }
 }
 
+/** The surface name of the issue-time refresh step. */
+export const issueTimeSurface = "issue-time";
+
 export function refresh(store: StoreReader): readonly RefreshStep[] {
   return [
     {
+      surface: issueTimeSurface,
       async prepare(cut, signal) {
         const windows = [24, 168]
           .map((hours) => ({ from: cut.to - hours * workHourMs, to: cut.to }))
