@@ -2,7 +2,14 @@ import { expect, test } from "bun:test";
 import { setImmediate as nextTask } from "node:timers/promises";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE, type Sleep, sleep } from "@legion/contracts";
 
+import { spyOnRum } from "../__tests__/first-screen-timing";
 import { runningPage } from "../__tests__/running-page";
+import {
+  beginNamedPress,
+  identifyBrowserUser,
+  type NamedPress,
+  startBrowserVisit,
+} from "../lib/browser-timings";
 import {
   ApiError,
   createApiClient,
@@ -10,6 +17,7 @@ import {
   isNoRoute,
   type UploadImplementation,
 } from "./client";
+import type { CommentRead, MessageRead } from "./types";
 
 function noRoute(method: string, path: string): Response {
   return Response.json(
@@ -412,3 +420,60 @@ test("a page with no build names none, and still names its capabilities", async 
   expect(headers.get("Dispatch-Web-Build")).toBeNull();
   expect(headers.get("Dispatch-Web-Capabilities")).toBe("document-delete");
 });
+
+for (const kind of ["comment", "message"] as const) {
+  test(`the Inbox's ${kind} thread read times only an Inbox press and preserves its answer`, async () => {
+    const rumSpies = spyOnRum("changed");
+    const originalURL = location.href;
+    const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
+    Object.defineProperty(document, "hidden", { configurable: true, value: false });
+    const answer: CommentRead | MessageRead =
+      kind === "comment"
+        ? ({ comment: { id: "root" }, replies: [] } as unknown as CommentRead)
+        : ({ message: { id: "root" }, replies: [] } as unknown as MessageRead);
+    const stub = scriptedFetch([
+      () => Response.json(answer),
+      () =>
+        Response.json(answer, {
+          headers: { "Dispatch-Timing-Id": "6b8adbc8-9422-4055-9250-4d858c646d17" },
+        }),
+      () => Response.json(answer),
+    ]);
+    const client = createApiClient(stub.fetch);
+    try {
+      history.replaceState(null, "", "/");
+      startBrowserVisit("/", "/", "inbox", undefined);
+      const read = (press?: NamedPress): Promise<unknown> =>
+        kind === "comment"
+          ? client.getComment("root", press)
+          : client.getMessage("CORE-1", "root", press);
+      expect(await read()).toEqual(answer);
+      const press = beginNamedPress("dispatch.inbox.open", {
+        isTrusted: true,
+        target: null,
+        timeStamp: performance.now() - 1,
+        type: "click",
+      });
+      expect(press).toBeDefined();
+      expect(await read(press)).toEqual(answer);
+      expect(press?.request?.fields).toMatchObject({
+        request_id: "6b8adbc8-9422-4055-9250-4d858c646d17",
+        request_route:
+          kind === "comment" ? "/api/v1/comments/{id}" : "/api/v1/issues/{key}/messages/{id}",
+      });
+      expect(await read()).toEqual(answer);
+      expect(
+        stub.requests.map(({ init }) => new Headers(init?.headers).get("Dispatch-Timing"))
+      ).toEqual([null, "1", null]);
+      const path =
+        kind === "comment" ? "/api/v1/comments/root" : "/api/v1/issues/CORE-1/messages/root";
+      expect(stub.requests.map((request) => request.path)).toEqual([path, path, path]);
+    } finally {
+      identifyBrowserUser(undefined);
+      history.replaceState(null, "", originalURL);
+      if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
+      else Object.defineProperty(document, "hidden", hidden);
+      rumSpies.mockRestore();
+    }
+  });
+}
