@@ -1,0 +1,50 @@
+name: infra-8350-carry-test
+
+on:
+  push:
+    branches: [scratch/INFRA-8350-carry-test-gh-*]
+
+permissions:
+  contents: read
+
+jobs:
+  carry-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf -- \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+
+      - name: Test the carry shards beside other tests
+        run: |
+          nproc
+          bazel test --config=ci --nocache_test_results --keep_going \
+            //tools/moves/cmd/legion-carry:legion-carry_test \
+            //tools/moves/cmd/legion-carry:all \
+            //tools/moves/internal/...
+
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bazel-testlogs
+          path: bazel-testlogs/tools/moves/
+          if-no-files-found: warn
