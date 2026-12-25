@@ -35,6 +35,7 @@
 # TYPE envoy_listener_registrations_total counter
 # TYPE envoy_listener_requests_total counter
 # TYPE envoy_listener_start_time_seconds gauge
+# TYPE envoy_listener_takeover_floor_gave_up_total counter
 # TYPE envoy_listener_wakes_without_project_total counter
 # TYPE envoy_messages_naked_total counter
 # TYPE envoy_messages_received_total counter
