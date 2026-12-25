@@ -104,8 +104,13 @@
 # reference pages and media captions exist only after the build. The first two rules and the
 # fourth also read every listed path, directories included, as git and find print it
 # unquoted. The contents read are the listed regular files: a symbolic link is not followed,
-# binary files are skipped (grep -I), and so are lockfiles (bun.lock, go.sum, go.work.sum), whose
-# integrity hashes are random text. Every list and hit is a NUL-terminated record, so a file name
+# binary files and the lockfiles bun.lock, go.sum and go.work.sum are skipped unless
+# PRIVATE_NAME_INCLUDE_BINARY=yes. That mode checks their bytes for listed terms and repository
+# and company names. Hostname and proper-noun heuristics still scan text only.
+# PRIVATE_NAME_RULES=names scans public dependencies for listed terms and repository and company
+# names. It omits the hostname and proper-noun heuristics and requires a separator in the
+# repository name, since a run-together abbreviation can be part of an upstream identifier.
+# Every list and hit is a NUL-terminated record, so a file name
 # holding a ":", a tab or a newline stays whole from its listing to its report. Every hit is
 # printed as its file and line, never its text, and each file and line counts once, however its
 # path prints. A path part that the first two rules match is printed as <name>, and so is every
@@ -283,12 +288,15 @@ case $public_only in
 esac
 rules=${PRIVATE_NAME_RULES:-all}
 case $rules in
-  all | terms) ;;
+  all | names | terms) ;;
   *)
-    echo "check-private-names: PRIVATE_NAME_RULES must be all or terms" >&2
+    echo "check-private-names: PRIVATE_NAME_RULES must be all, names or terms" >&2
     exit 2
     ;;
 esac
+if [ "$rules" = names ]; then
+  repository_rule="(^|[^[:alnum:]]|$encoded_byte)agent($separator)c([^[:alnum:]]|\$)"
+fi
 if [ "$rules" = terms ] && [ "$public_only" = yes ]; then
   echo "::error::check-private-names: PRIVATE_NAME_RULES=terms and PRIVATE_NAME_PUBLIC_ONLY=yes:" \
     "a terms run applies the deployment's list alone and a public-only run holds none, so the two" \
@@ -296,7 +304,15 @@ if [ "$rules" = terms ] && [ "$public_only" = yes ]; then
   exit 2
 fi
 
-lockfiles=(bun.lock go.sum go.work.sum)
+include_binary=${PRIVATE_NAME_INCLUDE_BINARY:-no}
+case $include_binary in
+  no) file_mode=-I; lockfiles=(bun.lock go.sum go.work.sum) ;;
+  yes) file_mode=-a; lockfiles=() ;;
+  *)
+    echo "check-private-names: PRIVATE_NAME_INCLUDE_BINARY must be yes or no" >&2
+    exit 2
+    ;;
+esac
 targets=("$@")
 
 # Every path list and hit below is a NUL-terminated record, so a file name holding a ":", a tab or
@@ -533,31 +549,47 @@ if [ ${#targets[@]} -eq 0 ]; then
     echo "check-private-names: git ls-files failed, so the repository's files are unknown" >&2
     exit 2
   fi
-  sort -z -u "$matches" > "$paths"
+  LC_ALL=C sort -z -u "$matches" > "$paths"
+  entries=0
+  while IFS= read -r -d '' path; do
+    entries=$((entries + 1))
+    if [ -f "$path" ] && [ ! -L "$path" ]; then
+      for lockfile in "${lockfiles[@]}"; do
+        if [ "${path##*/}" = "$lockfile" ]; then continue 2; fi
+      done
+      printf '%s\0' "$path"
+    fi
+  done < "$paths" > "$files"
+  scanned="$entries files in the repository"
 else
-  if ! sanitized find "${targets[@]}" -print0 > "$paths"; then
+  # Path rules read every entry; content rules read regular files without following links.
+  if ! sanitized find "${targets[@]}" -print0 > "$paths" ||
+     ! sanitized find "${targets[@]}" -type f -print0 > "$matches"; then
     echo "check-private-names: find failed over the named paths, so their files are unknown" >&2
     exit 2
   fi
-fi
-entries=0
-regular=0
-while IFS= read -r -d '' path; do
-  entries=$((entries + 1))
-  if [ -f "$path" ] && [ ! -L "$path" ]; then
-    regular=$((regular + 1))
+  regular=$(tr -cd '\000' < "$matches" | wc -c)
+  if [ "$include_binary" = yes ]; then
+    cp "$matches" "$files"
+  else
+    lock_patterns=()
     for lockfile in "${lockfiles[@]}"; do
-      if [ "${path##*/}" = "$lockfile" ]; then continue 2; fi
+      lock_patterns+=(-e "(^|/)${lockfile//./[.]}$")
     done
-    printf '%s\0' "$path"
+    status=0
+    LC_ALL=C sanitized grep -z -v -E "${lock_patterns[@]}" "$matches" > "$files" || status=$?
+    if [ "$status" -gt 1 ]; then
+      echo "check-private-names: could not select files to scan" >&2
+      exit 2
+    fi
   fi
-done < "$paths" > "$files"
-if [ ${#targets[@]} -eq 0 ]; then
-  scanned="$entries files in the repository"
-else
   shown=()
   for target in "${targets[@]}"; do shown+=("$(mask "$target")"); done
   scanned="$regular files under ${shown[*]}"
+fi
+if [ "$include_binary" = yes ] && [ ! -s "$files" ]; then
+  echo "check-private-names: no files found for the binary-inclusive scan" >&2
+  exit 2
 fi
 
 # run <command...>: appends the command's output to $matches; a failed search (exit 2 or more,
@@ -569,6 +601,12 @@ run() {
     echo "check-private-names: the search with $1 failed (exit $status)" >&2
     exit 2
   fi
+}
+
+scan_files() {
+  # shellcheck disable=SC2016 # the batch's own shell expands "$@" and $?, not this one
+  run xargs -0 -r env -u SHELLOPTS -u BASHOPTS sh -c \
+    'grep "$@"; status=$?; [ "$status" -le 1 ] || exit 255' search "$@" -- < "$files"
 }
 
 # allowed <file> <match>: whether a committed rule's whole match names no private host: a reserved
@@ -592,12 +630,11 @@ allowed() {
 # `term` for the fourth rule. A committed rule can drop one whole match without dropping
 # other matches on the same line. A term has no such exception.
 search() {
-  local label=$1 rule=$2 file rest
+  local label=$1 rule=$2 file rest mode=$file_mode
   shift 2
+  case $rule in private_host_rule | bare_host_rule | proper_noun_rule) mode=-I ;; esac
   : > "$matches"
-  # shellcheck disable=SC2016 # the batch's own shell expands "$@" and $?, not this one
-  run xargs -0 -r env -u SHELLOPTS -u BASHOPTS sh -c \
-    'grep "$@"; status=$?; [ "$status" -le 1 ] || exit 255' search -n -o -H -Z -I "$@" -- < "$files"
+  scan_files "$mode" -n -o -H -Z "$@"
   while IFS= read -r -d '' file && IFS= read -r rest; do
     if [ "$rule" != term ]; then
       if allowed "$file" "${rest#*:}"; then continue; fi
@@ -617,17 +654,37 @@ search_paths() {
   done < "$matches" >> "$hits"
 }
 
-if [ "$rules" = all ]; then
+if [ "$rules" != terms ]; then
+  if [ "$public_only" = yes ]; then
+    : > "$matches"
+    folded=(-e "$repository_rule" -e "$company_rule")
+    if [ "$rules" = all ]; then
+      hosts=(-e "$private_host_rule")
+      if [ "$bare_hosts" = yes ]; then hosts+=(-e "$bare_host_rule"); fi
+      if [ "$include_binary" = yes ]; then
+        scan_files -a -l -Z -E -i "${folded[@]}"
+      else
+        hosts+=("${folded[@]}")
+      fi
+      scan_files -I -l -Z -E -i "${hosts[@]}"
+      scan_files -I -l -Z -E -e "$proper_noun_rule"
+    else
+      scan_files "$file_mode" -l -Z -E -i "${folded[@]}"
+    fi
+    LC_ALL=C sort -z -u "$matches" > "$files"
+  fi
   search "$repository_label" repository_rule -E -i -e "$repository_rule"
   search "$company_label" company_rule -E -i -e "$company_rule"
-  search "$company_label" proper_noun_rule -E -e "$proper_noun_rule"
-  search "$private_host_label" private_host_rule -E -i -e "$private_host_rule"
-  if [ "$bare_hosts" = yes ]; then
-    search "$private_host_label" bare_host_rule -E -i -e "$bare_host_rule"
-  fi
   search_paths "$repository_label" -E -i -e "$repository_rule"
   search_paths "$company_label" -E -i -e "$company_rule"
-  search_paths "$company_label" -E -e "$proper_noun_rule"
+  if [ "$rules" = all ]; then
+    search "$company_label" proper_noun_rule -E -e "$proper_noun_rule"
+    search "$private_host_label" private_host_rule -E -i -e "$private_host_rule"
+    if [ "$bare_hosts" = yes ]; then
+      search "$private_host_label" bare_host_rule -E -i -e "$bare_host_rule"
+    fi
+    search_paths "$company_label" -E -e "$proper_noun_rule"
+  fi
 fi
 if [ ${#terms[@]} -gt 0 ]; then
   search "$term_label" term -E -i -f "$patterns_file"
@@ -695,6 +752,10 @@ named="the private deployment repository or the company"
 if [ ${#terms[@]} -gt 0 ]; then
   named="the private deployment repository, the company or a term of PRIVATE_NAME_TERMS"
   named+=" (${#terms[@]} terms)"
+fi
+if [ "$rules" = names ]; then
+  echo "check-private-names: no file or path names $named ($scanned)${list_unchecked:+; $list_unchecked}"
+  exit 0
 fi
 echo "check-private-names: no file or path names $named, and no text names a private internal" \
   "host ($scanned)${list_unchecked:+; $list_unchecked}"

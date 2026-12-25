@@ -1490,6 +1490,31 @@ filegroup(
 )
 
 filegroup(
+    name = "verification_results_proof",
+    srcs = glob(
+        [
+            "e2e/fake-github*.ts",
+            "e2e/harness-*.ts",
+            "e2e/testdata/github-provider/**/*.json",
+        ],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "e2e/configurations.ts",
+        "e2e/fake-envoy.ts",
+        "e2e/fake-envoy-publish.ts",
+        "e2e/loopback-listener.ts",
+        "e2e/playwright-argv.ts",
+        "package.json",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+exports_files(
+    ["e2e/fake-listener-account-token"],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
     name = "count_filters_reads",
     srcs = glob(
         [
