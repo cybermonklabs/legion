@@ -2,13 +2,60 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+type rosterGrant struct {
+	Issue     string `json:"issue"`
+	Task      string `json:"task"`
+	Attempt   string `json:"attempt"`
+	TeamRun   string `json:"team_run"`
+	TeamIssue string `json:"team_issue"`
+	Revision  int64  `json:"revision"`
+}
+
+func rosterGrantFromWorkflow(t *testing.T, source taskWorkflowRig, attempt, teamRun, teamIssue string) rosterGrant {
+	t.Helper()
+	selected := readDependencyWorkflow(t, source)
+	for _, slot := range selected.Tasks {
+		if attempt != "" && slot.Attempt == attempt && slot.Key != "" {
+			return rosterGrant{Issue: source.issue.Key, Task: slot.Key, Attempt: attempt, TeamRun: teamRun,
+				TeamIssue: teamIssue, Revision: selected.Revision}
+		}
+	}
+	t.Fatalf("grant %s is missing from the original workflow: %+v", attempt, selected.Tasks)
+	return rosterGrant{}
+}
+
+func requireOutsideRosterGrant(t *testing.T, answer *httptest.ResponseRecorder, want rosterGrant) {
+	t.Helper()
+	got := decodeBody[struct{ Grants []rosterGrant }](t, wantStatus(t, "read the executing project's outside grants", answer, http.StatusOK)).Grants
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("executing project's roster = %+v, want the single grant %+v", got, want)
+	}
+}
+
+func seedOutsideTaskGrantRead(t *testing.T, broker *brokerTokenRig) (rosterGrant, tourCaller) {
+	t.Helper()
+	tour := &routeTour{handler: broker.handler, database: broker.database, brokerTokens: broker.broker}
+	issue := tour.issue(t)
+	source := taskWorkflowRig{routeTour: tour, issue: issue, daemon: outageByItsDaemon(t, tour, legionProjectOf(issue.Key), nil).As}
+	const repository = "acme/roster-audit"
+	setDefaultRepository(t, tour.handler, legionProjectOf(issue.Key), repository)
+	source.setPlan(t, map[string]any{"id": readProbeTask, "role": "reviewer"})
+	executor, team := activeTaskTeam(t, tour)
+	grant := decodeBody[taskTakeResult](t, wantStatus(t, "seed an outside grant",
+		source.call(t, http.MethodPost, "/tasks/"+readProbeTask+"/take", executor.daemon,
+			outsideTaskTakeBody(executor.issue.Key, team, source.revision(t, readProbeTask), repository, "reviewer")), http.StatusOK))
+	return rosterGrantFromWorkflow(t, source, grant.Attempt, team, executor.issue.Key), executor.daemon
+}
 
 func TestOutsideTaskRosterReturnsOnlyTheExecutingProjectGrants(t *testing.T) {
 	t.Parallel()
@@ -30,28 +77,13 @@ func TestOutsideTaskRosterReturnsOnlyTheExecutingProjectGrants(t *testing.T) {
 			map[string]any{"team_run": team, "attempt": grant.Attempt}), http.StatusOK))
 	route := apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: "/api/v2/projects/" + project + "/outside-task-grants"}}
 	own := rig.send(t, route, tourRequest{As: taker.daemon}, "")
-	type rosterGrant struct {
-		Issue     string `json:"issue"`
-		Task      string `json:"task"`
-		Attempt   string `json:"attempt"`
-		TeamRun   string `json:"team_run"`
-		TeamIssue string `json:"team_issue"`
-		Revision  int64  `json:"revision"`
+	if release.ID == "" {
+		t.Fatalf("closing grant %+v returned no release ID", grant)
 	}
-	selected := readDependencyWorkflow(t, rig)
-	var taskKey string
-	for _, slot := range selected.Tasks {
-		if slot.Attempt == grant.Attempt {
-			taskKey = slot.Key
-		}
-	}
-	if taskKey == "" || release.ID == "" {
-		t.Fatalf("closed grant %v is missing from the original workflow: %+v", grant, selected.Tasks)
-	}
-	got := decodeBody[struct{ Grants []rosterGrant }](t, wantStatus(t, "read the executing project's outside grants", own, http.StatusOK)).Grants
-	want := rosterGrant{Issue: rig.issue.Key, Task: taskKey, Attempt: grant.Attempt, TeamRun: team, TeamIssue: taker.issue.Key, Revision: selected.Revision}
-	if len(got) != 1 || got[0] != want {
-		t.Fatalf("executing project's roster = %+v, want the single closing grant %+v", got, want)
+	requireOutsideRosterGrant(t, own, rosterGrantFromWorkflow(t, rig, grant.Attempt, team, taker.issue.Key))
+	anonymous := wantStatus(t, "anonymous callers cannot read the roster", rig.send(t, route, tourRequest{}, ""), http.StatusUnauthorized)
+	if code := responseCode(t, anonymous); code != apicode.NoIdentity.Name() {
+		t.Fatalf("anonymous roster refusal = %s, want %s", code, apicode.NoIdentity.Name())
 	}
 	for _, caller := range []tourCaller{rig.daemon, tourPerson("alice")} {
 		wantStatus(t, "another caller cannot read the daemon's roster", rig.send(t, route, tourRequest{As: caller}, ""), http.StatusForbidden)

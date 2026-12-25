@@ -12,6 +12,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
+type TaskLaunchExecutionClient interface {
+	PutTaskLaunchExecution(context.Context, string, string, uint64, report.LaunchExecution) error
+}
+
 type TaskWorkflowClient interface {
 	WorkflowSnapshot(context.Context, string) (WorkflowSnapshot, error)
 	TakeTask(context.Context, string, string, TaskTake) (TaskGrant, error)
@@ -31,6 +35,11 @@ type TaskPlanClient interface {
 	PutTaskPlan(context.Context, string, string, TaskPlanWrite) (WorkflowPlan, error)
 }
 
+type PlanTaskCancellation struct {
+	Task   string `json:"task"`
+	Reason string `json:"reason"`
+}
+
 type TaskPlanWrite struct {
 	Generation          uint64  `json:"generation"`
 	Source              string  `json:"source"`
@@ -39,7 +48,8 @@ type TaskPlanWrite struct {
 	PlanAttempt         string  `json:"plan_attempt,omitempty"`
 	ArchitectSession    string  `json:"architect_session,omitempty"`
 	*PlanDocument
-	Tasks []WorkflowTask `json:"tasks"`
+	Tasks         []WorkflowTask         `json:"tasks"`
+	Cancellations []PlanTaskCancellation `json:"cancellations,omitempty"`
 }
 
 func (c *HTTPClient) PutTaskPlan(ctx context.Context, issue, id string, plan TaskPlanWrite) (WorkflowPlan, error) {
@@ -410,12 +420,13 @@ type TaskGrant struct {
 }
 
 type TaskReleaseClose struct {
-	TeamRun string `json:"team_run"`
-	Attempt string `json:"attempt"`
+	TeamRun   string `json:"team_run,omitempty"`
+	Attempt   string `json:"attempt,omitempty"`
+	ReleaseID string `json:"release_id,omitempty"`
 }
 
 type TaskReleaseOpen struct {
-	TeamRun   string          `json:"team_run"`
+	TeamRun   string          `json:"team_run,omitempty"`
 	ReleaseID string          `json:"release_id"`
 	Ended     []TaskLaunchEnd `json:"ended"`
 }
@@ -480,6 +491,10 @@ func (c *HTTPClient) TakeTask(ctx context.Context, issue, task string, take Task
 		err = fmt.Errorf("Dispatch returned another grant for %s task %s", issue, task)
 	}
 	return grant, err
+}
+
+func (c *HTTPClient) PutTaskLaunchExecution(ctx context.Context, issue, attempt string, launch uint64, execution report.LaunchExecution) error {
+	return c.request(ctx, http.MethodPut, workflowLaunchPath(issue, attempt, launch)+"/execution", execution, nil)
 }
 
 func (c *HTTPClient) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, launch uint64, binding report.Binding) (report.Confirmation, error) {

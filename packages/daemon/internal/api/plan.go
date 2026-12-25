@@ -20,10 +20,11 @@ import (
 )
 
 type PlanRegisterRequest struct {
-	GrantID    string `json:"grantId"`
-	Issue      string `json:"issue"`
-	ArtifactID string `json:"artifactId"`
-	Version    int    `json:"version"`
+	GrantID       string                          `json:"grantId"`
+	Issue         string                          `json:"issue"`
+	ArtifactID    string                          `json:"artifactId"`
+	Version       int                             `json:"version"`
+	Cancellations []dispatch.PlanTaskCancellation `json:"cancellations,omitempty"`
 }
 
 type PlanRegisterResponse struct {
@@ -141,11 +142,15 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if given.TaskForm() {
-		s.registerTaskPlan(w, r, req.Issue, generation, grant, given, outside)
+		s.registerTaskPlan(w, r, req.Issue, generation, grant, given, outside, req.Cancellations)
 		return
 	}
 	if !localOwner {
 		writeOwnerRefusal()
+		return
+	}
+	if len(req.Cancellations) != 0 {
+		s.writeRefusal(w, r, intake.PlanRefused([]plan.Refusal{{Reason: "Task cancellations require a task-form plan."}}))
 		return
 	}
 	s.readImportedPlan(w, r, req.Issue, given)
@@ -241,6 +246,9 @@ func (s *server) stopTask(w http.ResponseWriter, r *http.Request) {
 	}
 	unlock := s.issueLocks.Lock(req.Issue)
 	defer unlock()
+	if s.stopSelectedTask(w, r, req, grant) {
+		return
+	}
 	answer := &heldAnswer{header: w.Header()}
 	s.applyFact(answer, r, requestFactID("tasks/stop"), intake.TaskStopped{Issue: req.Issue, Task: req.Task, By: grant.Claim, Generation: recorded.Generation}, EmptyResponse{})
 	if answer.status < 400 {
@@ -251,6 +259,66 @@ func (s *server) stopTask(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(answer.status)
 	_, _ = w.Write(answer.body.Bytes())
+}
+
+func (s *server) stopSelectedTask(w http.ResponseWriter, r *http.Request, req TaskStopRequest, grant credential.Grant) bool {
+	client, ok := s.dispatch.(dispatch.TaskWorkflowClient)
+	if !ok {
+		return false
+	}
+	ctx := r.Context()
+	snapshot, err := client.WorkflowSnapshot(ctx, req.Issue)
+	if dispatch.NoRoute(err) {
+		return false
+	}
+	if dispatch.Missing(err) {
+		s.writeRefusal(w, r, intake.TaskNotFound(req.Issue, req.Task, nil))
+		return true
+	}
+	if err != nil || snapshot.Issue != req.Issue || snapshot.Project != s.dispatchProject {
+		s.refuseDispatchRead(w, r, req.Issue, "stop_task")
+		return true
+	}
+	if snapshot.Plan == nil {
+		s.writeRefusal(w, r, intake.TaskNotFound(req.Issue, req.Task, nil))
+		return true
+	}
+	var tasks []string
+	for _, slot := range snapshot.Tasks {
+		if slot.Cancelled {
+			continue
+		}
+		tasks = append(tasks, slot.ID)
+		if slot.ID != req.Task {
+			continue
+		}
+		recorded, owned, err := s.ownedIssue(ctx, req.Issue, grant.Claim)
+		if s.notOwned(w, r, recorded, owned, err) || s.notRecorded(w, r, recorded) {
+			return true
+		}
+		if _, ok := s.claimHolds(grant); !ok {
+			s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
+			return true
+		}
+		closed, err := client.CloseTaskRelease(ctx, req.Issue, slot.Key, dispatch.TaskReleaseClose{
+			TeamRun: slot.TeamRun, Attempt: slot.Attempt,
+		})
+		var refusal *dispatch.Error
+		switch {
+		case dispatch.Missing(err):
+			s.writeRefusal(w, r, intake.TaskNotFound(req.Issue, req.Task, nil))
+		case errors.As(err, &refusal) && (refusal.Status == http.StatusForbidden || refusal.Status == http.StatusConflict):
+			s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
+		case err != nil || closed.ClosedAt == nil:
+			s.logRequestFailure(r, err, "api: Dispatch did not confirm stopping the selected task", "issue", req.Issue, "task", slot.Key)
+			s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_UNAVAILABLE", "Dispatch did not confirm the task stop")
+		default:
+			s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, EmptyResponse{})
+		}
+		return true
+	}
+	s.writeRefusal(w, r, intake.TaskNotFound(req.Issue, req.Task, tasks))
+	return true
 }
 
 func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID, reference string, version int, issue string) (plan.Plan, bool) {

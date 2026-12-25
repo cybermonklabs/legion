@@ -647,7 +647,7 @@ func TestADrainMarkFollowsEveryEventQueuedBeforeIt(t *testing.T) {
 	close(mark.Done)
 	testwait.Receive(t, "the drain mark's answer once its consumer closed it", done)
 	p.send(shimwire.Raw{Type: "message_end", JSON: []byte(`{"type":"message_end","message":{"role":"assistant","provider":"second","model":"second-model"}}`)})
-	if got := h.next(); got != (Answered{Claim: testClaim, Provider: "second", Model: "second-model", Generation: testGeneration}) {
+	if got := h.next(); got != (Answered{Claim: testClaim, Provider: "second", Model: "second-model", Generation: testGeneration, ConnSequence: h.conn().Sequence()}) {
 		t.Fatalf("third event = %#v, want the answer read after the mark", got)
 	}
 	h.stop()

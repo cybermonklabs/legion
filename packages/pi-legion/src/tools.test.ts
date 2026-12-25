@@ -361,6 +361,67 @@ test("Oh My Pi sends a bound implementer's report from the specified task copy",
   expect(calls).toEqual([]);
 });
 
+test("Oh My Pi completes a bound retro through Dispatch with its plan rating", async () => {
+  const { calls, daemon } = recordingDaemon({});
+  const run = "00000000-0000-4000-8000-000000000091";
+  const binding = "00000000-0000-4000-8000-000000000092";
+  const receipt = {
+    id: "00000000-0000-4000-8000-000000000093",
+    issue: "LEGION-208",
+    run,
+    launch: 1,
+    session: "ses_208",
+    summary: "Reviewed the plan.",
+    body: "",
+    status: "accepted",
+    rating: 4,
+    rating_reason: "The reviewer found the missing case.",
+  };
+  const active = claimSession("implementer");
+  if (active.kind !== "phase-worker") throw new Error("expected a worker fixture");
+  const posted: unknown[] = [];
+  const fetchReport = (async (input, init) => {
+    posted.push([init?.method, new URL(input.toString()).pathname, JSON.parse(String(init?.body))]);
+    return Response.json(receipt);
+  }) as typeof fetch;
+  const tool = createLegionTool({
+    pi,
+    daemon,
+    env: { DISPATCH_STATE_DIR: reportState() },
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    handoffReport: noHandoffReport,
+    branchHead: noBranchHead,
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
+    session: () => ({ ...active, role: "retro" }),
+  });
+  const schema = tool.parameters as z.ZodType<Record<string, unknown>>;
+  const input = schema.parse({
+    op: "handoff_complete",
+    summary: receipt.summary,
+    task_report: { run, launch: 1, binding_id: binding, phase: "step" },
+    plan_rating: receipt.rating,
+    plan_reason: receipt.rating_reason,
+  });
+  const result = await tool.execute("", input, undefined, undefined, context());
+  expect(result.details).toEqual(receipt);
+  expect(posted).toEqual([
+    [
+      "PUT",
+      `/api/v2/issues/LEGION-208/runs/${run}/report`,
+      {
+        launch: 1,
+        binding_id: binding,
+        summary: receipt.summary,
+        rating: 4,
+        rating_reason: receipt.rating_reason,
+      },
+    ],
+  ]);
+  expect(calls).toEqual([]);
+});
+
 test("pull_request takes assign_review's number and submit_review's object, each operation holding it to its own form", async () => {
   const parameters = toolFor(claimSession("architect")).parameters as z.ZodType;
   const head = "51de000000000000000000000000000000000042";
@@ -820,7 +881,7 @@ test("rerun_child refuses a reason before any grant, naming issue and the dispat
     ],
     [
       { op: "register_plan", issue: "LEGION-209", artifactId: "plan", version: 1, step: "spec" },
-      'register_plan does not accept field "step"; it takes issue, artifactId, version',
+      'register_plan does not accept field "step"; it takes issue, artifactId, version, cancellations',
     ],
     [
       { op: "stop_task", issue: "LEGION-209", task: "a", reason: "the plan changed" },
@@ -1803,6 +1864,20 @@ test("register_plan takes the document reference the Dispatch tools take and ans
   await expect(
     run({ issue: "LEGION-209", artifactId: plan, version: 3 }, "LEGION-209", real.daemon)
   ).resolves.toEqual({ content: [{ type: "text", text: JSON.stringify(taken) }], details: taken });
+
+  const cancellations = [{ task: "drop", reason: "Retire the duplicate check. Keep its report." }];
+  await expect(
+    run(
+      { issue: "LEGION-209", artifactId: plan, version: 3, cancellations },
+      "LEGION-209",
+      real.daemon
+    )
+  ).resolves.toMatchObject({ details: taken });
+  const httpRegistration = { ...registration, grantId: "grant-for-one-command" };
+  expect(real.posted.filter(([route]) => route === "/legion/v1/plans/register")).toEqual([
+    ["/legion/v1/plans/register", httpRegistration],
+    ["/legion/v1/plans/register", { ...httpRegistration, cancellations }],
+  ]);
 
   const before = calls.length;
   for (const [parameters, text] of [

@@ -49,8 +49,14 @@ type TaskImportAttempt struct {
 }
 
 type TaskImportLaunch struct {
-	AttemptLaunch
-	BindingID string `json:"binding_id" required:"true"`
+	Number            int64             `json:"number"`
+	Session           string            `json:"session,omitempty"`
+	Retired           bool              `json:"retired"`
+	Agent             string            `json:"agent_key,omitempty"`
+	Placement         *report.Placement `json:"placement,omitempty"`
+	EndResult         string            `json:"result,omitempty" enum:"checkout_mismatch"`
+	ReadinessRevision int64             `json:"readiness_revision,omitempty"`
+	BindingID         string            `json:"binding_id" required:"true"`
 }
 
 type TaskImportWait struct {

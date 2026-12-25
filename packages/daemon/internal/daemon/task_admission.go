@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func (w *workflowRuntime) reconcileTaskAdmissionAtBoot(ctx context.Context) error {
@@ -29,6 +28,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 	}
 	candidates := make([]intake.DispatchIssue, 0, len(listed))
 	summaries := make([]dispatch.IssueSummary, 0, len(listed))
+	var retained []intake.DispatchIssue
 	bindings := make(map[string]admit.ChildAdmissionBinding)
 	for _, summary := range listed {
 		fact := intake.ListedIssue(summary)
@@ -39,14 +39,18 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		if err != nil {
 			return fmt.Errorf("prepare admission of %s: %w", summary.Key, err)
 		}
+		summaries = append(summaries, summary)
+		if admit.NeedsRetainedListing(records[prepared.Key], prepared) {
+			retained = append(retained, prepared)
+			continue
+		}
 		if !prepared.HandedOver {
 			bindings[prepared.Key] = w.readChildAdmissionBinding(ctx, prepared.Key)
 		}
 		candidates = append(candidates, prepared)
-		summaries = append(summaries, summary)
 	}
 	ctx = admit.WithChildAdmissionBindings(ctx, bindings)
-	return store.TransactScoped(ctx, w.pool, "reconcile current task admission", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	return store.TransactAdmission(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := blockers.Reconcile(ctx, tx, w.records, w.dispatchProject, summaries); err != nil {
 			return err
 		}
@@ -54,8 +58,11 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		if boot {
 			reconcile = w.admission.Reconcile
 		}
-		_, err := reconcile(ctx, tx, candidates, 0, intake.DispatchConsumerPosition{})
-		return err
+		if _, err := reconcile(ctx, tx, candidates, 0, intake.DispatchConsumerPosition{}); err != nil {
+			return err
+		}
+		w.admission.QueueRetainedListings(ctx, retained)
+		return nil
 	})
 }
 

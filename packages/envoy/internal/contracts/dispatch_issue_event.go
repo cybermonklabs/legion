@@ -30,12 +30,48 @@ func isDispatchResultEvent(kind string) bool {
 	return kind == "result.recorded" || kind == "result.retracted"
 }
 
-// DispatchEventProjection selects the redactor for a Dispatch event. The zero value does not
-// project; the caller can forward its payload without decoding it.
+// DispatchWorkflowActorScoped reports whether a public workflow event can name a foreign team.
+func DispatchWorkflowActorScoped(kind string) bool {
+	switch kind {
+	case "workflow.task.changed", "workflow.report.accepted", "handoff.recorded", "plan.recorded":
+		return true
+	default:
+		return false
+	}
+}
+
+// DispatchWorkflowActor holds the fields that can identify the project executing a task.
+type DispatchWorkflowActor struct {
+	Kind, ID, Project, ActingSession string
+}
+
+// HiddenFrom reports whether the actor names a foreign project outside the recipient's scope.
+func (actor DispatchWorkflowActor) HiddenFrom(source string, sees func(string) bool) bool {
+	if actor.Kind != "session" {
+		return false
+	}
+	hidden := func(project string) bool {
+		return project != "" && project != source && !sees(project)
+	}
+	if hidden(actor.Project) {
+		return true
+	}
+	for _, session := range []string{actor.ID, actor.ActingSession} {
+		if project, daemon := strings.CutPrefix(session, "legion-daemon:"); daemon && hidden(project) {
+			return true
+		}
+	}
+	return false
+}
+
+// DispatchHiddenWorkflowActorID is the system actor shown where an event's actual actor is private.
+const DispatchHiddenWorkflowActorID = "dispatch"
+
+// DispatchEventProjection identifies an event that needs actor or payload projection.
 type DispatchEventProjection string
 
 func ProjectableDispatchEvent(kind string) DispatchEventProjection {
-	if IsDispatchIssueEvent(kind) || isDispatchResultEvent(kind) ||
+	if IsDispatchIssueEvent(kind) || isDispatchResultEvent(kind) || DispatchWorkflowActorScoped(kind) ||
 		strings.HasPrefix(kind, "comment.") || strings.HasPrefix(kind, "suggestion.") {
 		return DispatchEventProjection(kind)
 	}
@@ -44,10 +80,14 @@ func ProjectableDispatchEvent(kind string) DispatchEventProjection {
 
 func (projection DispatchEventProjection) Needed() bool { return projection != "" }
 
+func (projection DispatchEventProjection) NeedsPayload() bool {
+	return projection.Needed() && !DispatchWorkflowActorScoped(string(projection))
+}
+
 // Apply returns a replacement only when the event has details outside the reader's projects.
 // It may change the decoded fields, not the stored JSON.
 func (projection DispatchEventProjection) Apply(payload map[string]json.RawMessage, sees func(project string) bool, seesUnknownReplySource func() bool) (json.RawMessage, error) {
-	if !projection.Needed() {
+	if !projection.NeedsPayload() {
 		return nil, nil
 	}
 	if IsDispatchIssueEvent(string(projection)) {

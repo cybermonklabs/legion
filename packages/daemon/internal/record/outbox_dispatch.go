@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
 type GatedStepsPublish struct {
@@ -166,6 +167,10 @@ type AttestationRecord struct {
 }
 
 func (AttestationRecord) OutboxKind() OutboxKind { return OutboxKindAttestationRecord }
+
+type TaskLaunchExecution workerevent.TaskLaunchExecution
+
+func (TaskLaunchExecution) OutboxKind() OutboxKind { return OutboxKindTaskLaunchExecution }
 
 func answersHold(answers *[]ModelCalls) error {
 	if answers == nil {

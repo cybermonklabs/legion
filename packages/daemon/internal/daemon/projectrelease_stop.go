@@ -47,7 +47,7 @@ func (r *projectReleaser) inTaskIssueOrder(ctx context.Context, issue string, ac
 	return err
 }
 
-func (r *projectReleaser) closeIssueTasks(ctx context.Context, issue string) (closedProjectTasks, error) {
+func (r *projectReleaser) closeIssueTasks(ctx context.Context, run *releaseRun, issue string) (closedProjectTasks, error) {
 	closed := closedProjectTasks{issue: issue}
 	w := r.taskWorkflow
 	if issue == "" || w == nil {
@@ -73,45 +73,61 @@ func (r *projectReleaser) closeIssueTasks(ctx context.Context, issue string) (cl
 	}
 	closed.team, closed.client = team, client
 	for _, slot := range snapshot.Tasks {
-		if slot.TeamRun != team || slot.Attempt == "" {
+		if slot.TeamRun != team || slot.Attempt == "" || slot.Cancelled {
 			continue
 		}
-		receipt, err := client.CloseTaskRelease(ctx, issue, slot.Key, dispatch.TaskReleaseClose{TeamRun: team, Attempt: slot.Attempt})
+		id := taskReleaseID("project", run.id, issue, issue, slot)
+		receipt, owned, err := closeOwnedTaskGrant(ctx, client, issue, slot, id)
 		if err != nil {
 			return closed, fmt.Errorf("close Dispatch task %s of %s: %w", slot.Key, issue, err)
 		}
-		if receipt.ClosedAt == nil {
-			return closed, fmt.Errorf("Dispatch did not confirm closing task %s of %s", slot.Key, issue)
+		if owned {
+			closed.tasks = append(closed.tasks, receipt)
 		}
-		closed.tasks = append(closed.tasks, receipt)
 	}
 	return closed, nil
 }
 
 func (r *projectReleaser) openIssueTasks(ctx context.Context, closed closedProjectTasks) error {
 	for _, receipt := range closed.tasks {
-		w := r.taskWorkflow
-		local, err := w.bootStore.TaskLaunches(ctx, closed.issue, receipt.Task)
-		if err != nil {
-			return fmt.Errorf("read the launch records of task %s of %s: %w", receipt.Task, closed.issue, err)
-		}
-		for _, launch := range local {
-			if err := w.endReleasedTaskLaunch(ctx, launch); err != nil {
-				return fmt.Errorf("record the end of task %s of %s, attempt %s launch %d: %w", receipt.Task, closed.issue, launch.Attempt, launch.Launch, err)
-			}
-		}
-		proof := make([]dispatch.TaskLaunchEnd, 0, len(receipt.Launches))
-		for _, end := range receipt.Launches {
-			if !slices.ContainsFunc(local, func(l store.SavedTaskLaunch) bool { return l.Attempt == end.Attempt && l.Launch == end.Number }) {
-				return fmt.Errorf("task %s of %s has no local end proof for attempt %s launch %d", receipt.Task, closed.issue, end.Attempt, end.Number)
-			}
-			proof = append(proof, end)
-		}
-		_, err = closed.client.OpenTaskRelease(ctx, closed.issue, receipt.Task, dispatch.TaskReleaseOpen{
-			TeamRun: closed.team, ReleaseID: receipt.ReleaseID, Ended: proof,
-		})
-		if err != nil {
+		if err := r.taskWorkflow.openTaskGrant(ctx, closed.client, closed.issue, closed.team, receipt); err != nil {
 			return fmt.Errorf("open Dispatch task %s of %s: %w", receipt.Task, closed.issue, err)
+		}
+	}
+	return nil
+}
+
+func (w *workflowRuntime) resumeProjectTaskReleases(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot) error {
+	if w.releaseStopped == nil || len(w.releaseStopped.projectReleaseIDs) == 0 {
+		return nil
+	}
+	for _, slot := range snapshot.Tasks {
+		if slot.ClosedAt == nil || slot.ReleaseID == "" || slot.Attempt == "" || slot.Cancelled {
+			continue
+		}
+		if !slices.ContainsFunc(w.releaseStopped.projectReleaseIDs, func(id int64) bool {
+			return taskReleaseID("project", id, snapshot.Issue, snapshot.Issue, slot) == slot.ReleaseID
+		}) {
+			continue
+		}
+		team, err := w.bootStore.TaskTeamRun(ctx, snapshot.Issue)
+		if err != nil {
+			return err
+		}
+		if team == "" || team != slot.TeamRun {
+			continue
+		}
+		receipt, owned, err := closeOwnedTaskGrant(ctx, client, snapshot.Issue, slot, slot.ReleaseID)
+		if taskCustodyRefusal(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if owned {
+			if err := w.openTaskGrant(ctx, client, snapshot.Issue, team, receipt); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -120,7 +136,7 @@ func (r *projectReleaser) openIssueTasks(ctx context.Context, closed closedProje
 func (r *projectReleaser) stopClaims(ctx context.Context, run *releaseRun, issue string, tokens []claim.Token, reason string) (map[claim.Token]string, error) {
 	var pending map[claim.Token]string
 	err := r.inTaskIssueOrder(ctx, issue, func(ctx context.Context) error {
-		closed, err := r.closeIssueTasks(ctx, issue)
+		closed, err := r.closeIssueTasks(ctx, run, issue)
 		if err != nil {
 			return err
 		}

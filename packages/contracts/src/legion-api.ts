@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { DISPATCH_HANDOFF_BODY_MAX, isJsonObjectText, PROJECT_KEY_PATTERN } from "./dispatch-tools";
 import { COMMIT_ID_PATTERN } from "./dispatch-tools-constants";
+import { PlanTaskCancellationSchema } from "./dispatch-verified-close";
 import { goBlankPattern } from "./go-blank";
 import { legionStepRole as stepRole } from "./legion-claim-recovery";
 import {
@@ -1475,11 +1476,16 @@ export const LegionOwedResponse = z
   .object({
     owes: z.boolean(),
     work: z.string(),
+    workId: nonEmptyString.optional(),
     architect: nonEmptyString.optional(),
     wait: legionWaitView.optional(),
   })
   .refine((body) => body.owes === (body.work !== ""), {
     message: "work names the owed work exactly when owes is true",
+  })
+  .refine((body) => body.workId === undefined || body.owes, {
+    message: "workId names owed work, so an answer that owes nothing carries none",
+    path: ["workId"],
   });
 
 export type LegionOwed = z.output<typeof LegionOwedResponse>;
@@ -2141,6 +2147,7 @@ export const LegionPlanRegisterRequest = z.strictObject({
   issue: nonEmptyString,
   artifactId: z.uuid(),
   version: z.number().int().positive(),
+  cancellations: z.array(PlanTaskCancellationSchema.strict()).optional(),
 });
 
 export const LegionTaskStopRequest = z.strictObject({
@@ -2374,7 +2381,7 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "pause.endedBy|0.session",
   ],
   LegionTurnOutcomeResponse: ["refusedRun", "failed"],
-  LegionOwedResponse: ["owes", "work", "architect", "wait", "wait.id", "wait.wakeAt"],
+  LegionOwedResponse: ["owes", "work", "workId", "architect", "wait", "wait.id", "wait.wakeAt"],
   LegionClaimTaskResponse: ["task", "deliveryId"],
   LegionWaitResponse: ["wait", "wait.id", "wait.wakeAt"],
   LegionWaitNewsResponse: ["ended", "updateAsk"],

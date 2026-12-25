@@ -49,9 +49,10 @@ type StreamToolStep struct {
 }
 
 type StreamAnswered struct {
-	Claim      claim.Token
-	Model      string
-	Generation uint64
+	Claim        claim.Token
+	Model        string
+	Generation   uint64
+	ConnSequence uint64
 }
 
 type StreamPromptResult struct {

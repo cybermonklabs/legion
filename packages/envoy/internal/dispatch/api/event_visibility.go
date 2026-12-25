@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -33,7 +32,7 @@ func projectEventRelationships(event *model.Event, viewer model.Viewer, seesUnkn
 		return projectChildEventParent(event, viewer), nil
 	}
 	projection := contracts.ProjectableDispatchEvent(event.Type)
-	if !projection.Needed() {
+	if !projection.NeedsPayload() {
 		return actorHidden, nil
 	}
 	payload, ok := event.Payload.(json.RawMessage)
@@ -59,12 +58,8 @@ func projectEventRelationships(event *model.Event, viewer model.Viewer, seesUnkn
 	return true, nil
 }
 
-func workflowEventActorScoped(kind string) bool {
-	return kind == report.TaskChangedEvent || kind == report.Event || kind == "handoff.recorded"
-}
-
 func hidesWorkflowEventActor(event model.Event, viewer model.Viewer) bool {
-	if !workflowEventActorScoped(event.Type) || event.Actor.Kind != "session" {
+	if !contracts.DispatchWorkflowActorScoped(event.Type) || event.Actor.Kind != "session" {
 		return false
 	}
 	hidden := func(project string) bool {

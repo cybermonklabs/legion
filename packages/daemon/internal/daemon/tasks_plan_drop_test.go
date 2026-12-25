@@ -20,8 +20,9 @@ func TestRegisterPlanKeepsWaitingTaskWithWork(t *testing.T) {
 	r, client := newTypedPlanRig(t)
 	const a = ":::plan_task{#a role=\"tester\"}\nCheck the prerequisite.\n:::\n\n"
 	const b = ":::plan_task{#b role=\"implementer\" merges=\"false\"}\nProduce b.\n:::\n\n"
-	const waitingB = ":::plan_task{#b role=\"implementer\" merges=\"false\" needs=\"a\"}\nProduce b.\n:::\n\n"
-	const c = ":::plan_task{#c role=\"tester\" needs=\"a\"}\nCheck after a.\n:::\n\n"
+	dependency := "dispatch://" + r.key + "/artifact/plan-md#b-a"
+	waitingB := ":::plan_task{#b needs=\"" + dependency + "\" merges=\"false\" role=\"implementer\"}\nProduce b.\n:::\n\n"
+	c := ":::plan_task{#c needs=\"" + dependency + "\" role=\"tester\"}\nCheck after a.\n:::\n\n"
 	artifact := r.document("plan.md", a+b+c)
 	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
 		t.Fatalf("register first plan: %d %s", status, body)

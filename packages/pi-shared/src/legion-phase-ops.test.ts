@@ -627,6 +627,69 @@ test("a bound report can be repeated unchanged after a lost answer without conta
   expect(routes).toEqual([]);
 });
 
+test("a bound retro retries the same rating after Dispatch loses the reply", async () => {
+  const { ops, routes, lookups } = runtime({ ...implementer, role: "retro", sessionID: "ses_retro" });
+  const run = "00000000-0000-4000-8000-000000000081";
+  const binding = "00000000-0000-4000-8000-000000000082";
+  const reason = "The review caught a missing case.";
+  const task = { run, launch: 3, binding_id: binding, phase: "step" };
+  const input = {
+    op: "handoff_complete",
+    summary: "Reviewed the plan.",
+    task_report: task,
+    plan_rating: 4,
+    plan_reason: reason,
+  };
+  const receipt = {
+    id: "00000000-0000-4000-8000-000000000083",
+    issue: ops.claim.issue,
+    run,
+    launch: 3,
+    session: ops.claim.sessionID,
+    summary: input.summary,
+    body: "",
+    status: "accepted",
+    rating: 4,
+    rating_reason: reason,
+  };
+  const sent: string[] = [];
+  const fetchReport = (async (url, init) => {
+    expect(init?.method).toBe("PUT");
+    expect(new URL(url.toString()).pathname).toBe(
+      `/api/v2/issues/${ops.claim.issue}/runs/${run}/report`
+    );
+    sent.push(String(init?.body));
+    if (sent.length === 1) throw new Error("lost response");
+    return Response.json(receipt);
+  }) as typeof fetch;
+  const rated = {
+    ...ops,
+    env: { ...ops.env, DISPATCH_STATE_DIR: reportState() },
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
+  };
+  for (const fields of [{ verdict: "fail" }, { report: IMPLEMENTED }, { failed_tasks: ["a"] }]) {
+    await expect(executePhaseOp(rated, { ...input, ...fields })).rejects.toThrow(
+      "A retro task report carries no verdict, handoff report or failed_tasks."
+    );
+  }
+  expect(sent).toEqual([]);
+  await expect(executePhaseOp(rated, input)).rejects.toThrow("did not confirm the task report");
+  await expect(
+    executePhaseOp(rated, { ...input, plan_rating: 2, plan_reason: "A different reason." })
+  ).resolves.toEqual(receipt);
+  expect(sent).toEqual([sent[0], sent[0]]);
+  expect(JSON.parse(sent[0] ?? "")).toEqual({
+    launch: 3,
+    binding_id: binding,
+    summary: input.summary,
+    rating: 4,
+    rating_reason: reason,
+  });
+  expect(lookups).toEqual([]);
+  expect(routes).toEqual([]);
+});
+
 test("a bound report cannot be submitted as a production check, retro or merge", async () => {
   const { ops, routes } = runtime({ ...implementer, role: "tester" });
   const task = {
@@ -638,6 +701,7 @@ test("a bound report cannot be submitted as a production check, retro or merge",
     { task_report: { ...task, phase: "testing" }, verdict: "pass", check_opened_at: CHECK_OPENED },
     { task_report: { ...task, phase: "retro" } },
     { task_report: { ...task, phase: "merging" } },
+    { task_report: { ...task, phase: "step" }, plan_rating: 4, plan_reason: "It fit." },
   ]) {
     await expect(
       executePhaseOp(ops, { op: "handoff_complete", summary: "Done", ...fields })

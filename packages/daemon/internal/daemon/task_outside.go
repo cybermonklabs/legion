@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -176,11 +177,12 @@ func currentOutsideTask(source dispatch.WorkflowSnapshot, slot dispatch.Workflow
 	return dispatch.WorkflowAttempt{}, false
 }
 
-func (w *workflowRuntime) releaseExecutingTeamTasks(ctx context.Context, issue string) error {
+func (w *workflowRuntime) releaseExecutingTeamTasks(ctx context.Context, row record.OutboxRow, mayClose bool) error {
 	if w.taskIssues == nil {
 		return nil
 	}
 	client := w.taskIssues.client
+	issue := row.Issue
 	sources, err := w.bootStore.OutsideTaskSources(ctx, issue)
 	if err != nil {
 		return err
@@ -192,13 +194,30 @@ func (w *workflowRuntime) releaseExecutingTeamTasks(ctx context.Context, issue s
 	}
 	for _, source := range sources {
 		snapshot, err := client.WorkflowSnapshot(ctx, source)
+		if dispatch.Missing(err) && !dispatch.NoRoute(err) {
+			continue
+		}
 		if err != nil {
 			return err
 		}
 		for _, slot := range taskSlots(snapshot) {
 			attempt, found := currentOutsideTask(snapshot, slot)
-			if found && attempt.TeamIssue == issue && outsideAttemptMatches(w.dispatchProject, source, slot, attempt) && !slot.Cancelled {
-				if err := w.releaseTaskGrant(ctx, client, snapshot, slot, attempt.TeamRun); err != nil {
+			if !found || attempt.TeamIssue != issue || !outsideAttemptMatches(w.dispatchProject, source, slot, attempt) || slot.Cancelled {
+				continue
+			}
+			if !mayClose && slot.ClosedAt == nil {
+				continue
+			}
+			id := taskReleaseID("lifecycle", row.ID, issue, source, slot)
+			receipt, owned, err := closeOwnedTaskGrant(ctx, client, source, slot, id)
+			if taskCustodyRefusal(err) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if owned {
+				if err := w.openTaskGrant(ctx, client, source, attempt.TeamRun, receipt); err != nil {
 					return err
 				}
 			}
@@ -230,7 +249,8 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 		return nil
 	}
 	if slot.ClosedAt != nil {
-		return w.releaseTaskGrant(ctx, client, source, slot, attempt.TeamRun)
+		_, err := w.endTaskGrant(ctx, source.Issue, slot.Key, attempt.TeamRun)
+		return err
 	}
 	local, err := store.ReadTaskTeam(ctx, w.pool, w.dispatchProject, attempt.TeamIssue, attempt.TeamRun)
 	if err != nil || local.Tree == "" {

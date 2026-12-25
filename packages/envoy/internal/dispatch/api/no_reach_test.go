@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -20,16 +21,21 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const personNodesRoute = "GET /api/v1/people/{login}/nodes"
+
+const (
+	declareWorkflowWaitRoute = "PUT /issues/{key}/workflow/waits/{id}"
+	ackWorkflowWaitRoute     = declareWorkflowWaitRoute + "/acknowledgement"
+)
 
 var traversalWords = []string{
 	"depth", "direction", "edge", "edges", "filter", "kind", "kinds",
@@ -246,10 +252,11 @@ func readRepositoryFile(t *testing.T, root, path string) string {
 }
 
 func threeBadRequests(t *testing.T) {
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+	broker := newBrokerTokenRigOn(t, testServerOptions{
 		dashboardAssets: holdingSourceMap(storedSourceMapName),
 		ciStamps:        stampedCIStamps{},
 	})
+	handler, database, served := broker.handler, broker.database, broker.served
 	rows := routesBeforeThisChild(t, false)
 
 	for _, route := range rows {
@@ -266,9 +273,13 @@ func threeBadRequests(t *testing.T) {
 		}
 	}
 
-	owned := seedTwoProjects(t, handler, database)
+	owned := seedTwoProjects(t, broker)
 	setDefaultRepository(t, handler, "TEST", "acme/widgets")
 	reasoning := reasoningCrossProject(owned)
+	waitRefusals := map[string]apicode.Code{
+		declareWorkflowWaitRoute: apicode.AskNotFound,
+		ackWorkflowWaitRoute:     apicode.WorkflowWaitMissing,
+	}
 	fillCoverageCounts(t, database)
 	var probed []string
 	for _, route := range rows {
@@ -285,6 +296,15 @@ func threeBadRequests(t *testing.T) {
 		}
 		probed = append(probed, route.Method+" "+target)
 		response := crossProjectRequest(t, handler, route, target, owned)
+		pattern := unversionedRoute(route)
+		if want, checked := waitRefusals[pattern]; checked {
+			delete(waitRefusals, pattern)
+			if code := responseCode(t, response); response.Code != want.Status() || code != want.Name() {
+				t.Errorf("%s %s answers %d %s for another project's wait, want %d %s: %s",
+					route.Method, target, response.Code, code, want.Status(), want.Name(), firstLine(response.Body.String()))
+			}
+			continue
+		}
 		if strings.Contains(route.Pattern, "/architecture-sources/{owner}/{repo}") {
 			if code := responseCode(t, response); response.Code != http.StatusNotFound || code != "SOURCE_NOT_FOUND" {
 				t.Errorf("%s answers %d %s for another project's architecture source, want 404 SOURCE_NOT_FOUND: %s",
@@ -323,6 +343,13 @@ func threeBadRequests(t *testing.T) {
 				route.Method+" "+target, why)
 		}
 	}
+	if len(waitRefusals) != 0 {
+		t.Errorf("the route table did not send the cross-project wait probes for %v", slices.Sorted(maps.Keys(waitRefusals)))
+	}
+	owned.wait.source.requireOwed(t, owned.wait.ID, *owned.wait.Answer)
+	if waits := readPeopleSnapshot(t, owned.wait.other.tour, owned.wait.other.issue, owned.wait.other.architect).People.Waits; len(waits) != 0 {
+		t.Errorf("the other issue holds waits after the cross-project probes: %+v", waits)
+	}
 	if sources := listSources(t, handler, "TEST"); !slices.ContainsFunc(sources, func(source architectureSourceResponse) bool {
 		return source.Repo == owned.architectureSource
 	}) {
@@ -343,21 +370,55 @@ func threeBadRequests(t *testing.T) {
 	}
 	t.Logf("%d routes were probed with another project's identifier: %s", len(probed), strings.Join(probed, ", "))
 
+	taskIssue := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "TEST", "title": "An accepted task report for the traversal probe", "force": true}, "alice"))
+	taskRig := taskWorkflowRig{routeTour: owned.wait.source.tour, issue: tourIssue{Key: taskIssue.Key}, daemon: owned.wait.source.daemon}
+	worker := taskRig.worker(t, "session-no-reach-worker")
+	receipt := seedTaskReportRead(t, taskRig, worker)
+	run := "/api/v2/issues/" + taskIssue.Key + "/runs/" + receipt.Run
+	liveIssue := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "TEST", "title": "An eligible task launch for the traversal probe", "force": true}, "alice"))
+	liveRig := taskWorkflowRig{routeTour: taskRig.routeTour, issue: tourIssue{Key: liveIssue.Key}, daemon: taskRig.daemon}
+	liveRun, _ := seedTaskLaunchRead(t, liveRig, worker)
+	grant, executor := seedOutsideTaskGrantRead(t, broker)
+	signedReads := map[string]struct {
+		target string
+		caller tourCaller
+	}{
+		taskLaunchReadRow:        {"/api/v2/issues/" + liveIssue.Key + "/runs/" + liveRun + "/launches/1", worker},
+		runReportReadRow:         {run + "/report", worker},
+		receiptReadRow:           {run + "/reports/" + receipt.ID, worker},
+		outsideTaskGrantsReadRow: {"/api/v2/projects/" + legionProjectOf(grant.TeamIssue) + "/outside-task-grants", executor},
+	}
+
 	if _, err := served.horizon().Await(t.Context()); err != nil {
 		t.Fatalf("await an event horizon above the seeded events: %v", err)
 	}
 	queries := routeProbeQueries(owned)
+	queries[taskLaunchReadRow] = url.Values{"task": {readProbeTask}}.Encode()
 	answered := 0
 	for _, route := range rows {
 		if route.Method != http.MethodGet {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
-		target := seededProbePath(route.Pattern, owned)
+		probe, signed := signedReads[name]
+		target := probe.target
+		if signed {
+			delete(signedReads, name)
+		} else {
+			target = seededProbePath(route.Pattern, owned)
+		}
 		if query, held := queries[name]; held {
 			target += "?" + query
 		}
-		plain := dispatchRequest(t, handler, route.Method, target, nil, "alice")
+		send := func(path string) *httptest.ResponseRecorder {
+			if signed {
+				return broker.serve(probe.caller.Broker.presenting(t, route.Method, path, probe.caller.Token, nil))
+			}
+			return dispatchRequest(t, handler, route.Method, path, nil, "alice")
+		}
+		plain := send(target)
 		walk := undeclaredTraversal(route)
 		if bound, grows := growingReads[name]; grows && plain.Code < 400 {
 			held, readRows := bound(plain.Body.Bytes())
@@ -372,19 +433,25 @@ func threeBadRequests(t *testing.T) {
 		if _, held := queries[name]; held {
 			walkedTarget = target + "&" + walk
 		}
-		walked := dispatchRequest(t, handler, route.Method, walkedTarget, nil, "alice")
+		walked := send(walkedTarget)
 		if reason, exempt := routesNoSeedAnswers[name]; exempt {
 			if plain.Code < 400 {
 				t.Errorf("%s answers %d at %s, and routesNoSeedAnswers holds it as a route no seed answers (%s): take it off that list",
 					name, plain.Code, target, reason)
 			}
-		} else if plain.Code >= 400 {
+		} else if plain.Code >= 400 || signed && plain.Code != http.StatusOK {
 			t.Errorf("%s answers %d at %s on its own, so its traversal probe reads no row: %s",
 				name, plain.Code, target, firstLine(plain.Body.String()))
 		} else {
 			answered++
+			switch {
+			case name == outsideTaskGrantsReadRow:
+				requireOutsideRosterGrant(t, plain, grant)
+			case signed:
+				checkSignedTaskRead(t, name, plain, receipt)
+			}
 		}
-		if route.decoded() {
+		if route.decoded() || name == outsideTaskGrantsReadRow {
 			code, _, _ := codePair(route.Version, apicode.QueryKeyUnknown)
 			sent, _ := url.ParseQuery(walk)
 			var refusal queryKeyUnknownBody
@@ -406,10 +473,28 @@ func threeBadRequests(t *testing.T) {
 				name, before, target, after)
 		}
 	}
+	if len(signedReads) != 0 {
+		t.Errorf("the route table did not send the seeded traversal probes for %v", slices.Sorted(maps.Keys(signedReads)))
+	}
 	if answered < 60 {
 		t.Fatalf("only %d read answered a row for the traversal probe, which is too few to prove anything", answered)
 	}
 	t.Logf("%d reads answered a row for the traversal probe", answered)
+}
+
+func checkSignedTaskRead(t *testing.T, name string, answer *httptest.ResponseRecorder, receipt report.Receipt) {
+	t.Helper()
+	if name == taskLaunchReadRow {
+		var got taskLaunchEligibility
+		if err := json.Unmarshal(answer.Body.Bytes(), &got); err != nil || !got.Eligible {
+			t.Errorf("%s answered %s, want the seeded launch to be eligible", name, firstLine(answer.Body.String()))
+		}
+		return
+	}
+	var got report.Receipt
+	if err := json.Unmarshal(answer.Body.Bytes(), &got); err != nil || !reflect.DeepEqual(got, receipt) {
+		t.Errorf("%s answered %s, want the seeded receipt %+v", name, firstLine(answer.Body.String()), receipt)
+	}
 }
 
 var routesNoSeedAnswers = map[string]string{
@@ -654,6 +739,7 @@ type crossProject struct {
 	artifact, slug, block                          string
 	message, document, documentSlug, documentBlock string
 	step, retro, plan                              string
+	wait                                           crossProjectWait
 	priority                                       string
 	architectureSource                             string
 	specSource                                     string
@@ -664,14 +750,49 @@ type crossProject struct {
 	tradeoff, premortem, constraint                lensOrConstraint
 }
 
+type crossProjectWait struct {
+	peopleTestWait
+	source, other peopleReviewFixture
+}
+
+func seedCrossProjectWait(t *testing.T, broker *brokerTokenRig, sourceKey, otherKey string) crossProjectWait {
+	t.Helper()
+	tour := &routeTour{handler: broker.handler, database: broker.database, brokerTokens: broker.broker}
+	currentArchitect := func(key, session string) peopleReviewFixture {
+		t.Helper()
+		issue := tourIssue{Key: key}
+		path := "/api/v2/issues/" + key
+		architect := peopleSession(t, tour, issue, session)
+		daemon := outageByItsDaemon(t, tour, legionProjectOf(key), nil).As
+		wantStatus(t, "publish the issue's proven architect", peopleRequest(t, tour, http.MethodPut,
+			path+"/role-holder-session-set", daemon, map[string]any{
+				"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: session}},
+			}), http.StatusOK)
+		return peopleReviewFixture{tour: tour, issue: issue, architect: architect, daemon: daemon, person: tourPerson("alice"), path: path}
+	}
+	source := currentArchitect(sourceKey, "session-wait-audit-source")
+	other := currentArchitect(otherKey, "session-wait-audit-other")
+	ask, id := source.wait(t)
+	source.answer(t, ask, source.person, "Keep the exact answer on its own issue.", nil)
+	event := peopleAskEvent(t, tour, sourceKey, ask.ID, "ask.answered")
+	wait := decodeBody[peopleTestWait](t, wantStatus(t, "read back the answered wait", source.declaration(t, ask, id, nil), http.StatusOK))
+	if wait.ID != id || wait.AskID != ask.ID || wait.AskRevision <= 0 || !wait.Current ||
+		wait.Answer == nil || wait.Answer.ID != event.ID || wait.Acknowledged != nil {
+		t.Fatalf("expected the source's exact current wait %s and pending answer %d, got %+v", id, event.ID, wait)
+	}
+	source.requireOwed(t, id, event)
+	return crossProjectWait{peopleTestWait: wait, source: source, other: other}
+}
+
 type lensOrConstraint struct{ address, id string }
 
 func (node lensOrConstraint) storeAddress() string {
 	return strings.TrimPrefix(node.address, "dispatch://")
 }
 
-func seedTwoProjects(t *testing.T, handler http.Handler, database *store.Store) crossProject {
+func seedTwoProjects(t *testing.T, broker *brokerTokenRig) crossProject {
 	t.Helper()
+	handler, database := broker.handler, broker.database
 	createDuplicateTestProject(t, handler, "OTH")
 	other := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "OTH", "title": "Another project's issue", "spec": "Other.\n"}, "alice"))
@@ -786,6 +907,7 @@ func seedTwoProjects(t *testing.T, handler http.Handler, database *store.Store) 
 	sampled := time.Now().UTC()
 	seedLegionObservation(t, database, "TEST", issue.Key, legion.FieldPhase, `"implementing"`, sampled)
 	seedLegionRead(t, database, "TEST", sampled, "")
+	owned.wait = seedCrossProjectWait(t, broker, issue.Key, other.Key)
 	return owned
 }
 
@@ -823,6 +945,7 @@ func crossProjectPath(t *testing.T, route apiRoute, owned crossProject) (string,
 		{"/issues/{key}/steps/{id}/rating", "{id}", owned.retro},
 		{"/issues/{key}/steps/{id}", "{id}", owned.step},
 		{"/issues/{key}/plans/{id}", "{id}", owned.plan},
+		{"/issues/{key}/workflow/waits/{id}", "{id}", owned.wait.ID},
 		{"/projects/{key}/architecture-sources/{owner}/{repo}", "{owner}/{repo}", owned.architectureSource},
 		{"/projects/{key}/spec-sources/{owner}/{repo}", "{owner}/{repo}", owned.specSource},
 		{"/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
@@ -937,6 +1060,12 @@ func crossProjectRequest(t *testing.T, handler http.Handler, route apiRoute, tar
 		return sessionRequest(t, handler, route.Method, target, attestationBody(daemonSessionOf(owned.otherKey), uuid.NewString(), "fail"))
 	case "PUT /issues/{key}/plans/{id}":
 		return sessionRequest(t, handler, route.Method, target, defaultPlanBody(daemonSessionOf(owned.otherKey), 1))
+	case declareWorkflowWaitRoute:
+		return peopleRequest(t, owned.wait.other.tour, route.Method, target, owned.wait.other.architect,
+			workflowWaitRequest{AskID: owned.wait.AskID, AskRevision: owned.wait.AskRevision})
+	case ackWorkflowWaitRoute:
+		return peopleRequest(t, owned.wait.other.tour, route.Method, target, owned.wait.other.architect,
+			workflowWaitAcknowledgement{AnswerEvent: owned.wait.Answer.ID, Disposition: "received"})
 	case "POST /issues/{key}/artifacts/{slug}/versions", "POST /projects/{key}/artifacts/{slug}/versions":
 		return dispatchRequest(t, handler, route.Method, target, map[string]any{"summary": "A version under another project's key."}, "alice")
 	}

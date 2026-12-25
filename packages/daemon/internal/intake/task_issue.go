@@ -346,6 +346,10 @@ func (r consumerRun) sourceIssueHint(ctx context.Context, fact Fact) (IssueHint,
 		}
 	case PullRequestReview:
 		return r.pullRequestIssueHint(ctx, f.Repo, f.Number, "github.review")
+	case PullRequestMerged:
+		read, cancel := context.WithTimeout(ctx, r.spec.HandlerLimit)
+		defer cancel()
+		return selectedTaskMergeHint(read, r.spec, r.pool, f)
 	case PullRequestOpened:
 		return r.pullRequestIssueHint(ctx, f.Repo, f.Number, "github.pull_request_opened")
 	case PullRequestSynchronized:
@@ -359,8 +363,12 @@ func (r consumerRun) sourceIssueHint(ctx context.Context, fact Fact) (IssueHint,
 func (r consumerRun) pullRequestIssueHint(ctx context.Context, repo string, number int, kind string) (IssueHint, error) {
 	read, cancel := context.WithTimeout(ctx, r.spec.HandlerLimit)
 	defer cancel()
-	pr, err := store.ReadOnly(read, r.pool, "read the issue of a GitHub pull request", func(ctx context.Context, tx pgx.Tx) (*record.PullRequest, error) {
-		return ghrepo.Under(r.spec.Renames, repo, func(name string) (*record.PullRequest, error) {
+	return pullRequestIssueHint(read, r.pool, r.spec.Renames, repo, number, kind)
+}
+
+func pullRequestIssueHint(ctx context.Context, pool store.TxPool, renames ghrepo.Renames, repo string, number int, kind string) (IssueHint, error) {
+	pr, err := store.ReadOnly(ctx, pool, "read the issue of a GitHub pull request", func(ctx context.Context, tx pgx.Tx) (*record.PullRequest, error) {
+		return ghrepo.Under(renames, repo, func(name string) (*record.PullRequest, error) {
 			return record.NewStore().PullRequestRowByNumber(ctx, tx, name, number)
 		})
 	})
@@ -368,6 +376,31 @@ func (r consumerRun) pullRequestIssueHint(ctx context.Context, repo string, numb
 		return IssueHint{}, err
 	}
 	return IssueHint{Issue: pr.Issue, Kind: kind, Reload: true}, nil
+}
+
+func prepareTaskMerge(ctx context.Context, spec ConsumerSpec, pool store.TxPool, fact Fact) (Fact, error) {
+	merge, ok := fact.(PullRequestMerged)
+	if !ok {
+		return fact, nil
+	}
+	hint, err := selectedTaskMergeHint(ctx, spec, pool, merge)
+	merge.TaskIssue = hint.Issue
+	return merge, err
+}
+
+func selectedTaskMergeHint(ctx context.Context, spec ConsumerSpec, pool store.TxPool, merge PullRequestMerged) (IssueHint, error) {
+	if spec.SelectedTaskWorkflow == nil {
+		return IssueHint{}, nil
+	}
+	hint, err := pullRequestIssueHint(ctx, pool, spec.Renames, merge.Repo, merge.Number, "github.pull_request_merged")
+	if err != nil || !projectIssueKey(hint.Issue, spec.Project) {
+		return IssueHint{}, err
+	}
+	selected, err := spec.SelectedTaskWorkflow(ctx, hint.Issue)
+	if err != nil || !selected {
+		return IssueHint{}, err
+	}
+	return hint, nil
 }
 
 func (r consumerRun) returnTaskSource(message jetstream.Msg, cause error) {

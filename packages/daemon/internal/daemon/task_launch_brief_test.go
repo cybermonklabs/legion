@@ -44,6 +44,8 @@ func TestTaskLaunchDeliversSelectedBriefAndExactEvidence(t *testing.T) {
 		"Preserve caller-visible outcomes.", "acme/widgets#17", "2222222222222222222222222222222222222222",
 		"0123456789abcdef0123456789abcdef01234567", "Prepared the exact input.",
 		"review-finding", "The caller retries before observing cancellation.", "The second timeout disappears.", "missing-finding",
+		"/api/v2/issues/LEGION-209/runs/review/reports/review-finding",
+		"/api/v2/issues/LEGION-209/runs/test/reports/test-finding",
 		"CI check retry-ci failed in acme/widgets at revision 1111111111111111111111111111111111111111 on job retry-matrix (linux).\n[Job log](https://github.com/acme/widgets/actions/runs/304/job/519)",
 		"CI check timeout-ci failed in acme/widgets at revision 1111111111111111111111111111111111111111.\n[Job log](https://github.com/acme/widgets/actions/runs/304/job/520)",
 	} {
@@ -55,6 +57,9 @@ func TestTaskLaunchDeliversSelectedBriefAndExactEvidence(t *testing.T) {
 		if strings.Contains(got, excluded) {
 			t.Errorf("worker brief included %q:\n%s", excluded, got)
 		}
+	}
+	if strings.Contains(got, "/reports/missing-finding") {
+		t.Fatalf("worker brief supplied a link for a report outside its snapshot:\n%s", got)
 	}
 	if gotCount := strings.Count(got, "Review found an early retry."); gotCount != 1 {
 		t.Errorf("worker saw the named review %d times, want once:\n%s", gotCount, got)
@@ -126,6 +131,7 @@ func deliverTaskBriefForTest(t *testing.T, input string, role claim.Role) string
 	st := taskCustodyTestStore(t)
 	rig := newIssueRig(t)
 	rig.sup.store, rig.sup.deps.Store = st, st
+	rig.sup.deps.Specs = reuseModelSpecs{specs{models: []string{attempt.Definition.Model}}}
 	lifecycle, err := st.OpenTreeLifecycle(ctx, rig.project, snapshot.Issue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
@@ -151,7 +157,8 @@ func deliverTaskBriefForTest(t *testing.T, input string, role claim.Role) string
 	}
 	conn := fake.NewConn()
 	rig.conns.Register(worker, conn)
-	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: worker}); err != nil {
+	initial := withTaskLaunch(ctx, taskLaunchSpec{Definition: attempt.Definition})
+	if err := machine.Handle(initial, supervise.RequestSpawn{Claim: worker}); err != nil {
 		t.Fatal(err)
 	}
 	rig.sayReady(worker, machine)

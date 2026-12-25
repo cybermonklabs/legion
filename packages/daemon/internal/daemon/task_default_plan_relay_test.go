@@ -80,6 +80,19 @@ func TestClaimedDefaultPlanRelaysTheProvenArchitectSession(t *testing.T) {
 	if _, err := st.HoldSessions(ctx, "legion", token, supervise.RecordedHolds(session, "")); err != nil {
 		t.Fatal(err)
 	}
+	snapshot.People = &dispatch.WorkflowPeople{Waits: []dispatch.WorkflowWait{{
+		ID: "4aec7520-9ab6-4fce-90d0-4e7f8e822512", AskID: "3f179884-9fd5-462d-b574-c01c4265fe69",
+		AskRevision: 5, Current: true,
+	}}}
+	if err := work.applyTaskSnapshot(ctx, snapshot, client, defaults); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-writes:
+		t.Fatalf("an unanswered issue wait selected a default plan: %+v", got)
+	default:
+	}
+	snapshot.People.Waits[0].Answered = &dispatch.WorkflowPeopleSource{EventID: 32, Sequence: 6}
 	if err := work.applyTaskSnapshot(ctx, snapshot, client, defaults); err != nil {
 		t.Fatal(err)
 	}

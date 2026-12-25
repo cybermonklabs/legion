@@ -2,16 +2,19 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
 var ErrTaskCustodyChanged = errors.New("the saved task take or launch no longer matches")
@@ -82,10 +85,13 @@ func (s *Store) EnsureAdmittedTaskTeamRun(ctx context.Context, project, issue st
 }
 
 func (s *Store) OutsideTaskSources(ctx context.Context, team string) ([]string, error) {
-	return ReadOnly(pg.WithFirst(ctx), s.pool, "read the team's active outside task sources", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
-		rows, err := tx.Query(ctx, `select distinct l.issue from task_agent_launches l
+	return ReadOnly(pg.WithFirst(ctx), s.pool, "read outside task custody for a lifecycle release", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+		rows, err := tx.Query(ctx, `select r.issue from task_take_requests r
+			join task_issue_custody c on c.team_run = r.team_run
+			where c.issue = $1 and r.issue <> c.issue and not r.refused
+			union select l.issue from task_agent_launches l
 			join task_issue_custody c on c.team_run = l.team_run
-			where c.issue = $1 and l.issue <> c.issue and l.ended_at is null`, team)
+			where c.issue = $1 and l.issue <> c.issue`, team)
 		if err != nil {
 			return nil, err
 		}
@@ -489,12 +495,95 @@ func (s *Store) RecordTaskProcessExit(ctx context.Context, saved SavedTaskLaunch
 }
 
 func saveTaskClaimProcess(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
-	if err := upsertClaimAndWork(ctx, tx, c); err != nil || c.Locator == nil {
+	if err := upsertClaimAndWork(ctx, tx, c); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `update task_agent_launches set process_locator = $3::jsonb
+	if a := c.TaskModelAnswer; a != nil {
+		if err := recordTaskExecutionModel(ctx, tx, c.Token, *a); err != nil {
+			return err
+		}
+	}
+	if c.Locator == nil {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `update task_agent_launches set process_locator = $3::jsonb
 		where claim_token = $1 and process_generation = $2 and process_locator is null and ended_at is null`,
-		c.Token, c.Generation, c.Locator)
+		c.Token, c.Generation, c.Locator); err != nil {
+		return err
+	}
+	if ended := c.ProcessEnded.ObservedAt; !ended.IsZero() && !c.ProcessEndedAt().IsZero() {
+		// A fresh-session transition may clear the session in the same claim write as the end.
+		session := c.Session
+		if session == "" {
+			session = c.Abandoned.Session
+		}
+		return recordTaskExecutionEnd(ctx, tx, c.Token, session, c.ProcessEnded.Generation, c.ProcessEnded.Incarnation, ended)
+	}
+	return nil
+}
+
+func recordTaskExecutionModel(ctx context.Context, tx pgx.Tx, worker claim.Token, a supervise.TaskModelAnswer) error {
+	var teamIssue string
+	err := tx.QueryRow(ctx, `update task_agent_launches l set execution_model = $10
+		from task_issue_custody t where l.team_run = t.team_run
+		  and l.issue = $1 and l.task_key = $2 and l.attempt = $3::uuid and l.launch = $4
+		  and l.binding_id = $5::uuid and l.team_run = $6::uuid and l.claim_token = $7
+		  and l.session = $8 and l.session <> '' and l.process_generation = $9 and l.execution_model is null
+		  and l.process_locator->>'incarnation' = $11 returning t.issue`,
+		a.Issue, a.Task, a.Attempt, a.Launch, a.BindingID, a.TeamRun, worker, a.Session, a.Generation, a.Model, a.Incarnation).Scan(&teamIssue)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return queueTaskLaunchExecution(ctx, tx, teamIssue, workerevent.TaskLaunchExecution{SourceIssue: a.Issue, Attempt: a.Attempt, Launch: a.Launch,
+		Execution: report.LaunchExecution{BindingID: a.BindingID, TeamRun: a.TeamRun, ExecutionModel: &a.Model}})
+}
+
+func recordTaskExecutionEnd(ctx context.Context, tx pgx.Tx, worker claim.Token, session string, generation uint64, incarnation string, ended time.Time) error {
+	ended = ended.UTC().Truncate(time.Microsecond)
+	if session == "" {
+		return nil
+	}
+	rows, err := tx.Query(ctx, `update task_agent_launches l set execution_ended_at = $4
+		from task_issue_custody t where l.team_run = t.team_run
+		  and l.claim_token = $1 and l.session = $2 and l.process_generation = $3
+		  and l.process_locator->>'incarnation' = $5 and l.execution_ended_at is null
+		returning t.issue, l.issue, l.attempt::text, l.launch, l.team_run::text, l.binding_id::text`,
+		worker, session, generation, ended, incarnation)
+	if err != nil {
+		return err
+	}
+	type queuedExecution struct {
+		teamIssue string
+		payload   workerevent.TaskLaunchExecution
+	}
+	queued, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (queuedExecution, error) {
+		var q queuedExecution
+		p := &q.payload
+		p.Execution.EndedAt = &ended
+		err := row.Scan(&q.teamIssue, &p.SourceIssue, &p.Attempt, &p.Launch, &p.Execution.TeamRun, &p.Execution.BindingID)
+		return q, err
+	})
+	if err != nil {
+		return err
+	}
+	for _, q := range queued {
+		if err := queueTaskLaunchExecution(ctx, tx, q.teamIssue, q.payload); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func queueTaskLaunchExecution(ctx context.Context, tx pgx.Tx, teamIssue string, payload workerevent.TaskLaunchExecution) error {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ($1, $2, $3::jsonb, 0, now(), '')`, workerevent.TaskLaunchExecutionKind, teamIssue, string(body))
 	return err
 }
 
@@ -511,9 +600,15 @@ func (s *Store) RecordObservedTaskExit(ctx context.Context, saved SavedTaskLaunc
 			  and process_generation = $5 and process_locator = $6::jsonb and task_key = $8 and team_run = $10::uuid`,
 			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, saved.ProcessGeneration, saved.ProcessLocator, observed.At, saved.Task,
 			observed.Cause.Kind == runtime.DeathMissingCheckout, saved.TeamRun)
-		if err == nil && tag.RowsAffected() != 1 {
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
 			return ErrTaskCustodyChanged
 		}
-		return err
+		if observed.Kind == runtime.Gone && !observed.Displaced {
+			return recordTaskExecutionEnd(ctx, tx, saved.Claim, saved.Session, saved.ProcessGeneration, observed.Locator.Incarnation, observed.At)
+		}
+		return nil
 	})
 }

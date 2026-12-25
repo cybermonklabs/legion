@@ -877,6 +877,7 @@ func (r *lateCompletionLive) rollbackPSQLEnvironment() []string {
 
 func (r *lateCompletionLive) rollbackPreserved(migration migrations.Migration, before, columns, outbox []string) {
 	r.t.Helper()
+	const reportLaunchMigration = "20261224210017_workflow_report_launches.up.sql"
 	afterColumns := r.rollbackRows(stepRecordsStartColumns)
 	after := r.rollbackRows(stepRecordsStartRows)
 	want := stepStartRows(r.t, before)
@@ -924,8 +925,11 @@ func (r *lateCompletionLive) rollbackPreserved(migration migrations.Migration, b
 		for _, key := range dropped {
 			delete(row, key)
 		}
-		if strings.HasSuffix(migration.Name, "_step_commits.up.sql") {
-			if kept, ok := row["record"].(map[string]any); ok {
+		if kept, ok := row["record"].(map[string]any); ok {
+			switch {
+			case migration.Name == reportLaunchMigration:
+				delete(kept, "reportable")
+			case strings.HasSuffix(migration.Name, "_step_commits.up.sql"):
 				delete(kept, "startCommit")
 				delete(kept, "endCommit")
 			}
@@ -938,6 +942,11 @@ func (r *lateCompletionLive) rollbackPreserved(migration migrations.Migration, b
 	wantOutbox = slices.DeleteFunc(wantOutbox, func(row map[string]any) bool {
 		payload, _ := row["payload"].(map[string]any)
 		switch {
+		case migration.Name == reportLaunchMigration:
+			if row["kind"] == "step_record" {
+				delete(payload, "reportable")
+			}
+			return row["kind"] == "report_read" || row["kind"] == "report_return"
 		case strings.HasSuffix(migration.Name, "_outbox_project.up.sql"):
 			delete(row, "project")
 		case strings.HasSuffix(migration.Name, "_step_runs.up.sql"):

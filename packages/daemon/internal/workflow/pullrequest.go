@@ -695,8 +695,13 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if pr.State == record.PullRequestMerged {
 		return intake.Result{}, nil
 	}
-	if earlier, err := e.earlierRunChange(ctx, tx, *pr, "merged", fact.MergedAt); err != nil || earlier {
-		return intake.Result{}, err
+	if fact.TaskIssue != "" && fact.TaskIssue != pr.Issue {
+		return intake.Result{}, fmt.Errorf("pull request %s#%d now belongs to %s instead of %s", pr.Repo, pr.Number, pr.Issue, fact.TaskIssue)
+	}
+	if fact.TaskIssue == "" {
+		if earlier, err := e.earlierRunChange(ctx, tx, *pr, "merged", fact.MergedAt); err != nil || earlier {
+			return intake.Result{}, err
+		}
 	}
 	prior := *pr
 	if fact.HeadSHA != "" {
@@ -718,6 +723,14 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	}
 	if err := e.store.ObserveFlowMerge(ctx, tx, issue.Project, *pr, e.now()); err != nil {
 		return intake.Result{}, err
+	}
+	if fact.TaskIssue != "" {
+		runs, err := factRunsOf(ctx)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		runs.taskMergeObservation = issue.Key
+		return intake.Result{}, nil
 	}
 	s, err := pullRequestScope(ctx, e.store, tx, *issue, *pr)
 	if err != nil {

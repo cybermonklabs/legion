@@ -84,6 +84,7 @@ type Delivery struct {
 	ID                      string
 	TaskLaunch              *claim.TaskLaunch
 	TaskLaunchProof         claim.TaskLaunchProof
+	ObservedTaskModel       bool
 	Task                    string
 	Reason                  string
 	MinPluginContract       int

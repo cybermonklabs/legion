@@ -84,10 +84,11 @@ type ConsumerSpec struct {
 
 	DispatchGivenUp func(issue string)
 
-	DispatchGap  func()
-	HandoffIssue func(context.Context, IssueHint, func(error)) bool
-	OutsideIssue func(string) bool
-	GitHubGap    func(context.Context) error
+	DispatchGap          func()
+	HandoffIssue         func(context.Context, IssueHint, func(error)) bool
+	SelectedTaskWorkflow func(context.Context, string) (bool, error)
+	OutsideIssue         func(string) bool
+	GitHubGap            func(context.Context) error
 
 	HandlerLimit time.Duration
 	Logger       *slog.Logger
@@ -1115,7 +1116,10 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 	if err != nil {
 		return nakOutcome("prepare the review's issue", "nak the review's issue preparation", err)
 	}
-	decoded.Fact = prepared
+	decoded.Fact, err = prepareTaskMerge(work, spec, pool, prepared)
+	if err != nil {
+		return nakOutcome("read the current workflow of the merged pull request", "nak the task workflow read", err)
+	}
 	if recorded {
 		fact, err := resolveReviewPermission(work, spec, decoded.Fact)
 		if err != nil {

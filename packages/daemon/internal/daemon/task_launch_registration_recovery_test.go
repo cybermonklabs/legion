@@ -2,8 +2,10 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +17,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -171,6 +175,120 @@ func TestUnregisteredTaskProcessEndsUnderExactCustodyBeforeConfirmingItsReplacem
 		c.Budgets.LaunchFailures != r.sup.deps.Limits.LaunchFailures || len(r.rt.CallsOf("Spawn")) != 2 {
 		t.Fatalf("the exhausted claim has no durable matching terminal proof: %+v, found %t, %v", c, found, err)
 	}
+}
+
+func TestFailedTaskLaunchNotifiesItsArchitect(t *testing.T) {
+	t.Parallel()
+	const issue, task, architectSession = custodyTestIssue, "build", "ses_del3_architect"
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	gated := taskImportGatedOutboxPool(t, st.Pool())
+	launchRig := newIssueRig(t)
+	clock := &heldClock{}
+	launchRig.sup.store, launchRig.sup.deps.Store = st, st
+	launchRig.sup.deps.Clock, launchRig.sup.deps.TaskClaim = clock, st.HasTaskClaim
+	launchRig.sup.deps.TaskProcessHeld = st.TaskProcessHeld
+	launchRig.sup.deps.Limits.LaunchFailures = 1
+
+	take, err := st.ReserveTaskTake(ctx, issue, task, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	records := record.NewStore()
+	client := &registrationRecoveryDispatch{store: st, team: take.TeamRun, task: task}
+	w := &workflowRuntime{
+		bootStore: st, pool: gated, records: records, dispatch: client, dispatchProject: "LEGION", projectID: "legion",
+		outbox: &outbox{supervisor: launchRig.sup}, limits: launchRig.sup.deps.Limits,
+	}
+	snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Open: true,
+		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun,
+			Definition: dispatch.WorkflowTask{ID: task, Role: "implementer"}, Current: true}}}
+	slot := dispatch.WorkflowTaskSlot{Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
+	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+		t.Fatalf("start the Dispatch-confirmed task: %v", err)
+	}
+	launch, found, err := st.LatestTaskLaunch(ctx, issue, task, custodyTestAttempt)
+	if err != nil || !found || launch.Launch != 1 || launch.ProcessLocator == nil || len(launchRig.rt.CallsOf("Spawn")) != 1 {
+		t.Fatalf("the runtime did not start the exact task process: %+v, found %t, %v", launch, found, err)
+	}
+
+	launchRig.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Alive}, fake.ProbeResult{Kind: runtime.Gone})
+	timeouts := launchRig.sup.deps.Timeouts
+	clock.advance(runtime.RegistrationDeadline(timeouts.Boot, timeouts.RegistrationIntervals, launchRig.rt.ProvisionBound()))
+	if n := clock.fireKind(supervise.TimerRegistration); n != 1 {
+		t.Fatalf("fired %d registration deadlines, want one", n)
+	}
+	failed, found, err := st.ReadClaim(ctx, launch.Claim)
+	if err != nil || !found || failed.State != supervise.StateFailed || failed.FailureCause != supervise.CauseNeverRegistered ||
+		failed.ProcessEndedAt().IsZero() || failed.ProcessEnded.Generation != launch.ProcessGeneration ||
+		failed.ProcessEnded.Incarnation != launch.ProcessLocator.Incarnation || failed.Session != "" {
+		t.Fatalf("the unregistered task did not durably fail at its deadline: %+v, found %t, %v", failed, found, err)
+	}
+	for range 2 {
+		if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+			t.Fatalf("observe the failed task launch: %v", err)
+		}
+	}
+	var id int64
+	var createdAt time.Time
+	if err := st.Pool().QueryRow(ctx, `select min(id), min(created_at) from outbox
+		where issue = $1 and kind = 'notice' and payload->>'kind' = 'worker-died'
+		having count(*) = 1`, issue).Scan(&id, &createdAt); err != nil {
+		t.Fatalf("expected one durable failed-launch notice after replaying the observation: %v", err)
+	}
+	t.Logf("task %s, attempt %s, launch %d failed to register and queued notice row %d", task, custodyTestAttempt, launch.Launch, id)
+
+	architects, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	architect := mustClaimToken(t, issue, claim.RoleArchitect)
+	if _, _, err := createPinnedForTest(t, architects, ctx, supervise.Claim{
+		Token: architect, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleArchitect,
+		State: supervise.StateWorking, Session: architectSession,
+	}, ""); err != nil {
+		t.Fatalf("create the working architect: %v", err)
+	}
+	listener := newNoticeListener()
+	listener.holds(string(architect), architectSession)
+	listener.refuseUnheldRoles()
+	server := httptest.NewServer(listener)
+	t.Cleanup(server.Close)
+	runner := &outbox{
+		pool: gated, records: records, now: time.Now, dispatchProject: "LEGION", project: "legion", log: quietLogger(),
+		notices: notify.New(server.URL, "test-token"), supervisor: architects,
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
+	}
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatalf("run the queued failed-launch notice: %v", err)
+	}
+	topic := architectTopic(t, issue)
+	sent := listener.acceptedOn(topic)
+	if len(sent) != 1 {
+		var lastError string
+		if err := st.Pool().QueryRow(ctx, `select coalesce(last_error, '') from outbox where id = $1`, id).Scan(&lastError); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatalf("read the delivery outcome for notice row %d: %v", id, err)
+		}
+		t.Fatalf("the working architect received %d failed-launch notices, want one (row %d, last error %q)", len(sent), id, lastError)
+	}
+	published := sent[0]
+	var notice record.Notice
+	if err := json.Unmarshal([]byte(published.Payload), &notice); err != nil {
+		t.Fatal(err)
+	}
+	if published.Message != "worker-died on "+issue || published.DedupeKey != record.OutboxPublishKey(id, createdAt) ||
+		notice.Kind != "worker-died" || notice.Role != claim.RoleImplementer ||
+		notice.Reason != "Task build, attempt "+custodyTestAttempt+", launch 1." ||
+		notice.Failure == nil || notice.Failure.Cause != string(supervise.CauseNeverRegistered) {
+		t.Fatalf("the architect received %+v with failure %+v, want the exact failed implementer launch and original delivery key", published, notice.Failure)
+	}
+	if _, present := outboxRowOf(t, st.Pool(), id); present {
+		t.Fatalf("accepted notice row %d was not settled", id)
+	}
+	if err := runner.RunOnce(ctx); err != nil || len(listener.acceptedOn(topic)) != 1 {
+		t.Fatalf("the settled notice did not stay delivered once: %v", err)
+	}
+	t.Logf("the architect %s received and settled the original notice row %d exactly once", architect, id)
 }
 
 type registrationRecoveryDispatch struct {

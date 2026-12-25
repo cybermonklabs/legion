@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Close the task's custody as its executing daemon or as a person. The reply identifies the release and the launches whose end must be observed before opening the task.",
+    "description": "Close held custody as its executing daemon or as a person. A daemon can supply the release ID it will use to retry that close. For an untaken selected task, omit the team run, attempt and release ID and use the source daemon or a person's credential.",
     "operationId": "postApiV2IssuesByKeyTasksByTaskReleaseClose",
     "parameters": [
       {

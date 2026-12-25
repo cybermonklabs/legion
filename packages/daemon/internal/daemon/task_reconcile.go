@@ -176,6 +176,11 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 			return nil
 		}
 	}
+	if snapshot.Project == q.work.dispatchProject {
+		if err := q.work.resumeProjectTaskReleases(ctx, q.client, snapshot); err != nil {
+			return err
+		}
+	}
 	if snapshot.Project == q.work.dispatchProject && !hint.Reload {
 		for _, source := range q.outsideOfTeam(snapshot.Issue) {
 			q.wakeOutsideIssue(source)
@@ -188,6 +193,18 @@ func (q *taskIssueQueue) configureIntake(spec *intake.ConsumerSpec) {
 	spec.OutsideIssue = q.tracksOutsideIssue
 	spec.HandoffIssue = q.offer
 	spec.DispatchGap = q.requestRoster
+	spec.SelectedTaskWorkflow = q.selectedTaskWorkflow
+}
+
+func (q *taskIssueQueue) selectedTaskWorkflow(ctx context.Context, issue string) (bool, error) {
+	snapshot, err := q.client.WorkflowSnapshot(ctx, issue)
+	if err != nil {
+		return false, err
+	}
+	if snapshot.Issue != issue || snapshot.Project != q.work.dispatchProject {
+		return false, fmt.Errorf("received workflow %s from project %s for %s", snapshot.Issue, snapshot.Project, issue)
+	}
+	return snapshot.Plan != nil, nil
 }
 
 func (q *taskIssueQueue) wakeOutsideIssue(issue string) {
@@ -425,11 +442,21 @@ func (q *taskIssueQueue) requireStopReleases(ctx context.Context, source dispatc
 			}
 		}
 		for _, slot := range current.Tasks {
-			if !slot.Cancelled && slot.Attempt != "" && slot.TeamRun == team.TeamRun {
-				releasing = append(releasing, team.Issue)
-				q.wakeLifecycleIssue(ctx, team.Issue)
-				break
+			if slot.Cancelled || slot.Attempt == "" || slot.TeamRun != team.TeamRun {
+				continue
 			}
+			if slot.ClosedAt != nil {
+				ended, err := q.work.closedTaskGrantEnded(ctx, current, slot)
+				if err != nil {
+					return err
+				}
+				if ended {
+					continue
+				}
+			}
+			releasing = append(releasing, team.Issue)
+			q.wakeLifecycleIssue(ctx, team.Issue)
+			break
 		}
 	}
 	if len(releasing) != 0 {
@@ -687,7 +714,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		Admitted:       local.admitted,
 		Approved:       !snapshot.Approval.Required || snapshot.Approval.Approved,
 		Selected:       snapshot.Plan != nil || snapshot.PlanTask != nil && snapshot.PlanTask.TeamRun != "" && snapshot.PlanTask.TeamRun != team,
-		DefaultBlocked: origin != nil && origin.Kind != "issue" && snapshot.OpeningPullRequest == nil,
+		DefaultBlocked: origin != nil && origin.Kind != "issue" && snapshot.OpeningPullRequest == nil || awaitingIssueAnswer(snapshot),
 		TeamRun:        team,
 		Slots:          make([]taskgraph.Slot, 0, len(snapshot.Tasks)),
 		SelectedWork:   selectedTaskWork(snapshot),
@@ -739,6 +766,15 @@ func taskPlanAttempt(snapshot dispatch.WorkflowSnapshot) string {
 		return ""
 	}
 	return snapshot.PlanTask.Attempt
+}
+
+func awaitingIssueAnswer(snapshot dispatch.WorkflowSnapshot) bool {
+	if snapshot.People == nil {
+		return false
+	}
+	return slices.ContainsFunc(snapshot.People.Waits, func(wait dispatch.WorkflowWait) bool {
+		return wait.Current && wait.AskID != "" && wait.TaskKey == nil && wait.Attempt == nil && wait.Answered == nil
+	})
 }
 
 func selectedTaskWork(snapshot dispatch.WorkflowSnapshot) []taskgraph.TaskSettlement {

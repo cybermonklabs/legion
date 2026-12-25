@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
-func TestOutsideTaskSourcesReadsOnlyTheExecutingTeamsLiveSourcesOnAGatedPool(t *testing.T) {
+func TestOutsideTaskSourcesReadsOnlyTheExecutingTeamsSourcesOnAGatedPool(t *testing.T) {
 	t.Parallel()
 	const team, other = "TEST-51", "TEST-52"
 	const live, otherLive = "SOURCE-101", "SOURCE-102"
@@ -50,10 +50,11 @@ func TestOutsideTaskSourcesReadsOnlyTheExecutingTeamsLiveSourcesOnAGatedPool(t *
 		t.Fatalf("bare launch lookup on the gated pool returned %v, want the gate's refusal", err)
 	}
 	opening := pg.WithFirst(ctx, pg.Write(`insert into task_issue_custody (issue) values ($1)`, beforeWrite))
-	for holding, want := range map[string]string{team: live, other: otherLive} {
+	for holding, want := range map[string][]string{team: {live, "SOURCE-103"}, other: {otherLive}} {
 		got, err := gated.OutsideTaskSources(opening, holding)
-		if err != nil || !slices.Equal(got, []string{want}) {
-			t.Fatalf("outside processes to stop for %s = %v, %v, want only %s", holding, got, err, want)
+		slices.Sort(got)
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("outside task sources for %s = %v, %v, want %v", holding, got, err, want)
 		}
 	}
 	preludeRan := func() bool {

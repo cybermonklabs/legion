@@ -132,7 +132,7 @@ func writeTaskBriefFindings(text *strings.Builder, snapshot dispatch.WorkflowSna
 		if r.Commit != "" {
 			fmt.Fprintf(text, " at revision %s", r.Commit)
 		}
-		fmt.Fprintf(text, ".\n\n%s", r.Summary)
+		fmt.Fprintf(text, ".\n[Report receipt](%s)\n\n%s", taskBriefReportPath(snapshot.Issue, source.ID, id), r.Summary)
 		if r.Body != "" {
 			fmt.Fprintf(text, "\n\n%s", r.Body)
 		}
@@ -151,8 +151,7 @@ func writePrecedingTaskReview(text *strings.Builder, snapshot dispatch.WorkflowS
 	if r == nil || r.ID == "" || r.Run != previous.ID {
 		return
 	}
-	path := "/api/v2/issues/" + url.PathEscape(snapshot.Issue) + "/runs/" + url.PathEscape(previous.ID) + "/reports/" + url.PathEscape(r.ID)
-	fmt.Fprintf(text, "\n\nPreceding review report %s", path)
+	fmt.Fprintf(text, "\n\nPreceding review report %s", taskBriefReportPath(snapshot.Issue, previous.ID, r.ID))
 	revision := r.Commit
 	if revision == "" {
 		for _, launch := range previous.Launches {
@@ -169,6 +168,10 @@ func writePrecedingTaskReview(text *strings.Builder, snapshot dispatch.WorkflowS
 	if r.Body != "" {
 		fmt.Fprintf(text, "\n\n%s", r.Body)
 	}
+}
+
+func taskBriefReportPath(issue, attempt, receipt string) string {
+	return "/api/v2/issues/" + url.PathEscape(issue) + "/runs/" + url.PathEscape(attempt) + "/reports/" + url.PathEscape(receipt)
 }
 
 func taskBriefIsReview(task dispatch.WorkflowTask) bool {

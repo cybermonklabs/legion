@@ -117,12 +117,13 @@ func (s *server) readIssueWorkflowFor(ctx context.Context, key string, caller *m
 }
 
 type taskCloseInput struct {
-	TeamRun string `json:"team_run" required:"true"`
-	Attempt string `json:"attempt" required:"true"`
+	TeamRun   string `json:"team_run,omitempty"`
+	Attempt   string `json:"attempt,omitempty"`
+	ReleaseID string `json:"release_id,omitempty"`
 }
 
 type taskOpenInput struct {
-	TeamRun   string                    `json:"team_run" required:"true"`
+	TeamRun   string                    `json:"team_run,omitempty"`
 	ReleaseID string                    `json:"release_id" required:"true"`
 	Ended     []workflowstore.LaunchEnd `json:"ended" required:"true"`
 }
@@ -258,8 +259,28 @@ func heldTaskRelease(writer issueWriter, workflow *workflowstore.TaskWorkflow, t
 	if slot == nil || plan == nil || slot.Key != plan.TaskKey() {
 		return nil, workflowstore.ErrTaskMissing
 	}
+	if slot.Attempt == "" && slot.ClosedAt != nil {
+		// The previous team can retry its completed Open. It has no custody of a later untaken Close.
+		if _, err := untakenTaskRelease(writer, workflow, slot.Key); err != nil {
+			return nil, err
+		}
+	}
 	owner := workflow.ReleaseOwner(slot)
 	if owner == nil || owner.TeamRun != team || !writer.credential.IsPerson() && !writer.provesProjectDaemon(owner.TeamProject) {
+		return nil, workflowstore.ErrTaskStale
+	}
+	return slot, nil
+}
+
+func untakenTaskRelease(writer issueWriter, workflow *workflowstore.TaskWorkflow, task string) (*workflowstore.TaskSlot, error) {
+	if !writer.credential.IsPerson() && !writer.provesProjectDaemon(workflow.Project) {
+		return nil, errReportDaemon
+	}
+	slot := workflow.SelectedTaskSlot(task)
+	if slot == nil {
+		return nil, workflowstore.ErrTaskMissing
+	}
+	if slot.Attempt != "" {
 		return nil, workflowstore.ErrTaskStale
 	}
 	return slot, nil
@@ -268,6 +289,27 @@ func heldTaskRelease(writer issueWriter, workflow *workflowstore.TaskWorkflow, t
 func (s *server) closeTask(w http.ResponseWriter, r *http.Request) {
 	s.mutateTask(w, r, "", true, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
 		input := v2Body[taskCloseInput](r)
+		var release string
+		if input.ReleaseID != "" {
+			if !writer.provesProjectDaemon(writer.callerProject) {
+				return nil, false, errReportDaemon
+			}
+			var err error
+			release, err = runReportUUID("release_id", input.ReleaseID)
+			if err != nil {
+				return nil, false, err
+			}
+		}
+		if input.TeamRun == "" && input.Attempt == "" {
+			if release != "" {
+				return nil, false, errorf(apicode.RunReportInput, "release_id requires a held task attempt")
+			}
+			slot, err := untakenTaskRelease(writer, workflow, task)
+			if err != nil {
+				return nil, false, err
+			}
+			return workflow.CloseTask(ctx, tx, slot, "")
+		}
 		team, err := runReportUUID("team_run", input.TeamRun)
 		if err != nil {
 			return nil, false, err
@@ -283,20 +325,31 @@ func (s *server) closeTask(w http.ResponseWriter, r *http.Request) {
 		if slot.Attempt != attempt {
 			return nil, false, workflowstore.ErrTaskStale
 		}
-		return workflow.CloseTask(ctx, tx, slot)
+		return workflow.CloseTask(ctx, tx, slot, release)
 	})
 }
 
 func (s *server) openTask(w http.ResponseWriter, r *http.Request) {
 	s.mutateTask(w, r, "", true, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
 		input := v2Body[taskOpenInput](r)
-		team, err := runReportUUID("team_run", input.TeamRun)
-		if err != nil {
-			return nil, false, err
+		team := ""
+		if input.TeamRun != "" {
+			var err error
+			team, err = runReportUUID("team_run", input.TeamRun)
+			if err != nil {
+				return nil, false, err
+			}
 		}
 		release, err := runReportUUID("release_id", input.ReleaseID)
 		if err != nil {
 			return nil, false, err
+		}
+		if team == "" {
+			slot, err := untakenTaskRelease(writer, workflow, task)
+			if err != nil {
+				return nil, false, err
+			}
+			return workflow.OpenTask(ctx, tx, slot, release, input.Ended)
 		}
 		slot, err := heldTaskRelease(writer, workflow, task, team)
 		if err != nil {
