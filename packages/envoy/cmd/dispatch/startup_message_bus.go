@@ -50,7 +50,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		}
 		closeNATS = func() { closeNATSOnExit(clk, "publisher", natsClient.Close) }
 		presence = newStreamPresence(streamState, bus.MissingStore(bus.Stream, natsClient.StreamsOperatorMade(), false, natsgo.ErrStreamNotFound))
-		go presence.follow(state.ctx, natsClient, clk, periods.streamPresence, logger)
+		go presence.follow(state.ctx, natsClient, clk, periods.streamPresence, periods.missingStoreLog, logger)
 	}
 
 	if _, err := startPprof(state.ctx, boot.PprofAddr); err != nil {

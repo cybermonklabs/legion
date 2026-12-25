@@ -687,6 +687,27 @@ func TestWhatTheCopyReadsFromEachBucketAHubCanHold(t *testing.T) {
 	}
 }
 
+func TestAListenerNamesAMissingPrivateProjectsBucketAgainEachMinute(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRigWith(t, privateRigOptions{noBucket: true})
+	logs := &logtest.Buffer{}
+	rig.private.logger = logging.NewWithWriter("test", logs)
+	start := time.Now()
+	now := start
+	rig.private.now = func() time.Time { return now }
+	var named []time.Duration
+	for lines := 0; now.Sub(start) <= 2*time.Minute; now = now.Add(privateProjectsRefresh) {
+		rig.private.refresh(t.Context())
+		if got := strings.Count(logs.String(), privateProjectsAbsentLine); got > lines {
+			lines = got
+			named = append(named, now.Sub(start))
+		}
+	}
+	if want := []time.Duration{0, time.Minute, 2 * time.Minute}; !slices.Equal(named, want) {
+		t.Fatalf("a bucket missing for two minutes was named at %v, want %v:\n%s", named, want, logs.String())
+	}
+}
+
 func TestAColdListenerActsAsBeforeUntilTheFirstSyncedListing(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRigWith(t, privateRigOptions{noBucket: true})

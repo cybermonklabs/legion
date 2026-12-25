@@ -176,6 +176,31 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			})
 		}
 	})
+	t.Run("a start that serves without a store names it at least twice in two log periods", func(t *testing.T) {
+		const store = "KV_envoy_merge_state"
+		for _, row := range []struct {
+			name   string
+			starts []startReport
+			want   int
+		}{
+			{"two lines in each start", []startReport{{ServedAfter: "1s", NamedServing: 2, servedFor: 2 * logPeriod}, {ServedAfter: "1s", NamedServing: 3, servedFor: 3 * logPeriod}}, 0},
+			{"one line in the restart", []startReport{{ServedAfter: "1s", NamedServing: 2, servedFor: 2 * logPeriod}, {ServedAfter: "1s", NamedServing: 1, servedFor: 2 * logPeriod}}, 1},
+			{"a start shorter than two log periods", []startReport{{ServedAfter: "1s", NamedServing: 2, servedFor: 2*logPeriod - time.Millisecond}}, 1},
+			{"starts that serve no point", []startReport{{}, {}}, 0},
+		} {
+			if got := repeatProblems(row.starts, store); len(got) != row.want {
+				t.Errorf("%s: judgment = %q, want %d failures", row.name, got, row.want)
+			}
+		}
+		output := `{"time":"2026-12-25T02:33:56.9Z","level":"WARN","msg":"a missing store"}` + "\n" +
+			`time=2026-12-25T02:33:57.000Z level=WARN msg="a missing store"` + "\n" +
+			`{"time":"2026-12-25T02:33:58Z","level":"WARN","msg":"a missing store"}` + "\n" +
+			`{"time":"2026-12-25T02:33:59Z","level":"INFO","msg":"another line"}` + "\n"
+		names := func(line string) bool { return strings.Contains(line, "a missing store") }
+		if got, err := namedSince(output, names, time.Date(2026, 12, 25, 2, 33, 57, 0, time.UTC)); got != 2 || err != nil {
+			t.Errorf("the lines at the serving point and after it are %d (%v), want 2", got, err)
+		}
+	})
 	t.Run("a line a start writes as it stops names no store", func(t *testing.T) {
 		const served = `{"level":"INFO","msg":"listener opened KV_envoy_sessions"}`
 		const stopping = `{"level":"WARN","msg":"session reaper could not settle the session bucket's maximum age","error":"KV_envoy_sessions STREAM.INFO: no send answered when the wait ended: context canceled"}`

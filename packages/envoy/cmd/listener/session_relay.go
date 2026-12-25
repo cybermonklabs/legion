@@ -216,6 +216,8 @@ type sessionRelays struct {
 	clock             clock.Clock
 	nakDelay          time.Duration
 	nakDelayMax       time.Duration
+	missingCopiesMu   sync.Mutex
+	missingCopies     clock.Repeat
 	handOverWait      time.Duration
 	handOverCtx       context.Context
 	handOverEnd       context.CancelCauseFunc
@@ -830,6 +832,7 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		pauseFirst:        relayPauseFirst,
 		nakDelay:          relayNakDelay,
 		nakDelayMax:       cfg.relayNakDelayMax,
+		missingCopies:     clock.Repeat{Every: cmp.Or(cfg.missingStoreLog, missingStoreLogEvery)},
 		pauseMax:          relayPauseMax,
 		receiptWait:       relayReceiptWait,
 		doneRangesBound:   relayDoneRangesBound,
@@ -2296,8 +2299,9 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		}
 		msg, found, err := m.resolveCICopy(ctx, sessionID, msg)
 		if err != nil {
-			nakErr := msg.NakWithDelay(m.nakDelayFor(msg.Delivered))
-			if run.namesUnresolvedCopy(msg.Delivered, nakErr != nil) {
+			delay := m.nakDelayFor(msg.Delivered)
+			nakErr := msg.NakWithDelay(delay)
+			if m.namesUnresolvedCopy(run, msg.Delivered, delay, err, nakErr) {
 				m.logger.Warn("listener could not resolve a CI copy reference; the consumer will retry it",
 					slog.String("session_id", sessionID), slog.String("subject", msg.Subject),
 					slog.Uint64("stream_seq", msg.StreamSeq), slog.Any("error", errors.Join(err, nakErr)))
@@ -2703,6 +2707,16 @@ func (r *relayRun) namesUnresolvedCopy(delivered uint64, giveBackFailed bool) bo
 	first := !r.unresolvedNamed
 	r.unresolvedNamed = true
 	return first || delivered <= 1 || giveBackFailed
+}
+
+func (m *sessionRelays) namesUnresolvedCopy(run *relayRun, delivered uint64, next time.Duration, err, nakErr error) bool {
+	repeat := false
+	if errors.Is(err, bus.ErrStreamNotMade) {
+		m.missingCopiesMu.Lock()
+		repeat = m.missingCopies.Due(m.clk().Now(), next)
+		m.missingCopiesMu.Unlock()
+	}
+	return run.namesUnresolvedCopy(delivered, nakErr != nil) || repeat
 }
 
 func (m *sessionRelays) onReply(msg *nats.Msg) {

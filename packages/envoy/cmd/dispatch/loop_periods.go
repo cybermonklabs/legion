@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/mergestate"
 )
 
+const missingStoreLogEvery = time.Minute
+
 type dispatchPeriods struct {
 	keep                   time.Duration
 	streamSubjects         time.Duration
@@ -34,6 +36,7 @@ type dispatchPeriods struct {
 	mergeStateReader       time.Duration
 	recordWatchLastRetry   time.Duration
 	keptExpiry             time.Duration
+	missingStoreLog        time.Duration
 	retryMax               time.Duration
 	ciReconcileBound       time.Duration
 	deliveryReconcileBound time.Duration
@@ -63,6 +66,7 @@ func (boot *bootConfig) loopPeriods() dispatchPeriods {
 		mergeStateReader:       capped(mergestate.PassInterval),
 		recordWatchLastRetry:   capped(delivery.RecordWatchLastRetry),
 		keptExpiry:             capped(outbox.KeptExpiryReadEvery),
+		missingStoreLog:        capped(missingStoreLogEvery),
 		retryMax:               capped(retry.MaxDelay),
 		ciReconcileBound:       ciReconcile,
 		deliveryReconcileBound: deliveryReconcile,

@@ -434,10 +434,6 @@ func (s *started) probe(path, bearer string, timeout time.Duration) (int, error)
 // with the bearer, Dispatch's /healthz), and answers how long after the start it did, or false
 // where it did not, the process exited first, or stop, where set, answered true first.
 func (l *launch) servingPoint(s *started, bound time.Duration, stop func() bool) (time.Duration, bool) {
-	bearer := ""
-	if l.process.ServingPoint == "/v1/sessions" {
-		bearer = l.apiToken
-	}
 	end := time.Now().Add(bound)
 	var after time.Duration
 	served := false
@@ -445,12 +441,22 @@ func (l *launch) servingPoint(s *started, bound time.Duration, stop func() bool)
 		if !time.Now().Before(end) || s.exited() || (stop != nil && stop()) {
 			return true
 		}
-		if status, err := s.probe(l.process.ServingPoint, bearer, 2*time.Second); err == nil && status == http.StatusOK {
+		if l.serves(s) {
 			after, served = time.Since(s.began), true
 		}
 		return served
 	})
 	return after, served
+}
+
+// serves is whether l's serving point answers 200 now.
+func (l *launch) serves(s *started) bool {
+	bearer := ""
+	if l.process.ServingPoint == "/v1/sessions" {
+		bearer = l.apiToken
+	}
+	status, err := s.probe(l.process.ServingPoint, bearer, 2*time.Second)
+	return err == nil && status == http.StatusOK
 }
 
 // readinessReads is what a start's readiness reads showed: each read that failed, and how many

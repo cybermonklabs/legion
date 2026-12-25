@@ -22,6 +22,7 @@ const (
 	interestReapInterval   = 5 * time.Minute
 	interestMarkerInterval = 5 * time.Minute
 	mergeStateRetryMax     = time.Minute
+	missingStoreLogEvery   = time.Minute
 )
 
 func readPeriodCap(logger *slog.Logger, lookup func(string) (string, bool)) (time.Duration, error) {
@@ -63,6 +64,7 @@ type listenerPeriods struct {
 	streamSubjects          time.Duration
 	selfHealth              time.Duration
 	missingBucketLog        time.Duration
+	missingStoreLog         time.Duration
 	interestReap            time.Duration
 	roleClaimReap           time.Duration
 	sessionReap             time.Duration
@@ -74,6 +76,7 @@ type listenerPeriods struct {
 	listenerReady           time.Duration
 	presence                time.Duration
 	privateProjects         time.Duration
+	privateProjectsUnknown  time.Duration
 	ciRepairsRetry          time.Duration
 	ciRepairsDeniedRetry    time.Duration
 	mergeStateRetryMax      time.Duration
@@ -100,6 +103,7 @@ func listenerPeriodsUnder(limit time.Duration, set listenerIntervals) listenerPe
 		streamSubjects:          capped(bus.StreamSubjectsRefresh),
 		selfHealth:              capped(listenerSelfHealthInterval),
 		missingBucketLog:        capped(missingBucketLogInterval),
+		missingStoreLog:         capped(missingStoreLogEvery),
 		interestReap:            capped(interestReapInterval),
 		roleClaimReap:           capped(set.roleClaimReap),
 		sessionReap:             capped(set.sessionReap),
@@ -111,6 +115,7 @@ func listenerPeriodsUnder(limit time.Duration, set listenerIntervals) listenerPe
 		listenerReady:           capped(listenerReadyInterval),
 		presence:                capped(listenerPresenceInterval),
 		privateProjects:         capped(privateProjectsRefresh),
+		privateProjectsUnknown:  capped(privateProjectsUnknownLogEvery),
 		ciRepairsRetry:          capped(ciRepairsRetry),
 		ciRepairsDeniedRetry:    capped(ciRepairsDeniedRetry),
 		mergeStateRetryMax:      capped(mergeStateRetryMax),
