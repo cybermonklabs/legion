@@ -380,9 +380,9 @@ func TestPilotRenewsThreeTimesWithOnlyTheBoundKey(t *testing.T) {
 	}
 }
 
-// TestPilotRenewalWaitingOnAnEndIsRefused holds the binding's row in an end that has not
-// committed, so the renewal's first, unlocked read still finds the binding live and only the
-// mint's locking read sees the end.
+// TestPilotRenewalWaitingOnAnEndIsRefused and TestPilotIssuanceWaitingOnAnEndIsRefused hold the
+// binding's row in an end that has not committed, so the first, unlocked read still finds the
+// binding live and only the mint's locking read sees the end.
 func TestPilotRenewalWaitingOnAnEndIsRefused(t *testing.T) {
 	t.Parallel()
 	f := pilotFixture(t)
@@ -390,6 +390,24 @@ func TestPilotRenewalWaitingOnAnEndIsRefused(t *testing.T) {
 	b := registerPilot(t, f, key, 1)
 	status, body := f.exchange(t, exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession), key)
 	accessTokenOf(t, status, body)
+	status, body = waitingOnAnEnd(t, f, b, "/actor-bindings/"+b.ID+"/renew", nil, key)
+	expectTrade(t, "the renewal that waited on an end", status, body, http.StatusBadRequest, "invalid_grant", "No live actor binding")
+}
+
+func TestPilotIssuanceWaitingOnAnEndIsRefused(t *testing.T) {
+	t.Parallel()
+	f := pilotFixture(t)
+	key := newKey(t)
+	b := registerPilot(t, f, key, 1)
+	form := exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession)
+	status, body := waitingOnAnEnd(t, f, b, "/token", form, key)
+	expectTrade(t, "the issuance that waited on an end", status, body, http.StatusBadRequest, "invalid_grant", "No live actor binding")
+}
+
+// waitingOnAnEnd posts form to path while an end of b that has not committed holds b's row, waits
+// until the request waits on that lock, commits the end, and answers the request's reply.
+func waitingOnAnEnd(t *testing.T, f *signInFixture, b oauthstore.ActorBinding, path string, form url.Values, key *ecdsa.PrivateKey) (int, map[string]any) {
+	t.Helper()
 	end, err := f.pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -398,39 +416,39 @@ func TestPilotRenewalWaitingOnAnEndIsRefused(t *testing.T) {
 	if _, err := end.Exec(t.Context(), `update oauth_actor_bindings set ended_at = now() where id = $1`, b.ID); err != nil {
 		t.Fatalf("the end's write: %v", err)
 	}
-	path := "/actor-bindings/" + b.ID + "/renew"
-	req, err := http.NewRequest(http.MethodPost, f.url+path, nil)
+	req, err := http.NewRequest(http.MethodPost, f.url+path, strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatal(err)
 	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("DPoP", dpopProof(t, key, f.url+path))
 	type answer struct {
 		status int
 		body   map[string]any
 		err    error
 	}
-	renewed := make(chan answer, 1)
+	answered := make(chan answer, 1)
 	go func() {
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
-			renewed <- answer{err: err}
+			answered <- answer{err: err}
 			return
 		}
 		defer resp.Body.Close()
 		var body map[string]any
 		err = json.NewDecoder(resp.Body).Decode(&body)
-		renewed <- answer{resp.StatusCode, body, err}
+		answered <- answer{resp.StatusCode, body, err}
 	}()
-	testwait.UntilBeforeAnswer(t, "the renewal waits on the end's lock", "the renewal", renewed, func() ([]int32, bool) {
+	testwait.UntilBeforeAnswer(t, "the request waits on the end's lock", "the request to "+path, answered, func() ([]int32, bool) {
 		waiting := storetest.LockWaitersBehind(t, f.pool, end.Conn().PgConn().PID())
 		return waiting, len(waiting) > 0
 	})
 	if err := end.Commit(t.Context()); err != nil {
 		t.Fatalf("commit the end: %v", err)
 	}
-	got := <-renewed
+	got := <-answered
 	if got.err != nil {
-		t.Fatalf("the renewal: %v", got.err)
+		t.Fatalf("the request to %s: %v", path, got.err)
 	}
-	expectTrade(t, "the renewal that waited on an end", got.status, got.body, http.StatusBadRequest, "invalid_grant", "No live actor binding")
+	return got.status, got.body
 }
