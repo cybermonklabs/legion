@@ -208,6 +208,10 @@ type Pool struct {
 	Method   string
 	ReadOnly bool
 	SQL      *SQL
+	// Batch is each statement a SendBatchInOneTrip queues, where BatchKnown says the summary read
+	// the batch whole (oneTripBatch).
+	Batch      []SQL
+	BatchKnown bool
 }
 
 type SQL struct {

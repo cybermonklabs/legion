@@ -42,7 +42,7 @@ const expressionName = "AskedOfPersonExpression"
 
 var reads = map[string][]string{
 	routes.APIPackage: {
-		"readInboxAsks's query", "listOpenAsks's query",
+		"inboxRowsQuery's query", "openAsksStatement's query",
 		"handAskOn's query", "askWaitingOnPerson's query", "readMyAnswers's query",
 		"WaitingPairs's query", "AskWaitsOn's query",
 	},
@@ -59,15 +59,23 @@ const (
 var RuleNeedle = regexp.MustCompile(`(?i)\bcoalesce` + sqlSpace + `*\(` + sqlSpace + `*(?:` + sqlIdentifier +
 	sqlSpace + `*\.` + sqlSpace + `*)*(?:asked_of(?:[^` + sqlIdentifierCont + `]|$)|(?:u&)?(?-i:"asked_of"))`)
 
-var ruleJoin = regexp.MustCompile(`left\s+join\s+projects\s+p\s+on\s+p\.key\s+=\s+coalesce\(i\.project_key,\s+ar\.project_key\)`)
+// ruleJoin is the join's condition, which finds a copy anywhere: a read uses it apart from the join
+// (inboxsql's AskOwnerProject), and a copy spelled there, or under another join, would pass a match
+// of the whole join. ruleJoinWhole is the spelling the rule file holds, so a join there that is no
+// left join, which drops every ask whose project nothing reaches, is reported too.
+var (
+	ruleJoin      = regexp.MustCompile(`p\.key\s+=\s+coalesce\(i\.project_key,\s+ar\.project_key\)`)
+	ruleJoinWhole = regexp.MustCompile(`left\s+join\s+projects\s+p\s+on\s+p\.key\s+=\s+coalesce\(i\.project_key,\s+ar\.project_key\)`)
+)
 
 var spellings = []struct {
 	pattern *regexp.Regexp
+	whole   *regexp.Regexp
 	name    string
 	holds   string
 }{
-	{RuleNeedle, "the rule for which person an ask waits on", "coale"},
-	{ruleJoin, "the join the rule reads, the project reached through either owner", ""},
+	{RuleNeedle, nil, "the rule for which person an ask waits on", "coale"},
+	{ruleJoin, ruleJoinWhole, "the join the rule reads, the project reached through either owner", ""},
 }
 
 func run(pass *analysis.Pass) (any, error) {
@@ -114,6 +122,8 @@ func run(pass *analysis.Pass) (any, error) {
 				for _, match := range matches {
 					report.Reportf(pass, at(match[0]), "%s spells %s %d times, want it written once: name the constant %s", RuleFile, spelling.name, len(matches), expressionName)
 				}
+			case spelling.whole != nil && !spelling.whole.Match(text):
+				report.Reportf(pass, at(matches[0][0]), "%s spells %s in another join than a left join of projects p, which keeps an ask whose project nothing reaches", RuleFile, spelling.name)
 			}
 		}
 	}

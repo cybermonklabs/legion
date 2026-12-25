@@ -16,7 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/dispatchwire/search"
 )
 
 const seedFinishPoll = 2 * time.Second
@@ -50,13 +50,13 @@ type pgSession interface {
 }
 
 type coverageReader interface {
-	readCoverage(ctx context.Context) (model.SearchCoverage, error)
+	readCoverage(ctx context.Context) (search.SearchCoverage, error)
 }
 
 type dispatchCoverage struct{ a *api }
 
-func (c dispatchCoverage) readCoverage(ctx context.Context) (model.SearchCoverage, error) {
-	var coverage model.SearchCoverage
+func (c dispatchCoverage) readCoverage(ctx context.Context) (search.SearchCoverage, error) {
+	var coverage search.SearchCoverage
 	res := c.a.call(ctx, http.MethodGet, searchCoveragePath, who{}, nil)
 	switch {
 	case res.err != nil:
@@ -253,9 +253,9 @@ type coverageRecord struct {
 }
 
 type coveragePoll struct {
-	At    time.Time                   `json:"at"`
-	Total *model.SearchCoverageCounts `json:"total"`
-	Error string                      `json:"error,omitempty"`
+	At    time.Time                    `json:"at"`
+	Total *search.SearchCoverageCounts `json:"total"`
+	Error string                       `json:"error,omitempty"`
 }
 
 func (f seedFinisher) waitEmbedded(ctx context.Context) (err error) {
@@ -326,10 +326,10 @@ func (f seedFinisher) waitEmbedded(ctx context.Context) (err error) {
 
 type coverageKind struct {
 	name   string
-	counts model.SearchCoverageCounts
+	counts search.SearchCoverageCounts
 }
 
-func coverageKinds(kinds model.SearchCoverageKinds) []coverageKind {
+func coverageKinds(kinds search.SearchCoverageKinds) []coverageKind {
 	return []coverageKind{
 		{"issue", kinds.Issue}, {"document_block", kinds.DocumentBlock},
 		{"comment_block", kinds.CommentBlock}, {"message_block", kinds.MessageBlock},
@@ -337,7 +337,7 @@ func coverageKinds(kinds model.SearchCoverageKinds) []coverageKind {
 	}
 }
 
-func coverageFailed(kinds model.SearchCoverageKinds) string {
+func coverageFailed(kinds search.SearchCoverageKinds) string {
 	var named []string
 	for _, kind := range coverageKinds(kinds) {
 		if kind.counts.Failed > 0 {
@@ -347,7 +347,7 @@ func coverageFailed(kinds model.SearchCoverageKinds) string {
 	return strings.Join(named, ", ")
 }
 
-func coverageLacking(kinds model.SearchCoverageKinds) string {
+func coverageLacking(kinds search.SearchCoverageKinds) string {
 	var named []string
 	for _, kind := range coverageKinds(kinds) {
 		if kind.counts.Lacking > 0 {

@@ -62,7 +62,8 @@ func logRefusal() {
 // one of them goes as the caller wrote it. Under a context with no cut, the pool sends each
 // statement as the caller wrote it.
 type Pool struct {
-	pool *pgxpool.Pool
+	pool        *pgxpool.Pool
+	batchTracer pgx.BatchTracer
 	// mu guards the separate pools (rooms, roomAppends, health, listen, leases, outbox,
 	// compaction, textTrees, horizon) and leaseCallers, so that each one's creation and this
 	// pool's close take one lock and a caller that loses the race is told the pool is closed
@@ -116,7 +117,15 @@ type Pool struct {
 
 // NewPool wraps an open pgx pool, whose separate pools open at production's sizes.
 func NewPool(pool *pgxpool.Pool) *Pool {
-	return &Pool{pool: pool, sizes: productionPoolSizes}
+	return newPool(pool, productionPoolSizes)
+}
+
+// newPool wraps an open pgx pool whose separate pools open at sizes. A batch the pool sends in
+// one trip reports to the pool's tracer where that tracer reads batches, as pgx reports a batch
+// it sends itself.
+func newPool(pool *pgxpool.Pool, sizes PoolSizes) *Pool {
+	tracer, _ := pool.Config().ConnConfig.Tracer.(pgx.BatchTracer)
+	return &Pool{pool: pool, batchTracer: tracer, sizes: sizes}
 }
 
 // textTreeVersions is p's set of ensured display-tree versions, which it makes on first use.

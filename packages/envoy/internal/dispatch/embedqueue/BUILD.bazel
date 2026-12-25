@@ -33,9 +33,9 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/dispatchwire/search",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
-        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/store",
@@ -97,6 +97,7 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchwire/search",
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/embed/embedtest",

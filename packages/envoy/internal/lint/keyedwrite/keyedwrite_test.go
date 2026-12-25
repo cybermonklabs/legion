@@ -42,6 +42,9 @@ func TestEachBareWriteAKeyedHandlerReachesIsReported(t *testing.T) {
 			at(80, "api.server.postComment, a bare write: update conns set used = true"),
 			at(81, "api.server.postComment, a bare write: update dials set used = true"),
 			at(104, "api.server.reset, a bare write: truncate notes"),
+			at(170, "api.mentionSender.sendBatches, a bare write: delete from lanes where served = true"),
+			at(173, "api.mentionSender.sendBatches, github.com/sjawhar/envoy/internal/dispatch/store.Pool.SendBatchInOneTrip of a batch whose SQL the rule cannot read, so cannot tell from a write"),
+			at(176, "api.mentionSender.sendBatches, github.com/sjawhar/envoy/internal/dispatch/store.Pool.SendBatchInOneTrip of a batch whose SQL the rule cannot read, so cannot tell from a write"),
 		)
 	}
 	slices.Sort(want)

@@ -21,8 +21,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire/search"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -1361,7 +1361,7 @@ func TestCoverageOfAnEmptyBacklogHasNoOldestAge(t *testing.T) {
 	}
 }
 
-func notIndexedCountsOf(t *testing.T, report model.SearchCoverage) map[string]int64 {
+func notIndexedCountsOf(t *testing.T, report search.SearchCoverage) map[string]int64 {
 	t.Helper()
 	counts := make(map[string]int64, len(report.NotIndexed))
 	for _, row := range report.NotIndexed {

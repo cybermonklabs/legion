@@ -15,9 +15,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 type issueTreeQuery struct {
@@ -46,7 +46,7 @@ func (c treeCursor) encode() *string {
 
 func parseIssueTreeQuery(query issueTreeQuery, who model.Actor, projectScope string) (treeQuery, error) {
 	asked := treeQuery{branch: query.Branch, kind: query.Kind}
-	identity, err := json.Marshal(refs.VisibilityArg(who))
+	identity, err := json.Marshal(graphstore.ActingCredentialBytes(who))
 	if err != nil {
 		return treeQuery{}, err
 	}

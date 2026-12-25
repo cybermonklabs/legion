@@ -311,30 +311,39 @@ func indexAskParts(ctx context.Context, tx pgx.Tx, ask model.Ask, at time.Time) 
 	if err != nil {
 		return fmt.Errorf("index the parts of ask %s: %w", ask.ID, err)
 	}
+	held, _ := partIndex.HeldRefs()
+	_, err = writeAskParts(ctx, tx, ask, partIndex, held, at)
+	return err
+}
+
+// writeAskParts plans ask's parts at `at` against from, reconciles the question's references with
+// held, the targets its index holds, and writes the ask's windows, answering whether it wrote them
+// (refs.WriteItemWindows).
+func writeAskParts(ctx context.Context, tx pgx.Tx, ask model.Ask, from refs.ItemIndex, held []refs.Target, at time.Time) (bool, error) {
 	reader := refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, seedOrigins)
 	// The seed writes no ask block, so no document block holds any ask of its own
 	// (writeAsks, refs.AskBlockHeld): each is read whole.
 	indexed := refs.AskIndexedText(ask, false)
-	parts, err := refs.PlanAskParts(partIndex, reader, ask, indexed, at)
+	parts, err := refs.PlanAskParts(from, reader, ask, indexed, at)
 	if err != nil {
-		return err
+		return false, err
 	}
 	// The ask's own references are what refs.AskIndexedText reads of its text: its question, and
 	// nothing for an ask a document block holds, whose question the document indexes.
 	found := text.Refs(reader.Mentions(indexed.Question))
-	held, _ := partIndex.HeldRefs()
 	questionRefs := refs.PlanReplaceFrom(held, "ask", ask.ID, found, &at).SettlingForms()
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		parts.Queue(b)
 		questionRefs.Queue(b)
 		return nil
 	}); err != nil {
-		return fmt.Errorf("index the parts of ask %s: %w", ask.ID, err)
+		return false, fmt.Errorf("index the parts of ask %s: %w", ask.ID, err)
 	}
-	if _, err := refs.WriteItemWindows(ctx, tx, refs.ItemAsk, ask.ID); err != nil {
-		return fmt.Errorf("write the windows of ask %s: %w", ask.ID, err)
+	windowed, err := refs.WriteItemWindows(ctx, tx, refs.ItemAsk, ask.ID)
+	if err != nil {
+		return false, fmt.Errorf("write the windows of ask %s: %w", ask.ID, err)
 	}
-	return nil
+	return windowed, nil
 }
 
 func seedAskAnswer(options []model.AskOption, given string, at time.Time) model.AskAnswer {

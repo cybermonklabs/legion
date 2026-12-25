@@ -231,9 +231,8 @@ func ItemBlockRef(kind ItemKind, issueKey *string, project, slug, itemID, blockI
 // that names it reads as one that names none, and neither the block's id nor its text nor its
 // post's marks are answered. That test is of the item's own node, as CurrentItemBlock's is.
 func ReplyBlocks(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, replyIDs []string, seesStatusProject func(string) bool) (map[string]*model.ReplyBlock, error) {
-	blocks := make(map[string]*model.ReplyBlock)
 	if len(replyIDs) == 0 {
-		return blocks, nil
+		return map[string]*model.ReplyBlock{}, nil
 	}
 	query, err := ReplyBlocksStatement(kind)
 	if err != nil {
@@ -244,6 +243,12 @@ func ReplyBlocks(ctx context.Context, q store.Queryer, who model.Actor, kind Ite
 		return nil, fmt.Errorf("read the blocks %s replies name: %w", kind, err)
 	}
 	defer rows.Close()
+	return scanReplyBlocks(rows, kind, seesStatusProject)
+}
+
+// scanReplyBlocks reads ReplyBlocksStatement(kind)'s rows, keyed by reply id.
+func scanReplyBlocks(rows pgx.Rows, kind ItemKind, seesStatusProject func(string) bool) (map[string]*model.ReplyBlock, error) {
+	blocks := make(map[string]*model.ReplyBlock)
 	for rows.Next() {
 		replyID, block, err := ScanReplyBlock(rows, kind, seesStatusProject)
 		if err != nil {
@@ -314,4 +319,22 @@ func ScanReplyBlock(row pgx.Row, kind ItemKind, seesStatusProject func(string) b
 	block.EditedAt = marks.editedAt
 	block.Ref = BlockRef(itemRef(string(kind), issueKey, project, slug, itemID), block.BlockID)
 	return replyID, &block, nil
+}
+
+// QueueReplyBlocks queues ReplyBlocksStatement(kind) in b, beside the other reply side tables, and
+// reads its rows into blocks once b is sent, keyed by reply id as ReplyBlocks answers them.
+func QueueReplyBlocks(b *pgx.Batch, who model.Actor, kind ItemKind, replyIDs []string, seesStatusProject func(string) bool, blocks *map[string]*model.ReplyBlock) error {
+	query, err := ReplyBlocksStatement(kind)
+	if err != nil {
+		return err
+	}
+	if replyIDs == nil {
+		replyIDs = []string{}
+	}
+	b.Queue(query, replyIDs, VisibilityArg(who)).Query(func(rows pgx.Rows) error {
+		var err error
+		*blocks, err = scanReplyBlocks(rows, kind, seesStatusProject)
+		return err
+	})
+	return nil
 }

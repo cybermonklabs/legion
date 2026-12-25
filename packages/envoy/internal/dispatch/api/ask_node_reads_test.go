@@ -253,16 +253,16 @@ func TestEveryAnswerAPersonsPagesShowReadsTheAsksNode(t *testing.T) {
 		}
 	}
 
-	const reply = "the Reply row whose newest write is the ask's answer (GET /api/v1/me/replies, answerReplyRows)"
+	const reply = "the Reply row whose newest write is the ask's answer (GET /api/v1/me/replies, answerReply)"
 	row := replyRow(t, getMyReplies(t, handler, "bob", ""), issueAsk)
 	if row.Reply.Kind != "answer" || row.Reply.Author != (model.Actor{Kind: "user", ID: "alice"}) || row.Reply.FirstLine != "eu-west-1 - Closest to the users." {
 		t.Errorf("%s shows %#v on ask %s, want alice's answer as its node holds it, %q", reply, row.Reply, issueAsk, "eu-west-1 - Closest to the users.")
 	}
-	const unread = "the Reply row's unread count (GET /api/v1/me/replies unread_count, myRepliesPageRest)"
+	const unread = "the Reply row's unread count (GET /api/v1/me/replies unread_count, inboxsql.MyRepliesPageRest)"
 	if row.UnreadCount != 1 {
 		t.Errorf("%s reads %d on ask %s, want 1: alice's answer, as its node holds it", unread, row.UnreadCount, issueAsk)
 	}
-	const leftOut = "the open asks the Replies list leaves out for the Inbox (GET /api/v1/me/replies, myRepliesOwner)"
+	const leftOut = "the open asks the Replies list leaves out for the Inbox (GET /api/v1/me/replies, inboxsql.MyRepliesOwner)"
 	if !listsThread(getMyReplies(t, handler, "alice", ""), aliceAsk) {
 		t.Errorf("%s leave out alice's ask %s, which its node holds answered by bob, though its row reads open", leftOut, aliceAsk)
 	}

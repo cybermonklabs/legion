@@ -647,11 +647,20 @@ func HoldsQuestionCandidate(body string, origins text.Origins) bool {
 	return probe.asked
 }
 
-type questionProbe struct {
-	asked bool
+func WritesMention(body string, origins text.Origins) bool {
+	probe := &questionProbe{}
+	located, _ := mentions.Mentions(body, origins, probe)
+	return len(located) > 0 || probe.asked || probe.askedKeys
 }
 
-func (p *questionProbe) Issues(keys []string) (map[string]bool, error) { return nil, nil }
+type questionProbe struct {
+	asked, askedKeys bool
+}
+
+func (p *questionProbe) Issues(keys []string) (map[string]bool, error) {
+	p.askedKeys = true
+	return nil, nil
+}
 
 func (p *questionProbe) Questions() (map[string]text.Ref, error) {
 	p.asked = true

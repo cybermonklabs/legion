@@ -10,6 +10,7 @@ ALONE = [
 go_library(
     name = "textversions",
     srcs = [
+        "ask_opened.go",
         "bodies.go",
         "fill.go",
         "pause.go",
@@ -41,6 +42,7 @@ go_library(
 go_test(
     name = "textversions_test",
     srcs = [
+        "ask_opened_test.go",
         "ask_scope_payload_test.go",
         "bodies_test.go",
         "corrections_test.go",

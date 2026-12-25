@@ -3,27 +3,24 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (s *server) loadAskEditsByAsk(ctx context.Context, q queryer, askIDs []string) (map[string][]model.AskEdit, error) {
+func scanListedAskEdits(rows pgx.Rows, askIDs []string) (map[string][]model.AskEdit, error) {
 	edits := make(map[string][]model.AskEdit, len(askIDs))
 	for _, askID := range askIDs {
 		edits[askID] = []model.AskEdit{}
 	}
-	rows, err := q.Query(ctx, inboxsql.AskEdits(ctx), askIDs)
-	if err != nil {
-		return nil, fmt.Errorf("load ask edits: %w", err)
-	}
-	defer rows.Close()
 	for rows.Next() {
 		askID, edit, err := scanAskEdit(rows)
 		if err != nil {
@@ -60,16 +57,13 @@ func askEditOf(previous, editedBy []byte, at time.Time) (model.AskEdit, error) {
 	return edit, nil
 }
 
-func (s *server) loadInboxAskFollowers(ctx context.Context, q queryer, askIDs []string) (map[string][]model.AskFollower, error) {
+// scanListedAskFollowers reads inboxsql.AskFollowers' rows keyed by ask id; an ask nobody follows
+// gets an empty slice.
+func scanListedAskFollowers(rows pgx.Rows, askIDs []string) (map[string][]model.AskFollower, error) {
 	followers := make(map[string][]model.AskFollower, len(askIDs))
 	for _, askID := range askIDs {
 		followers[askID] = []model.AskFollower{}
 	}
-	rows, err := q.Query(ctx, inboxsql.AskFollowers, askIDs)
-	if err != nil {
-		return nil, fmt.Errorf("load inbox ask followers: %w", err)
-	}
-	defer rows.Close()
 	for rows.Next() {
 		askID, follower, err := scanAskFollower(rows)
 		if err != nil {
@@ -99,37 +93,6 @@ type askThreadParts struct {
 	reach     askReach
 }
 
-func (s *server) readAskThreadParts(ctx context.Context, q queryer, who model.Actor, askIDs []string) (map[string]askThreadParts, error) {
-	parts := make(map[string]askThreadParts, len(askIDs))
-	for _, askID := range askIDs {
-		parts[askID] = askThreadParts{replies: []model.Comment{}, edits: []model.AskEdit{}, followers: []model.AskFollower{}}
-	}
-	if len(askIDs) == 0 {
-		return parts, nil
-	}
-
-	replies, err := s.loadInboxAskReplyChains(ctx, q, who, askIDs)
-	if err != nil {
-		return nil, err
-	}
-	edits, err := s.loadAskEditsByAsk(ctx, q, askIDs)
-	if err != nil {
-		return nil, err
-	}
-	followers, err := s.loadInboxAskFollowers(ctx, q, askIDs)
-	if err != nil {
-		return nil, err
-	}
-	reaches, err := scanAskReaches(ctx, q, askIDs)
-	if err != nil {
-		return nil, err
-	}
-	for askID := range parts {
-		parts[askID] = askThreadParts{replies: replies[askID], edits: edits[askID], followers: followers[askID], reach: reaches[askID]}
-	}
-	return parts, nil
-}
-
 func shapeAskThread(parts askThreadParts, reader *displayTreeReader) askThread {
 	return askThread{
 		Replies:   shapedComments(parts.replies, reader),
@@ -140,42 +103,145 @@ func shapeAskThread(parts askThreadParts, reader *displayTreeReader) askThread {
 	}
 }
 
-func (s *server) readAskThreads(ctx context.Context, q queryer, who model.Actor, askIDs []string, reader *displayTreeReader) (map[string]askThread, error) {
-	parts, err := s.readAskThreadParts(ctx, q, who, askIDs)
-	if err != nil {
-		return nil, err
-	}
-	threads := make(map[string]askThread, len(parts))
-	for askID, part := range parts {
-		threads[askID] = shapeAskThread(part, reader)
-	}
-	return threads, nil
+type listedAskThreadRows struct {
+	includeAnswers bool
+	replies        []model.Comment
+	spans          map[string][2]int
+	edits          map[string][]model.AskEdit
+	followers      map[string][]model.AskFollower
+	reaches        map[string]askReach
+	answers        map[string][]model.AskAnswer
 }
 
-func (s *server) loadAskThreads(ctx context.Context, who model.Actor, askIDs []string, reader *displayTreeReader) (map[string]askThread, error) {
-	threads, err := s.readAskThreads(ctx, s.deps.Store.Pool, who, askIDs, reader)
-	if err != nil {
-		return nil, err
+func queueListedAskThreads(ctx context.Context, b *pgx.Batch, ids []string, thread *listedAskThreadRows) {
+	b.Queue(inboxsql.AskReplyChains, ids).Query(thread.scanReplies)
+	b.Queue(inboxsql.AskEdits(ctx), ids).Query(func(rows pgx.Rows) error {
+		var err error
+		thread.edits, err = scanListedAskEdits(rows, ids)
+		return err
+	})
+	b.Queue(inboxsql.AskFollowers, ids).Query(func(rows pgx.Rows) error {
+		var err error
+		thread.followers, err = scanListedAskFollowers(rows, ids)
+		return err
+	})
+	queueAskReaches(b, ids, &thread.reaches)
+	if thread.includeAnswers {
+		queueAskAnswersByAsk(ctx, b, ids, &thread.answers)
 	}
-	resolveRoute := s.askRouteReachReader(ctx)
-	for askID, thread := range threads {
-		resolveRoute(&thread.askReach)
-		threads[askID] = thread
-	}
-	return threads, nil
 }
 
-func (s *server) loadAskReaches(ctx context.Context, askIDs []string) (map[string]askReach, error) {
-	reaches, err := scanAskReaches(ctx, s.deps.Store.Pool, askIDs)
+func (s *server) completeListedAskThreads(ctx context.Context, tx pgx.Tx, who model.Actor, ids []string, rows *listedAskThreadRows, trees bool) error {
+	var places []string
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		places = make([]string, len(rows.replies))
+		at := elementsOf("")
+		for index, id := range ids {
+			thread := at(index) + "/thread"
+			leaveOutRouteReach(ctx, rows.reaches[id].Route, thread)
+			reply := elementsOf(thread + "/replies")
+			span := rows.spans[id]
+			for i := span[0]; i < span[1]; i++ {
+				places[i] = reply(i - span[0])
+			}
+		}
+	}
+	return s.readAskThreadSides(ctx, tx, who, rows.replies, rows.reaches, func(index int) string { return places[index] }, trees)
+}
+
+func (rows *listedAskThreadRows) resolveRoutes(resolve func(*askReach)) {
+	if rows == nil {
+		return
+	}
+	for id, reach := range rows.reaches {
+		resolve(&reach)
+		rows.reaches[id] = reach
+	}
+}
+
+func (rows *listedAskThreadRows) parts(id string) askThreadParts {
+	span := rows.spans[id]
+	replies := []model.Comment{}
+	if span[0] != span[1] {
+		replies = rows.replies[span[0]:span[1]:span[1]]
+	}
+	return askThreadParts{
+		replies:   replies,
+		edits:     rows.edits[id],
+		followers: rows.followers[id],
+		reach:     rows.reaches[id],
+	}
+}
+
+func (rows *listedAskThreadRows) shape(id string, reader *displayTreeReader) askThread {
+	thread := shapeAskThread(rows.parts(id), reader)
+	if rows.answers != nil {
+		thread.Answers = askAnswerReads(rows.answers[id], reader)
+	}
+	return thread
+}
+
+type singleAskThreadRows struct {
+	replies   []model.Comment
+	edits     []model.AskEdit
+	rewrite   *model.TextRewrite
+	answers   map[string][]model.AskAnswer
+	followers []model.AskFollower
+	reaches   map[string]askReach
+}
+
+func queueSingleAskThread(ctx context.Context, b *pgx.Batch, id string, thread *singleAskThreadRows) {
+	ids := []string{id}
+	thread.replies = []model.Comment{}
+	queueReplyChain(b, "ask_id", id, &thread.replies)
+	queueAskEditsAndRewrite(ctx, b, id, &thread.edits, &thread.rewrite)
+	queueAskAnswersByAsk(ctx, b, ids, &thread.answers)
+	asks.QueueFollowers(b, id, &thread.followers)
+	queueAskReaches(b, ids, &thread.reaches)
+}
+
+func (s *server) completeSingleAskThread(ctx context.Context, who model.Actor, id string, rows *singleAskThreadRows, trees bool) error {
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		leaveOutRouteReach(ctx, rows.reaches[id].Route, "")
+	}
+	return s.readAskThreadSides(ctx, nil, who, rows.replies, rows.reaches, elementsOf("/replies"), trees)
+}
+
+func (s *server) readAskThreadSides(ctx context.Context, tx pgx.Tx, who model.Actor, replies []model.Comment, reaches map[string]askReach, at func(int) string, trees bool) error {
+	_, atCut := asof.CutFrom(ctx)
+	routed := false
+	if !atCut && tx == nil {
+		for _, reach := range reaches {
+			if reach.Route != nil {
+				routed = true
+				break
+			}
+		}
+	}
+	var sides pgx.Batch
+	applySides, err := queueCommentSideTables(ctx, &sides, who, replies)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	resolveRoute := s.askRouteReachReader(ctx)
-	for askID, reach := range reaches {
-		resolveRoute(&reach)
-		reaches[askID] = reach
+	applyCut := queueCommentsAtTheCut(ctx, &sides, replies, at, trees)
+	var roster *queuedRouteRoster
+	if routed {
+		roster = s.queueRouteRoster(&sides)
 	}
-	return reaches, nil
+	if err := s.sendStage(ctx, tx, &sides).Close(); err != nil && (roster == nil || roster.err == nil || !errors.Is(err, roster.err)) {
+		return err
+	}
+	applySides()
+	applyCut()
+	if routed {
+		got, err := roster.finish(ctx, s)
+		got = routeRosterOrUnknown(ctx, got, err)
+		for id, reach := range reaches {
+			reach.IssueRouteReach = got.reach(reach.Route)
+			reaches[id] = reach
+		}
+	}
+	return nil
 }
 
 func (s *server) askRouteReachReader(ctx context.Context) func(*askReach) {
@@ -194,13 +260,28 @@ func (s *server) askRouteReachReader(ctx context.Context) func(*askReach) {
 	}
 }
 
-func scanAskReaches(ctx context.Context, q queryer, askIDs []string) (map[string]askReach, error) {
-	reaches := make(map[string]askReach, len(askIDs))
-	rows, err := q.Query(ctx, inboxsql.AskReaches, askIDs)
-	if err != nil {
-		return nil, fmt.Errorf("load ask reach: %w", err)
+func (rows *singleAskThreadRows) shape(id string, reader *displayTreeReader) askThread {
+	return askThread{
+		Replies:   shapedComments(rows.replies, reader),
+		Edits:     askEditReads(rows.edits, reader),
+		Answers:   askAnswerReads(rows.answers[id], reader),
+		Followers: rows.followers,
+		askReach:  rows.reaches[id],
 	}
-	defer rows.Close()
+}
+
+func queueAskReaches(b *pgx.Batch, askIDs []string, reaches *map[string]askReach) {
+	b.Queue(inboxsql.AskReaches, askIDs).Query(func(rows pgx.Rows) error {
+		var err error
+		*reaches, err = readAskReaches(rows, askIDs)
+		return err
+	})
+}
+
+// readAskReaches reads inboxsql.AskReaches' rows keyed by ask id; an ask the statement does not
+// find keeps the zero askReach.
+func readAskReaches(rows pgx.Rows, askIDs []string) (map[string]askReach, error) {
+	reaches := make(map[string]askReach, len(askIDs))
 	for rows.Next() {
 		askID, reach, err := scanAskReach(rows)
 		if err != nil {
@@ -223,42 +304,26 @@ func scanAskReach(row pgx.Row) (string, askReach, error) {
 	return askID, reach, nil
 }
 
-func (s *server) loadInboxAskReplyChains(ctx context.Context, q queryer, who model.Actor, askIDs []string) (map[string][]model.Comment, error) {
-	replies := make(map[string][]model.Comment, len(askIDs))
-	for _, askID := range askIDs {
-		replies[askID] = []model.Comment{}
-	}
-	rows, err := q.Query(ctx, inboxsql.AskReplyChains, askIDs)
-	if err != nil {
-		return nil, fmt.Errorf("load inbox ask replies: %w", err)
-	}
-	defer rows.Close()
-	type threadedComment struct {
-		askID   string
-		comment model.Comment
-	}
-	comments := []threadedComment{}
+func (thread *listedAskThreadRows) scanReplies(rows pgx.Rows) error {
+	thread.spans = map[string][2]int{}
+	var previous string
 	for rows.Next() {
 		var askID string
 		comment, err := scanComment(rows, &askID)
 		if err != nil {
-			return nil, fmt.Errorf("scan inbox ask reply: %w", err)
+			return fmt.Errorf("scan inbox ask reply: %w", err)
 		}
-		comments = append(comments, threadedComment{askID: askID, comment: comment})
+		span := thread.spans[askID]
+		if previous != askID {
+			span[0] = len(thread.replies)
+			previous = askID
+		}
+		thread.replies = append(thread.replies, comment)
+		span[1] = len(thread.replies)
+		thread.spans[askID] = span
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("load inbox ask replies: %w", err)
+		return fmt.Errorf("load inbox ask replies: %w", err)
 	}
-	unhydrated := make([]model.Comment, len(comments))
-	for index := range comments {
-		unhydrated[index] = comments[index].comment
-	}
-	hydrated, err := s.hydrateCommentSideTables(ctx, q, who, unhydrated)
-	if err != nil {
-		return nil, fmt.Errorf("hydrate inbox ask replies: %w", err)
-	}
-	for index := range hydrated {
-		replies[comments[index].askID] = append(replies[comments[index].askID], hydrated[index])
-	}
-	return replies, nil
+	return nil
 }

@@ -13,6 +13,7 @@ go_library(
         "search_plan.go",
         "settle.go",
         "sizes.go",
+        "stored_questions.go",
         "term_statistics.go",
         "text.go",
         "words.go",
@@ -88,6 +89,7 @@ go_test(
         "write_legion_test.go",
         "write_lock_steps_test.go",
         "write_object_nodes_lock_steps_test.go",
+        "write_stored_questions_test.go",
     ],
     data = [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep

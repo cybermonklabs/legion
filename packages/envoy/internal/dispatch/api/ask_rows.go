@@ -65,6 +65,18 @@ func askSearchPiecesOf(ask string) string {
 	select array_agg(value order by section, n, part) from pieces where value is not null)`
 }
 
+// askReadFromByKey has the joins of inboxsql.AskReadFrom, each a lateral probe of one key: the
+// activity page reads a page of asks by id, and a probe per ask reads no whole owner or document
+// table, as a hash of the plain joins would.
+var askReadFromByKey = `from asks a
+	left join lateral (select id, slug, is_primary from artifacts where id = a.block_artifact_id limit 1) ba on true
+	left join lateral (select project_key, slug, name, is_primary from artifacts where id = ` + inboxsql.AskAnchorArtifactID + ` limit 1) aa on true
+	left join lateral (select project_key, slug, name, is_primary from artifacts where id = (a.approval->>'artifact_id')::uuid limit 1) pa on true
+	left join lateral (select key, project_key, assignee from issues i where i.key = a.issue_key limit 1) i on true
+	left join lateral (select project_key from artifacts ar where ar.id = a.artifact_id limit 1) ar on true
+	left join lateral (select default_assignee from projects p where p.key = ` + inboxsql.AskOwnerProject + ` limit 1) p on true
+	` + inboxsql.LastReplyJoin
+
 type nullableAskArtifactRef struct {
 	project, slug, name *string
 	primary             *bool
@@ -139,34 +151,93 @@ func applyAskBacklinkCounts(asks []*model.Ask, counts map[string]int) {
 }
 
 func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask) func() error {
-	askIDs := distinctAskIDs(asks)
+	apply := queueAskDetailsByID(ctx, b, who, distinctAskIDs(asks))
+	return func() error { return apply(asks) }
+}
+
+// queueAskDetailsByID is queueAskDetails for a read that knows its asks' ids before it holds
+// their rows, so it queues their details beside the statement that reads the rows; the apply
+// takes the rows once the batch is closed.
+func queueAskDetailsByID(ctx context.Context, b *pgx.Batch, who model.Actor, askIDs []string) func([]*model.Ask) error {
 	openedEventIDs := make(map[string]int64, len(askIDs))
 	events.QueueOpenedEventIDs(ctx, b, askIDs, openedEventIDs)
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		return func() error { return applyOpenedEventIDs(asks, openedEventIDs) }
-	}
-	applyCountsAndParts, countsErr := queueAskCountsAndParts(ctx, b, who, asks, askIDs)
-	return func() error {
-		if countsErr != nil {
-			return countsErr
-		}
+	applyFields := queueAskCountsAndParts(ctx, b, who, askIDs)
+	return func(asks []*model.Ask) error {
 		if err := applyOpenedEventIDs(asks, openedEventIDs); err != nil {
 			return err
 		}
-		applyCountsAndParts()
+		return applyFields(asks)
+	}
+}
+
+// queueAskCountsAndParts queues in b the inbound graph-edge count of each listed ask and the part
+// ids of its options and of its answer with its part revision, the details beside its identity
+// event, which the single-ask read takes from its row's own statement (askRowStatement). A read
+// at a cut queues neither and its apply stamps nothing (queueAskDetails).
+func queueAskCountsAndParts(ctx context.Context, b *pgx.Batch, who model.Actor, askIDs []string) func([]*model.Ask) error {
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		return func([]*model.Ask) error { return nil }
+	}
+	counts := map[string]int{}
+	countsErr := refs.QueueAskBacklinkCounts(ctx, b, who, askIDs, counts)
+	applyParts := refs.QueueAskPartRows(b, askIDs)
+	return func(asks []*model.Ask) error {
+		if countsErr != nil {
+			return countsErr
+		}
+		applyAskBacklinkCounts(asks, counts)
+		partIDs := make([]refs.AskIDs, len(asks))
+		applyParts(asks, partIDs)
+		applyAskPartIDs(asks, partIDs)
 		return nil
 	}
 }
 
-func queueAskCountsAndParts(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask, askIDs []string) (func(), error) {
-	counts := map[string]int{}
-	partIDs := make([]refs.AskIDs, len(asks))
-	err := refs.QueueAskBacklinkCounts(ctx, b, who, askIDs, counts)
-	refs.QueueAskPartIDs(b, asks, partIDs)
-	return func() {
-		applyAskBacklinkCounts(asks, counts)
-		applyAskPartIDs(asks, partIDs)
-	}, err
+func queueAskListDetails(ctx context.Context, b *pgx.Batch, who model.Actor, ids []string, threads *listedAskThreadRows, trees bool) func([]*model.Ask) error {
+	details := queueAskDetailsByID(ctx, b, who, ids)
+	_, atCut := asof.CutFrom(ctx)
+	rewrites := map[string]model.TextRewrite{}
+	if !atCut {
+		queueAskRewrites(b, ids, rewrites)
+	}
+	if threads != nil {
+		queueListedAskThreads(ctx, b, ids, threads)
+	}
+	applyCut := queueListedAsksAtTheCut(ctx, b, ids, trees)
+	return func(asks []*model.Ask) error {
+		if err := details(asks); err != nil {
+			return err
+		}
+		applyAskRewrites(asks, rewrites)
+		applyCut(asks)
+		return nil
+	}
+}
+
+func (s *server) readAskListDetails(ctx context.Context, tx pgx.Tx, who model.Actor, asks []*model.Ask, threads *listedAskThreadRows, trees bool) error {
+	if len(asks) == 0 {
+		return nil
+	}
+	ids := distinctAskIDs(asks)
+	var b pgx.Batch
+	apply := queueAskListDetails(ctx, &b, who, ids, threads, trees)
+	if err := s.sendStage(ctx, tx, &b).Close(); err != nil {
+		return err
+	}
+	if err := apply(asks); err != nil {
+		return err
+	}
+	if threads != nil {
+		return s.completeListedAskThreads(ctx, tx, who, ids, threads, trees)
+	}
+	return nil
+}
+
+func (s *server) sendStage(ctx context.Context, tx pgx.Tx, b *pgx.Batch) pgx.BatchResults {
+	if tx != nil {
+		return s.deps.Store.Pool.SendTxBatchInOneTrip(ctx, tx, b)
+	}
+	return s.deps.Store.Pool.SendBatchInOneTrip(ctx, b)
 }
 
 func queueAskReadDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask) func() error {
@@ -216,23 +287,6 @@ func applyAskPartIDs(asks []*model.Ask, partIDs []refs.AskIDs) {
 			ask.Answer.ID = partIDs[index].Answer
 		}
 	}
-}
-
-func attachAskReadFields(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask) error {
-	if _, atCut := asof.CutFrom(ctx); atCut || len(asks) == 0 {
-		return nil
-	}
-	batch := &pgx.Batch{}
-	queueLocalSetting(batch, "plan_cache_mode", "force_generic_plan")
-	apply, err := queueAskCountsAndParts(ctx, batch, who, asks, distinctAskIDs(asks))
-	if err != nil {
-		return err
-	}
-	if err := q.SendBatch(ctx, batch).Close(); err != nil {
-		return err
-	}
-	apply()
-	return nil
 }
 
 func (s *server) loadAskAnchorArtifact(

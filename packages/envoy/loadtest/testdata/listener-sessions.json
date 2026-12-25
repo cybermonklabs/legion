@@ -1,0 +1,113 @@
+[
+ {
+  "session_id": "00000123-4567-89ab-0000-000000000001",
+  "state": "live",
+  "machine_id": "machine-1",
+  "host": "host-1.example",
+  "tmux_place": {
+   "socket": "example",
+   "server_pid": "example",
+   "session_name": "example",
+   "window_id": "example",
+   "window_index": 1,
+   "window_name": "example",
+   "pane_id": "example",
+   "pane_index": 4,
+   "layout": "example",
+   "zoomed": false
+  },
+  "dir": "/work/example",
+  "port": 0,
+  "title": "Example session",
+  "capabilities": [
+   "aside",
+   "btw",
+   "steer"
+  ],
+  "self_subscribed": true,
+  "topics": [
+   "notifications.agent.00000123-4567-89ab-0000-000000000001"
+  ],
+  "roles": [],
+  "updated_at": 1796265838814,
+  "last_seen": 1796265838814,
+  "plugin": "@sjawhar/pi-envoy",
+  "plugin_version": "21.2.2",
+  "delivery": "consumer",
+  "client_instance_id": "00000123-4567-89ab-0000-000000000002"
+ },
+ {
+  "session_id": "00000123-4567-89ab-0000-000000000003",
+  "state": "live",
+  "machine_id": "machine-1",
+  "host": "host-1.example",
+  "dir": "/work/example",
+  "port": 0,
+  "title": "Example session",
+  "capabilities": [
+   "aside",
+   "btw",
+   "steer"
+  ],
+  "self_subscribed": true,
+  "topics": [
+   "notifications.agent.00000123-4567-89ab-0000-000000000003",
+   "notifications.dispatch.issue.ACME-1",
+   "notifications.dispatch.issue.ACME-1.>",
+   "notifications.dispatch.issue.ACME-2",
+   "notifications.dispatch.issue.ACME-2.>",
+   "notifications.dispatch.issue.ACME.ACME-1"
+  ],
+  "roles": [
+   "legion-acme-acme-1-architect"
+  ],
+  "updated_at": 1796265880590,
+  "last_seen": 1796265880590,
+  "plugin": "@sjawhar/pi-envoy",
+  "plugin_version": "21.41.1",
+  "delivery": "consumer",
+  "client_instance_id": "00000123-4567-89ab-0000-000000000004"
+ },
+ {
+  "session_id": "00000123-4567-89ab-0000-000000000005",
+  "state": "live",
+  "machine_id": "machine-1",
+  "host": "host-1.example",
+  "tmux_place": {
+   "socket": "example",
+   "server_pid": "example",
+   "session_name": "example",
+   "window_id": "example",
+   "window_index": 2,
+   "window_name": "example",
+   "pane_id": "example",
+   "pane_index": 7,
+   "layout": "example",
+   "zoomed": false
+  },
+  "dir": "/work/example",
+  "port": 0,
+  "title": "Example session",
+  "capabilities": [
+   "aside",
+   "btw",
+   "steer"
+  ],
+  "self_subscribed": true,
+  "topics": [
+   "notifications.agent.00000123-4567-89ab-0000-000000000005",
+   "notifications.dispatch.issue.ACME-3",
+   "notifications.dispatch.issue.ACME-3.>",
+   "notifications.dispatch.issue.ACME-4",
+   "notifications.dispatch.issue.ACME-4.>",
+   "notifications.dispatch.issue.ACME-5"
+  ],
+  "roles": [],
+  "updated_at": 1796265873739,
+  "last_seen": 1796265873739,
+  "plugin": "@sjawhar/pi-envoy",
+  "plugin_version": "21.39.0",
+  "delivery": "consumer",
+  "client_instance_id": "00000123-4567-89ab-0000-000000000006"
+ }
+]

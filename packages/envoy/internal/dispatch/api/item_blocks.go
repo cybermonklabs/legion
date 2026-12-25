@@ -38,7 +38,7 @@ func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind re
 	if !ok {
 		return
 	}
-	answer, err := s.itemBlocks(r.Context(), s.deps.Store.Pool, who, kind, r.PathValue("id"))
+	answer, err := s.itemBlocks(r.Context(), who, kind, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -47,7 +47,8 @@ func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind re
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-func (s *server) itemBlocks(ctx context.Context, q queryer, who model.Actor, kind refs.ItemKind, id string) (displaymodel.ItemBlocks, error) {
+func (s *server) itemBlocks(ctx context.Context, who model.Actor, kind refs.ItemKind, id string) (displaymodel.ItemBlocks, error) {
+	q := s.deps.Store.Pool
 	stored, err := readItemBlockRows(ctx, q, kind, id)
 	if err != nil {
 		return displaymodel.ItemBlocks{}, err
@@ -59,6 +60,67 @@ func (s *server) itemBlocks(ctx context.Context, q queryer, who model.Actor, kin
 	if !found {
 		return displaymodel.ItemBlocks{}, pgx.ErrNoRows
 	}
+	answer, err := buildItemBlocks(kind, id, stored, item)
+	if err != nil || !answer.Indexed {
+		return answer, err
+	}
+	embedding, err := refs.BlockEmbeddingStates(ctx, q, kind.WindowKind(), kind.WindowOwnerKey(id))
+	if err != nil {
+		return displaymodel.ItemBlocks{}, err
+	}
+	applyBlockEmbeddings(answer.Blocks, embedding)
+	return answer, nil
+}
+
+type queuedCommentBlocks struct {
+	id        string
+	stored    storedItemBlocks
+	item      model.GraphNode
+	embedding map[string]string
+}
+
+func queueCommentBlocks(ctx context.Context, b *pgx.Batch, who model.Actor, id string) *queuedCommentBlocks {
+	const kind = refs.ItemComment
+	read := &queuedCommentBlocks{id: id}
+	b.Queue(itemBlockRowsQueries[kind], id).QueryRow(func(row pgx.Row) error {
+		var err error
+		read.stored, err = scanItemBlockRows(ctx, row, kind, id)
+		return err
+	})
+	refs.QueueCommentNode(b, who, id, &read.item)
+	return read
+}
+
+// queueEmbedding queues the read of the comment's blocks' embedding states, which names the
+// comment, for the stage after the one queueCommentBlocks filled: QueueCommentNode has refused a
+// comment the reader may not see by then, so nothing more naming it is sent, as itemBlocks reads
+// the states only after refs.Node found the comment.
+func (read *queuedCommentBlocks) queueEmbedding(b *pgx.Batch) {
+	if read == nil {
+		return
+	}
+	const kind = refs.ItemComment
+	refs.QueueBlockEmbeddingStates(b, kind.WindowKind(), kind.WindowOwnerKey(read.id), &read.embedding)
+}
+
+func (read *queuedCommentBlocks) answer() (*displaymodel.ItemBlocks, error) {
+	if read == nil {
+		return nil, nil
+	}
+	answer, err := buildItemBlocks(refs.ItemComment, read.id, read.stored, read.item)
+	if err != nil {
+		return nil, err
+	}
+	if answer.Indexed {
+		applyBlockEmbeddings(answer.Blocks, read.embedding)
+	}
+	return &answer, nil
+}
+
+// buildItemBlocks is the answer of the blocks of item id of kind, the node item, from stored, its
+// stored body, block state and block rows, without the blocks' embedding states
+// (applyBlockEmbeddings).
+func buildItemBlocks(kind refs.ItemKind, id string, stored storedItemBlocks, item model.GraphNode) (displaymodel.ItemBlocks, error) {
 	answer := displaymodel.ItemBlocks{Item: item, Blocks: []displaymodel.ItemBlock{}}
 	if kind == refs.ItemComment {
 		revision := stored.commentRevision()
@@ -84,15 +146,14 @@ func (s *server) itemBlocks(ctx context.Context, q queryer, who model.Actor, kin
 			ChangedAt:       block.row.changedAt,
 		}
 	}
-	embedding, err := refs.BlockEmbeddingStates(ctx, q, kind.WindowKind(), kind.WindowOwnerKey(id))
-	if err != nil {
-		return displaymodel.ItemBlocks{}, err
-	}
+	answer.Indexed, answer.Blocks = true, blocks
+	return answer, nil
+}
+
+func applyBlockEmbeddings(blocks []displaymodel.ItemBlock, embedding map[string]string) {
 	for index := range blocks {
 		blocks[index].Embedding = blockEmbedding(embedding, blocks[index].ID)
 	}
-	answer.Indexed, answer.Blocks = true, blocks
-	return answer, nil
 }
 
 type placedBlock struct {
@@ -205,13 +266,17 @@ var itemBlockRowsQueries = map[refs.ItemKind]string{
 }
 
 func readItemBlockRows(ctx context.Context, q queryer, kind refs.ItemKind, id string) (storedItemBlocks, error) {
+	return scanItemBlockRows(ctx, q.QueryRow(ctx, itemBlockRowsQueries[kind], id), kind, id)
+}
+
+func scanItemBlockRows(ctx context.Context, row pgx.Row, kind refs.ItemKind, id string) (storedItemBlocks, error) {
 	var stored storedItemBlocks
 	var ids, types, sums []string
 	var positions []int
 	var revisions []*int
 	var ats []*time.Time
 	var authorJSON []byte
-	err := q.QueryRow(ctx, itemBlockRowsQueries[kind], id).Scan(&stored.body, &stored.revision, &stored.owed, &stored.bodySHA256,
+	err := row.Scan(&stored.body, &stored.revision, &stored.owed, &stored.bodySHA256,
 		&ids, &types, &sums, &positions, &revisions, &ats, &authorJSON)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return storedItemBlocks{}, err

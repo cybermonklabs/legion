@@ -13,6 +13,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asof",

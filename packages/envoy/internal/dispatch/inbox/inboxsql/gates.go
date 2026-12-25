@@ -1,6 +1,7 @@
 package inboxsql
 
 import (
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -29,13 +30,13 @@ func DocumentRolePredicate(alias, role string) string {
 		alias += "."
 	}
 	return `(` + alias + `role = '` + role + `' or (` + alias + `role is null and not exists (select 1 from artifact_retirements r where r.artifact_id = ` + table + `.id) and ` +
-		alias + `issue_key is not null and ` + alias + `slug = '` + model.RoleDocumentSlugs[role] + `'))`
+		alias + `issue_key is not null and ` + alias + `slug = '` + documentwire.RoleDocumentSlugs[role] + `'))`
 }
 
 // AliasedVerificationRole is the same predicate for the Verification document of a query whose
 // artifacts table is aliased `a`: the issue read, the coverage read and the check resolver all join
 // it that way.
-var AliasedVerificationRole = DocumentRolePredicate("a", model.ArtifactRoleVerification)
+var AliasedVerificationRole = DocumentRolePredicate("a", documentwire.ArtifactRoleVerification)
 
 // IssueGateRoot uses the project prefix of the issue row aliased i. A parent in another
 // project does not remove the issue from its own project's gate.

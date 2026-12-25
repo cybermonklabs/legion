@@ -75,6 +75,39 @@ func (s *server) inboxAssigneeFilter(ctx context.Context, raw string, caller mod
 
 const inboxViewer = "(select arg from ask_visibility)"
 
+// inboxRowsQuery is the Inbox's rows: $1 to $3 its filters, $4 the caller's credential, whose
+// visibility the statement resolves in its own snapshot (access.ResolveArgumentSQL), and $5 the
+// caller's login, whose snoozes a read at the present joins; a read at a cut joins none and binds
+// no $5.
+func inboxRowsQuery(atCut bool) string {
+	snoozeColumn, snoozeJoin := `null::timestamptz`, ``
+	if !atCut {
+		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
+		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $5`
+	}
+	listed := inboxsql.InboxListedAsks("$1", inboxViewer)
+	return `
+		with recursive ask_visibility as materialized (select ` + access.ResolveArgumentSQL("$4") + ` as arg), subjects as (
+			select distinct i.key
+			from asks a
+			join issues i on i.key = a.issue_key
+			left join artifacts ar on ar.id = a.artifact_id
+			where ` + listed + `
+		), ` + refs.IssuePriorityTerms + `
+		select ` + inboxsql.AskReadColumns + `,
+		       i.key, i.title, i.assignee, i.priority, ` + refs.IssuePriorityColumns + `,
+		       ar.project_key, ar.slug, ar.name, ` + snoozeColumn + `
+		` + inboxsql.AskReadFrom + `
+		` + refs.IssuePriorityJoin + snoozeJoin + `
+		where ` + listed + `
+		  and ($2 = ''
+		       or ($2 = 'unassigned' and ` + inboxsql.AskedOfPersonExpression + ` is null)
+		       or ($2 = 'login' and ` + inboxsql.AskedOfPersonExpression + ` = $3))
+		order by ` + refs.IssuePriorityResolved + ` asc nulls last, waiting_on desc,
+		         coalesce(lr.created_at, a.created_at) desc, a.id desc
+	`
+}
+
 func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
@@ -91,18 +124,23 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	ctx := r.Context()
 	trees := wantsDisplayTrees(r)
-	reader := s.readDisplayTrees(r.Context(), trees)
-	reads, err := s.readInboxAsks(r.Context(), caller, credential, project, assigneeMode, assigneeLogin, reader)
+	reader := s.readDisplayTrees(ctx, trees)
+	reads, err := s.readInboxAsks(ctx, caller, credential, project, assigneeMode, assigneeLogin, trees, reader)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	asks := shapeInboxAsks(reads, s.askRouteReachReader(r.Context()), reader)
+	asks := shapeInboxAsks(reads, s.askRouteReachReader(ctx), reader)
 	reader.resolve()
-	if err := s.inboxAtTheCut(r.Context(), asks, trees); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	// At a cut the read has left out what the records at the cut do not give of each ask and its
+	// thread (queueAskListDetails, completeListedAskThreads).
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		at := elementsOf("")
+		for index := range asks {
+			leaveOutInboxEntryAtTheCut(ctx, asks[index].ApprovalGate, at(index))
+		}
 	}
 	gated := 0
 	for index := range asks {
@@ -110,8 +148,8 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 			gated++
 		}
 	}
-	accesslog.NoteInboxGated(r.Context(), gated)
-	accesslog.NoteInboxQuoted(r.Context(), 0)
+	accesslog.NoteInboxGated(ctx, gated)
+	accesslog.NoteInboxQuoted(ctx, 0)
 	WriteJSON(w, http.StatusOK, asks)
 }
 
@@ -133,96 +171,75 @@ func shapeInboxAsks(reads []inboxAskRead, resolveRoute func(*askReach), reader *
 	return asks
 }
 
-func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credential []byte, project, assigneeMode, assigneeLogin string, reader *displayTreeReader) ([]inboxAskRead, error) {
+func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credential []byte, project, assigneeMode, assigneeLogin string, trees bool, reader *displayTreeReader) ([]inboxAskRead, error) {
 	_, atCut := asof.CutFrom(ctx)
-	args := []any{project, assigneeMode, assigneeLogin, credential}
-	snoozeColumn, snoozeJoin := `null::timestamptz`, ``
-	if !atCut {
-		args = append(args, caller.ID)
-		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
-		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $5`
+	// A one-trip batch binds each argument by its Go type's text encoding, so the credential's
+	// JSON goes as text: as []byte it would bind as bytea.
+	args := []any{project, assigneeMode, assigneeLogin, string(credential), caller.ID}
+	// Bind no snooze login for an as-of read, because it has no snooze join.
+	if atCut {
+		args = args[:4]
 	}
-	listed := inboxsql.InboxListedAsks("$1", inboxViewer)
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback(ctx)
-	rows, err := tx.Query(ctx, `
-		with recursive ask_visibility as materialized (select `+access.ResolveArgumentSQL("$4")+` as arg), subjects as (
-			select distinct i.key
-			from asks a
-			join issues i on i.key = a.issue_key
-			left join artifacts ar on ar.id = a.artifact_id
-			where `+listed+`
-		), `+refs.IssuePriorityTerms+`
-		select `+inboxsql.AskReadColumns+`,
-		       i.key, i.title, i.assignee, i.priority, `+refs.IssuePriorityColumns+`,
-		       ar.project_key, ar.slug, ar.name, `+snoozeColumn+`
-		`+inboxsql.AskReadFrom+`
-		`+refs.IssuePriorityJoin+snoozeJoin+`
-		where `+listed+`
-		  and ($2 = ''
-		       or ($2 = 'unassigned' and `+inboxsql.AskedOfPersonExpression+` is null)
-		       or ($2 = 'login' and `+inboxsql.AskedOfPersonExpression+` = $3))
-		order by `+refs.IssuePriorityResolved+` asc nulls last, waiting_on desc,
-		         coalesce(lr.created_at, a.created_at) desc, a.id desc
-	`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+	defer func() { _ = tx.Rollback(ctx) }()
+	var b pgx.Batch
 	asks := []inboxAsk{}
-	for rows.Next() {
-		ask, err := scanInboxAsk(rows)
-		if err != nil {
-			return nil, err
+	b.Queue(inboxRowsQuery(atCut), args...).Query(func(rows pgx.Rows) error {
+		for rows.Next() {
+			ask, err := scanInboxAsk(rows)
+			if err != nil {
+				return err
+			}
+			if atCut && assigneeMode != "" && ask.WaitingOnPerson == "" {
+				continue
+			}
+			asks = append(asks, ask)
 		}
-		if atCut && assigneeMode != "" && ask.WaitingOnPerson == "" {
-			continue
-		}
-		asks = append(asks, ask)
-	}
-	if err := rows.Err(); err != nil {
+		return rows.Err()
+	})
+	if err := s.sendStage(ctx, tx, &b).Close(); err != nil {
 		return nil, err
 	}
 	askPointers := make([]*model.Ask, len(asks))
-	askIDs := make([]string, len(asks))
 	var issueKeys []string
 	for index := range asks {
 		askPointers[index] = &asks[index].Ask
-		askIDs[index] = asks[index].ID
 		if issue := asks[index].Issue; issue != nil {
 			issueKeys = append(issueKeys, issue.Key)
 		}
 	}
-	batch := &pgx.Batch{}
-	applyAskDetails := queueAskReadDetails(ctx, batch, caller, askPointers)
-	gates := queueApprovalGates(ctx, batch, issueKeys)
-	if batch.Len() != 0 {
-		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	var threads listedAskThreadRows
+	var gates map[string][]displaymodel.ApprovalGateLine
+	if len(asks) != 0 {
+		ids := distinctAskIDs(askPointers)
+		var details pgx.Batch
+		apply := queueAskListDetails(ctx, &details, caller, ids, &threads, trees)
+		gates = queueApprovalGates(ctx, &details, issueKeys)
+		if err := s.sendStage(ctx, tx, &details).Close(); err != nil {
+			return nil, err
+		}
+		if err := apply(askPointers); err != nil {
+			return nil, err
+		}
+		if err := s.completeListedAskThreads(ctx, tx, caller, ids, &threads, trees); err != nil {
 			return nil, err
 		}
 	}
-	if err := applyAskDetails(); err != nil {
-		return nil, err
-	}
-	parts, err := s.readAskThreadParts(ctx, tx, caller, askIDs)
-	if err != nil {
+	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 	for _, gate := range gates {
 		registerApprovalGateTrees(reader, gate)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, err
 	}
 	reads := make([]inboxAskRead, len(asks))
 	for index := range asks {
 		if issue := asks[index].Issue; issue != nil {
 			asks[index].ApprovalGate = gates[issue.Key]
 		}
-		reads[index] = inboxAskRead{ask: asks[index], thread: parts[asks[index].ID]}
+		reads[index] = inboxAskRead{ask: asks[index], thread: threads.parts(asks[index].ID)}
 	}
 	return reads, nil
 }

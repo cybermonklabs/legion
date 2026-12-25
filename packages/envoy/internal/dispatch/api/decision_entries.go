@@ -535,16 +535,13 @@ func (entry *decisionEntry) readReadings(encoded []byte) error {
 	return nil
 }
 
-func (entry *decisionEntry) askContent() texttrees.AskContent {
-	content := texttrees.AskContent{Options: make([]model.AskOption, len(entry.Options))}
-	for index := range entry.Options {
-		content.Options[index] = entry.Options[index].AskOption
-	}
+func (entry *decisionEntry) askContent() texttrees.AskContent[askOptionRead] {
+	content := texttrees.AskContent[askOptionRead]{Options: entry.Options}
 	if entry.Answer != nil {
-		content.Answer = &model.AskAnswer{Text: entry.Answer}
+		content.AnswerText = *entry.Answer
 	}
 	if entry.Resolution != nil {
-		content.Resolution = &entry.Resolution.AskResolution
+		content.ResolutionReason = entry.Resolution.Reason
 	}
 	return content
 }

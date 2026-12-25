@@ -513,6 +513,9 @@ func speedLiterals(t *testing.T, arguments []any) string {
 	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
 	literals := make([]string, 0, len(arguments))
 	for _, argument := range arguments {
+		if raw, ok := argument.(json.RawMessage); ok {
+			argument = []byte(raw)
+		}
 		switch value := argument.(type) {
 		case string:
 			literals = append(literals, quote(value))
