@@ -25,12 +25,36 @@ func TestABacklogOfTheRootStopsTheCheckerOfItsVerifyingChild(t *testing.T) {
 	if got := superviseRequests(t, rig.pool, "start")[checker]; got == 0 {
 		t.Fatalf("start rows of the child's checker before the stop = %d, want its look started", got)
 	}
-	before := superviseRequests(t, rig.pool, "suspend")[checker]
+	before := superviseRequests(t, rig.pool, "end_session")[checker]
 
 	rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"})
 
-	if got := superviseRequests(t, rig.pool, "suspend")[checker]; got <= before {
-		t.Fatalf("suspend rows of the verifying child's checker after the root's backlog = %d, want more than %d: a stop reaches every open descendant's local work", got, before)
+	if got := superviseRequests(t, rig.pool, "end_session")[checker]; got <= before {
+		t.Fatalf("end_session rows of the verifying child's checker after the root's backlog = %d, want more than %d: a stop reaches every open descendant's local work", got, before)
+	}
+}
+
+func TestABacklogOfAVerifyingRootStopsItsOwnChecker(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, claim.RoleTester)
+	mergedRoot(t, rig)
+	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
+	if check := rig.check(waitRoot); !check.Open() {
+		t.Fatalf("the root's check after its first read = %+v, want it open", check)
+	}
+	if got := rig.issue(waitRoot).Phase; got != phase.Verifying {
+		t.Fatalf("the root before the stop stands in %s, want verifying", got)
+	}
+	checker := waitRoot + "/" + string(claim.RoleTester)
+	if got := superviseRequests(t, rig.pool, "start")[checker]; got == 0 {
+		t.Fatalf("start rows of the root's checker before the stop = %d, want its look started", got)
+	}
+	before := superviseRequests(t, rig.pool, "end_session")[checker]
+
+	rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"})
+
+	if got := superviseRequests(t, rig.pool, "end_session")[checker]; got <= before {
+		t.Fatalf("end_session rows of the verifying root's own checker after a person's backlog = %d, want more than %d: a stop reaches the issue's own local work", got, before)
 	}
 }
 
@@ -47,8 +71,8 @@ func TestABacklogOfTheRootKeepsTheCheckerOfItsClosedChild(t *testing.T) {
 
 	rig.apply("parked", intake.DispatchIssue{Key: "LEGION-208", Seq: 3, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"})
 
-	if got := superviseRequests(t, rig.pool, "suspend")[checker]; got != 0 {
-		t.Fatalf("suspend rows of the closed child's checker after the root's backlog = %d, want none: a closed child's production check is its own and goes on", got)
+	if got := superviseRequests(t, rig.pool, "end_session")[checker]; got != 0 {
+		t.Fatalf("end_session rows of the closed child's checker after the root's backlog = %d, want none: a closed child's production check is its own and goes on", got)
 	}
 	if check := productionCheck(t, rig.pool, "LEGION-209"); check == nil || !check.Open() {
 		t.Fatalf("the closed child's check after the root's backlog = %+v, want it still open", check)

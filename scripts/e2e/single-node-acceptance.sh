@@ -110,7 +110,7 @@ tree_stop_stopped=()
 tree_stop_left=()
 tree_stop_removed=(
   issues.parent issues.ancestry issues.handed_over issues.handed_over_from issues.told_parent issues.tree
-  issues.generation issues.tree_generation issues.taken_back issues.linger_until issues.tree_stalled_told_at
+  issues.tree_generation issues.taken_back issues.linger_until issues.tree_stalled_told_at
   issues.children_wait_readmission issues.children_wait_owner issues.children_wait_pull_known
   issues.children_wait_pull_repo issues.children_wait_pull_number issues.awaiting_ask issues.awaiting_artifact
   issues.awaiting_answered_at issues.awaiting_answered_by issues.awaiting_answered_detail issues.awaiting_since
