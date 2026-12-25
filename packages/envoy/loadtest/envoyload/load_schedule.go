@@ -58,7 +58,7 @@ type ScheduleAct struct {
 	Run func(context.Context) error
 }
 
-// ScheduleKept is how a step's load kept its schedule, and each error of it that an event explains.
+// ScheduleKept is how a step's load kept its schedule, and each error of it the step went on after.
 type ScheduleKept struct {
 	Errors  []LoadError
 	start   time.Time
@@ -74,8 +74,9 @@ type laneEvent struct {
 // RunScheduleOnSessions starts the schedule's sessions and binds its roles, then runs its load and
 // its events beside each other, each action and each event from its own offset on. A load action
 // waits for no earlier one but its session's own (loadLane). The events, and the acts a caller
-// adds, run one after another. The first error of either ends both, but a load error an event
-// explains ends nothing (EventContext.away). The seed has already resolved every draw in
+// adds, run one after another. The first error of either ends both, but a load action that the
+// system refused, or whose failure an event explains, ends nothing (EventContext.refused): the load
+// measures where the system begins to refuse. The seed has already resolved every draw in
 // BuildSchedule.
 func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Sessions, events []ScheduledEvent, options ...ScheduleRunOptions) ([]EventRecord, error) {
 	var opts ScheduleRunOptions
@@ -154,7 +155,7 @@ func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Session
 		}
 	}
 	err := e.runLanes(ctx, sched.Duration, actions, timed, opts)
-	loadErrors, counts := e.load.outages.explained()
+	loadErrors, counts := e.load.outages.kept()
 	for i, byAction := range counts {
 		if records[i].Fields == nil {
 			records[i].Fields = map[string]any{}
@@ -262,7 +263,7 @@ func loadActions(e *EventContext, sched Schedule, opts ScheduleRunOptions) []loa
 		action.run = func(ctx context.Context) error {
 			began := e.now()
 			err := run(ctx)
-			if err != nil && e.explained(ctx, action.kind, session, began, err) {
+			if err != nil && e.refused(ctx, action.kind, session, began, err) {
 				return nil
 			}
 			return err

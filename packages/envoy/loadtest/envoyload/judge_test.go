@@ -108,8 +108,17 @@ func judgeOffered() jobj {
 
 // judgeStepLoad is a step's load that sent share of its 1,200 scheduled webhooks and all else.
 func judgeStepLoad(share float64) jobj {
-	return jobj{"load_point": share >= 0.8, "short": []any{}, "lag": jobj{"webhook": jlatency(1200)}, "waited": jobj{"bound": 0, "turn": 0}, "not_started": 0,
-		"steady": jobj{"live_sessions": jobj{"planned": 400.0, "sent": 400.0}, "webhook_deliveries_per_s/github/push": jobj{"planned": 1200.0, "sent": 1200 * share}}}
+	return jobj{"load_point": share >= 0.8, "short": []any{}, "lag": jobj{"webhook": jlatency(1200)}, "waited": jobj{"bound": 0, "turn": 0}, "not_started": 0, "refused": jobj{},
+		"steady": jobj{"live_sessions": jobj{"planned": 400.0, "sent": 400.0, "accepted": 400.0}, "webhook_deliveries_per_s/github/push": jobj{"planned": 1200.0, "sent": 1200 * share, "accepted": 1200 * share}}}
+}
+
+// refuseWebhooks has the system refuse n of the phase's webhooks, explained or unexplained.
+func refuseWebhooks(phase jobj, why string, n int) {
+	load := phase["load"].(jobj)
+	refused := jobj{"explained": jobj{}, "unexplained": jobj{}}
+	refused[why] = jobj{"503": n}
+	load["refused"] = jobj{"webhook_deliveries_per_s/github/push": refused}
+	load["steady"].(jobj)["webhook_deliveries_per_s/github/push"].(jobj)["accepted"] = 1200.0 - float64(n)
 }
 
 func judgePhase(name string) jobj {
@@ -276,9 +285,9 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 		if !maps.Equal(sides, want) {
 			t.Fatalf("the manifest's checks and sides are %v, want %v", sides, want)
 		}
-		counts := map[string]int{"h-v-job": 8, "h-v-profiles": 10, "h-v-event-faults": 10, "h-v-events": 18, "h-v-memory": 7, "h-v-api-audit": 14, "h-v-replay": 5,
-			"h-v-drive-events": 12, "h-v-counters": 29, "h-v-recipients": 8, "h-v-api-accounting": 6, "h-v-traffic": 28, "h-v-probe": 18,
-			"hb-v-production": 7, "h-v-production": 5}
+		counts := map[string]int{"h-v-job": 9, "h-v-profiles": 11, "h-v-event-faults": 11, "h-v-events": 19, "h-v-memory": 7, "h-v-api-audit": 14, "h-v-replay": 6,
+			"h-v-drive-events": 13, "h-v-counters": 30, "h-v-recipients": 9, "h-v-api-accounting": 6, "h-v-traffic": 29, "h-v-probe": 19,
+			"hb-v-production": 8, "h-v-production": 6}
 		for check, n := range counts {
 			m, _ := CheckClauseManifest(check)
 			ids, err := m.RequiredClauses(VariantNormal)
@@ -292,11 +301,11 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 		}
 		normal, _ := job.RequiredClauses(VariantNormal)
 		if ids, _ := job.RequiredClauses(VariantPreCounterBaseline); !slices.Equal(ids, normal) || slices.Contains(normal, "job.invalid-build") {
-			t.Errorf("pre_counter_baseline requires %v, normal %v: want the eight clauses but job.invalid-build", ids, normal)
+			t.Errorf("pre_counter_baseline requires %v, normal %v: want every clause but job.invalid-build", ids, normal)
 		}
 		events, _ := CheckClauseManifest("h-v-events")
-		if ids, _ := events.RequiredClauses(VariantUnrelayedPlant); len(ids) != 19 || ids[18] != "events.unrelayed-population" {
-			t.Errorf("unrelayed_plant requires %v, want the 18 clauses and events.unrelayed-population", ids)
+		if ids, _ := events.RequiredClauses(VariantUnrelayedPlant); len(ids) != 20 || ids[19] != "events.unrelayed-population" {
+			t.Errorf("unrelayed_plant requires %v, want the 19 clauses and events.unrelayed-population", ids)
 		}
 		if c, _ := events.Clause("events.receipts"); c.Side != SideB || !c.BaselineNotAvailable {
 			t.Errorf("events.receipts is %+v, want side B's and not_available on a baseline", c)
@@ -441,7 +450,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 
 		baseline := base()
 		baseline["run"].(jobj)["variant"] = VariantPreCounterBaseline
-		if r := judgeOK(t, reg, "h-v-job", baseline, JudgeOptions{}); r.Passed || r.Status != ReportNotAvailable || len(r.Clauses) != 8 {
+		if r := judgeOK(t, reg, "h-v-job", baseline, JudgeOptions{}); r.Passed || r.Status != ReportNotAvailable || len(r.Clauses) != 9 {
 			t.Errorf("a pre_counter_baseline record reads %s passed=%v with %d clauses", r.Status, r.Passed, len(r.Clauses))
 		}
 
@@ -618,7 +627,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 
 		events, _ := CheckClauseManifest("h-v-events")
 		r := judgeOK(t, sideAJudges(), "h-v-events", base(), timingOptions)
-		if r.Passed || r.Status != ReportIncomplete || len(r.Clauses) != 18 {
+		if r.Passed || r.Status != ReportIncomplete || len(r.Clauses) != 19 {
 			t.Fatalf("side A alone reads %s passed=%v with %d clauses", r.Status, r.Passed, len(r.Clauses))
 		}
 		for _, v := range r.Clauses {
@@ -638,6 +647,9 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 		}
 		checkJudgeRows(t, withB(ClausePass), "h-v-events", base, timingOptions, []judgeRow{
 			{"nothing stored", fails("events.counts"), func(m jobj) { phaseOf(m, 0)["counts"].(jobj)["stored"] = 0 }},
+			{"one webhook refused that no event explains", fails("events.refusals"), func(m jobj) { refuseWebhooks(phaseOf(m, 0), "unexplained", 1) }},
+			{"a quarter of the webhooks refused with an event to explain it", fails("events.counts"), func(m jobj) { refuseWebhooks(phaseOf(m, 0), "explained", 301) }},
+			{"a missed consumer sample", fails("events.consumer-reads", "events.refusals"), func(m jobj) { m["consumer_reads"].(jobj)["missed"] = 1 }},
 			{"three quarters of the webhooks sent", fails("events.counts"), func(m jobj) { phaseOf(m, 0)["load"] = judgeStepLoad(0.75) }},
 			{"no time the stream accepts again", fails("events.timings"), func(m jobj) {
 				m["events"].(jobj)["kill_nats_server"].([]any)[0].(jobj)["stream_accepts_again_ms"] = nil
@@ -756,8 +768,13 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			m["run"].(jobj)["checks"] = jlist("h-v-event-faults")
 			return m
 		}
-		if r := judgeOK(t, sideAJudges(), "h-v-event-faults", faults(), timingOptions); !r.Passed || r.Status != ReportPass || len(r.Clauses) != 10 {
+		if r := judgeOK(t, sideAJudges(), "h-v-event-faults", faults(), timingOptions); !r.Passed || r.Status != ReportPass || len(r.Clauses) != 11 {
 			t.Errorf("h-v-event-faults from side A alone reads %s passed=%v with %d clauses (%s)\n%s", r.Status, r.Passed, len(r.Clauses), r.Error, verdictText(r))
+		}
+		explained := faults()
+		refuseWebhooks(phaseOf(explained, 0), "explained", 1)
+		if r := judgeOK(t, sideAJudges(), "h-v-event-faults", explained, timingOptions); !r.Passed {
+			t.Errorf("a run with one refusal that an event explains reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
 		}
 		mustPassCount := func(excess float64) JudgeReport {
 			m := faults()
@@ -796,10 +813,20 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 		server := func(m jobj, step, i int) jobj {
 			return m["steps"].([]any)[step].(jobj)["servers"].([]any)[i].(jobj)
 		}
+		few := base()
+		refuseWebhooks(phaseOf(few, 4), "unexplained", 20)
+		refuseWebhooks(phaseOf(few, 5), "unexplained", 20)
+		if r := judgeOK(t, sideAJudges(), "h-v-memory", few, JudgeOptions{}); !r.Passed {
+			t.Errorf("a stepped run with a few refusals in two steps reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
+		}
 		checkJudgeRows(t, sideAJudges(), "h-v-memory", base, JudgeOptions{}, []judgeRow{
 			{"four load points", fails("memory.points"), func(m jobj) { m["steps"] = m["steps"].([]any)[:4] }},
 			{"two of six steps sent three quarters of their webhooks", fails("memory.points"), func(m jobj) {
 				phaseOf(m, 4)["load"], phaseOf(m, 5)["load"] = judgeStepLoad(0.75), judgeStepLoad(0.75)
+			}},
+			{"two of six steps with a quarter of their webhooks refused", fails("memory.points"), func(m jobj) {
+				refuseWebhooks(phaseOf(m, 4), "unexplained", 301)
+				refuseWebhooks(phaseOf(m, 5), "unexplained", 301)
 			}},
 			{"two of six steps with no planned load", fails("memory.points"), func(m jobj) {
 				delete(phaseOf(m, 4), "load")
@@ -898,6 +925,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 		corpus := "fixtures-" + jsha('1')
 		base := func() jobj {
 			m := judgeBase("h-v-replay")
+			m["phases"] = []any{judgePhase("replay")}
 			m["run"].(jobj)["effective"] = jobj{"corpus": jobj{"name": corpus, "manifest_sha256": jsha('2')}}
 			m["replay"] = jobj{
 				"corpus": jobj{"name": corpus, "source": "fixtures", "manifest_object": "in/folder/envoy-harness/corpus/" + corpus + "/manifest.json",
@@ -1164,6 +1192,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			return out, nil
 		})
 		m := judgeBase("h-v-traffic")
+		m["phases"] = []any{judgePhase("traffic")}
 		m["run"].(jobj)["expect_fail"] = jlist("traffic.api-coherent")
 		r := judgeOK(t, reg, "h-v-traffic", m, JudgeOptions{})
 		want, _ := ExpandExpectedFailures("h-v-traffic", []string{"traffic.api-coherent"})
@@ -1185,7 +1214,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			t.Error("the judge reads a check the manifest lacks")
 		}
 		r, err := newJudgeRegistry().judge(ctx, "h-v-job", rec, JudgeOptions{})
-		if err == nil || r.Passed || len(r.Clauses) != 8 {
+		if err == nil || r.Passed || len(r.Clauses) != 9 {
 			t.Errorf("a check no side registered reads %s with %d clauses (%v)", r.Status, len(r.Clauses), err)
 		}
 		for _, v := range r.Clauses {
@@ -1580,7 +1609,7 @@ func TestTheJudgeReadsEndedManagerJobRecords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.Passed || report.Status != ReportKilled || !report.JobEnded || len(report.Clauses) != 8 || len(report.Attempts) != 1 {
+	if report.Passed || report.Status != ReportKilled || !report.JobEnded || len(report.Clauses) != 9 || len(report.Attempts) != 1 {
 		t.Errorf("the killed attempt reads %+v", report)
 	}
 	for _, v := range report.Clauses {

@@ -85,11 +85,14 @@ func TestAStepWhoseReadsLieMoreThanFiveSecondsApartIsFailed(t *testing.T) {
 			}
 			record, err := collector.Collect(context.Background(), "memory", 0, 1)
 			wantPass := name == "within bound"
-			if wantPass != (err == nil) || record.Collection.Within5S != wantPass {
+			if err != nil || wantPass != (len(record.Failures) == 0) || record.Collection.Within5S != wantPass {
 				t.Fatalf("step %s: within_5s=%t error=%v failures=%+v", name, record.Collection.Within5S, err, record.Failures)
 			}
 			if len(record.Servers) != 3 || record.PublishAck.Count != 2 || record.Fetch.Count != 1 {
 				t.Fatalf("missing server or latency summaries: %+v", record)
+			}
+			if name == "delayed response" && !strings.Contains(record.Failures[len(record.Failures)-1].Detail, "nats-0: /varz ended at 6.000s and took 6.000s") {
+				t.Fatalf("the failures %+v do not name the slow server, its read and how long it took", record.Failures)
 			}
 			if strings.HasPrefix(name, "delayed") && (record.Collection.SpanS == nil || *record.Collection.SpanS < 6) {
 				t.Fatalf("delayed interval excluded from collection: %+v", record.Collection)
@@ -98,12 +101,12 @@ func TestAStepWhoseReadsLieMoreThanFiveSecondsApartIsFailed(t *testing.T) {
 				if len(server.JSZPages) != 3 {
 					t.Fatalf("%s terminal page was not read: %+v", server.Server, server.JSZPages)
 				}
-				for _, read := range allStepReads(server) {
+				for _, read := range stepReads(&server) {
 					if read.StartedAt.IsZero() || read.FinishedAt.IsZero() {
 						t.Fatalf("missing timestamps for %s %s", server.Server, read.Path)
 					}
 					if read.Error == nil && read.CompletedAt == nil {
-						t.Fatalf("successful read has no completion: %+v", read)
+						t.Fatalf("successful read has no completion: %+v", *read)
 					}
 				}
 			}
@@ -168,8 +171,8 @@ func TestAStepWhoseReadsLieMoreThanFiveSecondsApartIsFailed(t *testing.T) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
-		if _, err := collector.Collect(ctx, "memory", 0, 1); err != nil {
-			t.Fatal(err)
+		if record, err := collector.Collect(ctx, "memory", 0, 1); err != nil || len(record.Failures) != 0 {
+			t.Fatal(err, record.Failures)
 		}
 	})
 }
@@ -203,7 +206,7 @@ func TestTheMemoryRunHasNoAuditSubscriber(t *testing.T) {
 				return fixture(ctx, server, path)
 			}
 			record, err := collector.Collect(context.Background(), "memory", 0, 1)
-			if present != (err != nil) || record.Collection.Within5S == present {
+			if err != nil || present != (len(record.Failures) != 0) || record.Collection.Within5S == present {
 				t.Fatalf("audit subscriber present=%t: %v %+v", present, err, record.Failures)
 			}
 			if !slices.Equal(accounts, []string{"ENVOY", "SYS", "NOJS", "AUDIT"}) {

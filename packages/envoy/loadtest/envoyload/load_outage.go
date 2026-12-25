@@ -37,6 +37,8 @@ func loadErrorStatus(err error) string {
 	var legacy *nats.APIError
 	var network net.Error
 	switch {
+	case errors.Is(err, errLoadUnanswered):
+		return loadTimeout
 	case errors.As(err, &refusal):
 		return strconv.Itoa(refusal.Status)
 	case errors.As(err, &api):
@@ -66,6 +68,15 @@ func serviceAway(failed LoadError) bool {
 		strconv.Itoa(http.StatusServiceUnavailable), strconv.Itoa(http.StatusGatewayTimeout)}, failed.Status)
 }
 
+// systemRefused is whether the system under test refused the action: it gave no answer in time,
+// lost or refused the connection, had no responder, or answered a 5xx. That is a result of the
+// load. Any other failure is the harness's: it asked for what the run did not plan, could not read
+// an answer, or could not act.
+func systemRefused(failed LoadError) bool {
+	status, err := strconv.Atoi(failed.Status)
+	return serviceAway(failed) || err == nil && status/100 == 5
+}
+
 // credentialRevoked is an outage's rule where the event revoked sessions' credentials: it explains
 // a refusal of an action on one of them, and nothing of any other session.
 func credentialRevoked(sessions map[string]bool) func(LoadError) bool {
@@ -87,11 +98,12 @@ func roleLaneRevoked(failed LoadError) bool {
 	return failed.refused() && (failed.Action == actionRoleSend || failed.Action == actionMessage)
 }
 
-// A LoadError is one load action that failed while an event had taken a service away, for a
-// reason the event explains. A publish among them may still have been stored: what the stream
-// holds decides a loss, never this. SessionID is the session a registration or a churn acts on.
+// A LoadError is one call of a load action that failed while the step went on. Event is the event
+// that explains it, which had taken a service away; nil where none does and the system refused the
+// call. A publish among them may still have been stored: what the stream holds decides a loss,
+// never this. SessionID is the session a registration or a churn acts on.
 type LoadError struct {
-	Event       string    `json:"event"`
+	Event       *string   `json:"event"`
 	Action      string    `json:"action"`
 	SessionID   *string   `json:"session_id"`
 	Status      string    `json:"status"`
@@ -117,7 +129,7 @@ type outage struct {
 }
 
 // outages holds the windows of a step's events, which the event lane opens and closes while the
-// load asks whether they explain an error, and each error they explained.
+// load asks whether they explain an error, and each error the step went on after.
 type outages struct {
 	mu      sync.Mutex
 	windows []*outage
@@ -145,10 +157,10 @@ func (o *outages) open(event string, record int, now, until time.Time, explains 
 	}
 }
 
-// explain answers whether an event explains err, the error of the action failed names, and keeps
-// that action when one does. The action must overlap the event's window: it began before the window
-// closed and ended after it opened.
-func (o *outages) explain(failed LoadError, err error) bool {
+// keep keeps err, the error of the call failed names, and answers whether the step goes on: where
+// an event explains it, or the system refused the call. An event explains a call that overlaps its
+// window: one that began before the window closed and ended after it opened.
+func (o *outages) keep(failed LoadError, err error) (LoadError, bool) {
 	failed.Status, failed.Error = loadErrorStatus(err), err.Error()
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -156,21 +168,25 @@ func (o *outages) explain(failed LoadError, err error) bool {
 		if failed.StartedAt.After(window.closed) || failed.EndedAt.Before(window.opened) || !window.explains(failed) {
 			continue
 		}
-		failed.Event = window.event
+		failed.Event = &window.event
 		o.errors = append(o.errors, failed)
 		counts := o.counts[window.record]
 		if counts[failed.Action] == nil {
 			counts[failed.Action] = map[string]int{}
 		}
 		counts[failed.Action][failed.Status]++
-		return true
+		return failed, true
 	}
-	return false
+	if !systemRefused(failed) {
+		return failed, false
+	}
+	o.errors = append(o.errors, failed)
+	return failed, true
 }
 
-// explained is each load error the step's events explained, and for each event that opened a
-// window, by its place in the step, how many it explained of each action's kind and status.
-func (o *outages) explained() ([]LoadError, map[int]map[string]map[string]int) {
+// kept is each load error the step went on after, and for each event that opened a window, by its
+// place in the step, how many it explained of each action's kind and status.
+func (o *outages) kept() ([]LoadError, map[int]map[string]map[string]int) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return slices.Clone(o.errors), o.counts

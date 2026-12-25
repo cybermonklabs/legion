@@ -36,6 +36,53 @@ type loadTiming struct {
 	startedAt time.Time
 	lag       time.Duration
 	waited    string
+	outcome   loadOutcome
+}
+
+// loadOutcome is what the system refused of one load action: the whole of it, or an amount of some
+// of its axes, as one recipient of a message.
+type loadOutcome struct {
+	whole *loadRefusal
+	parts []partRefusal
+}
+
+type loadRefusal struct {
+	status    string
+	explained bool
+}
+
+type partRefusal struct {
+	axisLoad
+	loadRefusal
+}
+
+type loadOutcomeKey struct{}
+
+// refuse keeps a refusal of lost, or of the whole action where lost is empty. An action refused
+// more than once, as a session that is started again until it runs, counts as one refusal, and as
+// one that nothing explains where any of them is.
+func (o *loadOutcome) refuse(refusal loadRefusal, lost []axisLoad) {
+	for _, axis := range lost {
+		o.parts = append(o.parts, partRefusal{axis, refusal})
+	}
+	if len(lost) == 0 && (o.whole == nil || o.whole.explained && !refusal.explained) {
+		o.whole = &refusal
+	}
+}
+
+// of is how much of axis, an axis of the action, the system refused, and each refusal's own part.
+func (o *loadOutcome) of(axis axisLoad) (float64, []partRefusal) {
+	if o.whole != nil {
+		return axis.n, []partRefusal{{axis, *o.whole}}
+	}
+	refused, parts := 0.0, []partRefusal(nil)
+	for _, part := range o.parts {
+		if part.axis == axis.axis {
+			refused += part.n
+			parts = append(parts, part)
+		}
+	}
+	return refused, parts
 }
 
 // loadLane starts each action of a step's load at its time, whether or not earlier ones have
@@ -58,6 +105,10 @@ func newLoadLane(now func() time.Time, sleep func(context.Context, time.Duration
 
 type scheduledAtKey struct{}
 
+// errLoadUnanswered ends the load actions that have no answer loadDrainBound after the schedule's
+// end.
+var errLoadUnanswered = fmt.Errorf("no answer %s after the schedule's end", loadDrainBound)
+
 // run starts actions, which are in order of their offsets, each at its time, and starts none after
 // the end offset. It returns once those that started have ended, by their own answer or at
 // loadDrainBound after the end. The first error an action returns ends the lane, cancels the
@@ -77,7 +128,7 @@ func (l *loadLane) run(ctx context.Context, start time.Time, end time.Duration, 
 		}
 		stop()
 		if l.sleep(runCtx, loadDrainBound) == nil {
-			cancel(fmt.Errorf("load: an action had no answer %s after the schedule's end", loadDrainBound))
+			cancel(errLoadUnanswered)
 		}
 	})
 	launch := func(i int) {
@@ -151,7 +202,11 @@ func (l *loadLane) perform(ctx, starting context.Context, start time.Time, i int
 	l.mu.Lock()
 	l.timings[i].startedAt, l.timings[i].lag = began, began.Sub(due)
 	l.mu.Unlock()
-	err := action.run(context.WithValue(ctx, scheduledAtKey{}, due))
+	var outcome loadOutcome
+	err := action.run(context.WithValue(context.WithValue(ctx, scheduledAtKey{}, due), loadOutcomeKey{}, &outcome))
+	l.mu.Lock()
+	l.timings[i].outcome = outcome
+	l.mu.Unlock()
 	if cause := context.Cause(ctx); err != nil && cause != nil && !errors.Is(err, cause) {
 		return fmt.Errorf("%w: %w", cause, err)
 	}

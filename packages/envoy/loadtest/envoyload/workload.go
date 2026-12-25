@@ -1475,7 +1475,7 @@ func (w *loadWorkload) collectStep(ctx context.Context, phase string, index int,
 	}
 	step, err := collector.Collect(ctx, phase, index, factor)
 	w.steps = append(w.steps, step)
-	return errors.Join(err, w.emit(ctx, "step", step))
+	return errors.Join(err, context.Cause(ctx), w.emit(ctx, "step", step))
 }
 
 func (w *loadWorkload) sampleProcesses(ctx context.Context) error {
@@ -1808,6 +1808,17 @@ type consumerDirectReadRecord struct {
 	Error   string     `json:"error,omitempty"`
 }
 
+// sampleMissed is a consumer sample that the cluster did not answer whole within its bound. It is
+// recorded as a miss and ends no run: a cluster too busy to answer is what a load run looks for.
+type sampleMissed struct{ error }
+
+func (m sampleMissed) Unwrap() error { return m.error }
+
+func isSampleMissed(err error) bool {
+	_, missed := errors.AsType[sampleMissed](err)
+	return missed
+}
+
 // sampleReplies stores the replies of one consumer sample beside each other. A sample at ten times
 // the profile holds about 90, and the next sample waits until the last is stored, so one after
 // another they would break the samples' ten-second cadence.
@@ -1977,7 +1988,11 @@ func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) 
 		w.lastConsumers = last
 	}
 	w.recordMu.Unlock()
-	return start, errors.Join(err, storageErr, w.emit(ctx, "consumers", value))
+	failed := errors.Join(storageErr, w.emit(ctx, "consumers", value))
+	if err != nil && failed == nil && ctx.Err() == nil {
+		return start, sampleMissed{err}
+	}
+	return start, errors.Join(err, failed)
 }
 
 func (w *loadWorkload) openKillWindow(server string) {
@@ -3287,7 +3302,7 @@ func (s *workloadSessions) StartSession(ctx context.Context, spec SessionSpec) e
 	}
 	start := spec
 	start.RegistrationInterval = keepAliveInterval(spec.RegistrationInterval)
-	if err := retryTransientListener(ctx, func() error { return s.ListenerSessions.StartSession(ctx, start) }); err != nil {
+	if err := retryRefused(ctx, func() error { return s.ListenerSessions.StartSession(ctx, start) }); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -3440,19 +3455,17 @@ func (s *workloadSessions) beginStep(ctx context.Context, step string, schedule 
 	return nil
 }
 
-func isTransientListener503(err error) bool {
-	if err == nil {
-		return false
+// retryRefused makes a listener call again where the system refused it, as the shipped client does,
+// so that one refusal does not end a step's preparation or an event. A load action's call is made
+// once: its refusal is a result of the load (EventContext.refused).
+func retryRefused(ctx context.Context, fn func() error) error {
+	if ctx.Value(loadOutcomeKey{}) != nil {
+		return fn()
 	}
-	msg := err.Error()
-	return strings.Contains(msg, ": 503 ") || strings.Contains(msg, "consumer_error") || strings.Contains(msg, "the message bus did not answer")
-}
-
-func retryTransientListener(ctx context.Context, fn func() error) error {
 	var err error
 	for attempt := range 6 {
 		err = fn()
-		if err == nil || !isTransientListener503(err) {
+		if err == nil || !systemRefused(LoadError{Status: loadErrorStatus(err)}) {
 			break
 		}
 		if workloadSleep(ctx, time.Duration(attempt+1)*300*time.Millisecond) != nil {
@@ -3463,7 +3476,7 @@ func retryTransientListener(ctx context.Context, fn func() error) error {
 }
 
 func (s *workloadSessions) FollowTopics(ctx context.Context, id string, topics []string) error {
-	if err := retryTransientListener(ctx, func() error { return s.ListenerSessions.FollowTopics(ctx, id, topics) }); err != nil {
+	if err := retryRefused(ctx, func() error { return s.ListenerSessions.FollowTopics(ctx, id, topics) }); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -3689,7 +3702,7 @@ func (w *loadWorkload) call(ctx context.Context, method, address string, body an
 	defer response.Body.Close()
 	raw, err := io.ReadAll(response.Body)
 	if err == nil && response.StatusCode/100 != 2 {
-		err = fmt.Errorf("%s %s: HTTP %d", method, req.URL.Path, response.StatusCode)
+		err = &listenerclient.Refusal{URL: method + " " + req.URL.Path, Status: response.StatusCode, Body: raw}
 	}
 	return raw, response.StatusCode, err
 }
@@ -3990,17 +4003,35 @@ func (w *loadWorkload) recordReplay(ctx context.Context, result ReplayResult, wi
 	return nil
 }
 
-func (w *loadWorkload) kvSequences(ctx context.Context) (map[string]uint64, error) {
+// kvSequences is the last sequence of each bucket the cluster names before ctx ends. A bucket it
+// does not name has no write rate, and the judge fails a phase that holds none.
+func (w *loadWorkload) kvSequences(ctx context.Context) map[string]uint64 {
 	result := map[string]uint64{}
 	for info := range w.legacy.StreamsInfo(nats.Context(ctx)) {
 		if strings.HasPrefix(info.Config.Name, "KV_") {
 			result[strings.TrimPrefix(info.Config.Name, "KV_")] = info.State.LastSeq
 		}
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	return result
+}
+
+// lastStored is the stream's last sequence. A busy cluster drops a request it has no room for, so
+// one with no answer is made again.
+func (w *loadWorkload) lastStored(ctx context.Context) (uint64, error) {
+	for {
+		tryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		info, err := w.legacy.StreamInfo(bus.Stream, nats.Context(tryCtx))
+		cancel()
+		if err == nil {
+			return info.State.LastSeq, nil
+		}
+		if ctx.Err() != nil || w.conn.IsClosed() || !systemRefused(LoadError{Status: loadErrorStatus(err)}) {
+			return 0, err
+		}
+		if err := workloadSleep(ctx, time.Second); err != nil {
+			return 0, err
+		}
 	}
-	return result, nil
 }
 
 // keepEventRecords writes a step's event records and keeps each under its kind for the record.
@@ -4129,10 +4160,10 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	started, rampEnd, ended := prepared, prepared.Add(phase.Ramp), time.Time{}
 	scheduleStarted := make(chan struct{})
 	firstSeq := w.tracker.LastObservedSeq()
-	beforeKV, err := w.kvSequences(ctx)
-	if err != nil {
-		return err
-	}
+	kvCtx, kvRead := context.WithTimeout(ctx, 5*time.Second)
+	beforeKV := w.kvSequences(kvCtx)
+	kvRead()
+	var err error
 	var records []EventRecord
 	var kept ScheduleKept
 	var fault plantedFault
@@ -4150,7 +4181,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		sessions.mu.Unlock()
 		w.tracker.RecordGaugeSample(time.Now().UTC(), live, held)
 		start, err := w.sampleConsumers(ctx, previous)
-		if err != nil {
+		if err != nil && !isSampleMissed(err) {
 			return start, err
 		}
 		return start, w.sampleProcesses(ctx)
@@ -4239,13 +4270,13 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}
 		kvRates := map[string]float64{}
 		endCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		afterKV, kvErr := w.kvSequences(endCtx)
+		afterKV := w.kvSequences(endCtx)
 		cancel()
-		if kvErr != nil {
-			stepErr = errors.Join(stepErr, kvErr)
-		}
 		for bucket, after := range afterKV {
-			before := beforeKV[bucket]
+			before, ok := beforeKV[bucket]
+			if !ok {
+				continue
+			}
 			rate, rateErr := KVWriteRate(before, after, ended.Sub(started))
 			if rateErr != nil {
 				stepErr = errors.Join(stepErr, rateErr)
@@ -4287,8 +4318,8 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		errorsCancel()
 		offered := w.tracker.MeasureSteadyWindow(rampEnd, ended)
 		load := stepLoad(kept, phase.Ramp, schedule.Duration, map[string]LoadCounts{
-			"live_sessions": {Planned: float64(len(schedule.Sessions)), Sent: offered.LiveSessions},
-			"roles_held":    {Planned: float64(len(schedule.Roles)), Sent: offered.RolesHeld},
+			"live_sessions": {Planned: float64(len(schedule.Sessions)), Sent: offered.LiveSessions, Accepted: offered.LiveSessions},
+			"roles_held":    {Planned: float64(len(schedule.Roles)), Sent: offered.RolesHeld, Accepted: offered.RolesHeld},
 		})
 		stepErr = errors.Join(stepErr, w.keepEventRecords(ctx, records, frames, ended, index))
 		eventNames := []string{}
@@ -4427,11 +4458,14 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}
 		envelope := listenerwire.Envelope{EventID: id, TraceID: id, Source: "agent", SourceEventID: id,
 			Topic: subject, DedupeKey: id, IssuedAt: time.Now().UnixMilli(), PayloadSummary: "Load workload"}
-		if err := w.publishOffered(ctx, subject, envelope); err != nil {
+		began := time.Now()
+		if err := w.publishOffered(ctx, subject, envelope); err != nil &&
+			!eventContext.refused(ctx, actionMessage, "", began, err, familyLoad(message)...) {
 			return err
 		}
 		for _, group := range message.Recipients {
 			for _, recipient := range group.IDs {
+				began := time.Now()
 				switch group.Kind {
 				case RecipientSession, "direct", "agent":
 					id := scheduleSessionID(recipient)
@@ -4450,8 +4484,12 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 				default:
 					err = fmt.Errorf("load workload: unsupported recipient kind %s", group.Kind)
 				}
-				if err != nil {
-					return fmt.Errorf("load workload: message %s/%s: %w", message.Family, group.Kind, err)
+				if err == nil {
+					continue
+				}
+				err = fmt.Errorf("load workload: message %s/%s: %w", message.Family, group.Kind, err)
+				if !eventContext.refused(ctx, actionMessage, "", began, err, recipientLoad(group.Kind, 1)...) {
+					return err
 				}
 			}
 		}
@@ -4545,11 +4583,11 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	if err != nil {
 		return err
 	}
-	info, err := w.legacy.StreamInfo(bus.Stream, nats.Context(ctx))
+	fence, err := w.lastStored(ctx)
 	if err != nil {
 		return err
 	}
-	if err := w.tracker.DrainTo(ctx, info.State.LastSeq); err != nil {
+	if err := w.tracker.DrainTo(ctx, fence); err != nil {
 		return err
 	}
 	if err := w.settleDeliveries(ctx, sessions, firstSeq); err != nil {
@@ -4558,7 +4596,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	settled = time.Now().UTC()
 	var settle DriverSettle
 	if last && w.driver().observed() {
-		settle = DriverSettle{Phase: phase.Name, Step: index, ProducersStoppedAt: producersStopped, Fence: info.State.LastSeq, SettledAt: settled,
+		settle = DriverSettle{Phase: phase.Name, Step: index, ProducersStoppedAt: producersStopped, Fence: fence, SettledAt: settled,
 			Outstanding: []LostDelivery{}, Absent: []string{}}
 		absent := sessions.absentSessions()
 		settle.LiveWork = (DeliveryAccounting{OnLost: func(lost LostDelivery) { settle.Outstanding = append(settle.Outstanding, lost) }}).
@@ -4577,7 +4615,9 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			return err
 		}
 	}
-	_, err = w.sampleConsumers(ctx, time.Time{})
+	if _, err = w.sampleConsumers(ctx, time.Time{}); isSampleMissed(err) {
+		return nil
+	}
 	if err == nil && last && w.driver().observed() {
 		w.recordMu.Lock()
 		settle.Consumers = w.lastConsumers

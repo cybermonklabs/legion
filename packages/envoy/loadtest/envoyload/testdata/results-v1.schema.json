@@ -612,9 +612,9 @@
       ]
     },
     "step_load": {
-      "$comment": "How a step's load kept its schedule. steady holds, for each axis of the profile a schedule sends and for each service durable's fetches (fetches/<durable>), what the schedule planned in its steady window and what the harness sent in it, as totals; live_sessions and roles_held are what the step holds. short names the axes sent more than 20% below their plan; a step with one is no load point. lag is how late each kind of action began over the whole schedule. Absent from records of a harness that ran its schedule one action at a time.",
+      "$comment": "How a step's load kept its schedule. steady holds, for each axis of the profile a schedule sends and for each service durable's fetches (fetches/<durable>), what the schedule planned in its steady window, what the harness sent in it and what the system accepted of that, as totals; live_sessions and roles_held are what the step holds. short names the axes sent, or accepted, more than 20% below their plan; a step with one is no load point. refused holds how much of each axis the system refused over the whole schedule, by status, with what an event explains apart; a message of the burst is counted under its family. lag is how late each kind of action began over the whole schedule. Absent from records of a harness that ran its schedule one action at a time.",
       "type": "object",
-      "required": ["load_point", "short", "steady", "lag", "waited", "not_started"],
+      "required": ["load_point", "short", "steady", "refused", "lag", "waited", "not_started"],
       "additionalProperties": false,
       "properties": {
         "load_point": { "type": "boolean" },
@@ -623,11 +623,24 @@
           "type": "object",
           "additionalProperties": {
             "type": "object",
-            "required": ["planned", "sent"],
+            "required": ["planned", "sent", "accepted"],
             "additionalProperties": false,
             "properties": {
               "planned": { "type": "number", "minimum": 0 },
-              "sent": { "type": "number", "minimum": 0 }
+              "sent": { "type": "number", "minimum": 0 },
+              "accepted": { "type": "number", "minimum": 0 }
+            }
+          }
+        },
+        "refused": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["explained", "unexplained"],
+            "additionalProperties": false,
+            "properties": {
+              "explained": { "$ref": "#/$defs/rates_by_name" },
+              "unexplained": { "$ref": "#/$defs/rates_by_name" }
             }
           }
         },
@@ -642,12 +655,12 @@
       }
     },
     "load_error": {
-      "$comment": "One load action that failed inside the window in which an event had taken a service away, for a reason that event explains, so that it did not end the step. A publish among them may still have been stored: a loss is judged from what the stream stored. session_id is the session of a registration or a churn, null for any other action.",
+      "$comment": "One call of a load action that failed while the step went on: the system refused it (no answer in time, a lost or refused connection, no responder, a 5xx), or an event explains it. event is that event, null where none does. How late the action began is started_at less scheduled_at. A publish among them may still have been stored: a loss is judged from what the stream stored. session_id is the session of a registration or a churn, null for any other action.",
       "type": "object",
       "required": ["event", "action", "session_id", "status", "error", "scheduled_at", "started_at", "ended_at"],
       "additionalProperties": false,
       "properties": {
-        "event": { "type": "string", "minLength": 1 },
+        "event": { "type": ["string", "null"], "minLength": 1 },
         "action": { "type": "string", "minLength": 1 },
         "session_id": { "type": ["string", "null"] },
         "status": { "type": "string", "minLength": 1 },

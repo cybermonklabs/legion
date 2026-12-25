@@ -217,11 +217,95 @@ func TestAStepShortOfItsScheduleIsNoLoadPoint(t *testing.T) {
 		if want := sent >= 80; load.LoadPoint != want || (len(load.Short) == 0) != want || !want && !slices.Equal(load.Short, []string{webhooks}) {
 			t.Errorf("with %d of 100 webhooks sent the step is a load point: %t, short on %v", sent, load.LoadPoint, load.Short)
 		}
-		if got := load.Steady[webhooks]; got != (LoadCounts{100, float64(sent)}) || load.NotStarted != 1 || load.Waited[waitedForBound] != 99-sent {
+		if got := load.Steady[webhooks]; got != (LoadCounts{100, float64(sent), float64(sent)}) || load.NotStarted != 1 || load.Waited[waitedForBound] != 99-sent {
 			t.Errorf("with %d of 100 webhooks sent the step records %+v, %d not started and the waits %v", sent, got, load.NotStarted, load.Waited)
 		}
-		if got := load.Steady["topics_per_session"]; got != (LoadCounts{300, 300}) {
+		if got := load.Steady["topics_per_session"]; got != (LoadCounts{300, 300, 300}) {
 			t.Errorf("the registrations' topics are %+v, want 300 planned and sent", got)
 		}
+	}
+}
+
+// Of 100 webhooks due in the steady window and all sent, a step whose system refused 20 is that
+// load's point, with the refusals in plain view, and one whose system refused 25 is not: its record
+// names the axis with what was sent and what was accepted. A message refused at one of its ten
+// recipients was accepted for the other nine, and a session refused twice before it started counts
+// as refused once.
+func TestAStepWhoseSystemRefusedAQuarterIsNoLoadPoint(t *testing.T) {
+	t.Parallel()
+	const end, webhooks, recipients, starts = 100 * time.Second, "webhook_deliveries_per_s/github/push", "recipients_per_message_by_kind/role", "session_starts_and_ends_per_min"
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, refused := range []int{20, 25} {
+		var actions []loadAction
+		var timings []loadTiming
+		add := func(at time.Duration, axes []axisLoad, refuse func(*loadOutcome)) {
+			timing := loadTiming{startedAt: start.Add(at)}
+			if refuse != nil {
+				refuse(&timing.outcome)
+			}
+			actions, timings = append(actions, loadAction{at: at, axes: axes}), append(timings, timing)
+		}
+		for i := range 100 {
+			var refuse func(*loadOutcome)
+			if i < refused {
+				refuse = func(o *loadOutcome) { o.refuse(loadRefusal{status: "503"}, nil) }
+			}
+			add(time.Duration(i)*time.Second, []axisLoad{{webhooks, 1}}, refuse)
+		}
+		add(0, append(familyLoad(ProfileMessage{Family: "agent"}), recipientLoad(RecipientRole, 10)...), func(o *loadOutcome) {
+			o.refuse(loadRefusal{status: "504", explained: true}, recipientLoad(RecipientRole, 1))
+		})
+		add(0, []axisLoad{{starts, 1}}, func(o *loadOutcome) {
+			o.refuse(loadRefusal{status: "503", explained: true}, nil)
+			o.refuse(loadRefusal{status: "timeout"}, nil)
+		})
+		load := stepLoad(ScheduleKept{start: start, actions: actions, timings: timings}, 0, end, nil)
+		short := []string{starts, webhooks}
+		if refused == 20 {
+			short = short[:1]
+		}
+		if !slices.Equal(load.Short, short) || load.Steady[webhooks] != (LoadCounts{100, 100, float64(100 - refused)}) || load.Refused[webhooks].Unexplained["503"] != float64(refused) {
+			t.Errorf("with %d of 100 webhooks refused the step is short on %v, with %+v and %+v refused", refused, load.Short, load.Steady[webhooks], load.Refused[webhooks])
+		}
+		if said := load.shortfall(); refused == 25 && !strings.Contains(said, webhooks+" sent 100 and accepted 75 of 100 planned") {
+			t.Errorf("the shortfall says %q, want the axis with both numbers", said)
+		}
+		if got := load.Steady[recipients]; got != (LoadCounts{10, 10, 9}) || load.Refused[recipients].Explained["504"] != 1 || load.Steady["burst"].Accepted != 1 {
+			t.Errorf("a message refused at one of ten recipients records %+v, %+v and the burst %+v", got, load.Refused[recipients], load.Steady["burst"])
+		}
+		if got := load.Refused[starts]; len(got.Explained) != 0 || got.Unexplained["timeout"] != 1 {
+			t.Errorf("a session started at the third try records %+v, want one refusal, which nothing explains", got)
+		}
+	}
+}
+
+// An action with no answer 10 seconds after the schedule's end is a timeout of the system's: it is
+// recorded and its step ends as any other. The control is a run cut from outside, whose actions are
+// no refusals.
+func TestAnActionUnansweredAtTheDrainsEndIsATimeout(t *testing.T) {
+	t.Parallel()
+	for _, cut := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			e, s, _ := newLaneTestContext(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if cut {
+				time.AfterFunc(5*time.Second, cancel)
+			}
+			sched := Schedule{Seed: 1, Duration: 10 * time.Second, Sessions: []ProfileSession{{ID: 0, Topics: 1}}, QuestionMaps: []time.Duration{time.Second}}
+			var kept ScheduleKept
+			start := time.Now()
+			_, err := RunScheduleOnSessions(ctx, sched, s, nil, ScheduleRunOptions{Events: e, Kept: &kept,
+				QuestionMap: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }})
+			if cut {
+				if !errors.Is(err, context.Canceled) || len(kept.Errors) != 0 {
+					t.Errorf("a cut run ended with %v and the load errors %+v, want it cut and none", err, kept.Errors)
+				}
+				return
+			}
+			if err != nil || time.Since(start) != sched.Duration+loadDrainBound || len(kept.Errors) != 1 || kept.Errors[0].Event != nil || kept.Errors[0].Status != loadTimeout {
+				t.Errorf("after %s the step ended with %v and the load errors %+v, want one timeout and the step whole", time.Since(start), err, kept.Errors)
+			}
+		})
 	}
 }

@@ -607,7 +607,7 @@ Each load action starts at its time, whether or not earlier ones have been answe
   At that bound the next action waits; none is dropped.
 
 - No action starts after the schedule's end.
-  The step waits up to 10 seconds for those still running (`loadDrainBound`), and an action with no answer by then fails the step.
+  The step waits up to 10 seconds for those still running (`loadDrainBound`), and an action with no answer by then is a timeout of the system's.
 
 A stub that answers each request in 50 ms, on 4 CPUs, showed that the harness itself carries ten times: 1,529 actions a second for 3 minutes, with 0.83 cores, a lag of 6.4 ms at p99, and at most 258 actions running.
 The workload's HTTP client keeps a connection open for each action that can run; with Go's default of 2 for each host, the same run opened 73,605 connections and failed after 80 seconds.
@@ -616,12 +616,24 @@ Each phase's record says in `load` how its step kept the schedule:
 
 | Field of `load` | What it holds |
 | --- | --- |
-| `steady` | for each axis a schedule sends, `planned`, what the schedule had due in the steady window, and `sent`, what the harness sent in it, both as totals; `fetches/<durable>` for each service durable's fetches; and for `live_sessions` and `roles_held`, the schedule's number and the mean the step held |
-| `short` | the axes sent more than 20% below their plan |
-| `load_point` | whether `short` is empty: a step that sent less than its schedule measured another load, so no check counts it as a point of that one |
+| `steady` | for each axis a schedule sends, `planned`, what the schedule had due in the steady window, `sent`, what the harness sent in it, and `accepted`, what the system accepted of that, all as totals; `fetches/<durable>` for each service durable's fetches; and for `live_sessions` and `roles_held`, the schedule's number and the mean the step held |
+| `refused` | how much of each axis the system refused over the whole schedule, by status, with what an event explains apart from what nothing does; a message of the burst is counted under its family |
+| `short` | the axes sent, or accepted, more than 20% below their plan |
+| `load_point` | whether `short` is empty: a step that sent less than its schedule, or whose system accepted less, measured another load, so no check counts it as a point of that one |
 | `lag` | how late each kind of action began, over the whole schedule |
 | `waited` | the actions that waited for a free place (`bound`) and for their session's or durable's turn (`turn`) |
 | `not_started` | the actions the schedule ended before |
+
+**A refusal by the system is a result, so a run goes on after it.**
+A load action that got no answer in time, lost its connection, found no responder or was answered a 5xx is counted in `refused`, and its `load_error` line keeps its status, its times and the event that explains it, if one does.
+The step runs its whole time, does its reads, and the next step starts.
+A consumer sample the cluster did not answer whole within its bound, and a step's read that was late or missing, are recorded in the same way: the sample in `consumer_reads.missed`, the read in the step's `failures`, with its server and how long it took.
+A run still ends where the harness is at fault: a 4xx the run did not plan, an answer it cannot read, an action it cannot make, or evidence it cannot store.
+
+The checks are as strict as if the run had ended there.
+Outside the stepped schedule each check has a `refusals` clause, which fails on one refusal that no event explains, one missed sample or one step whose reads were not whole.
+The judge gives that clause itself, for both sides' checks (`refusalsVerdict`).
+`h-v-memory` and `h-v-api-audit` run the stepped schedule, past what the system may serve, so they judge which steps are load points instead.
 
 `memory.points` counts only steps that are load points.
 `events.counts` and `production.counts` fail on a phase that is none, or whose record holds no `load`; `audit.same-schedule` fails on a phase whose `load` says it is none.
@@ -637,9 +649,8 @@ So a maker relies on nothing standing still (`load_events.go`):
 
 - **It says when it takes a service away** (`EventContext.away`), and when it has seen the service back.
   A load action fails where its call has no answer, or an answer that is not a 2xx, a webhook's among them.
-  One that overlaps that window and fails for a reason the event explains does not end the step.
+  One that overlaps that window and fails for a reason the event explains counts against the event, and never ends the step.
   Its `load_error` line keeps its status and the event's name, and the event's record counts such actions in `load_errors`, by kind and status.
-  Any other load error ends the step.
   A publish that failed this way may still have been stored, so a loss is judged from what the stream stored alone.
 
 | Events that open a window | Load errors they explain |
@@ -901,15 +912,15 @@ The clause ids are those of `clauses.go`, which lists every clause of every chec
 
 | Check | Side A's required clause ids |
 | --- | --- |
-| `h-v-job` | `job.cluster`, `job.replicas`, `job.harness-identity`, `job.target-identity`, `job.not-served`, `job.durable-results`, `job.profile`, `job.chart-once`, `job.invalid-build` |
-| `h-v-profiles` | `profiles.axes`, `profiles.burst`, `profiles.question-map`, `profiles.compare`, `profiles.ten-times`, `profiles.recipient-distribution`, `profiles.topic-distribution`, `profiles.stress-fanout`, `profiles.stress-topics`, `profiles.independent-offer` |
-| `h-v-event-faults` | `events.counts`, `events.timings`, `events.consumer-reads`, `events.stream-bytes`, `events.kv-rate`, `events.resources`, `events.no-loss`, `events.drop`, `events.count-at-send`, `events.drive-faults` |
-| `h-v-events` | `events.counts`, `events.timings`, `events.consumer-reads`, `events.stream-bytes`, `events.kv-rate`, `events.resources`, `events.no-loss`, `events.drop`, `events.count-at-send`, `events.drive-faults` |
+| `h-v-job` | `job.cluster`, `job.replicas`, `job.harness-identity`, `job.target-identity`, `job.not-served`, `job.durable-results`, `job.profile`, `job.chart-once`, `job.refusals`, `job.invalid-build` |
+| `h-v-profiles` | `profiles.axes`, `profiles.burst`, `profiles.question-map`, `profiles.compare`, `profiles.ten-times`, `profiles.recipient-distribution`, `profiles.topic-distribution`, `profiles.stress-fanout`, `profiles.stress-topics`, `profiles.independent-offer`, `profiles.refusals` |
+| `h-v-event-faults` | `events.counts`, `events.timings`, `events.consumer-reads`, `events.stream-bytes`, `events.kv-rate`, `events.resources`, `events.no-loss`, `events.drop`, `events.count-at-send`, `events.drive-faults`, `events.refusals` |
+| `h-v-events` | `events.counts`, `events.timings`, `events.consumer-reads`, `events.stream-bytes`, `events.kv-rate`, `events.resources`, `events.no-loss`, `events.drop`, `events.count-at-send`, `events.drive-faults`, `events.refusals` |
 | `h-v-memory` | `memory.points`, `memory.complete`, `memory.window`, `memory.heap-default`, `memory.memstats`, `memory.no-audit`, `memory.latencies` |
 | `h-v-api-audit` | `audit.same-schedule`, `audit.readiness`, `audit.pinned`, `audit.quiet`, `audit.drain`, `audit.marker`, `audit.dimensions`, `audit.programs`, `audit.no-next`, `audit.step-volume`, `audit.step-total`, `audit.whole-total`, `audit.no-drop`, `audit.cost-reads` |
-| `h-v-replay` | `replay.corpus`, `replay.answers`, `replay.rate`, `replay.public-input`, `replay.signature` |
-| `h-v-drive-events` | `drives.registration`, `drives.first-delivery`, `drives.role-kill`, `drives.handback`, `drives.refused-role`, `drives.revoked-role`, `drives.failed-requests`, `drives.resends`, `drives.replay-inflight`, `drives.bad-envelope`, `drives.unreadable-role`, `drives.event-exists` |
-| `h-v-production` | `production.merge-build`, `production.cluster`, `production.durable-results`, `production.counts`, `production.profile` |
+| `h-v-replay` | `replay.corpus`, `replay.answers`, `replay.rate`, `replay.public-input`, `replay.signature`, `replay.refusals` |
+| `h-v-drive-events` | `drives.registration`, `drives.first-delivery`, `drives.role-kill`, `drives.handback`, `drives.refused-role`, `drives.revoked-role`, `drives.failed-requests`, `drives.resends`, `drives.replay-inflight`, `drives.bad-envelope`, `drives.unreadable-role`, `drives.event-exists`, `drives.refusals` |
+| `h-v-production` | `production.merge-build`, `production.cluster`, `production.durable-results`, `production.counts`, `production.profile`, `production.refusals` |
 
 | Control run, copy or input | Expected failing clause ids, or `must_pass` |
 | --- | --- |
@@ -946,7 +957,7 @@ A control whose patch does not apply, or whose build fails, is an infrastructure
 Run `git apply --check` on each patch before building its copy.
 
 `h-v-event-faults` is side A's whole events check, judged by side A's judge alone.
-The sibling issue's `h-v-events` holds the same ten clauses, verdicts from the same judge, beside side B's receipt, move, bind and excess comparisons; a pass of `h-v-event-faults` is no pass of it.
+The sibling issue's `h-v-events` holds the same eleven clauses, verdicts from the same judge, beside side B's receipt, move, bind and excess comparisons; a pass of `h-v-event-faults` is no pass of it.
 `events.count-at-send` passes when the planted fault's delivered count exceeds the distinct receipts, from the raw `/metrics` snapshots and the transcripts.
 A `count_at_send` read requires a complete raw `/metrics` body.
 A refusal, empty body or body-read error fails the fault; a valid partial prefix is never a snapshot.
@@ -1304,7 +1315,7 @@ Each name a page answers in `missing` is read with `$JS.API.CONSUMER.INFO.<strea
 The sample is complete only when every page and direct read answered within the bound, each name in `missing` has its info from the server or the server's `consumer not found` (error code 10014), which records it as gone, and no page names an `offline` consumer.
 An `offline` entry makes the sample incomplete and increments `missed`, even when every request answered within the bound; the other pages and direct reads are still waited for, as evidence.
 A refused or undecodable first answer of a request ends the sample at once, and so does a page at an offset below its `total` that holds no position.
-The read counts once in `reads`; a sample that is not complete, within the bound or at all, is one `missed` read, keeps its error and the consumers of the pages and direct reads answered before it ended, and fails the step.
+The read counts once in `reads`; a sample that is not complete, within the bound or at all, is one `missed` read, and keeps its error and the consumers of the pages and direct reads answered before it ended.
 No request a server answered is sent again, no later answer of an answered request is used, and no earlier sample stands in for one.
 `values` holds the infos of the answered pages, less each name a page lists in `missing` or `offline`, then the infos of the direct reads, each consumer once by name.
 Each `consumers` line keeps `at` (the timed read's end), `values` and any `error`, and adds `started_at`, the whole sample's `duration_ms`, `source` (`api`), `requests`, `pages` and `direct_reads`.
@@ -1328,7 +1339,7 @@ A server serves one of the sampler's `/jsz` reads at a time.
 A read waits for its server's answer past its sample's bound, with no client timeout, since nats-server goes on building an answer its client gave up on, and a read still unanswered when the next sample is due fails that sample, which begins no read.
 The sample is complete once every server read answered and the answers together name as many consumers of the stream as any answer's `consumer_count`.
 A server counts a stream's consumers before it lists them, so a consumer that ends in between is counted and not named: the sample then reads each server again, 250 ms later, within the same 10 s, and is the last of those reads.
-A server that does not answer, a consumer no answer names in any of them, and a sample past 10 s each make the sample one `missed` read that fails the step, as an API sample's failure does.
+A server that does not answer, a consumer no answer names in any of them, and a sample past 10 s each make the sample one `missed` read, as an API sample's failure does.
 `values` holds each consumer the answered pages name, once, by name, as the first server read that names it answered it, with `num_pending`, `num_waiting` and `cluster.leader` null: a follower's values of those are not the leader's.
 The window ends at the first complete sample whose answers name, for every consumer, the same leader on a live server; the next sample reads the API again.
 A live server is one the kill left running, or the killed server once the harness's restart of it has completed (`kill_nats_server` after its `down_for`) and the server has answered a read of its own since then: during an election a follower's `cluster.leader` can still name the killed server, so a name alone ends nothing.
@@ -1392,7 +1403,7 @@ The load workload writes these kinds (`emit` and `recordReplay` in `workload.go`
 | `request_answer` | at step end, in bounded batches, including failed and out-of-window requests and native publishes | `request_id`, `scheduled_at` (absent for a request no schedule made), `started_at`, `answered_at`, `request_kind` (`send_direct`, `send_role`, `publish` or `webhook`), `status`, `answer_ms`, `phase`, `step`, `window` (`outside_phase`, `preparation`, `ramp`, `steady` or `settle`), nullable target identifiers `session_id`, `topic`, `route` and `delivery_id`, and `transport` (`http`, `nats_jetstream` or `nats_core`; absent from rows captured before it, which are `http`). An HTTP row's `status` is an HTTP status as a string, or `transport_error`. A native publish is `publish` with its `subject`, null targets and `status` `pub_ack` (JetStream, with `stream_seq`), `flushed` (core) or `publish_error`; no bodies, payloads or authorization headers |
 | `current_again`, `next_delivery` | at step end, one row for every session the reconnect or kill acted on, including unobserved sessions | `session_id`, `listener_instance` (the harness's assignment), `event_started_at`, `phase`, `step`, `origin_at`, `observed_at`, `observed_through_at`, `ms`, `stream_seq` and `stored_at`; the last two are null for reconnects or a missing delivery |
 | `webhook_delivery` | after a corpus replay, one line for each delivery it sent | `index`, `route`, `event`, `delivery_id`, `status` (`null` for a delivery with no HTTP answer), `answer_ms`, `outcome` (`accepted`, `refused` or `transport_error`), `foreign_secret`, `request_id`, `phase`, `step`, `window`, `started_at`, `answered_at` and `request_kind` (`webhook`) |
-| `load_error` | at step end, one line for each load action that failed for a reason an event explains ("The load and the events") | `event`, `action`, `session_id` (of a registration or a churn), `status`, `error`, `scheduled_at`, `started_at` and `ended_at` |
+| `load_error` | at step end, one line for each call of a load action that failed while the step went on ("The load and the events") | `event` (`null` where none explains it), `action`, `session_id` (of a registration or a churn), `status`, `error`, `scheduled_at`, `started_at` and `ended_at` |
 | `event` | at each step's end, including failure, one line for each of its events, faults and drives, and after the run-end stop | the `EventRecord` that `events.<name>[]`, `faults.<name>[]` or `drives.<name>[]` holds; the value carries no name |
 | `step` | at each step's end | the step's `StepRecord`, as `steps[]` holds it ("Step reads") |
 | `r3_summary` | when the workload ends | the `R3Summary` that `SummarizeR3` reads from the record ("R3: counts, times and reads") |
@@ -1412,12 +1423,13 @@ In the run with no audit it also reads `/subsz?subs=1&test=$JS.EVENT.ADVISORY.AP
 - **One five-second window.**
   The driver collects the reads at once.
   Each read keeps its start and completion times, and `collection` spans the earliest start to the latest completion on any server.
-  A span over 5 seconds, a missing read or a missing page fails the step (`within_5s: false`).
+  A span over 5 seconds, a missing read or a missing page is one of the step's `failures` (`within_5s: false`), which names the server, the read and how long it took; a span over 5 seconds names each read that ended late and that server's slowest one.
+  The replies are stored once the last read has ended, so the store takes none of the 5 seconds.
 - **The MemStats section.**
   The `debug=1` form ends with a `# runtime.MemStats` section.
   `memstats` holds each value of it by its `runtime.MemStats` name in snake case; `Stack`, `MSpan` and `MCache` print two numbers each, which become `stack_inuse` and `stack_sys`, `mspan_inuse` and `mspan_sys`, and `mcache_inuse` and `mcache_sys`.
   `memstats_sum_holds` says whether `sys` equals `heap_sys` plus `stack_sys`, `mspan_sys`, `mcache_sys`, `buck_hash_sys`, `gc_sys` and `other_sys`, as Go's `runtime.MemStats` states.
-  A section that is missing (`memstats: null`) or does not sum fails the step.
+  A section that is missing (`memstats: null`) or does not sum is a failure of the step.
 
 - **The disk.**
   `diskstats_values` counts what the disk of the server's store has completed since it was attached, from the kernel's `/proc/diskstats`, so its rate over a step is the difference of two readings.
@@ -1425,7 +1437,7 @@ In the run with no audit it also reads `/subsz?subs=1&test=$JS.EVENT.ADVISORY.AP
   `io_stat_values` counts the container's own requests on each device before that merge, so it can pass the disk's rating, and it leaves out the file system's journal and metadata, so its bytes are a fraction of the disk's.
   The process samples hold both every sample interval (`processes[].container`), which gives the rates while the step's load ran.
   `io_pressure_values` holds the share of time in which some or all of the container's tasks waited for a disk.
-  No clause judges these values; a missing read fails the step as any other does.
+  No clause judges these values; a missing read is a failure of the step as any other is.
 - **Latency.**
   Each step records the publish-acknowledgement and fetch latency (`publish_ack`, `fetch`).
   `publish_ack` holds each profile message's publish that JetStream acknowledged, from before envelope encoding to the successful publish's return, excluding recording and spill I/O.

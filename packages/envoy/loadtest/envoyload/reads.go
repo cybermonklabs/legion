@@ -37,6 +37,7 @@ type TimedRead struct {
 	Error       *string    `json:"error"`
 	FinishedAt  time.Time  `json:"-"`
 	Path        string     `json:"-"`
+	raw         []byte
 }
 
 func (r *TimedRead) finish(at time.Time, err error) {
@@ -177,24 +178,47 @@ func (c *StepCollector) read(ctx context.Context, server StepServer, path string
 		err = ctx.Err()
 	}
 	if err == nil {
-		var raw []byte
-		raw, err = c.fetch(ctx, server, path)
-		if err == nil && len(bytes.TrimSpace(raw)) == 0 {
+		r.raw, err = c.fetch(ctx, server, path)
+		if err == nil && len(bytes.TrimSpace(r.raw)) == 0 {
 			err = errors.New("required read is empty")
 		}
-		if err == nil && c.StoreRead != nil {
-			var object ObjectRef
-			object, err = c.StoreRead(ctx, server.Name, path, raw)
-			if err == nil {
-				r.Object = &object
-			}
-		}
 		if err == nil {
-			err = parse(raw)
+			err = parse(r.raw)
 		}
 	}
 	r.finish(c.now(), err)
 	return r
+}
+
+// storeReads stores the replies of a step's reads beside each other, once the last read has ended:
+// the reads have five seconds together, which are the servers' and not the store's.
+func (c *StepCollector) storeReads(ctx context.Context, servers []StepServerReads) error {
+	if c.StoreRead == nil {
+		return nil
+	}
+	var storing sync.WaitGroup
+	var mu sync.Mutex
+	var failed error
+	for i := range servers {
+		for _, read := range stepReads(&servers[i]) {
+			if len(read.raw) == 0 {
+				continue
+			}
+			storing.Go(func() {
+				object, err := c.StoreRead(ctx, servers[i].Server, read.Path, read.raw)
+				read.raw = nil
+				if err == nil {
+					read.Object = &object
+					return
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				failed = errors.Join(failed, fmt.Errorf("store %s %s: %w", servers[i].Server, read.Path, err))
+			})
+		}
+	}
+	storing.Wait()
+	return failed
 }
 
 func (c *StepCollector) collectServer(ctx context.Context, server StepServer) StepServerReads {
@@ -312,17 +336,48 @@ func jszPagePath(limit, offset int) string {
 	return "/jsz?accounts=true&streams=true&consumers=true&config=true&limit=" + strconv.Itoa(limit) + "&offset=" + strconv.Itoa(offset)
 }
 
-func allStepReads(server StepServerReads) []TimedRead {
-	reads := []TimedRead{server.HeapProfile, server.HeapDebug1, server.Varz, server.Raftz, server.MemoryCurrent, server.MemoryStat, server.IOStat, server.IOPressure, server.DiskStats}
-	reads = append(reads, server.JSZPages...)
-	for _, subscriber := range server.AdvisorySubscribers {
-		reads = append(reads, subscriber.Read)
+// stepReads are server's reads, but the pages of /jsz and the subscriber reads last.
+func stepReads(server *StepServerReads) []*TimedRead {
+	reads := []*TimedRead{&server.HeapProfile, &server.HeapDebug1, &server.Varz, &server.Raftz, &server.MemoryCurrent, &server.MemoryStat, &server.IOStat, &server.IOPressure, &server.DiskStats}
+	for i := range server.JSZPages {
+		reads = append(reads, &server.JSZPages[i])
+	}
+	for i := range server.AdvisorySubscribers {
+		reads = append(reads, &server.AdvisorySubscribers[i].Read)
 	}
 	return reads
 }
 
-// Collect returns a record even when a required read failed, and fails closed on
-// every missing interval, parser failure or collection span above five seconds.
+// lateReads names each read that ended after the five seconds from earliest, and the read that took
+// its server longest, so that a slow server can be told from a harness that asked late.
+func lateReads(servers []StepServerReads, earliest time.Time) string {
+	var said []string
+	for i := range servers {
+		var slowest *TimedRead
+		var late []string
+		for _, read := range stepReads(&servers[i]) {
+			took := read.FinishedAt.Sub(read.StartedAt)
+			if slowest == nil || took > slowest.FinishedAt.Sub(slowest.StartedAt) {
+				slowest = read
+			}
+			if ended := read.FinishedAt.Sub(earliest); ended > stepReadSpan {
+				late = append(late, fmt.Sprintf("%s ended at %.3fs and took %.3fs", read.Path, ended.Seconds(), took.Seconds()))
+			}
+		}
+		if len(late) > 0 {
+			said = append(said, fmt.Sprintf("%s: %s; its slowest read, %s, took %.3fs", servers[i].Server, strings.Join(late, ", "),
+				slowest.Path, slowest.FinishedAt.Sub(slowest.StartedAt).Seconds()))
+		}
+	}
+	return strings.Join(said, "; ")
+}
+
+// stepReadSpan is how long a step's reads may take from the first one's start to the last one's end.
+const stepReadSpan = 5 * time.Second
+
+// Collect reads each server and records the step. A missing interval, a parser failure and a
+// collection span above five seconds are the record's Failures, which the judge fails: a server too
+// busy to answer in time is a result of the load. An error is of a reply that was not stored.
 func (c *StepCollector) Collect(ctx context.Context, phase string, index int, loadFactor float64) (StepRecord, error) {
 	r := StepRecord{Phase: phase, Index: index, LoadFactor: loadFactor, StartedAt: c.now(), Failures: []FailureRecord{}, Servers: make([]StepServerReads, len(c.Servers)), IncludingAuditAdvisories: c.IncludingAuditAdvisories}
 	r.PublishAck, r.Fetch = durationSummary(c.PublishAckSamples), durationSummary(c.FetchSamples)
@@ -333,22 +388,24 @@ func (c *StepCollector) Collect(ctx context.Context, phase string, index int, lo
 	}
 	workers.Wait()
 	r.EndedAt = c.now()
+	storeErr := c.storeReads(ctx, r.Servers)
 	var earliest, latest time.Time
 	fail := func(detail string) { r.Failures = append(r.Failures, FailureRecord{Kind: "step_read", Detail: detail}) }
 	if len(c.Servers) == 0 {
 		fail("no servers to collect")
 	}
-	for _, server := range r.Servers {
+	for i := range r.Servers {
+		server := &r.Servers[i]
 		if len(server.JSZPages) == 0 {
 			fail(server.Server + ": missing jsz account pages")
 		}
-		for _, read := range allStepReads(server) {
+		for _, read := range stepReads(server) {
 			if read.StartedAt.IsZero() || read.FinishedAt.IsZero() || read.CompletedAt == nil || read.Error != nil {
 				detail := "missing required read"
 				if read.Error != nil {
 					detail = *read.Error
 				}
-				fail(server.Server + " " + read.Path + ": " + detail)
+				fail(fmt.Sprintf("%s %s after %.3fs: %s", server.Server, read.Path, read.FinishedAt.Sub(read.StartedAt).Seconds(), detail))
 			}
 			if !read.StartedAt.IsZero() && (earliest.IsZero() || read.StartedAt.Before(earliest)) {
 				earliest = read.StartedAt
@@ -364,19 +421,12 @@ func (c *StepCollector) Collect(ctx context.Context, phase string, index int, lo
 	if !earliest.IsZero() && !latest.IsZero() {
 		span := latest.Sub(earliest).Seconds()
 		r.Collection.EarliestStart, r.Collection.LatestCompletion, r.Collection.SpanS = earliest, &latest, &span
-		if span > 5 {
-			fail(fmt.Sprintf("required read span is %.6fs, above 5s", span))
+		if span > stepReadSpan.Seconds() {
+			fail(fmt.Sprintf("required read span is %.6fs, above 5s: %s", span, lateReads(r.Servers, earliest)))
 		}
 	}
-	r.Collection.Within5S = len(r.Failures) == 0 && r.Collection.SpanS != nil && *r.Collection.SpanS <= 5
-	if len(r.Failures) > 0 {
-		errs := make([]error, len(r.Failures))
-		for i, failure := range r.Failures {
-			errs[i] = errors.New(failure.Detail)
-		}
-		return r, errors.Join(errs...)
-	}
-	return r, nil
+	r.Collection.Within5S = len(r.Failures) == 0 && r.Collection.SpanS != nil && *r.Collection.SpanS <= stepReadSpan.Seconds()
+	return r, storeErr
 }
 
 func durationSummary(samples []time.Duration) LatencySummary {

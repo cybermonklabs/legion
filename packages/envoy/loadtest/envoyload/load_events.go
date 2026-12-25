@@ -2,6 +2,7 @@ package envoyload
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -128,7 +129,7 @@ func (e *EventContext) loadSender() string {
 }
 
 // away opens the window in which the running event has taken a service away: a load error in it
-// that explains answers true for is recorded with the event's name and does not end the step. The
+// that explains answers true for is recorded with the event's name, and never ends the step. The
 // window ends when the event calls the function away returns, once it has seen the service back,
 // or at the most the event's own waits allow it.
 func (e *EventContext) away(explains func(LoadError) bool) (back func()) {
@@ -155,10 +156,14 @@ func (e *EventContext) reloading() (done func()) {
 	}
 }
 
-// explained answers whether an event explains why a load action failed with err, and records the
-// action when one does.
-func (e *EventContext) explained(ctx context.Context, kind, session string, began time.Time, err error) bool {
-	if ctx.Err() != nil {
+// refused records that a call of a load action failed with err, and answers whether the step goes
+// on (outages.keep). lost is what the call would have added to the profile's axes; with none, the
+// whole action counts as refused.
+func (e *EventContext) refused(ctx context.Context, kind, session string, began time.Time, err error, lost ...axisLoad) bool {
+	switch {
+	case errors.Is(context.Cause(ctx), errLoadUnanswered):
+		err = fmt.Errorf("%w: %w", errLoadUnanswered, err)
+	case ctx.Err() != nil:
 		return false
 	}
 	due, _ := ctx.Value(scheduledAtKey{}).(time.Time)
@@ -166,7 +171,11 @@ func (e *EventContext) explained(ctx context.Context, kind, session string, bega
 	if session != "" {
 		failed.SessionID = &session
 	}
-	return e.load.outages.explain(failed, err)
+	failed, goesOn := e.load.outages.keep(failed, err)
+	if outcome, _ := ctx.Value(loadOutcomeKey{}).(*loadOutcome); goesOn && outcome != nil {
+		outcome.refuse(loadRefusal{status: failed.Status, explained: failed.Event != nil}, lost)
+	}
+	return goesOn
 }
 
 // sending runs send while none of the sessions ids names can be stopped, waiting first for one
@@ -185,10 +194,10 @@ func (e *EventContext) sending(ctx context.Context, send func(context.Context) e
 	return send(ctx)
 }
 
-// churn stops a session and starts it again, with its sends waiting meanwhile. Where an event
-// explains a call's failure, the stop counts as made, since the client is gone whatever the
-// listener answered, and the start is tried again until it succeeds: a session left down would
-// fail each later action on it, long after the event.
+// churn stops a session and starts it again, with its sends waiting meanwhile. Where the step goes
+// on after a refused call, the stop counts as made, since the client is gone whatever the listener
+// answered, and the start is tried again until it succeeds: a session left down would fail each
+// later action on it, long after the refusal.
 func (e *EventContext) churn(ctx context.Context, id string) error {
 	e.load.mu.Lock()
 	i := e.specIndex(id)
@@ -206,7 +215,7 @@ func (e *EventContext) churn(ctx context.Context, id string) error {
 	}
 	defer open()
 	began := e.now()
-	if err := e.Sessions.StopSession(ctx, id); err != nil && !e.explained(ctx, actionChurn, id, began, err) {
+	if err := e.Sessions.StopSession(ctx, id); err != nil && !e.refused(ctx, actionChurn, id, began, err) {
 		return err
 	}
 	for {
@@ -215,7 +224,7 @@ func (e *EventContext) churn(ctx context.Context, id string) error {
 		if err == nil {
 			break
 		}
-		if !e.explained(ctx, actionChurn, id, began, err) {
+		if !e.refused(ctx, actionChurn, id, began, err) {
 			return err
 		}
 		if err := e.sleep(ctx, churnPause); err != nil {

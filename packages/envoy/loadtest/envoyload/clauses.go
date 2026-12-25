@@ -76,8 +76,10 @@ func checkVariantKinds(manifests []CheckManifest, kinds map[string]variantKind) 
 	return errors.Join(errs...)
 }
 
-// ManifestClause is one clause of a check.
+// ManifestClause is one clause of a check. Shared says that the registry itself judges it
+// (refusalsVerdict), whichever side holds the check's other clauses.
 type ManifestClause struct {
+	Shared               bool
 	ID                   string
 	Side                 string
 	Only                 []string
@@ -184,8 +186,15 @@ func clauseIDs(side, prefix string, names ...string) []ManifestClause {
 }
 
 func sideAEventClauses() []ManifestClause {
-	return clauseIDs(SideA, "events", "counts", "timings", "consumer-reads", "stream-bytes", "kv-rate", "resources",
-		"no-loss", "drop", "count-at-send", "drive-faults")
+	return append(clauseIDs(SideA, "events", "counts", "timings", "consumer-reads", "stream-bytes", "kv-rate", "resources",
+		"no-loss", "drop", "count-at-send", "drive-faults"), refusals(SideA, "events"))
+}
+
+// refusals is the clause that the system refused nothing a run asked of it, but what an event
+// explains. Every check that sends load has it but the two of the stepped schedule, whose load
+// goes on past what the system can serve: a run ends on no refusal, so the check has to say it.
+func refusals(side, prefix string) ManifestClause {
+	return ManifestClause{ID: prefix + ".refusals", Side: side, Shared: true}
 }
 
 func withBaselineNotAvailable(clauses []ManifestClause, ids ...string) []ManifestClause {
@@ -211,14 +220,15 @@ var checkManifests = []CheckManifest{
 		Side:  SideA,
 		Clauses: append(
 			clauseIDs(SideA, "job", "cluster", "replicas", "harness-identity", "target-identity", "not-served", "durable-results", "profile", "chart-once"),
+			refusals(SideA, "job"),
 			ManifestClause{ID: "job.invalid-build", Side: SideA, Only: []string{VariantInvalidBuild}},
 		),
 	},
 	{
 		Check: "h-v-profiles",
 		Side:  SideA,
-		Clauses: clauseIDs(SideA, "profiles", "axes", "burst", "question-map", "compare", "ten-times",
-			"recipient-distribution", "topic-distribution", "stress-fanout", "stress-topics", "independent-offer"),
+		Clauses: append(clauseIDs(SideA, "profiles", "axes", "burst", "question-map", "compare", "ten-times",
+			"recipient-distribution", "topic-distribution", "stress-fanout", "stress-topics", "independent-offer"), refusals(SideA, "profiles")),
 	},
 	{
 		Check:   "h-v-event-faults",
@@ -251,13 +261,13 @@ var checkManifests = []CheckManifest{
 	{
 		Check:   "h-v-replay",
 		Side:    SideA,
-		Clauses: clauseIDs(SideA, "replay", "corpus", "answers", "rate", "public-input", "signature"),
+		Clauses: append(clauseIDs(SideA, "replay", "corpus", "answers", "rate", "public-input", "signature"), refusals(SideA, "replay")),
 	},
 	{
 		Check: "h-v-drive-events",
 		Side:  SideA,
-		Clauses: clauseIDs(SideA, "drives", "registration", "first-delivery", "role-kill", "handback", "refused-role",
-			"revoked-role", "failed-requests", "resends", "replay-inflight", "bad-envelope", "unreadable-role", "event-exists"),
+		Clauses: append(clauseIDs(SideA, "drives", "registration", "first-delivery", "role-kill", "handback", "refused-role",
+			"revoked-role", "failed-requests", "resends", "replay-inflight", "bad-envelope", "unreadable-role", "event-exists"), refusals(SideA, "drives")),
 	},
 	{
 		Check: "h-v-counters",
@@ -270,6 +280,7 @@ var checkManifests = []CheckManifest{
 					"alert-refusal", "alert-missing", "alert-restart", "series", "lost-window"),
 				[]ManifestClause{{ID: "counters.repair-window", Side: SideB, Only: []string{VariantRepairWindow}}},
 				clauseIDs(SideB, "counters", "api-source-proof"),
+				[]ManifestClause{refusals(SideB, "counters")},
 			),
 			prefixed("counters", "delivered", "handover", "open")...,
 		),
@@ -282,8 +293,8 @@ var checkManifests = []CheckManifest{
 	{
 		Check: "h-v-recipients",
 		Side:  SideB,
-		Clauses: clauseIDs(SideB, "recipients", "scripted", "maximum", "families", "webhook", "outbox", "other", "completion",
-			"api-source-proof"),
+		Clauses: append(clauseIDs(SideB, "recipients", "scripted", "maximum", "families", "webhook", "outbox", "other", "completion",
+			"api-source-proof"), refusals(SideB, "recipients")),
 	},
 	{
 		Check:   "h-v-api-accounting",
@@ -303,6 +314,7 @@ var checkManifests = []CheckManifest{
 				{ID: "traffic.binding-freshness", Side: SideB, Only: []string{VariantGaugeBindingExpiry}},
 			},
 			clauseIDs(SideB, "traffic", "series"),
+			[]ManifestClause{refusals(SideB, "traffic")},
 		),
 		AggregateDeps: map[string][]string{
 			"traffic.api-interval":   {"traffic.api-coherent"},
@@ -315,9 +327,9 @@ var checkManifests = []CheckManifest{
 		Check: "h-v-probe",
 		Side:  SideB,
 		Clauses: withBaselineNotAvailable(
-			clauseIDs(SideB, "probe", "intervals", "delivery-each-15s", "late-no-alert", "role-stop-alert", "both-stop-alert",
+			append(clauseIDs(SideB, "probe", "intervals", "delivery-each-15s", "late-no-alert", "role-stop-alert", "both-stop-alert",
 				"send-stop-alert", "process-stop-alert", "normal-no-alert", "last-send", "oldest", "overdue", "histogram", "series",
-				"receipts", "handover", "open", "moves", "api-source-proof"),
+				"receipts", "handover", "open", "moves", "api-source-proof"), refusals(SideB, "probe")),
 			prefixed("probe", "receipts", "handover", "open", "moves")...,
 		),
 		AggregateDeps: map[string][]string{
@@ -328,12 +340,12 @@ var checkManifests = []CheckManifest{
 	{
 		Check: "hb-v-production",
 		Side:  SideB,
-		Clauses: clauseIDs(SideB, "hb-production", "merge-build", "cluster", "probe-series", "rule-states", "no-unplanted-fire",
-			"counters-complete", "counters-tolerance"),
+		Clauses: append(clauseIDs(SideB, "hb-production", "merge-build", "cluster", "probe-series", "rule-states", "no-unplanted-fire",
+			"counters-complete", "counters-tolerance"), refusals(SideB, "hb-production")),
 	},
 	{
 		Check:   "h-v-production",
 		Side:    SideA,
-		Clauses: clauseIDs(SideA, "production", "merge-build", "cluster", "durable-results", "counts", "profile"),
+		Clauses: append(clauseIDs(SideA, "production", "merge-build", "cluster", "durable-results", "counts", "profile"), refusals(SideA, "production")),
 	},
 }

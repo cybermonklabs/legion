@@ -481,6 +481,11 @@ func (r *judgeRegistry) judge(ctx context.Context, check string, rec *EndRecord,
 	if err != nil {
 		return report, err
 	}
+	for _, id := range required {
+		if clause, _ := m.Clause(id); clause.Shared {
+			verdicts[id] = refusalsVerdict(rec, id)
+		}
+	}
 	report.Clauses = reconcileVerdicts(m, run.Variant, required, contributors, verdicts, judgeErrs)
 	evaluateReport(&report, m, rec, expected, r.controlExit(rec.Execution.Executor))
 	if len(judgeErrs) > 0 {
@@ -1683,6 +1688,54 @@ func judgeEventsSideA(ctx context.Context, in *JudgeInput) ([]ClauseVerdict, err
 	return out, nil
 }
 
+// stepReadIssues says what of a step's reads was not whole within their bound.
+func stepReadIssues(s StepRecord) []string {
+	var issues issueList
+	for _, failure := range s.Failures {
+		issues.addf("%s: %s", stepName(s), failure.Detail)
+	}
+	return issues
+}
+
+// refusalsVerdict judges a check's refusals clause (refusals): the system accepted each load action
+// but those an event explains, and answered each consumer sample and each step's reads in time.
+func refusalsVerdict(rec *EndRecord, id string) ClauseVerdict {
+	if rec.Execution.Executor != ExecutorLoad {
+		return ClauseVerdict{ID: id, Status: ClausePass, Detail: "the run is an external test's, which sends none of the harness's load"}
+	}
+	v := readJudgeView(rec)
+	if why, absent := v.absent["phases"]; absent {
+		return ClauseVerdict{ID: id, Status: ClauseIncomplete, Detail: why}
+	}
+	var issues issueList
+	explained := 0.0
+	for _, p := range v.phases {
+		if p.Load == nil {
+			issues.addf("phase %s records no load, so nothing says what of it was refused", p.Name)
+			continue
+		}
+		for _, axis := range slices.Sorted(maps.Keys(p.Load.Refused)) {
+			refused := p.Load.Refused[axis]
+			for _, status := range slices.Sorted(maps.Keys(refused.Unexplained)) {
+				issues.addf("phase %s: %g of %s refused (%s) with no event to explain it", p.Name, refused.Unexplained[status], axis, status)
+			}
+			for _, n := range refused.Explained {
+				explained += n
+			}
+		}
+	}
+	if v.consumer != nil && v.consumer.Missed > 0 {
+		issues.addf("%d consumer samples were not answered whole within their bound", v.consumer.Missed)
+	}
+	for _, s := range v.steps {
+		issues = append(issues, stepReadIssues(s)...)
+	}
+	if len(issues) > 0 {
+		return ClauseVerdict{ID: id, Status: ClauseFail, Detail: joinIssues(issues)}
+	}
+	return ClauseVerdict{ID: id, Status: ClausePass, Detail: fmt.Sprintf("the system refused nothing across %d phase(s) but %g that an event explains, summed over the axes", len(v.phases), explained)}
+}
+
 func noLossVerdict(v *judgeView) ClauseVerdict {
 	const id = "events.no-loss"
 	if why, absent := v.absent["phases"]; absent {
@@ -2810,6 +2863,7 @@ func judgeAPIAudit(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 			if !s.IncludingAuditAdvisories {
 				issues.addf("%s is not marked as including the audit advisories", stepName(s))
 			}
+			issues = append(issues, stepReadIssues(s)...)
 			if len(s.Servers) == 0 {
 				issues.addf("%s holds no server's reads", stepName(s))
 			}

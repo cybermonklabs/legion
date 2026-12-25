@@ -17,12 +17,14 @@ body: |-
   cuts a step before its clock names the step and how many of its sessions had
   started, with no phase record of it.
   A step sends each scheduled request at its time, whether or not earlier ones
-  have been answered, and goes on sending while its events run; a request that
-  fails because an event took a service away is recorded with that event and
-  does not end the step.
-  Each phase records what its schedule planned beside what it sent, how late
-  each kind of request began, and its answer times from the scheduled time; a
-  step more than 20% short on any axis is no load point.
+  have been answered, and goes on sending while its events run; a request the
+  system refuses, or does not answer in time, is recorded, with the event that
+  explains it if one does, and ends neither the step nor the run.
+  Each phase records what its schedule planned beside what it sent and what the
+  system accepted, how late each kind of request began, and its answer times
+  from the scheduled time; a step more than 20% short on any axis is no load
+  point, and outside the stepped schedule one refusal that no event explains
+  fails the run's check.
   Each NATS server has the CPU and memory of a server of the clustered hub and
   a volume of its own for its store, and each step records what its container
   read and wrote, how long it waited for its disk, and what that disk

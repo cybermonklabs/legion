@@ -108,10 +108,11 @@ func listenerRefusal(status int) error {
 	return &listenerclient.Refusal{URL: "http://listener.example/v1/interests/subscribe", Status: status}
 }
 
-// A load error ends its step unless it overlaps the window in which an event has a service away
-// and is one that event explains. A server killed for 3 seconds explains a refused connection and
-// a 503 inside those seconds; it explains no error before or after them, and none a dead server
-// does not cause, such as a 403. A revoked credential explains a refusal of its own session alone,
+// A load action the system refused goes on record and ends no step: with the event's name where it
+// overlaps the window in which an event has a service away and is one that event explains, and with
+// none elsewhere. A server killed for 3 seconds explains a refused connection and a 503 inside
+// those seconds, and no error before or after them. A 403 or an answer the harness cannot read is
+// no refusal by the system, so it ends the step, unless the event took away that action's right. A revoked credential explains a refusal of its own session alone,
 // and the harness's reload of NATS for it an answer that no responder was there, while it lasts.
 // Each explained error is kept with the event's name and counted in the event's record.
 func TestAnEventExplainsOnlyTheLoadErrorsItCauses(t *testing.T) {
@@ -130,17 +131,21 @@ func TestAnEventExplainsOnlyTheLoadErrorsItCauses(t *testing.T) {
 		err    error
 		action string
 		status string
+		alone  bool
 		ends   bool
 	}{
-		{"a connection refused while the server is away", kill, webhook(3 * time.Second), syscall.ECONNREFUSED, actionWebhook, "connection_refused", false},
-		{"a 503 while the server is away", kill, webhook(3 * time.Second), listenerRefusal(http.StatusServiceUnavailable), actionWebhook, "503", false},
-		{"a 504 of a message the listener could not store while the server is away", kill, webhook(3 * time.Second), listenerRefusal(http.StatusGatewayTimeout), actionWebhook, "504", false},
-		{"a 403 while the server is away", kill, webhook(3 * time.Second), listenerRefusal(http.StatusForbidden), "", "", true},
-		{"a connection refused before the kill", kill, webhook(time.Second), syscall.ECONNREFUSED, "", "", true},
-		{"a connection refused once the server is back", kill, webhook(6 * time.Second), syscall.ECONNREFUSED, "", "", true},
-		{"a 503 that found no responder while the harness reloads NATS", revoke, webhook(3 * time.Second), noResponder, actionWebhook, "503", false},
-		{"a 503 that found no responder once the reload is over", revoke, webhook(6 * time.Second), noResponder, "", "", true},
-		{"a 403 of an action on no session while a credential is revoked", revoke, webhook(3 * time.Second), listenerRefusal(http.StatusForbidden), "", "", true},
+		{"a connection refused while the server is away", kill, webhook(3 * time.Second), syscall.ECONNREFUSED, actionWebhook, "connection_refused", false, false},
+		{"a 503 while the server is away", kill, webhook(3 * time.Second), listenerRefusal(http.StatusServiceUnavailable), actionWebhook, "503", false, false},
+		{"a 504 of a message the listener could not store while the server is away", kill, webhook(3 * time.Second), listenerRefusal(http.StatusGatewayTimeout), actionWebhook, "504", false, false},
+		{"a 500 while the server is away", kill, webhook(3 * time.Second), listenerRefusal(http.StatusInternalServerError), actionWebhook, "500", true, false},
+		{"a 403 while the server is away", kill, webhook(3 * time.Second), listenerRefusal(http.StatusForbidden), "", "", false, true},
+		{"an answer the harness cannot read while the server is away", kill, webhook(3 * time.Second), errors.New("invalid character 'x'"), "", "", false, true},
+		{"a connection refused before the kill", kill, webhook(time.Second), syscall.ECONNREFUSED, actionWebhook, "connection_refused", true, false},
+		{"a connection refused once the server is back", kill, webhook(6 * time.Second), syscall.ECONNREFUSED, actionWebhook, "connection_refused", true, false},
+		{"no answer in time once the server is back", kill, webhook(6 * time.Second), context.DeadlineExceeded, actionWebhook, "timeout", true, false},
+		{"a 503 that found no responder while the harness reloads NATS", revoke, webhook(3 * time.Second), noResponder, actionWebhook, "503", false, false},
+		{"a 503 that found no responder once the reload is over", revoke, webhook(6 * time.Second), noResponder, actionWebhook, "503", true, false},
+		{"a 403 of an action on no session while a credential is revoked", revoke, webhook(3 * time.Second), listenerRefusal(http.StatusForbidden), "", "", false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -165,8 +170,15 @@ func TestAnEventExplainsOnlyTheLoadErrorsItCauses(t *testing.T) {
 				if err != nil {
 					t.Fatalf("the step ended with %v, want it to go on", err)
 				}
-				if len(kept.Errors) != 1 || kept.Errors[0].Event != row.event.Name || kept.Errors[0].Action != row.action || kept.Errors[0].Status != row.status {
-					t.Errorf("the explained errors are %+v, want one %s of %s with status %s", kept.Errors, row.action, row.event.Name, row.status)
+				if len(kept.Errors) != 1 || (kept.Errors[0].Event == nil) != row.alone || !row.alone && *kept.Errors[0].Event != row.event.Name || kept.Errors[0].Action != row.action || kept.Errors[0].Status != row.status {
+					t.Errorf("the load errors are %+v, want one %s with status %s, explained by %s: %t", kept.Errors, row.action, row.status, row.event.Name, !row.alone)
+				}
+				refused := stepLoad(kept, 0, sched.Duration, nil).Refused["webhook_deliveries_per_s/github/push"]
+				if refused.Explained[row.status] != 1 && !row.alone || refused.Unexplained[row.status] != 1 && row.alone || len(refused.Explained)+len(refused.Unexplained) != 1 {
+					t.Errorf("the step records the refused webhook as %+v, want it unexplained: %t", refused, row.alone)
+				}
+				if row.alone {
+					return
 				}
 				counts, _ := records[0].Fields["load_errors"].(map[string]map[string]int)
 				reloads, _ := records[0].Fields["harness_reloads"].([]HarnessReload)

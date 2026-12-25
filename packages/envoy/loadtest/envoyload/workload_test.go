@@ -74,6 +74,7 @@ type workloadTestRig struct {
 	beforeSubscribe func(*http.Request, listenerwire.SubscribeRequest) error
 	withhold        bool
 	loadBefore      bool
+	refuseWebhook   func() int
 	metrics         []byte
 	countAtSend     bool
 	sessionHosts    map[string]string
@@ -269,6 +270,12 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 			_, _ = w.Write([]byte(`{}`))
 		case "/webhook/github", "/webhook/slack":
 			r.webhooks.Add(1)
+			if r.refuseWebhook != nil {
+				if status := r.refuseWebhook(); status != 0 {
+					http.Error(w, "refused", status)
+					return
+				}
+			}
 			if req.Header.Get("X-Hub-Signature-256") == "" && req.Header.Get("X-Slack-Signature") == "" {
 				http.Error(w, "no signature", 401)
 				return
@@ -2386,6 +2393,67 @@ func TestLoadWorkloadRefusesAStagedCorpusThatDiffersFromItsRun(t *testing.T) {
 // deregistration.
 // Each step also keeps every session's registrations and frames, including the sessions no event
 // touches, without carrying the preceding step's records into its own.
+// A stepped run goes on past a step whose system refuses its load: with the first step's webhooks
+// answered 503, both steps are read and the run is complete, its first step no load point and its
+// second one a point. A 404, which says that the harness asked for what is not there, ends the run
+// in its first step.
+func TestARunGoesOnPastARefusalAndEndsOnTheHarnesssOwnFault(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusServiceUnavailable, http.StatusNotFound} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+			defer cancel()
+			run := newWorkloadTestRun(ctx, t, nil)
+			phase := &run.effective.Phases[0]
+			phase.Profiles = []ResolvedProfile{phase.Profiles[0], phase.Profiles[0]}
+			phase.StepDuration = time.Second
+			var schedules atomic.Int64
+			run.rig.refuseWebhook = func() int {
+				if schedules.Load() == 1 {
+					return status
+				}
+				return 0
+			}
+			run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
+				schedules.Add(1)
+				return Schedule{Seed: seed, Duration: time.Second, Sessions: []ProfileSession{{ID: 0, Topics: 1, RegistrationInterval: time.Hour}},
+					Messages: []ProfileMessage{{At: 20 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{0}}}}},
+					Webhooks: []ProfileWebhook{{At: 30 * time.Millisecond, Route: "github", Event: "push"}, {At: 40 * time.Millisecond, Route: "github", Event: "push"}},
+				}, nil
+			}
+			end := run.run(ctx, t, "load-refused-"+strconv.Itoa(status))
+			if status == http.StatusNotFound {
+				if end.Status != StatusIncomplete || len(end.Failures) == 0 || !strings.Contains(end.Failures[0].Detail, "404") || schedules.Load() != 1 {
+					t.Fatalf("end: status=%s failures=%+v after %d steps, want it ended in its first step by the 404", end.Status, end.Failures, schedules.Load())
+				}
+				return
+			}
+			if end.Status != StatusComplete {
+				t.Fatalf("end: status=%s failures=%+v, want a complete run", end.Status, end.Failures)
+			}
+			var phases []struct {
+				Load StepLoad `json:"load"`
+			}
+			if err := json.Unmarshal(end.Phases, &phases); err != nil {
+				t.Fatal(err)
+			}
+			const webhooks = "webhook_deliveries_per_s/github/push"
+			if len(phases) != 2 || phases[0].Load.LoadPoint || !slices.Equal(phases[0].Load.Short, []string{webhooks}) ||
+				phases[0].Load.Steady[webhooks] != (LoadCounts{2, 2, 0}) || phases[0].Load.Refused[webhooks].Unexplained["503"] != 2 {
+				t.Fatalf("the first step's load is %+v, want two webhooks sent, none accepted and no load point", phases)
+			}
+			if second := phases[1].Load; !second.LoadPoint || len(second.Refused) != 0 {
+				t.Errorf("the second step's load is %+v, want a load point with nothing refused", second)
+			}
+			var steps []StepRecord
+			if err := json.Unmarshal(end.Steps, &steps); err != nil || len(steps) != 2 {
+				t.Errorf("the run read %d steps (%v), want both", len(steps), err)
+			}
+		})
+	}
+}
+
 func TestLoadWorkloadCarriesSessionsAcrossStepsAndLeavesThemRegistered(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -3281,7 +3349,9 @@ func TestAnAuthorizationReloadWaitsForNATSCompletionBeforeSampling(t *testing.T)
 			events := &EventContext{SettleBound: time.Minute}
 			events.load.event = ScheduledEvent{Name: "revoke_credential"}
 			roleSend := func(status int, body string) bool {
-				return events.explained(ctx, actionRoleSend, "", time.Now(), &listenerclient.Refusal{Status: status, Body: []byte(body)})
+				failed, _ := events.load.outages.keep(LoadError{Action: actionRoleSend, StartedAt: time.Now(), EndedAt: time.Now()},
+					&listenerclient.Refusal{Status: status, Body: []byte(body)})
+				return failed.Event != nil
 			}
 			const noResponder = `{"error":"envoy: the message bus did not answer: nats: no responders available for request"}`
 			if roleSend(http.StatusServiceUnavailable, noResponder) {
