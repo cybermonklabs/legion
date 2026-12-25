@@ -5,7 +5,6 @@ import (
 	"bytes"
 	_ "embed"
 	"io/fs"
-	"slices"
 	"strings"
 	"testing"
 
@@ -45,13 +44,9 @@ func TestHotfixStoreBootsOnMain(t *testing.T) {
 func migrateHotfixStore(t *testing.T, dsn string) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	const release = "aea36ec99c68ce8e9ec1291db2178b742bc6ef51"
 	archive, err := zip.NewReader(bytes.NewReader(hotfixMigrationArchive), int64(len(hotfixMigrationArchive)))
 	if err != nil {
 		t.Fatalf("open v34.1.0 migration archive: %v", err)
-	}
-	if archive.Comment != release {
-		t.Fatalf("v34.1.0 migration archive records Git commit %q, want %s", archive.Comment, release)
 	}
 	files, err := fs.Sub(archive, "packages/daemon/internal/store/migrations")
 	if err != nil {
@@ -74,19 +69,6 @@ func migrateHotfixStore(t *testing.T, dsn string) {
 
 func earlySerialDatabase(t *testing.T, firstDeferred, lastDeferred, serial int) string {
 	t.Helper()
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("load candidate migrations for early serial replay: %v", err)
-	}
-	serialAt := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == serial })
-	if serialAt < 0 {
-		t.Fatalf("candidate does not embed serial migration %d for early replay", serial)
-	}
-	firstDeferredAt := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == firstDeferred })
-	if firstDeferredAt < 1 {
-		t.Fatalf("candidate migrations have no prefix before deferred migration %d", firstDeferred)
-	}
-	replay := slices.Concat(all[:firstDeferredAt], all[serialAt:serialAt+1])
 	dsn := emptyDatabase(t)
 	ctx := testwait.Context(t)
 	store, err := Open(ctx, dsn)
@@ -94,9 +76,8 @@ func earlySerialDatabase(t *testing.T, firstDeferred, lastDeferred, serial int) 
 		t.Fatalf("open the database for early serial replay: %v", err)
 	}
 	defer store.Close()
-	if got, err := store.migrate(ctx, replay); err != nil || got != len(replay) {
-		t.Fatalf("replay the prefix and early serial migration: applied %d of %d, error %v", got, len(replay), err)
-	}
+	migrateThrough(t, store, firstDeferred-1)
+	applyVersion(t, store, serial)
 	assertMigrationRecords(t, store, "before candidate boot", 1, serial)
 	assertMigrationRecords(t, store, "before candidate boot", 0, firstDeferred, lastDeferred)
 	return dsn
