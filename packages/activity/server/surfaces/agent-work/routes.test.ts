@@ -416,6 +416,19 @@ test("lists aggregate metadata with stable IDs across message and issue-pair pag
       ["shared", 2],
       ["receiver", 3],
     ]);
+    const quarter = {
+      section: "message",
+      sender: "Sender",
+      bucketFrom: stamp(q(2)),
+      bucketTo: stamp(q(3)),
+    };
+    expect((await metadata(get, generation, quarter)).rows).toEqual(inbound);
+    const outside = await metadata(get, generation, {
+      ...quarter,
+      from: stamp(q(3)),
+      to: stamp(q(4)),
+    });
+    expect(outside.rows).toEqual([]);
     const { rows: between } = await metadata(get, generation, { section: "between" });
     expect(
       between.map(({ sourceIssue, targetIssue, count }) => [sourceIssue, targetIssue, count])

@@ -582,8 +582,14 @@ export class AgentWorkRead {
       ...(delivery ? ["e.channel"] : []),
     ];
     const order = keys.map((key) => `${key} DESC`).join(", ");
-    const bindings: Bindings = { ...this.members.bindings, limit };
-    const conditions = [`${at} >= $from AND ${at} < $to`];
+    const { from, to } = this.snapshot;
+    const bindings: Bindings = {
+      ...this.members.bindings,
+      limit,
+      lower: Math.max(from, bucket?.[0] ?? from),
+      upper: Math.min(to, bucket?.[1] ?? to),
+    };
+    const conditions = [`${at} >= $lower AND ${at} < $upper`];
     let source = `${table} e`;
     const focused = point === undefined && this.focus.host !== null && this.focus.session !== null;
     const scopedFirst = point === undefined && !focused && this.target === null;
@@ -629,10 +635,6 @@ export class AgentWorkRead {
     if (!delivery && !launch) {
       conditions.push("e.kind = $kind");
       bindings.kind = section;
-    }
-    if (bucket !== null) {
-      conditions.push(`${at} >= $lower AND ${at} < $upper`);
-      [bindings.lower, bindings.upper] = bucket;
     }
     if (sender !== null || name !== null) {
       conditions.push("e.name = $name");
