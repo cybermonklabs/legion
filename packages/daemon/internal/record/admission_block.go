@@ -21,7 +21,7 @@ type AdmissionBlock struct {
 	Blocked     []BlockedIssue `json:"blocked"`
 	Held        []HeldIssue    `json:"held"`
 	Rank        AdmissionRank  `json:"rank"`
-	FlowEntries []FlowEntry    `json:"flowEntries,omitempty"`
+	FlowEntries []FlowEntry    `json:"-"`
 }
 
 func (b AdmissionBlock) MarshalJSON() ([]byte, error) {
@@ -50,15 +50,20 @@ func (s *Postgres) QueueAdmissionBlock(ctx context.Context, tx pgx.Tx, project s
 	if state == nil {
 		return false, fmt.Errorf("queue the admission block of %s: the state events are off (PublishState), and the caller reads StatePublished before it judges a block", project)
 	}
-	stored, events, err := admissionEvents(block)
+	stored, flows, err := admissionEvents(block)
 	if err != nil {
 		return false, fmt.Errorf("queue the admission block of %s: encode it: %w", project, err)
 	}
-	rows := make([]OutboxRow, 0, len(events))
-	for _, event := range events {
-		row, err := NewOutboxRow(project, StateAdmission{Project: project, Run: state.run, Admission: event}, time.Time{})
+	rows := make([]OutboxRow, 0, 1+len(flows))
+	row, err := NewOutboxRow(project, StateAdmission{Project: project, Run: state.run, Admission: stored}, time.Time{})
+	if err != nil {
+		return false, fmt.Errorf("queue the admission block of %s: %w", project, err)
+	}
+	rows = append(rows, row)
+	for _, entries := range flows {
+		row, err := NewOutboxRow(project, StateFlow{Project: project, Run: state.run, Entries: entries}, time.Time{})
 		if err != nil {
-			return false, fmt.Errorf("queue the admission block of %s: %w", project, err)
+			return false, fmt.Errorf("queue the flow entries of %s: %w", project, err)
 		}
 		rows = append(rows, row)
 	}
@@ -87,32 +92,29 @@ func (s *Postgres) QueueAdmissionBlock(ctx context.Context, tx pgx.Tx, project s
 
 func admissionEvents(block AdmissionBlock) (json.RawMessage, []json.RawMessage, error) {
 	entries := block.FlowEntries
-	block.FlowEntries = nil
 	bare, err := json.Marshal(block)
 	if err != nil || len(entries) == 0 {
-		return bare, []json.RawMessage{bare}, err
+		return bare, nil, err
 	}
-	blockAlone := stateevent.Carried(bare) + stateevent.Carried([]byte(`,"flowEntries":[]`))
-	var events []json.RawMessage
+	var flows []json.RawMessage
 	for len(entries) > 0 {
-		admission, take := blockAlone, 0
+		carried, take := stateevent.Carried([]byte(`[]`)), 0
 		for ; take < len(entries); take++ {
 			entry, err := json.Marshal(entries[take])
 			if err != nil {
 				return nil, nil, err
 			}
-			grown := admission + stateevent.Carried(entry) + min(take, 1)
-			if take > 0 && grown > stateevent.AdmissionBound {
+			grown := carried + stateevent.Carried(entry) + min(take, 1)
+			if take > 0 && grown > stateevent.EventBound {
 				break
 			}
-			admission = grown
+			carried = grown
 		}
-		block.FlowEntries = entries[:take]
-		event, err := json.Marshal(block)
+		flow, err := json.Marshal(entries[:take])
 		if err != nil {
 			return nil, nil, err
 		}
-		events, entries = append(events, event), entries[take:]
+		flows, entries = append(flows, flow), entries[take:]
 	}
-	return bare, events, nil
+	return bare, flows, nil
 }

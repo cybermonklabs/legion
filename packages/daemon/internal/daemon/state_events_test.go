@@ -290,14 +290,16 @@ func decodeState(t *testing.T, topic, summary, key string, encoded []byte) publi
 		var whole bool
 		switch event.Kind {
 		case "change":
-			whole = claim.IsIssueKey(event.Issue) && len(event.Changes) > 0 && event.Admission == nil && event.Settings == nil && event.SchemaVersion == nil
+			whole = claim.IsIssueKey(event.Issue) && len(event.Changes) > 0 && event.Admission == nil && event.Entries == nil && event.Settings == nil && event.SchemaVersion == nil
 		case "admission":
-			whole = isJSONObject(event.Admission) && event.Issue == "" && event.Changes == nil && event.Settings == nil && event.SchemaVersion == nil
+			whole = isJSONObject(event.Admission) && event.Issue == "" && event.Changes == nil && event.Entries == nil && event.Settings == nil && event.SchemaVersion == nil
+		case "flow":
+			whole = isJSONArray(event.Entries) && event.Issue == "" && event.Changes == nil && event.Admission == nil && event.Settings == nil && event.SchemaVersion == nil
 		case "boot":
-			whole = isJSONObject(event.Settings) && event.SchemaVersion != nil && *event.SchemaVersion >= 0 && event.Issue == "" && event.Changes == nil && event.Admission == nil
+			whole = isJSONObject(event.Settings) && event.SchemaVersion != nil && *event.SchemaVersion >= 0 && event.Issue == "" && event.Changes == nil && event.Admission == nil && event.Entries == nil
 		}
 		if !whole {
-			t.Fatalf("event %s is no change, admission or boot carrying its own fields and no other's", raw)
+			t.Fatalf("event %s is no change, admission, flow or boot carrying its own fields and no other's", raw)
 		}
 		published.events = append(published.events, event)
 	}
@@ -307,6 +309,11 @@ func decodeState(t *testing.T, topic, summary, key string, encoded []byte) publi
 func isJSONObject(raw json.RawMessage) bool {
 	var object map[string]json.RawMessage
 	return json.Unmarshal(raw, &object) == nil && object != nil
+}
+
+func isJSONArray(raw json.RawMessage) bool {
+	var entries []json.RawMessage
+	return json.Unmarshal(raw, &entries) == nil && len(entries) > 0
 }
 
 func stateIssue() record.Issue {
@@ -818,7 +825,7 @@ func TestTheAdmissionEventCarriesTheBlockTheStateServes(t *testing.T) {
 			if len(before) == 0 {
 				t.Fatal("the first pass published no admission event")
 			}
-			if got, want := eventAdmissionBlock(before[len(before)-1]), r.servedBlock(t); !reflect.DeepEqual(got, want) {
+			if got, want := before[len(before)-1], r.servedBlock(t); !reflect.DeepEqual(got, want) {
 				t.Fatalf("the first pass's event carries the block %v, want the block the state serves, %v", got, want)
 			}
 			tc.change(t, r)
@@ -827,8 +834,8 @@ func TestTheAdmissionEventCarriesTheBlockTheStateServes(t *testing.T) {
 			if len(after) != len(before)+1 {
 				t.Fatalf("the change published %d admission events, want one", len(after)-len(before))
 			}
-			got := eventAdmissionBlock(after[len(after)-1])
-			if reflect.DeepEqual(got, eventAdmissionBlock(before[len(before)-1])) {
+			got := after[len(after)-1]
+			if reflect.DeepEqual(got, before[len(before)-1]) {
 				t.Fatalf("the change's event carries the block %v it carried before the change", got)
 			}
 			if want := r.servedBlock(t); !reflect.DeepEqual(got, want) {
@@ -836,12 +843,6 @@ func TestTheAdmissionEventCarriesTheBlockTheStateServes(t *testing.T) {
 			}
 		})
 	}
-}
-
-func eventAdmissionBlock(value any) map[string]any {
-	fields := maps.Clone(value.(map[string]any))
-	delete(fields, "flowEntries")
-	return fields
 }
 
 type listenerEnvelope struct {

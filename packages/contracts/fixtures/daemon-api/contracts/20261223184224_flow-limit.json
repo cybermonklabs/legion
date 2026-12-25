@@ -31,10 +31,6 @@
         "admission.flow.entries.*.kind": [
           "hold",
           "start"
-        ],
-        "admission.flowEntries.*.kind": [
-          "hold",
-          "start"
         ]
       }
     }
@@ -45,14 +41,6 @@
     {
       "answer": "state",
       "keyPath": "admission.flow.entries.*.kind",
-      "values": [
-        "hold",
-        "start"
-      ]
-    },
-    {
-      "answer": "state",
-      "keyPath": "admission.flowEntries.*.kind",
       "values": [
         "hold",
         "start"

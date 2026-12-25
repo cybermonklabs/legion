@@ -68,6 +68,10 @@ type StateAdmission stateevent.Admission
 
 func (StateAdmission) OutboxKind() OutboxKind { return OutboxKindStateAdmission }
 
+type StateFlow stateevent.Flow
+
+func (StateFlow) OutboxKind() OutboxKind { return OutboxKindStateFlow }
+
 type StateBoot stateevent.Boot
 
 func (StateBoot) OutboxKind() OutboxKind { return OutboxKindStateBoot }

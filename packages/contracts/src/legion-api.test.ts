@@ -521,12 +521,10 @@ test.each(["9223372036854775807", "41666666666666666666666666666"])(
           runs: [],
           entries: [entry],
         },
-        flowEntries: [entry],
       },
     });
     expect(state.admission?.flow?.repositories[0]?.limit).toBe(limit);
     expect(state.admission?.flow?.entries?.[0]?.limit).toBe(limit);
-    expect(state.admission?.flowEntries?.[0]?.limit).toBe(limit);
   }
 );
 
@@ -558,11 +556,17 @@ function stateWithAdmission(admission: Record<string, unknown>) {
 
 function flowEntryPlaces(change: Record<string, unknown>) {
   const entry = { ...flowEntryFields, ...change };
+  const message = stateMessage();
   return {
     "admission.flow.entries": stateWithAdmission({
       flow: { holds: true, repositories: [], runs: [], entries: [entry] },
     }),
-    "admission.flowEntries": stateWithAdmission({ flowEntries: [entry] }),
+    "a flow event's entries": legionStateMessage.safeParse({
+      ...message,
+      firstSeq: 42,
+      seq: 42,
+      events: [{ seq: 42, kind: "flow", entries: [entry] }],
+    }),
   };
 }
 
@@ -2404,7 +2408,7 @@ function stateMessage() {
     run: "0b9f6a52-4c1e-4f0e-9a51-7d3c2b1a0e9f",
     stateId: state.daemon.stateId,
     firstSeq: 41,
-    seq: 43,
+    seq: 44,
     at: "2026-11-18T16:00:00.123456Z",
     events: [
       {
@@ -2426,8 +2430,9 @@ function stateMessage() {
         ],
       },
       { seq: 42, kind: "admission", admission: state.admission },
+      { seq: 43, kind: "flow", entries: [flowEntryFields] },
       {
-        seq: 43,
+        seq: 44,
         kind: "boot",
         settings: state.settings,
         schemaVersion: state.daemon.schemaVersion,
@@ -2444,7 +2449,7 @@ function changeMessage(change: Record<string, unknown>) {
   };
 }
 
-test("a state message carries a change, an admission block and a boot", () => {
+test("a state message carries a change, an admission block, a pass's flow entries and a boot", () => {
   const message = stateMessage();
   expect(legionStateMessage.safeParse(message).error?.issues ?? []).toEqual([]);
   expect<unknown>(legionStateMessage.parse(message)).toEqual(message);
@@ -2574,7 +2579,7 @@ test("a state change carries one step's design-gate answer and names that step",
 
 test("a state message's events run from firstSeq to seq, under a project key", () => {
   const message = stateMessage();
-  expect(legionStateMessage.safeParse({ ...message, firstSeq: 44 }).success).toBeFalse();
+  expect(legionStateMessage.safeParse({ ...message, firstSeq: 45 }).success).toBeFalse();
   expect(
     legionStateMessage.safeParse({ ...message, events: [message.events[0], message.events[2]] })
       .success

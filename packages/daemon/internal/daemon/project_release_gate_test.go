@@ -383,6 +383,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindPullRequestBranchRead:    {{"a read of the open pull requests on a task's branch, which applies what it read as a fact", record.PullRequestBranchRead{}, false}},
 		record.OutboxKindStateChange:              {{"a state change's event", record.StateChange{}, false}},
 		record.OutboxKindStateAdmission:           {{"an admission block's event", record.StateAdmission{}, false}},
+		record.OutboxKindStateFlow:                {{"a pass's flow entries", record.StateFlow{}, false}},
 		record.OutboxKindStateBoot:                {{"a boot's event", record.StateBoot{}, false}},
 		record.OutboxKindWorkerEvent:              {{"a worker event publish that starts no role", record.WorkerEvent{}, false}},
 		record.OutboxKindRetroBound:               {{"the bound of a retro after a close", record.RetroBound{Generation: 1}, false}},

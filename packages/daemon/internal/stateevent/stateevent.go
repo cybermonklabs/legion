@@ -13,14 +13,15 @@ import (
 const (
 	KindChange    = "state_change"
 	KindAdmission = "state_admission"
+	KindFlow      = "state_flow"
 	KindBoot      = "state_boot"
 )
 
 const MessageBound = 900_000
 
-// AdmissionBound leaves room within MessageBound for the message frame and the event fields
-// around one admission block.
-const AdmissionBound = MessageBound - 4096
+// EventBound leaves room within MessageBound for the message frame and the event fields around
+// one event's body.
+const EventBound = MessageBound - 4096
 
 func Carried(encoded []byte) int {
 	return len(encoded) + bytes.Count(encoded, []byte{'"'}) + bytes.Count(encoded, []byte{'\\'})
@@ -65,6 +66,15 @@ type Admission struct {
 	Project   string          `json:"project"`
 	Run       string          `json:"run"`
 	Admission json.RawMessage `json:"admission"`
+}
+
+// Flow carries the flow decisions one admission pass wrote, in the order it wrote them, beside
+// the admission block of the same transaction and never in it: a reader applies the entries
+// without replacing the block.
+type Flow struct {
+	Project string          `json:"project"`
+	Run     string          `json:"run"`
+	Entries json.RawMessage `json:"entries"`
 }
 
 type Boot struct {
@@ -121,6 +131,16 @@ func (a Admission) Validate() error {
 	return nil
 }
 
+func (f Flow) Validate() error {
+	if err := checkRow(KindFlow, f.Project, f.Run); err != nil {
+		return err
+	}
+	if !jsonArray(f.Entries) {
+		return fmt.Errorf("a state flow row of %s carries no flow entries", f.Project)
+	}
+	return nil
+}
+
 func (b Boot) Validate() error {
 	if err := checkRow(KindBoot, b.Project, b.Run); err != nil {
 		return err
@@ -147,4 +167,13 @@ func checkRow(kind, project, run string) error {
 func jsonObject(raw json.RawMessage) bool {
 	trimmed := bytes.TrimSpace(raw)
 	return json.Valid(trimmed) && len(trimmed) > 0 && trimmed[0] == '{'
+}
+
+func jsonArray(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if !json.Valid(trimmed) || len(trimmed) == 0 || trimmed[0] != '[' {
+		return false
+	}
+	var entries []json.RawMessage
+	return json.Unmarshal(trimmed, &entries) == nil && len(entries) > 0
 }

@@ -13,6 +13,8 @@ import (
 
 const deliveryShimRecordVersion = 20261215202014
 
+const stateFlowEventsVersion = 20261225173657
+
 func databaseState(t *testing.T, store *Store) []string {
 	t.Helper()
 	state := schemaShape(t, store)
@@ -71,6 +73,24 @@ func TestEachWayBackRestoresTheDatabaseBeforeItsMigration(t *testing.T) {
 		if len(againExtra)+len(againMissing) != 0 {
 			t.Errorf("after %d up again the database holds %q it did not after the first, and lacks %q",
 				deliveryShimRecordVersion, againExtra, againMissing)
+		}
+	})
+	t.Run(strconv.Itoa(stateFlowEventsVersion), func(t *testing.T) {
+		t.Parallel()
+		block, err := migrations.WayBack(stateFlowEventsVersion)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store := emptyStore(t)
+		migrateThrough(t, store, stateFlowEventsVersion-1)
+		backExtra, backMissing, againExtra, againMissing := roundTrip(t, store, stateFlowEventsVersion, block)
+		if len(backExtra)+len(backMissing) != 0 {
+			t.Errorf("after the way back of %d the database holds %q it did not before, and lacks %q",
+				stateFlowEventsVersion, backExtra, backMissing)
+		}
+		if len(againExtra)+len(againMissing) != 0 {
+			t.Errorf("after %d up again the database holds %q it did not after the first, and lacks %q",
+				stateFlowEventsVersion, againExtra, againMissing)
 		}
 	})
 	t.Run("control: a way back that leaves shim_record standing", func(t *testing.T) {

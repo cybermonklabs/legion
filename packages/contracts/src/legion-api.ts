@@ -835,7 +835,6 @@ const legionAdmission = z.object({
   cap: z.number().int().nonnegative().optional(),
   p0Holders: z.number().int().nonnegative().optional(),
   p0Bound: legionP0Bound.optional(),
-  flowEntries: z.array(legionFlowEntry).optional(),
   flow: z
     .object({
       holds: z.boolean().optional(),
@@ -1259,6 +1258,11 @@ const legionStateEvent = z.discriminatedUnion("kind", [
     changes: z.array(legionStateChange).min(1),
   }),
   z.object({ seq: legionStateSeq, kind: z.literal("admission"), admission: legionAdmission }),
+  z.object({
+    seq: legionStateSeq,
+    kind: z.literal("flow"),
+    entries: z.array(legionFlowEntry).min(1),
+  }),
   z.object({
     seq: legionStateSeq,
     kind: z.literal("boot"),

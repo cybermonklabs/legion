@@ -234,7 +234,7 @@ func TestFlowReplayedKeptFactsCarryEachEntryOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err = db.Query(t.Context(), `select kind, issue, payload from outbox where kind=$1 order by id`, string(record.OutboxKindStateAdmission))
+	rows, err = db.Query(t.Context(), `select kind, issue, payload from outbox where kind=$1 order by id`, string(record.OutboxKindStateFlow))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,18 +252,16 @@ func TestFlowReplayedKeptFactsCarryEachEntryOnce(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var block struct {
-			FlowEntries []struct{ ID int64 }
-		}
-		if err := json.Unmarshal(payload.(record.StateAdmission).Admission, &block); err != nil {
+		var entries []struct{ ID int64 }
+		if err := json.Unmarshal(payload.(record.StateFlow).Entries, &entries); err != nil {
 			t.Fatal(err)
 		}
-		for _, entry := range block.FlowEntries {
+		for _, entry := range entries {
 			carried = append(carried, entry.ID)
 		}
 	}
 	if len(committed) < 2 || !slices.Equal(carried, committed) {
-		t.Fatalf("flow entry ids of the admission events queued for publication, in order: got %v, want each committed entry once, %v (the hold, then the start the replayed merge admitted)",
+		t.Fatalf("flow entry ids of the flow rows queued for publication, in order: got %v, want each committed entry once, %v (the hold, then the start the replayed merge admitted)",
 			carried, committed)
 	}
 }

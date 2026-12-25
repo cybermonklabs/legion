@@ -196,14 +196,17 @@ func (m stateMessage) continues(last part) bool {
 const (
 	eventChange    = "change"
 	eventAdmission = "admission"
+	eventFlow      = "flow"
 	eventBoot      = "boot"
 )
 
-// stateEvent is one state event, in the members of its three kinds Dispatch reads: a change names
+// stateEvent is one state event, in the members of the kinds Dispatch reads: a change names
 // its issue and the fields that moved; an admission event carries the judged admission block
 // without `p0Bound`, of which Dispatch keeps its own members including `p0Holders` (Admission); a
 // boot carries the settings the state route serves and the schema version of the daemon's store
-// once the boot's migrations ran.
+// once the boot's migrations ran. A flow event carries the flow decisions one admission pass
+// wrote; Dispatch observes none of them, and it must leave the admission observation as the
+// admission event of the same transaction left it (observe).
 type stateEvent struct {
 	Seq           int64                      `json:"seq"`
 	Kind          string                     `json:"kind"`
@@ -328,6 +331,9 @@ func (e *stateEvent) observe() error {
 		e.observations = []Observation{{IssueKey: AdmissionKey, Field: FieldAdmission, Value: admissionValue(e.Admission)}}
 	case eventBoot:
 		e.observations = []Observation{{IssueKey: AdmissionKey, Field: FieldSettings, Value: settingsValue(e.Settings)}}
+	case eventFlow:
+		// Nothing: the pass's flow entries belong to no field Dispatch observes, and the
+		// admission block stands as the admission event of the same transaction left it.
 	}
 	return nil
 }
