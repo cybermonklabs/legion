@@ -335,6 +335,7 @@ func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration M
 	var timedOut *LockTimeoutError
 	if statement.Drop && errors.As(execErr, &timedOut) {
 		timedOut.Drop = true
+		time.Sleep(11 * time.Second)
 	}
 	if statement.Build.Unique {
 		return uniqueBuildError(execErr, statement.Build)
