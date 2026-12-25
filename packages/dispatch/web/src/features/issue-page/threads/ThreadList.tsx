@@ -45,7 +45,7 @@ import {
   threadEventsQuery,
 } from "./thread-reads";
 import type { ThreadRecord, ThreadSource } from "./thread-records";
-import { type RowNames, threadRow } from "./thread-row";
+import { type RowNames, type RowText, threadRow } from "./thread-row";
 
 export function useRowNames(
   project: string,
@@ -79,6 +79,7 @@ export interface ChoiceView {
   readonly rows: readonly ThreadRecord[] | undefined;
   readonly left: number;
   readonly busy: boolean;
+  readonly held: boolean;
   readonly failed: readonly FailedRead[];
   readonly olderBuild: boolean;
 }
@@ -161,8 +162,8 @@ function useMergedChoice({
     }
   });
   const drawn = on && answered.length > 0 && answered.every((route) => route.pages !== undefined);
-  const refilling =
-    merged.refill.length > 0 && merged.refill.every((at) => answered[at]?.nextFailed !== true);
+  const waiting = merged.refill.length > 0;
+  const refilling = waiting && merged.refill.every((at) => answered[at]?.nextFailed !== true);
   const refreshing = new Set(
     routes
       .filter((route) => {
@@ -172,17 +173,18 @@ function useMergedChoice({
       .map((route) => route.id)
   );
   const lastDrawn = useRef<DrawnRows | undefined>(undefined);
+  const fresh: DrawnRows = {
+    left: merged.left,
+    routeOf: routeOfRecords(answered),
+    rows: merged.rows,
+  };
   const now: DrawnRows | undefined = !drawn
     ? undefined
-    : refilling
-      ? (lastDrawn.current ?? { routeOf: routeOfRecords(answered), rows: merged.rows })
-      : keptThrough(
-          { routeOf: routeOfRecords(answered), rows: merged.rows },
-          lastDrawn.current,
-          refreshing
-        );
+    : waiting
+      ? (lastDrawn.current ?? fresh)
+      : keptThrough(fresh, lastDrawn.current, refreshing);
   useLayoutEffect(() => {
-    if (now === undefined || refilling) return;
+    if (now === undefined || waiting) return;
     lastDrawn.current = now;
     if (refreshing.size === 0) {
       whole.current =
@@ -192,13 +194,15 @@ function useMergedChoice({
   return {
     busy: refilling,
     failed: on ? routes.flatMap(failedRoute) : [],
-    left: drawn && (refilling || merged.refill.length === 0) ? merged.left : 0,
+    held: drawn && waiting && !refilling,
+    left: now?.left ?? 0,
     olderBuild: on && routes.some((route) => isNotOfferedYet(route.error)),
     rows: now?.rows,
   };
 }
 
 interface DrawnRows {
+  readonly left: number;
   readonly rows: readonly ThreadRecord[];
   readonly routeOf: ReadonlyMap<string, string>;
 }
@@ -239,7 +243,7 @@ function keptThrough(
     routeOf.set(record.id, route);
     anchor = record.id;
   }
-  return rows.length === fresh.rows.length ? fresh : { routeOf, rows };
+  return rows.length === fresh.rows.length ? fresh : { left: fresh.left, routeOf, rows };
 }
 
 function heldThreads(routes: readonly RouteRead[]): ReadonlyMap<string, readonly ThreadRecord[]> {
@@ -326,6 +330,7 @@ function useWaitingChoice({
   return {
     busy: ready < asked.length,
     failed: on ? failed : [],
+    held: false,
     left: pages?.left ?? 0,
     olderBuild: false,
     read: unheld.flatMap((row) => fetched.get(row.thread_id) ?? []),
@@ -502,27 +507,44 @@ const EMPTY_LINES: Readonly<Record<ThreadChoice, string>> = {
   waiting: EMPTY_STATE_LINES.threads_waiting,
 };
 
-const ListRow = memo(function ListRow({
-  issueKey,
-  mark,
-  names,
-  record,
-}: {
-  readonly issueKey: string;
-  readonly mark: string | undefined;
-  readonly names: RowNames;
-  readonly record: ThreadRecord;
-}): ReactNode {
+const ListRow = memo(
+  function ListRow({
+    issueKey,
+    mark,
+    record,
+    text,
+  }: {
+    readonly issueKey: string;
+    readonly mark: string | undefined;
+    readonly record: ThreadRecord;
+    readonly text: RowText;
+  }): ReactNode {
+    return (
+      <ThreadRow
+        href={buildIssuePath({ key: issueKey, kind: "threads", record: record.id })}
+        issueKey={issueKey}
+        mark={mark}
+        record={record}
+        text={text}
+      />
+    );
+  },
+  (before, after) =>
+    before.issueKey === after.issueKey &&
+    before.mark === after.mark &&
+    before.record === after.record &&
+    sameRowText(before.text, after.text)
+);
+
+function sameRowText(one: RowText, two: RowText): boolean {
   return (
-    <ThreadRow
-      href={buildIssuePath({ key: issueKey, kind: "threads", record: record.id })}
-      issueKey={issueKey}
-      mark={mark}
-      record={record}
-      text={threadRow(record, names)}
-    />
+    one.kind === two.kind &&
+    one.agent === two.agent &&
+    one.activity === two.activity &&
+    one.people.length === two.people.length &&
+    one.people.every((name, at) => name === two.people[at])
   );
-});
+}
 
 export function ThreadList({
   issue,
@@ -569,13 +591,13 @@ export function ThreadList({
               issueKey={issue.key}
               key={record.id}
               mark={recordMark(record, marks)}
-              names={names}
               record={record}
+              text={threadRow(record, names)}
             />
           ))}
         </ol>
       )}
-      <ShowNext busy={view.busy} left={view.left} onShow={showNext} />
+      <ShowNext busy={view.busy} held={view.held} left={view.left} onShow={showNext} />
       <button
         className={`self-start rounded-lg border px-3 py-1 text-sm font-medium ${focusVisibleRing} ${pageLineBorder} ${pageMutedText}`}
         onClick={onNewThread}

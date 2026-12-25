@@ -200,7 +200,7 @@ interface Server {
   commentsNext:
     | CommentThreadPage
     | null
-    | ((before: string) => CommentThreadPage | Promise<CommentThreadPage>);
+    | ((before: string) => CommentThreadPage | null | Promise<CommentThreadPage | null>);
   messages: MessageThreadPage;
   messagesHeld: Promise<void> | undefined;
   agents: MessageThreadPage;
@@ -745,7 +745,7 @@ describe("live updates (R14)", () => {
 });
 
 describe("refills (R14)", () => {
-  test("a next page that fails takes Show the next 20 away until Retry reads it, and Retry draws the next 20 rows", async () => {
+  test("a next page that fails keeps Show the next 20 in place and focused but unavailable, not busy, until Retry reads it, and Retry draws the next 20 rows", async () => {
     const client = signedInAsReader(
       new QueryClient({
         defaultOptions: {
@@ -758,12 +758,19 @@ describe("refills (R14)", () => {
     try {
       await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
       drawn.server.commentsNext = null;
-      await user.click(showNext());
+      const pressed = showNext();
+      await user.click(pressed);
       await screen.findByText(ANSWER_LINES.threads_unreadable);
-      expect(
-        screen.queryByRole("button", { name: new RegExp(`^${DASHBOARD_WORDS.next_twenty}`) }),
-        "Show the next 20 offers more rows while a page it needs failed"
-      ).toBeNull();
+      expect(showNext(), "Show the next 20 left the page while a page it needs failed").toBe(
+        pressed
+      );
+      expect(pressed, "Show the next 20 is not unavailable").toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
+      expect(pressed, "Show the next 20 says a read is running").not.toHaveAttribute("aria-busy");
+      expect(document.activeElement, "the press lost the keyboard focus").toBe(pressed);
+      await user.click(pressed);
       expect(rows().length, "the rows moved while the next page failed").toBe(20);
       drawn.server.commentsNext = COMMENTS_NEXT;
       await user.click(screen.getByRole("button", { name: CONTROL_LABELS.retry }));
@@ -911,7 +918,7 @@ describe("refills (R14)", () => {
     }
   });
 
-  test("a list the reader showed to its end, whose rows fill its pages exactly, reads the page a new thread pushes its last row onto with no press, and keeps every row drawn", async () => {
+  test("a list the reader showed to its end, whose rows fill its pages exactly, reads the page a new thread pushes its last row onto with no press, keeps every row and the end of the list through that read's failure, and draws the new thread above them once Retry reads it", async () => {
     const threads = Array.from({ length: 41 }, (_unused, index): CommentThreadRow => {
       const time = new Date(Date.parse("2026-11-20T12:00:00Z") - index * 60_000)
         .toISOString()
@@ -949,7 +956,15 @@ describe("refills (R14)", () => {
     const pushedThree = page(threads.slice(40), 0);
     const third = Promise.withResolvers<void>();
     const asked: string[] = [];
-    const drawn = drawAt(threadsAt(), undefined, {
+    let thirdFails = true;
+    const client = signedInAsReader(
+      new QueryClient({
+        defaultOptions: {
+          queries: { retry: false, retryDelay: 0, staleTime: Number.POSITIVE_INFINITY },
+        },
+      })
+    );
+    const drawn = drawAt(threadsAt(), client, {
       asks: { ...ASKS, before: null, remaining: 0, threads: [] },
       comments: shownOne,
       commentsNext: async (before) => {
@@ -957,7 +972,7 @@ describe("refills (R14)", () => {
         if (before === pushedOne.before) return pushedTwo;
         if (before === pushedTwo.before) {
           await third.promise;
-          return pushedThree;
+          return thirdFails ? null : pushedThree;
         }
         return shownTwo;
       },
@@ -989,12 +1004,24 @@ describe("refills (R14)", () => {
       );
       expect(rowIds(), "the rows drawn moved while the next page was out").toEqual(paged);
       await act(async () => third.resolve());
+      await screen.findByText(ANSWER_LINES.threads_unreadable);
+      expect(rowIds(), "the failed page took a drawn row away").toEqual(paged);
+      expect(
+        screen.queryByRole("button", { name: new RegExp(`^${DASHBOARD_WORDS.next_twenty}`) }),
+        "the failed page put a row into the number left"
+      ).toBeNull();
+      thirdFails = false;
+      await user.click(screen.getByRole("button", { name: CONTROL_LABELS.retry }));
       await waitFor(() =>
         expect(rowIds(), "the new thread is not drawn above every row").toEqual([root.id, ...paged])
       );
       expect(
         screen.queryByRole("button", { name: new RegExp(`^${DASHBOARD_WORDS.next_twenty}`) }),
         "the last row moved into the number left"
+      ).toBeNull();
+      expect(
+        screen.queryByText(ANSWER_LINES.threads_unreadable),
+        "Retry left the failed line"
       ).toBeNull();
     } finally {
       third.resolve();
