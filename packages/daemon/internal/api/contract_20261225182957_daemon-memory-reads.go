@@ -1,8 +1,9 @@
 package api
 
 // 20261225182957 daemon-memory-reads: GET /legion/v1/operator/heap requires the operator
-// bearer and a loopback socket peer. It serves a complete Go heap profile of up to
-// 4 MiB as application/octet-stream with Cache-Control: no-store and Content-Length.
+// bearer and a loopback socket peer. It serves a complete Go heap profile within
+// a response budget based on profiler bucket size, as application/octet-stream
+// with Cache-Control: no-store and Content-Length.
 // HEAD is refused with 405. Busy captures and attempts less than three seconds apart
 // return 429. Capture requires a verified encoding budget above a 512 MiB
 // memory cgroup reserve and a five-second socket write deadline.

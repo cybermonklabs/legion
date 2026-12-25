@@ -22,6 +22,8 @@ func TestOperatorHeapChecksMemoryBeforeStartingCapture(t *testing.T) {
 		{"unreadable cgroup budget", 0, false, 2 << 20, true, http.StatusServiceUnavailable, 0},
 		{"large profiler with room to encode", 1 << 30, true, 16 << 20, true, http.StatusOK, 1},
 		{"same profiler without room to encode", 550 << 20, true, 16 << 20, true, http.StatusServiceUnavailable, 0},
+		{"at encoding budget boundary", 592 << 20, true, 16 << 20, true, http.StatusOK, 1},
+		{"one byte below encoding budget boundary", (592 << 20) - 1, true, 16 << 20, true, http.StatusServiceUnavailable, 0},
 		{"small profiler with no surplus above reserve", 512 << 20, true, 2 << 20, true, http.StatusServiceUnavailable, 0},
 		{"unreadable profiler size", 1 << 30, true, 0, false, http.StatusServiceUnavailable, 0},
 		{"available memory and small profiler", 1 << 30, true, 2 << 20, true, http.StatusOK, 1},
@@ -50,22 +52,25 @@ func TestOperatorHeapChecksMemoryBeforeStartingCapture(t *testing.T) {
 
 func TestOperatorHeapRefusesAnOversizedCaptureBeforeWritingIt(t *testing.T) {
 	t.Parallel()
-	const bodyLimit = 4 << 20
 	for _, tc := range []struct {
 		name       string
+		buckets    uint64
+		bodyLimit  int
 		overflow   bool
 		wantStatus int
 	}{
-		{"at the limit", false, http.StatusOK},
-		{"over the limit", true, http.StatusServiceUnavailable},
+		{"small profiler at the limit", 2 << 20, (4 << 20) + (512 << 10), false, http.StatusOK},
+		{"small profiler over the limit", 2 << 20, (4 << 20) + (512 << 10), true, http.StatusServiceUnavailable},
+		{"large profiler at the limit", 16 << 20, 8 << 20, false, http.StatusOK},
+		{"large profiler over the limit", 16 << 20, 8 << 20, true, http.StatusServiceUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			profileBody := strings.Repeat("p", bodyLimit)
+			profileBody := strings.Repeat("p", tc.bodyLimit)
 			server := NewServer("127.0.0.1", 0, Options{
 				OperatorToken: testOperatorToken,
 				heapProfileInputs: heapProfileInputs{
 					readHeadroom: func() (uint64, bool) { return 1 << 30, true },
-					readBuckets:  func() (uint64, bool) { return 2 << 20, true },
+					readBuckets:  func() (uint64, bool) { return tc.buckets, true },
 					write: func(w io.Writer) error {
 						if _, err := io.WriteString(w, profileBody); err != nil {
 							return err

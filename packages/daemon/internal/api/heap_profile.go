@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/netip"
 	"runtime/metrics"
@@ -14,12 +15,13 @@ import (
 )
 
 const (
-	heapProfileCooldown         = 3 * time.Second
-	heapProfileWriteTimeout     = 5 * time.Second
-	heapProfileMinHeadroom      = 512 << 20
-	heapProfileEncodingOverhead = 16 << 20
-	heapProfileEncodingFactor   = 4
-	heapProfileMaxBytes         = 4 << 20
+	heapProfileCooldown              = 3 * time.Second
+	heapProfileWriteTimeout          = 5 * time.Second
+	heapProfileMinHeadroom           = 512 << 20
+	heapProfileEncodingOverhead      = 16 << 20
+	heapProfileEncodingFactor        = 4
+	heapProfileBaseResponseBytes     = 4 << 20
+	heapProfileResponseBucketDivisor = 4
 )
 
 type heapProfileInputs struct {
@@ -98,7 +100,8 @@ func (s *server) heapProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = controller.SetWriteDeadline(time.Time{}) }()
 
-	var profile heapProfileBuffer
+	responseLimit := min(uint64(math.MaxInt), heapProfileBaseResponseBytes+buckets/heapProfileResponseBucketDivisor)
+	profile := heapProfileBuffer{limit: int(responseLimit)}
 	err = s.heapProfileInputs.write(&profile)
 	status, body := http.StatusOK, profile.bytes
 	if profile.oversized || err != nil {
@@ -125,20 +128,22 @@ func (s *server) heapProfile(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-var errHeapProfileTooLarge = errors.New("heap profile exceeds 4 MiB")
+var errHeapProfileTooLarge = errors.New("heap profile exceeds its response budget")
 
 type heapProfileBuffer struct {
+	limit     int
 	bytes     []byte
 	oversized bool
 }
 
 func (b *heapProfileBuffer) Write(p []byte) (int, error) {
-	if b.oversized || len(p) > heapProfileMaxBytes-len(b.bytes) {
+	if b.oversized || len(p) > b.limit-len(b.bytes) {
 		b.oversized = true
 		return 0, errHeapProfileTooLarge
 	}
-	if size := len(b.bytes) + len(p); size > cap(b.bytes) {
-		grown := make([]byte, len(b.bytes), min(heapProfileMaxBytes, max(size, 2*cap(b.bytes))))
+	if size, capacity := len(b.bytes)+len(p), cap(b.bytes); size > capacity {
+		capacity += min(capacity, b.limit-capacity)
+		grown := make([]byte, len(b.bytes), max(size, capacity))
 		copy(grown, b.bytes)
 		b.bytes = grown
 	}
