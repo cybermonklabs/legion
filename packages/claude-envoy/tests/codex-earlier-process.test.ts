@@ -7,7 +7,6 @@ import {
   agentStreamControlSubject,
   agentStreamFramesSubject,
 } from "@legion/contracts"
-import { useRowGuard } from "@legion/test-fixtures/deadline"
 import {
   codexSessionRecordFile,
   readCodexSessionRecord,
@@ -57,45 +56,40 @@ function lastSubagents(
   return undefined
 }
 
-test(
-  "a Codex server's live view runs a subagent its session's codex process started before the server did",
-  async () => {
-    useRowGuard(60_000)
-    const run = await startReopenServer({
-      sessionId: SESSION,
-      args: ["--host", "codex"],
-      env: (stateDirectory) => ({ PLUGIN_DATA: stateDirectory }),
-      prepare: async (stateDirectory) => {
-        await codexSession(SESSION)(stateDirectory)
-        const rollout = join(stateDirectory, "rollout.jsonl")
-        await writeFile(rollout, spawnedAt(Date.now()))
-        const file = codexSessionRecordFile(stateDirectory, process.pid)
-        const record = await readCodexSessionRecord(file)
-        if (record === undefined) throw new Error("the session record was not written")
-        await writeCodexSessionRecord(file, { ...record, transcript_path: rollout })
-      },
-      releases,
-    })
-    const { broker } = run
-    const control = agentStreamControlSubject(SESSION)
-    await waitFor(
-      async () => broker.subscribed.includes(control),
-      "the live view's control subject",
-      run.state,
-    )
-    broker.deliver(control, JSON.stringify(watchRequest))
-    let subagents: readonly AgentStreamSubagent[] | undefined
-    await waitFor(
-      async () => {
-        subagents = lastSubagents(broker.published)
-        return subagents !== undefined && subagents.length > 0
-      },
-      "the subagents frame",
-      run.state,
-    )
-    expect(subagents?.map(({ id, state }) => ({ id, state }))).toEqual([
-      { id: CHILD, state: "pending" },
-    ])
-  },
-  60_000,
-)
+test("a Codex server's live view runs a subagent its session's codex process started before the server did", async () => {
+  const run = await startReopenServer({
+    sessionId: SESSION,
+    args: ["--host", "codex"],
+    env: (stateDirectory) => ({ PLUGIN_DATA: stateDirectory }),
+    prepare: async (stateDirectory) => {
+      await codexSession(SESSION)(stateDirectory)
+      const rollout = join(stateDirectory, "rollout.jsonl")
+      await writeFile(rollout, spawnedAt(Date.now()))
+      const file = codexSessionRecordFile(stateDirectory, process.pid)
+      const record = await readCodexSessionRecord(file)
+      if (record === undefined) throw new Error("the session record was not written")
+      await writeCodexSessionRecord(file, { ...record, transcript_path: rollout })
+    },
+    releases,
+  })
+  const { broker } = run
+  const control = agentStreamControlSubject(SESSION)
+  await waitFor(
+    async () => broker.subscribed.includes(control),
+    "the live view's control subject",
+    run.state,
+  )
+  broker.deliver(control, JSON.stringify(watchRequest))
+  let subagents: readonly AgentStreamSubagent[] | undefined
+  await waitFor(
+    async () => {
+      subagents = lastSubagents(broker.published)
+      return subagents !== undefined && subagents.length > 0
+    },
+    "the subagents frame",
+    run.state,
+  )
+  expect(subagents?.map(({ id, state }) => ({ id, state }))).toEqual([
+    { id: CHILD, state: "pending" },
+  ])
+})
