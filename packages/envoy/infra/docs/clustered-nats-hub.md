@@ -45,20 +45,30 @@ to `maxFileStoreGb`, with no memory store, and monitoring listens on 8222. The p
 zone, held hard (`topology.kubernetes.io/zone`, `maxSkew: 1`, `DoNotSchedule`, `minDomains: 3`), so
 on a cluster with nodes in fewer than three zones a pod stays Pending rather than share a zone. A
 change of `users` rewrites `auth.conf` alone, which the reloader applies without restarting a
-server; while `authCallout` is set, only a change of a user's grant or name does, since a name is
-only a comment in `auth.conf` and keeps its key in `auth_users`. Four changes restart the hub
-pods one at a time instead, each through an annotation on the pod template, since nats-server
-refuses to reload them: a change of `sessionUser` (a changed `no_auth_user`); a change of the
-file store's limit, `maxFileStoreGb` given or derived (a lower `max_file_store` is refused, and a
-refused reload blocks every later one, a `users` change's included, until the server restarts);
-and, while `authCallout` is set, a change of the callout's lines (`core.Authorization.CalloutLines()`:
-the `auth_callout` block, the ping lines and, beside `privateProjects`, the server tag), which a
-change of `authCallout`, of `privateProjects`, of the keys in `users`, a user added or removed
-among them, or of the session listener's key, its move between a seed and `natsAudience` included,
-makes (`auth_users` lists every user's key, and a listener with `natsAudience` has none); and a
-change to any value of the rendered WebSocket block (its annotation is the SHA-256 of that block).
+server, unless it changes what an annotation below holds: a change of a user's allow only reloads,
+and so does a change of the name of a user with no deny, since a name is only a comment in
+`auth.conf` and keeps its key in `auth_users`, and, without `authCallout`, a user with no deny
+added or removed. Six changes restart the hub pods one at a time instead, each through an annotation
+on the pod template, since nats-server refuses to reload them or a reload does not show that every
+server and connection took them: a change of `sessionUser` (a changed `no_auth_user`); a change of
+the file store's limit, `maxFileStoreGb` given or derived (a lower `max_file_store` is refused, and
+a refused reload blocks every later one, a `users` change's included, until the server restarts);
+while `authCallout` is set, a change of the callout's lines (`core.Authorization.CalloutLines()`:
+the `auth_callout` block, the ping lines and the server tags, `privateProjects`' and the layout
+step's), which a change of `authCallout`, of `privateProjects`, of `accountLayout`, of the keys in
+`users`, a user added or removed among them, or of the session listener's key, its move between a
+seed and `natsAudience` included, makes (`auth_users` lists every user's key, and a listener with
+`natsAudience` has none); a change of the deny digest (`envoy-infra.sjawhar.dev/deny-render`,
+`core.DenyRenderDigestOf`), which holds each static user's name and nonempty deny set alone, so a
+render that adds or drops any user's deny or renames a user that has one changes it, and a step or
+the held marker alone leaves it unchanged, since a reload proves neither that every server took
+the new deny nor that a callout connection took a new grant; entering or leaving the held render
+(`envoy-infra.sjawhar.dev/held-render`, which only a render holding the held render's marker line
+carries), since a reload proves neither that every server took the held grants nor that it gave
+them back; and a change to any value of the rendered WebSocket block (its annotation is the
+SHA-256 of that block).
 [A reload, not a replacement](nats-hub.md#a-reload-not-a-replacement) says why a change of
-the ping lines or the server tag, either of which nats-server can reload, rolls the pods too.
+the ping lines or the server tags, either of which nats-server can reload, rolls the pods too.
 The StatefulSet carries `config.kubernetes.io/depends-on` naming the chart's ConfigMap
 `<n>-config`, so Pulumi applies it only once the ConfigMap holding the new `nats.conf` and
 `auth.conf` is applied, and every restarted pod starts on them.
@@ -112,9 +122,12 @@ is replaced can fail to start because the old pod has not mounted the certificat
 | `metricsNamespaces` | `gmp-system`, `gke-gmp-system` | The namespaces admitted to the exporter's port, 7777, with the same rules: by default Google Managed Prometheus's, whose collectors run in `gmp-system` on a Standard cluster and in `gke-gmp-system` on Autopilot. |
 | `users` | none | The NATS server's nkey users, as [for `gcp:NatsHub`](nats-hub.md#the-hubs-users). At least one is required unless the hub runs a session listener, which with a seed is a user of its own. A listener with `natsAudience` is no user, and the `authCallout` it needs names its `serviceUser` among `users`. |
 | `sessionUser` | unset | `name` and `nkey`, the user a TCP client presenting no credential becomes, granted `SessionPermissions()`, as for `gcp:NatsHub`. With `websocket`, it cannot connect over WebSocket. |
-| `authCallout` | unset | The auth service's callout, a `nats:AuthCallout` (`issuer`, `xkey`, `serviceUser`, each required), as for `gcp:NatsHub` (see [The auth service](nats-hub.md#the-auth-service)). The session listener, `listener` or `tailnet.listener`, stays beside it. With a seed the listener connects as a user with a stored seed, whose key is in `auth_users`, so it never reaches the auth service, and `privateProjects` refuses it; with `natsAudience` it connects through the auth service by a projected token of its own ServiceAccount, and the hub renders no user for it ([The session listener](#the-session-listener)). While `sessionUser` is set, a TCP client presenting no credential still becomes the session user past the auth service. Set, `auth.conf` ends with the ping lines, followed beside `privateProjects` by the server tag ([NATS authorization](nats-authorization.md)), and `nats.conf`'s `cluster` block keeps the routes' ping at `ping_interval: "30s"` and `ping_max: 2` ([routes](nats-hub.md#two-ports-guarded-by-the-networkpolicy-alone-unless-routeauthorization-has-reached-authorization)). The hub pods' annotation `envoy-infra.sjawhar.dev/auth-callout` is the SHA-256 of `core.Authorization.CalloutLines()`, the `auth_callout` block, the ping lines and, beside `privateProjects`, the server tag, so a change to `authCallout`, to the keys of `users` or the listener's key while it is set, the listener's move between a seed and `natsAudience` among them, to `privateProjects`, or to the ping lines rolls the hub pods ([why](nats-hub.md#a-reload-not-a-replacement)). A change of a user's grant alone does not roll them. Unset, the hub renders exactly what it rendered before callouts existed. |
+| `authCallout` | unset | The auth service's callout, a `nats:AuthCallout` (`issuer`, `xkey`, `serviceUser`, each required), as for `gcp:NatsHub` (see [The auth service](nats-hub.md#the-auth-service)). The session listener, `listener` or `tailnet.listener`, stays beside it. With a seed the listener connects as a user with a stored seed, whose key is in `auth_users`, so it never reaches the auth service, and `privateProjects` refuses it; with `natsAudience` it connects through the auth service by a projected token of its own ServiceAccount, and the hub renders no user for it ([The session listener](#the-session-listener)). While `sessionUser` is set, a TCP client presenting no credential still becomes the session user past the auth service. Set, `auth.conf` ends with the ping lines, followed beside `privateProjects` or `accountLayout` by the server tags ([NATS authorization](nats-authorization.md)), and `nats.conf`'s `cluster` block keeps the routes' ping at `ping_interval: "30s"` and `ping_max: 2` ([routes](nats-hub.md#two-ports-guarded-by-the-networkpolicy-alone-unless-routeauthorization-has-reached-authorization)). The hub pods' annotation `envoy-infra.sjawhar.dev/auth-callout` is the SHA-256 of `core.Authorization.CalloutLines()`, the `auth_callout` block, the ping lines and the server tags, `privateProjects`' and the layout step's, so a change to `authCallout`, to the keys of `users` or the listener's key while it is set, the listener's move between a seed and `natsAudience` among them, to `privateProjects`, to `accountLayout`, or to the ping lines rolls the hub pods ([why](nats-hub.md#a-reload-not-a-replacement)). A change of a user's grant alone leaves this annotation as it was; one that adds or drops a deny rolls the pods through the deny digest instead (above). Unset, the hub renders exactly what it rendered before callouts existed. |
 | `websocket` | unset | Enables TLS WebSocket beside TCP. Required fields: `hostname`, a DNS name such as `nats.internal.example`, and `tlsSecretName`, the existing TLS Secret's name in the hub namespace. Requires `authCallout`; the component configures `hostname:443` as NATS's WebSocket advertise address. |
 | `privateProjects` | `false` | The deployment may make a Dispatch project private, as for `gcp:NatsHub`: refused without `authCallout`, beside `sessionUser`, beside any entry of `users` but `authCallout.serviceUser`, beside the session listener (`listener` or `tailnet.listener`) with a seed, whose user connects by a stored seed, beside a `tailnet.listener` with `natsAudience` and no `clientNamespaces`, naming `tailnet.listener`, since that listener serves `/v1` with no credential and answers every project's sessions and messages to every caller the tailnet hosts forward, when `authCallout.serviceUser` is not a `permissions` entry or is granted more than the auth service's grant, and beside `monitorNamespaces`. A listener with `natsAudience` that requires every caller's token, the hub's own `listener` or a `tailnet.listener` with `clientNamespaces`, is taken. Set, the chart waits on the hub pods' NetworkPolicy, so no pod takes the server tag, by reload or by restart, before the policy that closes the monitoring port, 8222, is applied. Nothing orders its removal, so turn it off only after every project is public again, and give `monitorNamespaces` back only in a later apply, after the removal has restarted every hub pod on the untagged lines (see [The auth service](nats-hub.md#the-auth-service)). |
+| `accountLayout` | unset | The account layout step the hub's `auth.conf` declares ([The account layout](nats-hub.md#the-account-layout)). Unset or `""`, the one-account render with no step tag, and the auth service places every client in the account `BROKER_NATS_ACCOUNT` names. `first-hold` or `containment`, that step's accounts block, written from `packages/envoy/natslayout`'s declaration once the layout's verifier passes it, with the callout's account `CLIENTS` and the server tag `envoy-layout-<step>`; it needs `authCallout`. At the containment step the verifier judges `natslayout/reviewed`'s cut writer sets, not the rendered listener grants. Any other value is refused, naming the steps. A change rolls the hub's pods, since the tag is one of the callout's lines, and leaves the deny digest unchanged. |
+| `accountLayoutEdgeMachines` | none | The machine ids of the edge listeners whose inbox prefixes the step's delivery exports name. Set it from the same edge-listener list as the broker's `BROKER_NATS_SERVICES` (its `edge-listener` entries), so every edge listener the auth service admits has its exports. At the containment step a push consumer's deliveries reach `CLIENTS` only under its connection's per-account prefix, such as `_INBOX.notifications.<nuid>` for a stream `JETSTREAM` holds, so a deployment's clients must use their per-account prefixes before the cut is applied; the listener and an edge listener each name their inboxes under one prefix, neither per account. There each store account that holds a stream an edge listener creates consumers on exports that listener's inbox prefix under its account word, `_INBOX_envoy_edge_<machine id>.<word>.>`: `JETSTREAM` for the notification stream, and `LEGACY`, `ROLECLAIMS` and `CISTATE` for the buckets it watches ([The account layout](nats-hub.md#the-account-layout)). Refused without `accountLayout`. |
+| `heldRender` | `false` | The held render, which the writer hold applies for a hold's length: each static writer with no stop path of its own, the session user, each `daemon` user and each `permissions` user whose publish allow overlaps the JetStream API or the acknowledgements, holds its held grant ([The held render](nats-hub.md#the-held-render)). Unset or `false`, the release render, which gives each such grant back. Either change rolls the hub's pods through the annotation `envoy-infra.sjawhar.dev/held-render`, which only the held render carries; the deny digest changes too only where a held grant adds a deny. |
 | `routeAuthorization` | unset | The routes' credential: `secretName` and `secretKey`, an existing Kubernetes Secret in `namespace` and its key, holding the route password, which the component names by reference and never reads; and `stage`, `env`, `routes` or `authorization`, each one apply after the one before it has finished. `env` gives the nats container `NATS_ROUTE_PASSWORD` and `NATS_ROUTE_URLS` and rolls the pods, `routes` names `$NATS_ROUTE_URLS` as `nats.conf`'s cluster routes, and `authorization` names the user `route` and `$NATS_ROUTE_PASSWORD` as its authorization, each applied by the reloader. The password holds letters and digits only, a letter first, and at least 32 characters. Change `secretKey` only together with `stage: env`. Unset, routes carry no credential. See [Route authorization](nats-hub.md#route-authorization). |
 | `listener` | unset | The session listener the hub runs as a workload of its own, declared beside the tailnet entry rather than inside it (see [The session listener](#the-session-listener)): the fields `tailnet.listener` takes, below. It always requires a credential of its callers: `oidcIssuer`, `oidcAudience` and `oidcAccounts` are required and `allowedHosts` is refused, and its `image` must be `legion-envoy-v30.32.0` or later, the first listener that reads `ENVOY_OIDC_ACCOUNTS`: an older one admits every subject the issuer signs for the audience. With `tailnet` the hosts forward the Service's port 9020 to it, and the hub renders what the same listener renders as `tailnet.listener` but for the listener container's token check; without `tailnet` it is reached inside the cluster alone, so `machineId` and at least one `clientNamespaces` entry are required. Refused beside `tailnet.listener`, since the hub runs one listener. Beside `authCallout` it connects by its seed and skips the callout, or, with `natsAudience`, by its projected token through the auth service, as `tailnet.listener` does. |
 | `tailnet` | unset | The tailnet entry: `serviceName`, the Tailscale Service's name without `svc:`, under `gcp:NatsHub`'s `hostname` rule (2 to 26 lowercase letters, digits and hyphens, starting with a letter and not ending with a hyphen); `tailnetDnsName`, the tailnet's DNS name, such as `example-tailnet.ts.net`; `tags`, at least one `tag:<name>`, which every host joins with; `replicas`, the number of hosts, 2 by default and at least 2, so a drained host leaves another serving; `tailscaleImage`, pinned by digest; and `listener`, the session listener the hosts forward the Service's port 9020 to, unless the hub's own `listener` declares it. |
@@ -132,10 +145,10 @@ input:
 
 - an nkey seed (`bus.HoldsSeed`) in the hub's own name, first, then in any plain string input:
   `namespace`, `name`, `serviceName`, the images, `storageClassName`, `natsCpu`, `natsMemory`,
-  `priorityClassName`, `notificationsRetention`, an entry of any of the three namespace lists, a
-  user's `machineId`, `listenerMachineId` or `dispatchMachineId`, `routeAuthorization`'s
-  `secretName`, `secretKey` and `stage`, and, of `tailnet`, `serviceName`, `tailnetDnsName`,
-  `tailscaleImage`, a tag,
+  `priorityClassName`, `notificationsRetention`, an entry of any of the three namespace lists,
+  `accountLayout`, an `accountLayoutEdgeMachines` entry, a user's `machineId`,
+  `listenerMachineId` or `dispatchMachineId`, `routeAuthorization`'s `secretName`, `secretKey` and
+  `stage`, and, of `tailnet`, `serviceName`, `tailnetDnsName`, `tailscaleImage`, a tag,
   and, of `listener` or `tailnet.listener`, `image`, `seedSecretName`, `seedSecretKey`, `natsAudience`, `machineId`,
   `cpu`, `memory`, `oidcIssuer`, `oidcAudience`, `consumerNames`, and `clientNamespaces`,
   `allowedHosts` and `oidcAccounts` entries, and `authCallout`'s `issuer`, `xkey` and
@@ -217,10 +230,35 @@ input:
   `tailnet.listener`, as `listener "envoy.hub": name must match ^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$`,
   though the shared machine-id rule takes it. A listener with `natsAudience` has no user, so a
   dotted `machineId` is taken there, as the auth service takes it.
+- an `accountLayout` that names no step (`accountLayout: natslayout: "<value>" is no layout step;
+  the steps are "first-hold" and "containment"`); a step without `authCallout`; a step beside a
+  `clickHouse` user, naming the user by its index alone, since no step places a static reader; an
+  `accountLayoutEdgeMachines` without `accountLayout`; with a step, an `accountLayoutEdgeMachines`
+  entry that is empty, holds a wildcard, a space, a control character or `%`, makes the edge
+  listener's durable longer than 255 bytes, or repeats an earlier entry, naming
+  `accountLayoutEdgeMachines[<i>]`; and a step whose declaration, for these
+  edge machines, the layout's verifier refuses with the grants of the hub's static users, or whose
+  rendered text the render's own check of its imports refuses, each naming `accountLayout`
+  and every rule and subject it refuses;
+- with `heldRender`, a user whose kind the held render does not know, naming `heldRender` and the
+  user; every user the hub builds carries its kind;
+- a user whose publish rules admit either stream barrier or either flow-control form of the context
+  records without an explicit deny of each, as
+  `users[1]: its publish rules admit notifications.envoy.hold.barrier, …, which every static user of the hub must be refused: deny each explicitly in publish.deny`,
+  naming the listener's input or `sessionUser` for those two users
+  ([The hub's users](nats-hub.md#the-hubs-users)).
 
 Once each Pulumi input resolves, before any child takes it, it refuses a blank or
 whitespace-only `kubeconfig` or `tailnetAuthKey`, or one holding an nkey seed, naming the input and
 never echoing it.
+
+Before the chart registers, its values pass the JetStream domain rule
+(`core.ChartJetStreamDomainRefusal`): a value that could give the servers a JetStream domain, a
+domain in `config.jetstream.merge` or in `config.merge`'s `jetstream`, a `patch` of either block,
+a `$tpl…` template key anywhere in the values, which the chart runs before it reads `config`, or
+a value the rule cannot read, is refused, naming its path, and no chart registers. The
+flow-control deny names the domain token `_` that nats-server 2.15.4 writes for a server with no
+domain, so a server with a domain would answer flow control on a subject no deny names.
 
 ### Its own Kubernetes provider
 

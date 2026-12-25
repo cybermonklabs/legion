@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 const NATSServicesVariable = "BROKER_NATS_SERVICES"
@@ -21,24 +22,24 @@ const NATSServicesVariable = "BROKER_NATS_SERVICES"
 type NATSServiceKind string
 
 const (
-	NATSDispatch          NATSServiceKind = "dispatch"
-	NATSListener          NATSServiceKind = "listener"
-	NATSWebhookListener   NATSServiceKind = "webhook-listener"
-	NATSIntakeReceiver    NATSServiceKind = "intake-receiver"
-	NATSDaemon            NATSServiceKind = "daemon"
-	NATSMeasure           NATSServiceKind = "measure"
-	NATSJSRead            NATSServiceKind = "jsread"
-	NATSProofFrontier     NATSServiceKind = "proof-frontier"
-	NATSStepDown          NATSServiceKind = "stepdown"
-	NATSOSSVFind          NATSServiceKind = "ossv-find"
-	NATSOSSVFindConsumers NATSServiceKind = "ossv-find-consumers"
-	NATSOperator          NATSServiceKind = "operator"
-	NATSProbe             NATSServiceKind = "probe"
-	NATSEdgeListener      NATSServiceKind = "edge-listener"
-	NATSTopology          NATSServiceKind = "topology"
-	NATSConsumerAge       NATSServiceKind = "consumer-age"
-	NATSConsumerDrill     NATSServiceKind = "consumer-drill"
-	NATSCaptureRead       NATSServiceKind = "capture-read"
+	NATSDispatch          NATSServiceKind = natsgrant.KindDispatch
+	NATSListener          NATSServiceKind = natsgrant.KindListener
+	NATSWebhookListener   NATSServiceKind = natsgrant.KindWebhookListener
+	NATSIntakeReceiver    NATSServiceKind = natsgrant.KindIntakeReceiver
+	NATSDaemon            NATSServiceKind = natsgrant.KindDaemon
+	NATSMeasure           NATSServiceKind = natsgrant.KindMeasure
+	NATSJSRead            NATSServiceKind = natsgrant.KindJSRead
+	NATSProofFrontier     NATSServiceKind = natsgrant.KindProofFrontier
+	NATSStepDown          NATSServiceKind = natsgrant.KindStepDown
+	NATSOSSVFind          NATSServiceKind = natsgrant.KindOSSVFind
+	NATSOSSVFindConsumers NATSServiceKind = natsgrant.KindOSSVFindConsumers
+	NATSOperator          NATSServiceKind = natsgrant.KindOperator
+	NATSProbe             NATSServiceKind = natsgrant.KindProbe
+	NATSEdgeListener      NATSServiceKind = natsgrant.KindEdgeListener
+	NATSTopology          NATSServiceKind = natsgrant.KindTopology
+	NATSConsumerAge       NATSServiceKind = natsgrant.KindConsumerAge
+	NATSConsumerDrill     NATSServiceKind = natsgrant.KindConsumerDrill
+	NATSCaptureRead       NATSServiceKind = natsgrant.KindCaptureRead
 )
 
 var natsServiceMachines = map[NATSServiceKind]bool{
@@ -87,6 +88,20 @@ func (s NATSService) User() string {
 	}
 }
 
+func (s NATSService) Users() []string {
+	if s.Kind == NATSOperator {
+		return append([]string{natscred.ServiceUser, natscred.HoldCensusUser}, natslayout.OperatorUsers()...)
+	}
+	return []string{s.User()}
+}
+
+func (s NATSService) HasUser(user string) bool {
+	if s.Kind == NATSOperator {
+		return user == natscred.ServiceUser || user == natscred.HoldCensusUser || natslayout.IsOperatorUser(user)
+	}
+	return user == s.User()
+}
+
 const (
 	noMachineID      = "-"
 	allProjectsScope = "*"
@@ -103,14 +118,18 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 		if err != nil {
 			return nil, err
 		}
-		key := asked{entry.User(), entry.Account.Address}
-		if other, twice := seen[key]; twice {
-			return nil, fmt.Errorf("%s names the account %s in both %q and %q; one account connects as one service for each CONNECT user, and both entries are asked for by the user %q, so name it once", NATSServicesVariable, entry.Account.Address, other, text, entry.User())
+		users := entry.Users()
+		for _, user := range users {
+			if other, twice := seen[asked{user, entry.Account.Address}]; twice {
+				return nil, fmt.Errorf("%s names the account %s in both %q and %q; one account connects as one service for each CONNECT user, and both entries are asked for by the user %q, so name it once", NATSServicesVariable, entry.Account.Address, other, text, user)
+			}
 		}
 		if other, twice := kinds[entry.Kind]; twice && onlyOne(entry.Kind) {
 			return nil, fmt.Errorf("%s lists a second %s entry, %q, beside %q; a deployment has one %s identity, so list one", NATSServicesVariable, entry.Kind, text, other, entry.Kind)
 		}
-		seen[key] = text
+		for _, user := range users {
+			seen[asked{user, entry.Account.Address}] = text
+		}
 		kinds[entry.Kind] = text
 		services = append(services, entry)
 	}

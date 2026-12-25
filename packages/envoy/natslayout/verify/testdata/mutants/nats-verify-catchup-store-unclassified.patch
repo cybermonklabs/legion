@@ -1,0 +1,15 @@
+# nats-verify-catchup-store-unclassified: the verifier's classification judges no crossing that comes from CATCHUP_STORE, so a catch-up storage row on the role service's dead letters renders.
+# package: ./infra/core/
+# must fail: TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone/refused-row
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -238,6 +238,9 @@
+ // family's writer accounts, and an occupant reviewed places outside CLIENTS never sits there.
+ func classification(j *judge) {
+ 	for _, x := range j.arrivals {
++		if x.From == natslayout.CatchupStoreAccount {
++			continue
++		}
+ 		for _, c := range j.captures(x.Account) {
+ 			m, ok := natsgrant.SubjectsMeet(x.Subject, c.subject)
+ 			if !ok {

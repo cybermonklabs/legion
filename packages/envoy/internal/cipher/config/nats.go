@@ -14,14 +14,13 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natsurl"
 )
 
 const NATSAccountVariable = "BROKER_NATS_ACCOUNT"
 
 const GlobalNATSAccount = "$G"
-
-const JetStreamNATSAccount = "JETSTREAM"
 
 const maxNATSAccountLength = 64
 
@@ -33,8 +32,8 @@ func ParseNATSAccount(raw string) (string, error) {
 		return GlobalNATSAccount, nil
 	case raw == GlobalNATSAccount:
 		return raw, nil
-	case raw == JetStreamNATSAccount:
-		return "", fmt.Errorf("%s names %s, the account a private render keeps JetStream in, where no client may sit: name the account its clients sit in", NATSAccountVariable, JetStreamNATSAccount)
+	case raw == natslayout.JetStreamAccount:
+		return "", fmt.Errorf("%s names %s, the account a private render keeps JetStream in, where no client may sit: name the account its clients sit in", NATSAccountVariable, natslayout.JetStreamAccount)
 	case len(raw) <= maxNATSAccountLength && natsAccountName.MatchString(raw) && !bus.HoldsSeed(raw):
 		return raw, nil
 	}

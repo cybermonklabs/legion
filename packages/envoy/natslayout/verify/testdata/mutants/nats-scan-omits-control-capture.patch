@@ -1,0 +1,14 @@
+# nats-scan-omits-control-capture: the coverage scan reads no capture of the control store, so a constant under notifications.envoy.control. with no row is not found.
+# package: ./natslayout/verify/
+# must fail: TestEveryConstantSubjectUnderACaptureLiesUnderARow/uncovered-control-constant
+--- a/packages/envoy/natslayout/verify/scan_test.go
++++ b/packages/envoy/natslayout/verify/scan_test.go
+@@ -300,7 +300,7 @@
+ // and of the control store's subjects, as InputFor gives them (controlCaptures).
+ func governedCaptures() []governedCapture {
+ 	var out []governedCapture
+-	for _, c := range slices.Concat(bus.StreamCarriedSubjects(), controlCaptures()) {
++	for _, c := range bus.StreamCarriedSubjects() {
+ 		if !slices.ContainsFunc(governed, func(space string) bool { return subjectUnder(c, space) }) || !strings.HasSuffix(c, ".>") {
+ 			continue
+ 		}

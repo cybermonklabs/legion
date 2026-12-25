@@ -1,0 +1,14 @@
+# nats-snapshot-judges-built-as-deployed: the snapshot comparison judges a builder-key user from its deployed auth.conf entry, not as the head renders it.
+# package: ./infra/core/
+# must fail: TestTheSnapshotComparisonRefusesAnAdmittingUser/built-user-judged-at-head
+--- a/packages/envoy/infra/core/layout_helpers_test.go
++++ b/packages/envoy/infra/core/layout_helpers_test.go
+@@ -220,7 +220,7 @@
+ 			refusals = append(refusals, snapshotFinding{Stack: index, Fault: snapshotUnknownNKey, Entry: k})
+ 		}
+ 		publish := u.Publish
+-		if rendered, ok := head[u.NKey]; ok {
++		if rendered, ok := head[u.NKey]; ok && false {
+ 			publish = rendered
+ 		}
+ 		if admitted := core.AdmittedRequiredDenySubjects(publish); len(admitted) > 0 {

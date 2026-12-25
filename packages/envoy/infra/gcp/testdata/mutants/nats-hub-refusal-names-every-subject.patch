@@ -1,0 +1,15 @@
+# nats-hub-refusal-names-every-subject: the hub's protected-subject refusal of a user names all four protected subjects, those its rules refuse among them, in place of those it admits.
+# package: ./infra/gcp/
+# must fail: TestTheHubRefusesAUserThatAdmitsAProtectedSubject/vm/missing-mailbox-barrier
+# must fail: TestTheHubRefusesAUserThatAdmitsAProtectedSubject/clustered/missing-mailbox-barrier
+--- a/packages/envoy/infra/gcp/natshub.go
++++ b/packages/envoy/infra/gcp/natshub.go
+@@ -760,7 +760,7 @@
+ 			input, where = "sessionUser", "sessionUser"
+ 		}
+ 		return core.InputErrorf(input, "%s: its publish rules admit %s, which every static user of the hub must be refused: deny each explicitly in publish.deny",
+-			where, strings.Join(admitted, ", "))
++			where, strings.Join(core.RequiredDenySubjects(), ", "))
+ 	}
+ 	return nil
+ }

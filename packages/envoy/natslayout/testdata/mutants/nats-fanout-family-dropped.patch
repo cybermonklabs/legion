@@ -1,0 +1,15 @@
+# nats-fanout-family-dropped: fan-out's authority records cross into FANOUT at neither step, so fan-out's stored publish of one gets no stream answer.
+# package: ./natslayout/
+# must fail: TestFanoutAndRoleFamiliesCrossIntoTheirWritersAlone
+# package: ./infra/core/
+# must fail: TestEachFamilysNamedWriterPublishesAndOthersAreRefused
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -492,7 +492,6 @@
+ 		{FanoutAccount, native.MailboxStream, native.SessionMailboxPrefix + ">"},
+ 		{FanoutAccount, native.MailboxStream, native.MailboxFencePrefix + ">"},
+ 		{FanoutAccount, bus.Stream, bus.FanoutTopicPrefix + ">"},
+-		{FanoutAccount, bus.Stream, bus.AuthorityTopicPrefix + ">"},
+ 		{FanoutAccount, bus.Stream, native.RetirePrefix + ">"},
+ 		{RoleAccount, native.MailboxStream, native.RoleMailboxPrefix + ">"},
+ 		{RoleAccount, bus.Stream, bus.KeptSessionPrefix + ">"},

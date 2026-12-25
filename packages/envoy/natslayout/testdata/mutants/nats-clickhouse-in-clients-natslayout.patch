@@ -1,0 +1,14 @@
+# nats-clickhouse-in-clients-natslayout: the declaration places ClickHouse's reader in CLIENTS, beside every listener whose replies its _INBOX.> subscription would read.
+# package: ./natslayout/
+# must fail: TestEachStepPlacesEveryOccupantAsTheReviewedListSays
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -442,7 +442,7 @@
+ 		readers = ReaderAccount(JetStreamAccount)
+ 	}
+ 	p := []Placement{
+-		place(natsgrant.KindClickHouse, natscred.ClickHouseUser, ClickHouseAccount),
++		place(natsgrant.KindClickHouse, natscred.ClickHouseUser, ClientsAccount),
+ 		place(natsgrant.KindOperator, natscred.ServiceUser, ClientsAccount),
+ 	}
+ 	for _, account := range storeAccounts {
