@@ -58,10 +58,11 @@ create trigger ci_receipt_debts_settle before delete on ci_receipt_debts
 
 insert into ci_receipt_settlements
     (delivery_guid, repo, head_sha, kind, object_id, context, attempt, status_created_at, status_id)
-select delivery_guid, repo, head_sha, kind, object_id, context, attempt,
-    max(status_created_at), max(status_id)
+select distinct on (delivery_guid, repo, head_sha, kind, object_id, context, attempt)
+    delivery_guid, repo, head_sha, kind, object_id, context, attempt, status_created_at, status_id
 from ci_receipt_debts where raw_seq <= answered_through
-group by delivery_guid, repo, head_sha, kind, object_id, context, attempt
+order by delivery_guid, repo, head_sha, kind, object_id, context, attempt,
+    status_created_at desc nulls last, status_id desc nulls last
 on conflict do nothing;
 
 create or replace view ci_receipt_uncovered as

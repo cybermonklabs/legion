@@ -81,7 +81,9 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 			and not exists (
 				select 1 from ci_receipt_debts o where o.repo = $1 and o.head_sha = $3 and o.kind = $4 and o.object_id = $5
 					and o.context = $6 and o.attempt = $7 and o.delivery_guid = $8 and o.stream_epoch <> $9
-					and o.raw_seq <= o.answered_through)
+					and o.raw_seq <= o.answered_through
+					and ($15::timestamptz is null or (o.status_created_at is not null
+						and (o.status_created_at, coalesce(o.status_id, 0)) >= ($15, coalesce($16::bigint, 0)))))
 			and not exists (
 				select 1 from ci_receipt_settlements s where s.delivery_guid = $8 and s.repo = $1 and s.head_sha = $3
 					and s.kind = $4 and s.object_id = $5 and s.context = $6 and s.attempt = $7
