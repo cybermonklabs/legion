@@ -527,6 +527,7 @@ _PART_CASE_CAPS = {
             "telemetry_containers_tree_facts_cache_test",
         ] else []),
         deadline = budget[1],
+        env = {"TELEMETRY_GITHUB_USE_REQUIRE_SEED": "1"} if name == "telemetry_containers_github_use_volume_test" else {},
         services = [
             clickhouse[0],
             "nats_event_store",

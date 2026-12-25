@@ -706,7 +706,7 @@ func githubUseFixtureInstant(t *testing.T, store *telemetrytest.Store) string {
 	t.Helper()
 	const seeded = "SELECT count() FROM system.tables WHERE database = 'control' AND name = 'github_use_fixture_clock'"
 	if count(t, store, seeded) == 0 {
-		if os.Getenv("GO_TEST_RUN_FROM_BAZEL") != "" {
+		if os.Getenv("TELEMETRY_GITHUB_USE_REQUIRE_SEED") == "1" {
 			t.Fatal("the ClickHouse service did not start with the GitHub-use fixture")
 		}
 		admin := store.Client(telemetrytest.Admin)
