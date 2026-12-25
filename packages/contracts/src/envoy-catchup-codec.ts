@@ -273,6 +273,7 @@ export interface CatchupDeadLetterRequest {
   readonly request_id: string;
   readonly mailbox_stream_id: string;
   readonly mailbox_seq: number;
+  readonly stored_at: string;
   readonly reason: string;
   readonly detail?: string;
 }
