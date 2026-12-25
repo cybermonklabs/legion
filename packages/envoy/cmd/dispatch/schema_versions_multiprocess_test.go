@@ -380,7 +380,7 @@ func (p *dispatchPair) startHeldSchemaProcess(t *testing.T, hold *schemaNotifyHo
 	address.Host = hold.listener.Addr().String()
 	proxy := testnats.StartProxy(t, p.nats)
 	process := startDispatchProcessWith(t, address.String(), dispatchOptions{
-		NATSURL: proxy.URL(), SkipProvision: true, SigningKey: multiprocessSigningKey,
+		NATSURL: proxy.URL(), SkipProvision: true, SigningKey: multiprocessSigningKey, Binary: p.binary,
 	})
 	p.proxies[process] = proxy
 	return process
@@ -408,10 +408,10 @@ func writeTaskMetadata(t *testing.T, page *docstest.Peer, id string) {
 	appendMarkdown(t, page, ":::plan_task{#"+id+" skills=\"[]\" docs=\"[]\"}\nMetadata the stale process cannot read.\n:::\n")
 }
 
-func writeLegacyTaskMetadata(t *testing.T, page *docstest.Peer, id string) {
+func writeLegacyTaskMetadata(t *testing.T, page *docstest.Peer, id string) []byte {
 	t.Helper()
 	fragment := page.Doc.GetXmlFragment("prosemirror")
-	if _, err := page.Send(func(txn *crdt.Transaction) {
+	update, err := page.Send(func(txn *crdt.Transaction) {
 		task := crdt.NewYXmlElement("plan_task")
 		fragment.InsertElement(txn, len(fragment.Children()), task)
 		task.SetAttributeValue(txn, pmdoc.BlockIDAttr, id)
@@ -423,7 +423,8 @@ func writeLegacyTaskMetadata(t *testing.T, page *docstest.Peer, id string) {
 		text := crdt.NewYXmlText()
 		paragraph.InsertText(txn, 0, text)
 		text.Insert(txn, 0, "Metadata the stale process cannot read.", nil)
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("send legacy task %s: %v", id, err)
 	}
 	tree, err := pmdoc.Read(fragment)
@@ -437,10 +438,11 @@ func writeLegacyTaskMetadata(t *testing.T, page *docstest.Peer, id string) {
 			if node.Attrs.Block["size"] != float64(45) || !skills || !docs {
 				t.Fatalf("local legacy task %s has attributes %#v, want size 45, skills and docs", id, node.Attrs.Block)
 			}
-			return
+			return update
 		}
 	}
 	t.Fatalf("local update did not create legacy task %s", id)
+	return nil
 }
 
 func awaitSchemaFleet(t *testing.T, database *store.Store, version, creatable int) {
@@ -462,7 +464,7 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	ctx := context.Background()
-	pair := newPairWithGitHubRateReader(t)
+	pair := newRollingPair(t, stampedDispatchFixture(t))
 	file := readBlockSchemaFile(t)
 	if !t.Run("the three tree-owned versions agree in the file and store", func(t *testing.T) {
 		held, err := schemanodes.Read(ctx, pair.database.Pool)
@@ -552,8 +554,11 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 	if schema := pair.b.servedSchema(t); schema.Version != older.version {
 		t.Fatalf("held process serves schema %d, want stale %d", schema.Version, older.version)
 	}
+	editorState := crdt.EncodeStateAsUpdateV1(editor.Doc, nil)
+	storedState := crdt.EncodeStateAsUpdateV1(want, nil)
 	stages := 0
-	refused := func(stage string, uninstalled bool) {
+	refused := func(t *testing.T, stage string, uninstalled bool) {
+		t.Helper()
 		stages++
 		if uninstalled {
 			for _, page := range []schemaNumbers{older, current} {
@@ -564,13 +569,23 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 				peer.Close()
 			}
 		}
-		peer, scope := pair.b.openSchemaPage(t, document, older, editor.Doc)
+		doc := crdt.New()
+		t.Cleanup(doc.Destroy)
+		checkedPageApply(t, doc, editorState)
+		peer, scope := pair.b.openSchemaPage(t, document, older, doc)
+		defer peer.Close()
 		if scope != "readonly" {
 			t.Errorf("%s: obsolete editor admitted %s, want readonly", stage, scope)
 		}
 		testwait.Receive(t, stage+": the initial document answer on the obsolete editor's socket", peer.Answers)
 		before := storedHead(t, pair, document)
-		writeLegacyTaskMetadata(t, peer, "refused"+strconv.Itoa(stages))
+		update := writeLegacyTaskMetadata(t, peer, "refused"+strconv.Itoa(stages))
+		probe := checkedPageCopy(t, storedState, checkedPageControlClient)
+		outcome, err := crdt.ApplyUpdateV1Outcome(probe, update, nil)
+		if err != nil || outcome.Parked || len(outcome.Integrated) == 0 {
+			t.Fatalf("%s: the attempted edit did not integrate fully on the original stored document: parked=%t, integrated=%d bytes, error=%v",
+				stage, outcome.Parked, len(outcome.Integrated), err)
+		}
 		got := checkedPageRoomDoc(t, peer)
 		head := storedHead(t, pair, document)
 		if head != before {
@@ -579,13 +594,19 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 		if difference := checkedPageDifference(got, want); difference != "" {
 			t.Errorf("%s: the obsolete editor changed the live room: %s", stage, difference)
 		}
+		if pending := got.PendingStats(); pending.Items != 0 || pending.DeleteRanges != 0 {
+			t.Errorf("%s: the room answered with parked content after the obsolete editor's edit: %+v", stage, pending)
+		}
 		t.Logf("%s: editor=%s; stored head %d before the write, %d after", stage, scope, before, head)
-		peer.Close()
 	}
-	refused("notify held", true)
+	t.Run("notify held", func(t *testing.T) {
+		refused(t, "notify held", true)
+	})
 	after := hold.cut()
 	hold.awaitListen(t, after)
-	refused("listener reconnect", true)
+	t.Run("listener reconnect", func(t *testing.T) {
+		refused(t, "listener reconnect", true)
+	})
 	hold.release()
 	pair.b.waitForServedSchema(t, "schema with task metadata after releasing notify", func(schema pmdoc.BlockSchema) bool { return schema.Version == current.version })
 	awaitSchemaFleet(t, pair.database, current.version, current.creatable)
@@ -597,7 +618,12 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 		t.Fatalf("restarted process serves schema %d, want %d", schema.Version, current.version)
 	}
 	awaitSchemaFleet(t, pair.database, current.version, current.creatable)
-	refused("process restart", false)
+	t.Run("process restart", func(t *testing.T) {
+		refused(t, "process restart", false)
+	})
+	if stages != 3 {
+		t.Fatalf("exercised %d stale editor attempts, want all three", stages)
+	}
 	if text := pair.a.documentText(t, document); strings.Contains(text, ":::plan_task{#refused") {
 		t.Errorf("after the refused writes the document still holds a refused task:\n%s", text)
 	}

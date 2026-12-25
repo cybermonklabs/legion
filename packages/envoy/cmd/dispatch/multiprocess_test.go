@@ -115,7 +115,7 @@ func (p *dispatchPair) startProcessSettling(t *testing.T, env map[string]string,
 	t.Helper()
 	proxy := testnats.StartProxy(t, p.nats)
 	process := startDispatchProcessWith(t, p.databaseURL(t),
-		dispatchOptions{NATSURL: proxy.URL(), SkipProvision: true, SigningKey: multiprocessSigningKey, Env: env, SettleDelay: settle})
+		dispatchOptions{NATSURL: proxy.URL(), SkipProvision: true, SigningKey: multiprocessSigningKey, Env: env, SettleDelay: settle, Binary: p.binary})
 	p.proxies[process] = proxy
 	return process
 }
@@ -3654,7 +3654,7 @@ func TestASessionMintedOnOneProcessAuthenticatesOnTheOtherUnderOneSigningKey(t *
 func TestAProcessWhoseKeySetALivePeerDoesNotShareRefusesToStart(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 3)
-	pair := newPairWithGitHubRateReader(t)
+	pair := newRollingPair(t, stampedDispatchFixture(t))
 	pair.start(t, map[string]string{"DISPATCH_TEST_PROCESS_HEARTBEAT": stagedPastTheRun.String()})
 	stagePairLive(t, pair)
 	for _, refused := range []struct{ name, key string }{
@@ -3662,12 +3662,12 @@ func TestAProcessWhoseKeySetALivePeerDoesNotShareRefusesToStart(t *testing.T) {
 		{"a process with no key, which minted one in its data dir", ""},
 	} {
 		process := startDispatchProcessWith(t, pair.databaseURL(t),
-			dispatchOptions{NATSURL: pair.nats, SkipProvision: true, SigningKey: refused.key})
+			dispatchOptions{NATSURL: pair.nats, SkipProvision: true, SigningKey: refused.key, Binary: pair.binary})
 		requireRefusedToStart(t, process, refused.name)
 	}
 
 	rotating := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
-		NATSURL: pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey + " a-key-of-its-own",
+		NATSURL: pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey + " a-key-of-its-own", Binary: pair.binary,
 	})
 	rotating.waitHealthy(t)
 	var registered int
@@ -3754,8 +3754,21 @@ func requireRefusedToStart(t *testing.T, p *dispatchProcess, name string) {
 	defer client.CloseIdleConnections()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
-	var probe <-chan bool
-	answered := 0
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.url("/healthz"), nil)
+	if err != nil {
+		t.Fatalf("build the health probe for %s: %v", name, err)
+	}
+	probe := make(chan bool, 1)
+	startProbe := func() {
+		go func() {
+			response, err := client.Do(request)
+			if err == nil {
+				_ = response.Body.Close()
+			}
+			probe <- err == nil
+		}()
+	}
+	startProbe()
 	refusal := []string{`msg="dispatch: a live server process refuses this one's signing keys`,
 		"signing key set does not match a live server process", "DISPATCH_SIGNING_KEY"}
 	testwait.Until(t, name+" to log the registry's refusal", func() (fmt.Stringer, bool) {
@@ -3773,35 +3786,18 @@ func requireRefusedToStart(t *testing.T, p *dispatchProcess, name string) {
 			t.Fatalf("%s exited %s without the registry's refusal:\n%s", name, p.Cmd.ProcessState, p.Output.String())
 		default:
 		}
-		if probe != nil {
-			select {
-			case answeredHealth := <-probe:
-				if answeredHealth {
-					t.Fatalf("%s answered /healthz before the registry refused it", name)
-				}
-			default:
-				return p.Output, false
+		select {
+		case answered := <-probe:
+			if answered {
+				t.Fatalf("%s answered /healthz before the registry refused it", name)
 			}
+			startProbe()
+		default:
 		}
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.url("/healthz"), nil)
-		if err != nil {
-			t.Fatalf("build the health probe for %s: %v", name, err)
-		}
-		done := make(chan bool, 1)
-		probe = done
-		go func() {
-			response, err := client.Do(request)
-			if err == nil {
-				_ = response.Body.Close()
-			}
-			done <- err == nil
-		}()
 		return p.Output, false
 	})
 	cancel()
-	if probe != nil && testwait.Receive(t, name+"'s last health probe to end", probe) {
-		answered++
-	}
+	answered := testwait.Receive(t, name+"'s last health probe to end", probe)
 	stopped := p.Cmd.Process.Signal(syscall.SIGTERM)
 	if stopped != nil && !errors.Is(stopped, os.ErrProcessDone) {
 		t.Fatalf("SIGTERM %s: %v", name, stopped)
@@ -3811,8 +3807,8 @@ func requireRefusedToStart(t *testing.T, p *dispatchProcess, name string) {
 	if code := p.Cmd.ProcessState.ExitCode(); stopped != nil && code != 1 {
 		t.Errorf("%s ended its wait for admission on its own and exited %d, want 1:\n%s", name, code, output)
 	}
-	if answered > 0 {
-		t.Errorf("%s answered /healthz %d times before it was stopped", name, answered)
+	if answered {
+		t.Errorf("%s answered /healthz before it was stopped", name)
 	}
 	if p.logged(`msg="dispatch: listening"`) {
 		t.Errorf("%s logged that it serves:\n%s", name, output)
@@ -3939,12 +3935,11 @@ func TestAStagedKeyRotationAcrossThreeAppliesKeepsPeopleSignedIn(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), cookieClientID, cookieClientSecret, loopbackCallback)
-	pair := newPairWithGitHubRateReader(t)
-	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
+	pair := newRollingPair(t, stampedDispatchFixture(t))
 	start := func(setting string) *dispatchProcess {
 		t.Helper()
 		return startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
-			NATSURL: pair.nats, SkipProvision: true, SigningKey: setting, Env: cookieSignIn(issuer), Binary: binary,
+			NATSURL: pair.nats, SkipProvision: true, SigningKey: setting, Env: cookieSignIn(issuer), Binary: pair.binary,
 		})
 	}
 	apply := func(setting string) {
@@ -4015,30 +4010,41 @@ func TestAStagedKeyRotationAcrossThreeAppliesKeepsPeopleSignedIn(t *testing.T) {
 	}
 }
 
-const (
-	fleetBuildC1 = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
-	fleetBuildC2 = "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
-)
+const fleetBuildC2 = "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
 
+// If this test fails because it is brittle, delete it.
 func TestTwoProcessesAnnounceTheirBuildOnce(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	pair := newPairWithGitHubRateReader(t)
-	c1 := cmdtest.BuildStamped(t, "envoy-dispatch-c1", fleetBuildC1, serverTag)
+	c1 := stampedDispatchFixture(t)
+	pair := newRollingPair(t, c1)
 	c2 := cmdtest.BuildStamped(t, "envoy-dispatch-c2", fleetBuildC2, serverTag)
 	start := func(binary string) *dispatchProcess {
 		t.Helper()
-		process := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
+		return startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
 			NATSURL: pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Binary: binary,
 		})
-		process.waitHealthy(t)
-		return process
 	}
-	replace := func(process *dispatchProcess, name, binary string) *dispatchProcess {
+	replace := func(process, peer *dispatchProcess, name, binary string) *dispatchProcess {
 		t.Helper()
 		process.Terminate(t)
 		process.WaitExit(t, "SIGTERM to "+name)
-		return start(binary)
+		before := len(peer.Output.String())
+		next := start(binary)
+		next.waitHealthy(t)
+		both := outputs{{name, next}, {"the surviving process", peer}}
+		testwait.Until(t, "a build announcement pass to see both live processes", func() (fmt.Stringer, bool) {
+			for _, output := range [2]string{peer.Output.String()[before:], next.Output.String()} {
+				for line := range strings.Lines(output) {
+					if strings.Contains(line, "dispatch: read whether every live server process serves one build") &&
+						strings.Contains(line, "processes=2") {
+						return both, true
+					}
+				}
+			}
+			return both, false
+		})
+		return next
 	}
 	conn := testnats.Connect(t, pair.nats)
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -4057,18 +4063,20 @@ func TestTwoProcessesAnnounceTheirBuildOnce(t *testing.T) {
 	}
 
 	a, b := start(c1), start(c1)
+	a.waitHealthy(t)
+	b.waitHealthy(t)
 	waitForFleetCommit(t, fleetBuildC1, a, b)
 	requireFleetAnnounced(t, pair.database, announced, fleetBuildC1)
 
-	b = replace(b, "B", c1)
+	b = replace(b, a, "B", c1)
 	waitForFleetCommit(t, fleetBuildC1, a, b)
 	requireFleetAnnounced(t, pair.database, announced, fleetBuildC1)
 
-	b = replace(b, "B", c2)
+	b = replace(b, a, "B", c2)
 	waitForFleetCommit(t, fleetBuildC1, a, b)
 	requireFleetAnnounced(t, pair.database, announced, fleetBuildC1)
 
-	a = replace(a, "A", c2)
+	a = replace(a, b, "A", c2)
 	waitForFleetCommit(t, fleetBuildC2, a, b)
 	requireFleetAnnounced(t, pair.database, announced, fleetBuildC1, fleetBuildC2)
 }

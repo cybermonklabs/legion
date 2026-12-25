@@ -32,13 +32,11 @@ import (
 
 type checkedPageStack struct {
 	pair *dispatchPair
-	head string
 }
 
 func newCheckedPageStack(t *testing.T) *checkedPageStack {
 	t.Helper()
-	head := checkedPageHeadBinary(t)
-	s := &checkedPageStack{pair: newPairWithGitHubRateReader(t), head: head}
+	s := &checkedPageStack{pair: newRollingPair(t, checkedPageHeadBinary(t))}
 	dispatchSlots.reserve(t, 2)
 	s.startHeads(t)
 	checkedPageLogBuild(t, "A", s.pair.a)
@@ -51,8 +49,8 @@ func checkedPageHeadBinary(t *testing.T) string {
 	t.Helper()
 	commit := os.Getenv("DISPATCH_TEST_SOURCE_COMMIT")
 	if commit == "" {
-		t.Log("source build: unstamped (DISPATCH_TEST_SOURCE_COMMIT unset)")
-		return cmdtest.Build(t, "envoy-dispatch", serverTag)
+		t.Logf("source build: using test stamp %s", fleetBuildC1)
+		return stampedDispatchFixture(t)
 	}
 	if !checkedPageCommitPattern.MatchString(commit) {
 		t.Fatalf("DISPATCH_TEST_SOURCE_COMMIT=%q: set it to a whole commit ID or leave it unset", commit)
@@ -64,7 +62,7 @@ func checkedPageHeadBinary(t *testing.T) string {
 func (s *checkedPageStack) start(t *testing.T) *dispatchProcess {
 	t.Helper()
 	return startDispatchProcessWith(t, s.pair.databaseURL(t), dispatchOptions{
-		NATSURL: s.pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Binary: s.head, SettleDelay: time.Hour,
+		NATSURL: s.pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Binary: s.pair.binary, SettleDelay: time.Hour,
 	})
 }
 
@@ -323,25 +321,14 @@ func checkedPageRefusalRows() []checkedPageRefusalRow {
 
 func TestAPageUpdateOutsideTheSchemaHasNoEffectOnEitherProcess(t *testing.T) {
 	t.Parallel()
-	for _, group := range []struct {
-		name     string
-		ownApply bool
-		parked   []checkedPageParkMode
-	}{
-		{name: "restarted-or-other-process", parked: []checkedPageParkMode{parkThenRestart, predecessorFromB}},
-		{name: "mixed-with-restart-or-disconnect", parked: []checkedPageParkMode{mixedRestartBeforeP, mixedSenderGone}},
-		{name: "connected-pages", ownApply: true, parked: []checkedPageParkMode{predecessorFromTheSender, mixedSenderOpen}},
-	} {
-		t.Run(group.name, func(t *testing.T) {
+	t.Run("own-apply", func(t *testing.T) {
+		t.Parallel()
+		checkOwnApplies(t, newCheckedPageStack(t))
+	})
+	for _, mode := range []checkedPageParkMode{parkThenRestart, predecessorFromB, predecessorFromTheSender, mixedSenderOpen, mixedSenderGone, mixedRestartBeforeP} {
+		t.Run(string(mode), func(t *testing.T) {
 			t.Parallel()
-			s := newCheckedPageStack(t)
-			if group.ownApply {
-				t.Run("own-apply", func(t *testing.T) { checkOwnApplies(t, s) })
-			}
-			for _, mode := range group.parked {
-				t.Logf("parked update scenario: %s", mode)
-				checkParkedPage(t, s, mode)
-			}
+			checkParkedPage(t, newCheckedPageStack(t), mode)
 		})
 	}
 }
