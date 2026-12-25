@@ -504,14 +504,18 @@ var _ = capabilityMatrixStates{
 	"api.actSessionOf": {cases: []string{"dispatch_follow/actor-of-another-session", "dispatch_unfollow/actor-of-another-session"}},
 	"PATCH /api/v2/asks/{id} api.actSessionOf": {noFixture: "a reword reaches it only for a credential holding the person scope, after requireActor's " +
 		"sessionActorOf has refused a body naming another session than the one the credential proved, the one session actSessionOf refuses"},
-	"PUT /api/v2/asks/{id}/state api.actSessionOf":                       {noInput: "dispatch_resolve_ask sends state resolved or retracted, never answered or declined"},
+	"PUT /api/v2/asks/{id}/state api.actSessionOf": {noFixture: "the resolve arm reaches it through askCloser's personWithAgent, whose act " +
+		"names the session the credential proved, or none (personActor), since no planned step sends a session parameter; it refuses only " +
+		"a body naming another session than that one, which requireActor's sessionActorOf has refused before askCloser runs"},
 	"PATCH /api/v2/asks/{id} api.actingPersonOf":                         {noInput: "the going call sends no session parameter for actingPersonOf to hold to the credential's session"},
 	"PUT /api/v2/asks/{id}/state api.actingPersonOf":                     {noInput: "the going call sends no session parameter for actingPersonOf to hold to the credential's session"},
 	"PUT /api/v2/asks/{id}/followers/{session_id} api.actingPersonOf":    {noInput: "the going call sends no session parameter for actingPersonOf to hold to the credential's session"},
 	"DELETE /api/v2/asks/{id}/followers/{session_id} api.actingPersonOf": {noInput: "the going call sends no session parameter for actingPersonOf to hold to the credential's session"},
 	"PATCH /api/v2/asks/{id} api.routeScopeRefusal": {noInput: "dispatch_edit_ask declares no asked_of, the hand-on the person scope gates, " +
 		"and a reword resolves the person only for a credential that holds that scope"},
-	"PUT /api/v2/asks/{id}/state api.routeScopeRefusal": {noInput: "dispatch_resolve_ask sends state resolved or retracted, never answered or declined"},
+	"PUT /api/v2/asks/{id}/state api.routeScopeRefusal": {noFixture: "the resolve arm reaches it through askCloser's personWithAgent and " +
+		"actingPerson, which askCloser calls only for a credential that holds the person scope (actsAsPerson), the one scope it asks of " +
+		"the credential there"},
 	"PUT /api/v2/asks/{id}/followers/{session_id} api.routeScopeRefusal": {noFixture: "a follow resolves the person only for a credential " +
 		"that holds the person scope (askFollowerActor)"},
 	"DELETE /api/v2/asks/{id}/followers/{session_id} api.routeScopeRefusal": {noFixture: "an unfollow resolves the person only for a credential " +
@@ -531,6 +535,8 @@ var _ = capabilityMatrixStates{
 		"drops a question's mention of a person outside the project's people and refuses nothing"},
 	"PUT /api/v2/asks/{id}/state api.visiblePersonMentions": {noInput: "dispatch_resolve_ask sends state resolved or retracted, never " +
 		"answered, and recordAnswer sends it no explicit person mention"},
+	"PUT /api/v2/asks/{id}/state api.personMentionRefusal": {noInput: "dispatch_resolve_ask sends state resolved or retracted, never " +
+		"answered, the arm whose recordAnswer queues the person mentions that reach it (queuePersonMentions)"},
 	"api.artifactDeletedError": {cases: []string{
 		"dispatch_ask/on-a-deleted-document", "dispatch_edit_ask/on-a-deleted-document", "dispatch_resolve_ask/on-a-deleted-document",
 	}},

@@ -30,6 +30,29 @@ func TestTheDaemonAndDeliveryWritesTakeNoRequestKey(t *testing.T) {
 	}
 }
 
+func TestAPostThatWritesNothingStatesNoRequestKeyAndTakesNoKey(t *testing.T) {
+	t.Parallel()
+	readOnly := map[string]bool{
+		"POST /api/v2/projects/{key}/delivery-rank": false, "POST /api/v2/delivery-rank": false, "POST /api/v2/me/capability-checks": false,
+	}
+	for _, route := range (&server{}).routes() {
+		name := route.Method + " " + route.Pattern
+		if _, named := readOnly[name]; !named {
+			continue
+		}
+		readOnly[name] = true
+		if !route.storesNothing || !route.NoRequestKey || keyedMethod(route) {
+			t.Errorf("%s writes nothing (stores nothing: %t), states NoRequestKey %t, and the keyed layer keys it %t: want a POST that writes nothing to state NoRequestKey and take no key",
+				name, route.storesNothing, route.NoRequestKey, keyedMethod(route))
+		}
+	}
+	for name, mounted := range readOnly {
+		if !mounted {
+			t.Errorf("the route table mounts no %s", name)
+		}
+	}
+}
+
 func madeUpRow() routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/widgets", Auth: authAny, Description: "A made-up row.",

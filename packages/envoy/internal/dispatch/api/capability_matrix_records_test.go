@@ -326,7 +326,8 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 		want:     matrixRecordsWant(wantDenied("RETRACTION_FORBIDDEN"), map[string]matrixWant{"browser": wantRuleAtCall("RESULT_RETRACTED")}, matrixOtherPersons)},
 	{tool: "dispatch_result", state: "retract-a-missing-result",
 		targets: map[string]string{"retract": capabilityMissingID}, policy: map[string]any{"reason": "No run recorded it."},
-		want: matrixRecordsWant(wantTargetHidden(), map[string]matrixWant{"project-scoped": wantDenied("PROJECT_SCOPE")})},
+		want:   matrixRecordsWant(wantTargetHidden(), map[string]matrixWant{"project-scoped": wantDenied("PROJECT_SCOPE")}),
+		unseen: new(wantDenied("PROJECT_SCOPE"))},
 	{tool: "dispatch_result", state: "retract-a-private-result",
 		lookup: map[string]string{"retract": matrixPrivateResult}, policy: map[string]any{"reason": "The run was stale."},
 		want: matrixRecordsWant(wantTargetHidden(), map[string]matrixWant{"browser": wantAllowed(), "project-scoped": wantDenied("PROJECT_SCOPE")})},
@@ -577,9 +578,7 @@ var _ = capabilityMatrixStates{
 		"issue's owner lock, or, past the write, the one the route found standing or wrote and committed, and no route of this server " +
 		"deletes a retraction"},
 	"api.projectDefaultAssigneeCandidate": {cases: []string{"dispatch_project/no-default-assignee"}},
-	"api.allowedActingPerson": {noFixture: "every credential class that acts for a person acts for brokerTestPerson, who has signed in, " +
-		"and no class's credential names a person who has not"},
-	"api.projectDefaultAssigneeRefusal": {cases: []string{"dispatch_project/assignee-not-allowed", "dispatch_project/restricted-assignee"}},
+	"api.projectDefaultAssigneeRefusal":   {cases: []string{"dispatch_project/assignee-not-allowed", "dispatch_project/restricted-assignee"}},
 	"api.heldProjectKeyRefusal": {cases: []string{
 		"dispatch_project/held-key", "dispatch_project/key-of-a-delivery-rank-setting",
 		"dispatch_project/held-key-before-restricted-assignee", "dispatch_project/held-key-before-unknown-assignee",

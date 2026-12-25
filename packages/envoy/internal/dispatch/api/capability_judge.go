@@ -225,12 +225,10 @@ func (s *server) judgeSight(ctx context.Context, q queryer, caller ruleCaller, s
 	if err := sightClassRefusal(route, caller.viewer); err != nil {
 		return layerJudgement{refusal: err}, nil
 	}
-	if !sightReadsPathRow(route.Sight) || s.heldByTheHiddenTargetCheck(route) {
+	if !sightReadsPathRow(route.Sight) || s.heldByTheHiddenTargetCheck(route) || signInPassesBearerSight(route, caller.human) {
 		return layerJudgement{marked: ctx}, nil
 	}
-	passes, err := s.sightPassesUnread(route, caller.human, step.path.PathValue("key"), func() (model.Viewer, bool, error) {
-		return caller.viewer, true, nil
-	}, func() (model.Actor, bool, error) {
+	passes, err := s.sightPassesUnread(route, step.path.PathValue("key"), caller.viewer, true, func() (model.Actor, bool, error) {
 		return caller.actor, caller.human, nil
 	})
 	if err != nil {
