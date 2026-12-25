@@ -1144,8 +1144,10 @@ the read to confirm that the Dispatch consumer is idle when it reports no waitin
 NATS does not answer a refused request. A daemon whose user lacks the grant can still read each
 consumer's waiting count. Its state reports the oldest message as
 `unavailable: read the oldest waiting message: context deadline exceeded`. The daemon treats
-the Dispatch consumer as busy when it cannot confirm idle. The acknowledgement floor can still
-release the remaining holds when it reaches the reconcile's stream position.
+the Dispatch consumer as busy when it cannot confirm idle. Held issues stay held when the daemon
+cannot check their pending messages. Restore `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` for the
+daemon's NATS user so the poller can run those checks again. Once the acknowledgement floor
+reaches the reconcile target, a matching recorded give-up can account for a missing event on that issue.
 
 Once its consumers are open, the daemon also deletes at each start the consumers its earlier
 releases made for its project and the running release no longer opens: today

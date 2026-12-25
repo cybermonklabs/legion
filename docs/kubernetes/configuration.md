@@ -604,11 +604,12 @@ These subjects were verified live, before the daemon sent that delete: a server 
 the daemon's permission test (`internal/daemon/nats_permissions_test.go`) creates all three durables and reads their lag under the same grant and expects no refusal but the delete's, which that grant does not hold.
 Admission uses the same get to find pending events that could change a held issue's admission, including events stored after reconcile.
 The daemon reads the issue's Dispatch history and checks that it reaches the issue's current revision before releasing the hold.
-When the Dispatch consumer reports it is idle, the daemon uses the get to confirm that before releasing the remaining holds.
+When the Dispatch consumer reports it is idle, the daemon uses the get to confirm that report.
 NATS can acknowledge a publish before it counts the message as pending, so the daemon reads the stream for the first message after the consumer's delivered sequence.
 If NATS does not answer that read, the daemon treats the consumer as busy even when its waiting count is zero.
-The poller can still release the remaining holds when the acknowledgement floor reaches the reconcile's stream position.
-Without the stored-message get grant, the oldest waiting message in the lag report is `unavailable`.
+Once the acknowledgement floor reaches the reconcile target, a matching recorded give-up can account for a missing event on that issue.
+Without the stored-message get grant, holds stay in place and the oldest waiting message in the lag report is `unavailable`.
+Restore `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` for the daemon's NATS user so the poller can check pending events again.
 The daemon's seed is read by the same rule and refusals as the pane seed, the group-readable mount included, and neither seed falls back to the other:
 an unusable daemon seed refuses boot even beside a good pane seed.
 Unset, the daemon connects with its service token when one is set (the paragraph below), else as the pane seed, and with none of them, with no credential.

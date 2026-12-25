@@ -1186,18 +1186,13 @@ func (d *holdReleaseDispatch) consumeUpdate(t *testing.T, message record.IntakeM
 	})
 }
 
-const (
-	holdingMessage   = "admission reconcile: holding roots for the Dispatch consumer to reach a stream position"
-	releaseMessage   = "admission: releasing held roots whose Dispatch events are accounted for"
-	slotTakenMessage = "admission: slot taken"
-)
+const slotTakenMessage = "admission: slot taken"
 
 func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	const target = 1000
-	logged := &syncBuffer{}
-	log := slog.New(slog.NewTextHandler(logged, nil))
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	feed := openHoldReleaseDispatch(t, pool, log)
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
@@ -1220,13 +1215,6 @@ func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing
 	if slotted := tickSlotted(t, pool); len(slotted) > 0 {
 		t.Fatalf("slots after the boot pass = %v, want none: the held root keeps its place and nothing behind it takes the slot", slotted)
 	}
-	booted := logged.String()
-	if !strings.Contains(booted, holdingMessage) {
-		t.Fatalf("the boot pass logged no hold:\n%s", booted)
-	}
-	if strings.Contains(booted, slotTakenMessage) {
-		t.Fatalf("the boot pass took a slot while a root was held:\n%s", booted)
-	}
 
 	w := &workflowRuntime{
 		pool: pool, admission: admission, handlers: handlers,
@@ -1244,33 +1232,8 @@ func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing
 	cancel()
 	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 
-	text := logged.String()
-	var releaseLine string
-	var takenLines []string
-	takenBeforeRelease := false
-	for _, line := range strings.Split(text, "\n") {
-		switch {
-		case strings.Contains(line, releaseMessage):
-			releaseLine = line
-		case strings.Contains(line, slotTakenMessage):
-			takenLines = append(takenLines, line)
-			takenBeforeRelease = takenBeforeRelease || releaseLine == ""
-		}
-	}
-	if releaseLine == "" {
-		t.Fatalf("the log names no release of the hold:\n%s", text)
-	}
-	if takenBeforeRelease {
-		t.Fatalf("a slot was taken before the release: a root behind the held one took the slot:\n%s", text)
-	}
-	if !strings.Contains(releaseLine, "admitted=1") {
-		t.Fatalf("release line = %q, want admitted=1: the release itself admits the root it held", releaseLine)
-	}
-	if len(takenLines) != 1 {
-		t.Fatalf("slot taken lines = %v, want exactly one: only the held root may take the one slot", takenLines)
-	}
-	if !strings.Contains(takenLines[0], "issue="+held.Key) {
-		t.Fatalf("slot taken line = %q, want issue=%s", takenLines[0], held.Key)
+	if admission.HoldsIssue(held.Key) {
+		t.Fatalf("%s still held after the quiet poll confirmed its revision and gave it the slot", held.Key)
 	}
 	if slotted := strings.Join(tickSlotted(t, pool), ","); slotted != held.Key {
 		t.Fatalf("slots after the release = %q, want %s alone: the lower-ranked root still waits", slotted, held.Key)

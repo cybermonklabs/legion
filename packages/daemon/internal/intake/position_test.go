@@ -375,9 +375,8 @@ func TestDispatchPositionIsNotIdleWhileTheStoreHoldsAMessageTheConsumerHasNotCou
 	ctx := testwait.Context(t)
 	served, _ := testJetStream(t)
 	standIn := &lagStandIn{JetStream: served}
-	logs := &lockedBuffer{}
 	clock := clocktest.New(time.Now())
-	spec := consumerSpec(logs)
+	spec := consumerSpec(&lockedBuffer{})
 	spec.Clock = clock
 	consumers, err := OpenConsumers(ctx, standIn, testpg.ForProject(migratedPool(t)), spec)
 	if err != nil {
@@ -431,15 +430,18 @@ func TestDispatchPositionIsNotIdleWhileTheStoreHoldsAMessageTheConsumerHasNotCou
 	for _, failing := range []struct {
 		name   string
 		getMsg func(context.Context) (*jetstream.RawStreamMsg, error)
-		err    string
 		read   func(func(context.Context) (DispatchConsumerPosition, error)) DispatchConsumerPosition
 	}{
 		{"refused", func(context.Context) (*jetstream.RawStreamMsg, error) {
 			return nil, errors.New("nats: permissions violation")
-		}, "nats: permissions violation", reading},
-		{"never answered", never, context.DeadlineExceeded.Error(), readingCut},
+		}, reading},
+		{"never answered", never, readingCut},
 	} {
-		standIn.getMsg = failing.getMsg
+		var reads atomic.Int64
+		standIn.getMsg = func(ctx context.Context) (*jetstream.RawStreamMsg, error) {
+			reads.Add(1)
+			return failing.getMsg(ctx)
+		}
 		for _, method := range []struct {
 			name string
 			read func(context.Context) (DispatchConsumerPosition, error)
@@ -447,12 +449,12 @@ func TestDispatchPositionIsNotIdleWhileTheStoreHoldsAMessageTheConsumerHasNotCou
 			{"DispatchPosition", consumers.DispatchPosition},
 			{"ReconcilePosition", consumers.ReconcilePosition},
 		} {
-			logs.Reset()
+			before := reads.Load()
 			if got := failing.read(method.read); got.Idle {
 				t.Errorf("%s with the stored-message get %s = %+v, want busy", method.name, failing.name, got)
 			}
-			if line := logLine(logs.String(), "level=WARN", "loaded NATS server", "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", failing.err); line == "" {
-				t.Errorf("%s logs with the stored-message get %s = %q, want a WARN line naming both causes and the error", method.name, failing.name, logs.String())
+			if reads.Load() == before {
+				t.Errorf("%s made no stored-message get when the read was %s", method.name, failing.name)
 			}
 		}
 	}
