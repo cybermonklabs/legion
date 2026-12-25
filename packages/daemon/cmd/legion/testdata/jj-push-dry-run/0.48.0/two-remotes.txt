@@ -1,3 +1,0 @@
-jj git push --dry-run --ignore-working-copy --color=never --bookmark forward --remote origin --remote fork
-Error: Refusing to create new remote bookmark forward@fork
-Hint: Run `jj bookmark track forward@fork` and try again.

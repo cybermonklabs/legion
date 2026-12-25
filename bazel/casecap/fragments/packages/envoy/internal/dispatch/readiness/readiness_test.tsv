@@ -1,5 +1,0 @@
-["TestReadinessAcceptsMigrationsANewerBuildAdded"]	300
-["TestReadinessNamesEachIncompletePrerequisite"]	300
-["TestReadinessNamesEveryMissingPrerequisiteAtOnce"]	300
-["TestReadinessReadsAMiddleMigrationNotTheHighest"]	300
-["TestReadinessReadsTheDecisionsRecordNotTheOwedRows"]	300

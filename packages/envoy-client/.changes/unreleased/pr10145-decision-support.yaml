@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  `dispatch ask` and `dispatch issue` print a pointer to the decision support skill
-  after creating a record.
-custom:
-  Issue: pr10145

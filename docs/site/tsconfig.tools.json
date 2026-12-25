@@ -1,7 +1,0 @@
-{
-  "extends": "astro/tsconfigs/strict",
-  "compilerOptions": {
-    "types": ["bun"]
-  },
-  "include": ["scripts", "generators", "media"]
-}

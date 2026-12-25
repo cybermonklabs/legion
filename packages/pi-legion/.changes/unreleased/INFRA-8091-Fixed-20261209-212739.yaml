@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The skill-scenario helpers `label-features.ts` and `dispatch-blocks.ts` now stream Go's stderr as Go writes it, through `@legion/test-fixtures/go-command`.
-time: 2026-12-09T21:27:39Z
-custom:
-    Issue: INFRA-8091

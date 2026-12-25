@@ -1,5 +1,0 @@
-kind: Added
-body: The parent architect can use dispatch parent-approve to review the exact versions of a child's spec and Verification.
-time: 2026-12-22T05:08:09Z
-custom:
-    Issue: INFRA-3570

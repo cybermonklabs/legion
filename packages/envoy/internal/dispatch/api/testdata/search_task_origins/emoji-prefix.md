@@ -1,5 +1,0 @@
-😀 🧭 👩🏽‍💻
-
-- [X] <!-- -->
-
-> zqorigin follows emoji 🐈.

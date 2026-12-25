@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  `envoy-dispatch route-declarations` prints each route `/api/v2` serves with whether it takes no
-  `Idempotency-Key` and whether it is a caller-introspection route. The API reference reads it, so
-  its list of the routes that take no key and its list of the caller-introspection routes follow
-  the route table.
-time: 2026-12-19T23:01:00Z
-custom:
-    Issue: INFRA-7640

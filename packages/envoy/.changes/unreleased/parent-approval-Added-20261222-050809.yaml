@@ -1,5 +1,0 @@
-kind: Added
-body: A parent architect can approve named versions of a child's spec and Verification when the change divides approved work and preserves the approved checks. If the change needs a person's approval, Dispatch names the document, version, and reason without creating a request. A parent approval does not satisfy a request for a person's approval.
-time: 2026-12-22T05:08:09Z
-custom:
-    Issue: INFRA-3570

@@ -1,2 +1,0 @@
-# Real-clock sleeps that stay in this package's Go tests, paths relative to this directory: packages/envoy/internal/lint/testsleep/testsleep.go says the form.
-xidwindow_measure.go 1 outside-process-or-server XidTracer.Measure polls PostgreSQL on a separate connection at xidPollInterval; time.Sleep waits for the next sampling instant after the previous server read.

@@ -1,3 +1,0 @@
-- [X]
-  <!-- -->
-  # Heading CHARLIE

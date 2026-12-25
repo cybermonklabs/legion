@@ -1,3 +1,0 @@
-{"id":{"started":{}},"started":{"command":"build"}}
-{"id":{"buildFinished":{}},"aborted":{"reason":"OUT_OF_MEMORY"}}
-{"id":{"targetCompleted":{}},"lastMessage":true,"aborted":{"reason":"OUT_OF_MEMORY"}}

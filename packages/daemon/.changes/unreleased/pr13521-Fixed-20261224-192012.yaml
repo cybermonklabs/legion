@@ -1,5 +1,0 @@
-kind: Fixed
-body: The issue-pod memory guard can terminate a selected test PostgreSQL client without resetting the server or its other sessions.
-time: 2026-12-24T19:20:12.213374434Z
-custom:
-    Issue: pr13521

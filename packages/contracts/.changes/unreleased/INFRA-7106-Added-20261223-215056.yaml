@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  Add the branch-paged issue tree response and query fields to the Dispatch v2 OpenAPI document.
-time: 2026-12-23T21:50:56Z
-custom:
-    Issue: INFRA-7106

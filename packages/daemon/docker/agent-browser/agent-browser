@@ -1,4 +1,0 @@
-#!/bin/sh
-: "${AGENT_BROWSER_USE_SYSTEM_CA:=1}"
-export AGENT_BROWSER_USE_SYSTEM_CA
-exec /opt/agent-browser/bin/agent-browser-linux-x64 "$@"

@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The merge window asks the conflict worker about staged pull requests first. When
-  only conflict answers are missing at the end of a run, the merge bot keeps the
-  tested staging for the next judgment. Pending answers never admit a pull request.
-time: 2026-12-23T16:49:37Z
-custom:
-  Issue: INFRA-7964

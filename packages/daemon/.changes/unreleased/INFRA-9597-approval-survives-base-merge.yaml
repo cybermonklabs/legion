@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-    A clean merge of the base branch preserves the reviewer's approval. A change to the author's code does not.
-    An approved pull request can reach the merger when GitHub reports that it is behind. The merger updates the branch only when GitHub requires it.
-    The daemon no longer sends a separate base-merge request or holds a testing or review report for one. The merger resolves real conflicts.
-time: 2026-12-23T17:21:06Z
-custom:
-    Issue: INFRA-9597

@@ -1,3 +1,0 @@
-load("//bazel/go:defs.bzl", "all_files")  # keep
-
-all_files()  # keep

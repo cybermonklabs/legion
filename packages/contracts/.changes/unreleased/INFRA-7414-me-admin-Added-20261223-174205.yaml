@@ -1,7 +1,0 @@
-kind: Added
-body: |-
-  `GET /api/v2/me` and its generated `MeV2` type include the required boolean `admin`.
-  It is true only when the caller's own browser sign-in can manage members.
-time: 2026-12-23T17:42:05Z
-custom:
-    Issue: INFRA-7414
