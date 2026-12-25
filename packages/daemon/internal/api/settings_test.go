@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"maps"
+	"math/big"
 	"reflect"
 	"slices"
 	"strings"
@@ -547,6 +548,39 @@ func TestSettingsOfLeavesOutTheWatchedWorkflows(t *testing.T) {
 		if bytes.Contains(encoded, []byte(named)) {
 			t.Errorf("settings carry the configured %s: %s", named, encoded)
 		}
+	}
+}
+
+func TestSettingsOfLeavesOutTheFlowTargetHours(t *testing.T) {
+	t.Parallel()
+	const repository = "acme/widgets"
+	body := strings.Replace(settingsFixtureFile, "  WIDGETS:\n", "  WIDGETS:\n    flow_target_hours: {"+repository+": 48}\n", 1)
+	if body == settingsFixtureFile {
+		t.Fatal("the fixture's WIDGETS project was not given the key")
+	}
+	cfg := apifixture.LoadSettings(t, body)
+	if got := cfg.Projects["WIDGETS"].FlowTargetHours; len(got) != 1 || got[repository] == nil || got[repository].Cmp(big.NewRat(48, 1)) != 0 {
+		t.Fatalf("the fixture's project carries %v, want %s at 48 hours: the assertions below would prove nothing", got, repository)
+	}
+	encoded, err := json.Marshal(SettingsOf(cfg))
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var document any
+	if err := json.Unmarshal(encoded, &document); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	for _, key := range everyKey(document, "settings") {
+		if strings.HasSuffix(key, ".flow_target_hours") {
+			t.Errorf("settings carry the key %s: %s", key, encoded)
+		}
+	}
+	without, err := json.Marshal(SettingsOf(apifixture.LoadSettings(t, settingsFixtureFile)))
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !bytes.Equal(encoded, without) {
+		t.Errorf("settings with the WIDGETS project's flow_target_hours:\n%s\nwant them equal to the settings without it:\n%s", encoded, without)
 	}
 }
 
