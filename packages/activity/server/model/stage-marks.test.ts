@@ -68,15 +68,7 @@ const opsIssues = (issues: number): Sources => ({
   },
 });
 
-/** The two projects of `source`, with a second issue in OPS, so a count of 2 has a meaning. */
-const twoIssues: Sources = {
-  ...source(new Set()),
-  async *issues() {
-    yield { key: "DEMO-1", project: "DEMO", title: null, status: null, ancestors: [] };
-    yield { key: "OPS-1", project: "OPS", title: null, status: null, ancestors: [] };
-    yield { key: "OPS-2", project: "OPS", title: null, status: null, ancestors: [] };
-  },
-};
+const twoIssues = opsIssues(2);
 
 const marks = (model: ReturnType<typeof openModel>) =>
   model.db
