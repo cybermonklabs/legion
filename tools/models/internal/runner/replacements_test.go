@@ -82,15 +82,16 @@ func TestActualNestedModelCommand(t *testing.T) {
 		t.Fatalf("actual nested command: %+v", out)
 	}
 	var selected []selection.Leg
-	foreign := func(leg selection.Leg) bool {
-		id := modelID
-		if leg.Leg != "" {
-			id += "/" + leg.Leg
+	err = json.Unmarshal([]byte(out.Text), &selected)
+	var ids []string
+	for _, leg := range selected {
+		if leg.Model != modelID {
+			t.Fatalf("nested selection result names model %q: %s", leg.Model, out.Text)
 		}
-		return leg.Model != modelID || leg.ID != id
+		ids = append(ids, leg.ID)
 	}
-	if err := json.Unmarshal([]byte(out.Text), &selected); err != nil || len(selected) == 0 || slices.ContainsFunc(selected, foreign) {
-		t.Fatalf("nested selection result: %s (%v)", out.Text, err)
+	if want := []string{modelID + "/quint", modelID + "/go-tests"}; err != nil || !slices.Equal(ids, want) {
+		t.Fatalf("nested selection result: %s (%v), want the legs %v", out.Text, err, want)
 	}
 }
 

@@ -31,9 +31,6 @@ type modelFocus struct {
 	reaches []string
 }
 
-// modelFoci are the concerns of the composed model. Each has a module of its own in the main
-// file, whose traces all start with that focus, and names the witnesses and rules its traces
-// reach at the model seed: the focus whose traces reach each one most often.
 var modelFoci = []modelFocus{
 	{"legacy", []string{"restoredAndRaised", "refusedByTheEpochItRead", "formerHolderCommitsInsideOneRead",
 		stepRuleKey("writePresence"), stepRuleKey("renew"), stepRuleKey("readRole"), stepRuleKey("handBack")}},
