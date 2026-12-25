@@ -145,27 +145,30 @@ export function useRowWindow({
 
   const visibleEnd = virtualizer.range?.endIndex;
   const readAhead = visibleEnd !== undefined && visibleEnd + overscan >= keys.length - 1;
-  const paging = useRef(pagingStart(after?.cursor));
+  const paging = useRef(pagingStart(after?.cursor, after?.live.read().of));
+  const loadedPages = useRef(0);
   const [, rerender] = useReducer((count: number) => count + 1, 0);
   const latest = useRef(after);
   latest.current = after;
-  const committed = useRef<{ drawn: boolean; cursor: string | undefined }>({
+  const committed = useRef<{ drawn: boolean; cursor: string | undefined; of: string | undefined }>({
     cursor: undefined,
     drawn: false,
+    of: undefined,
   });
   const send = useCallback(function send(event: PagingEvent): void {
     const before = paging.current;
     const stepped = pagingStep(before, event);
     paging.current = stepped.state;
-    const { request } = stepped;
-    if (request !== undefined) {
+    const { id, request } = stepped;
+    if (request !== undefined && id !== undefined) {
       const read = latest.current?.load;
+      const of = stepped.state.of;
       if (read === undefined) {
-        send({ cursor: request, outcome: "failed", type: "settled" });
+        send({ cursor: request, id, of, outcome: "failed", type: "settled" });
       } else {
-        read(request).then(
-          (outcome) => send({ cursor: request, outcome, type: "settled" }),
-          () => send({ cursor: request, outcome: "failed", type: "settled" })
+        read(request, of).then(
+          (outcome) => send({ cursor: request, id, of, outcome, type: "settled" }),
+          () => send({ cursor: request, id, of, outcome: "failed", type: "settled" })
         );
       }
     }
@@ -175,17 +178,31 @@ export function useRowWindow({
     function observe(): void {
       const live = latest.current?.live.read();
       if (live === undefined) return;
-      const drawn = committed.current.drawn && committed.current.cursor === live.cursor;
+      const drawn =
+        committed.current.drawn &&
+        committed.current.of === live.of &&
+        committed.current.cursor === live.cursor;
       const seen = paging.current;
+      const replaced = live.loaded < loadedPages.current;
+      loadedPages.current = live.loaded;
       if (
+        !replaced &&
         !seen.waiting &&
+        live.of === seen.of &&
         drawn === seen.drawn &&
         live.query === seen.query &&
         live.cursor === seen.cursor
       ) {
         return;
       }
-      send({ cursor: live.cursor, drawn, query: live.query, type: "observed" });
+      send({
+        cursor: live.cursor,
+        drawn,
+        of: live.of,
+        query: live.query,
+        replaced,
+        type: "observed",
+      });
     },
     [send]
   );
@@ -198,7 +215,7 @@ export function useRowWindow({
     if (after === undefined) return;
     const lastRow = list.current?.querySelector(`:scope > [data-index="${keys.length - 1}"]`);
     const drawn = readAhead && lastRow != null && lastRow.getBoundingClientRect().height > 0;
-    committed.current = { cursor: after.cursor, drawn };
+    committed.current = { cursor: after.cursor, drawn, of: after.population };
     observe();
   });
 
@@ -214,7 +231,13 @@ export function useRowWindow({
     paging: {
       press: () => {
         const live = latest.current?.live.read();
-        if (live === undefined || committed.current.cursor !== live.cursor) return;
+        if (
+          live === undefined ||
+          committed.current.of !== live.of ||
+          committed.current.cursor !== live.cursor
+        ) {
+          return;
+        }
         observe();
         send({ type: paging.current.refused ? "retry" : "show-more" });
       },

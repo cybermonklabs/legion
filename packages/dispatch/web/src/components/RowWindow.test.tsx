@@ -1,10 +1,18 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { render } from "@testing-library/react";
+import {
+  infiniteQueryOptions,
+  notifyManager,
+  QueryClient,
+  QueryClientProvider,
+  useInfiniteQuery,
+} from "@tanstack/react-query";
+import { act, render, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { afterFrameAndTasks } from "../__tests__/frames";
-import { type Continuation, RowWindow, useWindowRow } from "./RowWindow";
+import { type Continuation, RowWindow, useRowWindow, useWindowRow } from "./RowWindow";
 import type { PagingQuery } from "./row-paging";
+import { ONE_POPULATION, queryContinuation } from "./row-paging";
 
 function fixed(
   cursor: string | undefined,
@@ -13,11 +21,16 @@ function fixed(
 ): Continuation {
   return {
     cursor,
-    live: { key: "fixed", read: () => ({ cursor, query }), subscribe: () => () => undefined },
-    load: async (asked) => {
+    live: {
+      key: "fixed",
+      read: () => ({ cursor, loaded: 1, of: "fixed", query }),
+      subscribe: () => () => undefined,
+    },
+    load: async (asked: string) => {
       load(asked);
       return "landed";
     },
+    population: "fixed",
     query,
   };
 }
@@ -175,5 +188,244 @@ test("RowWindow loads the new cursor once from a commit that draws the end while
     expect(load, "the window loaded a cursor it never drew, or the new one twice").toEqual(["b"]);
   } finally {
     view.unmount();
+  }
+});
+
+test("the review's case: a trim that keeps the first page leaves Load more working", async () => {
+  const asked: string[] = [];
+  const pageAt = (offset: number, rows: number) => ({
+    items: Array.from({ length: rows }, (_, index) => ({ id: `row-${offset + index + 1}` })),
+    total: 60,
+  });
+  const client = new QueryClient({
+    defaultOptions: {
+      queries: {
+        gcTime: Number.POSITIVE_INFINITY,
+        retry: false,
+        staleTime: Number.POSITIVE_INFINITY,
+      },
+    },
+  });
+  const query = infiniteQueryOptions({
+    getNextPageParam: (last: { items: { id: string }[]; total: number }, pages) =>
+      pages.flatMap((page) => page.items).length < last.total
+        ? String(pages.flatMap((page) => page.items).length)
+        : undefined,
+    initialPageParam: "0",
+    queryFn: ({ pageParam }) => {
+      asked.push(pageParam);
+      return Promise.resolve(pageAt(Number(pageParam), pageParam === "0" ? 50 : 10));
+    },
+    queryKey: ["rows", "trim"] as const,
+  });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  await client.fetchInfiniteQuery(query);
+  const hook = renderHook(
+    () => {
+      const data = useInfiniteQuery(query);
+      const after = queryContinuation(client, query, String, data, ONE_POPULATION);
+      return useRowWindow({ after, estimate: () => ROW_PX, keys: ["row-1"] });
+    },
+    { wrapper }
+  );
+
+  try {
+    await act(async () => {
+      hook.result.current.paging.press();
+      await afterFrameAndTasks();
+    });
+    expect(asked).toEqual(["0", "50"]);
+    await act(async () => {
+      client.setQueryData(query.queryKey, (held) =>
+        held === undefined
+          ? held
+          : { pageParams: held.pageParams.slice(0, 1), pages: held.pages.slice(0, 1) }
+      );
+      await afterFrameAndTasks();
+    });
+    await act(async () => {
+      hook.result.current.paging.press();
+      await afterFrameAndTasks();
+    });
+    expect(asked, "the trimmed list asked for no page again").toEqual(["0", "50", "50"]);
+  } finally {
+    hook.unmount();
+    client.clear();
+  }
+});
+
+test("the review's case: a live event prepended to the drawn page sends no older page again", async () => {
+  layOutRows(ROW_PX);
+  const asked: (number | null)[] = [];
+  const key = "CORE-1";
+  const first = Array.from({ length: 200 }, (_, index) => ({ issue_key: key, seq: 200 - index }));
+  const query = infiniteQueryOptions({
+    getNextPageParam: (page: { issue_key: string; seq: number }[]) =>
+      page.length >= 200 ? page.at(-1)?.seq : undefined,
+    initialPageParam: null as number | null,
+    queryFn: ({ pageParam }) => {
+      asked.push(pageParam);
+      if (pageParam !== null) throw new Error("the older page is unavailable");
+      return Promise.resolve(first);
+    },
+    queryKey: ["events", key] as const,
+  });
+  const client = new QueryClient({
+    defaultOptions: {
+      queries: {
+        gcTime: Number.POSITIVE_INFINITY,
+        retry: false,
+        staleTime: Number.POSITIVE_INFINITY,
+      },
+    },
+  });
+  function Fixture(): ReactNode {
+    const read = useInfiniteQuery(query);
+    const after = queryContinuation(client, query, String, read, ONE_POPULATION);
+    const rows = read.data?.pages[0]?.slice(-5) ?? [];
+    return (
+      <RowWindow
+        after={after}
+        estimate={() => ROW_PX}
+        label="Issue activity"
+        rowKey={(row) => String(row.seq)}
+        rows={rows}
+        words={{
+          loading: "Loading older",
+          more: "Load older",
+          refused: "Could not load older activity.",
+          retry: "Retry",
+        }}
+      >
+        {(row) => <Row name={String(row.seq)} />}
+      </RowWindow>
+    );
+  }
+  await client.fetchInfiniteQuery(query);
+  const view = render(
+    <QueryClientProvider client={client}>
+      <Fixture />
+    </QueryClientProvider>
+  );
+
+  try {
+    await afterFrameAndTasks();
+    expect(asked).toEqual([null, 1]);
+    await act(async () => {
+      client.setQueryData(query.queryKey, (held) =>
+        held === undefined
+          ? held
+          : {
+              pageParams: held.pageParams,
+              pages: [
+                [{ issue_key: key, seq: 201 }, ...(held.pages[0] ?? [])],
+                ...held.pages.slice(1),
+              ],
+            }
+      );
+      await afterFrameAndTasks();
+    });
+    expect(asked, "a live event sent the refused older page again").toEqual([null, 1]);
+  } finally {
+    view.unmount();
+    client.clear();
+  }
+});
+
+test("a list that holds another population under one query key reads as another list", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const query = infiniteQueryOptions({
+    getNextPageParam: () => "50",
+    initialPageParam: "0",
+    queryFn: ({ pageParam }) => Promise.resolve({ fallback: pageParam !== "0", items: [] }),
+    queryKey: ["cell", "todo"] as const,
+  });
+  await client.fetchInfiniteQuery(query);
+  const continuationOf = (population: string) =>
+    queryContinuation(
+      client,
+      query,
+      String,
+      {
+        data: client.getQueryData(query.queryKey),
+        fetchNextPage: async () => ({ isFetchNextPageError: false }),
+        fetchStatus: "idle",
+      },
+      () => population
+    );
+
+  expect(continuationOf("claimed").live.read().of).not.toBe(
+    continuationOf("unclaimed").live.read().of
+  );
+  expect(continuationOf("claimed").population).toBe(continuationOf("claimed").live.read().of);
+  client.clear();
+});
+
+test("the review's case: a press from the committed list cannot page a population it has not seen", async () => {
+  const asked: string[] = [];
+  const query = infiniteQueryOptions({
+    getNextPageParam: () => "50",
+    initialPageParam: "0",
+    queryFn: ({ pageParam }) => {
+      asked.push(`takeable:${pageParam}`);
+      return Promise.resolve({ population: "takeable" });
+    },
+    queryKey: ["cell", "retro"] as const,
+  });
+  const client = new QueryClient({
+    defaultOptions: {
+      queries: {
+        gcTime: Number.POSITIVE_INFINITY,
+        retry: false,
+        staleTime: Number.POSITIVE_INFINITY,
+      },
+    },
+  });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  await client.fetchInfiniteQuery(query);
+  const hook = renderHook(
+    () => {
+      const data = useInfiniteQuery(query);
+      const after = queryContinuation(
+        client,
+        query,
+        String,
+        data,
+        (page) => page?.population ?? ""
+      );
+      return { ...useRowWindow({ after, estimate: () => ROW_PX, keys: ["row-1"] }), after };
+    },
+    { wrapper }
+  );
+  const scheduled: (() => void)[] = [];
+  notifyManager.setScheduler((work) => scheduled.push(work));
+
+  try {
+    expect(hook.result.current.after.population.endsWith("|takeable")).toBe(true);
+    await act(async () => {
+      client.setQueryData(query.queryKey, (held) =>
+        held === undefined ? held : { ...held, pages: [{ population: "unclaimed" }] }
+      );
+      await afterFrameAndTasks();
+    });
+    const before = [...asked];
+    await act(async () => {
+      hook.result.current.paging.press();
+      await afterFrameAndTasks();
+    });
+    expect(asked, "a press from the drawn list paged a population it never saw").toEqual(before);
+    await act(async () => {
+      for (const work of scheduled.splice(0)) work();
+      await afterFrameAndTasks();
+    });
+    expect(hook.result.current.after.population.endsWith("|unclaimed")).toBe(true);
+  } finally {
+    notifyManager.setScheduler((work) => work());
+    hook.unmount();
+    client.clear();
   }
 });
