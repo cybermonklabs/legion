@@ -100,23 +100,8 @@ const evidenceParameters = [
   { name: "entryId", required: true, description: "The ID from the event page." },
   cursorParameter,
 ];
-const position = z.tuple([
-  identifier.nullable(),
-  z.tuple([z.int(), identifier, identifier, identifier, z.string()]),
-]);
-const evidencePosition = z.tuple([identifier.nullable(), z.tuple([z.int(), identifier])]);
-
-function checkCheckpoint(
-  current: string | null,
-  requested: string | undefined,
-  cursorCheckpoint: string | null | undefined
-) {
-  if (
-    (requested !== undefined && requested !== current) ||
-    (cursorCheckpoint !== undefined && cursorCheckpoint !== current)
-  )
-    throw staleGeneration();
-}
+const position = z.tuple([z.int(), identifier, identifier, identifier, z.string()]);
+const evidencePosition = z.tuple([z.int(), identifier]);
 
 function readFocus({ url, selection: { scope } }: RouteContext): Focus {
   const issue = param(url, "issue", issueKeySchema) ?? null;
@@ -213,20 +198,16 @@ export function routes({ model, store }: SurfaceDependencies): Route[] {
           context,
           position,
           [JSON.stringify(focus), JSON.stringify(filter)],
-          ({ read, after, page }) => {
+          ({ read, after, page, checkpoint }) => {
             const reader = new AgentWorkRead(model.db, read, focus);
-            checkCheckpoint(reader.checkpoint, checkpoint, after?.[0]);
             return {
               receipt: reader.receipt,
-              checkpoint: reader.checkpoint ?? undefined,
-              events: page(
-                reader.events(filter, after?.[1] ?? null, pageSize + 1),
-                (row) => [reader.checkpoint, eventPosition(row)],
-                presentEvent
-              ),
+              checkpoint: checkpoint ?? undefined,
+              events: page(reader.events(filter, after, pageSize + 1), eventPosition, presentEvent),
             };
           },
-          generation
+          generation,
+          { name: agentWorkSurface, checkpoint }
         );
       },
     }),
@@ -254,12 +235,11 @@ export function routes({ model, store }: SurfaceDependencies): Route[] {
           context,
           evidencePosition,
           [JSON.stringify(focus), JSON.stringify(key)],
-          ({ read, after, page }) => {
+          ({ read, after, page, checkpoint }) => {
             const reader = new AgentWorkRead(model.db, read, focus, {
               host: key.host,
               session: key.session,
             });
-            checkCheckpoint(reader.checkpoint, checkpoint, after?.[0]);
             const group = reader.admitEvidence(key);
             if (!group)
               throw new HttpError(
@@ -275,9 +255,10 @@ export function routes({ model, store }: SurfaceDependencies): Route[] {
               observedAt: generation.observedAt,
               previous: null,
             };
-            return { group, cut, after: after?.[1] ?? null, page, checkpoint: reader.checkpoint };
+            return { group, cut, after, page, checkpoint };
           },
-          expectedGeneration
+          expectedGeneration,
+          { name: agentWorkSurface, checkpoint }
         );
         const { group, cut, after, page, checkpoint: admittedCheckpoint } = verified;
         const session = { host: group.host, sessionId: group.sessionId };
@@ -315,7 +296,7 @@ export function routes({ model, store }: SurfaceDependencies): Route[] {
         return {
           receipt: group.receipt,
           checkpoint: admittedCheckpoint ?? undefined,
-          events: page(rows, ({ at, id }) => [admittedCheckpoint, [at, id]], presentEvidence),
+          events: page(rows, ({ at, id }) => [at, id], presentEvidence),
         };
       },
     }),

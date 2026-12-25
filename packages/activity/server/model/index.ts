@@ -6,13 +6,16 @@ import {
 } from "../sources/store";
 import type {
   MarkerRecord,
+  PriorIntervalRevision,
   ReadCut,
   RecoverableWorkCut,
   RecoverableWorkProof,
   RecoveryReadOperation,
+  SessionIntervals,
   SessionKey,
   Sources,
   TranscriptSpan,
+  WorkReplacementCandidate,
 } from "../sources/types";
 import {
   type ActivityPointCache,
@@ -24,6 +27,7 @@ import {
 import { type Migration, migrate, rawWorkTables, tableColumns, tables } from "./schema";
 import {
   createSpanStager,
+  hasSessionSpans,
   mergeClaimPeriods,
   publishSessionSpans,
   stageSessionSpansSql,
@@ -39,9 +43,20 @@ import {
   writeSurfaces,
 } from "./surface-steps";
 import {
+  prepareWorkComparison,
+  publishProjectWorkFalls,
+  stageCommonWorkMembers,
+  stageProjectWorkDays,
+  workDayMs,
+} from "./work-comparison";
+import {
   createSavedWorkExtent,
   createWorkStager,
+  currentWorkHistory,
   publishWorkSums,
+  stageKeptRows,
+  stageKeptWork,
+  stageWorkHistorySql,
   stageWorkSumsSql,
 } from "./work-sums";
 
@@ -77,6 +92,15 @@ export function stageMarksMissingStart(project: string, since: number) {
 /** The coverage note for a project whose stage marks the writer could not read since `since`. */
 export function stageMarksMissingDetail(project: string, since: number, cause: string) {
   return `${stageMarksMissingStart(project, since)}${cause}.`;
+}
+
+function revisionRetreated(revision: string, saved: string | null): boolean {
+  return (
+    saved !== null &&
+    /^\d+$/.test(revision) &&
+    /^\d+$/.test(saved) &&
+    BigInt(revision) < BigInt(saved)
+  );
 }
 
 export interface TimeRange {
@@ -320,6 +344,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       host TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (host, session_id)
     ) WITHOUT ROWID, STRICT`);
     db.run(stageWorkSumsSql);
+    db.run(stageWorkHistorySql);
+    prepareWorkComparison(db);
     db.run(stageSessionSpansSql);
     db.run(`CREATE TEMP TABLE stage_interval_sessions (
       host TEXT NOT NULL, session_id TEXT NOT NULL, revision TEXT
@@ -403,17 +429,23 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       OR (?1 AND (r.certified IS NOT 1 OR w.complete_through IS NULL OR w.complete_through < (
         SELECT max(c.through) FROM coverage c WHERE c.source = 'transcripts' AND c.host = m.host
       ))))`);
-  const workCandidates = (
-    filter: string
-  ) => `SELECT m.host, m.session_id AS sessionId, r.revision, old.revision AS savedRevision,
+  const workGenerationMatches =
+    "g.work_sums_generation_id = g.id AND g.session_spans_generation_id = g.id";
+  const workCandidates = (filter: string) => `WITH ${currentWorkHistory}
+    SELECT m.host, m.session_id AS sessionId, r.revision,
+      CASE WHEN w.host IS NOT NULL THEN old.revision END AS savedRevision,
       w.complete_through AS savedThrough, c.through AS transcriptThrough,
+      coalesce(h.from_at, g.start_at) AS savedFrom, coalesce(h.to_at, g.end_at) AS savedTo,
+      coalesce(h.measuring_again, 0) AS measuringAgain,
       coalesce(u.cause = 'recovery_unavailable', 0) AS recoveryUnavailable
-    FROM (${memberSessions}) m
-    LEFT JOIN session_work_coverage w USING (host, session_id)
-    LEFT JOIN interval_revisions old USING (host, session_id)
-    LEFT JOIN stage_interval_revisions r USING (host, session_id)
-    LEFT JOIN changed_sessions d USING (host, session_id)
-    LEFT JOIN uncounted_work u USING (host, session_id)
+    FROM (${memberSessions}) m CROSS JOIN generation g
+    LEFT JOIN session_work_coverage w ON (w.host, w.session_id) = (m.host, m.session_id)
+      AND ${workGenerationMatches}
+    LEFT JOIN interval_revisions old ON (old.host, old.session_id) = (m.host, m.session_id)
+    LEFT JOIN current_work_history h ON (h.host, h.session_id) = (w.host, w.session_id)
+    LEFT JOIN stage_interval_revisions r ON (r.host, r.session_id) = (m.host, m.session_id)
+    LEFT JOIN changed_sessions d ON (d.host, d.session_id) = (m.host, m.session_id)
+    LEFT JOIN uncounted_work u ON (u.host, u.session_id) = (m.host, m.session_id)
     LEFT JOIN stage_coverage c ON c.source = 'transcripts' AND c.host = m.host
     WHERE ${filter} ORDER BY m.host, m.session_id`;
   type WorkCandidate = SessionKey & {
@@ -422,6 +454,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     savedThrough: number | null;
     transcriptThrough: number | null;
     recoveryUnavailable: number;
+    savedFrom: number | null;
+    savedTo: number | null;
+    measuringAgain: number;
   };
   const pendingWork = db.query<WorkCandidate, []>(
     workCandidates(
@@ -432,6 +467,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     workCandidates(`r.certified = 1 AND c.through IS NOT NULL AND (
       ?1 = 0 OR d.host IS NOT NULL OR r.revision IS NOT old.revision
       OR u.cause IN ('waiting', 'refused', 'recovery_unavailable')
+      OR h.measuring_again = 1
       OR (min(c.through, ?2) > min(?3, w.complete_through)
         AND (w.complete_through > ?3 OR w.complete_through < (
           SELECT max(p.through) FROM coverage p WHERE p.source = 'transcripts' AND p.host = m.host
@@ -451,21 +487,13 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         OR EXISTS (SELECT 1 FROM stage_experiment_memberships e WHERE (e.host, e.session_id) = (r.host, r.session_id))
       )`);
   const changeWork = db.query("INSERT OR IGNORE INTO stage_changed_work VALUES (?, ?)");
-  const failRecovery = db.query("INSERT INTO stage_failed_recovery VALUES (?, ?)");
-  const retainedWork = db.query("INSERT INTO stage_retained_work VALUES (?, ?)");
+  const failRecovery = db.query("INSERT OR IGNORE INTO stage_failed_recovery VALUES (?, ?)");
+  const retainedWork = db.query("INSERT OR IGNORE INTO stage_retained_work VALUES (?, ?)");
   const changedRetainedWork = db.query<SessionKey, []>(`
     SELECT host, session_id AS sessionId FROM stage_retained_work
     WHERE (host, session_id) IN (
       SELECT host, session_id FROM changed_sessions UNION SELECT host, session_id FROM stage_changed_work
     )`);
-  const savedWorkProof = db.query<
-    { savedRevision: string; savedThrough: number; recoveryUnavailable: number },
-    [string, string]
-  >(`SELECT r.revision AS savedRevision, w.complete_through AS savedThrough,
-      coalesce(u.cause = 'recovery_unavailable', 0) AS recoveryUnavailable
-    FROM session_work_coverage w JOIN interval_revisions r USING (host, session_id)
-    LEFT JOIN uncounted_work u USING (host, session_id)
-    WHERE w.host = ? AND w.session_id = ?`);
   const spanRefreshKeys = db.query<SessionKey, []>(`
     SELECT host, session_id AS sessionId FROM (${memberSessions})
     WHERE (host, session_id) IN (
@@ -496,14 +524,19 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const revision = db.query(`INSERT INTO stage_interval_revisions VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(host, session_id) DO UPDATE SET revision = excluded.revision,
       certified = excluded.certified, refused = excluded.refused`);
-  const certifiable = db.query<{ certified: number }, [string, string]>(
-    "SELECT certified FROM stage_interval_revisions WHERE host = ? AND session_id = ?"
+  const certifiable = db.query<{ certified: number; revision: string }, [string, string]>(
+    "SELECT certified, revision FROM stage_interval_revisions WHERE host = ? AND session_id = ?"
   );
   const certifySessions = db.query(`INSERT INTO stage_session_work_coverage
     SELECT r.host, r.session_id, max(c.through) FROM stage_interval_revisions r
     JOIN stage_coverage c ON c.host = r.host AND c.source = 'transcripts' AND c.through IS NOT NULL
     WHERE r.certified = 1
       AND (r.host, r.session_id) NOT IN (SELECT host, session_id FROM stage_retained_work)
+      AND NOT EXISTS (
+        SELECT 1 FROM generation g CROSS JOIN session_work_coverage saved
+        WHERE ${workGenerationMatches} AND (saved.host, saved.session_id) = (r.host, r.session_id)
+          AND saved.complete_through > c.through
+      )
       AND NOT EXISTS (
       SELECT 1 FROM stage_interval_sessions i WHERE i.host = r.host AND i.session_id = r.session_id
         AND i.revision IS NOT r.revision
@@ -526,6 +559,73 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   );
   const countedSessions = db.query<{ host: string; sessionId: string }, []>(
     "SELECT host, session_id AS sessionId FROM stage_session_work_coverage"
+  );
+  const priorProof = db.query<
+    {
+      savedRevision: string | null;
+      savedThrough: number;
+      savedFrom: number;
+      savedTo: number;
+      measuringAgain: number;
+      recoveryUnavailable: number;
+    },
+    [string, string]
+  >(
+    `WITH ${currentWorkHistory}
+    SELECT CASE WHEN h.host IS NULL THEN r.revision ELSE h.revision END AS savedRevision,
+      w.complete_through AS savedThrough, coalesce(h.from_at, g.start_at) AS savedFrom,
+      coalesce(h.to_at, g.end_at) AS savedTo, coalesce(h.measuring_again, 0) AS measuringAgain,
+      coalesce(u.cause = 'recovery_unavailable' AND g.uncounted_work_generation_id IS g.id, 0) AS recoveryUnavailable
+    FROM generation g CROSS JOIN session_work_coverage w
+    LEFT JOIN current_work_history h USING (host, session_id)
+    LEFT JOIN interval_revisions r USING (host, session_id)
+    LEFT JOIN uncounted_work u USING (host, session_id)
+    WHERE w.host = ? AND w.session_id = ? AND ${workGenerationMatches}`
+  );
+  const recordRecoveredWork = db.query(`
+    INSERT INTO stage_session_work_history
+    SELECT 'recovered', ?1, ?2, ?3, ?4, ?5, ?6, r.revision
+    FROM (SELECT 1) LEFT JOIN stage_interval_revisions r ON (r.host, r.session_id) = (?1, ?2)`);
+  const priorRevisionReads = db.query<PriorIntervalRevision, [number, number]>(`
+    SELECT h.host, h.session_id AS sessionId, h.revision
+    FROM stage_session_work_history h JOIN session_work_coverage w USING (host, session_id)
+    CROSS JOIN generation g
+    LEFT JOIN uncounted_work u USING (host, session_id)
+    WHERE h.disposition <> 'recovered' AND h.revision IS NOT NULL AND ?1 < w.complete_through
+      AND (
+        ?1 < min(g.start_at, h.from_at)
+        OR min(?2, w.complete_through) > max(g.end_at, h.to_at)
+        OR (g.uncounted_work_generation_id IS g.id AND u.cause = 'recovery_unavailable'
+          AND (?1 < h.from_at OR min(?2, w.complete_through) > h.to_at))
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM stage_previous_work_spans p WHERE (p.host, p.session_id) = (h.host, h.session_id)
+      )
+    ORDER BY h.host, h.session_id`);
+  const recordPriorSpan = db.query("INSERT INTO stage_previous_work_spans VALUES (?, ?, ?, ?)");
+  const savedTranscriptSpan = db.query<{ from: number; last: number }, [string, string]>(`
+    SELECT from_at AS "from", to_at - 1 AS last FROM session_spans
+    WHERE host = ? AND session_id = ?
+      AND EXISTS (SELECT 1 FROM generation WHERE session_spans_generation_id = id)`);
+  const replacementCandidates = db.query<
+    WorkReplacementCandidate & { since: number },
+    [number | null, number, number]
+  >(`
+    WITH candidates AS (
+      SELECT h.host, h.session_id AS sessionId,
+        CASE WHEN h.disposition = 'recovered' THEN fresh.complete_through + 1 ELSE ?1 END AS since,
+        min(coalesce(fresh.complete_through, w.complete_through),
+          coalesce(p.to_at, s.to_at, h.to_at)) AS completeThrough
+      FROM stage_session_work_history h
+      LEFT JOIN session_work_coverage w USING (host, session_id)
+      LEFT JOIN stage_session_work_coverage fresh USING (host, session_id)
+      LEFT JOIN session_spans s USING (host, session_id)
+      LEFT JOIN stage_session_spans p USING (host, session_id)
+      WHERE h.measuring_again = 0 AND (h.disposition = 'retained' OR (?3 AND h.disposition = 'recovered'))
+    )
+    SELECT * FROM candidates WHERE since < ?2 ORDER BY host, sessionId`);
+  const markReplacement = db.query(
+    "UPDATE stage_session_work_history SET measuring_again = 1 WHERE host = ? AND session_id = ?"
   );
   // Each read session's interval extent, `[host, session, first, last]`, until certification.
   const extents = new Map<string, [string, string, number, number]>();
@@ -584,6 +684,17 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   ): Generation {
     if ((reader.current()?.id ?? null) !== (previous?.id ?? null))
       throw new Error("The published generation changed during refresh.");
+    const id = crypto.randomUUID();
+    const fromDay = previous
+      ? Math.ceil(Math.max(cut.from, previous.from) / workDayMs) * workDayMs
+      : 0;
+    const toDay = previous ? Math.floor(Math.min(cut.to, previous.to) / workDayMs) * workDayMs : 0;
+    const compare = fromDay < toDay && previous !== null && hasSessionSpans(db, previous.id);
+    if (compare) {
+      stageCommonWorkMembers(db);
+      stageProjectWorkDays(db, fromDay, toDay, 0);
+    }
+    stageKeptRows(db, !incremental);
     for (const table of names) {
       if (incremental && (table === "activity" || table === "markers")) {
         const outside =
@@ -597,21 +708,32 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       } else {
         db.query(`DELETE FROM ${table}`).run();
       }
+      if (table === "interval_revisions") {
+        db.run(`INSERT INTO interval_revisions
+          SELECT r.host, r.session_id, r.revision FROM stage_interval_revisions r
+          WHERE NOT EXISTS (
+            SELECT 1 FROM stage_session_work_history h WHERE (h.host, h.session_id) = (r.host, r.session_id)
+          )
+          UNION ALL
+          SELECT host, session_id, revision FROM stage_session_work_history WHERE revision IS NOT NULL`);
+        continue;
+      }
       const columns = tableColumns[table];
       db.query(`INSERT INTO ${table} (${columns}) SELECT ${columns} FROM stage_${table}`).run();
     }
-    publishWorkSums(db, !incremental, cut.from);
+    publishWorkSums(db, !incremental, cut.from, id);
     publishSessionSpans(db, !incremental, cut.from, cut.to);
     if (!incremental) for (const table of rawWorkTables) db.run(`DELETE FROM ${table}`);
     clearUncountedWork.run();
     uncountedWork.run();
-    const id = crypto.randomUUID();
     stampUncountedWork.run(id);
     const rebuildIndexes = !incremental || !previous || !reader.hasTimelineIndexes(previous.id);
     prepareTimelineIndexes(id, rebuildIndexes);
     // Surface steps use the same generation checks as readers. The stamps become visible
     // outside the writer only when this transaction commits.
     checkpoint.run(id, cut.from, cut.to, cut.observedAt, Date.now());
+    if (compare) stageProjectWorkDays(db, fromDay, toDay, 1);
+    publishProjectWorkFalls(db, id);
     for (const write of apply) {
       if (write(db, id) !== undefined) throw new Error("A refresh step must write synchronously.");
     }
@@ -675,6 +797,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         db.run("DELETE FROM stage_retained_work");
         db.run("DELETE FROM stage_failed_recovery");
         db.query("DELETE FROM stage_work_hours").run();
+        db.query("DELETE FROM stage_previous_work_hours").run();
+        db.query("DELETE FROM stage_previous_work_spans").run();
+        db.query("DELETE FROM stage_session_work_history").run();
         db.query("DELETE FROM stage_interval_sessions").run();
         db.query("DELETE FROM stage_session_spans").run();
         let sessionCut = cut;
@@ -794,9 +919,12 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         const recoveryDeadline = new AbortController();
         const budgetExpired = new Error("30-second recovery budget exhausted");
         let recoveryMsLeft = 30_000;
-        const readRecovery = async function* <Row extends SessionKey>(
-          sessions: RecoverableWorkCut["sessions"],
-          read: (cut: RecoverableWorkCut, signal: AbortSignal) => AsyncIterable<Row>,
+        const readRecovery = async function* <Row extends SessionKey, Key extends SessionKey>(
+          sessions: readonly Key[],
+          read: (
+            cut: Omit<RecoverableWorkCut, "sessions"> & { sessions: readonly Key[] },
+            signal: AbortSignal
+          ) => AsyncIterable<Row>,
           readOperation: RecoveryReadOperation
         ) {
           const ordered = sessions
@@ -893,18 +1021,6 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           }
           return proofs;
         };
-        const keep = (
-          { host, sessionId }: SessionKey,
-          revisionId: string,
-          through: number,
-          certified: number
-        ) => {
-          recoveredCoverage.run(host, sessionId, through);
-          revision.run(certified, 0, host, sessionId, revisionId);
-          retainedWork.run(host, sessionId);
-        };
-        const olderRevision = (available: string, saved: string) =>
-          /^\d+$/.test(available) && /^\d+$/.test(saved) && BigInt(available) < BigInt(saved);
         const keepUnresolved = (session: SessionKey) => {
           if (!verifiedSavedWork) return false;
           unresolvedRecovery.set(`${session.host}\u0000${session.sessionId}`, session);
@@ -912,30 +1028,35 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         };
         if (verifiedSavedWork) {
           for (const row of retryCertificates.all()) {
-            if (olderRevision(row.revision, row.savedRevision) && keepUnresolved(row))
+            if (revisionRetreated(row.revision, row.savedRevision) && keepUnresolved(row))
               changeWork.run(row.host, row.sessionId);
           }
         }
         const keepRecovered = (
           proof: RecoverableWorkProof,
-          savedRevision: string | null,
-          savedThrough: number | null,
-          recoveryUnavailable: number
+          saved: Pick<
+            WorkCandidate,
+            "savedRevision" | "savedThrough" | "savedFrom" | "savedTo" | "recoveryUnavailable"
+          > | null
         ) => {
-          if (savedRevision === null || savedThrough === null) return false;
-          const matches = proof.revision === savedRevision;
-          if (!matches && !olderRevision(proof.revision, savedRevision)) return false;
-          if (recoveryUnavailable) return !matches && keepUnresolved(proof);
-          if (!delta) return false;
-          const measuredEnd = Math.min(delta.previousTo, savedThrough);
-          if (!matches) {
-            // An older eligible result cannot fill the new part of the window.
-            keep(proof, savedRevision, measuredEnd, 0);
-            return true;
-          }
-          if (Math.min(to, Math.max(proof.completeThrough, savedThrough)) > measuredEnd)
+          if (
+            !saved ||
+            saved.savedRevision === null ||
+            saved.savedThrough === null ||
+            saved.savedFrom === null ||
+            saved.savedTo === null
+          )
             return false;
-          keep(proof, savedRevision, savedThrough, 0);
+          const retreated =
+            revisionRetreated(proof.revision, saved.savedRevision) ||
+            proof.completeThrough < saved.savedThrough;
+          if (saved.recoveryUnavailable) return retreated && keepUnresolved(proof);
+          const sameProof =
+            proof.revision === saved.savedRevision && proof.completeThrough === saved.savedThrough;
+          const expands =
+            from < saved.savedFrom || Math.min(to, saved.savedThrough) > saved.savedTo;
+          if (!retreated && !(sameProof && (!expands || sources.previousIntervals))) return false;
+          retainedWork.run(proof.host, proof.sessionId);
           return true;
         };
         const readCoverage = async () => {
@@ -983,30 +1104,50 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           );
           const proofs = await readRecoveryCatalog(requested);
           for (const row of pending) {
-            const { host, sessionId, savedRevision, savedThrough, recoveryUnavailable } = row;
+            const { host, sessionId, savedThrough } = row;
             const proof = proofs.get(`${host}\u0000${sessionId}`);
-            if (!proof || !keepRecovered(proof, savedRevision, savedThrough, recoveryUnavailable)) {
+            if (!proof || !keepRecovered(proof, row)) {
               const canRead = proof && proof.completeThrough > from;
               if (canRead) recoveryKeys.push({ host, sessionId, revision: proof.revision });
               if (canRead || savedThrough !== null) changeWork.run(host, sessionId);
             }
           }
           for (const row of freshWork.all(delta === null ? 0 : 1, to, previousTo)) {
-            const { host, sessionId, revision, savedRevision, savedThrough, transcriptThrough } =
-              row;
+            const {
+              host,
+              sessionId,
+              revision,
+              savedRevision,
+              savedThrough,
+              transcriptThrough,
+              savedFrom,
+              savedTo,
+            } = row;
             if (unresolvedRecovery.has(`${host}\u0000${sessionId}`)) continue;
             if (revision === null || transcriptThrough === null)
               throw new Error(
                 "A certified session is missing its revision or transcript coverage."
               );
             if (
+              revisionRetreated(revision, savedRevision) ||
+              (savedThrough !== null && transcriptThrough < savedThrough)
+            ) {
+              retainedWork.run(host, sessionId);
+              continue;
+            }
+            if (
               delta &&
               savedRevision === revision &&
               !row.recoveryUnavailable &&
               savedThrough !== null &&
-              Math.min(to, transcriptThrough) <= Math.min(previousTo, savedThrough)
+              savedFrom !== null &&
+              savedTo !== null &&
+              from >= savedFrom &&
+              row.measuringAgain === 0 &&
+              Math.min(to, transcriptThrough) <= Math.min(savedTo, savedThrough)
             ) {
-              keep(row, revision, transcriptThrough, 1);
+              recoveredCoverage.run(host, sessionId, transcriptThrough);
+              retainedWork.run(host, sessionId);
             } else {
               freshKeys.push({ host, sessionId, revision });
               changeWork.run(host, sessionId);
@@ -1102,9 +1243,45 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             null
           );
         }
+        const spans = new Map<string, TranscriptSpan>();
+        const stagePreviousWork = createWorkStager(db, from, to, "stage_previous_work_hours");
+        function keepPriorIntervals(group: SessionIntervals) {
+          const { host, sessionId, intervals, classified } = group;
+          const proof = priorProof.get(host, sessionId);
+          if (
+            !proof?.savedRevision ||
+            intervals.length === 0 ||
+            intervals.some(({ revision }) => revision !== proof.savedRevision)
+          )
+            return;
+          if (from >= proof.savedFrom && Math.min(to, proof.savedThrough) <= proof.savedTo) return;
+          const start = Math.max(from, classified.from);
+          const through = Math.min(to, proof.savedThrough);
+          const end = Math.min(through, classified.to);
+          if (start >= end) return;
+          const observedSpan = spans.get(`${host}\u0000${sessionId}`);
+          const savedSpan = savedTranscriptSpan.get(host, sessionId);
+          const spanFrom = Math.max(
+            from,
+            Math.min(start, observedSpan?.from ?? start, savedSpan?.from ?? start)
+          );
+          const lastRecord = Math.max(observedSpan?.to ?? -Infinity, savedSpan?.last ?? -Infinity);
+          stagePreviousWork(
+            host,
+            sessionId,
+            intervals,
+            { from: classified.from, to: end },
+            { from: spanFrom, to: Math.min(through, Math.max(end, lastRecord)) }
+          );
+          recordPriorSpan.run(
+            host,
+            sessionId,
+            spanFrom,
+            Math.min(through, Math.max(end, lastRecord + 1))
+          );
+        }
         if (delta === null && experimentSessions.length > 0)
           sessionCut = { ...cut, sessions: allSessionKeys.all() };
-        const spans = new Map<string, TranscriptSpan>();
         const stageWork = createWorkStager(db, from, to);
         extents.clear();
         const rememberExtent = (
@@ -1163,9 +1340,28 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             if (unresolvedRecovery.has(key)) continue;
             if (seen.has(key)) throw new Error("The interval source repeated a session.");
             seen.add(key);
-            if (certifiable.get(group.host, group.sessionId)?.certified !== 1) continue;
-            for (const revision of new Set(group.intervals.map((row) => row.revision ?? null)))
+            const proof = certifiable.get(group.host, group.sessionId);
+            if (proof?.certified !== 1) {
+              keepPriorIntervals(group);
+              continue;
+            }
+            if (
+              !readProofs &&
+              revisionRetreated(
+                proof.revision,
+                priorProof.get(group.host, group.sessionId)?.savedRevision ?? null
+              )
+            ) {
+              retainedWork.run(group.host, group.sessionId);
+              continue;
+            }
+            const revisions = new Set(group.intervals.map((row) => row.revision ?? null));
+            for (const revision of revisions)
               intervalRevision.run(group.host, group.sessionId, revision);
+            if (revisions.size !== 1 || !revisions.has(proof.revision)) {
+              keepPriorIntervals(group);
+              continue;
+            }
             stageWork(
               group.host,
               group.sessionId,
@@ -1184,7 +1380,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               ({ host, sessionId }) => !stagedWorkCoverage.get(host, sessionId)
             );
             for (const proof of (await readRecoveryCatalog(missingFresh)).values())
-              if (proof.completeThrough > from)
+              if (
+                proof.completeThrough > from &&
+                !keepRecovered(proof, priorProof.get(proof.host, proof.sessionId))
+              )
                 recoveryKeys.push({
                   host: proof.host,
                   sessionId: proof.sessionId,
@@ -1233,23 +1432,20 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
                 group.intervals.some((row) => row.revision !== effectiveRevision)
               )
                 throw new Error("A recovered interval group must have one classifier revision.");
-              const limit = recoveryRevisions.get(key);
-              if (
-                readProofs &&
-                (!limit ||
+              if (readProofs) {
+                const limit = recoveryRevisions.get(key);
+                if (
+                  !limit ||
                   !/^\d+$/.test(effectiveRevision) ||
-                  BigInt(effectiveRevision) > BigInt(limit))
-              )
-                throw new Error("A recovered interval group exceeded its revision limit.");
-              const saved = verifiedSavedWork ? savedWorkProof.get(host, sessionId) : null;
+                  BigInt(effectiveRevision) > BigInt(limit)
+                )
+                  throw new Error("A recovered interval group exceeded its revision limit.");
+              }
+              const saved = priorProof.get(host, sessionId);
               if (
-                saved &&
-                (saved.recoveryUnavailable || (readProofs && effectiveRevision !== limit)) &&
                 keepRecovered(
                   { host, sessionId, revision: effectiveRevision, completeThrough },
-                  saved.savedRevision,
-                  saved.savedThrough,
-                  saved.recoveryUnavailable
+                  saved
                 )
               ) {
                 clearStagedWork.run(host, sessionId);
@@ -1266,7 +1462,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
                 span && { ...span, to: Math.min(span.to, end) }
               );
               recoveredCoverage.run(host, sessionId, completeThrough);
-              revision.run(0, 0, host, sessionId, effectiveRevision);
+              const measuringAgain =
+                saved?.savedRevision === effectiveRevision ? saved.measuringAgain : 0;
+              recordRecoveredWork.run(host, sessionId, from, to, measuringAgain, effectiveRevision);
               rememberExtent(key, host, sessionId, intervals);
             }
         }
@@ -1276,18 +1474,20 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           failRecovery.run(host, sessionId);
           clearStagedWork.run(host, sessionId);
           extents.delete(key);
-          const saved = verifiedSavedWork ? savedWorkProof.get(host, sessionId) : null;
-          if (!saved || !previous) continue;
-          const through = Math.min(saved.savedThrough, previous.to);
-          if (Math.max(from, previous.from) >= Math.min(to, through)) continue;
-          changeWork.run(host, sessionId);
-          keep(session, saved.savedRevision, through, 0);
+          if (priorProof.get(host, sessionId)) {
+            changeWork.run(host, sessionId);
+            retainedWork.run(host, sessionId);
+          }
         }
         if (readProofs || unresolvedRecovery.size > 0) {
           const observe = createSpanStager(db);
           for (const { host, sessionId } of changedRetainedWork.all()) {
             const extent = savedWorkExtent(host, sessionId);
-            if (extent) observe(host, sessionId, extent.from, extent.to);
+            const saved = priorProof.get(host, sessionId);
+            if (!extent || !saved) continue;
+            const start = Math.max(extent.from, saved.savedFrom);
+            const end = Math.min(extent.to, saved.savedTo, saved.savedThrough);
+            if (start < end) observe(host, sessionId, start, end);
           }
         }
         if (extents.size > 0) {
@@ -1297,6 +1497,49 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             if (extent) observe(...extent);
           }
           extents.clear();
+        }
+        stageKeptWork(db, from, to);
+        const previousIntervals = sources.previousIntervals?.bind(sources);
+        if (previousIntervals) {
+          const revisions = priorRevisionReads
+            .all(from, to)
+            .filter(({ host, sessionId }) => !unresolvedRecovery.has(`${host}\u0000${sessionId}`));
+          if (revisions.length > 0) {
+            operation = "reading previous certified intervals";
+            for await (const group of readRecovery<SessionIntervals, PriorIntervalRevision>(
+              revisions,
+              (request, readSignal) => previousIntervals(request, request.sessions, readSignal),
+              "intervals"
+            )) {
+              signal.throwIfAborted();
+              keepPriorIntervals(group);
+            }
+            for (const { host, sessionId } of revisions)
+              if (unresolvedRecovery.has(`${host}\u0000${sessionId}`))
+                failRecovery.run(host, sessionId);
+          }
+        }
+        if (sources.workReplacements) {
+          operation = "checking for replaced work inputs";
+          const candidates = replacementCandidates.all(
+            previous?.observedAt ?? null,
+            observedAt,
+            readProofs ? 1 : 0
+          );
+          if (candidates.length > 0) {
+            const since = candidates.reduce(
+              (min, candidate) => Math.min(min, candidate.since),
+              observedAt
+            );
+            for await (const { host, sessionId } of sources.workReplacements(
+              { ...cut, previous: since },
+              candidates,
+              signal
+            )) {
+              signal.throwIfAborted();
+              markReplacement.run(host, sessionId);
+            }
+          }
         }
         const apply: WriteGeneration[] = [];
         // The gaps take effect with the generation: a project that reads again loses its row.

@@ -416,6 +416,45 @@ export function createSources(
     yield* sessions.values();
   }
 
+  async function* historicalIntervals(cut: RecoverableWorkCut, signal: AbortSignal, exact = false) {
+    const revisionLimits = recoveryRevisionLimits(cut);
+    const failures = recoveryFailures(cut);
+    for await (const params of batches(cut, signal, recoveryProofBatchKeys)) {
+      for await (const sized of recoveryPieces(
+        params,
+        signal,
+        (piece, pieceSignal) => read(queries.intervalSizes, piece, decodeIntervalSize, pieceSignal),
+        (rows) => Array.fromAsync(rows),
+        failures.report("interval sizes"),
+        cut.recoveryDeadline
+      )) {
+        for await (const packed of packIntervals(
+          sized.params,
+          sized.rows,
+          recoveryPacketKeys,
+          recoveryPacketIntervals
+        )) {
+          for await (const { rows } of recoveryPieces(
+            packed,
+            signal,
+            (piece, pieceSignal) =>
+              read(
+                exact ? queries.previousIntervals : queries.recoverableWork,
+                recoveryParameters(piece, revisionLimits),
+                exact ? decodeInterval : decodeRecoverable,
+                pieceSignal
+              ),
+            (rows) => Array.fromAsync(bySession(rows)),
+            failures.report("intervals"),
+            cut.recoveryDeadline
+          ))
+            yield* rows;
+        }
+      }
+    }
+    failures.rethrow();
+  }
+
   return {
     experimentHosts: { modern: "linux-experiments", legacy: legacy?.host ?? null },
     issues(cut, signal) {
@@ -478,6 +517,31 @@ export function createSources(
         signal
       );
     },
+    async *workReplacements(cut, candidates, signal) {
+      const { previous } = cut;
+      const params = parameters(cut);
+      if (previous === null) return;
+      if (!Number.isSafeInteger(previous) || previous > params.observedAt)
+        throw new RangeError("Use valid source checkpoints in observation order.");
+      const decode = decoder("work replacement", session);
+      for (let start = 0; start < candidates.length; start += 2048) {
+        signal.throwIfAborted();
+        const batch = candidates.slice(start, start + 2048);
+        yield* read(
+          queries.workReplacements,
+          {
+            previous,
+            observedAt: params.observedAt,
+            hosts: batch.map(({ host }) => host),
+            sessions: batch.map(({ sessionId }) => sessionId),
+            completeThrough: batch.map(({ completeThrough }) => completeThrough),
+            since: batch.map(({ since }) => since ?? previous),
+          },
+          decode,
+          signal
+        );
+      }
+    },
     async *intervalRevisions(cut, signal) {
       const decode = decoder("interval revision", revision);
       if (cut.sessions === undefined) {
@@ -501,47 +565,11 @@ export function createSources(
           yield* bySession(readIntervals(packed, signal));
     },
     async *recoverableWork(cut, signal) {
-      const revisionLimits = recoveryRevisionLimits(cut);
-      const failures = recoveryFailures(cut);
-      for await (const params of batches(cut, signal, recoveryProofBatchKeys)) {
-        for await (const sized of recoveryPieces(
-          params,
-          signal,
-          (piece, pieceSignal) =>
-            read(queries.intervalSizes, piece, decodeIntervalSize, pieceSignal),
-          (rows) => Array.fromAsync(rows),
-          failures.report("interval sizes"),
-          cut.recoveryDeadline
-        )) {
-          for await (const packed of packIntervals(
-            sized.params,
-            sized.rows,
-            recoveryPacketKeys,
-            recoveryPacketIntervals
-          )) {
-            for await (const groups of recoveryPieces(
-              packed,
-              signal,
-              (piece, pieceSignal) =>
-                read(
-                  queries.recoverableWork,
-                  recoveryParameters(piece, revisionLimits),
-                  decodeRecoverable,
-                  pieceSignal
-                ),
-              (rows) => Array.fromAsync(bySession(rows)),
-              failures.report("intervals"),
-              cut.recoveryDeadline
-            ))
-              for (const group of groups.rows) {
-                if (group.completeThrough === undefined)
-                  throw new Error("The recovered classifier result has no coverage.");
-                yield { ...group, completeThrough: group.completeThrough };
-              }
-          }
-        }
+      for await (const group of historicalIntervals(cut, signal)) {
+        if (group.completeThrough === undefined)
+          throw new Error("The recovered classifier result has no coverage.");
+        yield { ...group, completeThrough: group.completeThrough };
       }
-      failures.rethrow();
     },
     async *recoverableWorkProofs(cut, signal) {
       const revisionLimits = recoveryRevisionLimits(cut);
@@ -564,6 +592,9 @@ export function createSources(
         ))
           yield* rows;
       failures.rethrow();
+    },
+    previousIntervals(cut, revisions, signal) {
+      return historicalIntervals({ ...cut, sessions: revisions }, signal, true);
     },
     async *transcriptSpans(cut, signal) {
       const decode = decoder("transcript span", span);

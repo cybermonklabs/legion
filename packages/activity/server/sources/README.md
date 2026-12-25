@@ -27,7 +27,8 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
   This preserves counts across each full minute but does not locate middle events in a sub-minute selection.
   It does not estimate activity from a session's lifetime.
 - Interval reads preserve the original states and classifier labels.
-  They read whole-clock intervals only when the latest classifier outcome is successful.
+  The current read returns whole-clock intervals from the latest result when it is successful.
+  A read for an earlier certified revision selects that exact successful result where the store still has it.
   They count stored interval tuples from the size subcolumn before loading full arrays.
   Each batch groups at most 64 session keys and 1,000,000 estimated tuples. A session larger than that budget is read alone.
   The reader returns each session's intervals together, because the store can interleave rows from the sessions in one batch.
@@ -47,6 +48,10 @@ Reset and invalidation records also identify sessions whose previously stored ro
 On a rolling event window, the new tail can require reads even without a new import.
 The writer replaces affected session rows rather than adding counts to the prior generation.
 It compares interval revisions separately because the classifier can finish after the import checkpoint advances.
+When a new certificate is pending, the writer keeps the work measured under the earlier certificate through its own frontier.
+It uses saved sums when the earlier intervals are unavailable in the store.
+To find earlier work that a new input may change, it reads non-usage resets, invalidations, and newly loaded calls that started before the frontier.
+An earlier call row can disappear during a merge, so the writer treats these calls as affected even when it cannot read the predecessor.
 A transcript host without a held load certifies imports through its last committed load, even if the selected window ends later.
 The host interval receipt reports the earlier of its last observed load and the published classifier cut.
 The source reads held loads and imports and invalidations above the published global cuts per host.
@@ -58,7 +63,7 @@ At least one committed load for the session must predate the generation observat
 Its newest classifier revision must be successful, use the active epoch, and cover its latest committed load block and any invalidation block.
 An input above a published cut can invalidate a session's certificate before the classifier reads it.
 Each interval identifies the exact classifier revision it came from; a certificate for a different revision cannot cover that session.
-An uncertified part of the window is unknown, not zero work or activity.
+An uncertified part of the window is unknown. The receipt identifies earlier work that a reset, invalidation or revised call may change.
 These frontiers certify the imports the store knows about, not that every native transcript has arrived.
 The generation observation bounds committed transcript imports and public Dispatch receipts.
 The transcript session table can discard older revisions during merges. Experiment memberships and spans cannot recover a row that is no longer retained.

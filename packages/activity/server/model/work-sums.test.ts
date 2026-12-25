@@ -5,7 +5,14 @@ import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { ClassifiedInterval, Sources, TranscriptSpan } from "../sources/types";
 import { openModel } from "./index";
-import { readWork, workHourMs, workHourRows, workWithin } from "./work-sums";
+import {
+  readWork,
+  verifiedWorkCoverage,
+  workHourMs,
+  workHourRows,
+  workIncomplete,
+  workWithin,
+} from "./work-sums";
 
 const H = workHourMs;
 const origin = Date.UTC(2026, 11, 23);
@@ -601,6 +608,43 @@ test("the work read seeks each selected session's hours instead of scanning by h
     expect(reads).toHaveLength(2);
     for (const detail of reads)
       expect(detail).toMatch(/USING PRIMARY KEY \(host=\? AND session_id=\? AND hour/);
+  } finally {
+    model.close();
+  }
+});
+
+test("the coverage read seeks each selected session's certificate without an automatic index", () => {
+  const model = openModel(":memory:");
+  try {
+    model.db.exec(`
+      PRAGMA automatic_index = OFF;
+      UPDATE generation SET id = 'saved', work_sums_generation_id = 'saved';
+      INSERT INTO memberships VALUES
+        ('DEMO-1', 'a', 'same', NULL, NULL, 10, 90, '["title"]'),
+        ('DEMO-1', 'b', 'same', NULL, NULL, 10, 90, '["title"]');
+      INSERT INTO session_work_coverage VALUES ('a', 'same', 100), ('b', 'same', 100);
+      INSERT INTO session_work_history VALUES
+        ('saved', 'a', 'same', 25, 100, 0, '1', '1'),
+        ('older', 'b', 'same', 25, 100, 0, '1', '1');
+      INSERT INTO session_spans VALUES ('a', 'same', 10, 90), ('b', 'same', 10, 90);
+    `);
+    const sql = `WITH ${verifiedWorkCoverage}, present AS (
+      SELECT DISTINCT host, session_id FROM memberships
+    )
+    SELECT count(*) AS sessions, count(*) FILTER (WHERE ${workIncomplete}) AS incomplete
+    FROM present p LEFT JOIN verified_work_coverage w USING (host, session_id)
+    LEFT JOIN session_spans s USING (host, session_id)`;
+    const window = { from: 10, to: 90 };
+    expect(model.db.query(sql).get(window)).toEqual({ sessions: 2, incomplete: 1 });
+    const plan = model.db
+      .query<{ detail: string }, typeof window>(`EXPLAIN QUERY PLAN ${sql}`)
+      .all(window)
+      .map(({ detail }) => detail)
+      .join("\n");
+    expect(plan).toMatch(
+      /SEARCH .*USING INDEX sqlite_autoindex_session_work_coverage_1 \(host=\? AND session_id=\?\) LEFT-JOIN/
+    );
+    expect(plan.match(/SEARCH h USING PRIMARY KEY \(host=\? AND session_id=\?\)/g)).toHaveLength(1);
   } finally {
     model.close();
   }

@@ -11,6 +11,8 @@ export type WriteGeneration = (db: Database, generation: string) => undefined;
 export interface PartialWrite {
   write: WriteGeneration;
   completeFrom: number;
+  /** An opted-in foreground write sets this to retract coverage from its previous checkpoint. */
+  invalidates?: true;
 }
 
 /** A surface's last good preparation and its last failure. */
@@ -67,8 +69,9 @@ export interface RefreshStep {
     context: SurfaceStepContext
   ): Promise<WriteGeneration | PartialWrite>;
   /**
-   * Extends a partial checkpoint in the writer's wait, under the same published cut.
-   * Read in short statements and return a short write, or null when no part is ready.
+   * Extends a partial checkpoint during the writer's wait using the published cut.
+   * Pass `signal` to each short read and let an abort throw.
+   * Return a synchronous write that finishes within a few seconds, or null if no part is ready.
    */
   prepareHistory?(
     cut: ReadCut,
@@ -132,6 +135,7 @@ type Prepared =
       steps: readonly RefreshStep[];
       writes: WriteGeneration[];
       completeFrom: number | null;
+      historyAdvanced: boolean;
       preparedMs: number;
     }
   | { surface: string; steps: readonly RefreshStep[]; reason: string };
@@ -193,19 +197,32 @@ export async function prepareSurfaces(
             ),
             stopped,
           ]);
+          const fillsHistory = list.some((step) => step.prepareHistory);
+          const previousCompleteFrom = fillsHistory ? (context.last?.completeFrom ?? null) : null;
           let completeFrom: number | null = null;
           const writes = results.map((result) => {
             if (typeof result === "function") return result;
             if (!Number.isSafeInteger(result.completeFrom))
               throw new StepResultError("its step returned a checkpoint that is not a time");
-            completeFrom = Math.max(completeFrom ?? result.completeFrom, result.completeFrom);
+            const from =
+              previousCompleteFrom !== null && result.invalidates !== true
+                ? Math.min(previousCompleteFrom, result.completeFrom)
+                : result.completeFrom;
+            completeFrom = Math.max(completeFrom ?? from, from);
             return result.write;
           });
+          completeFrom ??= previousCompleteFrom;
+          if (fillsHistory && completeFrom !== null && completeFrom <= cut.from)
+            completeFrom = null;
           return {
             surface,
             steps: list,
             writes,
             completeFrom,
+            historyAdvanced:
+              previousCompleteFrom !== null &&
+              completeFrom !== null &&
+              completeFrom < previousCompleteFrom,
             preparedMs: performance.now() - started,
           };
         } catch (error) {
@@ -262,6 +279,11 @@ export function writeSurfaces(
         keep.run(item.surface, generation, observedAt, item.completeFrom);
         if (item.completeFrom === null && item.steps.some((step) => step.prepareHistory))
           db.run("DELETE FROM surface_history_status WHERE surface = ?", [item.surface]);
+        else if (item.historyAdvanced)
+          db.run(
+            "UPDATE surface_history_status SET failed_waits = 0, last_failed_at = NULL, reason = NULL WHERE surface = ?",
+            [item.surface]
+          );
       }
     } catch (error) {
       const code = error instanceof SQLiteError && error.code ? ` (${error.code})` : "";

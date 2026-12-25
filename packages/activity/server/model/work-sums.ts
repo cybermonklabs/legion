@@ -32,14 +32,115 @@ export const workSumsMigrationSql = `
   CREATE INDEX work_hours_hour ON work_hours (hour);
 `;
 
+const packedWorkColumns = `
+  host TEXT NOT NULL, session_id TEXT NOT NULL, hour INTEGER NOT NULL,
+  state TEXT NOT NULL, classifier_tag TEXT NOT NULL,
+  ms INTEGER NOT NULL, slope INTEGER NOT NULL, edges BLOB,
+  PRIMARY KEY (host, session_id, hour, state, classifier_tag)
+`;
+
 export const stageWorkSumsSql = `
-  CREATE TEMP TABLE stage_work_hours (
-    host TEXT NOT NULL, session_id TEXT NOT NULL, hour INTEGER NOT NULL,
-    state TEXT NOT NULL, classifier_tag TEXT NOT NULL,
-    ms INTEGER NOT NULL, slope INTEGER NOT NULL, edges BLOB,
-    PRIMARY KEY (host, session_id, hour, state, classifier_tag)
+  CREATE TEMP TABLE stage_work_hours (${packedWorkColumns}) WITHOUT ROWID, STRICT;
+  CREATE TEMP TABLE stage_previous_work_hours (${packedWorkColumns}) WITHOUT ROWID, STRICT;
+  CREATE TEMP TABLE stage_previous_work_spans (
+    host TEXT NOT NULL, session_id TEXT NOT NULL, from_at INTEGER NOT NULL, to_at INTEGER NOT NULL,
+    PRIMARY KEY (host, session_id)
   ) WITHOUT ROWID, STRICT;
 `;
+
+const workHistoryColumns = `
+  host TEXT NOT NULL, session_id TEXT NOT NULL,
+  from_at INTEGER NOT NULL, to_at INTEGER NOT NULL,
+  measuring_again INTEGER NOT NULL, revision TEXT, observed_revision TEXT,
+  PRIMARY KEY (host, session_id)
+`;
+
+export const workHistoryMigrationSql = `
+  CREATE TABLE session_work_history (generation_id TEXT NOT NULL, ${workHistoryColumns})
+    WITHOUT ROWID, STRICT;
+`;
+
+export const stageWorkHistorySql = `
+  CREATE TEMP TABLE stage_session_work_history (
+    disposition TEXT NOT NULL CHECK (disposition IN ('retained', 'certified_reuse', 'recovered')),
+    ${workHistoryColumns}
+  ) WITHOUT ROWID, STRICT;
+`;
+
+export const currentWorkHistory = `current_work_history AS (
+  SELECT h.* FROM session_work_history h
+  WHERE h.generation_id = (SELECT id FROM generation)
+)`;
+
+export const remeasurementOverlaps = `h.measuring_again = 1
+  AND max($from, p.from_at, h.from_at) < min($to, p.to_at, h.to_at, w.complete_through)`;
+
+export function stageKeptWork(db: Database, from: number, to: number) {
+  db.query<unknown, { from: number; to: number }>(`WITH ${currentWorkHistory}
+    INSERT OR IGNORE INTO stage_session_work_history
+    SELECT CASE WHEN fresh.host IS NULL THEN 'retained' ELSE 'certified_reuse' END,
+      w.host, w.session_id, max($from, coalesce(h.from_at, g.start_at)),
+      min($to, coalesce(h.to_at, g.end_at)),
+      coalesce(h.measuring_again, 0), CASE WHEN h.host IS NULL THEN r.revision ELSE h.revision END,
+      observed.revision
+    FROM generation g CROSS JOIN session_work_coverage w
+    LEFT JOIN current_work_history h USING (host, session_id)
+    LEFT JOIN interval_revisions r USING (host, session_id)
+    LEFT JOIN stage_interval_revisions observed USING (host, session_id)
+    LEFT JOIN stage_session_work_coverage fresh USING (host, session_id)
+    WHERE g.work_sums_generation_id = g.id AND g.session_spans_generation_id = g.id
+      AND (fresh.host IS NULL OR (h.host IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM stage_interval_sessions i WHERE (i.host, i.session_id) = (w.host, w.session_id)
+      )))
+      AND (
+        EXISTS (SELECT 1 FROM stage_memberships m WHERE (m.host, m.session_id) = (w.host, w.session_id))
+        OR EXISTS (SELECT 1 FROM stage_experiment_memberships e WHERE (e.host, e.session_id) = (w.host, w.session_id))
+      )`).run({ from, to });
+}
+
+export function stageKeptRows(db: Database, full: boolean) {
+  db.run(`DELETE FROM stage_work_hours AS w WHERE NOT EXISTS (
+    SELECT 1 FROM stage_session_work_coverage c WHERE (c.host, c.session_id) = (w.host, w.session_id)
+  )`);
+  db.run(`INSERT INTO stage_session_work_coverage
+    SELECT w.* FROM stage_session_work_history h CROSS JOIN session_work_coverage w USING (host, session_id)
+    WHERE h.disposition = 'retained'`);
+  if (full)
+    db.run(`INSERT INTO stage_work_hours
+    SELECT w.* FROM stage_session_work_history h CROSS JOIN work_hours w USING (host, session_id)
+    WHERE h.disposition <> 'recovered'
+      AND h.from_at < h.to_at AND w.hour > h.from_at - ${workHourMs} AND w.hour < h.to_at
+      AND NOT EXISTS (
+        SELECT 1 FROM stage_previous_work_spans p WHERE (p.host, p.session_id) = (h.host, h.session_id)
+      )`);
+  db.run(`INSERT INTO stage_work_hours
+    SELECT w.* FROM stage_session_work_history h CROSS JOIN stage_previous_work_hours w USING (host, session_id)
+    WHERE h.disposition <> 'recovered'`);
+  db.run(`INSERT INTO stage_session_spans
+    SELECT s.host, s.session_id, max(s.from_at, h.from_at), min(s.to_at, h.to_at)
+    FROM stage_session_work_history h CROSS JOIN session_spans s USING (host, session_id)
+    WHERE h.disposition <> 'recovered' AND s.to_at > h.from_at AND s.from_at < h.to_at
+      AND (${
+        full
+          ? "1"
+          : `EXISTS (
+        SELECT host, session_id FROM changed_sessions c WHERE (c.host, c.session_id) = (h.host, h.session_id)
+        UNION ALL
+        SELECT host, session_id FROM stage_changed_work c WHERE (c.host, c.session_id) = (h.host, h.session_id)
+      )`
+      })
+    ON CONFLICT (host, session_id) DO UPDATE SET
+      from_at = min(from_at, excluded.from_at), to_at = max(to_at, excluded.to_at)`);
+  db.run(`INSERT INTO stage_session_spans
+    SELECT p.* FROM stage_previous_work_spans p JOIN stage_session_work_history h USING (host, session_id)
+    WHERE h.disposition <> 'recovered' AND p.to_at > p.from_at
+    ON CONFLICT (host, session_id) DO UPDATE SET
+      from_at = min(from_at, excluded.from_at), to_at = max(to_at, excluded.to_at)`);
+  db.run(`UPDATE stage_session_work_history AS h
+    SET from_at = min(h.from_at, p.from_at), to_at = max(h.to_at, p.to_at)
+    FROM stage_previous_work_spans p
+    WHERE h.disposition <> 'recovered' AND (p.host, p.session_id) = (h.host, h.session_id)`);
+}
 
 export type OutsideInterval = Span & { state: "outside_classifier" | "residual_gap" };
 
@@ -186,8 +287,13 @@ export function workHours(starts: readonly number[], ends: readonly number[], cu
   return rows;
 }
 
-export function createWorkStager(db: Database, from: number, to: number) {
-  const insert = db.query("INSERT INTO stage_work_hours VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+export function createWorkStager(
+  db: Database,
+  from: number,
+  to: number,
+  table: "stage_work_hours" | "stage_previous_work_hours" = "stage_work_hours"
+) {
+  const insert = db.query(`INSERT INTO ${table} VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
   return function stage(
     host: string,
     sessionId: string,
@@ -249,34 +355,52 @@ export function createSavedWorkExtent(db: Database) {
   };
 }
 
-export function publishWorkSums(db: Database, full: boolean, from: number) {
-  if (full && db.query("SELECT 1 FROM stage_retained_work LIMIT 1").get() === null) {
+export function publishWorkSums(db: Database, full: boolean, from: number, generation: string) {
+  if (full) {
     db.run("DELETE FROM work_hours");
-  } else if (full) {
-    db.run(
-      "DELETE FROM work_hours WHERE (host, session_id) NOT IN (SELECT host, session_id FROM stage_retained_work)"
-    );
   } else {
     db.run(
       `DELETE FROM work_hours WHERE (host, session_id) IN (
-        SELECT host, session_id FROM changed_sessions UNION SELECT host, session_id FROM stage_changed_work
-      ) AND (host, session_id) NOT IN (SELECT host, session_id FROM stage_retained_work)`
+        SELECT d.host, d.session_id FROM (
+          SELECT host, session_id FROM changed_sessions
+          UNION SELECT host, session_id FROM stage_changed_work
+        ) d LEFT JOIN stage_session_work_history h USING (host, session_id)
+        WHERE h.host IS NULL OR h.disposition = 'recovered'
+        UNION
+        SELECT p.host, p.session_id FROM stage_previous_work_spans p
+        JOIN stage_session_work_history h USING (host, session_id) WHERE h.disposition <> 'recovered'
+      )`
     );
   }
   db.run("DELETE FROM work_hours WHERE hour <= ?", [from - workHourMs]);
   db.run("INSERT INTO work_hours SELECT * FROM stage_work_hours");
+  db.run("DELETE FROM session_work_history");
+  db.run(
+    `INSERT INTO session_work_history
+    SELECT ?, host, session_id, from_at, to_at, measuring_again, revision, observed_revision
+    FROM stage_session_work_history`,
+    [generation]
+  );
   db.run("DELETE FROM classifier_coverage");
   db.run(`INSERT INTO classifier_coverage
     SELECT host, group_concat(classifier_tag, ', ' ORDER BY classifier_tag)
     FROM (SELECT DISTINCT host, classifier_tag FROM work_hours WHERE classifier_tag <> '') GROUP BY host`);
 }
 
+const retainedBounds = `FROM session_work_history h
+  WHERE (h.host, h.session_id) = (c.host, c.session_id)
+    AND h.generation_id = (SELECT id FROM generation)`;
+
+/** Scalar lookups keep SQLite from materializing this query on the right of a LEFT JOIN. */
 export const verifiedWorkCoverage = `verified_work_coverage AS (
-  SELECT c.host, c.session_id, c.complete_through, EXISTS (
-    SELECT 1 FROM uncounted_work u
-    WHERE (u.host, u.session_id) = (c.host, c.session_id) AND u.cause = 'recovery_unavailable'
-      AND EXISTS (SELECT 1 FROM generation WHERE uncounted_work_generation_id IS id)
-  ) AS recovery_unavailable
+  SELECT c.host, c.session_id, c.complete_through,
+    (SELECT h.from_at ${retainedBounds}) AS retained_from,
+    (SELECT h.to_at ${retainedBounds}) AS retained_to,
+    EXISTS (
+      SELECT 1 FROM uncounted_work u
+      WHERE (u.host, u.session_id) = (c.host, c.session_id) AND u.cause = 'recovery_unavailable'
+        AND EXISTS (SELECT 1 FROM generation WHERE uncounted_work_generation_id IS id)
+    ) AS recovery_unavailable
   FROM session_work_coverage c
   WHERE EXISTS (SELECT 1 FROM generation WHERE work_sums_generation_id = id)
 )`;
@@ -303,17 +427,27 @@ export const openSessionMs = 60 * 60_000;
  * coverage and `s` its span; a session with no span counts as running to the window's end.
  */
 export const workIncomplete = `w.complete_through IS NULL OR w.recovery_unavailable = 1
-  OR ($to > w.complete_through AND coalesce(s.to_at, $to) > w.complete_through - ${openSessionMs})`;
+  OR ($to > w.complete_through AND coalesce(s.to_at, $to) > w.complete_through - ${openSessionMs})
+  OR EXISTS (
+    SELECT 1 FROM session_work_history h
+    WHERE (h.host, h.session_id) = (w.host, w.session_id)
+      AND h.generation_id = (SELECT id FROM generation)
+      AND (
+        ($from < h.from_at AND coalesce(s.from_at, $from) < h.from_at)
+        OR ($to > h.to_at AND coalesce(s.to_at, $to) > h.to_at)
+      )
+  )`;
 
 // A population row may carry the period in which its session belongs to the row (`from_at`,
 // `to_at`; NULL is unbounded). Overlapping periods of one session in one row merge, so a session counts
 // once per row. Whole hours inside a period are summed in SQLite; only the hour at each period
 // edge is decoded, so no bound is rounded. CROSS JOIN keeps the selected sessions as the outer
 // loop: SQLite otherwise scans work_hours_hour from the window start across every session.
-export const workHourRows = `, ${verifiedWorkCoverage},
+export const measuredWorkPeriods = `${verifiedWorkCoverage},
   work_spans AS (
-    SELECT p.rowKey, p.host, p.session_id, max($from, coalesce(p.from_at, $from)) AS lo,
-      min($to, c.complete_through, coalesce(p.to_at, $to)) AS hi
+    SELECT p.rowKey, p.host, p.session_id,
+      max($from, coalesce(p.from_at, $from), coalesce(c.retained_from, $from)) AS lo,
+      min($to, c.complete_through, coalesce(p.to_at, $to), coalesce(c.retained_to, $to)) AS hi
     FROM population p JOIN verified_work_coverage c USING (host, session_id)
   ), work_reach AS (
     SELECT *, max(hi) OVER (
@@ -328,7 +462,9 @@ export const workHourRows = `, ${verifiedWorkCoverage},
   ), work_measured AS MATERIALIZED (
     SELECT rowKey, host, session_id, min(lo) AS lo, max(hi) AS hi
     FROM work_islands GROUP BY rowKey, host, session_id, island
-  )
+  )`;
+
+export const workHourRows = `, ${measuredWorkPeriods}
   SELECT p.rowKey, w.state, w.classifier_tag AS tag, sum(w.ms) AS ms,
     NULL AS hour, NULL AS slope, NULL AS edges, NULL AS lo, NULL AS hi
   FROM work_measured p CROSS JOIN work_hours w ON w.host = p.host AND w.session_id = p.session_id
