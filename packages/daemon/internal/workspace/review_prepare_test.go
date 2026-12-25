@@ -294,15 +294,17 @@ func TestReviewPreparationRepairsHolesLeftByAnEarlierDepthLimitedFetch(t *testin
 	t.Parallel()
 	const commits = 2000
 	for _, tc := range []struct {
-		name  string
-		moved int
-		fork  int
+		name      string
+		moved     int
+		fork      int
+		headChild bool
 	}{
-		{"control_41_no_hole", 41, 0},
-		{"hole_41_forked_35", 41, 35},
-		{"control_121_no_hole", 121, 0},
-		{"hole_121_forked_81", 121, 81},
-		{"hole_121_forked_101", 121, 101},
+		{"control_41_no_hole", 41, 0, false},
+		{"hole_41_forked_35", 41, 35, false},
+		{"control_121_no_hole", 121, 0, false},
+		{"hole_121_forked_81", 121, 81, false},
+		{"hole_121_forked_81_head_child", 121, 81, true},
+		{"hole_121_forked_101", 121, 101, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -336,6 +338,11 @@ func TestReviewPreparationRepairsHolesLeftByAnEarlierDepthLimitedFetch(t *testin
 			}
 			head := addReviewOriginMerge(t, h, "refs/heads/review-2", side, tipNew, "head-merge", commits+220)
 			base := addReviewOriginCommit(t, h, "refs/heads/main", tipNew, "next", commits+221)
+			if tc.headChild {
+				child := addReviewOriginCommit(t, h, "refs/heads/review-2", head, "head-child", commits+222)
+				checkReviewRangeAfterShallowRepair(t, h, base, child, head)
+				return
+			}
 			run := &reviewPackReads{Runner: h.run, dir: t.TempDir()}
 			err := PrepareReviewObjects(t.Context(), run, h.ws.Dir, base, head, h.originRead())
 			reads := 0
@@ -351,6 +358,89 @@ func TestReviewPreparationRepairsHolesLeftByAnEarlierDepthLimitedFetch(t *testin
 			}
 		})
 	}
+}
+
+type reviewCommitListings struct {
+	Runner
+	outputs []string
+}
+
+func (r *reviewCommitListings) Run(ctx context.Context, command Command) (Result, error) {
+	result, err := r.Runner.Run(ctx, command)
+	if slices.Contains(command.Argv, "rev-list") && !slices.Contains(command.Argv, "--no-walk") {
+		output := result.Stdout
+		if command.stdoutLimit != 0 {
+			output = string(result.stdoutBytes)
+		}
+		r.outputs = append(r.outputs, output)
+	}
+	return result, err
+}
+
+func checkReviewRangeAfterShallowRepair(t *testing.T, h reviewHistoryFixture, base, head, merge string) {
+	t.Helper()
+	trace := &reviewCommandLog{Runner: h.run}
+	listed := &reviewCommitListings{Runner: trace}
+	store, err := openReviewObjectStore(t.Context(), listed, h.ws.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	if err := store.prepare(t.Context(), base, head, h.originRead()); err != nil {
+		t.Fatal(err)
+	}
+
+	var shallowFetch, repairedMerge bool
+	for _, args := range trace.argv {
+		if slices.Contains(args, "fetch") && slices.ContainsFunc(args, func(arg string) bool {
+			return strings.HasPrefix(arg, "--depth=")
+		}) {
+			shallowFetch = true
+			repairedMerge = repairedMerge || slices.Contains(args, merge)
+		}
+		if shallowFetch && slices.Contains(args, "--ancestry-path") {
+			t.Errorf("speculative ancestry listing ran after a shallow fetch: %v", args)
+		}
+	}
+	if !repairedMerge {
+		t.Fatalf("preparation did not repair missing review merge %s with a shallow fetch", merge)
+	}
+
+	gitDir := "--git-dir=" + h.origin
+	bases := strings.Fields(h.fixture.Run(h.origin, h.git, gitDir, "merge-base", "--all", base, head))
+	if len(bases) == 0 {
+		t.Fatal("Git found no merge bases for the fixture")
+	}
+	revisions := []string{head}
+	for _, id := range bases {
+		revisions = append(revisions, "^"+id)
+	}
+	revisions = append(revisions, "--")
+	countArgs := append([]string{h.git, gitDir, "rev-list", "--count"}, revisions...)
+	wantCount, err := strconv.Atoi(h.fixture.Run(h.origin, countArgs...))
+	if err != nil || wantCount <= 0 {
+		t.Fatalf("Git review range count = %d, %v; want a nonempty range", wantCount, err)
+	}
+	listArgs := append([]string{h.git, gitDir, "rev-list"}, revisions...)
+	want := strings.Fields(h.fixture.Run(h.origin, listArgs...))
+	if len(want) != wantCount {
+		t.Fatalf("Git listed %d commits in the fixture, count was %d", len(want), wantCount)
+	}
+	if len(listed.outputs) != 1 {
+		t.Fatalf("preparation made %d commit listings, want exactly one for the review range", len(listed.outputs))
+	}
+	got := slices.DeleteFunc(strings.Fields(listed.outputs[0]), func(id string) bool {
+		return strings.HasPrefix(id, "-") || strings.HasPrefix(id, "?")
+	})
+	if len(got) != wantCount || !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want))) {
+		t.Errorf("preparation listed %v, want Git's %d review commits %v", got, wantCount, want)
+	}
+	for _, id := range want {
+		if _, verified := store.commits[id]; !verified {
+			t.Errorf("preparation did not verify review commit %s", id)
+		}
+	}
+	t.Logf("Git's review range contains %d commits, and preparation listed %d", wantCount, len(got))
 }
 
 type reviewSlowSnapshot struct {

@@ -141,7 +141,7 @@ func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, 
 	checkedRepairTip := false
 	repairDepth := 16
 	for {
-		err := store.verifyReviewSnapshots(ctx, base, head)
+		err := store.verifyReviewSnapshots(ctx, base, head, n == 0 && repaired == nil)
 		var incomplete *reviewIncompleteObjects
 		if !errors.As(err, &incomplete) || ctx.Err() != nil {
 			return err
@@ -184,9 +184,9 @@ func (e *reviewIncompleteObjects) Error() string {
 
 func (e *reviewIncompleteObjects) Unwrap() error { return e.cause }
 
-func (store *reviewObjectStore) verifyReviewSnapshots(ctx context.Context, base, head string) error {
+func (store *reviewObjectStore) verifyReviewSnapshots(ctx context.Context, base, head string, tryPathHint bool) error {
 	started := time.Now()
-	mergeBase, mergeBases, err := store.prepareReviewMergeBase(ctx, base, head)
+	mergeBase, mergeBases, err := store.prepareReviewMergeBase(ctx, base, head, tryPathHint)
 	fmt.Fprintf(os.Stderr, "review preparation: merge-base took %s\n", time.Since(started))
 	if err != nil {
 		return err
@@ -219,14 +219,13 @@ func (store *reviewObjectStore) verifyReviewSnapshots(ctx context.Context, base,
 	return &reviewIncompleteObjects{missing, errIncompleteReviewSnapshot}
 }
 
-func (store *reviewObjectStore) prepareReviewMergeBase(ctx context.Context, base, head string) (string, []string, error) {
+func (store *reviewObjectStore) prepareReviewMergeBase(ctx context.Context, base, head string, tryPathHint bool) (string, []string, error) {
 	if err := store.readReviewTips(ctx, base, head); err != nil {
 		return "", nil, err
 	}
 	baseParents, headParents := store.commits[base].parents, store.commits[head].parents
 	adjacent := base == head || slices.Contains(headParents, base) || slices.Contains(baseParents, head)
-	sharedParent := slices.ContainsFunc(baseParents, func(id string) bool { return slices.Contains(headParents, id) })
-	if !adjacent && !sharedParent {
+	if tryPathHint && !adjacent {
 		path, err := store.listReviewRange(ctx, head, []string{base}, "--ancestry-path")
 		if err == nil && store.readPackedReviewCommits(ctx, store.unreadReviewCommits(path.commits)) == nil {
 			if _, found := store.firstReached(head, base, func(id string) bool { return id == base }); found {
