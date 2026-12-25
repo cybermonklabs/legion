@@ -181,7 +181,15 @@ func unprepared(stored *record.StoredPlan, task record.PlanTask) bool {
 		return false
 	}
 	merging, _ := stored.MergingTask()
-	return plan.MissingPreparation(task.Task, stored.Steps[task.Task], task.Task == merging, len(task.Needs), planStepOf).Reason != ""
+	steps := stored.Steps[task.Task]
+	merges := task.Task == merging
+	implements := slices.ContainsFunc(steps, func(s record.PlanStep) bool { return s.Type == plan.TypeImplementation })
+	return needsOwnBranch(merges, len(task.Needs), implements) &&
+		plan.MissingPreparation(task.Task, steps, merges, len(task.Needs), planStepOf).Reason != ""
+}
+
+func needsOwnBranch(merges bool, needs int, implements bool) bool {
+	return merges || needs > 1 || implements
 }
 
 func (e *Engine) addImplementer(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string) (bool, error) {
@@ -230,14 +238,20 @@ func (e *Engine) prepareRestated(ctx context.Context, tx pgx.Tx, stored *record.
 		return next, nil, nil
 	}
 	isImplementer := func(role string) bool { return role == string(claim.RoleImplementer) }
+	defs := plan.RolesOf(next, e.cfg.Deployment)
 	merging := plan.Merging(next.Tasks)
 	next.Tasks = slices.Clone(next.Tasks)
-	deferred := map[string]bool{}
+	spared := map[string]bool{}
 	for i, task := range next.Tasks {
 		row, ok := stored.TaskOf(task.ID)
 		merges := len(merging) == 1 && merging[0] == task.ID
 		if !ok || slices.ContainsFunc(task.Steps, func(s plan.Step) bool { return isImplementer(s.Role) }) ||
 			plan.MissingPreparation(task.ID, task.Steps, merges, len(task.Needs), samePlanStep).Reason == "" {
+			continue
+		}
+		implements := slices.ContainsFunc(task.Steps, func(s plan.Step) bool { return defs[s.Role].Type == plan.TypeImplementation })
+		if !needsOwnBranch(merges, len(task.Needs), implements) {
+			spared[task.ID] = true
 			continue
 		}
 		if slices.ContainsFunc(stored.Steps[task.ID], func(s record.PlanStep) bool { return isImplementer(s.Role) }) {
@@ -252,9 +266,9 @@ func (e *Engine) prepareRestated(ctx context.Context, tx pgx.Tx, stored *record.
 		if err != nil {
 			return next, nil, err
 		}
-		deferred[task.ID] = !ran
+		spared[task.ID] = !ran
 	}
-	return next, deferred, nil
+	return next, spared, nil
 }
 
 func samePlanStep(s plan.Step) plan.Step {

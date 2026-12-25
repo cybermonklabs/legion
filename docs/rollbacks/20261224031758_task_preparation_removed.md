@@ -2,7 +2,8 @@
 
 ## After the migration commits
 
-A rollback restores the earlier outbox index but does not recreate deleted branch-preparation rows.
+A rollback restores the earlier outbox index and puts back the deleted branch-preparation rows, with their saved heads, from the table `task_branch_rows_removed`; it then drops that table.
+The migration keeps that table only for the way back, and nothing else reads it.
 Stop every daemon that shares the database before running the way back.
 The migration changes no plan row.
 An implementer step that the workflow added to a task stays in that task's plan, and the earlier release runs it.

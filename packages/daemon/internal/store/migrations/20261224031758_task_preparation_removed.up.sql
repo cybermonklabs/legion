@@ -7,11 +7,17 @@
 -- adds the implementer when such a task first starts or its plan is carried into a new run, and
 -- stops a task whose saved start waited for a join, since no other role joins its inputs.
 --
+-- The deleted task_branch rows are kept whole in task_branch_rows_removed, which only the way
+-- back reads: the preceding release requeues a join from its row's saved heads, and a row
+-- rebuilt without them would read newer branch tips.
+--
 -- Run the way back with every daemon sharing this database stopped. It restores the previous
--- due index. It does not requeue deleted writes or retag the ancestry reads: the preceding release
--- already understands task_attestation_read.
+-- due index and the deleted task_branch rows. It does not retag the ancestry reads: the
+-- preceding release already understands task_attestation_read.
 --
 -- begin;
+-- insert into outbox select * from task_branch_rows_removed;
+-- drop table task_branch_rows_removed;
 -- drop index outbox_project_kind_due;
 -- create index outbox_project_kind_due on outbox (project, kind, next_at)
 --   where kind in ('supervise', 'issue_suspend', 'issue_bundle', 'issue_release',
@@ -21,6 +27,7 @@
 -- delete from schema_version where version = 20261224031758;
 -- commit;
 
+create table task_branch_rows_removed as select * from outbox where kind = 'task_branch';
 delete from outbox where kind = 'task_branch';
 
 drop index outbox_project_kind_due;
