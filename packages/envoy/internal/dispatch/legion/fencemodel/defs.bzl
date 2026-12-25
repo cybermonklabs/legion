@@ -13,8 +13,8 @@ def _fault_executable(inner, fault):
 
 def go_inner_test(name, deps = [], fault_base = None, faults = {}, **kwargs):
     """rules_go's go_test, tagged ci-inner and manual, with no args or services of its own, and
-    for each of `faults` a test executable, `<name>_<fault>`, which links `fault_base` built from
-    that fault's patch.
+    for each of `faults` a test executable, `<name>_<fault>`, tagged manual, which links
+    `fault_base` built from that fault's patch.
 
     The manual tag keeps the test out of the ci job, which tests with --test_tag_filters=-manual,
     so only the model's target runs it, and that target carries every attribute of the run
@@ -24,12 +24,12 @@ def go_inner_test(name, deps = [], fault_base = None, faults = {}, **kwargs):
     carry. It declares the package's all_files as bazel/go/defs.bzl's rules do, and holds
     //:bazel_pins in its data as every test target does, which the model's target holds too.
 
-    A fault's executable is a go_test_binary, testonly and untagged, as go_tagged_inner makes one
-    its caller runs directly, with its library `<name>_<fault>_patched_library`
-    (go_patched_library): Bazel builds the faulted replay the models command runs in place of go
-    test of a patched tree, whose build would otherwise fall inside the target's deadline. It is
-    no test, so no test run starts it alone, and it carries no ci-inner tag, since
-    bazel/go/go_name_lists.py reads the model's target as holding one ci-inner Go test.
+    A fault's executable is a go_test_binary, testonly, with its library
+    `<name>_<fault>_patched_library` (go_patched_library): Bazel builds the faulted replay the
+    models command runs in place of go test of a patched tree, whose build would otherwise fall
+    inside the target's deadline. It is no test, so no test run starts it alone, and it carries no
+    ci-inner tag, since bazel/go/go_name_lists.py reads the model's target as holding one ci-inner
+    Go test.
 
     Args:
       name: the test's name, as Gazelle writes it.
@@ -50,6 +50,7 @@ def go_inner_test(name, deps = [], fault_base = None, faults = {}, **kwargs):
             name = executable,
             deps = [":" + library if dep == fault_base else dep for dep in deps],
             data = ["//:bazel_pins"],
+            tags = ["manual"],
             testonly = True,
             **kwargs
         )
