@@ -10,7 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/agents/states", Auth: authAny,
-		Sight: sightUntilPrivate,
+		Sight: sightFiltered,
 		Read:  declaredRead("GET /api/v1/agents"),
 		Description: fmt.Sprintf("The state of each session a page draws, from the copy of the Envoy listener's session "+
 			"list that GET /api/v1/agents and GET /api/v2/agents list, at most 5 s old: each session whose id an id "+

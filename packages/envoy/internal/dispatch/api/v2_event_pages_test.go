@@ -354,3 +354,64 @@ func TestV2EventPagesAnswerACutAsTheIssueRoute(t *testing.T) {
 		}
 	}
 }
+
+func TestV2EventPagesHidePrivateIssuesWithoutChangingVisiblePeers(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	parent := rig.issue(t, brokerTestProject, "Visible event page", nil)
+	child := rig.issue(t, privateTestProject, "Hidden child event", map[string]any{"parent": parent})
+	seedMember(t, rig.database, rig.deps, "restricted-event-reader@example.com", "restricted", brokerTestProject)
+	rig.makePrivate(t)
+	readers := []struct {
+		name string
+		get  func(string) *httptest.ResponseRecorder
+	}{
+		{"full member", func(path string) *httptest.ResponseRecorder {
+			return dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "bob")
+		}},
+		{"project credential", func(path string) *httptest.ResponseRecorder {
+			return rig.send(t, scopedToken, http.MethodGet, path, nil)
+		}},
+		{"restricted member", func(path string) *httptest.ResponseRecorder {
+			return dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "restricted-event-reader@example.com")
+		}},
+	}
+	for _, reader := range readers {
+		t.Run(reader.name, func(t *testing.T) {
+			visible := reader.get("/api/v2/issues/" + parent + "/events?sort=-seq&limit=1")
+			requireTaken(t, "read the visible issue's filtered event total", visible, http.StatusOK)
+			counted := decodeBody[page[projectedIssueEventV2]](t, visible)
+			if counted.Total != 1 || len(counted.Items) != 1 || counted.Items[0].Type != "issue.created" {
+				t.Fatalf("hidden child affected visible event count or limit: %s", visible.Body)
+			}
+			for _, keys := range [][]string{{parent, child, missingIssue}, {missingIssue, child, parent}} {
+				path := "/api/v2/events/pages?" + eventPagesTestQuery(keys, nil, 1).Encode()
+				answer := readEventPagesTestAnswer(t, reader.get(path))
+				if len(answer.Pages) != len(keys) {
+					t.Fatalf("got %d event pages, want %d", len(answer.Pages), len(keys))
+				}
+				for index, key := range keys {
+					page := answer.Pages[index]
+					if page.IssueKey != key {
+						t.Fatalf("page %d names %s, want requested %s", index, page.IssueKey, key)
+					}
+					if key == parent {
+						if page.Error != nil || len(page.Events) != 1 || string(page.Events[0]["type"]) != `"issue.created"` {
+							t.Fatalf("hidden or missing peer changed the visible page: %+v", page)
+						}
+						continue
+					}
+					if len(page.Events) != 0 || page.Error == nil || page.Error.Code != apicode.IssueNotFound.Name() || page.Error.Error != "no issue "+key {
+						t.Fatalf("hidden and missing issue must give the same empty missing page: %+v", page)
+					}
+				}
+			}
+		})
+	}
+	path := "/api/v2/events/pages?" + eventPagesTestQuery([]string{parent, child}, nil, 1).Encode()
+	inside := readEventPagesTestAnswer(t, rig.asPerson(t, http.MethodGet, path, nil))
+	if inside.Pages[0].Error != nil || len(inside.Pages[0].Events) != 1 || string(inside.Pages[0].Events[0]["type"]) != `"child.added"` ||
+		inside.Pages[1].Error != nil || len(inside.Pages[1].Events) != 1 {
+		t.Fatalf("authorized reader lost the private issue or its child event: %+v", inside)
+	}
+}

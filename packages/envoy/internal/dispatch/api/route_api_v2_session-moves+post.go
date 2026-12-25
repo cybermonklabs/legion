@@ -4,11 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/session-moves", Auth: authAny, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerManagesSessionMoves},
+		Method:     http.MethodPost, Pattern: "/session-moves", Auth: authAny, Versions: onlyV2,
 		Sight: sightOwn,
 		Description: "Reserve the move of this session's own id onto the Sandbox a move staged for it, so the session watch " +
 			"records that id on the Sandbox and the pod runs under it: asks, claims, subscriptions and messages stay with the id. " +

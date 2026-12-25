@@ -4,10 +4,12 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
+		OwnerRules: []store.OwnerRule{store.OwnerManagesProjectPrivacyState},
 		Method: http.MethodGet, Pattern: projectPrivacyStatePattern, Auth: authAny,
 		Sight: sightPath, PrivacyStoresReach: true,
 		Description: "Read the project's current privacy state and revision from the database. " +

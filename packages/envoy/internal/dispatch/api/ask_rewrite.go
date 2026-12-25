@@ -171,11 +171,11 @@ func (s *server) recordRewriteRequest(person model.Actor, project, route string)
 }
 
 func (s *server) recordWritingCheck(ctx context.Context, event store.WritingCheckEvent) {
-	if s.deps.Store == nil {
+	if s.deps.System == nil {
 		return
 	}
 	event.At = s.clock().Now()
-	if err := s.deps.Store.InsertWritingCheckEvent(ctx, event); err != nil {
+	if err := s.deps.System.InsertWritingCheckEvent(ctx, event); err != nil {
 		slog.Warn("dispatch: record a writing check event", "route", event.Method+" "+event.Route,
 			"outcome", event.Outcome, "error", err)
 	}

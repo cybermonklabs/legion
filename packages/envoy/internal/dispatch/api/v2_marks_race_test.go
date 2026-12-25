@@ -5,11 +5,14 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -318,4 +321,74 @@ func awaitMarksWrite(t *testing.T, holder pgx.Tx, login string, answered <-chan 
 		}
 		return nil, queued
 	})
+}
+
+func TestUserIssueMarksOnlyReadAndWriteVisibleIssues(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	seedSnapshotReader(t, rig.database)
+	visible := rig.issue(t, brokerTestProject, "Visible issue mark", nil)
+	hidden := rig.issue(t, privateTestProject, "Hidden issue mark", nil)
+	write := func(key string) *httptest.ResponseRecorder {
+		return rig.serve(withPerson(brokerRequest(t, http.MethodPut,
+			"/api/v1/me/issues/"+key+"/state", map[string]any{"pinned": true, "last_read_seq": 1}, "", ""), snapshotReader))
+	}
+	for _, key := range []string{visible, hidden} {
+		requireTaken(t, "write the issue's own state", write(key), http.StatusOK)
+	}
+	read := func(path string) *httptest.ResponseRecorder {
+		return rig.serve(withPerson(brokerRequest(t, http.MethodGet, path, nil, "", ""), snapshotReader))
+	}
+	for _, path := range []string{"/api/v1/me/state", "/api/v2/me/marks?kind=issue"} {
+		control := read(path)
+		requireTaken(t, "read both public issue marks", control, http.StatusOK)
+		for _, key := range []string{visible, hidden} {
+			if !strings.Contains(control.Body.String(), key) {
+				t.Fatalf("public mark control lacks %s: %s", key, control.Body)
+			}
+		}
+	}
+	takeProjectFromTheReader(t, rig.database, rig.deps.Events, privateTestProject)
+	for _, path := range []string{"/api/v1/me/state", "/api/v2/me/marks?kind=issue"} {
+		response := read(path)
+		requireTaken(t, "read the visible issue mark", response, http.StatusOK)
+		if !strings.Contains(response.Body.String(), visible) || strings.Contains(response.Body.String(), hidden) {
+			t.Errorf("visible marks at %s: %s, want %s without %s", path, response.Body, visible, hidden)
+		}
+	}
+	requireTaken(t, "write the visible mark beside an unrelated private project", write(visible), http.StatusOK)
+	for _, keyed := range []bool{false, true} {
+		for _, route := range []struct{ method, path string }{
+			{http.MethodPut, "/api/v1/me/issues/%s/state"},
+			{http.MethodPatch, "/api/v2/me/marks/issue/%s"},
+		} {
+			for _, body := range []string{`{`, `{"last_read_seq":-1}`, `{"pinned":false}`} {
+				send := func(key string) *httptest.ResponseRecorder {
+					path := strings.Replace(route.path, "%s", key, 1)
+					request := httptest.NewRequest(route.method, path, strings.NewReader(body))
+					request.RemoteAddr = brokerTestAddress
+					request.Header.Set("X-Dispatch-User", snapshotReader)
+					request.Header.Set("Content-Type", "application/json")
+					if keyed {
+						request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+					}
+					return rig.serve(request)
+				}
+				got, missing := send(hidden), send(missingIssue)
+				if got.Code < 400 || got.Code >= 500 {
+					t.Errorf("hidden mark write keyed=%t body=%s: %d %s, want a client refusal", keyed, body, got.Code, got.Body)
+				}
+				metadataMissingTwin(t, got, missing, hidden, missingIssue)
+			}
+		}
+	}
+	mark := read("/api/v2/me/marks/issue/"+hidden)
+	missing := read("/api/v2/me/marks/issue/"+missingIssue)
+	requireTaken(t, "hide one issue mark", mark, http.StatusNotFound)
+	metadataMissingTwin(t, mark, missing, hidden, missingIssue)
+	var pinned bool
+	if err := rig.database.Pool.QueryRow(t.Context(),
+		`select pinned from user_issue_state where login = $1 and issue_key = $2`, snapshotReader, hidden).Scan(&pinned); err != nil || !pinned {
+		t.Errorf("hidden mark was changed: pinned=%t error=%v, want its original pin", pinned, err)
+	}
 }

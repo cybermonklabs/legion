@@ -283,10 +283,20 @@ func TestAnAgentsConversationRefusesADocumentAndAnInvalidSessionID(t *testing.T)
 	id := decodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, uploaded).Artifact.ID
-	for _, path := range []string{"/comments", "/asks"} {
-		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+path, map[string]any{"body": "Nice", "question": "Nice?"}, "alice")
-		if response.Code != http.StatusBadRequest || responseCode(t, response) != "ARTIFACT_AGENT_OWNED" {
-			t.Errorf("POST %s on a session's file: status=%d body=%s, want 400 ARTIFACT_AGENT_OWNED", path, response.Code, response.Body.String())
+	for _, version := range []string{"v1", "v2"} {
+		for _, post := range []struct {
+			path, field, words string
+		}{
+			{"/comments", "body", "A comment on the conversation's file."},
+			{"/asks", "question", "A question on the conversation's file?"},
+		} {
+			path := "/api/" + version + "/artifacts/" + id + post.path
+			response := dispatchRequest(t, handler, http.MethodPost, path, map[string]any{post.field: post.words}, "alice")
+			created := createdID(t, response)
+			read := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+			if read.Code != http.StatusOK || !strings.Contains(read.Body.String(), created) || !strings.Contains(read.Body.String(), post.words) {
+				t.Errorf("GET %s after creating %s: status=%d body=%s, want the file's new post", path, created, read.Code, read.Body)
+			}
 		}
 	}
 }
