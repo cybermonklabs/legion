@@ -129,10 +129,13 @@ func TestAnActivationCommitsEachSecondWhileItsBoundaryWaits(t *testing.T) {
 // A registration record that a restore of ENVOY_NOTIFICATIONS lost and that lands again gets its
 // registration marker at its new position, before rebuild_complete. Partition 1's owner holds
 // context c1, copies s1 and checkpoints it; ENVOY_NOTIFICATIONS is snapshotted; context c2 of the
-// same session registers and the owner stores its marker; the bucket's source is stalled and the
-// stream is restored from the snapshot, which lacks c2's records, and the next epoch's source lands
-// them again. Owner A activates: c2's mailbox holds its first marker, the stream_replaced marker,
-// the marker at the position the record landed again at, and then rebuild_complete.
+// same session commits its registration, and the owner confirms it, writing its witness as every
+// reader's confirmation does, and stores its marker; the bucket's source is stalled and the stream
+// is restored from the snapshot, which lacks c2's records, and the next epoch's source lands the
+// confirmation again. Owner A activates: the resolver gives c2's registration the position its
+// record landed again at, by the witness's row, so c2's mailbox holds its first marker, the marker
+// at that position, the stream_replaced marker right after it, as for any context the partition
+// applies only in the rebuild, and then rebuild_complete.
 func TestALostRegistrationThatLandsAgainGetsItsMarkerBeforeRebuildComplete(t *testing.T) {
 	r := startRestoreRig(t)
 	o := confirmingOwnerIn(t, r.world)
@@ -145,12 +148,22 @@ func TestALostRegistrationThatLandsAgainGetsItsMarkerBeforeRebuildComplete(t *te
 	}
 	snap := r.snapshot(t, bus.Stream)
 	c2 := o.heads.Context(o.c.SID, testScope.Scope, testScope.ReadOnly, project, "OTHER")
-	o.decideThrough(t, c2.Register(restoreTopic))
+	c2Subject, err := native.ContextSubject(c2.SID, c2.Ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.decideOnThrough(t, c2Subject, c2.CommitRegistration(restoreTopic))
 	o.owner.Close()
 	o.heads.DetachEpoch()
 	r.restore(t, bus.Stream, snap, "notifications-restored", "restore-notifications-1")
 	o.heads.AttachNextEpoch()
-	again := c2.Landed()
+	again := testwait.Until(t, "c2's confirmed registration to land again", func() (uint64, bool) {
+		held := r.messagesOn(t, bus.Stream, c2Subject)
+		if len(held) == 0 {
+			return 0, false
+		}
+		return held[len(held)-1].Sequence, true
+	})
 
 	conn, proxy := r.rig.ConnectFanout(t, 0)
 	p, err := scan.ActivateRouted(ctx, conn, routedConfig(holderA, r.rig.KeepPinned(t, proxy.URL())), 1)
@@ -162,8 +175,8 @@ func TestALostRegistrationThatLandsAgainGetsItsMarkerBeforeRebuildComplete(t *te
 		t.Fatalf("the rebuild took the sources through %d, below c2's record landed again at %d", p.Seen(), again)
 	}
 	r.requireLog(t, mailboxOf(t, c2.SID, c2.Ctx),
-		native.MarkerRegistration, "gap "+native.GapKindStreamReplaced,
-		native.MarkerRegistration, native.MarkerRebuildComplete)
+		native.MarkerRegistration, native.MarkerRegistration,
+		"gap "+native.GapKindStreamReplaced, native.MarkerRebuildComplete)
 }
 
 // The next owner of a partition whose rebuild has not passed its boundary keeps the boundary and
