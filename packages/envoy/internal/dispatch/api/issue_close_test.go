@@ -462,17 +462,24 @@ func TestAVerifiedCloseRefusesWorkWithNoDelivery(t *testing.T) {
 	t.Run("a merge into the default branch with no merge commit", func(t *testing.T) {
 		t.Parallel()
 		rig := newCloseRig(t, "VCLMC")
+		seedExec(t, rig.database, "remove the merge window's default branch", `delete from merge_window_repositories where repo = $1`, closeRepo)
+		seedExec(t, rig.database, "record the repository's discovered default branch",
+			`insert into repository_default_branches (repo, default_branch, read_at) values ($1, 'main', now())`, closeRepo)
 		writeKnownMergeOnBase(t, rig.database, closeRepo, 73, headCommit, rig.issue, "main", "")
 		response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/issues/"+rig.issue+"/workflow", nil, "alice")
 		workflow := decodeBody[struct {
 			PullRequests []struct {
-				Number    int   `json:"number"`
-				Protected *bool `json:"protected"`
+				Number    int    `json:"number"`
+				Base      string `json:"base"`
+				Merge     string `json:"merge"`
+				State     string `json:"state"`
+				Protected *bool  `json:"protected"`
 			} `json:"pull_requests"`
 		}](t, wantStatus(t, "read the workflow's merged pull request", response, http.StatusOK))
 		pulls := workflow.PullRequests
-		if len(pulls) != 1 || pulls[0].Number != 73 || pulls[0].Protected == nil || *pulls[0].Protected {
-			t.Fatalf("workflow pull requests = %+v, want one merged pull request with protected false; body = %s", pulls, response.Body)
+		if len(pulls) != 1 || pulls[0].Number != 73 || pulls[0].Base != "main" || pulls[0].State != "merged" ||
+			pulls[0].Merge != "" || pulls[0].Protected == nil || *pulls[0].Protected {
+			t.Fatalf("workflow pull requests = %+v, want one merged pull request with protected false and no merge SHA on main; body = %s", pulls, response.Body)
 		}
 		wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseDeliveryMissing, closeRepo+"#73")
 	})
