@@ -295,7 +295,7 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 	if err := cievents.SetServing(ctx, s.database.Pool, 1, true); err != nil {
 		t.Fatalf("enable event serving: %v", err)
 	}
-	t.Run("event serving", func(t *testing.T) {
+	if !t.Run("event serving", func(t *testing.T) {
 		awaitState(t, "no")
 		awaitExpiry(t)
 		before := readState(t)
@@ -309,20 +309,31 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 			bootReadsSuiteObject(pull.head, pull.number, bootReadsSuiteU, 1, "success", s.base, later),
 			bootReadsWorkflowRunObject(pull.head, bootReadsWorkflowU, bootReadsSuiteU, 1, "success", s.base, later)))
 		after := awaitState(t, "unknown")
-		if after.ciCase != "read_failed" || after.seq <= before.seq {
-			t.Fatalf("published check after the conflicting completion = %+v, want read_failed at an event newer than %d", after, before.seq)
+		if after.ciCase != "read_failed" {
+			t.Fatalf("published CI case after the conflicting completion = %q, want read_failed", after.ciCase)
+		}
+		if after.seq <= before.seq {
+			t.Fatalf("published event after the conflicting completion = %d, want newer than %d", after.seq, before.seq)
 		}
 		t.Logf("settled the conflicting completion %s after publishing it", time.Since(publishedAt).Round(time.Millisecond))
-	})
-
-	record(t, "failure")
-	if err := cievents.SetServing(ctx, s.database.Pool, 0, false); err != nil {
-		t.Fatalf("roll back to legacy serving: %v", err)
+	}) {
+		return
 	}
 	t.Run("after rollback", func(t *testing.T) {
-		awaitState(t, "no")
+		before := readState(t)
+		record(t, "failure")
+		if err := cievents.SetServing(ctx, s.database.Pool, 0, false); err != nil {
+			t.Fatalf("roll back to legacy serving: %v", err)
+		}
+		failed := awaitState(t, "no")
+		if failed.seq <= before.seq {
+			t.Fatalf("published event after rollback = %d, want newer than %d", failed.seq, before.seq)
+		}
 		awaitExpiry(t)
-		awaitState(t, "unknown")
+		expired := awaitState(t, "unknown")
+		if expired.seq <= failed.seq {
+			t.Fatalf("published event after legacy expiry on rollback = %d, want newer than %d", expired.seq, failed.seq)
+		}
 	})
 
 	var reconciled int
