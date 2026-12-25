@@ -30816,16 +30816,6 @@ public_target	runner	case_id	cap_seconds	from
 //tools/moves/gosplit:gosplit_test	go	["TestSplitAndJoin"]	300	-
 //tools/moves/gosplit:gosplit_test	go	["TestSplitAndJoinBlocks"]	300	-
 //tools/moves/gosplit:gosplit_test	go	["TestSplitRefuses"]	300	-
-//tools/moves/internal/vcs:vcs_test	go	["TestConflictTreesEmptySide"]	300	-
-//tools/moves/internal/vcs:vcs_test	go	["TestConflictTreesOneStageEntry"]	300	-
-//tools/moves/internal/vcs:vcs_test	go	["TestConflictTreesSentinelBase"]	300	-
-//tools/moves/internal/vcs:vcs_test	go	["TestConflictTreesThreeStages"]	300	-
-//tools/moves/internal/vcs:vcs_test	go	["TestDetectTakesTheInnermostCheckout"]	300	-
-//tools/moves/internal/vcs:vcs_test	go	["TestGitAdapter"]	300	-
-//tools/moves/internal/vcs:vcs_test	go	["TestJJAdapter"]	300	-
-//tools/moves/internal/vcs:vcs_test	go	["TestJJMissingOriginTargetSaysToFetch"]	300	-
-//tools/moves/internal/vcs:vcs_test	go	["TestRunQuotesGitArgumentsAndStderr"]	300	-
-//tools/moves/internal/vcs:vcs_test	go	["TestWholeSplitRecoveryNext"]	300	-
 //tools/quality/internal/tools:tools_docker_test	go	["TestDockerCancellationRemovesOnlyItsOwnedContainer"]	180	-
 //tools/quality/internal/tools:tools_docker_test	go	["TestIntegrationDockerMountReadsARootHoldingAColon"]	180	-
 //tools/tagged-tests:tagged-tests_test	go	["TestTaggedFilterRefusesCompoundConstraintsAndUnsupportedPatterns"]	60	["//tools/bazelci/cmd/tagged-tests:tagged-tests_test","go",["TestTaggedFilterRefusesCompoundConstraintsAndUnsupportedPatterns"]]
