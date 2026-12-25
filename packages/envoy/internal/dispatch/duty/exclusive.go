@@ -90,7 +90,20 @@ func Exclusive(ctx context.Context, logger *slog.Logger, leases Leases, name str
 	return exclusiveOn(ctx, clock.Real(), logger, leases, name, due, period, pass)
 }
 
+// ExclusiveFenced is Exclusive for a loop whose write after its lease ends would do harm. Once it
+// holds the lease, and before the pass, it advances the lease's generation (AdvanceGeneration) on
+// the lease's connection, and runs the pass under a context that carries that generation
+// (WithFence), so each write the pass makes through BeginFenced or ExecFenced commits only while no
+// later holder has advanced it. A pass that a fenced write ended leaves its period unserved.
+func ExclusiveFenced(ctx context.Context, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, pass func(context.Context)) bool {
+	return exclusiveWith(ctx, clock.Real(), logger, leases, name, due, period, true, pass)
+}
+
 func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, pass func(context.Context)) bool {
+	return exclusiveWith(ctx, c, logger, leases, name, due, period, false, pass)
+}
+
+func exclusiveWith(ctx context.Context, c clock.Clock, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, fenced bool, pass func(context.Context)) bool {
 	conn, err := leases.Acquire(ctx)
 	if err != nil {
 		reportFailure(logger, name, "dispatch duty: take the lease", err)
@@ -139,19 +152,36 @@ func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 		logTo(logger).Info("dispatch duty: leased pass skipped", "lease", name, tickDue(due, boundary), servedPeriod(boundary))
 		return false
 	}
+	passCtx := ctx
+	if fenced {
+		advanceCtx, cancelAdvance := LeaseCallOn(c)
+		fence, err := AdvanceGeneration(advanceCtx, conn, name)
+		cancelAdvance()
+		if err != nil {
+			reportFailure(logger, name, "dispatch duty: advance the lease's generation", err)
+			return false
+		}
+		var endFence context.CancelFunc
+		passCtx, endFence = WithFence(ctx, fence)
+		defer endFence()
+	}
 	if tracked, ok := leases.(trackedLeases); ok && ctx.Done() != nil {
 		if !tracked.StartLeasePass(ctx, conn) {
 			return false
 		}
 		func() {
 			defer func() { detached = tracked.FinishLeasePass(conn) }()
-			pass(ctx)
+			pass(passCtx)
 		}()
 	} else {
-		pass(ctx)
+		pass(passCtx)
 	}
 	if detached != nil || ctx.Err() != nil {
 		logTo(logger).Info("dispatch duty: leased pass cut short by shutdown; its period is left unserved", "lease", name)
+		return false
+	}
+	if errors.Is(context.Cause(passCtx), ErrFenced) {
+		logTo(logger).Warn("dispatch duty: leased pass ended by a later holder of its lease; its period is left unserved", "lease", name)
 		return false
 	}
 	recordPassOn(c, logger, conn, name, boundary, period)

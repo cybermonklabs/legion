@@ -186,8 +186,17 @@ func (d *heldDurable) updateDurable(call context.Context, config natsgo.Consumer
 }
 
 func (d *heldDurable) subscribeHeld(finish context.Context, config natsgo.ConsumerConfig) bool {
-	return d.retryHeld(finish, "bind NATS consumer", func(context.Context) error {
-		_, err := d.subscribe(config.DeliverSubject)
+	return d.retryHeld(finish, "bind NATS consumer", func(call context.Context) error {
+		if !d.tuning.fencedHold {
+			_, err := d.subscribe(config.DeliverSubject)
+			return err
+		}
+		fence, err := duty.AdvanceGeneration(call, d.leases, intakeHoldName(d.name))
+		if err != nil {
+			return err
+		}
+		handling, abandon := duty.WithFence(context.Background(), fence)
+		_, err = d.subscribeWith(handling, abandon, config.DeliverSubject)
 		return err
 	}, "subject", filterOf(config)) == nil
 }

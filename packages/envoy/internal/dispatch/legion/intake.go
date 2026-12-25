@@ -4,7 +4,6 @@ package legion
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -282,9 +281,12 @@ type reportKey struct {
 // (ReserveLeases), reading the settings again on each signal of settingsWake: in the server, the
 // shared listener's wake on SettingsChannel, and presenting to each project's daemon the read-only
 // bearer readers holds for it, only at the URL bound to it (StateReaders). options set the parts of
-// its durable's tuning a caller may set (delivery.IntakeOption).
+// its durable's tuning a caller may set (delivery.IntakeOption). Its durable's hold is fenced
+// (delivery.WithFencedHold), so a whole read's record (recordWhole) commits only while no later
+// take-over of the durable has advanced the hold's generation.
 func NewIntake(natsClient *bus.Client, pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}, readers StateReaders, options ...delivery.IntakeOption) *Intake {
 	in := newIntake(pool, settingsWake, readers)
+	options = append([]delivery.IntakeOption{delivery.WithFencedHold()}, options...)
 	in.durable = delivery.NewHeldDurable(natsClient, leases, consumerConfig, in.messageKey, in.deliver, in.subscribing, in.takenOver, options...)
 	return in
 }
@@ -672,7 +674,7 @@ func (in *Intake) deliver(m delivery.HeldMessage) {
 // a message it could not apply. Its waits run on the real clock, doubling from in.firstRetry up to
 // in.lastRetry (applyBackoff). While it waits it tells NATS the message is still in hand
 // (InProgress), so the ack wait does not redeliver it. It reports false when ctx, the handling,
-// ends first, or a whole read finds that the intake no longer owns its hold.
+// ended first.
 func (in *Intake) untilDone(ctx context.Context, msg *natsgo.Msg, project string, step func(context.Context) (outcome, error)) (outcome, bool) {
 	backoff := in.applyBackoff()
 	wait := backoff.Next(0)
@@ -684,7 +686,7 @@ func (in *Intake) untilDone(ctx context.Context, msg *natsgo.Msg, project string
 			}
 			return result, true
 		}
-		if ctx.Err() != nil || errors.Is(err, errWholeReadHoldLost) {
+		if ctx.Err() != nil {
 			break
 		}
 		in.logger().Warn("legion intake: a database step failed; trying it again", "project", project, "retry_in", wait, "error", err)
