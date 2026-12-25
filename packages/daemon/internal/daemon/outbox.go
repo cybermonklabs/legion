@@ -787,7 +787,13 @@ func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
-		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), awaitsPodAt)
+		if err := r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), awaitsPodAt); err != nil {
+			return err
+		}
+		if name, held := wait.HoldName(cause); held {
+			return r.records.MarkOutboxHeldFor(ctx, tx, row.ID, name)
+		}
+		return nil
 	}); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", row.ID, err)
 	}

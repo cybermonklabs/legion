@@ -46,6 +46,7 @@ const (
 	wantReposMessage           = "repos was replaced by projects"
 	wantWorkerBudgetMessage    = "worker_budget was replaced by worker_cap"
 	wantAppLoginsMessage       = "app_logins is not a Legion setting: human approval of a pull request is the repository's own branch protection or CODEOWNERS rule, which Legion never reads or writes"
+	wantGatesMessage           = "gates was replaced by the gated steps of the project in Dispatch: implementation waits on Dispatch's approval of the cited requirements and verification, and Legion keeps no design gate: remove gates from legion.yaml"
 )
 
 func writeConfigFile(t *testing.T, body string) string {
@@ -1911,6 +1912,11 @@ func TestLoadRefuses(t *testing.T) {
 			name: "migration-only worker_budget",
 			body: minimalFile + "worker_budget: 6\n",
 			want: wantWorkerBudgetMessage,
+		},
+		{
+			name: "migration-only gates",
+			body: minimalFile + "gates: root-issues\n",
+			want: wantGatesMessage,
 		},
 		{
 			name: "a typo",

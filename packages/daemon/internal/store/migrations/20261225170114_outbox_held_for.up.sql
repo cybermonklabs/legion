@@ -1,0 +1,33 @@
+-- 20261225170114_outbox_held_for.up.sql — a start the daemon holds for a fact it must read again
+-- records what holds it in a column of its own, so the wake that releases it reads no message.
+--
+-- outbox.held_for is the name of the hold a row's last try ended in (record.Store.HoldOutbox,
+-- whose caller passes it), empty on every row that no such hold holds. Today one name is written,
+-- `approval`: the hold that waits for Dispatch's approval fact before an implementation starts
+-- (daemon's approvalHoldsStart). The wake that the task engine runs when an approval stands finds
+-- the held rows by that name (releaseApprovalHolds), where it read the words of last_error before,
+-- so a reworded message costs no wake. Every other write that ends a try, and every write that
+-- resets a row's attempts or its last_error, clears it. The text of last_error stays as the outbox
+-- writes it, for the people who read it, and no reader decides on it.
+--
+-- The release before this one names each column of outbox it reads and writes (record's
+-- outboxColumns and its statements), so it neither reads nor writes this one.
+--
+-- There is no down file. This directory keeps none — migrations here are forward-only and no
+-- .down.sql file exists — so the way back is the one transaction that closes this header, its last
+-- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
+-- release before starts, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v
+-- ON_ERROR_STOP=1. It deletes no row: the drop takes each recorded hold with it, so a start held
+-- for an approval is, under the release before, a start on its retry backoff like any other, which
+-- that release releases by the words of its last_error and, failing that, at its ten-minute bound.
+-- The drop and the delete of this migration's row go together: the delete is what makes the
+-- version the store reports, its highest recorded row (store.SchemaVersionTx), that release's own
+-- again, and with the row deleted store.apply runs this file again at the roll-forward, which adds
+-- the column again, empty on every row, and a start that is still held names its hold again at its
+-- next try.
+--
+-- begin;
+-- alter table outbox drop column if exists held_for;
+-- delete from schema_version where version = 20261225170114;
+-- commit;
+alter table outbox add column held_for text not null default '';

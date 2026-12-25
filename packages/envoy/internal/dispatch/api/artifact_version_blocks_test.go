@@ -623,10 +623,8 @@ func manifestHoldingAnyBlockIn(t *testing.T, types ...string) []byte {
 // serving p2 and k2 serving p:4, each holding a list. The build at paragraphsOnlyManifest, on the
 // same database after it, answers the read of ACME-1's version 2 409 DOC_SCHEMA. Both builds are
 // fixed versions of the manifest, so the answers hold whether this build embeds that manifest or a
-// later one. The Legion daemon's tests read the answers through its own Dispatch client
-// (packages/daemon/internal/api/gate_basis_test.go and
-// packages/daemon/internal/daemon/hash_gate_seed_test.go): a reader of the version's Markdown with a
-// reader of the build at paragraphsOnlyManifest drops each of the four blocks.
+// later one. A reader of the version's Markdown with a reader of the build at
+// paragraphsOnlyManifest drops each of the four blocks.
 func TestAVersionReadListsRequirementsAndChecksThatHoldAList(t *testing.T) {
 	// Not parallel: it changes pmdoc's schema manifest, a package variable, for the whole process.
 	database := storetest.Open(t)

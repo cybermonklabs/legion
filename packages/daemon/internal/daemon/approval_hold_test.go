@@ -179,6 +179,15 @@ func (r *approvalHoldRig) starts() []approvalStartRow {
 	return starts
 }
 
+func (r *approvalHoldRig) heldFor(id int64) string {
+	r.t.Helper()
+	var name string
+	if err := r.pool.QueryRow(r.ctx, `select held_for from outbox where id = $1`, id).Scan(&name); err != nil {
+		r.t.Fatalf("read the hold name of row %d: %v", id, err)
+	}
+	return name
+}
+
 func (r *approvalHoldRig) heldOnce(what string) approvalStartRow {
 	r.t.Helper()
 	held := r.starts()
@@ -221,6 +230,31 @@ func TestAnImplementationStartWaitsForTheApprovalDispatchRequiresUntilItsWake(t 
 	r.pass()
 	if spawns, left := r.spawns(), r.starts(); spawns != 1 || len(left) != 0 {
 		t.Fatalf("once the task engine applied the snapshot that shows the approval, the pass before the row's next_at started %d processes and left start rows %+v; want one process and no row", spawns, left)
+	}
+}
+
+// The wake reads the row's hold name, not the words of its message, so a reworded hold still
+// releases. The rewrite stands for any later wording of the same hold.
+func TestARewordedApprovalHoldIsStillReleasedByItsWake(t *testing.T) {
+	t.Parallel()
+	r := newApprovalHoldRig(t, implementationStart, approvalRequired(false, 3))
+
+	r.pass()
+	held := r.heldOnce("Dispatch requires approval of the cited documents and shows none")
+	reworded := "the words of this hold are not the words the daemon wrote"
+	if _, err := r.pool.Exec(r.ctx, `update outbox set last_error = $2 where id = $1`, held.id, reworded); err != nil {
+		t.Fatalf("reword the held row's message: %v", err)
+	}
+	if name := r.heldFor(held.id); name != approvalHoldName {
+		t.Fatalf("the reworded row names the hold %q, want %q: the wake finds the row by that name", name, approvalHoldName)
+	}
+
+	r.board.says(approvalRequired(true, 4))
+	r.wake()
+	r.pass()
+
+	if spawns, left := r.spawns(), r.starts(); spawns != 1 || len(left) != 0 {
+		t.Fatalf("the wake of a reworded hold started %d processes and left start rows %+v; want one process and no row", spawns, left)
 	}
 }
 

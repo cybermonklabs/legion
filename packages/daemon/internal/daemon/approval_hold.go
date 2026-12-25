@@ -18,7 +18,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// approvalHeld is in the error a held start's row keeps: the approval wake finds the row by it.
+// approvalHoldName is the name a held start's row keeps in outbox.held_for: the approval wake finds
+// the row by it, so the words of its last_error are for people alone and a rewording costs no wake.
+const approvalHoldName = "approval"
+
+// approvalHeld is the words a held start's message holds. No reader decides on them.
 const approvalHeld = "waits on Dispatch's approval fact"
 
 // approvalHoldBound is no release path: the approval wake makes a held row due at once. It bounds
@@ -54,7 +58,7 @@ func (r *outbox) approvalHoldsStart(ctx context.Context, issue record.Issue, pay
 	until := r.now().UTC().Add(approvalHoldBound)
 	switch {
 	case basis == nil:
-		return wait.Until(until, fmt.Sprintf("%s %s: the workflow at revision %d does not state whether Dispatch requires approval",
+		return wait.HeldFor(until, approvalHoldName, fmt.Sprintf("%s %s: the workflow at revision %d does not state whether Dispatch requires approval",
 			start, approvalHeld, snapshot.Revision))
 	case !approvalStands(basis):
 		cited := "no document"
@@ -65,7 +69,7 @@ func (r *outbox) approvalHoldsStart(ctx context.Context, issue record.Issue, pay
 			}
 			cited = strings.Join(names, ", ")
 		}
-		return wait.Until(until, fmt.Sprintf("%s %s: approval revision %d shows no approval of the requirements and verification it cites (%s)",
+		return wait.HeldFor(until, approvalHoldName, fmt.Sprintf("%s %s: approval revision %d shows no approval of the requirements and verification it cites (%s)",
 			start, approvalHeld, basis.Revision, cited))
 	}
 	return nil
@@ -105,8 +109,8 @@ func (w *workflowRuntime) releaseApprovalHolds(ctx context.Context, issue string
 	now := w.clockNow().UTC()
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `select id from outbox where issue = $1 and kind = $2 and payload->>'op' = 'start'
-			and lease_token = '' and next_at > $3 and strpos(last_error, $4) > 0`,
-			issue, string(record.OutboxKindSupervise), now, approvalHeld)
+			and lease_token = '' and next_at > $3 and held_for = $4`,
+			issue, string(record.OutboxKindSupervise), now, approvalHoldName)
 		if err != nil {
 			return err
 		}

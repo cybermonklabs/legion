@@ -31,6 +31,7 @@ type line struct {
 	Method string    `json:"method"`
 	Host   string    `json:"host"`
 	Path   string    `json:"path"`
+	Query  string    `json:"query"`
 	Status int       `json:"status"`
 }
 
@@ -140,10 +141,10 @@ func (r *recorder) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		r.connect(w, req, client)
 	case req.URL.IsAbs():
 		host := hostOf(req.URL.Scheme, req.URL.Host)
-		entry := line{Side: sideOf(req.URL.Hostname()), Client: client, Method: req.Method, Host: host, Path: req.URL.EscapedPath()}
+		entry := line{Side: sideOf(req.URL.Hostname()), Client: client, Method: req.Method, Host: host, Path: req.URL.EscapedPath(), Query: req.URL.RawQuery}
 		r.forward(w, req, entry, &url.URL{Scheme: req.URL.Scheme, Host: req.URL.Host}, r.direct)
 	default:
-		entry := line{Side: sideDispatch, Client: client, Method: req.Method, Host: req.Host, Path: req.URL.EscapedPath()}
+		entry := line{Side: sideDispatch, Client: client, Method: req.Method, Host: req.Host, Path: req.URL.EscapedPath(), Query: req.URL.RawQuery}
 		r.forward(w, req, entry, r.dispatch, r.direct)
 	}
 }
@@ -241,7 +242,7 @@ func (r *recorder) open(conn net.Conn, buffered *bufio.Reader, host string, entr
 	_ = conn.SetDeadline(time.Time{})
 	target := &url.URL{Scheme: "https", Host: entry.Host}
 	serveOne(session, r.logs, http.HandlerFunc(func(w http.ResponseWriter, in *http.Request) {
-		inner := line{Side: entry.Side, Client: entry.Client, Method: in.Method, Host: entry.Host, Path: in.URL.EscapedPath()}
+		inner := line{Side: entry.Side, Client: entry.Client, Method: in.Method, Host: entry.Host, Path: in.URL.EscapedPath(), Query: in.URL.RawQuery}
 		r.forward(w, in, inner, target, r.upstream)
 	}))
 }

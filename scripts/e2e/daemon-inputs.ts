@@ -9,8 +9,20 @@ export type RecordLine = {
   method: string;
   host: string;
   path: string;
+  // query is the request's raw query string, which a record the recorder wrote before this release
+  // leaves out: an event feed read with no query reads as a feed asked without omit_diffs.
+  query?: string;
   status: number;
 };
+
+// omitDiffsFeeds are the event feeds whose answer holds a document's markdown unless the caller
+// asks with omit_diffs=true. A read of one of them without that word reads a document.
+export const omitDiffsFeeds: readonly string[] = ["/api/v1/events/log", "/api/v1/issues/{key}/events"];
+
+export function omitsDiffs(line: RecordLine): boolean {
+  return new URLSearchParams(line.query ?? "").get("omit_diffs") === "true";
+}
+
 
 export const documentReadRoutes: readonly string[] = [
   "/api/v1/agents/{session_id}/artifacts",
@@ -74,7 +86,7 @@ export const notDocumentReadRoutes: Readonly<Record<string, string>> = {
     "a comment and its thread; an anchor quotes words of a document, never a version's text",
   "/api/v1/comments/{id}/blocks": "a comment's blocks, not a document's",
   "/api/v1/events/log":
-    "the event log; the daemon asks with omit_diffs=true, which leaves the diff of a document's markdown out of each artifact.version and artifact.human_edited event",
+    "the event log, where the read asks with omit_diffs=true, which leaves the diff of a document's markdown out of each artifact.version and artifact.human_edited event; a read of it without that word carries those diffs and counts as a document read",
   "/api/v1/github/app-installation/{owner}/{repo}":
     "whether Dispatch's GitHub App is installed on a repository",
   "/api/v1/issues": "issue summaries with the primary document's id, not its text",
@@ -83,7 +95,7 @@ export const notDocumentReadRoutes: Readonly<Record<string, string>> = {
   "/api/v1/issues/{key}/decisions":
     "the issue's decision records as Dispatch keeps them, not a document version",
   "/api/v1/issues/{key}/events":
-    "the issue's events; the daemon asks with omit_diffs=true, which leaves the diff of a document's markdown out of each artifact.version and artifact.human_edited event",
+    "the issue's events, where the read asks with omit_diffs=true, which leaves the diff of a document's markdown out of each artifact.version and artifact.human_edited event; a read of it without that word carries those diffs and counts as a document read",
   "/api/v1/issues/{key}/handoffs/{phase}/latest": "the newest handoff of a phase, not a document",
   "/api/v1/issues/{key}/messages/{id}": "a message and its replies, not a document",
   "/api/v1/issues/{key}/results":
@@ -178,6 +190,8 @@ export function routeMatches(pattern: string, path: string): boolean {
 
 export function documentRoute(line: RecordLine): string | undefined {
   if (line.method !== "GET") return undefined;
+  const feed = omitDiffsFeeds.find((pattern) => routeMatches(pattern, line.path));
+  if (feed !== undefined) return omitsDiffs(line) ? undefined : feed;
   return documentReadRoutes.find((pattern) => routeMatches(pattern, line.path));
 }
 

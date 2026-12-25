@@ -134,6 +134,8 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		w := copyRuntime(t, pool, &copyBoard{issues: map[string]map[string]any{
 			blocker: boardIssue(blocker, "in_progress", 7, []string{"legion"}, "B", other),
+		}, listing: []map[string]any{
+			boardSummary(blocker, "in_progress", 7, []string{"legion"}, "B", other),
 		}}, 1)
 		seedWaitingRoot(t, pool, waiter, "A")
 		seedTickMirror(t, pool, waiter, "todo", 1, blocker)

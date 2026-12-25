@@ -80,8 +80,8 @@ func TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch(t *testing.T)
 func TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
-	client := &tickDispatch{issues: map[string]dispatch.Issue{
-		"CAPTURE-B1": {Key: "CAPTURE-B1", Project: "CAPTURE", Status: "done", LastSeq: 7},
+	client := &tickDispatch{summaries: []dispatch.IssueSummary{
+		{Key: "CAPTURE-B1", Status: "done", LastSeq: 7},
 	}}
 	w := tickRuntime(t, pool, client)
 
@@ -185,10 +185,10 @@ func TestThePeriodicTurnListsTheProjectOnceAboveTheSingleReadBound(t *testing.T)
 
 func TestThePeriodicTurnsReReadMirrorsTheClaim(t *testing.T) {
 	t.Parallel()
-	t.Run("a single read", func(t *testing.T) {
+	t.Run("a blocker the turn reads in the listing of the roots' children", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
-		client := &tickDispatch{issues: map[string]dispatch.Issue{
-			"CAPTURE-B1": {Key: "CAPTURE-B1", Project: "CAPTURE", Status: "in_progress", LastSeq: 7, Claim: &dispatch.Claim{Kind: "user", ID: "alice"}},
+		client := &tickDispatch{summaries: []dispatch.IssueSummary{
+			{Key: "CAPTURE-B1", Status: "in_progress", LastSeq: 7, ClaimedBy: "user:alice"},
 		}}
 		w := tickRuntime(t, pool, client)
 		seedWaitingRoot(t, pool, "LEGION-BLOCKED", "A")

@@ -183,10 +183,20 @@ func (s *Postgres) RefreshQueuedTick(ctx context.Context, tx pgx.Tx, project str
 }
 
 func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error {
-	if _, err := tx.Exec(ctx, `update outbox set attempts = attempts + 1, next_at = $3, last_error = $4,
+	if _, err := tx.Exec(ctx, `update outbox set attempts = attempts + 1, next_at = $3, last_error = $4, held_for = '',
 		awaits_pod_since = case when $5::timestamptz is null then null else coalesce(awaits_pod_since, $5::timestamptz) end,
 		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, storetext.FarSideError(lastErr), awaitsPodAt); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", id, err)
+	}
+	return nil
+}
+
+// MarkOutboxHeldFor names the hold a row's last try ended in, which the holder's wake reads to find
+// the rows it releases (outbox.held_for). Every write that ends a try clears it first, so the name
+// stands only while that hold does.
+func (s *Postgres) MarkOutboxHeldFor(ctx context.Context, tx pgx.Tx, id int64, heldFor string) error {
+	if _, err := tx.Exec(ctx, `update outbox set held_for = $2 where id = $1`, id, heldFor); err != nil {
+		return fmt.Errorf("name the hold of outbox row %d: %w", id, err)
 	}
 	return nil
 }

@@ -4,8 +4,10 @@ import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
   documentReadRoutes,
+  documentRoute,
   judge,
   notDocumentReadRoutes,
+  omitDiffsFeeds,
   parseRecord,
   type RecordLine,
   report,
@@ -330,6 +332,28 @@ function declaredRoutes(): Route[] {
 
 const watchedWords =
   /artifact|document|version|block|review|approv|text|plan|spec|check|result|decision|gate/;
+
+test("an event feed read without omit_diffs is a document read, and with it is not", () => {
+  const feedLine = (path: string, query: string): RecordLine => ({
+    at: "2026-12-25T17:00:00Z",
+    side: "dispatch",
+    client: "daemon",
+    method: "GET",
+    host: "dispatch.example",
+    path,
+    query,
+    status: 200,
+  });
+  expect(omitDiffsFeeds.length).toBeGreaterThan(0);
+  for (const feed of omitDiffsFeeds) {
+    const path = feed.replace("{key}", "LEGION-208");
+    expect(documentRoute(feedLine(path, "after=1&omit_diffs=true"))).toBeUndefined();
+    expect(documentRoute(feedLine(path, "after=1"))).toBe(feed);
+    expect(documentRoute(feedLine(path, "after=1&omit_diffs=false"))).toBe(feed);
+    // A record the recorder wrote before it kept the query holds no query at all.
+    expect(documentRoute({ ...feedLine(path, ""), query: undefined })).toBe(feed);
+  }
+});
 
 test("every GET route of Dispatch under a document path or named for a document's parts is classified", () => {
   const routes = declaredRoutes();

@@ -36,9 +36,24 @@ func UntilAt(err error) (time.Time, bool) {
 	return w.at, true
 }
 
+// HeldFor is Until with the name of the hold, which the holder's wake reads to find the rows it
+// releases. A reader of the name decides on it; the text of the error is for people alone.
+func HeldFor(at time.Time, name, text string) error {
+	return &until{waiting: waiting{err: errors.New(text)}, at: at, heldFor: name}
+}
+
+func HoldName(err error) (string, bool) {
+	var w *until
+	if !errors.As(err, &w) || w.heldFor == "" {
+		return "", false
+	}
+	return w.heldFor, true
+}
+
 type until struct {
 	waiting
-	at time.Time
+	at      time.Time
+	heldFor string
 }
 
 func Routine(err error) error {
