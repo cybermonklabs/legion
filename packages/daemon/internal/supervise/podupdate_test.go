@@ -220,13 +220,14 @@ func TestPodUpdateKeepsTheRepositoryItsRoundOpenedWithUntilTheRoundEnds(t *testi
 	t.Parallel()
 	const second = "pod:1f0b4c8d-7e21-4a55-8c3b-9d2e6f0a4b13"
 	const third = "pod:6a2d9e14-0b57-4c83-b1f6-3e8a5c7d2f90"
+	const sandbox = "legion-209-task-sandbox"
 	built := ghrepo.MustParse("acme/widgets")
 	h := updateHarness(t, PodUpdateContract)
 	h.reach(StateReady)
 
-	h.must(PodUpdateOpen{Claim: h.token, Round: testRound, Reasons: testReasons, Repository: built})
+	h.must(PodUpdateOpen{Claim: h.token, Round: testRound, Reasons: testReasons, Repository: built, Sandbox: sandbox})
 	settled := len(h.store.history())
-	h.must(PodUpdateOpen{Claim: h.token, Round: testRound, Reasons: testReasons, Repository: ghrepo.MustParse("zeta/tools")})
+	h.must(PodUpdateOpen{Claim: h.token, Round: testRound, Reasons: testReasons, Repository: ghrepo.MustParse("zeta/tools"), Sandbox: "other-sandbox"})
 	h.openUpdate(testRound, testReasons)
 
 	if c := h.wantRound(testRound); c.UpdateRepository != built {
@@ -238,14 +239,31 @@ func TestPodUpdateKeepsTheRepositoryItsRoundOpenedWithUntilTheRoundEnds(t *testi
 	if got := len(h.store.history()); got != settled {
 		t.Errorf("two later posts of the open round wrote the claim %d times, want none", got-settled)
 	}
+	wantSandbox := func(round, when, want string) {
+		t.Helper()
+		if got := h.wantRound(round).UpdateSandbox; got != want {
+			t.Fatalf("update Sandbox %s = %q, want %q", when, got, want)
+		}
+		if got := h.store.load(h.token).UpdateSandbox; got != want {
+			t.Fatalf("stored update Sandbox %s = %q, want %q", when, got, want)
+		}
+	}
+	wantSandbox(testRound, "after opening", sandbox)
+	h.must(PodUpdateOpen{Claim: h.token, Round: testRound, Reasons: "configuration", Sandbox: "other-sandbox", Restate: true})
+	wantSandbox(testRound, "after a restatement", sandbox)
 
 	h.openUpdate(second, testReasons)
 	if c := h.wantRound(second); !c.UpdateRepository.IsZero() {
 		t.Errorf("the round that replaced it records the repository %q, want none: its post carried none", c.UpdateRepository)
 	}
+	wantSandbox(second, "after a round with no Sandbox opened", "")
 
-	h.must(PodUpdateOpen{Claim: h.token, Round: third, Reasons: testReasons, Repository: built})
+	h.must(PodUpdateOpen{Claim: h.token, Round: third, Reasons: testReasons, Repository: built, Sandbox: sandbox})
+	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+	h.wantState(StateSuspended)
+	wantSandbox(third, "after operator suspension", sandbox)
 	h.must(PodUpdateEnded{Claim: h.token, Round: third})
+	wantSandbox("", "after the round ended", "")
 	if c := h.wantRound(""); !c.UpdateRepository.IsZero() {
 		t.Errorf("the claim after the round's end records the repository %q, want none", c.UpdateRepository)
 	}
