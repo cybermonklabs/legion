@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -473,7 +474,7 @@ func TestAVerifiedCloseRefusesWorkWithNoDelivery(t *testing.T) {
 		rig := newCloseRig(t, "VCLT")
 		plan := map[string]any{"tasks": []any{
 			closeTask("first", map[string]any{"merges": true}),
-			closeTask("second", map[string]any{"merges": true}),
+			closeTask("second", nil),
 			closeTask("notes", map[string]any{"merges": false}),
 		}}
 		wantStatus(t, "register the task plan", rig.putPlan(t, uuid.NewString(), plan), http.StatusOK)
@@ -681,9 +682,19 @@ func TestAVerifiedCloseTakesADefectAsAnsweredByItsDeliveredTask(t *testing.T) {
 		stored.Tasks[2].ID != "fix-more" || stored.Tasks[2].FixesDefect != receipt || stored.Tasks[0].FixesDefect != "" {
 		t.Fatalf("the stored plan holds tasks %+v, want both fixes naming fixes_defect %s and work naming none", stored.Tasks, receipt)
 	}
-	wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseDefectOpen, receipt)
+	defectOpen := func(t *testing.T, undelivered string) {
+		t.Helper()
+		wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseDeliveryMissing, undelivered)
+		state := rig.closeState(t, rig.daemon)
+		if !slices.ContainsFunc(state.Blockers, func(blocker issueCloseBlocker) bool {
+			return blocker.Rule == apicode.CloseDefectOpen.Name() && slices.Equal(blocker.Keys, []string{receipt})
+		}) {
+			t.Fatalf("the close state has blockers %+v, want the defect %s open", state.Blockers, receipt)
+		}
+	}
+	defectOpen(t, "fix")
 	rig.seedAttempt(t, "fix", uuid.NewString(), uuid.NewString(), `{"repository":"`+closeRepo+`","number":70}`)
-	wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseDefectOpen, receipt)
+	defectOpen(t, "fix-more")
 	rig.seedAttempt(t, "fix-more", uuid.NewString(), uuid.NewString(), `{"repository":"`+closeRepo+`","number":71}`)
 	rig.protectedMerge(t, 71)
 	wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)

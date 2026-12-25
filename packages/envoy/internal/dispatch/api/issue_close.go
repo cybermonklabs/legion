@@ -351,7 +351,7 @@ func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) []string {
 	}
 	var missing []string
 	for _, task := range workflow.Plan.Tasks {
-		if task.Merges == nil || !*task.Merges {
+		if !workflow.SeparatelyMerges(task) {
 			continue
 		}
 		slot := workflow.Slot(task.TaskKey())
