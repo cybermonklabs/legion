@@ -3990,24 +3990,17 @@ func (outboxActs) PrepareReview(context.Context, string, reviewObjects, reviewOr
 	return nil
 }
 
-func (a outboxActs) Remove(ctx context.Context, working workspace.Workspace, store sync.Locker, _ paneuser.Lines) error {
-	if a.remove == nil {
-		return nil
-	}
-	return a.remove(ctx, working, store)
-}
-
-func (a outboxActs) RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, log paneuser.Lines) error {
+func (a outboxActs) RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, _ paneuser.Lines) error {
 	copies, err := workspace.TaskCopies(working)
-	if err != nil {
+	if err != nil || a.remove == nil {
 		return err
 	}
 	for _, task := range copies {
-		if err := a.Remove(ctx, task, store, log); err != nil {
+		if err := a.remove(ctx, task, store); err != nil {
 			return err
 		}
 	}
-	return a.Remove(ctx, working, store, log)
+	return a.remove(ctx, working, store)
 }
 
 func (a outboxActs) Unprovisioned(ctx context.Context, working workspace.Workspace) (string, error) {
@@ -4044,6 +4037,7 @@ type outboxClaimStore struct {
 	claims     map[claim.Token]supervise.Claim
 	deliveries map[claim.Token]supervise.Delivery
 	supervisetest.Holds
+	supervisetest.AnsweredMarks
 	refused        error
 	onPut          func(supervise.Claim)
 	retirementMark int64

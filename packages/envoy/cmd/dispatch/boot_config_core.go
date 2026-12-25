@@ -122,6 +122,8 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	boot.TextFillPauseBackends = cmp.Or(boot.TextFillPauseBackends, textversions.DefaultPauseBackends)
 	boot.SearchHedgeAfter, err = searchHedgeAfter(env)
 	problems.invalid("DISPATCH_SEARCH_HEDGE_AFTER", err)
+	boot.SearchAddedIssues, err = settingOn(env, "DISPATCH_SEARCH_ADDED_ISSUES")
+	problems.invalid("DISPATCH_SEARCH_ADDED_ISSUES", err)
 	boot.MeaningVectorsFillPacing = meaningVectorsFillPacing(env, problems)
 	return boot
 }
@@ -268,6 +270,17 @@ func fillOff(env settingValues, name string) (bool, error) {
 	case "", "on":
 		return false, nil
 	case "off":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s=%q (expected on or off)", name, value)
+	}
+}
+
+func settingOn(env settingValues, name string) (bool, error) {
+	switch value := env.get(name); value {
+	case "", "off":
+		return false, nil
+	case "on":
 		return true, nil
 	default:
 		return false, fmt.Errorf("%s=%q (expected on or off)", name, value)
