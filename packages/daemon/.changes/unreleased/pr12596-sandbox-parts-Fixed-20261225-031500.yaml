@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  Seven of `sandbox_test`'s slowest cases run in two tests of their own,
-  `sandbox_agent_argv_test` and `sandbox_pod_work_test`, so its first shard's cases no longer
-  queue past testwait's bound on a slow machine.
-time: 2026-12-25T03:15:00Z
-custom:
-  Issue: INFRA-9109

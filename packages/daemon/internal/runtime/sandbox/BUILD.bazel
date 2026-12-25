@@ -1,22 +1,7 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 load("//bazel/go:required_cases.bzl", "required_cases_check")  # keep
 
 # gazelle:build_tags e2e
-
-# keep
-ISOLATED = {
-    "sandbox_agent_argv_test": [
-        "TestALaunchOfAClaimWhoseRoleNamesNoAppIsRefusedNamingTheRole",
-        "TestAnAgentArgvNamingItsRolesModelRunsThatModel",
-        "TestTheAgentArgvImportsTheRepositorysExtensionsHooksAndCommands",
-    ],
-    "sandbox_pod_work_test": [
-        "TestAReadAgainOfAnotherPodLeavesTheWorkAsThePodFirstRead",
-        "TestAReadOfOriginThatFailsLeavesTheWorkAsThePodRead",
-        "TestIssueSuspensionReadmissionResumesTheRetainedSession",
-        "TestTheRefresherKeepsEveryLivePodsProvisioningTokenFresh",
-    ],
-}
 
 go_library(
     name = "sandbox",
@@ -267,10 +252,6 @@ go_test(
         "workspace_read_claim_test.go",
         "workspace_work_test.go",
     ],
-    args = [
-        "-test.skip",
-        anchored([test for tests in ISOLATED.values() for test in tests]),
-    ],  # keep
     check = ":memory_guard_kill_retry_check",  # keep
     data = glob(["testdata/**"]) + [
         "//:deploy/kubernetes/operator-route/pod.yml",  # keep
@@ -379,32 +360,6 @@ go_test(
         "@io_k8s_client_go//util/flowcontrol",
     ],
 )
-
-# keep
-[
-    go_test_part(
-        name = name,
-        of = "sandbox_test",
-        args = [
-            "-test.run",
-            anchored(tests),
-        ],
-        deadline = 60,
-        shared = True,
-        tags = [
-            "resources:memory:2100",
-            "x86_64",
-        ],
-        tools = [
-            "git",
-            "jj",
-            "node",
-            "omp",
-            "uv",
-        ],
-    )
-    for name, tests in ISOLATED.items()
-]
 
 # keep
 required_cases_check(
