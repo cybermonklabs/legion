@@ -116,8 +116,10 @@ var markRefusalBuilders = map[string]map[string]markRefusalBuilder{
 		"an ended state of an unknown case": {"an ended mark with its snapshot", func(r *native.MarkRecord) {
 			r.StoredVisibility, r.Ended.Case = nil, "z"
 		}},
-		"a lane of another owner": {standingRecord, func(r *native.MarkRecord) { r.Lane = native.OwnerWakePrefix + "other" }},
-		"version 0":               {standingRecord, func(r *native.MarkRecord) { r.Version = 0 }},
+		"an ended state whose N is below the record's": {"an ended mark with its snapshot", func(r *native.MarkRecord) { r.Ended.N = 2 }},
+		"an ended state whose N is above the record's": {"an ended mark with its snapshot", func(r *native.MarkRecord) { r.Ended.N = 4 }},
+		"a lane of another owner":                      {standingRecord, func(r *native.MarkRecord) { r.Lane = native.OwnerWakePrefix + "other" }},
+		"version 0":                                    {standingRecord, func(r *native.MarkRecord) { r.Version = 0 }},
 		"an owner of 65 bytes": {standingRecord, func(r *native.MarkRecord) {
 			owner := strings.Repeat("o", 65)
 			r.Owner, r.Lane = owner, native.OwnerWakePrefix+owner
@@ -128,6 +130,8 @@ var markRefusalBuilders = map[string]map[string]markRefusalBuilder{
 		"an empty owner": {standingRecord, func(r *native.MarkRecord) { r.Owner, r.Lane = "", native.OwnerWakePrefix }},
 	}),
 	"MarkCopy": markRefusals(bodyOnly(native.DecodeMarkCopy), native.EncodeMarkCopy, map[string]markChange[native.MarkCopy]{
+		"a copy whose ended N is below the record's":      {"a copy of an ended mark of case (a)", func(c *native.MarkCopy) { c.Record.Ended.N = 2 }},
+		"a copy whose ended N is above the record's":      {"a copy of an ended mark of case (a)", func(c *native.MarkCopy) { c.Record.Ended.N = 4 }},
 		"a prior whose version is not below the record's": {copyOverTombstone, func(c *native.MarkCopy) { c.Record.Version = c.Prior.Version }},
 		"a tombstone of case d":                           {tombstoneOfA, func(c *native.MarkCopy) { c.Tombstone.Case = "d" }},
 		"a tombstone flagged restored":                    {tombstoneOfA, func(c *native.MarkCopy) { c.Restored = "MARKS8d4Zp" }},

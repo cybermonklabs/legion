@@ -28,10 +28,10 @@ The file holds one list, `rules`, and each rule has every one of these fields bu
 | `expr` | A PromQL expression with a placeholder `${<parameter>}` for each threshold, where `<parameter>` is a key of the rule's `params`; any other `$`, a regular expression's `$` anchor or `label_replace`'s `$1`, stays as written |
 | `for` | How long the expression must hold before the alert fires, as a Prometheus duration; `0s` fires at the first evaluation that holds |
 | `params` | Each parameter by its name, with `value`, its production value, a number, and `reason`, why production uses that value |
-| `owner` | The owner whose runbook answers the alert, rendered as the `owner` annotation; left out where no owner is named, and never blank |
+| `owner` | The owner whose runbook answers the alert, rendered as the `owner` annotation; an omitted or YAML-null value names no annotation, while an explicitly empty or whitespace-only string is refused |
 
 The file is one YAML document.
-`alertrules` refuses a file in which a placeholder names no parameter of its rule, a parameter is used by no placeholder of its rule, a parameter's `reason` is empty, or an `owner` is present but blank, and a file with anything after its one document.
+`alertrules` refuses a file in which a placeholder names no parameter of its rule, a parameter is used by no placeholder of its rule, a parameter's `reason` is empty, or an `owner` string is explicitly empty or whitespace-only, and a file with anything after its one document.
 
 Every expression aggregates away the labels of the scrape's target (`pod`, `instance`), so one alert stands for the whole fleet.
 A rule on the probe reads a stopped probe in a way that holds with staleness, as a plain Prometheus and promtool mark a series that is gone, and without it, as a managed Prometheus that keeps the last sample for its lookback reads one.
@@ -90,9 +90,11 @@ The expression test parses with the PromQL parser of the same release (below), a
 Its tests read the rules file and render it afresh with `alertrules`, so they hold the source and not only the committed render, and parse each rendered expression with `github.com/prometheus/prometheus/promql/parser` at `v0.316.0`.
 They read the rule tests, the promtool row of `.github/ci-tools.yaml`, and the series that the listener and the probe serve (`cmd/listener/testdata/served-series.txt` and `cmd/envoy-probe/testdata/served-series.txt`, which `TestTheListenerServesEverySeriesOfItsList` and `TestTheProbeServesEverySeriesOfItsList` write under `-update`) by their paths in the tree:
 
-- `TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter`: each sample name an expression selects is served by the listener or the probe, and the test names each one it misses; a histogram's `# TYPE` family contributes only its `_bucket`, `_sum` and `_count` sample names, never the bare family name. Each number an expression compares with is a parameter, found by a second render that gives each parameter a marker value, and the production render compares with that parameter's production value.
+- `TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter`: each sample name an expression selects is served by the listener or the probe, and the test names each one it misses; a histogram's `# TYPE` family contributes only its `_bucket`, `_sum` and `_count` sample names, never the bare family name.
+  Each number an expression compares with is a parameter, found by a second render that gives each parameter a marker value, and the production render compares with that parameter's production value.
 
-- `TestEveryRuleAggregatesAwayTargetLabels`: no result of an expression keeps `pod` or `instance`. It reads only the forms the rules write (`sum`, `min`, `max`, `avg`, `count` or `group` by labels that name neither, `absent` and `absent_over_time` of a selector, `time()` and numbers, an operation of a vector with a scalar, and `or`), and refuses any other form as one it cannot show to drop them.
+- `TestEveryRuleAggregatesAwayTargetLabels`: no result of an expression keeps `pod` or `instance`.
+  It reads only the forms the rules write (`sum`, `min`, `max`, `avg`, `count` or `group` by labels that name neither, `absent` and `absent_over_time` of a selector, `time()` and numbers, an operation of a vector with a scalar, and `or`), and refuses any other form as one it cannot show to drop them.
 
 - `TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot`: the rule tests above, each group of one program's series at that program's interval; for each threshold a `promql_expr_test` of the compared expression past the production value where the alert fires, after an empty alert list at every evaluation before, and one at the production value where the alert list is empty.
 

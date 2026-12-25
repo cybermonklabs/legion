@@ -19,7 +19,10 @@ type kubeAPI struct {
 func newKubeAPI(endpoint string, ca *x509.CertPool, tokens oauth2.TokenSource) kubeAPI {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = &tls.Config{RootCAs: ca, MinVersion: tls.VersionTLS12}
-	return kubeAPI{endpoint: endpoint, client: &http.Client{Transport: &oauth2.Transport{Source: tokens, Base: transport}}}
+	return kubeAPI{endpoint: endpoint, client: &http.Client{
+		Transport:     &oauth2.Transport{Source: tokens, Base: transport},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
 }
 
 func (k kubeAPI) getDeployment(ctx context.Context, namespace, name string) (int, []byte, error) {

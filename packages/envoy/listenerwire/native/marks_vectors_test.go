@@ -227,9 +227,17 @@ func TestEveryMarkVectorRoundTrips(t *testing.T) {
 			}
 			for _, row := range table.Refused {
 				t.Run("refused "+row.Name, func(t *testing.T) {
-					encoded, err := codec.roundTrip(row, row.body(t))
+					var err error
+					switch name {
+					case "MarkRecord":
+						_, err = native.DecodeMarkRecord(row.body(t))
+					case "MarkCopy":
+						_, err = native.DecodeMarkCopy(row.body(t))
+					default:
+						_, err = codec.roundTrip(row, row.body(t))
+					}
 					if err == nil {
-						t.Fatalf("taken and written as %s, want refused: %s", encoded, row.Reason)
+						t.Fatalf("taken, want refused: %s", row.Reason)
 					}
 					requireMarkRefusal(t, row, err)
 				})
@@ -237,6 +245,66 @@ func TestEveryMarkVectorRoundTrips(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("a current ended state holds the record's N", func(t *testing.T) {
+		row := markRowNamed(t, v.Types["MarkRecord"].Valid, "an ended mark with its snapshot")
+		record, err := native.DecodeMarkRecord(row.body(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if record.Ended == nil {
+			t.Fatal("the valid row holds no ended state")
+		}
+		for _, endCase := range []string{native.MarkEndCaseA, native.MarkEndCaseB, native.MarkEndCaseC, native.MarkEndCaseM} {
+			for _, mismatch := range []struct {
+				name string
+				n    uint64
+				wire string
+			}{
+				{"below", 2, `"n":2`},
+				{"above", 4, `"n":4`},
+			} {
+				t.Run("case "+endCase+" ended N "+mismatch.name, func(t *testing.T) {
+					ended := *record.Ended
+					ended.Case, ended.N = endCase, mismatch.n
+					mismatched := record
+					mismatched.Ended = &ended
+					copy := native.MarkCopy{Record: &mismatched}
+					raw := strings.Replace(row.text(), `"case":"a","n":3`, `"case":"`+endCase+`",`+mismatch.wire, 1)
+					refusal := markRow{Field: "state.ended.n", Reason: "state.ended.n is not the record's n"}
+
+					t.Run("refused at record decode", func(t *testing.T) {
+						if _, err := native.DecodeMarkRecord([]byte(raw)); err == nil {
+							t.Fatal("taken, want refused")
+						} else {
+							requireMarkRefusal(t, refusal, err)
+						}
+					})
+					t.Run("refused at record encode", func(t *testing.T) {
+						if encoded, err := native.EncodeMarkRecord(mismatched); err == nil {
+							t.Fatalf("written as %s, want refused", encoded)
+						} else {
+							requireMarkRefusal(t, refusal, err)
+						}
+					})
+					t.Run("refused at copy decode", func(t *testing.T) {
+						if _, err := native.DecodeMarkCopy([]byte(`{"record":` + raw + `}`)); err == nil {
+							t.Fatal("taken, want refused")
+						} else {
+							requireMarkRefusal(t, refusal, err)
+						}
+					})
+					t.Run("refused at copy encode", func(t *testing.T) {
+						if encoded, err := native.EncodeMarkCopy(copy); err == nil {
+							t.Fatalf("written as %s, want refused", encoded)
+						} else {
+							requireMarkRefusal(t, refusal, err)
+						}
+					})
+				})
+			}
+		}
+	})
 
 	t.Run("a bad publication_id keeps the subject's owner and session and the body's other fields", func(t *testing.T) {
 		rows := 0

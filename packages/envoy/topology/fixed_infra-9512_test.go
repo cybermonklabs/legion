@@ -100,7 +100,7 @@ const (
 )
 
 var (
-	stateBatchHeader = "NATS/1.0\r\n" +
+	longestStateBatchHeader = "NATS/1.0\r\n" +
 		"Nats-Batch-Id: " + strings.Repeat("b", 64) + "\r\n" +
 		"Nats-Batch-Sequence: 4611686018427387903\r\n" +
 		"Nats-Expected-Stream: KV_envoy_fanout\r\n" +
@@ -175,7 +175,7 @@ func TestTheMarkStoresNeedCoversTheirTerms(t *testing.T) {
 func TestFanoutMarkTermsVectors(t *testing.T) {
 	t.Parallel()
 	key := func(key string, value int) uint64 {
-		return storedBytes("$KV.envoy_fanout."+key, stateBatchHeader, value)
+		return storedBytes("$KV.envoy_fanout."+key, longestStateBatchHeader, value)
 	}
 	copyKey, heldKey := "markcopy."+longestSession, "markheld."+longestSession
 	answeredKey := "answered." + longestOwner + "." + longestSession + ".op"

@@ -325,6 +325,41 @@ describe("TestEveryMarkVectorRoundTrips", () => {
     });
   }
 
+  describe("a current ended state holds the record's N", () => {
+    const row = vectors.types.MarkRecord?.valid.find(
+      (candidate) => candidate.name === "an ended mark with its snapshot"
+    );
+    const record = JSON.parse(row?.encoded ?? "") as MarkRecord;
+    if (!("ended" in record.state)) throw new Error("the valid row holds no ended state");
+    const ended = record.state.ended;
+
+    for (const endCase of ["a", "b", "c", "m"] as const) {
+      for (const endedN of [2, 4]) {
+        const mismatched: MarkRecord = {
+          ...record,
+          state: { ended: { ...ended, case: endCase, n: endedN } },
+        };
+        const copy = { record: mismatched };
+
+        test(`case ${endCase}, ended N ${endedN}: refused at record decode`, () => {
+          expect(() => decodeMarkRecord(JSON.stringify(mismatched))).toThrow("state.ended.n");
+        });
+
+        test(`case ${endCase}, ended N ${endedN}: refused at record encode`, () => {
+          expect(() => encodeMarkRecord(mismatched)).toThrow("state.ended.n");
+        });
+
+        test(`case ${endCase}, ended N ${endedN}: refused at copy decode`, () => {
+          expect(() => decodeMarkCopy(JSON.stringify(copy))).toThrow("state.ended.n");
+        });
+
+        test(`case ${endCase}, ended N ${endedN}: refused at copy encode`, () => {
+          expect(() => encodeMarkCopy(copy)).toThrow("state.ended.n");
+        });
+      }
+    }
+  });
+
   test("a publication_id that is not 32 lowercase hexadecimal characters keeps the subject's owner and session and the body's other fields", () => {
     const rows = vectors.types.MarkSource?.refused.filter(
       (row) => row.error === "bad_publication_id"

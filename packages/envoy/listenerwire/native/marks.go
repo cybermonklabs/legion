@@ -534,6 +534,9 @@ func (r *recordReader) markRecord() MarkRecord {
 	}
 	rec.Version = r.positive("version")
 	rec.Term = r.markTerm()
+	if r.failed() == nil && rec.Ended != nil && rec.Ended.N != rec.N {
+		r.fail("state.ended.n is not the record's n")
+	}
 	return rec
 }
 

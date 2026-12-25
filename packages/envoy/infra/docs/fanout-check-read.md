@@ -31,6 +31,9 @@ The command runs four steps, in this order:
 
 `get_cluster` takes the cluster's `endpoint`, never the DNS-based endpoint in `controlPlaneEndpointsConfig.dnsEndpointConfig`, and the command never uses the in-cluster configuration of the pod it runs in.
 
+The Kubernetes reads do not follow HTTP redirects.
+A redirect fails its step with the original HTTP status, without contacting the redirect destination or sending it the credential.
+
 `get_deployment` and `other_refused` need that endpoint and CA, so a failed `get_cluster`, a 200 without either among them, skips both.
 
 `label` needs the Deployment, so a failed `get_deployment` skips it; `other_refused` still runs.
@@ -152,6 +155,10 @@ The cases without a vector check the report's fields:
 - Three more malformed targets, and a credential that gives no access token, exit 2 with no request.
 
 - No `--owner-serves-label`, the flag with no value, a key that is not a label key (empty, an empty prefix or name, an upper-case prefix, two `/`, a name that starts with `-`, a name of 64 characters, a prefix of 254 characters), no target, two targets, and the target before the flag each exit 2 with nothing on stdout, the usage on stderr and no request.
+
+`TestCheckReadRefusesKubernetesRedirects` runs both Kubernetes reads against redirects with status 301, 302, 303, 307 and 308.
+Each status points to a plain-HTTP destination, a TLS destination outside the cluster CA, and a relative path on the cluster endpoint.
+The test requires the original redirect status in the failed step and no request or credential at the destination.
 
 `TestCheckReadDoneRefusesARunStepAfterAFailedOne` checks the two constructors the report is built through.
 `checkReadDone` derives each step's `ok` from its outcome and its rule, gives `label` and a skipped step no `http_status`, computes the top-level `ok`, and refuses a step that ran after its prerequisite failed and a step skipped after its prerequisite passed.
