@@ -7,11 +7,11 @@ Agents call its API through the `pi-legion` plugin, or `claude-envoy` under Clau
 
 ## Shape
 
-The daemon is one pipeline:
+A fact passes through one pipeline:
 
 - An Envoy delivery, an API write or a supervision event becomes a fact in `internal/intake`.
 
-- Inside the same transaction, the handlers `admit.Handlers` lists decide what the fact does to the records: the blocker mirror (`internal/blockers`) records Dispatch's blockers and claims, the workflow (`internal/workflow`) decides what it does to the issue record with the pure rules of `internal/classify`, and admission (`internal/admit`) admits trees and gives them slots.
+- The fact's handlers decide what it does to the records, inside the transactions of `intake.ApplyFact`; among them are the workflow (`internal/workflow`, with its core in `internal/core`), admission (`internal/admit`) and the blocker mirror (`internal/blockers`).
 
 - Supervision (`internal/supervise`) starts, watches and stops the agents the record calls for, through a runtime (tmux or Agent Sandbox) and each agent's `legion worker-shim`, which dials the daemon's worker stream.
 
@@ -28,11 +28,11 @@ The daemon is one pipeline:
 
 - `internal/issuelock` is taken before the project barrier every fact applies under (`internal/treelock`, through `store.TransactScoped`) and never while that barrier is held: an acceptance holds its issue's lock while its fact waits for the barrier.
 
-- One daemon serves a project: one Deployment replica, `internal/registry` on a state directory, `store.ProjectLock` on a database.
-  `store.ProjectLock` is a session's advisory lock: when that session ends under a running daemon, a second daemon can take the lock, and the first exits only once a check, every 10 s, finds the new holder, so the leader epoch below keeps the two from both writing.
+- One daemon is meant to serve a project: one Deployment replica, `internal/registry` on a state directory, `store.ProjectLock` on a database.
+  `store.ProjectLock` is a session's advisory lock, so once the first daemon's session ends a second daemon can take it while the first still runs; once the second daemon takes its leader epoch, the first's gated writes commit nothing.
   A second daemon on one state directory stops at `statelock.Acquire`, which takes that directory's lock file, and the worker-stream listener refuses a socket another listener still answers on.
-  Both matter because `internal/issuelock` locks only within one process.
-  After the hold and the migrations, each boot takes its project's next leader epoch (`pg.Pool.TakeEpoch`), and each write's opening batch reads it under the gate's shared key: a write of an older epoch commits nothing, and its daemon exits with status 1, so a daemon that outlives its hold writes nothing after a newer boot.
+  `internal/issuelock` locks only within one process, so it does not hold two daemons apart.
+  After the hold and the migrations, each boot takes its project's next leader epoch (`pg.Pool.TakeEpoch`), and each write's opening batch reads it under the gate's shared key: a write of an older epoch commits nothing, and its daemon exits with status 1, so a daemon that outlives its hold commits no gated write after a newer boot takes its epoch.
   Only the migrations, the epoch take and the claim index build write without that gate.
 
 - The daemon's Postgres tables are its alone, and its schema is embedded and forward-only, so it migrates with nothing but itself.
@@ -40,7 +40,7 @@ The daemon is one pipeline:
   That holds for each migration after the base of `store`'s guard (`TestEveryMigrationAfterTheBaseLeavesTheIndexesOfClaimsAlone`); some migrations in the base build indexes of `claims`, `20261205105245_claims_reads` among them.
   The newest of them, `20261211045931_issues_lingering_roots`, builds `claims_issue_lifecycle`: claim writes wait for it within the migration step's own bound, and an operator may build it beforehand with `create index concurrently`, which the migration then skips.
 
-- The rules that decide what an event does to the record are pure functions (`internal/classify`).
+- The rules of `internal/classify` are pure functions.
 
 - One state machine per role claim (`internal/supervise`) is the only place process facts, agent facts, timers and API requests meet.
   It holds its lock through each runtime call, so an event during a relaunch meets the claim the relaunch left.
@@ -110,8 +110,7 @@ The daemon is one pipeline:
 
 - The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own;
   the issue's phase sums up where its tasks stand rather than naming one task its only work.
-  For a task with implementation, in a run that records task attestations, the daemon records the input revisions and names them in the implementation brief.
-  A run that records none, as runs started before that record did, names only the input branches, whose heads the implementer reads.
+  For a task with implementation, the implementation brief names the input revisions, the heads the daemon records for the task's inputs, where it has them.
   The implementer prepares the branch on origin and merges those revisions.
   A custom check without implementation reads its pinned input in the issue's working copy without preparing a task branch.
   An input's own last pass lets a dependent task start but does not make the input done.
@@ -161,8 +160,7 @@ The daemon is one pipeline:
 
 - `internal/corerun` is the one runner of the cores and holds no core's rules: it applies each event once under its subject's lock and key, commits the next state with the effects in one transaction, carries each effect out and delivers the obligation points, through the one `corerun.Core` interface a core's adapter implements.
 
-- `internal/corerun/workflowcore` is the workflow core's adapter: it loads an issue's state from the daemon's tables, writes back what a step changes, and carries each effect through the engine's own writes, which it reaches through an interface of its own (`Engine`), the port.
-  Two effects also write through the record store, in the same transaction: an agent's wait (`EffectAwaitAgent`) and the report a late review shares with a return already under way (`EffectLateReview`).
+- `internal/corerun/workflowcore` is the workflow core's adapter: it loads an issue's state from the daemon's tables, writes back what a step changes, and the effects it carries go through the engine's own writes, which it reaches through an interface of its own (`Engine`), the port, or, for some, such as the wait it keeps for an agent (`EffectAwaitAgent`), through the record store in the same transaction.
   Imports run one way: the adapter imports neither `internal/workflow` nor `internal/daemon`, and `internal/workflow` imports no adapter but takes its door to the core as an argument of `workflow.New` (`workflow.CoreDoor`), which the daemon builds over its runner and a test over `internal/workflow/workflowtest`.
 
 - The composed step (`core/daemon`) gives each event to the core that owns it and holds the one table of obligations, `core_obligation_tables`, that every core opens, closes and withdraws through `core.Open`, `core.Close` and `core.Moot`: a core stores no deadline or point, and the table alone times an obligation's work point, its owner's and the controller's notices and its outage.
@@ -177,7 +175,7 @@ The daemon is one pipeline:
   Work that is still in flight at the shutdown's drain deadline is cancelled.
   A notice goes to the nearest architect at or above its issue whose claim holds its role, else the tree root; child status and close notices start at the parent, and catch-ups and owner-step notices stay with the issue's own architect, in order across a relaunch or an idle release.
 
-- The daemon sends no task on its own because an agent is silent, except to an acceptance owner whose pod was released: past the silence bound below, the backstop tells it its owner step again and wakes it with its phase's resume task.
+- `worker_silence_minutes` makes the daemon send the silent agent no task, except that the backstop of an acceptance owner whose pod was released can tell it its owner step again and wake it once its silence passes its bound (`workflow.SilenceBound`).
   An agent between turns with no task gets its task through its plugin, which asks the daemon for it (`POST /legion/v1/claims/task`), and the daemon answers from its record: the task delivery the claim holds, the phase's resume task, or the owner step of an acceptance its architect owes.
   So a phase worker's task names as its floor the plugin contract that asks; a session registered below that floor is never sent the task and does not fall back to the older plugin: the daemon relaunches it onto its own plugin, whose ready gets the task, and a session no relaunch can move (a Claude Code worker under Kubernetes runs its image's plugin) keeps the task owed.
   At boot, a live claim below the floor that owes its step and runs no turn is given its recorded task with the floor the same way.
@@ -215,7 +213,7 @@ The daemon is one pipeline:
 - The issue's working copy and every task's working copy share one clone of the repository; a task's working copy is a jj workspace of that clone.
   Every role gets the issue's working copy as `LEGION_WORKSPACE`, and a step finds its own from its task's branch:
   the issue's working copy for the issue's branch, and a sibling named for the branch for any other.
-  The daemon's delivery of a task changes no working copy, except on tmux, where the start that delivers a new or retired claim's task first provisions the issue's working copy: it creates a missing one, updates a stale one and finishes an unfinished checkout.
+  The daemon's delivery of a task changes no working copy, except that a launch can provision the issue's working copy first: on tmux the daemon does (`provisionIn` in `internal/daemon/outbox.go`), and under Kubernetes the pod's `workspace-init` does.
   The daemon queues no standalone issue-branch creation or reset.
   The implementer runs `legion working-copy --branch <branch> --from <revision>` in its own turn to prepare its branch and print the working copy's directory.
   The command creates a missing branch on origin at that revision, or at the head of origin's default branch if `--from` is omitted.
@@ -276,24 +274,20 @@ The daemon is one pipeline:
 - The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may stop, retry, suspend, resume or compact an agent, or give it a fresh session.
   Its `set_status` is fenced to the Dispatch sequence it read, and its `replace_pod` replaces a pod only when no unpushed work remains.
 
-- A failed role-lane delivery is the daemon's liveness signal, not a worker's recovery task: the outbox keeps and retries the notice, and the supervisor resumes a released claim on its next wake.
-  The outbox ends a notice instead once it has been sent again three times, or when its architect stopped with its finished tree, and a rule's wake resumes no claim whose suspension only a resume lifts or that records a session it does not hold.
+- A failed role-lane delivery is the daemon's liveness signal, not a worker's recovery task: the outbox retries the notice until it is delivered or a rule ends it, such as one of `deliverNotice` in `internal/daemon/outbox.go` or of `internal/daemon/notice_exceptions.go`, and a later wake can resume a released claim, as `resumeByRule` in `internal/supervise/table.go` decides.
 
 - Dispatch, not the daemon, delivers comment mentions to roles: a comment on no ask is no fact.
 
 - A repository's `.legion/roles/<role>.md` overlays or replaces a built-in role prompt but keeps its `Working with Legion` section.
-  A role file whose read fails, an invalid mode included, falls back to the copy the daemon last read, and with no copy the launch fails; the controller reads its repository's skills at the same commit as its role files.
-  A launch reads its role file at the commit the daemon holds for the default branch, learned from a head read that names the commit the newest push heard to the branch left it at, or comes an hour after that push, and then from each push that follows that commit, except where GitHub does not know that commit, below.
-  So launches before a push has been heard since a launch first read the branch read the head and the file, the first launch of each role after a following push reads the file once and the controller walks its skills again at the new commit, and launches between pushes read nothing.
-  A head read naming another commit within that hour is GitHub's lag behind the push: the launch reads the head once more a few seconds later, and the daemon learns nothing from a read that still lags.
-  A 404 saying GitHub knows no such commit never means no file: the launch reads the file once more a few seconds later, and a second such 404 fails the read, unless the commit is the one the daemon held and it keeps no copy of the file, where the launch reads the branch's head and takes the file at that head, which the daemon does not hold.
-  The daemon forgets a held commit that GitHub still does not know, so the next launch goes back to the head.
-  A push that does not follow the held commit and does not leave the branch at it, a deletion of the branch, or an hour since the daemon last learned the commit sends the next launch back to the head and the file, which bounds how long a push the daemon never hears leaves a launch on an older file.
+  A launch's role file is one the daemon read from GitHub, and when a read fails a launch can carry the copy the daemon last kept (`readFile` in `internal/daemon/repository_role.go`).
+  The daemon holds a commit for the default branch, learned from head reads and the pushes it hears, and while it holds one with a copy of a role file kept at it, `readCurrent` gives a launch that copy instead of reading the file from GitHub.
+  A 404 saying GitHub knows no such commit is not evidence that the role file is absent (`commitUnknown` and `roleFileMissing` in `internal/daemon/repository_role.go`).
+  The daemon trusts a held commit for at most an hour from when it learned it (`knownHead`), so a push it never hears steers role-file reads to an older commit at most until an hour after the daemon learned the commit it holds; other events, such as a heard push, can end that trust sooner.
   The boot gate checks that Oh My Pi resolves every task agent and skill a prompt names (root `ARCHITECTURE.md`, "Skills, in `skills/`").
 
 ## Build and deploy
 
-`legion` builds under the root `go.work` and Bazel; a merge to `main` releases it through `.github/workflows/release.yaml`, tagged `legion-v<version>`, when a commit of Legion's paths in it is a `feat`, `fix`, `refactor`, `perf` or breaking change, or touches a patch path of `LEGION_VERSION_ARGS` (the role prompts among them), and any other merge releases nothing.
+`legion` builds under the root `go.work` and Bazel; a merge to `main` releases it through `.github/workflows/release.yaml`, tagged `legion-v<version>`, when `.github/scripts/release-plan.sh` finds a new version in the commits since the last public release, from their Changie fragments or from those of them on Legion's paths, by their types and the patch paths they touch.
 `docker/worker.Dockerfile` builds `ghcr.io/cybermonklabs/legion-worker` in `release.yaml` for production and `worker-image-build.yaml` for tests.
 Agents run as tmux panes on one host (`docs/deployment.md`) or in one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
 
