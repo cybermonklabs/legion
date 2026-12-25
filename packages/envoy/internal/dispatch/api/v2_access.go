@@ -3,22 +3,24 @@ package api
 import "github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
 var (
-	accessGroupMissingRefusal     = apicode.Refusal{Condition: apicode.AccessGroupMissing, Code: apicode.GroupNotFound}
-	accessGroupOwnerRefusal       = apicode.Refusal{Condition: apicode.AccessGroupNotOwned, Code: apicode.GroupOwnerRequired}
-	accessInputRefusal            = apicode.Refusal{Condition: apicode.AccessInputInvalid, Code: apicode.ProjectAccessInput}
-	accessListFullRefusal         = apicode.Refusal{Condition: apicode.AccessListAtCapacity, Code: apicode.AccessListFull}
-	accessAccountRefusal          = apicode.Refusal{Condition: apicode.AccessAccountMissing, Code: apicode.AccessAccountRequired}
-	adminRequiredRefusal          = apicode.Refusal{Condition: apicode.AdminMissing, Code: apicode.AdminRequired}
-	databaseUnavailableRefusal    = apicode.Refusal{Condition: apicode.DatabaseMissing, Code: apicode.DatabaseUnavailable}
-	fullMemberRefusal             = apicode.Refusal{Condition: apicode.FullMemberMissing, Code: apicode.FullMemberRequired}
-	projectOwnerRefusal           = apicode.Refusal{Condition: apicode.ProjectAccessNotOwned, Code: apicode.ProjectOwnerRequired}
-	projectTokenMissingRefusal    = apicode.Refusal{Condition: apicode.ProjectTokenMissing, Code: apicode.ProjectTokenNotFound}
-	machineApprovalPendingRefusal = apicode.Refusal{Condition: apicode.MachineApprovalPending, Code: apicode.MachineLoginApprovalInFlight}
-	bucketUnavailableRefusal      = apicode.Refusal{Condition: apicode.PrivateBucketMissing, Code: apicode.PrivateBucketUnavailable}
-	bucketValueTooLargeRefusal    = apicode.Refusal{Condition: apicode.PrivateBucketValuePastPayload, Code: apicode.PrivateBucketValueTooLarge}
+	accessInputRefusal         = apicode.Refusal{Condition: apicode.AccessInputInvalid, Code: apicode.ProjectAccessInput}
+	accessNotOwnedRefusal      = apicode.Refusal{Condition: apicode.AccessNotOwned, Code: apicode.ProjectOwnerRequired}
+	accessOwnerRefusal         = apicode.Refusal{Condition: apicode.AccessOwnerNotAllowed, Code: apicode.OwnerNotAllowed}
+	defaultAssigneeRefusal     = apicode.Refusal{Condition: apicode.DefaultAssigneeNotOwner, Code: apicode.AssigneeNotAllowed}
+	accessListFullRefusal      = apicode.Refusal{Condition: apicode.AccessListAtCapacity, Code: apicode.AccessListFull}
+	privateSwitchRefusal       = apicode.Refusal{Condition: apicode.PrivateSwitchOff, Code: apicode.PrivateSwitchUnavailable}
+	restrictedMemberRefusal    = apicode.Refusal{Condition: apicode.RestrictedMemberOff, Code: apicode.RestrictedMemberUnavailable}
+	approvalInFlightRefusal    = apicode.Refusal{Condition: apicode.MachineApprovalPending, Code: apicode.MachineLoginApprovalInFlight}
+	adminRequiredRefusal       = apicode.Refusal{Condition: apicode.AdminMissing, Code: apicode.AdminRequired}
+	memberInputRefusal         = apicode.Refusal{Condition: apicode.MemberInputInvalid, Code: apicode.MemberInput}
+	memberUnknownRefusal       = apicode.Refusal{Condition: apicode.MemberUnknown, Code: apicode.MemberNotFound}
+	memberOwnsRefusal          = apicode.Refusal{Condition: apicode.MemberStillOwns, Code: apicode.MemberOwns}
+	accessAccountRefusal       = apicode.Refusal{Condition: apicode.AccessAccountMissing, Code: apicode.AccessAccountRequired}
+	accessPersonMissingRefusal = apicode.Refusal{Condition: apicode.AccessPersonMissing, Code: apicode.InvalidQuery}
+	tokenProjectsRefusal       = apicode.Refusal{Condition: apicode.TokenProjectsInvalid, Code: apicode.TokenProjectsInput}
+	tokenProjectsMissing       = apicode.Refusal{Condition: apicode.TokenProjectsMissing, Code: apicode.ProjectsRequired}
 )
 
-// projectAccessWriteRefusals are the refusals every write of a project's access can answer.
 func projectAccessWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return append([]apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, projectOwnerRefusal, databaseUnavailableRefusal}, more...)
+	return append([]apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, accessNotOwnedRefusal, accessInputRefusal}, more...)
 }

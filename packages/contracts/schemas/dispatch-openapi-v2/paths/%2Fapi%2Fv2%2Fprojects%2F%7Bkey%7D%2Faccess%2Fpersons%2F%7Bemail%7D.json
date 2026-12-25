@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "As the project owner, add a person's email to the access list and return the list.",
+    "description": "Name the person {email} on the project's list, as its owner or an administrator (DISPATCH_ADMINS), each a full member; an administrator's agent credential writes only a project its own list names. The person sees the project from then on, a restricted member included, once they have signed in. A person the list names already stays as they were. An email that names nobody is 400 PROJECT_ACCESS_INPUT, and a list of 500 already is 409 ACCESS_LIST_FULL. Appends project.access_changed naming the caller, and answers the project's access.",
     "operationId": "putApiV2ProjectsByKeyAccessPersonsByEmail",
     "parameters": [
       {
@@ -83,7 +83,7 @@
       "BROKER_TOKEN_PROOF_INVALID": 401,
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
-      "DATABASE_UNAVAILABLE": 503,
+      "DELEGATION_ONLY_TOKEN": 403,
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
@@ -99,12 +99,11 @@
       "OAUTH_SCOPE_REQUIRED": 403,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
-      "PRIVATE_BUCKET_UNAVAILABLE": 503,
-      "PRIVATE_BUCKET_VALUE_TOO_LARGE": 422,
       "PROJECT_ACCESS_INPUT": 400,
       "PROJECT_NOT_FOUND": 404,
       "PROJECT_OWNER_REQUIRED": 403,
       "PROJECT_SCOPE": 403,
+      "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
       "REQUEST_BODY_UNREADABLE": 400,
@@ -112,13 +111,14 @@
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
+      "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "UNAUTHORIZED": 401
     },
     "x-write-scope": "project"
   },
   "delete": {
-    "description": "As the project owner, remove a person's email from the access list and return the list.",
+    "description": "Take the person {email} off the project's list, as its owner or an administrator (DISPATCH_ADMINS), each a full member; an administrator's agent credential writes only a project its own list names. A person the list does not name leaves it as it was. Taking off a restricted member owes the revocation of their machine logins, which commits with the removal; while an approval of theirs is being relayed to the secrets broker the removal is 409 MACHINE_LOGIN_APPROVAL_IN_FLIGHT and changes nothing. Appends project.access_changed naming the caller, and answers the project's access.",
     "operationId": "deleteApiV2ProjectsByKeyAccessPersonsByEmail",
     "parameters": [
       {
@@ -200,7 +200,7 @@
       "BROKER_TOKEN_PROOF_INVALID": 401,
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
-      "DATABASE_UNAVAILABLE": 503,
+      "DELEGATION_ONLY_TOKEN": 403,
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
@@ -217,12 +217,11 @@
       "OAUTH_SCOPE_REQUIRED": 403,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
-      "PRIVATE_BUCKET_UNAVAILABLE": 503,
-      "PRIVATE_BUCKET_VALUE_TOO_LARGE": 422,
       "PROJECT_ACCESS_INPUT": 400,
       "PROJECT_NOT_FOUND": 404,
       "PROJECT_OWNER_REQUIRED": 403,
       "PROJECT_SCOPE": 403,
+      "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
       "REQUEST_BODY_UNREADABLE": 400,
@@ -230,6 +229,7 @@
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
+      "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "UNAUTHORIZED": 401
     },

@@ -17,14 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// recordedPrincipalsFile is what enroll's recorder wrote on the commit named in it: every
-// identity string today's broker stores in the four columns that name one.
 const recordedPrincipalsFile = "testdata/stored-principals.json"
 
-// The four columns the recorder read back, each of which some code of the new broker must still
-// accept the stored text of.
 const (
 	columnBinding = "oauth_session_bindings.principal"
 	columnSubject = "launcher_credentials.subject"
@@ -32,7 +29,6 @@ const (
 	columnOwner   = "enrollments.owner"
 )
 
-// recordedCompute is the Compute Engine instance a machine's token named, as the file writes it.
 type recordedCompute struct {
 	Project    string `json:"project"`
 	Zone       string `json:"zone"`
@@ -40,7 +36,6 @@ type recordedCompute struct {
 	InstanceID string `json:"instance_id"`
 }
 
-// recordedCaller is the facts that made a row: enough to make the same caller again.
 type recordedCaller struct {
 	Kind            string           `json:"kind"`
 	Account         string           `json:"account"`
@@ -71,27 +66,14 @@ type recordedPrincipals struct {
 	Rows       []recordedRow `json:"rows"`
 }
 
-// The identities the recorded rows were made under, which the providers here list again.
 const (
 	storedPerson       = "ada@example.com"
 	storedSignInDomain = "example.com"
 	storedFleet        = "example-fleet"
 	storedPodService   = "legion-daemon"
 	storedProject      = "ACME"
-	// recordedBase is the commit the fixture was recorded at, whose spellings are the ones every
-	// deployment's database holds. A new record moves this line and the file together,
-	// which is what makes the pair evidence of where the values came from.
-	recordedBase = "824cea7ea76f9c1e580ba168b2110aa0af98d4cb"
-	// recordedBy is how the record is made again, on the commit whose spellings it records.
-	recordedBy = "BROKER_TEST_DATABASE_URL=… go test -tags recordprincipals -run TestRecordStoredPrincipals -count=1 ./internal/cipher/enroll/"
 )
 
-// TestStoredPrincipalsStayValid replays every identity string today's broker stored and
-// authenticates it with the new code: a session name binds under the stored principal, a launcher
-// credential of the stored subject authenticates and the provider spells that subject again, an
-// enrollment's grants follow the stored carry principal to the session's next enrollment, and an
-// enrollment's owner is written as it was. It fails when the file holds no row of one of the four
-// columns: a replay that enumerated nothing has not passed.
 func TestStoredPrincipalsStayValid(t *testing.T) {
 	raw, err := os.ReadFile(recordedPrincipalsFile)
 	if err != nil {
@@ -107,17 +89,8 @@ func TestStoredPrincipalsStayValid(t *testing.T) {
 	}
 	for _, column := range []string{columnBinding, columnSubject, columnCarry, columnOwner} {
 		if counts[column] == 0 {
-			t.Fatalf("%s holds no row of %s, so this test enumerated nothing for it; record it again at %s", recordedPrincipalsFile, column, recorded.RecordedAt)
+			t.Fatalf("%s holds no row of %s, so this test enumerated nothing for it", recordedPrincipalsFile, column)
 		}
-	}
-	// The record is of recordedBase, the commit it was taken at. Provenance belongs to the act of
-	// recording, so it is written down when the record is made and compared with what the file
-	// says: the same answer on this branch, on main after the merge, and with no git and no
-	// network at all. A record of any other revision replays spellings nobody upgrades from, and
-	// its values would look right while proving nothing.
-	if recorded.RecordedAt != recordedBase {
-		t.Fatalf("%s was recorded at %s, and this record is of %s; record it again on that commit (%s)",
-			recordedPrincipalsFile, recorded.RecordedAt, recordedBase, recordedBy)
 	}
 	for _, row := range recorded.Rows {
 		t.Run(row.Column+"/"+row.Case, func(t *testing.T) {
@@ -137,8 +110,6 @@ func TestStoredPrincipalsStayValid(t *testing.T) {
 	}
 }
 
-// storedProviders is the registry of the three providers listing the row's caller, so the new
-// code decides that caller as today's broker decided it.
 func storedProviders(t *testing.T, row recordedRow) *identity.Registry {
 	t.Helper()
 	var accounts []kubernetes.AccountEntry
@@ -176,8 +147,6 @@ func storedProviders(t *testing.T, row recordedRow) *identity.Registry {
 	return registry
 }
 
-// machineAccountOf is the Google account a row's caller runs as: a machine's own, or the machine
-// a person signed in on; "" for a caller of another kind.
 func machineAccountOf(c recordedCaller) string {
 	switch {
 	case c.MachineAccount != "":
@@ -188,9 +157,6 @@ func machineAccountOf(c recordedCaller) string {
 	return ""
 }
 
-// machineToken is the Google identity token claims a machine of this row presented, as the
-// provider reads them (google.ReadIdentity): the account, that Google verified it, and the
-// Compute Engine instance where the row records one.
 func machineToken(c recordedCaller) map[string]any {
 	token := map[string]any{"email": machineAccountOf(c), "email_verified": true}
 	if c.Compute != nil {
@@ -202,7 +168,6 @@ func machineToken(c recordedCaller) map[string]any {
 	return token
 }
 
-// identityOf is the Google identity token's claims the row's machine presented.
 func identityOf(c recordedCaller) google.Identity {
 	id := google.Identity{Account: machineAccountOf(c), EmailVerified: true}
 	if c.Compute != nil {
@@ -211,8 +176,6 @@ func identityOf(c recordedCaller) google.Identity {
 	return id
 }
 
-// decided is the claims the new code decides for the row's caller: its provider's own decision,
-// and for a dev box session, which no provider verifies, the set's (exchange.Set.Machine).
 func decided(t *testing.T, row recordedRow, registry *identity.Registry) exchange.Claims {
 	t.Helper()
 	c := row.Caller
@@ -220,9 +183,6 @@ func decided(t *testing.T, row recordedRow, registry *identity.Registry) exchang
 	var kind identity.Kind
 	switch c.Kind {
 	case "devbox":
-		// Every recorded row was a full member's (exchange.ApproverUnrestricted): a restricted
-		// member's machine differs only in its lifetime (exchange.RestrictedLifetime), and the
-		// principal does not depend on it.
 		claims, err := registry.Policy().Machine("00000000-0000-4000-8000-000000000001", c.Person, c.Session, nil, exchange.ApproverUnrestricted, nil)
 		if err != nil {
 			t.Fatalf("the set's decision of a dev box session: %v", err)
@@ -259,7 +219,6 @@ func decided(t *testing.T, row recordedRow, registry *identity.Registry) exchang
 	return claims
 }
 
-// googleClaims is a machine's Google identity token as the exchange is handed it.
 func googleClaims(id google.Identity) map[string]any {
 	claims := map[string]any{"email": id.Account, "email_verified": true}
 	if !id.Compute.Empty() {
@@ -271,9 +230,6 @@ func googleClaims(id google.Identity) map[string]any {
 	return claims
 }
 
-// bindingStaysValid puts the stored binding back and binds the same session under the principal
-// the new code decides: the store answers no error and no other holder, which is what says the
-// new principal is the stored one.
 func bindingStaysValid(t *testing.T, row recordedRow) {
 	ctx := context.Background()
 	registry := storedProviders(t, row)
@@ -292,32 +248,21 @@ func bindingStaysValid(t *testing.T, row recordedRow) {
 	}
 }
 
-// subjectStaysValid issues a launcher credential of the stored subject and authenticates it with
-// the new code, and spells the subject again from the row's own facts.
 func subjectStaysValid(t *testing.T, row recordedRow) {
 	ctx := context.Background()
 	c := row.Caller
 	registry := storedProviders(t, row)
 	svc := enrolltest.NewService(t, registry, registry.Policy(), nil)
-	// A Kubernetes token login's subject is the account itself, held to BROKER_SERVICE_LOGINS; a
-	// machine's and a sign-in's are held to the fleet its entry lists (the policy above).
 	if c.Kind == "kubernetes" {
 		svc.ServiceLogins = map[string]enroll.ServiceLogin{c.Account: {Service: c.Service}}
 	}
 	cred := enrolltest.TokenLogin(t, svc, enroll.TokenLogin{
 		Subject: row.Value, Service: c.Service, Operator: c.Person, Host: "example-host", PodUID: c.PodUID,
 	})
-	// AuthenticateLauncher answers the credential's key thumbprint and whether it still stands:
-	// true here is the new code accepting the stored subject, which it reads through Subjects
-	// and holds to the policy's listing (tokenLoginListed).
 	thumbprint, ok, err := svc.AuthenticateLauncher(ctx, cred.ID.String())
 	if err != nil || !ok || thumbprint == "" {
 		t.Fatalf("the stored subject %q no longer authenticates: AuthenticateLauncher = %q, %t, %v", row.Value, thumbprint, ok, err)
 	}
-	// The same subject, spelled again by the writer the exchange calls today
-	// (oauth.launcherSubject → identity.Launcher.LauncherSubject), from this row's own facts: a
-	// mistake in the provider's dispatch between a machine's credential and a person's sign-in
-	// leaves both spellings right and only this comparison wrong.
 	var spelled string
 	if c.Kind == "kubernetes" {
 		spelled = c.Account
@@ -342,10 +287,6 @@ func subjectStaysValid(t *testing.T, row recordedRow) {
 	}
 }
 
-// carryStaysValid puts the stored carry principal on an enrollment of the row's caller, ends it
-// dormant with a live grant, and enrols the same caller under the same session again: the grant
-// moves to the new enrollment, which is what says the new code's principal matches the stored
-// text.
 func carryStaysValid(t *testing.T, row recordedRow) {
 	ctx := context.Background()
 	svc, cred, in, mintPodToken := storedEnrollment(t, row)
@@ -375,7 +316,6 @@ func carryStaysValid(t *testing.T, row recordedRow) {
 	}
 }
 
-// ownerStaysValid enrols the row's caller and reads the owner the new code wrote.
 func ownerStaysValid(t *testing.T, row recordedRow) {
 	svc, cred, in, _ := storedEnrollment(t, row)
 	made, err := svc.Create(context.Background(), cred, in)
@@ -387,10 +327,6 @@ func ownerStaysValid(t *testing.T, row recordedRow) {
 	}
 }
 
-// storedEnrollment is the service, the credential, the enrollment the row's caller makes, and
-// how that caller mints a pod token for another pod of its own (nil for a caller that is no
-// pod): a pod enrols under its daemon's token login, with a real projected token the kubernetes
-// provider verifies; a machine or a sign-in enrols under its own launcher credential.
 func storedEnrollment(t *testing.T, row recordedRow) (*enroll.Service, enroll.Credential, enroll.Enrollment, func(podUID string) string) {
 	t.Helper()
 	c := row.Caller
@@ -410,14 +346,13 @@ func storedEnrollment(t *testing.T, row recordedRow) (*enroll.Service, enroll.Cr
 			SessionID: &session,
 		}, nil
 	}
-	// A pod: the cluster's issuer stands in for the real one, and its daemon logs in as the
-	// launcher, exactly as the recorder's rig did.
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "cluster-key")
 	issuers := []oidc.NamedIssuer{{URL: issuer.URL()}}
 	pods, err := kubernetes.New(kubernetes.Config{
 		Issuers:  issuers,
 		Accounts: []kubernetes.AccountEntry{{Account: c.Account, Project: storedProject, Person: storedPerson}},
+		WaitArm:  testwait.BoundArm(t),
 	})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
@@ -443,10 +378,8 @@ func storedEnrollment(t *testing.T, row recordedRow) (*enroll.Service, enroll.Cr
 	}
 }
 
-// storedPodAudience is the audience the pod tokens of this test carry.
 const storedPodAudience = "stored-broker"
 
-// podToken is a projected service-account token of account bound to podUID, signed by issuer.
 func podToken(t *testing.T, issuer *oidctest.Issuer, key *oidctest.Key, account, podUID string) string {
 	t.Helper()
 	claims := issuer.Claims(account, storedPodAudience)

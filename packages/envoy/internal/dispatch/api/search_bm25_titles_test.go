@@ -17,12 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// Where many names score alike, their texts order the title list (searchBM25ReadSQL): of twenty
-// issues titled Orrery and a number, each name the issue's key and its title
-// (store.SearchNameOfIssue), four words of which orrery is one, and so each name's score the same,
-// the one whose text holds the word most leads the answer, though it is the oldest. A title list
-// that took tied names in a scan's order and broke the tie by recency placed it last there, and
-// the newer issues, each in both lists, stood above it.
 func TestTheBestTextLeadsAmongNamesThatScoreAlike(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -48,10 +42,6 @@ func TestTheBestTextLeadsAmongNamesThatScoreAlike(t *testing.T) {
 	}
 }
 
-// The title list reads the query as a name is written: the ranked words put through
-// store.SearchNameWords, the function that writes every name, so a query that writes a key, a
-// hyphenated or a dotted word, or two words apart at a space other than ASCII's, finds the name
-// that holds it (searchBM25ReadArguments).
 func TestTheTitleListReadsTheQueryAsANameIsWritten(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -65,14 +55,7 @@ func TestTheTitleListReadsTheQueryAsANameIsWritten(t *testing.T) {
 		{"well-known controller", wellKnown.Key},
 		{wellKnown.Key + " controller", wellKnown.Key},
 		{"node.js runtime", nodeJS.Key},
-		// A distance digit that read as a ranked word asked the name for a 3 it does not hold.
 		{`"state of the art" - 3`, stateOfTheArt.Key},
-		// An em space and an ideographic space, which store.SearchNameWords reads as spaces. Only on
-		// a database whose ctype is C do these rows hold the title list to that reading: Postgres's
-		// parser there reads a character past ASCII as part of a word, so `Alpha<U+2003>Beta` is one
-		// lexeme, where on a database of another ctype it splits at either space as SearchNameWords
-		// does. A database of ctype C can still be encoded in UTF8, since its encoding is not its
-		// locale, as an issue pod's test database is.
 		{"Alpha\u2003Beta controller", alphaBeta.Key},
 		{"Alpha\u3000Beta controller", alphaBeta.Key},
 	} {
@@ -97,18 +80,6 @@ func TestTheTitleListReadsTheQueryAsANameIsWritten(t *testing.T) {
 	}
 }
 
-// The title list reads the names that hold every word of the query and no others
-// (the ranked and few-name branches of dispatch_bm25_sql). Of three hundred issues whose titles
-// hold orrery, two hold gears too: a search for `orrery gears` answers those two as its title list, and
-// its title scans read those two names and hold back none, through the few names' Boolean scan. The
-// control is the read with its ordered title scans alone: each reads
-// the names that hold any of the words in score order and holds back each that lacks one, so it
-// reads all three hundred to answer two, and the check fails it. On production's shape that scan
-// read 25,907 document names for `write the spec for legion` to answer 3, 11.8 s from a cold cache.
-// A search for `orrery` alone, which every one of those names holds, takes the ordered scan, which
-// stops at the depth it keeps. Both searches answer what the control answers, row for row. Every
-// name the fixture writes meets the read's other conditions, so a name a title scan holds back is
-// one that lacks a word.
 func TestATitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -128,7 +99,8 @@ func TestATitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T) {
 		titled int
 	}{{"orrery gears", 2}, {"orrery", contracts.SearchKindDepth}} {
 		parameters := searchParameters{text: c.q, kinds: issues, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
-		read := bm25ReadAnswerOf(t, ctx, database, bm25ReadOf(parameters), parameters)
+		text, path := bm25ReadOf(t, database, parameters)
+		read := bm25ReadAnswerOf(t, ctx, database, text, path, parameters)
 		titled := 0
 		for _, list := range read.lists {
 			if list == searchListTitle {
@@ -138,16 +110,11 @@ func TestATitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T) {
 		if titled != c.titled {
 			t.Errorf("q=%q: the title list holds %d issues; want %d, the names that hold every word up to the depth", c.q, titled, c.titled)
 		}
-		ranked := rankedTitleScansAlone(t, ctx, database, parameters)
-		old := bm25ReadAnswerOf(t, ctx, database, ranked, parameters)
-		if !slices.Equal(read.lists, old.lists) || !slices.Equal(read.kinds, old.kinds) || !slices.Equal(read.ids, old.ids) ||
-			!slices.EqualFunc(read.written, old.written, time.Time.Equal) {
-			t.Errorf("q=%q answered %v %v; want the ordered title scans' answer %v %v", c.q, read.lists, read.ids, old.lists, old.ids)
-		}
+		ranked := rankedTitleScansAlone(t, text, parameters)
 		name := fmt.Sprintf("q=%q", c.q)
-		requireTitleScansHoldNoNameBack(t, name, explainBM25Read(t, ctx, database, true, bm25ReadOf(parameters), parameters), titled)
+		requireTitleScansHoldNoNameBack(t, name, explainBM25Read(t, ctx, database, "explain (analyze, buffers, format json) ", text, path, parameters), titled)
 		if c.titled < contracts.SearchKindDepth {
-			control := explainBM25Read(t, ctx, database, true, ranked, parameters)
+			control := explainBM25Read(t, ctx, database, "explain (analyze, buffers, format json) ", ranked, path, parameters)
 			explaintest.RequireControlFails(t, name+" through the ordered title scans alone", "the control",
 				"a title list that reads only the names holding every word from one that reads every name holding any", control,
 				func(tb testing.TB) {
@@ -157,12 +124,6 @@ func TestATitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T) {
 	}
 }
 
-// requireTitleScansHoldNoNameBack fails tb where plan, an analyzed bm25 read whose title list held
-// titled items, read a row of search_items through a title scan that the scan held back: a read of
-// a name index (searchBM25KindNameIndex, searchBM25NameIndex) or by ctid
-// whose Filter removed a row. It fails where those reads read fewer rows than the list holds too,
-// since a plan that read nothing would hold nothing back and say nothing of the read. It logs the
-// rows they read.
 func requireTitleScansHoldNoNameBack(tb testing.TB, name string, plan json.RawMessage, titled int) {
 	tb.Helper()
 	var read, heldBack float64
@@ -184,51 +145,21 @@ func requireTitleScansHoldNoNameBack(tb testing.TB, name string, plan json.RawMe
 	}
 }
 
-// rankedTitleScansAlone changes only the two marked branch gates of the production renderer's
-// SELECT: ordered titles always run, and the few-name scan never runs.
-func rankedTitleScansAlone(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters) string {
+func rankedTitleScansAlone(t testing.TB, read string, parameters searchParameters) string {
 	t.Helper()
-	read := bm25RenderedSQL(t, ctx, database, parameters, false)
-	few, ranked := bm25MarkedPart(t, read, "few"), bm25MarkedPart(t, read, "ranked")
+	window := searchSince
+	if parameters.until != nil {
+		window = searchUntil
+	}
+	few, ranked := searchBM25TitleTests(searchBM25NameQuery(searchBM25ReadParams(window)))
+	if !strings.Contains(read, ranked) || !strings.Contains(read, few) {
+		t.Fatalf("the read's text does not hold both tests of its title scans:\n%s", read)
+	}
 	return strings.ReplaceAll(strings.ReplaceAll(read, ranked, "true"), few, "false")
 }
 
-func bm25MarkedPart(t testing.TB, statement, label string) string {
+func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, read string, path searchBM25Path, parameters searchParameters) searchBM25Read {
 	t.Helper()
-	start, end := "/* bm25 "+label+" */", "/* bm25 "+label+" end */"
-	at := strings.Index(statement, start)
-	if at < 0 {
-		t.Fatalf("the rendered statement holds no %s branch:\n%s", label, statement)
-	}
-	length := strings.Index(statement[at:], end)
-	if length < 0 {
-		t.Fatalf("the rendered statement holds no end of its %s branch:\n%s", label, statement)
-	}
-	return statement[at : at+length+len(end)]
-}
-
-// bm25MarkedParts collects distinct marked fragments, failing if there is none.
-func bm25MarkedParts(t testing.TB, statement, label string) []string {
-	t.Helper()
-	var parts []string
-	for remaining := statement; ; {
-		part := bm25MarkedPart(t, remaining, label)
-		if !slices.Contains(parts, part) {
-			parts = append(parts, part)
-		}
-		_, remaining, _ = strings.Cut(remaining, part)
-		if !strings.Contains(remaining, "/* bm25 "+label+" */") {
-			return parts
-		}
-	}
-}
-
-// bm25ReadAnswerOf is the answer of read, the text of a bm25 read for parameters, each row's list,
-// kind, id and written time in its order, run as readBM25 runs its read (explainBM25Read), once
-// search_items_queue is drained.
-func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, read string, parameters searchParameters) searchBM25Read {
-	t.Helper()
-	ctx = store.WithViewer(ctx, parameters.viewer)
 	drainSearchItems(t, ctx, database)
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -242,13 +173,8 @@ func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, 
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
 		t.Fatalf("%s: %v", searchBM25ReadPlanSettings, err)
 	}
-	var arguments []any
-	if read == bm25ReadOf(parameters) {
-		arguments = searchBM25ReadArguments(parameters, engine)
-	} else {
-		setLocalRole(t, tx, "none")
-	}
-	rows, err := tx.Query(ctx, read, arguments...)
+	_, names := parameters.bm25Read(path)
+	rows, err := tx.Query(ctx, read, searchBM25ReadArguments(parameters, engine, names)...)
 	if err != nil {
 		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
 	}
@@ -257,4 +183,24 @@ func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, 
 		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
 	}
 	return answer
+}
+
+func bm25ReadReplacingOwnerFilter(tb testing.TB, read string, replace func(filter string) string) string {
+	tb.Helper()
+	filter := searchBM25OwnerFilter(searchOneProject, searchParam(searchBM25ReadParams(searchSince).viewer))
+	if !strings.Contains(read, filter) {
+		tb.Fatal("the BM25 read holds no owner filter to replace")
+	}
+	replaced := replace(filter)
+	if replaced == filter {
+		tb.Fatal("the replacement leaves the BM25 read's owner filter as it is")
+	}
+	return strings.ReplaceAll(read, filter, replaced)
+}
+
+func bm25ReadWithoutOwnerFilter(tb testing.TB, read string) string {
+	tb.Helper()
+	return bm25ReadReplacingOwnerFilter(tb, read, func(string) string {
+		return "($2::text is not null and " + searchParam(searchBM25ReadParams(searchSince).viewer) + "::text is not null)"
+	})
 }

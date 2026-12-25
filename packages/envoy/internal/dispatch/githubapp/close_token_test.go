@@ -30,11 +30,10 @@ type closeMintBody struct {
 	Permissions   map[string]string `json:"permissions"`
 }
 
-// Captures the grant and access_tokens request shapes used by the scoped mint.
 func closeMintClient(t *testing.T, granted map[string]string, response map[string]any) (*Client, func() []closeMintBody) {
 	t.Helper()
 	server, mints := closeMintGitHub(t, granted, response)
-	_, pem := testKeyPEM(t)
+	_, pem := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pem}, server.URL, WithHTTPClient(server.Client()))
 	if err != nil {
 		t.Fatal(err)
@@ -42,11 +41,10 @@ func closeMintClient(t *testing.T, granted map[string]string, response map[strin
 	return client, mints
 }
 
-// cancelMintClient is closeMintClient's GitHub for a merge-group cancel client.
 func cancelMintClient(t *testing.T, granted map[string]string, response map[string]any) (*CancelClient, func() []closeMintBody) {
 	t.Helper()
 	server, mints := closeMintGitHub(t, granted, response)
-	_, pem := testKeyPEM(t)
+	_, pem := githubtest.Key(t)
 	cancel, err := NewCancelClient(&auth.AppConfig{ID: 4242, ClientID: "Iv1.cancelclient", PEM: pem}, server.URL, WithHTTPClient(server.Client()))
 	if err != nil {
 		t.Fatal(err)
@@ -54,8 +52,6 @@ func cancelMintClient(t *testing.T, granted map[string]string, response map[stri
 	return cancel, mints
 }
 
-// closeMintGitHub serves the grant, the access_tokens mints it records, and the reads and the
-// force-cancel a scoped token makes.
 func closeMintGitHub(t *testing.T, granted map[string]string, response map[string]any) (*httptest.Server, func() []closeMintBody) {
 	t.Helper()
 	var mu sync.Mutex
@@ -78,7 +74,21 @@ func closeMintGitHub(t *testing.T, granted map[string]string, response map[strin
 			if r.Header.Get("Authorization") != "Bearer "+closeTestWriteToken {
 				t.Error("the run read did not use the token the scoped mint answered")
 			}
-			fmt.Fprint(w, `{"id":5,"status":"in_progress"}`)
+			if _, err := fmt.Fprint(w, `{"id":5,"status":"in_progress"}`); err != nil {
+				t.Errorf("write run 5's read: %v", err)
+			}
+		case "GET /repos/acme/web/actions/workflows/ci.yaml/runs", "GET /repos/acme/web/actions/runs/5/jobs",
+			"GET /repos/acme/web/actions/runs/5/attempts/1/jobs", "GET /repos/acme/web/actions/runs/5/artifacts",
+			"GET /repos/acme/web/actions/artifacts":
+			if r.Header.Get("Authorization") != "Bearer "+closeTestReadToken {
+				t.Error("an Actions listing did not use the read token")
+			}
+			_, _ = fmt.Fprint(w, `{"total_count":0}`)
+		case "GET /repos/acme/web/pulls/1/files", "GET /repos/acme/web/commits/c0ffee/pulls":
+			if r.Header.Get("Authorization") != "Bearer "+closeTestReadToken {
+				t.Error("a pull request listing did not use the read token")
+			}
+			_, _ = fmt.Fprint(w, `[]`)
 		case "POST /repos/acme/web/actions/runs/5/force-cancel":
 			if r.Header.Get("Authorization") != "Bearer "+closeTestWriteToken {
 				t.Error("the force-cancel did not use the token the scoped mint answered")
@@ -185,19 +195,25 @@ func TestTheCloseTokenAsksForPullRequestsWriteAlone(t *testing.T) {
 
 func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 	t.Parallel()
-	// Classify every exported method, not just names containing Token: CheckSource and
-	// ListInstallationRepositoriesByID mint indirectly, and a new method might do the same.
 	nonMinters := map[string]bool{
-		"AppIdentity": true, "ArtifactZip": true, "Branch": true, "CheckRun": true, "ClosePullRequest": true,
-		"CommitCheckRuns": true, "CommitCheckSuites": true, "CommitOnBranch": true, "CommitStatuses": true,
-		"CreateCheckRun": true, "CreateIssueComment": true, "DefaultBranch": true, "Deliveries": true, "DeliveryPermissions": true,
-		"Dir": true, "DirFiles": true, "File": true, "GraphQL": true, "HasCommit": true, "HeldLimit": true,
+		"AddIssueLabel": true, "AppIdentity": true, "AppJWTCalls": true, "ArtifactZip": true, "Branch": true, "CheckRun": true, "ClosePullRequest": true,
+		"BranchRuleChecks": true, "BranchRuleset": true, "CommitOnBranch": true,
+		"CreateCheckRun": true, "CreateIssueComment": true, "DeliveryPage": true, "DeliveryPermissions": true,
+		"Dir": true, "DirFiles": true, "File": true, "FileAtRefs": true, "GraphQL": true, "GraphQLTimed": true, "HasCommit": true,
+		"Repository": true, "RepositoryAuthority": true, "RepositoryAuthorityREST": true,
 		"Installation": true, "Installed": true, "ListInstallations": true, "ListIssueCommentsSince": true,
-		"NewestIssueCloseEventSince": true, "OwnCalls": true, "RateBucket": true, "Read": true, "ReadConditionalWithin": true,
-		"ReadInstallations": true, "ReadPastHold": true, "ReadWithin": true, "Redeliver": true,
-		"Ref": true, "RepositoryInstallation": true, "RequestDeadline": true, "SecondaryUntil": true,
-		"TokenScope": true, "UpdateCheckRunOutput": true,
+		"NewestIssueCloseEventSince": true, "OwnCalls": true, "RateBucket": true, "Read": true, "ReadConditionalWithin": true, "RemoveIssueLabel": true,
+		"ReadInstallations": true, "ReadListPages": true, "ReadPastHold": true, "ReadWithin": true, "Redeliver": true,
+		"PullRequestCommitMessages": true, "CommitCheckRuns": true, "CommitCheckSuites": true, "ScanCommitCheckRuns": true, "CommitStatuses": true,
+		"Ref": true, "RegisterInstallationToken": true, "ReportCallerHold": true, "RepositoryInstallation": true, "RequestDeadline": true,
+		"SecondaryUntil": true, "SeeInstallation": true, "TokenScope": true, "UpdateCheckRunOutput": true, "WorkflowPath": true,
+		"CommitTree": true, "CompleteCheckRun": true, "CheckRunsAt": true, "CheckRunAnnotationMessages": true,
+		"CheckRunJSON": true, "CheckSuiteJSON": true, "WorkflowRunJSON": true, "WorkflowRunAttemptJSON": true,
+		"WorkflowJobJSON":        true,
+		"SuiteCheckRunsPageJSON": true, "StatusContextJSON": true, "CommitStatusList": true,
+		"AppID": true, "GitCommit": true, "SquashMergePullRequest": true, "MergePullRequestAsync": true, "MergeRequestStatus": true,
 	}
+	noActionsItems := func([]byte) (int, int, error) { return 0, 0, nil }
 	minting := []struct {
 		name               string
 		permission, access string
@@ -213,6 +229,10 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		}},
 		{"RepositoryTokenWithStatuses", "", "", func(ctx context.Context, c *Client) error {
 			_, _, err := c.RepositoryTokenWithStatuses(ctx, "acme", "web")
+			return err
+		}},
+		{"RepositoryTokenGrants", "", "", func(ctx context.Context, c *Client) error {
+			_, _, err := c.RepositoryTokenGrants(ctx, "acme", "web")
 			return err
 		}},
 		{"RepositoryPullRequestsToken", "pull_requests", "write", func(ctx context.Context, c *Client) error {
@@ -235,10 +255,33 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 			_, err := c.ListInstallationRepositoriesByID(ctx, closeTestInstallationID)
 			return err
 		}},
+		{"ReadInstallationRepositoriesByID", "", "", func(ctx context.Context, c *Client) error {
+			_, err := c.ReadInstallationRepositoriesByID(ctx, closeTestInstallationID)
+			return err
+		}},
+		{"ListWorkflowRuns", "", "", func(ctx context.Context, c *Client) error {
+			_, err := c.ListWorkflowRuns(ctx, "acme", "web", "ci.yaml", "", time.Time{}, time.Time{}, -1, nil, nil, noActionsItems)
+			return err
+		}},
+		{"ListWorkflowRunsAtHead", "", "", func(ctx context.Context, c *Client) error {
+			return c.ListWorkflowRunsAtHead(ctx, "acme", "web", "ci.yaml", "merge_group", "c0ffee", nil, noActionsItems)
+		}},
+		{"ListWorkflowRunJobs", "", "", func(ctx context.Context, c *Client) error {
+			return c.ListWorkflowRunJobs(ctx, "acme", "web", 5, 100, nil, noActionsItems)
+		}},
+		{"ListWorkflowRunAttemptJobs", "", "", func(ctx context.Context, c *Client) error {
+			return c.ListWorkflowRunAttemptJobs(ctx, "acme", "web", 5, 1, 100, nil, noActionsItems)
+		}},
+		{"ListWorkflowRunArtifacts", "", "", func(ctx context.Context, c *Client) error {
+			return c.ListWorkflowRunArtifacts(ctx, "acme", "web", 5, "", 100, nil, noActionsItems)
+		}},
+		{"ListPullRequestFiles", "", "", func(ctx context.Context, c *Client) error {
+			return c.ListPullRequestFiles(ctx, "acme", "web", 1, 100, 1, nil, func([]byte) error { return nil })
+		}},
+		{"ListCommitPullRequests", "", "", func(ctx context.Context, c *Client) error {
+			return c.ListCommitPullRequests(ctx, "acme", "web", "c0ffee", 1, nil, func([]byte) error { return nil })
+		}},
 	}
-	// The merge-group cancel's client mints its two repository-scoped tokens by the repository's
-	// name, and never the ordinary installation-wide token first: each of its methods that uses a
-	// token mints that one scoped token on a cold cache, and nothing else.
 	cancelRead := closeMintBody{Repositories: []string{"web"}, Permissions: map[string]string{"actions": "read", "contents": "read"}}
 	cancelWrite := closeMintBody{Repositories: []string{"web"}, Permissions: map[string]string{"actions": "write"}}
 	cancelMinting := []struct {
@@ -261,6 +304,11 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 			}
 			return err
 		}},
+		{"ReadListPages", cancelRead, func(ctx context.Context, c *CancelClient) error {
+			return c.ReadListPages(ctx, "acme", "web", "/repos/acme/web/actions/runs/5", 10, nil, func([]byte, int) (bool, error) {
+				return false, nil
+			})
+		}},
 		{"ForceCancel", cancelWrite, func(ctx context.Context, c *CancelClient) error {
 			status, err := c.ForceCancel(ctx, "acme", "web", 5)
 			if err == nil && status != http.StatusAccepted {
@@ -279,7 +327,6 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 			t.Errorf("classify exported method %s exactly once in the token inventory", method.Name)
 		}
 	}
-	// No method of the cancel client mints nothing: each reaches GitHub with a token.
 	cancelMintNames := make(map[string]bool, len(cancelMinting))
 	for _, row := range cancelMinting {
 		cancelMintNames[row.name] = true
@@ -290,8 +337,6 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		}
 	}
 
-	// This installation lacks several readPermissions entries and grants writes Dispatch must
-	// either narrow to read or leave out, even to callers that mint by installation ID.
 	grant := map[string]string{"actions": "write", "administration": "write", "checks": "write", "contents": "write", "metadata": "read", "pull_requests": "write", "statuses": "write"}
 	read := closeMintBody{Permissions: make(map[string]string)}
 	for name := range readPermissions {

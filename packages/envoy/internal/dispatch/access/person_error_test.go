@@ -55,6 +55,24 @@ func (tx *failAtTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.R
 	return tx.Tx.QueryRow(ctx, sql, args...)
 }
 
+// SendBatch counts a batch as one statement: where it is the one that fails, each of its results
+// answers the failure as it is read, as a database that stopped answering mid-batch does.
+func (tx *failAtTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	if tx.fails() {
+		return failingBatch{}
+	}
+	return tx.Tx.SendBatch(ctx, batch)
+}
+
+// failingBatch is the results of a batch the database did not answer. It embeds the interface for
+// the methods no read of a batch calls.
+type failingBatch struct{ pgx.BatchResults }
+
+func (failingBatch) Exec() (pgconn.CommandTag, error) { return pgconn.CommandTag{}, errDatabaseGone }
+func (failingBatch) Query() (pgx.Rows, error)         { return nil, errDatabaseGone }
+func (failingBatch) QueryRow() pgx.Row                { return failingRow{} }
+func (failingBatch) Close() error                     { return errDatabaseGone }
+
 // The person every read and write below is about, a full member. Each part of the address is
 // distinctive, so a part that reached an error is found whichever part it is.
 const (
@@ -77,7 +95,7 @@ func namesThePerson(text string) string {
 // is run once for each statement it makes, with that statement failing as a database that
 // stopped answering fails it. Each failure answers an error that wraps the database's and names
 // no part of the person's email: every caller knows whom it asked, and a caller that logs an error
-// (the API's failed-handler line, once a later slice's routes call this package) would otherwise
+// (the API's failed-handler line, which the access routes write through) would otherwise
 // write the address (CodeQL go/clear-text-logging, alert #143). The person is named wherever a
 // read or a write takes one: the login read, the listed person, the owner given, the group's owner
 // and member, and the actor of each write.
@@ -98,37 +116,35 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 		name string
 		run  func(tx pgx.Tx) error
 	}{
+		{"MemberKind", func(tx pgx.Tx) error {
+			_, err := MemberKind(ctx, tx, " "+strings.ToUpper(hiddenEmail)+" ")
+			return err
+		}},
 		{"PersonAnswer", func(tx pgx.Tx) error { _, err := PersonAnswer(ctx, tx, hiddenEmail); return err }},
 		{"Answer", func(tx pgx.Tx) error { _, err := Answer(ctx, tx, "PRIV", hiddenEmail); return err }},
 		{"Listed", func(tx pgx.Tx) error { _, err := Listed(ctx, tx, hiddenEmail); return err }},
-		{"removalPeople", func(tx pgx.Tx) error {
-			_, err := removalPeople(ctx, tx, "PRIV", PrincipalPerson, hiddenEmail, nil, false)
-			return err
-		}},
+		{"RemovalOwes", func(tx pgx.Tx) error { _, err := RemovalOwes(ctx, tx, "PRIV", hiddenEmail); return err }},
 		{"Resolve", func(tx pgx.Tx) error { _, err := Resolve(ctx, tx, cookie(hiddenEmail)); return err }},
 		{"ReadProject", func(tx pgx.Tx) error {
 			_, err := ReadProject(ctx, tx, "PRIV", viewerArg(t, *model.ServerViewer))
 			return err
 		}},
 		{"ReadGroup", func(tx pgx.Tx) error { _, err := ReadGroup(ctx, tx, "crew"); return err }},
-		{"ListGroups", func(tx pgx.Tx) error { _, _, err := ListGroups(ctx, tx, model.MaxGroupsPerOwner, 0); return err }},
+		{"ListGroups", func(tx pgx.Tx) error { _, err := ListGroups(ctx, tx, "", model.MaxGroupsPerOwner); return err }},
 		{"LockForAccessWrite", func(tx pgx.Tx) error { _, err := LockForAccessWrite(ctx, tx, "PRIV", "crew", ""); return err }},
-		{"SetOwner", func(tx pgx.Tx) error {
-			_, _, err := SetOwner(ctx, tx, noBucket(), broker, "PRIV", hiddenEmail, by)
-			return err
-		}},
+		{"SetOwner", func(tx pgx.Tx) error { _, _, err := SetOwner(ctx, tx, broker, "PRIV", hiddenEmail, by); return err }},
 		{"SetVisibility", func(tx pgx.Tx) error {
-			_, _, err := SetVisibility(ctx, tx, noBucket(), broker, "PRIV", model.ProjectPublic, by)
+			_, _, err := SetVisibility(ctx, tx, broker, "PRIV", model.ProjectPublic, by)
 			return err
 		}},
 		{"SetSlackChannels", func(tx pgx.Tx) error {
-			_, _, err := SetSlackChannels(ctx, tx, noBucket(), broker, "PRIV", []string{"C0123456789"}, by, model.ServerViewer)
+			_, _, err := SetSlackChannels(ctx, tx, broker, "PRIV", []string{"C0123456789"}, by, model.ServerViewer)
 			return err
 		}},
 		// OTHER lists C0SHARED001, so this write is refused once it has read who lists the channel:
 		// the refusal itself is this step succeeding.
 		{"SetSlackChannels of a channel another private project lists", func(tx pgx.Tx) error {
-			_, _, err := SetSlackChannels(ctx, tx, noBucket(), broker, "PRIV", []string{"C0SHARED001"}, by, model.ServerViewer)
+			_, _, err := SetSlackChannels(ctx, tx, broker, "PRIV", []string{"C0SHARED001"}, by, model.ServerViewer)
 			if errors.Is(err, ErrSlackChannelShared) {
 				return nil
 			}
@@ -140,26 +156,26 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 		}},
 		{"PrivateProjects", func(tx pgx.Tx) error { _, err := PrivateProjects(ctx, tx); return err }},
 		{"AddPrincipal of the person", func(tx pgx.Tx) error {
-			_, _, err := AddPrincipal(ctx, tx, noBucket(), broker, "PRIV", PrincipalPerson, hiddenEmail, by)
+			_, _, err := AddPrincipal(ctx, tx, broker, "PRIV", PrincipalPerson, hiddenEmail, by)
 			return err
 		}},
 		{"RemovePrincipal of the person", func(tx pgx.Tx) error {
-			_, _, err := RemovePrincipal(ctx, tx, noBucket(), broker, "PRIV", PrincipalPerson, hiddenEmail, by)
+			_, _, err := RemovePrincipal(ctx, tx, broker, "PRIV", PrincipalPerson, hiddenEmail, by)
 			return err
 		}},
 		{"AddPrincipal of a group", func(tx pgx.Tx) error {
-			_, _, err := AddPrincipal(ctx, tx, noBucket(), broker, "PRIV", PrincipalGroup, "crew", by)
+			_, _, err := AddPrincipal(ctx, tx, broker, "PRIV", PrincipalGroup, "crew", by)
 			return err
 		}},
 		{"RemovePrincipal of a group", func(tx pgx.Tx) error {
-			_, _, err := RemovePrincipal(ctx, tx, noBucket(), broker, "OTHER", PrincipalGroup, "crew", by)
+			_, _, err := RemovePrincipal(ctx, tx, broker, "OTHER", PrincipalGroup, "crew", by)
 			return err
 		}},
 		{"PutGroup", func(tx pgx.Tx) error {
-			_, _, err := PutGroup(ctx, tx, noBucket(), broker, "hidden-crew", hiddenEmail, []string{hiddenEmail, dave}, by)
+			_, _, err := PutGroup(ctx, tx, broker, "hidden-crew", hiddenEmail, []string{hiddenEmail, dave}, by)
 			return err
 		}},
-		{"DeleteGroup", func(tx pgx.Tx) error { _, err := DeleteGroup(ctx, tx, noBucket(), broker, "crew", by); return err }},
+		{"DeleteGroup", func(tx pgx.Tx) error { _, err := DeleteGroup(ctx, tx, broker, "crew", by); return err }},
 		// The person's machine-login approval lock, the record of a revocation of their machine
 		// logins and an approval's hold of their lock, which a removal and an approve reach and
 		// whose errors the handler's error line writes.
@@ -169,10 +185,26 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 			_, err := store.HoldMachineLoginApprovals(ctx, tx, hiddenEmail)
 			return err
 		}},
-		// Before taking the project lock, removalPeople checks whether the removal would leave
-		// this restricted member with no access through ownership or another grant. Only then
-		// does LockForAccessWrite take their approval lock. This step makes PRIV list the person
-		// as a restricted member and comes last because SetOwner and PutGroup need a full member.
+		{"ListMembers", func(tx pgx.Tx) error { _, _, err := ListMembers(ctx, tx, 10, 0); return err }},
+		// A change of the person's kind to restricted, which reads every project they see as a full
+		// member, holds their row and records what they lost, and back to full.
+		{"SetMemberKind to restricted", func(tx pgx.Tx) error {
+			_, err := SetMemberKind(ctx, tx, hiddenEmail, model.MemberRestricted)
+			return err
+		}},
+		{"SetMemberKind to full", func(tx pgx.Tx) error {
+			// The person is made restricted on the real transaction, so this step's counted
+			// statements are SetMemberKind's alone.
+			if _, err := tx.(*failAtTx).Tx.Exec(ctx, `update people set member_kind = 'restricted' where email = $1`, hiddenEmail); err != nil {
+				t.Fatalf("make the person restricted: %v", err)
+			}
+			_, err := SetMemberKind(ctx, tx, hiddenEmail, model.MemberFull)
+			return err
+		}},
+		// A removal's read before its locks, and the approval lock of the person it takes off, which
+		// it takes where that read finds the list names them and they are a restricted member: the
+		// step makes the person one that PRIV lists, and comes last, since SetOwner and PutGroup above
+		// need them a full member.
 		{"LockForAccessWrite of a removal of the person, a restricted member PRIV lists", func(tx pgx.Tx) error {
 			for _, statement := range []string{
 				`update people set member_kind = 'restricted' where email = $1`,

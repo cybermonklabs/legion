@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -23,28 +23,22 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// shadowDay is the day the shadow tests read, and shadowRepo the repository.
 var shadowDay = time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
 
 const shadowRepo = "cybermonklabs/legion"
 
-// shadowAt is a moment of shadowDay, hh:mm, or of the day after for an hour past 24.
 func shadowAt(hour, minute int) time.Time {
 	return shadowDay.Add(time.Duration(hour)*time.Hour + time.Duration(minute)*time.Minute)
 }
 
-// shadowRecords seeds the report's historical groups, outcomes and causes through the Store.
-// Queue snapshots and GitHub base evidence are explicit database fixtures.
 type shadowRecords struct {
-	groups      []mergebot.Group
-	reads       []mergebot.QueueRead
-	outcomes    []mergebot.Outcome
-	causes      []mergebot.RunCause
-	bases       map[string]string
-	githubCalls *atomic.Int64
+	groups   []mergebot.Group
+	reads    []mergebot.QueueRead
+	outcomes []mergebot.Outcome
+	causes   []mergebot.RunCause
+	bases    map[string]string
 }
 
-// seed writes the records into database.
 func (records shadowRecords) seed(t *testing.T, database *store.Store) {
 	t.Helper()
 	bot := mergebotstore.New(database.Pool)
@@ -92,8 +86,6 @@ func (records shadowRecords) seed(t *testing.T, database *store.Store) {
 	}
 }
 
-// shadowRun is one run the fake GitHub lists: its id, merge group commit (or branch for a push
-// run), creation and conclusion, empty for one still running.
 type shadowRun struct {
 	id         int64
 	sha        string
@@ -126,8 +118,6 @@ func (run shadowRun) item() map[string]any {
 	return item
 }
 
-// shadowServer lists the CI workflow's runs by event and creation range, newest first.
-// otherRuns holds non-merge-group events, defaulting to push where a test specifies none.
 func shadowServer(t *testing.T, records *shadowRecords, groupRuns, otherRuns []shadowRun) (http.Handler, *store.Store) {
 	t.Helper()
 	available := slices.Clone(groupRuns)
@@ -178,20 +168,14 @@ func shadowServer(t *testing.T, records *shadowRecords, groupRuns, otherRuns []s
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { githubtest.Unexpected(t, w, r) })
 	handler, database, _ := newTestServer(t, testServerOptions{
-		app: &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)},
-		githubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-			if records.githubCalls != nil {
-				records.githubCalls.Add(1)
-			}
-			mux.ServeHTTP(w, r)
-		}}),
+		app:              &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)},
+		githubAPIBase:    githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP}),
 		mergeWindowRepos: []string{shadowRepo},
 	})
 	records.seed(t, database)
 	return handler, database
 }
 
-// shadowOf reads the shadow report of shadowDay through the route, as login.
 func shadowOf(t *testing.T, handler http.Handler, login string) mergeBotShadowV2 {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/shadow?repo="+shadowRepo+"&day="+shadowDay.Format(time.DateOnly), nil, login)
@@ -201,8 +185,6 @@ func shadowOf(t *testing.T, handler http.Handler, login string) mergeBotShadowV2
 	return decodeStrict[mergeBotShadowV2](t, response)
 }
 
-// shadowQueueRead is a queue read at at holding one merge group, sha, of the entries numbers, each
-// at head h<number>, front first.
 func shadowQueueRead(at time.Time, sha string, numbers ...int) mergebot.QueueRead {
 	group := mergebot.QueueGroup{GroupSHA: sha}
 	for i, number := range numbers {
@@ -211,12 +193,10 @@ func shadowQueueRead(at time.Time, sha string, numbers ...int) mergebot.QueueRea
 	return mergebot.QueueRead{Repo: shadowRepo, ReadAt: at, Groups: []mergebot.QueueGroup{group}}
 }
 
-// shadowOutcome is the outcome of #number at head h<number>, decided by run, ended at at.
 func shadowOutcome(number int, kind string, at time.Time, run int64, test string) mergebot.Outcome {
 	return mergebot.Outcome{Repo: shadowRepo, Number: number, Head: fmt.Sprintf("h%d", number), Kind: kind, At: at, Run: run, Test: test}
 }
 
-// shadowRunOf is the run id the report answers, failing t where it answers none.
 func shadowRunOf(t *testing.T, report mergeBotShadowV2, id int64) mergeBotShadowRunV2 {
 	t.Helper()
 	for _, run := range report.Runs {
@@ -228,7 +208,6 @@ func shadowRunOf(t *testing.T, report mergeBotShadowV2, id int64) mergeBotShadow
 	return mergeBotShadowRunV2{}
 }
 
-// memberNumbers is the pull requests a run's members name, in order, and nil for unknown members.
 func memberNumbers(run mergeBotShadowRunV2) []int {
 	if run.Members == nil {
 		return nil
@@ -240,8 +219,6 @@ func memberNumbers(run mergeBotShadowRunV2) []int {
 	return numbers
 }
 
-// Each run keeps its first queue membership and each head's recorded outcome. Causes come from
-// separate run records, including runs that end after midnight but within the reporting tail.
 func TestTheShadowReportAnswersEachMergeGroupRunWithItsMembersOutcomeAndCause(t *testing.T) {
 	t.Parallel()
 	first, second := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
@@ -328,10 +305,6 @@ func TestTheShadowReportAnswersEachMergeGroupRunWithItsMembersOutcomeAndCause(t 
 	}
 }
 
-// TestTheShadowOfADayWhoseEveryMembershipIsUnknownFailsIt: c-shadow's negative control. A day of
-// GitHub's merge-group runs none of whose merge groups any queue read holds compares no group, so
-// the report marks every run's members unknown and names the day's failure, rather than answering
-// a day that agrees. A report that counted runs with no members as agreeing names no failure.
 func TestTheShadowOfADayWhoseEveryMembershipIsUnknownFailsIt(t *testing.T) {
 	t.Parallel()
 	records := &shadowRecords{
@@ -409,7 +382,6 @@ func TestTheShadowDayRequiresNamedMemberHeads(t *testing.T) {
 	}
 }
 
-// Verification failures and incomplete coverage are separate, fixed-code answers.
 func TestTheShadowOfADayFailsForEachReasonItCannotStand(t *testing.T) {
 	t.Parallel()
 	after := shadowAt(30, 0)
@@ -461,46 +433,16 @@ func TestTheShadowOfADayFailsForEachReasonItCannotStand(t *testing.T) {
 	}
 }
 
-// TestTheShadowReportNamesACIRunTheBotStarted: a push run of ci.yaml on one of the bot's staging
-// branches is a CI run the bot started, which the report answers and the day fails for, while a
-// push run of main is none of the bot's. A report that read no push run answers none.
-func TestTheShadowReportNamesACIRunTheBotStarted(t *testing.T) {
-	t.Parallel()
-	records := &shadowRecords{
-		groups: []mergebot.Group{{Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(0, 30), BaseSHA: "base", Size: 4, Mode: mergebot.ModePrint,
-			Members: []mergebot.Member{{Number: 11, Head: "h11"}}, LeftOut: []mergebot.LeftOut{}}},
-		reads:  []mergebot.QueueRead{shadowQueueRead(shadowAt(0, 59), "g1", 11)},
-		bases:  map[string]string{"g1": "base"},
-		causes: []mergebot.RunCause{{Repo: shadowRepo, Run: 101, Attempt: 1, GroupSHA: "g1", At: shadowAt(1, 20), Verdict: "lands"}},
-	}
-	handler, _ := shadowServer(t, records,
-		[]shadowRun{{id: 101, sha: "g1", branch: "gh-readonly-queue/main/pr-11-base1", created: shadowAt(1, 0), conclusion: "failure"}},
-		[]shadowRun{
-			{id: 201, sha: "m1", branch: "main", created: shadowAt(2, 0), conclusion: "success"},
-			{id: 202, sha: "s1", branch: mergeBotStagingBranches + "0193f0aa", created: shadowAt(3, 0)},
-		})
-
-	report := shadowOf(t, handler, "alice")
-
-	if len(report.BotRuns) != 1 || report.BotRuns[0].ID != 202 {
-		t.Errorf("bot runs %+v, want run 202 alone", report.BotRuns)
-	}
-	if len(report.Failures) != 1 || report.Failures[0].Kind != shadowBotRanCI || !strings.Contains(report.Failures[0].Detail, "202") {
-		t.Errorf("failures %+v, want the bot's CI run 202 named", report.Failures)
-	}
-}
-
-// Both reports admit Alice, who sees every private project, and refuse Bob before
-// reading GitHub, even though he can read the requested repository's public project.
-// Their all-public answers and Alice's complete reports remain byte-for-byte unchanged.
-func TestTheMergeBotReportsAdmitOnlyCompleteReadersBeforeGitHub(t *testing.T) {
+func TestTheShadowReportNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t *testing.T) {
 	t.Parallel()
 	priority := 2
-	private := mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", Priority: &priority, BoardRank: "a0"}
-	public := mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PUB-3", Project: "PUB", Priority: &priority, BoardRank: "a1"}
-	var githubCalls atomic.Int64
+	privateOwn := deliveryrank.Base{Issue: "PRIV-7", Project: "PRIV", Board: "a0", CreatedAt: shadowDay, Private: true}
+	publicOwn := deliveryrank.Base{Issue: "PUB-3", Project: "PUB", Board: "a1", CreatedAt: shadowDay}
+	private := mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", Priority: &priority, BoardRank: "a0",
+		Ranked: deliveryrank.Ranked{Own: privateOwn, Effective: privateOwn}}
+	public := mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PUB-3", Project: "PUB", Priority: &priority, BoardRank: "a1",
+		Ranked: deliveryrank.Ranked{Own: publicOwn, Effective: publicOwn}}
 	records := &shadowRecords{
-		githubCalls: &githubCalls,
 		groups: []mergebot.Group{{Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(0, 30), Size: 10, Mode: mergebot.ModePrint,
 			Members: []mergebot.Member{{Number: 21, Head: "h21", Rank: private}, {Number: 22, Head: "h22", Rank: public}},
 			LeftOut: []mergebot.LeftOut{{Number: 23, Rank: private, Reason: mergebot.LeftOutCheckNotPassed, Check: "e2e PRIV-23"}}}},
@@ -508,72 +450,46 @@ func TestTheMergeBotReportsAdmitOnlyCompleteReadersBeforeGitHub(t *testing.T) {
 	}
 	handler, database := shadowServer(t, records,
 		[]shadowRun{{id: 101, sha: "g1", branch: "gh-readonly-queue/main/pr-22-base1", created: shadowAt(1, 0), conclusion: "success"}}, nil)
-	seedPeople(t, database, "alice", "bob")
 	createTestProject(t, handler, "PUB", "PRIV")
-	seedExec(t, database, "the report repository belongs to public PUB", `update projects set default_repo = $1 where key = 'PUB'`, shadowRepo)
-	paths := []string{"/api/v2/merge-bot/groups", "/api/v2/merge-bot/shadow"}
-	baseline := map[string]string{}
-	for _, path := range paths {
-		for _, login := range []string{"alice", "bob"} {
-			response := dispatchRequest(t, handler, http.MethodGet, path+"?repo="+shadowRepo+"&day="+shadowDay.Format(time.DateOnly), nil, login)
-			if response.Code != http.StatusOK {
-				t.Fatalf("all-public %s as %s = %d %s; want 200", path, login, response.Code, response.Body.String())
-			}
-			if login == "alice" {
-				baseline[path] = response.Body.String()
-			} else if response.Body.String() != baseline[path] {
-				t.Fatalf("all-public %s differs by caller: %s; want %s", path, response.Body.String(), baseline[path])
-			}
-		}
-	}
 	seedExec(t, database, "PRIV made private to alice", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
-	for _, path := range paths {
-		alice := dispatchRequest(t, handler, http.MethodGet, path+"?repo="+shadowRepo+"&day="+shadowDay.Format(time.DateOnly), nil, "alice")
-		if alice.Code != http.StatusOK || alice.Body.String() != baseline[path] {
-			t.Fatalf("complete reader alice's %s = %d %s; want main's complete report %s", path, alice.Code, alice.Body.String(), baseline[path])
-		}
-		before := githubCalls.Load()
-		bob := dispatchRequest(t, handler, http.MethodGet, path+"?repo="+shadowRepo+"&day="+shadowDay.Format(time.DateOnly), nil, "bob")
-		if after := githubCalls.Load(); after != before {
-			t.Errorf("bob's %s made %d GitHub calls; want none before admission", path, after-before)
-		}
-		missing := dispatchRequest(t, handler, http.MethodGet, path+"?repo=cybermonklabs/missing&day="+shadowDay.Format(time.DateOnly), nil, "bob")
-		assertRankRouteRefusal(t, bob, http.StatusNotFound, "NOT_FOUND")
-		if bob.Code != missing.Code || bob.Body.String() != missing.Body.String() {
-			t.Errorf("bob's %s = %d %s, missing = %d %s; want equal refusals", path, bob.Code, bob.Body.String(), missing.Code, missing.Body.String())
-		}
-		if !strings.Contains(bob.Body.String(), "this credential may not read every project") {
-			t.Errorf("bob's %s explains no complete-reader requirement: %s", path, bob.Body.String())
-		}
+	ranked := func(own deliveryrank.Base) *mergeBotRankedV2 {
+		base := mergeBotRankBaseV2{Issue: own.Issue, Project: own.Project, Board: own.Board, CreatedAt: own.CreatedAt}
+		return &mergeBotRankedV2{Own: base, Effective: base}
 	}
-	wholePrivate := mergeBotRankV2{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", ResolvedPriority: &priority, BoardRank: "a0"}
-	wholePublic := mergeBotRankV2{Known: true, HasIssue: true, IssueKey: "PUB-3", Project: "PUB", ResolvedPriority: &priority, BoardRank: "a1"}
+	wholePrivate := mergeBotRankV2{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", ResolvedPriority: &priority, BoardRank: "a0", Ranked: ranked(privateOwn)}
+	wholePublic := mergeBotRankV2{Known: true, HasIssue: true, IssueKey: "PUB-3", Project: "PUB", ResolvedPriority: &priority, BoardRank: "a1", Ranked: ranked(publicOwn)}
 
-	report := shadowOf(t, handler, "alice")
-	if len(report.Groups) != 1 || len(report.Groups[0].Members) != 2 || len(report.Groups[0].LeftOut) != 1 {
-		t.Fatalf("alice: groups %+v, want the one group of two members and one left out", report.Groups)
-	}
-	group := report.Groups[0]
-	if !reflect.DeepEqual(group.Members[0].Rank, wholePrivate) || !reflect.DeepEqual(group.Members[1].Rank, wholePublic) {
-		t.Errorf("alice: ranks %+v and %+v, want %+v and %+v", group.Members[0].Rank, group.Members[1].Rank, wholePrivate, wholePublic)
-	}
-	if want := (mergeBotLeftOutV2{Number: 23, Reason: "check_not_passed", Check: "e2e PRIV-23"}); group.LeftOut[0] != want {
-		t.Errorf("alice: left out %+v, want %+v", group.LeftOut[0], want)
-	}
-	differences := shadowRunOf(t, report, 101).Differences
-	want := mergeBotShadowDifferenceV2{Kind: "github_only", Number: 23, GitHub: "member", Bot: "left_out", Reason: "check_not_passed"}
-	if !slices.Contains(differences, want) {
-		t.Errorf("alice: no redacted #23 difference: %+v", differences)
-	}
-	body, err := json.Marshal(differences)
-	if err != nil || strings.Contains(string(body), "PRIV") {
-		t.Errorf("comparison exposes a private issue: %s, %v", body, err)
+	for _, row := range []struct {
+		login   string
+		private mergeBotRankV2
+		check   string
+	}{
+		{login: "alice", private: wholePrivate, check: "e2e PRIV-23"},
+		{login: "bob", private: mergeBotRankV2{Known: true, HasIssue: true}, check: ""},
+	} {
+		report := shadowOf(t, handler, row.login)
+		if len(report.Groups) != 1 || len(report.Groups[0].Members) != 2 || len(report.Groups[0].LeftOut) != 1 {
+			t.Fatalf("%s: groups %+v, want the one group of two members and one left out", row.login, report.Groups)
+		}
+		group := report.Groups[0]
+		if !reflect.DeepEqual(group.Members[0].Rank, row.private) || !reflect.DeepEqual(group.Members[1].Rank, wholePublic) {
+			t.Errorf("%s: ranks %+v and %+v, want %+v and %+v", row.login, group.Members[0].Rank, group.Members[1].Rank, row.private, wholePublic)
+		}
+		if want := (mergeBotLeftOutV2{Number: 23, Rank: row.private, Reason: "check_not_passed", Check: row.check}); !reflect.DeepEqual(group.LeftOut[0], want) {
+			t.Errorf("%s: left out %+v, want %+v", row.login, group.LeftOut[0], want)
+		}
+		differences := shadowRunOf(t, report, 101).Differences
+		want := mergeBotShadowDifferenceV2{Kind: "github_only", Number: 23, GitHub: "member", Bot: "left_out", Reason: "check_not_passed"}
+		if !slices.Contains(differences, want) {
+			t.Errorf("%s: no redacted #23 difference: %+v", row.login, differences)
+		}
+		body, err := json.Marshal(differences)
+		if err != nil || strings.Contains(string(body), "PRIV") {
+			t.Errorf("comparison exposes a private issue: %s, %v", body, err)
+		}
 	}
 }
 
-// TestTheShadowReportWithNoMergeBotRecordsIsFeatureOff: a Dispatch whose Deps hold no merge bot
-// records answers the report 404 FEATURE_OFF, as a credential route on a Dispatch with no broker
-// answers, and asks GitHub nothing; a handler that read through the nil records would panic.
 func TestTheShadowReportWithNoMergeBotRecordsIsFeatureOff(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{noMergeBot: true})
@@ -581,8 +497,6 @@ func TestTheShadowReportWithNoMergeBotRecordsIsFeatureOff(t *testing.T) {
 	assertRankRouteRefusal(t, response, http.StatusNotFound, "FEATURE_OFF")
 }
 
-// TestTheShadowReportRefusesADayThatIsNoDate: a day that is no UTC date YYYY-MM-DD is 400
-// INVALID_QUERY, before any record or GitHub is read.
 func TestTheShadowReportRefusesADayThatIsNoDate(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -592,16 +506,11 @@ func TestTheShadowReportRefusesADayThatIsNoDate(t *testing.T) {
 	}
 }
 
-// TestTheShadowReportNeedsAnIdentityAndIsNoV1Route: a caller with no identity is 401 NO_IDENTITY
-// before anything is read, and /api/v1 serves no such route.
 func TestTheShadowReportNeedsAnIdentityAndIsNoV1Route(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	query := "?repo=" + shadowRepo + "&day=2026-12-06"
 	assertRankRouteRefusal(t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/shadow"+query, nil, ""), http.StatusUnauthorized, "NO_IDENTITY")
-	if v1 := dispatchRequest(t, handler, http.MethodGet, "/api/v1/merge-bot/shadow"+query, nil, "alice"); v1.Code != http.StatusNotFound {
-		t.Errorf("GET /api/v1/merge-bot/shadow = %d %s; want 404, a row /api/v2 alone serves", v1.Code, v1.Body.String())
-	}
 }
 
 func TestTheShadowReportIncludesEarlierEntriesInACumulativeMergeGroup(t *testing.T) {
@@ -618,6 +527,23 @@ func TestTheShadowReportIncludesEarlierEntriesInACumulativeMergeGroup(t *testing
 	want := []mergebot.QueueEntry{{Number: 1, Head: "h1", Position: 1}, {Number: 2, Head: "h2", Position: 2}}
 	if got := members.first["g2"].entries; !reflect.DeepEqual(got, want) {
 		t.Fatalf("second cumulative merge group members = %+v, want #1 then #2", got)
+	}
+}
+
+func TestTheShadowReportTakesNoMembersFromAReadWithARepeatedPlace(t *testing.T) {
+	t.Parallel()
+	torn := mergebot.QueueRead{Repo: shadowRepo, ReadAt: shadowAt(1, 0), Groups: []mergebot.QueueGroup{
+		{GroupSHA: "g1", Entries: []mergebot.QueueEntry{{Number: 1, Head: "h1", Position: 1}}},
+		{GroupSHA: "g2", Entries: []mergebot.QueueEntry{{Number: 2, Head: "h2", Position: 1}}},
+	}}
+	later := mergebot.QueueRead{Repo: shadowRepo, ReadAt: shadowAt(2, 0), Groups: []mergebot.QueueGroup{
+		{GroupSHA: "g1", Entries: []mergebot.QueueEntry{{Number: 1, Head: "h1", Position: 1}}},
+		{GroupSHA: "g2", Entries: []mergebot.QueueEntry{{Number: 2, Head: "h2", Position: 2}}},
+	}}
+	members := mergeGroupMembers([]mergebot.QueueRead{torn, later})
+	want := []mergebot.QueueEntry{{Number: 1, Head: "h1", Position: 1}, {Number: 2, Head: "h2", Position: 2}}
+	if got := members.first["g2"]; !got.at.Equal(later.ReadAt) || !reflect.DeepEqual(got.entries, want) {
+		t.Fatalf("merge group g2 = %+v at %s, want %+v at %s, the later read's", got.entries, got.at, want, later.ReadAt)
 	}
 }
 

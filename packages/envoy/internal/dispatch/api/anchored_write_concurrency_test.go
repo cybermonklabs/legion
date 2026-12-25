@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -15,12 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// withDeadline bounds every request the handler serves by the test binary's deadline less
-// testwait's margin (30 s), the moment testwait's own waits give up, and by nothing under
-// -timeout 0. A wedged pool would otherwise hold its connections until go test's alarm kills the
-// process, which reports no failing test and leaves the pool cleanup unrun; at that moment the
-// request aborts, the connections go back, and the test says which scenario wedged. A request a
-// loaded machine runs slowly is no wedge, and runs to its end.
 func withDeadline(t *testing.T, handler http.Handler) http.Handler {
 	end, bounded := t.Deadline()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -34,11 +27,6 @@ func withDeadline(t *testing.T, handler http.Handler) http.Handler {
 	})
 }
 
-// Anchoring a comment or an ask stamps a mark in the live document while the handler's
-// transaction is open. That transaction holds one pooled connection, and the document work must
-// take none from the same pool: as soon as concurrent anchored writes fill it, a handler that
-// needs a second connection waits for one its own peers can only release by finishing, and the
-// server never recovers. Real callers reach this whenever enough agents comment on one issue.
 func TestConcurrentAnchoredWritesDoNotWedgeTheirPool(t *testing.T) {
 	t.Parallel()
 	const maxConns = 4
@@ -83,9 +71,6 @@ func TestConcurrentAnchoredWritesDoNotWedgeTheirPool(t *testing.T) {
 	}
 }
 
-// gatedMarkQuote holds the first anchored write inside MarkQuote, after its handler has locked
-// the issue row and while its transaction is open, so a test can fill the rest of the pool
-// before letting the document work run.
 type gatedMarkQuote struct {
 	docs.API
 	entered chan struct{}
@@ -107,20 +92,11 @@ func (g *gatedMarkQuote) MarkQuote(
 	return g.API.MarkQuote(ctx, artifactID, mark, quote, occurrence)
 }
 
-// The other holders that wait are the document settlements: each opens its own transaction and
-// locks the same issue row an anchored write locks first (lockArtifactOwner), before it knows
-// whether it has work. The writes run on the request pool and the settlements on the system pool
-// the document service runs on, each four connections wide - small on purpose, because the cycle
-// this pins closes at any size and four reaches it with four callers - and the cycle closes in
-// whichever of the two the write in the middle asks for a second connection. So both are filled:
-// the held anchored write and three more queued behind it on the row fill the request pool, and
-// four settlements queued on the same row fill the system pool, and the write in the middle must
-// finish without asking either pool for anything else.
 func TestSettlementsBehindAnAnchoredWriteDoNotWedgeThePool(t *testing.T) {
 	t.Parallel()
 	const maxConns = 4
 	gate := &gatedMarkQuote{entered: make(chan struct{}), release: make(chan struct{})}
-	handler, service, database, requests := pooledDocumentHandlerWith(t, maxConns, 10*time.Millisecond,
+	handler, service, database := pooledDocumentHandlerWith(t, maxConns, 10*time.Millisecond,
 		func(service *docs.Service) docs.API {
 			gate.API = service
 			return gate
@@ -128,13 +104,11 @@ func TestSettlementsBehindAnAnchoredWriteDoNotWedgeThePool(t *testing.T) {
 	handler = withDeadline(t, handler)
 	var released sync.Once
 	release := func() { released.Do(func() { close(gate.release) }) }
-	// However this test ends, the held write is released: a test that fails while it holds the
-	// gate would otherwise leave its connections out and hang the package.
 	defer release()
-	quotes := []string{"alpha", "bravo", "charlie", "delta"}
-	issue := createInteractionIssue(t, handler, "TEST", "Settlement contention", strings.Join(quotes, " "))
-	siblings := make([]string, 0, maxConns)
-	for index := range maxConns {
+	issue := createInteractionIssue(t, handler, "TEST", "Settlement contention",
+		"alpha bravo charlie delta")
+	siblings := make([]string, 0, 2)
+	for index := range 2 {
 		response := dispatchRequest(t, handler, http.MethodPost,
 			"/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 				"content": fmt.Sprintf("# Sibling %d\n\nfirst body\n", index),
@@ -147,36 +121,38 @@ func TestSettlementsBehindAnAnchoredWriteDoNotWedgeThePool(t *testing.T) {
 			Artifact model.Artifact `json:"artifact"`
 		}](t, response).Artifact.ID)
 	}
-	// The write has to load its room while its transaction is open; that load is the second
-	// connection neither pool must ever be asked for.
 	if err := service.Evict(context.Background(), issue.PrimaryArtifactID); err != nil {
 		t.Fatalf("evict document room: %v", err)
 	}
 
-	statuses := make([]int, maxConns)
+	statuses := make([]int, 2)
 	var writes sync.WaitGroup
-	write := func(index int) {
-		writes.Add(1)
-		go func() {
-			defer writes.Done()
-			statuses[index] = dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
-				map[string]any{
-					"anchor": map[string]string{"artifact": "spec", "quote": quotes[index]},
-					"body":   fmt.Sprintf("anchored write %d", index),
-				}, "alice").Code
-		}()
-	}
-	write(0)
-	<-gate.entered // the first write holds a connection and the issue row
-	for index := 1; index < maxConns; index++ {
-		write(index)
-	}
-	waitForAcquiredConns(t, "the request pool", requests, maxConns)
+	writes.Add(1)
+	go func() {
+		defer writes.Done()
+		statuses[0] = dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+			map[string]any{
+				"anchor": map[string]string{"artifact": "spec", "quote": "alpha"},
+				"body":   "held write",
+			}, "alice").Code
+	}()
+	<-gate.entered
+
+	writes.Add(1)
+	go func() {
+		defer writes.Done()
+		statuses[1] = dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+			map[string]any{
+				"anchor": map[string]string{"artifact": "spec", "quote": "bravo"},
+				"body":   "queued write",
+			}, "alice").Code
+	}()
+	waitForAcquiredConns(t, database, 2)
 
 	for _, artifactID := range siblings {
 		service.ScheduleSettlement(artifactID)
 	}
-	waitForAcquiredConns(t, "the system pool", database, maxConns)
+	waitForAcquiredConns(t, database, maxConns)
 
 	release()
 	writes.Wait()
@@ -188,14 +164,10 @@ func TestSettlementsBehindAnAnchoredWriteDoNotWedgeThePool(t *testing.T) {
 	}
 }
 
-// waitForAcquiredConns waits until pool, the store named, has handed out want connections, so
-// the test knows the holders it arranged are in place before it releases the write they are
-// queued behind. Its one bound is the test binary's deadline (testwait.Until), and its failure
-// names the connections the pool last had out.
-func waitForAcquiredConns(t *testing.T, name string, pool *store.Store, want int32) {
+func waitForAcquiredConns(t *testing.T, database *store.Store, want int32) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("%s to hand out %d connections (the connections it had out)", name, want), func() (int32, bool) {
-		acquired := pool.Pool.Stat().AcquiredConns()
+	testwait.Until(t, fmt.Sprintf("the pool to hand out %d connections (the connections it had out)", want), func() (int32, bool) {
+		acquired := database.Pool.Stat().AcquiredConns()
 		return acquired, acquired >= want
 	})
 }

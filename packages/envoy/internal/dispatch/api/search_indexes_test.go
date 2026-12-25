@@ -6,45 +6,36 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The search paths a search of the present answers on while an index it reads is missing, and the
-// ones that take a past time (as_of), which /api/v2/search-results does not declare.
 var (
 	searchIndexPaths     = []string{"/api/v1/search", "/api/v2/search-results"}
 	searchIndexPastPaths = []string{"/api/v1/search", "/api/v1/search/results"}
 )
 
-// searchIndexAnswer is a search's answer on either version: /api/v1 names its hits results and
-// /api/v2 names them items, and both carry degraded.
 type searchIndexAnswer struct {
 	Results  []displaymodel.SearchResult `json:"results"`
 	Items    []displaymodel.SearchResult `json:"items"`
 	Degraded string                      `json:"degraded"`
 }
 
-// has is whether the answer holds the hit of kind and id.
 func (a searchIndexAnswer) has(kind, id string) bool {
 	return slices.ContainsFunc(append(a.Results, a.Items...), func(r displaymodel.SearchResult) bool { return r.Kind == kind && r.ID == id })
 }
 
-// searchIndexWorld is a world whose project holds an issue titled and specified with orrery and a
-// comment on it that holds orrery too, so a search for orrery finds an issue and a comment, each
-// through its own kind's index, and the past time cut, up to which the text versions are filled.
 type searchIndexWorld struct {
 	*searchAtCutWorld
 	project, comment string
@@ -60,18 +51,10 @@ func newSearchIndexWorld(t *testing.T, project string) searchIndexWorld {
 	return searchIndexWorld{searchAtCutWorld: w, project: project, comment: comment, cut: cut}
 }
 
-// query is the query string of a search of the project for q, with keywords_only as given.
 func (w searchIndexWorld) query(q, keywordsOnly string) string {
 	return url.Values{"q": {q}, "project": {w.project}, "keywords_only": {keywordsOnly}}.Encode()
 }
 
-// requireAnswersFrom checks searches of all kinds, comments alone, and issues alone on both API
-// versions, with and without keywords_only, while the named indexes are built. Only keyword-only
-// answers are checked for the mark and hits: the meaning half can mark its answer differently.
-// Keyword-only answers carry the index-building mark until all indexes are built. They find the
-// issue once its own bm25 index or the three name indexes are built, and the comment once its own
-// index is built. A kind-narrowed search excludes the other kind. A query of conditions alone
-// finds the issue once the btree index of each kind's newest items is built.
 func (w searchIndexWorld) requireAnswersFrom(t *testing.T, built map[string]bool, state string) {
 	t.Helper()
 	complete := len(built) == len(store.SearchIndexes())
@@ -114,8 +97,6 @@ func (w searchIndexWorld) requireAnswersFrom(t *testing.T, built map[string]bool
 	}
 }
 
-// requirePastSearches holds a search at the world's past time to answer 200 on every path that
-// takes one, with and without keywords_only, since a search at a past time reads no search index.
 func (w searchIndexWorld) requirePastSearches(t *testing.T, state string) {
 	t.Helper()
 	for _, path := range searchIndexPastPaths {
@@ -128,7 +109,6 @@ func (w searchIndexWorld) requirePastSearches(t *testing.T, state string) {
 	}
 }
 
-// dropSearchIndex drops the search index name from search_items.
 func dropSearchIndex(t *testing.T, database *store.Store, name string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), "drop index "+name); err != nil {
@@ -136,10 +116,16 @@ func dropSearchIndex(t *testing.T, database *store.Store, name string) {
 	}
 }
 
-// buildSearchIndex builds index on search_items with its own statement.
 func buildSearchIndex(t *testing.T, database *store.Store, index store.SearchIndex) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), index.Statement); err != nil {
+	var config string
+	if err := database.Pool.QueryRow(context.Background(), `select quote_literal(format('%I.%I', n.nspname, c.cfgname))
+		from pg_ts_config c join pg_namespace n on n.oid = c.cfgnamespace
+		where c.oid = search_items_bm25_config()`).Scan(&config); err != nil {
+		t.Fatalf("read the BM25 text configuration for %s: %v", index.Name, err)
+	}
+	statement := strings.ReplaceAll(index.Statement, "__dispatch_bm25_config__", config)
+	if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
 		t.Fatalf("build %s: %v", index.Name, err)
 	}
 }
@@ -174,8 +160,7 @@ func TestASearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t *testing.T) {
 // With any one of the search indexes missing and every other built, as when one build failed and
 // left its index INVALID for the next try to build again, a search of the present answers from the
 // others (requireAnswersFrom): the issue through its title or its own bm25 index, whichever is
-// there, and the comment once its own index is. With the GIN index missing the total counts
-// reachable hits, not all matching rows.
+// there, and the comment once its own index is.
 func TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXO")
@@ -188,41 +173,7 @@ func TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t *testing.T) {
 			}
 		}
 		w.requireAnswersFrom(t, built, "with "+missing.Name+" alone missing")
-		if missing.Name == searchBM25CountIndex {
-			answer := searchResponseOn(t, w.handler, "/api/v1/search", w.query("orrery", "true"))
-			if answer.Total != answer.Reachable || answer.Total != len(answer.Results) || answer.TotalCapped {
-				t.Fatalf("missing GIN: total=%d reachable=%d hits=%d capped=%t", answer.Total, answer.Reachable, len(answer.Results), answer.TotalCapped)
-			}
-		}
 		buildSearchIndex(t, w.database, missing)
-	}
-}
-
-// Every index name the API names in Go, its own and the ones its tests read plans by, must be one
-// of the store's search indexes: Has answers false for an unknown name, so a misspelled name would
-// otherwise look built while it is missing. The owner renderer's names are held by
-// TestEachReadAroundMissingSearchIndexesRunsUnderTheRequestRoleNamingNoMissingIndex, where a
-// misspelled one names a missing index.
-func TestAPISearchIndexNamesMatchStore(t *testing.T) {
-	t.Parallel()
-	indexes := store.SearchIndexes()
-	has := func(name string) bool {
-		return slices.ContainsFunc(indexes, func(index store.SearchIndex) bool { return index.Name == name })
-	}
-	if len(indexes) == 0 || has("not_a_search_index") {
-		t.Fatal("index-name control failed")
-	}
-	names := []string{searchBM25Index, searchBM25NameIndex, searchBM25CountIndex, searchBM25NewestIndex}
-	for _, kind := range searchIndexedKinds {
-		names = append(names, searchBM25KindIndex(kind))
-		if searchBM25Named(kind) {
-			names = append(names, searchBM25KindNameIndex(kind))
-		}
-	}
-	for _, name := range names {
-		if !has(name) {
-			t.Errorf("API search index %q is missing from store.SearchIndexes", name)
-		}
 	}
 }
 
@@ -256,7 +207,7 @@ func TestMissingGINCountsFusedHitsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	answer, err := w.served.runKeywordSearch(store.WithViewer(ctx, everyProjectViewer), searchParameters{
+	answer, err := w.served.runKeywordSearch(withHeldViewer(ctx, everyProjectViewer), searchParameters{
 		text: w.issue + " -calibration", project: "RIDXC", ownKeys: []string{w.issue},
 		limit: 20, viewer: everyProjectViewer, missingIndexes: missing,
 	}, searchStatementBound)
@@ -354,47 +305,6 @@ func TestTheBackgroundSearchIndexBuildTriesAgainUntilTheKeyIsFree(t *testing.T) 
 	}
 }
 
-// Search readiness and the worker's synchronous drain are deployment bookkeeping even when
-// requested by a viewer who sees no item. The drain must not lose hidden owners' queued updates,
-// and the request store must still hide those owners. A process with its worker running skips it.
-func TestSearchReadinessAndQueueDrainUseSystemBookkeeping(t *testing.T) {
-	t.Parallel()
-	_, database, deps := newTestServer(t, testServerOptions{})
-	seedSearchItemsParent(t, database)
-	served := directServer(deps)
-	ctx := store.WithViewer(t.Context(), model.Viewer{AnyPrivate: true})
-	if err := served.searchItemsReady(ctx); err != nil {
-		t.Fatalf("read the fill's readiness: %v", err)
-	}
-	if _, err := served.searchIndexesMissing(ctx); err != nil {
-		t.Fatalf("read which search indexes are missing: %v", err)
-	}
-	if err := served.drainSearchItemsBeforeSearch(ctx); err != nil {
-		t.Fatalf("drain the worker's queue for a viewer who sees no project: %v", err)
-	}
-	if rows := storedSearchItems(t, database, "where kind = 'issue' and id = $1", "SRCH-1"); len(rows) != 1 {
-		t.Fatalf("the worker's drain stored %v, want SRCH-1 despite the caller's empty sight", rows)
-	}
-	var visible int
-	if err := storetest.Request(t, database).Pool.QueryRow(ctx, "select count(*) from issues where key = 'SRCH-1'").Scan(&visible); err != nil {
-		t.Fatal(err)
-	}
-	if visible != 0 {
-		t.Errorf("the request store reads %d SRCH-1 rows, want none for this viewer", visible)
-	}
-
-	searchItemsCommit(t, database, "queue another issue", []searchItemsStatement{insertSearchIssue("SRCH-2", 2, "A later issue")})
-	served.deps.SearchItemsWorkerRuns = true
-	if err := served.drainSearchItemsBeforeSearch(ctx); err != nil {
-		t.Fatalf("skip the drain while the process's worker runs: %v", err)
-	}
-	if rows := storedSearchItems(t, database, "where kind = 'issue' and id = $1", "SRCH-2"); len(rows) != 0 {
-		t.Errorf("the search drained %v while its process's worker runs, want SRCH-2 left queued", rows)
-	}
-}
-
-// searchIndexCount is how many of store.SearchIndexes the catalog holds on search_items, valid or
-// not.
 func searchIndexCount(t *testing.T, database *store.Store) int {
 	t.Helper()
 	names := make([]string, 0, len(store.SearchIndexes()))

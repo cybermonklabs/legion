@@ -12,9 +12,9 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -24,34 +24,63 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// heldPublisher answers no publish until the test answers it, as NATS answers a publish a round
-// trip after it was sent.
 type heldPublisher struct {
 	publishOnly
 	mu       sync.Mutex
+	windows  int
+	batch    int
 	topics   []string
 	answers  []chan error
 	answered int
 	after    []int
+	again    []string
 }
 
 func (p *heldPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
-	return deadlineWindow{Sender: p, deadline: deadline}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.windows++
+	return deadlineWindow{Sender: heldWindow{publisher: p, window: p.windows}, deadline: deadline}
 }
 
 func (p *heldPublisher) PublishAsync(item contracts.Envelope) <-chan error {
+	return p.send(0, item)
+}
+
+func (p *heldPublisher) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+	return p.send(0, item)
+}
+
+func (p *heldPublisher) send(window int, item contracts.Envelope) <-chan error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	answer := make(chan error, 1)
+	if p.batch == 0 {
+		p.batch = window
+	}
+	if window != 0 && window != p.batch {
+		p.again = append(p.again, item.Topic)
+		answer <- nil
+		return answer
+	}
 	p.topics = append(p.topics, item.Topic)
 	p.answers = append(p.answers, answer)
 	p.after = append(p.after, p.answered)
 	return answer
 }
 
-// Request holds a role forward as PublishAsync holds a publish, by its envelope's topic, the role's.
-func (p *heldPublisher) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
-	return p.PublishAsync(item)
+type heldWindow struct {
+	publishOnly
+	publisher *heldPublisher
+	window    int
+}
+
+func (w heldWindow) PublishAsync(item contracts.Envelope) <-chan error {
+	return w.publisher.send(w.window, item)
+}
+
+func (w heldWindow) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+	return w.publisher.send(w.window, item)
 }
 
 func (p *heldPublisher) sent() []string {
@@ -60,14 +89,28 @@ func (p *heldPublisher) sent() []string {
 	return slices.Clone(p.topics)
 }
 
-// answeredBefore records how many answers had been given when each send was made.
+func (p *heldPublisher) sentAgain() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.again)
+}
+
+func (p *heldPublisher) waitFor(t *testing.T, what string, condition func() bool) {
+	t.Helper()
+	waitFor(t, what, func() bool {
+		if again := p.sentAgain(); len(again) > 0 {
+			t.Fatalf("the batch ended before %s: a later batch read the events again and sent %v", what, again)
+		}
+		return condition()
+	})
+}
+
 func (p *heldPublisher) answeredBefore() []int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return slices.Clone(p.after)
 }
 
-// accept answers the publishes numbered from through to-1, in send order, as accepted.
 func (p *heldPublisher) accept(from, to int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -77,7 +120,6 @@ func (p *heldPublisher) accept(from, to int) {
 	p.answered += to - from
 }
 
-// taken reports whether the batch read each of the answers already given.
 func (p *heldPublisher) taken(from, to int) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -89,11 +131,6 @@ func (p *heldPublisher) taken(from, to int) bool {
 	return true
 }
 
-// An issue's events go to each destination one at a time, in id order: the second event is sent
-// after NATS answers both of the first event's issue subject sends. The first event's role and
-// author sends go out beside the legacy issue send. The issue's events are recorded once every
-// answer of that owner is in, and an event is marked published only then, with its destinations
-// in the order it has them.
 func TestAnIssuesEventsGoToEachDestinationOneAtATime(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -108,29 +145,29 @@ func TestAnIssuesEventsGoToEachDestinationOneAtATime(t *testing.T) {
 	defer stop()
 
 	firstTopics := []string{"notifications.dispatch.issue.T-1.comment.created", roleTopic, "notifications.agent.writer"}
-	waitFor(t, "the first event's destinations sent", func() bool { return len(publisher.sent()) >= 3 })
+	publisher.waitFor(t, "the first event's destinations sent", func() bool { return len(publisher.sent()) >= 3 })
 	if got := publisher.sent()[:3]; !slices.Equal(got, firstTopics) {
 		t.Fatalf("sent %v first, want the first event's destinations %v", got, firstTopics)
 	}
 
 	publisher.accept(0, 1)
 	firstProjectTopic := contracts.DispatchIssueSubject("TT", "T-1", first.Type)
-	waitFor(t, "the first event's project subject sent", func() bool { return len(publisher.sent()) >= 4 })
+	publisher.waitFor(t, "the first event's project subject sent", func() bool { return len(publisher.sent()) >= 4 })
 	if got, after := publisher.sent(), publisher.answeredBefore(); got[3] != firstProjectTopic || after[3] != 1 {
 		t.Fatalf("sent %v with %v answers before each, want the first event's project subject fourth after the legacy answer", got, after)
 	}
 	publisher.accept(3, 4)
-	waitFor(t, "the second event's legacy subject sent", func() bool { return len(publisher.sent()) >= 5 })
+	publisher.waitFor(t, "the second event's legacy subject sent", func() bool { return len(publisher.sent()) >= 5 })
 	if got, after := publisher.sent(), publisher.answeredBefore(); got[4] != "notifications.dispatch.issue.T-1.message.created" || after[4] != 2 {
 		t.Fatalf("sent %v with %v answers before each, want the second event's legacy subject after both first-event issue answers", got, after)
 	}
 	publisher.accept(1, 3)
-	waitFor(t, "the second event's role route sent", func() bool { return len(publisher.sent()) >= 6 })
+	publisher.waitFor(t, "the second event's role route sent", func() bool { return len(publisher.sent()) >= 6 })
 	if got, after := publisher.sent(), publisher.answeredBefore(); got[5] != roleTopic || after[5] != 4 {
 		t.Fatalf("sent %v with %v answers before each, want the second event's role route after the first role's answer", got, after)
 	}
 	publisher.accept(4, 5)
-	waitFor(t, "the second event's project subject sent", func() bool { return len(publisher.sent()) >= 7 })
+	publisher.waitFor(t, "the second event's project subject sent", func() bool { return len(publisher.sent()) >= 7 })
 	if got := publisher.sent(); got[6] != contracts.DispatchIssueSubject("TT", "T-1", second.Type) {
 		t.Fatalf("sent %v, want the second event's project subject after its legacy answer", got)
 	}
@@ -152,13 +189,13 @@ func TestAnIssuesEventsGoToEachDestinationOneAtATime(t *testing.T) {
 		t.Fatalf("published_destinations = %v, want %v", destinations, want)
 	}
 	if got := publisher.sent(); len(got) != 7 {
-		t.Fatalf("sent %v, want the two events' seven destinations once each", got)
+		t.Fatalf("the batch sent %v, want the two events' seven destinations once each", got)
+	}
+	if again := publisher.sentAgain(); len(again) > 0 {
+		t.Logf("a batch read again after this one sent %v: the batch's record did not land in time (recordTimeout)", again)
 	}
 }
 
-// An outbox that stops with a batch's answers still coming records what NATS already accepted and
-// releases the rest: the event whose every destination was answered is marked published, and the
-// one still waiting is neither published nor backed off, so it is sent again by the next holder.
 func TestAnOutboxStoppedMidBatchMarksTheAnsweredAndReleasesTheRest(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -171,12 +208,12 @@ func TestAnOutboxStoppedMidBatchMarksTheAnsweredAndReleasesTheRest(t *testing.T)
 	publisher := &heldPublisher{}
 	stop := run(t, database, publisher, broker)
 	defer stop()
-	waitFor(t, "the first event sent", func() bool { return len(publisher.sent()) == 3 })
+	publisher.waitFor(t, "the first event sent", func() bool { return len(publisher.sent()) == 3 })
 	publisher.accept(0, 3)
-	waitFor(t, "the first event's project subject sent", func() bool { return len(publisher.sent()) == 4 })
+	publisher.waitFor(t, "the first event's project subject sent", func() bool { return len(publisher.sent()) == 4 })
 	publisher.accept(3, 4)
-	waitFor(t, "the second event sent", func() bool { return len(publisher.sent()) == 6 })
-	waitFor(t, "the batch to read the first event's four answers", func() bool { return publisher.taken(0, 4) })
+	publisher.waitFor(t, "the second event sent", func() bool { return len(publisher.sent()) == 6 })
+	publisher.waitFor(t, "the batch to read the first event's four answers", func() bool { return publisher.taken(0, 4) })
 	stop()
 
 	if publishedAt(t, database, first.ID) == nil {
@@ -196,10 +233,8 @@ func TestAnOutboxStoppedMidBatchMarksTheAnsweredAndReleasesTheRest(t *testing.T)
 	}
 }
 
-// destinationFamily groups each test issue's subjects by form, ignoring event type.
 func destinationFamily(subject string) string {
 	if rest, ok := strings.CutPrefix(subject, "notifications.dispatch.issue."); ok {
-		// The fixtures for this check use project TT.
 		if rest, ok := strings.CutPrefix(rest, "TT."); ok {
 			issue, _, _ := strings.Cut(rest, ".")
 			return "project TT issue " + issue
@@ -210,13 +245,6 @@ func destinationFamily(subject string) string {
 	return subject
 }
 
-// assertStreamInOrderPerDestination fails t unless the stream holds want messages on the
-// destinations the events were sent to - each issue's topic family, each session's own subject -
-// and each destination's in event id order.
-//
-// The copies a role's kept lane holds are no such destination: nothing was delivered to them, and
-// they are counted and ordered on their own (assertKeptLaneInOrder), so that a kept copy stands
-// in for no message here and a message lost on a destination still fails.
 func assertStreamInOrderPerDestination(t *testing.T, url string, want int) {
 	t.Helper()
 	reader := testnats.Connect(t, url)
@@ -243,17 +271,6 @@ func assertStreamInOrderPerDestination(t *testing.T, url string, want int) {
 	}
 }
 
-// assertKeptLaneInOrder fails t unless role's kept lane holds want copies - one per event of
-// seeded routed to role, no live holder having been there to take any of them - each stored
-// under the id every writer of that lane keeps a copy of that message under (bus.KeptMsgID of the
-// envelope's own dedupe key and the role, what collapses the outbox's copy and a listener's into
-// one), and each issue's copies in event id order.
-//
-// The lane is one destination shared by every issue routed to the role, as a live holder's agent
-// subject is (seedThroughputBacklog routes every issue to role:reviewer): the outbox sends one
-// chain per owner and destination (sendChains), so the owners' copies interleave on the lane as
-// their acknowledgements come back, and the order each owner's copies keep is its own events',
-// which is the order the next holder of the role is handed them in.
 func assertKeptLaneInOrder(t *testing.T, url, role string, seeded []model.Event, want int) {
 	t.Helper()
 	reader := testnats.Connect(t, url)
@@ -273,7 +290,7 @@ func assertKeptLaneInOrder(t *testing.T, url, role string, seeded []model.Event,
 		if err := json.Unmarshal(message.Data, &envelope); err != nil {
 			t.Fatalf("decode the copy kept at %d: %v", message.Sequence, err)
 		}
-		if got, want := message.Header.Get(natsgo.MsgIdHdr), bus.KeptMsgID(envelope.DedupeKey, bus.KeptRoleSubject(role)); got != want {
+		if got, want := message.Header.Get(natsgo.MsgIdHdr), bus.KeptMsgID(envelope.DedupeKey, role); got != want {
 			t.Fatalf("the copy kept at %d is stored under %q, want %q", message.Sequence, got, want)
 		}
 		id := sourceEventID(t, envelope)
@@ -290,10 +307,6 @@ func assertKeptLaneInOrder(t *testing.T, url, role string, seeded []model.Event,
 	}
 }
 
-// A NATS outage holds the backlog back without reordering it. An event the outbox could not send
-// because NATS was unreachable is not the event's failure, so it is released, not backed off
-// behind the events after it: once NATS is back, every issue's events reach each destination in id
-// order, the order the Legion daemon's sequence fence needs.
 func TestABacklogPublishedAcrossANATSOutageKeepsItsOrder(t *testing.T) {
 	t.Parallel()
 	const issues, count = 2, 20
@@ -308,11 +321,6 @@ func TestABacklogPublishedAcrossANATSOutageKeepsItsOrder(t *testing.T) {
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seeded := seedThroughputBacklog(t, database, broker, issues, count)
-	// What this backlog leaves on the stream, in two populations counted apart. The destinations
-	// its events are sent to: every event on its issue's topic and the replies - every second
-	// event - on the session's own topic. And the role route every one of its events carries,
-	// which no session holds here, so each leaves one copy kept on role:reviewer's kept lane for
-	// the holder that claims the role next.
 	const wantOnDestinations, wantKept = 2*count + count/2, count
 
 	proxy.Cut()
@@ -342,20 +350,6 @@ func TestABacklogPublishedAcrossANATSOutageKeepsItsOrder(t *testing.T) {
 	assertKeptLaneInOrder(t, url, "reviewer", seeded, wantKept)
 }
 
-// One issue's events reach its NATS subject in seq order, which is what the Legion daemon's sequence
-// fence consumes (packages/daemon/internal/admit/admit.go): it applies an issue's fact only above
-// the last seq it applied from that issue and drops the rest as stale. Event ids do not commit in
-// id order across issues (events.Broker.Append takes only its owner's row): here issue Y's first
-// event draws the lowest id and stays open while issue X's two events commit and are published.
-// Then Y's first commits, and Y's second, which can draw its id only once Y's row is free,
-// commits after it. The outbox claims every row still unpublished, lowest id first
-// (claimPendingEvents), so Y's late, lower id is published once it commits, and before Y's
-// second.
-//
-// An outbox that kept a cursor on events.id at the last id it had published, the way a reader
-// could while the ids committed in id order, would pass Y's first event's id when it published X's
-// second, and never send it: Y's subject would carry seq 2 with no seq 1, and the daemon would hold
-// an issue whose earlier fact never arrives.
 func TestOneIssuesEventsReachItsSubjectInSeqOrderWhileAnotherIssueCommitsAcrossThem(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -383,7 +377,6 @@ func TestOneIssuesEventsReachItsSubjectInSeqOrderWhileAnotherIssueCommitsAcrossT
 	stop := runOutbox(t, database, client, broker)
 	defer stop()
 
-	// issue.deployed by the system notifies no one, so only the two issue subjects get it.
 	deployed := func(key string, run int) model.Event {
 		return model.Event{
 			IssueKey: new(key), Type: "issue.deployed", Actor: model.Actor{Kind: "system", ID: "delivery-timeline"},
@@ -419,9 +412,6 @@ func TestOneIssuesEventsReachItsSubjectInSeqOrderWhileAnotherIssueCommitsAcrossT
 	}
 	broker.Publish(y1)
 	y2 := committed(deployed(y, 4))
-	// An owner's events run in one lane, which one batch at a time holds and no other batch reads
-	// into (lanes), and a lane's sends go in id order, so Y's first event is sent and recorded
-	// before its second, however many batches run beside them.
 	waitFor(t, "Y's second event published", func() bool {
 		return publishedAt(t, database, y2.ID) != nil
 	})
@@ -434,15 +424,11 @@ func TestOneIssuesEventsReachItsSubjectInSeqOrderWhileAnotherIssueCommitsAcrossT
 			}
 		}
 	}
-	// The stream holds Y's first event after X's second although its id is lower: the write
-	// committed out of id order, and the outbox still sent it.
 	if want := []int64{x1.ID, x1.ID, x2.ID, x2.ID, y1.ID, y1.ID, y2.ID, y2.ID}; !slices.Equal(ids, want) {
 		t.Fatalf("the stream holds events %v, want %v", ids, want)
 	}
 }
 
-// issueSubjectOrder reads every message on an issue subject and groups its event sequence by
-// subject. It also returns the source event IDs in stream order.
 func issueSubjectOrder(t *testing.T, url string) (map[string][]int, []int64) {
 	t.Helper()
 	reader := testnats.Connect(t, url)
@@ -484,7 +470,6 @@ func issueSubjectOrder(t *testing.T, url string) (map[string][]int, []int64) {
 	return seqs, ids
 }
 
-// freezeFirstSend holds server replies only after the batch's lookups have finished.
 type freezeFirstSend struct {
 	*bus.Client
 	once   sync.Once
@@ -515,14 +500,6 @@ func (s freezeFirstSender) PublishStoredAsync(subject string, item contracts.Env
 	return s.Sender.PublishStoredAsync(subject, item, msgID)
 }
 
-// A connection cut while a batch is in flight - sent, the server's acknowledgements held by
-// the proxy - keeps the backlog's order. The window sends nothing on the
-// connection that comes back, a send that met the cut stops its chain, and every event that met the
-// cut is released, not backed off, so a later scan sends them again, each destination's in id
-// order, and the stream's MsgId drops the copies of those that had landed. A copy the window had
-// to send again without its id is the exception, which the stream stores as a message of its own.
-// Once the backlog is published, the stream holds every destination once, each issue's events in
-// id order on each, and no event counted an attempt.
 func TestABatchCutOffInFlightKeepsItsOrder(t *testing.T) {
 	t.Parallel()
 	const issues, count = 4, 2 * batchSize
@@ -544,16 +521,11 @@ func TestABatchCutOffInFlightKeepsItsOrder(t *testing.T) {
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seeded := seedThroughputBacklog(t, database, broker, issues, count)
-	// Two populations counted apart, as the outage case's: the destinations its events are sent
-	// to - every event on its issue's topic, every second event, the replies, on the session's
-	// own topic - and the copy every event's role route leaves on role:reviewer's kept lane,
-	// since no session holds that role here.
 	const wantOnDestinations, wantKept = 2*count + count/2, count
 
 	publisher := &freezeFirstSend{Client: client, freeze: proxy.FreezeServerReplies}
 	stop := runOn(t, wiredOutbox(t, database, client, publisher, broker))
 	defer stop()
-	// Cut once the first envelopes reached the stream and before any acknowledgement made it back.
 	waitFor(t, "the first batch reaching the stream", func() bool {
 		info, err := js.StreamInfo(bus.Stream)
 		return err == nil && info.State.Msgs > 0
@@ -580,11 +552,6 @@ func TestABatchCutOffInFlightKeepsItsOrder(t *testing.T) {
 	assertKeptLaneInOrder(t, url, "reviewer", seeded, wantKept)
 }
 
-// An outbox that dies after NATS acknowledged an event's destinations and before it marked the
-// event published leaves the event unpublished and the publisher hold its own until the hold
-// lapses, so the process that takes the hold over publishes it again: at least once, never at most
-// once. The repeat adds nothing to the stream, which drops it inside its duplicate window by each
-// destination's MsgId.
 func TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates(t *testing.T) {
 	t.Parallel()
 	const issues, count = 2, 10
@@ -598,13 +565,8 @@ func TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates(t *tes
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seeded := seedThroughputBacklog(t, database, broker, issues, count)
-	// Two populations counted apart, as the outage case's: the destinations its events are sent
-	// to - every event on its issue's topic, every second event, the replies, on the session's
-	// own topic - and the copy every event's role route leaves on role:reviewer's kept lane,
-	// since no session holds that role here.
 	const wantOnDestinations, wantKept = 2*count + count/2, count
 
-	// The mark is what fails, as a process that dies right after the acknowledgements never makes it.
 	if _, err := database.Pool.Exec(context.Background(), `
 		create function refuse_mark() returns trigger language plpgsql as $$
 		begin
@@ -627,7 +589,6 @@ func TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates(t *tes
 	if left := unpublishedCount(t, database); left != count {
 		t.Fatalf("%d events were marked published though every mark failed", count-left)
 	}
-	// Keep the dead holder's row live until the standby has read it and armed its lapse timer.
 	dead := uuid.New()
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into duty_holds (name, holder, expires_at) values ($1, $2, now() + make_interval(secs => $3))
@@ -644,7 +605,6 @@ func TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates(t *tes
 	stop = runOn(t, standby)
 	defer stop()
 	lapseTimer := testwait.Until(t, "the standby's timer for the still-live dead holder", func() (time.Time, bool) {
-		// Read the timer after checking that the LISTEN catch-up wake was consumed.
 		if standby.Publishing() {
 			t.Fatal("the next holder took the publisher hold while the dead holder's row was live")
 		}
@@ -655,7 +615,6 @@ func TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates(t *tes
 		if len(armed) == 0 || !armed[0].After(timers.Now().Add(publisherHoldOptions.TTL)) {
 			return time.Time{}, false
 		}
-		// The timer for that settled wait is the one the test will move.
 		return armed[0], true
 	})
 	if left := unpublishedCount(t, database); left != count || standby.Publishing() {

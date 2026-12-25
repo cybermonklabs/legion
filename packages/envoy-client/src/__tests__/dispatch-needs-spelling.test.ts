@@ -25,8 +25,6 @@ let older = false;
 
 function serverAnswer(answer: Record<string, unknown>) {
   if (!older) return answer;
-  // Omit needs after routeAnswer has filled current-server defaults so the test exercises a real
-  // earlier server shape rather than a stub that still echoes needs.
   const legacy = { ...answer };
   delete legacy.needs;
   return legacy;
@@ -93,25 +91,26 @@ async function run(argv: readonly string[]) {
   return { code, stdout, stderr };
 }
 
-const commands = [["issue", "--project", "DSP", "--title", "A waiting issue", "--force"]] as const;
+const CREATE = ["issue", "--project", "DSP", "--title", "A waiting issue", "--force"];
+const LINKS = ["--blocked-by", "DSP-2", "--blocked-by", "OTHER-3"];
 
-for (const command of commands) {
-  test(`${command[0]} sends equal needs and blocked_by lists`, async () => {
-    const result = await run([...command, "--blocked-by", "DSP-2", "--blocked-by", "OTHER-3"]);
-    expect(result.code, result.stderr + result.stdout).toBe(0);
-    const writes = requests.filter(({ method }) => method === "POST" || method === "PATCH");
-    expect(writes).toHaveLength(1);
-    expect(writes[0]?.body.needs).toEqual(["DSP-2", "OTHER-3"]);
-    expect(writes[0]?.body.blocked_by).toEqual(writes[0]?.body.needs);
-  });
-
-  test(`${command[0]} still sends equal dependency lists and reads blocked_by from an earlier server`, async () => {
-    older = true;
-    const result = await run([...command, "--blocked-by", "DSP-2", "--blocked-by", "OTHER-3"]);
-    expect(result.code, result.stderr + result.stdout).toBe(0);
-    const writes = requests.filter(({ method }) => method === "POST" || method === "PATCH");
-    expect(writes).toHaveLength(1);
-    expect(writes[0]?.body.needs).toEqual(["DSP-2", "OTHER-3"]);
-    expect(writes[0]?.body.blocked_by).toEqual(writes[0]?.body.needs);
-  });
+function requireEqualLists() {
+  const writes = requests.filter(({ method }) => method === "POST" || method === "PATCH");
+  expect(writes).toHaveLength(1);
+  expect(writes[0]?.body.needs).toEqual(["DSP-2", "OTHER-3"]);
+  expect(writes[0]?.body.blocked_by).toEqual(writes[0]?.body.needs);
 }
+
+test("issue sends equal needs and blocked_by lists", async () => {
+  const result = await run([...CREATE, ...LINKS]);
+  expect(result.code, result.stderr + result.stdout).toBe(0);
+  requireEqualLists();
+});
+
+test("issue sends equal lists to an earlier server and takes its answer, which has no needs", async () => {
+  older = true;
+  const result = await run([...CREATE, ...LINKS]);
+  expect(result.code, result.stderr + result.stdout).toBe(0);
+  expect(result.stdout).toStartWith("Created DSP-1: A waiting issue");
+  requireEqualLists();
+});

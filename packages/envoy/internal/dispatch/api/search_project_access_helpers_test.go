@@ -12,15 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// everyProjectViewer is the server's viewer, which sees every project.
 var everyProjectViewer = *model.ServerViewer
 
-// withoutViewer removes the caller's viewer, the last search statement argument.
-func withoutViewer(arguments []any) []any {
+func withoutViewer[T any](arguments []T) []T {
 	return slices.Clone(arguments[:len(arguments)-1])
 }
 
-// seedMember creates a member and optionally adds them to a project's access list.
 func seedMember(t *testing.T, database *store.Store, deps Deps, email, kind, project string) {
 	t.Helper()
 	seedExec(t, database, "member "+email, `insert into people (email, member_kind) values ($1, $2)
@@ -29,25 +26,28 @@ func seedMember(t *testing.T, database *store.Store, deps Deps, email, kind, pro
 		return
 	}
 	ctx := context.Background()
-	accessWrite(t, database, "name "+email+" on "+project+"'s access list", func(tx pgx.Tx, bucket *access.BucketWrite) error {
-		_, _, err := access.AddPrincipal(ctx, tx, bucket, deps.Events, project, access.PrincipalPerson, email, model.Actor{Kind: "user", ID: "alice"})
+	accessWrite(t, database, "name "+email+" on "+project+"'s access list", func(tx pgx.Tx) error {
+		_, _, err := access.AddPrincipal(ctx, tx, deps.Events, project, access.PrincipalPerson, email, model.Actor{Kind: "user", ID: "alice"})
 		return err
 	})
 }
 
-// accessWrite commits an access write through the access package's transaction and bucket lifecycle.
-func accessWrite(t *testing.T, database *store.Store, what string, write func(tx pgx.Tx, bucket *access.BucketWrite) error) {
+func accessWrite(t *testing.T, database *store.Store, what string, write func(tx pgx.Tx) error) {
 	t.Helper()
 	ctx := context.Background()
-	if err := access.WriteWithBucket(ctx, database.Pool.Begin, access.NoBucket(), write); err != nil {
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin %s: %v", what, err)
+	}
+	defer tx.Rollback(ctx)
+	if err := write(tx); err != nil {
 		t.Fatalf("%s: %v", what, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit %s: %v", what, err)
 	}
 }
 
-// seedConversationFileComment stores a file of the conversation of conversationSession and a
-// comment on it holding "zebraquill", and answers the comment's id. No route writes a comment on a
-// conversation's file (ARTIFACT_AGENT_OWNED); a row an older binary left is what a search reads, as
-// TestArtifactReadsServeARowWithNoProject seeds it.
 func seedConversationFileComment(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var file string

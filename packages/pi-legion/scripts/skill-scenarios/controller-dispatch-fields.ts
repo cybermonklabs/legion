@@ -13,18 +13,16 @@ function exclusions(...groups: (readonly [fields: string, reason: string])[]) {
 }
 
 const ACTOR_MEMBERS =
-  "act.scopes.[] act.session act.token_id act.token_name id kind origin.cwd origin.host origin.machine origin.pane origin.session_title origin.tmux owner project service";
+  "act.agent act.run act.scopes.[] act.session act.token_id act.token_name id kind origin.cwd origin.host origin.machine origin.pane origin.session_title origin.tmux owner project service";
 const under = (prefix: string, members: string) =>
   members
     .split(" ")
     .map((field) => `${prefix}.${field}`)
     .join(" ");
 
-// OpenAPI string fields that the scorer and T40 leave out. Match whole field paths; a known
-// object name does not exempt new members of that object.
 const BODY = exclusions(
   [
-    "actor agent assignee default_assignee owner session sessions.[] session_ids.[]",
+    "actor agent assignee default_assignee owner session sessions.[] session_ids.[] step_session",
     "attribution or recipients",
   ],
   [under("actor", ACTOR_MEMBERS), "writer identity and origin"],
@@ -33,7 +31,7 @@ const BODY = exclusions(
     "routing or membership",
   ],
   [
-    "advances.[] artifact artifact_id ask_id blocked_by.[] check components.ids.[] id issue key needs.[] needs_add.[] needs_remove.[] parent project project.[]",
+    "advances.[] artifact artifact_id ask_id blocked_by.[] check components.ids.[] id issue key needs.[] needs_add.[] needs_remove.[] parent project project.[] projects.[]",
     "references to other records",
   ],
   [
@@ -49,7 +47,7 @@ const BODY = exclusions(
     "keys, selectors or scope codes",
   ],
   [
-    "components.mode delivery kind kind.[] phase priority.[] role route state status type type.[] urgency urgency.[] visibility",
+    "components.mode delivery kind kind.[] member_kind phase priority.[] role route state status type type.[] urgency urgency.[] visibility",
     "state or routing tags",
   ],
   ["command_outcome", "terminal-outcome enum metadata, not person-written prose"],
@@ -58,7 +56,7 @@ const BODY = exclusions(
     "enum choices for workflow steps, results or plan source",
   ],
   [
-    "cleared_before deployed_at dismiss_through ended_at expected_answer_at expected_edited_at newest_reply read_through snoozed_until started_at",
+    "cleared_before deployed_at dismiss_through ended_at expected_answer_at expected_edited_at expires_at newest_reply read_through snoozed_until started_at",
     "timestamps and cursors",
   ],
   [
@@ -114,6 +112,38 @@ const SCOPED_BODY = [
     fields: exclusions([
       "profile",
       "the role profile the daemon launched the run's agent with (legacy or rebuilt), not person-written prose",
+    ]),
+  },
+  {
+    match: routes([
+      ["PUT", "/api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"],
+      ["PUT", "/api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"],
+      [
+        "PUT",
+        "/api/v1/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
+      ],
+      [
+        "PUT",
+        "/api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
+      ],
+    ]),
+    fields: exclusions(
+      [
+        "step report",
+        "the attesting run's step record id and its handoff id, references to other records",
+      ],
+      ["source_head read_head", "commit ids, references to code"],
+      ["verdict", "pass, fail or read, a state tag the daemon writes, not person-written prose"]
+    ),
+  },
+  {
+    match: routes([
+      ["PUT", "/api/v1/issues/{key}/plans/{id}"],
+      ["PUT", "/api/v2/issues/{key}/plans/{id}"],
+    ]),
+    fields: exclusions([
+      "tasks.[].attesters.[].task",
+      "the id of a plan task that attests another, a task identifier",
     ]),
   },
   {
@@ -238,42 +268,29 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
-      ["PUT", "/api/v1/access-groups/{name}"],
-      ["PUT", "/api/v2/access-groups/{name}"],
-    ]),
-    fields: exclusions(["members.[]", "routing or membership"]),
-  },
-  {
-    match: routes([
-      ["PUT", "/api/v1/members/{email}"],
-      ["PUT", "/api/v2/members/{email}"],
-    ]),
-    fields: exclusions(["member_kind", "state or routing tags"]),
-  },
-  {
-    match: routes([
-      ["PATCH", "/api/v1/projects/{key}/access"],
-      ["PUT", "/api/v2/projects/{key}/access"],
-    ]),
-    fields: exclusions(["visibility", "state or routing tags"]),
-  },
-  {
-    match: routes([
-      ["POST", "/api/v1/me/agent-tokens"],
-      ["PATCH", "/api/v1/me/agent-tokens/{id}"],
-      ["POST", "/api/v2/me/agent-tokens"],
-      ["PATCH", "/api/v2/me/agent-tokens/{id}"],
-    ]),
-    fields: exclusions(["projects.[]", "references to other records"]),
-  },
-  {
-    match: routes([
       ["POST", "/api/v1/projects/{key}/delivery-rank"],
       ["POST", "/api/v2/projects/{key}/delivery-rank"],
     ]),
     fields: exclusions([
       "holding.[] returned.[] starting.[] waiting.[]",
       "issue keys of a read-only rank request",
+    ]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/delivery-rank"],
+      ["POST", "/api/v2/delivery-rank"],
+    ]),
+    fields: exclusions(["issues.[]", "issue keys of a read-only rank request"]),
+  },
+  {
+    match: routes([
+      ["PUT", "/api/v1/settings/new-issue"],
+      ["PUT", "/api/v2/settings/new-issue"],
+    ]),
+    fields: exclusions([
+      "label",
+      "the label the search bar's new issues carry, a deployment configuration selector",
     ]),
   },
   {
@@ -292,10 +309,48 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["POST", "/api/v1/artifacts/{id}/_test/block-cut"],
+      ["POST", "/api/v2/_test/artifacts/{id}/block-cut"],
+    ]),
+    fields: exclusions(["block_id excerpt text", "test-only control input"]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/artifacts/{id}/_test/stored-version"],
+      ["POST", "/api/v2/_test/artifacts/{id}/stored-version"],
+    ]),
+    fields: exclusions(["markdown task_progress yjs_update_v1_b64", "test-only control input"]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/writes/_test/slow"],
       ["POST", "/api/v2/_test/writes/slow"],
     ]),
     fields: exclusions(["method path", "test-only control input"]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/github/_test/age"],
+      ["POST", "/api/v2/_test/github/age"],
+    ]),
+    fields: exclusions(["github_user_id person repository", "test-only control input"]),
+  },
+  {
+    match: routes([
+      ["PUT", "/api/v1/artifacts/_test/safe-delete"],
+      ["PUT", "/api/v2/_test/artifacts/safe-delete"],
+    ]),
+    fields: exclusions([
+      "fail_next_append hold_off_artifact parked_append_pause settlement_commit_pause",
+      "test-only control input",
+    ]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/artifacts/{id}/_test/delete-mark"],
+      ["POST", "/api/v2/_test/artifacts/{id}/delete-mark"],
+    ]),
+    fields: exclusions(["action", "test-only control input"]),
   },
   {
     match: routes([
@@ -312,6 +367,61 @@ const SCOPED_BODY = [
         "the person's selection of words already in that ask or document, addressing the passage to define",
       ]
     ),
+  },
+  {
+    match: routes([["POST", "/api/v2/projects/{key}/legion-outages"]]),
+    fields: exclusions(
+      ["action", "state or routing tags (join or end)"],
+      ["subject", "references to other records (the obligation's subject)"]
+    ),
+  },
+  {
+    match: routes([["POST", "/api/v2/going-runs"]]),
+    fields: exclusions(
+      [
+        "continues context.block context.issue context.path context.project",
+        "references to other records (the run it follows, and the page, project, issue and block it was asked from)",
+      ],
+      ["level line mode", "state or routing tags"]
+    ),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/me/push-subscriptions"],
+      ["POST", "/api/v2/me/push-subscriptions"],
+    ]),
+    fields: exclusions([
+      "endpoint keys.auth keys.p256dh",
+      "the Web Push endpoint and keys the browser issued, not person-written prose",
+    ]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/messages/{id}/deliveries/{attempt}/accept"],
+      ["PUT", "/api/v2/messages/{id}/deliveries/{attempt}/state"],
+    ]),
+    fields: exclusions([
+      "first_handling",
+      "the listener's record of the attempt's first handoff, a proof token",
+    ]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v2/session-moves"],
+      ["POST", "/api/v2/session-moves/assign"],
+      ["POST", "/api/v2/session-moves/consume"],
+    ]),
+    fields: exclusions([
+      "generation person registration_proof sandbox_uid session_id",
+      "session move identifiers, proof, timestamp and owner login",
+    ]),
+  },
+  {
+    match: routes([
+      ["PUT", "/api/v1/projects/{key}/privacy-state/acks/{store}"],
+      ["PUT", "/api/v2/projects/{key}/privacy-state/acks/{store}"],
+    ]),
+    fields: exclusions(["held", "state or routing tags (held or none)"]),
   },
 ];
 

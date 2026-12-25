@@ -8,8 +8,9 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/issues/{key}/messages",
 	Auth:    authAny,
+	Sight:   sightPath,
 	Description: "Post an issue message; target and delivery address a session or role. A reply names the message it answers in in_reply_to, and one block of it in in_reply_to_block. " + replyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE") + " A reply to a deleted message is 409 POST_DELETED: a withdrawn post takes no new text." +
-		" " + sessionSightDescription("A target that is a session, a role whose holder is a session, or the session a person's reply inherits from its thread,", "the issue's") +
+		" " + projectNamesDescription + limitedLinkMentionDescription +
 		" POST /api/v1/agents/{session_id}/messages also accepts in_reply_to_block. For the delivery callback " +
 		"POST /api/v1/messages/{id}/reply, it names a block of that message and is not allowed on a " +
 		"follow-up. If in_reply_to_block is set, a missing in_reply_to or a block no longer on the parent " +
@@ -21,7 +22,8 @@ var _ = declareRoute(routeDecl{
 	Handler:    (*server).createMessage,
 	Successor:  successorIs(http.MethodPost, "/issues/{key}/messages"),
 	WriteClass: scopeProject,
+	Delegation: delegationIssueMessage,
 	Shape: routeShape{
-		Status: http.StatusCreated, Response: shapedMessage{}, Request: createMessageInput{}, Advice: writeAdvice{},
+		Status: http.StatusCreated, Response: issueMessageResponse{}, Request: createMessageInput{}, Advice: writeAdvice{},
 	},
 })

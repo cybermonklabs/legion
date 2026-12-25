@@ -7,6 +7,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodDelete, Pattern: "/artifacts/{id}/subscribers/{session_id}", Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
 		Description: "Unsubscribe a session from a project document's topics: a session removes its own subscription " +
 			"with no scope, a bearer that proves no session naming itself in actor, and removing another session's " +
 			"needs the person scope, 403 OAUTH_SCOPE_REQUIRED. The topics scoped to this " +
@@ -14,9 +15,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"subscription.removed are appended on the document. 204. 409 NOT_REMOVABLE where only a broader topic matches, " +
 			"404 SUBSCRIBER_NOT_FOUND for a session that is not subscribed, 502 ENVOY_UNSUBSCRIBE_FAILED, 503 " +
 			"ENVOY_UNAVAILABLE, 400 ARTIFACT_LINKED or ARTIFACT_AGENT_OWNED, 404 ARTIFACT_NOT_FOUND for a document that " +
-			"does not exist or is of a project the caller does not see, to every caller, a person at a browser and a " +
-			"credential holding the person scope among them, answered before any refusal the handler makes and " +
-			"before the Envoy listener is asked.",
+			"does not exist. A document of a project the caller does not see, whatever scopes its credential holds, is " +
+			"answered exactly as one that does not exist, and the Envoy listener is not asked.",
 		Handler:  s.unsubscribeArtifactSessionV2,
 		Resource: "subscribers", Kind: kindItem, Key: "{session_id}",
 		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},

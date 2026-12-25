@@ -22,6 +22,7 @@ go_library(
 
 go_test(
     name = "volumestat_test",
+    size = "small",
     srcs = [
         "volumestat_linux_test.go",
         "volumestat_test.go",

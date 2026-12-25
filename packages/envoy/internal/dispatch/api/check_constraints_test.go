@@ -4,27 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"net/http"
-	"net/http/httptest"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
-
-func TestTheCheckRowsAgreeWithResultCommitSHA(t *testing.T) {
-	t.Parallel()
-	db := storetest.Open(t)
-	for _, check := range []string{"check_results_commit_sha_check", "spec_check_results_commit_sha_check", "deploys_commit_sha_check"} {
-		holdStringCheckRows(t, db, check, "commit_sha", resultCommitSHA.MatchString,
-			strings.Repeat("a", 39), strings.Repeat("a", 40), strings.Repeat("a", 41),
-			"0123456789abcdef0123456789abcdef01234567", strings.Repeat("A", 40), strings.Repeat("g", 40), strings.Repeat("0", 39)+"-", strings.Repeat("a", 40)+"\n")
-	}
-}
 
 func TestTheCheckRowsAgreeWithDeployProgram(t *testing.T) {
 	t.Parallel()
@@ -121,33 +107,6 @@ func TestTheCheckRowsAgreeWithValidSpecCheckResultInput(t *testing.T) {
 		input := specCheckResultInput{Check: "done", Commit: headCommit, Verdict: verdict}
 		return validSpecCheckResultInput(input, []byte(`{}`)) == nil
 	}, "pass", "fail", "could_not_run", "", "Pass", "skipped")
-}
-
-// The CHECKs bound the stored, sorted, distinct list, not the raw request or the viewer's
-// membership. Give tokenProjects that same list and a viewer that sees every key in it.
-func TestTheCheckRowsAgreeWithTokenProjects(t *testing.T) {
-	t.Parallel()
-	db := storetest.Open(t)
-	var rows []storetest.CheckRow
-	for _, count := range []int{0, 1, 16, 17} {
-		projects := make([]string, count)
-		for index := range projects {
-			projects[index] = fmt.Sprintf("CHECK%02d", index)
-		}
-		requested := slices.Clone(projects)
-		response := httptest.NewRecorder()
-		stored, accepted := tokenProjects(response, httptest.NewRequest(http.MethodPost, "/api/v1/me/agent-tokens", nil),
-			model.Viewer{Sees: projects}, &requested)
-		if accepted && !slices.Equal(stored, projects) {
-			t.Fatalf("%d normalized keys: tokenProjects stored %v, want %v", count, stored, projects)
-		}
-		rows = append(rows, storetest.CheckRow{
-			Name: fmt.Sprintf("%d normalized keys", count), Values: map[string]any{"projects": projects}, Go: accepted,
-		})
-	}
-	for _, check := range []string{"agent_tokens_projects_check", "agent_read_tokens_projects_check"} {
-		storetest.HoldCheckRows(t, db, check, rows)
-	}
 }
 
 func holdStringCheckRows(t *testing.T, db *store.Store, check, column string, accepts func(string) bool, values ...string) {

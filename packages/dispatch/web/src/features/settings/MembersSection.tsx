@@ -1,170 +1,143 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
-import { api, apiErrorMessage } from "../../api/client";
-import { membersQuery, whoAmIDetailsQuery } from "../../api/queries";
+import { ApiError, api, apiErrorMessage, isNotOfferedYet } from "../../api/client";
+import { membersQuery, meQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { Member } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
-import { TableCell, TableHeadCell, TableRow } from "../../components/TableShell";
-import { borderDefault, secondaryButtonCompact } from "../../theme/shell-classes";
-import { isConflict } from "../writes/conflicts";
+import { StepButton } from "../../components/StepButton";
+import {
+  TableBody,
+  TableCell,
+  TableEmpty,
+  TableHead,
+  TableHeadCell,
+  TableRow,
+  TableShell,
+} from "../../components/TableShell";
+import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import { settingsFieldLabel, settingsMonoInput } from "./classes";
-import { SettingsTableSection } from "./SettingsTableSection";
+import { settingsMonoInput } from "./classes";
 
-export const MEMBERS_HEADING_ID = "members-heading";
-type MemberKind = Member["member_kind"];
-const kindNames = { full: "Full member", limited: "Limited member" } satisfies Record<
-  MemberKind,
-  string
->;
+const pageSize = 100;
 
-/** Dispatch only serves the membership list and edits to administrators. */
 export function MembersSection(): ReactNode {
-  const identity = useQuery(whoAmIDetailsQuery()).data;
-  if (identity?.kind !== "user" || identity.admin !== true) return null;
-  return <MembersForAdmin />;
-}
-
-/** Lists members first and puts the pre-registration form underneath. */
-function MembersForAdmin(): ReactNode {
   const queryClient = useQueryClient();
-  const query = membersQuery();
-  const members = useQuery(query);
-  const [email, setEmail] = useState("");
-  const [kind, setKind] = useState<MemberKind>("limited");
-  const [duplicate, setDuplicate] = useState(false);
+  const [offset, setOffset] = useState(0);
+  const me = useQuery(meQuery());
+  const canManageMembers = me.data?.admin === true;
+  const query = membersQuery(pageSize, offset);
+  const members = useQuery({
+    ...query,
+    enabled: canManageMembers,
+    placeholderData: keepPreviousData,
+  });
   const save = useKeyedWrite({
     inline: true,
-    label: (input: { email: string; kind: MemberKind; registering?: boolean }) =>
+    label: (input: { email: string; kind: Member["member_kind"] }) =>
       `Member kind for ${input.email}`,
     method: "PUT",
     write: (input, bounds) => api.putMember(input.email, { member_kind: input.kind }, bounds),
-    onSuccess: (saved, input) => {
-      // Saved with no answer to give: the store reads every query again.
+    onSuccess: (saved) => {
       if (saved !== null) {
-        replaceQueryData<Member[]>(queryClient, query.queryKey, (rows = []) =>
-          [...rows.filter((row) => row.email !== saved.email), saved].sort((a, b) =>
-            a.email < b.email ? -1 : 1
-          )
+        replaceQueryData<NonNullable<typeof members.data>>(queryClient, query.queryKey, (page) =>
+          page === undefined
+            ? page
+            : {
+                ...page,
+                items: (page.items ?? []).map((member) =>
+                  member.email === saved.email ? saved : member
+                ),
+              }
         );
       }
-      if (input.registering) setEmail("");
+      void queryClient.invalidateQueries({ queryKey: ["members"] });
+      void queryClient.invalidateQueries({ exact: true, queryKey: meQuery().queryKey });
     },
   });
+  if (!canManageMembers || members.isPending || isNotOfferedYet(members.error)) return null;
+  const page = members.data;
+  const items = page?.items ?? [];
+  const held = save.isPending || members.isError || members.isPlaceholderData;
   return (
-    <SettingsTableSection
-      columns={["Email", "Kind", "Sign-in status"]}
-      description="Change who is a full or limited member, or register someone before their first sign-in."
-      empty="No members yet."
-      heading="Members"
-      headingId={MEMBERS_HEADING_ID}
-      label="Member kinds"
-      noun="members"
-      query={members}
-      row={(member) => (
-        <TableRow key={member.email}>
-          <TableHeadCell scope="row">{member.email}</TableHeadCell>
-          <TableCell>
-            <MemberKindSelect
-              disabled={save.isPending}
-              label={`Member kind for ${member.email}`}
-              onChange={(kind) => save.mutate({ email: member.email, kind })}
-              value={member.member_kind}
-            />
-          </TableCell>
-          <TableCell>{member.signed_in ? "Signed in" : "Not signed in yet"}</TableCell>
-        </TableRow>
+    <section aria-labelledby="members-heading">
+      <h2 className={`text-xl font-semibold ${textPrimaryOnCanvas}`} id="members-heading">
+        Members
+      </h2>
+      {members.isError ? (
+        <QueryError
+          message={apiErrorMessage(members.error, "Could not load members.")}
+          onRetry={() => void members.refetch()}
+          retrying={members.isFetching}
+        />
+      ) : null}
+      {page === undefined ? null : (
+        <>
+          <TableShell label="Members" className="mt-4" holdsControls={items.length > 0}>
+            <TableHead>
+              <TableHeadCell>Email</TableHeadCell>
+              <TableHeadCell>Kind</TableHeadCell>
+            </TableHead>
+            <TableBody>
+              {items.length === 0 ? (
+                <TableEmpty colSpan={2}>No members on this page.</TableEmpty>
+              ) : null}
+              {items.map((member) => (
+                <TableRow key={member.email}>
+                  <TableHeadCell scope="row">
+                    <span className="[overflow-wrap:anywhere]">{member.email}</span>
+                  </TableHeadCell>
+                  <TableCell>
+                    <select
+                      aria-label={`Member kind for ${member.email}`}
+                      className={`min-h-11 ${settingsMonoInput}`}
+                      aria-disabled={held || undefined}
+                      onChange={(event) => {
+                        if (held) return;
+                        const kind = event.target.value === "restricted" ? "restricted" : "full";
+                        if (kind !== member.member_kind) save.mutate({ email: member.email, kind });
+                      }}
+                      value={member.member_kind}
+                    >
+                      <option value="full">Full member</option>
+                      <option value="restricted">Limited member</option>
+                    </select>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </TableShell>
+          {offset > 0 || page.total > page.limit ? (
+            <div
+              className={`mt-2 flex flex-wrap items-center gap-2 text-sm ${textSecondaryOnCanvas}`}
+            >
+              <StepButton
+                ariaDisabled={offset === 0 || held}
+                onClick={() => setOffset(offset - pageSize)}
+              >
+                Previous members
+              </StepButton>
+              <span>Page {Math.floor(offset / pageSize) + 1}</span>
+              <StepButton
+                ariaDisabled={offset + page.limit >= page.total || held}
+                onClick={() => setOffset(offset + pageSize)}
+              >
+                Next members
+              </StepButton>
+            </div>
+          ) : null}
+        </>
       )}
-    >
       {save.isError ? (
         <QueryError
           message={
             stoppedNote(save, "the member change", "saved") ??
-            apiErrorMessage(save.error, "Couldn't save the member change.")
+            (save.error instanceof ApiError && save.error.code === "RESTRICTED_MEMBER_UNAVAILABLE"
+              ? `Limited members are not available yet. ${save.variables?.email ?? "This person"} is still a full member.`
+              : apiErrorMessage(save.error, "Could not change the member kind."))
           }
-          onRetry={isConflict(save.error) ? undefined : save.retry}
-          retrying={save.isPending}
         />
       ) : null}
-      <form
-        className={`mt-6 flex flex-wrap items-end gap-3 rounded-xl border p-4 ${borderDefault}`}
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!members.isSuccess || save.isPending) return;
-          const address = email.trim().toLowerCase();
-          if (members.data.some((member) => member.email === address)) {
-            setDuplicate(true);
-            return;
-          }
-          save.mutate({ email: address, kind, registering: true });
-        }}
-      >
-        <label className={`flex-1 basis-48 ${settingsFieldLabel}`}>
-          Email to pre-register
-          <input
-            className={`min-h-11 ${settingsMonoInput}`}
-            disabled={save.isPending}
-            onChange={(event) => {
-              setEmail(event.target.value);
-              setDuplicate(false);
-            }}
-            required
-            type="email"
-            value={email}
-          />
-        </label>
-        <label className={settingsFieldLabel} htmlFor="pre-register-member-kind">
-          Kind
-          <MemberKindSelect
-            disabled={save.isPending}
-            id="pre-register-member-kind"
-            onChange={setKind}
-            value={kind}
-          />
-        </label>
-        <button
-          className={secondaryButtonCompact}
-          disabled={!members.isSuccess || save.isPending}
-          type="submit"
-        >
-          Pre-register member
-        </button>
-        {duplicate ? (
-          <div className="w-full">
-            <QueryError message="This email is already registered. Change its kind in the list." />
-          </div>
-        ) : null}
-      </form>
-    </SettingsTableSection>
-  );
-}
-
-/** The row and registration form offer the same two member kinds. */
-function MemberKindSelect({
-  disabled,
-  id,
-  label,
-  onChange,
-  value,
-}: {
-  disabled: boolean;
-  id?: string;
-  label?: string;
-  onChange: (kind: MemberKind) => void;
-  value: MemberKind;
-}): ReactNode {
-  return (
-    <select
-      aria-label={label}
-      className={`min-h-11 ${settingsMonoInput}`}
-      disabled={disabled}
-      id={id}
-      onChange={(event) => onChange(event.target.value === "full" ? "full" : "limited")}
-      value={value}
-    >
-      <option value="full">{kindNames.full}</option>
-      <option value="limited">{kindNames.limited}</option>
-    </select>
+    </section>
   );
 }

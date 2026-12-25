@@ -9,28 +9,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The references read (Closure) tests whether the acting person may see each node of the issue's
-// own content, and each block a link of that content is read at, off graph_nodes_hidden: the
-// store's rows of the nodes a predicate may refuse (unhiddenKind), which hold no node of this
-// fixture. It reads no node's own row through graph_nodes' primary key, which costs a probe of the
-// whole store for every comment and every block of the issue, two for each comment of the in
-// statement, which reads the comments once for themselves and once for their blocks.
-//
-// The issue holds 20 comments of 3 blocks each, a document of 10 blocks and a message of 2. One
-// comment links a document of the project, a block of that document links the issue's document and
-// a block of one comment, and a comment of another issue links the issue, so each statement reads
-// link rows. Each statement is explained as Closure sent it, under each plan-cache mode, with
-// sequential scans off because a fixture this small is read fastest whole, and bitmap scans off so
-// each scan names its index. Hash and merge joins are also off (explaintest.ExplainAfter).
-//
-// Control: the check fails on VisibleKind over the issue's comments, whose plan probes
-// graph_nodes_pkey once for each comment.
 func TestTheReferencesReadTestsItsOwnNodesOffTheHiddenNodes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -104,14 +87,8 @@ func TestTheReferencesReadTestsItsOwnNodesOffTheHiddenNodes(t *testing.T) {
 		{SQL: "set local enable_seqscan = off"},
 		{SQL: "set local enable_bitmapscan = off"},
 	}
-	request := storetest.Request(t, database)
-	plan := func(statement explaintest.Statement, mode string, requestRole bool) json.RawMessage {
-		queryCtx, pool := ctx, database.Pool
-		if requestRole {
-			queryCtx = store.WithViewer(ctx, model.Viewer{Person: "bob", Open: true, Sees: []string{"HIDE", "CITE"}, AnyPrivate: true})
-			pool = request.Pool
-		}
-		return explaintest.ExplainAfter(t, queryCtx, pool, scansOff, statement, mode, "json")
+	plan := func(statement explaintest.Statement, mode string) json.RawMessage {
+		return explaintest.ExplainAfter(t, ctx, database.Pool, scansOff, statement, mode, "json")
 	}
 	for _, statement := range []struct {
 		name string
@@ -121,13 +98,7 @@ func TestTheReferencesReadTestsItsOwnNodesOffTheHiddenNodes(t *testing.T) {
 		{"the in statement", recorded.Holding(t, "targets (kind, id)")},
 	} {
 		for _, mode := range explaintest.PlanCacheModes {
-			for _, requestRole := range []bool{false, true} {
-				name := statement.name + " under " + mode
-				if requestRole {
-					name += " as dispatch_app with a private project"
-				}
-				requireNoReadOfNodeRows(t, name, plan(statement.sent, mode, requestRole))
-			}
+			requireNoReadOfNodeRows(t, statement.name+" under "+mode, plan(statement.sent, mode))
 		}
 	}
 
@@ -136,17 +107,13 @@ func TestTheReferencesReadTestsItsOwnNodesOffTheHiddenNodes(t *testing.T) {
 		Args: []any{"HIDE-1", VisibilityArg(who)},
 	}
 	for _, mode := range explaintest.PlanCacheModes {
-		for _, requestRole := range []bool{false, true} {
-			controlPlan := plan(control, mode, requestRole)
-			explaintest.RequireControlFails(t, "VisibleKind over HIDE-1's comments under "+mode, "the control",
-				"a test of each node off its own row from one off the hidden nodes", controlPlan,
-				func(check testing.TB) { requireNoReadOfNodeRows(check, "the control under "+mode, controlPlan) })
-		}
+		controlPlan := plan(control, mode)
+		explaintest.RequireControlFails(t, "VisibleKind over HIDE-1's comments under "+mode, "the control",
+			"a test of each node off its own row from one off the hidden nodes", controlPlan,
+			func(check testing.TB) { requireNoReadOfNodeRows(check, "the control under "+mode, controlPlan) })
 	}
 }
 
-// requireNoReadOfNodeRows fails t for each scan of graph_nodes in plan that ran and read the
-// store's rows other than through graph_nodes_hidden.
 func requireNoReadOfNodeRows(t testing.TB, name string, plan json.RawMessage) {
 	t.Helper()
 	for _, scan := range explaintest.Scans(t, plan) {

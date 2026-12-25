@@ -3,16 +3,14 @@ package api
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -20,8 +18,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -36,8 +36,6 @@ type forwardMergeGitHubOptions struct {
 	missingInstallation bool
 	missingBranch       bool
 	gitHubMergeable     bool
-	// requests, when set, counts every GitHub request, including installation and token reads.
-	requests *atomic.Int32
 }
 
 func forwardMergeGitHub(t *testing.T, opts forwardMergeGitHubOptions) (string, *atomic.Int32, *atomic.Int32) {
@@ -45,9 +43,6 @@ func forwardMergeGitHub(t *testing.T, opts forwardMergeGitHubOptions) (string, *
 	var branchReads atomic.Int32
 	var pullsReads atomic.Int32
 	upstream := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		if opts.requests != nil {
-			opts.requests.Add(1)
-		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/installation":
 			if opts.missingInstallation {
@@ -105,12 +100,7 @@ func forwardMergeTestServer(t *testing.T, githubURL string, worker *conflicts.Cl
 		conflictWorker: worker,
 	}
 	if withApp {
-		key, err := rsa.GenerateKey(rand.Reader, 2048)
-		if err != nil {
-			t.Fatalf("generate fixture key: %v", err)
-		}
-		pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
-		opts.app = &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText}
+		opts.app = &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)}
 	}
 	handler, _, _ := newTestServer(t, opts)
 	return handler
@@ -157,8 +147,8 @@ func TestTheForwardMergeReadAnswersFromTheConflictWorker(t *testing.T) {
 			mu.Lock()
 			gotReq = req
 			mu.Unlock()
-			if !resultCommitSHA.MatchString(req.Base) {
-				http.Error(w, "base is not a full commit SHA (40 lowercase hex digits)", http.StatusBadRequest)
+			if !commitid.Valid(req.Base) {
+				http.Error(w, "base is not a whole commit id", http.StatusBadRequest)
 				return
 			}
 			if len(req.Pairs) != 1 {
@@ -268,7 +258,6 @@ func TestTheForwardMergeReadAnswersFromTheConflictWorker(t *testing.T) {
 			if attempt == 1 {
 				return nil, context.DeadlineExceeded
 			}
-			// A faulty retry would receive a clean answer on attempt 2+.
 			pair := conflicts.ForwardMergePair{From: approvedFrom, To: newTo}
 			if len(req.Pairs) > 0 {
 				pair = req.Pairs[0]
@@ -431,6 +420,90 @@ func TestTheForwardMergeReadAnswersFromTheConflictWorker(t *testing.T) {
 	})
 }
 
+func TestTheForwardMergeReadSaysWhetherEachNewCommitMergesTheBase(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOrigin(t)
+	work := o.Clone(t)
+	s5 := func(line string) string { return "s1\ns2\ns3\ns4\n" + line + "\ns6\ns7\ns8\ns9\n" }
+	base := o.Commit(t, work, o.SHA("main"), "the base edits s5", map[string]string{"s.txt": s5("s5 base")})
+	mergeBase := func(from string, clean bool, files map[string]string) string {
+		o.Git(t, work, "checkout", "--quiet", "--detach", from)
+		if clean {
+			o.Git(t, work, "merge", "--quiet", "--no-ff", "--no-edit", base)
+		}
+		for name, content := range files {
+			if err := os.WriteFile(filepath.Join(work, name), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		o.Git(t, work, "add", "-A")
+		sha := o.Git(t, work, "commit-tree", "-m", "merge the base", "-p", from, "-p", base, o.Git(t, work, "write-tree"))
+		o.Push(t, work, sha)
+		o.Git(t, work, "checkout", "--quiet", "--detach", sha)
+		return sha
+	}
+	clean := mergeBase(o.SHA("p14"), true, nil)
+	resolved := mergeBase(o.SHA("p11"), false, map[string]string{"s.txt": s5("s5 base and priority")})
+	edited := mergeBase(o.SHA("p14"), true, map[string]string{"edit.txt": "an edit the merge adds\n"})
+	ordinary := o.Commit(t, work, o.SHA("p14"), "an ordinary commit", map[string]string{"own.txt": "own\n"})
+
+	realServer := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 2))
+	testcleanup.Add(t, realServer.Close)
+	realWorker := conflicts.NewClient(realServer.URL, realServer.Client())
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req conflicts.ForwardMergeRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			http.Error(w, "invalid worker request", http.StatusBadRequest)
+			return
+		}
+		req.Repo = mergewindowtest.Repo
+		answer, err := realWorker.ForwardMerges(r.Context(), req)
+		if err != nil {
+			t.Error(err)
+			http.Error(w, "forward-merge read failed", http.StatusBadGateway)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(answer); err != nil {
+			t.Error(err)
+		}
+	}))
+	testcleanup.Add(t, worker.Close)
+	githubURL, _, _ := forwardMergeGitHub(t, forwardMergeGitHubOptions{baseSHA: base, mintedToken: "ghs_forward_merge_contents_token"})
+	handler := forwardMergeTestServer(t, githubURL, conflicts.NewClient(worker.URL, worker.Client()), true)
+	for _, row := range []struct {
+		name, from, to string
+		baseOnly, only bool
+		conflicts      []string
+	}{
+		{"a clean merge of the base", o.SHA("p14"), clean, true, true, []string{}},
+		{"a merge of the base that resolves a conflict", o.SHA("p11"), resolved, true, false, []string{resolved}},
+		{"a merge of the base that adds a file neither parent has", o.SHA("p14"), edited, true, false, []string{edited}},
+		{"an ordinary commit", o.SHA("p14"), ordinary, false, false, []string{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			response := agentRequest(t, handler, http.MethodGet, forwardMergePath("acme", "widgets", "main", row.from, row.to), nil, "agent-token")
+			if response.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+			}
+			var got struct {
+				Read             bool     `json:"read"`
+				ForwardMergeOnly bool     `json:"forward_merge_only"`
+				BaseMergesOnly   *bool    `json:"base_merges_only"`
+				ConflictMerges   []string `json:"conflict_merges"`
+				Reason           string   `json:"reason"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if !got.Read || got.Reason != "" || got.BaseMergesOnly == nil || *got.BaseMergesOnly != row.baseOnly ||
+				got.ForwardMergeOnly != row.only || got.ConflictMerges == nil || !slices.Equal(got.ConflictMerges, row.conflicts) {
+				t.Fatalf("answer = %s, want read=true base_merges_only=%t forward_merge_only=%t conflict_merges=%v", response.Body.String(), row.baseOnly, row.only, row.conflicts)
+			}
+		})
+	}
+}
+
 func TestAForwardMergeWorkerHTTPErrorDoesNotExposeRepeatedCredentialsAtTheReadBoundary(t *testing.T) {
 	t.Parallel()
 	const token = "ghs_repeated_fixture_credential_must_not_be_returned"
@@ -452,7 +525,6 @@ func TestAForwardMergeWorkerHTTPErrorDoesNotExposeRepeatedCredentialsAtTheReadBo
 				baseSHA: base, mintedToken: token,
 			})
 			prefix := diagnostic + ": " + strings.Repeat(token+" ", tc.echoes)
-			// Earlier complete echoes shrink; the last echo is incomplete at the raw read bound.
 			lastStart := 512 + len(token) - tc.clippedBytes
 			body := prefix + strings.Repeat("x", lastStart-len(prefix)) + token
 			var workerCalls atomic.Int32
@@ -497,92 +569,5 @@ func TestAForwardMergeWorkerHTTPErrorDoesNotExposeRepeatedCredentialsAtTheReadBo
 				t.Fatalf("workerCalls = %d, want 1", workerCalls.Load())
 			}
 		})
-	}
-}
-
-// A forward-merge read must not let the App's contents token or a redirected installation lookup
-// reveal a repository the request viewer cannot read. Its hidden answer is the same not-read
-// answer as an uninstalled repository, and neither GitHub nor the worker is asked.
-func TestTheForwardMergeReadKeepsAHiddenRepositoryUnreadable(t *testing.T) {
-	t.Parallel()
-	const (
-		base  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-		from  = "1111111111111111111111111111111111111111"
-		to    = "2222222222222222222222222222222222222222"
-		token = "ghs_forward_merge_visibility"
-	)
-	app := &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)}
-	var githubCalls, workerCalls atomic.Int32
-	githubURL, _, _ := forwardMergeGitHub(t, forwardMergeGitHubOptions{
-		baseSHA: base, mintedToken: token, requests: &githubCalls,
-	})
-	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		workerCalls.Add(1)
-		var request conflicts.ForwardMergeRequest
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Errorf("decode forward-merge request: %v", err)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(conflicts.ForwardMergeResponse{Answers: []conflicts.ForwardMergeAnswer{{
-			Pair: request.Pairs[0], ForwardMergeOnly: true, ConflictMerges: []string{},
-		}}})
-	}))
-	testcleanup.Add(t, worker.Close)
-	client := conflicts.NewClient(worker.URL, worker.Client())
-	world := newActorSightWorldWith(t, rlsServerConfig{app: app, githubAPIBase: githubURL})
-	world.served.deps.ConflictWorker = client
-	if _, err := world.database.Pool.Exec(t.Context(), `update projects set default_repo = 'acme/widgets' where key = 'HUSH'`); err != nil {
-		t.Fatal(err)
-	}
-	createdIssue(t, "file the repository's owning issue", world.as(t, rlsOwner, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": rlsHush, "title": "The repository's issue", "force": true,
-	}))
-	path := forwardMergePath("ACME", "Widgets", "main", from, to)
-	before := world.asOK(t, rlsOwner, http.MethodGet, path, nil, http.StatusOK)
-	if answer := decodeBody[forwardMergesResponse](t, before); !answer.Read || answer.Base != base || !answer.ForwardMergeOnly {
-		t.Fatalf("the public repository's answer = %+v, want the worker's read verdict", answer)
-	}
-	if bob := world.asOK(t, rlsMember, http.MethodGet, path, nil, http.StatusOK); bob.Body.String() != before.Body.String() {
-		t.Fatalf("all-public forward-merge answers differ:\n%s\n%s", bob.Body.String(), before.Body.String())
-	}
-	world.hush(t)
-	githubBefore, workerBefore := githubCalls.Load(), workerCalls.Load()
-	hidden := world.asOK(t, rlsMember, http.MethodGet, path, nil, http.StatusOK)
-	if githubCalls.Load() != githubBefore || workerCalls.Load() != workerBefore {
-		t.Fatalf("a hidden repository sent work outside Dispatch: GitHub %d->%d, worker %d->%d",
-			githubBefore, githubCalls.Load(), workerBefore, workerCalls.Load())
-	}
-	absentURL, _, _ := forwardMergeGitHub(t, forwardMergeGitHubOptions{missingInstallation: true})
-	absent := newRLSServer(t, world.database, rlsServerConfig{app: app, githubAPIBase: absentURL})
-	absent.served.deps.ConflictWorker = client
-	notInstalled := absent.asOK(t, rlsOwner, http.MethodGet, path, nil, http.StatusOK)
-	if answer := decodeBody[forwardMergesResponse](t, hidden); answer.Read || answer.Base != "" || answer.ConflictMerges != nil ||
-		hidden.Body.String() != notInstalled.Body.String() {
-		t.Fatalf("hidden answer %s differs from the not-installed answer %s", hidden.Body.String(), notInstalled.Body.String())
-	}
-	if owner := world.asOK(t, rlsOwner, http.MethodGet, path, nil, http.StatusOK); owner.Body.String() != before.Body.String() {
-		t.Fatalf("the owner's forward-merge answer changed after privacy:\n%s\nwant\n%s", owner.Body.String(), before.Body.String())
-	}
-
-	// The repository rule admits an unowned name to this full member, but its installation
-	// lookup must not follow a redirect into the hidden repository.
-	var redirectedCalls atomic.Int32
-	redirectURL := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/repos/acme/open/installation" {
-			http.Redirect(w, r, "/repos/acme/widgets/installation", http.StatusMovedPermanently)
-			return
-		}
-		redirectedCalls.Add(1)
-		w.WriteHeader(http.StatusNotFound)
-	}})
-	redirected := newRLSServer(t, world.database, rlsServerConfig{app: app, githubAPIBase: redirectURL})
-	redirected.served.deps.ConflictWorker = client
-	workerBefore = workerCalls.Load()
-	response := redirected.asOK(t, rlsMember, http.MethodGet, forwardMergePath("acme", "open", "main", from, to), nil, http.StatusOK)
-	if answer := decodeBody[forwardMergesResponse](t, response); answer.Read || answer.Base != "" ||
-		redirectedCalls.Load() != 0 || workerCalls.Load() != workerBefore {
-		t.Fatalf("a repository redirect reached its hidden target: answer=%+v redirected=%d worker=%d->%d",
-			answer, redirectedCalls.Load(), workerBefore, workerCalls.Load())
 	}
 }

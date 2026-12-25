@@ -20,17 +20,20 @@ go_library(
 
 go_test(
     name = "check_test",
+    size = "small",  # keep
     srcs = [
         "check_test.go",
         "head_test.go",
+        "replacements_test.go",
     ],
-    # The joined-map test runs the host go, which writes the build cache that GOCACHE names:
-    # outside the sandbox, which mounts the runner's HOME read-only (.bazelrc).
-    # TestMoveRegeneratesATypeScriptMove starts a bridge in Bun, which installs the bridge's
-    # TypeScript with `bun install --frozen-lockfile` from npm's registry.
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    data = ["//tools/moves/internal/splittest:programs"],  # keep
+    deadline = 60,  # keep
+    env = {"SPLITTEST_PROGRAMS": "$(rlocationpaths //tools/moves/internal/splittest:programs)"},  # keep
+    tools = [
+        "bun",
+        "carry_typescript",
+        "git",
+        "jj",
     ],  # keep
     deps = [
         ":check",

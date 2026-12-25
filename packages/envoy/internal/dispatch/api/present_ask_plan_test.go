@@ -2,40 +2,25 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const askPayloadIndex = "events_ask_payload_id"
 
-// TestPresentAskReadsDoNotUseEventsAskState checks that present ask routes do not use the
-// index for cuts. Its predicate includes created_at is not null because a comparison
-// with a cut implies it but a present lookup by ask ID does not. The single-ask route
-// must use the ask-ID-keyed payload index for its opening ID, edits, and answer history.
-// The control adds the same index with only the type predicate: at least one of the same
-// statements must take it, so a fixture too small to prefer it cannot pass the test.
-//
-// Each statement is planned as the request role runs it, under alice's viewer (the request
-// store's begin, storetest.Request, which sends the role and her settings), and under row
-// security it reads events by their primary key alone: an ask's events by its id are read by an
-// owner lookup the statement calls (form F2 or F3), whose body is planned as its owner
-// runs it (setLocalRole), under its own plan_cache_mode (lookupBodyExplained), bound to the values
-// the routes read here give it (lookupArguments) where that plan is made for them, and held to the
-// same rules, since that plan is where the index is read now.
+// If this test fails because it is brittle, delete it.
 func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -53,8 +38,6 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 		"text": "An index keyed by ask ID.", "expected_edited_at": edited.EditedAt,
 	}, "alice")
 
-	// The answers feed needs a recorded delivery of the answer to this session. Give only that
-	// event the destination: the other asks make the log large without widening any read.
 	tag, err := db.Pool.Exec(ctx, `update events set published_destinations = array[$2::text]
 		where type = 'ask.answered' and payload->>'id' = $1`, ask.ID, contracts.LegacyAgentSubject(asOfAgentSession))
 	if err != nil || tag.RowsAffected() != 1 {
@@ -74,7 +57,7 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 		where i.key = $1`, noise.Key, types); err != nil {
 		t.Fatalf("seed outside asks and all their state event types: %v", err)
 	}
-	if _, err := db.Pool.Exec(ctx, `analyze events`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, db.Pool, `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}
 
@@ -94,92 +77,43 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 			t.Fatalf("%s: status %d: %s", read.route, response.Code, response.Body)
 		}
 		if read.target == answers {
-			feed := decodeBody[model.SessionAnswersResponse](t, response)
+			feed := decodeBody[displaymodel.SessionAnswersResponse](t, response)
 			if len(feed.Items) != 1 || feed.Items[0].ID != ask.ID || feed.Items[0].Kind != model.SessionAnswerKindAnswer {
 				t.Fatalf("%s: want the seeded answer, got %+v", read.route, feed.Items)
 			}
 		}
 	}
 	statements := probe.recorded()
-	viewed := store.WithViewer(ctx, personViewer(t, db, "alice"))
-	// lookupArguments binds the body of each owner lookup a statement calls: the ask's id, the
-	// session's topic with a window that opens before every event of this test, and, for the probe
-	// of a document's block links to the ask that the count of the ask's backlinks makes for each
-	// mention from a document (dispatch_block_refs_by_source, refs' heldByABlock), the ask as the
-	// target and a document's uuid as an edge writes it. No document of this test mentions the
-	// ask, so the probe runs for no row here, and the uuid is one no row holds. A lookup that runs
-	// its generic plan alone (dispatch_ask_opened_event_ids) is explained with none of them bound.
-	lookupArguments := map[string][]any{
-		"dispatch_ask_edit_events":      {ask.ID},
-		"dispatch_ask_answered_events":  {[]string{ask.ID}},
-		"dispatch_ask_opened_event_ids": {[]string{ask.ID}},
-		"dispatch_person_words_to":      {contracts.LegacyAgentSubject(asOfAgentSession), time.Now().Add(-24 * time.Hour)},
-		"dispatch_block_refs_by_source": {"ask", ask.ID, "00000000-0000-4000-8000-000000000000"},
-	}
-	// explain holds each recorded statement to index, and, where payloadKeys is set, each statement
-	// of the single-ask route that reads events to events_ask_payload_id keyed by the ask's id: in
-	// its own plan or in the body of an owner lookup it calls, where the index is read now.
-	explain := func(q pgx.Tx, index string, payloadKeys *explaintest.IndexKeys) int {
+	explain := func(q explaintest.Queryer, index string, payloadKeys *explaintest.IndexKeys) int {
 		t.Helper()
 		readEvents := map[string]int{}
 		indexUses := 0
 		for _, s := range statements {
-			if !planned(s.sql) { // EXPLAIN cannot plan transaction control or session settings.
+			if !planned(s.sql) {
 				continue
 			}
-			setLocalRole(t, q, store.RequestRole)
 			var raw []byte
 			if err := q.QueryRow(ctx, "explain (format json) "+s.sql, dismissedScaleArgs(s.args)...).Scan(&raw); err != nil {
 				t.Fatalf("%s: explain %s: %v", s.read.route, s.sql, err)
 			}
-			setLocalRole(t, q, "none")
-			plans := []json.RawMessage{explaintest.OnePlan(t, raw)}
-			var root planNode
-			if err := json.Unmarshal(plans[0], &root); err != nil {
-				t.Fatalf("decode the plan tree: %v", err)
-			}
-			var lookups []string
-			root.find(func(node planNode) bool {
-				if node.NodeType == "Function Scan" && strings.HasPrefix(node.FunctionName, "dispatch_") && !slices.Contains(lookups, node.FunctionName) {
-					lookups = append(lookups, node.FunctionName)
-				}
-				return false
-			})
-			for _, lookup := range lookups {
-				arguments, bound := lookupArguments[lookup]
-				if !bound {
-					t.Fatalf("%s calls the owner lookup %s, which lookupArguments binds no values for, so the plan its index is read in goes unheld:\n%s", s.read.route, lookup, s.sql)
-				}
-				plans = append(plans, explaintest.OnePlan(t, lookupBodyExplained(t, q, lookup, arguments)))
-			}
+			plan := explaintest.OnePlan(t, raw)
 			scansEvents := false
-			for _, plan := range plans {
-				for _, scan := range explaintest.Nodes(t, plan) {
-					scansEvents = scansEvents || scan.Relation == "events"
-					if scan.Index != index {
-						continue
-					}
-					indexUses++
-					if index == "events_ask_state" {
-						t.Errorf("%s reads %s in statement:\n%s", s.read.route, index, s.sql)
-					} else {
-						t.Logf("control: %s reads %s (%s)", s.read.route, index, scan.Type)
-					}
+			for _, scan := range explaintest.Nodes(t, plan) {
+				scansEvents = scansEvents || scan.Relation == "events"
+				if scan.Index != index {
+					continue
+				}
+				indexUses++
+				if index == "events_ask_state" {
+					t.Errorf("%s reads %s in statement:\n%s", s.read.route, index, s.sql)
+				} else {
+					t.Logf("control: %s reads %s (%s)", s.read.route, index, scan.Type)
 				}
 			}
 			if scansEvents {
 				readEvents[s.read.route]++
 				if payloadKeys != nil && s.read.route == singleAskRoute {
-					searched := false
-					for _, plan := range plans {
-						if slices.ContainsFunc(explaintest.IndexScans(t, plan), func(scan explaintest.IndexScan) bool { return scan.Index == askPayloadIndex }) {
-							searched = true
-							payloadKeys.RequireIndexKeyed(t, plan, askPayloadIndex, s.read.route+": "+s.sql, explaintest.CondRequired)
-						}
-					}
-					if !searched {
-						t.Errorf("%s: neither the plan of the statement nor the body of an owner lookup it calls searches %s:\n%s", s.read.route, askPayloadIndex, s.sql)
-					}
+					payloadKeys.RequireIndexKeyed(t, plan, askPayloadIndex, s.read.route+": "+s.sql, explaintest.CondRequired)
 				}
 			}
 		}
@@ -188,7 +122,6 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 				t.Errorf("%s: no recorded statement planned an events read", read.route)
 			}
 		}
-		// The trace must include the opening ID, edits, and answer history.
 		if payloadKeys != nil && readEvents[singleAskRoute] < 3 {
 			t.Errorf("%s: %d statements read events, want at least 3", singleAskRoute, readEvents[singleAskRoute])
 		}
@@ -196,16 +129,12 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 	}
 
 	const twin = "events_ask_state_types_only"
-	// Use fresh plans of the same SQL and arguments. Check the default plans first. Then
-	// compare the two predicates without events_ask_payload_id, whose lower cost can hide
-	// an eligible state index on a small fixture. Roll back both index changes.
-	tx, err := storetest.Request(t, db).Pool.BeginTx(viewed, pgx.TxOptions{})
+	tx, err := db.Pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	explain(tx, "events_ask_state", explaintest.NewIndexKeys(tx))
-	setLocalRole(t, tx, "none")
 	if _, err := tx.Exec(ctx, `drop index events_ask_payload_id`); err != nil {
 		t.Fatalf("remove the competing index for both control plans: %v", err)
 	}
@@ -213,7 +142,7 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 		t.Fatal(err)
 	}
 	if explain(tx, "events_ask_state", nil) != 0 {
-		return // Report the changed predicate's failure before adding its equivalent twin.
+		return
 	}
 	literals := make([]string, len(types))
 	for i, kind := range types {

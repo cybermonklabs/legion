@@ -1,8 +1,5 @@
 {
   "properties": {
-    "closed_to_developer_boxes": {
-      "type": "boolean"
-    },
     "holder": {
       "type": "boolean"
     },
@@ -58,8 +55,7 @@
     "member_kind",
     "visible",
     "slack_channels",
-    "slack_channels_changed_at",
-    "closed_to_developer_boxes"
+    "slack_channels_changed_at"
   ],
   "type": "object"
 }

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The architect's prompt reads a base's rules, classic protection and required checks as part 2 of
+  `legion-pr-state` says, and the reviewer's prompt reads `protection.enabled` from
+  `repos/<o>/<r>/branches/<base>`. Neither sends a role to `branches/<base>/protection`, which
+  GitHub serves only to a token with `administration` read, which no role token holds, so it
+  answered 403.
+time: 2026-12-15T08:24:43Z
+custom:
+    Issue: pr9625

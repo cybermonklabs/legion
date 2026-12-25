@@ -8,18 +8,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// TestTheSlackChannelsColumnRefusesABadList: the column holds Slack channel ids and at most 16 of
-// them, whatever writes it, so a direct write cannot leave a project naming a channel nobody can
-// post to. Control: the same test against the migration with its check removed stores both bad
-// updates and fails naming each.
 func TestTheSlackChannelsColumnRefusesABadList(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -38,7 +34,7 @@ func TestTheSlackChannelsColumnRefusesABadList(t *testing.T) {
 	} {
 		_, err := database.Pool.Exec(ctx, `update projects set slack_channels = $2 where key = $1`, "PUB", refused.channels)
 		if !isCheckViolation(err) {
-			t.Errorf("%s: update = %v, want check_violation (23514)", refused.name, err)
+			t.Errorf("%s: update = %v, want check_violation (%s)", refused.name, err, pgerrcode.CheckViolation)
 		}
 	}
 	if _, err := database.Pool.Exec(ctx, `update projects set slack_channels = $2 where key = $1`,
@@ -51,8 +47,7 @@ func TestTheSlackChannelsColumnRefusesABadList(t *testing.T) {
 }
 
 func isCheckViolation(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23514"
+	return store.ReadSQLState(err).Is(pgerrcode.CheckViolation)
 }
 
 func slackChannelsOf(t *testing.T, q store.Queryer, key string) []string {
@@ -64,8 +59,6 @@ func slackChannelsOf(t *testing.T, q store.Queryer, key string) []string {
 	return channels
 }
 
-// SetSlackChannels stores the list sorted and deduplicated, appends one project.access_changed
-// naming the change, and refuses an id of another shape and a list over the bound, writing nothing.
 func TestSetSlackChannelsStoresASortedList(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -76,7 +69,7 @@ func TestSetSlackChannelsStoresASortedList(t *testing.T) {
 	var event model.Event
 	if err := inTx(t, database, func(tx pgx.Tx) error {
 		var err error
-		answer, event, err = SetSlackChannels(ctx, tx, noBucket(), broker, "PUB", []string{"GABCDEFGH1", "C012345678", "C012345678"}, by, nil)
+		answer, event, err = SetSlackChannels(ctx, tx, broker, "PUB", []string{"GABCDEFGH1", "C012345678", "C012345678"}, by, nil)
 		return err
 	}); err != nil {
 		t.Fatalf("SetSlackChannels: %v", err)
@@ -86,8 +79,8 @@ func TestSetSlackChannelsStoresASortedList(t *testing.T) {
 		t.Fatalf("channels = %v (stored %v), want %v sorted and deduplicated", answer.SlackChannels, slackChannelsOf(t, database.Pool, "PUB"), want)
 	}
 	payload, ok := event.Payload.(model.ProjectAccessEventPayload)
-	if want := (model.ProjectAccessEventPayload{Project: "PUB", Change: model.AccessSlackChannelsChanged}); event.Type != "project.access_changed" || !ok || payload != want {
-		t.Fatalf("appended %s %+v, want project.access_changed carrying %+v alone, no channel id", event.Type, event.Payload, want)
+	if want := (model.ProjectAccessEventPayload{Project: "PUB", Change: model.AccessSlackChannelsChanged, Visibility: model.ProjectPublic}); event.Type != "project.access_changed" || !ok || withoutRankRevision(t, database, payload) != want {
+		t.Fatalf("appended %s %+v, want project.access_changed carrying %+v and its rank revision alone, no channel id", event.Type, event.Payload, want)
 	}
 
 	seventeen := make([]string, 17)
@@ -104,7 +97,7 @@ func TestSetSlackChannelsStoresASortedList(t *testing.T) {
 		{"seventeen ids", seventeen, "17"},
 	} {
 		err := inTx(t, database, func(tx pgx.Tx) error {
-			_, _, err := SetSlackChannels(ctx, tx, noBucket(), broker, "PUB", refused.channels, by, nil)
+			_, _, err := SetSlackChannels(ctx, tx, broker, "PUB", refused.channels, by, nil)
 			return err
 		})
 		if err == nil || !strings.Contains(err.Error(), refused.names) {
@@ -116,7 +109,6 @@ func TestSetSlackChannelsStoresASortedList(t *testing.T) {
 	}
 }
 
-// changedAtOf reads project key's slack_channels_changed_at, nil while it is null.
 func changedAtOf(t *testing.T, q store.Queryer, key string) *time.Time {
 	t.Helper()
 	var changedAt *time.Time
@@ -126,24 +118,11 @@ func changedAtOf(t *testing.T, q store.Queryer, key string) *time.Time {
 	return changedAt
 }
 
-// TestTheChannelsTimeMovesOnlyWhenTheListChanges: slack_channels_changed_at is when a project's
-// Slack channels last changed, null until a write changes the list, so a write of the empty list
-// over the empty list a project starts with leaves it null. A write that changes it sets it to the
-// write's own statement time (statement_timestamp()), which comes after every lock the write
-// waited for, never to the transaction's start: here each transaction sleeps before it writes, as
-// one queued behind another's locks waits. A write of the same list, in another order and over a
-// stored list in another order, leaves it. The write's answer and event, ReadProject and the
-// membership answer carry it. Controls: set the time on every write, and the empty list's row and
-// the same list's row fail naming the project; set it on a write of the empty list over the empty
-// list alone, and the empty list's row alone fails naming the project; stamp the transaction's
-// now(), and the first change's row fails naming the time before the write.
 func TestTheChannelsTimeMovesOnlyWhenTheListChanges(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
 	broker := events.NewBroker()
 	by := model.Actor{Kind: "user", ID: olga}
-	// write writes PUB's list in a transaction that sleeps first, and answers the clock just
-	// before the write and just after it, with what the write answered.
 	write := func(channels ...string) (before, after time.Time, answer model.ProjectAccess, event model.Event) {
 		t.Helper()
 		if err := inTx(t, database, func(tx pgx.Tx) error {
@@ -151,7 +130,7 @@ func TestTheChannelsTimeMovesOnlyWhenTheListChanges(t *testing.T) {
 				return err
 			}
 			var err error
-			if answer, event, err = SetSlackChannels(ctx, tx, noBucket(), broker, "PUB", channels, by, nil); err != nil {
+			if answer, event, err = SetSlackChannels(ctx, tx, broker, "PUB", channels, by, nil); err != nil {
 				return err
 			}
 			return tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&after)
@@ -168,7 +147,6 @@ func TestTheChannelsTimeMovesOnlyWhenTheListChanges(t *testing.T) {
 		t.Fatalf("ReadProject of PUB before any write = %+v, %v; want its channels time null", read, err)
 	}
 
-	// The empty list over the empty list PUB starts with: the same list, so the time stays null.
 	write([]string{}...)
 	if got := changedAtOf(t, database.Pool, "PUB"); got != nil {
 		t.Errorf("a write of the empty list over PUB's empty list set PUB's channels time to %v, want it left null", got)
@@ -179,9 +157,6 @@ func TestTheChannelsTimeMovesOnlyWhenTheListChanges(t *testing.T) {
 	if first == nil || first.Before(before) || first.After(after) {
 		t.Fatalf("PUB's first write left its channels time at %v, want the write's own statement time, from %v to %v", first, before, after)
 	}
-	// project.access_changed names the project and the change alone, no list and no time (every
-	// reader of the project's events reads it), so the time is carried by the write's answer, the
-	// access read and the membership answer.
 	if payload, ok := event.Payload.(model.ProjectAccessEventPayload); !ok || payload.Change != model.AccessSlackChannelsChanged {
 		t.Errorf("the write's project.access_changed = %#v, want the slack_channels change", event.Payload)
 	}
@@ -200,8 +175,6 @@ func TestTheChannelsTimeMovesOnlyWhenTheListChanges(t *testing.T) {
 		}
 	}
 
-	// The same list, written in another order over a list stored in another order by a direct
-	// write, which leaves the time alone.
 	if _, err := database.Pool.Exec(ctx, `update projects set slack_channels = '{GABCDEFGH1,C012345678}' where key = 'PUB'`); err != nil {
 		t.Fatalf("store PUB's list in another order: %v", err)
 	}
@@ -216,17 +189,6 @@ func TestTheChannelsTimeMovesOnlyWhenTheListChanges(t *testing.T) {
 	}
 }
 
-// TestASharedSlackChannelNamesItsProjectOnlyToACallerWhoSeesIt: a Slack channel belongs to one
-// private project, so a write of a private project's list naming a channel another private project
-// lists is refused with ErrSlackChannelShared and writes nothing. The refusal names the other
-// project only to a caller who sees it by the read rule: the viewer Resolve answers for the
-// request's own caller, which the write is handed beside the person it records, and nothing the
-// write resolves itself. An agent credential with no list sees only public projects, so it reads
-// the refusal that names no project however much its person sees, and so does a write handed no
-// viewer. A public project's list is never refused for sharing a channel. OTHER is private and
-// names C0SHARED001 here; each write is of PRIV's list, or PUB's. Controls: name OTHER whenever
-// the recorded person sees it, and olga's token and broker token listing nothing fail naming it;
-// refuse a public project's write too, and PUB's row fails.
 func TestASharedSlackChannelNamesItsProjectOnlyToACallerWhoSeesIt(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -235,12 +197,9 @@ func TestASharedSlackChannelNamesItsProjectOnlyToACallerWhoSeesIt(t *testing.T) 
 		t.Fatalf("name OTHER's channel: %v", err)
 	}
 	const (
-		named  = "C0SHARED001 is listed by OTHER, a closing or private project; a Slack channel belongs to one closing or private project"
-		hidden = "C0SHARED001 is listed by a closing or private project you cannot see"
+		named  = "C0SHARED001 is listed by OTHER, a private project; a Slack channel belongs to one private project"
+		hidden = "C0SHARED001 is listed by a private project you cannot see"
 	)
-	// brokerToken is a person's access token the secrets broker issued, with no list, as the API
-	// resolves it (api/broker_token.go's brokerTokenActor): the person scope alone, since no
-	// broker-issued token holds approve (brokerPersonScopes), and Proven.
 	brokerToken := model.Actor{Kind: "session", ID: "ses_olga", Owner: new(olga), Credential: &model.Credential{Scopes: []string{model.ScopePerson}, Session: "ses_olga"}, Proven: true}
 	for _, row := range []struct {
 		name   string
@@ -259,10 +218,9 @@ func TestASharedSlackChannelNamesItsProjectOnlyToACallerWhoSeesIt(t *testing.T) 
 		if err != nil {
 			t.Fatalf("%s: resolve: %v", row.name, err)
 		}
-		// The owner's write runs as the caller's person; the refusal is written for the caller.
 		by := model.Actor{Kind: "user", ID: viewer.Person}
 		err = inTx(t, database, func(tx pgx.Tx) error {
-			_, _, err := SetSlackChannels(ctx, tx, noBucket(), broker, "PRIV", []string{"C0SHARED001"}, by, &viewer)
+			_, _, err := SetSlackChannels(ctx, tx, broker, "PRIV", []string{"C0SHARED001"}, by, &viewer)
 			return err
 		})
 		if !errors.Is(err, ErrSlackChannelShared) || err.Error() != row.want {
@@ -273,13 +231,13 @@ func TestASharedSlackChannelNamesItsProjectOnlyToACallerWhoSeesIt(t *testing.T) 
 		}
 	}
 	if err := inTx(t, database, func(tx pgx.Tx) error {
-		_, _, err := SetSlackChannels(ctx, tx, noBucket(), broker, "PRIV", []string{"C0SHARED001"}, model.Actor{Kind: "user", ID: olga}, nil)
+		_, _, err := SetSlackChannels(ctx, tx, broker, "PRIV", []string{"C0SHARED001"}, model.Actor{Kind: "user", ID: olga}, nil)
 		return err
 	}); !errors.Is(err, ErrSlackChannelShared) || err.Error() != hidden {
 		t.Errorf("a write handed no viewer = %v, want ErrSlackChannelShared reading %q", err, hidden)
 	}
 	if err := inTx(t, database, func(tx pgx.Tx) error {
-		_, _, err := SetSlackChannels(ctx, tx, noBucket(), broker, "PUB", []string{"C0SHARED001"}, cookie(olga), nil)
+		_, _, err := SetSlackChannels(ctx, tx, broker, "PUB", []string{"C0SHARED001"}, cookie(olga), nil)
 		return err
 	}); err != nil {
 		t.Errorf("a write of public PUB's list naming OTHER's channel = %v, want it stored: a public project's list is never refused for sharing", err)

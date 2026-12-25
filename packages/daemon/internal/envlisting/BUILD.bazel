@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "envlisting_test",
+    size = "small",
     srcs = ["envlisting_test.go"],
     embed = [":envlisting"],
     tags = ["x86_64"],

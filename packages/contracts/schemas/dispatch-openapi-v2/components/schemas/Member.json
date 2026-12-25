@@ -7,12 +7,9 @@
     "member_kind": {
       "enum": [
         "full",
-        "limited"
+        "restricted"
       ],
       "type": "string"
-    },
-    "signed_in": {
-      "type": "boolean"
     },
     "write_recipients": {
       "$ref": "#/components/schemas/WriteRecipients"
@@ -20,8 +17,7 @@
   },
   "required": [
     "email",
-    "member_kind",
-    "signed_in"
+    "member_kind"
   ],
   "type": "object"
 }

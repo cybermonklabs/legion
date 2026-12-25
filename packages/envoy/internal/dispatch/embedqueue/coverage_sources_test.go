@@ -264,7 +264,7 @@ func attrsOf(record slog.Record) map[string]slog.Value {
 // A pass whose report Postgres ends at its bound (coverageStatementTimeout) fails nothing: every
 // step before the report is done, so Cover returns nil, and the pass logs the failed report at
 // WARN with its error and what the pass changed, rather than failing and being run again whole by
-// runCoverage. The counts are filled after the seed, and search_coverage_project_counts is then locked in
+// runCoverage. The counts are filled after the seed, and search_coverage_counts is then locked in
 // another connection, so the report's read of the base rows waits however fast the statement
 // would run, and the bound is what ends it; no step before the report touches that table, since a
 // write's triggers write delta rows and never the base. The bound is a server's timer no clock of
@@ -272,9 +272,9 @@ func attrsOf(record slog.Record) map[string]slog.Value {
 // soon as that pass returns, while the lock is still held: no verdict reads the 50 ms, and the
 // second pass runs at the production bound. Once the lock is released, that pass logs its ordinary
 // line with the coverage it leaves.
+//
+//nolint:paralleltest // it shortens coverageStatementTimeout (ShortenCoverageBoundForTest), a package variable every coverage report reads, and sets the default logger (logtest.SetDefault).
 func TestACoveragePassWhoseReportRunsPastItsBoundFailsNothing(t *testing.T) {
-	// Not parallel: it shortens coverageStatementTimeout (ShortenCoverageBoundForTest), a package
-	// variable every coverage report reads, and sets the default logger (logtest.SetDefault).
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedIssue(t, database, "BNDP", "BNDP-1", "An issue the pass records")
@@ -286,11 +286,11 @@ func TestACoveragePassWhoseReportRunsPastItsBoundFailsNothing(t *testing.T) {
 	t.Cleanup(restore)
 	hold, err := database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the transaction that holds search_coverage_project_counts: %v", err)
+		t.Fatalf("begin the transaction that holds search_coverage_counts: %v", err)
 	}
 	t.Cleanup(func() { _ = hold.Rollback(context.Background()) })
-	if _, err := hold.Exec(ctx, `lock table search_coverage_project_counts in access exclusive mode`); err != nil {
-		t.Fatalf("lock search_coverage_project_counts: %v", err)
+	if _, err := hold.Exec(ctx, `lock table search_coverage_counts in access exclusive mode`); err != nil {
+		t.Fatalf("lock search_coverage_counts: %v", err)
 	}
 
 	if err := Cover(ctx, deps); err != nil {
@@ -315,7 +315,7 @@ func TestACoveragePassWhoseReportRunsPastItsBoundFailsNothing(t *testing.T) {
 	}
 
 	if err := hold.Rollback(ctx); err != nil {
-		t.Fatalf("release the lock on search_coverage_project_counts: %v", err)
+		t.Fatalf("release the lock on search_coverage_counts: %v", err)
 	}
 	if err := Cover(ctx, deps); err != nil {
 		t.Fatalf("Cover once the lock is released = %v, want nil", err)

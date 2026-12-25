@@ -1,10 +1,3 @@
-// as_of_documents_test.go holds the document routes at a cut to
-// the cases the equality harness (as_of_equality_test.go) does not write: a document read after a
-// version and an unsettled edit made after the cut, with a typed block, two blocks of one text and
-// a table; a version this build cannot read back; a version whose row stores no markdown, no
-// bytes and no hash; a document removed after the cut; a version made after the cut; an approval
-// request written before approval requests held their documents; and a review whose hash the boot
-// fill pinned with no event.
 package api
 
 import (
@@ -27,21 +20,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// documentRead reads target as alice and keeps the answer as the equality harness keeps it.
 func documentRead(t *testing.T, handler http.Handler, target string) asOfAnswer {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 	return asOfAnswer{status: response.Code, header: response.Header().Clone(), body: bytes.Clone(response.Body.Bytes())}
 }
 
-// settleServed finishes the server's detached work and waits for the event horizon.
 func settleServed(t *testing.T, served *server) {
 	t.Helper()
 	awaitBackgroundWrites(t, served)
 	safeHorizon(t, served)
 }
 
-// requireRefusedAtCut fails the test unless answer is status with code.
 func requireRefusedAtCut(t *testing.T, what string, answer asOfAnswer, status int, code string) {
 	t.Helper()
 	var refusal refusalAnswer
@@ -51,30 +41,15 @@ func requireRefusedAtCut(t *testing.T, what string, answer asOfAnswer, status in
 	}
 }
 
-// notesAtTheCut is the document TestADocumentReadAtACutIsTheVersionThen reads: a heading, a
-// paragraph, a requirement (a typed block, whose id its markdown names), two paragraphs of one
-// text and a table.
 const notesAtTheCut = "# Notes\n\nThe notes as the cut finds them.\n\n" +
 	":::requirement{#r1}\nThe notes hold a requirement.\n:::\n\n" +
 	"To be decided.\n\nTo be decided.\n\n" +
 	"| Name | Value |\n| --- | --- |\n| cut | before |\n"
 
-// repeatedBlockText is the text of notesAtTheCut's two paragraphs of one text.
 const repeatedBlockText = "To be decided."
 
-// TestADocumentReadAtACutIsTheVersionThen: a document read with as_of answers its newest version
-// at the cut. A version made after the cut and an edit a browser typed after it, which nothing has
-// versioned yet, change nothing in that answer. The text route gives the version's markdown, its
-// document token and its number. With ?blocks=true, and on the block route, it gives the blocks of
-// that markdown: each untyped block under the id that the block index recorded for its text at
-// that version, and each typed block under the id its markdown names. The two paragraphs of one
-// text take no id, since no record says which id is which, and the table's rows and cells take
-// none, since the index records none. Each such id is left out and named absent, and so are each
-// block's token, embedding state and anchored counts, which the version does not record. Every
-// other member is the member of the answer read at the cut.
 func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 	t.Parallel()
-	// A document service that settles nothing during the test and admits a browser's socket.
 	documentService, handler, database := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "ASDV", "Documents read at a cut", "# Spec\n\nThe spec.\n")
 	notes := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", notesAtTheCut).Artifact
@@ -100,8 +75,6 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 	awaitDatabasePast(t, database, cut.Time())
 
 	editIssueDocument(t, handler, issue.Key, notes.Slug, []map[string]any{{"op": "insert", "after": "end", "markdown": "A version made after the cut.\n"}})
-	// The browser's peer joins after the version, so the room it opens holds the version, and what
-	// it types is held in the room for the hour the service waits before it settles anything.
 	peer := connectBrowserPeer(t, documentService, notes.ID)
 	testcleanup.Add(t, peer.close)
 	peer.appendParagraph(t, "Typed after the cut and versioned by nobody.")
@@ -129,7 +102,6 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 			if err != nil {
 				t.Fatalf("decode the answer at the cut: %v: %s", err, abbreviateAnswer(asOf.body))
 			}
-			// The block route carries no markdown: its blocks index the text the text route gave.
 			blocks, markdown := doc, thenText.Markdown
 			if read.blocks != "" {
 				blocks = doc.(map[string]any)["blocks"]
@@ -139,7 +111,6 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 			if len(listed) == 0 {
 				t.Fatalf("the answer at the cut lists no block: %s", abbreviateAnswer(asOf.body))
 			}
-			// The header names each pointer once, as asof.AbsentFields writes it.
 			absent := absentPointers(asOf.header.Get(contracts.DispatchAsOfAbsentHeader))
 			for _, member := range []string{"token", "embedding", "references", "id", "table/rows/*/id", "table/rows/*/cells/*/id"} {
 				if pointer := read.blocks + "/*/" + member; !slices.Contains(absent, pointer) {
@@ -190,15 +161,6 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 	}
 }
 
-// TestAVersionThisBuildCannotReadIsReadAtACutAsItsBlocksAre: the text route reads at a cut a
-// version this build cannot read back, here one holding an element only a newer build knows
-// (docs.UnknownElementForTest), and answers it as it did before it read asks at a cut, never 500.
-// A version that holds no ask block is served its stored markdown as it is, a plan's version
-// among them, whose `:::plan_task{` opener holds `ask{`; with ?blocks=true it answers 409
-// DOC_NEWER_CONTENT, as its blocks answer on every route. A version that holds an ask block
-// answers 409 DOC_NEWER_CONTENT with blocks and without: its stored bytes hold the block's
-// server-owned attributes, an answer's words among them, which the text routes take off,
-// so none of them is served. Each answers so to a reader of asks and to every other reader.
 func TestAVersionThisBuildCannotReadIsReadAtACutAsItsBlocksAre(t *testing.T) {
 	t.Parallel()
 	_, handler, database, served := browserDocumentServer(t)
@@ -220,7 +182,6 @@ func TestAVersionThisBuildCannotReadIsReadAtACutAsItsBlocksAre(t *testing.T) {
 		documents[index] = uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, version.name+".md", "Before.\n").Artifact
 	}
 	settleServed(t, served)
-	// Each document's one version holds what a newer build wrote there.
 	for index, version := range versions {
 		written, err := database.Pool.Exec(t.Context(), `update artifact_versions set markdown = $2 where artifact_id = $1`,
 			documents[index].ID, version.markdown)
@@ -260,19 +221,6 @@ func TestAVersionThisBuildCannotReadIsReadAtACutAsItsBlocksAre(t *testing.T) {
 	}
 }
 
-// TestAVersionThatNamesNoTypeIsRefusedAtACut: a version whose row stores no markdown, no bytes and
-// no hash names no type, so it is no text, an empty one least of all. Where it is a document's
-// newest version at a cut, each read at that cut that reads the version's text refuses it as GET
-// …/versions/{number} refuses that version, now and at the cut: 500 FILE_MISSING where a file
-// store is configured, and where none is 503 FILE_STORE_UNAVAILABLE, the /api/v1 name of
-// apicode.FileStoreUnconfigured, since no /api/v2 route reads as_of. Those reads are the text
-// route, with and without ?blocks=true, the document's block route by slug, and the results route
-// of the issue whose Verification document it is, and no refusal names the cut. They refuse it as
-// well where an older version of the document stores markdown: no read passes over the newest
-// version for an older one. A version that stores the empty markdown reads at the cut as the empty
-// document it is, with no block and no check, and a version that stores markdown reads as that
-// markdown, with its blocks and its checks. The test writes the row of each document's newest
-// version by SQL once its uploads have settled, so no settlement reads the row it wrote.
 func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 	t.Parallel()
 	for _, variant := range []struct {
@@ -291,11 +239,6 @@ func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 				options.files = filestest.NewMemory()
 			}
 			handler, database, _, served := newRegisteredTestServer(t, options)
-			// Each case is the Verification document of an issue of its own, uploaded as twoChecks
-			// and, where newer is not "", uploaded again as newer. write is the statement that
-			// writes the row of the document's newest version ($1 the document), "" to keep the row
-			// the upload stored, number is that version's number, and markdown is what its row
-			// then stores.
 			type versionCase struct {
 				stores, project, write string
 				newer                  string
@@ -321,8 +264,6 @@ func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 					uploadDocument(t, handler, "/api/v1/issues/"+c.issue, "verification.md", c.newer)
 				}
 			}
-			// The uploads owe no settlement once these return, so no settlement reads a row the
-			// test writes below.
 			settlePendingDocuments(t, database, served)
 			settleServed(t, served)
 			for _, c := range cases {
@@ -331,9 +272,6 @@ func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 						t.Fatalf("write the version that stores %s: %v", c.stores, err)
 					}
 				}
-				// The document holds one version for each upload: each older version stores
-				// markdown, and the newest stores markdown, or where the case is typeless no
-				// markdown, no bytes and no hash.
 				var numbers []int
 				var markdowns []*string
 				var typeless []bool
@@ -361,8 +299,6 @@ func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 			}
 			cut := databaseCut(t, database)
 
-			// refused fails the test unless answer is the version route's refusal of a version that
-			// names no type, with no Dispatch-As-Of: a refusal answers nothing about the cut.
 			refused := func(t *testing.T, what string, answer asOfAnswer) {
 				t.Helper()
 				requireRefusedAtCut(t, what, answer, variant.status, variant.code)
@@ -370,8 +306,6 @@ func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 					t.Errorf("%s names the cut %s on a refusal", what, named)
 				}
 			}
-			// answered decodes answer into body, and fails the test unless it is 200 and names the
-			// cut.
 			answered := func(t *testing.T, what string, answer asOfAnswer, body any) {
 				t.Helper()
 				if named := answer.header.Get(contracts.DispatchAsOfHeader); answer.status != http.StatusOK || named != cut.String() {
@@ -392,7 +326,6 @@ func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 						return "GET " + asOf, documentRead(t, handler, asOf)
 					}
 					if c.typeless {
-						// The version route's refusal now is the answer of each read at the cut.
 						refused(t, "GET "+numbered+" now", documentRead(t, handler, numbered))
 						for _, target := range []string{numbered, text, text + "?blocks=true", blocks, results} {
 							what, answer := read(target)
@@ -446,8 +379,6 @@ func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 						t.Errorf("at the cut the results route reads the checks %v, want %v", checks, want)
 					}
 
-					// Now the version route answers the version as its row stores it, and the text
-					// route the live document, which is the uploaded markdown the test kept.
 					var now artifactVersionText
 					if answer := documentRead(t, handler, numbered); answer.status != http.StatusOK || json.Unmarshal(answer.body, &now) != nil || now.Markdown != c.markdown {
 						t.Errorf("GET %s now answers %d %s, want 200 with the stored %q", numbered, answer.status, abbreviateAnswer(answer.body), c.markdown)
@@ -464,61 +395,61 @@ func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 	}
 }
 
-// TestADocumentDeletedAfterTheCutReadsAsItStoodAtTheCut: a document deleted after the cut keeps
-// its row, so at the cut it is the live document it was: each read of it by id or by slug as of
-// the cut answers what it answered at the cut, with no deleted mark, and the issue's document list
-// and the issue read, as of the cut, are the answers read at the cut, the document among them.
-func TestADocumentDeletedAfterTheCutReadsAsItStoodAtTheCut(t *testing.T) {
+func TestARemovedDocumentIsAbsentAtACutBeforeItsRemoval(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	issue := createInteractionIssue(t, handler, "ASDR", "A document deleted after the cut", "The spec.\n")
+	issue := createInteractionIssue(t, handler, "ASDR", "A document removed after the cut", "The spec.\n")
 	scratch := emptyDocument(t, handler, issue.Key, "Scratch")
-	reads := []struct{ route, target string }{
+	lists := []struct{ route, target string }{
 		{"GET /api/v1/issues/{key}/artifacts", "/api/v1/issues/" + issue.Key + "/artifacts"},
 		{"GET /api/v1/issues/{key}", "/api/v1/issues/" + issue.Key},
-		{"GET /api/v1/artifacts/{id}", "/api/v1/artifacts/" + scratch.ID},
-		{"GET /api/v1/artifacts/{id}/text", "/api/v1/artifacts/" + scratch.ID + "/text"},
-		{"GET /api/v1/artifacts/{id}/versions/{number}", "/api/v1/artifacts/" + scratch.ID + "/versions/1"},
-		{"GET /api/v1/issues/{key}/artifacts/{slug}", "/api/v1/issues/" + issue.Key + "/artifacts/" + scratch.Slug},
-		{"GET /api/v1/issues/{key}/artifacts/{slug}/blocks", "/api/v1/issues/" + issue.Key + "/artifacts/" + scratch.Slug + "/blocks"},
+	}
+	reads := []string{
+		"/api/v1/artifacts/" + scratch.ID,
+		"/api/v1/artifacts/" + scratch.ID + "/text",
+		"/api/v1/artifacts/" + scratch.ID + "/versions/1",
+		"/api/v1/issues/" + issue.Key + "/artifacts/" + scratch.Slug,
+		"/api/v1/issues/" + issue.Key + "/artifacts/" + scratch.Slug + "/blocks",
 	}
 	settleServed(t, served)
-	then := make([]asOfAnswer, len(reads))
-	for index, read := range reads {
-		then[index] = documentRead(t, handler, read.target)
-		if then[index].status != http.StatusOK {
-			t.Fatalf("GET %s at the cut: status=%d body=%s", read.target, then[index].status, then[index].body)
-		}
-	}
-	for _, list := range then[:2] {
-		doc, err := decodeAsOfBody(list.body)
-		if err != nil {
-			t.Fatalf("decode a list read at the cut: %v", err)
+	then := make([]asOfAnswer, len(lists))
+	for index, list := range lists {
+		then[index] = documentRead(t, handler, list.target)
+		doc, err := decodeAsOfBody(then[index].body)
+		if err != nil || then[index].status != http.StatusOK {
+			t.Fatalf("GET %s at the cut: status=%d body=%s", list.target, then[index].status, then[index].body)
 		}
 		if _, held := withoutElement(doc, scratch.ID); held != 1 {
-			t.Fatalf("a list read at the cut lists the document %d times, want once: %s", held, abbreviateAnswer(list.body))
+			t.Fatalf("GET %s at the cut lists the document %d times, want once: %s", list.target, held, abbreviateAnswer(then[index].body))
+		}
+	}
+	for _, target := range reads {
+		if answer := documentRead(t, handler, target); answer.status != http.StatusOK {
+			t.Fatalf("GET %s at the cut: status=%d body=%s", target, answer.status, answer.body)
 		}
 	}
 	cut := databaseCut(t, database)
 	awaitDatabasePast(t, database, cut.Time())
 	removedDocument(t, handler, scratch.ID)
 	settleServed(t, served)
-	requireDeletedBy(t, database, scratch.ID, "user", "alice")
 
-	for index, read := range reads {
-		asOf := documentRead(t, handler, withAsOf(t, read.target, cut))
-		comparison := asOfComparison{route: read.route, cut: cut, world: &asOfWorld{}}
+	for _, target := range reads {
+		code := "ARTIFACT_NOT_FOUND"
+		if target == "/api/v1/artifacts/"+scratch.ID+"/text" {
+			code = "ARTIFACT_TEXT_NOT_FOUND"
+		}
+		requireRefusedAtCut(t, "GET "+target+" now", documentRead(t, handler, target), http.StatusNotFound, code)
+		requireRefusedAtCut(t, "GET "+target+" as of the cut", documentRead(t, handler, withAsOf(t, target, cut)), http.StatusNotFound, code)
+	}
+	for index, list := range lists {
+		asOf := documentRead(t, handler, withAsOf(t, list.target, cut))
+		comparison := asOfComparison{route: list.route, cut: cut, world: &asOfWorld{removed: scratch.ID}}
 		for _, problem := range comparison.problems(then[index], asOf) {
-			t.Errorf("GET %s as of the cut: %s", read.target, problem)
+			t.Errorf("GET %s as of the cut: %s", list.target, problem)
 		}
 	}
 }
 
-// TestAVersionMadeAfterTheCutIsNotFound: a version of a document, or of a file, made after the cut
-// did not exist at the cut. Read as of the cut it is refused as the read at the cut refused it, in
-// JSON and as a download, while a version made before the cut answers as it answered then: the
-// download's file name counts the versions at the cut, so the document's newest version then
-// carries no number in it.
 func TestAVersionMadeAfterTheCutIsNotFound(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -576,8 +507,6 @@ func TestAVersionMadeAfterTheCutIsNotFound(t *testing.T) {
 			for _, problem := range comparison.problems(then[index], asOf) {
 				t.Error(problem)
 			}
-			// A download's name counts the versions there are: the newest version then carries
-			// no number, and now that a later one exists it does.
 			if named := then[index].header.Get("Content-Disposition"); named != "" {
 				if disposition := asOf.header.Get("Content-Disposition"); disposition != named || disposition == now.header.Get("Content-Disposition") {
 					t.Errorf("the download as of the cut is named %q; at the cut it was named %q and now %q", disposition, named, now.header.Get("Content-Disposition"))
@@ -587,12 +516,6 @@ func TestAVersionMadeAfterTheCutIsNotFound(t *testing.T) {
 	}
 }
 
-// TestADocumentAtACutAwaitsAnApprovalRequestWrittenBeforeItsDocuments: an approval request written
-// before approval requests held their documents (its events carry an approval with no documents,
-// which migration 20261102110100 filled in the row with no event) is open on its document at the
-// cut. The document's reads as of the cut find it by the one document such a request named: the
-// approval awaits it, names it, and leaves out its documents and names them absent (reason B), as
-// the request's own read does.
 func TestADocumentAtACutAwaitsAnApprovalRequestWrittenBeforeItsDocuments(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASDA")
@@ -604,8 +527,7 @@ func TestADocumentAtACutAwaitsAnApprovalRequestWrittenBeforeItsDocuments(t *test
 	}](t, asOfSessionWrite(t, world.handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
 		map[string]any{"summary": "Approve the spec."})).Ask.ID
 	world.settle(t)
-	// As a build before approval requests held their documents wrote it.
-	if _, err := world.served.deps.System.Pool.Exec(context.Background(), `
+	if _, err := world.served.deps.Store.Pool.Exec(context.Background(), `
 		update events set payload = payload #- '{approval,documents}'
 		where payload->>'id' = $1 and type like 'ask.%'`, requested); err != nil {
 		t.Fatalf("write the request's events as an older build wrote them: %v", err)
@@ -648,8 +570,6 @@ func TestADocumentAtACutAwaitsAnApprovalRequestWrittenBeforeItsDocuments(t *test
 	}
 }
 
-// approvalDocumentsInAnswer takes either artifact rows or gate lines from a read. The Inbox
-// fixtures each seed a single open ask whose gate they check.
 func approvalDocumentsInAnswer(t *testing.T, answer any, list string) []any {
 	t.Helper()
 	if listed, ok := answer.([]any); ok {
@@ -675,22 +595,11 @@ func approvalDocumentID(document map[string]any, list string) any {
 	return document["id"]
 }
 
-// TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut: the boot fill of review hashes
-// (docs.FillReviewContentHashes) writes the hash of the reviewed version, and its source backfill,
-// into a review written before reviews held them, with no event and no record of its time. So no
-// record gives whether the review held the hash at a cut, and at every cut, one taken before the
-// fill and one after it, the approval whose latest review the fill pinned leaves out
-// content_sha256 and content_sha256_source and names both absent: on the document's read by id
-// and by slug, on its issue's list of documents and on its issue. In the same answers the approval
-// of a document whose review its insert pinned keeps both, and before the fill the review that
-// holds no pin gives neither and names nothing. Every other member of each approval at the cut,
-// its state and version among them, is the member of the present read, which gives the fill's
-// hash and source.
 func TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASDH")
 	ctx := context.Background()
-	pool := world.served.deps.System.Pool
+	pool := world.served.deps.Store.Pool
 	issue := asOfIssue(t, world.handler, map[string]any{
 		"project": "ASDH", "title": "A review the boot fill pinned", "spec": "# Spec\n\nApprove this.\n",
 	})
@@ -700,14 +609,9 @@ func TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut(t *testing.T) {
 	uploadDocument(t, world.handler, owner, "verification.md", "# Notes\n\nThe notes as approved.\n")
 	uploaded := uploadDocument(t, world.handler, owner, "verification.md", "# Notes\n\nThe notes as changed since.\n").Artifact
 	notes := uploaded.ID
-	// The spec's review is pinned by its insert, as every review this build writes is.
 	reviewDocument(t, world.handler, spec, "alice", "approved", "")
 	world.settle(t)
 
-	// The notes' review as a build before reviews held their hash wrote it (docs'
-	// TestFillReviewContentHashesFillsOldRowsOnceAsBackfill): an approval of version 1, which
-	// version 2 made stale, inserted with the trigger that pins each insert turned off, so the row
-	// holds no hash and no source.
 	legacy, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the older build's review: %v", err)
@@ -721,8 +625,6 @@ func TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut(t *testing.T) {
 	}
 	write(`alter table artifact_reviews disable trigger artifact_reviews_content_sha256_insert`)
 	write(`insert into artifact_reviews (artifact_id, version, state, actor) values ($1, 1, 'approved', '{"kind":"user","id":"alice"}')`, notes)
-	// The review-sequence constraint trigger is deferred: drain it before the insert trigger is
-	// turned on again in this transaction.
 	write(`set constraints all immediate`)
 	write(`alter table artifact_reviews enable trigger artifact_reviews_content_sha256_insert`)
 	if err := legacy.Commit(ctx); err != nil {
@@ -735,8 +637,6 @@ func TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut(t *testing.T) {
 		t.Fatal("the two versions of the notes have one hash: the fixture cannot tell which version the fill pinned")
 	}
 	type pin struct{ hash, source string }
-	// pins is the pin each review of the two documents holds now, by its document, as the row
-	// holds it: no hash and no source read as "".
 	pins := func(t *testing.T) map[string]pin {
 		t.Helper()
 		rows, err := pool.Query(ctx, `
@@ -769,8 +669,6 @@ func TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut(t *testing.T) {
 	}
 
 	named := map[string]string{spec: "the spec", notes: "verification.md"}
-	// Each document's approval now: the spec approved at its one version, the notes stale at
-	// version 1 of 2.
 	states := map[string]string{spec: "approved", notes: "stale"}
 	latest := map[string]json.Number{spec: "1", notes: "2"}
 	reads := []struct {
@@ -785,8 +683,6 @@ func TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut(t *testing.T) {
 		{target: owner, list: "approval_gate", prefix: "/approval_gate/*", holds: []string{spec, notes}},
 		{target: "/api/v1/inbox?project=ASDH", list: "approval_gate", prefix: "/*/approval_gate/*", holds: []string{spec, notes}},
 	}
-	// approvalsIn is the approval of each of the two documents that doc, an answer, holds, by the
-	// document's id: under list, else in the array doc is, else doc's own.
 	approvalsIn := func(t *testing.T, doc any, list string) map[string]map[string]any {
 		t.Helper()
 		documents := approvalDocumentsInAnswer(t, doc, list)
@@ -803,7 +699,6 @@ func TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut(t *testing.T) {
 		}
 		return approvals
 	}
-	// readAll reads each target now and at cut. notesPin is the pin of the notes' review now.
 	readAll := func(t *testing.T, cut asof.Cut, notesPin pin) {
 		t.Helper()
 		filled := notesPin.source == "backfill"
@@ -852,14 +747,12 @@ func TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut(t *testing.T) {
 	beforeFill := takeCut()
 	t.Run("before the fill", func(t *testing.T) { readAll(t, beforeFill, pin{}) })
 
-	// The reads' detached work ends before the newest event is taken, so only the fill runs
-	// between the two reads of it.
 	world.settle(t)
-	newest := lastEventID(t, world.served.deps.System)
+	newest := lastEventID(t, world.served.deps.Store)
 	if filled, err := docs.FillReviewContentHashes(ctx, pool); err != nil || filled != (docs.ReviewHashFill{Filled: 1, Unhashable: 0}) {
 		t.Fatalf("the fill = %+v, %v; want the notes' review alone filled and none left unhashable", filled, err)
 	}
-	if after := lastEventID(t, world.served.deps.System); after != newest {
+	if after := lastEventID(t, world.served.deps.Store); after != newest {
 		t.Fatalf("the newest event was %d before the fill and is %d after it, want the fill to append none", newest, after)
 	}
 	backfilled := pin{hash: notesHash, source: "backfill"}

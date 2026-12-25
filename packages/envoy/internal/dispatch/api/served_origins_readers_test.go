@@ -22,9 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// The addresses of the server these rows drive: its canonical origin (DISPATCH_SERVER_URL), a
-// served address (DISPATCH_SERVED_ORIGINS), a former address (DISPATCH_FORMER_ORIGINS), and an
-// address that is none of the three.
 const (
 	readersCanonical = "https://a.example.test"
 	readersServed    = "https://b.example.test"
@@ -32,24 +29,15 @@ const (
 	readersUnrelated = "https://other.example.test"
 )
 
-// servedOriginsLink is a link to the page of issue at origin, one of the four addresses, and whether
-// it is a reference: a link at the canonical, a served or a former address is, and one at any other
-// address is not.
 type servedOriginsLink struct {
 	address, origin, issue string
 	reference              bool
 }
 
-// page is the link: the issue's page at the link's origin.
 func (link servedOriginsLink) page() string {
 	return link.origin + "/issues/" + link.issue
 }
 
-// servedOriginsRig is a server at readersCanonical that serves readersServed too and served
-// readersFormer before, given both lists as main gives them (DepsInput), its document service
-// reading links through the server's one list of origins (text.ServerOrigins), as main builds it.
-// links are one link at each of the four addresses, each to an issue of its own of project CORE,
-// and text a text that holds all four.
 type servedOriginsRig struct {
 	handler   http.Handler
 	database  *store.Store
@@ -68,14 +56,12 @@ func newServedOriginsRig(t *testing.T) *servedOriginsRig {
 	documents := docs.New(docs.Deps{
 		Store: database, Events: broker, Identity: people,
 		Origins: text.ServerOrigins(readersCanonical, served, former),
-		// No settlement runs while a row reads what a write indexed.
-		Settle: time.Hour,
+		Settle:  time.Hour,
 	})
 	shutDownAtEnd(t, documents)
 	seedPeople(t, database, "alice", "bob")
-	stores := testDeps(t, database)
 	deps, err := NewDeps(DepsInput{
-		Store: stores.Store, System: stores.System, Identity: people, AgentTokens: sharedAgentTokens(t, "agent-token"),
+		Store: database, Identity: people, AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL: readersCanonical, ServedOrigins: served, FormerOrigins: former,
 		Docs: documents, Events: broker,
 	})
@@ -106,8 +92,6 @@ func newServedOriginsRig(t *testing.T) *servedOriginsRig {
 	return rig
 }
 
-// cited is, for each link's address, whether the refs index holds an edge from the source kind id
-// to the issue the link names.
 func (rig *servedOriginsRig) cited(t *testing.T, kind, id string) map[string]bool {
 	t.Helper()
 	rows, err := rig.database.Pool.Query(context.Background(), `
@@ -127,8 +111,6 @@ func (rig *servedOriginsRig) cited(t *testing.T, kind, id string) map[string]boo
 	return read
 }
 
-// issue is a new issue of project CORE titled title, with spec as its spec ("" for none), made past
-// the near-copy gate (force): the rows make many issues of one project.
 func (rig *servedOriginsRig) issue(t *testing.T, title, spec string) model.Issue {
 	t.Helper()
 	body := map[string]any{"project": "CORE", "title": title, "force": true}
@@ -142,9 +124,6 @@ func (rig *servedOriginsRig) issue(t *testing.T, title, spec string) model.Issue
 	return decodeBody[model.Issue](t, response)
 }
 
-// blockEdge writes a real block edge: an issue whose spec holds the callout hold-it, and a document
-// of that issue, links.md, whose paragraph cites that callout. It answers the issue and the
-// document.
 func (rig *servedOriginsRig) blockEdge(t *testing.T) (model.Issue, model.Artifact) {
 	t.Helper()
 	issue := rig.issue(t, "A block edge", ":::callout{#hold-it kind=\"note\" title=\"\"}\nHold it.\n:::\n\nOther paragraph.\n")
@@ -156,9 +135,6 @@ func (rig *servedOriginsRig) blockEdge(t *testing.T) (model.Issue, model.Artifac
 	return issue, document
 }
 
-// answeredAsAReference reports whether response, the answer to what, a read naming a link, read the
-// link as a reference: 200, naming what the link names (names), against 400 INVALID_REFERENCE, the
-// answer to a value that is no reference. Any other answer fails the test.
 func answeredAsAReference(t *testing.T, what string, response *httptest.ResponseRecorder, names func() bool) bool {
 	t.Helper()
 	switch {
@@ -174,28 +150,11 @@ func answeredAsAReference(t *testing.T, what string, response *httptest.Response
 	return false
 }
 
-// TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins: every reader of a Dispatch link in
-// the server reads a link at the canonical address, at a served address and at a former address as
-// a reference to what its page names, and a link at any other address as none. Each reader is a row,
-// driven with one link at each of the four addresses:
-//   - the index each write makes as it commits (write_queue.go): a comment's, and an ask's edit
-//     (queueEditedReferences);
-//   - the document service's readers (refs.NewReader): the index of a document's version
-//     (reference_excerpts.go), and the move of an approval request to a document's new version
-//     (approval_ask.go);
-//   - refs.ReindexOwed, as the document service's block-index reconciliation runs it for a text an
-//     older build indexed;
-//   - the API's URL parameters: GET /api/v1/references with to= and with from=, GET
-//     /api/v1/reference-targets with ref=, and GET /api/v1/block-links with from= and with to=, on a
-//     real document and block edge;
-//   - the words a result's pull-request line drops as this Dispatch's own (lineWordsFor).
-//
-// rebuild-refs is cmd/dispatch's TestRebuildRefsReadsTheServedAndFormerOrigins.
+// If this test fails because it is brittle, delete it.
 func TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rig := newServedOriginsRig(t)
-	// referencesRead reads each link as GET /api/v1/references's param.
 	referencesRead := func(param string) func(t *testing.T) map[string]bool {
 		return func(t *testing.T) map[string]bool {
 			read := map[string]bool{}
@@ -208,8 +167,6 @@ func TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins(t *testing.T)
 			return read
 		}
 	}
-	// blockLinksRead reads, for each link's origin, the block edge's document named at that origin
-	// as GET /api/v1/block-links's param, the other document named by its dispatch:// reference.
 	blockLinksRead := func(param string) func(t *testing.T) map[string]bool {
 		return func(t *testing.T) map[string]bool {
 			issue, document := rig.blockEdge(t)
@@ -231,7 +188,6 @@ func TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins(t *testing.T)
 	}
 	for _, reader := range []struct {
 		name string
-		// read is, for each link's address, whether the reader read the link as a reference.
 		read func(t *testing.T) map[string]bool
 	}{
 		{"the index a comment's write makes", func(t *testing.T) map[string]bool {
@@ -276,8 +232,6 @@ func TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins(t *testing.T)
 		}},
 		{"refs.ReindexOwed, run by the document service's block-index reconciliation", func(t *testing.T) map[string]bool {
 			comment := createReferenceAPIComment(t, rig.handler, rig.issue(t, "An owed comment's links", "").Key, rig.text)
-			// What an older build leaves: the comment's references not written, and the comment owed
-			// a re-index with this build's grammar.
 			if _, err := rig.database.Pool.Exec(ctx, `delete from refs where from_kind = 'comment' and from_id = $1`, comment.ID); err != nil {
 				t.Fatalf("delete the comment's references: %v", err)
 			}
@@ -304,7 +258,6 @@ func TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins(t *testing.T)
 		{"GET /api/v1/block-links?from=", blockLinksRead("from")},
 		{"GET /api/v1/block-links?to=", blockLinksRead("to")},
 		{"a result line's word drop (lineWordsFor)", func(t *testing.T) map[string]bool {
-			// A link written without its scheme holds nothing else the line drops a word for.
 			words := lineWordsFor(nil, rig.deps.Origins)
 			read := map[string]bool{}
 			for _, link := range rig.links {

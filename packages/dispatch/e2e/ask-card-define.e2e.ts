@@ -2,6 +2,9 @@
  *  the fake Envoy, and the asking agent's answer, the reader's definitions and the words she
  *  asked about are the server's to keep and to keep from everyone else. */
 
+import { writeFile } from "node:fs/promises";
+
+import type { Definition } from "../web/src/api/types";
 import { agentRow, openAgents, setLiveSessions, setSessionState } from "./agents";
 import {
   createAgentMessage,
@@ -32,6 +35,7 @@ import {
   PROJECT,
   QUESTION,
   REF_LINE,
+  REWRITE_DEFINE_MODEL,
   rewriteRule,
   type Seeded,
   SURFACES,
@@ -44,48 +48,22 @@ import {
   tester,
 } from "./ask-card";
 import { connectedDot, documentEditor, selectTextIn } from "./editor";
-import { setModelRules } from "./fake-model-helpers";
+import { modelRequests, setModelRules } from "./fake-model-helpers";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
-/**
- * Define (check 57ed2962): Define on each surface, then the reader's words route for the words
- * defined. Select words in an open question on each surface
- * and press `d` - or, in a decision block inside the document editor, Ctrl+Alt+Y, the editor's
- * own key (Cmd+Alt+Y on a Mac) - and the definition from Dispatch's record shows beside them,
- * with a link to the spec block the stand-in cited; the live asking session gets one side
- * question from Dispatch carrying the definition's id, and its answer is kept with the definition
- * and shown beside it while the side question's wait lasts, writing no message - neither in the
- * agent's conversation through the API nor on its page - and no event, so neither the issue's
- * events nor the event log holds the selected words or either answer; the ask is unchanged and
- * has no edit. A spec's read view, its edit view and a project document's read view define words
- * as well, and change nothing. A definition is its reader's alone, and each is that reader's
- * question about those words, which `GET /api/v1/words?reader=<login>` lists for her and for no
- * one else.
- *
- * At the commit before the change this file fails: `d` does nothing and no selection offers
- * Define.
- */
-
 const WORDS = "flip audit";
 const MEANING = "The check that compares each ledger row with its mirror before the ledger moves.";
 const AGENT_MEANING = "I meant the nightly flip audit, the one the tester runs against the mirror.";
-/** A message alice sent the tester before the definition: what its conversation page draws. */
 const NOTE = "Which mirror does the nightly run read?";
-/** The opening words of every side question of a Define (the server's `define-question`
- *  prompt). */
 const SIDE_QUESTION = "They selected these words in it and asked what they mean";
 
-/** The definition beside the words. */
 function popover(page: Page): Locator {
   return page.locator("[data-define-popover]");
 }
 
-/** Presses Define on the words selected on `surface`: `d` with the card in hand, and on a
- *  decision block, whose words are the document's in its editor, the editor's own key. Answers
- *  the definition's id, from the route's answer. */
 async function define(page: Page, surface: Surface, hand: Hand): Promise<string> {
   const defined = page.waitForResponse(
     (response) =>
@@ -107,10 +85,6 @@ async function define(page: Page, surface: Surface, hand: Hand): Promise<string>
   return typeof body === "object" && body !== null && "id" in body ? String(body.id) : "";
 }
 
-/** Define on one surface: the record's definition beside the words with the cited block's link, one
- *  side question to the live asking session, its answer beside the first, no message - by the
- *  API or on the agent's page - and no event, the ask unchanged with no edit, one model call, and
- *  Escape closing the definition. */
 async function defineOn(page: Page, surface: Surface): Promise<void> {
   await seedProject();
   const seeded = await seedSurface(surface);
@@ -126,12 +100,9 @@ async function defineOn(page: Page, surface: Surface): Promise<void> {
   await expect(popover(page)).toContainText(MEANING);
   await expect(popover(page).getByRole("link")).toHaveAttribute("href", new RegExp(block));
   if (surface === "decision block") {
-    // The editor's key typed no letter over the selected words: the block's text is as it was.
     await expect(hand.question).toContainText(QUESTION);
   }
 
-  // One side question, from Dispatch, to the tester, naming the words and carrying the
-  // definition's id; the tester's conversation lists no message for it.
   const asked = await sideQuestions();
   expect(asked).toHaveLength(1);
   expect(asked[0]).toMatchObject({ actor: { kind: "system" }, id, mode: "btw" });
@@ -142,20 +113,25 @@ async function defineOn(page: Page, surface: Surface): Promise<void> {
   expect(messages).not.toContain(id);
   expect(messages).not.toContain(SIDE_QUESTION);
 
-  // The tester answers at 5 seconds, inside the side question's 60: the answer comes beside the
-  // record's, under the tester's name.
-  // The side question's answer is read on a clock the claim names: five seconds after the press.
-  await page.waitForTimeout(5_000);
+  const reread = await page.waitForResponse(
+    (response) =>
+      response.request().method() === "GET" &&
+      new URL(response.url()).pathname === `/api/v1/definitions/${id}`
+  );
+  expect(
+    await reread.json(),
+    "the popover read the definition again while the side question waited"
+  ).toMatchObject({ agent: { state: "waiting" } });
+  await sql(
+    `UPDATE definitions SET created_at = created_at - interval '5 seconds' WHERE id = ${sqlLiteral(id)}`
+  );
   await replyToMessageDelivery(id, { attempt: 1, body: AGENT_MEANING }, tester);
   const agent = popover(page).locator('[data-define-agent="answered"]');
   await expect(agent).toContainText(AGENT_MEANING);
 
-  // Escape closes the definition.
   await page.keyboard.press("Escape");
   await expect(popover(page)).toHaveCount(0);
 
-  // Nothing changed: the ask has no edit, the stand-in was called once, and no event of the log
-  // or of the issue since the press holds the words, the record's meaning or the tester's answer.
   const ask = await askNow(seeded.askId);
   expect(ask.question).toContain(WORDS);
   expect(ask.rewrite).toBeUndefined();
@@ -167,7 +143,6 @@ async function defineOn(page: Page, surface: Surface): Promise<void> {
   const issueAppended = JSON.stringify(issueEvents.filter((event) => event.id > eventsBefore));
   for (const text of [WORDS, MEANING, AGENT_MEANING]) expect(issueAppended).not.toContain(text);
 
-  // The tester's conversation on the Agents page draws alice's note and no side question.
   await openAgents(page);
   const row = agentRow(page, TESTER.session_id);
   await row.locator("[data-agent-toggle]").click();
@@ -176,14 +151,12 @@ async function defineOn(page: Page, surface: Surface): Promise<void> {
   await expect(row).not.toContainText(AGENT_MEANING);
 }
 
-/** The side questions Dispatch sent the tester. */
 async function sideQuestions() {
   return (await framesTo(TESTER.session_id)).filter((frame) => frame.actor.kind === "system");
 }
 
 for (const surface of SURFACES) {
-  // SLOW(>=2s): a seed, a page, a definition, the tester's answer five seconds after it, and the
-  // Agents page.
+  // SLOW(>=2s): a seed, a page, a definition, the popover's next read of it, the tester's answer,
   test(`Define on the ${surface} answers beside the words, and the asking agent's answer comes beside it`, async ({
     browser,
   }) => {
@@ -196,8 +169,37 @@ for (const surface of SURFACES) {
   });
 }
 
-/** Words of the agent's own question that the surfaces' rewrite (`keptRewrite`, `REWRITTEN`)
- *  leaves out: the card shows them again in place while the badge reads Original. */
+// SLOW(>=2s): the picture needs a real popover with only part of its meaning.
+test("Define draws the model's draft before its citations", async ({ browser }, testInfo) => {
+  await seedProject();
+  const seeded = await seedSurface("reading pane");
+  const { link } = await definingBlockLink(seeded);
+  const rule = defineRule(WORDS, MEANING, [link]);
+  await setModelRules([{ ...rule, reply: { ...rule.reply, chunkMs: 450 } }]);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const hand = await openSurface(page, "reading pane", seeded);
+    await define(page, "reading pane", hand);
+    const panel = popover(page);
+    const draft = panel.getByRole("status", { name: `Defining “${WORDS}”…` });
+    const partial = draft.locator("[data-definition-meaning]");
+    await expect(partial).toBeVisible();
+    expect(await partial.textContent()).not.toBe(MEANING);
+    await expect(panel.getByRole("link")).toHaveCount(0);
+    const picture = testInfo.outputPath("define-meaning-as-it-is-written.png");
+    await panel.screenshot({ path: picture });
+    await testInfo.attach("define-meaning-as-it-is-written", {
+      path: picture,
+      contentType: "image/png",
+    });
+    await expect(panel.getByRole("link")).toHaveCount(1);
+    await expect(panel.locator("[data-definition-meaning]")).toHaveText(MEANING);
+  } finally {
+    await alice.close();
+  }
+});
+
 const ORIGINAL_WORDS = "run before the ledger moves";
 const ORIGINAL_MEANING = "The order the agent asked about: the audit first, the ledger move after.";
 
@@ -222,8 +224,6 @@ test("Define answers beside words of a rewritten question's original wording, wh
     expect(QUESTION).toContain(ORIGINAL_WORDS);
     await expect(hand.question).not.toContainText(ORIGINAL_WORDS);
 
-    // The badge shows the agent's own wording in place; the reader selects words of it and
-    // presses d, as on any open question.
     await badge.click();
     await expect(badge).toHaveText("Original");
     await expect(hand.question).toContainText(ORIGINAL_WORDS);
@@ -257,7 +257,6 @@ test("an unresponsive asking session gets no side question, and an answer past t
     const page = await alice.newPage();
     const hand = await openSurface(page, "reading pane", seeded);
 
-    // Unresponsive: the record's definition alone, and nothing sent.
     await setSessionState(TESTER.session_id, "unresponsive");
     await define(page, "reading pane", hand);
     await expect(popover(page)).toContainText(MEANING);
@@ -266,9 +265,6 @@ test("an unresponsive asking session gets no side question, and an answer past t
     await page.keyboard.press("Escape");
     await expect(popover(page)).toHaveCount(0);
 
-    // Live again: a side question, answered once its 60 seconds have gone. The wait is read from
-    // the definition's own time, so the definition is dated 61 seconds back rather than waited
-    // out: the answer is then late by the server's reading and by the popover's.
     await setSessionState(TESTER.session_id, "live");
     const id = await define(page, "reading pane", hand);
     await expect(popover(page).locator('[data-define-agent="waiting"]')).toHaveCount(1);
@@ -288,7 +284,6 @@ test("an unresponsive asking session gets no side question, and an answer past t
   }
 });
 
-/** Opens a document version's read view and waits for `text` in it. */
 async function openReadView(page: Page, path: string, text: string): Promise<Locator> {
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto(path);
@@ -312,7 +307,6 @@ test("a spec's read and edit views and a project document's read view define wor
   try {
     const page = await alice.newPage();
 
-    // The spec's read view: `d`, then Define from the selection's own actions.
     const view = await openReadView(
       page,
       `/issues/${seeded.issueKey}/artifacts/spec?v=1`,
@@ -324,16 +318,12 @@ test("a spec's read and edit views and a project document's read view define wor
     await page.keyboard.press("Escape");
     await expect(popover(page)).toHaveCount(0);
     await selectWords(view.locator('[role="textbox"]'), "ledger row");
-    // The page draws the spec's live document beside the version, each with a selection bar of
-    // its own; the words are selected in the version's.
     const bar = view.locator(".dispatch-action-bar");
     await expect(bar).toBeVisible();
     await bar.getByRole("button", { exact: true, name: "Define" }).click();
     await expect(popover(page)).toContainText(MEANING);
     await page.keyboard.press("Escape");
 
-    // The edit view: the editor's own key, which types no letter and writes no version. The
-    // version is read once the editor is connected, so whatever its opening writes is in it.
     await page.goto(`/issues/${seeded.issueKey}/spec`);
     await expect(documentEditor(page)).toContainText(DEFINING_PARAGRAPH);
     await expect(connectedDot(page)).toHaveText("connected");
@@ -345,7 +335,6 @@ test("a spec's read and edit views and a project document's read view define wor
     await page.keyboard.press("Escape");
     await expect(popover(page)).toHaveCount(0);
 
-    // A project document's read view.
     const projectView = await openReadView(
       page,
       `/projects/${PROJECT}/documents/${document.artifact.slug}?version=1`,
@@ -356,7 +345,6 @@ test("a spec's read and edit views and a project document's read view define wor
     await expect(popover(page)).toContainText(MEANING);
     await page.keyboard.press("Escape");
 
-    // No document has a new version: a definition writes nothing.
     const after = await getArtifactText(seeded.artifactId);
     expect(after.version).toBe(before.version);
     expect(after.markdown).toBe(before.markdown);
@@ -404,14 +392,11 @@ test("a definition is its reader's alone, and its words are her words", async ({
     await alice.close();
   }
 
-  // Alice's own definitions route lists both; bob's lists neither.
   const mine = await listMyDefinitions({}, { login: "alice" });
   expect((mine.items ?? []).map((definition) => definition.id).sort()).toEqual([...ids].sort());
   expect(mine.total).toBe(ids.length);
   expect((await listMyDefinitions({}, { login: "bob" })).items ?? []).toHaveLength(0);
 
-  // Each Define use is alice's question about those words, which her words route lists, and
-  // bob's lists neither; bob may not read hers.
   const words = ((await getReaderWords("alice")).items ?? []).map((entry) => entry.word);
   expect(words).toEqual(expect.arrayContaining([WORDS, "cold start"]));
   const bobs = ((await getReaderWords("bob")).items ?? []).map((entry) => entry.word);
@@ -425,7 +410,6 @@ test("a definition is its reader's alone, and its words are her words", async ({
   expect(refused).toContain("READER_WORDS_FORBIDDEN");
 });
 
-/** The answer to the next `POST /api/v1/definitions` the page sends. */
 function nextDefinition(page: Page) {
   return page.waitForResponse(
     (response) =>
@@ -434,21 +418,114 @@ function nextDefinition(page: Page) {
   );
 }
 
-/** The selection bar's actions over the selected words, each as it reads: its name, then its
- *  key. */
+test.describe("blank Define replies", () => {
+  test.describe.configure({ retries: 0 });
+
+  // SLOW(>=2s): a real-stack seed, browser Define, and read of its saved failure.
+  test("a blank model reply ends Define with its saved failure", async ({ browser }, testInfo) => {
+    await seedProject();
+    const seeded = await seedSurface("reading pane");
+    await setLiveSessions([]);
+    await setModelRules([defineRule("", "", [])]);
+    const alice = await asUser(browser, "alice");
+    const page = await alice.newPage();
+    const evidence: Record<string, unknown> = { askId: seeded.askId, words: [WORDS] };
+    try {
+      const hand = await openSurface(page, "reading pane", seeded);
+      await expect(hand.question).toContainText(WORDS);
+      await hand.grab();
+      await selectWords(hand.question, WORDS);
+      expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(WORDS);
+      const defined = nextDefinition(page);
+      const pressedAt = Date.now();
+      await page.keyboard.press("d");
+      const response = await defined;
+      const posted = (await response.json()) as Definition;
+      evidence.post = {
+        body: posted,
+        request: response.request().postDataJSON(),
+        status: response.status(),
+      };
+      expect(response.status()).toBe(201);
+      expect(posted.id).toEqual(expect.any(String));
+      expect(posted.id).not.toBe("");
+
+      let saved: Definition | undefined;
+      await expect
+        .poll(async () => {
+          const read = await alice.request.get(`/api/v1/definitions/${posted.id}`);
+          if (!read.ok()) return read.status();
+          saved = (await read.json()) as Definition;
+          return saved.state;
+        })
+        .toBe("failed");
+      if (saved === undefined) throw new Error("the completed Define was not read");
+      evidence.get = { body: saved, status: 200 };
+      expect(response.request().postDataJSON()).toEqual({
+        ask_id: seeded.askId,
+        words: [WORDS],
+      });
+      expect(posted.words).toEqual([WORDS]);
+      expect(posted.state).toBe("defining");
+      expect(posted.calls).toEqual([]);
+      const failure = saved.failure;
+      if (failure === undefined || failure.trim() === "") {
+        throw new Error("the saved Define has no failure text");
+      }
+      expect(saved.definitions).toEqual([]);
+      expect(saved.calls).toEqual([
+        expect.objectContaining({
+          deployment: REWRITE_DEFINE_MODEL,
+          fault: "malformed",
+          purpose: "define",
+          served: REWRITE_DEFINE_MODEL,
+        }),
+      ]);
+      expect(saved.calls?.[0]).not.toHaveProperty("attempts");
+
+      const panel = popover(page);
+      await expect(panel).toBeVisible();
+      await expect(panel).toHaveAccessibleName(`What “${WORDS}” means`);
+      await expect(panel).toContainText("Dispatch could not define these words.");
+      await expect(panel.getByText(failure, { exact: true })).toBeVisible();
+      await expect(panel.getByRole("status")).toHaveCount(0);
+      await expect(hand.question).toContainText(WORDS);
+      const answerAfterMs = Date.now() - pressedAt;
+      evidence.answerAfterMs = answerAfterMs;
+      expect(answerAfterMs).toBeLessThanOrEqual(150_000);
+      expect(await callsOf(DEFINE_PROMPT)).toBe(1);
+      expect(await modelRequests()).toHaveLength(1);
+    } finally {
+      const evidencePath = testInfo.outputPath("blank-define-answers.json");
+      const screenshotPath = testInfo.outputPath("blank-define-result.png");
+      try {
+        evidence.modelRequests = await modelRequests();
+        await writeFile(evidencePath, `${JSON.stringify(evidence, null, 2)}\n`);
+        await testInfo.attach("blank-define-answers", {
+          contentType: "application/json",
+          path: evidencePath,
+        });
+        await page.screenshot({ path: screenshotPath });
+        await testInfo.attach("blank-define-result", {
+          contentType: "image/png",
+          path: screenshotPath,
+        });
+      } finally {
+        await alice.close();
+      }
+    }
+  });
+});
+
 function barActions(page: Page): Locator {
   return page.locator("[data-selection-bar] [data-selection-action]");
 }
 
-// An anchored ask's quote is words of the document it is anchored in, not the ask's: the card
-// offers Quote reply over them and no Define.
 // SLOW(>=2s): a seed, a page, the quote selected and pressed, then the question's words defined.
 test("an anchored ask's quote offers no Define and d over it sends no definition, while Quote reply takes it", async ({
   browser,
 }) => {
   await seedProject();
-  // The margin's question is anchored to a word of the spec, which its card quotes above the
-  // question on every surface, the reading pane's among them.
   const seeded = await seedSurface("margin");
   await setModelRules([defineRule(WORDS, MEANING, [])]);
   const alice = await asUser(browser, "alice");
@@ -467,8 +544,6 @@ test("an anchored ask's quote offers no Define and d over it sends no definition
     const quote = hand.card.locator("[data-ask-anchor] blockquote");
     await expect(quote).toHaveText("mirror");
 
-    // Over the quote the bar offers Quote reply alone, the menu's Define is refused, and d
-    // defines nothing.
     await hand.grab();
     await selectWords(quote, "mirror");
     await expect(barActions(page)).toHaveText(["Quote replyq"]);
@@ -482,12 +557,9 @@ test("an anchored ask's quote offers no Define and d over it sends no definition
     await page.keyboard.press("d");
     await expect(popover(page)).toHaveCount(0);
 
-    // q quotes it into the answer box.
     await page.keyboard.press("q");
     await expect(hand.card.locator("[data-ask-answer]")).toHaveValue("> mirror\n\n");
 
-    // Words of the question are the ask's own: the bar offers Define over them, and d defines
-    // them. Theirs is the one definition the page sent.
     await hand.grab();
     await selectWords(hand.question, WORDS);
     await expect(barActions(page)).toHaveText(["Quote replyq", "Defined"]);
@@ -502,9 +574,6 @@ test("an anchored ask's quote offers no Define and d over it sends no definition
   }
 });
 
-/** The title of the issue the question's `Ref:` line names (`REF_LINE`), which the card draws
- *  nowhere: in place of the reference it draws the issue's status mark, which has no words, and
- *  the issue's key. */
 const REFERENCED_TITLE = "Mirror cutover";
 
 // SLOW(>=2s): a seed, a page and a definition.
@@ -513,8 +582,6 @@ test("Define of words across a question's reference, which the card draws as the
 }) => {
   await seedProject();
   const seeded = await seedSurface("reading pane", { title: REFERENCED_TITLE });
-  // The question's `Ref:` line names the question's own issue. As it is written it holds
-  // `Ref: dispatch://<key>`; only as the card draws it does `Ref:` stand before the key.
   expect(REF_LINE).toBe(`Ref: dispatch://${seeded.issueKey}`);
   const drawn = `Ref: ${seeded.issueKey}`;
   await setLiveSessions([TESTER]);
@@ -527,7 +594,6 @@ test("Define of words across a question's reference, which the card draws as the
     await expect(hand.question).not.toContainText(REFERENCED_TITLE);
     const defined = nextDefinition(page);
     await hand.grab();
-    // The drawn words run from the text before the reference, past its status mark, into its key.
     await selectJoinedWords(hand.question, drawn);
     await page.keyboard.press("d");
     const response = await defined;
@@ -539,8 +605,6 @@ test("Define of words across a question's reference, which the card draws as the
     const { id } = (await response.json()) as { id: string };
     await expect(popover(page)).toContainText(MEANING);
 
-    // The words are the ask's own as the card draws them: its side question carries them to the
-    // asking agent.
     const asked = await sideQuestions();
     expect(asked).toHaveLength(1);
     expect(asked[0]).toMatchObject({ actor: { kind: "system" }, id, mode: "btw" });
@@ -551,8 +615,6 @@ test("Define of words across a question's reference, which the card draws as the
   }
 });
 
-/** The decision block's question as version 2 of the spec asks it, and words of version 1's
- *  question that version 2's does not hold. */
 const LATER_QUESTION = "Should the mirror check go first?";
 const EARLIER_WORDS = "ledger moves";
 
@@ -562,7 +624,6 @@ test("Define in a decision block of a past version names that version, and the a
 }) => {
   await seedProject();
   const seeded = await seedSurface("decision block");
-  // Version 2 asks the block's question in other words, so only version 1's holds the words.
   expect(QUESTION).toContain(EARLIER_WORDS);
   expect(LATER_QUESTION).not.toContain(EARLIER_WORDS);
   await editArtifact(
@@ -584,7 +645,6 @@ test("Define in a decision block of a past version names that version, and the a
       QUESTION
     );
     const block = view.locator('[data-proof-block-type="ask"]');
-    // The block names who asked once the document's asks are read: its words are its ask's.
     await expect(block.locator("[data-dispatch-ask-asked]")).toBeVisible();
     const defined = nextDefinition(page);
     await selectWords(block.locator("[data-proof-block-content]"), EARLIER_WORDS);
@@ -599,8 +659,6 @@ test("Define in a decision block of a past version names that version, and the a
     const { id } = (await response.json()) as { id: string };
     await expect(popover(page)).toContainText(MEANING);
 
-    // Dispatch read the block's question at version 1, which holds the words: its side question
-    // carries them to the asking agent.
     const asked = await sideQuestions();
     expect(asked).toHaveLength(1);
     expect(asked[0]).toMatchObject({ actor: { kind: "system" }, id, mode: "btw" });

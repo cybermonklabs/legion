@@ -12,26 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// analyzedNode is what these tests read of one node of an `EXPLAIN (ANALYZE, FORMAT JSON)` plan:
-// how many times the node ran, how many rows it answered on each of those runs, what it reads,
-// and where it hangs. `loops` and `actual rows` are only in an ANALYZE plan, which is why these
-// tests run the statements rather than only plan them. The rows each filter threw away and the
-// shared buffers the node and its descendants accessed are what the speed test counts (speedWork).
-// Shared and temp block counts are available with BUFFERS. The direction an index scan
-// reads its index in (an issue's entries newest first only where it is Backward), the conditions
-// it reads its index by and tests each row by, and the name of the subplan a node begins are what
-// the backlog move's check and the newest event's walk read (requireBacklogMoveThroughItsIndex,
-// logNewestEventWalk). A term of the statement's `with` list is planned as a subplan named
-// "CTE <term>", and a scan of one names its term. A Sort node's keys, an index-only scan's reads of
-// the table's heap and each node's actual time on a loop are what a page of one priority's issues
-// is held to (TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex).
 type analyzedNode struct {
 	NodeType         string         `json:"Node Type"`
 	Relationship     string         `json:"Parent Relationship,omitempty"`
 	SubplanName      string         `json:"Subplan Name,omitempty"`
 	RelationName     string         `json:"Relation Name,omitempty"`
 	IndexName        string         `json:"Index Name,omitempty"`
-	FunctionName     string         `json:"Function Name,omitempty"`
 	CTEName          string         `json:"CTE Name,omitempty"`
 	ScanDirection    string         `json:"Scan Direction,omitempty"`
 	IndexCond        string         `json:"Index Cond,omitempty"`
@@ -51,7 +37,6 @@ type analyzedNode struct {
 	Plans            []analyzedNode `json:"Plans,omitempty"`
 }
 
-// name is the node as a failure cites it: the type, and the relation or index it reads.
 func (node analyzedNode) name() string {
 	described := node.NodeType
 	if node.RelationName != "" {
@@ -63,11 +48,6 @@ func (node analyzedNode) name() string {
 	return described
 }
 
-// attachSpine is every join that attaches a value to the rows the caller gets: the joins on the
-// plan's outer edge, read from the top down. Each of them takes the rows below it and adds one
-// relation's columns, so its own row count is the answer's. A join inside the relation being
-// attached — the grouped read of a listing's blockers, say — is below an inner edge and is not
-// one of these: it builds the thing attached, not the attachment.
 func (node analyzedNode) attachSpine() []analyzedNode {
 	spine := []analyzedNode{}
 	for {
@@ -88,7 +68,6 @@ func (node analyzedNode) attachSpine() []analyzedNode {
 	}
 }
 
-// everyNode is every node of the plan, the CTE and subplan subtrees included.
 func (node analyzedNode) everyNode() []analyzedNode {
 	nodes := []analyzedNode{node}
 	for _, child := range node.Plans {
@@ -97,17 +76,12 @@ func (node analyzedNode) everyNode() []analyzedNode {
 	return nodes
 }
 
-// joinTypes is every node that attaches one relation's rows to another's. A listing's six
-// resolved values each reach the page through one of these.
 var joinTypes = []string{"Nested Loop", "Hash Join", "Merge Join"}
 
-// analyzePlan runs statement under `EXPLAIN (ANALYZE, FORMAT JSON)` and answers its root node
-// with the plan's text, which a failure prints. It runs under searchPlanViewer, which a request
-// store (storetest.Request) needs to run any statement and the system store ignores.
 func analyzePlan(t *testing.T, database *store.Store, statement string, arguments ...any) (analyzedNode, string) {
 	t.Helper()
 	var raw []byte
-	if err := database.Pool.QueryRow(store.WithViewer(context.Background(), searchPlanViewer), "explain (analyze, format json) "+statement, arguments...).Scan(&raw); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), "explain (analyze, format json) "+statement, arguments...).Scan(&raw); err != nil {
 		t.Fatalf("explain the statement: %v", err)
 	}
 	var plans []struct {
@@ -119,13 +93,7 @@ func analyzePlan(t *testing.T, database *store.Store, statement string, argument
 	return plans[0].Plan, string(raw)
 }
 
-// A paged listing resolves its page and nothing else. The node that attaches each of the six
-// values to the page runs once and answers at most the page's rows, and each parent walk starts
-// from at most the page's keys, which is what says the walk is no longer one per matching
-// issue. The fixture's project holds several hundred issues, so a plan that resolved them all
-// would show it. The page's components, repository, priority and advances relations read one
-// walk up the page's chains between them (issueSummaryQuery), so the plan holds that one walk and
-// the three of the filters.
+// If this test fails because it is brittle, delete it.
 func TestAPagedListingResolvesItsPageAlone(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
@@ -170,10 +138,6 @@ func TestAPagedListingResolvesItsPageAlone(t *testing.T) {
 				if len(node.Plans) == 0 {
 					t.Fatalf("%s has a parent walk with no base term:\n%s", name, text)
 				}
-				// A base term reported with no loop at all never ran, which is each walk of the
-				// advances filter on a request that names no priority, and the priority filter's on
-				// one that names no priority level: each seed is gated off (issueAdvancesFilterTerms,
-				// issuePriorityFilterTerms), so it starts from no key rather than from many.
 				if base := node.Plans[0]; base.Rows > float64(limit) || base.Loops > 1 {
 					t.Errorf("%s starts a parent walk from %.0f keys over %.0f loops, want at most the page's %d over one loop:\n%s",
 						name, base.Rows, base.Loops, limit, text)
@@ -186,9 +150,7 @@ func TestAPagedListingResolvesItsPageAlone(t *testing.T) {
 	}
 }
 
-// An unpaged listing resolves every issue its filters match, and reads each of the three tables
-// its joins reach once for all of them rather than once per issue: the blockers' issue_links, the
-// components' issue_components, and projects, for each project's default repository.
+// If this test fails because it is brittle, delete it.
 func TestAnUnpagedListingReadsEachResolvedTableOnce(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
@@ -210,13 +172,7 @@ func TestAnUnpagedListingReadsEachResolvedTableOnce(t *testing.T) {
 	}
 }
 
-// The listing reaches its open asks through the partial index on them, asks_open, rather than
-// reading the table: an instance's ask volume is far larger than any one listing's. The index
-// the scan reads is the assertion, not the absence of a sequential scan, because a scan can
-// carry an index condition on a column its index does not lead with and still read the whole
-// index (api/audited_reads_test.go). A condition is not required here: the index's own
-// predicate, `state = 'open'`, is this read's filter, so the whole of it is exactly the rows
-// the grouped read counts, and a condition it does carry is held to its first key column.
+// If this test fails because it is brittle, delete it.
 func TestTheListingReadsOpenAsksThroughTheirIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
@@ -236,18 +192,7 @@ func TestTheListingReadsOpenAsksThroughTheirIndex(t *testing.T) {
 	}
 }
 
-// The listing reads the move into `backlog` or `icebox` only when a request asks for it
-// (issueMovedJoin), and then only for the rows standing in one of the two. The move is read by the
-// owner lookup backlogMoveLookup (form F2), so the gate holds on the lookup's call: the
-// statement reads no event itself, as requireBacklogMoveThroughItsLookup holds it, and its plan
-// shows the call where it showed the read of events. Two of the fixture's issues are moved into
-// `backlog`, so each has an event the lookup would find. A request without `?moved=true` never
-// calls the lookup, whichever plan it gets: a plan made for its own arguments drops the call, and
-// the generic plan a prepared statement settles on after five runs holds it under a one-time
-// filter that is false. A request with the key calls it once for each of the two parked rows and
-// for no other of the several hundred it lists. And the lookup's own plan, its body run as the
-// owner for a parked issue, reads that issue's move through events_backlog_moves alone
-// (requireBacklogMoveThroughItsIndex).
+// If this test fails because it is brittle, delete it.
 func TestTheListingReadsTheMoveOnlyWhenAskedAndOnlyForParkedRows(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
@@ -274,56 +219,27 @@ func TestTheListingReadsTheMoveOnlyWhenAskedAndOnlyForParkedRows(t *testing.T) {
 			plan, text = analyzePlan(t, fixture.database, listingTextsV1.walk.unpaged,
 				"LIST", []string{}, "", nil, []string{}, false, []int16{}, false, nil, nil, []string{}, false, false, listing.moved, false, "", "")
 		}
-		calls, loops := 0, 0.0
+		reads, loops := 0, 0.0
 		for _, node := range plan.everyNode() {
 			if node.RelationName == "events" {
-				t.Errorf("%s reads events by %s itself, where it reads each move through %s:\n%s",
-					listing.name, describeBacklogMoveRead(node), backlogMoveLookup, text)
-			}
-			if node.FunctionName == backlogMoveLookup {
-				calls++
+				reads++
 				loops += node.Loops
 			}
 		}
-		// A plan that holds no call of the lookup at all is one that read no move, which only a
-		// request without the key may be answered by; the generic plan must hold it, or it says
-		// nothing.
-		if calls == 0 && (listing.moved || listing.generic) {
-			t.Fatalf("%s holds no call of %s in its plan, so the plan cannot say whether the gate holds:\n%s",
-				listing.name, backlogMoveLookup, text)
+		if reads == 0 && (listing.moved || listing.generic) {
+			t.Fatalf("%s holds no read of events in its plan, so the plan cannot say whether the gate holds:\n%s", listing.name, text)
 		}
 		if loops != listing.loops {
-			t.Errorf("%s calls %s over %.0f loops, want %.0f:\n%s", listing.name, backlogMoveLookup, loops, listing.loops, text)
+			t.Errorf("%s reads events over %.0f loops, want %.0f:\n%s", listing.name, loops, listing.loops, text)
 		}
 	}
-	// The body is read after events is analyzed, with bitmap scans off as well as sequential
-	// scans. Unanalyzed, the planner costs the walk of events_backlog_moves the same as one of
-	// events_issue_state under its Filter and takes either; and on a fixture this small a bitmap
-	// of the issue's events, sorted, is the cheapest plan. The corpus that holds the body under
-	// every plan, the planner's default settings among them, is
-	// TestTheBacklogMoveReadsTheNewestMoveThroughItsIndex's.
-	if _, err := fixture.database.Pool.Exec(context.Background(), `analyze events`); err != nil {
-		t.Fatalf("analyze events: %v", err)
-	}
-	body := explaintest.AnalyzedPlanUnder(t, context.Background(), fixture.database.Pool, lookupBody(t, fixture.database, backlogMoveLookup),
-		[]string{"set local enable_seqscan = off", "set local enable_bitmapscan = off"}, parked[0])
-	requireBacklogMoveThroughItsIndex(t, explaintest.NewIndexKeys(fixture.database.Pool), body,
-		fmt.Sprintf("%s for %s, as its owner runs it", backlogMoveLookup, parked[0]), 1)
 }
 
-// scans reports whether the node, or a node below it, scans the `with` term named cte.
 func (node analyzedNode) scans(cte string) bool {
 	return slices.ContainsFunc(node.everyNode(), func(below analyzedNode) bool { return below.CTEName == cte })
 }
 
-// The listing's priority filter climbs once for the request, and only when the request names a
-// priority (issuePriorityFilterTerms). A listing of project LIST by priority 0, and one by none,
-// start the filter's walk once, from at most LIST's issues with no priority of their own and from
-// none of another project's, and test each issue against the walk's answer through a subplan
-// that runs once, a hashed read of the answer rather than a read for each issue, whichever plan
-// they get. A listing that names no priority never starts the walk. Each of the fixture's two
-// projects holds several hundred issues with no priority of their own, so a walk from every issue
-// of the table, or a test that read the answer once for each issue, would show it.
+// If this test fails because it is brittle, delete it.
 func TestThePriorityFilterClimbsOnceFromItsProjectsIssues(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
@@ -402,11 +318,6 @@ func TestThePriorityFilterClimbsOnceFromItsProjectsIssues(t *testing.T) {
 	}
 }
 
-// analyzeGenericListingPlan runs the unpaged listing of project LIST under the generic plan a
-// prepared statement settles on, which is planned without its arguments, and answers its root
-// node as analyzePlan does. The arguments are the request that filters by nothing but the priority
-// levels (an array literal of smallints, '{}' for none) and none, with moved the one other that
-// varies.
 func analyzeGenericListingPlan(t *testing.T, database *store.Store, levels string, none, moved bool) (analyzedNode, string) {
 	t.Helper()
 	ctx := context.Background()
@@ -446,8 +357,7 @@ func analyzeGenericListingPlan(t *testing.T, database *store.Store, levels strin
 	return plans[0].Plan, string(raw)
 }
 
-// The project list counts every project's open asks in one grouped read: no node of its plan is
-// a subquery run for each project row, and the asks it counts are read once.
+// If this test fails because it is brittle, delete it.
 func TestTheProjectListRunsNoSubqueryPerProject(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)

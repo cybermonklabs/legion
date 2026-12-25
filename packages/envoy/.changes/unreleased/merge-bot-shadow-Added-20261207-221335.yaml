@@ -1,14 +1,9 @@
 kind: Added
 body: |-
   GET /api/v2/merge-bot/groups?repo=&day= reads recorded groups for one UTC day in
-  judgement order with each pass's fixed maximum N. Both reports require a credential
-  that may read every project, then apply repository visibility. Other callers get
-  NOT_FOUND before any stored report or GitHub read, with a message explaining the
-  complete-reader requirement that is independent of the requested repository.
-  Members listed on every private project retain the complete reports; all-public
-  deployments are unchanged. The refusal discloses that an unreadable project exists.
-  GET /api/v2/merge-bot/shadow?repo=&day= compares the groups with that day's ci.yaml
-  merge-group runs, retaining conclusions, attempts and starts.
+  judgement order with each pass's fixed maximum N, and issue ranks and private check
+  details limited to projects the caller can see. GET /api/v2/merge-bot/shadow?repo=&day=
+  compares them with that day's ci.yaml merge-group runs, retaining conclusions, attempts and starts.
   Each run uses the first queue read holding its cumulative group, including preceding
   entries. A known membership is nonempty and names every pull request and head;
   otherwise it remains unknown. The proposal is the newest eligible judgement before

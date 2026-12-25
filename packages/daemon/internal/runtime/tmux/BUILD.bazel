@@ -1,4 +1,6 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+# gazelle:build_tags e2e
 
 go_library(
     name = "tmux",
@@ -10,10 +12,12 @@ go_library(
         "launcher.go",
         "launcherpath.go",
         "observe.go",
+        "paneidentity.go",
         "paneowner.go",
         "prompt.go",
         "scrub.go",
         "sessionfile.go",
+        "sessionstore.go",
         "spawn.go",
         "statedir.go",
         "tmux.go",
@@ -24,9 +28,9 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/appauth",
+        "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
-        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
@@ -34,12 +38,18 @@ go_library(
         "//packages/daemon/internal/lookpath",
         "//packages/daemon/internal/ompdirs",
         "//packages/daemon/internal/omplaunch",
+        "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/runtime/workerbin",
+        "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/cipherclient",
+        "//packages/envoy/clock",
+        "//packages/envoy/githubrate",
+        "@com_github_google_uuid//:uuid",
     ],
 )
 
@@ -50,7 +60,7 @@ go_test(
         "claude_agent_test.go",
         "claude_test.go",
         "controller_test.go",
-        "deployment_block_test.go",
+        "credential_refresh_caller_test.go",
         "environment_inventory_test.go",
         "environment_test.go",
         "experiments_test.go",
@@ -68,6 +78,7 @@ go_test(
         "operator_config_real_test.go",
         "paneenv_test.go",
         "paneenv_urlquery_test.go",
+        "paneidentity_test.go",
         "paneowner_test.go",
         "paneuser_real_test.go",
         "paneuser_symlink_test.go",
@@ -87,35 +98,38 @@ go_test(
         "sessioncarry_untrusted_test.go",
         "sessionfile_test.go",
         "sessionlog_bound_test.go",
+        "sessionstore_test.go",
         "sessionswitch_test.go",
         "shared_review_live_test.go",
         "spawn_review_test.go",
         "spawn_test.go",
         "spendattrs_test.go",
-        "start_at_branch_test.go",
         "tmux_real_test.go",
         "tmuxpath_test.go",
         "verify_test.go",
         "workspace_dir_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/runtime/tmux/tmux_test.tsv",
     data = glob(["testdata/**"]) + [
-        "//packages/daemon:legion_go_srcs",  # keep
+        ":omp_standin",  # keep
         "//packages/daemon/cmd/legion:files_testdata_gh_help_all",  # keep
+        "//packages/daemon/cmd/legion:legion_test_nonetwork",  # keep
     ],
     embed = [":tmux"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],  # keep
+    env = {
+        "LEGION_TEST_STANDIN_LEGION": "$(rlocationpath //packages/daemon/cmd/legion:legion_test_nonetwork)",
+        "LEGION_TEST_STANDIN_OMP": "$(rlocationpath :omp_standin)",
+    },  # keep
+    env_inherit = ["LEGION_TEST_OMP"],  # keep
+    services = ["postgres"],  # keep
+    tags = ["x86_64"],  # keep
+    tools = ["tmux"],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
+        "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
-        "//packages/daemon/internal/clock",
-        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixturegit",
@@ -123,6 +137,8 @@ go_test(
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/leakguard/leakguardtest",
+        "//packages/daemon/internal/modelfake",
+        "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/paneuser/paneusertest",
         "//packages/daemon/internal/plan",
@@ -133,21 +149,31 @@ go_test(
         "//packages/daemon/internal/runtime/workerbin",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/testbin",
+        "//packages/daemon/internal/testbuild",
         "//packages/daemon/internal/testfifo",
+        "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/cipherclient",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/githubrate",
+        "//packages/envoy/hosttool",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+        "//packages/envoy/testgo",
     ],
 )
 
 # keep
-exports_files(
-    [
-        "testdata/launch_spec_names.txt",
-    ],
-    visibility = [
-        "//packages/daemon/internal/daemon:__pkg__",
+go_binary(
+    name = "omp_standin",
+    srcs = ["testdata/omp-standin.go"],
+    basename = "omp",
+    race = "off",
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/shimwire",
     ],
 )

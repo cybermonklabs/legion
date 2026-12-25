@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/jackc/pgerrcode"
 )
 
 const requestKeyWireVersion = 20261212234329
@@ -140,7 +140,7 @@ func TestRequestKeyWireMigrationRefusesAnEnvelopeWithoutItsValue(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := database.MigrateSet(t.Context(), migrationsThrough(t, requestKeyWireVersion))
-	if !isSQLState(err, "22023") || !strings.Contains(err.Error(), "marked answer lacks its value or recipient object") {
+	if !ReadSQLState(err).Is(pgerrcode.InvalidParameterValue) || !strings.Contains(err.Error(), "marked answer lacks its value or recipient object") {
 		t.Fatalf("migration discarded an unreadable answer instead of refusing it: %v", err)
 	}
 	var after string
@@ -153,65 +153,5 @@ func TestRequestKeyWireMigrationRefusesAnEnvelopeWithoutItsValue(t *testing.T) {
 	}
 	if after != before || recorded {
 		t.Fatalf("refused migration changed the row or recorded its version: %s -> %s; recorded=%t", before, after, recorded)
-	}
-}
-
-func TestTheRequestRoleNormalizesOnlyTheRequestKeyAnswerItWrites(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	database := openMigratedTestStore(t, latestVersion)
-	request, err := OpenRequestPoolForTest(ctx, database.Pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(request.Close)
-	viewer := WithViewer(ctx, model.Viewer{Person: "alice@example.com", Restricted: true, AnyPrivate: true})
-	const audience = `{"known":true,"items":[],"event_ids":[]}`
-	const value = `{"n":9007199254740993,"text":"\u003cprivate\u003e"}`
-	if _, err := database.Pool.Exec(ctx, `
-		insert into request_keys (login, idempotency_key, request_digest, method, path, status, headers, response, leased_at, committed_at)
-		values ('bob@example.com', 'other', 'digest', 'POST', '/write', 200, '{"X-Other":["kept"]}', convert_to('other answer', 'UTF8'), null, now())
-	`); err != nil {
-		t.Fatal(err)
-	}
-	var before string
-	if err := database.Pool.QueryRow(ctx, `select to_jsonb(k)::text from request_keys k where login = 'bob@example.com'`).Scan(&before); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := request.Exec(viewer, `
-		insert into request_keys (login, idempotency_key, request_digest, method, path, status, headers, response, leased_at, committed_at)
-		values ('alice@example.com', 'own', 'digest', 'POST', '/write', 200,
-			'{"Dispatch-Canonical-Write-Value":["OK"]}', $1, null, now())
-	`, []byte(`{"value":`+value+`,"write_recipients":`+audience+"}\n")); err != nil {
-		t.Fatalf("normalize an answer under the request role: %v", err)
-	}
-	var body []byte
-	var headers http.Header
-	if err := request.QueryRow(viewer, `
-		select response, headers from request_keys where login = 'alice@example.com' and idempotency_key = 'own'
-	`).Scan(&body, &headers); err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(body, []byte(value+"\n")) || headers.Get("Dispatch-Canonical-Write-Value") != "" ||
-		len(headers["successor value write recipients"]) != 1 || headers["successor value write recipients"][0] != audience {
-		t.Errorf("request-role normalization stored body %q and headers %v, want the original value and its recipient metadata", body, headers)
-	}
-	if _, err := request.Exec(viewer, `
-		insert into request_keys (login, idempotency_key, request_digest, method, path, status, headers, response, leased_at, committed_at)
-		values ('alice@example.com', 'invalid', 'digest', 'POST', '/write', 200,
-			'{"Dispatch-Canonical-Write-Value":["OK"]}', convert_to('{"write_recipients":{}}', 'UTF8'), null, now())
-	`); !isSQLState(err, "22023") {
-		t.Fatalf("request-role write of an envelope without its value returned %v, want SQLSTATE 22023", err)
-	}
-	var after string
-	var refused int
-	if err := database.Pool.QueryRow(ctx, `
-		select (select to_jsonb(k)::text from request_keys k where login = 'bob@example.com'),
-			(select count(*) from request_keys where login = 'alice@example.com' and idempotency_key = 'invalid')
-	`).Scan(&after, &refused); err != nil {
-		t.Fatal(err)
-	}
-	if after != before || refused != 0 {
-		t.Errorf("normalizing one answer changed another row (%s -> %s) or retained %d refused rows", before, after, refused)
 	}
 }

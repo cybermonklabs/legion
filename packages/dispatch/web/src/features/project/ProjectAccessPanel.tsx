@@ -1,25 +1,13 @@
-import type { WriteEmptyResponse } from "@legion/contracts";
-import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useId, useState } from "react";
-import { Link } from "react-router-dom";
-
-import { api, apiErrorMessage, type WriteBounds, type WriteMethod } from "../../api/client";
-import {
-  accessGroupsQuery,
-  projectAccessQuery,
-  projectAccessTokensQuery,
-  whoAmIDetailsQuery,
-} from "../../api/queries";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useRef, useState } from "react";
+import { ApiError, api, apiErrorMessage } from "../../api/client";
+import { meQuery, projectAccessQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type { AccessGroup, ProjectAccess, ProjectAgentToken } from "../../api/types";
+import type { ProjectAccess } from "../../api/types";
+import { focusNoScroll } from "../../components/focus-place";
+import { heldField, heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import {
-  switchOffBg,
-  switchOnBg,
-  switchThumbBg,
-  textMutedOnCanvas,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+import { switchOffBg, switchOnBg, switchThumbBg } from "../../theme/classes";
 import {
   borderDefault,
   card,
@@ -28,211 +16,126 @@ import {
   secondaryButtonCompact,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { Timestamp } from "../refs/Timestamp";
-import { GROUPS_HEADING_ID } from "../settings/GroupsSection";
-import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { NotFoundPage } from "../shell/NotFoundPage";
+import { useDocumentTitle } from "../shell/useDocumentTitle";
+import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { ConfirmDialog } from "./ConfirmDialog";
 
 type AccessChange =
-  | { kind: "add-person" | "remove-person"; email: string }
-  | { kind: "add-group" | "remove-group"; name: string }
-  | { kind: "transfer"; email: string }
-  | { kind: "revoke"; token: ProjectAgentToken };
+  | { kind: "visibility"; visibility: ProjectAccess["visibility"] }
+  | { kind: "add-person" | "remove-person" | "transfer"; email: string };
 
-type ConfirmedChange = Extract<AccessChange, { kind: "transfer" | "revoke" }>;
-
-const methods: Record<AccessChange["kind"], WriteMethod> = {
-  "add-group": "PUT",
-  "add-person": "PUT",
-  "remove-group": "DELETE",
-  "remove-person": "DELETE",
-  revoke: "DELETE",
-  transfer: "PATCH",
-};
-
-/** Sends the exact operation the owner chose, with the bounds of that press. */
-function writeAccess(project: string, change: AccessChange, bounds: WriteBounds) {
-  switch (change.kind) {
-    case "add-person":
-      return api.addProjectAccessPerson(project, change.email, bounds);
-    case "remove-person":
-      return api.removeProjectAccessPerson(project, change.email, bounds);
-    case "add-group":
-      return api.addProjectAccessGroup(project, change.name, bounds);
-    case "remove-group":
-      return api.removeProjectAccessGroup(project, change.name, bounds);
-    case "transfer":
-      return api.patchProjectAccess(project, { owner: change.email }, bounds);
-    case "revoke":
-      return api.revokeProjectAccessToken(project, change.token.id, bounds);
-  }
-}
-
-const fieldClass = `min-h-11 w-full min-w-0 rounded-md border px-3 py-2 text-sm disabled:cursor-not-allowed md:min-h-9 ${inputClasses(false)} ${textPrimaryOnSurface}`;
-const formClass = "flex flex-wrap items-end gap-2";
-const labelClass = `grid min-w-0 flex-1 basis-48 gap-1 text-sm font-medium ${textSecondaryOnCanvas}`;
-const headingClass = `text-[15px] font-semibold ${textPrimaryOnCanvas}`;
-const listClass = `rounded-lg border ${card} ${borderDefault}`;
-const rowClass = `flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 last:border-0 ${borderDefault}`;
+const headingClass = `font-semibold ${textPrimaryOnCanvas}`;
 const wrap = "min-w-0 [overflow-wrap:anywhere]";
 
-/** An address field and its action, in that order. The form reports only validated email input. */
-function EmailAccessForm({
+function EmailForm({
   action,
-  disabled,
   email,
+  held,
   label,
   onChange,
   onSubmit,
 }: {
   action: string;
-  disabled: boolean;
   email: string;
+  held: boolean;
   label: string;
-  onChange: (value: string) => void;
-  onSubmit: (value: string) => void;
+  onChange: (email: string) => void;
+  onSubmit: (email: string) => void;
 }): ReactNode {
   return (
     <form
-      className={formClass}
+      className="flex flex-wrap items-end gap-2"
       onSubmit={(event) => {
         event.preventDefault();
-        if (!disabled && email.trim() !== "") onSubmit(email.trim());
+        const address = email.trim();
+        if (!held && address !== "") onSubmit(address);
       }}
     >
-      <label className={labelClass}>
+      <label className={`grid min-w-0 flex-1 basis-48 gap-1 text-sm ${textSecondaryOnCanvas}`}>
         {label}
         <input
-          className={fieldClass}
-          disabled={disabled}
+          className={`min-h-11 w-full rounded-md px-3 py-2 md:min-h-9 ${inputClasses(false)}`}
+          {...heldField(held)}
           onChange={(event) => onChange(event.target.value)}
           required
           type="email"
           value={email}
         />
       </label>
-      <button className={secondaryButtonCompact} disabled={disabled || !email.trim()} type="submit">
+      <button aria-disabled={held || undefined} className={secondaryButtonCompact} type="submit">
         {action}
       </button>
     </form>
   );
 }
 
-/** Each token row groups its name and labeled details before its revoke action. */
-function TokenRow({
-  disabled,
-  onRevoke,
-  token,
+export function ProjectAccessPanel({
+  project,
+  standalone = false,
 }: {
-  disabled: boolean;
-  onRevoke: () => void;
-  token: ProjectAgentToken;
+  project: string;
+  standalone?: boolean;
 }): ReactNode {
-  return (
-    <li className={rowClass}>
-      <div className={`${wrap} text-sm ${textPrimaryOnSurface}`}>
-        <p className="font-medium">{token.name}</p>
-        <dl className={`text-xs ${textSecondaryOnSurface}`}>
-          <div>
-            <dt className="inline">Prefix: </dt>
-            <dd className="inline font-mono">{token.prefix}</dd>
-          </div>
-          <div>
-            <dt className="inline">Person: </dt>
-            <dd className="inline">{token.person}</dd>
-          </div>
-          <div>
-            <dt className="inline">Last used: </dt>
-            <dd className="inline">
-              {token.last_used_at === null ? "Never used" : <Timestamp at={token.last_used_at} />}
-            </dd>
-          </div>
-        </dl>
-      </div>
-      <button
-        aria-label={`Revoke ${token.name} (${token.prefix})`}
-        className={secondaryButtonCompact}
-        disabled={disabled}
-        onClick={onRevoke}
-        type="button"
-      >
-        Revoke
-      </button>
-    </li>
-  );
-}
-
-function GroupChoicesStatus({
-  groups,
-  hasChoices,
-}: {
-  groups: UseQueryResult<AccessGroup[]>;
-  hasChoices: boolean;
-}): ReactNode {
-  if (groups.isPending) {
-    return (
-      <p className={`text-sm ${textMutedOnCanvas}`} role="status">
-        Loading groups…
-      </p>
-    );
-  }
-  if (groups.isError) {
-    return (
-      <QueryError
-        message={apiErrorMessage(groups.error, "Could not load access groups.")}
-        onRetry={() => void groups.refetch()}
-        retrying={groups.isFetching}
-      />
-    );
-  }
-  if (hasChoices) return null;
-  return <p className={`text-sm ${textSecondaryOnCanvas}`}>No other groups to add.</p>;
-}
-
-/** Shows the project's access to every reader, and lets only its current owner change it. */
-export function ProjectAccessPanel({ project }: { project: string }): ReactNode {
   const queryClient = useQueryClient();
-  const accessQuery = projectAccessQuery(project);
-  const access = useQuery(accessQuery);
-  const identity = useQuery(whoAmIDetailsQuery());
-  const caller = identity.isSuccess && identity.data.kind === "user" ? identity.data : undefined;
-  const limited = caller?.member_kind === "limited";
-  const isOwner =
-    caller !== undefined && !limited && access.isSuccess && access.data.owner === caller.login;
-  const groups = useQuery({ ...accessGroupsQuery(), enabled: isOwner });
-  const tokensQuery = projectAccessTokensQuery(project);
-  const tokens = useQuery({ ...tokensQuery, enabled: isOwner });
-  const [person, setPerson] = useState("");
-  const [group, setGroup] = useState("");
-  const [owner, setOwner] = useState("");
-  const [confirm, setConfirm] = useState<ConfirmedChange>();
-  const visibilityReason = useId();
-  const action = useKeyedWrite<ProjectAccess | WriteEmptyResponse | undefined, AccessChange>({
+  const query = projectAccessQuery(project);
+  const access = useQuery(query);
+  useDocumentTitle(`${project} access · Dispatch`, standalone && access.isSuccess);
+  const me = useQuery({ ...meQuery(), enabled: access.isSuccess });
+  const full = me.isSuccess && me.data.kind === "user" && me.data.member_kind === "full";
+  const owner = full && access.isSuccess && me.data.person === access.data.owner;
+  const canEdit = owner || (full && me.data.admin === true);
+  const accessHeading = useRef<HTMLHeadingElement>(null);
+  const transferSection = useRef<HTMLElement>(null);
+  const peopleHeading = useRef<HTMLHeadingElement>(null);
+  const removing = useRef<HTMLButtonElement>(null);
+  const [newOwner, setNewOwner] = useState<string>();
+  const [personEmail, setPersonEmail] = useState("");
+  const [ownerEmail, setOwnerEmail] = useState("");
+  const change = useKeyedWrite<ProjectAccess, AccessChange>({
     inline: true,
     label: () => `${project} access`,
-    method: (change) => methods[change.kind],
-    write: (change, bounds) => writeAccess(project, change, bounds),
-    onSuccess: (saved, change) => {
-      // A lost answer is not a new access record. The write store refreshes reads in that case.
-      if (saved === null) return;
-      if (change.kind === "revoke") {
-        replaceQueryData(
-          queryClient,
-          tokensQuery.queryKey,
-          (rows: ProjectAgentToken[] | undefined) =>
-            rows?.filter((row) => row.id !== change.token.id)
-        );
-      } else if (saved !== undefined && "owner" in saved) {
-        replaceQueryData(queryClient, accessQuery.queryKey, () => saved);
+    method: (input) => (input.kind === "remove-person" ? "DELETE" : "PUT"),
+    write: (input, bounds) => {
+      switch (input.kind) {
+        case "visibility":
+          return api.putProjectAccess(project, { visibility: input.visibility }, bounds);
+        case "add-person":
+          return api.addProjectAccessPerson(project, input.email, bounds);
+        case "remove-person":
+          return api.removeProjectAccessPerson(project, input.email, bounds);
+        case "transfer":
+          return api.putProjectAccess(project, { owner: input.email }, bounds);
       }
-      if (change.kind === "add-person") setPerson("");
-      if (change.kind === "add-group") setGroup("");
-      if (change.kind === "transfer") setOwner("");
+    },
+    onSuccess: (record, input) => {
+      if (
+        input.kind === "remove-person" &&
+        document.activeElement === removing.current &&
+        peopleHeading.current !== null
+      ) {
+        focusNoScroll(peopleHeading.current);
+      }
+      if (
+        input.kind === "transfer" &&
+        transferSection.current?.contains(document.activeElement) &&
+        accessHeading.current !== null
+      ) {
+        focusNoScroll(accessHeading.current);
+      }
+      if (record !== null) replaceQueryData(queryClient, query.queryKey, () => record);
+      if (input.kind === "add-person") setPersonEmail("");
+      if (input.kind === "transfer") setOwnerEmail("");
     },
   });
+  const submit = (input: AccessChange) => {
+    if (canEdit && !change.isPending) change.mutate(input);
+  };
 
+  if (access.error instanceof ApiError && access.error.code === "PROJECT_NOT_FOUND") {
+    return <NotFoundPage />;
+  }
   if (access.isError) {
     return (
       <QueryError
@@ -242,261 +145,198 @@ export function ProjectAccessPanel({ project }: { project: string }): ReactNode 
       />
     );
   }
-  if (access.data === undefined) {
-    return (
-      <p className={`text-sm ${textMutedOnCanvas}`} role="status">
-        Loading project access…
-      </p>
-    );
+  if (!access.isSuccess) {
+    return <p role="status">Loading project access…</p>;
   }
-
-  const {
-    owner: currentOwner,
-    visibility,
-    people,
-    groups: listedGroups,
-    not_signed_in,
-  } = access.data;
-  const isPrivate = visibility === "private";
-  const notSignedIn = new Set(not_signed_in);
-  const listed = new Set(listedGroups);
-  const availableGroups = isOwner
-    ? (groups.data ?? []).filter(({ name }) => !listed.has(name))
-    : [];
-  const groupChosen = availableGroups.some(({ name }) => name === group);
-  const disabled = !isOwner || action.isPending;
-
-  const submit = (change: AccessChange) => {
-    if (!disabled) action.mutate(change);
-  };
-
+  const record = access.data;
+  const isPrivate = record.visibility === "private";
+  const refusal = change.error;
+  const unavailable = refusal instanceof ApiError && refusal.code === "PRIVATE_SWITCH_UNAVAILABLE";
+  const restricted = me.data?.member_kind === "restricted";
+  const person = me.data?.person;
+  const listedPeople = record.people ?? [];
+  const listedOwner = restricted ? record.owner.trim().toLowerCase() : record.owner;
+  const people = !me.isSuccess
+    ? []
+    : restricted
+      ? listedPeople.filter((email) => email === person || email === listedOwner)
+      : listedPeople;
+  const showFullList = me.isSuccess && !restricted;
+  const groups = record.groups ?? [];
+  const notSignedIn = showFullList ? new Set(record.not_signed_in) : undefined;
   return (
-    <div className="max-w-2xl space-y-5">
-      <section aria-label="Project access" className="space-y-2">
-        <h2 className={headingClass}>Project access</h2>
-        <p className={`text-sm ${textPrimaryOnCanvas} ${wrap}`}>
-          Owner: <strong>{currentOwner}</strong>
-        </p>
-        {identity.isError ? (
-          <QueryError
-            message={apiErrorMessage(
-              identity.error,
-              "Could not check who can edit project access."
-            )}
-            onRetry={() => void identity.refetch()}
-            retrying={identity.isFetching}
-          />
-        ) : !identity.isPending && !isOwner ? (
-          <p className={`text-sm ${textSecondaryOnCanvas} ${wrap}`}>
-            Only {currentOwner}, the project's owner, changes who may see it.
-          </p>
-        ) : null}
-        <div className={`flex flex-wrap items-center gap-2 text-sm ${textPrimaryOnCanvas}`}>
-          <button
-            aria-checked={isPrivate}
-            aria-describedby={visibilityReason}
-            aria-label="Private project"
-            className="inline-flex min-h-11 shrink-0 items-center md:min-h-9"
-            disabled
-            role="switch"
-            type="button"
+    <div className="max-w-2xl space-y-6">
+      <section aria-labelledby="project-access-heading" className="space-y-2">
+        {standalone ? (
+          <h1
+            className={`text-xl ${headingClass}`}
+            id="project-access-heading"
+            ref={accessHeading}
+            tabIndex={-1}
           >
-            <span
-              aria-hidden
-              className={`inline-flex h-5 w-9 items-center rounded-full ${isPrivate ? switchOnBg : switchOffBg}`}
+            {project} access
+          </h1>
+        ) : (
+          <h2
+            className={headingClass}
+            id="project-access-heading"
+            ref={accessHeading}
+            tabIndex={-1}
+          >
+            Project access
+          </h2>
+        )}
+        <p className={`${wrap} text-sm ${textPrimaryOnCanvas}`}>
+          Owner: {record.owner === "" ? "No owner" : <strong>{record.owner}</strong>}
+        </p>
+        <div className={`flex flex-wrap items-center gap-2 text-sm ${textPrimaryOnCanvas}`}>
+          {canEdit ? (
+            <button
+              aria-checked={isPrivate}
+              aria-label="Private project"
+              className="inline-flex min-h-11 shrink-0 items-center md:min-h-9"
+              {...heldPress(change.isPending, () =>
+                submit({
+                  kind: "visibility",
+                  visibility: isPrivate ? "public" : "private",
+                })
+              )}
+              role="switch"
+              type="button"
             >
               <span
-                className={`h-4 w-4 rounded-full ${switchThumbBg} ${isPrivate ? "translate-x-4.5" : "translate-x-0.5"}`}
-              />
-            </span>
-          </button>
+                aria-hidden
+                className={`inline-flex h-5 w-9 items-center rounded-full ${isPrivate ? switchOnBg : switchOffBg}`}
+              >
+                <span
+                  className={`h-4 w-4 rounded-full ${switchThumbBg} ${isPrivate ? "translate-x-4.5" : "translate-x-0.5"}`}
+                />
+              </span>
+            </button>
+          ) : null}
           <span>Visibility: {isPrivate ? "Private" : "Public"}</span>
         </div>
-        <p className={`text-sm ${textSecondaryOnCanvas}`} id={visibilityReason}>
-          Private projects are not available yet.
-        </p>
       </section>
-
-      {action.error !== null ? (
-        <p className={`text-sm ${dangerText} ${wrap}`} role="alert">
-          {apiErrorMessage(action.error, "Could not change project access.")}
-        </p>
+      {me.isError ? (
+        <QueryError
+          message="Could not check project access permissions."
+          onRetry={() => void me.refetch()}
+          retrying={me.isFetching}
+        />
       ) : null}
-
-      <section aria-label="People on the access list" className="space-y-2">
-        <h2 className={headingClass}>People</h2>
-        {!people?.length ? (
-          <p className={`text-sm ${textSecondaryOnCanvas}`}>No people on the access list.</p>
-        ) : (
-          <ul className={listClass}>
+      {refusal === null ? null : (
+        <p className={`${wrap} text-sm ${dangerText}`} role="alert">
+          {unavailable
+            ? "Private projects are not available yet. This project is still public."
+            : refusal instanceof ApiError && refusal.code === "MACHINE_LOGIN_APPROVAL_IN_FLIGHT"
+              ? "Dispatch is still sending an approval for this person. Try again in a moment."
+              : (stoppedNote(change, "the access change", "saved") ??
+                apiErrorMessage(refusal, "Could not change project access."))}
+        </p>
+      )}
+      <section aria-labelledby="project-access-people" className="space-y-2">
+        <h2 className={headingClass} id="project-access-people" ref={peopleHeading} tabIndex={-1}>
+          People on the access list
+        </h2>
+        {restricted ? (
+          <p className={`text-sm ${textSecondaryOnCanvas}`}>
+            Limited members see only their own entry and the owner's.
+          </p>
+        ) : null}
+        {people.length > 0 ? (
+          <ul className={`rounded-lg border ${card} ${borderDefault}`}>
             {people.map((email) => (
-              <li className={rowClass} key={email}>
-                <div className={`${wrap} text-sm ${textPrimaryOnSurface}`}>
+              <li
+                className={`flex flex-wrap items-center justify-between gap-2 border-b p-3 last:border-0 ${borderDefault}`}
+                key={email}
+              >
+                <div className={wrap}>
                   <p>{email}</p>
-                  {notSignedIn.has(email) ? (
-                    <p className={`text-xs ${textSecondaryOnSurface}`}>Not signed in yet</p>
+                  {notSignedIn?.has(email) ? (
+                    <p className={`text-sm ${textSecondaryOnCanvas}`}>Not signed in yet</p>
                   ) : null}
                 </div>
-                <button
-                  aria-label={`Remove ${email}`}
-                  className={secondaryButtonCompact}
-                  disabled={disabled}
-                  onClick={() => submit({ email, kind: "remove-person" })}
-                  type="button"
-                >
-                  Remove
-                </button>
+                {canEdit ? (
+                  <button
+                    aria-label={`Remove ${email}`}
+                    className={secondaryButtonCompact}
+                    aria-disabled={change.isPending || undefined}
+                    onClick={(event) => {
+                      if (change.isPending) return;
+                      removing.current = event.currentTarget;
+                      submit({ kind: "remove-person", email });
+                    }}
+                    type="button"
+                  >
+                    Remove
+                  </button>
+                ) : null}
               </li>
             ))}
           </ul>
-        )}
-        <EmailAccessForm
-          action="Add person"
-          disabled={disabled}
-          email={person}
-          label="Add a person"
-          onChange={setPerson}
-          onSubmit={(email) => submit({ email, kind: "add-person" })}
-        />
-      </section>
-
-      <section aria-label="Groups on the access list" className="space-y-2">
-        <h2 className={headingClass}>Groups</h2>
-        {!listedGroups?.length ? (
-          <p className={`text-sm ${textSecondaryOnCanvas}`}>No groups on the access list.</p>
-        ) : (
-          <ul className={listClass}>
-            {listedGroups.map((name) => (
-              <li className={rowClass} key={name}>
-                <p className={`${wrap} text-sm ${textPrimaryOnSurface}`}>{name}</p>
-                <button
-                  aria-label={`Remove ${name}`}
-                  className={secondaryButtonCompact}
-                  disabled={disabled}
-                  onClick={() => submit({ kind: "remove-group", name })}
-                  type="button"
-                >
-                  Remove
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-        {caller !== undefined && !limited ? (
-          <>
-            <form
-              className={formClass}
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (groupChosen && !groups.isError) submit({ kind: "add-group", name: group });
-              }}
-            >
-              <label className={labelClass}>
-                Add a group
-                <select
-                  className={fieldClass}
-                  disabled={disabled || groups.isError || availableGroups.length === 0}
-                  onChange={(event) => setGroup(event.target.value)}
-                  value={groupChosen ? group : ""}
-                >
-                  <option value="">Choose a group</option>
-                  {availableGroups.map(({ name }) => (
-                    <option key={name}>{name}</option>
-                  ))}
-                </select>
-              </label>
-              <button
-                className={secondaryButtonCompact}
-                disabled={disabled || !groupChosen || groups.isError}
-                type="submit"
-              >
-                Add group
-              </button>
-            </form>
-            {isOwner ? (
-              <>
-                <GroupChoicesStatus groups={groups} hasChoices={availableGroups.length > 0} />
-                <Link
-                  className={`text-sm underline ${textPrimaryOnCanvas}`}
-                  to={`/settings#${GROUPS_HEADING_ID}`}
-                >
-                  Manage groups in Settings
-                </Link>
-              </>
-            ) : null}
-          </>
+        ) : showFullList ? (
+          <p className={`text-sm ${textSecondaryOnCanvas}`}>No people on the access list.</p>
+        ) : null}
+        {canEdit ? (
+          <EmailForm
+            action="Add person"
+            email={personEmail}
+            held={change.isPending}
+            label="Email to add"
+            onChange={setPersonEmail}
+            onSubmit={(email) => submit({ kind: "add-person", email })}
+          />
         ) : null}
       </section>
-
-      <section aria-label="Ownership transfer" className="space-y-2">
-        <h2 className={headingClass}>Transfer ownership</h2>
-        <EmailAccessForm
-          action="Transfer ownership"
-          disabled={disabled}
-          email={owner}
-          label="Give this project to"
-          onChange={setOwner}
-          onSubmit={(email) => setConfirm({ email, kind: "transfer" })}
-        />
-      </section>
-
-      {isOwner ? (
-        <section aria-label="Personal tokens" className="space-y-2">
-          <h2 className={headingClass}>Personal tokens</h2>
-          {tokens.isPending ? (
-            <p className={`text-sm ${textMutedOnCanvas}`} role="status">
-              Loading personal tokens…
-            </p>
-          ) : tokens.isError ? (
-            <QueryError
-              message={apiErrorMessage(tokens.error, "Could not load personal tokens.")}
-              onRetry={() => void tokens.refetch()}
-              retrying={tokens.isFetching}
-            />
-          ) : tokens.data?.length ? (
-            <ul className={listClass}>
-              {tokens.data.map((token) => (
-                <TokenRow
-                  disabled={disabled}
-                  key={token.id}
-                  onRevoke={() => setConfirm({ kind: "revoke", token })}
-                  token={token}
-                />
-              ))}
-            </ul>
-          ) : (
-            <p className={`text-sm ${textSecondaryOnCanvas}`}>
-              No personal tokens list this project.
-            </p>
-          )}
+      {showFullList && groups.length > 0 ? (
+        <section aria-labelledby="project-access-groups" className="space-y-2">
+          <h2 className={headingClass} id="project-access-groups">
+            Groups on the access list
+          </h2>
+          <ul className={`rounded-lg border ${card} ${borderDefault}`}>
+            {groups.map((group) => (
+              <li className={`${wrap} px-3 py-2`} key={group}>
+                {group}
+              </li>
+            ))}
+          </ul>
         </section>
       ) : null}
-
-      {confirm !== undefined && !disabled ? (
+      {canEdit ? (
+        <section
+          aria-labelledby="project-access-transfer"
+          className="space-y-2"
+          ref={transferSection}
+        >
+          <h2 className={headingClass} id="project-access-transfer">
+            Transfer ownership
+          </h2>
+          <EmailForm
+            action="Transfer ownership"
+            email={ownerEmail}
+            held={change.isPending}
+            label="New owner's email"
+            onChange={setOwnerEmail}
+            onSubmit={setNewOwner}
+          />
+        </section>
+      ) : null}
+      {newOwner === undefined || !canEdit ? null : (
         <ConfirmDialog
           body={
-            confirm.kind === "transfer" ? (
-              <span className={wrap}>
-                {confirm.email} will be the only person who can change this project's access.
-              </span>
-            ) : (
-              <span className={wrap}>
-                Revoke {confirm.token.name} ({confirm.token.prefix}) everywhere it is used, not only
-                for this project?
-              </span>
-            )
+            <span className={wrap}>
+              Give ownership of {project} to {newOwner}?
+            </span>
           }
-          confirmLabel={confirm.kind === "transfer" ? "Transfer ownership" : "Revoke token"}
-          onCancel={() => setConfirm(undefined)}
+          confirmLabel="Transfer ownership"
+          onCancel={() => setNewOwner(undefined)}
           onConfirm={() => {
-            setConfirm(undefined);
-            submit(confirm);
+            submit({ kind: "transfer", email: newOwner });
+            setNewOwner(undefined);
           }}
-          title={
-            confirm.kind === "transfer" ? "Transfer project ownership?" : "Revoke personal token?"
-          }
+          title="Transfer ownership?"
         />
-      ) : null}
+      )}
     </div>
   );
 }

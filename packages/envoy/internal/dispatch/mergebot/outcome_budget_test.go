@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -23,7 +23,7 @@ func TestOutcomeReadBudgetRotatesAcrossEveryWatchedGroup(t *testing.T) {
 	var groups []mergebot.QueueGroup
 	for n := range 11 {
 		name := fmt.Sprintf("g-%02d", n)
-		groups = append(groups, group(name, 1, n+1))
+		groups = append(groups, group(name, n+1, n+1))
 		gh.runs[name] = []mergebot.GroupRun{{ID: int64(n + 1), Attempt: 1, Completed: true, Conclusion: "success"}}
 	}
 	queueRead(t, pool, botRepo, botPassAt.Add(-time.Minute), groups...)
@@ -136,8 +136,6 @@ func TestOneSlowReadDoesNotCancelOtherCausesAndKeepsCompletedReads(t *testing.T)
 	pool := storetest.Open(t).Pool
 	s := mergebotstore.New(pool)
 	gh := newFakeReads(t)
-	// The slow group sorts first, while the independent fast group is ahead in
-	// the queue and therefore does not include the slow member's changes.
 	queueRead(t, pool, botRepo, botPassAt.Add(-time.Minute), group("z-fast", 1, 2), group("a-slow", 2, 1))
 	for _, r := range []struct {
 		group string

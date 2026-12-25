@@ -1,9 +1,11 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -12,14 +14,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/projects/{key}/delivery-rank", Auth: authAny,
-		Resource: "delivery-rank", Kind: kindComputation,
+		Sight:    sightPath,
+		Resource: "delivery-rank", Kind: kindComputation, DelegationRead: true,
 		NoRequestKey: true,
-		Description:  fmt.Sprintf("Read the delivery rank of up to %d entries across returned, starting and holding from one snapshot. The returned and starting arrays are required; holding and waiting default to empty arrays. A key must be valid and may appear only once in the line and once in holding. waiting names the keys of returned and starting that wait for a slot, each once; it is not counted in the bound, because it names only keys of the line. Within a band, returned keys keep their request order and precede starting keys. first is the first waiting key in that line, or null when waiting is empty. For each holder, below_first says whether first ranks above it. An input of a project the caller does not see is absent from the rank, as if it did not exist: it does not affect rank, it is not in read_set, and it does not set hidden_inputs. If a bound stops the read or a requested issue is missing from the project, answer unread instead of a partial decision. A project-scoped credential may request only its own project. Writes no row and appends no event.", deliveryrank.MaxCandidates),
+		Description:  fmt.Sprintf("Read the delivery rank of up to %d entries across returned, starting and holding from one snapshot. The returned and starting arrays are required; holding and waiting default to empty arrays. A key must be valid and may appear only once in the line and once in holding. waiting names the keys of returned and starting that wait for a slot, each once; it is not counted in the bound, because it names only keys of the line. rank_order is always board_rank_alone, and a line that holds a key is one band, all: its returned keys in their request order, then its starting keys in rank order. "+deliveryRankRule+" first is the first waiting key in that line, or null when waiting is empty. For each holder, below_first says whether first ranks above it. The read takes inputs only from projects that the caller may see, by Dispatch's project access rule. An issue of any other project lends no rank and is absent from read_set. hidden_inputs is always false. An unreadable project answers as a project that does not exist does. If a bound stops the read or a requested issue is missing from the project, answer unread instead of a partial decision. A project-scoped credential may request only its own project. Writes no row and appends no event.", deliveryrank.MaxCandidates),
 		Handler:      s.postDeliveryRank,
 		Body:         requestBody{Kind: bodyJSON, Type: deliveryRankRequest{}},
 		Shape: routeShape{Status: http.StatusOK, Response: deliveryRankDecision{},
@@ -39,13 +44,24 @@ type deliveryRankRequest struct {
 	Waiting  []string `json:"waiting,omitempty" nullable:"false"`
 }
 
+const deliveryRankRule = "An issue's own rank is its board rank in byte order, then its creation time, then its key; no priority and no project orders it. Its rank is the highest of its own and the rank of each issue that it blocks through unfinished blocked_by links of any project, and two issues of one rank order by their own ranks."
+
+func deliveryRankReadable(ctx context.Context, tx pgx.Tx, actor model.Actor, named ...string) (deliveryrank.Readable, error) {
+	viewer, err := access.Resolve(ctx, tx, actor)
+	if err != nil {
+		return deliveryrank.Readable{}, err
+	}
+	return deliveryrank.ReadableBy(append(slices.Clone(viewer.Sees), named...)), nil
+}
+
 type deliveryRankDecision struct {
 	Project      string                     `json:"project"`
-	Setting      deliveryrank.Setting       `json:"rank_order" enum:"priority_first,board_rank_alone"`
+	Setting      deliveryrank.Setting       `json:"rank_order" enum:"board_rank_alone"`
 	Bands        []deliveryrank.BandEntries `json:"bands" nullable:"false"`
 	First        *string                    `json:"first"`
 	Holders      []deliveryrank.Holder      `json:"holders" nullable:"false"`
 	ReadSet      deliveryrank.ReadSet       `json:"read_set"`
+	Revisions    *deliveryrank.ReadSet      `json:"rank_revisions,omitempty"`
 	HiddenInputs bool                       `json:"hidden_inputs"`
 	ReadAt       time.Time                  `json:"read_at"`
 }
@@ -57,12 +73,13 @@ type deliveryRankUnread struct {
 }
 
 func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	actor, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	key := r.PathValue("key")
 	caller, scoped := s.callerProject(r)
-	// The generic project gate covers public projects. This decision is for the caller's own line.
 	if scoped && caller != key {
 		writeError(w, r, apicode.ProjectScope, "a project-scoped credential can request delivery rank only for its own project")
 		return
@@ -94,25 +111,31 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	var named []string
+	if scoped && access.CredentialCovers(listedCredential(ctx, caller), key, true) {
+		named = []string{key}
+	}
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-
-	var readAt time.Time
-	if err := tx.QueryRow(ctx, `select now() from projects where key = $1`, key).Scan(&readAt); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			err = errorf(apicode.ProjectNotFound, "project not found")
-		}
+	readable, err := deliveryRankReadable(ctx, tx, actor, named...)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	credential := access.Credential{Listed: []string{caller}}
-	loaded, err := deliveryrank.Load(ctx, tx, key, request.Returned, request.Starting, request.Holding, func(project string, private bool) bool {
-		return !scoped || access.CredentialCovers(credential, project, private)
-	})
+	var readAt time.Time
+	err = tx.QueryRow(ctx, `select now() from projects where key = $1`, key).Scan(&readAt)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !readable.Covers(key)) {
+		err = errorf(apicode.ProjectNotFound, "project not found")
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	loaded, err := deliveryrank.Load(ctx, tx, key, request.Returned, request.Starting, request.Holding, readable)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -127,8 +150,8 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	decision := deliveryRankDecision{
-		Project: answer.Project, Setting: answer.Setting, Bands: answer.Bands, Holders: answer.Holders,
-		ReadSet: answer.ReadSet, HiddenInputs: answer.HiddenInputs, ReadAt: readAt.UTC(),
+		Project: answer.Project, Setting: deliveryrank.BoardRankAlone, Bands: answer.Bands, Holders: answer.Holders,
+		ReadSet: answer.ReadSet, Revisions: answer.Revisions, ReadAt: readAt.UTC(),
 	}
 	if answer.First != "" {
 		decision.First = &answer.First
@@ -140,13 +163,10 @@ func (request deliveryRankRequest) validate() error {
 	if request.Returned == nil || request.Starting == nil {
 		return errorf(apicode.InvalidBody, "returned and starting must both be arrays")
 	}
-	// waiting is no part of the bound: it names only keys of returned and starting, each once.
 	count := len(request.Returned) + len(request.Starting) + len(request.Holding)
 	if count > deliveryrank.MaxCandidates {
 		return countExceededError(apicode.CapExceeded, "returned, starting and holding combined", count, deliveryrank.MaxCandidates)
 	}
-	// A key can appear both in the line and in holding. line maps each key of the line to whether
-	// waiting has not named it yet.
 	line := make(map[string]bool, len(request.Returned)+len(request.Starting))
 	held := make(map[string]bool, len(request.Holding))
 	for i, part := range [][]string{request.Returned, request.Starting, request.Holding} {
@@ -155,7 +175,7 @@ func (request deliveryRankRequest) validate() error {
 			seen = held
 		}
 		for _, key := range part {
-			if !issueKeyPattern.MatchString(key) {
+			if !text.IsIssueKey(key) {
 				return errorf(apicode.InvalidBody, "%q is not an issue key", key)
 			}
 			if _, twice := seen[key]; twice {

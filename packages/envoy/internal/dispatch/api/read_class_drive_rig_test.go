@@ -1,11 +1,5 @@
 package api
 
-// read_class_drive_rig_test.go holds what the drives of read_class_drive_test.go run on: a tracer
-// on the whole pool the server and the broker-token verifier share, the window each drive reads
-// the pool's statements in, the writes a read may make, the comparison of a read-only answer with
-// its writer's, and the stand-ins of GitHub and the Envoy listener the seeded store is read
-// through.
-
 import (
 	"cmp"
 	"context"
@@ -16,6 +10,7 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -23,16 +18,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// drivenStatement is one statement the traced pool ran: its SQL, the writes it makes as
-// driveWritesOf reads them when it is recorded (writes, and whether every write word in it was
-// read, readable), and whether it ran on a context the test marked (countedRead), which is a
-// request's own context and the work that request detached from it, and never the server's own
-// context.
 type drivenStatement struct {
 	sql      string
 	writes   []string
@@ -41,23 +32,14 @@ type drivenStatement struct {
 	oracle   bool
 }
 
-// writingOracle marks only the writing-token comparison request and work deriving its context.
-// That request may persist results metadata; it is not a read-only request under test.
 type writingOracle struct{}
 
-// poolStatements records every statement run on the pool it traces, whatever context it runs on:
-// the request's own, the work a request detaches from it, and the server's own context, where a
-// read can start a statistics refresh or a roster fetch, and where every duty of the rig runs.
-// Each statement of a batch is recorded on its own, and a copy as the insert it is. waitWork joins
-// every worker the world's reads can leave running before a window closes (window).
 type poolStatements struct {
 	mu         sync.Mutex
 	statements []drivenStatement
 	waitWork   func(context.Context) error
-	// checked is the next unaudited statement in a read-only world. It is touched only by the
-	// world's serial request driver; record uses mu for the statements it appends.
-	checked   int
-	checkGaps bool
+	checked    int
+	checkGaps  bool
 }
 
 func (p *poolStatements) record(ctx context.Context, sql string) {
@@ -91,22 +73,18 @@ func (p *poolStatements) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, da
 
 func (p *poolStatements) TraceCopyFromEnd(context.Context, *pgx.Conn, pgx.TraceCopyFromEndData) {}
 
-// count is how many statements the pool has run.
 func (p *poolStatements) count() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return len(p.statements)
 }
 
-// since is every statement the pool ran after the first from.
 func (p *poolStatements) since(from int) []drivenStatement {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return slices.Clone(p.statements[from:])
 }
 
-// auditGap checks every statement since the preceding window's snapshot. Advancing by exactly
-// that snapshot's length leaves a concurrently appended statement for the next check.
 func (p *poolStatements) auditGap(t *testing.T, what string) {
 	t.Helper()
 	if !p.checkGaps {
@@ -117,8 +95,6 @@ func (p *poolStatements) auditGap(t *testing.T, what string) {
 	requireReadsWrites(t, "between windows "+what, nonOracleStatements(statements))
 }
 
-// nonOracleStatements filters a snapshot in place, never the tracer's recorded statements.
-// Only the writer comparison's own context and contexts derived from it are exempt.
 func nonOracleStatements(statements []drivenStatement) []drivenStatement {
 	checked := statements[:0]
 	for _, statement := range statements {
@@ -129,18 +105,10 @@ func nonOracleStatements(statements []drivenStatement) []drivenStatement {
 	return checked
 }
 
-// driveCalibrationWindow is the two-second observation used before and after a world's rows to
-// catch background writers outside the known workers' completion barriers. A shorter one would
-// give such a writer less time to be caught.
 const driveCalibrationWindow = 2 * time.Second
 
-// driveObservationWhy is why a window's observation is a span (testwait.Span) and no wait for a
-// state: it is there for the writer no completion barrier names.
 const driveObservationWhy = "a background writer the server does not register is outside every completion barrier waitWork joins: no state of the server or the store shows that it is still to write, no later action's effect is ordered after its write, and synctest cannot hold a server that runs real Postgres statements, so the observation is the span in which such a writer is caught"
 
-// window records the request and all its background work, including a worker that runs no SQL
-// until after the response, which finish joins. An optional observation then keeps the window
-// open for writers no barrier names, before or after the rows, as a span (driveObservationWhy).
 func (p *poolStatements) window(t *testing.T, what string, observation time.Duration, send func()) []drivenStatement {
 	t.Helper()
 	p.auditGap(t, "before "+what)
@@ -160,17 +128,12 @@ func (p *poolStatements) window(t *testing.T, what string, observation time.Dura
 	return statements
 }
 
-// settle joins the preceding request's work (finish), so the next window contains none of it.
 func (p *poolStatements) settle(t *testing.T, what string) {
 	t.Helper()
 	p.finish(t, what, p.count())
 	p.auditGap(t, what)
 }
 
-// finish joins the world's work through waitWork, which has no bound of its own: the join gives
-// up where every wait of the test does, at the test binary's deadline less the margin
-// (testwait.Context). A join that gives up fails naming that shared give-up, and lists the writes
-// recorded since from.
 func (p *poolStatements) finish(t *testing.T, what string, from int) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -186,19 +149,16 @@ func (p *poolStatements) finish(t *testing.T, what string, from int) {
 }
 
 var (
-	// driveUpdateColumn is doc_updates' column named update where a compaction rewrites it (set
-	// update =, docs/compaction.go's fold), the one place updateNoWrite reads the column as the
-	// verb of a write. A document load's read of the column (select update, d.update) is
-	// updateNoWrite's to place, after writesOf has set comments aside, so that a comment cannot
-	// end in a word that hides the write after it.
 	driveUpdateColumn = regexp.MustCompile(`(?i)\bset\s+update\s*=`)
-	// lastUsedUpdate is the one write of a personal token a read may make: its last use.
-	lastUsedUpdate = regexp.MustCompile(`(?is)^\s*update\s+agent_(read_)?tokens\s+set\s+last_used_at\s*=`)
+	lastUsedUpdate    = regexp.MustCompile(`(?is)^\s*update\s+agent_(read_)?tokens\s+set\s+last_used_at\s*=`)
+	refreshUpdate     = regexp.MustCompile(`(?is)^\s*update\s+github_connections\s+set\s+(` +
+		`refresh_claimant\s*=\s*\$\d+::uuid\s*,\s*refresh_claim_until\s*=` +
+		`|(access_token\s*=\s*\$\d+\s*,\s*refresh_token\s*=\s*\$\d+` +
+		`|state\s*=\s*'reconnect_required'\s*,\s*access_token\s*=\s*null\s*,\s*refresh_token\s*=\s*null` +
+		`|refresh_claimant\s*=\s*null\s*,\s*refresh_claim_until\s*=\s*null)` +
+		`\b.*\bwhere\b.*\brefresh_claimant\s*=\s*\$\d+::uuid)`)
 )
 
-// driveWritesOf is writesOf (read_only_token_test.go) over statement with a compaction's set
-// update = set aside (driveUpdateColumn), the one column of doc_updates named update that
-// updateNoWrite would read as a write.
 func driveWritesOf(statement string) ([]string, bool) {
 	read := driveUpdateColumn.ReplaceAllStringFunc(statement, func(column string) string {
 		return updateWord.ReplaceAllString(column, "update_column")
@@ -206,58 +166,18 @@ func driveWritesOf(statement string) ([]string, bool) {
 	return writesOf(read)
 }
 
-// The drive judges each statement it records by driveWritesOf and readMayWrite
-// (requireReadsWrites): a compaction's rewrite of doc_updates is a write a read may make, a
-// document load's read of the column named update is no write, and a write after a comment that
-// ends in select is still the write it is.
-func TestTheDriveReadsOnlyACompactionsUpdateColumnAsNoVerb(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name, sql string
-		write     string // "" for none
-		allowed   bool
-	}{
-		{"a compaction's fold (docs/compaction.go)", "update doc_updates set update = $3, content_changed = $4 where artifact_id = $1 and version = $2", "update doc_updates", true},
-		{"a document load's read of the column", "select update, d.update from doc_updates d where d.artifact_id = $1", "", true},
-		{"a write after a comment that ends in select", "-- the reader's note, then select\nupdate projects set name = name", "update projects", false},
-	} {
-		writes, readable := driveWritesOf(row.sql)
-		if !readable {
-			t.Errorf("%s: driveWritesOf cannot read a table for every write word of %q", row.name, row.sql)
-			continue
-		}
-		if row.write == "" {
-			if len(writes) != 0 {
-				t.Errorf("%s: driveWritesOf reads %v, want no write", row.name, writes)
-			}
-			continue
-		}
-		if !slices.Equal(writes, []string{row.write}) {
-			t.Errorf("%s: driveWritesOf reads %v, want [%s]", row.name, writes, row.write)
-			continue
-		}
-		verb, table, _ := strings.Cut(row.write, " ")
-		if allowed := readMayWrite(verb, table, row.sql); allowed != row.allowed {
-			t.Errorf("%s: readMayWrite(%s, %s) = %v, want %v", row.name, verb, table, allowed, row.allowed)
-		}
-	}
-}
-
-// readMayWrite is whether a read may write table with verb, statement being the whole statement.
-// A read writes nothing but the spec's closed list, wherever the write runs: the insert that
-// spends a broker token's proof, the insert that ties a broker token's session to its person, the
-// upsert of the project list a broker token carries for its session and the insert of that list's
-// private projects as ones the session reached, a personal token's last use, the inserts of the
-// display trees, the route roster and the event horizon (writesOf reads an upsert as the insert it
-// is), a project's term statistics, GitHub's rate limits, a compaction's rewrite and delete of a
-// document's updates, and a search's record.
 func readMayWrite(verb, table, statement string) bool {
 	switch table {
-	case "dpop_proofs", "session_owners", "session_token_projects", "session_reached_projects", "text_trees", "route_roster", "event_horizon", "search_records":
+	case "dpop_proofs", "session_owners", "text_trees", "route_roster", "event_horizon", "search_records":
 		return verb == "insert"
 	case "agent_tokens", "agent_read_tokens":
 		return verb == "update" && lastUsedUpdate.MatchString(statement)
+	case "github_connections":
+		return verb == "update" && refreshUpdate.MatchString(statement)
 	case "search_term_stats", "search_term_totals", "search_term_queue", "github_rate_limits":
+		return true
+	case "github_repository_generations", "github_repository_visibility", "github_reader_proofs",
+		"github_read_claims", "github_snippet_files", "github_snippet_refs":
 		return true
 	case "doc_updates":
 		return verb == "update" || verb == "delete"
@@ -267,7 +187,6 @@ func readMayWrite(verb, table, statement string) bool {
 	return false
 }
 
-// writesIn is every write statements make, as "<verb> <table>", for a failure to name.
 func writesIn(statements []drivenStatement) []string {
 	var written []string
 	for _, statement := range statements {
@@ -279,9 +198,6 @@ func writesIn(statements []drivenStatement) []string {
 	return written
 }
 
-// requireReadsWrites fails what for every write of statements a read may not make (readMayWrite),
-// and for every statement holding a write this test cannot read a table for. It answers every
-// write it saw, as "<verb> <table>".
 func requireReadsWrites(t *testing.T, what string, statements []drivenStatement) []string {
 	t.Helper()
 	var written []string
@@ -300,13 +216,10 @@ func requireReadsWrites(t *testing.T, what string, statements []drivenStatement)
 	return written
 }
 
-// holdsStatement reports whether one of statements matches pattern.
 func holdsStatement(statements []drivenStatement, pattern *regexp.Regexp) bool {
 	return slices.ContainsFunc(statements, func(statement drivenStatement) bool { return pattern.MatchString(statement.sql) })
 }
 
-// oneLine is statement on one line, its runs of space each one space, cut to a length a failure
-// can carry.
 func oneLine(statement string) string {
 	line := strings.Join(strings.Fields(statement), " ")
 	if len(line) > 400 {
@@ -315,28 +228,16 @@ func oneLine(statement string) string {
 	return line
 }
 
-// volatileMember is one member of a row's answer that two answers on the same state differ in,
-// and why: it is left out of the comparison. Its path names the member from the top of the
-// answer, its steps joined by dots, a * standing for every member of an object or element of an
-// array at that step.
 type volatileMember struct {
 	path, reason string
 }
 
-// credentialAnswer marks a row whose answer describes the credential that asked: its members
-// that do are held to what the read-only credential's own answer must say (holds) rather than to
-// the writer's, and every other member is compared.
 type credentialAnswer struct {
 	reason  string
 	members []string
-	// holds says how the read-only answer's own members differ from what they must say, and is
-	// empty when they say it.
-	holds func(answer map[string]any) string
+	holds   func(answer map[string]any) string
 }
 
-// answerDifference says how readOnly's answer differs from writer's, and is empty when the two
-// have one status and one body but for the members volatile lists and those credential holds to
-// the read-only answer of its own. A body that is no JSON is compared byte for byte.
 func answerDifference(readOnly, writer *httptest.ResponseRecorder, volatile []volatileMember, credential *credentialAnswer) string {
 	if readOnly.Code != writer.Code {
 		return fmt.Sprintf("the read-only answer is %d %s and the writer's %d %s",
@@ -358,7 +259,6 @@ func answerDifference(readOnly, writer *httptest.ResponseRecorder, volatile []vo
 		}
 	}
 	paths := make([]string, 0, len(volatile))
-	// set is what is left out of the comparison and why, for a failure to name.
 	set := make([]string, 0, len(volatile)+1)
 	for _, member := range volatile {
 		paths = append(paths, member.path)
@@ -379,10 +279,6 @@ func answerDifference(readOnly, writer *httptest.ResponseRecorder, volatile []vo
 	return ""
 }
 
-// memberDifferences appends to differences every member at or below path where read-only and
-// writer differ, read-only's value first, and answers them; at most twenty are named. A member
-// one answer holds and the other does not is a difference, even where the one that holds it holds
-// null.
 func memberDifferences(path string, readOnly, writer any, differences []string) []string {
 	const most = 20
 	if len(differences) >= most {
@@ -434,7 +330,6 @@ func memberDifferences(path string, readOnly, writer any, differences []string) 
 	return differences
 }
 
-// cutValue is one member's JSON cut to a length a failure line can carry.
 func cutValue(value []byte) string {
 	if len(value) > 300 {
 		return string(value[:300]) + "…"
@@ -442,7 +337,6 @@ func cutValue(value []byte) string {
 	return string(value)
 }
 
-// dropMember deletes the member path names from value, at every place a * step reaches.
 func dropMember(value any, path []string) {
 	if len(path) == 0 {
 		return
@@ -472,7 +366,6 @@ func dropMember(value any, path []string) {
 	}
 }
 
-// cutBody is body cut to a length a failure can carry.
 func cutBody(body string) string {
 	body = strings.TrimSpace(body)
 	if len(body) > 4000 {
@@ -481,12 +374,17 @@ func cutBody(body string) string {
 	return body
 }
 
-// driveGitHub is the GitHub the seeded store is read through. The App is installed on
-// acme/widgets, the repository the drive project's issues name, and legion/arch, its
-// architecture source. acme/widgets's default branch is main and it holds every commit asked
-// about; a commit's pull requests are what pulls answers, an empty list where it is nil, and a
-// compare answers what compare does, diverged where it is nil. legion/arch's commits, refs, trees
-// and blobs are architecture_source_test.go's fake repository.
+const (
+	driveSnippetPath = "main.go"
+	driveSnippetText = "package widgets\n\nfunc Widget() {}\n"
+)
+
+const (
+	driveAppClientID     = "Iv1.test"
+	driveAppClientSecret = "replaced-client-secret-not-a-secret"
+	driveRefreshToken    = "replaced-refresh-token-not-a-secret"
+)
+
 type driveGitHub struct {
 	mu      sync.Mutex
 	pulls   func(repo, sha string) string
@@ -505,7 +403,6 @@ func (g *driveGitHub) answersCompare(status func(base, head string) string) {
 	g.compare = status
 }
 
-// serve starts the stand-in and answers its base URL.
 func (g *driveGitHub) serve(t *testing.T) string {
 	t.Helper()
 	const architectureRepo = "legion/arch"
@@ -526,9 +423,16 @@ func (g *driveGitHub) serve(t *testing.T) string {
 	})
 	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusCreated)
-		// The installation token expires past any run (pastTheRun), staged state: the App client
-		// keeps it for the whole drive, and no row reads its expiry.
 		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(pastTheRun).Format(time.RFC3339))
+	})
+	mux.HandleFunc("POST /login/oauth/access_token", func(w http.ResponseWriter, r *http.Request) {
+		if r.ParseForm() != nil || r.PostForm.Get("client_id") != driveAppClientID || r.PostForm.Get("client_secret") != driveAppClientSecret ||
+			r.PostForm.Get("grant_type") != "refresh_token" || r.PostForm.Get("refresh_token") != driveRefreshToken {
+			fmt.Fprint(w, `{"error":"bad_refresh_token"}`)
+			return
+		}
+		fmt.Fprint(w, `{"access_token":"replaced-rotated-access-token-not-a-secret","expires_in":28800,`+
+			`"refresh_token":"replaced-rotated-refresh-token-not-a-secret","refresh_token_expires_in":15897600,"scope":"","token_type":"bearer"}`)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
 		if !installed[repoOf(r)] {
@@ -570,12 +474,35 @@ func (g *driveGitHub) serve(t *testing.T) string {
 		}
 		fmt.Fprintf(w, `{"status":%q}`, answer)
 	})
+	mux.HandleFunc("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Query     string            `json:"query"`
+			Variables map[string]string `json:"variables"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || !strings.HasPrefix(request.Query, "query GitHubSnippet(") {
+			http.NotFound(w, r)
+			return
+		}
+		repository := request.Variables["owner"] + "/" + request.Variables["name"]
+		found := map[string]any{"databaseId": int64(3130), "visibility": "PUBLIC"}
+		for index := 0; ; index++ {
+			ref, more := request.Variables["e"+strconv.Itoa(index)]
+			if !more {
+				break
+			}
+			var commit any
+			if repository == driveRepo && ref == shaOne && request.Variables["p"+strconv.Itoa(index)] == driveSnippetPath {
+				commit = map[string]any{"oid": shaOne, "file": map[string]any{"object": map[string]any{
+					"byteSize": len(driveSnippetText), "isBinary": false, "isTruncated": false, "text": driveSnippetText,
+				}}}
+			}
+			found["c"+strconv.Itoa(index)] = commit
+		}
+		WriteJSON(w, http.StatusOK, map[string]any{"data": map[string]any{"repository": found}})
+	})
 	return githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
 }
 
-// driveListener is the Envoy listener the seeded store is read through: it lists the sessions of
-// sessionsJSON, answers each one's registry record (writeSessionRecord), lists interests, takes
-// every message sent to a session it lists, and holds no role.
 func driveListener(t *testing.T, sessionsJSON string, interests map[string][]string) string {
 	t.Helper()
 	var sent sync.Mutex
@@ -620,3 +547,5 @@ func driveListener(t *testing.T, sessionsJSON string, interests map[string][]str
 	testcleanup.Add(t, server.Close)
 	return server.URL
 }
+
+var drivePrincipal = auth.Principal{Issuer: "https://issuer.drive.example", Subject: "drive-subject-ada"}

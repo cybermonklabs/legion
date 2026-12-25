@@ -1,10 +1,6 @@
 {
   "additionalProperties": false,
   "properties": {
-    "closing_since": {
-      "format": "date-time",
-      "type": "string"
-    },
     "groups": {
       "items": {
         "type": "string"
@@ -34,9 +30,6 @@
         "array",
         "null"
       ]
-    },
-    "private_before_full_switch": {
-      "type": "boolean"
     },
     "project": {
       "type": "string"

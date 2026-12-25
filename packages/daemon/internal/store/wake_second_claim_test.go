@@ -9,18 +9,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A start that names no claim is the role's own, so it is read by the role's own claim alone, not by
-// a second claim of the role (startNamesClaim). Two claims of one issue can hold one role
-// (record.WorkerClaim): a numbered agent `…-implementer-2` beside the implementer's own claim. A
-// start of the implementer at its run that names no claim is queued for the own claim and not the
-// numbered agent's. The reads are each other's control: the own claim's finds it, the numbered
-// agent's does not, and the architect's — whose own token is its own role's — does not either, since
-// the match is by the start's own role, not the queried one; a match that read `token = own` alone
-// would see the implementer's no-claim start as the architect's.
 func TestAStartThatNamesNoClaimIsReadByTheRolesOwnClaimAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -51,11 +42,6 @@ func TestAStartThatNamesNoClaimIsReadByTheRolesOwnClaimAlone(t *testing.T) {
 	})
 }
 
-// A delivery wake reads the role it wakes from its caller, not from the claim's token: a numbered
-// agent's token (`…-implementer-2`) names no role in its slot (claim.Token.Slot). The wake of a
-// released numbered agent is taken with the role the caller passes, which the wake's own reads need
-// (its role's own token). The control is the token's slot, which names no role, so a read of the
-// role from it would refuse the wake.
 func TestADeliveryWakeOfANumberedAgentReadsTheRoleFromItsCaller(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -76,43 +62,17 @@ func TestADeliveryWakeOfANumberedAgentReadsTheRoleFromItsCaller(t *testing.T) {
 	}
 }
 
-// readWorkerClaimFromPhases wires st so the backstop's cancel and the wake read a role's step worker
-// from the Postgres phases rows, as the daemon wires it (store.ReadWorkerClaimWith,
-// record.ReadWorkerClaim): the store cannot read the rule itself (store.WorkerClaimReader).
-func readWorkerClaimFromPhases(st *Store) {
-	st.ReadWorkerClaimWith(func(ctx context.Context, tx pgx.Tx, project, issue string, role claim.Role) (claim.Token, error) {
-		return record.ReadWorkerClaim(ctx, record.NewStore(), tx, project, issue, role)
-	})
-}
-
-// The role's one backstop belongs to the claim that works its step (OwnsBackstop), so the
-// claim-keyed take-over cancels it only where the named claim is that worker (CancelPodBackstopsOf).
-// Two claims of one issue can hold one role: the implementer's step is worked by a numbered agent
-// `…-implementer-2`, its phases row names it, beside the role's own claim. A take-over that names
-// the role's own claim keeps the backstop; one that names the numbered agent drops it. The two
-// take-overs are each other's control.
 func TestTheClaimKeyedTakeOverCancelsTheBackstopOfTheStepsWorkerAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	openRunningTree(t, st)
-	readWorkerClaimFromPhases(st)
 	own := rootToken(claim.RoleImplementer)
 	numbered := secondAgentClaimToken(t, claim.RoleImplementer)
-	// The implementer's step is worked by the numbered agent: its phases row now names that claim.
-	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: rootIssue, Role: claim.RoleImplementer,
-			Claim: numbered, StepTask: "a", StepPlace: 1, Entry: 1})
-	}); err != nil {
-		t.Fatalf("seed the implementer's step for the numbered agent: %v", err)
-	}
-	arm := func() {
-		t.Helper()
-		at := time.Now().UTC()
-		if err := st.ArmPodBackstop(ctx, PodWakeBackstop{Project: "legion", Issue: rootIssue,
-			Role: claim.RoleImplementer, ArmedAt: at, DueAt: at}); err != nil {
-			t.Fatalf("arm the backstop: %v", err)
-		}
+	at := time.Now().UTC()
+	if err := st.ArmPodBackstop(ctx, PodWakeBackstop{Project: "legion", Issue: rootIssue, Claim: numbered,
+		Role: claim.RoleImplementer, ArmedAt: at, DueAt: at}); err != nil {
+		t.Fatalf("arm the numbered agent's backstop: %v", err)
 	}
 	open := func() int {
 		t.Helper()
@@ -122,36 +82,25 @@ func TestTheClaimKeyedTakeOverCancelsTheBackstopOfTheStepsWorkerAlone(t *testing
 		}
 		return len(due)
 	}
-	arm()
-	// A take-over that names the role's own claim keeps the backstop: the own claim is not the
-	// step's worker.
 	if err := st.CancelPodBackstopsOf(ctx, "legion", rootIssue, own); err != nil {
 		t.Fatalf("cancel by the own claim: %v", err)
 	}
 	if open() != 1 {
-		t.Fatalf("the backstop is gone after a take-over by the role's own claim, want it kept: the worker is the numbered agent")
+		t.Fatalf("the backstop is gone after a take-over by the role's own claim, want it kept: it is the numbered agent's")
 	}
-	// A take-over that names the numbered agent, the step's worker, drops it.
 	if err := st.CancelPodBackstopsOf(ctx, "legion", rootIssue, numbered); err != nil {
 		t.Fatalf("cancel by the numbered agent: %v", err)
 	}
 	if open() != 0 {
-		t.Fatalf("the backstop stands after a take-over by the numbered agent, want it dropped: it works the step")
+		t.Fatalf("the backstop stands after a take-over by the numbered agent, want it dropped: it is that claim's")
 	}
 }
 
-// A wake cancels the role's one backstop only where the woken claim is the step's worker
-// (OwnsBackstop, TakePodWake). The implementer's step is worked by a numbered agent
-// `…-implementer-2`, the backstop's claim; the role's own claim is a second released claim of the
-// role. A wake of the role's own claim leaves the numbered agent's backstop, and a wake of the
-// numbered agent, the step's worker, drops it. The two wakes are each other's control: the dropped
-// role-keyed cancel would drop the backstop on the wake of either.
 func TestAWakeOfTheRolesOwnClaimLeavesTheStepWorkersBackstop(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	openRunningTree(t, st)
-	readWorkerClaimFromPhases(st)
 	records := podRecords(t, st)
 	own := rootToken(claim.RoleImplementer)
 	numbered := secondAgentClaimToken(t, claim.RoleImplementer)
@@ -162,17 +111,10 @@ func TestAWakeOfTheRolesOwnClaimLeavesTheStepWorkersBackstop(t *testing.T) {
 			t.Fatalf("seed the released claim %s: %v", token, err)
 		}
 	}
-	// The implementer's step is worked by the numbered agent: its phases row now names that claim.
-	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: rootIssue, Role: claim.RoleImplementer,
-			Claim: numbered, StepTask: "a", StepPlace: 1, Entry: 1})
-	}); err != nil {
-		t.Fatalf("seed the implementer's step for the numbered agent: %v", err)
-	}
 	at := time.Now().UTC()
-	if err := st.ArmPodBackstop(ctx, PodWakeBackstop{Project: "legion", Issue: rootIssue,
+	if err := st.ArmPodBackstop(ctx, PodWakeBackstop{Project: "legion", Issue: rootIssue, Claim: numbered,
 		Role: claim.RoleImplementer, ArmedAt: at, DueAt: at}); err != nil {
-		t.Fatalf("arm the backstop: %v", err)
+		t.Fatalf("arm the numbered agent's backstop: %v", err)
 	}
 	open := func() int {
 		t.Helper()
@@ -182,9 +124,8 @@ func TestAWakeOfTheRolesOwnClaimLeavesTheStepWorkersBackstop(t *testing.T) {
 		}
 		return len(due)
 	}
-	// A wake of the role's own claim, not the step's worker, leaves the backstop.
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		taken, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleImplementer, own, pods.WakeBackstop, time.Now().UTC(), 0)
+		taken, err := records.TakePodWake(ctx, tx, rootIssue, own, claim.RoleImplementer, pods.WakeBackstop, time.Now().UTC(), 0)
 		if err != nil || !taken {
 			t.Fatalf("take the wake of the own claim = %t, %v; want it taken", taken, err)
 		}
@@ -193,11 +134,10 @@ func TestAWakeOfTheRolesOwnClaimLeavesTheStepWorkersBackstop(t *testing.T) {
 		t.Fatalf("wake the own claim: %v", err)
 	}
 	if open() != 1 {
-		t.Fatalf("a wake of the role's own claim dropped the implementer backstop, want it kept: the worker is the numbered agent")
+		t.Fatalf("a wake of the role's own claim dropped the numbered agent's backstop, want it kept")
 	}
-	// A wake of the numbered agent, the step's worker, drops it.
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		taken, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleImplementer, numbered, pods.WakeBackstop, time.Now().UTC(), 0)
+		taken, err := records.TakePodWake(ctx, tx, rootIssue, numbered, claim.RoleImplementer, pods.WakeBackstop, time.Now().UTC(), 0)
 		if err != nil || !taken {
 			t.Fatalf("take the wake of the numbered agent = %t, %v; want it taken", taken, err)
 		}
@@ -206,15 +146,10 @@ func TestAWakeOfTheRolesOwnClaimLeavesTheStepWorkersBackstop(t *testing.T) {
 		t.Fatalf("wake the numbered agent: %v", err)
 	}
 	if open() != 0 {
-		t.Fatalf("a wake of the numbered agent left the implementer backstop, want it dropped: it works the step")
+		t.Fatalf("a wake of the numbered agent left its backstop, want it dropped")
 	}
 }
 
-// ClosePodGoneResume closes the open resume of the one claim it names, not of its role, so a close
-// for one claim of a role leaves a second claim's resume open (keyed by claim, not role). Two claims
-// of one issue can hold one role (record.WorkerClaim): the implementer's own claim and a numbered
-// agent `…-implementer-2`, each released and each with a resume of its own. A pod-gone close of the
-// own claim's resume closes it and leaves the numbered agent's; a close by role would close both.
 func TestAGonePodsCloseOfOneClaimsResumeLeavesTheOthers(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -233,8 +168,6 @@ func TestAGonePodsCloseOfOneClaimsResumeLeavesTheOthers(t *testing.T) {
 			t.Fatalf("take the wake of %s = %t, %v; want it taken", token, taken, err)
 		}
 	}
-	// A release recorded since the wakes: the pod has gone, so the stale resumes are the close's to
-	// close.
 	if _, err := st.Pool().Exec(ctx, `insert into pod_releases (project, issue, generation, roles, at, bundle_bytes)
 		values ('legion', $1, 1, 'implementer', now(), 0)`, rootIssue); err != nil {
 		t.Fatalf("record the newer release: %v", err)

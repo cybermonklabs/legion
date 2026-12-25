@@ -11,21 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 )
 
-// mediaTypeObject asks the contents read for one object whatever the path holds. Under it GitHub
-// answers a file of over 1 MB with its size, the encoding "none" and no content, where its default
-// JSON answer refuses such a file outright, so a file past the bound is told by its size alone.
 const mediaTypeObject = "application/vnd.github.object+json"
 
-// File reads the file at path in owner/repo at commit sha with one contents read under an
-// installation token that reads contents (`GET /repos/{owner}/{repo}/contents/{path}?ref={sha}`),
-// each part of path escaped on its own. The bound is notes.MaxFileSize, the bound of every file
-// Dispatch reads of a repository: a file GitHub lists over it is notes.ErrFileTooLarge from that
-// size, before any content is decoded, and so is content that decodes past it; the answer is read
-// within blobResponseLimit, which base64 of a file at the bound fits. A 403 or 404 is
-// ErrRepositoryUnreadable, as every repository read's is (CheckRepositoryResponse): GitHub answers
-// 404 both for a path the commit does not hold and for a repository the installation cannot see.
-// An answer that is no file (a directory, a symlink, a submodule) or not base64 is an error. path
-// comes from the caller's own reading of GitHub's text, so errors show it as ShownBody does.
 func (c *Client) File(ctx context.Context, token, owner, repo, sha, path string) ([]byte, error) {
 	if c == nil {
 		return nil, ErrNoAppKey
@@ -36,11 +23,11 @@ func (c *Client) File(ctx context.Context, token, owner, repo, sha, path string)
 	}
 	repoFull := owner + "/" + repo
 	target := c.base + RepoPath(owner, repo) + "/contents/" + strings.Join(parts, "/") + "?ref=" + url.QueryEscape(sha)
-	body, status, header, err := c.request(ctx, c.TokenScope(token), http.MethodGet, target, "Bearer "+token, mediaTypeObject, "", nil, blobResponseLimit)
+	body, status, _, err := c.readREST(ctx, http.MethodGet, target, token, restOptions{scope: c.TokenScope(token), accept: mediaTypeObject, limit: blobResponseLimit})
 	if err != nil {
 		return nil, err
 	}
-	if err := checkRepositoryResponseAt(status, header, body, repoFull, target, c.limitNow()); err != nil {
+	if err := checkRepositoryStatus(status, body, repoFull, target); err != nil {
 		return nil, err
 	}
 	var answer struct {

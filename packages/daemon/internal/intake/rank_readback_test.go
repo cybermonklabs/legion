@@ -16,12 +16,12 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Rank cues authenticate their raw envelope id before they can consume a scoped processed marker.
-// Each delivery finishes synchronously through consumeMessage before the row reads its effects.
 func TestRankCuesAreReadBackBeforeTheyApply(t *testing.T) {
 	t.Parallel()
 	t.Run("stored_project_fields", func(t *testing.T) {
@@ -86,12 +86,12 @@ func TestRankCuesAreReadBackBeforeTheyApply(t *testing.T) {
 		t.Parallel()
 		r := newRankReadBack(t, "ACME")
 		subject, envelope := capturedProjectEnvelope(t)
-		now := readBackNow
-		r.run.spec.Now = func() time.Time { return now }
+		clock := clocktest.New(readBackNow)
+		r.run.spec.Clock = clock
 		r.run.spec.GiveUpDeliveries, r.run.spec.GiveUpAfter = 2, time.Second
 		first := r.deliver(r.message(subject, envelope, 10, readBackStored))
 		requireAsked(t, first, 0, 0, 1)
-		now = now.Add(time.Second)
+		clock.Advance(time.Second)
 		last := r.deliver(first.deliveredAgain(2))
 		requireAsked(t, last, 0, 1, 0)
 		r.requireNothingHandled(t)
@@ -279,9 +279,6 @@ func TestRankCuesAreReadBackBeforeTheyApply(t *testing.T) {
 	})
 }
 
-// rankReadBack uses the existing delivery rig with both real HTTP readers. Answers come from the
-// capture files. An empty project page retries, unlike the empty issue-feed answer.
-// The mutex protects answers and request records shared with the HTTP server.
 type rankReadBack struct {
 	*readBack
 	projectAnswer, issueAnswer []byte
@@ -295,7 +292,6 @@ func newRankReadBack(t *testing.T, daemon string) *rankReadBack {
 	return newRankReadBackOn(t, daemon, migratedPool(t))
 }
 
-// newRankReadBackOn is newRankReadBack on the database raw, which another daemon's rig may share.
 func newRankReadBackOn(t *testing.T, daemon string, raw *pgxpool.Pool) *rankReadBack {
 	t.Helper()
 	r := &rankReadBack{readBack: newReadBackOn(t, raw), projectAnswer: readBackCapture(t, "log-beyond-horizon.json"),
@@ -322,7 +318,7 @@ func newRankReadBackOn(t *testing.T, daemon string, raw *pgxpool.Pool) *rankRead
 		_, _ = w.Write(answer)
 	}))
 	t.Cleanup(server.Close)
-	client := dispatch.New(server.URL, server.Client().Transport)
+	client := dispatch.New(server.URL, dispatchtest.Contract, server.Client().Transport)
 	r.run.spec.ReadDispatchProjectEvent = func(ctx context.Context, project string, id int64) (json.RawMessage, bool, error) {
 		r.mu.Lock()
 		r.projectReads = append(r.projectReads, feedRead{project, id})

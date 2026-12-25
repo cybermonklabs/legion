@@ -15,8 +15,7 @@ func newPlant(stdout io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "plant",
 		Short: "Write one finding for each tool of the report, one ShellCheck error, one path with no class and one SQL file sqruff cannot parse",
-		Long: "plant writes the files of a planted pull request into a clean work tree: commit them on a scratch branch and open a " +
-			"pull request, and its lint job shows every row of the quality report and each of the two stops. Close it without a merge.",
+		Long: "plant writes sample findings into a clean work tree. Run the quality report locally to inspect them.",
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			dir, err := repoDir(cmd.Context(), repo)

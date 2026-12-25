@@ -15,16 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// An issue's own PATCH made for a run names the issue as changed by the run only where it changed
-// a field of it (spec requirement r-interaction: the tuple comes from each node the
-// write created or changed). Under alice's run the labels the issue already holds are sent again:
-// the write is accepted and appends its issue.updated, which changes nothing, and no
-// changed_by_run goes out of the issue, nor any tuple into the run. The control is the same run's
-// PATCH of other labels, which names the issue once, so the run was admitted and the first
-// write's none is the write's own.
 func TestAPatchForARunThatChangesNoFieldNamesNoChange(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
@@ -37,7 +29,7 @@ func TestAPatchForARunThatChangesNoFieldNamesNoChange(t *testing.T) {
 		t.Fatalf("label the issue: status=%d body=%s", labelled.Code, labelled.Body.String())
 	}
 	sequence := decodeBody[model.Issue](t, labelled).LastSeq
-	run, err := server.recordGoingRequest(store.WithSystemWork(ctx), model.Actor{Kind: "user", ID: "alice"}, "", "Label the issue as it is labelled.")
+	run, err := server.recordGoingRequest(ctx, model.Actor{Kind: "user", ID: "alice"}, "", "Label the issue as it is labelled.")
 	if err != nil {
 		t.Fatalf("record alice's run: %v", err)
 	}
@@ -68,18 +60,6 @@ func TestAPatchForARunThatChangesNoFieldNamesNoChange(t *testing.T) {
 	}
 }
 
-// An issue a pod of the release before created during a roll has no node, and its first PATCH
-// made for a run gives it the node the backfill gives such a row (plan T14): made by the issue's
-// creator at its created_at, which the backfill reads off the issue's row
-// (graphcensus/projects_backfill.go's objectKinds), and not by the PATCH's writer at the PATCH's
-// time, while the changed_by_run the PATCH appends is its own, signed by its writer, dated within
-// the request and caused by its event. Alice creates the issue; its node and every tuple out of it
-// are taken away and the backfill is run, which writes the node it gives the row; that node is
-// taken away again, and bob changes the issue's labels under his run. The node and its base
-// attributes then read exactly as the backfill's did, less their cause: the backfill writes at the
-// sentinel, and the PATCH causes what it states by its issue.updated, as every request's write
-// does. A second PATCH of the issue for the run moves nothing of the node and appends no second
-// changed_by_run.
 func TestAPatchForARunGivesAnIssueWithNoNodeTheNodeTheBackfillGivesIt(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
@@ -87,7 +67,7 @@ func TestAPatchForARunGivesAnIssueWithNoNodeTheNodeTheBackfillGivesIt(t *testing
 	ctx := context.Background()
 	issue := createTestIssue(t, handler, "RON", "The issue an older pod wrote")
 	alice, bob := model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "user", ID: "bob"}
-	run, err := server.recordGoingRequest(store.WithSystemWork(ctx), bob, "", "Label the issue an older pod wrote.")
+	run, err := server.recordGoingRequest(ctx, bob, "", "Label the issue an older pod wrote.")
 	if err != nil {
 		t.Fatalf("record bob's run: %v", err)
 	}
@@ -103,10 +83,6 @@ func TestAPatchForARunGivesAnIssueWithNoNodeTheNodeTheBackfillGivesIt(t *testing
 			t.Fatalf("take the issue's node away %s: %d rows, %v", why, tag.RowsAffected(), err)
 		}
 	}
-	// shape is the issue's node as the store holds it, less its cause: its row, and every base
-	// attribute tuple ever stated of it (graphstore.History, since a value is no relation
-	// CurrentOut answers) with its value, its time and its writer, one line each; and how many of
-	// those there are.
 	shape := func(what string) (graphstore.Node, string, int) {
 		t.Helper()
 		node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindIssue, issue)

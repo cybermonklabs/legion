@@ -10,15 +10,13 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The complete reader keeps the day's groups in judgement order, including private ranks
-// and checks. An incomplete reader gets the same refusal for a held and a missing repository.
-// Empty days and invalid queries keep their existing answers.
 func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMaySee(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -27,7 +25,9 @@ func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMay
 	seedExec(t, database, "PRIV made private", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
 	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	priority := 1
-	private := mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", Priority: &priority, BoardRank: "a0"}
+	own := deliveryrank.Base{Issue: "PRIV-7", Project: "PRIV", Board: "a0", CreatedAt: day, Private: true}
+	private := mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", Priority: &priority, BoardRank: "a0",
+		Ranked: deliveryrank.Ranked{Own: own, Effective: own}}
 	group := func(repo string, passAt time.Time) mergebot.Group {
 		return mergebot.Group{
 			Repo: repo, ID: uuid.Must(uuid.NewV7()), PassAt: passAt, Judgement: storetest.Judgement(t, database.Pool, passAt),
@@ -38,6 +38,10 @@ func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMay
 		}
 	}
 	earlier, later := group("cybermonklabs/legion", day.Add(9*time.Hour)), group("cybermonklabs/legion", day.Add(15*time.Hour))
+	later.Mode, later.Waits = mergebot.ModeLand, mergebot.WaitsRulesetNotCutOver
+	later.LeftOut[0].Reason = mergebot.LeftOutStackNotProven
+	later.LeftOut[0].OwnReadiness = "check_not_passed"
+	later.LeftOut = append(later.LeftOut, mergebot.LeftOut{Number: 11, Reason: mergebot.LeftOutStackNotProven, OwnReadiness: "ready"})
 	bot := mergebotstore.New(database.Pool)
 	for _, g := range []mergebot.Group{earlier, later, group("cybermonklabs/legion", day.Add(24*time.Hour)), group("cybermonklabs/other", day.Add(10*time.Hour))} {
 		if recorded, err := bot.RecordGroup(t.Context(), g); err != nil || !recorded {
@@ -69,15 +73,23 @@ func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMay
 	if !reflect.DeepEqual(ids(seen), want) {
 		t.Fatalf("alice's groups of 2026-12-07 = %v; want %v, the day's two of cybermonklabs/legion in pass order", ids(seen), want)
 	}
-	if rank := seen[0].Members[0].Rank; rank.IssueKey != "PRIV-7" || seen[0].LeftOut[0].Check != "e2e PRIV-10" || !seen[0].PassAt.Equal(earlier.PassAt) {
-		t.Fatalf("alice, who sees PRIV, read %+v; want #7's issue PRIV-7 and #10's check", seen[0])
+	if rank := seen[0].Members[0].Rank; rank.IssueKey != "PRIV-7" || seen[0].LeftOut[0].Rank.IssueKey != "PRIV-7" || seen[0].LeftOut[0].Check != "e2e PRIV-10" || !seen[0].PassAt.Equal(earlier.PassAt) || seen[0].Judgement != earlier.Judgement {
+		t.Fatalf("alice, who sees PRIV, read %+v; want #7's issue PRIV-7, #10's issue PRIV-7, #10's check and judgement %d", seen[0], earlier.Judgement)
 	}
-	hidden := dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/groups?"+query, nil, "bob")
-	missing := dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/groups?repo=cybermonklabs/missing&day=2026-12-07", nil, "bob")
-	assertRankRouteRefusal(t, hidden, http.StatusNotFound, "NOT_FOUND")
-	if hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() {
-		t.Fatalf("bob's hidden report = %d %s, missing = %d %s; want equal refusals",
-			hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
+	if seen[0].Waits != nil || seen[1].Waits == nil || *seen[1].Waits != "ruleset_not_cut_over" {
+		t.Fatalf("the groups wait for %v and %v; want nothing and ruleset_not_cut_over", seen[0].Waits, seen[1].Waits)
+	}
+	if got := seen[1].LeftOut; len(got) != 2 || got[0].Reason != "stack_not_proven" || got[0].OwnReadiness != "check_not_passed" ||
+		got[0].Check != "e2e PRIV-10" || got[1].Reason != "stack_not_proven" || got[1].OwnReadiness != "ready" {
+		t.Fatalf("alice's stack rows = %+v; want #10's failed check and #11's ready marker", got)
+	}
+	hidden, _ := read("bob", query)
+	if !reflect.DeepEqual(ids(hidden), want) || hidden[0].Members[0].Rank != (mergeBotRankV2{Known: true, HasIssue: true}) ||
+		hidden[0].LeftOut[0] != (mergeBotLeftOutV2{Number: 10, Rank: mergeBotRankV2{Known: true, HasIssue: true}, Reason: "check_not_passed"}) {
+		t.Fatalf("bob, who does not see PRIV, read %+v; want the same groups with nothing of PRIV's issue", hidden)
+	}
+	if got := hidden[1].LeftOut[0]; got.OwnReadiness != "check_not_passed" || got.Check != "" {
+		t.Fatalf("bob's stack row = %+v; want the readiness reason without the private check", got)
 	}
 	if none, body := read("alice", "repo=cybermonklabs/legion&day=2026-12-09"); len(none) != 0 || !strings.Contains(body, `"groups":[]`) {
 		t.Fatalf("a day with no group answered %s; want an empty list", body)

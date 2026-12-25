@@ -7,14 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// waitsForIssueOwnerLock reports whether the backend pid waits for issue's owner lock: pg_locks
-// holds its request of that lock's two keys (issueOwnerLockKey), not granted.
 func waitsForIssueOwnerLock(t *testing.T, database *store.Store, issue string, pid uint32) bool {
 	t.Helper()
 	var waiting bool
@@ -26,19 +23,6 @@ func waitsForIssueOwnerLock(t *testing.T, database *store.Store, issue string, p
 	return waiting
 }
 
-// Two role-holder writes of one issue overlap, and the one that waited for the issue's owner lock
-// records its pair after the one that held it, in both tables. The second write's transaction
-// begins first, so its now() is the earlier, and it queues for the owner lock, which the test
-// holds at session level on a backend of its own: pg_locks shows it waiting. The first write then
-// begins on that backend and takes the owner lock at once, with the second still queued, since
-// Postgres grants an advisory lock to a session that already holds it whoever waits for it; it
-// records its pair and commits, and the second write still waits. The test then lets go of the
-// lock, and the second write takes it and stores the first pair and its own. A write records a
-// pair new to the issue at the clock it reads under the lock (clock_timestamp(),
-// putIssueRoleHoldersFrom), so the second pair is the later in issue_role_holders and in
-// issue_role_session_holders alike, and the fold's newest holder (foldWins) is the one that came
-// last. Control: read now() there in place of clock_timestamp(), and the second pair, recorded at
-// its transaction's start, is the earlier in both tables.
 func TestARoleHolderWriteThatWaitedForTheOwnerLockRecordsItsPairAfterTheWriteBeforeIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -52,33 +36,34 @@ func TestARoleHolderWriteThatWaitedForTheOwnerLockRecordsItsPairAfterTheWriteBef
 			map[string]any{"holders": holders, "actor": daemonSessionOf(legionProjectOf(issue))})
 	}
 
-	// The first write's routes run on a request store of one connection, as oneConnectionHandler's
-	// do: the API serves no request on the owner's pool (Register), so every statement of the
-	// write runs on that request store's one backend. A request pool hands out no connection, so
-	// the test takes the issue's owner lock at session level on that backend with a statement of
-	// its own under a viewer that sees no project, as requestBackend reads the backend, before
-	// either write begins: a lock taken at session level outlives that statement's transaction.
-	oneConnection, _ := oneConnectionStore(t, deps)
-	firstStore := testDeps(t, oneConnection).Store
-	firstPID := requestBackend(t, firstStore)
+	firstStore, firstPID := oneConnectionStore(t, deps)
 	firstDeps := deps
 	firstDeps.Store = firstStore
 	firstHandler := http.NewServeMux()
 	testcleanup.Add(t, Register(firstHandler, t.Context(), firstDeps).Wait)
-	onBackend := store.WithViewer(ctx, model.Viewer{})
-	if _, err := firstStore.Pool.Exec(onBackend, `select pg_advisory_lock($1, hashtext($2::text))`, store.OwnerLockNamespace, owner.LockKey()); err != nil {
+	conn, err := firstStore.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire the first write's connection: %v", err)
+	}
+	_, err = conn.Exec(ctx, `select pg_advisory_lock($1, hashtext($2::text))`, store.OwnerLockNamespace, owner.LockKey())
+	conn.Release()
+	if err != nil {
 		t.Fatalf("hold %s at session level on backend %d: %v", owner.LockKey(), firstPID, err)
 	}
 	held := true
-	// release lets go of the session's lock; a failed row's deferred call frees the second write,
-	// so its one-connection pool closes.
 	release := func() bool {
 		if !held {
 			return true
 		}
 		held = false
+		conn, err := firstStore.Pool.Acquire(ctx)
+		if err != nil {
+			t.Errorf("acquire the first write's connection to let go of %s: %v", owner.LockKey(), err)
+			return false
+		}
+		defer conn.Release()
 		var freed bool
-		if err := firstStore.Pool.QueryRow(onBackend, `select pg_advisory_unlock($1, hashtext($2::text))`, store.OwnerLockNamespace, owner.LockKey()).Scan(&freed); err != nil || !freed {
+		if err := conn.QueryRow(ctx, `select pg_advisory_unlock($1, hashtext($2::text))`, store.OwnerLockNamespace, owner.LockKey()).Scan(&freed); err != nil || !freed {
 			t.Errorf("let go of %s on backend %d: freed %t, %v", owner.LockKey(), firstPID, freed, err)
 			return false
 		}
@@ -133,8 +118,6 @@ func TestARoleHolderWriteThatWaitedForTheOwnerLockRecordsItsPairAfterTheWriteBef
 	}
 }
 
-// recordedAtBySession is the recorded_at of each session table, issue_role_holders or
-// issue_role_session_holders, stores for issue.
 func recordedAtBySession(t *testing.T, database *store.Store, table, issue string) map[string]time.Time {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select session, recorded_at from `+table+` where issue_key = $1`, issue)

@@ -13,6 +13,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/search",
 	Auth:    authAny,
+	Sight:   sightFiltered,
 	Description: searchDescription(searchDeclaresFour) +
 		" All kinds share a ranking score. At the present time, hits include snippets with <mark> highlights " +
 		"and href links into the dashboard. A page contains results, total, reachable, limit, offset, " +
@@ -25,9 +26,9 @@ var _ = declareRoute(routeDecl{
 		"\"answered\", answer} with the latest answer. For resolved it gives {state: \"resolved\", resolution, " +
 		"answer?}. The last answer is absent if nobody answered. The excerpt comes from the ask's indexed " +
 		"text. A meaning hit can name block_id for the highest-ranking matching block or ask part: a message " +
-		"block, an ask question, option, or answer part, or a document or comment block. A document or comment " +
-		"hit names its block at a past time, and at the present time when its own nearest window ranks it within " +
-		"its kind's window budget, as described above. Issue hits omit block_id. So does a hit with no meaning " +
+		"block, an ask question, option, or answer part, or a present-time document or comment block. A document or comment " +
+		"hit names its block at the present time when its own nearest window ranks it within " +
+		"its kind's window budget, as described above. At a past time, document and comment hits omit block_id and have no own-window meaning score. Issue hits omit block_id. So does a hit with no meaning " +
 		"score: each hit of a keywords_only search, and a hit that only its words matched and that no window " +
 		"ranks, such as a present-time comment or document hit beyond its kind's budget. A query with only stop " +
 		"words returns 200 with no results. " +
@@ -58,12 +59,11 @@ var _ = declareRoute(routeDecl{
 	Shape:     routeShape{Status: http.StatusOK, Response: displaymodel.SearchResponse{}, Params: searchRouteQuery{}},
 })
 
-// searchTimingDescription states the deployment's bounds: a server the deployment builds sets no
-// searchCutKeywordBudget, so the zero server's split at a cut is the one it searches under.
 func searchTimingDescription() string {
-	meaning, keyword := (&server{}).searchBoundsAtACut(SearchStatementBound)
+	meaning, keyword := (&server{}).searchBoundsAtACut()
 	return fmt.Sprintf(
 		"A regular search statement has a %d-second limit. At a cut the meaning statement has %s. "+
+			"A search at a cut of only comments, documents or both runs no meaning statement, and its keyword statement has the regular limit. "+
 			"Search scans check every %s whether the client disconnected. When a "+
 			"meaning statement times out, the server logs it and tries one keyword query while the request still "+
 			"waits. The fallback has up to %s, or %s at a cut. ",

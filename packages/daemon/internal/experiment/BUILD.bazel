@@ -19,8 +19,10 @@ go_library(
 
 go_test(
     name = "experiment_test",
+    size = "small",
     srcs = [
         "experiment_test.go",
+        "hash_test.go",
         "launch_test.go",
     ],
     embed = [":experiment"],
@@ -30,5 +32,6 @@ go_test(
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/runtime",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

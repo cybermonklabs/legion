@@ -1,5 +1,3 @@
-// other_issuer_test.go holds, for a broker of one issuer, each route's answer to a token of an
-// issuer the broker does not trust.
 package api_test
 
 import (
@@ -22,14 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// otherIssuerAnswers is each route's answer, "<status> <code>", to a sound-looking token of
-// another issuer, the stranger, keyed "<method> <pattern>": every row of api.KeySetRoutes, which
-// takes the token as its bearer, and the five routes that take one in the body (the token login,
-// a pod's enrolment, its renewal, a pod-session registration's pod token and the token exchange).
-// The account, service and edge-listener rows run on newTestServer, a broker of one bare issuer,
-// with the stranger's token of the account the route takes; the operator rows run on newHoldRig.
-// code is the answer's "code", else its "error", the field the NATS writer hold and the token
-// endpoint name their refusal in.
 func otherIssuerAnswers(t *testing.T) map[string]string {
 	t.Helper()
 	ts := newTestServer(t)
@@ -99,18 +89,10 @@ func otherIssuerAnswers(t *testing.T) map[string]string {
 	return answers
 }
 
-// TestEachRouteAnswersAOneIssuerTokenOfAnotherIssuer: on a broker of one bare issuer, a token of
-// another issuer is answered on every route that checks a token (otherIssuerAnswers) with the
-// expected status and code: a listed caller's, a service's and an edge listener's bearer 401
-// ACCOUNT_TOKEN_INVALID, the operator's 403 not_operator, the token login 401 TOKEN_INVALID, a
-// pod's enrolment and renewal 403 POD_IDENTITY_MISMATCH, a registration's pod token 401
-// POD_TOKEN_INVALID and the token exchange 400 invalid_request. A route added to the table later
-// is a row this test has no answer for, and fails it until one is written.
 func TestEachRouteAnswersAOneIssuerTokenOfAnotherIssuer(t *testing.T) {
 	t.Parallel()
 	want := map[string]string{
 		"DELETE /v1/nats-hold/records":                          "403 not_operator",
-		"GET /v1/admin/machine-tokens":                          "401 ACCOUNT_TOKEN_INVALID",
 		"GET /v1/grant-log":                                     "401 ACCOUNT_TOKEN_INVALID",
 		"GET /v1/grants":                                        "401 ACCOUNT_TOKEN_INVALID",
 		"GET /v1/launcher-credentials":                          "401 ACCOUNT_TOKEN_INVALID",
@@ -123,6 +105,7 @@ func TestEachRouteAnswersAOneIssuerTokenOfAnotherIssuer(t *testing.T) {
 		"POST /v1/credential-requests/{record}/approve":         "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/credential-requests/{record}/deny":            "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/credential-requests/{record}/dismiss":         "401 ACCOUNT_TOKEN_INVALID",
+		"POST /v1/github/app-operations":                        "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/enrollments":                                  "403 POD_IDENTITY_MISMATCH",
 		"POST /v1/enrollments/{id}/renew":                       "403 POD_IDENTITY_MISMATCH",
 		"POST /v1/grants/{id}/revoke-by-approver":               "401 ACCOUNT_TOKEN_INVALID",
@@ -134,6 +117,7 @@ func TestEachRouteAnswersAOneIssuerTokenOfAnotherIssuer(t *testing.T) {
 		"POST /v1/oauth/exchange/pod-sessions":                  "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/oauth/exchange/pod-sessions/release":          "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/oauth/introspect":                             "401 ACCOUNT_TOKEN_INVALID",
+		"POST /v1/oauth/introspect/batch":                       "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/oauth/revoke":                                 "401 ACCOUNT_TOKEN_INVALID",
 		"POST /v1/oauth/token":                                  "400 invalid_request",
 		"POST /v1/person-signins/{id}/revoke":                   "401 ACCOUNT_TOKEN_INVALID",

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
@@ -10,8 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -34,39 +33,45 @@ func TestTheForwardMergeReadMigrationAddsItsIndependentColumnAndItsWayBackRemove
 
 	pending := record.ForwardMergeRead{ID: "obs-1", Generation: 1, Repo: "acme/widgets", Number: 42, BaseBranch: "main", From: "a0", Head: "b0"}
 	read := &record.ForwardRead{ForwardMergeRead: pending}
-	ask := record.MergeForward{
-		Head: "a0", Base: "main", Role: claim.RoleMerger, Phase: phase.Merging, Why: record.ConflictMergeNext,
-		AskedAt: time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC), Landed: "b0",
+	ask := `{"head":"a0","base":"main","role":"merger","phase":"merging","why":"merge-next","askedAt":"2026-12-08T00:00:00Z","landed":"b0"}`
+	type pullFixture struct {
+		number int
+		read   *record.ForwardRead
+		ask    *string
 	}
-	held := map[string]record.PullRequest{}
+	held := map[string]pullFixture{}
 	for _, project := range []string{"LEGION", "OTHER"} {
-		held[project+"-1"] = record.PullRequest{ForwardRead: read}
-		held[project+"-2"] = record.PullRequest{MergeForward: &ask, ForwardRead: read}
-		held[project+"-3"] = record.PullRequest{MergeForward: &ask}
+		held[project+"-1"] = pullFixture{read: read}
+		held[project+"-2"] = pullFixture{ask: &ask, read: read}
+		held[project+"-3"] = pullFixture{ask: &ask}
 	}
 	if err := Transact(context.Background(), store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
 		for at, key := range slices.Sorted(maps.Keys(held)) {
 			pr := held[key]
-			// Each issue holds a distinct pull request under the repository-and-number key.
-			pr.Number = 42 + at
-			if pr.ForwardRead != nil {
-				read := *pr.ForwardRead
-				read.Number = pr.Number
-				pr.ForwardRead = &read
+			pr.number = 42 + at
+			if pr.read != nil {
+				read := *pr.read
+				read.Number = pr.number
+				pr.read = &read
 			}
 			held[key] = pr
-			if err := records.PutIssue(ctx, tx, record.Issue{
-				Key: key, Project: strings.Split(key, "-")[0], Tree: key, Repo: "acme/widgets",
-				GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: key, Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "U",
-				LastDispatchSeq: 1,
-			}); err != nil {
+			if _, err := tx.Exec(ctx, `insert into issues (key, project, tree, repo, github_repo, default_branch, title, phase, generation,
+				status, rank, last_dispatch_seq) values ($1, $2, $1, 'acme/widgets', 'acme/widgets', 'main', $1, 'merging', 1, 'retro', 'U', 1)`,
+				key, strings.Split(key, "-")[0]); err != nil {
 				return err
 			}
-			if err := records.PutPullRequest(ctx, tx, record.PullRequest{
-				State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets", Number: pr.Number,
-				Branch: "legion/" + key, HeadSHA: "b0", Failing: []string{}, MergeForward: pr.MergeForward, ForwardRead: pr.ForwardRead,
-			}); err != nil {
+			var forwardRead []byte
+			var err error
+			if pr.read != nil {
+				if forwardRead, err = json.Marshal(pr.read); err != nil {
+					return err
+				}
+			}
+			if _, err = tx.Exec(ctx, `insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at, failing,
+				fix_attempts, blocked_attempts, check_runs, generation, snapshot, head_counted, state, merge_forward, forward_read)
+				values ($1, 'acme/widgets', $2, $3, 'b0', now(), '[]', 0, 0, '[]', 0, '', '', 'open', $4, $5)`,
+				key, pr.number, "legion/"+key, pr.ask, forwardRead); err != nil {
 				return err
 			}
 		}
@@ -74,8 +79,8 @@ func TestTheForwardMergeReadMigrationAddsItsIndependentColumnAndItsWayBackRemove
 			issue   string
 			payload record.OutboxPayload
 		}{
-			{"LEGION-1", held["LEGION-1"].ForwardRead.ForwardMergeRead},
-			{"OTHER-1", held["OTHER-1"].ForwardRead.ForwardMergeRead},
+			{"LEGION-1", held["LEGION-1"].read.ForwardMergeRead},
+			{"OTHER-1", held["OTHER-1"].read.ForwardMergeRead},
 			{"LEGION-1", record.MergeQueueRead{Number: 42, Head: "b0"}},
 		} {
 			row, err := record.NewOutboxRow(payload.issue, payload.payload, time.Now().UTC())

@@ -13,9 +13,9 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestARepeatOfAKeptSendStoresOneCopy checks the stored copy's deadline and the same
-// message ID on every lane while a copy waits, then checks that a finished copy can be kept again.
 func TestARepeatOfAKeptSendStoresOneCopy(t *testing.T) {
 	t.Parallel()
 	rig := newHourRig(t)
@@ -52,7 +50,6 @@ func TestARepeatOfAKeptSendStoresOneCopy(t *testing.T) {
 		return answer
 	}
 	first := keep("3h")
-	// Locate the first stored copy by its event ID so the repeat itself is exercised.
 	var firstAt time.Time
 	for _, filter := range []string{"notifications.envoy.kept.for.*.role." + role, "notifications.envoy.kept.role." + role} {
 		for _, stored := range rig.stored(filter) {
@@ -80,7 +77,7 @@ func TestARepeatOfAKeptSendStoresOneCopy(t *testing.T) {
 	copies := rig.stored(timed)
 	if defaults := rig.stored(legacy); len(copies) != 1 || len(defaults) != 0 {
 		t.Errorf("a repeat left %d timed copies and %d default copies, want one timed copy alone", len(copies), len(defaults))
-	} else if copies[0].Subject != "notifications.envoy.kept.for.180.role."+role || copies[0].MsgID != bus.KeptMsgID(first.DedupeKey, bus.KeptRoleSubject(role)) {
+	} else if copies[0].Subject != "notifications.envoy.kept.for.180.role."+role || copies[0].MsgID != bus.KeptMsgID(first.DedupeKey, role) {
 		t.Errorf("first copy is on %s under %q, want the 180-minute lane and the unchanged message ID", copies[0].Subject, copies[0].MsgID)
 	}
 
@@ -107,13 +104,11 @@ func TestARepeatOfAKeptSendStoresOneCopy(t *testing.T) {
 	if len(defaults) != 1 || third.EventID == second.EventID || third.KeptUntil != defaults[0].Time.Add(time.Hour).UnixMilli() {
 		t.Fatalf("repeat after the deadline = %+v, with %d copies on the default lane; want one new copy and its own deadline", third, len(defaults))
 	}
-	if want := fmt.Sprintf("%s:after:%d", bus.KeptMsgID(first.DedupeKey, bus.KeptRoleSubject(role)), ninety[0].Sequence); defaults[0].MsgID != want {
+	if want := fmt.Sprintf("%s:after:%d", bus.KeptMsgID(first.DedupeKey, role), ninety[0].Sequence); defaults[0].MsgID != want {
 		t.Errorf("message ID after expiry = %q, want %q", defaults[0].MsgID, want)
 	}
 }
 
-// TestCopiesOfDifferentKeepTimesEndEachAtItsOwnEnd checks that a waiting 3-hour copy
-// neither delays expiry notices and dead letters nor lets the shorter copies go stale.
 func TestCopiesOfDifferentKeepTimesEndEachAtItsOwnEnd(t *testing.T) {
 	t.Parallel()
 	rig := newHourRig(t)
@@ -140,8 +135,6 @@ func TestCopiesOfDifferentKeepTimesEndEachAtItsOwnEnd(t *testing.T) {
 	defaultCopy := rig.copyOf(role, ordinary.EventID)
 	rig.settle(role)
 
-	// The response names the deadline to millisecond precision. Move a minute past it, so
-	// classification cannot depend on the sub-millisecond portion of the server's store time.
 	sweep := newKeptRoleSweep()
 	rig.holdClock(time.UnixMilli(short.KeptUntil).Add(time.Minute))
 	sweepAgain(t, listener.cfg, sweep)
@@ -175,8 +168,6 @@ func TestCopiesOfDifferentKeepTimesEndEachAtItsOwnEnd(t *testing.T) {
 	}
 }
 
-// TestKeepTimeLanesDrainAndSweepEachLane checks independent lane claims and expiry, and
-// the one sweep position shared by the lanes even if a scan fails or one lane still holds a copy.
 func TestKeepTimeLanesDrainAndSweepEachLane(t *testing.T) {
 	t.Parallel()
 	t.Run("claim drains other lanes while one is busy, then drains that lane in order", func(t *testing.T) {
@@ -247,8 +238,6 @@ func TestKeepTimeLanesDrainAndSweepEachLane(t *testing.T) {
 			t.Fatalf("connect the sweeping listener through the relay: %v", err)
 		}
 		t.Cleanup(func() { faulty.Close() })
-		// Close only the scanning connection after its first read and before its second on the
-		// default family. The context stays open, so a scan that reports completion can advance.
 		relay.pause(fmt.Sprintf(`{"seq":%d,"next_by_subj":"notifications.envoy.kept.role.`, before.sequence+1), 1, faulty.Conn.Close)
 		cfg := listener.cfg
 		cfg.client = faulty
@@ -275,8 +264,6 @@ func TestKeepTimeLanesDrainAndSweepEachLane(t *testing.T) {
 		if got := rig.expiryNotices(role); len(got) != 3 || slices.ContainsFunc(got, func(notice storedNotice) bool { return notice.notice.Sequence == waiting.Sequence }) {
 			t.Errorf("notices after the default keep ends = %d, want three expired copies and no notice for the 3-hour copy", len(got))
 		}
-		// The first completed pass took its heads before its handovers, so the next pass can
-		// first see the earlier copy finished and advance to the waiting lane's oldest copy.
 		sweepAgain(t, listener.cfg, sweep)
 		if sweep.from != waiting.Sequence {
 			t.Errorf("the waiting lane held the next scan at %d, want %d", sweep.from, waiting.Sequence)
@@ -295,14 +282,15 @@ func TestKeepTimeLanesDrainAndSweepEachLane(t *testing.T) {
 	})
 }
 
-// storeInterleavedLaneCopy writes a fixture directly so an automatic handover cannot settle a
-// lane before the test installs its claim or starts its sweep.
 func storeInterleavedLaneCopy(t *testing.T, rig *hourRig, role, subject, keepFor, label string) bus.StoredMessage {
 	t.Helper()
 	item := listenerCopy(role, "", label)
+	if keepFor != "" {
+		item.Source = "dispatch"
+	}
 	msg := natsgo.NewMsg(subject)
 	msg.Data = mustJSON(t, item)
-	msg.Header.Set(natsgo.MsgIdHdr, bus.KeptMsgID(item.DedupeKey, bus.KeptRoleSubject(role)))
+	msg.Header.Set(natsgo.MsgIdHdr, bus.KeptMsgID(item.DedupeKey, role))
 	if keepFor != "" {
 		msg.Header.Set("Envoy-Keep-For", keepFor)
 		msg.Header.Set("Envoy-Keep-Key", "publish.original-"+label)
@@ -323,14 +311,27 @@ type laneLookupResult struct {
 	err   error
 }
 
-func startLaneLookup(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) <-chan laneLookupResult {
+func startLaneLookup(t *testing.T, ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) <-chan laneLookupResult {
+	t.Helper()
+	guard := heldKeptRoleGuard(t, newRoleKeepGuards(), role)
 	done := make(chan laneLookupResult, 1)
 	go func() {
-		lanes, err := keptRoleLanes(ctx, cfg, role)
+		lanes, err := keptRoleLanes(bus.WithLockHeld(ctx), cfg, role, guard)
 		done <- laneLookupResult{lanes, err}
 	}()
 	return done
 }
+
+func heldKeptRoleGuard(t *testing.T, guards *roleKeepGuards, role string) *keptRoleGuard {
+	t.Helper()
+	guard := &keptRoleGuard{take: func(ctx context.Context) (func(), bool) { return guards.hold(ctx, role) }}
+	if !guard.retake(testwait.Context(t)) {
+		t.Fatalf("take role %s's guard", role)
+	}
+	return guard
+}
+
+func reportsInline(report func()) { report() }
 
 func laneLookupClient(t *testing.T) (*listenerRelay, *bus.Client, *bus.Client) {
 	t.Helper()
@@ -360,7 +361,7 @@ func TestAKeptLaneLookupLostWithItsConnectionIsSentAgain(t *testing.T) {
 	var logs logtest.Buffer
 	cfg := listenerDeliveryHandlerConfig{client: client, clock: clocktest.New(time.Now()), logger: logging.NewWithWriter("test", &logs)}
 	relay.arm(bus.KeptRoleForSubjects(role), 1)
-	done := startLaneLookup(testwait.Context(t), cfg, role)
+	done := startLaneLookup(t, testwait.Context(t), cfg, role)
 	testwait.Receive(t, "the lookup to reach the relay", relay.swallowed)
 	relay.drop()
 	result := testwait.Receive(t, "the lookup to finish after reconnect", done)
@@ -386,7 +387,7 @@ func TestAKeptLaneLookupThatFailsOtherwiseIsNotSentAgain(t *testing.T) {
 	trigger := bus.KeptRoleForSubjects(role)
 	relay.pause(trigger, 2, cancel)
 	cfg := listenerDeliveryHandlerConfig{client: client, clock: clocktest.New(time.Now())}
-	result := testwait.Receive(t, "the failed lookup to return", startLaneLookup(ctx, cfg, role))
+	result := testwait.Receive(t, "the failed lookup to return", startLaneLookup(t, ctx, cfg, role))
 	relay.mu.Lock()
 	attempts := 0
 	for _, link := range relay.links {
@@ -398,7 +399,6 @@ func TestAKeptLaneLookupThatFailsOtherwiseIsNotSentAgain(t *testing.T) {
 	}
 }
 
-// dropLookupAndKeepHold closes the links while keeping the current hold for the next connection.
 func dropLookupAndKeepHold(relay *listenerRelay) {
 	relay.mu.Lock()
 	defer relay.mu.Unlock()
@@ -412,7 +412,6 @@ func dropLookupAndKeepHold(relay *listenerRelay) {
 	relay.heldBy = nil
 }
 
-// discoveryDeadlineClock records when a caller reads DeadlineExceeded on its discovery context.
 type discoveryDeadlineClock struct {
 	*clocktest.Fake
 	once     sync.Once
@@ -457,7 +456,7 @@ func TestAKeptLaneLookupLostUntilItsWindowEndsEndsAtTheWindow(t *testing.T) {
 	defer cancel()
 	ctx, stop := clock.WithShownDeadline(parent)
 	defer stop()
-	done := startLaneLookup(ctx, cfg, role)
+	done := startLaneLookup(t, ctx, cfg, role)
 	testwait.Receive(t, "the first lookup to reach the relay", relay.swallowed)
 	checkDeadline()
 	for lost := range 2 {

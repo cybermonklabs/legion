@@ -1,5 +1,11 @@
-import { test } from "@playwright/test";
+import { type BrowserContext, test } from "@playwright/test";
 
+import type {
+  FakeGithubUser,
+  IdentityArrival,
+  OAuthSeed,
+  RepositoryArrival,
+} from "./fake-github-oauth";
 import { harnessPorts } from "./harness-ports";
 
 interface FakeGithubRepo {
@@ -31,7 +37,7 @@ interface FakeGithubRepo {
   readonly check_runs?: Record<
     string,
     readonly {
-      app_id?: number;
+      app_id?: number | null;
       check_suite_id: number;
       completed_at?: string | null;
       conclusion: string | null;
@@ -43,35 +49,27 @@ interface FakeGithubRepo {
     }[]
   >;
   readonly check_run_faults?: Record<string, { status: number } | { hold_ms: number }>;
+  readonly workflows?: readonly string[];
   readonly workflow_runs?: Record<
     string,
-    readonly { check_suite_id: number; event: string; id: number; name: string }[]
+    readonly { check_suite_id: number; event: string; id: number; path: string }[]
   >;
   readonly default_branch?: string;
   readonly commit_pulls?: Record<string, readonly number[]>;
   readonly branch_commits?: Record<string, readonly string[]>;
   readonly commits?: readonly string[];
   readonly installation_missing?: boolean;
+  readonly installation_events?: readonly string[];
+  readonly branches?: readonly string[];
+  readonly source_files?: Record<string, string>;
+  readonly binary_files?: readonly string[];
+  readonly visibility?: "PUBLIC" | "PRIVATE" | "INTERNAL" | "omit" | "null";
+  readonly database_id?: number;
+  readonly node_id?: string;
 }
 
-/** Replaces the fake GitHub's installations wholesale: repositories present are
- * "App installed" with the given Contents permission; absent ones answer 404.
- * `files` (keyed by file name) populate .dispatch/architecture/, and the fake
- * derives the branch commit from their content, so a re-seed with different
- * files moves the commit exactly like a push. `pulls` (keyed by number), and
- * `check_runs` and `workflow_runs` (keyed by commit sha), answer the issue
- * header's GitHub link; `pulls` also answers GitHub's issues read of the same
- * number, which a reference card makes for a pull request's address, with its
- * `title` and `body`; `check_runs` also answers the results read of a check
- * CI proves, which takes a run's `completed_at`, `html_url` and `output` (each
- * answered as GitHub answers a run that has none when unset), and
- * `check_run_faults` (keyed by commit sha) makes that commit's check-runs read
- * answer `{status}` or wait `{hold_ms}` before answering. `commits` names the
- * commits the repository holds with nothing else attached to them, beside the
- * commits those fields imply: a result is refused `400 RESULT_COMMIT_UNKNOWN` at
- * any other 40-hex commit, so a row recording one names it here. A deployed server
- * (`PLAYWRIGHT_BASE_URL`) talks to no fake, so the test that seeds it there is
- * skipped at that point rather than failed. */
+export type { FakeGithubRepo, FakeGithubUser };
+
 export async function seedFakeGithub(repos: Record<string, FakeGithubRepo>): Promise<void> {
   test.skip(
     Boolean(process.env.PLAYWRIGHT_BASE_URL),
@@ -80,12 +78,6 @@ export async function seedFakeGithub(repos: Record<string, FakeGithubRepo>): Pro
   await putFakeGithubRepos(repos);
 }
 
-/** Reads the check_runs field from `GET /__fixture/requests`: check-runs reads since the last
- * seed, keyed by "owner/repo" and then by commit sha. The full answer is
- * `{check_runs: {"owner/repo": {"<sha>": <count>}}, paths: {"<pathname>": <count>}}`.
- * Each check-runs page is one read, faulted reads included; paths counts only non-fixture GETs.
- * Every seed (`seedFakeGithub`, `resetFakeGithub`) clears both counters.
- * Only a row that seeded the fake reads them. */
 export async function fakeGithubCheckRunReads(): Promise<Record<string, Record<string, number>>> {
   const response = await fetch(
     `http://127.0.0.1:${harnessPorts().fakeGithub.port}/__fixture/requests`
@@ -99,12 +91,19 @@ export async function fakeGithubCheckRunReads(): Promise<Record<string, Record<s
   return answer.check_runs;
 }
 
-/** Makes the local delivery reconcile succeed against an empty acme/widgets history, so a pass that
- * runs inside a test leaves the freshness row Live rather than red with the reconcile's error. Only
- * a test that asserts the row says Live needs it. Its opposite is delivery.e2e.ts's "the freshness
- * row shows a named reconcile failure" row, which seeds the same repository without `actions` from
- * its own body, so that every pass inside its window fails with the one error it asserts. A
- * deployed server has its own GitHub and is left as it is. */
+export async function fakeGithubSnippetReads(): Promise<Record<string, Record<string, number>>> {
+  const response = await fetch(
+    `http://127.0.0.1:${harnessPorts().fakeGithub.port}/__fixture/requests`
+  );
+  if (!response.ok) {
+    throw new Error(`read fake github requests: ${response.status}`);
+  }
+  const answer = (await response.json()) as {
+    snippets: Record<string, Record<string, number>>;
+  };
+  return answer.snippets;
+}
+
 export async function seedDeliveryReconcileGithub(): Promise<void> {
   if (process.env.PLAYWRIGHT_BASE_URL) return;
   await putFakeGithubRepos({
@@ -117,10 +116,177 @@ export async function seedDeliveryReconcileGithub(): Promise<void> {
   });
 }
 
-/** Clears every fake GitHub repository before the next scenario. A deployed run has no fake. */
 export async function resetFakeGithub(): Promise<void> {
   if (process.env.PLAYWRIGHT_BASE_URL) return;
   await putFakeGithubRepos({});
+  await fakeGithubCall("PUT", "/__fixture/oauth", null);
+}
+
+export function fakeGithubWebOrigin(): string {
+  return `http://localhost:${harnessPorts().fakeGithub.port}`;
+}
+
+export async function signInToFakeGithub(context: BrowserContext, login: string): Promise<void> {
+  await context.addCookies([
+    { domain: "localhost", name: "fake_github_session", path: "/", sameSite: "Lax", value: login },
+  ]);
+}
+
+export async function seedFakeGithubOAuth(seed: OAuthSeed): Promise<void> {
+  await fakeGithubCall("PUT", "/__fixture/oauth", seed);
+}
+
+export interface FakeGithubOAuthState {
+  readonly access_tokens: readonly {
+    readonly value: string;
+    readonly login: string;
+    readonly sequence: number;
+    readonly expires_at: number | null;
+    readonly revoked: boolean;
+  }[];
+  readonly refresh_tokens: readonly {
+    readonly value: string;
+    readonly login: string;
+    readonly used: boolean;
+    readonly revoked: boolean;
+  }[];
+  readonly counts: Readonly<Record<string, number>>;
+  readonly redirect_uris: readonly string[];
+  readonly exchanges: readonly {
+    readonly login: string;
+    readonly pkce: boolean;
+    readonly outcome: string;
+  }[];
+  readonly refreshes: readonly { readonly login: string; readonly outcome: string }[];
+  readonly user_reads: readonly RepositoryArrival[];
+  readonly identity_reads: readonly IdentityArrival[];
+  readonly buckets: Readonly<
+    Record<
+      string,
+      {
+        readonly user_id: number;
+        readonly graphql: {
+          readonly remaining: number;
+          readonly used: number;
+          readonly refused: number;
+        };
+        readonly core: {
+          readonly remaining: number;
+          readonly used: number;
+          readonly refused: number;
+        };
+      }
+    >
+  >;
+  readonly installation_buckets: Readonly<
+    Record<string, { readonly remaining: number; readonly used: number; readonly refused: number }>
+  >;
+}
+
+export async function fakeGithubOAuth(): Promise<FakeGithubOAuthState> {
+  return (await fakeGithubCall("GET", "/__fixture/oauth")) as FakeGithubOAuthState;
+}
+
+export async function issuedGithubTokens(): Promise<string[]> {
+  const state = await fakeGithubOAuth();
+  return [...state.access_tokens, ...state.refresh_tokens].map((token) => token.value);
+}
+
+export async function changeFakeGithubUser(
+  login: string,
+  change: Partial<FakeGithubUser>
+): Promise<void> {
+  await fakeGithubCall("PATCH", `/__fixture/github/users/${encodeURIComponent(login)}`, change);
+}
+
+export async function expireFakeGithubAccessTokens(login: string): Promise<number> {
+  return (
+    (await fakeGithubCall("POST", "/__fixture/oauth/expire", { login })) as { expired: number }
+  ).expired;
+}
+
+export async function setFakeGithubRate(change: {
+  readonly login?: string;
+  readonly installation_id?: number;
+  readonly graphql_remaining?: number;
+  readonly core_remaining?: number;
+}): Promise<void> {
+  await fakeGithubCall("PATCH", "/__fixture/rate", change);
+}
+
+export async function patchFakeGithubRepo(
+  fullName: string,
+  change: Partial<FakeGithubRepo>
+): Promise<void> {
+  await fakeGithubCall("PATCH", `/__fixture/repos/${fullName}`, change);
+}
+
+export async function renameFakeGithubRepo(from: string, to: string): Promise<void> {
+  await fakeGithubCall("POST", "/__fixture/repos/rename", { from, to });
+}
+
+export async function deleteFakeGithubRepo(fullName: string): Promise<void> {
+  await fakeGithubCall("DELETE", `/__fixture/repos/${fullName}`);
+}
+
+export type FakeGithubPreviewRead = RepositoryArrival;
+
+export interface FakeGithubRequests {
+  readonly previews: readonly FakeGithubPreviewRead[];
+  readonly bootstrap: Readonly<Record<string, number>>;
+  readonly repositories: Readonly<
+    Record<string, { readonly database_id: number; readonly node_id: string }>
+  >;
+  readonly snippets: Readonly<Record<string, Readonly<Record<string, number>>>>;
+}
+
+export async function fakeGithubRequests(): Promise<FakeGithubRequests> {
+  return (await fakeGithubCall("GET", "/__fixture/requests")) as FakeGithubRequests;
+}
+
+export async function previewReadsOf(repo: string): Promise<FakeGithubPreviewRead[]> {
+  return (await fakeGithubRequests()).previews.filter((read) => read.repo === repo);
+}
+
+export interface FakeGithubHold {
+  arrived(): Promise<number>;
+  release(): Promise<void>;
+}
+
+export async function holdFakeGithub(request: {
+  readonly kind: "token_code" | "token_refresh" | "repository";
+  readonly limit?: number;
+  readonly login?: string;
+  readonly repo?: string;
+}): Promise<FakeGithubHold> {
+  const { id } = (await fakeGithubCall("POST", "/__fixture/holds", request)) as { id: string };
+  let released = false;
+  return {
+    arrived: async () => {
+      const holds = (await fakeGithubCall("GET", "/__fixture/holds")) as {
+        id: string;
+        arrived: number;
+      }[];
+      return holds.find((hold) => hold.id === id)?.arrived ?? 0;
+    },
+    release: async () => {
+      if (released) return;
+      released = true;
+      await fakeGithubCall("POST", `/__fixture/holds/${id}/release`);
+    },
+  };
+}
+
+async function fakeGithubCall(method: string, path: string, body?: unknown): Promise<unknown> {
+  const response = await fetch(`http://127.0.0.1:${harnessPorts().fakeGithub.port}${path}`, {
+    body: body === undefined ? undefined : JSON.stringify(body),
+    headers: body === undefined ? {} : { "Content-Type": "application/json" },
+    method,
+  });
+  if (!response.ok) {
+    throw new Error(`fake github ${method} ${path}: ${response.status} ${await response.text()}`);
+  }
+  return response.status === 204 ? undefined : response.json();
 }
 
 async function putFakeGithubRepos(repos: Record<string, FakeGithubRepo>): Promise<void> {

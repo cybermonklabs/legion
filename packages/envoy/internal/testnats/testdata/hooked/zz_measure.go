@@ -56,6 +56,9 @@ type MeasureEvent struct {
 	Kind   string
 	// Recovering is set at stream.apply and meta.apply while the server replays its log at start.
 	Recovering bool
+	// Group is a Raft group's name: at meta.apply the group the assignment gives the consumer, and
+	// at vote.request the group whose copy on Server is about to judge a vote request.
+	Group string
 	// Window is the duplicate window the duplicate-window points read: at dedupe.reset the one
 	// being replaced, which a purge running there measures the remembered ids against, and at
 	// dedupe.purged the one the purge did measure them against. NewWindow is the window the
@@ -112,6 +115,52 @@ func (s *Server) MeasureCampaign() int {
 		}
 	}
 	return started
+}
+
+// MeasureObserveConsumer puts s's copy of consumer's Raft group, on stream in account, into
+// observer mode, as nats-server puts every group of a server in lame duck (transferRaftLeaders),
+// and answers whether s held a copy that does not lead the group; a copy that leads it is left as
+// it is. An observer starts no vote, neither when its election timeout ends (switchToCandidate) nor
+// when the leader hands it the group as it steps down (processAppendEntry's EntryLeaderTransfer),
+// so it goes on naming that leader after the leader has deleted its own copy while no other copy of
+// the group starts a vote: a vote request of a later term clears an observer's leader too
+// (processVoteRequest). The lookups are JetStreamStepdownConsumer's.
+func (s *Server) MeasureObserveConsumer(account, stream, consumer string) bool {
+	acc, err := s.LookupAccount(account)
+	if err != nil {
+		return false
+	}
+	mset, err := acc.lookupStream(stream)
+	if err != nil {
+		return false
+	}
+	n := mset.lookupConsumer(consumer).raftNode()
+	if n == nil || n.Leader() {
+		return false
+	}
+	n.SetObserver(true)
+	return true
+}
+
+// MeasureStepDownMeta has s, while it leads the JetStream meta group, hand the group to the member
+// whose node name is preferred (Server.NodeName), as $JS.API.META.LEADER.STEPDOWN with a preferred
+// server does (jsLeaderStepDownRequest), without the system account's connection that request
+// needs. It answers the step down's error: errNotLeader when s does not lead the group. A preferred
+// member the leader does not hear from is passed over for another (raft StepDown). The group is read
+// under the JetStream lock, as jsLeaderStepDownRequest reads it, since a shutdown clears it under
+// that lock (shutdownJetStream).
+func (s *Server) MeasureStepDownMeta(preferred string) error {
+	js, cc := s.getJetStreamCluster()
+	if js == nil || cc == nil {
+		return errNotLeader
+	}
+	js.mu.RLock()
+	meta := cc.meta
+	js.mu.RUnlock()
+	if meta == nil {
+		return errNotLeader
+	}
+	return meta.StepDown(preferred)
 }
 
 func (o *consumerFileStore) mev(point string, buf []byte, seq uint64, err error) *MeasureEvent {
@@ -180,8 +229,24 @@ func measureMeta(s *Server, ca *consumerAssignment, recovering bool, point strin
 	if MeasureHook.Load() == nil {
 		return
 	}
+	var group string
+	if ca.Group != nil {
+		group = ca.Group.Name
+	}
 	measure(&MeasureEvent{Point: point, Server: s.Name(), Store: s.getOpts().StoreDir, Account: ca.Client.serviceAccount(),
-		Stream: ca.Stream, Name: ca.Name, Recovering: recovering})
+		Stream: ca.Stream, Name: ca.Name, Group: group, Recovering: recovering})
+}
+
+// measureVote reports a vote request that this server's copy of Raft group n is about to judge
+// (processVoteRequest), in the group's own goroutine and before it takes the group's lock: a hold
+// here keeps that copy from granting the vote, and from judging any later request of the group,
+// while every other goroutine of the server goes on. It names the group alone: a test takes the
+// group of a consumer from that consumer's meta.apply.
+func measureVote(n *raft, point string) {
+	if MeasureHook.Load() == nil {
+		return
+	}
+	measure(&MeasureEvent{Point: point, Server: n.s.Name(), Store: n.s.getOpts().StoreDir, Account: n.accName, Group: n.group})
 }
 
 // measureServer reports a point of the server's own life: server.shutdown when its Shutdown
@@ -193,4 +258,18 @@ func measureServer(s *Server, point string) {
 		return
 	}
 	measure(&MeasureEvent{Point: point, Server: s.Name(), ServerID: s.ID(), Store: s.getOpts().StoreDir})
+}
+
+// measureSendQ reports the client of s's Raft send queue registered with the account
+// SystemAccount answered (sendq.registered), naming that account, "" for none: a client with no
+// account delivers nothing, so every Raft message s sends then goes nowhere.
+func measureSendQ(s *Server, c *client, point string) {
+	if MeasureHook.Load() == nil {
+		return
+	}
+	var account string
+	if c.acc != nil {
+		account = c.acc.Name
+	}
+	measure(&MeasureEvent{Point: point, Server: s.Name(), Store: s.getOpts().StoreDir, Account: account})
 }

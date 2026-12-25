@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+    A relaunch that replaces a claim's running process now stops the old process before it starts
+    the new one: a relaunch onto the current plugin, and the replacement of a process at a stale
+    address, at a reviewer's moved head, stalled past the stall backstop's bound or in a controller
+    turn past its bound. Before, nothing asked the old process to stop, so under tmux the resume
+    waited the whole stop grace (`worker_stop_timeout_seconds`, 10 seconds by default), failed with
+    "is still running in pane", charged the claim one launch failure, killed the pane and tried
+    again. The relaunch now comes up on its first try and charges nothing. Under Kubernetes, a stop
+    of a role whose launcher dials a worker stream the daemon has moved from is refused at once,
+    naming the moved stream, rather than after the boot timeout: such a launcher never connects,
+    and its process may still run, so no caller records it as stopped, and the relaunch goes on to
+    replace the pod. A registration refused because its plugin is stale is now answered first: the
+    relaunch waits up to 5 seconds for the refusal to be written out before it stops the process
+    that registered.
+time: 2026-12-15T12:13:48.000000000Z
+custom:
+    Issue: pr9675

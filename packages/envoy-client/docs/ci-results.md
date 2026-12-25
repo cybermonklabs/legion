@@ -9,7 +9,7 @@ result --project` nor `dispatch results`: each uploads its report, and Dispatch 
 `dispatch result --project <KEY> --check <id> --verdict pass|fail|could_not_run --commit <sha>`
 is a CI job's record of its result of a check of the spec files, and the one call that is no
 session's (`jobResultCommand` in `dispatch-commands/job-result.ts`). It reads no `DISPATCH_HOST`, no envoy.json
-and no session state, and it asks no AskGate and no listener. A refusal is written to a session's
+and no session state, and it asks no listener. A refusal is written to a session's
 ledger only where the environment names a session id, as every refusal of the command is. The job
 runs it under `agent-secrets result-grant -- …`, which exchanges the run's token at the secrets
 broker for the proxy placeholder of a result grant and gives it to the command in
@@ -81,19 +81,20 @@ write may have reached Dispatch, a connection to Dispatch that broke after the w
 GRANT_NOT_LIVE`), carries `Cipher-Proxy-Forwarded: unknown` and its `Cipher-Proxy-Code`: the
 write may be stored, so it is asked again under its key within the bound, and ends
 `{"write_outcome_unknown":"<code>"}` when no answer settles it. A call that Dispatch's check of
-the run's token
-(`429 BROKER_TOKEN_RATE_LIMITED`, `503 BROKER_UNAVAILABLE`, `tokenNotChecked`) turns away before
-anything is stored is asked again after the answer's `Retry-After`, or a second. Every CI write
-reaches Dispatch from a broker pod's address, so the jobs that write at one time share that
-check's bucket of the address. The whole call has one bound, 60 s from its start
-(`SPEC_CHECK_RESULT_BOUND_MS` in `@legion/contracts`): one timeout, made where the call starts, is
-the signal every await of it runs under (`ResultBound`). The write
-client's deadline is that signal, its asks again under the key and the command's rounds start no
-later than 7 s before its end, a reserve greater than the 5 s Dispatch's check of a token waits on
-the broker, and a call turned away until then prints which turned it away with the last answer,
-its code named, and exits 1, with no `write_outcome_unknown`: only an attempt that may have
-reached a handler prints that line. An attempt the deadline ends before it is sent reached
-nothing.
+the run's token (`429 BROKER_TOKEN_RATE_LIMITED`, `503 BROKER_UNAVAILABLE`,
+`503 PROOF_STORE_UNAVAILABLE`, `tokenNotChecked`) turns away before anything is stored is asked
+again after the answer's `Retry-After`, or a second. Every CI write reaches Dispatch from a broker
+pod's address, so the jobs that write at one time share that check's bucket of the address. The
+whole call has one bound, 60 s from its start (`SPEC_CHECK_RESULT_BOUND_MS` in `@legion/contracts`):
+one timeout, made where the call starts, is the signal every await of it runs under
+(`ResultBound`). The write client's deadline is that signal, its asks again under the key and the
+command's rounds start no later than 14 s before its end, a reserve greater than the 5 s Dispatch's
+check of a token waits on the broker, plus the 2 s its proof spend waits on its proof store, plus
+the 5 s of the one more check of the token it makes where the broker's answer ran out during that
+spend (`2 × DISPATCH_TOKEN_CHECK_WAIT_MS` + `DISPATCH_PROOF_SPEND_WAIT_MS` + 2 s margin), and a
+call turned away until then prints which turned it away with the last answer, its code named, and
+exits 1, with no `write_outcome_unknown`: only an attempt that may have reached a handler prints
+that line. An attempt the deadline ends before it is sent reached nothing.
 
 `dispatch results --project` prints its lines and `--json` by the same rule of a runner's
 log as the command's own output. The
@@ -135,7 +136,7 @@ file `report.jsonl`, the job's `go test -json` output, kept 7 days, and Dispatch
 itself, with its own GitHub App, once the run completes. It reads a push run of
 `ci-results-push.yaml`, whose one job calls main's `ci-results.yaml`, and a scheduled run of
 `ci-results.yaml` at `main`, of a project's default repository. It hears of a run from GitHub's
-`workflow_run` event, and its CI reconcile pass reads each such run that no event brought: one
+`workflow_run` event, and its CI-results repair reads each such run that no event brought: one
 created in the last 7 days at each pass, and at a process's first pass and once a day after one
 created in the last 72 days, since GitHub lets a run be re-run up to 30 days after its creation,
 an attempt can last up to 35 days, and the re-run's report is kept 7. It reads the spec files at
@@ -146,7 +147,7 @@ whose test the report does not hold, holds as skipped, or holds twice gets no re
 every result of an attempt at once, or records why it refused the run and writes none, and a
 second read of that attempt writes nothing.
 `dispatch results --project` reads these results as it reads a job's own, and each names
-Dispatch's read as its recorder (below). `packages/envoy/cmd/dispatch/README.md` ("CI reconcile")
+Dispatch's read as its recorder (below). [CI-results repair](../../../docs/site/src/content/docs/dispatch/server/ci-results-repair.md)
 describes the read. `delivery.CIResults.Read` (`packages/envoy/internal/dispatch/delivery/ci_results.go`)
 gives each condition of the read and the code it refuses a run with, and the description of
 `GET /api/v1/projects/{key}/results` in the
@@ -227,12 +228,14 @@ A normal session can read the stored results, but cannot write one.
 With a local Postgres server, run:
 
 ```sh
-DISPATCH_TEST_DATABASE_URL=postgres://… bun packages/envoy-client/test/ci-results-stack.ts
+DISPATCH_TEST_DATABASE_URL=postgres://… LEGION_PROOF_DEADLINE_MS=<epoch ms> bun packages/envoy-client/test/ci-results-stack.ts
 ```
+
+`LEGION_PROOF_DEADLINE_MS` is the moment, in epoch milliseconds, by which each part of the stack must serve: each wait for a part to come up ends there, naming the part with the tail of its log, and the stack refuses to start without it.
 
 The stack runs two real brokers on one database and the real Dispatch, built from this checkout, with a stand-in for GitHub. It claims no fixed host port and changes no host setting. As two pods of one deployment, the brokers sit behind one `dev-proxy-stands front` for their API ports and another for their proxy ports, and each new connection goes to the next broker in turn. Dispatch's public URL is `https://dispatch.ci-results.test`, a name no resolver answers, and each broker's private destination (`BROKER_PROXY_PRIVATE_UPSTREAM`) is Dispatch's own loopback port, which `BROKER_AIRLOCK_TEST_DIAL_ALLOW` lets the proxy dial. So a job's write reaches Dispatch through the proxy alone, and a write around it opens no connection. The stack seeds project ACME and one commit with the probe spec, prints the variables of one job of a push run and complete `agent-secrets result-grant -- …` commands, the controls among them (another commit, another job, a write around the proxy and a forged token), and runs until Ctrl-C.
 
-`src/__tests__/ci-results.live.test.ts` runs the same stack with `LEGION_E2E_DISPATCH_STACK=1` and `DISPATCH_TEST_DATABASE_URL`, each CI job's command under `agent-secrets result-grant`. It asserts the stored statement and its run-only recorder, wrong-commit and wrong-job refusals, forged issuer and unlisted-ref refusals, a random access token refused as not active, session-token restrictions, results-only route restrictions, no person in the stored result or the command's output, refusals of spec files that the graph logic refuses, and an observed text of 1 MiB stored as its start and its end. Its rows A1 to A7 hold the airlock itself: a result stored with the placeholder alone in the job's environment and the results token bound to a broker's own key, with one proxy line for the write; a write around the proxy that cannot authenticate; two runs that cannot use each other's grant; a grant that ended refused at the proxy's CONNECT; another private address and an address in `BROKER_AIRLOCK_CLUSTER_RANGES` refused; one grant served by both brokers; and Dispatch seeing the broker's address and never the command's forwarding headers.
+`src/__tests__/ci-results.live.test.ts` runs the same stack with `LEGION_E2E_DISPATCH_STACK=1` and `DISPATCH_TEST_DATABASE_URL`, each CI job's command under `agent-secrets result-grant`. It asserts the stored statement and its run-only recorder, wrong-commit refusals, forged issuer and unlisted-ref refusals, a random access token refused as not active, session-token restrictions, results-only route restrictions, no person in the stored result or the command's output, refusals of spec files that the graph logic refuses, and an observed text of 1 MiB stored as its start and its end. Its rows A1 to A7 hold the airlock itself: a result stored with the placeholder alone in the job's environment and the results token bound to a broker's own key, with one proxy line for the write; a write around the proxy that cannot authenticate; two runs that cannot use each other's grant; a grant that ended refused at the proxy's CONNECT; another private address and an address in `BROKER_AIRLOCK_CLUSTER_RANGES` refused; one grant served by both brokers; and Dispatch seeing the broker's address and never the command's forwarding headers.
 
 To exercise the forged-issuer case separately:
 
@@ -267,6 +270,10 @@ The candidate may remain unmerged.
   The helper creates a UUID-named database from `template1`.
   It does not start PostgreSQL.
   Never give it a production database or a session-store URL.
+
+- Set `LEGION_PROOF_DEADLINE_MS` to the step's start plus its `timeout-minutes`, less 30 s, in epoch milliseconds, as `proof_guard_from_env` of `scripts/e2e/lib/proof-wait.sh` takes it.
+  The wait for the candidate to answer ends there; GitHub cancels the step at its start plus its `timeout-minutes`, and the 30 s let the driver's failure, its database drop and its scratch removal finish before that.
+  Without it the candidate's start has 120 s from its server's spawn, and the driver prints one line on stderr that names that bound and the variable.
 
 - Set `TMPDIR` to an absolute scratch directory outside both source checkouts.
   Candidate binaries, logs, client state and Go build/module caches stay beneath a fresh directory there.
@@ -387,8 +394,9 @@ The JSON receipt records:
 - Selected stored identity columns and the two existing-client read counts.
 - The fixture marker `model_proof: false`, final stage and cleanup outcome.
 
-The driver prints only a short JSON outcome.
-It does not print bearer values, runner request credentials, keys, database URLs, environment dumps, child logs or unfiltered exceptions.
+The driver prints a short JSON outcome on stdout.
+On stderr it prints only these lines: the one line that names the 120 s bound when `LEGION_PROOF_DEADLINE_MS` is unset; one line when the candidate's start fails, before its teardown, which names the stage and, for a part that did not come up, the part and the reason (`actions-result-proof: candidate startup: Dispatch was not ready by the guard in force`); and one line when it fails before it can write a receipt.
+It does not print bearer values, runner request credentials, keys, database URLs, environment dumps, child logs, such as a part's log or `go build` output, or unfiltered exceptions.
 Upload only the requested receipt file, never scratch or an environment dump.
 A failure before the output path and both checkouts are validated writes no receipt.
 The helper stops Dispatch before dropping its database, stops the metadata adapter, and removes its exact scratch tree on success or failure.

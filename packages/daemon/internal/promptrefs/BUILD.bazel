@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "promptrefs_test",
+    size = "small",
     srcs = ["promptrefs_test.go"],
     embed = [":promptrefs"],
     tags = ["x86_64"],

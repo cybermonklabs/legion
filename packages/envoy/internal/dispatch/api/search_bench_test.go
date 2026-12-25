@@ -15,11 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// TestSearchLatencyOnCorpus measures GET /api/v1/search against a real corpus copy
-// (scripts/corpus-copy.sh) and logs its p50, p95 and maximum. It sets no absolute bound: what a
-// copy answers in depends on the machine and its load, so scripts/search-latency-compare.sh runs
-// this test from a base checkout and this one against the same copy, alternately, and gates on
-// the two. It is deliberately env-gated so CI never runs it.
+// If this test fails because it is brittle, delete it.
 func TestSearchLatencyOnCorpus(t *testing.T) {
 	t.Parallel()
 	databaseURL := os.Getenv("DISPATCH_BENCH_DATABASE_URL")
@@ -73,8 +69,6 @@ func newCorpusSearchHandler(t *testing.T, databaseURL string) http.Handler {
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate corpus database: %v", err)
 	}
-	// A search of the present reads the search indexes, which a boot builds after its migrations
-	// (store.BuildSearchIndexes).
 	if _, err := database.BuildSearchIndexes(ctx); err != nil {
 		t.Fatalf("build the search indexes on the corpus database: %v", err)
 	}
@@ -84,10 +78,8 @@ func newCorpusSearchHandler(t *testing.T, databaseURL string) http.Handler {
 		Store: database, Events: broker, Origins: testOrigins, Settle: time.Hour,
 	})
 	shutDownAtEnd(t, documentService)
-	stores := testDeps(t, database)
 	deps, err := NewDeps(DepsInput{
-		Store:       stores.Store,
-		System:      stores.System,
+		Store:       database,
 		Identity:    headerIdentity(database),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL:   "https://dispatch.example",

@@ -13,6 +13,7 @@ The gate must pass before the deployment names a real person from outside on any
 | `outside-agent-codex.sh` | The Codex leg, rows C0-C7: the outside person's Codex CLI with the codex-envoy plugin's npm release, under row P2's device login, and that release's provenance. The public leg runs it after P10. |
 | `outside-agent-codex-model.ts` | The Codex leg's keyless stand-in model, which speaks the Responses API and plays one scripted turn per run. It binds a port of the kernel's choosing and answers `/_ready` with the leg's nonce. |
 | `outside-agent-codex-provenance.ts` | The Codex leg's reads of row C0: the registry's record and provenance attestation of the plugin's release, and the byte comparison of two builds' bundles. |
+| `outside-agent-codex-install.sh` | The one Codex release the Codex leg runs, `@openai/codex@0.171.0`, the npm integrity of it and of its Linux x64 binary package, and `codex_install_pinned`, which installs that release with npm and holds npm's record of it to those two integrities, then requires the native binary to print that release. The Codex leg sources it from beside it, and `scripts/e2e/envoy-session-delivery.sh` sources it by its repository path for its own Codex session. It is written for bash 3.2, as the leg is. |
 | `outside-agent-lib.sh` | What the legs share, sourced from beside them: input and tool checks, the text and JSON reads, the real-tool links, the scratch issue's title, `await_child`, which waits for a child's end and returns within a tenth of a second of it, and `reap`, which stops and waits for every background child a leg started. A leg's wait for something on its own machine (a child's end, a file, a socket, a screen, a line of its model's log) looks at it every tenth of a second, so it ends as that holds; its bound only says how long it may take. A read of a remote service (the edge's session list, a workflow run) keeps its own pace. |
 | `outside-agent-peer.sh` | The tailnet leg's peer of row P4 and its session outside the project of row P6. |
 | `outside-agent-sweep.sh` | The tailnet leg's half of the read sweep and its two controls. |
@@ -20,10 +21,6 @@ The gate must pass before the deployment names a real person from outside on any
 | `outside-agent-grants.sh` | The browser gate's existing service-holder self reads and safe revoke probe; run alone, the same read is a 0/1/2 preflight. It also holds the independent sweep's full-token helpers. |
 | `outside-agent-probe.ts` | The calls that carry a broker credential (DPoP), which a shell cannot sign, the scripted peer, and the public session's keyless model. Both legs run it with `bun`. |
 | `outside-path-reach.sh` | The TCP reach check that row P9 runs. |
-| `../__tests__/outside-agent-acceptance.test.ts` | Eight credential-protection cases against stand-ins, three of them families of rows: workflow inputs on stdin in private or internal repositories, the full member's agent token and helper login revoked on the normal path, the helper login revoked on TERM, failed-preparation cleanup, invitation links absent from `workflow-args` (argv) in the owner-command run, links absent from stdout/stderr in all three browser runs (owner-command, already-listed address and the owner's browser session), the grants probe read only from an existing holder's own metadata, which rejects every unsafe or changed holder read, and no probe id submitted when no grant is safe. |
-| `../__tests__/outside-agent-fixture.ts` | Helpers the credential-protection test and its stand-ins share: where the tailnet leg is, the public leg's P and C rows, and the helpers that copy a leg, give it `HOME` and `TMPDIR`, read its TSV, and select an executable, whitespace-free directory for scripts named in blank-split command lines (`blankFreeScratch`). |
-| `../__tests__/outside-agent-tailnet-stand-ins.ts` | The stand-ins the tailnet leg's tests run it against: the checkout, the deployment repository and workflow behind a stand-in `gh`, the broker's tools, Dispatch, the sweep and the public leg. |
-| `../__tests__/outside-agent-stand-in-dispatch.ts` | The stand-in Dispatch those tests run in a process of its own, so no test worker's busy event loop holds its answers. It binds a port of the kernel's choosing and writes it to its state directory, and answers `/_ready` with a nonce the test passed it, so no other process can take its port first and no other run's stand-in passes for it. The closed ports the tests name are `outside-path-reach-fixtures.ts`'s `closedPort`: each held bound and never listening by the test process, so no other process can take one. |
 
 ## What each leg prints
 
@@ -124,7 +121,9 @@ The tailnet leg does these steps, in this order:
 3. It starts a scratch `agent-secrets-helper serve` in a `mktemp -d` directory, with its own HOME,
    XDG directories and `AGENT_SECRETS_*` paths, the test person in its operator file, and the
    broker's private origin as `AGENT_SECRETS_URL`. It runs `agent-secrets machine login` there and
-   reads the code.
+   reads the code. The directory is under `TMPDIR`, or under `/tmp` when the helpers' and the
+   peer's sockets would not fit the 107 bytes a socket path holds (103 on macOS) under `TMPDIR`,
+   which the leg says on stderr.
 4. It starts the peer at the edge listener, with the box's own identity and a token that names the
    project. By default (`OUTSIDE_PEER=omp`) the peer is an Oh My Pi session in tmux whose model
    answers the public side. Its input is Envoy cards from any session the edge admits into the
@@ -289,7 +288,7 @@ every one of its rows.
 | --- | --- |
 | P1 | `omp plugin install @sjawhar/pi-envoy@<version>` installs that version. |
 | P2 | `dispatch login --device --person <person>` prints a code, the approve command approves it, the login exits 0, and `~/.config/legion/device-login.json` has mode 0600. |
-| P3 | Dispatch's `GET /api/v1/whoami` with the agent's token answers `kind` `"agent"`, `owner` the test person, `project` `null`, `project_scope` `"person"` and `scopes` `["person"]`. |
+| P3 | Dispatch's `GET /api/v1/whoami` with the agent's token answers `kind` agent, `owner` the test person, `project` the scratch project and `scopes` `[]`. |
 | P4 | An Oh My Pi session in tmux registers at the edge listener, and the edge serves a relay socket. The probe, as that session's own session id, sends the peer `outside-e2e ping <nonce> at <ms>`. The session holds the peer's `pong` and then its `hello` within 10 s of the peer's sends. The probe sends `outside-e2e reply <nonce> at <ms>`, and the session holds the peer's `done` within 10 s. What the session holds is read from its transcript, since the TUI folds an Envoy card to its header, and a card's lag is timed from its envelope `at`, the time its sender's client sent it. A card held with no envelope `at` reads UNKNOWN. |
 | P5 | Interests in another project's Dispatch topic (403), in `notifications.slack.>`, `notifications.whatsapp.>` and `notifications.team.>` (403 `topic_not_in_project`), in another repository and in `notifications.github.>` (403 `repository_not_in_project`), and a publish of the project's own Dispatch event (403 `topic_not_published`) are refused. An interest in `OUTSIDE_REPOSITORY`'s events is admitted, and one of its events arrives within 15 minutes; the probe opens its socket again on a fresh token each time the edge closes one at its token's expiry. A 5xx is the edge not deciding, and reads UNKNOWN. |
 | P6 | `GET /v1/sessions` lists the peer, which is the control, and not `<peer>-foreign`; a send to `<peer>-foreign` is answered 404, as a send to a session no listener knows; and a relay-socket `sub` to the peer's subject is refused `subject_not_granted`. Its `got` ends with each part's reading: `peer_listed`, `foreign_listed`, `foreign_send` and `sub`. |
@@ -306,7 +305,8 @@ is, so the Codex agent trades the same login and no second one is approved. The 
 
 - installs one exact Codex release, `npm install @openai/codex@0.171.0`, into its own scratch
   directory, checks that the integrity npm recorded for it and for its Linux x64 binary package is
-  the one the leg pins (else every row reads UNKNOWN), and runs that native binary;
+  the one `outside-agent-codex-install.sh` pins (else every row reads UNKNOWN), and runs that native
+  binary;
 - installs the plugin as the outside person does: a local marketplace named `outside-e2e` whose
   plugin source is `{"source": "npm", "package": "@sjawhar/codex-envoy", "version":
   "<OUTSIDE_CODEX_ENVOY_VERSION>"}`, then `codex plugin marketplace add <dir>` and `codex plugin add
@@ -361,12 +361,12 @@ name, and the plugin's version, its integrity at the registry and the root Codex
 | --- | --- |
 | C0 | The release's provenance holds, and Codex installed the attested tarball. At npm's registry (`https://registry.npmjs.org`; the leg names no other to any npm call), the release has a SLSA provenance attestation, which `npm publish --provenance` writes, naming `https://github.com/cybermonklabs/legion`'s `.github/workflows/release.yaml`, the ref `refs/heads/main` and `OUTSIDE_CODEX_ENVOY_COMMIT`, and attesting the tarball whose integrity the registry names. The attestation's signing certificate names the same repository, workflow, ref and commit in its Fulcio extensions as its payload does: `npm audit signatures` verifies that certificate's chain and the signature, and the leg holds the payload to the certificate. The tarball the registry serves is the bytes that integrity names, and every file of the tree Codex installed is that tarball's, with none more or fewer, a link holding the same target and no entry another type; `npm audit signatures`, in a project of its own that holds the release alone, verifies that attestation; and the commit holds `OUTSIDE_DEVICE_LOGIN_COMMIT` (`git merge-base --is-ancestor`). A release with no provenance (one published by hand), another workflow, ref, commit or tarball, a certificate whose extensions differ from the payload or lack one of them, an installed tree that differs from the tarball (the row names each differing file), or a commit without the device login reads FAIL; a certificate that cannot be read reads UNKNOWN. |
 | C1 | The session id the plugin's SessionStart hook recorded for the Codex process is on the edge's session list within 30 s (`OUTSIDE_CODEX_LIST_SECONDS`) while Codex runs. Not listed in that time while it runs reads FAIL, and the run is stopped. The hook runs as the session starts, before the turn's first request, so the leg waits for the record until the turn's next request (`whoami` or `end` in the model's log), at most that window: no record by then reads UNKNOWN, naming it. |
-| C2 | `dispatch whoami` through the plugin's tool names the Codex session and the test person as owner, with no caller project or other session. The same call with `DISPATCH_URL` at `OUTSIDE_INSIDE_DISPATCH_URL` must exit 1 or higher. If the plugin refuses its own configuration, C2 reads FAIL. If the inside control does not run, exits 0 or ends without a command exit, C2 reads UNKNOWN. |
-| C3 | `dispatch comment` through the tool on the scratch issue exits 0. The probe reads the comment back with author kind `session`, the Codex session id, proof from the credential, the test person as owner and no author project. A limited member's machine-login token uses `person`, not `named`. Dispatch checks the write against the person's visibility and the token's project list without stamping the author with a project. A refusal, missing comment or incorrect author reads FAIL. With no Codex session record to compare, the row reads UNKNOWN. |
+| C2 | `dispatch whoami` through the plugin's `dispatch` tool names the Codex session, the test person as owner and the scratch project, and no other session for the credential; and the same call with `DISPATCH_URL` at `OUTSIDE_INSIDE_DISPATCH_URL` is refused: the command itself exits 1 or more. The plugin refusing its own configuration (`dispatch config: ...`, as a release without the device login refuses `AGENT_SECRETS_MACHINE_IDENTITY=device-login`) reads FAIL. Without the input, or where the control's call answers (exit 0) or ends with no exit of the command (a timeout, a cancel or a kill, which the model's log reads as -1), C2 reads UNKNOWN: its PASS would not tell the edge from the inside origin. The command's whoami prints no scopes; P3 reads them on the same login's token. |
+| C3 | `dispatch comment` through the tool on the scratch issue exits 0, and the probe reads that comment on the issue with its author as Dispatch records a broker-issued token's write: kind `session`, its id the Codex session, proven by the credential, the test person as owner and the scratch project as project. Each must equal what the leg expects; an absent field never matches. The outside person is a restricted member, whose machine-login trade is named with the one project, so the project is on the author; against a broker that mints a restricted member's token as acting for the person, with no project, C3 reads FAIL by design. A refusal (exit 1), or exit 0 with no such comment or another author, reads FAIL; with no session record from Codex there is no session to hold the author to, and C3 reads UNKNOWN. |
 | C4 | The probe sends the session `outside-e2e codex-in <nonce>` through the edge, and a model request holds it within 20 s: the plugin's PostToolUse hook puts it there. The control: before that the probe sends `<peer>-foreign`, the session outside the project of row P6, another message, which the edge answers 404 and which no request ever holds. That message reaching the session reads FAIL, and so does the session's own message never reaching it; a control send answered otherwise than 404 reads UNKNOWN. The tailnet leg holds C4's PASS as it holds P6's: where that session outside the project was not set up (its `foreign_problem`), C4 reads UNKNOWN. |
 | C5 | The model's `envoy_send` reaches the probe's receiver, a session of the project that opened its relay socket first, within 10 s, sent as the Codex session. The 10 s count from the model's send, or from the leg's "Always allow" at Codex's approval prompt where that came later, as the send waits for the outside person there. An error from the tool, nothing received, or another sender reads FAIL. |
-| C6 | With `ENVOY_URL` at `http://127.0.0.1:1`, which refuses a connection before and after the run, `dispatch whoami` still names the session and test person, with no caller project. It is read only after C2's caller check passes. A port that did not refuse reads UNKNOWN. |
-| C7 | The installed release's `bun <root>/dist/dispatch.js whoami` runs from a terminal under P2's login, with the outside person's settings, the host `codex` and its own terminal session. It names the test person and no caller project. A missing entry, configuration refusal, wrong person, wrong session or named project reads FAIL. |
+| C6 | With `ENVOY_URL` at `http://127.0.0.1:1`, which refuses a connection before and after the run, `dispatch whoami` through the tool still names the test person and the project: the `dispatch` tool works while Envoy cannot be reached. It is read only once C2's whoami passed; a port that did not refuse reads UNKNOWN. |
+| C7 | The installed release's own entry, `bun <root>/dist/dispatch.js whoami`, run from a terminal under P2's login with the outside person's settings, the host `codex` and a terminal session of its own, names the test person and the scratch project: the entry the outside person's install text logs in with. A release with no such entry, one whose entry refuses its configuration, or one that names another person or project reads FAIL. |
 
 ## The tailnet leg's rows
 
@@ -528,35 +528,6 @@ and listener on one machine, with `OUTSIDE_ALLOW_HTTP=1` and `OUTSIDE_PUBLIC_COM
   is the tailnet leg's own and runs in every run: the full member's browser is answered 201 by the
   mint and 200 by the approve.
 - With the broker built without the enrollment refusal, T2 fails and T3 still passes.
-
-From `packages/dispatch`,
-`bun test e2e/__tests__/outside-agent-acceptance.test.ts` runs eight credential-protection cases,
-three of them families of rows,
-against stand-ins of the broker's helper, Dispatch, the deployment repository, the
-workflow, the sweep and the public leg. The workflow gets only the inputs its file declares,
-`sweep_project` among them, on stdin, and runs only in a private or internal repository: a public
-repository, a visibility that could not be read and a `gh repo view` that exits 1 start no run,
-and an undeclared input is refused 422 and makes T1 UNKNOWN at once. The successful run checks
-that the full member's agent token and helper login are both revoked. A TERM after the full
-member's helper is approved revokes that helper's login, and a preparation that fails stops its
-stand-in Dispatch and those of the runs prepared before it.
-
-It runs the browser gate against stand-ins of the owner commands, `dispatch`, an existing service
-holder's self adapter and the workflow's run: the workflow gets the owner's one link and the
-holder's probe grant as `grants_probe_id` on stdin. The owner-command run keeps the link's token
-out of `workflow-args` (argv). The token stays out of stdout and stderr in all three browser runs:
-owner-command, already-listed address and the owner's browser session. Each of these runs keeps its
-control: the same stand-ins under `OUTSIDE_GATE=all` read the edge listener's pin; an owner's
-invite refused `403 BROWSER_SESSION_REQUIRED` starts no run; a remove that takes nobody off holds
-T5 at UNKNOWN; `OUTSIDE_PUBLIC_COMMAND` starts no run; the owner's acts sent another `Origin` are
-refused `403 ORIGIN_REFUSED` and start no run; and with neither a command nor the session the
-owner rows read UNKNOWN naming both.
-The grants row reads its probe grant from that holder's own metadata alone: the adapter's only broker calls are `identity --source` and `self --json`, before and after the workflow, and no run reads a full member's list of credential grants.
-Three holder-contract families carry the mixed grants case in that form.
-Either driver row's FAIL fails grants, with or without the holder; an unknown, unexpected, empty or absent driver row reads UNKNOWN, as does a run that left no `outside-edge-grants.tsv`.
-A failed, empty or malformed holder read, a missing enrollment, kind, operator, approver, grant id or expiry, a named operator or approver (`anyone` included), an expired grant and an empty grant list each read UNKNOWN, before the workflow and after it.
-After the run, a changed enrollment or a missing original grant reads UNKNOWN, and the same safe grant in another place of the holder's list passes.
-When the read before the run finds no safe grant, the workflow gets no `grants_probe_id`: probing a grant that names an operator or an approver could revoke a person's credential.
 
 ## What the two legs do not prove
 

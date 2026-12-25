@@ -8,14 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 )
 
-// An edge replica forgets the admission of a session whose record has left its session cache once
-// the admission is older than admissionGrace (sessionRelays.pruneAdmissions): a session that
-// deregistered, and one admitted whose record never arrived. It keeps the admission of a live
-// session at every pass, so the prune reads the cache and not only the admission's age. The
-// control is the same pass made before the grace has passed, which forgets nothing: a
-// registration admits its session before it writes the session's entry (subscribeHandler), so a
-// young admission with no record is one whose record may still be on its way. A session admitted
-// again after it was forgotten is admitted as before.
 func TestAnEdgeForgetsTheAdmissionOfASessionWhoseRecordIsGone(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -29,7 +21,7 @@ func TestAnEdgeForgetsTheAdmissionOfASessionWhoseRecordIsGone(t *testing.T) {
 		}
 	}
 	for _, sessionID := range []string{live, deregistered, unwritten} {
-		admissions.admit(sessionID, []string{"PRIV"}, "member@example.com")
+		admissions.admit(sessionID, []string{"PRIV"})
 	}
 	if err := sessions.Delete(context.Background(), deregistered); err != nil {
 		t.Fatalf("deregister %s: %v", deregistered, err)
@@ -55,10 +47,10 @@ func TestAnEdgeForgetsTheAdmissionOfASessionWhoseRecordIsGone(t *testing.T) {
 	relays.pruneAdmissions(time.Now())
 	requireAdmitted("after a pass within the grace (control)", map[string]bool{live: true, deregistered: true, unwritten: true})
 
-	relays.pruneAdmissions(time.Now().Add(2 * admissionGrace))
+	relays.pruneAdmissions(time.Now().Add(2 * edgeAdmissionGrace))
 	requireAdmitted("after a pass past the grace", map[string]bool{live: true, deregistered: false, unwritten: false})
 
-	admissions.admit(deregistered, []string{"PRIV"}, "member@example.com")
+	admissions.admit(deregistered, []string{"PRIV"})
 	if projects, admitted := admissions.of(deregistered); !admitted || len(projects) != 1 || projects[0] != "PRIV" {
 		t.Errorf("%s admitted again reads %v, %t; want [PRIV], true", deregistered, projects, admitted)
 	}

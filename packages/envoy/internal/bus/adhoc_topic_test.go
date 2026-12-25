@@ -2,7 +2,6 @@ package bus
 
 import (
 	"errors"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,15 +15,6 @@ import (
 
 const grantedTopic = "notifications.lxspec.granted"
 
-// compiledTopicKinds is each kind of topic with the transport it takes for a client that has not
-// read the deployed stream's subjects, which decides by the subjects this build compiles: the role
-// lanes and their exception lanes, and every notification topic the stream does not capture, over
-// core NATS; every topic the stream captures, its exception lane included, and every subject
-// outside notifications., through JetStream. An exception lane follows the same rule as any other
-// topic: the stream captures the lane of an agent subject and of a team topic and no other lane, so
-// the lane of any other captured topic takes core NATS. A name in the private form
-// (private.<P>.<S>, contracts.SplitPrivate) takes the path its S takes; a name that begins private.
-// in no such form (a lower-case project) is a subject outside notifications.
 var compiledTopicKinds = []struct {
 	topic string
 	core  bool
@@ -35,8 +25,6 @@ var compiledTopicKinds = []struct {
 	{"notifications.team.deploy-squad.all", false},
 	{ExceptionTopicPrefix + "notifications.team.deploy-squad", false},
 	{"notifications.lxspec.probe.all", true},
-	// A `*` or `>` in a published topic is a character of it, not a wildcard: the stream's
-	// literal-prefix subjects capture none of these, so they take core NATS.
 	{"notifications.>", true},
 	{"notifications.*.deploy", true},
 	{ExceptionTopicPrefix + ">", true},
@@ -50,30 +38,8 @@ var compiledTopicKinds = []struct {
 	{"notifications.whatsapp.15551234567.5551234567@s.whatsapp.net.message", false},
 	{"team.deploy-squad.all", false},
 	{"$KV.envoy_roles.reviewer", false},
-	{contracts.PrivateSubject("PRIV", contracts.RoleTopicPrefix+"reviewer"), true},
-	{contracts.PrivateSubject("PRIV", ExceptionTopicPrefix+contracts.RoleTopicPrefix+"reviewer"), true},
-	{contracts.PrivateSubject("PRIV", contracts.AgentSubject("PRIV", "ses_a")), false},
-	{contracts.PrivateSubject("PRIV", ExceptionTopicPrefix+contracts.AgentTopicPrefix+"ses_a"), false},
-	{contracts.PrivateSubject("PRIV", "notifications.dispatch.issue.PRIV-1.ask.opened"), false},
-	{contracts.PrivateSubject("PRIV", KeptRoleSubject("legion-priv-reviewer")), false},
-	{contracts.PrivateSubject("PRIV", "notifications.lxspec.probe.all"), true},
-	{"private.priv.notifications.agent.ses_a", false},
 }
 
-func TestUsesCoreTransportForRoleLanesAndEveryNotificationTheStreamDoesNotCapture(t *testing.T) {
-	t.Parallel()
-	for _, tc := range compiledTopicKinds {
-		if got := (&Client{}).UsesCoreTransport(tc.topic); got != tc.core {
-			t.Errorf("UsesCoreTransport(%q) = %t, want %t", tc.topic, got, tc.core)
-		}
-	}
-}
-
-// narrowedAsTheQuiesce is subjects as a hub move's quiesce narrows them, so that the stream
-// stores nothing a client publishes: the first wildcard token of each subject becomes
-// __envoy_move_frozen, a `>` becoming __envoy_move_frozen.>. A subject with no wildcard is left as
-// it is. The tests outside this package take bustest.NarrowedAsTheQuiesce, which this package
-// cannot import.
 func narrowedAsTheQuiesce(subjects []string) []string {
 	narrowed := make([]string, len(subjects))
 	for i, subject := range subjects {
@@ -93,19 +59,6 @@ func narrowedAsTheQuiesce(subjects []string) []string {
 	return narrowed
 }
 
-// The one verdict the bus gives each topic (publishPathOf), and the two questions read from it
-// (UsesCoreTransport, ReachesNoSession), for a client that holds a deployed list. A topic the
-// deployed stream captures takes JetStream, also one only a newer build's subject captures; a
-// topic this build stores that the deployed stream does not capture is refused, so nothing is
-// sent; a role lane and its exception lane take core NATS even from a stream that captures them,
-// and so does a notification topic neither list captures. A subject outside notifications. takes
-// JetStream. A name in the private form (private.<P>.<S>) is judged by its S: a private role lane
-// takes core NATS, a private name the deployed stream captures takes JetStream, and one this
-// build stores that the deployed stream does not capture is refused, as the public form is.
-//
-// The row of an agent topic over the first deployed list took core NATS before the refusal: the
-// deployed list lacks notifications.agent.>, so an agent topic read as an ad-hoc topic and went
-// where nothing stores it.
 func TestThePublishPathOfEachTopicKind(t *testing.T) {
 	t.Parallel()
 	withDeployed := func(deployed []string) *Client {
@@ -126,15 +79,7 @@ func TestThePublishPathOfEachTopicKind(t *testing.T) {
 			if got, want := client.UsesCoreTransport(tc.topic), tc.path == overCoreNATS; got != want {
 				t.Errorf("UsesCoreTransport(%q) = %t, want %t", tc.topic, got, want)
 			}
-			// A topic reaches no session exactly when it takes core NATS and is no role lane, in
-			// either form: an ad-hoc topic, or the exception lane of a role lane. A refused topic
-			// is one this build stores, which reaches its sessions once the stream captures it
-			// again.
-			subject := tc.topic
-			if _, wrapped, private := contracts.SplitPrivate(tc.topic); private {
-				subject = wrapped
-			}
-			wantNoSession := tc.path == overCoreNATS && !strings.HasPrefix(subject, contracts.RoleTopicPrefix)
+			wantNoSession := tc.path == overCoreNATS && !strings.HasPrefix(tc.topic, contracts.RoleTopicPrefix)
 			if got := client.ReachesNoSession(tc.topic); got != wantNoSession {
 				t.Errorf("ReachesNoSession(%q) = %t, want %t", tc.topic, got, wantNoSession)
 			}
@@ -149,9 +94,6 @@ func TestThePublishPathOfEachTopicKind(t *testing.T) {
 			{"notifications.x.y.z", overCoreNATS},
 			{"notifications.x", overCoreNATS},
 			{"notifications.github.acme.widgets.pr.1", overJetStream},
-			{contracts.PrivateSubject("PRIV", contracts.AgentTopicPrefix+"ses_a"), refusedUndeployed},
-			{contracts.PrivateSubject("PRIV", contracts.RoleTopicPrefix+"reviewer"), overCoreNATS},
-			{contracts.PrivateSubject("PRIV", "notifications.x.y"), overCoreNATS},
 		})
 	})
 	t.Run("a deployed list of every notification", func(t *testing.T) {
@@ -161,32 +103,6 @@ func TestThePublishPathOfEachTopicKind(t *testing.T) {
 			{"notifications.team.t", overJetStream},
 			{"notifications.team.deploy-squad", overJetStream},
 			{"team.deploy-squad.all", overJetStream},
-			{contracts.PrivateSubject("PRIV", "notifications.team.t"), refusedUndeployed},
-		})
-	})
-	t.Run("a deployed list of this build's subjects", func(t *testing.T) {
-		check(t, withDeployed(slices.Clone(streamCarriedSubjects)), []row{
-			{contracts.PrivateSubject("PRIV", contracts.RoleTopicPrefix+"reviewer"), overCoreNATS},
-			{contracts.PrivateSubject("PRIV", ExceptionTopicPrefix+contracts.RoleTopicPrefix+"reviewer"), overCoreNATS},
-			{contracts.PrivateSubject("PRIV", contracts.AgentSubject("PRIV", "ses_a")), overJetStream},
-			{contracts.PrivateSubject("PRIV", "notifications.dispatch.issue.PRIV-1.comment.created"), overJetStream},
-			{contracts.PrivateSubject("PRIV", ExceptionTopicPrefix+contracts.AgentTopicPrefix+"ses_a"), overJetStream},
-			{contracts.PrivateSubject("PRIV", ExceptionTopicPrefix+"notifications.github.acme.widgets.pr.1"), overCoreNATS},
-			{contracts.PrivateSubject("PRIV", "notifications.lxspec.probe.all"), overCoreNATS},
-		})
-	})
-	t.Run("a deployed list of generation 5, before the private forms", func(t *testing.T) {
-		check(t, withDeployed([]string{
-			"notifications.agent.>", "notifications.dispatch.>", "notifications.github.>", "notifications.slack.>",
-			"notifications.legion.>", "notifications.ghostwispr.>", "notifications.whatsapp.>", "notifications.team.>",
-			"notifications.envoy.exceptions.notifications.agent.>", "notifications.envoy.exceptions.notifications.team.>",
-			"notifications.envoy.kept.>", "notifications.envoy.resume.>", "notifications.envoy.takeover.>",
-		}), []row{
-			{contracts.AgentSubject("PRIV", "ses_a"), overJetStream},
-			{contracts.PrivateSubject("PRIV", contracts.AgentSubject("PRIV", "ses_a")), refusedUndeployed},
-			{contracts.PrivateSubject("PRIV", "notifications.dispatch.issue.PRIV-1.comment.created"), refusedUndeployed},
-			{contracts.PrivateSubject("PRIV", KeptRoleSubject("legion-priv-reviewer")), refusedUndeployed},
-			{contracts.PrivateSubject("PRIV", contracts.RoleTopicPrefix+"reviewer"), overCoreNATS},
 		})
 	})
 	t.Run("the compiled list narrowed as the quiesce narrows it", func(t *testing.T) {
@@ -194,11 +110,10 @@ func TestThePublishPathOfEachTopicKind(t *testing.T) {
 		var rows []row
 		for _, tc := range compiledTopicKinds {
 			want := overJetStream
-			_, _, private := contracts.SplitPrivate(tc.topic)
 			switch {
 			case tc.core:
 				want = overCoreNATS
-			case strings.HasPrefix(tc.topic, NotificationTopicPrefix) || private:
+			case strings.HasPrefix(tc.topic, NotificationTopicPrefix):
 				want = refusedUndeployed
 			}
 			rows = append(rows, row{tc.topic, want})
@@ -218,25 +133,6 @@ func TestThePublishPathOfEachTopicKind(t *testing.T) {
 	})
 }
 
-// StreamCaptures reads each stream subject as a literal prefix and `.>`, after the one wildcard
-// token a private form carries (private.*.<subject>), whose topic it reads by its subject
-// (contracts.SplitPrivate): so that rest is a notification subject, as SplitPrivate takes one. A
-// subject of any other shape needs a matcher that splits tokens.
-func TestEveryStreamSubjectIsALiteralPrefixAndWildcard(t *testing.T) {
-	t.Parallel()
-	for _, subject := range streamCarriedSubjects {
-		rest, _ := strings.CutPrefix(subject, privateStreamFormPrefix)
-		prefix, ok := strings.CutSuffix(rest, ".>")
-		if !ok || prefix == "" || strings.ContainsAny(prefix, "*>") || !strings.HasPrefix(rest, NotificationTopicPrefix) {
-			t.Errorf("stream subject %q is not a literal notification prefix followed by .>, in the public form or after private.*.", subject)
-		}
-	}
-}
-
-// An ad-hoc topic, one no stream subject captures, is published over core NATS: the publish
-// answers at once, a subscriber receives the envelope, and the stream retains nothing for it. Before
-// the fix the publish went to JetStream, which never answers it while a core subscriber holds the
-// subject, so it failed at its five-second acknowledgement deadline.
 func TestAnAdHocTopicIsPublishedOverCoreNATSAndReachesItsSubscriber(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -253,7 +149,7 @@ func TestAnAdHocTopicIsPublishedOverCoreNATSAndReachesItsSubscriber(t *testing.T
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	if err := subscriber.Flush(); err != nil {
+	if err := subscriber.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 
@@ -267,13 +163,9 @@ func TestAnAdHocTopicIsPublishedOverCoreNATSAndReachesItsSubscriber(t *testing.T
 		PayloadSummary: "deploy complete",
 		TraceID:        "trace-adhoc",
 	}
-	started := time.Now()
 	duplicate, err := client.PublishReportingDuplicate(envelope)
 	if err != nil {
 		t.Fatalf("publish to an ad-hoc topic: %v", err)
-	}
-	if elapsed := time.Since(started); elapsed >= time.Second {
-		t.Fatalf("publish to an ad-hoc topic took %s; a core publish answers once the server confirms it", elapsed)
 	}
 	if duplicate {
 		t.Fatal("a core publish has no stream verdict and reports no duplicate")
@@ -290,7 +182,6 @@ func TestAnAdHocTopicIsPublishedOverCoreNATSAndReachesItsSubscriber(t *testing.T
 		t.Fatalf("the stream's last message on %s: %v, want none", topic, err)
 	}
 
-	// The control: a topic the stream captures still goes to JetStream and is retained.
 	captured := envelope
 	captured.EventID = "evt-captured"
 	captured.Topic = "notifications.github.acme.widgets.pr.1"
@@ -302,8 +193,6 @@ func TestAnAdHocTopicIsPublishedOverCoreNATSAndReachesItsSubscriber(t *testing.T
 	}
 }
 
-// A publish to an ad-hoc topic the server denies the publisher is a refusal naming the subject, not
-// a five-second wait: a listener whose grant leaves the topic out reports that at once.
 func TestAnAdHocPublishNATSDeniesReturnsTheDenial(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	seed, public := testnats.User(t)

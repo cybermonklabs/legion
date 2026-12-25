@@ -1,52 +1,68 @@
 package bus
 
 import (
+	"reflect"
 	"testing"
+	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The attempt a kept copy was kept for is read back from the message id it was stored under
-// exactly as Dispatch's outbox wrote it: the first keep is the id the listener keeps the same
-// message under, a later one adds its attempt, and every id the outbox did not write that way -
-// another key's, another role's, another form's of the same role, a takeover's own, a malformed
-// attempt - reads as the first. A copy's id names the kept subject of its form, so a private
-// project's copy (private.<P>.<kept subject>) has an id of its own, which reads back the same way.
+func TestAKeepCarriesItsReceiptsInItsHeaders(t *testing.T) {
+	t.Parallel()
+	keep := Keep{For: 90 * time.Minute, Key: "publish.legion-outbox:13", Since: time.UnixMilli(1797606912632), Receipts: true,
+		Receipt: KeptReceipt{ID: "envoy.receipt.architect.m-1", Key: "legion-outbox:13", Role: "architect"}}
+	header := keep.header()
+	for name, want := range map[string]string{
+		"Envoy-Keep-Receipts": "true", "Envoy-Receipt-Id": "envoy.receipt.architect.m-1", "Envoy-Receipt-Key": "legion-outbox:13",
+		"Envoy-Receipt-Role": "architect", "Envoy-Keep-Since": "1797606912632",
+	} {
+		if got := header.Get(name); got != want {
+			t.Errorf("header %s is %q, want %q", name, got, want)
+		}
+	}
+	if got := KeepOf(header); !reflect.DeepEqual(got, keep) {
+		t.Fatalf("the keep read back is %+v, want %+v", got, keep)
+	}
+	partial := nats.Header{}
+	partial.Set(KeptReceiptIDHeader, "envoy.receipt.architect.m-1")
+	partial.Set(KeptReceiptKeyHeader, "legion-outbox:13")
+	if got := KeepOf(partial).Receipt; got != (KeptReceipt{}) {
+		t.Fatalf("a receipt with no role reads as %+v, want none", got)
+	}
+	if header := (Keep{}).header(); header != nil {
+		t.Fatalf("the default keep writes %v, want no header", header)
+	}
+}
+
 func TestAKeptCopysAttemptIsReadBackFromItsMessageID(t *testing.T) {
 	t.Parallel()
 	const key, role = "agent.ses_a.c1:role:reviewer:steer", "reviewer"
-	public := KeptRoleSubject(role)
-	private := contracts.PrivateSubject("PRIV", public)
-	if got, want := KeptMsgID(key, private), key+":"+private; got != want {
-		t.Fatalf("the private form's kept id is %q, want %q, its forward id on the private kept subject", got, want)
+	if first := KeptAttemptMsgID(key, role, 1); first != KeptMsgID(key, role) {
+		t.Fatalf("the first keep's id is %q, want the listener's own %q", first, KeptMsgID(key, role))
 	}
-	for _, subject := range []string{public, private} {
-		if first := KeptAttemptMsgID(key, subject, 1); first != KeptMsgID(key, subject) {
-			t.Fatalf("the first keep's id on %s is %q, want the listener's own %q", subject, first, KeptMsgID(key, subject))
-		}
-		if none := KeptAttemptMsgID(key, subject, 0); none != KeptMsgID(key, subject) {
-			t.Fatalf("an unset attempt's id on %s is %q, want the first keep's %q", subject, none, KeptMsgID(key, subject))
-		}
-		for attempt := 1; attempt <= 4; attempt++ {
-			if got := KeptCopyAttempt(KeptAttemptMsgID(key, subject, attempt), key, subject); got != attempt {
-				t.Errorf("attempt %d's id %q reads as attempt %d", attempt, KeptAttemptMsgID(key, subject, attempt), got)
-			}
+	if none := KeptAttemptMsgID(key, role, 0); none != KeptMsgID(key, role) {
+		t.Fatalf("an unset attempt's id is %q, want the first keep's %q", none, KeptMsgID(key, role))
+	}
+	for attempt := 1; attempt <= 4; attempt++ {
+		if got := KeptCopyAttempt(KeptAttemptMsgID(key, role, attempt), key, role); got != attempt {
+			t.Errorf("attempt %d's id %q reads as attempt %d", attempt, KeptAttemptMsgID(key, role, attempt), got)
 		}
 	}
 	for _, id := range []string{
 		"",
 		"takeover-copy",
-		KeptAttemptMsgID("dispatch-7", public, 3),
-		KeptAttemptMsgID(key, KeptRoleSubject("other"), 3),
-		KeptAttemptMsgID(key, private, 3),
-		KeptMsgID(key, public) + ":attempt:",
-		KeptMsgID(key, public) + ":attempt:x",
-		KeptMsgID(key, public) + ":attempt:-2",
-		KeptMsgID(key, public) + ":frame:42",
+		KeptAttemptMsgID("dispatch-7", role, 3),
+		KeptAttemptMsgID(key, "other", 3),
+		KeptMsgID(key, role) + ":attempt:",
+		KeptMsgID(key, role) + ":attempt:x",
+		KeptMsgID(key, role) + ":attempt:-2",
+		KeptMsgID(key, role) + ":frame:42",
 	} {
-		if got := KeptCopyAttempt(id, key, public); got != 1 {
+		if got := KeptCopyAttempt(id, key, role); got != 1 {
 			t.Errorf("id %q reads as attempt %d, want 1", id, got)
 		}
 	}
@@ -58,11 +74,6 @@ func TestAKeptCopysAttemptIsReadBackFromItsMessageID(t *testing.T) {
 	}
 }
 
-// The source_event_id the publish route writes for a Dispatch delivery names its post in one
-// spelling that reads back as that post, and no source event id any other writer produces reads
-// as a post: the decimal id of an outbox event, the 32 hex digits the route mints for every other
-// envelope, and a post spelled any other way - another kind, a UUID in upper case, in braces or
-// as a URN, no id, no kind.
 func TestADeliverysSourceEventIDNamesItsPostInOneSpellingAlone(t *testing.T) {
 	t.Parallel()
 	for _, post := range []listenerwire.DispatchPost{
@@ -98,10 +109,6 @@ func TestADeliverysSourceEventIDNamesItsPostInOneSpellingAlone(t *testing.T) {
 	}
 }
 
-// A kept copy is of one kind by one rule (ClassifyKeptCopy): a copy from source dispatch with no
-// role mark is Dispatch's outbox copy under a key of the outbox's and an event's decimal id, and a
-// delivery of a post the publish route kept under the route's key and a post's source event id;
-// every other copy is the listener's, owed a dead letter where it names a session.
 func TestAKeptCopyIsOfOneKindByOneRule(t *testing.T) {
 	t.Parallel()
 	postID := DispatchPostEventID(listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4c"})
@@ -130,13 +137,6 @@ func TestAKeptCopyIsOfOneKindByOneRule(t *testing.T) {
 	}
 }
 
-// The listener classifies a copy it reads from the lane (ClassifyKeptCopy) and Dispatch's outbox
-// classifies the notice of that copy (KeptCopyExpiry.CopyKind) by the one rule, so no copy is an
-// outbox copy to one and a delivery to the other. Over every pairing of the dedupe keys and
-// source event ids that matter, a copy from source dispatch with no role mark is of a kind its
-// notice names alike when it is Dispatch's, and a copy that is not Dispatch's - a key and a source
-// event id that disagree on which of Dispatch's copies it is, among them - has a notice that
-// names neither kind. The two kinds Dispatch answers for never overlap.
 func TestACopyAndItsNoticeNeverReadAsTwoKindsOfDispatchCopy(t *testing.T) {
 	t.Parallel()
 	postID := DispatchPostEventID(listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: "0a1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d"})

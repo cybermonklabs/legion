@@ -19,11 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// The routes that write a session's interest record answer over a record this build cannot decode
-// (store.ErrMalformedInterest) instead of failing on the read, which every retry would repeat:
-// DELETE /v1/interests/<id> deletes it (204), POST /v1/interests/subscribe replaces it with the
-// topics the subscribe names (200) and the registry logs that at WARN naming the session, and POST
-// /v1/interests/unsubscribe answers 200 and leaves it as it is.
 func TestTheInterestWriteRoutesAnswerOverAnUnreadableInterestRecord(t *testing.T) {
 	t.Parallel()
 	const unreadableRecord = "not a json interest record"
@@ -48,7 +43,7 @@ func TestTheInterestWriteRoutesAnswerOverAnUnreadableInterestRecord(t *testing.T
 		t.Fatalf("open the interest bucket: %v", err)
 	}
 	mux := http.NewServeMux()
-	registerV1Routes(mux, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, client, sessions), delivery: allPublicDelivery()}, "test-machine", logging.New("test"))
+	registerV1Routes(mux, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, client)}, "test-machine", logging.New("test"))
 	serve := func(method, path, body string) *httptest.ResponseRecorder {
 		recorder := httptest.NewRecorder()
 		mux.ServeHTTP(recorder, httptest.NewRequest(method, path, strings.NewReader(body)))

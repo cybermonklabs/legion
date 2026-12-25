@@ -1,14 +1,50 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/tools:defs.bzl", "tool_harness_test")
+load(":defs.bzl", "bun_test")
+
 exports_files(
     [
+        "build.sh",
+        "case-caps.ts",
+        "case-hook.ts",
+        "case-timeout.sh",
+        "ci-fault-proxy.py",
         "finalize-cyclic-bins.mjs",
+        "install-key.ts",
+        "output.sh",
+        "proof-sdk-offline.sh",
+        "proof_sdk_offline.bzl",
         "runner.sh",
     ],
     visibility = ["//visibility:public"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
+# The compiler's JavaScript module from the pinned install. A syntax-tree reader takes this
+# file, not the install archive, so it need not package the workspace to parse a source.
+genrule(
+    name = "typescript",
+    srcs = ["@bun_deps//:node_modules/typescript/lib/typescript.js"],
+    outs = ["typescript.cjs"],
+    cmd = "cp -L $< $@",
     visibility = ["//visibility:public"],
 )
+
+tool_harness_test(
+    name = "case_cap_test",
+    size = "small",
+    src = "case-cap.test.sh",
+    data = [
+        "case-caps.ts",
+        "case-timeout.sh",
+        "runner.sh",
+        "//bazel/casecap:check",
+        "@bun",
+    ],
+    env = {
+        "BUN_CAP_TEST_BUN": "$(rlocationpath @bun//:bun)",
+        "BUN_CAP_TEST_CHECKER": "$(rlocationpath //bazel/casecap:check)",
+    },
+    tools = ["tar"],
+)
+
+all_files()

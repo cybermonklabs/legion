@@ -6,10 +6,6 @@ import (
 	"testing"
 )
 
-// TestAnEventsNeedsKeyLeavesTheIssueLinksShadowToBlockedBy holds that the needs member an issue
-// event carries beside blocked_by, with the same list, does no harm to the issue_links shadow:
-// at each cut it answers the list blocked_by names, for an event with blocked_by alone as for one
-// with both keys.
 func TestAnEventsNeedsKeyLeavesTheIssueLinksShadowToBlockedBy(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -17,11 +13,6 @@ func TestAnEventsNeedsKeyLeavesTheIssueLinksShadowToBlockedBy(t *testing.T) {
 	w.project("NEEDS", "alice", made)
 	issue := newIssue("NEEDS-1", "NEEDS", 1, "A waiting issue", made)
 	w.insertIssue(issue)
-	// A write refuses a blocker that is no issue, and the issue_links shadow reads each target's
-	// row as the table's policy does, so the blockers the events name exist.
-	for number, key := range []string{"NEEDS-2", "NEEDS-3"} {
-		w.insertIssue(newIssue(key, "NEEDS", number+2, "A blocker", made))
-	}
 	for _, row := range []struct {
 		at, kind string
 		fields   map[string]any

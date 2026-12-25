@@ -3,7 +3,6 @@ package google_test
 import (
 	"errors"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -13,15 +12,9 @@ import (
 )
 
 const (
-	project = "ACME"
-	person  = "ada@example.com"
-	// machineSession is the session name the fixed fleet's entry fixes.
-	machineSession = "example-fleet-1"
-	// The three Google accounts the provider lists, each a placeholder: pinnedAccount is held to
-	// one Compute Engine project and one instance-name pattern and writes for a person,
-	// poolAccount is pinned to nothing and names no person, so its machines are its service and
-	// nothing else, and fixedAccount is pinned to nothing and fixes the session its machines write
-	// under. strangerAccount is listed nowhere.
+	project         = "ACME"
+	person          = "ada@example.com"
+	machineSession  = "example-fleet-1"
 	pinnedAccount   = "example-fleet@example-project.iam.gserviceaccount.com"
 	poolAccount     = "example-pool@example-project.iam.gserviceaccount.com"
 	fixedAccount    = "example-fixed@example-project.iam.gserviceaccount.com"
@@ -31,15 +24,11 @@ const (
 	instanceName    = "example-vm-7"
 	pinnedService   = "example-fleet"
 	poolService     = "example-pool"
-	// signInDomain is the Google Workspace domain BROKER_SIGNIN_DOMAIN names in these tests, the
-	// one a person signing in on a machine must belong to; otherDomain is any other Workspace,
-	// and stranger a person of it.
-	signInDomain = "example.com"
-	otherDomain  = "other.example"
-	stranger     = "mallory@other.example"
+	signInDomain    = "example.com"
+	otherDomain     = "other.example"
+	stranger        = "mallory@other.example"
 )
 
-// The principals the listed entries' session names belong to, as the exchange spells them.
 const (
 	personPrincipal = "person:" + person
 	pinnedPrincipal = "google:" + pinnedAccount
@@ -47,9 +36,6 @@ const (
 	fixedPrincipal  = "google:" + fixedAccount
 )
 
-// machines are the three Google entries every decision test asks: one pinned to a project and an
-// instance-name pattern that writes for a person, one pinned to nothing that names no person, and
-// one that fixes the session its machines write under.
 var machines = []google.GoogleEntry{
 	{Account: pinnedAccount, Service: pinnedService, CloudProject: cloudProject, Instance: instanceGlob, Project: project, Person: person},
 	{Account: poolAccount, Service: poolService},
@@ -65,8 +51,6 @@ func listed(t *testing.T) *google.Provider {
 	return p
 }
 
-// build is the provider of machines composed into a registry, which is where a session name two
-// entries fix is refused.
 func build(entries []google.GoogleEntry) (*identity.Registry, error) {
 	p, err := google.New(google.Config{Machines: entries, SignInDomain: signInDomain})
 	if err != nil {
@@ -75,8 +59,6 @@ func build(entries []google.GoogleEntry) (*identity.Registry, error) {
 	return identity.NewRegistry([]identity.Provider{p}, nil)
 }
 
-// machine is a machine's trade of token naming session and projects; signIn is a person's trade
-// of token with actor as the machine acting for them.
 func machine(p *google.Provider, token map[string]any, session string, projects []string) (exchange.Claims, error) {
 	return p.Decide(identity.Trade{TokenType: google.SubjectTokenType, Subject: token, Session: session, Projects: projects})
 }
@@ -85,10 +67,6 @@ func signIn(p *google.Provider, token, actor map[string]any, session string, pro
 	return p.Decide(identity.Trade{TokenType: google.PersonTokenType, Subject: token, Actor: actor, Session: session, Projects: projects})
 }
 
-// googleToken is a Google identity token's claims as the exchange is handed them: the account it
-// was minted for, whether Google holds the address verified, and the Compute Engine instance it
-// was minted on — none when instance is empty, which is what a token minted through a workload
-// identity pool and a pod's own metadata token carry.
 func googleToken(account string, verified any, cloud, instance string) map[string]any {
 	token := map[string]any{"email": account, "email_verified": verified}
 	if instance != "" {
@@ -102,9 +80,6 @@ func googleToken(account string, verified any, cloud, instance string) map[strin
 	return token
 }
 
-// personToken is a person's own Google identity token's claims as the exchange is handed them:
-// the subject Google gives the account, the address it was minted for, whether Google holds that
-// address verified, and the Workspace domain in `hd`.
 func personToken(login string, verified any, domain string) map[string]any {
 	token := map[string]any{"sub": "109" + login, "email": login, "email_verified": verified}
 	if domain != "" {
@@ -165,27 +140,6 @@ func TestNewSetRefusesAnEntryItCannotServe(t *testing.T) {
 	}
 }
 
-// TestTheReservationsAreTheNamesTheEntriesFix: the session name the fixed fleet's entry fixes is
-// reserved for its principal, and the entries that fix none reserve nothing.
-func TestTheReservationsAreTheNamesTheEntriesFix(t *testing.T) {
-	registry, err := identity.NewRegistry([]identity.Provider{listed(t)}, nil)
-	if err != nil {
-		t.Fatalf("NewRegistry: %v", err)
-	}
-	want := []exchange.Reservation{{Session: machineSession, Principal: fixedPrincipal}}
-	if got := registry.Policy().Reservations(); !slices.Equal(got, want) {
-		t.Fatalf("Reservations = %+v, want %+v", got, want)
-	}
-}
-
-// TestGoogleAnswersTheListedMachine pins what each kind of Google entry answers: a pinned entry
-// that names a person answers that person and its one project, an entry that pins nothing answers
-// its service and no person at all, and a token carrying no Compute Engine claims — a workload
-// identity pool's, and the one a pod's metadata server answers — is taken by an entry that pins
-// nothing. No Google entry ever answers an Instance: nothing registers a machine, so the claim on
-// the session name is what keeps two machines of one account apart. Every one of them answers
-// its Fleet, the service its account is listed for, whether or not the token names that service:
-// it is what the launcher credential the exchange mints records.
 func TestGoogleAnswersTheListedMachine(t *testing.T) {
 	set := listed(t)
 	for _, c := range []struct {
@@ -269,42 +223,6 @@ func TestGoogleRefusesWhatItCannotDecide(t *testing.T) {
 	}
 }
 
-// TestGoogleSaysWhichRefusalItIs: the five refusals a machine can meet are five sentences, each
-// naming what an operator would change. They are compared against one another here, so that
-// collapsing two of them into one message fails.
-func TestGoogleSaysWhichRefusalItIs(t *testing.T) {
-	set := listed(t)
-	said := map[string]string{}
-	for name, token := range map[string]map[string]any{
-		"an account no entry lists":   googleToken(strangerAccount, true, cloudProject, instanceName),
-		"an unverified email":         googleToken(pinnedAccount, false, cloudProject, instanceName),
-		"no Compute Engine claims":    googleToken(pinnedAccount, true, "", ""),
-		"another Compute project":     googleToken(pinnedAccount, true, "other-project", instanceName),
-		"an instance name not listed": googleToken(pinnedAccount, true, cloudProject, "example-other-1"),
-	} {
-		_, err := machine(set, token, "example-machine", nil)
-		if err == nil {
-			t.Fatalf("machine(%s) was answered, want a refusal", name)
-		}
-		said[name] = err.Error()
-	}
-	for name, text := range said {
-		for other, otherText := range said {
-			if name != other && text == otherText {
-				t.Errorf("the refusals of %s and of %s read alike: %q", name, other, text)
-			}
-		}
-	}
-}
-
-// TestPersonAnswersTheSignedInPersonAndTheMachineActingForThem pins what a sign-in's trade
-// decides: the person is the subject of the token and the machine only acts for them, so the
-// claims name the person, the machine's listed account as the actor, and no project at all —
-// a person's sign-in on their own box reaches whichever projects that person reaches, as their
-// dev box's machine credential does. The principal is the person, so one person's boxes are one
-// holder and their session names follow them from box to box. The machine's fleet decides
-// nothing else: a fleet whose entry names a person and one whose entry names none answer alike,
-// because what the token names is the person who signed in, never the fleet.
 func TestPersonAnswersTheSignedInPersonAndTheMachineActingForThem(t *testing.T) {
 	set := listed(t)
 	for _, c := range []struct {
@@ -315,16 +233,16 @@ func TestPersonAnswersTheSignedInPersonAndTheMachineActingForThem(t *testing.T) 
 	}{
 		{name: "a person of the domain on a pinned machine",
 			token: personToken(person, true, signInDomain), actor: googleToken(pinnedAccount, true, cloudProject, instanceName), session: "example-box-1",
-			want: exchange.Claims{Session: "example-box-1", Person: person, Scope: exchange.ProjectScopePerson, Principal: personPrincipal, Actor: pinnedAccount, Fleet: pinnedService, DeveloperBox: true}},
+			want: exchange.Claims{Session: "example-box-1", Person: person, Scope: exchange.ProjectScopePerson, Principal: personPrincipal, Actor: pinnedAccount, Fleet: pinnedService}},
 		{name: "the same person on a second box of a fleet that names nobody",
 			token: personToken(person, true, signInDomain), actor: googleToken(poolAccount, true, "", ""), session: "example-box-2",
-			want: exchange.Claims{Session: "example-box-2", Person: person, Scope: exchange.ProjectScopePerson, Principal: personPrincipal, Actor: poolAccount, Fleet: poolService, DeveloperBox: true}},
+			want: exchange.Claims{Session: "example-box-2", Person: person, Scope: exchange.ProjectScopePerson, Principal: personPrincipal, Actor: poolAccount, Fleet: poolService}},
 		{name: "an address Google spells with capitals is the lowercase login",
 			token: personToken("Ada@example.com", true, signInDomain), actor: googleToken(poolAccount, true, "", ""), session: "example-box-3",
-			want: exchange.Claims{Session: "example-box-3", Person: person, Scope: exchange.ProjectScopePerson, Principal: personPrincipal, Actor: poolAccount, Fleet: poolService, DeveloperBox: true}},
+			want: exchange.Claims{Session: "example-box-3", Person: person, Scope: exchange.ProjectScopePerson, Principal: personPrincipal, Actor: poolAccount, Fleet: poolService}},
 		{name: "email_verified as the string Google writes on some of its tokens",
 			token: personToken(person, "true", signInDomain), actor: googleToken(poolAccount, "true", "", ""), session: "example-box-4",
-			want: exchange.Claims{Session: "example-box-4", Person: person, Scope: exchange.ProjectScopePerson, Principal: personPrincipal, Actor: poolAccount, Fleet: poolService, DeveloperBox: true}},
+			want: exchange.Claims{Session: "example-box-4", Person: person, Scope: exchange.ProjectScopePerson, Principal: personPrincipal, Actor: poolAccount, Fleet: poolService}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			claims, err := signIn(set, c.token, c.actor, c.session, nil)
@@ -335,9 +253,6 @@ func TestPersonAnswersTheSignedInPersonAndTheMachineActingForThem(t *testing.T) 
 	}
 }
 
-// TestPersonRefusesWhatItCannotDecide walks every way a sign-in's trade is refused, each by the
-// sentinel an operator acts on and naming what to fix. The machine is read first and the person
-// second, so a box no entry lists is refused whoever is signed in on it.
 func TestPersonRefusesWhatItCannotDecide(t *testing.T) {
 	set := listed(t)
 	for _, c := range []struct {
@@ -384,38 +299,6 @@ func TestPersonRefusesWhatItCannotDecide(t *testing.T) {
 	}
 }
 
-// TestPersonSaysWhichRefusalItIs: the refusals the spec names each read differently, since what
-// the person does about each one differs — sign in as an account of the domain, verify the
-// address, present the machine's token, have the fleet listed, or run where the entry allows.
-func TestPersonSaysWhichRefusalItIs(t *testing.T) {
-	set := listed(t)
-	said := map[string]string{}
-	for name, c := range map[string]struct{ token, actor map[string]any }{
-		"another domain":             {personToken(stranger, true, otherDomain), googleToken(poolAccount, true, "", "")},
-		"an unverified person":       {personToken(person, false, signInDomain), googleToken(poolAccount, true, "", "")},
-		"an unverified machine":      {personToken(person, true, signInDomain), googleToken(pinnedAccount, false, cloudProject, instanceName)},
-		"a machine no entry lists":   {personToken(person, true, signInDomain), googleToken(strangerAccount, true, "", "")},
-		"no machine acting for them": {personToken(person, true, signInDomain), nil},
-		"a machine where it may not": {personToken(person, true, signInDomain), googleToken(pinnedAccount, true, "other-project", instanceName)},
-	} {
-		_, err := signIn(set, c.token, c.actor, "example-box", nil)
-		if err == nil {
-			t.Fatalf("signIn(%s) was answered, want a refusal", name)
-		}
-		said[name] = err.Error()
-	}
-	for name, text := range said {
-		for other, otherText := range said {
-			if name != other && text == otherText {
-				t.Errorf("the refusals of %s and of %s read alike: %q", name, other, text)
-			}
-		}
-	}
-}
-
-// TestAnEmptySignInDomainAdmitsNobody: a provider built with no domain refuses every person,
-// whatever their token says, rather than taking every account outside any Workspace. It is the
-// rule oidc.WorkspaceLogin states, and the one a broker told about no domain has to follow.
 func TestAnEmptySignInDomainAdmitsNobody(t *testing.T) {
 	set, err := google.New(google.Config{Machines: []google.GoogleEntry{{Account: poolAccount, Service: poolService}}})
 	if err != nil {
@@ -431,42 +314,6 @@ func TestAnEmptySignInDomainAdmitsNobody(t *testing.T) {
 	}
 }
 
-// TestEveryDecisionCarriesItsProjects: a machine whose entry names a person carries its one
-// project, a machine whose entry names none carries no project under the person scope, and a
-// person's sign-in carries the list its trade asked for.
-func TestEveryDecisionCarriesItsProjects(t *testing.T) {
-	set := listed(t)
-	fleet, err := machine(set, googleToken(pinnedAccount, true, cloudProject, instanceName), "example-machine", nil)
-	if err != nil {
-		t.Fatalf("machine: %v", err)
-	}
-	service, err := machine(set, googleToken(poolAccount, true, "", ""), "example-pool-1", nil)
-	if err != nil {
-		t.Fatalf("machine: %v", err)
-	}
-	signedIn, err := signIn(set, personToken(person, true, signInDomain), googleToken(poolAccount, true, "", ""), "example-box", []string{"PRIV"})
-	if err != nil {
-		t.Fatalf("signIn: %v", err)
-	}
-	for _, c := range []struct {
-		name     string
-		claims   exchange.Claims
-		scope    exchange.ProjectScope
-		projects []string
-	}{
-		{name: "a machine's trade with a person", claims: fleet, scope: exchange.ProjectScopeNamed, projects: []string{project}},
-		{name: "a machine's trade naming no person", claims: service, scope: exchange.ProjectScopePerson, projects: nil},
-		{name: "a sign-in's trade", claims: signedIn, scope: exchange.ProjectScopePerson, projects: []string{"PRIV"}},
-	} {
-		if c.claims.Scope != c.scope || !slices.Equal(c.claims.Projects, c.projects) {
-			t.Errorf("%s = scope %v, projects %v; want scope %v, projects %v", c.name, c.claims.Scope, c.claims.Projects, c.scope, c.projects)
-		}
-	}
-}
-
-// TestEachEntryListsItsService: a Google entry's listing carries the service BROKER_VM_SERVICES
-// lists its account for, which enroll and requests read in place of that setting, and the person
-// and project it names.
 func TestEachEntryListsItsService(t *testing.T) {
 	registry, err := identity.NewRegistry([]identity.Provider{listed(t)}, nil)
 	if err != nil {

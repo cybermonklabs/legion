@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// decisionsFormsOwedRows is every row of the live decisions forms queue as "kind id", with the
-// enqueued_at each holds, and decisionsFormsSeedOwedRows the same for its bootstrap half.
 func decisionsFormsOwedRows(t *testing.T, database *store.Store) map[string]time.Time {
 	t.Helper()
 	return owedRowsOf(t, database, "refs_decisions_forms_owed")
@@ -22,8 +20,6 @@ func decisionsFormsSeedOwedRows(t *testing.T, database *store.Store) map[string]
 	return owedRowsOf(t, database, "refs_decisions_forms_seed_owed")
 }
 
-// reconcileDecisionsForms runs one pass of the decisions queue's drain from the start of the queue,
-// as a loop that has found no document live ahead before runs its first.
 func reconcileDecisionsForms(t *testing.T, service *Service) RefsFormsTick {
 	t.Helper()
 	tick, err := service.ReconcileRefsForms(context.Background(), refs.RefsDecisionsFormsOwed, refs.Owed{}, newFormsLiveAhead())
@@ -33,9 +29,6 @@ func reconcileDecisionsForms(t *testing.T, service *Service) RefsFormsTick {
 	return tick
 }
 
-// settleTheFormsQueueAsTheReleaseBeforeDoes settles every row of the forms queue with the one
-// statement the release before this one settles a row with once it has indexed the text itself,
-// and which this release's trigger relays to the decisions queue.
 func settleTheFormsQueueAsTheReleaseBeforeDoes(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `delete from refs_forms_owed`); err != nil {
@@ -43,12 +36,6 @@ func settleTheFormsQueueAsTheReleaseBeforeDoes(t *testing.T, database *store.Sto
 	}
 }
 
-// The release before this one reads `dispatch://CORE-2/decisions` as no reference and the Decisions
-// page's link, `/issues/CORE-1/decisions`, as the issue's retired decisions document. Having
-// indexed a comment and a document that hold them it settles their rows of the forms queue, and
-// this build, whose trigger relays what that settle deletes, re-indexes both from the decisions
-// queue with one pass: the issue's edges are written back, the retired document's edge the older
-// index wrote for the link is deleted from the document and from its block, and the queue is empty.
 func TestTheDecisionsFormsDrainRestoresWhatTheReleaseBeforeIndexedAway(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -64,8 +51,6 @@ func TestTheDecisionsFormsDrainRestoresWhatTheReleaseBeforeIndexedAway(t *testin
 	if forms := formsOwedRows(t, database); len(forms) != 0 {
 		t.Fatalf("the forms queue holds %v after the settle, want it empty", forms)
 	}
-	// What the release before wrote for the link: the retired document's edge, to the document and
-	// to the block that holds the link.
 	page := holderOf(t, service, notes, "https://dispatch.example/issues/CORE-1/decisions")
 	for _, statement := range []struct {
 		sql  string
@@ -108,9 +93,6 @@ func TestTheDecisionsFormsDrainRestoresWhatTheReleaseBeforeIndexedAway(t *testin
 	}
 }
 
-// A document that is gone owes no text. A row of the decisions queue for one, which a removal by
-// the release before leaves, since its delete from the forms queue relays the row while the
-// document's own still stands, is settled as gone.
 func TestTheDecisionsFormsDrainSettlesAGoneDocument(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -129,8 +111,6 @@ func TestTheDecisionsFormsDrainSettlesAGoneDocument(t *testing.T) {
 	}
 }
 
-// One tick of the forms duty runs a pass of each queue: the text each queue owes is re-indexed,
-// and the wait before the next tick is the interval of a drained queue.
 func TestOneTickOfTheFormsDutyDrainsBothQueues(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -140,7 +120,9 @@ func TestOneTickOfTheFormsDutyDrainsBothQueues(t *testing.T) {
 		t.Fatalf("settle the decisions comment's forms row as the release before does: %v", err)
 	}
 
-	wait := service.refsFormsTick(context.Background(), []*formsDrain{newFormsDrain(refs.RefsFormsOwed), newFormsDrain(refs.RefsDecisionsFormsOwed)})
+	duty := newFormsDuty()
+	duty.drains = []*formsDrain{newFormsDrain(refs.RefsFormsOwed), newFormsDrain(refs.RefsDecisionsFormsOwed)}
+	wait := service.refsFormsTick(context.Background(), duty)
 
 	if wait != BlockIndexReconcileInterval {
 		t.Fatalf("the tick asks to wait %v, want the interval %v: neither queue was full", wait, BlockIndexReconcileInterval)
@@ -154,10 +136,7 @@ func TestOneTickOfTheFormsDutyDrainsBothQueues(t *testing.T) {
 	}
 }
 
-// A queue whose batch is full does not hold back the other, and the tick asks for the short wait.
-// The forms queue holds one document more than a pass indexes (blockIndexDocumentBatch), each of
-// them gone and so settled at once, and the decisions queue one comment: the first pass leaves the
-// last document, the second re-indexes the comment, and the wait is blockIndexStep.
+// If this test fails because it is brittle, delete it.
 func TestAFullFormsQueueDoesNotHoldBackTheDecisionsQueue(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -172,7 +151,9 @@ func TestAFullFormsQueueDoesNotHoldBackTheDecisionsQueue(t *testing.T) {
 		t.Fatalf("settle the comment's forms row as the release before does: %v", err)
 	}
 
-	wait := service.refsFormsTick(ctx, []*formsDrain{newFormsDrain(refs.RefsFormsOwed), newFormsDrain(refs.RefsDecisionsFormsOwed)})
+	duty := newFormsDuty()
+	duty.drains = []*formsDrain{newFormsDrain(refs.RefsFormsOwed), newFormsDrain(refs.RefsDecisionsFormsOwed)}
+	wait := service.refsFormsTick(ctx, duty)
 
 	if wait != blockIndexStep {
 		t.Fatalf("the tick asks to wait %v, want %v: the forms queue's pass was full", wait, blockIndexStep)
@@ -188,9 +169,6 @@ func TestAFullFormsQueueDoesNotHoldBackTheDecisionsQueue(t *testing.T) {
 	}
 }
 
-// A pass that fails does not keep the other from running. The forms queue's cursor here names a
-// row no uuid spells, so its listing fails; the decisions queue's comment is re-indexed all the
-// same, and a pass that failed asks for no short wait.
 func TestAFailedFormsPassDoesNotHoldBackTheDecisionsQueue(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -201,7 +179,9 @@ func TestAFailedFormsPassDoesNotHoldBackTheDecisionsQueue(t *testing.T) {
 	forms := newFormsDrain(refs.RefsFormsOwed)
 	forms.cursor = refs.Owed{Queue: refs.RefsFormsOwed, Kind: "comment", ID: "not-a-uuid", EnqueuedAt: time.Now()}
 
-	wait := service.refsFormsTick(context.Background(), []*formsDrain{forms, newFormsDrain(refs.RefsDecisionsFormsOwed)})
+	duty := newFormsDuty()
+	duty.drains = []*formsDrain{forms, newFormsDrain(refs.RefsDecisionsFormsOwed)}
+	wait := service.refsFormsTick(context.Background(), duty)
 
 	if wait != BlockIndexReconcileInterval {
 		t.Fatalf("the tick asks to wait %v, want the interval %v: no queue reported a full batch", wait, BlockIndexReconcileInterval)
@@ -211,11 +191,6 @@ func TestAFailedFormsPassDoesNotHoldBackTheDecisionsQueue(t *testing.T) {
 	}
 }
 
-// A text stored before this release is in the bootstrap queue alone, or in the live queue as well
-// where a settle of the release before was relayed while the seed ran. One pass of the bootstrap
-// queue re-indexes it as a comment and as a document, writes the issue's edges, deletes the
-// retired document's, and leaves nothing owed in any of the five queues: the index clears the
-// rows the settle relayed, into the live decisions, store and result forms queues, beside its own.
 func TestTheBootstrapQueueRestoresTextStoredBeforeTheReleaseAndClearsTheLiveRowToo(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -232,7 +207,6 @@ func TestTheBootstrapQueueRestoresTextStoredBeforeTheReleaseAndClearsTheLiveRowT
 		{`insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, created_version)
 		  values ($1::uuid, $2, 'CORE-1/notes#' || $2, 'artifact', 'CORE-1/decisions-md', 1)`, []any{notes, page}},
 		{`insert into refs_decisions_forms_seed_owed (kind, id) values ('comment', $1::uuid), ('artifact', $2::uuid)`, []any{comment, notes}},
-		// The settle of the release before that lands while the seed runs.
 		{`delete from refs_forms_owed where kind = 'comment' and id = $1::uuid`, []any{comment}},
 	} {
 		if _, err := database.Pool.Exec(ctx, statement.sql, statement.args...); err != nil {
@@ -262,6 +236,8 @@ func TestTheBootstrapQueueRestoresTextStoredBeforeTheReleaseAndClearsTheLiveRowT
 		"refs_forms_owed":                formsOwedRows(t, database),
 		"refs_store_forms_owed":          storeFormsOwedRows(t, database),
 		"refs_result_forms_owed":         resultFormsOwedRows(t, database),
+		"refs_one_source_owed":           oneSourceOwedRows(t, database),
+		"refs_one_source_seed_owed":      oneSourceSeedOwedRows(t, database),
 		"refs_decisions_forms_owed":      decisionsFormsOwedRows(t, database),
 		"refs_decisions_forms_seed_owed": decisionsFormsSeedOwedRows(t, database),
 	} {
@@ -271,57 +247,82 @@ func TestTheBootstrapQueueRestoresTextStoredBeforeTheReleaseAndClearsTheLiveRowT
 	}
 }
 
-// Nothing writes the bootstrap queue after its migration, so the duty reads it until a pass finds
-// it empty and no more: the queue holds one document more than a pass indexes, each gone and so
-// settled at once, the first tick leaves the last, the second settles it and ends the drain, and a
-// row written after that is never read. A pass that failed, though it left the queue empty, is not
-// the last.
+// If this test fails because it is brittle, delete it.
 func TestTheFormsDutyStopsReadingTheBootstrapQueueOnceItIsEmpty(t *testing.T) {
 	t.Parallel()
+	requireTheDutyStopsReadingABootstrapQueueOnceItIsEmpty(t, refs.RefsDecisionsFormsSeedOwed)
+}
+
+// queues lists the duty's drains in pass order for the cross-queue tests.
+func (d *formsDuty) queues() []*formsDrain {
+	return append(append([]*formsDrain{}, d.drains...), d.one.live, d.one.bootstrap)
+}
+
+// bootstrapDrainOf is the one drain of drains over queue, which must be a one-shot drain.
+func bootstrapDrainOf(t *testing.T, drains []*formsDrain, queue refs.OwedQueue) *formsDrain {
+	t.Helper()
+	var found *formsDrain
+	for _, drain := range drains {
+		if drain.queue == queue {
+			if found != nil {
+				t.Fatalf("the duty drains %s twice", queue.Table())
+			}
+			found = drain
+		}
+	}
+	if found == nil || !found.oneShot {
+		t.Fatalf("the duty's drain of %s is %#v, want a one-shot drain of that bootstrap queue", queue.Table(), found)
+	}
+	return found
+}
+
+// requireTheDutyStopsReadingABootstrapQueueOnceItIsEmpty is
+// TestTheFormsDutyStopsReadingTheBootstrapQueueOnceItIsEmpty for the bootstrap queue queue, which
+// only its seed migration writes, run through the duty's own drains (newFormsDuty).
+func requireTheDutyStopsReadingABootstrapQueueOnceItIsEmpty(t *testing.T, queue refs.OwedQueue) {
+	t.Helper()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 	oweGoneDocuments := func(count int) {
 		t.Helper()
 		if _, err := database.Pool.Exec(ctx, `
-			insert into refs_decisions_forms_seed_owed (kind, id) select 'artifact', gen_random_uuid() from generate_series(1, $1::int)
+			insert into `+queue.Table()+` (kind, id) select 'artifact', gen_random_uuid() from generate_series(1, $1::int)
 		`, count); err != nil {
-			t.Fatalf("owe the bootstrap queue %d gone documents: %v", count, err)
+			t.Fatalf("owe %s %d gone documents: %v", queue.Table(), count, err)
 		}
 	}
 	oweGoneDocuments(blockIndexDocumentBatch + 1)
-	drains := newFormsDrains()
-	seed := drains[len(drains)-1]
-	if seed.queue != refs.RefsDecisionsFormsSeedOwed || !seed.oneShot {
-		t.Fatalf("the duty's last drain is %#v, want the one-shot drain of the bootstrap queue", seed)
-	}
+	duty := newFormsDuty()
+	seed := bootstrapDrainOf(t, duty.queues(), queue)
 
-	if wait := service.refsFormsTick(ctx, drains); wait != blockIndexStep || seed.done {
+	if wait := service.refsFormsTick(ctx, duty); wait != blockIndexStep || seed.done {
 		t.Fatalf("after a pass that left a document owed the tick asks to wait %v and the drain is done %v, want %v and not done", wait, seed.done, blockIndexStep)
 	}
-	if wait := service.refsFormsTick(ctx, drains); wait != BlockIndexReconcileInterval || !seed.done {
+	if wait := service.refsFormsTick(ctx, duty); wait != BlockIndexReconcileInterval || !seed.done {
 		t.Fatalf("after the pass that emptied the queue the tick asks to wait %v and the drain is done %v, want %v and done", wait, seed.done, BlockIndexReconcileInterval)
 	}
 
 	oweGoneDocuments(1)
-	if wait := service.refsFormsTick(ctx, drains); wait != BlockIndexReconcileInterval {
+	if wait := service.refsFormsTick(ctx, duty); wait != BlockIndexReconcileInterval {
 		t.Fatalf("the tick asks to wait %v after the drain was done, want %v", wait, BlockIndexReconcileInterval)
 	}
-	if owed := decisionsFormsSeedOwedRows(t, database); len(owed) != 1 {
-		t.Fatalf("the bootstrap queue holds %v after a tick that should not read it, want the row written after the drain was done", owed)
+	if owed := owedRowsOf(t, database, queue.Table()); len(owed) != 1 {
+		t.Fatalf("%s holds %v after a tick that should not read it, want the row written after the drain was done", queue.Table(), owed)
 	}
 
-	failing := newFormsDrains()
-	failing[len(failing)-1].cursor = refs.Owed{Queue: refs.RefsDecisionsFormsSeedOwed, Kind: "artifact", ID: "not-a-uuid", EnqueuedAt: time.Now()}
-	if _, err := database.Pool.Exec(ctx, `delete from refs_decisions_forms_seed_owed`); err != nil {
-		t.Fatalf("empty the bootstrap queue: %v", err)
+	failing := newFormsDuty()
+	failed := bootstrapDrainOf(t, failing.queues(), queue)
+	failed.cursor = refs.Owed{Queue: queue, Kind: "artifact", ID: "not-a-uuid", EnqueuedAt: time.Now()}
+	if _, err := database.Pool.Exec(ctx, `delete from `+queue.Table()); err != nil {
+		t.Fatalf("empty %s: %v", queue.Table(), err)
 	}
 	service.refsFormsTick(ctx, failing)
-	if failing[len(failing)-1].done {
-		t.Fatal("a pass of the bootstrap queue that failed ended its drain, want it read again")
+	if failed.done {
+		t.Fatalf("a pass of %s that failed ended its drain, want it read again", queue.Table())
 	}
-	failing[len(failing)-1].cursor = refs.Owed{}
+	failed.cursor = refs.Owed{}
 	service.refsFormsTick(ctx, failing)
-	if !failing[len(failing)-1].done {
-		t.Fatal("a pass of the bootstrap queue that ran and found it empty did not end its drain")
+	if !failed.done {
+		t.Fatalf("a pass of %s that ran and found it empty did not end its drain", queue.Table())
 	}
 }

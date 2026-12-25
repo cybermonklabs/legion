@@ -5,10 +5,6 @@ import (
 	"testing"
 )
 
-// An issue pod runs every role in one container, `roles`, so a claim stored by a daemon of the
-// layout before it, whose sandbox locator names a container per role, is rewritten to `roles` by
-// 0054 in both tables that keep a locator, and then loads (Validate refuses the old value). The
-// controller's locator, a tmux locator and a claim with no locator are left as they are.
 func TestIssuePodLocatorsStoredBefore0054NameTheRolesContainer(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)

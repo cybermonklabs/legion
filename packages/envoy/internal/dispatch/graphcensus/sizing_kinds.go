@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The five children of the parent change whose writes the sizing sums (R4), each with the kinds
@@ -27,9 +28,8 @@ const (
 	movedWithBlocks = "blocks-child"
 )
 
-// StoreKind is one term of the projection: one kind of write the five children of
-// the parent change move, the child that moves it, how many nodes and how many tuples one such
-// write appends, and how many such writes the database's own history holds inside the window.
+// StoreKind is one term of the projection: a kind of graph write, the change that projects it,
+// how many nodes and tuples one such write appends, and how many such writes the window holds.
 // Rows a day is the sum over the terms of writes a day times tuples a write (R4).
 //
 // Every term a table can count reads tables that exist before this branch's first migration, so
@@ -263,10 +263,15 @@ func storeKinds() []StoreKind {
 		count: `((select count(*) from sized_comments where replies) + (select count(*) from sized_messages where replies))`,
 	}, {
 		Name: "mention", MovedBy: movedWithInbox, Tuples: 1,
-		Driver: "comment_mentions of the comments written in the window: a mentions tuple for each target, and a" +
-			" second for each role target that resolved to a session",
-		count: `(select count(*) + count(m.resolved_session_id)
-			from comment_mentions m join sized_comments c on c.id = m.comment_id)`,
+		Driver: "comment_mentions written in the window (with their comment, or added by an edit): a mentions tuple for each target",
+		// The mentions a comment of the window was written with, joined to that window's comments
+		// alone (sized_comments), plus the ones an edit added inside it, which name their own
+		// moment and need no comment. The two are disjoint - added_at is null for the first and
+		// set for the second - so no mention is counted twice, and no mention of a comment older
+		// than the window is read.
+		count: `((select count(*) from comment_mentions m join sized_comments c on c.id = m.comment_id
+			where m.added_at is null)
+			+ (select count(*) from comment_mentions where added_at > ` + sizingWindow + `))`,
 	}, {
 		Name: "participation", MovedBy: movedWithInbox, Tuples: 1,
 		Driver: "user_threads rows whose thread's root ask, comment or message was written in the window: a" +
@@ -482,21 +487,26 @@ func storeKinds() []StoreKind {
 		Driver: "assumed at 50 for each assumed run, 500 a day, since a run's going_events rows go with its" +
 			" going_requests row an hour after it was asked: one frame value each",
 	}, {
-		// Counted off api's invokeLens and writeReasoningNodes: graphstore.QueueWrite's visibility,
-		// state and project, the issue's; the part_of, the has_kind and, where the body names them,
-		// the verdict value and the triggered_by; the artifact_id value of a lens placed on a document
-		// or on a block of one (graphstore.AttributeArtifactID); and, where graphstore.AuthorOf names
-		// a writer of its made_by, graphstore.AuthorFacts' authored_by and the author's aliases,
-		// stated once a write, in the write that follows (graphstore.PlanAuthored).
+		Name: "command_bar_run", MovedBy: "command-bar", Nodes: 1, Tuples: 7, Assumed: 10 * sizingWindowDays,
+		Driver: "assumed at 10 command-bar runs a day, using the short-answer rate as a separate planning assumption" +
+			" because going_runs keeps no full window: each run's interaction node, visibility, state, optional project," +
+			" source, conversation, authored_by and the gone state on expiry",
+	}, {
+		// Counted off api's invokeLens and writeReasoningNodes: graphstore.Write's visibility, state
+		// and project, the issue's; the part_of, the has_kind and, where the body names them, the
+		// verdict value and the triggered_by; the artifact_id value of a lens placed on a document or
+		// on a block of one (graphstore.AttributeArtifactID); and, where graphstore.AuthorOf names a
+		// writer of its made_by, graphstore.AuthorFacts' authored_by and the author's aliases, stated
+		// once a write.
 		Name: "lens", MovedBy: movedWithLenses, Nodes: 1, Tuples: 11, Assumed: 2 * sizingWindowDays,
 		Driver: "assumed at 2 a day, a pre-mortem and one other, since production writes no lens before" +
 			" this release: its node, its visibility, state and project, its part_of the node it analyses," +
 			" its has_kind, at most its verdict value, its artifact_id value and its triggered_by, its authored_by" +
 			" and at most two aliases of its author",
 	}, {
-		// Counted off api's ConvertPremortem, the one writer of a moved_to out of a document's
-		// address. It appends the incoming tuple through writeReasoningNodes with the destination
-		// lens, after retireConvertedDocument retires the pre-mortem document.
+		// Counted off api's retireConvertedDocument, the one writer of a moved_to out of a document's
+		// address, which appends one through writeReasoningPointer each time the pre-mortem conversion
+		// (api.ConvertPremortem) retires a document.
 		Name: "document_move", MovedBy: movedWithLenses, Tuples: 1, Assumed: 1 * sizingWindowDays,
 		Driver: "assumed at one a day, the pre-mortem the lens term assumes a day, since the one writer of a moved_to" +
 			" out of a document's address is the pre-mortem conversion, which moves the address of each pre-mortem" +
@@ -670,8 +680,9 @@ var sizingWritesWith = `
 
 // readStoreKinds reads how many writes of each term the window holds: every term a statement
 // counts in one statement over sizingWritesWith, so each set of rows it names is read once, the
-// moved parents by replayParents, and an assumed term from the writes it is assumed at.
-func readStoreKinds(ctx context.Context, tx pgx.Tx) ([]StoreKind, error) {
+// moved parents by replayParents, over a database of form, and an assumed term from the writes it
+// is assumed at.
+func readStoreKinds(ctx context.Context, tx pgx.Tx, form versions.Form) ([]StoreKind, error) {
 	if err := installStoreBlockSchema(ctx, tx); err != nil {
 		return nil, err
 	}
@@ -692,7 +703,7 @@ func readStoreKinds(ctx context.Context, tx pgx.Tx) ([]StoreKind, error) {
 		kind := &kinds[index]
 		switch {
 		case kind.Name == movedParents:
-			replayed, err := replayParents(ctx, tx)
+			replayed, err := replayParents(ctx, tx, form)
 			if err != nil {
 				return nil, err
 			}

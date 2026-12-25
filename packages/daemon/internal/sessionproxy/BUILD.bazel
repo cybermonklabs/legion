@@ -38,7 +38,9 @@ go_test(
         "sessionproxy_test.go",
         "testmain_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/sessionproxy/sessionproxy_test.tsv",
     embed = [":sessionproxy"],
+    race = "on",  # keep
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/ompsessions",

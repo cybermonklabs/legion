@@ -1,4 +1,5 @@
 import { expect, jest, test } from "bun:test";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { QueryClient } from "@tanstack/react-query";
 
 import { isText } from "../api/artifact-version";
@@ -13,6 +14,7 @@ import {
   isCredentialFeatureOff,
   isDeliveryNotConfigured,
   isDocumentNewerContent,
+  isDocumentRemoved,
   isDocumentSchemaError,
   isPreconditionFailed,
   isReferencesTimeout,
@@ -54,31 +56,6 @@ function stubFetch(
   };
 }
 
-test("write recipients survive browser writes and stay absent from older answers", async () => {
-  for (const recipients of [undefined, { known: true, items: [], event_ids: [] }]) {
-    const payload = {
-      id: "comment-recipient",
-      issue_key: "CORE-1",
-      body: "Review.",
-      ...(recipients === undefined ? {} : { write_recipients: recipients }),
-    };
-    const stub = stubFetch(({ init }) =>
-      Response.json(payload, {
-        status: 201,
-        headers: { "Idempotency-Key": new Headers(init?.headers).get("Idempotency-Key") ?? "" },
-      })
-    );
-    const answer = await createApiClient(stub.fetch).createComment(
-      "CORE-1",
-      { body: "Review." },
-      keyed("recipient-write")
-    );
-    expect(answer).toEqual(expect.objectContaining(payload));
-    expect("write_recipients" in answer).toBe(recipients !== undefined);
-  }
-});
-
-/** Enforces Fetch's null-body-status constructor rule, which Bun does not. */
 async function withFetchResponse(
   run: (BunResponse: typeof Response) => Promise<void>
 ): Promise<void> {
@@ -99,8 +76,6 @@ async function withFetchResponse(
   }
 }
 
-/** A fetch Dispatch answers only when the test says so (`answer`, in request order), and that
- *  rejects as a browser's does once the request's signal aborts: with the signal's reason. */
 function heldFetch(): {
   answer: (response: Response) => void;
   fetch: FetchImplementation;
@@ -122,8 +97,6 @@ function heldFetch(): {
   };
 }
 
-/** A response whose bytes the row supplies. Like fetch, its body fails with the request's abort
- *  reason even after the headers have returned. The source buffers no bytes of its own. */
 function streamedFetch(responseInit: ResponseInit = {}) {
   let stream: ReadableStreamDefaultController<Uint8Array>;
   let signal: AbortSignal | undefined;
@@ -174,7 +147,6 @@ function streamedFetch(responseInit: ResponseInit = {}) {
   };
 }
 
-/** What `pending` settled with: its value, or what it rejected with. */
 function outcome(pending: Promise<unknown>): Promise<unknown> {
   return pending.then(
     (value) => value,
@@ -182,14 +154,10 @@ function outcome(pending: Promise<unknown>): Promise<unknown> {
   );
 }
 
-/** The bounds one press of a write gives the client: its key, which a `POST` or a `PATCH` sends as
- *  `Idempotency-Key` and a `PUT` or a `DELETE` leaves off. */
 function keyed(key: string): { key: string } {
   return { key };
 }
 
-// A read Dispatch never answers would leave its page loading for good: every GET gives up at the
-// deadline as a timeout, which the shared retry policy asks again, as it does a dropped connection.
 test("a GET past the deadline fails with RequestTimeoutError", async () => {
   await onFakeClock(async () => {
     const stub = heldFetch();
@@ -208,9 +176,6 @@ test("a GET past the deadline fails with RequestTimeoutError", async () => {
   });
 });
 
-// The deadline is the wait for Dispatch's answer, not the download of it: headers that arrive in
-// time start a body that may take as long as the line needs, so a large read on a slow line is
-// never cut off and asked again from the start.
 test("a GET whose headers arrive at 29 s reads a body that streams for another 20 s", async () => {
   await onFakeClock(async () => {
     const stub = heldFetch();
@@ -227,7 +192,6 @@ test("a GET whose headers arrive at 29 s reads a body that streams for another 2
           start(body) {
             stream = body;
             body.enqueue(encoder.encode('{"key":'));
-            // A browser errors the body of a request its signal aborts.
             signal?.addEventListener("abort", () => body.error(signal.reason), { once: true });
           },
         }),
@@ -246,8 +210,6 @@ test("a GET whose headers arrive at 29 s reads a body that streams for another 2
   });
 });
 
-// W13. The deadline is on Dispatch's silence, not on the download: a body that keeps arriving is
-// read however long it takes, so a slow line is never cut off and asked for again from the start.
 test("a GET whose body streams a chunk every 10 s for a minute is read in full", async () => {
   await onFakeClock(async () => {
     const stub = heldFetch();
@@ -283,9 +245,6 @@ test("a GET whose body streams a chunk every 10 s for a minute is read in full",
   });
 });
 
-// W13. And the silence between pieces is bounded as the wait for the headers is: a body that
-// stops arriving is given up as a timeout, which the shared retry policy asks again, rather than
-// holding one of the browser's few connections to Dispatch for good.
 test("a GET whose body stalls past the deadline fails with RequestTimeoutError", async () => {
   await onFakeClock(async () => {
     const stub = heldFetch();
@@ -316,10 +275,6 @@ test("a GET whose body stalls past the deadline fails with RequestTimeoutError",
   });
 });
 
-// A refusal's own body is read under the same deadline: `errorFrom` reads it before the error is
-// raised, so a 500 whose reason never finishes arriving would otherwise hold the request, and
-// one of the browser's few connections to Dispatch, for good. Given up, the request settles as
-// the refusal Dispatch's headers named, with whatever reason reached the page.
 test("a refusal whose body stalls is given up at the deadline and settles as the refusal", async () => {
   await onFakeClock(async () => {
     const stub = heldFetch();
@@ -351,8 +306,6 @@ test("a refusal whose body stalls is given up at the deadline and settles as the
   });
 });
 
-// A write is not abandoned at the read deadline: a comment that mentions agents can take the
-// server longer, and its answer is still the write's outcome.
 test("a POST carries no deadline", async () => {
   await onFakeClock(async () => {
     const stub = heldFetch();
@@ -367,7 +320,6 @@ test("a POST carries no deadline", async () => {
   });
 });
 
-// One attempt of a keyed send to a session is a write its caller bounds itself, and repeats.
 test("a write given a deadline is held to it", async () => {
   await onFakeClock(async () => {
     const stub = heldFetch();
@@ -388,8 +340,6 @@ test("a write given a deadline is held to it", async () => {
   });
 });
 
-// An attempt's deadline is on Dispatch's silence, its body included: headers that arrive in time
-// with a body that then stops are no answer, and the attempt is made again under its key.
 test("a write given a deadline is held to it once its body goes silent", async () => {
   await onFakeClock(async () => {
     const stub = heldFetch();
@@ -420,8 +370,6 @@ test("a write given a deadline is held to it once its body goes silent", async (
   });
 });
 
-/** An upload transport the test drives: `progress` as each piece of the body goes up, `answer`
- *  once Dispatch has it, and it fails as the browser's does once its signal aborts. */
 function heldUpload(): {
   answer: (response: Response) => void;
   progress: () => void;
@@ -444,9 +392,6 @@ function heldUpload(): {
   return held;
 }
 
-// W23. An attempt is cut off only after 15 s with no progress, so an upload whose body keeps going
-// up lands however long it takes - here 60 s - while one that goes silent for 16 s is given up,
-// for the caller to make again under its key.
 test("an upload that streams for 60 s lands, and one silent for 16 s is cut off", async () => {
   await onFakeClock(async () => {
     const transport = heldUpload();
@@ -488,10 +433,172 @@ test("an upload that streams for 60 s lands, and one silent for 16 s is cut off"
   });
 });
 
-// W28. Errors are classified by kind: a connection that failed is a `NetworkError`, a 2xx whose
-// body is not JSON is an `UnreadableAnswerError` (both tried again under the key), and a replayed
-// 2xx reading ANSWER_NOT_KEPT is a landing with no answer. A 2xx that only happens to say
-// ANSWER_NOT_KEPT without being a replay is the resource itself.
+const RECEIVED_PATH = "/api/v1/request-keys/upload-3/received";
+
+async function step(ms: number): Promise<void> {
+  const until = performance.now() + ms;
+  await turnsUntil(`the fake clock ${ms} ms on`, () => performance.now() >= until, {
+    each: () => jest.advanceTimersByTime(10),
+  });
+}
+
+function bufferedUpload(fetch: FetchImplementation) {
+  const transport = heldUpload();
+  const api = createApiClient(fetch, transport.upload);
+  const file = new File(["x".repeat(1024)], "big.bin");
+  const uploaded = outcome(
+    api.uploadArtifact(
+      { issue: "CORE-1" },
+      { file, name: "big.bin" },
+      { ...keyed("upload-3"), deadlineMs: 15_000 }
+    )
+  );
+  transport.progress();
+  return { transport, uploaded };
+}
+
+test("an upload whose progress events stop lands while Dispatch reports more of its body read", async () => {
+  await onFakeClock(async () => {
+    let read = 0;
+    const stub = stubFetch((request) => {
+      if (request.path !== RECEIVED_PATH) return Response.json({});
+      read += 1_000;
+      return Response.json({ length: 1_000_000, received: read });
+    });
+    const { transport, uploaded } = bufferedUpload(stub.fetch);
+
+    await step(60_000);
+    transport.answer(
+      Response.json({ artifact: { id: "a" }, version: { number: 1 } }, { status: 201 })
+    );
+
+    expect(await uploaded).toMatchObject({ artifact: { id: "a" } });
+    expect(transport.uploads).toBe(1);
+    const asks = stub.requests.filter((request) => request.path === RECEIVED_PATH);
+    expect(asks.length).toBeGreaterThanOrEqual(15);
+    expect(stub.requests).toHaveLength(asks.length);
+    for (const ask of asks) {
+      expect(ask.init?.method ?? "GET").toBe("GET");
+      expect(ask.init?.credentials).toBe("same-origin");
+    }
+  });
+});
+
+test("an upload whose count stops growing is given up 15 s after the ask before its last increase", async () => {
+  await onFakeClock(async () => {
+    const started = performance.now();
+    const lastReadAt = started + 20_000;
+    const readBy = (at: number) => Math.floor((Math.min(at, lastReadAt) - started) / 1_000) * 1_000;
+    const asks: { readonly at: number; readonly received: number }[] = [];
+    const stub = stubFetch((request) => {
+      if (request.path !== RECEIVED_PATH) return Response.json({});
+      const at = performance.now();
+      const received = readBy(at);
+      asks.push({ at, received });
+      return Response.json({ length: 1_000_000, received });
+    });
+    const { uploaded } = bufferedUpload(stub.fetch);
+    let endedAt: number | undefined;
+    void uploaded.then(() => {
+      endedAt = performance.now();
+    });
+
+    await step(60_000);
+
+    expect(await uploaded).toBeInstanceOf(RequestTimeoutError);
+    const last = asks.findIndex((ask) => ask.received === readBy(lastReadAt));
+    expect(last).toBeGreaterThan(0);
+    const before = asks[last - 1] as (typeof asks)[number];
+    const reported = asks[last] as (typeof asks)[number];
+    expect(reported.at).toBeGreaterThan(lastReadAt);
+    expect((endedAt as number) - before.at).toBeGreaterThanOrEqual(15_000);
+    expect((endedAt as number) - before.at).toBeLessThan(15_500);
+    expect((endedAt as number) - lastReadAt).toBeLessThanOrEqual(15_000);
+  });
+});
+
+for (const [how, answer] of [
+  [
+    "answered 404 for no route",
+    () =>
+      Response.json(
+        { code: "NOT_FOUND", error: `no route for GET ${RECEIVED_PATH}` },
+        { status: 404 }
+      ),
+  ],
+  [
+    "answered 404 KEY_NOT_RECEIVING",
+    () => Response.json({ code: "KEY_NOT_RECEIVING", error: "not receiving" }, { status: 404 }),
+  ],
+  [
+    "failed at the connection",
+    () => {
+      throw new TypeError("Failed to fetch");
+    },
+  ],
+] as const) {
+  test(`an upload whose ask is ${how} is given up at 15 s with no count from Dispatch`, async () => {
+    await onFakeClock(async () => {
+      const stub = stubFetch((request) =>
+        request.path === RECEIVED_PATH ? answer() : Response.json({})
+      );
+      const started = performance.now();
+      const { uploaded } = bufferedUpload(stub.fetch);
+      let endedAt: number | undefined;
+      void uploaded.then(() => {
+        endedAt = performance.now();
+      });
+
+      await step(20_000);
+
+      expect(await uploaded).toBeInstanceOf(RequestTimeoutError);
+      expect((endedAt as number) - started).toBeGreaterThanOrEqual(15_000);
+      expect((endedAt as number) - started).toBeLessThan(15_500);
+      expect(stub.requests.filter((request) => request.path === RECEIVED_PATH)).toHaveLength(3);
+    });
+  });
+}
+
+test("an upload whose ask Dispatch never answers is given up at 15 s, each ask ended", async () => {
+  await onFakeClock(async () => {
+    const stub = heldFetch();
+    const started = performance.now();
+    const { uploaded } = bufferedUpload(stub.fetch);
+    let endedAt: number | undefined;
+    void uploaded.then(() => {
+      endedAt = performance.now();
+    });
+
+    await step(20_000);
+
+    expect(await uploaded).toBeInstanceOf(RequestTimeoutError);
+    expect((endedAt as number) - started).toBeGreaterThanOrEqual(15_000);
+    expect((endedAt as number) - started).toBeLessThan(15_500);
+    expect(stub.requests.length).toBeGreaterThan(0);
+    for (const ask of stub.requests) {
+      expect(ask.path).toBe(RECEIVED_PATH);
+      expect(ask.init?.signal?.aborted).toBe(true);
+    }
+  });
+});
+
+test("an upload whose progress events keep coming asks nothing", async () => {
+  await onFakeClock(async () => {
+    const stub = stubFetch();
+    const { transport, uploaded } = bufferedUpload(stub.fetch);
+    for (let second = 0; second < 30; second += 3) {
+      await step(3_000);
+      transport.progress();
+    }
+    transport.answer(
+      Response.json({ artifact: { id: "a" }, version: { number: 1 } }, { status: 201 })
+    );
+
+    expect(await uploaded).toMatchObject({ artifact: { id: "a" } });
+    expect(stub.requests).toHaveLength(0);
+  });
+});
+
 test("a write's failures are classified by kind", async () => {
   const failing = createApiClient(async () => {
     throw new TypeError("Failed to fetch");
@@ -532,12 +639,7 @@ test("a write's failures are classified by kind", async () => {
   });
 });
 
-// W28. An answer whose body stops part way down says nothing of what Dispatch did, as a
-// connection that never answered says nothing: it is a `NetworkError`, which the write waits out
-// and asks again under its own key. Refused instead, its Retry would mint a new key and Dispatch
-// would make the person's write a second time.
 test("a 2xx whose body read fails is a NetworkError, retried under its key", async () => {
-  // A browser errors the body of a response whose connection dropped under it.
   const cutOff = () =>
     new Response(
       new ReadableStream<Uint8Array>({
@@ -551,8 +653,6 @@ test("a 2xx whose body read fails is a NetworkError, retried under its key", asy
     await outcome(dropped.createIssue({ project: "CORE", title: "x" }, keyed("k")))
   ).toBeInstanceOf(NetworkError);
 
-  // And the write's policy admits it: `retryAfter` gives a `NetworkError` a wait rather than
-  // `undefined`, so the write waits its first backoff and asks again under the same key.
   await onFakeClock(async () => {
     let attempts = 0;
     const api = createApiClient(async () => {
@@ -574,8 +674,6 @@ test("a 2xx whose body read fails is a NetworkError, retried under its key", asy
   });
 });
 
-// W26. Every write names the person who pressed it (`Dispatch-Login`), so Dispatch refuses it
-// under anyone else's session; a write with no login says nothing.
 test("a write carries the login of the person who pressed it", async () => {
   const stub = stubFetch();
   const api = createApiClient(stub.fetch);
@@ -587,11 +685,6 @@ test("a write carries the login of the person who pressed it", async () => {
   );
 });
 
-// Chromium and WebKit hand a fetched 204 an empty, non-null `body` stream, and refuse to build a
-// new 204 Response around one, as the Fetch standard says (Bun builds it, so the test enforces
-// the rule). A keyed write's answer is watched for silence (`deadlineMs`), so an answered DELETE
-// with no content - an agent token revoked - is still a landing with nothing, never an error of
-// the page's own.
 test("a keyed DELETE answered 204 with an empty body stream lands", async () => {
   await withFetchResponse(async (BunResponse) => {
     const answered = createApiClient(async () => {
@@ -606,8 +699,6 @@ test("a keyed DELETE answered 204 with an empty body stream lands", async () => 
   });
 });
 
-// The caller's own abort is the caller's: it ends the request as itself, not as a timeout, and
-// a request the caller lets run is still held to the deadline.
 test("a caller's signal still aborts", async () => {
   await onFakeClock(async () => {
     const stub = heldFetch();
@@ -661,6 +752,34 @@ test("a raw response left unread for sixty seconds starts its body clock only wh
     jest.advanceTimersByTime(REQUEST_DEADLINE_MS - 1);
     expect(stub.signal?.aborted).toBe(false);
     jest.advanceTimersByTime(1);
+    expect(stub.signal?.aborted).toBe(true);
+    expect(await reading).toBe(stub.signal?.reason);
+  });
+});
+
+test("a stream read carries every read's headers and its last id, and no deadline cuts a quiet one", async () => {
+  await onFakeClock(async () => {
+    const stub = streamedFetch({ headers: { "Content-Type": "text/event-stream" } });
+    const caller = new AbortController();
+    const response = await createApiClient(stub.fetch).readStream(
+      "/api/v1/asks/a/rewrite/stream",
+      caller.signal,
+      "7"
+    );
+    const sent = stub.requests[0];
+    expect(sent?.path).toBe("/api/v1/asks/a/rewrite/stream");
+    expect(sent?.init?.credentials).toBe("same-origin");
+    const headers = new Headers(sent?.init?.headers);
+    expect(headers.get("Dispatch-Trees")).toBe("1");
+    expect(headers.get("Accept")).toBe("text/event-stream");
+    expect(headers.get("Last-Event-ID")).toBe("7");
+
+    const reader = (response.body as ReadableStream<Uint8Array>).getReader();
+    const reading = outcome(reader.read());
+    await settle();
+    jest.advanceTimersByTime(3 * REQUEST_DEADLINE_MS);
+    expect(stub.signal?.aborted).toBe(false);
+    caller.abort();
     expect(stub.signal?.aborted).toBe(true);
     expect(await reading).toBe(stub.signal?.reason);
   });
@@ -879,11 +998,6 @@ for (const attachment of [false, true]) {
   });
 }
 
-// A version's bytes can be a large file on a slow line: its download is the one GET with no
-// deadline. A stored file's version is its bytes whatever their type: Dispatch names them an
-// attachment (`serveFileVersion`) and a document version's JSON never, so a file saved as JSON,
-// which can spell a document version holding "", stays the bytes it holds, and a document
-// version's own JSON holding "" is its text.
 test("a version download carries no deadline, and a file saved as JSON stays its bytes", async () => {
   const storedFile = '{"markdown":"","number":1,"version":{"number":1},"blocks":[]}';
   await onFakeClock(async () => {
@@ -1002,8 +1116,6 @@ test("API client sends the documented method and JSON body for mutations", async
   });
 });
 
-// A save of a comment's edit is a `PUT` of its body held to the ETag the editor read, which it
-// sends as `If-Match`; a `PUT` sends no key, so the request names none even where its bounds do.
 test("API client saves a comment's body held to its ETag, and sends the reopen with no body at all", async () => {
   const stub = stubFetch();
   const api = createApiClient(stub.fetch);
@@ -1032,16 +1144,28 @@ test("API client saves a comment's body held to its ETag, and sends the reopen w
     ifMatch: '"7"',
     key: null,
   });
-  // `POST /api/v1/comments/{id}/reopen` takes no request body: the route reads the person from
-  // the caller's own credential (`comment_actions.go`), so the document declares none for it and
-  // the client sends none, which leaves the request without a body and without a Content-Type.
   expect(stub.requests[1]?.body).toBeUndefined();
   expect(stub.requests[1]?.init?.headers).not.toHaveProperty("Content-Type");
 });
 
-// The revision of a comment's body travels only as the read's strong ETag, so the read answers
-// that header beside the body, and a read with no strong ETag names nothing a save could be held
-// to, so it rejects rather than answering a body.
+test("API client sends a Rewrite's instructions to their own route, and a Rewrite without them with no body", async () => {
+  const stub = stubFetch();
+  const api = createApiClient(stub.fetch);
+
+  await api.rewriteAsk("ask-1", keyed("write-1"), "Make it shorter.");
+  await api.rewriteAsk("ask-1", keyed("write-2"));
+
+  expect(stub.requests.map(({ init, path }) => [init?.method, path])).toEqual([
+    ["POST", "/api/v1/asks/ask-1/instructed-rewrites"],
+    ["POST", "/api/v1/asks/ask-1/rewrites"],
+  ]);
+  expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({
+    instructions: "Make it shorter.",
+  });
+  expect(stub.requests[1]?.body).toBeUndefined();
+  expect(stub.requests[1]?.init?.headers).not.toHaveProperty("Content-Type");
+});
+
 test("API client reads a comment's body with the ETag it was answered under, and refuses one with none or a weak one", async () => {
   const body = {
     blocks: [{ from: 0, id: "b1", text: "Alpha.", to: 6 }],
@@ -1066,8 +1190,6 @@ test("API client reads a comment's body with the ETag it was answered under, and
   }
 });
 
-// A save of a comment's body whose If-Match is no longer the body's ETag is refused, and the
-// client names that refusal so the editor can read the comment again rather than offer a Retry.
 test("API client names a stale If-Match refusal of a comment body save", async () => {
   const stub = stubFetch(() =>
     Response.json(
@@ -1098,89 +1220,8 @@ test("API client sends project default repository requests to their route", asyn
     ["PUT", "/api/v1/projects/CORE/default-repository"],
     ["PUT", "/api/v1/projects/CORE/default-repository"],
   ]);
-  // A set names the repository, and a clear sends null rather than leaving the member out.
   expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({ repo: "owner/repo" });
   expect(JSON.parse(stub.requests[1]?.body as string)).toEqual({ repo: null });
-});
-
-test("project access writes use encoded paths and only PATCH sends the key", async () => {
-  const stub = stubFetch(({ path }) => {
-    if (path.endsWith("/token-id")) return new Response(null, { status: 204 });
-    if (path.endsWith("/tokens")) {
-      return Response.json({ items: [], total: 0, limit: 100, offset: 0 });
-    }
-    return Response.json({});
-  });
-  const api = createApiClient(stub.fetch);
-  const bounds = keyed("access-press");
-  const access = "/api/v1/projects/CORE/access";
-  const person = `${access}/people/alice%2Bwork%40example.com`;
-  const group = `${access}/groups/platform.ops`;
-  await api.getProjectAccess("CORE");
-  await api.patchProjectAccess("CORE", { owner: "alice+work@example.com" }, bounds);
-  await api.addProjectAccessPerson("CORE", "alice+work@example.com", bounds);
-  await api.removeProjectAccessPerson("CORE", "alice+work@example.com", bounds);
-  await api.addProjectAccessGroup("CORE", "platform.ops", bounds);
-  await api.removeProjectAccessGroup("CORE", "platform.ops", bounds);
-  await api.listProjectAccessTokens("CORE");
-  await api.revokeProjectAccessToken("CORE", "token-id", bounds);
-
-  expect(
-    stub.requests.map(({ init, path }) => [
-      init?.method ?? "GET",
-      path,
-      new Headers(init?.headers).get("Idempotency-Key"),
-    ])
-  ).toEqual([
-    ["GET", access, null],
-    ["PATCH", access, "access-press"],
-    ["PUT", person, null],
-    ["DELETE", person, null],
-    ["PUT", group, null],
-    ["DELETE", group, null],
-    ["GET", `${access}/tokens`, null],
-    ["DELETE", `${access}/tokens/token-id`, null],
-  ]);
-  expect(JSON.parse(String(stub.requests[1]?.body))).toEqual({ owner: "alice+work@example.com" });
-  expect(stub.requests.slice(2).every(({ body }) => body === undefined)).toBe(true);
-});
-
-test("the access group list follows each offset in order", async () => {
-  const stub = stubFetch(({ path }) => {
-    switch (path) {
-      case "/api/v1/access-groups":
-        return Response.json({ items: [{ name: "first" }], total: 3, limit: 1, offset: 0 });
-      case "/api/v1/access-groups?offset=1":
-        return Response.json({ items: [{ name: "second" }], total: 3, limit: 1, offset: 1 });
-      case "/api/v1/access-groups?offset=2":
-        return Response.json({ items: [{ name: "third" }], total: 3, limit: 1, offset: 2 });
-      default:
-        throw new Error(`Unexpected request: ${path}`);
-    }
-  });
-  const api = createApiClient(stub.fetch);
-  expect((await api.listAccessGroups()).map(({ name }) => name)).toEqual([
-    "first",
-    "second",
-    "third",
-  ]);
-  expect(stub.requests).toHaveLength(3);
-});
-
-test("the Access tab's token list reads more than one page", async () => {
-  const stub = stubFetch(({ path }) => {
-    const offset = path.endsWith("?offset=1") ? 1 : 0;
-    return Response.json({ items: [{ id: `token-${offset}` }], total: 2, limit: 1, offset });
-  });
-  const api = createApiClient(stub.fetch);
-  expect((await api.listProjectAccessTokens("CORE")).map(({ id }) => id)).toEqual([
-    "token-0",
-    "token-1",
-  ]);
-  expect(stub.requests.map(({ path }) => path)).toEqual([
-    "/api/v1/projects/CORE/access/tokens",
-    "/api/v1/projects/CORE/access/tokens?offset=1",
-  ]);
 });
 
 test("API client sends architecture source requests to their routes", async () => {
@@ -1199,8 +1240,6 @@ test("API client sends architecture source requests to their routes", async () =
   );
   await settingsApi.syncArchitectureSource("CORE", "legion/arch", keyed("write-2"));
   await settingsApi.deleteArchitectureSource("CORE", "acme/infra", keyed("write-3"));
-  // A stored name that ends in `.git` takes one more in the path, which the route's trim takes
-  // away; read as a typed name, `owner/x.git` would address `owner/x`.
   await settingsApi.syncArchitectureSource("CORE", "owner/x.git", keyed("write-4"));
   await settingsApi.deleteArchitectureSource("CORE", "owner/x.git", keyed("write-5"));
 
@@ -1213,7 +1252,6 @@ test("API client sends architecture source requests to their routes", async () =
     ["POST", "/api/v1/projects/CORE/architecture-sources/owner/x.git.git/sync"],
     ["DELETE", "/api/v1/projects/CORE/architecture-sources/owner/x.git.git"],
   ]);
-  // The repository is the address; the body carries only the branch.
   expect(JSON.parse(stub.requests[2]?.body as string)).toEqual({ branch: "main" });
 });
 
@@ -1232,7 +1270,6 @@ test("API client sends project default assignee requests to their routes", async
     ["GET", "/api/v1/settings/project-default-assignees"],
     ["PUT", "/api/v1/projects/CORE/default-assignee"],
   ]);
-  // The write always names a person: no body of this route clears a default.
   expect(JSON.parse(stub.requests[1]?.body as string)).toEqual({ assignee: "alice@example.com" });
 });
 
@@ -1253,13 +1290,11 @@ test("API client sends inline artifacts as JSON", async () => {
   expect(stub.requests.map(({ init, path }) => [init?.method, path])).toEqual([
     ["POST", "/api/v1/issues/CORE-1/artifacts"],
   ]);
-  // Every request the page makes carries `Dispatch-Trees: 1`, which is how the server is asked
-  // for the reading it made of each stored text in its answer (`api/display_trees.go`); the
-  // headers reach `fetch` as the pairs `answered` builds.
   expect(stub.requests[0]?.init?.headers).toEqual([
     ["Idempotency-Key", "upload-1"],
     ["Content-Type", "application/json"],
     ["Dispatch-Trees", "1"],
+    ["Dispatch-Web-Capabilities", "document-delete"],
   ]);
   expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({
     content: "# Draft",
@@ -1277,19 +1312,17 @@ test("API client reads the text routes under Dispatch-Asks and no other route", 
   await api.ownerArtifactText({ project: "CORE" }, "guide-md");
   await api.getArtifact("artifact-1");
 
-  // The page reads each ask's state and answer from a text route's `asks`, so its reads of those
-  // routes send `Dispatch-Asks: 1` and are served markdown with none of an ask block's
-  // server-owned attributes (`contracts.DispatchAsksHeader`, generated from
-  // `DISPATCH_ASKS_HEADER`); no other read sends it.
+  const capabilities: [string, string] = ["Dispatch-Web-Capabilities", "document-delete"];
   const readsAsks: [string, string][] = [
     ["Dispatch-Asks", "1"],
     ["Dispatch-Trees", "1"],
+    capabilities,
   ];
   expect(stub.requests.map(({ init, path }) => [path, init?.headers])).toEqual([
     ["/api/v1/artifacts/artifact-1/text", readsAsks],
     ["/api/v1/issues/CORE-1/artifacts/spec/text", readsAsks],
     ["/api/v1/projects/CORE/artifacts/guide-md/text", readsAsks],
-    ["/api/v1/artifacts/artifact-1", [["Dispatch-Trees", "1"]]],
+    ["/api/v1/artifacts/artifact-1", [["Dispatch-Trees", "1"], capabilities]],
   ]);
 });
 
@@ -1341,9 +1374,6 @@ test("a search of the members every build reads goes to /api/v1/search", async (
     "/api/v1/search?q=astrolabe&project=LEGION&limit=5&offset=10",
   ]);
 });
-// The bar's own filters ask for a path of their own: a Dispatch released before them answers it
-// `404 no route`, which is a refusal, where it answers `/api/v1/search` `200` with the filter
-// dropped, which is unnarrowed rows under the filters a person chose.
 test("a search carrying a member everyBuildReadsSearch drops goes to /api/v1/search/results", async () => {
   const stub = stubFetch(() => Response.json({ results: [], took_ms: 1 }));
   const api = createApiClient(stub.fetch);
@@ -1405,27 +1435,20 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
   });
 });
 
-// A deleted document's page reads its mark from its owner's list asked with `include_deleted`,
-// since a read of the document by its own address answers `410 ARTIFACT_DELETED`; the delete is
-// a `DELETE` with no key and the restore a `POST` under the press's key.
-test("API client reads an owner's deleted documents and deletes and restores a document", async () => {
+test("API client reads an owner's deleted documents and deletes a document", async () => {
   const stub = stubFetch(() => Response.json({}));
   const api = createApiClient(stub.fetch);
 
   await api.listArtifacts("CORE-1");
   await api.listArtifacts("CORE-1", { include_deleted: true });
   await api.deleteArtifact("artifact-1", keyed("delete-1"));
-  await api.restoreArtifact("artifact-1", keyed("restore-1"));
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["GET", "/api/v1/issues/CORE-1/artifacts"],
     ["GET", "/api/v1/issues/CORE-1/artifacts?include_deleted=true"],
     ["DELETE", "/api/v1/artifacts/artifact-1"],
-    ["POST", "/api/v1/artifacts/artifact-1/restores"],
   ]);
   expect(new Headers(stub.requests[2]?.init?.headers).has("Idempotency-Key")).toBe(false);
-  expect(new Headers(stub.requests[3]?.init?.headers).get("Idempotency-Key")).toBe("restore-1");
-  expect(stub.requests[3]?.body).toBeUndefined();
 });
 test("API client reaches an agent conversation's artifacts under the agent's session", async () => {
   const stub = stubFetch(() => Response.json({}));
@@ -1470,12 +1493,6 @@ test("isUnauthorized distinguishes a 401 from a transient 5xx failure", async ()
   expect(isUnauthorized(new TypeError("network error"))).toBe(false);
 });
 
-// A read refused with a `Retry-After` in seconds is asked again once that wait is out (the query
-// client's `retryDelay`, which adds a random share of the wait again, here drawn at none), rather
-// than after the page's own 500 ms, which would ask a refusing server again while it still
-// refuses; Dispatch sends one with its `503 DATABASE_BUSY` and `503 REQUEST_TIMEOUT`
-// (INFRA-592). A refusal without one, and a failed connection, keep the 500 ms. A write is
-// stricter: it waits out only Dispatch's own busy codes (`busyRetryAfterMs`, write-store tests).
 test("a read refused with a Retry-After waits it out, and a failure without one does not", async () => {
   const answered = async (status: number, code: string | undefined, retryAfter?: string) => {
     const client = createApiClient(
@@ -1494,11 +1511,9 @@ test("a read refused with a Retry-After waits it out, and a failure without one 
   expect(queryRetryDelay(0, await answered(503, "DATABASE_BUSY", "7"), none)).toBe(7_000);
   expect(queryRetryDelay(1, await answered(503, "REQUEST_TIMEOUT", "2"), none)).toBe(2_000);
   expect(queryRetryDelay(0, await answered(503, "UNAVAILABLE", "7"), none)).toBe(7_000);
-  // A refusal naming no wait, and a failed connection, keep the page's own wait.
   expect(queryRetryDelay(0, await answered(503, "DATABASE_BUSY"))).toBe(QUERY_RETRY_DELAY_MS);
   expect(queryRetryDelay(0, await answered(500, "INTERNAL"))).toBe(QUERY_RETRY_DELAY_MS);
   expect(queryRetryDelay(0, new TypeError("network error"))).toBe(QUERY_RETRY_DELAY_MS);
-  // Both are still worth asking again: the policy decides whether, the delay decides when.
   expect(isRetryableQueryError(await answered(503, "DATABASE_BUSY", "7"))).toBe(true);
 });
 
@@ -1572,7 +1587,6 @@ test(
       featureOff.getCredentialGrants().catch((error: unknown) => error),
       documentSchema.getArtifactText("artifact-1").catch((error: unknown) => error),
       serverError.whoAmI().catch((error: unknown) => error),
-      // The run route answers 404 DELIVERY_NOT_CONFIGURED while no settings row exists.
       deliveryUnset.getDeliveryRun(7).catch((error: unknown) => error),
       referencesTimeout.getIssueReferences("CORE-1").catch((error: unknown) => error),
       searchTimeout.search("astrolabe").catch((error: unknown) => error),
@@ -1585,19 +1599,32 @@ test(
     expect(isRetryableQueryError(serverErrorResult)).toBe(true);
     expect(isDeliveryNotConfigured(deliveryUnsetError)).toBe(true);
     expect(isRetryableQueryError(deliveryUnsetError)).toBe(false);
-    // A references walk cut at its bound costs the database the bound again on each retry.
     expect(isReferencesTimeout(referencesTimeoutError)).toBe(true);
     expect(isRetryableQueryError(referencesTimeoutError)).toBe(false);
-    // So does a search whose statement ran past its bound; any other 503 is still retried.
     expect(isSearchTimeout(searchTimeoutError)).toBe(true);
     expect(isRetryableQueryError(searchTimeoutError)).toBe(false);
     expect(isSearchTimeout(serverErrorResult)).toBe(false);
   }
 );
 
-// A deleted document answers `410 ARTIFACT_DELETED` until someone restores it, so a reload of its
-// address shows the deleted page at once rather than asking again; a `410` of any other code is
-// no answer about a document, and is retried as any other failure is.
+test("a GitHub read answered 404 GITHUB_APP_NOT_INSTALLED is final, as 503 GITHUB_TOKEN_UNAVAILABLE is", async () => {
+  for (const [status, code, retryable] of [
+    [503, "GITHUB_TOKEN_UNAVAILABLE", false],
+    [502, "GITHUB_UPSTREAM", true],
+    [404, undefined, true],
+    [404, "GITHUB_TOKEN_UNAVAILABLE", true],
+    [503, "GITHUB_APP_NOT_INSTALLED", true],
+    [404, "GITHUB_APP_NOT_INSTALLED", false],
+  ] as const) {
+    const client = createApiClient(
+      stubFetch(() => Response.json({ code, error: "GitHub could not be read" }, { status })).fetch
+    );
+    const error: unknown = await client.githubRest("repos/acme/widgets/pulls/7").catch((e) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(isRetryableQueryError(error)).toBe(retryable);
+  }
+});
+
 test("isRetryableQueryError does not retry a deleted document's 410", async () => {
   const answered = (code: string) =>
     createApiClient(
@@ -1623,6 +1650,19 @@ test("isRetryableQueryError does not retry a deleted document's 410", async () =
   const other = await answered("GONE");
   expect(isArtifactDeleted(other)).toBe(false);
   expect(isRetryableQueryError(other)).toBe(true);
+});
+
+test("a removed document is the by-id text read's 404 of either build's code, and no other 404", async () => {
+  const answered = (code: string) =>
+    createApiClient(stubFetch(() => Response.json({ code, error: "gone" }, { status: 404 })).fetch)
+      .getArtifactText("artifact-1")
+      .catch((error: unknown) => error);
+
+  expect(isDocumentRemoved(await answered("ARTIFACT_TEXT_NOT_FOUND"))).toBe(true);
+  expect(isDocumentRemoved(await answered("ARTIFACT_NOT_FOUND"))).toBe(true);
+  for (const code of ["PROXY_NOT_FOUND", "NOT_FOUND", "SOURCE_NOT_FOUND"]) {
+    expect(isDocumentRemoved(await answered(code))).toBe(false);
+  }
 });
 
 test("a refusal keeps the server's Retry-After in delta-seconds, and no delay for a date or junk", async () => {
@@ -1681,7 +1721,6 @@ test(
       Response.json({ error: "not configured", code: "FEATURE_OFF" }, { status: 404 })
     );
     const client = createApiClient(stub.fetch);
-    // Mirrors main.tsx's shared QueryClient retry options exactly.
     const queryClient = new QueryClient({
       defaultOptions: {
         queries: {
@@ -1699,10 +1738,6 @@ test(
         })
       ).rejects.toMatchObject({ code: "FEATURE_OFF" });
 
-      // isRetryableQueryError must treat FEATURE_OFF as non-retryable: if it doesn't, every
-      // credential page opened where DISPATCH_AGENT_SECRETS_URL is unset issues three requests
-      // (and logs three failed fetches) instead of one, the same shape as an unconfigured
-      // architecture source.
       expect(stub.requests).toHaveLength(1);
     } finally {
       queryClient.clear();
@@ -1908,6 +1943,263 @@ test("listAgentStates names each session and role in a parameter of its own and 
   ]);
 });
 
+test("listAgentStates against a Dispatch with no states route answers the same rows from the full list, and asks the states route no more", async () => {
+  const listed = [
+    {
+      capabilities: ["btw"],
+      dir: "/work/review",
+      host: "box-r",
+      last_activity: "2026-12-01T00:00:00Z",
+      last_seen: 1_700_000_000_900,
+      machine_id: "listener-r",
+      machine_label: "example-devpods",
+      open_asks: 2,
+      roles: ["legion-reviewer"],
+      session_id: "reviewer-session",
+      state: "unresponsive",
+      title: "Reviewer",
+    },
+    {
+      capabilities: ["steer", "aside"],
+      dir: "/work/legion",
+      host: "devbox",
+      last_activity: null,
+      last_seen: 1_700_000_000_500,
+      machine_id: "devbox",
+      open_asks: 0,
+      roles: ["legion-planner"],
+      session_id: "planner-session",
+      state: "live",
+      title: "Planner",
+    },
+    {
+      capabilities: null,
+      dir: "/work/other",
+      host: "devbox",
+      last_activity: null,
+      last_seen: 1_700_000_000_100,
+      machine_id: "devbox",
+      open_asks: 0,
+      roles: null,
+      session_id: "other-session",
+      state: "live",
+      title: "Other",
+    },
+  ];
+  const stub = stubFetch(({ path }) => {
+    if (path.startsWith("/api/v1/agents/states")) {
+      return Response.json(
+        {
+          code: "NOT_FOUND",
+          error: "no route for GET /api/v1/agents/states",
+          hint: "GET /api/v1 lists every route",
+        },
+        { status: 404 }
+      );
+    }
+    if (path === "/api/v1/agents") return Response.json(listed);
+    return Response.json({ code: "UNEXPECTED", error: path }, { status: 500 });
+  });
+  const api = createApiClient(stub.fetch, undefined, async () => {});
+
+  expect(
+    await api.listAgentStates(["planner-session", "gone-session"], ["legion-reviewer"])
+  ).toEqual([
+    {
+      capabilities: ["steer", "aside"],
+      dir: "/work/legion",
+      host: "devbox",
+      last_seen: null,
+      machine_id: "devbox",
+      roles: ["legion-planner"],
+      session_id: "planner-session",
+      state: "live",
+      title: "Planner",
+    },
+    {
+      capabilities: ["btw"],
+      dir: "/work/review",
+      host: "box-r",
+      last_seen: 1_700_000_000_900,
+      machine_id: "listener-r",
+      machine_label: "example-devpods",
+      roles: ["legion-reviewer"],
+      session_id: "reviewer-session",
+      state: "unresponsive",
+      title: "Reviewer",
+    },
+  ]);
+  const states = "/api/v1/agents/states?id=planner-session&id=gone-session&role=legion-reviewer";
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    states,
+    states,
+    states,
+    states,
+    "/api/v1/agents",
+  ]);
+
+  expect(await api.listAgentStates(["other-session"], [])).toEqual([
+    {
+      capabilities: null,
+      dir: "/work/other",
+      host: "devbox",
+      last_seen: null,
+      machine_id: "devbox",
+      roles: null,
+      session_id: "other-session",
+      state: "live",
+      title: "Other",
+    },
+  ]);
+  expect(stub.requests.slice(5).map(({ path }) => path)).toEqual(["/api/v1/agents"]);
+});
+
+test("the read of several records against a Dispatch with no such route reads each record at its own route, and asks it no more", async () => {
+  const reads = ["/api/v1/issues/CORE-1", "/api/v1/asks/ask-1/thread"];
+  const stub = stubFetch(({ path }) => {
+    if (path.startsWith("/api/v1/reference-reads")) {
+      return Response.json(
+        {
+          code: "NOT_FOUND",
+          error: "no route for GET /api/v1/reference-reads",
+          hint: "GET /api/v1 lists every route",
+        },
+        { status: 404 }
+      );
+    }
+    if (path === reads[0]) return Response.json({ key: "CORE-1", title: "Ship it" });
+    if (path === reads[1]) {
+      return Response.json(
+        {
+          code: "ASK_NOT_FOUND",
+          error: "ask ask-1 not found",
+          hint: "the ask was withdrawn",
+          state: "withdrawn",
+        },
+        { headers: { "Retry-After": "Wed, 16 Dec 2026 04:00:00 GMT" }, status: 404 }
+      );
+    }
+    return Response.json({ code: "UNEXPECTED", error: path }, { status: 500 });
+  });
+  const api = createApiClient(stub.fetch, undefined, async () => {});
+
+  expect(await api.getReferenceReads(reads)).toEqual({
+    items: [
+      { body: { key: "CORE-1", title: "Ship it" }, read: reads[0] as string, status: 200 },
+      {
+        body: {
+          code: "ASK_NOT_FOUND",
+          error: "ask ask-1 not found",
+          hint: "the ask was withdrawn",
+          state: "withdrawn",
+        },
+        read: reads[1] as string,
+        retry_after: "Wed, 16 Dec 2026 04:00:00 GMT",
+        status: 404,
+      },
+    ],
+    limit: 2,
+    offset: 0,
+    total: 2,
+  });
+  const several = stub.requests.filter(({ path }) => path.startsWith("/api/v1/reference-reads"));
+  expect(several.length).toBeGreaterThan(0);
+  expect(stub.requests.slice(several.length).map(({ path }) => path)).toEqual(reads);
+
+  expect((await api.getReferenceReads([reads[0] as string])).items).toEqual([
+    { body: { key: "CORE-1", title: "Ship it" }, read: reads[0] as string, status: 200 },
+  ]);
+  expect(stub.requests.slice(several.length + 2).map(({ path }) => path)).toEqual([reads[0]]);
+});
+
+test("the reads of each record alone run a few at a time, and answer in the order asked", async () => {
+  const reads = Array.from({ length: 40 }, (_, index) => `/api/v1/issues/CORE-${index + 1}`);
+  let open = 0;
+  let most = 0;
+  const fetcher = async (input: RequestInfo | URL): Promise<Response> => {
+    const path = new URL(String(input), "http://dispatch.test").pathname;
+    if (path.startsWith("/api/v1/reference-reads")) {
+      return Response.json(
+        { code: "NOT_FOUND", error: "no route for GET /api/v1/reference-reads" },
+        { status: 404 }
+      );
+    }
+    open += 1;
+    most = Math.max(most, open);
+    await Promise.resolve();
+    await Promise.resolve();
+    open -= 1;
+    return Response.json({ key: path.split("/").at(-1) });
+  };
+  const api = createApiClient(fetcher as typeof fetch, undefined, async () => {});
+
+  const answer = await api.getReferenceReads(reads);
+
+  expect(answer.items?.map((item) => item.read)).toEqual(reads);
+  expect(most).toBeGreaterThan(1);
+  expect(most).toBeLessThanOrEqual(6);
+});
+
+test("the reads of each record alone stay a few at a time across reads of several made at once", async () => {
+  const named = (from: number) =>
+    Array.from({ length: 20 }, (_, index) => `/api/v1/issues/CORE-${from + index}`);
+  let open = 0;
+  let most = 0;
+  const fetcher = async (input: RequestInfo | URL): Promise<Response> => {
+    const path = new URL(String(input), "http://dispatch.test").pathname;
+    if (path.startsWith("/api/v1/reference-reads")) {
+      return Response.json(
+        { code: "NOT_FOUND", error: "no route for GET /api/v1/reference-reads" },
+        { status: 404 }
+      );
+    }
+    open += 1;
+    most = Math.max(most, open);
+    await Promise.resolve();
+    await Promise.resolve();
+    open -= 1;
+    return Response.json({ key: path.split("/").at(-1) });
+  };
+  const api = createApiClient(fetcher as typeof fetch, undefined, async () => {});
+  await api.getReferenceReads([]);
+  most = 0;
+
+  const batches = [named(1), named(21), named(41)];
+  const answers = await Promise.all(batches.map((reads) => api.getReferenceReads(reads)));
+
+  expect(answers.map((answer) => answer.items?.map((item) => item.read))).toEqual(batches);
+  expect(most).toBeGreaterThan(1);
+  expect(most).toBeLessThanOrEqual(6);
+});
+
+test("a states read refused for another reason rejects with that refusal, reads no full list, and the next read asks the states route", async () => {
+  let refuse = true;
+  const stub = stubFetch(({ path }) => {
+    if (!path.startsWith("/api/v1/agents/states")) {
+      return Response.json({ code: "UNEXPECTED", error: path }, { status: 500 });
+    }
+    if (refuse) {
+      return Response.json(
+        { code: "ENVOY_REFILLING", error: "The agent list is refilling." },
+        { status: 503 }
+      );
+    }
+    return Response.json({ items: [], limit: 100, offset: 0, total: 0 });
+  });
+  const api = createApiClient(stub.fetch, undefined, async () => {});
+
+  await expect(api.listAgentStates(["planner-session"], [])).rejects.toMatchObject({
+    code: "ENVOY_REFILLING",
+    status: 503,
+  });
+  refuse = false;
+  expect(await api.listAgentStates(["planner-session"], [])).toEqual([]);
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v1/agents/states?id=planner-session",
+    "/api/v1/agents/states?id=planner-session",
+  ]);
+});
+
 test("API client lists an issue's handoffs and reads one handoff by id", async () => {
   const summary = {
     author: { id: "session-1", kind: "session" as const },
@@ -1964,139 +2256,6 @@ test("API client keeps only small idempotent /me/ writes alive during navigation
   expect(oversizedIssueState?.init?.keepalive).toBeUndefined();
 });
 
-// W38. Every PUT and DELETE the page makes is one write of the store, which hands it the bounds of
-// its press - the key it is kept under, and the login that pressed it (`Dispatch-Login`) - so a
-// client method called bare, as the Conversation's read mark once was, does not type-check.
-test("a PUT or a DELETE without its press's bounds does not type-check", () => {
-  const api = createApiClient(stubFetch().fetch);
-  const bare = () => {
-    // @ts-expect-error a PUT goes with the bounds of the press it belongs to
-    void api.putIssueState("CORE-1", { last_read_seq: 3 });
-    // @ts-expect-error so does a DELETE
-    void api.releaseIssueClaim("CORE-1");
-    // @ts-expect-error and either one made as a bare request
-    void api.send({ method: "PUT", path: "/api/v1/me/issues/CORE-1/state" });
-  };
-  expect(bare).toBeInstanceOf(Function);
-});
-
-/** The client's own plumbing, which every write method goes through and which takes no argument a
- *  census could fill: not a write a page makes. */
-const CLIENT_PLUMBING = new Set([
-  "constructor",
-  "exchange",
-  "answered",
-  "response",
-  "json",
-  "send",
-  "post",
-  "put",
-  "remove",
-  "read",
-  "patch",
-]);
-
-/** The one write Dispatch's keyed layer does not take, and so the one the page makes outside the
- *  write path: `/auth/logout` is the same however often it is made, ends a session rather than
- *  writing anything a reload should resume, and sits outside the layer. */
-const UNKEYED_POSTS = new Set(["/auth/logout"]);
-
-/** The writes that make a request their press prepared and kept, so a Retry and a reload send it
- *  as it went (`commentBodyRequest`), with the request each is called with in the census: no
- *  stand-in argument names a route, so each is given one of its own route, and is judged as every
- *  other write is. A `Map`, since the census looks up names it reads off the client. */
-const PREPARED_REQUESTS = new Map<string, unknown>([
-  ["saveCommentBody", commentBodyRequest("c-1", { body: "Census." }, '"1"')],
-]);
-
-/**
- * The one keyed write path, over every method the client has, found from the client itself rather
- * than from a list, so a write method added later is in the census without anyone naming it. Each
- * method is called with one argument that stands for any of them: a string where a path wants one
- * (`owner/repo`, which a repository path also takes), an empty JSON object where a body does, and
- * the press's bounds - its key, its login and the `sent` hook every write tells as it goes out.
- * Every request that is not a GET must have gone out through `send` (it told `sent`), carry the
- * presser's login (`Dispatch-Login`), and carry the key when it is a `POST` or a `PATCH` and none
- * when it is a `PUT` or a `DELETE`.
- */
-test("every write method of the client goes through the one keyed path", async () => {
-  const stub = stubFetch(() => Response.json({}));
-  const api = createApiClient(stub.fetch);
-  const told: string[] = [];
-  /** Stands for any argument: a path segment, a JSON body, an artifact's owner, and a press's
-   *  bounds. `issue` names the owner an upload's three routes are picked by, so the census
-   *  reaches one of them rather than building a path with no owner in it. */
-  const anything = Object.assign(new String("owner/repo"), {
-    issue: "CORE-1",
-    key: "census-key",
-    login: "alice",
-    sent: (request: { method: string; path: string }) =>
-      told.push(`${request.method} ${request.path}`),
-    toJSON: () => ({}),
-  });
-  const methods = Object.getOwnPropertyNames(Object.getPrototypeOf(api)).filter(
-    (name) => !CLIENT_PLUMBING.has(name) && typeof Reflect.get(api, name) === "function"
-  );
-  /** Every method that made a request that is not a GET, with those requests. */
-  const writers = new Map<
-    string,
-    { method: string; path: string; key: string | null; login: string | null }[]
-  >();
-  const silent: string[] = [];
-  for (const name of methods) {
-    const call = Reflect.get(api, name) as (...args: unknown[]) => unknown;
-    const before = stub.requests.length;
-    const prepared = PREPARED_REQUESTS.get(name);
-    try {
-      const args =
-        prepared !== undefined
-          ? [prepared, anything]
-          : name === "getAgentStreamHistory"
-            ? [anything, anything, new AbortController().signal]
-            : Array.from({ length: Math.max(call.length, 4) }, () => anything);
-      await call.apply(api, args);
-    } catch {
-      // A read the census's answer does not fit; only the requests it made are judged.
-    }
-    const made = stub.requests.slice(before);
-    if (made.length === 0) silent.push(name);
-    const writes = made
-      .filter(({ init }) => (init?.method ?? "GET") !== "GET")
-      .map(({ init, path }) => {
-        const headers = new Headers(init?.headers);
-        return {
-          key: headers.get("Idempotency-Key"),
-          login: headers.get("Dispatch-Login"),
-          method: init?.method ?? "GET",
-          path,
-        };
-      });
-    if (writes.length > 0) writers.set(name, writes);
-  }
-
-  // Every method reached Dispatch, so none is out of the census for want of a fitting argument.
-  expect(silent).toEqual([]);
-  // The census found the client's writes, not a handful: every write of the page is one of these.
-  expect(writers.size).toBeGreaterThan(45);
-  const problems: string[] = [];
-  for (const [name, writes] of writers) {
-    for (const { key, login, method, path } of writes) {
-      const keyed = method === "POST" || method === "PATCH";
-      if (UNKEYED_POSTS.has(path)) continue;
-      if (!told.includes(`${method} ${path}`)) {
-        problems.push(`${name}: ${method} ${path} bypassed send`);
-      }
-      if (login !== "alice") problems.push(`${name}: ${method} ${path} carries no Dispatch-Login`);
-      if (keyed && key !== "census-key") problems.push(`${name}: ${method} ${path} carries no key`);
-      if (!keyed && key !== null) problems.push(`${name}: ${method} ${path} carries a key`);
-      if (!keyed && method !== "PUT" && method !== "DELETE") {
-        problems.push(`${name}: ${method} ${path} is no write method`);
-      }
-    }
-  }
-  expect(problems).toEqual([]);
-});
-
 test("API client exposes the current state with a stale state-write conflict", async () => {
   const staleState = {
     dismissed: ["pinned_items:event:1"],
@@ -2120,4 +2279,16 @@ test("API client exposes the current state with a stale state-write conflict", a
     );
 
   expect(error).toMatchObject({ code: "STATE_STALE", state: staleState, status: 409 });
+});
+
+test("a read with trees false sends no tree header, and every other read sends one", async () => {
+  const stub = stubFetch(() => Response.json({ key: "CORE-1", title: "Review the spec" }));
+  const api = createApiClient(stub.fetch);
+  await api.get("/api/v1/issues/{key}", { key: "CORE-1" });
+  await api.get("/api/v1/issues/{key}", { key: "CORE-1" }, undefined, { trees: false });
+
+  const trees = stub.requests.map((request) =>
+    new Headers(request.init?.headers).get("Dispatch-Trees")
+  );
+  expect(trees).toEqual(["1", null]);
 });

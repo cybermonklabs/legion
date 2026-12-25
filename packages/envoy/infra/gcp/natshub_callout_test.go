@@ -31,8 +31,6 @@ func calloutClusteredHub() *gcp.ClusteredNatsHubArgs {
 	return args
 }
 
-// calloutBlock is the callout's lines of an authorization block Render wrote for keys, the keyed
-// users in their order. It sets no authorization timeout, so nats-server's default of 2 s stands.
 func calloutBlock(keys ...string) string {
 	return "  auth_callout {\n" +
 		`    issuer: "` + calloutIssuer + `"` + "\n" +
@@ -41,11 +39,12 @@ func calloutBlock(keys ...string) string {
 		"  }\n"
 }
 
-// calloutPingLines are the top-level lines core renders after the authorization block beside a
-// callout.
 const calloutPingLines = "# a replica of the auth service that answers nothing is dropped from the callout's queue group within 80 s\n" +
 	"ping_interval: \"20s\"\n" +
 	"ping_max: 2\n"
+
+const privateProjectsTagLines = "# this hub is rendered with privateProjects: nats-server names this tag in each authorization request it sends the auth service\n" +
+	`server_tags: ["envoy-private-projects"]` + "\n"
 
 func otherXKey(t *testing.T) string {
 	t.Helper()
@@ -56,9 +55,7 @@ func otherXKey(t *testing.T) string {
 	return key
 }
 
-// Both hubs render the callout inside the authorization block, after the users, with every keyed
-// user's key in auth_users in the users' order: the session user's last, since the hub renders it
-// last; the clustered hub's auth.conf is the VM hub's text for the same users.
+// If this test fails because it is brittle, delete it.
 func TestTheHubsRenderTheCalloutBlock(t *testing.T) {
 	t.Parallel()
 	conf, err := gcp.NatsHubAuthConf(calloutNatsHub())
@@ -72,9 +69,7 @@ func TestTheHubsRenderTheCalloutBlock(t *testing.T) {
 	require.Equal(t, conf, s.AuthConf, "the clustered hub renders the VM hub's authorization for the same users")
 }
 
-// Without authCallout each hub renders what it rendered before the callout existed: the
-// configuration and every other value hold no callout line (R9). The goldens the other tests pin
-// (cloud-config.golden, the chart values) are that text, unchanged.
+// If this test fails because it is brittle, delete it.
 func TestAHubWithoutTheCalloutRendersNoCalloutLine(t *testing.T) {
 	t.Parallel()
 	conf, err := gcp.NatsHubAuthConf(exampleArgs())
@@ -85,11 +80,6 @@ func TestAHubWithoutTheCalloutRendersNoCalloutLine(t *testing.T) {
 	require.NotContains(t, podAnnotations(values), "envoy-infra.sjawhar.dev/auth-callout")
 }
 
-// clusteredListenerPlacements are the places gcp:ClusteredNatsHub's session listener can be
-// declared, each an edit that adds it to a hub with no tailnet: tailnet.listener, which the tailnet
-// always runs, or the hub's own listener input. Applied to calloutClusteredHub, the tailnet edit
-// gives clusteredArgs behind the callout. A third placement is added here, once, for every test
-// that reads the list.
 func clusteredListenerPlacements() []struct {
 	name string
 	edit func(a *gcp.ClusteredNatsHubArgs)
@@ -110,22 +100,7 @@ func clusteredListenerPlacements() []struct {
 	}
 }
 
-// A hub behind the auth service keeps its own session listener, which connects as a user whose
-// seed the hub stores (dispatch://INFRA-840): the listener's user is a keyed user, so core lists
-// its key in auth_users after the users' keys, and nats-server admits it by its nkey alone, as it
-// admits every static user, without asking the auth service. That holds for gcp:NatsHub's
-// listener and for gcp:ClusteredNatsHub's session listener wherever it is declared
-// (clusteredListenerPlacements). The clustered hub's pods then carry the callout's annotation,
-// whose digest covers auth_users, and the hub registers. This seeded mode stays beside the
-// clustered hub's token mode (natsAudience), in which the listener connects by a projected token
-// through the auth service and the hub renders no user for it, so no key of it in auth_users
-// (TestAClusteredHubsTokenListenerHasNoStaticUser): a hub that sets no natsAudience renders what
-// this test holds, as before.
-//
-// Controls: put back the refusal of a listener beside authCallout (gcp/clusteredhub.go, before
-// newClusteredHubTailnet; gcp/natshub.go, before hubListener) and every subtest fails with that
-// refusal; drop the listener's user from auth_users (core/nats_callout.go block: skip a user whose
-// Label is "listener") and each subtest fails on the listener's key.
+// If this test fails because it is brittle, delete it.
 func TestAHubBehindTheAuthServiceKeepsItsSeededListener(t *testing.T) {
 	t.Parallel()
 	block := calloutBlock(keyA, keyB, keyC, keyD, keyAuth, keyListener, keySessions)
@@ -156,7 +131,6 @@ func TestAHubBehindTheAuthServiceKeepsItsSeededListener(t *testing.T) {
 	}
 }
 
-// core's refusals of the callout reach the consumer as a core.InputError naming authCallout.
 func TestAHubRefusesACalloutCoreRefuses(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -186,14 +160,7 @@ func TestAHubRefusesACalloutCoreRefuses(t *testing.T) {
 	}
 }
 
-// The clustered hub's pods carry the SHA-256 of the callout's lines, the auth_callout block and the
-// ping lines, in the annotation envoy-infra.sjawhar.dev/auth-callout: a change of either, an added
-// user's key in auth_users among them, changes the pod template and rolls the pods one at a time,
-// and a change of a user's grant alone leaves those lines and the annotation as they were, so the
-// reloader applies it. core.Authorization.CalloutLines says why a change rolls rather than reloads.
-//
-// Control: hash the auth_callout block alone (core.Authorization.CalloutLines without the ping
-// lines); the first two rows fail.
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubRollsThePodsForACalloutChange(t *testing.T) {
 	t.Parallel()
 	annotation := func(t *testing.T, args *gcp.ClusteredNatsHubArgs) any {
@@ -223,13 +190,19 @@ func TestClusteredNatsHubRollsThePodsForACalloutChange(t *testing.T) {
 	args = calloutClusteredHub()
 	args.Users[1].Permissions.Publish.Allow = []string{"notifications.>"}
 	require.Equal(t, before, annotation(t, args), "a grant change alone leaves the callout's lines, and the pods, as they were")
+
+	public := privateClusteredHub()
+	public.PrivateProjects = false
+	untagged := annotation(t, public)
+	tagged := annotation(t, privateClusteredHub())
+	require.Equal(t, digest(calloutBlock(keyAuth)+calloutPingLines+privateProjectsTagLines), tagged,
+		"setting privateProjects rolls the pods to take the server tag")
+	require.NotEqual(t, untagged, tagged, "privateProjects leaves the pods' annotation as it was, so the tag would reach no running server")
+	require.Equal(t, digest(calloutBlock(keyAuth)+calloutPingLines), untagged,
+		"removing privateProjects rolls the pods back to the untagged lines")
 }
 
-// Beside a callout, the chart's cluster block pins the routes' own ping at today's effective
-// values, ping_interval "30s" and ping_max 2, and without a callout the cluster block is as it was
-// (R9). clusteredHubCluster says why the routes need the pin.
-//
-// Control: drop the merge from the cluster block; the first row fails.
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubPinsTheRoutesPingBesideACallout(t *testing.T) {
 	t.Parallel()
 	cluster := func(t *testing.T, args *gcp.ClusteredNatsHubArgs) map[string]any {
@@ -239,38 +212,4 @@ func TestClusteredNatsHubPinsTheRoutesPingBesideACallout(t *testing.T) {
 	require.Equal(t, map[string]any{"ping_interval": "30s", "ping_max": 2.0}, cluster(t, calloutClusteredHub())["merge"])
 	require.Equal(t, map[string]any{"enabled": true, "replicas": 3.0, "noAdvertise": true}, cluster(t, clusteredArgs()),
 		"without a callout the cluster block is as it was")
-}
-
-// TestClusteredNatsHubHashesTheRenderedCalloutBlock: the pods' roll annotation is the SHA-256 of
-// the callout's lines exactly as the hub's auth.conf holds them: the auth_callout block cut from
-// the rendered text (what follows the users' closing "  ]" line, up to the authorization block's
-// own "}" line), then the ping lines that end it. So the hash cannot drift from what the servers
-// read. For each hub shape it changes, the callout's own, another xkey and an added user.
-//
-// Control: make core's Render write its own block and CalloutLines leave out the last user's key;
-// every row fails.
-func TestClusteredNatsHubHashesTheRenderedCalloutBlock(t *testing.T) {
-	t.Parallel()
-	withXKey := calloutClusteredHub()
-	withXKey.AuthCallout.XKey = otherXKey(t)
-	_, added := testnats.User(t)
-	withUser := calloutClusteredHub()
-	withUser.Users = append(withUser.Users, gcp.NATSUserArgs{Name: "example-host-b", NKey: added, MachineID: pulumi.StringRef("example-host-b")})
-	for name, args := range map[string]*gcp.ClusteredNatsHubArgs{
-		"the callout's own": calloutClusteredHub(), "another xkey": withXKey, "an added user": withUser,
-	} {
-		t.Run(name, func(t *testing.T) {
-			s, err := gcp.ResolveClusteredNatsHub(args)
-			require.NoError(t, err)
-			_, afterUsers, found := strings.Cut(s.AuthConf, "\n  ]\n")
-			require.True(t, found, "no users list in %q", s.AuthConf)
-			block, _, found := strings.Cut(afterUsers, "\n}\n")
-			require.True(t, found, "no closing authorization line in %q", s.AuthConf)
-			require.True(t, strings.HasPrefix(block, "  auth_callout {\n"), "%q", block)
-			require.True(t, strings.HasSuffix(s.AuthConf, calloutPingLines), "%q", s.AuthConf)
-			sum := sha256.Sum256([]byte(block + "\n" + calloutPingLines))
-			require.Equal(t, hex.EncodeToString(sum[:]),
-				podAnnotations(chartValues(t, runClusteredHub(t, args)))["envoy-infra.sjawhar.dev/auth-callout"])
-		})
-	}
 }

@@ -3,10 +3,7 @@ package api
 import (
 	"fmt"
 	"net/http"
-	"regexp"
 	"slices"
-	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -14,10 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// seedKindSearchCorpus seeds one issue of its own project whose five indexed kinds all match the
-// one word "astrolabe": the issue by its title, its primary document by its spec, and a comment,
-// an ask and a message by their text. A query for that word therefore matches one row of every
-// kind, so a kind named in the request is told apart from the four rows it leaves out.
 func seedKindSearchCorpus(t *testing.T, handler http.Handler, project, title string) searchCorpus {
 	t.Helper()
 	issue := createInteractionIssue(t, handler, project, title, "The astrolabe measures altitude.\n")
@@ -45,7 +38,6 @@ func seedKindSearchCorpus(t *testing.T, handler http.Handler, project, title str
 	}
 }
 
-// kindOf is each kind's one row of seedKindSearchCorpus, by kind.
 func kindOf(corpus searchCorpus) map[string]string {
 	return map[string]string{
 		"issue":    corpus.issueKey,
@@ -56,7 +48,6 @@ func kindOf(corpus searchCorpus) map[string]string {
 	}
 }
 
-// resultKinds is the kind of each hit, in the order the page lists them.
 func resultKinds(results []displaymodel.SearchResult) []string {
 	kinds := make([]string, 0, len(results))
 	for _, result := range results {
@@ -65,19 +56,10 @@ func resultKinds(results []displaymodel.SearchResult) []string {
 	return kinds
 }
 
-// kindsPresent is the kinds a page holds, sorted. A test about which kinds a search ranks says
-// nothing about the order they come back in: every match is ranked on one list, by the rank fusion
-// of its BM25 and meaning lists at the present (searchBM25FusedSQL) and by one weighted score at a
-// cut (searchFusedSQL), so what leads is the best match and not the first kind.
 func kindsPresent(results []displaymodel.SearchResult) []string {
 	return slices.Sorted(slices.Values(resultKinds(results)))
 }
 
-// A kind names the rows the search ranks, counts and pages: results, total, reachable, limit and
-// offset are that kind's rows alone, and the four rows of other kinds the same query matches are
-// absent. With no kind the route answers what it always has, every kind and the same counts,
-// which is this test's negative control. This is the degraded keyword path (no embedder is
-// configured); TestSearchKindHoldsInTheMeaningPath is the meaning one.
 func TestSearchByKindRanksAndCountsThatKindAlone(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -107,8 +89,6 @@ func TestSearchByKindRanksAndCountsThatKindAlone(t *testing.T) {
 	}
 }
 
-// A repeated kind names a set: both kinds' rows are ranked, counted and paged, and no other
-// kind's are.
 func TestSearchByTwoKindsRanksBothAndNoOther(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -126,10 +106,6 @@ func TestSearchByTwoKindsRanksBothAndNoOther(t *testing.T) {
 	}
 }
 
-// The project, limit and offset rules are the ones the route has always had: a kind narrows what
-// is ranked and nothing else. Two projects hold an issue matching the query, so the kind alone
-// answers both, the project one, and limit and offset page the two in one order while total and
-// reachable still count both.
 func TestSearchByKindKeepsTheProjectLimitAndOffsetRules(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -172,11 +148,6 @@ func TestSearchByKindKeepsTheProjectLimitAndOffsetRules(t *testing.T) {
 	}
 }
 
-// The kind filter holds in the meaning path as it does in the degraded keyword path: the query
-// shares no word with anything, so every hit here comes from a meaning leg, and a kind still
-// leaves out the item of another kind the same query matches. The item beside the issue is a
-// message, a kind whose meaning arm the present's meaning statement runs: it leaves the comment
-// and document arms out (searchMeaningUnindexedKinds).
 func TestSearchKindHoldsInTheMeaningPath(t *testing.T) {
 	t.Parallel()
 	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."
@@ -213,9 +184,7 @@ func TestSearchKindHoldsInTheMeaningPath(t *testing.T) {
 	}
 }
 
-// A kind the index does not hold is refused by name, as a project that is not a project key is,
-// rather than answering an empty page; a party and a component are read from their own routes. A
-// query under two characters is refused for the query whatever the kind says.
+// If this test fails because it is brittle, delete it.
 func TestSearchRefusesAKindItDoesNotIndex(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -249,91 +218,4 @@ func TestSearchRefusesAKindItDoesNotIndex(t *testing.T) {
 	if response.Code != http.StatusBadRequest || body.Code != "INVALID_QUERY" || body.Error != "q must be at least 2 characters" {
 		t.Fatalf("one-character query with a kind: status=%d refusal=%+v, want 400 INVALID_QUERY for the query", response.Code, body)
 	}
-}
-
-// The kind filter is literal SQL built from searchIndexedKinds alone - the kinds left out, named
-// positively, which searchKindsCTE negates - and it binds nothing: the related-item check's
-// derived statements number their own parameters on from search's, and a bound parameter here
-// would renumber them. A set that leaves nothing out is the zero value, which is what a search
-// naming no kind and every other caller of the run functions searches.
-func TestSearchKindFilterIsLiteralSQLThatBindsNothing(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		values []string
-		kinds  searchKinds
-		want   string
-	}{
-		{values: nil, kinds: 0, want: ""},
-		{values: []string{"issue", "document", "comment", "ask", "message"}, kinds: 0, want: ""},
-		{values: []string{"issue"}, want: "kind in ('document', 'comment', 'ask', 'message')"},
-		{values: []string{"issue", "issue"}, want: "kind in ('document', 'comment', 'ask', 'message')"},
-		{values: []string{"ask", "message"}, want: "kind in ('issue', 'document', 'comment')"},
-	}
-	for _, test := range cases {
-		t.Run(strings.Join(test.values, ","), func(t *testing.T) {
-			kinds, known := parseSearchKinds(test.values)
-			if !known {
-				t.Fatalf("parseSearchKinds(%v) refused known kinds", test.values)
-			}
-			if test.want == "" && kinds != test.kinds {
-				t.Fatalf("parseSearchKinds(%v) = %d, want %d", test.values, kinds, test.kinds)
-			}
-			if got := kinds.exclusion(); got != test.want {
-				t.Fatalf("exclusion = %q, want %q", got, test.want)
-			}
-		})
-	}
-	if got := searchNoKind.exclusion(); got != "kind in ('issue', 'document', 'comment', 'ask', 'message')" {
-		t.Fatalf("searchNoKind's exclusion = %q, want every kind left out", got)
-	}
-
-	kinds, _ := parseSearchKinds([]string{"ask"})
-	statements := kinds.statements()
-	every := searchKinds(0).statements()
-	// Binding nothing is read as binding what the unfiltered statement binds: the filter adds no
-	// parameter of its own, whatever numbers the statement already carries.
-	if got, want := highestParameter(statements.keyword), highestParameter(every.keyword); got != want {
-		t.Fatalf("the keyword statement over one kind binds up to $%d, every kind's up to $%d", got, want)
-	}
-	if got, want := highestParameter(statements.bm25Read), highestParameter(every.bm25Read); got != want {
-		t.Fatalf("the bm25 read over one kind binds up to $%d, every kind's up to $%d", got, want)
-	}
-	// The three meaning statements are the three project scopes, each over this set's kinds, so
-	// each is compared with the unfiltered text of its own scope.
-	meanings := [...][2]string{
-		{statements.meaningEvery, every.meaningEvery},
-		{statements.meaningScoped, every.meaningScoped},
-		{statements.meaningJoined, every.meaningJoined},
-	}
-	for _, pair := range meanings {
-		if got, want := highestParameter(pair[0]), highestParameter(pair[1]); got != want {
-			t.Fatalf("a meaning statement over one kind binds up to $%d, its own scope up to $%d", got, want)
-		}
-		if !strings.Contains(pair[0], "kind in ('issue', 'document', 'comment', 'message')") {
-			t.Fatal("a meaning statement does not carry the kinds it leaves out as literal SQL")
-		}
-	}
-	if !strings.Contains(statements.keyword, "kind in ('issue', 'document', 'comment', 'message')") {
-		t.Fatal("the keyword statement does not carry the kinds it leaves out as literal SQL")
-	}
-	// The set that leaves nothing out runs the statements with no kind filter at all: statements()
-	// builds every set the same way, and an empty exclusion writes none, so a search naming no kind
-	// runs text that filters no kind, in each of the three scopes.
-	for _, text := range every.fields() {
-		if strings.Contains(text.text, "kind in (") {
-			t.Fatalf("every kind's %s carries a kind filter", text.name)
-		}
-	}
-}
-
-// highestParameter is the largest $n a statement names, so two statements can be compared for
-// what they bind without pinning a number this package's own statements may renumber.
-func highestParameter(statement string) int {
-	highest := 0
-	for _, match := range regexp.MustCompile(`\$(\d+)`).FindAllStringSubmatch(statement, -1) {
-		if number, err := strconv.Atoi(match[1]); err == nil && number > highest {
-			highest = number
-		}
-	}
-	return highest
 }

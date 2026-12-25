@@ -16,10 +16,8 @@
 #    `secrets['DEPLOY_KEY']`, in any casing (GitHub resolves `secrets.deploy_key` too) —
 #    (a) runs no dependency code, (b) uses only the actions on CREDENTIALED_USES below, (c) sets
 #    `cache-mode: none`, and (d) names the deploy key only as `DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}`
-#    (the dot form) in the step-level `env:` of a step whose `run:` calls the one push command
-#    (PUSH_COMMAND), `release-push.sh push-tag`, as a command and through the checkout's own copy
-#    (behind `$GITHUB_WORKSPACE/`, as below), and nothing else; the workflow's `env:` reaches every
-#    job, so the key there is never allowed.
+#    in the step-level `env:` of a step that runs only the checkout's `release-push.sh push-pin`.
+#    A workflow or job `env:` would expose the key to other steps.
 # 2. A build job — one that runs dependency code — holds none of those five write scopes and no
 #    `secrets` reference but `secrets.GITHUB_TOKEN`, in its own text or the workflow's `env:` (so
 #    no deploy key, by dot or by index, no other secret and no `toJSON(secrets)`), declares
@@ -35,16 +33,9 @@
 # 3. Every `actions/checkout` (its owner and repository compared lower-cased, as GitHub resolves
 #    them) sets `persist-credentials: false` (the boolean), so no token is left in the checkout for
 #    a later step.
-# 4. release-envoy-listener.yaml's release_publish runs in the concurrency group
-#    `release-envoy-listener` with `cancel-in-progress: false` and `queue: max`: a pending job that
-#    GitHub cancelled for the next one would leave its commit in no release. That file's
-#    workflow-level group does not stand in for this one and does not weaken it: it coalesces runs
-#    before they start a job, so a waiting build is replaced by a newer push that still holds the
-#    commit and the replaced commit loses an image and a version number of its own, never its
-#    change (.github/ci-notes/release-envoy-listener.md#why-only-the-newest-waiting-push-builds-and-why-a-dispatch-is-never-replaced
-#    is the one copy of why); a run that reached release_publish has already built and pushed its
-#    image, and a run release-push.sh restart started is a workflow_dispatch in a group of its own,
-#    which no push replaces.
+# 4. Native pushes to main alone use the production queue; the newest waiting run takes its slot.
+#    The packages workflow calls both other publishers with the run's event SHA, only their existing
+#    scopes, and exactly the release Environment secrets their jobs read, each passed by its own name.
 # 5. A job's `if:` that calls `always()` tests `needs.<X>.result` for every X whose
 #    `needs.<X>.outputs` it reads; one that calls no `always()` belongs to a job with no skippable
 #    ancestor — no job upstream of it through `needs`, at any distance, carrying an `if:` of its
@@ -77,24 +68,8 @@
 #    steps and the local composite actions they use at any depth (read as the paragraph below
 #    says), only the remote actions on CREDENTIALED_USES, so no third-party action runs beside the
 #    term list; a local action this check cannot read is refused.
-# 9. A job of a workflow that runs on `workflow_run` (image-candidate.yaml, which pushes a branch
-#    run's image archive as data) checks out nothing, since no code of the run it reads may run
-#    where its credentials are, and its `if:` holds, each as a conjunct of its top level and with
-#    no `||` at that level: `github.event.workflow_run.head_repository.full_name ==
-#    github.repository` (a fork's run is never pushed),
-#    `github.event.workflow_run.head_branch != github.event.repository.default_branch` (the default
-#    branch publishes through its release, never as a candidate), and
-#    `github.event.workflow_run.event == 'workflow_dispatch'` (only a dispatch's run builds the
-#    branch head the candidate's tag names: a pull request's run builds the merge ref, and a merge
-#    group's or a push's run is no candidate). The terms are compared as
-#    written, with whitespace collapsed, a `${{ }}` around the whole and the parentheses around
-#    the whole or a conjunct dropped; their order and any other conjunct decide nothing.
-#    An if: holding a `${{` is refused unless it is one `${{ }}` from its first character to its
-#    last as YAML reads it: GitHub reads any other such text, a block scalar's trailing newline
-#    after the `}}` or a quoted `${{` in a condition written whole among them, as a string that
-#    is true whatever it holds, or not at all. A `${{` or `}}` left in the expression outside a
-#    single-quoted literal is refused too. The split into top-level terms is
-#    workflow_conditions.py's, beside this script.
+# 9. Only the Listener candidate publisher uses this workflow_run rule. It cannot check out code
+#    and can publish only the artifacts of a successful branch dispatch in this repository.
 #
 # "Runs dependency code" is a tripwire over named patterns, not a proof that no other code runs: a
 # step runs dependency code when its `uses:` starts with one of DEPENDENCY_USES, when the shell its
@@ -106,19 +81,20 @@
 # DOCKER_DEPENDENCY_LONG (`docker container run`, `docker image build`, `docker buildx build`, …),
 # past docker's global options (`--config /tmp/c`, `-H tcp://x`, `-D`), is a path with a
 # `scripts/` or `out/` component (`./scripts/x`, `../../scripts/x`, `out/x`,
-# `"$GITHUB_WORKSPACE/out/x"`), other than one of the two repository shell scripts
-# NOT_DEPENDENCY_SCRIPTS names (.github/scripts/release-push.sh and
-# .github/scripts/check-private-names.sh) run from the checkout, or is `release-push.sh
-# fold-notes`, at any path or none (`.github/scripts/release-push.sh fold-notes`), which runs
-# changie: release-push.sh's other commands are not dependency code, and fold-notes is. A command
-# runs one of the two from the checkout only when its word is the script's path behind
+# `"$GITHUB_WORKSPACE/out/x"`), other than a repository shell script in
+# NOT_DEPENDENCY_SCRIPTS run from the checkout. The release planner is dependency code because it
+# runs Changie. A command runs one of the exempt scripts from the checkout only when its word
+# is the script's path behind
 # `$GITHUB_WORKSPACE/` (or `${GITHUB_WORKSPACE}/`): a bare or `./` path, a `../` in front, or a
 # path from another directory names whatever file sits there once a working-directory or a `cd`
 # earlier in the `run:` has moved the shell, which this check cannot follow, so it is dependency
 # code. check-private-names.sh is not dependency code: it sources nothing, and runs bash builtins
 # and dirname, mktemp, rm, git (ls-files), grep, find, sort, xargs, env, sh, tr, cat and wc, all
-# the runner's own. The names jobs run it through .github/actions/private-names-packed-plugin
+# the runner's own. Publishers run it through .github/actions/private-names-packed-plugin
 # or .github/actions/private-names-release-notes.
+# dispatch-ci-input-scan.sh unpacks archives as data and runs the same private-name check.
+# release-registry-image.sh reads registry metadata and verifies an attestation. It
+# sources nothing and uses the runner's own tools, without running any image it reads.
 # The classification is of a command a step runs, never of a word a comment or another command's
 # argument holds: a script named only that way is no exemption. A step whose `uses:` is a local
 # action and no DEPENDENCY_USES entry is read through that action's action.yml: a composite action's
@@ -141,19 +117,20 @@
 # the boundary; this check is a tripwire on that boundary, and the pass-through class above (a
 # variable in command position, `xargs`, `nohup`, an unlisted program, a `bun` behind `docker -Dl
 # debug run`) is accepted on that ground.
-# Scope: the three release workflows, dispatch-grant-backfill.yaml, which puts a file on releases
-# already published, and image-candidate.yaml, listed in WORKFLOWS. Rules 1–3 and 6 read jobs with
-# steps, not reusable workflow calls such as release.yaml's worker_image. Rule 4 reads the job it
-# names. Rule 5 reads every job's `if:`, steps or not. Rule 9 reads every job of a workflow_run
-# workflow.
+# Scope: the production workflow, its two reusable publishers, dispatch-grant-backfill.yaml and
+# image-candidate.yaml. Rules 1–3 and 6 read jobs with steps. Rule 4 checks the calling edges.
+# Rule 5 reads job conditions, with and without steps.
 #
 # Run from anywhere: .github/scripts/check-release-credentials.sh
-# CI runs it in ci.yaml's lint job, and its tests in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_release_credentials, and its tests as
+# //.github/scripts:check_release_credentials_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 <<'PY'
+# The caller's PYTHONPATH stays after this directory: a Bazel target's declared PyYAML is there
+# (bazel/tools/defs.bzl).
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
 import json
 import os
 import re
@@ -189,8 +166,12 @@ LineLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapp
 RELEASE = Path(".github/workflows/release.yaml")
 LISTENER = Path(".github/workflows/release-envoy-listener.yaml")
 INFRA = Path(".github/workflows/release-envoy-infra.yaml")
+WORKER = Path(".github/workflows/worker-image.yaml")
+WORKER_BUILD = Path(".github/workflows/worker-image-build.yaml")
 CANDIDATE = Path(".github/workflows/image-candidate.yaml")
+CANDIDATE_BUILD = Path(".github/workflows/image-candidate-build.yaml")
 BACKFILL = Path(".github/workflows/dispatch-grant-backfill.yaml")
+DISPATCH_INPUTS = Path(".github/workflows/dispatch-ci-inputs.yaml")
 # The repository's checkout, where the script cds before Python runs.
 CHECKOUT = Path.cwd().resolve()
 
@@ -207,16 +188,25 @@ RELEASE_PUSH = ".github/scripts/release-push.sh"
 PRIVATE_NAMES_CHECK = ".github/scripts/check-private-names.sh"
 # The repository shell scripts under a scripts/ directory that are no dependency code, each at
 # this exact path (the header says what each runs).
-NOT_DEPENDENCY_SCRIPTS = (RELEASE_PUSH, PRIVATE_NAMES_CHECK)
+NOT_DEPENDENCY_SCRIPTS = (
+    RELEASE_PUSH,
+    PRIVATE_NAMES_CHECK,
+    ".github/scripts/dispatch-ci-input-inventory.py",
+    ".github/scripts/dispatch-ci-input-scan.sh",
+    ".github/scripts/release-create.sh",
+    ".github/scripts/release-publish-npm.sh",
+    ".github/scripts/release-publish-index.sh",
+    ".github/scripts/release-registry-image.sh",
+    ".github/scripts/repo-paths.sh",
+    "scripts/daemon-contract-order.sh",
+)
 # The workspace-root prefixes a command word must carry to run one of NOT_DEPENDENCY_SCRIPTS from
 # the checkout, wherever its step runs.
 WORKSPACE_ANCHORS = ("$GITHUB_WORKSPACE/", "${GITHUB_WORKSPACE}/")
 TRIPWIRE = f"{RELEASE_PUSH} no-credential"
-# The one release-push.sh command a step holding the deploy key may run: a release pushes its
-# tag, and nothing else pushes.
-PUSH_COMMAND = "release-push.sh push-tag"
+KEY_STEP = "only the checkout's release-push.sh push-pin"
 # The workflows this check reads, in this order: a workflow joins the check here.
-WORKFLOWS = [RELEASE, LISTENER, INFRA, BACKFILL, CANDIDATE]
+WORKFLOWS = [RELEASE, LISTENER, INFRA, WORKER, WORKER_BUILD, BACKFILL, CANDIDATE, CANDIDATE_BUILD, DISPATCH_INPUTS]
 # A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
 # for any X but GITHUB_TOKEN, `toJSON(secrets)` (the context and functions are case-insensitive,
 # as are secret names), or a bare `secrets` inside a `${{ … }}` expression (`${{ secrets }}`,
@@ -229,8 +219,7 @@ OTHER_SECRET = re.compile(
     re.IGNORECASE,
 )
 
-# What makes a step run dependency code. changie is a third-party binary, which `release-push.sh
-# fold-notes` runs in each release's build job to render that release's changelog entries.
+# Commands that run dependency code, including the third-party Changie binary.
 DEPENDENCY_COMMANDS = {
     "bun", "bunx", "go", "node", "npx", "pulumi", "mise", "make",
     "python", "python3", "pip", "uv", "cargo", "sudo", "changie",
@@ -288,8 +277,8 @@ CREDENTIALED_USES = {
 def is_release_push(command: str) -> bool:
     """Whether the command word names release-push.sh, at any path: what it is left with after a
     path relative to the checkout sheds its prefix, so a bare `release-push.sh`, the relative
-    `./release-push.sh` and `.github/scripts/release-push.sh` all read as the one script. dependency_command
-    asks it of a `fold-notes`, and rule 6 of a step that needs a checkout before it."""
+    `./release-push.sh` and `.github/scripts/release-push.sh` all read as the one script.
+    Rule 6 uses this to require a checkout before a release support step."""
     return PATH_PREFIX.sub("", command).rsplit("/", 1)[-1] == "release-push.sh"
 
 
@@ -330,8 +319,8 @@ def dependency_command(words: list[str]) -> str | None:
             return f"'docker {rest[0]} {rest[1]}'"
         return None
     path = PATH_PREFIX.sub("", command)
-    if is_release_push(command) and words[1:2] == ["fold-notes"]:
-        return f"'{command} fold-notes' (it runs changie)"
+    if path.rsplit("/", 1)[-1] == "release-plan.sh":
+        return f"'{command}' (it runs changie)"
     # The exemptions are the checkout's own scripts, run from the checkout (from_checkout), not a
     # name counted at any path or under any directory: release-push.sh's other commands and
     # check-private-names.sh are no dependency code, and a script elsewhere is not one of them,
@@ -503,19 +492,25 @@ def texts_of(node, path=(), line=0) -> list[tuple[tuple, int, str]]:
     return texts
 
 
+def deploy_key_step(run: str) -> bool:
+    commands = commands_of(run)
+    if len(commands) != 1:
+        return False
+    command, *args = commands[0]
+    return (
+        any(command == anchor + RELEASE_PUSH for anchor in WORKSPACE_ANCHORS)
+        and args[:1] == ["push-pin"]
+    )
+
+
 def deploy_key_allowed(steps: list, path: tuple, text: str) -> bool:
-    """`DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}` in the env of a step whose `run:` runs PUSH_COMMAND,
-    the checkout's release-push.sh (from_checkout) with `push-tag`, and nothing else: the dot form,
-    exactly, as the one value of that key."""
+    """Allow the key only in the env of the step that advances the release pin."""
     if len(path) != 4 or path[0] != "steps" or path[2:] != ("env", "DEPLOY_KEY"):
         return False
     if not DEPLOY_KEY_VALUE.fullmatch(text.strip()):
         return False
     run = steps[path[1]].get("run")
-    return isinstance(run, str) and any(
-        from_checkout(words[0]) and is_release_push(words[0]) and words[1:2] == ["push-tag"]
-        for words in commands_of(run)
-    )
+    return isinstance(run, str) and deploy_key_step(run)
 
 
 def describe(step: Mapping, index: int) -> str:
@@ -576,6 +571,16 @@ def check_job(
         for index, step in enumerate(steps)
         if (found := dependency_code(step, job, workflow, set()))
     ]
+    image_builder = (path, name) == (WORKER_BUILD, "build")
+    registry_only = image_builder and set(scopes) <= {"packages"} and not any(
+        OTHER_SECRET.search(text) for _, _, text in texts
+    )
+    registry_actions = {"docker/build-push-action", "docker/setup-buildx-action"} if registry_only else set()
+    if registry_only:
+        dependency = [
+            (index, step, found) for index, step, found in dependency
+            if str(step.get("uses", "")).split("@", 1)[0].lower() not in registry_actions
+        ]
 
     # 3. Every checkout leaves no token behind, whatever the job holds.
     for index, step in enumerate(steps):
@@ -630,10 +635,19 @@ def check_job(
         # 1b. Only the allow-listed actions.
         for index, step in enumerate(steps):
             uses = step.get("uses")
-            if isinstance(uses, str) and uses.split("@", 1)[0].lower() not in CREDENTIALED_USES:
+            if not isinstance(uses, str):
+                continue
+            scan_actions = {
+                "./.github/actions/private-names-packed-plugin",
+                "./.github/actions/private-names-release-notes",
+            }
+            for remote in action_uses(uses, set()) if uses in scan_actions else [uses]:
+                if remote.split("@", 1)[0].lower() in (CREDENTIALED_USES | registry_actions):
+                    continue
+                brought = "" if remote == uses else f", which brings in '{remote}'"
                 problem(
                     path, step.lines.get("uses", line_of(step, job_line)),
-                    f"job '{name}' holds a credential, but {describe(step, index)} uses '{uses}', "
+                    f"job '{name}' holds a credential, but {describe(step, index)} uses '{uses}'{brought}, "
                     f"which is not on the checker's allow-list for a job that holds a credential; "
                     f"add it there deliberately",
                 )
@@ -647,14 +661,14 @@ def check_job(
                 f"job '{name}' holds a credential, so it must set 'cache-mode: none' to restore "
                 f"no cache ({found})",
             )
-        # 1d. The deploy key reaches only the steps that run the push command.
+        # 1d. The deploy key reaches only the steps that run a push command and nothing else.
         for key_path, line, text in key_sites:
             if not deploy_key_allowed(steps, key_path, text):
                 problem(
                     path, line,
                     f"job '{name}' names secrets.DEPLOY_KEY at {describe_site(steps, key_path)}; "
                     f"the deploy key may appear only as 'DEPLOY_KEY: ${{{{ secrets.DEPLOY_KEY }}}}' "
-                    f"in the env of a step whose run calls {PUSH_COMMAND}",
+                    f"in the env of a step whose run calls {KEY_STEP}",
                 )
 
     # A names job holds the deployment's term list: only the allow-listed actions run beside it, so
@@ -857,25 +871,6 @@ def check_names_gates(path: Path, jobs: Mapping) -> None:
                     )
 
 
-# 9. A job of a workflow_run workflow pushes another run's output as data: it checks out nothing,
-# and its `if:` admits only another branch's run of this repository, from a dispatch.
-WORKFLOW_RUN_TERMS = (
-    (
-        "github.event.workflow_run.head_repository.full_name == github.repository",
-        "a run of another repository's code is never pushed",
-    ),
-    (
-        "github.event.workflow_run.head_branch != github.event.repository.default_branch",
-        "a run of the default branch publishes through its own release, never as a candidate",
-    ),
-    (
-        "github.event.workflow_run.event == 'workflow_dispatch'",
-        "only a dispatch's run builds the branch head its tag names (a pull request's run builds "
-        "the merge ref), and no other event's run is a candidate",
-    ),
-)
-
-
 def triggers_of(doc: Mapping) -> list[str]:
     """The events a workflow's `on:` names, as a word, a list or a mapping. YAML 1.1, which this
     loader reads, takes the key `on` for the boolean true."""
@@ -887,37 +882,35 @@ def triggers_of(doc: Mapping) -> list[str]:
     return []
 
 
-def check_workflow_run(path: Path, jobs: Mapping) -> None:
+def check_candidate_publisher(doc: Mapping, jobs: Mapping) -> None:
+    if set(triggers_of(doc)) != {"workflow_run"}:
+        problem(CANDIDATE, doc.lines.get("on", 1), "the candidate publisher must run only on workflow_run")
+    required = (
+        f"github.event.workflow_run.path == '{CANDIDATE_BUILD}'",
+        "github.event.workflow_run.conclusion == 'success'",
+        "github.event.workflow_run.head_repository.full_name == github.repository",
+        "github.event.workflow_run.head_branch != github.event.repository.default_branch",
+        "github.event.workflow_run.event == 'workflow_dispatch'",
+    )
     for name, job in jobs.items():
         if not isinstance(job, Mapping):
             continue
-        job_line = jobs.lines.get(name, 1)
-        steps = job.get("steps") if isinstance(job.get("steps"), list) else []
-        for index, step in enumerate(steps):
+        line = jobs.lines.get(name, 1)
+        for step in job.get("steps") or []:
             if isinstance(step, Mapping) and is_checkout(step):
-                problem(
-                    path, line_of(step, job_line),
-                    f"job '{name}' {describe(step, index)} checks out a tree, but a job of a "
-                    f"workflow_run workflow checks out nothing: the run it pushes from is data, "
-                    f"and no code of it runs where the job's credentials are",
-                )
-        line = job.lines.get("if", job_line)
+                problem(CANDIDATE, line_of(step, line), f"job '{name}' may not check out a tree")
+        line = job.lines.get("if", line)
         try:
             conjuncts = top_level_conjuncts(job.get("if"))
         except ConditionError as error:
-            problem(path, line, f"job '{name}' runs on workflow_run, but its if: has {error}")
+            problem(CANDIDATE, line, f"job '{name}' has an invalid workflow_run condition: {error}")
             continue
         if conjuncts is None:
-            problem(
-                path, line,
-                f"job '{name}' runs on workflow_run, but its if: joins terms with || at its top "
-                f"level, so either side admits a run alone",
-            )
+            problem(CANDIDATE, line, f"job '{name}' must use a conjunction for its workflow_run condition")
             continue
-        must = f"job '{name}' runs on workflow_run, so its if: must hold"
-        for term, why in WORKFLOW_RUN_TERMS:
+        for term in required:
             if term not in conjuncts:
-                problem(path, line, f"{must} '{term}' as a conjunct of its top level: {why}")
+                problem(CANDIDATE, line, f"job '{name}' top-level condition lacks {term}")
 
 
 loaded: dict[Path, tuple[Mapping, Mapping]] = {}
@@ -955,24 +948,72 @@ def required_job(path: Path, name: str, must: str) -> tuple[Mapping, int] | None
     return None
 
 
-# 4. The listener's publish job moves `latest` and tags one run at a time, and finishes.
-if LISTENER in loaded:
-    path = LISTENER
-    must = (
-        "must run in concurrency group 'release-envoy-listener' with 'cancel-in-progress: false', "
-        "the boolean, and 'queue: max'"
-    )
-    if found := required_job(path, "release_publish", must):
-        job, job_line = found
-        concurrency = job.get("concurrency")
-        group = concurrency.get("group") if isinstance(concurrency, Mapping) else None
-        cancel = concurrency.get("cancel-in-progress") if isinstance(concurrency, Mapping) else None
-        queue = concurrency.get("queue") if isinstance(concurrency, Mapping) else None
-        if group != "release-envoy-listener" or cancel is not False or queue != "max":
-            problem(
-                path, job.lines.get("concurrency", job_line),
-                f"job 'release_publish' {must} (found concurrency: {json.dumps(concurrency)})",
-            )
+def check_production() -> None:
+    signer_secrets = {
+        LISTENER: ("PRIVATE_NAME_TERMS", "DEPLOY_KEY"),
+        INFRA: (),
+        WORKER: ("PRIVATE_NAME_TERMS",),
+    }
+    publishing_scopes = {"contents": "write", "packages": "write", "attestations": "write", "id-token": "write"}
+    signer_label = {LISTENER: "Listener", WORKER: "worker"}
+    for path, events in {RELEASE: {"push"}, **dict.fromkeys(signer_secrets, {"workflow_call"})}.items():
+        if path not in loaded:
+            continue
+        doc, _ = loaded[path]
+        if set(triggers_of(doc)) != events:
+            problem(path, doc.lines.get("on", 1),
+                    f"producer may only declare these triggers: {', '.join(sorted(events))}")
+        if path in signer_secrets and "concurrency" in doc:
+            problem(path, doc.lines["concurrency"], "a signer must not take another workflow slot")
+        if signer_secrets.get(path):
+            on = doc.get("on", doc.get(True))
+            call = on.get("workflow_call") if isinstance(on, Mapping) else None
+            declared = call.get("secrets") if isinstance(call, Mapping) else None
+            if declared != {name: {"required": True} for name in signer_secrets[path]}:
+                problem(path, doc.lines.get("on", 1),
+                        f"the {signer_label[path]} must require its named release secrets")
+
+    if RELEASE in loaded:
+        doc, _ = loaded[RELEASE]
+        on = doc.get("on", doc.get(True))
+        if not isinstance(on, Mapping) or on.get("push") != {"branches": ["main"]}:
+            problem(RELEASE, doc.lines.get("on", 1), "production must start with a native push filter for main alone")
+        concurrency = doc.get("concurrency")
+        if concurrency != {"group": "release-production", "cancel-in-progress": False}:
+            problem(RELEASE, doc.lines.get("concurrency", 1),
+                    "production concurrency must use release-production with cancel-in-progress: false and the default queue")
+
+    for path in Path(".github/workflows").glob("*.y*ml"):
+        if path in WORKFLOWS and path not in loaded:
+            continue  # The first pass already reported the refusal.
+        try:
+            doc = loaded[path][0] if path in loaded else yaml.load(path.read_text(), Loader=LineLoader)
+        except yaml.YAMLError as error:
+            problems.append(f"{path} is not valid YAML: {error}")
+            continue
+        if not isinstance(doc, Mapping):
+            continue
+        for name, job in (doc.get("jobs") or {}).items():
+            if not isinstance(job, Mapping):
+                continue
+            uses = str(job.get("uses", "")).split("@", 1)[0]
+            for signer, names in signer_secrets.items():
+                if not uses.endswith(f"/{signer}"):
+                    continue
+                callers = {RELEASE}
+                if signer == INFRA:
+                    callers.add(Path(".github/workflows/aws-provider.yaml"))
+                expected = {name: f"${{{{ secrets.{name} }}}}" for name in names}
+                if names and job.get("secrets") != expected:
+                    problem(path, job.lines.get("secrets", job.lines.get("uses", 1)),
+                            f"job '{name}' must pass exactly the {signer_label[signer]} release secrets by name")
+                if (path not in callers or uses != f"./{signer}" or (not names and "secrets" in job)
+                        or "concurrency" in job or job.get("permissions") != publishing_scopes):
+                    problem(path, job.lines.get("uses", 1),
+                            f"job '{name}' must call the signer from its production workflow with publishing scopes only")
+
+
+check_production()
 
 # 5. Every job-level `if:` either calls always() and tests the result of each job it reads, or
 # belongs to a job with no skippable ancestor, where GitHub's implicit success() can decide.
@@ -983,10 +1024,9 @@ for path, (_, jobs) in loaded.items():
 for path, (_, jobs) in loaded.items():
     check_names_gates(path, jobs)
 
-# 9. A job of a workflow_run workflow checks out nothing and admits only another branch's run.
-for path, (doc, jobs) in loaded.items():
-    if "workflow_run" in triggers_of(doc):
-        check_workflow_run(path, jobs)
+# 9. The candidate receiver consumes branch archives without checking out branch code.
+if CANDIDATE in loaded:
+    check_candidate_publisher(*loaded[CANDIDATE])
 
 if problems:
     for entry in problems:

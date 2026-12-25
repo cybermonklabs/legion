@@ -1,31 +1,19 @@
 package api
 
 import (
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
-	"encoding/pem"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// appInstallationServer is Dispatch holding an App key, its GitHub answering the installation
-// lookup with github.
 func appInstallationServer(t *testing.T, github http.HandlerFunc) http.Handler {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate fixture key: %v", err)
-	}
-	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	pemText := fixtureAppPEM(t)
 	upstream := githubtest.Server(t, githubtest.Spec{Handle: github})
 	handler, _, _ := newTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
@@ -34,8 +22,6 @@ func appInstallationServer(t *testing.T, github http.HandlerFunc) http.Handler {
 	return handler
 }
 
-// An agent asks whether Dispatch's App is installed on a repository: GitHub's installation is
-// true, whatever permissions it grants, and GitHub's 404 is false.
 func TestAgentReadsWhetherTheAppInstallationExists(t *testing.T) {
 	t.Parallel()
 	handler := appInstallationServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -61,7 +47,25 @@ func TestAgentReadsWhetherTheAppInstallationExists(t *testing.T) {
 	}
 }
 
-// Dispatch with no App key cannot ask GitHub, which is no answer about the repository.
+func TestASuspendedInstallationIsAnsweredAsNotInstalled(t *testing.T) {
+	t.Parallel()
+	body := githubtest.ReadFixture(t, "installations-suspended.json")
+	handler := appInstallationServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/widgets/installation" {
+			githubtest.Unexpected(t, w, r)
+			return
+		}
+		_, _ = w.Write(body)
+	})
+	response := agentRequest(t, handler, http.MethodGet, "/api/v1/github/app-installation/acme/widgets", nil, "agent-token")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET app-installation: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if got := decodeStrict[appInstallationResponse](t, response); got.Installed {
+		t.Fatalf("app-installation = %+v, want installed false", got)
+	}
+}
+
 func TestAppInstallationWithoutAnAppKeyAnswers503(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -72,7 +76,6 @@ func TestAppInstallationWithoutAnAppKeyAnswers503(t *testing.T) {
 	}
 }
 
-// GitHub failing the lookup is no answer either: 502 naming the repository and GitHub's error.
 func TestAppInstallationGitHubFailureAnswers502(t *testing.T) {
 	t.Parallel()
 	handler := appInstallationServer(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -87,12 +90,6 @@ func TestAppInstallationGitHubFailureAnswers502(t *testing.T) {
 	}
 }
 
-// A lookup GitHub fails with a page that is no JSON carries the page in its error as
-// githubapp.ShownBody shows it, so the 502 words it as every GITHUB_UNREADABLE does
-// (gitHubReason): the start of the page and its size, never the page whole. The page here is
-// ASCII, so its first 512 characters and its size come to fewer than gitHubReasonBytes with the
-// rest of the sentence: ShownBody's bound is the one that acts, and gitHubReason's cut, which
-// bounds the whole reason, finds nothing to cut.
 func TestAppInstallationGitHubFailureWithAPageIsCutToTheBound(t *testing.T) {
 	t.Parallel()
 	page := "<html>" + strings.Repeat("x", 4*gitHubReasonBytes) + "</html>"
@@ -115,13 +112,6 @@ func TestAppInstallationGitHubFailureWithAPageIsCutToTheBound(t *testing.T) {
 	}
 }
 
-// A rate limit GitHub answers the lookup with is worded by the `message` of its JSON in place of
-// its body, read from the whole body (gitHubErrorText), so a message of a few kilobytes reaches
-// gitHubReason whole, past githubapp.ShownBody's bound: gitHubReason's cut is the bound that acts
-// on it, and the 502 names the start of the message and says it was cut, never the message whole.
-// The lookup words every other refusal by its status and its body (githubapp's installation
-// lookup, StatusText), which ShownBody bounds, so a rate limit is the refusal whose message
-// reaches the cut.
 func TestAppInstallationGitHubFailureWithALongMessageIsCutToTheBound(t *testing.T) {
 	t.Parallel()
 	message := "API rate limit exceeded for installation ID 77. " + strings.Repeat("y", 4*gitHubReasonBytes)
@@ -148,12 +138,6 @@ func TestAppInstallationGitHubFailureWithALongMessageIsCutToTheBound(t *testing.
 	}
 }
 
-// The installation read's path is held to the names GitHub allows, as a source's is
-// (githubRepoPath): its halves go into the lookup's own path as they are, and `...git` and
-// `.git` are no dot segments, so the mux does not clean them, while the trailing `.git` trimmed
-// leaves `..` or an empty name, which would ask GitHub about `/repos/acme/../installation`.
-// `.git.git` and `...git.git` are the same names once canonicalising has trimmed one `.git`. Each
-// is refused 400 INVALID_REPOSITORY, and GitHub is asked nothing.
 func TestAppInstallationPathIsHeldToTheNamesGitHubAllows(t *testing.T) {
 	t.Parallel()
 	var asked atomic.Int32
@@ -172,48 +156,4 @@ func TestAppInstallationPathIsHeldToTheNamesGitHubAllows(t *testing.T) {
 	if requests := asked.Load(); requests != 0 {
 		t.Fatalf("the refused paths sent GitHub %d requests, want none", requests)
 	}
-}
-
-// TestTheAppInstallationReadAsksGitHubNothingAboutARepositoryItsCallerCannotSee: the read's
-// installed answers whether the repository exists, so a repository its caller may not read answers
-// as one the App is not installed on, installed false, or the 502 that answers while a limit holds
-// the App, and GitHub is asked nothing about it; else the read would undo every other path's
-// masking. alice, who sees acme/veiled, and a credential that lists HUSH alone, as the Legion
-// daemon's lists the projects it serves, still read installed true from GitHub, on each version.
-func TestTheAppInstallationReadAsksGitHubNothingAboutARepositoryItsCallerCannotSee(t *testing.T) {
-	t.Parallel()
-	world := newSourceSightWorld(t)
-	bound := personalTokenOwnedBy(t, world.database, rlsOwner, model.ScopePerson)
-	if _, err := world.database.Pool.Exec(t.Context(), `update agent_tokens set projects = $2 where id = $1::uuid`,
-		personalTokenID(t, world.database, bound), []string{rlsHush}); err != nil {
-		t.Fatalf("list %s alone on the personal token: %v", rlsHush, err)
-	}
-	var requests []sourceSightRequest
-	for _, read := range []struct{ name, path string }{
-		{"v1 App installation read", "/api/v1/github/app-installation/%s"},
-		{"v2 App installation read", "/api/v2/repositories/%s/app-installation"},
-	} {
-		target := fmt.Sprintf(read.path, sourceSightHidden)
-		for _, reader := range []struct {
-			name string
-			send func() *httptest.ResponseRecorder
-		}{
-			{"alice's", func() *httptest.ResponseRecorder { return world.as(t, rlsOwner, http.MethodGet, target, nil) }},
-			{"the " + rlsHush + "-bound credential's", func() *httptest.ResponseRecorder { return world.bearer(t, bound, http.MethodGet, target, nil) }},
-		} {
-			before := world.askedAbout(sourceSightHidden)
-			response := reader.send()
-			if response.Code != http.StatusOK || !decodeBody[appInstallationResponse](t, response).Installed || world.askedAbout(sourceSightHidden) == before {
-				t.Fatalf("%s %s of %s answered %d %s after asking GitHub about it %d times, want installed true from GitHub",
-					reader.name, read.name, sourceSightHidden, response.Code, response.Body.String(), world.askedAbout(sourceSightHidden)-before)
-			}
-		}
-		requests = append(requests, sourceSightRequest{
-			name: read.name, uninstalledStatus: http.StatusOK, uninstalledAnswered: `"installed":false`,
-			send: func(t *testing.T, login, repo string) *httptest.ResponseRecorder {
-				return world.as(t, login, http.MethodGet, fmt.Sprintf(read.path, repo), nil)
-			},
-		})
-	}
-	world.requireHiddenAnswersAsUninstalled(t, requests...)
 }

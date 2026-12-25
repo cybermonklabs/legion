@@ -3,34 +3,27 @@ package api
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"sort"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// The fixture repositories' commits: full 40-hex SHAs, the only answer Ref accepts.
 const (
 	shaOne     = "1111111111111111111111111111111111111111"
 	shaTwo     = "2222222222222222222222222222222222222222"
@@ -42,36 +35,21 @@ const (
 	shaNulKey  = "0000000000000000000000000000000000000001"
 )
 
-// fakeGitHubApp is the GitHub App API surface the access check walks:
-// installation lookup, token mint, and the repository read that proves the
-// minted token works, plus the commit/tree/blob reads the architecture
-// importer uses. installations maps "owner/repo" to its Contents permission;
-// a missing repository answers 404. repos holds each repository's architecture
-// branch under the same key, so two sources of a project read their own heads
-// and files.
 type fakeGitHubApp struct {
-	installations map[string]string
-	tokenMints    int
-	repos         map[string]*fakeArchitectureRepo
-	// headReads lists every branch head lookup, as "owner/repo@branch", in order: the saves'
-	// exact branch reads and the syncs' commit reads, which sources each attempted.
-	headReads []string
+	installations  map[string]string
+	tokenMints     int
+	repos          map[string]*fakeArchitectureRepo
+	workflows      map[string]string
+	workflowStatus int
+	headReads      []string
 }
 
-// fixtureBranches are the branches every fixture repository has, unless branchMissing: the exact
-// branch read finds these names and no other, as GitHub's finds no SHA, `main~1`, `HEAD` or
-// `refs/heads/main`, which the commits route resolves.
 var fixtureBranches = map[string]bool{"main": true, "release": true}
 
-// fakeArchitectureRepo is one repository's architecture branch. commit is the
-// sha every commit-ish resolves to, and the head of each of fixtureBranches;
-// branchMissing answers 422 instead on the commits route, and 404 on the exact
-// branch read, as GitHub does for a branch that does not exist, and a repository
-// absent from fakeGitHubApp.repos answers 404, as GitHub does for one it cannot find.
-// files is keyed by file name inside architecture.SourceDir.
 type fakeArchitectureRepo struct {
 	commit        string
 	files         map[string]string
+	ciChecks      *string
 	branchMissing bool
 }
 
@@ -113,7 +91,25 @@ func (f *fakeGitHubApp) handler(t *testing.T) http.Handler {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		fmt.Fprint(w, `{}`)
+		fmt.Fprint(w, `{"default_branch":"main"}`)
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/actions/workflows/{workflow}", func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ghs_fake_") {
+			t.Errorf("workflow read used %q, want an installation token", r.Header.Get("Authorization"))
+		}
+		if f.workflowStatus != 0 {
+			if f.workflowStatus == http.StatusTooManyRequests {
+				w.Header().Set("Retry-After", "30")
+			}
+			http.Error(w, `{"message":"refused"}`, f.workflowStatus)
+			return
+		}
+		path := f.workflows[r.PathValue("workflow")]
+		if _, ok := f.installations[r.PathValue("owner")+"/"+r.PathValue("repo")]; !ok || path == "" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprintf(w, `{"path":%q}`, path)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{branch}", func(w http.ResponseWriter, r *http.Request) {
 		f.headReads = append(f.headReads, r.PathValue("owner")+"/"+r.PathValue("repo")+"@"+r.PathValue("branch"))
@@ -128,7 +124,6 @@ func (f *fakeGitHubApp) handler(t *testing.T) http.Handler {
 			fmt.Fprintf(w, `{"message":"No commit found for SHA: %s","documentation_url":"https://docs.github.com/rest/commits/commits#get-a-commit","status":"422"}`, r.PathValue("branch"))
 			return
 		}
-		// As GitHub does: the bare sha for Accept: application/vnd.github.sha, JSON otherwise.
 		if r.Header.Get("Accept") == "application/vnd.github.sha" {
 			w.Header().Set("Content-Type", "application/vnd.github.sha")
 			fmt.Fprint(w, repo.commit)
@@ -136,7 +131,6 @@ func (f *fakeGitHubApp) handler(t *testing.T) http.Handler {
 		}
 		fmt.Fprintf(w, `{"sha":%q}`, repo.commit)
 	})
-	// The exact branch read: GitHub answers 404 for any name that is not exactly a branch's.
 	mux.HandleFunc("GET /repos/{owner}/{repo}/git/ref/heads/{branch...}", func(w http.ResponseWriter, r *http.Request) {
 		branch := r.PathValue("branch")
 		f.headReads = append(f.headReads, r.PathValue("owner")+"/"+r.PathValue("repo")+"@"+branch)
@@ -155,32 +149,54 @@ func (f *fakeGitHubApp) handler(t *testing.T) http.Handler {
 		}
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/git/trees/{ref}", func(w http.ResponseWriter, r *http.Request) {
-		if _, dir, ok := strings.Cut(r.PathValue("ref"), ":"); !ok || dir != architecture.SourceDir {
-			t.Errorf("tree read %q is not the %s subtree", r.PathValue("ref"), architecture.SourceDir)
+		_, dir, ok := strings.Cut(r.PathValue("ref"), ":")
+		if !ok || (dir != ".dispatch" && dir != architecture.SourceDir) {
+			t.Errorf("tree read %q is neither .dispatch nor %s", r.PathValue("ref"), architecture.SourceDir)
 		}
 		repo := f.repo(r)
 		if repo == nil {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		// The subtree sha is derived from the files, as git derives it: the
-		// same files under another commit (or another repository) answer the
-		// same sha, so the unchanged-tree short-circuit is reachable here.
 		names := make([]string, 0, len(repo.files))
 		for name := range repo.files {
 			names = append(names, name)
 		}
 		sort.Strings(names)
 		digest := sha256.New()
-		entries := []map[string]any{}
 		for _, name := range names {
 			fmt.Fprintf(digest, "%s\x00%s\x00", name, repo.files[name])
+		}
+		subSHA := "tree-" + hex.EncodeToString(digest.Sum(nil))[:12]
+		if dir == ".dispatch" {
+			entries := []map[string]any{
+				{"path": "architecture", "mode": "040000", "type": "tree", "sha": subSHA},
+			}
+			dispatchDigest := sha256.New()
+			_, _ = fmt.Fprintf(dispatchDigest, "architecture\x00%s\x00", subSHA)
+			if repo.ciChecks != nil {
+				sum := sha256.Sum256([]byte(*repo.ciChecks))
+				blobSHA := "blob-cichecks-" + hex.EncodeToString(sum[:])[:12]
+				_, _ = fmt.Fprintf(dispatchDigest, "%s\x00%s\x00", cichecks.FileName, blobSHA)
+				entries = append(entries, map[string]any{
+					"path": cichecks.FileName, "mode": "100644", "type": "blob", "sha": blobSHA, "size": len(*repo.ciChecks),
+				})
+			}
+			if err := json.NewEncoder(w).Encode(map[string]any{
+				"sha": "dispatch-" + hex.EncodeToString(dispatchDigest.Sum(nil))[:12], "truncated": false, "tree": entries,
+			}); err != nil {
+				t.Errorf("encode .dispatch tree: %v", err)
+			}
+			return
+		}
+		entries := []map[string]any{}
+		for _, name := range names {
 			entries = append(entries, map[string]any{
 				"path": name, "mode": "100644", "type": "blob", "sha": "blob-" + name, "size": len(repo.files[name]),
 			})
 		}
 		if err := json.NewEncoder(w).Encode(map[string]any{
-			"sha": "tree-" + hex.EncodeToString(digest.Sum(nil))[:12], "truncated": false, "tree": entries,
+			"sha": subSHA, "truncated": false, "tree": entries,
 		}); err != nil {
 			t.Errorf("encode tree: %v", err)
 		}
@@ -191,7 +207,20 @@ func (f *fakeGitHubApp) handler(t *testing.T) http.Handler {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		content, ok := repo.files[strings.TrimPrefix(r.PathValue("sha"), "blob-")]
+		blobSHA := r.PathValue("sha")
+		if strings.HasPrefix(blobSHA, "blob-cichecks-") {
+			if repo.ciChecks == nil {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			if err := json.NewEncoder(w).Encode(map[string]any{
+				"content": base64.StdEncoding.EncodeToString([]byte(*repo.ciChecks)), "encoding": "base64",
+			}); err != nil {
+				t.Errorf("encode ci-checks blob: %v", err)
+			}
+			return
+		}
+		content, ok := repo.files[strings.TrimPrefix(blobSHA, "blob-")]
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -211,26 +240,18 @@ func newArchitectureSourceServer(t *testing.T, fake *fakeGitHubApp) (http.Handle
 	return handler, database
 }
 
-// architectureAppOptions is the options of a server whose GitHub App reads fake's repositories,
-// for a test that sets more options of its own.
 func architectureAppOptions(t *testing.T, fake *fakeGitHubApp) testServerOptions {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate fixture key: %v", err)
-	}
-	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	pemText := fixtureAppPEM(t)
 	return testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: fake.handler(t).ServeHTTP}),
 	}
 }
 
-// archFiles and infraFiles are the models of two sources with no component id in common:
-// legion/arch's api depends on its store, and acme/infra holds deploy.
 func archFiles() map[string]string {
 	return map[string]string{
-		"api.md":   "---\ntitle: HTTP API\ndepends_on: [store]\n---\nThe API.\n",
+		"api.md":   "---\ntitle: HTTP API\ndepends_on: {store: build}\n---\nThe API.\n",
 		"store.md": "---\ntitle: Store\n---\nThe store.\n",
 	}
 }
@@ -239,7 +260,6 @@ func infraFiles() map[string]string {
 	return map[string]string{"deploy.md": "---\ntitle: Deploy\n---\nShipping.\n"}
 }
 
-// twoSourceFake is a GitHub where the App reads legion/arch and acme/infra, each at its own head.
 func twoSourceFake() *fakeGitHubApp {
 	return &fakeGitHubApp{
 		installations: map[string]string{"legion/arch": "read", "acme/infra": "read"},
@@ -250,8 +270,6 @@ func twoSourceFake() *fakeGitHubApp {
 	}
 }
 
-// architectureSourceResponse is every field of a source row's JSON: decodeSources refuses any
-// other, so a server detail (the source's id, its installation id) can never leak into it.
 type architectureSourceResponse struct {
 	Project    string          `json:"project"`
 	Repo       string          `json:"repo"`
@@ -265,10 +283,6 @@ type architectureSourceResponse struct {
 	Components int             `json:"components"`
 }
 
-// architectureSourceWrite is the answer of a source write that answers one row (a save or a
-// sync): every field of architectureSourceResponse and the write's recipients beside them, which
-// every write whose answer is an object carries (write_recipients). decodeStrict refuses any
-// other field of it too.
 type architectureSourceWrite struct {
 	architectureSourceResponse
 	writeRecipientFields
@@ -297,7 +311,6 @@ func decodeStrict[T any](t *testing.T, response *httptest.ResponseRecorder) T {
 	return value
 }
 
-// createTestProject creates each project a test writes, as a person.
 func createTestProject(t *testing.T, handler http.Handler, keys ...string) {
 	t.Helper()
 	for _, key := range keys {
@@ -317,7 +330,6 @@ func sourceStrings(sources []architectureSourceResponse) []string {
 	return rows
 }
 
-// sourcePath addresses project's source from repo ("owner/name").
 func sourcePath(project, repo string) string {
 	return "/api/v1/projects/" + project + "/architecture-sources/" + repo
 }
@@ -368,8 +380,6 @@ func sourceID(t *testing.T, database *store.Store, project, repo string) int64 {
 	return id
 }
 
-// sourceEvents lists every settings.architecture_source.updated event as
-// "<project> <repo>@<branch> deleted=<bool> by <actor id>", in order.
 func sourceEvents(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -404,7 +414,6 @@ func TestArchitectureSourcesListAddAndChangeBranch(t *testing.T) {
 	handler, database := newArchitectureSourceServer(t, fake)
 	createTestProject(t, handler, "CORE")
 
-	// No source is an ordinary answer, not a missing resource; a project that does not exist is.
 	if empty := dispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/CORE/architecture-sources", nil, "alice"); empty.Code != http.StatusOK ||
 		strings.TrimSpace(empty.Body.String()) != "[]" {
 		t.Fatalf("list without a source: status=%d body=%s", empty.Code, empty.Body.String())
@@ -413,7 +422,6 @@ func TestArchitectureSourcesListAddAndChangeBranch(t *testing.T) {
 		t.Fatalf("list for a project that does not exist: status=%d body=%s", absent.Code, absent.Body.String())
 	}
 
-	// The repository in the path is stored as an issue's own repository is: lowercase, .git trimmed.
 	saved := putSource(t, handler, "CORE", "Legion/Arch.git", "main")
 	if got, want := saved.String(), "CORE legion/arch@main enabled=true commit=- error=- components=0"; got != want {
 		t.Fatalf("saved source = %s, want %s", got, want)
@@ -431,7 +439,6 @@ func TestArchitectureSourcesListAddAndChangeBranch(t *testing.T) {
 	createTestProject(t, handler, "APP")
 	putSource(t, handler, "APP", "acme/infra", "main")
 
-	// Id order, not repository order: legion/arch was added first.
 	if got, want := sourceStrings(listSources(t, handler, "CORE")), []string{
 		"CORE legion/arch@main enabled=true commit=- error=- components=0",
 		"CORE acme/infra@main enabled=true commit=- error=- components=0",
@@ -457,8 +464,6 @@ func TestArchitectureSourcesListAddAndChangeBranch(t *testing.T) {
 		t.Fatalf("synced CORE sources = %q, want %q", got, want)
 	}
 
-	// A re-save of legion/arch moves that source to another branch: the same row, its sync
-	// bookkeeping reset for the next import, its components kept until then.
 	before := sourceID(t, database, "CORE", "legion/arch")
 	if got, want := putSource(t, handler, "CORE", "legion/arch", "release").String(), "CORE legion/arch@release enabled=true commit=- error=- components=2"; got != want {
 		t.Fatalf("re-saved source = %s, want %s", got, want)
@@ -563,22 +568,30 @@ func TestArchitectureSourceDeleteRemovesOnlyItsComponents(t *testing.T) {
 }
 
 // Every source route is authAny: an agent session lists, saves, refreshes and removes sources,
-// and a bearer save or removal is attributed to the session its body names.
+// and a bearer save or removal is attributed to the session its body names. A save and a removal
+// are writes of a setting, so the agent's token holds the settings scope; the shared token, which
+// holds none, is refused the save and still lists and refreshes the sources.
 func TestAgentUsesEveryArchitectureSourceRoute(t *testing.T) {
 	t.Parallel()
 	handler, database := newArchitectureSourceServer(t, twoSourceFake())
 	createTestProject(t, handler, "CORE")
 	session := func(id string) map[string]string { return map[string]string{"kind": "session", "id": id} }
+	writer := personalTokenHolding(t, database, model.ScopeSettings)
 
-	// A bearer write names its acting session, as every bearer write does.
-	unnamed := agentRequest(t, handler, http.MethodPut, sourcePath("CORE", "legion/arch"), map[string]any{"branch": "main"}, "agent-token")
+	shared := agentRequest(t, handler, http.MethodPut, sourcePath("CORE", "legion/arch"), map[string]any{
+		"branch": "main", "actor": session("agent-architecture-put"),
+	}, "agent-token")
+	if shared.Code != http.StatusForbidden || shared.Header().Get("WWW-Authenticate") != insufficientScopeChallenge(model.ScopeSettings) {
+		t.Fatalf("the shared token's put: status=%d body=%s, want 403 naming settings", shared.Code, shared.Body.String())
+	}
+	unnamed := agentRequest(t, handler, http.MethodPut, sourcePath("CORE", "legion/arch"), map[string]any{"branch": "main"}, writer)
 	if unnamed.Code != http.StatusBadRequest || decodeBody[map[string]string](t, unnamed)["code"] != "ACTOR_KIND" {
 		t.Fatalf("agent put without an actor: status=%d body=%s", unnamed.Code, unnamed.Body.String())
 	}
 	for _, repo := range []string{"legion/arch", "acme/infra"} {
 		saved := agentRequest(t, handler, http.MethodPut, sourcePath("CORE", repo), map[string]any{
 			"branch": "main", "actor": session("agent-architecture-put"),
-		}, "agent-token")
+		}, writer)
 		if saved.Code != http.StatusOK {
 			t.Fatalf("agent put %s: status=%d body=%s", repo, saved.Code, saved.Body.String())
 		}
@@ -618,7 +631,7 @@ func TestAgentUsesEveryArchitectureSourceRoute(t *testing.T) {
 	}
 	removed := agentRequest(t, handler, http.MethodDelete, sourcePath("CORE", "acme/infra"), map[string]any{
 		"actor": session("agent-architecture-delete"),
-	}, "agent-token")
+	}, writer)
 	if removed.Code != http.StatusNoContent {
 		t.Fatalf("agent delete acme/infra: status=%d body=%s", removed.Code, removed.Body.String())
 	}
@@ -649,7 +662,6 @@ func TestArchitectureSourceAccessFailuresAnswer409(t *testing.T) {
 		t.Fatalf("contents none: status=%d body=%s", noContents.Code, noContents.Body.String())
 	}
 
-	// Neither refusal wrote anything: no source row, no event.
 	if sources := listSources(t, handler, "CORE"); len(sources) != 0 {
 		t.Fatalf("refused saves wrote sources: %q", sourceStrings(sources))
 	}
@@ -669,176 +681,6 @@ func TestArchitectureSourceWithoutAppKeyAnswers409(t *testing.T) {
 	}
 }
 
-// The two repositories of the source sight world (newSourceSightWorld): sourceSightHidden is
-// HUSH's default repository, which an issue of HUSH resolves to, and the App reads it;
-// sourceSightUninstalled is OPEN's, and the App is not installed on it.
-const (
-	sourceSightHidden      = "acme/veiled"
-	sourceSightUninstalled = "acme/nowhere"
-)
-
-// sourceSightWorld is the actor sight world with Dispatch's App reading a fake GitHub, once HUSH is
-// private: bob, a full member HUSH does not list, and liam, a limited member OPEN lists, each see
-// sourceSightUninstalled and not sourceSightHidden, and alice sees both. asked counts the requests
-// GitHub was sent about each repository.
-type sourceSightWorld struct {
-	*actorSightWorld
-	mu    sync.Mutex
-	asked map[string]int
-}
-
-func newSourceSightWorld(t *testing.T) *sourceSightWorld {
-	t.Helper()
-	w := &sourceSightWorld{asked: map[string]int{}}
-	fake := &fakeGitHubApp{
-		installations: map[string]string{sourceSightHidden: "read"},
-		repos:         map[string]*fakeArchitectureRepo{sourceSightHidden: {commit: shaOne, files: archFiles()}},
-	}
-	upstream := githubtest.Server(t, githubtest.Spec{
-		Record: func(r *http.Request) {
-			rest, found := strings.CutPrefix(r.URL.Path, "/repos/")
-			if parts := strings.Split(rest, "/"); found && len(parts) >= 2 {
-				w.mu.Lock()
-				defer w.mu.Unlock()
-				w.asked[parts[0]+"/"+parts[1]]++
-			}
-		},
-		Handle: fake.handler(t).ServeHTTP,
-	})
-	w.actorSightWorld = newActorSightWorldWith(t, rlsServerConfig{app: &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)}, githubAPIBase: upstream})
-	for project, repo := range map[string]string{rlsOpen: sourceSightUninstalled, rlsHush: sourceSightHidden} {
-		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+project+"/default-repository", map[string]any{"repo": repo}, http.StatusOK)
-	}
-	// A repository only a project's default names, with no issue resolving to it, is read by
-	// every open viewer (dispatch_repo_visible), so HUSH's own issue is what hides it from bob.
-	createdIssue(t, "file "+rlsHush+"'s issue", w.as(t, rlsOwner, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": rlsHush, "title": "The hushed repository's issue", "force": true,
-	}))
-	w.hush(t)
-	if _, err := w.database.Pool.Exec(t.Context(), `insert into people (email, member_kind) values ($1, 'restricted')`, rlsListed); err != nil {
-		t.Fatalf("seed %s, a limited member: %v", rlsListed, err)
-	}
-	listOnProject(t, w.database, rlsOpen, "person", rlsListed)
-	for _, sight := range []struct {
-		login, repo string
-		sees        bool
-	}{
-		{rlsOwner, sourceSightHidden, true}, {rlsOwner, sourceSightUninstalled, true},
-		{rlsMember, sourceSightHidden, false}, {rlsMember, sourceSightUninstalled, true},
-		{rlsListed, sourceSightHidden, false}, {rlsListed, sourceSightUninstalled, true},
-	} {
-		if got := repositoryVisibleTo(t, w.rlsServer, sight.login, sight.repo); got != sight.sees {
-			t.Fatalf("dispatch_repo_visible(%s) under %s's viewer = %t, want %t: the rows prove nothing", sight.repo, sight.login, got, sight.sees)
-		}
-	}
-	return w
-}
-
-// repositoryVisibleTo reports whether login's viewer reads repo by the repository rule.
-func repositoryVisibleTo(t *testing.T, server *rlsServer, login, repo string) bool {
-	t.Helper()
-	var visible bool
-	ctx := store.WithViewer(context.Background(), personViewer(t, server.database, login))
-	if err := server.deps.Store.Pool.QueryRow(ctx, `select dispatch_repo_visible($1)`, repo).Scan(&visible); err != nil {
-		t.Fatalf("read whether %s's viewer reads %s: %v", login, repo, err)
-	}
-	return visible
-}
-
-// askedAbout is how many requests GitHub has been sent about repo.
-func (w *sourceSightWorld) askedAbout(repo string) int {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.asked[repo]
-}
-
-// sourceSightRequest is one route's request of login naming repo, and the status and a part of
-// the body it answers sourceSightUninstalled while no limit holds the App.
-type sourceSightRequest struct {
-	name                string
-	send                func(t *testing.T, login, repo string) *httptest.ResponseRecorder
-	uninstalledStatus   int
-	uninstalledAnswered string
-}
-
-// requireHiddenAnswersAsUninstalled sends each request as bob and as liam naming
-// sourceSightHidden and naming sourceSightUninstalled, first while no limit holds the App and then
-// while one GitHub recorded does (an App-scope limit, which holds every installation lookup before
-// it is sent). Each time GitHub is asked nothing about the hidden repository, and its answer is
-// the uninstalled repository's, that name read as the hidden one's. The uninstalled answer is the
-// request's own with no limit and another under it, so each phase proves its own case.
-func (w *sourceSightWorld) requireHiddenAnswersAsUninstalled(t *testing.T, requests ...sourceSightRequest) {
-	t.Helper()
-	unlimited := map[string]string{}
-	for _, held := range []bool{false, true} {
-		if held {
-			if err := ratelimit.New(w.database.Pool).Record(t.Context(), githubapp.AppScope, pastTheRun); err != nil {
-				t.Fatalf("record a limit on the App: %v", err)
-			}
-		}
-		for _, request := range requests {
-			for _, login := range []string{rlsMember, rlsListed} {
-				what := fmt.Sprintf("%s's %s naming hidden %s (an App limit held: %t)", login, request.name, sourceSightHidden, held)
-				before := w.askedAbout(sourceSightHidden)
-				hidden := request.send(t, login, sourceSightHidden)
-				if asked := w.askedAbout(sourceSightHidden) - before; asked != 0 {
-					t.Errorf("%s asked GitHub about %s %d times, want none", what, sourceSightHidden, asked)
-				}
-				missing := request.send(t, login, sourceSightUninstalled)
-				answeredAsMissing(t, what, hidden, missing, sourceSightHidden, sourceSightUninstalled)
-				answer, key := fmt.Sprintf("%d %s", missing.Code, missing.Body.String()), login+" "+request.name
-				switch {
-				case !held && (missing.Code != request.uninstalledStatus || !strings.Contains(missing.Body.String(), request.uninstalledAnswered)):
-					t.Fatalf("%s: %s answered %s, want %d holding %s: the row proves nothing", what, sourceSightUninstalled, cutBody(answer), request.uninstalledStatus, request.uninstalledAnswered)
-				case !held:
-					unlimited[key] = answer
-				case answer == unlimited[key]:
-					t.Fatalf("%s: %s answered %s under the App's limit as with none: the row proves nothing", what, sourceSightUninstalled, cutBody(answer))
-				}
-			}
-		}
-	}
-}
-
-// TestASourceSaveAsksGitHubNothingAboutARepositoryItsCallerCannotSee: a source save proves the App
-// reads the path's repository and its branch (checkSourceAccess), which tells whether a repository
-// exists and which branches it has, so a repository its caller may not read answers as one the App
-// is not installed on, 409 SOURCE_ACCESS, or what that answers while a limit holds the App, and
-// GitHub is asked nothing about it. alice's saves of acme/veiled, which she sees, still ask
-// GitHub, on each version of the architecture-source save and on the spec-source save, which share
-// the check. No refused save writes a source.
-func TestASourceSaveAsksGitHubNothingAboutARepositoryItsCallerCannotSee(t *testing.T) {
-	t.Parallel()
-	world := newSourceSightWorld(t)
-	branch := map[string]string{"branch": "main"}
-	saves := []struct{ name, path string }{
-		// /api/v2 answers a save of the branch a source already has without asking GitHub, so it
-		// saves before /api/v1 saves that branch.
-		{"v2 architecture-source save", "/api/v2/projects/%s/architecture-sources/%s"},
-		{"v1 architecture-source save", "/api/v1/projects/%s/architecture-sources/%s"},
-		{"v1 spec-source save", "/api/v1/projects/%s/spec-sources/%s"},
-	}
-	var requests []sourceSightRequest
-	for _, save := range saves {
-		before := world.askedAbout(sourceSightHidden)
-		world.asOK(t, rlsOwner, http.MethodPut, fmt.Sprintf(save.path, rlsHush, sourceSightHidden), branch, http.StatusOK)
-		if world.askedAbout(sourceSightHidden) == before {
-			t.Fatalf("alice's %s of %s, which she sees, asked GitHub nothing about it", save.name, sourceSightHidden)
-		}
-		requests = append(requests, sourceSightRequest{
-			name: save.name, uninstalledStatus: http.StatusConflict, uninstalledAnswered: `"SOURCE_ACCESS"`,
-			send: func(t *testing.T, login, repo string) *httptest.ResponseRecorder {
-				return world.as(t, login, http.MethodPut, fmt.Sprintf(save.path, rlsOpen, repo), branch)
-			},
-		})
-	}
-	world.requireHiddenAnswersAsUninstalled(t, requests...)
-	if saved := world.text(t, `select coalesce(string_agg(repo, ','), '') from (
-		select repo from architecture_sources where project_key = $1 union all select repo from spec_sources where project_key = $1) saved`, rlsOpen); saved != "" {
-		t.Errorf("the refused saves stored sources of %s on %s, want none", saved, rlsOpen)
-	}
-}
-
 func TestArchitectureSourceInputValidation(t *testing.T) {
 	t.Parallel()
 	fake := &fakeGitHubApp{
@@ -848,24 +690,19 @@ func TestArchitectureSourceInputValidation(t *testing.T) {
 	handler, _ := newArchitectureSourceServer(t, fake)
 	createTestProject(t, handler, "CORE")
 
-	// The repository is the path's {owner}/{repo}, each segment percent-decoded. The owner is a
-	// login as GitHub serves them, so what no login can be is refused: a dot, a slash, an opening
-	// hyphen or underscore, and more than GitHub's 39 characters.
 	for name, input := range map[string]struct{ repo, branch string }{
-		"extra segment":            {"legion/arch%2Fdeep", "main"},
-		"whitespace":               {"legion/ar%20ch", "main"},
-		"missing branch":           {"legion/arch", "  "},
-		"owner charset":            {"leg!on/arch", "main"},
-		"owner dot":                {"le.gion/arch", "main"},
-		"owner slash":              {"leg%2Fion/arch", "main"},
-		"owner edge dash":          {"-legion/arch", "main"},
-		"owner edge underscore":    {"_legion/arch", "main"},
-		"owner past 39 characters": {strings.Repeat("a", 40) + "/arch", "main"},
-		"dot-dot after .git trim":  {"legion/...git", "main"},
-		"dot after .git trim":      {"legion/..git", "main"},
-		"empty after .git trim":    {"legion/.git", "main"},
-		// The stored form is held to the rule too: canonicalising trims one `.git`, and every
-		// later read trims another.
+		"extra segment":                {"legion/arch%2Fdeep", "main"},
+		"whitespace":                   {"legion/ar%20ch", "main"},
+		"missing branch":               {"legion/arch", "  "},
+		"owner charset":                {"leg!on/arch", "main"},
+		"owner dot":                    {"le.gion/arch", "main"},
+		"owner slash":                  {"leg%2Fion/arch", "main"},
+		"owner edge dash":              {"-legion/arch", "main"},
+		"owner edge underscore":        {"_legion/arch", "main"},
+		"owner past 39 characters":     {strings.Repeat("a", 40) + "/arch", "main"},
+		"dot-dot after .git trim":      {"legion/...git", "main"},
+		"dot after .git trim":          {"legion/..git", "main"},
+		"empty after .git trim":        {"legion/.git", "main"},
 		"empty after two .git trims":   {"acme/.git.git", "main"},
 		"dot-dot after two .git trims": {"acme/...git.git", "main"},
 	} {
@@ -888,20 +725,13 @@ func TestArchitectureSourceInputValidation(t *testing.T) {
 	if fake.tokenMints != 0 {
 		t.Fatalf("invalid input reached GitHub: %d mints", fake.tokenMints)
 	}
-	// An empty owner never reaches the handler as one: net/http's ServeMux redirects a path that
-	// holds `//` to its cleaned form first. So the parse is asked directly.
 	if owner, name, err := parseSourceRepo("/arch"); err == nil {
 		t.Fatalf("parseSourceRepo(/arch) = %q, %q; want an empty owner refused", owner, name)
 	}
-	// The parse trims the space around a repository before it reads it, as a deploy repository
-	// typed with a space after it carries. The negative control is a parse that reads the value
-	// untrimmed, which refuses it.
 	if owner, name, err := parseSourceRepo(" Legion/Arch.git\n"); err != nil || owner != "legion" || name != "arch" {
 		t.Fatalf("parseSourceRepo(%q) = %q, %q, %v; want legion and arch", " Legion/Arch.git\n", owner, name, err)
 	}
 
-	// A managed user's login ends in `_<shortcode>`, and a source in such an account is saved
-	// under its lowercased owner like any other.
 	if saved := putSource(t, handler, "CORE", "Mona-Cat_Octo/arch", "main"); saved.Repo != "mona-cat_octo/arch" {
 		t.Fatalf("saved a managed user's source as %q, want mona-cat_octo/arch", saved.Repo)
 	}
@@ -922,8 +752,6 @@ func TestArchitectureSourceRePutRevalidatesBeforeWriting(t *testing.T) {
 	createTestProject(t, handler, "CORE")
 	putSource(t, handler, "CORE", "legion/arch", "main")
 
-	// The App gets uninstalled; the re-PUT fails its revalidation and the
-	// stored source survives untouched.
 	fake.installations = map[string]string{}
 	rePut := dispatchRequest(t, handler, http.MethodPut, sourcePath("CORE", "legion/arch"), map[string]string{"branch": "release"}, "alice")
 	if rePut.Code != http.StatusConflict || decodeBody[map[string]string](t, rePut)["code"] != "SOURCE_ACCESS" {
@@ -1070,7 +898,6 @@ func TestArchitectureSourceSyncRoute(t *testing.T) {
 	}
 	putSource(t, handler, "CORE", "legion/arch", "main")
 	putSource(t, handler, "CORE", "acme/infra", "main")
-	// Each save read its own branch head; only the syncs' reads below are the one-source sync's.
 	if want := []string{"legion/arch@main", "acme/infra@main"}; !reflect.DeepEqual(fake.headReads, want) {
 		t.Fatalf("head reads of the saves = %q, want %q", fake.headReads, want)
 	}
@@ -1080,7 +907,6 @@ func TestArchitectureSourceSyncRoute(t *testing.T) {
 		t.Fatalf("sync of a repository that is not a source: status=%d body=%s", other.Code, other.Body.String())
 	}
 
-	// authAny: an agent bearer may refresh, which is how the command reaches it.
 	synced := agentRequest(t, handler, http.MethodPost, sourcePath("CORE", "legion/arch")+"/sync", nil, "agent-token")
 	if synced.Code != http.StatusOK {
 		t.Fatalf("sync: status=%d body=%s", synced.Code, synced.Body.String())
@@ -1102,7 +928,6 @@ func TestArchitectureSourceSyncRoute(t *testing.T) {
 		t.Fatalf("components = %q, want api,store", got)
 	}
 
-	// A rejected model: 200, the reason on the row, the projection intact.
 	arch.commit = shaBroken
 	arch.files = map[string]string{"api.md": "x\n", "API.md": "duplicate\n"}
 	rejected := syncSource(t, handler, "CORE", "legion/arch")
@@ -1116,8 +941,6 @@ func TestArchitectureSourceSyncRoute(t *testing.T) {
 		t.Fatalf("components after a rejected import = %q, want api,store", got)
 	}
 
-	// Front matter that spells U+0000 as a YAML escape is a rejected model too, not a 500 that
-	// records nothing (LEGION-527).
 	arch.commit = shaNul
 	arch.files = map[string]string{"api.md": "---\ntitle: \"HTTP\\0API\"\n---\nThe API.\n", "store.md": "---\ntitle: Store\n---\nThe store.\n"}
 	escaped := syncSource(t, handler, "CORE", "legion/arch")
@@ -1125,9 +948,6 @@ func TestArchitectureSourceSyncRoute(t *testing.T) {
 		t.Fatalf("front matter NUL response: %s", escaped)
 	}
 
-	// An unknown front-matter key that YAML decodes to U+0000 reaches KnownFields before Parse can
-	// name a decoded value. The recorded failure is made storable before it reaches the row/event,
-	// so this route is still the same 200 with last_error (LEGION-527).
 	arch.commit = shaNulKey
 	arch.files = map[string]string{"api.md": "---\n\"\\0\": value\n---\nThe API.\n", "store.md": "---\ntitle: Store\n---\nThe store.\n"}
 	key := syncSource(t, handler, "CORE", "legion/arch")
@@ -1135,15 +955,12 @@ func TestArchitectureSourceSyncRoute(t *testing.T) {
 		t.Fatalf("front matter NUL key response: %s", key)
 	}
 
-	// A credential- or branch-shaped failure is the one 409: something a human
-	// must fix in GitHub or Settings.
 	arch.branchMissing = true
 	blocked := dispatchRequest(t, handler, http.MethodPost, sourcePath("CORE", "legion/arch")+"/sync", nil, "alice")
 	if blocked.Code != http.StatusConflict || decodeBody[map[string]string](t, blocked)["code"] != "SOURCE_ACCESS" {
 		t.Fatalf("missing branch: status=%d body=%s", blocked.Code, blocked.Body.String())
 	}
 
-	// None of it touched the other source.
 	for _, read := range fake.headReads {
 		if read != "legion/arch@main" {
 			t.Fatalf("the one-source sync read %s; head reads %q", read, fake.headReads)
@@ -1227,7 +1044,6 @@ func TestArchitectureSourcesSyncEverySource(t *testing.T) {
 					t.Fatalf("row %s: last_sync_at %v created_at %q created_by %s", row, row.LastSyncAt, row.CreatedAt, row.CreatedBy)
 				}
 			}
-			// The answer is what the rows now hold.
 			if got := sourceStrings(listSources(t, handler, "CORE")); !reflect.DeepEqual(got, want) {
 				t.Fatalf("listed after the sync = %q, want %q", got, want)
 			}

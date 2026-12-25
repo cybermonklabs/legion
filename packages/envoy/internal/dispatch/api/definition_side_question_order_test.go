@@ -7,23 +7,12 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"testing"
+	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// How a Define's side question ends when its writes cross: two sends of it out at once, the
-// Define's own and the delivery sweep's (resumeSideQuestion), each finalized as it ends
-// (settleSideQuestion, recordSideQuestionNotSent); a resend whose turn comes after the side
-// question's wait has ended; an answer whose write waits behind a clear of the side question; and
-// a clear whose write waits behind a send's settle.
-// Each test drives the server's own finalizers and routes on the rig of rewrite_define_test.go, and
-// writes SQL only to stand a row where a send still out, or a wait that ended, leaves it.
-
-// storedSideQuestion is what a definition's row keeps of its side question: its writer, its
-// question and its answer, each nil where the row holds none, and whether the side question is
-// owed (question_owed).
 type storedSideQuestion struct {
 	writer, question, answer *string
 	owed                     bool
@@ -40,18 +29,15 @@ func (stored storedSideQuestion) String() string {
 		shown(stored.writer), shown(stored.question), shown(stored.answer), stored.owed)
 }
 
-// asks reports whether the row keeps writer's side question, question, with no answer yet.
 func (stored storedSideQuestion) asks(writer, question string) bool {
 	return stored.writer != nil && *stored.writer == writer && stored.question != nil && *stored.question == question &&
 		stored.answer == nil
 }
 
-// cleared reports whether the row keeps no side question: no writer, no question and no answer.
 func (stored storedSideQuestion) cleared() bool {
 	return stored.writer == nil && stored.question == nil && stored.answer == nil
 }
 
-// storedSideQuestion reads what definition id's row keeps of its side question.
 func (rig *rewriteRig) storedSideQuestion(id string) storedSideQuestion {
 	rig.t.Helper()
 	var stored storedSideQuestion
@@ -63,8 +49,6 @@ func (rig *rewriteRig) storedSideQuestion(id string) storedSideQuestion {
 	return stored
 }
 
-// oweSideQuestion marks definition id's side question owed (question_owed), as a send of it that
-// has not ended leaves it: no send of it has been seen through, and no answer has settled it.
 func (rig *rewriteRig) oweSideQuestion(id string) {
 	rig.t.Helper()
 	if _, err := rig.database.Pool.Exec(context.Background(), `update definitions set question_owed = true where id = $1::uuid`, id); err != nil {
@@ -72,8 +56,6 @@ func (rig *rewriteRig) oweSideQuestion(id string) {
 	}
 }
 
-// endSideQuestionWait dates definition id's created_at a second further back than its side
-// question's wait (sideQuestionWait), so that wait has ended.
 func (rig *rewriteRig) endSideQuestionWait(id string) {
 	rig.t.Helper()
 	if _, err := rig.database.Pool.Exec(context.Background(), `
@@ -83,7 +65,6 @@ func (rig *rewriteRig) endSideQuestionWait(id string) {
 	}
 }
 
-// agentOf is alice's read of her definition id's side question (GET /api/v1/definitions/{id}).
 func (rig *rewriteRig) agentOf(id string) definitionAgent {
 	rig.t.Helper()
 	response := dispatchRequest(rig.t, rig.handler, http.MethodGet, "/api/v1/definitions/"+id, nil, "alice")
@@ -93,9 +74,6 @@ func (rig *rewriteRig) agentOf(id string) definitionAgent {
 	return decodeBody[definitionRead](rig.t, response).Agent
 }
 
-// sentSideQuestion is alice's Define of `store` in the ask askID, whose one side question went to
-// the writer session, and that side question as the definition and the listener's frame both
-// carry it: the question the send handed the listener.
 func (rig *rewriteRig) sentSideQuestion(askID string) (definitionRead, string) {
 	rig.t.Helper()
 	defined, asked := rig.defineAsks(map[string]any{"ask_id": askID, "words": []string{"store"}})
@@ -108,9 +86,6 @@ func (rig *rewriteRig) sentSideQuestion(askID string) (definitionRead, string) {
 	return defined, defined.Agent.Question
 }
 
-// definitionReply is the writer session's answer body to definition id's side question, the
-// request POST /api/v1/messages/{id}/reply serves, built on the test's goroutine, which alone may
-// fail the test.
 func definitionReply(t *testing.T, id, body string) *http.Request {
 	t.Helper()
 	request := newDispatchRequest(t, http.MethodPost, "/api/v1/messages/"+id+"/reply", map[string]any{
@@ -120,88 +95,103 @@ func definitionReply(t *testing.T, id, body string) *http.Request {
 	return request
 }
 
-// Two sends of one side question can be out at once, the Define's own and the delivery sweep's
-// (resumeSideQuestion), and either can end first. Whichever does, the send that succeeded keeps
-// the side question with the writer and the question it handed the listener: a failure that ends
-// after the success clears nothing (recordSideQuestionNotSent), and a success that ends after a
-// failure cleared the side question writes it back (settleSideQuestion). The definition then
-// waits on the writer, and the writer's answer is taken.
-func TestASideQuestionSentOnceKeepsItsQuestionWhicheverSendEndsFirst(t *testing.T) {
+func TestADefinitionsExpiredSideQuestionClaimCannotSettleItsSuccessor(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"btw", "steer"})
 	askID := rig.ask(rewriteQuestion + " The store holds it.")
-	succeed := func(id, question string) {
-		t.Helper()
-		if err := rig.served.settleSideQuestion(id, askWriter, question); err != nil {
-			t.Fatalf("settle definition %s's side question as sent: %v", id, err)
-		}
+	defined, question := rig.sentSideQuestion(askID)
+	rig.oweSideQuestion(defined.ID)
+	ctx := t.Context()
+	first, err := rig.served.claimSideQuestion(ctx, defined.ID)
+	if err != nil || first.at.IsZero() {
+		t.Fatalf("the first worker claims the question: %v, %v", first, err)
 	}
-	fail := func(id string) {
-		t.Helper()
-		if err := rig.served.recordSideQuestionNotSent(id); err != nil {
-			t.Fatalf("record definition %s's side question as not sent: %v", id, err)
-		}
+	if refused, err := rig.served.claimSideQuestion(ctx, defined.ID); err != nil || !refused.at.IsZero() {
+		t.Fatalf("a live claim excludes a competing worker: %v, %v", refused, err)
 	}
-	for _, order := range []struct {
-		name string
-		// end finalizes both sends of definition id's side question, question being what the one
-		// that succeeded handed the listener.
-		end func(id, question string)
-	}{
-		{name: "the success ends first", end: func(id, question string) {
-			succeed(id, question)
-			fail(id)
-		}},
-		{name: "the failure ends first", end: func(id, question string) {
-			fail(id)
-			// While no send has succeeded, the failure clears the side question, so it is the
-			// success after it that keeps it.
-			if stored := rig.storedSideQuestion(id); !stored.cleared() || stored.owed {
-				t.Fatalf("the failure that ended first left %v, want the side question cleared and settled", stored)
-			}
-			if agent := rig.agentOf(id); agent.State != definitionAgentNone {
-				t.Fatalf("the definition's agent after the failure = %+v, want none", agent)
-			}
-			succeed(id, question)
-		}},
-	} {
-		defined, question := rig.sentSideQuestion(askID)
-		// The Define's own send settled the mark; owed again, both sends are out.
-		rig.oweSideQuestion(defined.ID)
-		order.end(defined.ID, question)
-		if stored := rig.storedSideQuestion(defined.ID); !stored.asks(askWriter, question) || stored.owed {
-			t.Fatalf("%s: the definition's row = %v, want %s's side question %q, settled, with no answer", order.name, stored, askWriter, question)
-		}
-		if agent := rig.agentOf(defined.ID); agent.State != definitionAgentWaiting || agent.Session != askWriter ||
-			agent.Question != question || agent.Answer != "" {
-			t.Fatalf("%s: the definition's agent = %+v, want its side question waiting on %s", order.name, agent, askWriter)
-		}
-		answered := httptest.NewRecorder()
-		rig.handler.ServeHTTP(answered, definitionReply(t, defined.ID, agentAnswer))
-		if answered.Code != http.StatusAccepted {
-			t.Fatalf("%s: the writer's answer: %d %s, want 202", order.name, answered.Code, answered.Body.String())
-		}
-		if got := decodeBody[definitionAnswerRead](t, answered); got != (definitionAnswerRead{ID: defined.ID, State: definitionAgentAnswered, Body: agentAnswer}) {
-			t.Fatalf("%s: the writer's answer = %+v, want the definition answered with it", order.name, got)
-		}
-		if agent := rig.agentOf(defined.ID); agent.State != definitionAgentAnswered || agent.Session != askWriter ||
-			agent.Question != question || agent.Answer != agentAnswer {
-			t.Fatalf("%s: the definition's agent after the answer = %+v, want the writer's answer to its side question", order.name, agent)
-		}
+	if _, err := rig.database.Pool.Exec(ctx, `
+		update definitions set side_question_claimed_at = now() - interval '20 seconds'
+		where id = $1`, defined.ID); err != nil {
+		t.Fatal(err)
+	}
+	successor, err := rig.served.claimSideQuestion(ctx, defined.ID)
+	if err != nil || successor.at.IsZero() || successor.at.Equal(first.at) ||
+		successor.writer != askWriter || successor.question != question {
+		t.Fatalf("a successor claims the same question after expiry: %v, %v", successor, err)
+	}
+	if err := rig.served.settleSideQuestion(first, false); err != nil {
+		t.Fatal(err)
+	}
+	if stored := rig.storedSideQuestion(defined.ID); !stored.asks(askWriter, question) || stored.owed {
+		t.Fatalf("settling the old claim changed the successor's question: %v", stored)
+	}
+	if err := rig.served.settleSideQuestion(successor, true); err != nil {
+		t.Fatal(err)
+	}
+	if refused, err := rig.served.claimSideQuestion(ctx, defined.ID); err != nil || !refused.at.IsZero() {
+		t.Fatalf("the successor's settlement prevents another claim: %v, %v", refused, err)
 	}
 }
 
-// The delivery sweep reads an owed side question within its wait, and its send can wait its turn
-// behind the pass's other deliveries until that wait has ended. That send reads the wait again
-// and sends nothing (resumeSideQuestion), leaving the side question owed, and the next pass clears
-// it (settleLapsedSideQuestions): the definition reads none, not unanswered.
+func TestADefinitionRecoveryAndDeliverySweepSendOneSideQuestion(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"btw", "steer"})
+	askID := rig.ask(rewriteQuestion + " The store holds it.")
+	defined, _ := rig.sentSideQuestion(askID)
+	before := len(rig.definitionFrames(defined.ID))
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	if _, err := rig.database.Pool.Exec(ctx, `
+		update definitions set created_at = now() - interval '20 seconds',
+		    started_at = now() - interval '20 seconds', heartbeat_at = now() - interval '20 seconds',
+		    finished_at = null, question_owed = true where id = $1`, defined.ID); err != nil {
+		t.Fatal(err)
+	}
+	hold, release := heldReply(t)
+	defer release()
+	arrived := make(chan struct{}, 2)
+	rig.listener.mu.Lock()
+	rig.listener.sendHold, rig.listener.sendArrived = hold, arrived
+	rig.listener.mu.Unlock()
+	if err := rig.served.resumeDefinition(ctx, defined.ID, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-arrived:
+	case <-ctx.Done():
+		t.Fatal("the recovered worker never started sending")
+	}
+	swept := make(chan error, 1)
+	go func() { swept <- rig.served.settleOwedDeliveries(ctx) }()
+	select {
+	case err := <-swept:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-arrived:
+		release()
+		if err := <-swept; err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("the sweep neither returned nor reached the listener while the worker was held")
+	}
+	release()
+	rig.completedDefinition("alice", definitionRead{ID: defined.ID, State: definitionDefining})
+	if sent := len(rig.definitionFrames(defined.ID)) - before; sent != 1 {
+		t.Fatalf("the recovered worker and sweep sent %d frames, want exactly one", sent)
+	}
+	if stored := rig.storedSideQuestion(defined.ID); stored.owed {
+		t.Fatalf("the one send did not settle its claim: %v", stored)
+	}
+}
+
 func TestAnOwedSideQuestionWhoseWaitEndedBeforeItsSendIsNotSent(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"btw", "steer"})
 	askID := rig.ask(rewriteQuestion + " The store holds it.")
 	defined, _ := rig.sentSideQuestion(askID)
-	ctx := store.WithSystemWork(context.Background())
-	// The row as a process that stopped before its send leaves it, a second past its wait.
+	ctx := context.Background()
 	rig.oweSideQuestion(defined.ID)
 	rig.endSideQuestionWait(defined.ID)
 	if err := rig.served.resumeSideQuestion(ctx, defined.ID); err != nil {
@@ -224,20 +214,11 @@ func TestAnOwedSideQuestionWhoseWaitEndedBeforeItsSendIsNotSent(t *testing.T) {
 	}
 }
 
-// An answer's first read takes no lock, so a clear of its side question, the clear of a send
-// that failed or of a wait that ended, can commit after that read saw the side question and
-// before the answer's write. The write then finds no side question to answer, and the answer is
-// refused 403 REPLY_FORBIDDEN, as one to a definition that keeps no side question, with nothing
-// of it written: the definition keeps no answer, no writer and no question, and reads none. The
-// test holds the clear's row lock uncommitted until the answer's own backend
-// (oneConnectionHandler) queues behind it (storetest.WaitForQueuedBehind); the answer's read takes
-// no row lock, so what queues is its update.
 func TestAnAnswerWhoseWriteWaitedBehindAClearOfItsSideQuestionIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"btw", "steer"})
 	askID := rig.ask(rewriteQuestion + " The store holds it.")
 	defined, _ := rig.sentSideQuestion(askID)
-	// The Define's send is one still out, whose failure the clear below records.
 	rig.oweSideQuestion(defined.ID)
 	ctx := context.Background()
 	clearing, err := rig.database.Pool.Begin(ctx)
@@ -276,27 +257,29 @@ func TestAnAnswerWhoseWriteWaitedBehindAClearOfItsSideQuestionIsRefused(t *testi
 	}
 }
 
-// A send can settle while the delivery sweep clears side questions whose wait ended. The clear
-// reads its batch before it waits on the send's row lock, so it must read question_owed again
-// once the send commits (settleSideQuestion). The listener took the side question: the clear
-// leaves its writer and question, with the owed mark settled, and the definition reads unanswered
-// after its wait. The test holds the send's own update (settleSideQuestionSQL) until the clear's
-// backend (oneConnectionStore) queues behind it (storetest.WaitForQueuedBehind).
 func TestAClearWhoseWriteWaitedBehindASideQuestionSendKeepsTheSentQuestion(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"btw", "steer"})
 	askID := rig.ask(rewriteQuestion + " The store holds it.")
 	defined, question := rig.sentSideQuestion(askID)
-	// The Define's send is one still out when its wait ends.
 	rig.oweSideQuestion(defined.ID)
 	ctx := context.Background()
+	claim, err := rig.served.claimSideQuestion(ctx, defined.ID)
+	if err != nil || claim.at.IsZero() {
+		t.Fatalf("claim the side question: %v, %v", claim, err)
+	}
 	rig.endSideQuestionWait(defined.ID)
+	if err := rig.database.Pool.QueryRow(ctx, `
+		update definitions set side_question_claimed_at = now() - interval '20 seconds'
+		where id = $1 returning side_question_claimed_at`, defined.ID).Scan(&claim.at); err != nil {
+		t.Fatal(err)
+	}
 	settling, err := rig.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the side question's settle: %v", err)
 	}
 	defer settling.Rollback(ctx)
-	settled, err := settling.Exec(ctx, settleSideQuestionSQL, defined.ID, askWriter, question)
+	settled, err := settling.Exec(ctx, settleSentSideQuestionSQL, claim.id, claim.at)
 	if err != nil || settled.RowsAffected() != 1 {
 		t.Fatalf("settle definition %s's side question as sent: %d rows, %v", defined.ID, settled.RowsAffected(), err)
 	}

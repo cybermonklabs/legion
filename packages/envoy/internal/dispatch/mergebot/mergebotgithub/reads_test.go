@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"reflect"
 	"slices"
@@ -18,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -99,6 +97,11 @@ var failedRuns = map[int64][]fixtureJob{
 	51: {{7001, "go (leg 1)", "failure", groupsFailed, true}, {7203, "go (leg 3)", "failure", []step{ran("Set up job", "success"),
 		ran(mergebot.FailedTargetsStep, "timed_out"), ran("Write each failed target and the files it reads", "success"),
 		ran("Upload the failed targets", "success")}, true}},
+	52: {{7001, "test-arm64 (2)", "failure", []step{ran("Set up job", "success"), ran("Download this run's selection", "success"), ran("Run this leg's ordinary bazel test", "success"), ran("Keep the ordinary run's evidence", "success"), ran("Judge this leg", "failure")}, true}},
+	53: {{7001, "test-arm64 (2)", "failure", []step{ran("Judge this leg", "failure"), ran("Check the Playwright consumers left the shared store as they found it", "failure")}, true}},
+	54: {{7001, "test-arm64 (2)", "failure", []step{ran("Run this leg's ordinary bazel test", "failure")}, true}},
+	55: {{7001, "test-arm64 (2)", "failure", []step{ran("Judge this leg", "failure")}, true}, {7204, "ci-ok (dispatch)", "failure", []step{ran("Check every job", "failure")}, false}},
+	56: {{7001, "test-arm64 (2)", "failure", []step{ran("Judge this leg", "failure")}, true}, {7204, "ci-ok", "failure", []step{ran("Check every job", "failure")}, false}},
 }
 
 // fakeGitHub answers the App's installation and token mint and the reads the bot makes of
@@ -146,7 +149,7 @@ func newReads(t *testing.T) (mergebotgithub.Reads, *fakeGitHub) {
 	}
 	g := &fakeGitHub{t: t, zipped: zipOf(t, `{"version": 1}`), earlier: zipOf(t, `{"version": 1, "attempt": 1}`), readable: zipOf(t, string(readable))}
 	g.base = githubtest.Server(t, githubtest.Spec{Handle: g.serve})
-	_, pemText := githubapptest.Key(t)
+	_, pemText := githubtest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.mergebotgithub", PEM: pemText}, g.base)
 	if err != nil || client == nil {
 		t.Fatalf("the App client: %v", err)
@@ -178,6 +181,15 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			"head": map[string]any{"sha": head}, "base": map[string]any{"ref": "main"}})
 	case path == "/repos/"+repo+"/pulls/8":
 		g.encode(w, map[string]any{"number": 8, "state": "open", "changed_files": 2, "head": map[string]any{"sha": other}, "base": map[string]any{"ref": "main"}})
+	case path == "/repos/"+repo+"/pulls/6":
+		g.encode(w, map[string]any{"number": 6, "state": "open", "changed_files": 1, "head": map[string]any{"sha": head}, "base": map[string]any{"ref": "main"}})
+	case path == "/repos/"+repo+"/pulls/6/files":
+		_, _ = w.Write([]byte(`[{"filename":"big.txt","status":"modified","patch":"` + strings.Repeat("a", githubapp.PollResponseLimit) + `"}]`))
+	case path == "/repos/"+repo+"/pulls/5":
+		g.encode(w, map[string]any{"number": 5, "state": "open", "changed_files": 1, "head": map[string]any{"sha": head}, "base": map[string]any{"ref": "main"}})
+	case path == "/repos/"+repo+"/pulls/5/files":
+		w.WriteHeader(http.StatusForbidden)
+		g.encode(w, map[string]any{"message": "Resource not accessible by integration"})
 	case path == "/repos/"+repo+"/pulls/9":
 		g.encode(w, map[string]any{"number": 9, "state": "open", "changed_files": 3, "head": map[string]any{"sha": head}, "base": map[string]any{"ref": "main"}})
 	case path == "/repos/"+repo+"/pulls/7/files":
@@ -283,10 +295,12 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 // The bot's reads through the App decode what GitHub answers. A pull request's change takes each
 // file by its status: a modified file in Files; an added or a copied one in Files and Added; a
 // removed one in Removed; a renamed one's new path in Files and Added and its old path in Removed;
-// and a list shorter than GitHub's changed_files is Truncated, while a pull request whose head
-// moved is Truncated with no file and no read of its files. A merged pull request reads its head
-// and when it merged. A merge group's runs read each run's attempt, whether it completed, its
-// conclusion and when. A decode that drops a status or a field fails its case.
+// and a list shorter than GitHub's changed_files is Truncated, as is one whose page passes the
+// bound a page is read within even 10 to a page, while a list GitHub refuses is an error, never a
+// truncated change, and a pull request whose head moved is Truncated with no file and no read of
+// its files. A pull request reads its head and base, and a merged one when it merged. A merge
+// group's runs read each run's attempt, whether it completed, its conclusion and when. A decode
+// that drops a status or a field fails its case.
 func TestTheBotsReadsDecodeWhatGitHubAnswers(t *testing.T) {
 	t.Parallel()
 	reads, g := newReads(t)
@@ -307,10 +321,16 @@ func TestTheBotsReadsDecodeWhatGitHubAnswers(t *testing.T) {
 	if change, err := reads.Changes(ctx, repo, 8, head); err != nil || !change.Truncated || change.Files != nil || g.files8 != 0 {
 		t.Errorf("the change of #8, whose head moved, is %+v, %v after %d reads of its files; want Truncated, no file, no read", change, err, g.files8)
 	}
+	if change, err := reads.Changes(ctx, repo, 6, head); err != nil || !change.Truncated || change.Files != nil {
+		t.Errorf("the change of #6, whose one file passes the page bound, is %+v, %v; want Truncated, no file, no error", change, err)
+	}
 
 	pr, err := reads.PullRequest(ctx, repo, 7)
-	if wantPR := (mergebot.PullRequestState{Head: head, Merged: true, MergedAt: time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)}); err != nil || pr != wantPR {
+	if wantPR := (mergebot.PullRequestState{Head: head, Base: "main", Merged: true, Closed: true, MergedAt: time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)}); err != nil || pr != wantPR {
 		t.Errorf("#7 reads %+v, %v; want %+v", pr, err, wantPR)
+	}
+	if open, err := reads.PullRequest(ctx, repo, 8); err != nil || open != (mergebot.PullRequestState{Head: other, Base: "main", Closed: false}) {
+		t.Errorf("open #8 reads %+v, %v; want its current head, its base and Closed false", open, err)
 	}
 
 	runs, err := reads.MergeGroupRuns(ctx, repo, group)
@@ -321,6 +341,11 @@ func TestTheBotsReadsDecodeWhatGitHubAnswers(t *testing.T) {
 	}
 	if err != nil || !reflect.DeepEqual(runs, wantRuns) {
 		t.Errorf("the merge group's runs read %+v, %v; want %+v", runs, err, wantRuns)
+	}
+	// Last, since a refusal can hold the installation's later reads: a refused list is a failed
+	// read, never a truncated change.
+	if change, err := reads.Changes(ctx, repo, 5, head); err == nil {
+		t.Errorf("the change of #5, whose files GitHub refuses, is %+v with no error; want the refusal, never a truncated change", change)
 	}
 }
 
@@ -336,13 +361,40 @@ func TestTheFailedTargetsOfARunAreEachFailedJobsArtifactByItsID(t *testing.T) {
 	reads, _ := newReads(t)
 
 	failures, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 21, Attempt: 2, Completed: true, Conclusion: "failure"})
-	files := failures.Files
+	entries := failures.Jobs
+	files := targetFiles(entries)
 
-	if err != nil || len(files) != 2 || files[0] != nil || string(files[1]) != `{"version": 1}` {
-		t.Fatalf("run 21's failed-target files are %q, %v; want nil for the lint job, which uploaded none, then the go job's file", files, err)
+	if err != nil || len(files) != 2 || files[0] != nil || !reflect.DeepEqual(files[1], &mergebot.FailedTargetsFile{Version: 1}) {
+		t.Fatalf("run 21's failed-target files are %+v, %v; want nil for the lint job, which uploaded none, then the go job's file", files, err)
 	}
-	if verdict, _ := mergebot.FindCause(files, nil).Verdict(); verdict != mergebot.CauseSplits {
+	if verdict, _ := mergebot.FindCause(entries, nil).Verdict(); verdict != mergebot.CauseSplits {
 		t.Fatalf("the cause of files with a failed job's entry nil is %q; want %q, an unknown cause", verdict, mergebot.CauseSplits)
+	}
+}
+
+func TestFailedTargetsExplainsALegThatFailedInItsVerdict(t *testing.T) {
+	for _, tc := range []struct {
+		run       int64
+		explained bool
+	}{{52, true}, {53, false}, {54, false}} {
+		reads, _ := newReads(t)
+		result, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: tc.run, Attempt: 1})
+		if err != nil || len(result.Jobs) != 1 || (result.Jobs[0].Evidence.File != nil) != tc.explained {
+			t.Errorf("run %d: %+v, %v; explained = %t", tc.run, result.Jobs, err, tc.explained)
+		}
+	}
+}
+
+func TestStagingFailedTargetsDropsTheStagingVerdictAlone(t *testing.T) {
+	for _, tc := range []struct {
+		run   int64
+		count int
+	}{{55, 2}, {56, 1}} {
+		reads, _ := newReads(t)
+		result, err := reads.ForStaging(nil).FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: tc.run, Attempt: 1})
+		if err != nil || len(result.Jobs) != tc.count {
+			t.Errorf("run %d: %+v, %v; want %d failed jobs", tc.run, result.Jobs, err, tc.count)
+		}
 	}
 }
 
@@ -378,16 +430,16 @@ func TestAFailedJobsFileExplainsItOnlyWhereItsOneFailedStepRanTheGroups(t *testi
 			reads, _ := newReads(t)
 
 			failures, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: row.run, Attempt: 1, Completed: true, Conclusion: "failure"})
-			files := failures.Files
+			files := targetFiles(failures.Jobs)
 
 			if err != nil || len(files) != 1 {
-				t.Fatalf("run %d's failed-target files are %q, %v; want one entry, for its one failed job", row.run, files, err)
+				t.Fatalf("run %d's failed-target files are %+v, %v; want one entry, for its one failed job", row.run, files, err)
 			}
-			if row.file && string(files[0]) != `{"version": 1}` {
-				t.Fatalf("run %d's entry is %q; want the job's file, which explains it", row.run, files[0])
+			if row.file && !reflect.DeepEqual(files[0], &mergebot.FailedTargetsFile{Version: 1}) {
+				t.Fatalf("run %d's entry is %+v; want the job's file, which explains it", row.run, files[0])
 			}
 			if !row.file && files[0] != nil {
-				t.Fatalf("run %d's entry is %q; want nil, a failure the file does not explain", row.run, files[0])
+				t.Fatalf("run %d's entry is %+v; want nil, a failure the file does not explain", row.run, files[0])
 			}
 		})
 	}
@@ -404,11 +456,7 @@ func TestAFailedJobsFileExplainsItOnlyWhereItsOneFailedStepRanTheGroups(t *testi
 // explain it runs run 41's group again and fails it.
 func TestAJobCancelledBesideAFailedJobIsNoEntryAndForbidsLanding(t *testing.T) {
 	t.Parallel()
-	reads, g := newReads(t)
-	readable, err := zipFile(g.readable)
-	if err != nil {
-		t.Fatal(err)
-	}
+	reads, _ := newReads(t)
 	failed := func(run int64) mergebot.RunFailures {
 		t.Helper()
 		failures, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: run, Attempt: 1, Completed: true, Conclusion: "failure"})
@@ -418,7 +466,7 @@ func TestAJobCancelledBesideAFailedJobIsNoEntryAndForbidsLanding(t *testing.T) {
 		return failures
 	}
 	verdict := func(failures mergebot.RunFailures, changes ...mergebot.MemberChange) (mergebot.CauseVerdict, []int) {
-		cause := mergebot.FindCause(failures.Files, changes)
+		cause := mergebot.FindCause(failures.Jobs, changes)
 		cause.Cancelled = failures.Cancelled
 		return cause.Verdict()
 	}
@@ -426,8 +474,14 @@ func TestAJobCancelledBesideAFailedJobIsNoEntryAndForbidsLanding(t *testing.T) {
 	elsewhere := mergebot.MemberChange{Number: 2, Files: []string{"b/b.go"}}
 
 	fastFailed := failed(40)
-	if !fastFailed.Cancelled || len(fastFailed.Files) != 1 || string(fastFailed.Files[0]) != string(readable) {
-		t.Fatalf("run 40's failures are %d entries, cancelled %t; want the go job's file alone, and cancelled", len(fastFailed.Files), fastFailed.Cancelled)
+	fastFiles := targetFiles(fastFailed.Jobs)
+	wantFile := &mergebot.FailedTargetsFile{
+		Version: mergebot.FailedTargetsVersion, Complete: true,
+		GlobalNames: []string{"MODULE.bazel"}, GlobalDirs: []string{".github/workflows"}, Packages: []string{"", "a", "b"},
+		Targets: []mergebot.FailedTarget{{Label: "//a:a_test", Status: "FAILED", Inputs: []string{"a/BUILD.bazel", "a/a.go"}}},
+	}
+	if !fastFailed.Cancelled || len(fastFiles) != 1 || !reflect.DeepEqual(fastFiles[0], wantFile) {
+		t.Fatalf("run 40's failures are %d entries, cancelled %t; want the go job's file alone, and cancelled", len(fastFiles), fastFailed.Cancelled)
 	}
 	if got, leaving := verdict(fastFailed, elsewhere, reaches); got != mergebot.CauseLeaves || !slices.Equal(leaving, []int{3}) {
 		t.Fatalf("run 40 with #3 reaching the failure: %q leaving %v; want #3 to leave", got, leaving)
@@ -437,8 +491,9 @@ func TestAJobCancelledBesideAFailedJobIsNoEntryAndForbidsLanding(t *testing.T) {
 	}
 
 	cancelledAlone := failed(41)
-	if !cancelledAlone.Cancelled || len(cancelledAlone.Files) != 1 || cancelledAlone.Files[0] != nil {
-		t.Fatalf("run 41's failures are %q, cancelled %t; want one nil entry, an unexplained failure", cancelledAlone.Files, cancelledAlone.Cancelled)
+	cancelledFiles := targetFiles(cancelledAlone.Jobs)
+	if !cancelledAlone.Cancelled || len(cancelledFiles) != 1 || cancelledFiles[0] != nil {
+		t.Fatalf("run 41's failures are %+v, cancelled %t; want one nil entry, an unexplained failure", cancelledFiles, cancelledAlone.Cancelled)
 	}
 	if got, _ := verdict(cancelledAlone, elsewhere); got != mergebot.CauseSplits {
 		t.Fatalf("run 41, whose one job was cancelled: %q; want %q", got, mergebot.CauseSplits)
@@ -449,19 +504,13 @@ func TestAJobCancelledBesideAFailedJobIsNoEntryAndForbidsLanding(t *testing.T) {
 	}
 }
 
-// zipFile is the one file of zipped, an artifact's zip.
-func zipFile(zipped []byte) ([]byte, error) {
-	archive, err := zip.NewReader(bytes.NewReader(zipped), int64(len(zipped)))
-	if err != nil || len(archive.File) != 1 {
-		return nil, fmt.Errorf("the zip holds no one file: %v", err)
+func targetFiles(entries []mergebot.FailedJob) []*mergebot.FailedTargetsFile {
+	if entries == nil {
+		return nil
 	}
-	file, err := archive.File[0].Open()
-	if err != nil {
-		return nil, err
+	files := make([]*mergebot.FailedTargetsFile, len(entries))
+	for i, entry := range entries {
+		files[i] = entry.Evidence.File
 	}
-	contents, err := io.ReadAll(file)
-	if closeErr := file.Close(); err == nil {
-		err = closeErr
-	}
-	return contents, err
+	return files
 }

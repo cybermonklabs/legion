@@ -16,28 +16,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// restoreFixture is an issue whose answers left its spec in both shapes of the restore: the
-// spec, its decisions document and a third document that cites,
-// and the asks.
 type restoreFixture struct {
-	spec, decisions, notes testDocument
-	// returning is the ask whose block left the spec, moving the ask whose block sits in the
-	// decisions document, and colliding a returning ask whose block id a paragraph of the spec
-	// holds now.
+	spec, decisions, notes       testDocument
 	returning, moving, colliding string
 }
 
-// testDocument is one document of the fixture: its id and its address.
 type testDocument struct{ id, refKey string }
 
-// seedRestoreFixture writes issue CORE-1 with its spec, a decisions document and a notes document,
-// each at version 1 with its block index standing at that version, and three answered asks:
-//
-//   - returning, whose row names the spec and whose block ask-a no block of the spec holds;
-//   - colliding, whose row names the spec and whose block id held-x a paragraph of the spec holds;
-//   - moving, an ask block ask-b of the decisions document, whose version 1 recorded its text.
-//
-// Each ask's node states it answered, as asks.Settle does.
 func seedRestoreFixture(t *testing.T, database *store.Store) restoreFixture {
 	t.Helper()
 	ctx := context.Background()
@@ -69,7 +54,6 @@ func seedRestoreFixture(t *testing.T, database *store.Store) restoreFixture {
 		exec("stand the block index of "+name, `update document_block_versions set version = 1 where artifact_id = $1::uuid`, written.id)
 		return written
 	}
-	// The role a decisions document an earlier release stored carries.
 	decisionsRole := "decisions"
 	fixture := restoreFixture{
 		spec:      document("spec", "spec.md", true, nil),
@@ -85,8 +69,6 @@ func seedRestoreFixture(t *testing.T, database *store.Store) restoreFixture {
 	return fixture
 }
 
-// insertTestBlock writes block blockID of document as a current block of type blockType, and the
-// text version 1 recorded of it.
 func insertTestBlock(t *testing.T, database *store.Store, document testDocument, blockID, blockType string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -102,13 +84,6 @@ func insertTestBlock(t *testing.T, database *store.Store, document testDocument,
 	}
 }
 
-// seedAnsweredAsk writes an answered question ask of CORE-1 whose row names block blockID of
-// document, with its node stating it answered and its row naming that node, and answers its id.
-// The store holds an answer on an ask's node only where the ask's row names the node: asks.Settle
-// writes the answer on the node only once the row names it, and the boot step's backfill marks the
-// row in the transaction that states its node and its answer (writeAskBatch). So the row is
-// marked as that backfill marks it, and every read of the answer (asks.NodeValueOf) finds the
-// node through the row's node_address.
 func seedAnsweredAsk(t *testing.T, database *store.Store, document testDocument, blockID string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -127,15 +102,9 @@ func seedAnsweredAsk(t *testing.T, database *store.Store, document testDocument,
 		ToKind: graphstore.KindValue, ToID: asks.StateAnswered,
 		At: at, Who: censusWriter, SourceEvent: graphstore.NoEvent, Asserted: true,
 	}})
-	if _, err := database.Pool.Exec(ctx, `
-		update asks set node_kind = $2, node_address = id::text where id = $1::uuid
-	`, id, graphstore.KindAsk); err != nil {
-		t.Fatalf("name the node of the ask of block %s on its row: %v", blockID, err)
-	}
 	return id
 }
 
-// writeTestTuples writes nodes and tuples through the store's writer in a transaction it commits.
 func writeTestTuples(t *testing.T, database *store.Store, nodes []graphstore.Node, tuples []graphstore.Tuple) {
 	t.Helper()
 	ctx := context.Background()
@@ -152,9 +121,6 @@ func writeTestTuples(t *testing.T, database *store.Store, nodes []graphstore.Nod
 	}
 }
 
-// citeFromComment writes the refs row of a comment's citation of target, and citeFromNotes the
-// refs row and the block_refs row a block of the notes document writes for one: two rows, and one
-// node that cites.
 func citeFromComment(t *testing.T, database *store.Store, comment, target string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -179,18 +145,12 @@ func citeFromNotes(t *testing.T, database *store.Store, notes testDocument, targ
 	}
 }
 
-// declining is a test of the returns the restore declines (ReturnDeclined) that declines the
-// returns of asks and no other, as docs' test answers for an ask whose block a person took out of
-// its spec: this package cannot read docs' (docs.ReturnDeclined, held to the restore in docs'
-// TestTheRestoreTakesBackOnlyWhatNoPersonRemoved). declining() declines none.
 func declining(asks ...string) ReturnDeclined {
 	return func(_ context.Context, _ store.Queryer, work RestoreWork) (bool, error) {
 		return slices.Contains(asks, work.Ask), nil
 	}
 }
 
-// danglingOf is the counter's read of the database over the restore's work as ReadRestoreWork
-// finds it now, its returns judged by declined, in two sets of the citing node and its target.
 func danglingOf(t *testing.T, database *store.Store, declined ReturnDeclined) (moved, returning []string) {
 	t.Helper()
 	ctx := context.Background()
@@ -219,27 +179,6 @@ func danglingOf(t *testing.T, database *store.Store, declined ReturnDeclined) (m
 	return moved, returning
 }
 
-// The dangling-citation counter reads its two sets over the restore's
-// work (ReadRestoreWork), before and after the move, and counts a node that cites one target from
-// its text and its block once.
-//
-// Before the restore the moved set reads zero, since the decisions document still holds the
-// block both its citations name. A citation of a block of the decisions document an ordinary edit
-// deleted before this release is no citation of a move: the block's text stands in
-// document_block_texts, and no moved_to leaves its address. The returning set reads the two nodes
-// that cite the spec's old address of the returning ask; a prose citation of an address the
-// decisions document never held, and a citation of an address the colliding ask's block id names,
-// which a paragraph of the spec holds, are no dangling citation. The collision census names that
-// block id. The census's own lines print both. A return the restore declines - a person took its
-// block out of the spec - is no return it makes, and the returning set leaves its citations out;
-// and a counter given no test of which returns the restore declines refuses by name
-// (ErrNoReturnDeclined) rather than count them.
-//
-// The move of the second shape, with its moved_to tuple, leaves no citation dangling. Once that
-// tuple is retracted, both citations of the old address dangle, and the moved set counts them (the
-// control), and goes on counting them once the document is retired, as the step retires it in the
-// transaction that empties it; asserted again, they resolve and it reads zero, and once the
-// returning ask's block is back in the spec, the returning set reads zero too.
 func TestTheDanglingCounterReadsBothSetsAroundAMove(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -255,8 +194,6 @@ func TestTheDanglingCounterReadsBothSetsAroundAMove(t *testing.T) {
 	citeFromNotes(t, database, fixture.notes, returningAddress)
 	citeFromComment(t, database, firstComment, fixture.decisions.refKey+"#never-held")
 	citeFromComment(t, database, firstComment, fixture.spec.refKey+"#held-x")
-	// A block of the decisions document an ordinary edit of the release before deleted: version 1
-	// recorded its text, and the document's block index holds no row of it.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into document_block_texts (artifact_id, block_id, version, text) values ($1::uuid, 'edited-out', 1, 'A section an edit deleted.')
 	`, fixture.decisions.id); err != nil {
@@ -307,9 +244,6 @@ func TestTheDanglingCounterReadsBothSetsAroundAMove(t *testing.T) {
 		}
 	}
 
-	// The move of the second shape, as the restore makes it: the block leaves the decisions
-	// document and stands in the spec, the ask's row names the spec, and the old address takes its
-	// moved_to to the new one.
 	if _, err := database.Pool.Exec(ctx, `
 		delete from document_blocks where artifact_id = $1::uuid and block_id = 'ask-b'
 	`, fixture.decisions.id); err != nil {
@@ -325,7 +259,6 @@ func TestTheDanglingCounterReadsBothSetsAroundAMove(t *testing.T) {
 		t.Fatalf("the move with its moved_to reads the moved set %v, want none", moved)
 	}
 
-	// The move's tuple retracted: both citations of the old address dangle.
 	move.Asserted = false
 	appendTuple(t, database, move)
 	moved, _ = danglingOf(t, database, declining())
@@ -334,9 +267,6 @@ func TestTheDanglingCounterReadsBothSetsAroundAMove(t *testing.T) {
 		t.Fatalf("a move whose moved_to is retracted reads the moved set %v, want its two citations %v", moved, wantMoved)
 	}
 
-	// The document retired, as docs.RetireDocument retires it - its artifact_retirements row
-	// written, with its newest version as its version mark, and its role cleared - in the
-	// transaction that emptied it: the citations of its address still dangle.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into artifact_retirements (artifact_id, versions_through)
 		values ($1::uuid, coalesce((select max(number) from artifact_versions where artifact_id = $1::uuid), 0))

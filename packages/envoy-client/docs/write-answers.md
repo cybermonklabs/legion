@@ -138,12 +138,17 @@ Before any attempt may have reached a handler, the caller's cancellation remains
 After a possible landing it is the unsettled error's `last` and `cause`.
 
 `writeOutcomeUnknown(error)` says whether a write's error leaves its outcome unknown.
-It does for a `DispatchWriteUnsettledError`, for a gateway's answer with `mayHaveReachedDispatch`, and for Dispatch's own 5xx.
+It does for a `DispatchWriteUnsettledError`, for a gateway's answer with `mayHaveReachedDispatch`, and for Dispatch's own 5xx except `503 BROKER_UNAVAILABLE`, `503 PROOF_STORE_UNAVAILABLE`, `503 CHECK_STATES_UNSETTLED` and `503 TRANSACTION_TIMEOUT`.
 A transport failure after an attempt that may have reached Dispatch is wrapped in `DispatchWriteUnsettledError` as well.
 A connection that never opened reached nothing: the host refused it, its name did not resolve, or no route reached the host.
 So did a tunnel that a proxy refused to open, which Bun reports as `ERR_PROXY_TUNNEL`.
 A request that Dispatch's check of its broker token turned away before any handler ran reached nothing too.
-Those answers are `429 BROKER_TOKEN_RATE_LIMITED` and `503 BROKER_UNAVAILABLE` (`tokenNotChecked`).
+Those answers are `429 BROKER_TOKEN_RATE_LIMITED`, `503 BROKER_UNAVAILABLE` and `503 PROOF_STORE_UNAVAILABLE` (`tokenNotChecked`).
+Dispatch's own `503 CHECK_STATES_UNSETTLED` is no unknown outcome either: it is a test handoff's definite refusal, which recorded nothing, and Dispatch's keyed layer stores it as the key's answer (`isStoredKeyAnswer`).
+So `writeOutcomeUnknown` answers false for it, on a keyed write and on `sendRoute`'s unkeyed one alike, and `#send` throws it as the `DispatchServiceError` it is, not as a `DispatchWriteUnsettledError`.
+Dispatch's own `503 TRANSACTION_TIMEOUT` is no unknown outcome either: the bound of one server transaction stopped the write before its commit, so it wrote nothing (`storedNothing`).
+`#send` throws it as the `DispatchServiceError` it is, and `writeOutcomeUnknown` answers false for it; the keyed layer keeps it under no key, so a keyed write asks again under its key after it.
+A write that ends unsettled on it, or on `503 TRANSACTION_OUTCOME_UNKNOWN`, whose bound ended while its commit ran, says so, and that sending it again is safe, under its key where it carried one (`boundEnding`).
 A refusal carries its `Retry-After` as `retryAfterMs`.
 
 ## A write that landed with its answer gone

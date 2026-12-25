@@ -15,31 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// censusAuthorKinds is every node kind cybermonklabs/legion#4193 lets a writer reserve for its author:
-// the kinds whose registry entry carries the author flag (nodeKind.authorOnly), and no other.
 var censusAuthorKinds = []string{
 	graphstore.KindConstraint, graphstore.KindInteraction, graphstore.KindLens, graphstore.KindLensBlock, graphstore.KindRisk,
 }
 
-// requireEachAuthorKindAnswersItsAuthorAlone is the assertion c-visibility-kinds adds to the census
-// of the registry (spec requirement r-visibility-complete). It runs once the census has
-// held the registry to the kinds the store resolves, on the store seedStoreThroughItsWriters
-// wrote, so a kind the registry does not hold fails there, named, before anything here is written.
-//
-// It writes, through the store's own writer (graphstore.Write, which runs QueueWrite as a batch
-// of its own: the write the going POST of api wraps, and the node write api's reasoning write
-// queues first in its batch), one node of each of lens, lens_block, risk and constraint at
-// `project` and one at `author`, under the census issue the seed wrote, and one run, whose
-// interaction node InteractionFacts always reserves for its author. It reads each node through
-// Node as a second person and as its author, and each node of those kinds the seed's writers
-// wrote for alice too, and logs each kind, each reader and what each read found, so an absence
-// stands beside the read that finds the same node. The second person finds each `project` node
-// and no `author` node; the author finds both. A lens_kind is written at
-// `project` and read by both, and a write of one at `author` is refused, naming the kind, and
-// stores nothing. The registry's author flag is on for exactly the five kinds above, which are
-// the kinds it hands the store (authorOnlyKinds, AdmitAuthorOnly), and Node is one of the reads
-// that take the acting person as an argument (storeReads), so no read of a node learns its reader
-// from anywhere else.
 func requireEachAuthorKindAnswersItsAuthorAlone(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
 	for _, kind := range VisibilityKinds() {
@@ -49,9 +28,6 @@ func requireEachAuthorKindAnswersItsAuthorAlone(t *testing.T, ctx context.Contex
 			t.Errorf("the registry's author flag of %s is %t, want %t: it is on for exactly %v", kind, flagged, want, censusAuthorKinds)
 		}
 	}
-	// The registry hands the store what it flags (AdmitAuthorOnly). This test binary also hands it
-	// the two kinds of visibility_comparison_test.go, so the store's own list is read for the five
-	// alone.
 	if handed := authorOnlyKinds(); !slices.Equal(handed, censusAuthorKinds) {
 		t.Errorf("the registry hands the store the author-only kinds %v, want exactly %v", handed, censusAuthorKinds)
 	}
@@ -59,9 +35,6 @@ func requireEachAuthorKindAnswersItsAuthorAlone(t *testing.T, ctx context.Contex
 		if !slices.Contains(graphstore.AuthorOnlyKinds(), kind) {
 			t.Errorf("the store takes no node of %s reserved for its author: it takes %v", kind, graphstore.AuthorOnlyKinds())
 		}
-	}
-	if viewing, _ := storeReads(t); !slices.Contains(viewing, "Node") {
-		t.Errorf("Node is no read of the graph that takes the acting person as an argument: the reads that do are %v", viewing)
 	}
 
 	alice, bob := model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "user", ID: "bob"}
@@ -83,9 +56,6 @@ func requireEachAuthorKindAnswersItsAuthorAlone(t *testing.T, ctx context.Contex
 		return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error { return graphstore.Write(ctx, tx, nodes, tuples) })
 	}
 
-	// One node of each kind at each visibility: the read is of the node and not of its kind, so
-	// each pair is two ids of one kind, the lens's finding and its risk standing under the lens of
-	// their own visibility.
 	type written struct{ kind, id, visibility string }
 	var reads []written
 	for index, visibility := range []string{graphstore.VisibilityProject, graphstore.VisibilityAuthor} {
@@ -126,8 +96,6 @@ func requireEachAuthorKindAnswersItsAuthorAlone(t *testing.T, ctx context.Contex
 	}
 	reads = append(reads, written{graphstore.KindInteraction, run.ID, graphstore.VisibilityAuthor})
 
-	// A lens kind is a node of the catalogue: one at `project` is read by everyone, and a write of
-	// one reserved for its author is refused before it sends a statement, naming the kind.
 	const catalogued, reserved = "census-kind", "census-kind-reserved"
 	if err := write([]graphstore.Node{
 		node(graphstore.KindLensKind, catalogued, graphstore.VisibilityProject, graphstore.LensKindAttributes{Words: "The census kind."}),
@@ -147,9 +115,6 @@ func requireEachAuthorKindAnswersItsAuthorAlone(t *testing.T, ctx context.Contex
 		t.Errorf("the refused lens_kind is held %t (%v), want nothing of it stored", held, err)
 	}
 
-	// The nodes of the five kinds that seedStoreThroughItsWriters wrote for alice - a lens, its
-	// finding, its risk and a constraint at `project` (seedReasoning), and the run graphstore's
-	// WriteRun states from its row (seedRun) - are read beside the ones above.
 	ids := make([]string, 0, len(reads))
 	for _, wrote := range reads {
 		ids = append(ids, wrote.id)

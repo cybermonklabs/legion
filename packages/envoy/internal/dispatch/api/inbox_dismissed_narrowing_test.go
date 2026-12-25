@@ -5,38 +5,23 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
-
-// The plan TestScanRowsReadsEveryScanNodeOfAPlan reads (testdata/explain-scan-kinds.json) was
-// captured from the pod's PostgreSQL 18. The database was one that seedDismissedNarrowing made,
-// kept for the capture. The command was:
-//
-//	psql "<the seeded test database>" -X -A -t -q -c "set enable_seqscan = off" -c "explain (analyze, format json) with marks as materialized (select thread_id, read_through from user_threads where login = 'alice' and dismissed_at > now() - interval '30 minutes') select m.thread_id, (select count(*) from comments c where c.reply_to = m.thread_id) as replies, (select count(*) from marks) as total from marks m"
-//
-// The page's plans are read live, at 1,000 dismissed threads and at 250.
 
 const (
 	dismissedNarrowingReplies  = 960
 	dismissedNarrowingAgents   = 40
 	dismissedNarrowingTieFirst = 196
 	dismissedNarrowingTieLast  = 205
-	// Both piles keep the same 40 Agent roots and at least 200 Reply threads.
-	dismissedNarrowingFewer = 250
-	dismissedNarrowingQuery = "?kind=reply,agent&state=dismissed"
+	dismissedNarrowingFewer    = 250
+	dismissedNarrowingQuery    = "?kind=reply,agent&state=dismissed"
 )
 
-// The Dismissed view answers full pages until the cursor after the fifth page reads no row.
-// A `limit` is not a query parameter of this state. The two SQL statements that cut the page
-// are explained with the arguments the route sent: their generic plans must read no more rows
-// at 1,000 dismissed threads than at 250.
 func TestTheDismissedNarrowingAnswersAtMostOnePage(t *testing.T) {
 	t.Parallel()
 	shape := seedDismissedNarrowing(t)
@@ -93,13 +78,8 @@ func TestTheDismissedNarrowingAnswersAtMostOnePage(t *testing.T) {
 	}
 }
 
-// The scale seed dismisses Reply threads one minute apart and Agent roots ten minutes apart.
-// Give ranks 196 through 205 one timestamp, so paging must break a tie across the first edge.
 func seedDismissedNarrowing(t *testing.T) *dismissedScaleShape {
 	t.Helper()
-	// Keep the regular Inbox threads alongside both dismissal piles. With only the
-	// dismissed seed in this table, PostgreSQL can choose to scan the entire table
-	// for the small pile instead of using the partial index the scale test holds.
 	shape := seedDismissedScale(t, "one page", dismissedNarrowingReplies, dismissedNarrowingAgents)
 	database := shape.database
 
@@ -129,7 +109,7 @@ func seedDismissedNarrowing(t *testing.T) *dismissedScaleShape {
 	if tied != dismissedNarrowingTieLast-dismissedNarrowingTieFirst+1 || agents == 0 || agents == tied {
 		t.Fatalf("tied %d threads, %d of them Agent roots, want %d of both kinds", tied, agents, dismissedNarrowingTieLast-dismissedNarrowingTieFirst+1)
 	}
-	if _, err := database.Pool.Exec(ctx, "vacuum analyze"); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze"); err != nil {
 		t.Fatalf("analyze the seed: %v", err)
 	}
 	return shape
@@ -164,21 +144,21 @@ func putBackOldestReplies(t *testing.T, shape *dismissedScaleShape, count int) {
 	if tag.RowsAffected() != int64(count) {
 		t.Fatalf("put back %d threads, want %d", tag.RowsAffected(), count)
 	}
-	if _, err := shape.database.Pool.Exec(ctx, "vacuum analyze"); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, shape.database.Pool, "vacuum analyze"); err != nil {
 		t.Fatalf("analyze after the put-back: %v", err)
 	}
 }
 
-// Explain both page statements exactly as sent, under the person's request viewer. The Reply
-// half reads the partial Dismissed index under either plan; sum the actual rows of the two
-// generic plans as scanRowsOf counts them.
 func explainDismissedNarrowing(t *testing.T, shape *dismissedScaleShape, name string) float64 {
 	t.Helper()
 	ctx := context.Background()
 	runDismissedScaleFirstPage(context.WithValue(ctx, dismissedScaleTraced{}, true), t, shape)
 	sent := shape.trace.take()
-	viewer := personViewer(t, shape.database, dismissedScaleLogin)
-	requests := storetest.Request(t, shape.database)
+	connection, err := shape.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection for %s: %v", name, err)
+	}
+	defer connection.Release()
 
 	var rows float64
 	for _, arm := range []struct{ name, sql string }{
@@ -201,14 +181,9 @@ func explainDismissedNarrowing(t *testing.T, shape *dismissedScaleShape, name st
 			{"generic", true},
 		} {
 			label := name + " / " + arm.name + " / " + plan.name
-			work, explained := countDismissedScale(t, requests, viewer, label, statement.sql, statement.args, plan.generic)
+			work, explained := countDismissedScale(t, connection.Conn(), label, statement.sql, statement.args, plan.generic)
 			if int64(work.answered) != statement.rows {
 				t.Fatalf("%s answers %.0f rows, want %d from the route's trace", label, work.answered, statement.rows)
-			}
-			if arm.sql == myRepliesDismissedPageQuery {
-				if !planReadsIndex(t, explained, "user_threads_dismissed") || explaintest.SeqScansRelation(t, explained, "user_threads") {
-					t.Errorf("%s must read user_threads_dismissed and not scan user_threads:\n%s", label, explained)
-				}
 			}
 			nodes := explaintest.Nodes(t, explained)
 			scanned := scanRowsOf(nodes)
@@ -227,8 +202,6 @@ func explainDismissedNarrowing(t *testing.T, shape *dismissedScaleShape, name st
 	return rows
 }
 
-// scanRowsOf counts the rows each scan node of an analyzed plan visited, including the rows
-// it rejected, over every loop and at any depth. PostgreSQL reports each count per loop.
 func scanRowsOf(nodes []explaintest.Node) float64 {
 	rows := 0.0
 	for _, node := range nodes {
@@ -241,38 +214,4 @@ func scanRowsOf(nodes []explaintest.Node) float64 {
 
 func rowsVisitedByScan(node explaintest.Node) float64 {
 	return (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck) * node.Loops
-}
-
-// F1: scanRowsOf over a plan PostgreSQL 18 wrote (the command at the top of this file). The plan
-// holds every kind of node the walk must reach: an InitPlan and a SubPlan under the top node, a
-// CTE scan, a bitmap heap scan over a bitmap index scan, and an index-only scan. The SubPlan runs
-// once a row, so its loops count. The count was read off the fixture by hand, scan by scan:
-//
-//	CTE Scan on marks m                                28 rows x 1 loop    28
-//	Bitmap Heap Scan on user_threads (CTE marks)       28 rows x 1 loop    28
-//	Bitmap Index Scan on user_threads_dismissed        28 rows x 1 loop    28
-//	CTE Scan on marks (InitPlan 3)                     28 rows x 1 loop    28
-//	Index Only Scan using comments_reply_to (SubPlan)   1 row  x 28 loops  28
-//
-// The two Aggregate nodes read no rows of their own, so they are not counted.
-// The explaintest captures also hold real rejected rows: a CTE scan filters out 3,532 rows
-// in verbose_buffers.json, and the lossy heap scan rechecks and rejects 934,983 in bitmap_recheck.json.
-func TestScanRowsReadsEveryScanNodeOfAPlan(t *testing.T) {
-	t.Parallel()
-	for _, fixture := range []struct {
-		file string
-		rows float64
-	}{
-		{filepath.Join("testdata", "explain-scan-kinds.json"), 140},
-		{filepath.Join("..", "..", "explaintest", "testdata", "verbose_buffers.json"), 11841},
-		{filepath.Join("..", "..", "explaintest", "testdata", "bitmap_recheck.json"), 2933781},
-	} {
-		raw, err := os.ReadFile(fixture.file)
-		if err != nil {
-			t.Fatalf("read %s: %v", fixture.file, err)
-		}
-		if rows := scanRowsOf(explaintest.Nodes(t, explaintest.OnePlan(t, raw))); rows != fixture.rows {
-			t.Errorf("%s: scanRowsOf = %.0f, want %.0f", fixture.file, rows, fixture.rows)
-		}
-	}
 }

@@ -11,36 +11,24 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// keyedBookkeepingKey is alice's key, the one every case of
-// TestKeyedBookkeepingWaitsForItsRowsOnTheServerClock holds.
 const keyedBookkeepingKey = "held-bookkeeping"
 
-// keyedBookkeepingSeed inserts alice's key as a claim leaves it: attempt 1, leased now, with no
-// answer, no recovery point and no committed mark.
 const keyedBookkeepingSeed = `
 	insert into request_keys (login, idempotency_key, request_digest, method, path)
 	values ('alice', $1, 'digest', 'POST', '/test/a/writes')
 `
 
-// keyedBookkeepingEnd is what one bookkeeping operation returned: claimRequestKey's claim and
-// whether it answered the request itself, and the zero value for the settlement and the release.
 type keyedBookkeepingEnd struct {
 	claim    requestKeyClaim
 	answered bool
 }
 
-// keyedBookkeepingOperation is one of the keyed layer's three bookkeeping operations, as
-// TestKeyedBookkeepingWaitsForItsRowsOnTheServerClock runs it. seed commits the row the operation
-// finds, and is nil where it finds none; hold takes, in holder, the lock that the operation's
-// statement waits on; call runs the operation for request, whose client has gone away. freed reads
-// what the operation did once the key was released before its deadline. expired reads what it
-// answered once its deadline came with the key still held, and is nil where the row alone tells.
 type keyedBookkeepingOperation struct {
 	name    string
 	seed    func(t *testing.T, database *store.Store)
@@ -50,23 +38,6 @@ type keyedBookkeepingOperation struct {
 	expired func(t *testing.T, end keyedBookkeepingEnd, response *httptest.ResponseRecorder)
 }
 
-// The keyed layer's bookkeeping - the claim before the handler, and the settlement or the release
-// of the key after it - runs on past a client that went away, bounded by keyedBookkeeping on the
-// server's clock. Each case holds the request_keys row its operation writes, cancels the client's
-// context, and starts the operation on a store of one connection, so the wait for that
-// connection's backend to queue behind the hold (WaitForQueuedBehind) watches that call alone, and
-// a call that returns before it queues fails. The operation arms its deadline before its statement,
-// so once its backend has queued the deadline is already pending on the fake standing still, and
-// the case reads it there at once: a deadline on another clock is never pending on the fake, and
-// waiting for one would only delay that failure to the test binary's deadline.
-//
-// In the freed cases the holder releases the key, the operation makes its write, and its end
-// cancels its deadline, so nothing is left pending on the fake. In the expired cases the fake moves
-// to the deadline while the key is still held, and the operation ends without its write. pgx then
-// cancels the backend's statement with a CancelRequest that can reach the server before or after
-// the call has returned, so the holder keeps the key until that backend has left the queue, and the
-// row is read again after the holder's rollback: a statement that still waited then would have made
-// its write.
 func TestKeyedBookkeepingWaitsForItsRowsOnTheServerClock(t *testing.T) {
 	t.Parallel()
 	for _, operation := range keyedBookkeepingOperations() {
@@ -82,20 +53,13 @@ func TestKeyedBookkeepingWaitsForItsRowsOnTheServerClock(t *testing.T) {
 	}
 }
 
-// runKeyedBookkeepingCase runs the case name of TestKeyedBookkeepingWaitsForItsRowsOnTheServerClock:
-// operation with its key held, then the key released before the operation's deadline or, where
-// expire is set, the server's clock moved to that deadline with the key still held.
 func runKeyedBookkeepingCase(t *testing.T, name string, operation keyedBookkeepingOperation, expire bool) {
 	ctx := context.Background()
 	fake := clocktest.New(fakeClockEpoch)
 	deadline := fakeClockEpoch.Add(keyedBookkeeping)
 	database := storetest.Open(t)
-	// The operation runs on a request store of one connection, whose backend is the one the wait
-	// watches (requestBackend).
-	oneConnection, _ := oneConnectionStore(t, Deps{System: database})
-	callStore := testDeps(t, oneConnection).Store
-	pid := requestBackend(t, callStore)
-	served := directServer(Deps{Store: callStore, System: database, Clock: fake})
+	callStore, pid := oneConnectionStore(t, Deps{Store: database})
+	served := directServer(Deps{Store: callStore, Clock: fake})
 	if operation.seed != nil {
 		operation.seed(t, database)
 	}
@@ -107,9 +71,7 @@ func runKeyedBookkeepingCase(t *testing.T, name string, operation keyedBookkeepi
 	defer func() { _ = holder.Rollback(ctx) }()
 	operation.hold(t, holder)
 
-	// The request is alice's, under the viewer her browser resolves to, as the keyed layer's
-	// statements run on the request store under the caller's viewer.
-	client, cancel := context.WithCancel(store.WithViewer(ctx, personViewer(t, database, "alice")))
+	client, cancel := context.WithCancel(ctx)
 	cancel()
 	request := httptest.NewRequestWithContext(client, http.MethodPost, "/test/a/writes", nil)
 	response := httptest.NewRecorder()
@@ -156,8 +118,6 @@ func runKeyedBookkeepingCase(t *testing.T, name string, operation keyedBookkeepi
 	requireRequestKeyRow(t, database, before, name+" after the holder's rollback")
 }
 
-// keyedBookkeepingOperations is the claim, the settlement and the release, each as
-// TestKeyedBookkeepingWaitsForItsRowsOnTheServerClock runs it.
 func keyedBookkeepingOperations() []keyedBookkeepingOperation {
 	seed := func(t *testing.T, database *store.Store) {
 		t.Helper()
@@ -179,8 +139,6 @@ func keyedBookkeepingOperations() []keyedBookkeepingOperation {
 	return []keyedBookkeepingOperation{
 		{
 			name: "claim",
-			// An uncommitted insert of the same key holds the claim's insert on the key's unique
-			// index until the holder ends; its rollback leaves the claim free to insert the key.
 			hold: func(t *testing.T, holder pgx.Tx) {
 				t.Helper()
 				if _, err := holder.Exec(context.Background(), keyedBookkeepingSeed, keyedBookkeepingKey); err != nil {
@@ -211,7 +169,6 @@ func keyedBookkeepingOperations() []keyedBookkeepingOperation {
 				}
 			},
 			// The failed insert is answered through refuseKeyed, which for a route with no refusal of
-			// its own goes through writeAuthenticationError to writeHandlerError: a 500 INTERNAL.
 			expired: func(t *testing.T, end keyedBookkeepingEnd, response *httptest.ResponseRecorder) {
 				t.Helper()
 				if !end.answered || end.claim.attempt != 0 || response.Code != http.StatusInternalServerError ||
@@ -270,8 +227,6 @@ func keyedBookkeepingOperations() []keyedBookkeepingOperation {
 	}
 }
 
-// requestKeyRow is the row of alice's key in database, every column of it as one JSON text, or ""
-// where the key has no row.
 func requestKeyRow(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var row string
@@ -287,8 +242,6 @@ func requestKeyRow(t *testing.T, database *store.Store) string {
 	return row
 }
 
-// requireRequestKeyRow fails t unless alice's key holds the row it held before the operation ran
-// (requestKeyRow): no row where it held none, and every column as it was.
 func requireRequestKeyRow(t *testing.T, database *store.Store, before, when string) {
 	t.Helper()
 	if row := requestKeyRow(t, database); row != before {

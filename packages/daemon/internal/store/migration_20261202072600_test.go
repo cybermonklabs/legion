@@ -14,28 +14,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// taskCopiesRelease names the release whose way back the migration's header carries, as a failure
-// to read that block names it.
 const taskCopiesRelease = "the release that gives each task of a plan its branch"
 
-// refusedBy says whether err is the refusal of a statement by constraint, with the SQLSTATE code.
 func refusedBy(err error, code, constraint string) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == code && pgErr.ConstraintName == constraint
 }
 
-// 20261202072600 gives each task of a plan its branch and the needs whose join conflicted, keeps
-// the names a generation gave to its tasks, and lets the outbox queue a task's branch. The database
-// is one the release before wrote, migrated through every version below this one, with a plan
-// written in that release's columns by plain SQL: the new columns and the table are unknown before
-// the migration, which is what shows the fixture is the old shape. No release before gave a task a
-// branch of its own, so each task the migration finds reads no branch, which is the issue's own
-// (record.PlanTask.BranchOf), and no conflicted join, and the migration gives the issue's branch to
-// the generation that holds those tasks, as to the one task of a plan of one, since a task of the
-// release before worked on it.
-//
-// A name given twice in one generation is refused by the table's own key.
-func TestMigrationTaskCopiesKeepsEachTask(t *testing.T) {
+var kindsBeforeTaskCopies = []string{
+	"dispatch_status", "dispatch_message", "notice", "controller_notice", "supervise", "gate_seed",
+	"linger_close", "workspace_remove", "issue_branch", "issue_suspend", "check_wake",
+	"check_look", "check_bound", "role_message", "phase_ended", "issue_bundle", "issue_release",
+	"gated_steps_publish", "claim_release", "hook_prompt", "design_gates_publish", "update_ask",
+	"merge_queue_read", "merge_queue_removal", "role_holders_publish", "step_record", "plan_record",
+	"conflict_confirm", "merge_forward", "design_changes", "pending_basis_seed", "reparent_seed",
+	"state_change", "state_admission", "state_boot", "retro_bound", "project_controller_publish",
+	"close_read", "close_wait_publish", "merge_read",
+}
+
+// Check the kind constraints at each historical boundary: a later migration could
+// re-admit a kind TaskCopies accidentally left out and hide the failure.
+func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
@@ -65,8 +64,51 @@ func TestMigrationTaskCopiesKeepsEachTask(t *testing.T) {
 			t.Fatalf("%s before the migration = %v, want the column or the table unknown: the fixture is not the old shape", statement, err)
 		}
 	}
+	queue := func(kind string) error {
+		_, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ($1, 'LEGION-208', '{}', 0, now(), '')`, kind)
+		return err
+	}
+	if err := queue("task_branch"); !refusedBy(err, "23514", "outbox_kind_check") {
+		t.Fatalf("queueing a task_branch row before the migration = %v, want the kind constraint to refuse it (23514): it is the row the migration exists for", err)
+	}
+	for _, kind := range kindsBeforeTaskCopies {
+		if err := queue(kind); err != nil {
+			t.Fatalf("queue a %s row before the migration: %v, want the predecessor to admit it", kind, err)
+		}
+	}
+	if err := exec("delete from outbox"); err != nil {
+		t.Fatalf("clear the rows queued before the migration: %v", err)
+	}
+
+	migrateThrough(t, store, migrations.TaskCopies)
+	admitted := append(slices.Clone(kindsBeforeTaskCopies), "task_branch")
+	for _, kind := range admitted {
+		if err := queue(kind); err != nil {
+			t.Fatalf("queue a %s row migrated through %d and no later migration: %v, want the check it writes to admit every kind the check before it admitted, and task_branch",
+				kind, migrations.TaskCopies, err)
+		}
+	}
+	if _, err := store.Pool().Exec(ctx, `delete from outbox where issue = 'LEGION-208' and kind = any($1)`, admitted); err != nil {
+		t.Fatalf("clear the rows queued at the migration: %v", err)
+	}
+	migrateThrough(t, store, migrations.OutboxKinds)
+	if err := queue("nope"); !refusedForItsKind(err) {
+		t.Fatalf("queueing a row of a kind that is none = %v, want the foreign key of the outbox kinds to refuse it (23503)", err)
+	}
+
+	migrateThrough(t, store, dropOutboxKindsVersion)
+	for _, kind := range admitted {
+		if err := queue(kind); err != nil {
+			t.Errorf("queue a %s row after the kind catalog was retired: %v", kind, err)
+		}
+	}
+	if err := exec("delete from outbox"); err != nil {
+		t.Fatalf("clear the kind probes before migrating the task records: %v", err)
+	}
+
 	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the task copies: %v", err)
+		t.Fatalf("migrate through every embedded migration above the task copies: %v", err)
 	}
 	var tasks []record.PlanTask
 	if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -106,22 +148,6 @@ func TestMigrationTaskCopiesKeepsEachTask(t *testing.T) {
 	}
 }
 
-// The way back of 20261202072600, the last paragraph of its header (migrations.WayBack), leaves the
-// schema of the release before: each column, constraint, function, index and version recorded of a
-// database migrated through every version below this one (schemaShape), so the kind check it writes
-// again is the list of 20261201223438_merged_new_work. The store here is migrated through this
-// version and never applied any migration above it (migrateThrough, migrations.TaskCopies). On a
-// database at this version that holds a queued task_branch row and an issue_branch row, a task
-// with its branch and the needs whose join conflicted, and the names its generation gave, the way
-// back deletes the task_branch row and keeps the other, writes the kind check again so that it
-// refuses task_branch, drops plan_tasks.branch, plan_tasks.join_conflicts and plan_branches and
-// keeps the task, and deletes the version row. The roll forward's Migrate then
-// applies the file again over the rows queued meanwhile: the task reads no branch and no
-// conflicted join, the generation that holds it has given the issue's branch alone, as to the one
-// task of a plan of one, and the outbox queues a task_branch row again.
-//
-// The control: a way back that writes the kind check again with task_branch still in it, where a
-// task_branch row is queued after the way back.
 func TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationAppliesAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -162,9 +188,6 @@ func TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationApplies
 			t.Fatalf("%s after the way back = %v, want none", check.what, got)
 		}
 	}
-	// The release before is every migration below the task copies': a migration recorded above
-	// them is a later release's, which the store under test, migrated through the task copies
-	// alone, never ran.
 	released := emptyStore(t)
 	migrateThrough(t, released, migrations.TaskCopies-1)
 	if got, want := schemaShape(t, store), schemaShape(t, released); !slices.Equal(got, want) {
@@ -184,20 +207,16 @@ func TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationApplies
 			values ($1, 'LEGION-208', '{}', 0, now(), '')`, kind)
 		return err
 	}
-	if err := queue(string(record.OutboxKindTaskBranch)); !refusedBy(err, "23514", "outbox_kind_check") {
+	if err := queue("task_branch"); !refusedBy(err, "23514", "outbox_kind_check") {
 		t.Fatalf("queueing a task_branch row after the way back = %v, want the kind constraint to refuse it (23514), as the release before's does", err)
 	}
-	// A row of each kind the check the way back wrote admits, read off that check
-	// (admittedOutboxKinds), for the roll forward to run over.
 	for _, kind := range admittedOutboxKinds(t, store) {
 		if err := queue(kind); err != nil {
 			t.Errorf("queue a %s row after the way back: %v, want every kind the check admits taken", kind, err)
 		}
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("roll forward after the way back, over a row of each kind: %v", err)
-	}
+	migrateThrough(t, store, migrations.TaskCopies)
 	if got := rowsAsText(t, store, `select count(*)::text from schema_version where version = $1`, migrations.TaskCopies); !slices.Equal(got, []string{"1"}) {
 		t.Fatalf("the version row after the roll forward = %v, want it recorded again", got)
 	}
@@ -210,7 +229,7 @@ func TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationApplies
 		t.Fatalf("the names given after the roll forward (issue, generation, branch, one_task) = %v, want %v: the table again,"+
 			" with the issue's branch given to the generation of task b as to the one task of a plan of one, and no other name", got, want)
 	}
-	if err := queue(string(record.OutboxKindTaskBranch)); err != nil {
+	if err := queue("task_branch"); err != nil {
 		t.Fatalf("queue a task_branch row after the roll forward: %v", err)
 	}
 }

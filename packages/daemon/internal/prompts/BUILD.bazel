@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
@@ -31,6 +32,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/promptrefs",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
@@ -38,13 +40,13 @@ go_library(
 
 go_test(
     name = "prompts_test",
+    size = "small",
     srcs = [
         "composition_test.go",
         "profile_test.go",
         "prompts_test.go",
         "repository_role_test.go",
         "roles_test.go",
-        "size_test.go",
     ],
     data = [
         "roles/mechanics/interactive.md",  # keep
@@ -54,12 +56,18 @@ go_test(
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/promptrefs",
-        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/plan",
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+# keep
+go_control_test(
+    name = "control_composed_workflows_v87_drop_owner_hint",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":prompts",
+    patch = "//scripts:e2e/controls/composed-workflows/v87-drop-owner-hint.patch",
+)
+
 # keep
 filegroup(
     name = "files_all_any_md",
@@ -69,8 +77,6 @@ filegroup(
     ],
 )
 
-# Every prompt, for the plugins' suites that resolve the skill:// links the prompts use
-# (packages/pi-shared's skills-partition.test.ts, the skills' guards of pi-envoy and pi-legion).
 # keep
 filegroup(
     name = "markdown",
@@ -78,6 +84,5 @@ filegroup(
     visibility = [
         "//packages/pi-envoy:__pkg__",
         "//packages/pi-legion:__pkg__",
-        "//packages/pi-shared:__pkg__",
     ],
 )

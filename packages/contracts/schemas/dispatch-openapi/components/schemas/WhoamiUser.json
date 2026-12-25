@@ -1,8 +1,5 @@
 {
   "properties": {
-    "admin": {
-      "type": "boolean"
-    },
     "kind": {
       "enum": [
         "user"
@@ -13,9 +10,10 @@
       "type": "string"
     },
     "member_kind": {
+      "description": "full: the person sees every public project and the private projects whose lists name them. restricted: they see only the projects whose lists name them. Absent from a Dispatch older than the field.",
       "enum": [
         "full",
-        "limited"
+        "restricted"
       ],
       "type": "string"
     },
@@ -39,9 +37,7 @@
   "required": [
     "kind",
     "login",
-    "scopes",
-    "admin",
-    "member_kind"
+    "scopes"
   ],
   "type": "object"
 }

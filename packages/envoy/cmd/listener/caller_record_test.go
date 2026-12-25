@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -70,8 +69,6 @@ func TestMessageCallerRecordsEveryAdmittedCredential(t *testing.T) {
 					}
 				}
 				req.RemoteAddr = callerTestPeer
-				// The role is not accepted from these senders. On publish, the topic is invalid;
-				// a verified broker token is refused first because the body names a different session.
 				status, outcome := http.StatusBadRequest, "invalid_request"
 				if route.line == "listener send" || row.credential == "broker" {
 					status, outcome = http.StatusForbidden, "capability_refused"
@@ -97,17 +94,14 @@ func TestMessageCallerRecordsBeforeBodyDecode(t *testing.T) {
 	const shared = "rejected-caller-token-not-for-the-log"
 	const heldToken = "held-caller-token-not-for-the-log"
 	const unknownToken = "unknown-caller-token-not-for-the-log"
-	const unconfirmedToken = "unconfirmed-caller-token-not-for-the-log"
 	broker := ciphertokentest.NewStubBroker(t)
 	caller := ciphertokentest.NewCaller(t)
 	held := sessionAnswer("ses_held_caller_record", "held-caller@example.com", caller.JKT())
 	held.Held = true
 	broker.Says(heldToken, held)
-	broker.Says(unconfirmedToken, sessionAnswer("ses_unconfirmed_caller_record", "unconfirmed-caller@example.com", caller.JKT()))
 	auth := listenerAPIAuth{token: shared, brokers: listenerBrokerTokens(t, broker)}
 	unavailable := listenerAPIAuth{brokers: listenerBrokerTokensOver(t, "http://"+testport.Refused(t), &spentProofsInMemory{})}
 	edge := edgeLBAuth(auth.brokers, nil)
-	unconfirmed := listenerAPIAuth{brokers: auth.brokers, privateProjects: newPrivateProjects(logging.NewWithWriter("test", io.Discard))}
 
 	rows := []struct {
 		name, bearer, brokerToken, body, contentType string
@@ -124,7 +118,6 @@ func TestMessageCallerRecordsBeforeBodyDecode(t *testing.T) {
 		{name: "host refused by open listener", host: "unserved.example", status: http.StatusMisdirectedRequest, outcome: "invalid_request"},
 		{name: "invalid edge forwarding", auth: edge, peer: "35.191.7.7:40001", status: http.StatusBadRequest, outcome: "invalid_request"},
 		{name: "broker unreachable", auth: unavailable, brokerToken: unknownToken, status: http.StatusServiceUnavailable, outcome: "auth_unavailable"},
-		{name: "private projects unconfirmed", auth: unconfirmed, brokerToken: unconfirmedToken, status: http.StatusServiceUnavailable, outcome: "private_projects_unconfirmed"},
 		{name: "malformed JSON", auth: auth, bearer: shared, body: strings.TrimSuffix(callerTestBody, "}"), status: http.StatusBadRequest, outcome: "invalid_request", credential: "shared_token"},
 	}
 	seen := make(map[string]bool)
@@ -176,7 +169,6 @@ func TestMessageCallerRecordsBeforeBodyDecode(t *testing.T) {
 				req.RemoteAddr = callerTestPeer
 				return req
 			}
-			// The fixture allows two checks from the same address before it refuses the next.
 			for range 2 {
 				response, _, _ := serveMessageCallerRequest(request(), limited, false)
 				if response.Code != http.StatusUnauthorized {
@@ -245,18 +237,13 @@ func postMessageCallerJSON(path, body string) *http.Request {
 func serveMessageCallerRequest(req *http.Request, auth listenerAPIAuth, starting bool) (*httptest.ResponseRecorder, *logtest.Buffer, *metrics.Registry) {
 	logs := &logtest.Buffer{}
 	auth.logger = logging.NewWithWriter("test", logs)
-	if auth.privateProjects == nil {
-		// The view of envoy_private_projects of a listener over no bucket of its own, which v1API
-		// requires of every auth it builds /v1 over and the routes read through their delivery.
-		auth.privateProjects = allPublicView()
-	}
 	met := metrics.New()
 	auth.requests = newListenerRequests(met)
 	gate := newStartingGate("v1", auth.logger)
 	auth.route = gate.route
 	if !starting {
 		routes := http.NewServeMux()
-		registerV1Routes(routes, &listenerDeps{delivery: &listenerDeliveryHandlerConfig{privateProjects: auth.privateProjects}}, "test", auth.logger)
+		registerV1Routes(routes, &listenerDeps{}, "test", auth.logger)
 		gate.open(routes)
 	}
 	req.Header.Set("X-Forwarded-For", "203.0.113.252")
@@ -270,7 +257,6 @@ func serveMessageCallerRequest(req *http.Request, auth listenerAPIAuth, starting
 	return response, logs, met
 }
 
-// Take only caller records. The startup gate and auth keep their diagnostic logs.
 func messageCallerLines(logs *logtest.Buffer) string {
 	return logs.Lines(`"msg":"listener send"`) + "\n" + logs.Lines(`"msg":"listener publish"`)
 }

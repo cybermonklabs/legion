@@ -5,6 +5,10 @@
       "format": "date-time",
       "type": "string"
     },
+    "expires_at": {
+      "format": "date-time",
+      "type": "string"
+    },
     "id": {
       "type": "string"
     },
@@ -25,10 +29,10 @@
       "items": {
         "type": "string"
       },
-      "type": "array"
-    },
-    "projects_hidden": {
-      "type": "boolean"
+      "type": [
+        "array",
+        "null"
+      ]
     },
     "revoked_at": {
       "format": "date-time",
@@ -62,6 +66,7 @@
     "created_at",
     "last_used_at",
     "revoked_at",
+    "expires_at",
     "token"
   ],
   "type": "object"

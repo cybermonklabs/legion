@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  Each `broker: answer refused` line of the airlock's proxy port now names `client_address`, the
+  address of the connection the refused request came on, which the broker reads from the
+  connection and never from the request. A refusal before the proxy password proved a grant, such
+  as `407 PROXY_CREDENTIAL_INVALID` or `407 GRANT_NOT_LIVE`, named no caller before, and now names
+  the client it came from. Once a grant is proved, the line also names the `session` and the
+  `runtime` (a pod's uid) of the grant's enrollment. The refusal of a password that opened no
+  grant names `placeholder_sha256_prefix`, the first 16 hexadecimal characters of the password's
+  SHA-256, and only when the password is one whole placeholder; the line never writes the
+  password itself.
+time: 2026-12-15T10:11:36Z
+custom:
+    Issue: INFRA-2773
