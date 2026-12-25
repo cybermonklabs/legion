@@ -1,3 +1,5 @@
+import { messageFor } from "@legion/envoy-client/errors";
+import { logger } from "@oh-my-pi/pi-utils";
 import { ENVOY_PLUGIN_INTERFACE_VERSION, envoyPluginInterface } from "./interface";
 import { LoopSlice } from "./loop-slice";
 import type {
@@ -26,9 +28,11 @@ import type {
  * joins a copy at another path to the first copy's, which neither takes the host's ownership nor
  * replaces its module hash in the reducer digest. A host that predates the join refuses a copy at
  * another path with its ownership error: that copy declares nothing, and its hooks keep the host's
- * full-history admission for extensions with no registered reducers. Any other error
- * propagates. A foreign interface is left untouched, as at publish: this copy declares nothing
- * there, rather than failing its load on an id the other build already owns.
+ * full-history admission for extensions with no registered reducers. Any other error from a
+ * reducer's registration propagates. A carry rule the host refuses is warned about, naming its kind
+ * and the host's error, and the other kinds are still declared: the record copies that kind whole.
+ * A foreign interface is left untouched, as at publish: this copy declares nothing there, rather
+ * than failing its load on an id the other build already owns.
  */
 export function declareSessionReducers(
   pi: Pick<PiApi, "registerCarryRule" | "registerSessionReducer">,
@@ -56,7 +60,16 @@ export function declareSessionReducers(
     registered = true;
   }
   if (!registered) return;
-  for (const name of uncarried) pi.registerCarryRule?.(name, "none");
+  for (const name of uncarried) {
+    try {
+      pi.registerCarryRule?.(name, "none");
+    } catch (error) {
+      logger.warn("the host refused a carry rule; its resume records copy that kind whole", {
+        name,
+        error: messageFor(error),
+      });
+    }
+  }
 }
 
 const SESSION_REDUCER_OWNED = "SESSION_REDUCER_OWNED";

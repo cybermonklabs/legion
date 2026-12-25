@@ -33,8 +33,9 @@ const source = original.toString("utf8");
 const guard = [
   "    const shared = iface.sessionReducers.get(reducer.id);",
   "    if (shared !== undefined) {",
+  "      if (!reducersOffered) continue;",
   "      try {",
-  "        pi.registerSessionReducer(shared);",
+  "        pi.registerSessionReducer?.(shared);",
   "      } catch (error) {",
   "        if (!isOwnershipRefusal(error, shared.id)) throw error;",
   "      }",
@@ -198,12 +199,12 @@ const accepted =
   unchanged &&
   control.exit === 1 &&
   /0 pass\b/.test(control.log) &&
-  /3 fail\b/.test(control.log) &&
+  /2 fail\b/.test(control.log) &&
   control.log.includes("the actual host must load both plugin copies") &&
   !setupFailure.test(control.log) &&
   refusals.every(({ refused }) => refused) &&
   restored.exit === 0 &&
-  /3 pass\b/.test(restored.log) &&
+  /2 pass\b/.test(restored.log) &&
   /0 fail\b/.test(restored.log);
 const result = {
   command,

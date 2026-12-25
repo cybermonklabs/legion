@@ -532,15 +532,19 @@ export default function legionExtension(pi: PiApi): void {
   pi.on("session_start", async (_event, context) => {
     if (await checkSubagentSession(context)) return;
     attachTrialHost(context);
+    const sessionID = context.sessionManager.getSessionId();
     const restoring = readHistory(
       context.sessionManager,
       () => readReducer(context.sessionManager, PHASE_STALL, undefined),
       "pi-legion phase-stall restore"
     );
-    const restored = restoring instanceof Promise ? await restoring : restoring;
+    const read = restoring instanceof Promise ? await restoring : restoring;
+    const restored = context.sessionManager.getSessionId() === sessionID ? read : HISTORY_MOVED;
     await titleSession(context);
     paneContext = context;
-    if (restored !== HISTORY_MOVED) phaseReminder.restore(restored);
+    if (restored !== HISTORY_MOVED && context.sessionManager.getSessionId() === sessionID) {
+      phaseReminder.restore(restored);
+    }
     const session = classifySession(process.env);
     if (session.kind === "not-legion") return;
     const refusal = envoyPluginRefusal();
@@ -640,6 +644,7 @@ export default function legionExtension(pi: PiApi): void {
         return { systemPrompt: base, replaceSystemPromptPrefix: true };
       }
       await journalTrialRecords(context, rootTrial.arms);
+      if (context.sessionManager.getSessionId() !== sessionID) return undefined;
       const passages = rootTrial.arms.map(({ live }) => live.intendedText).filter(Boolean);
       return { systemPrompt: [...base, ...passages, marker], replaceSystemPromptPrefix: true };
     }

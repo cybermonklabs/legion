@@ -31,7 +31,7 @@ claude-envoy is the same design for Claude Code.
   So the extension declares, once per process from the copy that registered its reducers (`declareSessionReducers` in `packages/pi-shared/src/session-reducers.ts`), the carry rule `none` for each kind it writes or once wrote, and the record holds none of the thousands of entries a long session writes.
   On a host with session reducers, every reader of those kinds reads a reducer, whose state the record stores, the turn-end stale-ask check included: its reducer keeps the newest valid ledger of each session (`pi-envoy.stale-asks` in `src/stale-ask-ledgers.ts`).
   On a host with carry rules and no session reducers, the plugin keeps full-history admission, so no reader takes a copy either.
-  A new kind joins `ENVOY_UNCARRIED` (`src/session-reducers.ts`), and its readers read a session reducer: a raw read of a resumed session's entries stops at the host's history fence.
+  A new kind joins `ENVOY_UNCARRIED` (`src/session-reducers.ts`), the list the extension declares beside `MESSAGE_TAKEN_ENTRY`, and its readers read a session reducer: a raw read of a resumed session's entries stops at the host's history fence.
 
 - These steps are claude-envoy's too, so a fix lands in both: inbound renders only through `renderInbound`, a person's Send or Aside becomes the user's turn only through `acceptUserTurn`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
 

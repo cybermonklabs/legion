@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { logger } from "@oh-my-pi/pi-utils";
 import {
   ENVOY_PLUGIN_INTERFACE_KEY,
   envoyPluginInterface,
@@ -401,4 +402,41 @@ test("a host with carry rules and no reducers hears none for every kind once, an
       undefined
     )
   ).toBe(33);
+});
+
+test("a carry rule the host refuses is warned about once and leaves every other kind declared none", () => {
+  const warnings: { readonly message: string; readonly context: unknown }[] = [];
+  const stopSink = logger.registerLogSink((event) => {
+    if (event.level === "warn") warnings.push({ message: event.message, context: event.context });
+  });
+  try {
+    for (const host of ["session reducers", "carry rules only"]) {
+      resetEnvoyPluginInterfaceForTests();
+      warnings.splice(0);
+      const carried: [string, unknown][] = [];
+      const registerCarryRule = (name: string, rule: unknown) => {
+        if (name === "example-refused") throw new TypeError("registerCarryRule: unknown option");
+        carried.push([name, rule]);
+      };
+      const pi: Pick<PiApi, "registerCarryRule" | "registerSessionReducer"> =
+        host === "session reducers"
+          ? { registerCarryRule, registerSessionReducer: () => undefined }
+          : { registerCarryRule };
+      expect(() =>
+        declareSessionReducers(pi, ["example-entry", "example-refused", "example-other"], [SUM])
+      ).not.toThrow();
+      expect(carried, host).toEqual([
+        ["example-entry", "none"],
+        ["example-other", "none"],
+      ]);
+      expect(warnings, host).toEqual([
+        {
+          message: "the host refused a carry rule; its resume records copy that kind whole",
+          context: { name: "example-refused", error: "registerCarryRule: unknown option" },
+        },
+      ]);
+    }
+  } finally {
+    stopSink();
+  }
 });

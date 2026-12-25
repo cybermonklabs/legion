@@ -442,7 +442,7 @@ bun packages/pi-envoy/test/session-reducer-copies-control.ts <private-tree> <new
 ```
 
 The helper removes only the block that hands the host the shared object, runs the same whole test file, restores the exact source bytes even on failure, and reruns it.
-It accepts the control only when all three cases fail on the actual host's refusal of the second `pi-envoy.role-record` owner, then all three restored cases pass.
+It accepts the control only when both cases fail on the actual host's refusal of the second `pi-envoy.role-record` owner, then both restored cases pass.
 It records each arm's exact command, exit, stdout, stderr, bundle hashes, read/registration reports and host binary hash.
 Its before/arm/after inventories cover regular source files in the three plugin packages, plus `bun.lock`, `package.json` and `biome.json`.
 It leaves the host and every existing test unchanged.

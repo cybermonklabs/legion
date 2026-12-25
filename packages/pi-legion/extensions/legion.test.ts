@@ -437,6 +437,7 @@ async function createPi(
     readonly agentsExposed?: boolean;
     readonly envoyEntry?: typeof envoyExtension;
     readonly sendUserMessage?: () => Promise<void>;
+    readonly setSessionName?: () => Promise<void>;
   } = {}
 ): Promise<{
   readonly commands: RegisteredCommand[];
@@ -511,6 +512,7 @@ async function createPi(
       title.set.push(name);
       title.name = name;
       title.source = "user";
+      await options.setSessionName?.();
     },
     setModel: async (model) => {
       models.set.push(model);
@@ -785,6 +787,7 @@ async function claimPane(options: {
   readonly envoyEntry?: typeof envoyExtension;
   readonly order?: "envoy.ts" | "legion.ts";
   readonly asyncJobs?: () => AsyncJobSnapshot | null;
+  readonly setSessionName?: () => Promise<void>;
 }): Promise<ClaimPane> {
   resetEnvoyPluginInterfaceForTests();
   const tree = options.tree ?? "REPO-42";
@@ -874,6 +877,7 @@ async function claimPane(options: {
     bindEnvoy: options.order === "legion.ts" ? false : options.bindEnvoy,
     agentsExposed: options.agentsExposed,
     envoyEntry: options.envoyEntry,
+    setSessionName: options.setSessionName,
   });
   if (options.title !== undefined) {
     fixture.title.name = options.title.name;
@@ -1603,7 +1607,7 @@ describe("live arm launch", () => {
     }
   });
 
-  test("an authenticated root whose host moves to another session while its intent's older entries load journals nothing into the session it moved to", async () => {
+  test("an authenticated root whose host moves to another session while its intent's older entries load prepares no prompt and journals nothing into the session it moved to", async () => {
     const pane = await claimPane({
       role: "implementer",
       issue: "REPO-43",
@@ -1646,7 +1650,7 @@ describe("live arm launch", () => {
             : readAsked(reducer, query),
       },
     };
-    await beforeAgentStart(preparation(), context);
+    await expect(beforeAgentStart(preparation(), context)).resolves.toBeUndefined();
     expect(resumed.loads()).toBe(1);
     expect(appended()).toEqual([]);
   });
@@ -3802,6 +3806,53 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
       expect(steered(resumed)).toEqual([]);
       expect(recorded(resumed)).toEqual([]);
+    });
+
+    test("a start whose host moves to another session while it titles the session restores none of the stall state it read", async () => {
+      const asked = "ses_stall_asked";
+      let current = asked;
+      const stalled = branchAt({
+        state: "active",
+        count: 7,
+        reported: false,
+        lastMessage: "Still pushing the asked session's change.",
+        waitId: "wait-asked",
+      });
+      const titling = Promise.withResolvers<void>();
+      const titled = Promise.withResolvers<void>();
+      const pane = await claimPane({
+        role: "implementer",
+        sessionId: asked,
+        roleHolder: () => current,
+        setSessionName: async () => {
+          titling.resolve();
+          await titled.promise;
+        },
+        extraRoutes: (url) => {
+          if (url.pathname === "/legion/v1/claims/owed") return owesWork();
+          if (url.pathname === "/legion/v1/claims/task") return Response.json({ task: "" });
+          return undefined;
+        },
+      });
+      const context: SessionContext = {
+        ...pane.context,
+        sessionManager: {
+          ...pane.context.sessionManager,
+          getSessionId: () => current,
+          getSessionFile: () => `/tmp/${current}.jsonl`,
+          getBranch: () => (current === asked ? stalled : []),
+        },
+      };
+
+      const started = hook(pane.handlers, "session_start")({}, context);
+      await settled("the start's title", titling.promise);
+      current = "ses_stall_moved_to";
+      await hook(pane.handlers, "session_switch")({ reason: "new" }, context);
+      titled.resolve();
+      await started;
+      await fires(pane);
+
+      expect(recorded(pane)).toEqual([{ state: "active", count: 1, reported: false }]);
     });
 
     for (const deployed of ["quiet", "text-call"]) {
@@ -9397,6 +9448,60 @@ describe("the stall watch the plugin's entry arms", () => {
     expect((written[0] as StallEvidenceRecord).session).toBe("root-architect");
     expect(ended.map((call) => call.toolCallId)).toEqual([stuckCall.toolCallId]);
   });
+
+  test.each(["loads its stall state's older entries", "titles the session"] as const)(
+    "a start whose host moves to another session while it %s still registers the legion tool and arms the stall watch",
+    async (moving) => {
+      shortLimits();
+      const ended: StallCall[] = [];
+      setLegionStallProcessesForTests(() => fakeProcesses(ended));
+      let current = "ses_stall_start_asked";
+      const moves = () => {
+        current = "ses_stall_start_moved_to";
+      };
+      let loaded = moving === "titles the session";
+      const pane = await claimPane({
+        role: "implementer",
+        sessionId: current,
+        order: "legion.ts",
+        roleHolder: () => current,
+        setSessionName: async () => {
+          if (moving === "titles the session") moves();
+        },
+      });
+      const context: SessionContext = {
+        ...pane.context,
+        sessionManager: {
+          ...pane.context.sessionManager,
+          getSessionId: () => current,
+          getSessionFile: () => `/tmp/${current}.jsonl`,
+          getBranch: () => {
+            if (!loaded) {
+              throw new TestSessionHistoryNotLoadedError("read the stall state before the cut");
+            }
+            return [];
+          },
+          isHistoryLoaded: () => loaded,
+          loadHistory: async () => {
+            loaded = true;
+            moves();
+          },
+        },
+      };
+
+      await hook(pane.handlers, "session_start")({}, context);
+
+      expect(current).toBe("ses_stall_start_moved_to");
+      expect(pane.tools.map((tool) => tool.name)).toContain("legion");
+      expect(pane.activeTools).toContain("legion");
+      await callStarts(pane, context);
+      const { value: written } = await loggedWarnings(() =>
+        sweeps(pane.intervals, pane.entries, 2)
+      );
+      expect(written.map((record) => record.kind)).toEqual(["evidence", "step"]);
+      expect(ended.map((call) => call.toolCallId)).toEqual([stuckCall.toolCallId]);
+    }
+  );
 
   test("the controller stops escalating at abort even if the host has not ended the call", async () => {
     shortLimits();
