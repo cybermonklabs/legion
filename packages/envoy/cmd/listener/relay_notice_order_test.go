@@ -329,8 +329,9 @@ func TestAWholeCopysDoneThroughAForgottenTokenOwesItsRoleReceiptToTheNoticesFram
 // message stays owed until the copy's done: a removal of the message from the stream before that
 // done counts one stream_removed expiry, as for any message a relay sent and the session has not
 // completed. The presence observer's read of a message that is gone settles it
-// (presenceRemoved). Control: a record reopened for a new delivery counts no send, so the
-// observer skips it and counts none.
+// (presenceRemoved). The counts are read once the relay has read the whole copy's received
+// (awaitAnswerRead), so a wrong count fails at once. Control: a first answer after the notice's
+// done that neither reopens the message nor counts its receipt fails the row at its first count.
 func TestANewDeliveryAfterANoticesDoneIsOwedUntilItsDone(t *testing.T) {
 	t.Parallel()
 	holder, role, key := "ses_notice_then_whole_removed", "ntm", "k"
@@ -339,7 +340,8 @@ func TestANewDeliveryAfterANoticesDoneIsOwedUntilItsDone(t *testing.T) {
 	r.session.reply(notice, bus.RelayReplyReceived)
 	r.session.reply(notice, bus.RelayReplyDone)
 	r.session.reply(whole, bus.RelayReplyReceived)
-	awaitCounts(t, r.met, outcomeCounts{handoverReceiptsMetric: 1, openReceiptsMetric: 1})
+	awaitAnswerRead(t, r.relayRig, whole)
+	requireCounts(t, r.met, outcomeCounts{handoverReceiptsMetric: 1, openReceiptsMetric: 1})
 	streamID, err := r.relays.cfg.client.StreamID(testwait.Context(t))
 	if err != nil {
 		t.Fatalf("read the stream's identity: %v", err)

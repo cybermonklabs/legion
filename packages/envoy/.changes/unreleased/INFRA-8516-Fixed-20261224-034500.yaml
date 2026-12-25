@@ -1,25 +1,35 @@
 kind: Fixed
 body: |-
-  The session listener's delivery counts follow the copy a session's host was handed when one
-  message goes out both as its too-large notice and as a whole copy: the session's first `done`
-  decides, so a `done` to the whole copy first counts the completion and sends the sender's role
-  receipt, and a `done` to the notice first counts one `too_large` refusal, closes the open receipt
-  with no completion and sends no role receipt. A copy whose first answer reaches the relay after
-  that notice's `done` is a new delivery to the host: it counts the receipt the relay had not
-  counted for the message, the completion, and the role receipt it owes. A whole copy's `done`
-  through a forgotten reply token leaves its role receipt to the message's next live frame. A
-  `too_large` refusal now counts when the notice settles the message, or at the relay's end for a
-  notice still unanswered, not at the notice's publish; a nak of a notice counts a nak and no
-  refusal. A copy or notice whose publish failed keeps no reply token, though a hand-over still
-  gives its message back; a nak through a forgotten token counts once; and a `done` that carries
-  only `Envoy-Relay-Withheld: true` counts a refusal under `other` and makes no role receipt owed,
-  though a withheld `done` to a live frame sends one a completion already left owed. A copy framed
-  after a message's role receipt went out sends none again, and a role receipt whose publish failed
-  for a reason that can pass, or that a pause probe did not settle, stays owed to the next `done`.
-  A message settled with no completion stays in the awaiting and oldest-owed gauges, and counts a
-  `stream_removed` expiry, while a whole copy the relay published under a reply token it still
-  holds has no first answer; a live answer that retires a frame holding both a whole copy's and its
-  notice's token keeps the other token answerable as a forgotten one.
+  The session listener's delivery counts follow the session client's entries by the client's own
+  answers: an entry of a message is open from the first `received`, or `done` with no `received`
+  before it, of any of its copies until the client's own `done` or nak to it, and a `progress` or a
+  nak is no first answer. The entry's first `done` decides by the copy it goes to, so a `done` to a
+  whole copy counts the completion and sends the sender's role receipt, and a `done` to the notice
+  sent in a too-large message's place counts one `too_large` refusal, closes the open receipt with
+  no completion and sends no role receipt; later answers of that entry count nothing. The edge's
+  withheld answers open and close no entry, so the entry's `done` counts the host's completion even
+  after a withheld `done` settled the message, and any settlement, a withheld `done` included,
+  closes the open receipt. A copy whose first answer comes while no entry is open is a new delivery
+  to the host: it counts the receipt the relay had not counted for the message, the completion, and
+  the role receipt it owes. A whole copy's `done` through a forgotten reply token leaves its role
+  receipt to the message's next live frame. A `too_large` refusal now counts when the notice
+  settles the message, or at the relay's end for a notice still unanswered, not at the notice's
+  publish; a nak of a notice counts a nak and no refusal. A copy sent after the session's nak counts
+  in `nak` until the relay acknowledges the message, and the copy after the edge's withheld nak
+  counts as `redelivered`. The four forgotten reply tokens a message keeps are only those whose
+  publish succeeded: a notice-only frame keeps one, a token whose publish is in flight waits outside
+  the four, and a copy or notice whose publish failed keeps no reply token unless an answer to it
+  came first, though a hand-over still gives its message back; a nak through a forgotten token
+  counts once, and the edge's answer to one probe copy keeps the token answerable for the session's
+  answers to another. A `done` that carries only `Envoy-Relay-Withheld: true` counts a refusal
+  under `other` and makes no role receipt owed, though a withheld `done` to a live frame sends one a
+  completion already left owed. A copy framed after a message's role receipt went out sends none
+  again, and a role receipt whose publish failed for a reason that can pass, or that a pause probe
+  did not settle, stays owed to the next `done`. A message settled with no completion stays in the
+  awaiting and oldest-owed gauges, and counts a `stream_removed` expiry, while a client entry of it
+  is open with no completion counted or a whole copy the relay published under a reply token it
+  still holds has no first answer; a live answer that retires a frame holding both a whole copy's
+  and its notice's token keeps the other token answerable as a forgotten one.
   A registration refused because it changes its principal without the recorded key or proof counts
   under `registration_continuity` in `envoy_registrations_refused_total`. Under interest retention
   of `ENVOY_NOTIFICATIONS`, which the listener reads from the stream's own configuration, the

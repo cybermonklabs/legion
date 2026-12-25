@@ -600,8 +600,10 @@ func TestARetainedProbePublishesItsReceiptWithinTheIncarnationReadBudget(t *test
 // pause probe sends it again under a repository gap mark it now owes, which leaves the frame no
 // room, so the probe's copy goes out as its notice, under a reply subject of its own. The session
 // answers one of the two copies done, and the probe's settlement acknowledges the message: a done
-// to the whole copy completes it and sends the role receipt to its sender. Control: a done to the
-// notice refuses the message and sends none.
+// to the whole copy completes it and sends the role receipt to its sender. The counts are read once
+// the relay has read the done, which retires the frame, so a wrong count fails before the
+// settlement is awaited. Control: a done to the notice counts the message's too_large refusal and
+// no completion, and sends no receipt.
 func TestAWholeFrameDoneSendsItsReceiptWhateverNoticeWentOutUnderTheFrame(t *testing.T) {
 	t.Parallel()
 	const (
@@ -615,6 +617,7 @@ func TestAWholeFrameDoneSendsItsReceiptWhateverNoticeWentOutUnderTheFrame(t *tes
 			holder, role := "ses_notice_receipt_"+row, "nr"+row
 			const key = "k"
 			rig, fake := newRelayRigUnownedOnFakeClock(t)
+			met := countOutcomes(rig)
 			var publishes atomic.Int32
 			rig.relays.cfg.publishDeadLetter = countingPublish(&publishes, 0)(rig.relays.cfg.publishDeadLetter)
 			rig.relays.setOwned(true)
@@ -637,6 +640,18 @@ func TestAWholeFrameDoneSendsItsReceiptWhateverNoticeWentOutUnderTheFrame(t *tes
 				answered = notice
 			}
 			session.reply(answered, bus.RelayReplyDone)
+			frameToken := whole.msg.Reply[strings.LastIndexByte(whole.msg.Reply, '.')+1:]
+			testwait.Until(t, "the relay to read the done and retire the probe's frame", func() (bool, bool) {
+				rig.relays.framesMu.Lock()
+				defer rig.relays.framesMu.Unlock()
+				_, live := rig.relays.frames[frameToken]
+				return !live, !live
+			})
+			if name != forNotice {
+				requireCounts(t, met, outcomeCounts{doneOutcome: 1, refusedOutcome: 0})
+			} else {
+				requireCounts(t, met, outcomeCounts{doneOutcome: 0, refusedOutcome: 1, tooLargeRefusal: 1})
+			}
 			awaitAcked(t, rig.consumers, holder, seq)
 			if name != forNotice {
 				requireReceipt(t, rig, message.item, message.id, key, holder, role)

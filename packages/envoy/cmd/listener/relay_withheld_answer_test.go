@@ -85,8 +85,10 @@ func TestAWithheldAnswerMarkedByOneHeaderCountsARefusalAndSendsNoReceipt(t *test
 
 // A received marked Envoy-Relay-Withheld: true alone is the session's receipt like any other
 // (relayAnswerOf): the bare mark settles nothing on a received, so the answer counts the message
-// received, opens its receipt and ends its wait for one, and counts no refusal. Control: the bare
-// mark read as a withheld answer on every reply counts a refusal under other and no receipt.
+// received, opens its receipt and ends its wait for one, and counts no refusal. The counts are read
+// once the relay has read the answer (awaitAnswerRead), so a wrong count fails at once. Control:
+// the bare mark read as a withheld answer on every reply counts a refusal under other and no
+// receipt.
 func TestAReceivedMarkedWithheldAloneCountsAsAReceipt(t *testing.T) {
 	t.Parallel()
 	const holder, role, key = "ses_withheld_mark_received", "withheld-mark", "legion-outbox:33"
@@ -106,6 +108,7 @@ func TestAReceivedMarkedWithheldAloneCountsAsAReceipt(t *testing.T) {
 	if err := session.conn.PublishMsg(answer); err != nil {
 		t.Fatalf("answer the frame received: %v", err)
 	}
-	awaitCounts(t, rig.met, outcomeCounts{receivedOutcome: 1, openReceiptsMetric: 1, awaitingReceiptMetric: 0})
-	requireCounts(t, rig.met, outcomeCounts{refusedOutcome: 0, refusalSeries(metrics.Other): 0, doneOutcome: 0, nakOutcome: 0})
+	awaitAnswerRead(t, rig.relayRig, frame)
+	requireCounts(t, rig.met, outcomeCounts{receivedOutcome: 1, openReceiptsMetric: 1, awaitingReceiptMetric: 0,
+		refusedOutcome: 0, refusalSeries(metrics.Other): 0, doneOutcome: 0, nakOutcome: 0})
 }

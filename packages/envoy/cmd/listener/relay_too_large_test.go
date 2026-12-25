@@ -891,7 +891,7 @@ func TestAFrameWhosePublishFailedIsGivenBackAtTheHandOver(t *testing.T) {
 	const token, seq = "failed", 7
 	rig := newFloorRig(time.Unix(1, 0))
 	acker := &countingAcker{}
-	frame := &relayFrame{run: rig.run, acker: acker, streamID: floorStream, streamSeq: seq, relay: rig.run.relay}
+	frame := &relayFrame{run: rig.run, acker: acker, streamID: floorStream, streamSeq: seq, relay: rig.run.relay, whole: &relayToken{name: token}}
 	rig.relays.framesMu.Lock()
 	rig.relays.frames = map[string]*relayFrame{token: frame}
 	rig.run.outstanding = map[string]*relayFrame{token: frame}

@@ -1071,7 +1071,7 @@ func TestAReceiptForAForgottenTokenCountsOnceAndAcksNothing(t *testing.T) {
 // A session naks each copy of a frame it was sent under one reply subject, as a pause's probe
 // resends its frame under the subject that frame first went out under, so a token a forget dropped
 // can be naked more than once: its first nak counts the session's nak and a later one counts
-// nothing (relayReceipt.naked). The done the session sends after both naks, on the same
+// nothing (relayTokenSettled). The done the session sends after both naks, on the same
 // connection, counts the message's receipt and completion once, so the relay read both naks first.
 func TestANakRepeatedOnAForgottenTokenCountsOneNak(t *testing.T) {
 	t.Parallel()
@@ -2050,7 +2050,7 @@ func (r *floorRig) start(created time.Time) {
 }
 
 func (r *floorRig) frame(streamID string, seq uint64) *relayFrame {
-	frame := &relayFrame{run: r.run, streamID: streamID, streamSeq: seq, relay: r.run.relay}
+	frame := &relayFrame{run: r.run, streamID: streamID, streamSeq: seq, relay: r.run.relay, whole: &relayToken{}}
 	r.relays.framesMu.Lock()
 	r.relays.frameRecordedLocked(frame, bus.SessionMessage{Subject: "notifications.agent.ses_floor", StreamSeq: seq, Delivered: 1, StoredAt: presenceStoredAt(seq)})
 	r.relays.framesMu.Unlock()
@@ -2061,8 +2061,8 @@ func (r *floorRig) frame(streamID string, seq uint64) *relayFrame {
 func (r *floorRig) reply(frame *relayFrame, replies ...string) {
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()
-	for i, reply := range replies {
-		r.relays.replyCountedLocked(frame.relay, frame.identity, "", reply, false, false, "", i == 0)
+	for _, reply := range replies {
+		r.relays.replyCountedLocked(frame.whole, frame.relay, frame.identity, reply, true, false, false, "")
 	}
 }
 
@@ -2108,7 +2108,7 @@ func TestReceiptPositionsBelongToTheirStreamAcrossRecreation(t *testing.T) {
 	})
 	old := rig.frame(floorStream, 80)
 	acker := &countingAcker{}
-	old.acker = acker
+	old.acker, old.whole.name = acker, "old"
 	rig.run.outstanding = map[string]*relayFrame{"old": old}
 	dropped := rig.relays.forget(rig.run, relayForgetPause)
 	if dropped["old"] != old || old.acker != acker || old.run != rig.run {
@@ -2558,7 +2558,7 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 			standIn.receive(t, 1)
 			awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRedelivered): 1, outcomeSeries(outcomeSent): 2})
 		}},
-		"outcome/" + outcomeRefused: {"the done that settles a message by the notice sent in its place (noticeAnsweredLocked)", tooLargeRow},
+		"outcome/" + outcomeRefused: {"the done that settles a message by the notice sent in its place (noticeSettledLocked)", tooLargeRow},
 		"outcome/" + outcomeExpired: {"a consumer the clean stop deleted (deleteConsumer)", func(t *testing.T) {
 			met := sessionGoneRow(t)
 			requireCounts(t, met, outcomeCounts{outcomeSeries(outcomeExpired): 2})
@@ -2578,7 +2578,7 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 			requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeGap): 1})
 		}},
 
-		"refusal/" + refusalTooLarge:        {"the done that settles a message by the notice sent in its place (noticeAnsweredLocked)", tooLargeRow},
+		"refusal/" + refusalTooLarge:        {"the done that settles a message by the notice sent in its place (noticeSettledLocked)", tooLargeRow},
 		"refusal/" + withheldNotInProject:   {"the edge relay's verdict on a repository not in the project (acknowledgeWithheld)", edgeRefusalRow(withheldNotInProject)},
 		"refusal/" + withheldProjectNotHeld: {"the edge relay's verdict on another project's frame (acknowledgeWithheld)", edgeRefusalRow(withheldProjectNotHeld)},
 		"refusal/" + withheldAmbiguousKey:   {"the edge relay's verdict on a frame readers disagree on (acknowledgeWithheld)", edgeRefusalRow(withheldAmbiguousKey)},

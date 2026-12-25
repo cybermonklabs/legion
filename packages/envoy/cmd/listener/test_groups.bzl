@@ -51,6 +51,7 @@ ORDER_TESTS = [
     "TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes",
     "TestTheRelayCountsEveryOrderOfThreeCopiesUnderThreeFramesAsTheOracleDoes",
     "TestTheRelayCountsEveryOrderOfThreeCopiesUnderTwoFramesAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPublishesAsTheOracleDoes",
     "TestTheRelayCountsEveryOrderOfThreeFirstHandlingCopiesUnderTwoFramesAsTheOracleDoes",
     "TestTheRelayCountsEveryOrderOfTwoCopiesToAClientWithoutItsHostAsTheOracleDoes",
     "TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFrameAsTheOracleDoes",

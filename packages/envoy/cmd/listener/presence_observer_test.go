@@ -143,7 +143,7 @@ func (r *presenceRig) owe(sessionID, streamID string, seqs ...uint64) {
 		r.runs[sessionID] = run
 	}
 	for _, seq := range seqs {
-		frame := &relayFrame{run: run, streamID: streamID, streamSeq: seq, relay: run.relay}
+		frame := &relayFrame{run: run, streamID: streamID, streamSeq: seq, relay: run.relay, whole: &relayToken{}}
 		r.relays.framesMu.Lock()
 		r.relays.frameRecordedLocked(frame, bus.SessionMessage{Subject: "notifications.agent." + sessionID, StreamSeq: seq, Delivered: 1, StoredAt: presenceStoredAt(seq)})
 		r.relays.framesMu.Unlock()
@@ -230,10 +230,9 @@ func TestAStreamWithNoHoleCostsNoPresenceRead(t *testing.T) {
 // TestInterestRetentionCostsNoPresenceRead counts the observer's reads of single owed messages
 // under interest retention, where acknowledgements leave holes inside the stream and num_deleted
 // changes from one cycle to the next: no cycle reads one, though 300 are owed and the fake says the
-// one at 8 is gone. An acknowledgement removes no owed message, since the session's consumer that
-// owes it has not acknowledged it, so the owed message a DeleteMsg removed (8) counts
-// stream_removed only once the first sequence passes it, as the one below the first sequence (5)
-// does at the first cycle, with no read. Its control is the observer that reads under interest
+// one at 8 is gone. The owed message a DeleteMsg removed (8) counts stream_removed only once the
+// first sequence passes it, as the one below the first sequence (5) does at the first cycle, with
+// no read. Its control is the observer that reads under interest
 // retention as under limits retention: it reads presenceReadLimit owed messages at every cycle
 // whose num_deleted or first sequence changed.
 func TestInterestRetentionCostsNoPresenceRead(t *testing.T) {
@@ -311,7 +310,7 @@ func TestARemovalProvedAtItsReadCountsThoughTheMessageCompletesDuringALaterRead(
 	testwait.Receive(t, "the observer's read of the later owed message", held.reached)
 	rig.relays.framesMu.Lock()
 	record := rig.runs[sessionID].relay
-	rig.relays.replyCountedLocked(record, record.identities[relayIdentityKey{streamID: presenceStream, seq: 7}], "", bus.RelayReplyDone, false, false, "", true)
+	rig.relays.replyCountedLocked(&relayToken{}, record, record.identities[relayIdentityKey{streamID: presenceStream, seq: 7}], bus.RelayReplyDone, true, false, false, "")
 	rig.relays.framesMu.Unlock()
 	close(held.release)
 	rig.fake.AwaitArmedAt(t, "the presence observer's cycle after the held read", rig.next)
