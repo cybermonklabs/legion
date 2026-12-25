@@ -411,18 +411,20 @@ func TestMeasuredLossesAcrossAnAppliedCopyStaySeparate(t *testing.T) {
 }
 
 // The intake's position for the receipt durable follows the broker's acknowledgement floor, and the
-// floor moves past a receipt the intake never committed when a delivery limit drops it or a durable
-// is re-created at the tail. So the intake keeps a ledger of the receipts it commits
-// (ci_receipt_commits) and the floor at which that ledger starts (ledger_from): it starts when the
-// position is first written, when the durable is created again, and on the first watch of a position
-// a build before this one wrote, with no check of the receipts below it. Each later floor that passes
-// a retained receipt with no commit marks the position unproved (ack_unproved_at) until the durable
-// is created again; a floor that passes only committed receipts, or receipts gone from the stream,
-// proves nothing wrong.
+// floor moves past a receipt the intake never committed when a delivery limit drops it, a durable
+// is re-created at the tail, or the stream drops it before the intake reads it. So the intake keeps
+// a ledger of the receipts it commits (ci_receipt_commits) and the floor at which that ledger
+// starts (ledger_from): it starts when the position is first written, when the durable is created
+// again, and on the first watch of a position a build before this one wrote, with no check of the
+// receipts below it. Each later floor that passes a receipt with no commit marks the position
+// unproved (ack_unproved_at) until the durable is created again, whether or not the stream still
+// retains that receipt: a receipt a purge or the retention removed before the intake read it is the
+// one case the ledger has to report. A floor that passes only committed receipts proves nothing
+// wrong.
 // Mutants: the floor trusted without the commits (the dropped receipt 6 leaves the floor proved;
-// fails); expired receipts counted as dropped (fails); a re-created durable keeping the mark or the
-// old ledger start (fails); a position from an earlier build checked against an empty ledger (it is
-// marked unproved; fails).
+// fails); receipts gone from the stream left out of the check (the purged receipts 9 and 10 leave
+// the floor proved; fails); a re-created durable keeping the mark or the old ledger start (fails);
+// a position from an earlier build checked against an empty ledger (it is marked unproved; fails).
 func TestAReceiptFloorPastAnUncommittedReceiptIsUnproved(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
@@ -480,8 +482,19 @@ func TestAReceiptFloorPastAnUncommittedReceiptIsUnproved(t *testing.T) {
 	reading.firstSeq, reading.ackFloor = 11, 12
 	commit(11, 12)
 	watch()
+	if unproved, _ := state(); !unproved {
+		t.Errorf("a floor that passed receipts 9 and 10, gone from the stream with no commit of either, is proved")
+	}
+	reading.consumerCreated, reading.ackFloor = 43, 12
+	watch()
+	if unproved, from := state(); unproved || from != 12 {
+		t.Fatalf("the durable created again left unproved %t and the ledger starting at %d, want proved from its floor 12", unproved, from)
+	}
+	reading.firstSeq, reading.ackFloor = 20, 14
+	commit(13, 14)
+	watch()
 	if unproved, _ := state(); unproved {
-		t.Errorf("a floor that passed committed receipts 11 and 12 and receipts 9 and 10 gone from the stream is unproved")
+		t.Errorf("a floor that passed committed receipts 13 and 14, both gone from the stream, is unproved")
 	}
 	if _, err := pool.Exec(ctx, `update ci_event_positions set ledger_from = null where durable = $1`, cievidence.ReceiptsDurable); err != nil {
 		t.Fatal(err)

@@ -896,6 +896,19 @@ func TestTheStatusesOnlyBackfillReadsAHeadHeldOnlyByAReceipt(t *testing.T) {
 		t.Errorf("after the run the receipt-only head reads known %t and whole %t with ci/held %+v; want the status read and the receipt settled",
 			rig.known(held), rig.whole(held), rig.heldStatus(held, "ci/held"))
 	}
+	for _, judged := range []struct {
+		sha  string
+		want backfillOutcome
+		why  string
+	}{
+		{checkOnly, backfillNotWhole, "a head whose only evidence is a check run's receipt is not read as one GitHub holds no CI for"},
+		{empty, backfillNoCI, "control: a head with no evidence at all, read whole with nothing, holds no CI"},
+	} {
+		got, err := judgeBackfilled(t.Context(), rig.db.Pool, backfillHead{repo: backfillRepo, sha: judged.sha}, 0, false)
+		if err != nil || got != judged.want {
+			t.Errorf("%s was judged %d, %v; want %d: %s", judged.sha, got, err, judged.want, judged.why)
+		}
+	}
 	rig.clock.Advance(time.Hour)
 	before = len(rig.github.seen())
 	if code, out := rig.run("--steady-hour", "acme=5400"); code != 0 {
