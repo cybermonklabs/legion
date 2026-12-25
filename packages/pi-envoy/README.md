@@ -426,6 +426,26 @@ A session with Dispatch configured sends the `dispatch-first` skill after any co
 Envoy still delivers people's answers and messages to the session.
 Run `dispatch answers` to read what people wrote to the session in the last 72 hours.
 
+### Actor model gateway sign-in
+
+To sign model requests from an Agent Substrate actor, set `MODEL_GATEWAY_ACTOR_URL` to the gateway's HTTPS origin, with no path beyond `/`, user info, query or fragment.
+Set `MODEL_GATEWAY_ACTOR_CA_FILE` to the PEM file containing that listener's certificate authority.
+The signer trusts only the CA material in that file for requests to this origin.
+An unset or blank URL leaves the signer off.
+
+The session runtime supplies `AGENT_SECRETS_MACHINE_IDENTITY=token-file`, `CIPHER_TOKEN_FILE`, `AGENT_SECRETS_KEY_DIR` and `AGENT_SECRETS_SESSION`.
+The plugin reads the session's Cipher token from the file on each attempt, so a renewal takes effect on the next request.
+It replaces provider credentials with `Authorization: DPoP <token>` and `DPoP: <proof>`, signed with the session key for that request's method and address.
+Every request Oh My Pi addresses to the configured origin goes out signed or not at all.
+A retry gets a new proof, not a copy of the first one.
+
+Bad gateway settings produce a warning without stopping the extension.
+Requests to the gateway fail without sending when the plugin has no usable CA, session key or token, and a server with an untrusted certificate cannot receive the request.
+If the configured URL does not name an origin, the signer stays off and logs a warning.
+The plugin does not automatically follow redirects from the gateway because the proof applies only to the original request.
+Fetch calls to other origins are passed through unchanged.
+A redirect that Bun follows from another origin to the gateway skips the signer and is refused there as unsigned.
+
 ## The run-end self-check
 
 A run that a person's input armed (a typed prompt, or a Dispatch card from a person) ends with

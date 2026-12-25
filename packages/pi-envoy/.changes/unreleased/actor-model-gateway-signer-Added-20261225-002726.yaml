@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Oh My Pi sessions in Agent Substrate actors sign each model-gateway request inside the Envoy plugin with the session's Cipher token and a fresh proof, and trust only the configured gateway certificate authority.
+time: 2026-12-25T00:27:26Z
+custom:
+    Issue: INFRA-9380

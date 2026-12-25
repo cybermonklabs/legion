@@ -327,6 +327,7 @@ import {
   REPLAY_STATE_ENTRY,
   replaySnapshot,
 } from "../src/missed-messages";
+import { installModelGatewaySigner } from "../src/model-gateway-signer";
 import { opensAsk } from "../src/opens-ask";
 import { registrationProofStore } from "../src/registration-proof";
 import {
@@ -827,6 +828,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const pi = scrubbedHost(hostApi);
   let shuttingDown = false;
   const logger = gatedLogger(() => shuttingDown, scrubbedHostLogger);
+  await installModelGatewaySigner(process.env, globalThis, logger);
   const notify = (
     context: Pick<SessionContext, "ui"> | undefined,
     message: string,

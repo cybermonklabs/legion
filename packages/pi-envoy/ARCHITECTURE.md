@@ -10,10 +10,19 @@ claude-envoy is the same design for Claude Code.
 - The extension: the session's registration and role state at the listener, inbound delivery, a person's turns from Dispatch, and the model-request context.
   It publishes the plugin interface from its factory.
 
+- The actor model gateway signer: signs inside the Oh My Pi process with the session key that the actor runtime supplies.
+  It reads the runtime's Cipher token file on each attempt, because only the runtime exchanges and renews the token.
+
 - The `dispatch` command: a second bundle of `@legion/envoy-client`'s CLI, on the session's `PATH`.
   The extension registers no Dispatch tool, so every host reaches Dispatch through one executor.
 
 ## Invariants
+
+- Every request this process addresses to the configured model gateway origin goes out signed or not at all.
+  The signer reads the session's Cipher token and makes a new proof for the request's method and address at the wire, after Oh My Pi's dispatch holds.
+  These requests trust only the configured certificate authority.
+  The signer does not follow gateway redirects, which would make another wire request outside the signer.
+  A redirect that Bun follows from another origin to the gateway skips the signer and is refused there as unsigned.
 
 - Registration and role state change only inside `src/registration-state.ts`: through its two serial queues, reconcile passes and role moves, or through a named operation it makes on purpose outside any queue, such as `refreshRegistration`.
   Each queued step goes through a handle that refuses it past the deadline or once its session is no longer open, so a pass the host left writes nothing.
@@ -56,6 +65,11 @@ claude-envoy is the same design for Claude Code.
 
 - On Linux, at load, before Oh My Pi takes the snapshot of `process.env` it builds every command's and every service's environment from, the extension sets `OMP_SERVICE_REQUESTER` to name its own process, `<boot id>:<pid>:<start ticks>`, over any inherited value (`src/service-requester.ts`).
   agent-secrets-helper signs a service under Oh My Pi's service broker as the session of the process that value names, so the services this process asks for name it rather than a value it inherited (its limits: `packages/envoy/cmd/cipher/README.md`, `register`); where `/proc` cannot name it the value is empty, which the helper refuses.
+
+## Decisions
+
+- The signer wraps `globalThis.fetch` because Oh My Pi's inference transport reads it when it builds the transport and calls it after dispatch holds for each attempt, including retries.
+  A provider registration reaches only `streamSimple`, not all inference paths such as compaction, and the session binds its model before an extension hook can copy the model registrations.
 
 ## Build and deploy
 
