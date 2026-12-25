@@ -530,7 +530,8 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		t.Fatalf("read the project with the most issues: %v", err)
 	}
 	cut := asof.CutAt(time.UnixMicro(corpus.newest).Add(time.Hour))
-	dropAsOfSyntheticVectorIndexes(t, database)
+	indexes := dropAsOfSyntheticVectorIndexes(t, database)
+	mark("index-definitions-and-drop")
 	setEmbeddingsTriggers(t, ctx, database, "disable", cutReadsMirrorTriggers...)
 	loadCutReadsWindows(t, database, corpus, (&fakeEmbedder{}).Identity())
 	mark("windows")
@@ -549,8 +550,9 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	// Nothing serves the template while it fills, so the production rest would protect no readers.
 	fillOfflineTextVersionsPast(t, database, cut)
 	mark("historical-versions")
-	detail := asOfSyntheticFinish(t, database, "128MB", 0)
-	mark("vector-indexes-and-first-vacuum")
+	// The full vacuum below also analyzes embeddings.
+	detail := restoreAsOfSyntheticVectorIndexes(t, database, indexes, "128MB", 0)
+	mark("vector-indexes-rebuilt")
 	t.Logf("CUT_PROFILE_INDEX case=%q steps=%q", t.Name(), detail)
 	var retiredGraphPresent bool
 	if err := database.Pool.QueryRow(ctx, `select exists (select from pg_index
