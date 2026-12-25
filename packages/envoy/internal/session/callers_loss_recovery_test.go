@@ -29,7 +29,7 @@ func newSessionLossRig(t *testing.T) *sessionLossRig {
 	t.Helper()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
 	t.Cleanup(hold.Restore)
-	client, err := bus.ConnectOwningStream([]string{hold.URL()}, bus.WithReplicas(1), bus.WithReconnectWait(10*time.Millisecond))
+	client, err := bus.ConnectOwningStream([]string{hold.URL()}, append(givenUpOptions(t), bus.WithReplicas(1), bus.WithReconnectWait(10*time.Millisecond))...)
 	if err != nil {
 		t.Fatal(err)
 	}

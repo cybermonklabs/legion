@@ -36,8 +36,8 @@ func openWatchedRegistry(t *testing.T, conn *natsgo.Conn) *SessionRegistry {
 // itself), so a request, any other write StopWatch made, and any read of the connection's state
 // (Status, IsConnected) would wait for that lock and never return while it is held: StopWatch
 // returning while the lock is still held is the claim, however long a loaded machine takes to run
-// it. The connection sets no flusher timeout (natsgo.FlusherTimeout(0)), so nats.go never gives
-// up a write that the frozen hold blocks.
+// it. The client's write deadline is the test's give-up (bus.WithWriteDeadline), so nats.go gives up
+// no write that the frozen hold blocks before the test gives up.
 //
 // That the lock was held throughout is shown by a read of the connection's status begun before
 // StopWatch and still unanswered once StopWatch has returned: a read that answered says the lock
@@ -51,11 +51,11 @@ func TestStopWatchMakesNoRequestOfTheServer(t *testing.T) {
 	_, uri := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, uri)
 	testnats.Connect(t, hold.URL()).Close()
-	conn, err := natsgo.Connect(hold.URL(), natsgo.FlusherTimeout(0), natsgo.Timeout(untilGiveUp(t)))
-	if err != nil {
-		t.Fatalf("connect through the hold: %v", err)
-	}
-	t.Cleanup(conn.Close)
+	conn := bustest.Client(t, hold.URL(),
+		bus.WithRequestWait(untilGiveUp(t)),
+		bus.WithBucketReadTimeout(untilGiveUp(t)),
+		bus.WithStartHangGuard(untilGiveUp(t)),
+		bus.WithWriteDeadline(untilGiveUp(t))).Conn
 	registry := openWatchedRegistry(t, bustest.Fixture(conn))
 	if err := registry.watch().WaitFollowing(testwait.Context(t)); err != nil {
 		t.Fatalf("inconclusive: the registry's watcher does not follow its bucket (%v), so StopWatch has no watch to stop", err)

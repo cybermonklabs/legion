@@ -74,7 +74,7 @@ func requireAbsent(t *testing.T, r *SessionRegistry, key, what string) {
 
 func TestASessionRecordNamingAnotherKeyReadsAbsent(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	client := givenUpClient(t)
 	r := openBindingRegistry(t, client)
 	if err := r.Put("ses_priv", SessionEntry{MachineID: "edge-a", Title: "priv", Projects: []string{"PRIV"}}); err != nil {
 		t.Fatalf("register ses_priv: %v", err)
@@ -106,7 +106,7 @@ func TestASessionRecordNamingAnotherKeyReadsAbsent(t *testing.T) {
 
 func TestADeleteRemovesASessionRecordNamingAnotherKey(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	client := givenUpClient(t)
 	r := openBindingRegistry(t, client)
 	if err := r.Put("ses_priv", SessionEntry{MachineID: "edge-a", Title: "priv", ClientInstanceID: "instance-priv", Projects: []string{"PRIV"}}); err != nil {
 		t.Fatalf("register ses_priv: %v", err)
@@ -147,7 +147,7 @@ func TestADeleteRemovesASessionRecordNamingAnotherKey(t *testing.T) {
 
 func TestASessionsOwnInterestRowReadsAbsentAtItsSessionKey(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	client := givenUpClient(t)
 	r := openBindingRegistry(t, client)
 	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {

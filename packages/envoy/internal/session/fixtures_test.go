@@ -38,6 +38,11 @@ func givenUpClient(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 	return setupNATS(t, append(givenUpOptions(t), options...)...)
 }
 
+func givenUpStartClient(t *testing.T) *bus.Client {
+	t.Helper()
+	return givenUpClient(t, bus.WithStartHangGuard(untilGiveUp(t)))
+}
+
 func jetStreamUntilGiveUp(t testing.TB, conn *natsgo.Conn) (natsgo.JetStreamContext, error) {
 	t.Helper()
 	return conn.JetStream(natsgo.MaxWait(untilGiveUp(t)))

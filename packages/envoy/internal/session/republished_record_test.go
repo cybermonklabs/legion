@@ -24,7 +24,7 @@ import (
 
 func TestADeleteOverARepublishedRecordDeletesItAtItsTrueSequence(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	client := givenUpClient(t)
 	r := openBindingRegistry(t, client)
 	ctx := context.Background()
 	kv, err := client.JS().KeyValue(bus.SessionBucket)

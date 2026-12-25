@@ -14,8 +14,8 @@ import (
 func openReplicatedRegistry(t *testing.T) (*testnats.Cluster, *SessionRegistry) {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
-	conn := bustest.Connect(t, cluster.Servers[0].URL())
-	t.Cleanup(conn.Close)
+	client := bustest.Client(t, cluster.Servers[0].URL(), bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)), bus.WithStartHangGuard(untilGiveUp(t)))
+	conn := bustest.Fixture(client.Conn)
 	reg, err := OpenSessionRegistry(t.Context(), conn, append(givenUpRegistryOptions(t), WithSessionReplicas(3))...)
 	if err != nil {
 		t.Fatalf("OpenSessionRegistry: %v", err)

@@ -224,7 +224,7 @@ func pollSessionList(t *testing.T, r *SessionRegistry, want int) []ListEntry {
 
 func TestSessionWatch_BootstrapPopulatesExistingKeys(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := givenUpStartClient(t)
 	clock := &heldClock{now: time.Now()}
 	reg1 := givenUpRegistry(t, client, WithSessionClock(clock.Now))
 	if err := reg1.Put("ses_boot", SessionEntry{Port: 7, MachineID: "m1"}); err != nil {

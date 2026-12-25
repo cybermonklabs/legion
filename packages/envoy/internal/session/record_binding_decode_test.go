@@ -85,7 +85,7 @@ func putOlderBuildRecord(t *testing.T, conn *natsgo.Conn, key string) {
 
 func TestARecordNamingNoKeyIsReadAsBeforeAndNamesNoKey(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	client := givenUpClient(t)
 	registry := openBindingRegistry(t, client)
 	if err := registry.Put("ses_bound", SessionEntry{MachineID: "edge-a", Title: "bound", Projects: []string{"PRIV"}}); err != nil {
 		t.Fatalf("register ses_bound: %v", err)
@@ -110,7 +110,7 @@ func TestARecordNamingNoKeyIsReadAsBeforeAndNamesNoKey(t *testing.T) {
 
 func TestAJetStreamAnswerAndAnEmptyRecordReadAbsent(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	client := givenUpClient(t)
 	registry := openBindingRegistry(t, client)
 	for _, key := range []string{"ses_info", "ses_status"} {
 		if err := registry.Put(key, SessionEntry{MachineID: "edge-a", Title: key, Projects: []string{"PRIV"}}); err != nil {
@@ -139,7 +139,7 @@ func TestAJetStreamAnswerAndAnEmptyRecordReadAbsent(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestANewerBuildsFieldDoesNotHideARecord(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	client := givenUpClient(t)
 	registry := openBindingRegistry(t, client)
 	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {

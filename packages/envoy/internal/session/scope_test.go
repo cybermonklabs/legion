@@ -234,7 +234,7 @@ func TestAClaimsCredentialIsWrittenOnlyOverTheRegistrationItsRefreshLeft(t *test
 
 func TestAnEntrysCredentialIsRecordedOnlyByTheWriteThatStampedIt(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	client := givenUpClient(t)
 	now := clocktest.New(time.Date(2026, 12, 21, 3, 0, 0, 0, time.UTC))
 	r := openBindingRegistry(t, client, WithSessionClock(now.Now))
 	ctx := testwait.Context(t)
@@ -717,7 +717,7 @@ func TestAStopCopiesTheLiveEntrysScopeOntoTheKnownRecord(t *testing.T) {
 
 func TestAStopWhoseCopyFailsDeletesNothing(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	client := givenUpClient(t)
 	r := openBindingRegistry(t, client)
 	known := openKnown(t, time.Now)
 	ctx := testwait.Context(t)

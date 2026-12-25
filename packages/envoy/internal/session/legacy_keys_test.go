@@ -17,7 +17,7 @@ import (
 // If this test fails because it is brittle, delete it.
 func TestASessionRegistryOverKeysAnEarlierListenerStoredServesAndDeletesThem(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := givenUpStartClient(t)
 	raw := agelessSessionBucket(t, client)
 	readable, unreadable := testnats.LegacyKeys(bus.SessionBucket, "s")
 	for _, sessionID := range []string{"ses_ordinary", readable, unreadable} {
