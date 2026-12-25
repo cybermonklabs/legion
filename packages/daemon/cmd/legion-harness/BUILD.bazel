@@ -18,6 +18,7 @@ HARNESS_CLI_CONFIG_TESTS = [
     "TestReservedActorRefused",
     "TestRunEndsWhenItsDriverStops",
     "TestTheBinaryCompactsWithOhMyPisDefaults",
+    "TestTheBinarysDriverSetsItsGCPercentAndSoftLimit",
 ]
 
 # keep
@@ -92,6 +93,7 @@ go_test(
     timeout = "short",
     srcs = [
         "harness_client_test.go",
+        "harness_collector_test.go",
         "harness_compaction_test.go",
         "harness_config_test.go",
         "harness_dirs_test.go",

@@ -27,12 +27,22 @@ func init() {
 		runtime.MemProfileRate = 16 << 10
 	}
 	pid := strconv.Itoa(os.Getpid())
+	// The collector's percent and soft memory limit, as the role runs with them: read with every
+	// sample, as the driver sets both once it is made, well after init, and moves the limit with its
+	// reservations. Written whole and renamed into place, as the test reads it while the probe samples.
 	policy := []metrics.Sample{{Name: "/gc/gogc:percent"}, {Name: "/gc/gomemlimit:bytes"}}
-	metrics.Read(policy)
-	if err := os.WriteFile(filepath.Join(dir, pid+".policy"), fmt.Appendf(nil, "%d %d", policy[0].Value.Uint64(),
-		policy[1].Value.Uint64()), 0o600); err != nil {
-		panic(err)
+	writePolicy := func() {
+		metrics.Read(policy)
+		path := filepath.Join(dir, pid+".policy")
+		if err := os.WriteFile(path+".tmp", fmt.Appendf(nil, "%d %d", policy[0].Value.Uint64(),
+			policy[1].Value.Uint64()), 0o600); err != nil {
+			panic(err)
+		}
+		if err := os.Rename(path+".tmp", path); err != nil {
+			panic(err)
+		}
 	}
+	writePolicy()
 	f, err := os.Create(filepath.Join(dir, pid+".tsv"))
 	if err != nil {
 		panic(err)
@@ -126,6 +136,7 @@ func init() {
 			anon := a40ProcBytes(status, "RssAnon:")
 			peak := a40ProcBytes(status, "VmHWM:")
 			metrics.Read(samples)
+			writePolicy()
 			objects, inUse, released := samples[0].Value.Uint64(), samples[0].Value.Uint64()+samples[1].Value.Uint64(), samples[2].Value.Uint64()
 			free, stacks := samples[4].Value.Uint64(), samples[5].Value.Uint64()+samples[6].Value.Uint64()
 			total := samples[7].Value.Uint64()
