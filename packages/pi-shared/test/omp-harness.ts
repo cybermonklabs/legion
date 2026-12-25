@@ -17,6 +17,88 @@ import { z } from "zod";
 import { linkOmpNatives } from "./omp-natives";
 import { keepParseCache, keptParseCache, seedParseCache } from "./omp-parse-cache";
 import { ompScratch } from "./test-paths";
+import { Database as L267Database } from "bun:sqlite";
+import {
+  lstat as l267Lstat,
+  readdir as l267Readdir,
+  readlink as l267Readlink,
+  stat as l267Stat,
+} from "node:fs/promises";
+import { availableParallelism as l267Cpus } from "node:os";
+
+function l267(line: string): void {
+  process.stderr.write(`L267DIAG pid=${process.pid} t=${performance.now().toFixed(0)}ms ${line}\n`);
+}
+function l267Ms(from: number): string {
+  return `${(performance.now() - from).toFixed(0)}ms`;
+}
+async function l267Entries(file: string): Promise<string> {
+  try {
+    const info = await l267Stat(file);
+    const database = new L267Database(file, { readonly: true });
+    try {
+      const row = database
+        .query<{ n: number }, []>("SELECT count(*) AS n FROM extension_parse_cache")
+        .get();
+      return `mode=${(info.mode & 0o777).toString(8)} entries=${row?.n}`;
+    } finally {
+      database.close();
+    }
+  } catch (error) {
+    return `error=${JSON.stringify((error as Error).message)}`;
+  }
+}
+async function l267Log(home: string): Promise<string> {
+  const logs = path.join(home, ".omp", "logs");
+  const counts = new Map<string, number>();
+  let sample = "";
+  try {
+    for (const name of await l267Readdir(logs, { recursive: true })) {
+      const file = path.join(logs, name);
+      if (!(await l267Stat(file)).isFile()) continue;
+      for (const line of (await Bun.file(file).text()).split("\n")) {
+        const match = /legacy Pi extension parse cache [a-z ]+/.exec(line);
+        if (match === null) continue;
+        counts.set(match[0], (counts.get(match[0]) ?? 0) + 1);
+        if (sample === "") sample = line.slice(0, 300);
+      }
+    }
+  } catch (error) {
+    return `error=${JSON.stringify((error as Error).message)}`;
+  }
+  if (counts.size === 0) return "no-parse-cache-lines";
+  return `${[...counts].map(([text, n]) => `${JSON.stringify(text)}x${n}`).join(" ")} sample=${JSON.stringify(sample)}`;
+}
+let l267Told = false;
+async function l267Environment(): Promise<void> {
+  if (l267Told) return;
+  l267Told = true;
+  const env = process.env;
+  const built = env.LEGION_TEST_OMP_CACHE;
+  const runfiles = env.TEST_SRCDIR;
+  const cpuMax = await Bun.file("/sys/fs/cgroup/cpu.max")
+    .text()
+    .then(
+      (text) => text.trim(),
+      () => "<none>"
+    );
+  l267(
+    `env LEGION_TEST_OMP_CACHE=${built ?? "<unset>"} TEST_SRCDIR=${runfiles ?? "<unset>"} XDG_CACHE_HOME=${env.XDG_CACHE_HOME ?? "<unset>"} HOME=${env.HOME} LEGION_TEST_OMP=${env.LEGION_TEST_OMP ?? "<unset>"} cpus=${l267Cpus()} cpu.max=${JSON.stringify(cpuMax)} argv=${JSON.stringify(process.argv.slice(1))}`
+  );
+  const root = !built
+    ? undefined
+    : path.isAbsolute(built) || !runfiles
+      ? path.resolve(built)
+      : path.join(runfiles, built);
+  const listing =
+    root === undefined
+      ? "-"
+      : await l267Readdir(root).then(
+          (names) => names.join(","),
+          (error: Error) => `error=${JSON.stringify(error.message)}`
+        );
+  l267(`builtCacheRoot=${root ?? "<undefined>"} listing=${listing}`);
+}
 
 export interface Request {
   readonly path: string;
@@ -49,10 +131,42 @@ export async function ompRoot(
   for (const directory of [path.join(home, ".omp", "agent"), workspace, sessions]) {
     await mkdir(directory, { recursive: true });
   }
+  await l267Environment();
+  const l267Fill = performance.now();
   await linkOmpNatives(binary, home);
+  const l267Filled = l267Ms(l267Fill);
+  const l267Kept = performance.now();
   const kept = await keptParseCache(binary);
+  const l267KeptMs = l267Ms(l267Kept);
+  const l267Natives = kept.slice(0, -".parse-cache.db".length);
+  const l267Kind = await l267Lstat(l267Natives).then(
+    async (info) =>
+      info.isSymbolicLink()
+        ? `symlink->${await l267Readlink(l267Natives)}`
+        : info.isDirectory()
+          ? "directory"
+          : "other",
+    (error: Error) => `error=${JSON.stringify(error.message)}`
+  );
+  l267(
+    `ompRoot prefix=${prefix} linkOmpNatives=${l267Filled} keptParseCache=${l267KeptMs} natives=${l267Natives} kind=${l267Kind} kept ${await l267Entries(kept)}`
+  );
+  const l267Seed = performance.now();
   await seedParseCache(kept, home);
-  cleanup.push(() => keepParseCache(kept, home));
+  const l267Home = path.join(home, ".omp", "cache", "legacy-pi-extension-cache.db");
+  l267(
+    `seed prefix=${prefix} seedParseCache=${l267Ms(l267Seed)} home ${await l267Entries(l267Home)}`
+  );
+  cleanup.push(async () => {
+    l267(
+      `after-start prefix=${prefix} home ${await l267Entries(l267Home)} omp-log ${await l267Log(home)}`
+    );
+    const l267Keep = performance.now();
+    await keepParseCache(kept, home);
+    l267(
+      `keep prefix=${prefix} keepParseCache=${l267Ms(l267Keep)} kept ${await l267Entries(kept)}`
+    );
+  });
   return { root, home, workspace, sessions };
 }
 
@@ -463,6 +577,11 @@ export function spawnRpc(
       stderr: "pipe",
     }
   );
+  const l267Spawn = performance.now();
+  let l267First = true;
+  void child.exited.then((code) =>
+    l267(`rpc pid=${child.pid} exit=${code} lifetime=${l267Ms(l267Spawn)}`)
+  );
   cleanup.push(async () => {
     child.kill("SIGKILL");
     await child.exited;
@@ -478,6 +597,10 @@ export function spawnRpc(
         const frame: unknown = JSON.parse(buffered.slice(0, newline));
         buffered = buffered.slice(newline + 1);
         newline = buffered.indexOf("\n");
+        if (l267First) {
+          l267First = false;
+          l267(`rpc pid=${child.pid} first-frame=${l267Ms(l267Spawn)}`);
+        }
         if (typeof frame === "object" && frame !== null) options.onFrame(frame);
       }
     }
@@ -576,11 +699,17 @@ export function spawnInteractive(
   cleanup: Cleanup
 ): Interactive {
   const { cols = 120, rows = 40 } = options;
+  const l267Spawn = performance.now();
+  let l267First = true;
   const emulator = new Terminal({ cols, rows, allowProposedApi: true });
   const terminal = new Bun.Terminal({
     cols,
     rows,
     data(_terminal, data) {
+      if (l267First) {
+        l267First = false;
+        l267(`interactive first-output=${l267Ms(l267Spawn)}`);
+      }
       emulator.write(data);
     },
   });
@@ -589,6 +718,9 @@ export function spawnInteractive(
     env: { ...ompEnv(options), TERM: "xterm-256color", OMP_SKIP_SETUP: "1", ...options.env },
     terminal,
   });
+  void child.exited.then((code) =>
+    l267(`interactive pid=${child.pid} exit=${code} lifetime=${l267Ms(l267Spawn)}`)
+  );
   cleanup.push(async () => {
     child.kill("SIGKILL");
     await child.exited;
