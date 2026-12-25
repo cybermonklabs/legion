@@ -223,8 +223,8 @@ payload, and cipher's own `read` of the pull request and `unwatched` notice, wit
 is the subject's, and the number is the token after `stream`. A `merge_conflict`, a `read` and an
 `unwatched` each decode to a fact and the four other types to none, and nothing acts on them yet:
 this release takes them without giving them up, so it can run before cipher publishes any. The
-daemon terminates malformed stream messages at their first failure. It records a give-up only
-when it can identify a recorded issue that owns the event
+daemon terminates malformed stream messages at their first failure and retains them for replay.
+It drops abandoned, unowned Dispatch issue intake
 ([A message the intake gave up](/legion/legion/troubleshooting/#a-message-the-intake-gave-up)).
 A `read` names `head_sha` and an RFC 3339 `read_at`. An `unwatched` names its `reason`.
 
@@ -2572,9 +2572,8 @@ Closing the terminal leaves the project without one, and the daemon logs
 ### Alerts
 
 The daemon sends alerts to the people who run the deployment, not to the project's controller.
-The daemon queues `claim-write-refused` as a deployment alert, apart from any notice it sends to the owning architect.
 Let queued deployment alerts finish before starting an earlier daemon that cannot read those rows.
-Each `claim-write-refused`, `session-store-fault`, `worker-stalled`, or `stall-stopped` notice has the key
+Each `session-store-fault`, `worker-stalled`, or `stall-stopped` alert has the key
 `outbox/<row id>/<created_at>`: the id and the created_at of its outbox row, in integer
 microseconds since the epoch. A store made afresh, restored or cloned counts its row ids on from a
 number the old store used, and the created_at gives each of its alerts a line of its own on the

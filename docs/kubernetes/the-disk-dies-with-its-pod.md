@@ -411,9 +411,9 @@ The sweep opens every round of its tick before it makes any pod replacement, and
 a replacement waits its pod out, its read up to the round's workspace-read budget and a sweep interval and its call up to a sweep interval, so one made where it is decided would hold every issue behind it in the walk until it finished.
 What the last sweep decided under the two limits is one line of `legion claims list` ([Contract discipline](contract-discipline.md#contract-discipline)).
 
-A round that outlives its bound is told to the project's controller once, as an `update-stalled` notice, when the bound has passed and something still holds the round (`tellLateRound`, `tellUpdateStalled`).
+The daemon logs an update round that remains held past its bound.
 What holds it is a suspension that holds over an agent the round asks — the operator's or the controller's, each named with its holder and with who can resume it (`holdSentences`) — a pod replacement the cluster refuses (`ReplacePod`, or `ReplaceIssuePod` below), a role's machine that is deciding something when the replacement tries to hold its process a sweep interval or more after the bound (`holdRoundMembers`, `busyMemberReason`; at the bound itself the replacement waits one sweep for such a machine), a pod the runtime cannot read (`tellUnreadPod`), no claim recording a process in the round's pod or in any pod (`roundWithNoProcessInItsPod`, `tellPodlessRound`), or claims recording two pods at once.
-Its `reason` names that hold, and the notice names the issue, the round, the pod, the drift and every claim of the issue with a session that has not failed, a claim the round passed over included, with that claim's state and whether it answered (`noticeClaims`).
+The log names the issue, round, pod, reason and waiting claims.
 No process in the round's pod holds a round past its bound only where a suspension that holds is over an agent of the round, where the runtime cannot say which pod the issue's Sandbox holds, or where the replacement by issue below is refused or not offered.
 A pod the runtime cannot read decides nothing, so the round waits for a read that succeeds, and where a suspension that holds is over an agent of the same round, the notice names that suspension and its holder in place of the unread pod, since only a resume can end it.
 One round is told once, however many sweeps find it open.

@@ -38,7 +38,8 @@ It deletes the disk only after a read of the workspace found nothing that no bra
 No role process runs in that pod, so the pod's launcher makes the read, with the count a role's shim makes, in its own namespace as [Contract discipline](contract-discipline.md#contract-discipline) describes: the release queues that workspace check first, and the teardown waits for it.
 A read that finds work keeps the pod (`unowned_unpushed_work`), and so does a read that cannot be made (`unowned_workspace_unread`), such as one that runs out of time or one the launcher refuses.
 For a launcher that does not support the read, see [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read).
-The issue's architect, the one that owns the issue (the notice route walks up the tree), gets one `workspace-kept` notice for each pod kept so, naming the state of each claim of the issue and what the read found; where that architect will not hold its role again (its claim failed, or its tree lingers or has closed), the project's controller gets the notice instead.
+The architect that owns the issue gets a `workspace-kept` notice naming the claims and what the read found.
+If the daemon cannot reach that architect, it does not send the notice to the controller.
 The no-reader case has the notices described in [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read).
 A read that found work holds the pod until a start or a turn of a claim of the issue after that read, and the read the release then makes finds nothing; until the runtime holds another pod for the issue; or until the issue or its tree leaves the workflow or lingers.
 A failed read holds it the same way, and is also asked again after an hour.

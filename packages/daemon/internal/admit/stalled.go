@@ -489,8 +489,7 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 // or an issue beneath it, which the daemon closes once that wait ends and so is a wait by design
 // (close_waits). The seventh is an issue of a tree whose root's request for new work waits for
 // the daemon's read of its earlier merge (root_merge_read): the read's answer ends that wait, or,
-// where the read ended unread or stopped, a person's act ends it, which merge-unread tells the
-// controller. R5's
+// where the read ended unread or stopped, a person's act ends it. R5's
 // fourth wait, "an issue that needs a slot and holds none, whatever holds its start", is no word
 // of the ladder's, because the ladder speaks only of the issues the line left behind: it is the
 // line's own membership, an entry holding no slot (record.LineEntry.Holds), and

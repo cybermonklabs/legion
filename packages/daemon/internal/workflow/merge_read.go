@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -491,32 +490,6 @@ func (e *Engine) pendingRequestEvent(ctx context.Context, tx pgx.Tx, issue recor
 	return nil
 }
 
-// closedHistoryMove takes a move of issue, at done, to backlog, icebox, triage or done (D17, "A
-// person's confirmation is separate from merge evidence"). The move ends a request that waits for
-// its merge read. A person's request outlives its read: it is kept as its row with its asker
-// (KeepRequest) before the read is cancelled, and only its asker's own done ends it with no pull
-// request (doneOnClosed, which a done of the asker reaches in this same transaction). A request of
-// the controller or of an architect ends with the read. Where the issue closed
-// (record.ClosedHistory) and its record holds no proof of its merge, only a person's backlog in
-// Dispatch moves it as today: a
-// Dispatch user's own event (intake.DispatchIssue.DispatchUser). A merge the record knows without
-// its base or its final head is no such proof once the read of its pull request ended without
-// confirming it (unconfirmedMerge), as merge-unread tells the controller (tellMergeUnread). The
-// backlog records that person's confirmation that the work never merged
-// (record.Store.ConfirmNeverMerged): the next todo takes today's rerun (RouteRequest), which
-// carries the request kept here (CarryOpenRequests). The operator's backlog
-// through its grant (the daemon's own write) confirms nothing: under `controller: operator` the
-// controller's agent holds the operator's token too, so the grant proves no person. Every other
-// move of it, a person's icebox or triage and any move by the operator's grant, a controller, an
-// architect, a session, the boot listing or an event of no actor, keeps the record's own status
-// done with the observation, so the next request is again a closed issue's, and answers true:
-// nothing leaves the workflow again. The move still reaches the agent of the issue's open retro
-// after its close, which the retro keeps with its pod: in a turn of the issue's phase work, that
-// agent is told the work stops, as a leave at the same status tells it (tellKeptTurns). A done
-// after such a move, other than the daemon's own write, is a move all the same, since Dispatch
-// showed another status: dispatchIssue takes it on the one path of a done, and its leave ran at
-// the close. A done move, and every move of an issue whose merge is known or that never closed,
-// goes on as today.
 func (e *Engine) closedHistoryMove(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
 	pending, err := e.store.PendingMergeRead(ctx, tx, issue.Key)
 	if err != nil {
@@ -671,75 +644,21 @@ func (e *Engine) mergeUnread(ctx context.Context, tx pgx.Tx, fact intake.MergeUn
 	return intake.Result{}, e.tellMergeUnread(ctx, tx, *pending)
 }
 
-// tellEachMergeUnread is the daily turn of merge-unread: at the first controller tick of each UTC
-// day, the controller is told once of each request whose merge read ended unread or stopped and
-// that it was not told of yet that day. It sends no read and queues none: the row's progress and
-// its due time stay as the read left them.
-func (e *Engine) tellEachMergeUnread(ctx context.Context, tx pgx.Tx) error {
-	reads, err := e.store.UnreadMergeReads(ctx, tx, e.cfg.Project)
-	if err != nil {
-		return err
-	}
-	today := e.now().UTC().Format(time.DateOnly)
-	for _, pending := range reads {
-		if !pending.Read.ToldAt.IsZero() && pending.Read.ToldAt.UTC().Format(time.DateOnly) == today {
-			continue
-		}
-		if err := e.tellMergeUnread(ctx, tx, pending); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (e *Engine) tellMergeUnread(ctx context.Context, tx pgx.Tx, pending record.PendingMergeRead) error {
 	history, err := e.store.MergeHistoryOf(ctx, tx, pending.Read.Issue)
 	if err != nil {
 		return err
 	}
 	issue := pending.Read.Issue
-	if err := e.askMergeUnread(ctx, tx, pending, history); err != nil {
-		return err
-	}
 	cause := MergeUnreadCause(pending.Read.Progress)
 	reason := fmt.Sprintf("Legion cannot tell whether the work of %s merged, so its request starts nothing. ", issue) +
 		fmt.Sprintf("The read waits on this: %s. ", cause) + unconfirmedSentence(history) +
 		"Ask a person to link the merged pull request on the issue. " +
 		"Or ask a person to set the issue to backlog, then todo, which confirms the work never merged."
-	if err := e.enqueue(ctx, tx, issue, record.ControllerNotice{Kind: record.MergeUnreadNotice, Reason: reason}); err != nil {
+	if err := e.notice(ctx, tx, issue, record.Notice{Kind: record.MergeUnreadNotice, Reason: reason}); err != nil {
 		return err
 	}
-	e.logOnCommit(ctx, "workflow: the controller is told of a request whose merge Legion cannot tell", "issue", issue,
-		"generation", pending.Read.Generation)
 	return e.store.MarkMergeUnreadTold(ctx, tx, pending.ID, e.now())
-}
-
-func (e *Engine) askMergeUnread(ctx context.Context, tx pgx.Tx, pending record.PendingMergeRead, history record.MergeHistoryRow) error {
-	issue := pending.Read.Issue
-	root, err := treeRootOf(ctx, tx, e.store, issue)
-	if err != nil || root == nil {
-		return err
-	}
-	episode := fmt.Sprintf("merge-unread:%d", pending.ID)
-	// Reparenting can change the recipient issue without creating a new read.
-	fresh, err := e.store.MarkProcessed(ctx, tx, "merge-read-person-ask", episode)
-	if err != nil || !fresh {
-		return err
-	}
-	why := "The search did not find a pull request that confirmed the merge."
-	if progress := pending.Read.Progress; progress.State == record.MergeReadStateStopped {
-		why = fmt.Sprintf("The %s stage failed three times. Last error: %s.", askExcerpt(progress.Stage, 24), askExcerpt(progress.Cause, 95))
-	}
-	details := askExcerpt(unconfirmedSentence(history), 105)
-	if details != "" {
-		details = "\n" + strings.TrimSpace(details)
-	}
-	question := fmt.Sprintf("The request for new work on %s is still waiting: %s.\n%s%s\n"+
-		"If the work merged, link the merged pull request on %s. If it did not merge, set %s to backlog, then to todo. Can you do the step that applies?",
-		issue, askExcerpt(pending.Read.Request, 105), why, details, issue, issue)
-	return record.EnqueuePersonAsk(ctx, e.store, tx, root.Key, record.PersonAsk{
-		Question: question, Urgency: "med", Episode: episode,
-	}, e.now())
 }
 
 // unconfirmedSentence is what merge-unread says of the merge history knows without its base or its
@@ -766,11 +685,6 @@ func unconfirmedSentence(history record.MergeHistoryRow) string {
 		repo, known.Number, lacks)
 }
 
-// MergeUnreadCause is what a merge read that ended with no answer waits on, as merge-unread names
-// it: the stage that failed three times and its last failure, or a search that found no pull
-// request naming the issue with a merge. The outbox's executor names by it its MergeUnread fact's
-// cause and the wait its row saves, so the notice at once, the daily one and the row's wait say
-// the same.
 func MergeUnreadCause(progress record.MergeReadProgress) string {
 	if progress.State == record.MergeReadStateStopped {
 		return "its " + progress.Stage + " stage failed three times, the last with " + progress.Cause

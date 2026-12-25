@@ -3357,9 +3357,6 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err
 		}
-		if err := r.tellControllerOfKeptPod(ctx, row.Issue, row.ID, notice, key, architect, "it stopped with its finished tree"); err != nil {
-			return err
-		}
 		r.log.Info("outbox notice finished undelivered: its architect stopped with its finished tree",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "state", held.State, "stopping", held.Stopping)
 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its architect stopped with its finished tree")
@@ -4144,7 +4141,8 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 	switch payload.Kind {
 	case record.ArchitectStalledNotice, record.IntakeGaveUpNotice, record.ProviderErrorsNotice, record.MemoryGuardKillNotice,
 		record.CoreObligationControllerNotice, record.ClaimWriteRefusedNotice, record.PodWaitHeldNotice, record.UpdateStalledNotice,
-		record.WorkspaceKeptNotice, record.WorkspaceTakenNotice, record.WorkspaceNoReaderNotice:
+		record.WorkspaceKeptNotice, record.WorkspaceTakenNotice, record.WorkspaceNoReaderNotice,
+		record.ClosedCheckFailedNotice, record.MergeUnreadNotice, "production-check-held":
 		return nil
 	}
 	class, _ := record.ControllerNoticeClass(payload.Kind)

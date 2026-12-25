@@ -912,11 +912,6 @@ type Store interface {
 	RefreshMergeRead(ctx context.Context, tx pgx.Tx, issue string, now time.Time) (bool, error)
 	// CancelMergeRead deletes issue's standing merge_read row, where one stands.
 	CancelMergeRead(ctx context.Context, tx pgx.Tx, issue string) error
-	// UnreadMergeReads is each standing merge_read row of project whose read ended unread or
-	// stopped, by issue.
-	UnreadMergeReads(ctx context.Context, tx pgx.Tx, project string) ([]PendingMergeRead, error)
-	// MarkMergeUnreadTold records at as the moment the controller was last told of merge_read row
-	// id's empty read (MergeRead.ToldAt).
 	MarkMergeUnreadTold(ctx context.Context, tx pgx.Tx, id int64, at time.Time) error
 	// RecordOwnWriteAsker records asker, a status write the daemon is about to make in Dispatch
 	// fenced on its reading and who asked for it, before that write goes, where no row stands at

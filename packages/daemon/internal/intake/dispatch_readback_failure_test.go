@@ -190,6 +190,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 		t.Parallel()
 		pair := readBackPair(t, "issue-updated")
 		r := newReadBack(t)
+		seedReadbackOwner(t, r, pair.key)
 		r.run.spec.GiveUpDeliveries, r.run.spec.GiveUpAfter = 2, 0
 		r.feed.fail(errFeedUnanswered)
 		first := r.deliver(r.message(pair.subject, pair.envelope, 10, readBackStored))
@@ -235,6 +236,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 			t.Parallel()
 			pair := readBackPair(t, "issue-updated")
 			r := newReadBack(t)
+			seedReadbackOwner(t, r, pair.key)
 			r.run.spec.GiveUpDeliveries, r.run.spec.GiveUpAfter = 2, 0
 			r.feed.fail(errFeedUnanswered)
 			first := r.deliver(r.message(pair.subject, pair.envelope, 10, readBackStored))
@@ -274,6 +276,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 		t.Parallel()
 		pair := readBackPair(t, "issue-updated")
 		r := newReadBack(t)
+		seedReadbackOwner(t, r, pair.key)
 		r.feed.fail(errFeedUnanswered)
 		// Stored 30 s inside the stream's 72 hours: its next delivery, a nak delay later, falls past
 		// the stream's age less RetentionMargin, as the row "a first failure the stream deletes

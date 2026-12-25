@@ -235,7 +235,8 @@ func ownerOfFailedEvent(ctx context.Context, tx pgx.Tx, failing record.IntakeMes
 		return failedEventOwner{}, true, nil
 	}
 	if !projectIssueKey(key, failing.Project) {
-		return failedEventOwner{}, false, nil
+		_, watchedRank := decoded.Fact.(ForeignIssue)
+		return failedEventOwner{}, !watchedRank && !strings.HasPrefix(failing.EventID, rankEventID(failing.Project, "")), nil
 	}
 	issue, err := record.NewStore().Issue(ctx, tx, key)
 	if err != nil {
@@ -287,9 +288,9 @@ func ownerClaimOfFailedEvent(ctx context.Context, tx pgx.Tx, failing record.Inta
 	return failedEventOwner{Issue: named.Issue, Claim: named.Token, Role: named.Role}, nil
 }
 
-func handedOver(fact Fact) bool {
+func mayEnterWorkflow(fact Fact) bool {
 	issue, ok := fact.(DispatchIssue)
-	return ok && issue.HandedOver
+	return ok && (issue.HandedOver || issue.AdmissionBound())
 }
 
 func queueGivenUpNotice(ctx context.Context, tx pgx.Tx, given record.IntakeFailure, owner failedEventOwner, now time.Time,
@@ -464,7 +465,7 @@ func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, 
 	ctx = pg.Worker(ctx, pg.ClassSupervise)
 	now := spec.Clock.Now()
 	failing := r.intakeMessage(message, metadata, decoded.Source, decoded.EventID)
-	var givenUp, givingUp bool
+	var givenUp, givingUp, dropped bool
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		failure, err := record.NewStore().NoteRedelivery(ctx, tx, failing, int(delivered), now)
 		if err != nil {
@@ -482,9 +483,13 @@ func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, 
 			}
 			if !held {
 				givingUp = true
-				owner, _, err := ownerOfFailedEvent(ctx, tx, failing, decoded)
+				owner, unowned, err := ownerOfFailedEvent(ctx, tx, failing, decoded)
 				if err != nil {
 					return err
+				}
+				if unowned {
+					dropped = true
+					return r.clearDropped(ctx, tx, metadata)
 				}
 				return r.giveUpOpen(ctx, tx, metadata, failure.ID, owner, record.GiveUpDidNotEnd, didNotEndError(delivered-1, failure.LastError), now)
 			}
@@ -498,6 +503,9 @@ func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, 
 		nakResolve(spec, message, delivered, decoded.EventID, nakOutcome("give up a message whose delivery did not end",
 			"nak the message whose give-up was not recorded", err))
 		return true, false
+	case dropped:
+		r.logDropped(message, metadata, decoded.EventID, didNotEndError(delivered-1, ""))
+		return true, termMessage(spec.Logger, message)
 	case givingUp:
 		return true, termMessage(spec.Logger, message)
 	case err != nil:
@@ -573,11 +581,11 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 	failing := r.intakeMessage(message, metadata, decoded.Source, decoded.EventID)
 	heldBack := held != nil || waitsForRecording(outcome.err)
 	readFailed := held != nil && held.readFailed()
-	mayDrop := outcome.applying != nil && !heldBack && !handedOver(outcome.applying)
+	mayDrop := outcome.applying != nil && !heldBack && !mayEnterWorkflow(outcome.applying)
 	var givenUp, givingUp, dropped bool
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var owner failedEventOwner
-		if mayDrop {
+		if mayDrop || retention {
 			var namesNoLegionIssue bool
 			var err error
 			owner, namesNoLegionIssue, err = ownerOfFailedEvent(ctx, tx, failing, decoded)
@@ -616,8 +624,14 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 			return nil
 		}
 		givingUp = true
-		if !mayDrop {
-			if owner, _, err = ownerOfFailedEvent(ctx, tx, failing, decoded); err != nil {
+		if !mayDrop && !retention {
+			var unowned bool
+			if owner, unowned, err = ownerOfFailedEvent(ctx, tx, failing, decoded); err != nil {
+				return err
+			}
+			if unowned {
+				_, err := record.NewStore().ClearIntakeFailure(ctx, tx, failing.Project, failing.Consumer, failing.StreamSeq, failing.StoredAt)
+				dropped = true
 				return err
 			}
 		}
@@ -867,18 +881,30 @@ func (s *failureSweep) giveUpPassed(ctx context.Context, passed []int64, listedA
 		if err != nil {
 			return err
 		}
+		kept := given[:0]
 		for _, failure := range given {
-			owner, _, err := ownerOfFailedEvent(ctx, tx, failure.IntakeMessage, decodedMessage{})
+			owner, unowned, err := ownerOfFailedEvent(ctx, tx, failure.IntakeMessage, decodedMessage{})
 			if err != nil {
 				return err
 			}
+			if unowned {
+				if err := record.NewStore().DiscardSweptIntakeFailure(ctx, tx, failure); err != nil {
+					return err
+				}
+				pg.OnCommit(ctx, func() {
+					spec.Logger.Warn(droppedEventLine, "project", failure.Project, "consumer", failure.Consumer,
+						"subject", failure.Subject, "stream_seq", failure.StreamSeq, "event_id", failure.EventID, "ack_floor", floor)
+				})
+				continue
+			}
+			kept = append(kept, failure)
 			if err := queueGivenUpNotice(ctx, tx, failure, owner, now, spec.EnqueueGivenUpNotice); err != nil {
 				return err
 			}
 		}
-		wakeOnGiveUps(ctx, spec, given)
+		wakeOnGiveUps(ctx, spec, kept)
 		pg.OnCommit(ctx, func() {
-			for _, failure := range given {
+			for _, failure := range kept {
 				logGiveUp(spec.Logger, failure, uint64(failure.Deliveries), failure.LastError, "ack_floor", floor)
 			}
 		})

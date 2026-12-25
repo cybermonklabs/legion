@@ -549,6 +549,11 @@ func (s *Postgres) SweepPassedFailures(ctx context.Context, tx pgx.Tx, project s
 	return given, nil
 }
 
+func (s *Postgres) DiscardSweptIntakeFailure(ctx context.Context, tx pgx.Tx, failure IntakeFailure) error {
+	_, err := tx.Exec(ctx, `delete from intake_failures where project = $1 and id = $2`, failure.Project, failure.ID)
+	return err
+}
+
 // inStreamOrder orders records by consumer, stream sequence and stored time, then id.
 func inStreamOrder(a, b IntakeFailure) int {
 	return cmp.Or(cmp.Compare(a.Consumer, b.Consumer), cmp.Compare(a.StreamSeq, b.StreamSeq), a.StoredAt.Compare(b.StoredAt), cmp.Compare(a.ID, b.ID))

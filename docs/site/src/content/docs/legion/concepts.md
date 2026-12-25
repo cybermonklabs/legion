@@ -1192,7 +1192,7 @@ A request of the controller or of an architect ends so when the owner withdraws 
 that the work is done.
 Where the record shows no merge, Legion first looks for one: in the issue's links, in its checks'
 results in Dispatch, and on GitHub.
-Where it finds none, it starts nothing and tells the controller (`merge-unread`).
+Where it finds none, it starts nothing and tells the issue's architect (`merge-unread`).
 A person then ends the wait in one of two ways.
 They link the merged pull request to the issue (`dispatch issue-update --external-links`).
 A link counts only in the issue's own repository, or in the one Dispatch resolves it to.

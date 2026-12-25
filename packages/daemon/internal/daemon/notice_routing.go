@@ -385,7 +385,8 @@ func noticeArchitect(project string, tree map[string]record.Issue, issue record.
 		}
 		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
 	}
-	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice {
+	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice ||
+		notice.Kind == record.ClosedCheckFailedNotice || notice.Kind == record.MergeUnreadNotice {
 		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
 	}
 	if notice.Kind == record.ParentEscalationNotice && !record.HasEscalationParent(tree, issue) {

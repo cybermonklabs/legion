@@ -83,20 +83,40 @@ func TestAPendingFaultCopyFinishesWithoutReachingTheController(t *testing.T) {
 	t.Parallel()
 	now := time.Now().UTC()
 	runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return now })
+	root := noticeTree(t, runner.pool, runner.records, false)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	architectClaimOn(t, sup, root.Key, supervise.StateWorking, "ses_arch")
+	runner.supervisor = sup
 	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-1", record.ControllerNotice{
 		Kind: "provider-errors", Role: "implementer", Reason: "Six turns ended in provider errors.",
 	}, now))
 	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-1", record.ControllerNotice{
-		Kind: "tree-stalled", Reason: "The tree has not moved.",
+		Kind: "closed-check-failed", Reason: "The unit check failed after the issue closed.",
+	}, now))
+	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-1", record.ControllerNotice{
+		Kind: "merge-unread", Reason: "The issue's merge could not be read.",
+	}, now))
+	if err := runner.RunOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := listener.publishes(); len(got) != 0 {
+		t.Errorf("the controller received %+v, want none of the three retired faults", got)
+	}
+	if pending := outboxRows(t, runner.pool); pending != 0 {
+		t.Errorf("outbox has %d fault rows left; want all three settled", pending)
+	}
+	listener.answer("ses_arch", "live")
+	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-1", record.Notice{
+		Kind: "phase-finished", Reason: "The implementation is ready for testing.",
 	}, now))
 	if err := runner.RunOnce(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if pending := outboxRows(t, runner.pool); pending != 0 {
-		t.Errorf("outbox has %d rows left; want both processed", pending)
+		t.Errorf("outbox has %d rows left; want the ordinary notice settled", pending)
 	}
 	if got := listener.publishes(); len(got) != 1 ||
-		got[0].Topic != "notifications.role.legion-legion-controller" || got[0].Message != "tree-stalled on LEGION-1" {
-		t.Fatalf("published %+v; want the unrelated tree-stalled notice alone", got)
+		got[0].Topic != "notifications.role.legion-legion-legion-1-architect" || got[0].Message != "phase-finished on LEGION-1" {
+		t.Fatalf("published %+v; want only the architect's phase-finished notice", got)
 	}
 }

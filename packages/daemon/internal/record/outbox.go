@@ -683,7 +683,7 @@ var validNoticeKinds = []NoticeKind{
 	"child-closed", "child-status", "children-first", "awaiting-children", "child-release-stalled", "child-not-recorded",
 	"catch-up", "checks-red", "review-stuck", "status-reasserted", VolumeNearFullNotice,
 	AgentDecisionNotice,
-	EventGivenUpNotice,
+	EventGivenUpNotice, ClosedCheckFailedNotice, MergeUnreadNotice,
 	"session-lost", "session-forgotten", "session-store-fault", ProviderErrorsNotice,
 	ClaimWriteRefusedNotice,
 	"task-stopped", "plan-not-taken", "retro-held",
@@ -711,29 +711,6 @@ var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested", "r
 // controllerNoticeClasses is the class of each kind a controller notice can carry, one row per
 // kind, and the one list of what a controller notice may be: a ControllerNotice of a kind no row
 // classes is refused when its row is built or decoded (validateOutboxPayload).
-//
-// whose notice gives the controller its steps for that pod (WorkspaceNoReaderNotice, the
-// daemon's noReaderControllerSteps), an update round held past its bound, whose holds the
-// controller lifts or names to the operator
-// (supervision.tellUpdateStalled), a question to a stopped agent that the answer loop passed on
-// for the controller to answer or route (AgentQuestionNotice, its AgentQuestion), a person's
-// decision on an ask a stopped agent opened, which the answer loop passes on to the controller
-// when no architect holds the agent's issue (AgentDecisionNotice, its AgentDecision), a program of
-// the controller's own that the memory guard ended
-// (workflow's controllerMemoryGuardKill), a run of provider errors, whose session the
-// controller compacts or starts fresh (the daemon's providerErrorRunReached), a fail recorded
-// after an issue closed by its checks, which the controller routes as it routes any defect
-// (ClosedCheckFailedNotice, workflow's tellClosedCheckFailed), or a request awaiting a person's
-// merge evidence (MergeUnreadNotice, workflow's tellMergeUnread). An escalation is an architect's
-// hand-off:
-// the escalated hold (`held`, workflow's retryOrEscalate) and the architect's own escalation
-// (ArchitectEscalationNotice). An alert is a fault of the deployment
-// that the controller's job does not act on: a refused claim write, a session store that does not
-// answer, a tree root architect's stall whose stop the runtime did not confirm
-// (`worker-stalled`, the daemon's enqueueStallNotice), a root architect's stall watch that
-// stopped short of the step that would free its stuck call (StallStoppedNotice), and an obligation
-// still open at its alert point (CoreObligationAlertNotice, R7: "No agent carries it, and the
-// controller is not told"), whose message on its issue the same carrier queues beside it.
 var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	TriageNotice:                   ClassWake,
 	SlotFreeNotice:                 ClassWake,

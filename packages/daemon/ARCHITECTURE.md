@@ -130,6 +130,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 ### Agents, workspaces and pods
 
 - A claim keeps its session across restarts.
+  Most notices go to the nearest architect at or above the issue whose claim holds its role, or to the tree root.
   A failed event addressed to one claim goes to that claim.
   A failed issue-wide event goes to its issue's architect.
   Child status and close notices start at the parent.
@@ -140,9 +141,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The supervisor refuses a retry of a different or no longer failed launch.
   When admission cannot restore the architect, it logs the evidence once per stall arm and tree run after the action commits.
 
-- On an issue-intake failure, the daemon reads the issue the event names.
-  If it names no Legion issue, the daemon logs the drop and ends the delivery without a retry, failure record or notice.
-  Project events and priority feeds do not take this path.
+- Intake logs and drops abandoned, unowned Dispatch issue events without a retained failure or notice.
+  A failed read or admission can retry while the daemon does not know whether the issue belongs to Legion.
+  Project events and watched priority cues keep their ordinary retry path.
   If the daemon gives up on an owned event, it keeps the failure for `legion intake` and sends its notice through Envoy.
 
 - A phase worker may declare a wait, only on its own current run, for one minute to 24 hours from when the daemon records it; the daemon checks the claim's own session and secret, and records nothing for an invalid text, time, session or run.

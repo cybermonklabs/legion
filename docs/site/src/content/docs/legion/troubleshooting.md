@@ -931,11 +931,8 @@ so its memory holds what the store holds, and it asks the agent for its state be
 agent anything (`supervise: a claim write the store refused` and `supervise: the claim was read
 again from the store after a refused write`, in [A pod does not come up](#a-pod-does-not-come-up)).
 A refusal of a phase worker's claim is told to the architect that owns the issue, and a refusal
-of a child's own architect's claim to the architect above that child. Each refusal of an issue's
-claim, including the tree root architect's claim, also produces an alert keyed by its outbox row.
-The daemon [sends it to the alert topic](/legion/legion/running-legion/#alerts).
-The controller never hears it.
-A refusal of the controller's own claim is told to nobody. Its log lines are the whole record.
+of a child's own architect's claim to the architect above that child. The daemon logs a refusal
+of the tree root architect's claim or the controller's own claim. It sends no deployment alert.
 A second refusal of the same claim at the same generation with the same SQLSTATE and constraint
 tells nobody, even after a restart. The architect acts only when the role stays stuck for more
 than one probe interval (`probe_interval_seconds`).
@@ -1408,9 +1405,8 @@ whose `legion` calls this daemon refuses is given its task only once the process
 starts registers on this daemon's contract and reports ready, so the issue's phase waits for the
 whole of the refusal.
 
-Nothing the daemon keeps says that of one claim: the state carries no per-claim record of a
-refresh that is not finishing, and the `update-stalled` notice the project's controller gets is of
-a pod update round, never of a refresh.
+The state carries no per-claim record for a refresh that does not finish. The log of a late
+update round describes that round, not a refresh.
 What is left is the count and three log lines.
 `claimsToRefresh` is the count for the class: it stands at what the lane has left to do, is 0 when
 it has nothing left, and names no claim.
@@ -1969,10 +1965,9 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   claim finds it gone and recovers the claim as a daemon start over the same row would. A refused
   repair also carries `droppedReports=` and `droppedStops=`, the reports
   and the project pause's stops that the owed write held, and the line is the only record that they
-  were lost. The decision's event is dropped, with the `supervise: an event failed` error beside
-  this line. The refusal is told once, as an alert and in a `claim-write-refused` notice to the
-  architect that [An issue is held](#an-issue-is-held) names. The line is a defect of the daemon or
-  of its schema to file, not an outage.
+  were lost. The daemon drops the decision's event and records a `supervise: an event failed` error.
+  The architect gets a `claim-write-refused` notice when the refusal concerns a claim it owns.
+  File the refusal as a daemon or schema defect, not as an outage.
 - **`supervise: the claim was read again from the store after a refused write`** at Info, with
   `store=` (the refused call), `state=`, `generation=`, `delivery=` (the row's pending task, empty
   for none) and `writesWaitUntil=`, means the daemon built its memory of the claim again over the
@@ -2695,9 +2690,10 @@ the daemon gave up waits for a replay ([A message the intake gave up](#a-message
 
 The daemon takes each GitHub event, each Dispatch event and each wake report of the Envoy listener
 as a message of one of its three durable consumers ([GitHub events wait](#github-events-wait)).
-When an issue event fails, the daemon checks which recorded issue owns it. If none does, it
-terminates the delivery without retrying, keeping a failure record or sending a notice. A failed
-ownership read retries. If the event has an owner, JetStream delivers it again after one second.
+When the daemon knows a failed issue event has no Legion owner and cannot start work, it drops it.
+A failed read can be retried while admission or ownership is uncertain. If intake abandons it
+and it has no Legion owner, the daemon logs the drop, keeps no failure record and sends no notice.
+Otherwise JetStream delivers it again after one second.
 The delay doubles on each failure, up to five minutes, or longer if GitHub asks for it.
 Each retry writes a warning with the failure's `error`, the wait (`retry_in`), JetStream's count
 of the message's deliveries (`delivered`), and the message's `subject` and `stream_seq`. Search for
@@ -2890,8 +2886,8 @@ comes back at every boot and at every recovery of the root's repository, because
 the whole log from its start and Dispatch never rewrites a log.
 
 While the daemon does not record the root, a live event that still shows the root labelled and in
-`triage` reads the log too. Its preparation fails the same way. If the daemon still has no
-record for the root, it terminates that failed delivery without retaining it for replay.
+`triage` reads the log too. If that read fails, intake can retry it. If intake gives up and still has
+no record of the issue, it logs the drop without retaining the event.
 
 A person ends the line, whatever its cause. Either the person moves the issue to `todo`, which
 admission takes without reading the log, or the person takes the `legion` label off. Any other
@@ -3115,7 +3111,6 @@ tells nothing: that completion decides the issue.
     MaxAge (72 hours where the stream's MaxAge is 0) is deleted, and the deletion pass writes
     `intake: kept facts of pull requests no path recorded were deleted after their bound` with the
     count `deleted`.
-    A failed event with no Legion issue named in the event is logged and dropped without a failure record or notice.
     A settlement delivered again after it applied writes no line.
 
   A published settlement with no new `CI settled` message, no drop line and no give-up line is one

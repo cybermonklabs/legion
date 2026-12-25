@@ -27,9 +27,14 @@ func TestUpgradeDropsOldFaultCopiesWithoutDroppingAgentNotices(t *testing.T) {
 		{"controller_notice", "workspace-kept", false},
 		{"controller_notice", "workspace-taken", false},
 		{"controller_notice", "workspace-no-reader", false},
+		{"controller_notice", "closed-check-failed", false},
+		{"controller_notice", "merge-unread", false},
+		{"controller_notice", "production-check-held", false},
 		{"notice", "provider-errors", false},
 		{"notice", "event-given-up", true},
 		{"notice", "claim-write-refused", true},
+		{"notice", "closed-check-failed", true},
+		{"notice", "merge-unread", true},
 		{"controller_notice", "held", true},
 	}
 	ids := make([]int64, len(cases))

@@ -1039,7 +1039,7 @@ func (r *mergeReadRig) withWorkflow() {
 // mergeUnreadReasons is the reason of each merge-unread notice queued for the issue, oldest first.
 func (r *mergeReadRig) mergeUnreadReasons() []string {
 	r.t.Helper()
-	rows, err := r.pool.Query(r.ctx, `select payload->>'reason' from outbox where issue = $1 and kind = 'controller_notice'
+	rows, err := r.pool.Query(r.ctx, `select payload->>'reason' from outbox where issue = $1 and kind = 'notice'
 		and payload->>'kind' = 'merge-unread' order by id`, mergeReadIssue)
 	if err != nil {
 		r.t.Fatalf("read the merge-unread notices: %v", err)
@@ -1173,7 +1173,7 @@ func TestAKnownMergeReadThatKeepsFailingEndsAtItsBound(t *testing.T) {
 	}
 }
 
-func TestAMergeReadThatCannotTellOpensOneAsk(t *testing.T) {
+func TestAMergeReadThatCannotTellQueuesOneArchitectNoticeAndNoAsk(t *testing.T) {
 	t.Parallel()
 	for _, tickFirst := range []bool{false, true} {
 		t.Run(fmt.Sprintf("tick-first=%t", tickFirst), func(t *testing.T) {
@@ -1217,17 +1217,15 @@ func TestAMergeReadThatCannotTellOpensOneAsk(t *testing.T) {
 					t.Fatal("the merge read produced no terminal fact to apply after the tick")
 				}
 			}
-			questions := asks(mergeReadIssue)
-			if len(questions) != 1 {
-				t.Fatalf("person asks = %q, want one", questions)
+			if questions := asks(mergeReadIssue); len(questions) != 0 {
+				t.Fatalf("person asks = %q, want none", questions)
 			}
-			for _, text := range []string{"issue.updated: todo", "acme/widgets#70", "link the merged pull request", "backlog", "todo"} {
-				if !strings.Contains(strings.ToLower(questions[0]), text) {
-					t.Errorf("person ask %q omits %q", questions[0], text)
-				}
+			var copies int
+			if err := r.pool.QueryRow(r.ctx, `select count(*) from outbox where issue = $1 and kind = 'controller_notice'
+				and payload->>'kind' = 'merge-unread'`, mergeReadIssue).Scan(&copies); err != nil || copies != 0 {
+				t.Fatalf("controller copies = %d, %v; want none", copies, err)
 			}
 			r.toldWhatTheRecordLacks()
-			r.exec("delete from outbox where kind = 'person_ask'")
 			const newRoot = "ACME-2"
 			putOutboxIssue(t, r.pool, r.records, record.Issue{Key: newRoot, Tree: newRoot, Project: "ACME", Title: newRoot,
 				Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "B", Repo: "acme/widgets",
@@ -1238,15 +1236,15 @@ func TestAMergeReadThatCannotTellOpensOneAsk(t *testing.T) {
 			if got := append(asks(mergeReadIssue), asks(newRoot)...); len(got) != 0 {
 				t.Fatalf("the next day's tick asked again after a change of tree: %q", got)
 			}
-			if notices := r.mergeUnreadReasons(); len(notices) != 2 {
-				t.Fatalf("the next day's tick left %d controller notices, want two in all", len(notices))
+			if notices := r.mergeUnreadReasons(); len(notices) != 1 {
+				t.Fatalf("the next day's tick left %d architect notices, want the original one only", len(notices))
 			}
 			r.exec("delete from outbox where kind = 'merge_read'")
 			r.queue()
 			r.runner.handlers = []intake.Handler{r.handler, r.runner.engine}
 			r.drain(5)
-			if got := asks(newRoot); len(got) != 1 {
-				t.Fatalf("a new read of the same generation queued asks on the new root %q, want one", got)
+			if got := asks(newRoot); len(got) != 0 {
+				t.Fatalf("a new read of the same generation queued asks on the new root %q, want none", got)
 			}
 		})
 	}

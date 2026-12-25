@@ -416,19 +416,6 @@ type CloseWaitPublish struct {
 
 func (CloseWaitPublish) OutboxKind() OutboxKind { return OutboxKindCloseWaitPublish }
 
-// MergeRead reads whether the work of the row's issue merged, for the request for new work that
-// waits on it: the issue's record shows no positive merge (MergeHistoryPartial or MergeHistoryNone),
-// so the door queued this read instead of a next change. Issue and Generation are the issue and
-// the generation the request was taken at. Requester is who asked (RequesterPerson,
-// claim.RoleController or claim.RoleArchitect), and Request the request's text. Person is the
-// person who asked for a request of a person (Defect.Person), omitted where the door named none. A
-// later request by a person writes its asker, its text and its person over the row's; the apply of
-// the read's fact reads them from the row as it stands then. Progress is the read's saved stage,
-// written by the executor alone. ToldAt is when the project's controller was last told that the
-// read found nothing (MergeUnreadNotice), zero for never: written by the workflow alone, it keeps
-// that notice to once a UTC day. One row stands for an issue at a time. A release before ToldAt and
-// Person refuses a row that carries either (DisallowUnknownFields), and applies no read's answer,
-// so the way back of migration 20261207090000_request_asker deletes every merge_read row.
 type MergeRead struct {
 	Issue      string            `json:"issue"`
 	Generation uint64            `json:"generation"`

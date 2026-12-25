@@ -243,7 +243,7 @@ func mnwPending(t *testing.T, pool *pgxpool.Pool, key string) (record.MergeRead,
 func mnwCount(t *testing.T, pool *pgxpool.Pool, key, kind, notice string) int {
 	t.Helper()
 	var count int
-	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,
+	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = $2 and ($3 = '' or payload->>'kind' = $3)`,
 		key, kind, notice).Scan(&count); err != nil {
 		t.Fatalf("count %s's %s rows of %s: %v", key, kind, notice, err)
 	}
@@ -955,13 +955,6 @@ func mnwUnread(t *testing.T, pool *pgxpool.Pool, admission *Admission, key strin
 	applyFact(t, pool, admission, fmt.Sprintf("mnw-unread-%s-%d", key, attempt), intake.MergeUnread{Issue: key, Generation: generation, ReadID: id})
 }
 
-// A closed root and a closed child at generation 1, on the repository Dispatch resolves them to,
-// with no rename configured and no row that bears on their merge: their class is NONE. A todo on
-// each queues the merge read and starts nothing: no generation rises, nothing of the tree clears,
-// and the gate stands. A read that ends with no answering candidate tells the controller
-// (merge-unread), once. A closed root whose design gate never opened, lingering or not, waits the
-// same way with a slot free: the waiting line offers no root a slot while its request waits for
-// its merge read, so no promotion opens its tree at done.
 func TestAnIssueWithNoEvidenceWaitsUnread(t *testing.T) {
 	t.Parallel()
 	t.Run("a root", func(t *testing.T) {
@@ -984,8 +977,14 @@ func TestAnIssueWithNoEvidenceWaitsUnread(t *testing.T) {
 			t.Fatalf("%s while its root waits = %s, want %s", mnwMember, after, member)
 		}
 		mnwUnread(t, pool, admission, mnwRoot, 1, 1)
-		if told := mnwCount(t, pool, mnwRoot, "controller_notice", "merge-unread"); told != 1 {
-			t.Fatalf("merge-unread notices of %s = %d, want one", mnwRoot, told)
+		if copies := mnwCount(t, pool, mnwRoot, "controller_notice", "merge-unread"); copies != 0 {
+			t.Errorf("merge-unread controller copies of %s = %d, want none", mnwRoot, copies)
+		}
+		if told := mnwCount(t, pool, mnwRoot, "notice", "merge-unread"); told != 1 {
+			t.Errorf("merge-unread architect notices of %s = %d, want one", mnwRoot, told)
+		}
+		if asks := mnwCount(t, pool, mnwRoot, "person_ask", ""); asks != 0 {
+			t.Errorf("person asks of %s = %d, want none", mnwRoot, asks)
 		}
 	})
 
@@ -1025,7 +1024,7 @@ func TestAnIssueWithNoEvidenceWaitsUnread(t *testing.T) {
 		}
 		mnwUnread(t, pool, admission, mnwChild, 1, 1)
 		mnwUnread(t, pool, admission, mnwChild, 1, 2)
-		if told := mnwCount(t, pool, mnwChild, "controller_notice", "merge-unread"); told != 1 {
+		if told := mnwCount(t, pool, mnwChild, "notice", "merge-unread"); told != 1 {
 			t.Fatalf("merge-unread notices of %s = %d, want one", mnwChild, told)
 		}
 	})
@@ -1194,13 +1193,13 @@ func TestAPersonConfirmsAMergeItsReadCannotConfirm(t *testing.T) {
 		mnwUnread(t, pool, admission, mnwChild, 1, 1)
 	}
 
-	t.Run("the controller is told which pull request lacks what", func(t *testing.T) {
+	t.Run("the architect is told which pull request lacks what", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
 		waitsUnread(t, pool, admission)
 		var reasons []string
 		for _, effect := range effects(t, pool) {
-			if notice, ok := effect.payload.(record.ControllerNotice); ok && effect.issue == mnwChild && notice.Kind == record.MergeUnreadNotice {
+			if notice, ok := effect.payload.(record.Notice); ok && effect.issue == mnwChild && notice.Kind == "merge-unread" {
 				reasons = append(reasons, notice.Reason)
 			}
 		}
@@ -1230,13 +1229,6 @@ func TestAPersonConfirmsAMergeItsReadCannotConfirm(t *testing.T) {
 	})
 }
 
-// Without positive evidence of its merge, no repository fact decides that a closed issue's work
-// never merged: an issue whose GitHub spelling differs from the repository its record and its merge
-// history name, one whose record names another repository than Dispatch resolves it to, and one
-// whose names match with no rename configured each wait for the merge read. So do a retained pull
-// request that never merged (PARTIAL), and an issue whose one cleared clock a rename gave to another
-// issue (NONE). Each read that ends with no answering candidate names the issue to the controller
-// (merge-unread).
 func TestAMergeDecisionRejectsPossibleRenameLoss(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1292,7 +1284,7 @@ func TestAMergeDecisionRejectsPossibleRenameLoss(t *testing.T) {
 			mnwMoves(t, pool, admission, move)
 			mnwWaits(t, pool, mnwChild, 1, claim.RoleController)
 			mnwUnread(t, pool, admission, mnwChild, 1, 1)
-			if told := mnwCount(t, pool, mnwChild, "controller_notice", "merge-unread"); told != 1 {
+			if told := mnwCount(t, pool, mnwChild, "notice", "merge-unread"); told != 1 {
 				t.Fatalf("merge-unread notices of %s = %d, want one", mnwChild, told)
 			}
 		})

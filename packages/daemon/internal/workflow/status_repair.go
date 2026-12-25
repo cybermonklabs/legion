@@ -199,17 +199,6 @@ func (e *Engine) waitingSeedQueued(ctx context.Context, tx pgx.Tx, issue record.
 	return false, nil
 }
 
-// statusRepairTick runs the status repair on the controller's periodic tick, which is what puts a
-// lost status write back without a daemon restart. Its period is controller_wake_interval_seconds,
-// an hour by default, with the first tick a minute after the runtime starts. The same tick is the
-// backstop of every event that judges a merged issue's close (D15): verifying issues and eligible
-// open next changes have their checks read again and are judged (judgeEachOnChecks). The read
-// also reads their children from Dispatch. The tick's first run of each UTC day tells the owning
-// architect of each issue that still waits what holds its close (tellEachStanding), and the controller of each
-// request whose merge Legion cannot tell (tellEachMergeUnread). It returns the zero
-// intake.Result. The workflow's one other part of the tick, which the engine runs before this,
-// records each todo reading whose source proves it a closed member's stale todo (keepStaleTodo).
-//
 // It reads the project's live records (LiveIssues), not every record the project keeps, because a
 // fact's cost must not grow with the done records a project holds for good
 // (admit's TestAFactReadsAsManyRowsWhateverNumberOfFinishedRecordsTheProjectKeeps, which the tick
@@ -236,5 +225,5 @@ func (e *Engine) statusRepairTick(ctx context.Context, tx pgx.Tx) (intake.Result
 	if err := e.tellEachStanding(ctx, tx, issues); err != nil {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.tellEachMergeUnread(ctx, tx)
+	return intake.Result{}, nil
 }
