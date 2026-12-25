@@ -1189,11 +1189,11 @@ func (s *Service) commitWithSlot(ctx context.Context, conn *bus.Client, h head, 
 }
 
 // batchRefused reports whether answer, a batch's own answer (bus.PublishBatch), is a refusal that
-// the stream answered, which stored nothing: a refused expectation, a write in flight or the
-// stream's limit of open batches, and a refusal of the stream, the full bucket's among them. A
-// batch acknowledged, unanswered, not sent or answered by no stream at all is none.
+// the server answered, which stored nothing: a refused expectation, a write in flight or the
+// stream's limit of open batches, a refusal of the stream, the full bucket's among them, and a
+// subject that no stream captures. A batch acknowledged, unanswered or not sent is none.
 func batchRefused(answer error) bool {
-	return errors.Is(answer, bus.ErrBatchConflict) || errors.Is(answer, bus.ErrBatchBusy) || errors.Is(answer, bus.ErrStreamRefused)
+	return errors.Is(answer, bus.ErrBatchConflict) || errors.Is(answer, bus.ErrBatchBusy) || errors.Is(answer, bus.ErrStreamRefused) || errors.Is(answer, bus.ErrNoStreamResponder)
 }
 
 // registrationLookupEvidence obtains source progress only when an acknowledgement can authorize

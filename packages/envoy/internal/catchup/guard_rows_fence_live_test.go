@@ -113,6 +113,23 @@ func requireSentAt(t *testing.T, seam *refusalSeam, refused conditionalCall, kin
 	}
 }
 
+// requireGuardReadAgain fails t unless the guard of the refused expect-empty write listed its
+// subject once more after the refusal: once before each guarded write of it, and once after the one
+// refused.
+func requireGuardReadAgain(t *testing.T, seam *refusalSeam, refused conditionalCall) {
+	t.Helper()
+	reads, guarded := seam.guard.readsOf(refused.kind, refused.subject)
+	listings := 0
+	for _, read := range reads {
+		if strings.HasPrefix(read.api, "$JS.API.STREAM.INFO.") {
+			listings++
+		}
+	}
+	if listings != guarded+1 {
+		t.Errorf("the guard listed %s %d times over its %d guarded %s writes, one of them refused; want %d, once before each and once after the refusal", refused.subject, listings, guarded, refused.kind, guarded+1)
+	}
+}
+
 // requireNoneSentAt fails t where the replica, after the refused write, wrote its subject again as
 // its kind conditional on the revision the refused write expected.
 func requireNoneSentAt(t *testing.T, seam *refusalSeam, refused conditionalCall) {
@@ -380,7 +397,8 @@ func (s *slotRegistration) nothingCommitted(t *testing.T, what string) {
 
 // slotFirstCase is the expect-empty row of the session's first slot record in a registration's
 // batch, with the activation latch where latch: another writer's first slot record lists another
-// context, and the replica's own earlier one its own context, each found by the re-read.
+// context, and the replica's own earlier one its own context, each found by the guard's read again
+// after the refusal.
 func slotFirstCase(latch bool) func(t *testing.T, r *rig, start func() *replica) refusalCase {
 	return func(t *testing.T, r *rig, start func() *replica) refusalCase {
 		s := newSlotRegistration(t, r, start, false, latch)
@@ -393,8 +411,10 @@ func slotFirstCase(latch bool) func(t *testing.T, r *rig, start func() *replica)
 				switch {
 				case run.unready:
 					s.nothingCommitted(t, "the registration whose first slot record the guard found unreadable")
+					return
 				case run.shape == refusedAtZero:
 					s.nothingCommitted(t, "the registration whose first slot record was refused at 0")
+					return
 				case run.changed:
 					s.admitted(t, other)
 					requireSentAt(t, seam, refused, "slot-write", changedSeq(seam))
@@ -405,6 +425,7 @@ func slotFirstCase(latch bool) func(t *testing.T, r *rig, start func() *replica)
 					s.admitted(t)
 					requireSentAt(t, seam, refused, "slot-first", 0)
 				}
+				requireGuardReadAgain(t, seam, refused)
 			},
 		}
 	}

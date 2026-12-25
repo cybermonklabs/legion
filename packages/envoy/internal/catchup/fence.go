@@ -189,16 +189,16 @@ func (s *Service) storeFenced(ctx context.Context, conn *bus.Client, sid, cid, k
 					return 0, err
 				}
 				write := bus.SubjectWrite{Subject: subject, Header: map[string][]string{contextHeadHeader: {headKey}}, Data: value}
-				return 0, s.sendChargedStore(ctx, []string{subject}, func(attempt context.Context, dispatched func()) error {
-					_, err := conn.PublishIfLastSubjectSequenceSent(attempt, contextRecordsStream, write, "", expected, dispatched)
+				return 0, s.sendChargedStore(ctx, []string{subject}, func(attempt context.Context) error {
+					_, err := conn.PublishIfLastSubjectSequenceSentWithin(attempt, ctx, contextRecordsStream, write, "", expected)
 					return err
 				})
 			})
 		} else if err == nil {
 			s.hooks.bucketWrites(ctx, subject)
 			if err = s.beforeBucketSend(ctx, subject, false); err == nil {
-				err = s.sendChargedStore(ctx, []string{subject}, func(attempt context.Context, dispatched func()) error {
-					_, err := conn.PublishIfLastSubjectSequenceSent(attempt, contextRecordsStream, bus.SubjectWrite{Subject: subject, Data: value}, headKey, headRevision, dispatched)
+				err = s.sendChargedStore(ctx, []string{subject}, func(attempt context.Context) error {
+					_, err := conn.PublishIfLastSubjectSequenceSentWithin(attempt, ctx, contextRecordsStream, bus.SubjectWrite{Subject: subject, Data: value}, headKey, headRevision)
 					return err
 				})
 			}
@@ -383,7 +383,7 @@ func (s *Service) storeTopic(ctx context.Context, conn *bus.Client, sid, cid, to
 			_, err = conn.PublishBatch(attempt, contextRecordsStream, batch)
 			cancel()
 		} else {
-			err = s.sendChargedStore(ctx, charged, func(attempt context.Context, _ func()) error {
+			err = s.sendChargedStore(ctx, charged, func(attempt context.Context) error {
 				_, err := conn.PublishBatchSentWithin(attempt, ctx, contextRecordsStream, batch)
 				return err
 			})

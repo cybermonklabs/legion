@@ -468,13 +468,14 @@ func (r *contextBudgetRequest) unansweredLocked(key *chargedContextKey) {
 
 // sendChargedStore runs send, the one send of a store of the charged keys on subjects, under an
 // attempt bounded by recordAttemptWait from the send and not by ctx, and answers its error. send
-// calls dispatched just before it hands its write to the connection: a write dispatched once ctx
-// has ended, request_time or the stop, is not sent, since dispatched ends its attempt, so a change
-// answered sends no further write and the charge of the store, which stored nothing, is refunded.
+// makes its write with ctx as the context it may be sent within, which the bus reads on the goroutine
+// that hands the write to the connection: a write that comes there once ctx has ended, at
+// request_time or the stop, is not sent, so a change answered sends no further write and the charge
+// of the store, which stored nothing, is refunded.
 // At ctx's end it answers ctx's error at once and leaves the store in flight: the change's answer
 // does not wait for the store, and the charge of the store's keys follows the store's own answer
 // (settleChargedStore), which the drain waits for.
-func (s *Service) sendChargedStore(ctx context.Context, subjects []string, send func(attempt context.Context, dispatched func()) error) error {
+func (s *Service) sendChargedStore(ctx context.Context, subjects []string, send func(attempt context.Context) error) error {
 	request, ok := ctx.Value(contextBudgetRequestKey{}).(*contextBudgetRequest)
 	if !ok {
 		return errors.New("context stores have no request byte-budget ledger")
@@ -497,19 +498,12 @@ func (s *Service) sendChargedStore(ctx context.Context, subjects []string, send 
 	s.refunds.inFlight++
 	s.refunds.signal()
 	s.refunds.mu.Unlock()
-	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.hooks.recordAttemptWait())
-	attempt, unsent := context.WithCancelCause(bounded)
+	attempt, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.hooks.recordAttemptWait())
 	deadline, _ := attempt.Deadline()
-	dispatched := func() {
-		if err := headWriteError(ctx); err != nil {
-			unsent(err)
-		}
-	}
 	answered := make(chan error, 1)
 	go func() {
 		defer cancel()
-		defer unsent(nil)
-		answered <- send(attempt, dispatched)
+		answered <- send(attempt)
 	}()
 	var err error
 	select {

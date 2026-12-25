@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
@@ -329,6 +331,31 @@ func TestALatchWriteBackRefusedBusyIsNotCountedWhenItsReadAgainFails(t *testing.
 		return string(raw), again.Result != nil
 	})
 	d.writtenBackOnce(t, "host A's registration sent again")
+}
+
+// A write-back batch that no stream answers counts no write-back (R2: "each write-back batch that
+// catch-up attempts adds one unless an answer of the server refuses it"), since the server answers
+// that no stream captures its subject and nothing was stored: in the R2 schedule, host A's
+// acknowledged registration after the restore has its first commit batch, which would write the
+// latch back, answered so, and sends it again within the request. The second batch is stored: the
+// registration is admitted, and the write-back is counted once with one error.
+func TestALatchWriteBackNoStreamAnswersIsNotCounted(t *testing.T) {
+	var watched atomic.Pointer[string]
+	var sends atomic.Int64
+	d := dropActivationLatchWith(t, catchup.Hooks{BucketSending: func(_ context.Context, subject string, batch bool) error {
+		if head := watched.Load(); !batch || head == nil || subject != *head || sends.Add(1) != 1 {
+			return nil
+		}
+		return fmt.Errorf("%w: %w", bus.ErrNoStreamResponder, natsgo.ErrNoResponders)
+	}})
+	request := acknowledging(d.hostA.registerRequest(betaTopic), d.restoredChallenge(t, d.latch.Place).Challenge)
+	head := catchuptest.HeadKey(t, d.hostA.sid, d.hostA.ctx)
+	watched.Store(&head)
+	admitted(t, "host A's registration whose first write-back batch no stream answered", d.hostA.registerWith(request))
+	if n := sends.Load(); n != 2 {
+		t.Fatalf("host A's registration sent %d commit batches, want the one no stream answered and one stored", n)
+	}
+	d.writtenBackOnce(t, "host A's registration whose first write-back batch no stream answered")
 }
 
 // The latch write-back's second run: after the R2 restore, which dropped the latch and marked host
