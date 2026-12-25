@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -2388,10 +2389,10 @@ func vcopyDeposedCreate(t *testing.T, r *Rig, sid string, n uint64, past bool, b
 // takeOver closes the deposed owner's storage connection, so it stops and loses partition 0 while
 // its pinned connection, which carries its held put, stays open, and runs b on member 1, which takes
 // the partition over once the deposed owner's liveness lapses.
-func (d *vcopyDeposed) takeOver(t *testing.T, opts service.Options) *Fanout {
+func (d *vcopyDeposed) takeOver(t *testing.T, opts service.Options, prepare ...func(*testnats.Proxy)) *Fanout {
 	t.Helper()
 	d.a.conn.Close()
-	b := d.r.StartFanout(t, 1, opts)
+	b := d.r.StartFanout(t, 1, opts, prepare...)
 	testwait.Until(t, b.Holder+" to take partition 0 over", func() (*scan.Partition, bool) {
 		p := b.Owner(0)
 		return p, p != nil
@@ -2483,65 +2484,40 @@ func vcopyWriteBackLine(logs *logtest.Recorder, sid string) (map[string]string, 
 	return nil, false
 }
 
-// marks-v-copy (11): take a partition over while the deposed owner's create, expecting revision 0, is
-// in flight. Runs 1 to 3 hold the new owner's replay at the mark's source
-// (scan.MarksHooks.BeforeMarkDecision) until its reconcile has written the copy back, and runs 2 and 3
-// hold its end reader (store.EndReaderHooks.BeforePull) until the replay has passed P. Run 1: the
-// deposed create lands after the write-back and before the replay. Run 2: the owner's end (a) of that
-// N is put before the replay, and the deposed create is held until the replay has passed P. Run 3: as
-// run 2, with the new owner's compare-and-set put of the ended record timed out and the first refusal
-// of its resend dropped (fanouttest.MarkHooks.DropRecordAnswers(sid, 2)), the deposed create landed
-// first. Run 4: the deposed owner's checkpoint passes the mark's source at the batch bound before the
-// takeover, so the new owner has no replay; the owner, which never retries that N, puts end (a), and
-// the create is released once the end is answered. The held-reconcile runs are as run 4 with the new
-// owner's reconcile held before its markcopy.* listing returns, and after it before that session's
-// copy, while the owner puts end (a) and the end reader reads it; then the deposed create lands, then
-// the reconcile goes on. The fifth runs are as run 4 with the new owner's process restarted after its
-// write-back and before the end, once for a create where no copy stood and once for one over an older
-// tombstone; the aged-out run is as the fifth with ENVOY_NOTIFICATIONS' age passed after the restart.
-// The lost-write runs are as run 4 for a create, a retake of a record an end (a) ended, and a create
-// with the new owner's process restarted after its write-back, with the owner kept stopped and the
-// deposed write dropped; once envoy_marks_reconcile_held's hour, the checks' ReconcileHeld, has passed,
-// judged by JudgeRule over the series scraped from the rig, the operator's stand-in puts the .op end of
-// the N, actor UID and binding generation that fan-out's log line names, taken from that line alone.
-// Pass: in run 1 the copy equals the record the deposed create wrote and the mark is answered applied
-// once; in run 2 the record reads ended by that end (a) and the deposed create is refused; in run 3
-// the put is settled lost, the stored end (a) applies to the deposed record, which reads ended by it,
-// and the pending view ends; in run 4 the record reads ended by that end (a), the end is answered, the
-// view is pending no more and the released create is refused; in the held-reconcile runs the end
-// applies only once the reconcile has settled the session and the deposed create's record reads ended
-// by it; the fifth runs hold the same after the restart; in the aged-out run the record reads ended by
-// that end (a) with the mark's actor, publication id and marked_at; in the lost-write runs the
-// held-session count counts the session from the write-back, and in the restart variant again from the
-// restarted reconcile, whose log line names that N again, envoy_marks_reconcile_held fires after its
-// hour and not before, and the operator's end ends the pending view and is answered, each record
-// reading ended by that end at that N with the actor UID and binding generation the line named.
 func TestMarksVCopy11(t *testing.T) {
 	t.Parallel()
 
 	t.Run("1: the deposed create lands before the replay", func(t *testing.T) {
 		r := StartRig(t, RigOptions{})
 		d := vcopyDeposedCreate(t, r, "ses_copy11_landed", 1, false, nil)
-		replay, settled := newVcopyHold(t), newVcopySignal(d.sid)
-		defer replay.Release()
-		opts := r.FanoutOptions("fanout-b")
-		opts.LagReadHooks.BeforeMarkDecision = func(s string) {
-			if s == d.sid {
-				replay.wait()
+		settled := newVcopySignal(d.sid)
+		var replay *testnats.Withheld
+		defer func() {
+			if replay != nil {
+				replay.Release()
 			}
-		}
+		}()
+		opts := r.FanoutOptions("fanout-b")
 		opts.LagReadHooks.ReconcileSettled = settled.see
-		d.takeOver(t, opts)
+		b := d.takeOver(t, opts, func(proxy *testnats.Proxy) {
+			replay = proxy.Withhold("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+scan.Durable(0), "")
+		})
+		testwait.Receive(t, "the new owner's source pull to wait before the replay", replay.Held())
 		testwait.Receive(t, "the takeover's reconcile to write the deposed copy back", settled.seen)
 		if got, ok := vcopyCopy(t, r, d.sid); !ok || got.Pending == nil || got.Pending.N != 1 || got.Record != nil {
 			t.Fatalf("after the takeover's write-back the copy is %+v (found %t), want the deposed create held as pending", got, ok)
 		}
+		testwait.Until(t, "the new owner to keep the written-back view while its source pull waits", func() (marks.Pending, bool) {
+			pending := b.Owner(0).MarkPending(d.sid)
+			_, ok := pending.(marks.PendingWrittenBack)
+			return pending, ok
+		})
 		landed := d.landCreate(t)
 		got := testwait.Until(t, "the copy to be rewritten from the deposed create's record", func() (native.MarkCopy, bool) {
 			got, ok := vcopyCopy(t, r, d.sid)
 			return got, ok && got.Record != nil && got.Pending == nil
 		})
-		if got.Record.Version != landed.Version || got.Record.Term != landed.Term || got.Record.PublicationID != landed.PublicationID {
+		if !reflect.DeepEqual(*got.Record, landed) {
 			t.Errorf("the copy holds %+v, want the record the deposed create wrote, %+v", *got.Record, landed)
 		}
 		replay.Release()

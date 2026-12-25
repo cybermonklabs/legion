@@ -210,14 +210,15 @@ func TestMarksVOwner12(t *testing.T) {
 		ownerAwaitSeries(t, l, markFamiliesPrivate, 1)
 	}
 
+	const stoppedSession, stoppedPublic = "ses_family_stopped", "notifications.team.mark-family-stopped"
 	stoppedAt := time.Now().Add(-time.Hour).UnixMilli()
-	r.PutLegacyInterest(t, store.Interest{SessionID: "ses_family_stopped", Stopped: true, UpdatedAt: stoppedAt,
-		Topics: []string{own, native.OwnerWakePrefix + ">"}})
+	r.PutLegacyInterest(t, store.Interest{SessionID: stoppedSession, Stopped: true, UpdatedAt: stoppedAt,
+		Topics: []string{stoppedPublic, native.OwnerWakePrefix + ">"}})
 	l.Restart(t)
 	ownerAwaitSeries(t, l, markFamiliesPrivate, 1)
-	stopped := r.legacyInterest(t, "ses_family_stopped")
-	if !stopped.Stopped || stopped.UpdatedAt != stoppedAt || !slices.Equal(stopped.Topics, []string{own}) {
-		t.Fatalf("the cleanup changed the stopped row to %+v, want it stopped at %d with its public topic", stopped, stoppedAt)
+	stopped := r.legacyInterest(t, stoppedSession)
+	if !stopped.Stopped || stopped.UpdatedAt != stoppedAt || !slices.Equal(stopped.Topics, []string{stoppedPublic}) {
+		t.Fatalf("the cleanup changed the stopped row to %+v, want it stopped at %d with its public topic %s", stopped, stoppedAt, stoppedPublic)
 	}
 
 	name, _ := bus.SessionConsumerName(old)

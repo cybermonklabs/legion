@@ -139,15 +139,20 @@ func TestNoGateOnANeverOnStack(t *testing.T) {
 		snap := fanouttest.SnapshotBucket(t, w.ops, native.MarksBucket)
 		r := w.start(t, 0, w.marksConfig("replica-0", w.marks(t, true)), 0, nil)
 		w.requireNeverOnSettle(t, 0)
-		// The end is another session's: the undecodable record's session is answered nothing anyway.
 		ended := w.sessionIn(t, "ses_ended", 0)
 		w.putOwnerEnd(t, ended, native.MarkEndCaseA, 0, 1)
 		restore := fanouttest.RestoreMarks(t, w.ops, snap, fanouttest.RestoreMarksOptions{Proxies: []*testnats.Proxy{r.proxy}})
 		restore.Lift()
+		repaired := w.streamIdentity(t, "KV_"+native.MarksBucket)
+		testwait.Until(t, "the never-on reconcile without forbidden mark-work keys", func() (native.MarksReconciled, bool) {
+			if keys := w.markFamilyKeys(t); len(keys) > 0 {
+				t.Fatalf("a mark-work key written before the turn-on: %v", keys)
+			}
+			m, ok := w.reconciled(t)
+			return m, ok && m.MarksStreamID == repaired && m.Generation == restore.Generation.Generation
+		})
 		w.requireNeverOnSettle(t, restore.Generation.Generation)
 		awaitPlanted(t, r.Partition, "planted_key naming the undecodable record", native.MarkRecordKeyPrefix+sid)
-		// A fan-out that took the end before the turn-on opens its end reader once the gate reopens
-		// after the repair's settle, and answers within a few seconds.
 		requireNever(t, 5*time.Second, "a mark-work key written before the turn-on", func() (string, bool) {
 			keys := w.markFamilyKeys(t)
 			return fmt.Sprint(keys), len(keys) > 0

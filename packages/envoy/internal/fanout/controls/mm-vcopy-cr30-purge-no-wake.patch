@@ -1,9 +1,8 @@
 Control mm-vcopy-cr30-purge-no-wake of copy-rules CR30: the reconcile hands partition 0 no settle where
 marks-identity is missing, as the purge path leaves it, so no restore wake is stored on the purge
 path and an owner's end of a mark it writes forward is never put again.
-It must fail TestAnUnreadableIdentityHoldsTheReconcile, its row "marks-identity unreadable past the
-purge":
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAnUnreadableIdentityHoldsTheReconcile' ./internal/fanout/scan/
+It must fail TestAnUnreadableIdentityHoldsTheReconcilePastThePurge:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAnUnreadableIdentityHoldsTheReconcilePastThePurge$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_restore.go
 +++ b/packages/envoy/internal/fanout/scan/marks_restore.go

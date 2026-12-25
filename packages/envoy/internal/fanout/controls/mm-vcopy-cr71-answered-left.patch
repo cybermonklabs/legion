@@ -1,7 +1,7 @@
 Control mm-vcopy-cr71-answered-left of copy-rules CR71: the walk deletes an expired end key and leaves
 its answered key standing.
-It must fail TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurge, its rows "a failed delete made at the next walk", "a restart past the keep" and "a takeover past the keep":
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 200s -run '^TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurge/(a_failed_delete_made_at_the_next_walk|a_restart_past_the_keep)$' ./internal/fanout/scan/
+It must fail TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurgeWhoseFailedDeleteIsMadeAtTheNextWalk, then TestMarksVCopy15CR71:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 200s -run '^TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurgeWhoseFailedDeleteIsMadeAtTheNextWalk$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_removals.go
 +++ b/packages/envoy/internal/fanout/scan/marks_removals.go

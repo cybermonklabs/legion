@@ -571,7 +571,7 @@ func TestMarksVCopy15CR61(t *testing.T) {
 	const sid = "ses_cr61_ended"
 	answered := native.AnsweredKeyPrefix + nativeaccounts.RigOwner + "." + sid
 	standing := map[string]uint64{
-		native.WakeKeyKey:             r.PutFanoutValue(t, native.WakeKeyKey, crcWakeKey(t, false)),
+		native.WakeKeyKey:              r.PutFanoutValue(t, native.WakeKeyKey, crcWakeKey(t, false)),
 		native.MarkCopyKeyPrefix + sid: r.PutMarkCopy(t, sid, native.MarkCopy{Tombstone: new(crcTombstone(1, 1, native.MarkEndCaseA))}),
 		answered: r.PutFanoutValue(t, answered, encoded(t, "an answered key", native.EndAnswered{
 			AnsweredAt: time.Now().Add(-time.Minute), EndSeq: 1, EndsStreamID: r.StreamIdentity(t, "KV_"+native.EndsBucket),
@@ -2276,13 +2276,12 @@ func TestMarksVCopy15CR43(t *testing.T) {
 	})
 	t.Run("the deposed owner's purge after the new owner applied the retry", func(t *testing.T) {
 		r := StartRig(t, RigOptions{MarksMaxBytes: 64 << 10})
-		hooks := fanouttest.NewMarkHooks()
-		a := r.StartFanout(t, 0, r.HookedFanoutOptions("fanout-a", CopyHooks{Writes: hooks}))
+		a := r.StartFanout(t, 0, r.FanoutOptions("fanout-a"))
 		r.AwaitMarksOn(t, a)
 		const sid = "ses_cr43_purge"
 		crcContext(t, r, sid)
-		back := hooks.HoldBeforeWriteBack(sid)
-		t.Cleanup(back.Release)
+		back := a.Proxy.Withhold("$KV."+native.FanoutBucket+"."+native.MarkCopyKeyPrefix+sid, "KV-Operation: PURGE")
+		defer back.Release()
 		filler := crcFillMarks(t, r)
 		r.Mark(t, sid, 1, 1)
 		testwait.Receive(t, "the deposed owner held before its purge of the refused create's copy key", back.Held())
@@ -2407,8 +2406,9 @@ func TestMarksVCopy15CR54(t *testing.T) {
 	s := NewTurnOnStack(t, r, in, opts, fanouts...)
 	s.AwaitPassing(t, "the never-on stack before the end and the repair")
 
+	ended := r.SessionIn(t, "ses_cr54_end", 0)
+	crcOwnerEnd(t, r, ended, native.MarkEndCaseA, 1, 1)
 	const sid = "ses_cr54"
-	crcOwnerEnd(t, r, sid, native.MarkEndCaseA, 1, 1)
 	record := native.MarkRecordKeyPrefix + sid
 	if _, err := r.Ops.JetStream("KV_"+native.MarksBucket).Publish(testnats.Context(t), "$KV."+native.MarksBucket+"."+record, []byte("not a mark record")); err != nil {
 		t.Fatalf("plant the undecodable %s: %v", record, err)
@@ -2420,9 +2420,6 @@ func TestMarksVCopy15CR54(t *testing.T) {
 	w.watch(t, r, native.MarksBucket, ">")
 	restore.Lift()
 	marksID := r.StreamIdentity(t, "KV_"+native.MarksBucket)
-	r.AwaitReconciled(t, "marks-reconciled naming the repaired envoy_session_marks", func(m native.MarksReconciled) bool { return m.MarksStreamID == marksID })
-	testwait.Pause(crcQuiet)
-
 	markWork := func(k crcKeyWrite) bool {
 		if k.removes {
 			return false
@@ -2433,15 +2430,25 @@ func TestMarksVCopy15CR54(t *testing.T) {
 		return k.key == native.WakeKeyKey || k.key == native.MarksRepairKey || strings.HasPrefix(k.key, native.MarksRepairKeyPrefix) ||
 			strings.HasPrefix(k.key, native.MarkCopyKeyPrefix) || strings.HasPrefix(k.key, native.MarkHeldKeyPrefix) || strings.HasPrefix(k.key, native.AnsweredKeyPrefix)
 	}
-	if bad := w.seen(markWork); len(bad) > 0 {
-		var keys []string
-		for _, k := range bad {
-			keys = append(keys, k.bucket+"/"+k.key)
+	noMarkWork := func() {
+		t.Helper()
+		if bad := w.seen(markWork); len(bad) > 0 {
+			var keys []string
+			for _, k := range bad {
+				keys = append(keys, k.bucket+"/"+k.key)
+			}
+			t.Fatalf("on the never-on stack fan-out wrote the mark-work keys %v, want only marks-reconciled, reconcile-gen, the identity records and fanout-fence", keys)
 		}
-		t.Fatalf("on the never-on stack fan-out wrote the mark-work keys %v, want only marks-reconciled, reconcile-gen, the identity records and fanout-fence", keys)
 	}
-	if a, ok := crcAnswered(t, r, sid); ok {
-		t.Fatalf("the end key of %s holds the answered key %+v on the never-on stack, want none", sid, a)
+	testwait.Until(t, "marks-reconciled naming the repaired envoy_session_marks", func() (native.MarksReconciled, bool) {
+		noMarkWork()
+		m, ok := r.Reconciled(t)
+		return m, ok && m.MarksStreamID == marksID
+	})
+	testwait.Pause(crcQuiet)
+	noMarkWork()
+	if a, ok := crcAnswered(t, r, ended); ok {
+		t.Fatalf("the end key of %s holds the answered key %+v on the never-on stack, want none", ended, a)
 	}
 	if _, ok := r.FanoutAt(t, native.MarkHeldKeyPrefix+sid); ok {
 		t.Fatalf("envoy_fanout holds %s%s for the undecodable record, want none", native.MarkHeldKeyPrefix, sid)

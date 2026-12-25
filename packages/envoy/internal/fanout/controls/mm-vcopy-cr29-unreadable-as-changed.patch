@@ -4,7 +4,7 @@ repair of envoy_session_marks with marks-identity unreadable it writes a copy fo
 the restored records.
 It must fail TestAnUnreadableIdentityHoldsTheReconcile, its row "marks-identity unreadable under a
 repair":
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAnUnreadableIdentityHoldsTheReconcile' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAnUnreadableIdentityHoldsTheReconcile$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_restore.go
 +++ b/packages/envoy/internal/fanout/scan/marks_restore.go

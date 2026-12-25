@@ -3,9 +3,11 @@
 package markcheck
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -103,6 +105,45 @@ func TestMarksVCopy15CR01(t *testing.T) {
 	}
 }
 
+type craCopyCASOutcome struct {
+	result store.WriteResult
+	err    error
+}
+
+type craCopyCASRace struct {
+	sid         string
+	armed       atomic.Bool
+	fired       atomic.Bool
+	entered     chan store.MarkWrite
+	proceed     chan struct{}
+	outcome     chan craCopyCASOutcome
+	resume      chan struct{}
+	proceedOnce sync.Once
+	resumeOnce  sync.Once
+}
+
+func (r *craCopyCASRace) release() {
+	r.proceedOnce.Do(func() { close(r.proceed) })
+	r.resumeOnce.Do(func() { close(r.resume) })
+}
+
+type craCopyCASStore struct {
+	scan.MarkStore
+	race *craCopyCASRace
+}
+
+func (s craCopyCASStore) Write(ctx context.Context, owner *store.Owner, w store.MarkWrite) (store.WriteResult, error) {
+	if w.Session == s.race.sid && w.CopyLast != 0 && s.race.armed.Load() && s.race.fired.CompareAndSwap(false, true) {
+		s.race.entered <- w
+		<-s.race.proceed
+		result, err := s.MarkStore.Write(ctx, owner, w)
+		s.race.outcome <- craCopyCASOutcome{result: result, err: err}
+		<-s.race.resume
+		return result, err
+	}
+	return s.MarkStore.Write(ctx, owner, w)
+}
+
 // marks-v-copy (15), CR2, compare-and-set and the owner-key batch: take a partition over while the
 // deposed owner still writes. (i) For a session the new owner has not written since the takeover,
 // the deposed owner's copy put of a mark arrives after the takeover's write of the owner key. (ii)
@@ -111,39 +152,71 @@ func TestMarksVCopy15CR01(t *testing.T) {
 // end (a) of that N, copy first; then the held put is released. Pass: in (i) the copy put is refused
 // and the deposed owner sends no record put; in (ii) the released record put is refused, and the
 // record reads ended (a) at its copy's version; no reconcile finds a live copy with no record, or a
-// record older than its copy, from the deposed puts. (iii), a copy write whose batch holds the owner
-// key at its revision and a copy revision below the current one, is the store's own test
-// (TestWriteOwnKeyIsFencedByTheOwnerKey), as the case says.
+// record older than its copy, from the deposed puts. (iii) A current owner's copy write is held
+// after its read, another writer advances only that copy, and the stale write must leave the
+// competing copy and the record unchanged.
 func TestMarksVCopy15CR02(t *testing.T) {
 	t.Parallel()
 	r := StartRig(t, RigOptions{})
 	ctx := testnats.Context(t)
 	a := r.StartFanout(t, 0, r.FanoutOptions("fanout-a"))
 	r.AwaitMarksOn(t, a)
-	const unwritten, created = "ses_cr02_unwritten", "ses_cr02_created"
-	r.RegisteredContext(t, unwritten, 1)
-	r.RegisteredContext(t, created, 1)
+	const unwritten, created, raised, raced = "ses_cr02_unwritten", "ses_cr02_created", "ses_cr02_raised", "ses_cr02_raced"
+	for _, sid := range []string{unwritten, created, raised, raced} {
+		r.RegisteredContext(t, sid, 1)
+	}
+	_, raisedApplied := r.MarkApplied(t, raised, 1, 1)
+	_, racedApplied := r.MarkApplied(t, raced, 1, 1)
+	r.AwaitCheckpointPast(t, 0, max(raisedApplied, racedApplied))
 
 	create := a.Proxy.Withhold("$KV."+native.MarksBucket+"."+native.MarkRecordKeyPrefix+created, "")
-	r.Mark(t, created, 1, 1)
+	defer create.Release()
+	_, createAt := r.Mark(t, created, 1, 1)
 	testwait.Receive(t, "the deposed create's record put of "+created+" to be held in transit", create.Held())
 	if c, _, ok := r.MarkCopyOf(t, created); !ok || c.Record == nil || c.Record.N != 1 {
 		t.Fatalf("with its record put held, the deposed create's copy of %s reads %+v (found %t), want the create of N 1", created, c, ok)
 	}
+	raisePut := a.Proxy.Withhold("$KV."+native.MarksBucket+"."+native.MarkRecordKeyPrefix+raised, "")
+	defer raisePut.Release()
+	_, raiseAt := r.Mark(t, raised, 1, 2)
+	testwait.Receive(t, "the deposed raise's record put to be held in transit", raisePut.Held())
 
-	batch := a.Proxy.Withhold("$KV."+native.FanoutBucket+"."+native.MarkCopyKeyPrefix+unwritten, "Nats-Batch-Commit")
+	batch := a.Proxy.Withhold("$KV."+native.FanoutBucket+"."+native.MarkCopyKeyPrefix+unwritten, "")
+	defer batch.Release()
 	records := a.Proxy.RecordPublishes("$KV." + native.MarksBucket + "." + native.MarkRecordKeyPrefix + unwritten)
-	unwrittenID, _ := r.Mark(t, unwritten, 1, 1)
+	unwrittenID, unwrittenAt := r.Mark(t, unwritten, 1, 1)
 	testwait.Receive(t, "the deposed owner's copy batch commit of "+unwritten+" to be held in transit", batch.Held())
+	checkpoint := a.Proxy.Withhold("$KV."+native.FanoutBucket+"."+listenerwire.CheckpointKey(0), "")
+	defer checkpoint.Release()
+	if got := r.Checkpoint(t, 0); got >= min(createAt, raiseAt, unwrittenAt) {
+		t.Fatalf("before takeover the checkpoint is at %d, want it below the deposed puts' sources %d, %d and %d for replay", got, createAt, raiseAt, unwrittenAt)
+	}
 
 	replay := NewSessionGate(unwritten)
-	b := r.StartFanout(t, 1, r.HookedFanoutOptions("fanout-b", CopyHooks{Marks: scan.MarksHooks{BeforeMarkDecision: replay.Wait}}))
+	race := &craCopyCASRace{
+		sid: raced, entered: make(chan store.MarkWrite, 1), proceed: make(chan struct{}),
+		outcome: make(chan craCopyCASOutcome, 1), resume: make(chan struct{}),
+	}
+	bOpts := r.HookedFanoutOptions("fanout-b", CopyHooks{Marks: scan.MarksHooks{
+		BeforeMarkDecision: replay.Wait,
+		MarkStore: func(_ uint32, s scan.MarkStore) scan.MarkStore {
+			return craCopyCASStore{MarkStore: s, race: race}
+		},
+	}})
+	bOpts.AuthorityPassEvery = time.Hour
+	b := r.StartFanout(t, 1, bOpts)
+	defer race.release()
+	defer replay.Release()
 	r.TakeOver(t, a, b, 0)
 	batch.Release()
 	testwait.Until(t, "the deposed owner to run partition 0 no longer", func() ([]uint32, bool) {
 		owned := a.Owned()
 		return owned, !slices.Contains(owned, 0)
 	})
+	if got := r.Checkpoint(t, 0); got >= unwrittenAt {
+		t.Fatalf("after deposition the checkpoint is at %d, want it below the held replay's source %d", got, unwrittenAt)
+	}
+	checkpoint.Release()
 	testwait.Span(t, time.Second, "the deposed owner's refused copy batch and any record put after it to reach the stores")
 	if c, _, ok := r.MarkCopyOf(t, unwritten); ok {
 		t.Errorf("(i) after the deposed copy batch %s's copy reads %+v, want none: the batch refused", unwritten, c)
@@ -174,13 +247,60 @@ func TestMarksVCopy15CR02(t *testing.T) {
 	if rec, revision, ok := r.RecordAt(t, created); !ok || revision != endedAt || !SameMark(rec, ended) {
 		t.Errorf("(ii) after the deposed record put %s's record reads %+v at %d (found %t), want the record ended (a) at N 1 at %d: the put refused", created, rec, revision, ok, endedAt)
 	}
-	for _, sid := range []string{unwritten, created} {
+	r.AwaitRecordOf(t, "the new owner's replay to write the deposed raise", raised, func(rec native.MarkRecord, ok bool) bool {
+		return ok && rec.N == 2 && rec.Ended == nil
+	})
+	craOwnerEnded(t, r, raised, native.MarkEndCaseA, 1, 2)
+	raisedEnd, raisedAt, _ := r.RecordAt(t, raised)
+	raisePut.Release()
+	testwait.Span(t, time.Second, "the deposed raise's released record put must reach the stream before its value can be checked")
+	if rec, revision, ok := r.RecordAt(t, raised); !ok || revision != raisedAt || !SameMark(rec, raisedEnd) {
+		t.Errorf("(ii) the deposed raise changed %s's ended record to %+v at %d (found %t), want %+v at %d", raised, rec, revision, ok, raisedEnd, raisedAt)
+	}
+	for _, sid := range []string{unwritten, created, raised} {
 		rec, _, recOK := r.RecordAt(t, sid)
 		c, _, copyOK := r.MarkCopyOf(t, sid)
 		if !recOK || !copyOK || !CopiesRecord(c, rec) {
 			t.Errorf("after the deposed puts %s's copy reads %+v (found %t) beside the record %+v (found %t), want the copy of that record at its version", sid, c, copyOK, rec, recOK)
 		}
 	}
+
+	racedRecord, recordAt, _ := r.RecordAt(t, raced)
+	beforeCopy, copyAt, _ := r.MarkCopyOf(t, raced)
+	race.armed.Store(true)
+	recordsRaced := b.Proxy.RecordPublishes("$KV." + native.MarksBucket + "." + native.MarkRecordKeyPrefix + raced)
+	r.Mark(t, raced, 1, 2)
+	write := testwait.Receive(t, "the current owner's copy write after its revision read", race.entered)
+	if write.CopyLast != copyAt {
+		t.Fatalf("(iii) copy write expects revision %d, want the read revision %d", write.CopyLast, copyAt)
+	}
+	ownerBefore, ok := r.FanoutAt(t, store.OwnerKey(0))
+	if !ok {
+		t.Fatal("(iii) the current owner key is absent")
+	}
+	competing := *beforeCopy.Record
+	competing.Version += 10
+	competing.N += 10
+	competingAt := r.PutMarkCopy(t, raced, native.MarkCopy{Record: &competing})
+	ownerAfter, _ := r.FanoutAt(t, store.OwnerKey(0))
+	if ownerAfter.Sequence != ownerBefore.Sequence {
+		t.Fatalf("(iii) competing copy changed the owner-key revision from %d to %d", ownerBefore.Sequence, ownerAfter.Sequence)
+	}
+	race.proceedOnce.Do(func() { close(race.proceed) })
+	out := testwait.Receive(t, "the real owner batch's outcome before scan can retry", race.outcome)
+	if !errors.Is(out.err, bus.ErrWrongLastSequence) {
+		t.Errorf("(iii) stale copy write returned %T, %v; want wrong last sequence", out.result, out.err)
+	}
+	if c, revision, found := r.MarkCopyOf(t, raced); !found || revision != competingAt || c.Record == nil || !SameMark(*c.Record, competing) {
+		t.Errorf("(iii) stale copy write changed the competing copy to %+v at %d (found %t), want version %d at %d", c, revision, found, competing.Version, competingAt)
+	}
+	if rec, revision, found := r.RecordAt(t, raced); !found || revision != recordAt || !SameMark(rec, racedRecord) {
+		t.Errorf("(iii) stale copy write changed the record to %+v at %d (found %t), want %+v at %d", rec, revision, found, racedRecord, recordAt)
+	}
+	if puts := recordsRaced.Publishes(); len(puts) != 0 {
+		t.Errorf("(iii) stale copy write sent %d record puts, want none", len(puts))
+	}
+	race.resumeOnce.Do(func() { close(race.resume) })
 }
 
 // marks-v-copy (15), CR3, a version tie is settled by the term: give copies and their records the
@@ -347,6 +467,7 @@ func TestMarksVCopy15CR05(t *testing.T) {
 
 	replay, settled := NewSessionGate(sid), NewSignals()
 	r.StartFanout(t, 0, r.HookedFanoutOptions("fanout-a", CopyHooks{Marks: scan.MarksHooks{BeforeMarkDecision: replay.Wait, ReconcileSettled: settled.Fire}}))
+	t.Cleanup(replay.Release)
 	testwait.Receive(t, "the restart's reconcile to settle "+sid, settled.Of(sid))
 	if c, _, ok := r.MarkCopyOf(t, sid); !ok || c.Record == nil || !SameMark(*c.Record, held) || c.Pending == nil || c.Pending.N != 2 || c.Pending.PublicationID != id {
 		t.Errorf("once the restart's reconcile settled %s its copy reads %+v (found %t), want the record of N 1 holding the raise of N 2 as pending", sid, c, ok)
@@ -1682,7 +1803,7 @@ func TestMarksVCopy15CR23(t *testing.T) {
 	backup := fanouttest.SnapshotBucket(t, r.Ops, native.FanoutBucket)
 	f.Stop(t)
 
-	deposedRun := func(sid, holderA, holderB string, pauseAt func(*scan.MarksHooks, *SessionGate)) (*Fanout, *Fanout, *SessionGate) {
+	deposedRun := func(sid, holderA, holderB string, pauseAt func(*scan.MarksHooks, *SessionGate)) (*Fanout, *Fanout, *SessionGate, *testnats.Withheld) {
 		t.Helper()
 		r.RestoreFanout(t, backup)
 		keys := NewUnreadableKeys()
@@ -1693,22 +1814,20 @@ func TestMarksVCopy15CR23(t *testing.T) {
 		a := r.StartFanout(t, 0, r.HookedFanoutOptions(holderA, CopyHooks{Marks: hooks}))
 		t.Cleanup(pause.Release)
 		testwait.Receive(t, "the deposed owner to reach its pause in the reconcile of "+sid, pause.Reached(sid))
-		// Frozen, as deposedOwnersMarkheldCreate freezes it, the deposed owner learns nothing of the
-		// takeover before its release, so its create is still sent.
-		a.Proxy.Freeze()
-		t.Cleanup(a.Proxy.Restore)
+		passes := a.Proxy.Withhold(store.ControlPassSubject, "")
+		t.Cleanup(passes.Release)
 		b := r.StartFanout(t, 1, r.FanoutOptions(holderB))
 		r.TakeOver(t, a, b, 0)
-		return a, b, pause
+		return a, b, pause, passes
 	}
 
-	a, b, pause := deposedRun(late, "fanout-a", "fanout-b", func(h *scan.MarksHooks, g *SessionGate) { h.BeforeCreateHeld = g.Wait })
+	a, b, pause, passes := deposedRun(late, "fanout-a", "fanout-b", func(h *scan.MarksHooks, g *SessionGate) { h.BeforeCreateHeld = g.Wait })
 	craAwaitMarkersGone(t, r, late)
 	pause.Release()
-	a.Proxy.Restore()
 	created := testwait.Until(t, "the deposed owner's late create of held."+late, func() (time.Time, bool) {
 		return time.Now(), r.HeldStands(t, late)
 	})
+	passes.Release()
 	if !craGateOn(b.Owner(0).MarksGate().MarksOn(testnats.Context(t))) {
 		t.Errorf("the new owner's gate is not On when the orphan lands, want the sweep outside any reconcile")
 	}
@@ -1725,7 +1844,7 @@ func TestMarksVCopy15CR23(t *testing.T) {
 	b.Stop(t)
 	a.Stop(t)
 
-	c, d, pause := deposedRun(refused, "fanout-c", "fanout-d", func(h *scan.MarksHooks, g *SessionGate) { h.BeforeCreateMarkheld = g.Wait })
+	_, d, pause, passes := deposedRun(refused, "fanout-c", "fanout-d", func(h *scan.MarksHooks, g *SessionGate) { h.BeforeCreateMarkheld = g.Wait })
 	testwait.Until(t, "the new owner to settle "+refused, func() (marks.Pending, bool) {
 		owner := d.Owner(0)
 		if owner == nil {
@@ -1736,7 +1855,6 @@ func TestMarksVCopy15CR23(t *testing.T) {
 	})
 	released := time.Now()
 	pause.Release()
-	c.Proxy.Restore()
 	testwait.Until(t, "a minute past the deposed owner's release, with no markheld."+refused+" or held."+refused, func() (time.Duration, bool) {
 		if _, ok := r.MarkHeldOf(t, refused); ok {
 			t.Fatalf("the deposed owner's markheld.%s create landed after the new owner settled the session, want it refused", refused)
@@ -1747,6 +1865,7 @@ func TestMarksVCopy15CR23(t *testing.T) {
 		since := time.Since(released)
 		return since, since > time.Minute
 	})
+	passes.Release()
 }
 
 // marks-v-copy (15), CR24, held.<sid> goes by delete, not purge: a session held by a record that
@@ -2245,17 +2364,40 @@ func TestMarksVCopy15CR31(t *testing.T) {
 		t.Fatalf("encode the damaged owner key: %v", err)
 	}
 	r.PutFanoutValue(t, store.OwnerKey(2), value)
-	ownedBy(b, 0, 2)
+	ownedBy(b, 0)
 	if g, _ := r.Generation(t); g.Generation != open.Generation {
 		t.Errorf("after partition 0's restart reconcile-gen reads %+v, want the generation it held, %d", g, open.Generation)
 	}
 	o := testwait.Until(t, "the damaged partition to record the gate under its term", func() (listenerwire.FanoutOwner, bool) {
 		o, ok := gateOf(2)
-		return o, ok && o.Term > damaged.Term
+		return o, ok && o.Holder == b.Holder && o.Term > damaged.Term
 	})
 	if o.Phase != listenerwire.FanoutPhaseDamaged || o.Damaged == nil {
 		t.Errorf("partition 2's owner key reads %+v with its gate, want its phase kept damaged", o)
 	}
+	live := testwait.Until(t, "the damaged owner to renew partition 2's liveness under its new term", func() (bus.SubjectMessage, bool) {
+		stream := "KV_" + topology.FanoutLivenessBucket
+		msg, found := r.lastAt(t, stream, "$KV."+topology.FanoutLivenessBucket+"."+store.LivenessKey(2))
+		if !found {
+			return msg, false
+		}
+		value, err := listenerwire.DecodeFanout[listenerwire.FanoutLiveness](msg.Data)
+		return msg, err == nil && value.Holder == b.Holder && value.Term == o.Term
+	})
+	testwait.Until(t, "the damaged owner's liveness to renew while activation remains held", func() (uint64, bool) {
+		stream := "KV_" + topology.FanoutLivenessBucket
+		msg, found := r.lastAt(t, stream, "$KV."+topology.FanoutLivenessBucket+"."+store.LivenessKey(2))
+		return msg.Sequence, found && msg.Sequence > live.Sequence
+	})
+	durable, err := r.Ops.JetStream(bus.Stream).Consumer(testnats.Context(t), bus.Stream, scan.Durable(2))
+	if err != nil {
+		t.Fatalf("read damaged partition 2's notification durable: %v", err)
+	}
+	info, err := durable.Info(testnats.Context(t))
+	if err != nil {
+		t.Fatalf("read damaged partition 2's durable state: %v", err)
+	}
+	t.Logf("damaged partition 2: owner=%+v gate=%+v liveness=%s durable=%s delivered=%+v ack_floor=%+v running=%v", o, o.Gate, live.Data, info.Name, info.Delivered, info.AckFloor, b.Owned())
 	r.AwaitReconciled(t, "marks-reconciled naming both identities once every owner key records the gate", func(m native.MarksReconciled) bool {
 		return m.MarksStreamID == marks && m.FanoutStreamID == fanout && m.Generation == open.Generation
 	})
