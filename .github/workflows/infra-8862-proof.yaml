@@ -1,0 +1,152 @@
+name: INFRA-8862 cases 226b4c61ff31
+
+on:
+  push:
+    branches: ['scratch/INFRA-8862-proof-226b4c61']
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    name: pod-update-scheduling-kind cases 226b4c61ff31
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      TESTED_SHA: 226b4c61ff31d6d0d8814f7ab5e6a8281a3384dd
+      EVIDENCE_DIR: ${{ github.workspace }}/e2e-evidence
+      REGISTRY_IMAGE: localhost:5000/legion-worker
+    steps:
+      - name: Free the runner's disk
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          docker image prune -af >/dev/null
+          df -h /
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TESTED_SHA }}
+          persist-credentials: false
+
+      - name: Confirm the checkout is the tested head
+        run: |
+          test "$(git rev-parse HEAD)" = "$TESTED_SHA"
+          mkdir -p "$EVIDENCE_DIR"
+          {
+            echo "tested_sha=$TESTED_SHA"
+            echo "workflow_sha=$GITHUB_SHA"
+            echo "run=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT"
+            echo "runner=$RUNNER_NAME $RUNNER_OS $RUNNER_ARCH $ImageOS $ImageVersion"
+            echo "kernel=$(uname -srm) cpus=$(nproc) memory=$(free -g | awk '/^Mem:/{print $2}')G"
+            docker version --format 'docker server {{.Server.Version}}'
+          } | tee "$EVIDENCE_DIR/host.txt"
+
+      - name: Start the registry inside this VM
+        run: docker run -d --name kind-registry --restart=always -p 127.0.0.1:5000:5000 registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+
+      - name: Read the contract entries' merge order
+        id: contract_order
+        env:
+          BUILT_SHA: ${{ env.TESTED_SHA }}
+        run: |
+          if grep -Eq '^const DaemonAPIVersion = [0-9]+$' packages/daemon/internal/api/version.go; then
+            echo "stamp=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git fetch --filter=blob:none --unshallow origin "$BUILT_SHA" refs/heads/main:refs/remotes/origin/main
+          stamp=$(bash scripts/daemon-contract-order.sh --stamp "$BUILT_SHA")
+          if [ -z "$stamp" ]; then
+            echo "::error::scripts/daemon-contract-order.sh printed no stamp for $BUILT_SHA, whose Dockerfile requires one"
+            exit 1
+          fi
+          echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        id: buildx
+        with:
+          cleanup: false
+          driver-opts: |
+            network=host
+            provenance-add-gha=false
+            image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+
+      - name: Build the worker image from the tested sources
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          BUILDX_METADATA_PROVENANCE: disabled
+          DOCKER_BUILD_SUMMARY: "false"
+        with:
+          context: .
+          file: packages/daemon/docker/worker.Dockerfile
+          platforms: linux/amd64
+          provenance: false
+          cache-from: type=gha,scope=worker-image
+          outputs: type=image,name=localhost:5000/legion-worker:sha-226b4c61ff31,push=true,registry.insecure=true
+          labels: |
+            org.opencontainers.image.revision=${{ env.TESTED_SHA }}
+          build-args: |
+            LEGION_REVISION=${{ env.TESTED_SHA }}
+            LEGION_CONTRACT_ORDER=${{ steps.contract_order.outputs.stamp }}
+
+      - name: Record the image's digest and remove the builder
+        env:
+          BUILT_DIGEST: ${{ steps.build.outputs.digest }}
+          BUILDER: ${{ steps.buildx.outputs.name }}
+        run: |
+          served=$(curl -fsSI -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+            "http://localhost:5000/v2/legion-worker/manifests/sha-226b4c61ff31" | tr -d '\r' | awk 'tolower($1) == "docker-content-digest:" {print $2}')
+          test -n "$BUILT_DIGEST" && test "$served" = "$BUILT_DIGEST"
+          echo "LEGION_E2E_IMAGE=$REGISTRY_IMAGE@$BUILT_DIGEST" >> "$GITHUB_ENV"
+          echo "image=$REGISTRY_IMAGE@$BUILT_DIGEST built from $TESTED_SHA in this run" | tee "$EVIDENCE_DIR/worker-image.txt"
+          docker buildx rm "$BUILDER"
+          df -h /
+
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile --ignore-scripts
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      # The kind node pulls the image by digest from the registry above: each node gets the
+      # hosts.toml route kind's local-registry guide gives, and the registry joins the kind network.
+      - name: Run the proof
+        timeout-minutes: 320
+        run: |
+          set -o pipefail
+          export POD_UPDATE_SCHEDULING_EVIDENCE_DIR="$EVIDENCE_DIR"
+          route() {
+            local node done=" "
+            while :; do
+              for node in $(docker ps --filter label=io.x-k8s.kind.role=control-plane --format '{{.Names}}'); do
+                case $done in *" $node "*) continue ;; esac
+                docker exec "$node" test -d /etc/containerd 2>/dev/null || continue
+                docker exec "$node" mkdir -p /etc/containerd/certs.d/localhost:5000 &&
+                  printf '[host."http://kind-registry:5000"]\n' | docker exec -i "$node" cp /dev/stdin /etc/containerd/certs.d/localhost:5000/hosts.toml || continue
+                docker network connect kind kind-registry 2>/dev/null || true
+                echo "$(date -u +%FT%TZ) registry route set on $node; $(docker exec "$node" grep -h config_path /etc/containerd/config.toml | tr -s ' ' | tr '\n' ';')"
+                done="$done$node "
+              done
+              sleep 2
+            done
+          }
+          route >"$EVIDENCE_DIR/registry-route.log" 2>&1 &
+          router=$!
+          status=0
+          bash scripts/e2e/pod-update-scheduling-kind.sh 2>&1 | tee "$EVIDENCE_DIR/output.log" || status=$?
+          kill "$router" || true
+          cat "$EVIDENCE_DIR/registry-route.log"
+          exit "$status"
+
+      - name: Upload the evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: infra-8862-cases-226b4c61ff31-${{ github.run_id }}-${{ github.run_attempt }}
+          path: e2e-evidence
+          if-no-files-found: error
