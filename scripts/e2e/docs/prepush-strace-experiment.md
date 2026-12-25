@@ -4,14 +4,12 @@ Stage 1 of the prepush strace control: feasibility only, and it counts nothing.
 
 ```sh
 bash scripts/e2e/prepush-strace-experiment.sh     # → "prepush strace experiment: PASS in <n>s: the arms are distinguished: ... (evidence: <dir>)", exit 0
-gh workflow run e2e.yaml --ref <branch> -f script=prepush-strace-experiment     # the same, on a GitHub-hosted runner, at the branch's head
 ```
 
-The leak guard's push tests record every program a push starts with a pinned strace 6.8 that carries upstream's `next_event` correction, which `.github/actions/install-strace/install.sh` builds and `LEGION_PREPUSH_STRACE` names.
+The leak guard's push tests record every program a push starts with a pinned strace 6.8 that carries upstream's `next_event` correction, which `bazel/tools/prepush-strace/install.sh` builds and `LEGION_PREPUSH_STRACE` names.
 This proof asks whether a native control can tell that recorder from the same build without the correction, on the real consumer, before any counted run.
-It needs native `ptrace` and seccomp user notification, which a Legion issue pod's gVisor kernel lacks, so it runs on a GitHub-hosted `ubuntu-24.04` runner.
-`.github/e2e-scripts.json` lists it as a hosted proof with `dispatch_only: true`: it proves the recorder's recipe, so the author of a change to `.github/actions/install-strace/` starts it at that change's branch, and no other change needs its two strace builds and its push runs.
-Its 45-minute limit is a first-run ceiling, not a measurement.
+Run on a Linux host with native `ptrace` and seccomp user notification, which a Legion issue pod lacks.
+Use the checkout that holds the recorder recipe under test.
 
 The two arms differ in the inner recorder alone.
 The corrected recorder is the checkout's `install.sh` build.
@@ -22,7 +20,7 @@ Both arms run the same head tree, helper, overlay, launcher, supervisor, outer t
 |:---|:---|
 |`prerequisites`|the tools, on native Linux, and a fresh evidence directory|
 |`base`|the base recipe derived from the checkout's with `source.json`'s `patches` emptied, in `BASE_DIR`, and its difference, the `source.json` lines and each patch, in `base-to-head.diff`|
-|`recorders`|both `install.sh` builds, their two lines of standard output, `install-identity.json` files and SHA-256s; for each, a second run that reuses the build unchanged, `install.sh --check` accepting it, and `--check` refusing a copy whose binary gained one byte; then the corrected recipe built again into another directory, which must give the same SHA-256, since that hash is in the cache key of every test of `ci.yaml`'s `test-x86_64` legs|
+|`recorders`|both `install.sh` builds, their two lines of standard output, `install-identity.json` files and SHA-256s; for each, a second run that reuses the build unchanged, `install.sh --check` accepting it, and `--check` refusing a copy whose binary gained one byte; then the corrected recipe built again into another directory, which must give the same SHA-256|
 |`helpers`|the three C helpers, compiled with the runner's gcc, the overlay, and the frozen test environment|
 |`mechanics`|the mechanics-only arm: the corrected recorder in the fault mode on the disposable helper alone, with no legion kit, under the launcher, supervisor and outer tracer|
 |`corrected-recorder`|on the corrected recorder, with no overlay: `TestPrepushRecorderRequiresAbsoluteTool`, `TestPushStepRecorderRecordsExecs`, and the two named compatibility checks, the served-destination case and `TestPushStepRunsNothingForALocalPush/jj_git_push/a_push_by_path_to_the_listed_local_repository`|
