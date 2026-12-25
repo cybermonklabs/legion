@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/redirects"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const (
@@ -235,7 +236,7 @@ func newRunID() string {
 }
 
 func listingDigest() (string, error) {
-	listed, err := listingJSON()
+	listed, err := listingJSON(topology.Declared())
 	if err != nil {
 		return "", err
 	}

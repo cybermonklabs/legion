@@ -9,6 +9,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	command "github.com/sjawhar/envoy/infra/topology"
@@ -23,15 +24,16 @@ type listing struct {
 }
 
 type listedStore struct {
-	Name           string      `json:"name"`
-	Kind           string      `json:"kind"`
-	Owner          string      `json:"owner"`
-	MaxBytes       int64       `json:"maxBytes"`
-	MaxMsgs        int64       `json:"maxMsgs"`
-	MaxAge         string      `json:"maxAge"`
-	Replicas       int         `json:"replicas"`
-	Consumers      []string    `json:"consumers"`
-	MaxMsgSizeOwed *listedOwed `json:"maxMsgSizeOwed"`
+	Name              string      `json:"name"`
+	Kind              string      `json:"kind"`
+	Owner             string      `json:"owner"`
+	MaxBytes          int64       `json:"maxBytes"`
+	MaxMsgs           int64       `json:"maxMsgs"`
+	MaxAge            string      `json:"maxAge"`
+	Replicas          int         `json:"replicas"`
+	Consumers         []string    `json:"consumers"`
+	MaxMsgsPerSubject *int64      `json:"maxMsgsPerSubject"`
+	MaxMsgSizeOwed    *listedOwed `json:"maxMsgSizeOwed"`
 }
 
 type listedOwed struct {
@@ -53,8 +55,8 @@ func (l listing) store(t *testing.T, name string) listedStore {
 // `list --json` prints, with no hub, the file store a hub member needs for every row's byte limit
 // with its Raft room, and every row in order with its kind, owner, limits, copies and durables;
 // the CI events row comes out with its 72-hour age, three copies, its byte limit and ClickHouse's
-// durable. ENVOY_NOTIFICATIONS and ENVOY_MAILBOXES, and no other row, list their owed max_msg_size
-// with its floor and the issues that owe it.
+// durable. Every row carries its maxMsgsPerSubject. ENVOY_NOTIFICATIONS and ENVOY_MAILBOXES, and
+// no other row, list their owed max_msg_size with its floor and the issues that owe it.
 func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
@@ -72,6 +74,7 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	for i, store := range declared {
 		require.Equal(t, store.Name(), listed.Stores[i].Name)
 		require.Equal(t, store.Config().MaxBytes, listed.Stores[i].MaxBytes, store.Name())
+		require.NotNil(t, listed.Stores[i].MaxMsgsPerSubject, "%s lists no maxMsgsPerSubject", store.Name())
 		if listed.Stores[i].Name == "ENVOY_CI_REVISIONS" {
 			t.Errorf("topology list includes an unmanaged stream: %s", listed.Stores[i].Name)
 		}
@@ -82,6 +85,7 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	require.Equal(t, 3, privateProjects.Replicas)
 	require.NotEmpty(t, privateProjects.Owner)
 	require.Empty(t, privateProjects.Consumers)
+	require.Equal(t, int64(1), *privateProjects.MaxMsgsPerSubject, "a bucket of history 1")
 	ci := listed.store(t, "ENVOY_CI_EVENTS")
 	require.Equal(t, "stream", ci.Kind)
 	require.Equal(t, "72h0m0s", ci.MaxAge)
@@ -102,6 +106,8 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	require.Equal(t, []string{"dispatch-ci-receipts"}, receipts.Consumers)
 	notifications := listed.store(t, topology.Stream)
 	require.Equal(t, []string{topology.ClickHouseNotificationsDurable}, notifications.Consumers)
+	require.Equal(t, int64(-1), *notifications.MaxMsgsPerSubject, "a stream that declares -1")
+	require.Equal(t, int64(-1), *listed.store(t, topology.MailboxStream).MaxMsgsPerSubject, "a stream that sets none")
 	control := listed.store(t, topology.ControlStream)
 	require.Equal(t, "48h0m0s", control.MaxAge)
 	require.LessOrEqual(t, control.MaxBytes, int64(0), "an unresolved row lists no byte limit")
@@ -139,6 +145,37 @@ func TestTopologyListIncludesIntake(t *testing.T) {
 	require.EqualValues(t, 4_453<<20, bodies.MaxBytes)
 	require.Empty(t, bodies.Consumers)
 	require.Equal(t, 3, bodies.Replicas)
+}
+
+// Each row's maxMsgsPerSubject is a bucket's history, 1 where it sets none, and a stream's or an
+// object store's declared max_msgs_per_subject, -1 where it sets none.
+func TestTopologyListGivesEachRowItsMaxMsgsPerSubject(t *testing.T) {
+	t.Parallel()
+	data, err := command.ListingJSON([]topology.Store{
+		{Bucket: &nats.KeyValueConfig{Bucket: "kept", History: 5}},
+		{Bucket: &nats.KeyValueConfig{Bucket: "latest"}},
+		{Stream: &nats.StreamConfig{Name: "PER_SUBJECT", MaxMsgsPerSubject: 3}},
+		{Stream: &nats.StreamConfig{Name: "UNLIMITED"}},
+		{Object: &nats.ObjectStoreConfig{Bucket: "bodies"}},
+	})
+	require.NoError(t, err)
+	var listed struct {
+		Stores []map[string]json.RawMessage `json:"stores"`
+	}
+	require.NoError(t, json.Unmarshal(data, &listed), string(data))
+	got := map[string]string{}
+	for _, store := range listed.Stores {
+		var name string
+		require.NoError(t, json.Unmarshal(store["name"], &name))
+		got[name] = string(store["maxMsgsPerSubject"])
+	}
+	require.Equal(t, map[string]string{
+		"KV_kept":     "5",
+		"KV_latest":   "1",
+		"PER_SUBJECT": "3",
+		"UNLIMITED":   "-1",
+		"OBJ_bodies":  "-1",
+	}, got)
 }
 
 // If this test fails because it is brittle, delete it.

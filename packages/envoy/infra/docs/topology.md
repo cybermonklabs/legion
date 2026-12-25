@@ -83,8 +83,11 @@ envoy-infra topology list --json
 needs for the byte limits of the stores that have one, with a tenth more for Raft logs and
 snapshots (`internal/topology.FileStore`; an unbounded bucket and a stream whose byte limit is
 owed add nothing); and `stores`, each with its `name`, `kind`, `owner`, `maxBytes`, `maxMsgs`, `maxAge`,
-`replicas` and `consumers`. The `kind` is `stream`, `bucket` (key-value) or `object`; the last two
+`replicas`, `consumers` and `maxMsgsPerSubject`. The `kind` is `stream`, `bucket` (key-value) or `object`; the last two
 use their backing stream name, `KV_<bucket>` or `OBJ_<bucket>`.
+`maxMsgsPerSubject` is a bucket's history, 1 where it sets none, and the declared
+`max_msgs_per_subject` of a stream or object store, -1 where it sets none; a bucket with 1 and a
+`maxAge` of `0s` keeps one version of each key forever.
 Without `--json` it is a usage error.
 
 For a token file, list its service identity as `topology/-/*=<account>` in `BROKER_NATS_SERVICES`.

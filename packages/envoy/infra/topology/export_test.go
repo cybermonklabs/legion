@@ -22,6 +22,8 @@ const ProbeSubject = probeSubject
 
 var ErrConflict = errConflict
 
+var ListingJSON = listingJSON
+
 func CommandWithClock(ctx context.Context, args []string, stdout, stderr io.Writer, c waitClock) int {
 	return run(ctx, args, stdout, stderr, surroundings{clock: c, configMap: inClusterConfigMap})
 }

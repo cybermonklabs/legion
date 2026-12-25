@@ -17,15 +17,16 @@ type listing struct {
 }
 
 type listedStore struct {
-	Name           string      `json:"name"`
-	Kind           string      `json:"kind"`
-	Owner          string      `json:"owner"`
-	MaxBytes       int64       `json:"maxBytes"`
-	MaxMsgs        int64       `json:"maxMsgs"`
-	MaxAge         string      `json:"maxAge"`
-	Replicas       int         `json:"replicas"`
-	Consumers      []string    `json:"consumers"`
-	MaxMsgSizeOwed *listedOwed `json:"maxMsgSizeOwed,omitempty"`
+	Name              string      `json:"name"`
+	Kind              string      `json:"kind"`
+	Owner             string      `json:"owner"`
+	MaxBytes          int64       `json:"maxBytes"`
+	MaxMsgs           int64       `json:"maxMsgs"`
+	MaxAge            string      `json:"maxAge"`
+	Replicas          int         `json:"replicas"`
+	Consumers         []string    `json:"consumers"`
+	MaxMsgsPerSubject int64       `json:"maxMsgsPerSubject"`
+	MaxMsgSizeOwed    *listedOwed `json:"maxMsgSizeOwed,omitempty"`
 }
 
 type listedOwed struct {
@@ -56,7 +57,7 @@ func list(args []string, stdout, stderr io.Writer) int {
 	if !*asJSON {
 		return usage("--json is required: list prints JSON alone")
 	}
-	data, err := listingJSON()
+	data, err := listingJSON(topology.Declared())
 	if err != nil {
 		stderrf(stderr, "%s: %v\n", program, err)
 		return 1
@@ -68,8 +69,7 @@ func list(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func listingJSON() ([]byte, error) {
-	rows := topology.Declared()
+func listingJSON(rows []topology.Store) ([]byte, error) {
 	out := listing{
 		Version:   topology.Version,
 		FileStore: reconcile.FileStore(rows),
@@ -88,10 +88,14 @@ func listingJSON() ([]byte, error) {
 		for _, consumer := range row.Consumers {
 			consumers = append(consumers, consumer.Config.Durable)
 		}
+		perSubject := config.MaxMsgsPerSubject
+		if perSubject == 0 {
+			perSubject = -1
+		}
 		listed := listedStore{
 			Name: row.Name(), Kind: kind, Owner: row.Owner,
 			MaxBytes: config.MaxBytes, MaxMsgs: config.MaxMsgs, MaxAge: config.MaxAge.String(),
-			Replicas: config.Replicas, Consumers: consumers,
+			Replicas: config.Replicas, Consumers: consumers, MaxMsgsPerSubject: perSubject,
 		}
 		if owed := row.MaxMsgSizeOwed; owed != nil {
 			listed.MaxMsgSizeOwed = &listedOwed{Floor: owed.Floor, OwedBy: owed.OwedBy()}
