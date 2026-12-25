@@ -2394,6 +2394,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       let accepted: AcceptedUserTurnDelivery | undefined;
       let input: PendingDispatchInput | undefined;
       let resumedCommand: CommandReceipt | undefined;
+      let acceptance: Promise<void> | undefined;
       if (held !== undefined && claim !== undefined && !repeat && isUserTurnCandidate(rendered)) {
         const address = {
           session_id: session,
@@ -2475,20 +2476,21 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             }
             const accepting = acceptForHandoff(owner, rendered, address, key, held, relayed);
             acceptingDispatchAttempts.set(scoped, accepting);
-            try {
-              accepted = await accepting;
-            } finally {
-              acceptingDispatchAttempts.delete(scoped);
-            }
-            if (accepted === undefined || commandKind(accepted.turn.body) === "shell") {
-              claim.releaseReservation();
-              input = undefined;
-            } else if (input !== undefined && relayOpen(owner)) {
-              input.state = "accepted";
-            }
-            if (relayOpen(owner) && owner.pendingCommands.has(key)) {
-              await activeSessionContext?.sessionManager.ensureOnDisk();
-            }
+            acceptance = accepting
+              .finally(() => acceptingDispatchAttempts.delete(scoped))
+              .then(async (result) => {
+                accepted = result;
+                if (result === undefined || commandKind(result.turn.body) === "shell") {
+                  claim.releaseReservation();
+                  input = undefined;
+                } else if (input !== undefined && relayOpen(owner)) {
+                  input.state = "accepted";
+                }
+                if (relayOpen(owner) && owner.pendingCommands.has(key)) {
+                  await activeSessionContext?.sessionManager.ensureOnDisk();
+                }
+              });
+            void acceptance.catch(() => undefined);
           } else if (
             resumedCommand.state === "pending" &&
             commandKind(resumedCommand.body) === "shell" &&
@@ -2506,6 +2508,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         }
       }
       const handoff = owner.handoff.then(async () => {
+        await acceptance;
         if (returnBtw?.() === true) return;
         if (
           rendered.delivery === undefined &&
