@@ -18,6 +18,7 @@ import { activityPageOptions } from "../../pages";
 import { LoadError } from "../../receipt";
 import type { PullTarget } from "./page";
 import {
+  CutoffLine,
   countText,
   eventTone,
   Outcome,
@@ -186,6 +187,7 @@ export function PullDetail({
   target,
   row,
   heading,
+  cutoff,
   close,
   reload,
 }: {
@@ -194,6 +196,7 @@ export function PullDetail({
   target: PullTarget;
   row: PullRow | undefined;
   heading: RefObject<HTMLHeadingElement | null>;
+  cutoff: string | undefined;
   close: () => void;
   reload: () => void;
 }) {
@@ -241,6 +244,11 @@ export function PullDetail({
         {pull && recorded && (
           <p className="text-xs font-medium text-text-muted">
             {target.repo} #{target.number}
+          </p>
+        )}
+        {cutoff && (
+          <p className="hidden text-xs font-semibold text-text max-[40rem]:block">
+            <CutoffLine cutoff={cutoff} />
           </p>
         )}
         <h2
