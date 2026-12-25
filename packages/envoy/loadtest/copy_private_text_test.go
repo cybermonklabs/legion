@@ -166,6 +166,96 @@ func TestAPrivateProjectsDecisionsReadTheSameFromTheCopy(t *testing.T) {
 	}
 }
 
+// TestAPrivateLensVerdictIsReplacedInItsNodeAndItsTuple writes, through the server, two lenses on
+// the spec of an issue of the private project PRIVLENS: one whose verdict is prose and one whose
+// verdict a person typed as JSON text, {"status":"ProprietaryHarbor"}. The store holds each verdict
+// in its node's attributes, which the lens read takes, and in its verdict value tuple. A lens of the
+// public project PUBLENS holds the word ProprietaryHarbor too, so the id rule, which replaces only
+// words no public row holds, leaves that word to the text scrub. After the private scrub neither
+// private lens holds its verdict's words in its node or in its tuple, each holds a verdict of its
+// verdict's length, the public lens keeps its verdict, and the private issue's events still name
+// the issue's status as written, a value of the server's that the copy keeps in an event.
+func TestAPrivateLensVerdictIsReplacedInItsNodeAndItsTuple(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	handler := newCopyTestServer(t, database)
+	const (
+		prose  = "Keep one region near ProprietaryHarbor."
+		typed  = `{"status":"ProprietaryHarbor"}`
+		public = "ProprietaryHarbor stays in the open."
+	)
+	copyTestPost(t, handler, "/api/v1/projects", `{"key":"PUBLENS","name":"Public lenses"}`)
+	copyTestPost(t, handler, "/api/v1/projects", `{"key":"PRIVLENS","name":"Private lenses"}`)
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'PRIVLENS'`); err != nil {
+		t.Fatalf("mark PRIVLENS private: %v", err)
+	}
+	issueOf := func(project string) string {
+		var issue struct {
+			Key string `json:"key"`
+		}
+		if err := json.Unmarshal(copyTestPost(t, handler, "/api/v1/issues", `{"project":"`+project+`","title":"Lens target","spec":"The spec."}`), &issue); err != nil {
+			t.Fatal(err)
+		}
+		return issue.Key
+	}
+	lensOn := func(issue, verdict string) string {
+		body, err := json.Marshal(map[string]any{"on": "dispatch://" + issue + "/spec", "kind": "trade-off", "verdict": verdict})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lens struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(copyTestPost(t, handler, "/api/v1/issues/"+issue+"/lenses", string(body)), &lens); err != nil || lens.ID == "" {
+			t.Fatalf("decode the lens on %s (%v): %q", issue, err, lens.ID)
+		}
+		return lens.ID
+	}
+	publicLens := lensOn(issueOf("PUBLENS"), public)
+	privateIssue := issueOf("PRIVLENS")
+	privateLenses := map[string]string{lensOn(privateIssue, prose): prose, lensOn(privateIssue, typed): typed}
+	var status string
+	if err := database.Pool.QueryRow(ctx, `select status from issues where key = $1`, privateIssue).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+
+	_, ids, err := scrubPrivateData(ctx, database, nil, 13)
+	if err != nil {
+		t.Fatalf("scrubPrivateData: %v", err)
+	}
+	verdicts := func(lens string) (node, tuple string) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `
+			select n.attributes->>'verdict', t.to_id from graph_nodes n
+			join graph_tuples t on t.from_kind = n.kind and t.from_id = n.id and t.kind = 'verdict' and t.to_kind = 'value'
+			where n.kind = 'lens' and n.id = $1`, lens).Scan(&node, &tuple); err != nil {
+			t.Fatalf("read the verdict of the lens %s after the scrub: %v", lens, err)
+		}
+		return node, tuple
+	}
+	for lens, verdict := range privateLenses {
+		node, tuple := verdicts(lens)
+		for where, held := range map[string]string{"node's attributes": node, "verdict tuple": tuple} {
+			if strings.Contains(held, "ProprietaryHarbor") || len(held) != len(verdict) {
+				t.Errorf("the private lens %s holds the verdict %q in its %s after the scrub, want one of %d bytes without the words of %q", lens, held, where, len(verdict), verdict)
+			}
+		}
+	}
+	if node, tuple := verdicts(publicLens); node != public || tuple != public {
+		t.Errorf("the public lens holds the verdict %q in its node and %q in its tuple after the scrub, want %q in both", node, tuple, public)
+	}
+	var named bool
+	if err := database.Pool.QueryRow(ctx, `select exists (select 1 from events where issue_key = $1
+		and jsonb_path_exists(payload, 'strict $.**.status ? (@ == $s)', jsonb_build_object('s', $2::text)))`,
+		ids.key("PRIVLENS")+strings.TrimPrefix(privateIssue, "PRIVLENS"), status).Scan(&named); err != nil {
+		t.Fatal(err)
+	}
+	if !named {
+		t.Errorf("no event of the private issue names its status %q after the scrub, want the server's value kept in its events", status)
+	}
+}
+
 func goStringConsts(t *testing.T, dir, prefix, typ string) map[string]string {
 	t.Helper()
 	out := map[string]string{}

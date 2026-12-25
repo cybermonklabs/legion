@@ -88,6 +88,10 @@ func TestChooseAnchorBranches(t *testing.T) {
 	if c := chooseAnchor(anchorDoc, nil, "p2", "second paragraph sentence", false, false, 1, "d", "c7"); c.Branch != ruleNoBlockMap {
 		t.Fatalf("no block map: %s", c.Branch)
 	}
+	boxed := "::::callout{#outer}\nThe outer note.\n\n:::callout{#inner}\nThe inner note.\n:::\n::::\n\nThe paragraph after the block is the one to anchor.\n"
+	if c := chooseAnchor(boxed, nil, "", "", false, false, 1, "d", "c8"); c.Branch != ruleNoBlockMap || !slices.Equal(c.Candidates, []string{"The paragraph after the block is the one to anchor."}) {
+		t.Fatalf("no block map, a paragraph after a typed block that holds another: %+v", c)
+	}
 	q, branch, err := substituteAnchor(anchorDoc, bm, "gone", "", 1, "d", "w1")
 	if err != nil || branch != ruleNearest || !strings.Contains(bm.Blocks[2].Text, q) {
 		t.Fatalf("substituteAnchor: %q %s %v", q, branch, err)
@@ -208,6 +212,11 @@ func TestChooseRunFitsTheRestoreBody(t *testing.T) {
 	start, end = chooseRun(text, len(one)+len(two), enc-1)
 	if text[start:end] != "Intro.\n\n"+one {
 		t.Fatalf("bounded under the escaped section's %d encoded bytes: run %q", enc, text[start:end])
+	}
+	after := "## After\n\n" + strings.Repeat("plain words. ", 10) + "\n"
+	text = "Intro.\n\n## Box\n\n::::callout{#outer}\nThe outer note.\n\n:::callout{#inner}\nThe inner note.\n:::\n::::\n\n" + after
+	if start, end = chooseRun(text, len(after), 1<<20); text[start:end] != after {
+		t.Fatalf("after a typed block that holds another: run %q, want the section after the block", text[start:end])
 	}
 }
 

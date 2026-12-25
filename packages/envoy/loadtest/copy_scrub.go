@@ -119,7 +119,7 @@ func syntheticProseBytes(n int, rng *rand.Rand) string {
 	return b.String()
 }
 
-func replacePrivateJSON(raw []byte, seed uint64, keep map[string]bool) ([]byte, error) {
+func replacePrivateJSON(raw []byte, seed uint64, keep map[string]bool, vocabulary map[string]string) ([]byte, error) {
 	if len(raw) == 0 {
 		return raw, nil
 	}
@@ -128,18 +128,18 @@ func replacePrivateJSON(raw []byte, seed uint64, keep map[string]bool) ([]byte, 
 		return json.Marshal(replacePrivateString(string(raw), seed))
 	}
 	seq := seed
-	scrubbed := scrubJSONIn(val, "", "", keep, &seq)
+	scrubbed := scrubJSONIn(val, "", "", keep, vocabulary, &seq)
 	return json.Marshal(scrubbed)
 }
 
 func scrubJSONValue(v any, field string, seed *uint64) any {
-	return scrubJSONIn(v, field, field, nil, seed)
+	return scrubJSONIn(v, field, field, nil, nil, seed)
 }
 
-func scrubJSONIn(v any, path, field string, keep map[string]bool, seed *uint64) any {
+func scrubJSONIn(v any, path, field string, keep map[string]bool, vocabulary map[string]string, seed *uint64) any {
 	switch x := v.(type) {
 	case string:
-		if structuralJSONString(field, x) || (keep[path] && scrubIssueKeyRE.MatchString(x)) {
+		if structuralJSONString(vocabulary, field, x) || (keep[path] && scrubIssueKeyRE.MatchString(x)) {
 			return x
 		}
 		*seed++
@@ -147,7 +147,7 @@ func scrubJSONIn(v any, path, field string, keep map[string]bool, seed *uint64) 
 	case []any:
 		out := make([]any, len(x))
 		for i, elem := range x {
-			out[i] = scrubJSONIn(elem, path, field, keep, seed)
+			out[i] = scrubJSONIn(elem, path, field, keep, vocabulary, seed)
 		}
 		return out
 	case map[string]any:
@@ -162,7 +162,7 @@ func scrubJSONIn(v any, path, field string, keep map[string]bool, seed *uint64) 
 			if path != "" {
 				child = path + "." + k
 			}
-			out[k] = scrubJSONIn(x[k], child, k, keep, seed)
+			out[k] = scrubJSONIn(x[k], child, k, keep, vocabulary, seed)
 		}
 		return out
 	default:
@@ -184,19 +184,14 @@ func issueReferencesKept(table, col, eventType string) map[string]bool {
 	return nil
 }
 
-var scrubStructuralJSONFields = map[string]bool{
-	"kind": true, "type": true, "status": true, "state": true, "phase": true, "role": true,
-	"visibility": true, "slug": true, "urgency": true, "verdict": true, "surface": true, "mime": true,
-}
-
 var (
 	scrubIssueKeyRE = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}-[0-9]+$`)
 	scrubDigestRE   = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 	scrubNumberRE   = regexp.MustCompile(`^-?[0-9]+$`)
 )
 
-func structuralJSONString(field, s string) bool {
-	if s == "" || scrubStructuralJSONFields[field] {
+func structuralJSONString(vocabulary map[string]string, field, s string) bool {
+	if _, kept := vocabulary[field]; s == "" || kept {
 		return true
 	}
 	switch f := strings.ToLower(field); {
@@ -480,7 +475,7 @@ func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rul
 		newVals := make([]any, len(rule.TextCols))
 		for i, col := range rule.TextCols {
 			orig := rawVals[len(rule.PKCols)+i]
-			scrubbed, err := scrubColumnValue(orig, types[col], hashScrubSeed(seedBase, table, col, rowIdx), issueReferencesKept(table, col, eventType))
+			scrubbed, err := scrubColumnValue(orig, types[col], hashScrubSeed(seedBase, table, col, rowIdx), issueReferencesKept(table, col, eventType), rule.KeptJSONFields)
 			if err != nil {
 				return fmt.Errorf("scrub %s.%s: %w", table, col, err)
 			}
@@ -517,7 +512,7 @@ func hashScrubSeed(base uint64, table, col string, rowIdx uint64) uint64 {
 	return binary.LittleEndian.Uint64(sum[:8])
 }
 
-func scrubColumnValue(orig any, ct colTypeInfo, seed uint64, keep map[string]bool) (any, error) {
+func scrubColumnValue(orig any, ct colTypeInfo, seed uint64, keep map[string]bool, vocabulary map[string]string) (any, error) {
 	if orig == nil {
 		return nil, nil
 	}
@@ -554,20 +549,20 @@ func scrubColumnValue(orig any, ct colTypeInfo, seed uint64, keep map[string]boo
 	case dt == "json" || dt == "jsonb" || udt == "json" || udt == "jsonb":
 		switch v := orig.(type) {
 		case []byte:
-			scrubbed, err := replacePrivateJSON(v, seed, keep)
+			scrubbed, err := replacePrivateJSON(v, seed, keep, vocabulary)
 			if err != nil {
 				return nil, err
 			}
 			return string(scrubbed), nil
 		case string:
-			scrubbed, err := replacePrivateJSON([]byte(v), seed, keep)
+			scrubbed, err := replacePrivateJSON([]byte(v), seed, keep, vocabulary)
 			if err != nil {
 				return nil, err
 			}
 			return string(scrubbed), nil
 		default:
 			seq := seed
-			out, err := json.Marshal(scrubJSONIn(v, "", "", keep, &seq))
+			out, err := json.Marshal(scrubJSONIn(v, "", "", keep, vocabulary, &seq))
 			if err != nil {
 				return nil, err
 			}

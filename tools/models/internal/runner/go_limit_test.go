@@ -93,7 +93,7 @@ func TestEnforceLimitInTheGoTestStage(t *testing.T) {
 				"otherAgrees go-tests PASS Go tests passed: TestOther",
 				"firstAgrees fault change go-tests PASS caught: Go tests failed: TestFirst",
 			}
-			wantStarted := map[string]time.Duration{"TestFirst": 0, "TestSecond": 0, "TestOther": 2 * time.Minute}
+			wantStarted := map[string]time.Duration{"TestFirst": 0, "TestOther": 0, "TestSecond": 2 * time.Minute}
 			wantWall, wantExit := 4*time.Minute, 0
 			if enforce {
 				want = []string{
@@ -102,7 +102,7 @@ func TestEnforceLimitInTheGoTestStage(t *testing.T) {
 					"otherAgrees go-tests NORESULT reached the ci limit of 1m",
 					"firstAgrees fault change go-tests NORESULT reached the ci limit of 1m",
 				}
-				wantStarted = map[string]time.Duration{"TestFirst": 0, "TestSecond": 0}
+				wantStarted = map[string]time.Duration{"TestFirst": 0, "TestOther": 0}
 				wantWall, wantExit = time.Minute, 1
 			}
 			if !slices.Equal(got, want) {

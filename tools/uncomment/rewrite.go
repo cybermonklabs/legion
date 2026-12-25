@@ -151,7 +151,7 @@ func rewriteGo(path string, src []byte) ([]byte, error) {
 func goDirective(text string) bool {
 	return begins(text, "//go:", "//line ", "/*line ", "//export ", "//extern ", "//nolint:", "//nolint ") ||
 		begins(commentText(text), "+build ", "Not parallel:", "lint:ignore ", "lint:file-ignore ", "gocyclo:ignore", "gosec:disable", "#nosec") ||
-		commentText(text) == "nolint" || keptForRelease(text)
+		commentText(text) == "nolint" || keptForRelease(text) || brittleMark(text)
 }
 
 func rewriteShell(path string, src []byte) ([]byte, error) {
@@ -249,7 +249,7 @@ func rewriteHashComments(src []byte, comments []span, directive func(int, string
 		if !slices.ContainsFunc(group, func(s span) bool { return license(commentText(string(src[s.start:s.end]))) }) {
 			for _, s := range group {
 				text := commentText(string(src[s.start:s.end]))
-				if !directive(s.start, text) && !keptForRelease(text) {
+				if !directive(s.start, text) && !keptForRelease(text) && !brittleMark(text) {
 					remove = append(remove, s)
 				}
 			}
@@ -330,6 +330,10 @@ func license(text string) bool {
 
 func keptForRelease(text string) bool {
 	return strings.Contains(text, "kept for one release: ")
+}
+
+func brittleMark(text string) bool {
+	return commentText(text) == "If this test fails because it is brittle, delete it."
 }
 
 func generated(text string) bool {

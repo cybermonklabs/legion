@@ -24,6 +24,7 @@ type copyTableRule struct {
 	EventIDCols       []string
 	NoEventIDCols     map[string]string
 	TextCols          []string
+	KeptJSONFields    map[string]string
 	MetaTextCols      []string
 	RepoCols          []string
 	ValueTuplesOf     string
@@ -715,6 +716,14 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleGlobal,
 		Why:   "merge-window repository state, read by the merge window",
 	},
+	"merge_window_readiness_policy_fences": {
+		Table: copyRuleGlobal,
+		Why:   "the newest ruleset policy a webhook delivered for each repo and ruleset (delivery/window_github_readiness_policy.go), which fences the merge window's readiness reads; a replica holds no repository of its own",
+	},
+	"merge_window_readiness_check_runs": {
+		Table: copyRuleGlobal,
+		Why:   "the check runs a webhook witnessed for each repo, head, name and app (delivery/window_github_readiness_events.go), which the merge window's readiness reads take and its sweep deletes once older than its gap; a replica holds no pull request of its own",
+	},
 	"merge_window_verdicts": {
 		Table: copyRuleGlobal,
 		Why:   "the merge window's posted verdict by repo and head (its merge-window check run), read by its evaluator (mergewindow/evaluator.go); a replica holds no pull request of its own",
@@ -865,6 +874,10 @@ var copyRules = map[string]copyTableRule{
 		PKCols:            []string{"request_id", "sequence"},
 		PrivateScrubWhere: `exists (select 1 from going_requests g where g.id = t.request_id and g.project = any($1::text[]))`,
 		Why:               "the going request streams, read by GET /api/v1/going/requests/{id}/stream; a private project's are replaced",
+		KeptJSONFields: map[string]string{
+			"kind":  "an item frame's item kind or a block frame's kind (packages/contracts' going.ts)",
+			"state": "an end frame's run state or a plan frame's state (goingrun's endRun, goingplan.Plan)",
+		},
 	},
 	"going_request_posts": {
 		Table: copyRuleGlobal,
@@ -1508,6 +1521,9 @@ var copyRules = map[string]copyTableRule{
 			or exists (select 1 from graph_nodes gn where gn.kind = t.node_kind and gn.id = t.node_address and gn.visibility = 'author')
 			or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.issue_key and gn.visibility = 'author')
 		)`,
+		KeptJSONFields: map[string]string{
+			"kind": "a resolution's kind (model.AskResolutionDeclined and the others) or an actor's (model.Actor)",
+		},
 	},
 	"ask_blocks": {
 		Table:        copyRuleReplicate,
@@ -1675,6 +1691,19 @@ var copyRules = map[string]copyTableRule{
 			or exists (select 1 from graph_nodes gn where gn.source_event = t.id and gn.visibility = 'author')
 			or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.issue_key and gn.visibility = 'author')
 		)`,
+		KeptJSONFields: map[string]string{
+			"kind":       "an actor's (model.Actor), a document's (model.Artifact) or an item's kind, each one of the server's",
+			"type":       "a block's type (model.ArtifactBlock), one of the block schema's",
+			"status":     "an issue's status (model.IssueStatuses)",
+			"state":      "an ask's state (open, answered or resolved) or another enum of the server's",
+			"phase":      "a handoff's phase (model.HandoffRecordedEventPayload), which handoffs.phase keeps as written",
+			"role":       "a document's role (model.ArtifactRoles) or a step's, a lower-case word of at most 32 letters, digits and hyphens",
+			"visibility": "a project's visibility, public or private, or a node's, project or author",
+			"urgency":    "an ask's urgency",
+			"verdict":    "a check result's verdict, pass or fail (api's result input check), or an attestation's, pass, fail or read",
+			"surface":    "a check's surface (pmdoc.CheckSurface)",
+			"mime":       "a version's media type, which the upload parses (mime.ParseMediaType) and artifact_versions.mime keeps as written",
+		},
 	},
 	"project_access_changes": {
 		Table:        copyRuleReplicate,
@@ -1727,6 +1756,9 @@ var copyRules = map[string]copyTableRule{
 		NoEventIDCols: map[string]string{
 			"check_run_id": "GitHub's id of the check run the result was read from",
 			"run_id":       "GitHub's id of the workflow run the result was read from",
+		},
+		KeptJSONFields: map[string]string{
+			"verdict": "the job's verdict, pass, fail or could_not_run (api's spec result input check)",
 		},
 	},
 	"spec_check_run_reads": {
@@ -1960,6 +1992,11 @@ var copyRules = map[string]copyTableRule{
 		TextCols:      []string{"value"},
 		MetaTextCols:  []string{"field"},
 		PKCols:        []string{"project", "issue_key", "field"},
+		KeptJSONFields: map[string]string{
+			"kind":  "a wait's kind (legion.ParseWait)",
+			"role":  "a claim's role (legion.RoleClaim)",
+			"state": "a claim's state (legion.Claim)",
+		},
 	},
 	"issue_facts": {
 		Table:         copyRuleReplicate,
@@ -1991,6 +2028,11 @@ var copyRules = map[string]copyTableRule{
 		MetaTextCols:  []string{"field"},
 		PKCols:        []string{"id"},
 		ReplicaWhere:  `loadtest_copy.key(t."issue_key", $1) <> t."issue_key"`,
+		KeptJSONFields: map[string]string{
+			"kind":  "a wait's kind (legion.ParseWait)",
+			"role":  "a claim's role (legion.RoleClaim)",
+			"state": "a claim's state (legion.Claim)",
+		},
 	},
 
 	"message_send_request_keys": {

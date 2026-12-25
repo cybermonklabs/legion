@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -131,5 +132,99 @@ func TestTheIDRuleReplacesOnlyAPrivateRowsOwnWords(t *testing.T) {
 	}
 	if tuple != endsAt || !rowSame {
 		t.Errorf("the private interaction ends at %q in its value tuple after the scrub (its row the same instant: %v), want %s in both", tuple, rowSame, endsAt)
+	}
+}
+
+// TestTheIDRuleReplacesAnAuthorOnlyFindingsWordsWithNoPrivateProject runs the private scrub over a
+// store that holds no private project. On the issue of the public project PUBF, wrenquill holds an
+// author-only lens with one author-only finding, whose text is {"status":"ProprietaryCanary"}; no
+// other row names wrenquill or ProprietaryCanary. After the scrub no column of any table holds
+// either word, the finding's text is still an object of one status of the same length, and the
+// finding's node and each of its tuples name one made-up login of wrenquill's form, so the rows
+// that named him still name one person.
+func TestTheIDRuleReplacesAnAuthorOnlyFindingsWordsWithNoPrivateProject(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	const (
+		lens    = "7c2e9a41-5b3d-4f8e-a1c6-0d9b2e4f7a35"
+		finding = "lens/" + lens + "#b81f4c2d-9e6a-4d3b-8f05-1a7c3e9d2b64"
+		text    = `{"status":"ProprietaryCanary"}`
+		author  = `{"kind":"user","id":"wrenquill"}`
+	)
+	for _, stmt := range []string{
+		`insert into projects (key, name, default_assignee, visibility) values ('PUBF', 'Public', 'alice', 'public')`,
+		`insert into issues (key, project_key, number, title, status, created_by, rank) values
+			('PUBF-1', 'PUBF', 1, 'Public', 'todo', '{"kind":"user","id":"alice"}'::jsonb, 'a')`,
+		`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key) values
+			('lens', '` + lens + `', 'lens', 'author', 'live', '{}', now(), '` + author + `', 0, 'PUBF'),
+			('block', '` + finding + `', 'block', 'author', 'live', '{}', now(), '` + author + `', 0, 'PUBF')`,
+		`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) values
+			('lens', '` + lens + `', 'part_of', 'issue', 'PUBF-1', now(), '` + author + `', 0, true),
+			('block', '` + finding + `', 'part_of', 'lens', '` + lens + `', now(), '` + author + `', 0, true),
+			('block', '` + finding + `', 'text', 'value', '` + text + `', now(), '` + author + `', 0, true)`,
+	} {
+		if _, err := database.Pool.Exec(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	privates, _, err := scrubPrivateData(ctx, database, nil, 11)
+	if err != nil {
+		t.Fatalf("scrubPrivateData: %v", err)
+	}
+	if len(privates) != 0 {
+		t.Fatalf("the scrub found the private projects %v, want none", privates)
+	}
+
+	dump := dumpDataAsCopy(t, ctx, database)
+	for _, word := range []string{"ProprietaryCanary", "wrenquill"} {
+		var hits []string
+		table := ""
+		for _, line := range strings.Split(dump, "\n") {
+			if strings.HasPrefix(line, "COPY ") {
+				table = line
+			}
+			if strings.Contains(strings.ToLower(line), strings.ToLower(word)) {
+				hits = append(hits, table+" => "+line)
+			}
+		}
+		if len(hits) > 0 {
+			t.Errorf("the store still holds %s, which only the author-only finding's rows held (%d lines):\n%s", word, len(hits), strings.Join(hits, "\n"))
+		}
+	}
+
+	var stored string
+	if err := database.Pool.QueryRow(ctx, `select to_id from graph_tuples where from_kind = 'block' and from_id = $1 and kind = 'text'`, finding).Scan(&stored); err != nil {
+		t.Fatalf("read the finding's text after the scrub: %v", err)
+	}
+	var shape map[string]string
+	if err := json.Unmarshal([]byte(stored), &shape); err != nil || len(shape) != 1 || len(shape["status"]) != len("ProprietaryCanary") {
+		t.Errorf("the finding's text is %q after the scrub (%v), want an object of one status %d bytes long", stored, err, len("ProprietaryCanary"))
+	}
+
+	logins := map[string]bool{}
+	rows, err := database.Pool.Query(ctx, `select made_by->>'id' from graph_nodes where kind in ('lens', 'block') and id in ($1, $2)
+		union all select who->>'id' from graph_tuples where from_id in ($1, $2)`, lens, finding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var login string
+		if err := rows.Scan(&login); err != nil {
+			t.Fatal(err)
+		}
+		logins[login] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(logins) != 1 || logins["wrenquill"] {
+		t.Errorf("the finding's and its lens's rows name the logins %v after the scrub, want one made-up login of wrenquill's form", logins)
+	}
+	for login := range logins {
+		if len(login) != len("wrenquill") {
+			t.Errorf("the finding's rows name %q after the scrub, want a login of wrenquill's length", login)
+		}
 	}
 }

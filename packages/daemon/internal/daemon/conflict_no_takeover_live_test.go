@@ -110,11 +110,10 @@ func (r *conflictNoTakeoverLive) firstReadSendsNothing() {
 
 func (r *conflictNoTakeoverLive) secondReadTellsTheTesterOnce() {
 	t := r.t
+	r.bringConfirmationDue()
 	bound := testwait.Bounded(t, conflictSecondReadBound, time.Second)
 	second := r.awaitLogged(conflictSecondReadLine, r.key, bound)
-	first := r.loggedFor(conflictFirstReadLine, r.key)[0]
-	r.note("read back: the second read ran %s after the first was logged: the daemon logged %q for %s, GitHub answering %v for head %v",
-		second.at.Sub(first.at).Round(time.Second), second.Message, r.key, second.Attrs["mergeable"], second.Attrs["readHead"])
+	r.note("read back: the second read found %v at head %v", second.Attrs["mergeable"], second.Attrs["readHead"])
 	if second.Attrs["mergeable"] != string(record.MergeabilityConflicting) || second.Attrs["readHead"] != conflictTestedHead {
 		t.Fatalf("second read = %+v, want CONFLICTING at %s", second.Attrs, conflictTestedHead)
 	}
@@ -158,7 +157,6 @@ func (r *conflictNoTakeoverLive) testerCompletesAtTheTestedHead() {
 	launch := r.awaitLaunch(r.token(claim.RoleReviewer))
 	r.note("read back: the move started the reviewer, launch %d", launch.Generation)
 
-	time.Sleep(liveSettle)
 	r.conflictStillRecorded()
 	r.published(r.key)
 	var red []record.Notice
@@ -182,7 +180,7 @@ func (r *conflictNoTakeoverLive) testerCompletesAtTheTestedHead() {
 	if refused := r.refusalsOn(r.key); !maps.Equal(refused, r.refused) {
 		t.Fatalf("the role topics of %s refused %v publishes on the move into reviewing, want %v as before it: nothing was sent to the reviewer", r.key, refused, r.refused)
 	}
-	r.note("read back over %s: the implementer's, the tester's and the reviewer's role topics took nothing on the move into reviewing, none refused a publish, and the architect took no checks-red notice", liveSettle)
+	r.note("read back after the outbox messages finished: the implementer's, the tester's and the reviewer's role topics took nothing on the move into reviewing, none refused a publish, and the architect took no checks-red notice")
 }
 
 func (r *conflictNoTakeoverLive) conflictStillRecorded() {

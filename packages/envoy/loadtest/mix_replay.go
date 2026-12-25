@@ -367,6 +367,10 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 	kept := s.entries[:0]
 	for _, e := range s.entries {
 		e.finish()
+		if o.only != "" && e.Name != o.only {
+			kept = append(kept, e)
+			continue
+		}
 		if why := s.gap(e); why != "" {
 			perDay := e.total * mixDay.Seconds()
 			if e.source != nil {

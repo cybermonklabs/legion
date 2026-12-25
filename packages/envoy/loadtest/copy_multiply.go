@@ -215,7 +215,7 @@ func loadCopyTableMeta(ctx context.Context, pool *store.Pool) (map[string]*copyT
 	out := map[string]*copyTableMeta{}
 	rows, err := pool.Query(ctx, `
 		select c.relname::text, a.attname::text, coalesce(bt.typname, t.typname)::text,
-		       coalesce(case when a.attgenerated = '' then pg_get_expr(d.adbin, d.adrelid) end, ''), a.attgenerated = 's',
+		       coalesce(case when a.attgenerated = '' then pg_get_expr(d.adbin, d.adrelid) end, ''), a.attgenerated <> '',
 		       coalesce(bt.oid, t.oid) = 'timestamptz'::regtype, a.attidentity <> ''
 		from pg_attribute a
 		join pg_class c on c.oid = a.attrelid

@@ -44,8 +44,6 @@ jobs:
           for pair in envoy=listener loadtest=loadtest; do
             image=$REGISTRY/${pair%%=*}
             name=${pair#*=}
-            # A branch from before the loadtest build has no loadtest archive. The Listener's is
-            # never optional, so a run that lost it fails here.
             if [ "$name" = loadtest ] && ! compgen -G "$RUNNER_TEMP/oci/loadtest-*.oci.tar" > /dev/null; then
               continue
             fi

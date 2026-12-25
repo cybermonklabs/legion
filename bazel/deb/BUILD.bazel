@@ -11,6 +11,7 @@ exports_files([
     "tmux.lock.json",
     "wget.lock.json",
     "zsh.lock.json",
+    "zstd.lock.json",
 ])
 
 all_files()

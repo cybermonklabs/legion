@@ -27,6 +27,7 @@ type mixRequest struct {
 	sources            []string
 	scheduleMinute     *mixMinuteCounts
 	landed             func()
+	idle               bool
 }
 
 type mixDrawer struct {
@@ -121,6 +122,10 @@ func (d *mixDrawer) draw(r *rand.Rand) mixRequest {
 	var issueKey string
 	if e.correlation == correlateTarget {
 		target, cvals, csrcs, crem, issueKey = d.correlateTarget(r, e, req.caller == mixPersonKind)
+		if target == nil {
+			req.idle = true
+			return req
+		}
 		req.actAs(target)
 		req.landed = target.landed
 	} else {
@@ -156,9 +161,9 @@ func (d *mixDrawer) draw(r *rand.Rand) mixRequest {
 		var value string
 		switch h.resolver {
 		case resolveIssue:
-			var remapped bool
+			var remapped, moved bool
 			value, remapped = s.replicaKey(src, r)
-			if remapped {
+			if value, moved = s.openKey(e, value, r); remapped || moved {
 				req.remapped++
 			}
 			issueKey = value
@@ -207,7 +212,7 @@ func (d *mixDrawer) draw(r *rand.Rand) mixRequest {
 			switch {
 			case target != nil && target.session != "" && !target.refused && req.caller == accesslog.KindSession:
 				session = target.session
-			case req.caller == accesslog.KindSession:
+			case req.caller == accesslog.KindSession || req.caller == accesslog.KindSharedToken:
 				session = writeSession(e.Method+" "+e.Route, req.reader, issueKey, req.credential)
 			}
 			req.body, req.target = gen(s, e, r, mixBodyIn{marker: markerTag(d.nonce, req.marker), session: session, target: target})

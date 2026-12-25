@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -86,15 +88,29 @@ func (c targetCopy) drawer(t *testing.T, method, route, caller string, statuses 
 
 func (c targetCopy) drawerOf(t *testing.T, caller string, statuses map[string]float64, mounts ...string) (*mixRun, *mixDrawer) {
 	t.Helper()
-	ctx := context.Background()
-	doc := mixDocument{Schema: mixSchema}
+	var routes []mixRoute
 	for _, mount := range mounts {
-		method, route, _ := strings.Cut(mount, " ")
-		doc.Routes = append(doc.Routes, mixRoute{Method: method, Route: route, Family: classifyRoute(method, route).Family, Kind: kindWrite, RequestsPerDay: 1000,
-			Basis: mixBasisExact, Statuses: statuses, CallerKinds: map[string]float64{caller: 1000}, AnswerBytes: mixBytes{P50: 100, P95: 200}})
+		routes = append(routes, targetRoute(mount, caller, statuses))
 	}
-	rec := copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "ED", Issues: 3}},
-		Census: copyCensus{Sizes: copySizes{Copy: copySizeDistributions{IssueBytes: copyDistribution{P50: 100, Max: 1000}}}}}
+	return c.drawerFor(t, routes...)
+}
+
+func targetRoute(mount, caller string, statuses map[string]float64) mixRoute {
+	method, route, _ := strings.Cut(mount, " ")
+	return mixRoute{Method: method, Route: route, Family: classifyRoute(method, route).Family, Kind: kindWrite, RequestsPerDay: 1000,
+		Basis: mixBasisExact, Statuses: statuses, CallerKinds: map[string]float64{caller: 1000}, AnswerBytes: mixBytes{P50: 100, P95: 200}}
+}
+
+func (c targetCopy) drawerFor(t *testing.T, routes ...mixRoute) (*mixRun, *mixDrawer) {
+	t.Helper()
+	return c.drawerOn(t, mixDocument{Schema: mixSchema, Routes: routes}, copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "ED", Issues: 3}},
+		Census: copyCensus{Sizes: copySizes{Copy: copySizeDistributions{IssueBytes: copyDistribution{P50: 100, Max: 1000}}}}})
+}
+
+func (c targetCopy) drawerOn(t *testing.T, doc mixDocument, rec copyRecord) (*mixRun, *mixDrawer) {
+	t.Helper()
+	ctx := context.Background()
+	routes := doc.Routes
 	o := mixReplayOptions{rate: 1, sessions: 1, hour: mixHourDay, rngSeed: 7}
 	s, err := planMixSetup(o, doc, "", rec, "", dryMixPools(16))
 	if err != nil {
@@ -107,8 +123,8 @@ func (c targetCopy) drawerOf(t *testing.T, caller string, statuses map[string]fl
 	if s, err = planMixSetup(o, doc, "", rec, "", pools); err != nil {
 		t.Fatal(err)
 	}
-	if len(s.entries) != len(mounts) {
-		t.Fatalf("the mix of %v plans %d entries (left out: %+v), want %d", mounts, len(s.entries), s.leftOut, len(mounts))
+	if len(s.entries) != len(routes) {
+		t.Fatalf("the mix of %d routes plans %d entries (left out: %+v)", len(routes), len(s.entries), s.leftOut)
 	}
 	s.edits = newMixEditWalks(c.url)
 	t.Cleanup(s.edits.close)
@@ -364,11 +380,12 @@ func TestTheReplaysWorkflowWritesMoveTheirRecords(t *testing.T) {
 	}{
 		{"plans", "/api/v1/issues/{key}/plans/{id}", 10, "/api/v1/issues/ED-1/plans/" + workflowDefaultPlan},
 		{"step runs", "/api/v1/issues/{key}/steps/{id}", 4, "/api/v1/issues/ED-1/steps/" + workflowEndedStep},
-		{"a rating", "/api/v1/issues/{key}/steps/{id}/rating", 1, "/api/v1/issues/ED-1/steps/" + workflowRetro + "/rating"},
+		{"a rating", "/api/v1/issues/{key}/steps/{id}/rating", 1, ""},
 	} {
 		t.Run(w.name, func(t *testing.T) {
 			mr, d := c.drawer(t, http.MethodPut, w.route, accesslog.KindSession, landing)
 			r := rand.New(rand.NewPCG(5, 7))
+			var sent string
 			for i := range w.sends {
 				req := d.draw(r)
 				before := c.value(t, events)
@@ -377,6 +394,10 @@ func TestTheReplaysWorkflowWritesMoveTheirRecords(t *testing.T) {
 				if status != http.StatusOK || after == before {
 					t.Errorf("send %d, PUT %s as %s, was answered %d and moved the events from %s to %s, want 200 and an event", i+1, req.path, cmpWho(req), status, before, after)
 				}
+				sent = req.path
+			}
+			if w.control == "" {
+				w.control = sent
 			}
 			if w.name == "plans" {
 				owner := c.value(t, `select attributes->>'version' from workflow_nodes where kind = 'plan' and id = $1`, workflowOwnerPlan)
@@ -399,10 +420,11 @@ func TestTheReplaysWorkflowWritesMoveTheirRecords(t *testing.T) {
 	}
 }
 
-// TestTheReplaysRetroRunsFeedItsRatings: once the copy's retros nobody rated are rated, a rating
-// the replay draws lands on a retro already rated and appends nothing; a step write that ends a
-// new run of a copied retro, answered 2xx, adds that run to the ratings the replay draws, and
-// the next rating lands on it and appends an event.
+// TestTheReplaysRetroRunsFeedItsRatings: once the copy's retros nobody rated are rated, the replay
+// draws no rating of a retro already rated, which would land and append nothing: a rating drawn
+// then goes out on no item (an idle draw). A step write that ends a new run of a copied retro,
+// answered 2xx, adds that run to the ratings the replay draws, and the next rating lands on it
+// and appends an event.
 func TestTheReplaysRetroRunsFeedItsRatings(t *testing.T) {
 	t.Parallel()
 	c := writeTargetCopy(t)
@@ -412,7 +434,7 @@ func TestTheReplaysRetroRunsFeedItsRatings(t *testing.T) {
 	r := rand.New(rand.NewPCG(11, 13))
 	drawOf := func(route string) mixRequest {
 		for range 400 {
-			if req := d.draw(r); req.entry.Route == route {
+			if req := d.draw(r); req.entry.Route == route && !req.idle {
 				return req
 			}
 		}
@@ -420,17 +442,32 @@ func TestTheReplaysRetroRunsFeedItsRatings(t *testing.T) {
 		return mixRequest{}
 	}
 	events := `select count(*)::text from events`
-	rate := func(want bool) string {
+	rate := func() string {
 		req := drawOf(rating)
 		before := c.value(t, events)
 		status := c.send(t, mr, req)
-		if after := c.value(t, events); status != http.StatusOK || (after != before) != want {
-			t.Fatalf("the rating PUT %s was answered %d and moved the events from %s to %s, want 200 and an event %t", req.path, status, before, after, want)
+		if after := c.value(t, events); status != http.StatusOK || after == before {
+			t.Fatalf("the rating PUT %s was answered %d and moved the events from %s to %s, want 200 and an event", req.path, status, before, after)
 		}
 		return req.path
 	}
-	t.Logf("the copy's retro: %s", rate(true))
-	t.Logf("after the drain, on a rated retro: %s", rate(false))
+	t.Logf("the copy's retro: %s", rate())
+	idle := 0
+	for range 40 {
+		req := d.draw(r)
+		if req.entry.Route != rating {
+			continue
+		}
+		if req.idle {
+			idle++
+			continue
+		}
+		id := strings.Split(req.path, "/")[6]
+		if rated := c.value(t, `select (attributes ? 'rating')::text from workflow_nodes where id = $1`, id); rated == "true" {
+			t.Fatalf("after the drain the replay drew PUT %s, a rating of a retro already rated", req.path)
+		}
+	}
+	t.Logf("after the drain, %d ratings drawn went out on no item", idle)
 	pool := mr.setup.pools.targets[mixRatingRoute]
 	held := len(pool.held)
 	for i := 0; len(pool.held) == held; i++ {
@@ -441,5 +478,334 @@ func TestTheReplaysRetroRunsFeedItsRatings(t *testing.T) {
 			t.Fatalf("the step write PUT %s was not answered 200", req.path)
 		}
 	}
-	t.Logf("the fed run: %s", rate(true))
+	t.Logf("the fed run: %s", rate())
+}
+
+// TestTheReplaysOncePoolsRefillFromTheCopy: once the copy's open questions are answered, the
+// replay draws no answer of an answered question: an answer then goes out on no item and asks the
+// run to read the pool again. The read finds the question an ask opened since, and the next
+// answer lands on it and answers it. The control is the draw before that read, which goes out on
+// no item.
+func TestTheReplaysOncePoolsRefillFromTheCopy(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	const route = "/api/v1/asks/{id}/answer"
+	state := `select state from asks where id = $1::uuid`
+	mr, d := c.drawer(t, http.MethodPost, route, mixPersonKind, landing)
+	r := rand.New(rand.NewPCG(5, 7))
+	answered := 0
+	for range 12 {
+		req := d.draw(r)
+		if req.idle {
+			continue
+		}
+		if now := c.value(t, state, pathID(route, req.path)); now != "open" {
+			t.Fatalf("the replay drew POST %s, an answer of a question %s", req.path, now)
+		}
+		if status := c.send(t, mr, req); status/100 != 2 {
+			t.Fatalf("POST %s was answered %d", req.path, status)
+		}
+		answered++
+	}
+	if answered != 2 {
+		t.Fatalf("twelve draws answered %d questions, want the copy's two open ones", answered)
+	}
+	options := []map[string]string{{"label": "Yes", "description": "Go on"}, {"label": "No", "description": "Stop"}}
+	editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-2/asks", "", map[string]any{"question": "Which drain runs next?", "urgency": "low",
+		"options": options, "actor": map[string]any{"kind": "session", "id": "ses-writer"}})
+	asked := c.value(t, `select id::text from asks where kind = 'question' and state = 'open'`)
+	if req := d.draw(r); !req.idle {
+		t.Fatalf("before the pool was read again the replay drew POST %s", req.path)
+	}
+	mr.refillTargets(context.Background(), c.url)
+	req := d.draw(r)
+	if req.idle || pathID(route, req.path) != asked {
+		t.Fatalf("after the pool was read again the replay drew %q (idle %t), want an answer of %s", req.path, req.idle, asked)
+	}
+	if status := c.send(t, mr, req); status/100 != 2 || c.value(t, state, asked) == "open" {
+		t.Errorf("POST %s was answered %d and left the question %s", req.path, status, c.value(t, state, asked))
+	}
+}
+
+// TestTheReplaysSharedTokenDaemonWritesNameTheDaemon: the day's plan, step, rating and holder
+// writes whose request lines name the shared token were the Legion daemon's, which names its
+// issue's daemon session on that token; the server's daemon check reads the credential again and
+// leaves the line on the shared token. The replay draws each for a shared-token caller and names
+// the daemon of the issue its path names, and each lands and appends an event. The control is the
+// body as the replay drew it before, naming no actor: refused 400, appending nothing.
+func TestTheReplaysSharedTokenDaemonWritesNameTheDaemon(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	writeWorkflowCopy(t, c)
+	events := `select count(*)::text from events`
+	for _, route := range []string{"/api/v1/issues/{key}/plans/{id}", "/api/v1/issues/{key}/steps/{id}",
+		"/api/v1/issues/{key}/steps/{id}/rating", "/api/v1/issues/{key}/role-holders"} {
+		mr, req := c.drawn(t, http.MethodPut, route, accesslog.KindSharedToken, landing)
+		key := strings.Split(req.path, "/")[4]
+		body := req.body.(map[string]any)
+		if actor, _ := body["actor"].(map[string]any); actor["id"] != legionDaemonSessionOf(key) {
+			t.Errorf("PUT %s presenting %s names the actor %v, want the daemon of %s", req.path, req.credential, body["actor"], key)
+		}
+		control := req
+		control.body = maps.Clone(body)
+		delete(control.body.(map[string]any), "actor")
+		before := c.value(t, events)
+		code := c.send(t, mr, control)
+		if after := c.value(t, events); code != http.StatusBadRequest || after != before {
+			t.Errorf("the control PUT %s naming no actor was answered %d and moved the events from %s to %s, want 400 and none", control.path, code, before, after)
+		}
+		before = c.value(t, events)
+		code = c.send(t, mr, req)
+		if after := c.value(t, events); code != http.StatusOK || after == before {
+			t.Errorf("PUT %s presenting %s was answered %d and moved the events from %s to %s, want 200 and an event", req.path, req.credential, code, before, after)
+		}
+	}
+}
+
+// TestTheReplaysHolderAndGateWritesChangeTheirRecords: production's holder and gate writes publish
+// a set that changed. The replay names, for an open issue it draws, the holders it holds with a
+// new session in one role, and its spec's gate with the other verdict than the last, so each of
+// four writes in a row lands and changes the record: an issue.role_holders_changed event, a
+// design_gate_changes row. The control is the empty set the replay sent before, which changes
+// nothing once the record holds it.
+func TestTheReplaysHolderAndGateWritesChangeTheirRecords(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	for _, w := range []struct {
+		route, state string
+		old          map[string]any
+	}{
+		{"/api/v1/issues/{key}/role-holders", `select count(*)::text from events where type = 'issue.role_holders_changed' and issue_key = $1`,
+			map[string]any{"holders": []any{}}},
+		{"/api/v1/issues/{key}/design-gates", `select count(*)::text from design_gate_changes where issue = $1`, map[string]any{"gates": []any{}}},
+	} {
+		mr, d := c.drawer(t, http.MethodPut, w.route, accesslog.KindSession, landing)
+		r := rand.New(rand.NewPCG(5, 7))
+		var req mixRequest
+		for i := range 4 {
+			req = d.draw(r)
+			key := strings.Split(req.path, "/")[4]
+			before := c.value(t, w.state, key)
+			status := c.send(t, mr, req)
+			if after := c.value(t, w.state, key); status != http.StatusOK || after == before {
+				t.Errorf("write %d, PUT %s %v, was answered %d and left the record at %s, want 200 and a change", i+1, req.path, req.body, status, after)
+			}
+		}
+		control := req
+		control.body = maps.Clone(w.old)
+		control.body.(map[string]any)["actor"] = req.body.(map[string]any)["actor"]
+		key := strings.Split(req.path, "/")[4]
+		c.send(t, mr, control)
+		before := c.value(t, w.state, key)
+		status := c.send(t, mr, control)
+		if after := c.value(t, w.state, key); after != before {
+			t.Errorf("the control PUT %s %v sent again was answered %d and moved the record from %s to %s", control.path, control.body, status, before, after)
+		}
+		t.Logf("%s: the control sent again was answered %d and changed nothing", w.route, status)
+	}
+}
+
+const resultCheckDocument = ":::check{#c1 surface=\"api\" run=\"go test ./x\"}\nThe read returns 200.\n:::\n"
+
+func writeResultCopy(t *testing.T, c targetCopy) {
+	t.Helper()
+	writer := map[string]any{"kind": "session", "id": "ses-writer"}
+	editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-1/artifacts", "", map[string]any{"name": "verification.md", "content": resultCheckDocument, "actor": writer})
+	editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-1/results", "", map[string]any{"check": "c1", "commit": strings.Repeat("ab", 20),
+		"verdict": "pass", "negative_control": "Drop the read's route: it answers 404.", "observed": "It answered 200.", "actor": writer})
+}
+
+// TestTheReplaysResultsNameACheckOfTheirIssue: a result names a check of a Verification document
+// of its issue, at a commit, with the evidence its kind needs (a before_merge pass names its
+// negative control): the replay draws a check a session's result recorded on an open issue and
+// sends that result's evidence, and the result lands and adds a result of the issue; its dry run
+// is answered 200 and adds none. The control is the body the replay sent before, naming check
+// "check" at a commit of its marker: refused, adding nothing.
+func TestTheReplaysResultsNameACheckOfTheirIssue(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	writeResultCopy(t, c)
+	results := `select count(*)::text from check_results where issue_key = $1`
+	for _, w := range []struct {
+		route    string
+		status   int
+		recorded bool
+	}{
+		{"/api/v1/issues/{key}/results", http.StatusCreated, true},
+		{"/api/v1/issues/{key}/results/dry-run", http.StatusOK, false},
+	} {
+		mr, req := c.drawn(t, http.MethodPost, w.route, accesslog.KindSession, landing)
+		key := strings.Split(req.path, "/")[4]
+		control := req
+		control.body = map[string]any{"check": "check", "commit": mixHex(markerTag(7159, 2)), "verdict": "pass", "observed": "It answered 200.",
+			"actor": req.body.(map[string]any)["actor"]}
+		before := c.value(t, results, key)
+		code := c.send(t, mr, control)
+		if after := c.value(t, results, key); code/100 != 4 || after != before {
+			t.Errorf("the control POST %s was answered %d and moved %s's results from %s to %s, want 4xx and none", control.path, code, key, before, after)
+		}
+		before = c.value(t, results, key)
+		status := c.send(t, mr, req)
+		if after := c.value(t, results, key); status != w.status || (after != before) != w.recorded {
+			t.Errorf("POST %s %v was answered %d and moved %s's results from %s to %s, want %d and a result %t", req.path, req.body, status, key, before, after, w.status, w.recorded)
+		}
+	}
+}
+
+// TestTheReplaysApprovalRequestsAskOfDocumentsNotYetApproved: a request for approval of a document
+// a person approved at its newest version is answered 200 and opens no ask, and one of a document
+// whose request waits on a person changes nothing; so the replay draws a document nobody approved
+// at its newest version and no open request names, once. With two of the copy's three specs
+// approved, the first of twelve draws opens an ask of the third, and the rest go out on no item.
+// The controls are a request of an approved spec, answered 200 with no ask, and the request the
+// replay drew sent again, which opens no ask.
+func TestTheReplaysApprovalRequestsAskOfDocumentsNotYetApproved(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	var approved []string
+	for _, key := range []string{"ED-1", "ED-2"} {
+		doc := c.specOf(t, key)
+		editTestOK(t, c.handler, http.MethodPost, "/api/v1/artifacts/"+doc+"/reviews", "bob", map[string]any{"state": "approved"})
+		approved = append(approved, doc)
+	}
+	const route = "/api/v1/artifacts/{id}/approval-requests"
+	asks := `select count(*)::text from asks where kind = 'approval' and approval->>'artifact_id' = $1`
+	mr, d := c.drawer(t, http.MethodPost, route, accesslog.KindSession, landing)
+	r := rand.New(rand.NewPCG(5, 7))
+	var sent []mixRequest
+	for i := range 12 {
+		req := d.draw(r)
+		if req.idle {
+			continue
+		}
+		id := pathID(route, req.path)
+		before := c.value(t, asks, id)
+		status := c.send(t, mr, req)
+		if after := c.value(t, asks, id); status/100 != 2 || after == before {
+			t.Errorf("request %d, POST %s (an approved spec: %t), was answered %d and left %s asks of the document, want 2xx and a new ask", i+1, req.path, slices.Contains(approved, id), status, after)
+		}
+		sent = append(sent, req)
+	}
+	if len(sent) != 1 {
+		t.Fatalf("twelve draws sent %d requests, want one, of the spec nobody approved", len(sent))
+	}
+	again := sent[0]
+	before := c.value(t, asks, pathID(route, again.path))
+	status := c.send(t, mr, again)
+	if after := c.value(t, asks, pathID(route, again.path)); after != before {
+		t.Errorf("the control POST %s sent again was answered %d and moved its asks from %s to %s, want none", again.path, status, before, after)
+	}
+	control := again
+	control.path = strings.Replace(route, "{id}", approved[0], 1)
+	status = c.send(t, mr, control)
+	if n := c.value(t, asks, approved[0]); status != http.StatusOK || n != "0" {
+		t.Errorf("the control POST %s was answered %d and left %s asks, want 200 and none", control.path, status, n)
+	}
+}
+
+// TestTheReplaysCommentEditKeepsACredentialThatCarriesItsAuthor: a session's comment edit the day
+// made on a personal token goes out on that token, naming the comment's author session in its
+// body, and lands: a personal token carries the session its body names. The control is the
+// credential the replay sent before for every matched session edit, the shared token.
+func TestTheReplaysCommentEditKeepsACredentialThatCarriesItsAuthor(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	ctx := context.Background()
+	personal, err := newMixOpaqueToken("dsp_")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := storeMixPersonalToken(ctx, c.database.Pool, c.value(t, `select email from people order by email limit 1`), personal); err != nil {
+		t.Fatal(err)
+	}
+	route := targetRoute("PATCH /api/v1/comments/{id}", accesslog.KindSession, landing)
+	route.Peers.Credentials = map[string]mixCount{accesslog.KindToken: {Requests: 1000}}
+	mr, d := c.drawerFor(t, route)
+	mr.setup.credentials = mixCredentials{accesslog.KindToken: &callerCredential{token: personal}}
+	req := d.draw(rand.New(rand.NewPCG(3, 9)))
+	if req.credential != accesslog.KindToken {
+		t.Errorf("the session's comment edit PATCH %s presents %q, want the personal token its line named", req.path, req.credential)
+	}
+	state := `select body from comments where id = $1::uuid`
+	id := pathID("/api/v1/comments/{id}", req.path)
+	before := c.value(t, state, id)
+	status := c.send(t, mr, req)
+	if after := c.value(t, state, id); status/100 != 2 || after == before {
+		t.Errorf("PATCH %s presenting %s as %v was answered %d and left the comment %q", req.path, req.credential, req.body.(map[string]any)["actor"], status, after)
+	}
+}
+
+func (c targetCopy) specOf(t *testing.T, key string) string {
+	t.Helper()
+	return c.value(t, `select id::text from artifacts where issue_key = $1 and is_primary`, key)
+}
+
+func (c targetCopy) editSpecs(t *testing.T, keys ...string) {
+	t.Helper()
+	for _, key := range keys {
+		editTestOK(t, c.handler, http.MethodPost, "/api/v1/artifacts/"+c.specOf(t, key)+"/edits", "alice",
+			map[string]any{"ops": []map[string]any{{"op": "replace", "find": "reads", "with": "drains"}}})
+	}
+}
+
+// TestTheReplaysTargetsKeepTheMixsSpread: a write keeps the weight the day gave each item it named
+// and spreads the rest of the day's writes over as many items as the day named beside them. With
+// ED-1's spec at 30% of the day's edits and two more documents in the day, ED-1's spec takes 30%
+// of 3,000 drawn edits and two other documents the rest; with one more document in the day, the
+// rest goes to one. A version read keeps its document's weight the same way.
+func TestTheReplaysTargetsKeepTheMixsSpread(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	c.editSpecs(t, "ED-2", "ED-3")
+	top := c.specOf(t, "ED-1")
+	edits := targetRoute("POST /api/v1/artifacts/{id}/edits", accesslog.KindSession, landing)
+	versions := readRoute(http.MethodGet, "/api/v1/artifacts/{id}/versions/{number}", 1000)
+	for _, w := range []struct {
+		route          mixRoute
+		weight         float64
+		distinct, rest int
+	}{
+		{edits, 0.3, 3, 2},
+		{edits, 0.3, 2, 1},
+		{versions, 0.8, 2, 1},
+	} {
+		w.route.Keys = []mixKeySpread{{Hole: "id", Top: []mixKeyWeight{{Key: top, Weight: w.weight}}, Distinct: w.distinct, RestWeight: 1 - w.weight}}
+		_, d := c.drawerFor(t, w.route)
+		r := rand.New(rand.NewPCG(5, 7))
+		const draws = 3000
+		named := map[string]int{}
+		for range draws {
+			named[strings.Split(d.draw(r).path, "/")[4]]++
+		}
+		share := float64(named[top]) / draws
+		delete(named, top)
+		if share < w.weight-0.03 || share > w.weight+0.03 || len(named) != w.rest {
+			t.Errorf("%s %s with ED-1's spec at %.0f%% of a day of %d documents drew it in %.3f of %d draws and %d other documents %v, want %d",
+				w.route.Method, w.route.Route, 100*w.weight, w.distinct, share, draws, len(named), named, w.rest)
+		}
+	}
+}
+
+// TestTheReplaysDocumentPoolsTakeTheServersLiveDocuments: a document whose deletion a restore
+// undid keeps a deletion row with no mark and is live; a deleted document (a marked row) and a
+// retired one are not. Of three documents of two versions, the edit pool holds the restored one
+// alone.
+func TestTheReplaysDocumentPoolsTakeTheServersLiveDocuments(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	c.editSpecs(t, "ED-2", "ED-3")
+	retired, restored, deleted := c.specOf(t, "ED-1"), c.specOf(t, "ED-2"), c.specOf(t, "ED-3")
+	for _, stmt := range []struct{ sql, id string }{
+		{`insert into artifact_retirements (artifact_id) values ($1::uuid)`, retired},
+		{`insert into artifact_deletions (artifact_id, delete_count) values ($1::uuid, 1)`, restored},
+		{`insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count) values ($1::uuid, now(), '{"kind":"user","id":"alice"}', 1)`, deleted},
+	} {
+		if _, err := c.database.Pool.Exec(context.Background(), stmt.sql, stmt.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	held := c.value(t, `select coalesce(string_agg(t.id, ','), '') from (`+mixTargetSpecs["POST /api/v1/artifacts/{id}/edits"].held+`) t(id, person, session, extra)`)
+	if held != restored {
+		t.Errorf("the edit pool holds %q, want the restored document %s alone (retired %s, deleted %s)", held, restored, retired, deleted)
+	}
 }

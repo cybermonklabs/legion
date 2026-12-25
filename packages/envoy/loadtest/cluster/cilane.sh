@@ -135,8 +135,10 @@ ci_backfill_check() {
     [ "$(ci_backfill_blob "$backfill" "$file")" = "$(ci_backfill_blob "$head" "$file")" ] ||
       die "$cmd: --ci-backfill-commit $backfill's $file is not byte-equal to this checkout's head $head's, so its backfill is not main's with the head's spacing hook alone; the run stops before load"
   done
-  image=$(resolve_image "$ENVOY_IMAGE_REPO:$backfill") ||
-    die "$cmd: no image $ENVOY_IMAGE_REPO:$backfill, which the backfill pod runs: publish the backfill commit's own image (An image for a commit, above); the run stops before load"
+  image=$(commit_image "$backfill") || {
+    [ $? -eq 3 ] || exit 1
+    die "$cmd: no image $ENVOY_IMAGE_REPO:$backfill or $ENVOY_IMAGE_REPO:test-$backfill, which the backfill pod runs: publish the backfill commit's candidate image with gh workflow run image-candidate-build.yaml --ref <its branch> (An image for a commit, above); the run stops before load"
+  }
   jq -nc --arg h "$head" --arg m "$main" --arg b "$backfill" --arg i "$image" --arg at "$(utc_now)" --argjson hook "$(ci_backfill_hook_json)" \
     '{head: $h, main: $m, backfill: $b, image: $i, checked_at: $at, hook: $hook, files: $ARGS.positional}' --args "${hooked[@]}"
 }
@@ -204,7 +206,7 @@ ci_lane_runjob() {
   record=$(ci_backfill_check run-job "$main" "$backfill") || exit 1
   want=$(jq -r .image <<<"$record")
   [ "$image" = "$want" ] ||
-    die "run-job: --ci-backfill-image '$image' is not backfill commit $backfill's image $want ($ENVOY_IMAGE_REPO:$backfill), which the Job's backfill pod runs; no manifest was printed"
+    die "run-job: --ci-backfill-image '$image' is not backfill commit $backfill's image $want (the digest of $ENVOY_IMAGE_REPO:$backfill, else of $ENVOY_IMAGE_REPO:test-$backfill), which the Job's backfill pod runs; no manifest was printed"
   printf '%s\n' "$record"
 }
 

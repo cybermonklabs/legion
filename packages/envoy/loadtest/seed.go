@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/md5"
+	"crypto/sha1"
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -75,12 +77,15 @@ var seedProjects = []seedProject{{"LGA", 400}, {"LGB", 300}, {"LGC", 200}, {"LGD
 
 func runSeed(args []string) error {
 	fs := newCommandFlagSet("seed", "[flags]", `Seeds projects, issues, specs and comments through the Dispatch API. One issue in four
-also holds two handoffs, its Legion daemon's plan, a step run and a retro run, and an uploaded file.
+also holds two handoffs, its Legion daemon's plan, a step run and a retro run, an uploaded file,
+a plan document, a Verification document whose check holds a session's failed and passed results,
+an open question, and a person's comment a session answers. Each project also holds one closed
+issue, with its spec and comments, for every four open ones; seed.json lists the open ones alone.
 Reads the stack and writes seed.json under $LOADTEST_ROOT by default.
 
 JSON fields:
   projects lists project keys.
-  issues lists issues sorted by key. Each has key, project, artifact_id, spec_name,
+  issues lists the open issues sorted by key. Each has key, project, artifact_id, spec_name,
   spec_bytes, quotes, anchored_comment_ids, plain_comment_ids and route.`)
 	var ef endpointFlags
 	ef.register(fs)
@@ -140,13 +145,17 @@ func seed(ctx context.Context, a *api, projects []seedProject, comments, workers
 		g.Go(func() error {
 			sess := fmt.Sprintf("ses-seed-%d", w)
 			for j := range jobs {
-				is, err := seedIssueWith(gctx, a, sess, projects[j.project].key, j.project, j.n, comments)
+				p := projects[j.project]
+				closed := j.n >= p.issues
+				is, err := seedIssueWith(gctx, a, sess, p.key, j.project, j.n, comments, closed)
 				if err != nil {
 					return err
 				}
-				mu.Lock()
-				sf.Issues = append(sf.Issues, is)
-				mu.Unlock()
+				if !closed {
+					mu.Lock()
+					sf.Issues = append(sf.Issues, is)
+					mu.Unlock()
+				}
 				if n := created.Add(1); n%50 == 0 {
 					lg.Printf("seeded %d issues in %s", n, time.Since(start).Round(time.Second))
 				}
@@ -157,7 +166,7 @@ func seed(ctx context.Context, a *api, projects []seedProject, comments, workers
 	g.Go(func() error {
 		defer close(jobs)
 		for pi, p := range projects {
-			for n := range p.issues {
+			for n := range p.issues + p.issues/seedClosedEvery {
 				select {
 				case jobs <- job{pi, n}:
 				case <-gctx.Done():
@@ -170,7 +179,7 @@ func seed(ctx context.Context, a *api, projects []seedProject, comments, workers
 	if err := g.Wait(); err != nil {
 		return sf, err
 	}
-	lg.Printf("seeded %d issues in %s; routing them", len(sf.Issues), time.Since(start).Round(time.Second))
+	lg.Printf("seeded %d issues, %d of them closed, in %s; routing the open ones", created.Load(), created.Load()-int64(len(sf.Issues)), time.Since(start).Round(time.Second))
 
 	sortIssues(sf.Issues)
 	g, gctx = errgroup.WithContext(ctx)
@@ -193,7 +202,7 @@ func seed(ctx context.Context, a *api, projects []seedProject, comments, workers
 	return sf, nil
 }
 
-func seedIssueWith(ctx context.Context, a *api, sess, project string, projectIndex, n, comments int) (seedIssue, error) {
+func seedIssueWith(ctx context.Context, a *api, sess, project string, projectIndex, n, comments int, closed bool) (seedIssue, error) {
 	r := rand.New(rand.NewPCG(uint64(projectIndex)<<32|uint64(n), 42))
 	big := n%5 == 0
 	size := 4000 + r.IntN(8000)
@@ -201,7 +210,11 @@ func seedIssueWith(ctx context.Context, a *api, sess, project string, projectInd
 		size = 40000 + r.IntN(10000)
 	}
 	placeholder := fmt.Sprintf("%s-%d", project, n)
-	spec, quotes := specMarkdown(r, placeholder, size, big)
+	vocabulary := words
+	if closed {
+		vocabulary = closedVocabulary(r)
+	}
+	spec, quotes := specMarkdown(r, vocabulary, placeholder, size, big)
 	res := a.callRetry(ctx, "POST", "/api/v1/issues", who{}, map[string]any{
 		"project": project, "title": fmt.Sprintf("Load issue %s %s", placeholder, sentence(r, 5)),
 		"spec": spec, "force": true, "actor": sessionActor(sess),
@@ -239,7 +252,13 @@ func seedIssueWith(ctx context.Context, a *api, sess, project string, projectInd
 			is.PlainCommentIDs = append(is.PlainCommentIDs, comment.ID)
 		}
 	}
-	if n%seedWorkEvery == 0 {
+	switch {
+	case closed:
+		res := a.callRetryKeyed(ctx, "PATCH", "/api/v1/issues/"+is.Key, who{}, map[string]any{"status": "done", "actor": sessionActor(sess)}, "seed-close-"+is.Key)
+		if !res.ok() && !res.landed() {
+			return seedIssue{}, fmt.Errorf("close %s: %d %s %v", is.Key, res.status, trunc(res.body), res.err)
+		}
+	case n%seedWorkEvery == 0:
 		if err := seedIssueWork(ctx, a, sess, is.Key, r); err != nil {
 			return seedIssue{}, err
 		}
@@ -247,11 +266,18 @@ func seedIssueWith(ctx context.Context, a *api, sess, project string, projectInd
 	return is, nil
 }
 
-const seedWorkEvery = 4
+const (
+	seedWorkEvery   = 4
+	seedClosedEvery = 4
+)
 
 var seedHandoffPhases = []string{"plan", "implement"}
 
-const seedTask = "work"
+const (
+	seedTask     = "work"
+	seedCheckID  = "seed-check"
+	seedCheckRun = "go test ./..."
+)
 
 func seedIssueWork(ctx context.Context, a *api, sess, key string, r *rand.Rand) error {
 	for _, phase := range seedHandoffPhases {
@@ -299,7 +325,64 @@ func seedIssueWork(ctx context.Context, a *api, sess, key string, r *rand.Rand) 
 	if !res.ok() && !res.landed() {
 		return fmt.Errorf("seed the upload of %d bytes on %s: %d %s %v", size, key, res.status, trunc(res.body), res.err)
 	}
+	return seedIssueTalk(ctx, a, sess, key, r)
+}
+
+func seedIssueTalk(ctx context.Context, a *api, sess, key string, r *rand.Rand) error {
+	keyed := func(what, path string, body map[string]any, requestKey string) error {
+		res := a.callRetryKeyed(ctx, "POST", path, who{}, body, requestKey)
+		if !res.ok() && !res.landed() {
+			return fmt.Errorf("seed %s on %s: %d %s %v", what, key, res.status, trunc(res.body), res.err)
+		}
+		return nil
+	}
+	for _, doc := range []struct{ name, content, requestKey string }{
+		{"plan.md", fmt.Sprintf("# Plan\n\n:::plan_task{#%s steps=\"planner implementer\"}\n%s.\n:::\n", seedTask, sentence(r, 12)), "seed-plan-" + key},
+		{"verification.md", fmt.Sprintf("# Verification\n\n:::check{#%s surface=\"cli\" run=\"%s\" negative_control=\"%s.\"}\n%s.\n:::\n",
+			seedCheckID, seedCheckRun, sentence(r, 8), sentence(r, 12)), "seed-verification-" + key},
+	} {
+		if err := keyed(doc.name, "/api/v1/issues/"+key+"/artifacts", map[string]any{"name": doc.name, "content": doc.content, "actor": sessionActor(sess)}, doc.requestKey); err != nil {
+			return err
+		}
+	}
+	for i, verdict := range []string{"fail", "pass"} {
+		body := map[string]any{"check": seedCheckID, "verdict": verdict, "commit": seedCommit(key, i), "surface": "cli", "run": seedCheckRun,
+			"observed": sentence(r, 10), "actor": sessionActor(sess)}
+		if verdict == "fail" {
+			body["failed"] = 1
+		} else {
+			body["negative_control"] = sentence(r, 8)
+		}
+		if err := keyed("a "+verdict+" result", "/api/v1/issues/"+key+"/results", body, fmt.Sprintf("seed-result-%d-%s", i, key)); err != nil {
+			return err
+		}
+	}
+	options := []map[string]string{{"label": "Yes", "description": sentence(r, 4)}, {"label": "No", "description": sentence(r, 4)}}
+	if err := keyed("a question", "/api/v1/issues/"+key+"/asks", map[string]any{"question": sentence(r, 12) + "?", "urgency": "low",
+		"options": options, "actor": sessionActor(sess)}, "seed-ask-"+key); err != nil {
+		return err
+	}
+	res := a.callRetry(ctx, "POST", "/api/v1/issues/"+key+"/comments", who{person: seedPerson}, map[string]any{"body": sentence(r, 25)})
+	var said struct {
+		ID string `json:"id"`
+	}
+	if res.ok() {
+		_ = json.Unmarshal(res.body, &said)
+	}
+	if said.ID == "" {
+		return fmt.Errorf("seed a person's comment on %s: %d %s %v", key, res.status, trunc(res.body), res.err)
+	}
+	res = a.callRetry(ctx, "POST", "/api/v1/issues/"+key+"/comments", who{},
+		map[string]any{"body": sentence(r, 25), "reply_to": said.ID, "actor": sessionActor(sess)})
+	if !res.ok() {
+		return fmt.Errorf("seed a session's answer to the person's comment on %s: %d %s %v", key, res.status, trunc(res.body), res.err)
+	}
 	return nil
+}
+
+func seedCommit(key string, i int) string {
+	sum := sha1.Sum([]byte(key + "/commit/" + strconv.Itoa(i)))
+	return hex.EncodeToString(sum[:])
 }
 
 func seedRecordID(key, name string) string {
@@ -314,18 +397,44 @@ dispatch reads issues documents comments and asks from postgres through a shared
 a reviewer anchors a comment to a line of the specification and the author answers with a new version
 latency throughput memory goroutines profile scaling knee saturation connection queue lock contention`)
 
-func sentence(r *rand.Rand, n int) string {
+func sentence(r *rand.Rand, n int) string { return sentenceOf(r, words, n) }
+
+func sentenceOf(r *rand.Rand, vocabulary []string, n int) string {
 	var b strings.Builder
 	for i := range n {
 		if i > 0 {
 			b.WriteByte(' ')
 		}
-		b.WriteString(words[r.IntN(len(words))])
+		b.WriteString(vocabulary[r.IntN(len(vocabulary))])
 	}
 	return b.String()
 }
 
-func specMarkdown(r *rand.Rand, key string, target int, tableHeavy bool) (string, []string) {
+const seedClosedVocabulary = 40
+
+var seedClosedWords = func() []string {
+	open := map[string]bool{}
+	for _, w := range words {
+		open[w] = true
+	}
+	var out []string
+	for _, w := range strings.Fields(copyVocabularyText) {
+		if len(w) >= 5 && !open[w] && strings.Trim(w, "abcdefghijklmnopqrstuvwxyz") == "" {
+			out = append(out, w)
+		}
+	}
+	return out
+}()
+
+func closedVocabulary(r *rand.Rand) []string {
+	vocabulary := make([]string, seedClosedVocabulary)
+	for i, j := range r.Perm(len(seedClosedWords))[:seedClosedVocabulary] {
+		vocabulary[i] = seedClosedWords[j]
+	}
+	return vocabulary
+}
+
+func specMarkdown(r *rand.Rand, vocabulary []string, key string, target int, tableHeavy bool) (string, []string) {
 	var b strings.Builder
 	var quotes []string
 	fmt.Fprintf(&b, "# Spec for %s\n\n%s\n\n", key, revisionToken(0))
@@ -333,7 +442,7 @@ func specMarkdown(r *rand.Rand, key string, target int, tableHeavy bool) (string
 	section := 0
 	for b.Len() < target {
 		section++
-		fmt.Fprintf(&b, "## Section %d\n\n%s.\n\n%s.\n\n", section, sentence(r, 40), sentence(r, 30))
+		fmt.Fprintf(&b, "## Section %d\n\n%s.\n\n%s.\n\n", section, sentenceOf(r, vocabulary, 40), sentenceOf(r, vocabulary, 30))
 		rows := 4
 		if tableHeavy {
 			rows = 18
@@ -343,7 +452,7 @@ func specMarkdown(r *rand.Rand, key string, target int, tableHeavy bool) (string
 			row++
 			q := fmt.Sprintf("Requirement %s-R%d holds", key, row)
 			quotes = append(quotes, q)
-			fmt.Fprintf(&b, "| R%d | %s | team-%d | open | %s | %s |\n", row, q, r.IntN(9), sentence(r, 6), sentence(r, 5))
+			fmt.Fprintf(&b, "| R%d | %s | team-%d | open | %s | %s |\n", row, q, r.IntN(9), sentenceOf(r, vocabulary, 6), sentenceOf(r, vocabulary, 5))
 		}
 		b.WriteString("\n")
 	}

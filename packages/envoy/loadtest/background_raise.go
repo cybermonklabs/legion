@@ -351,6 +351,18 @@ func raiseHeadsBelowTheRule(ctx context.Context, tx pgx.Tx, extra int64) (int64,
 		"as a build that raises the rule finds every head read before it, which the reconcile judges again", tag.RowsAffected(), delivery.AttributionRuleVersion), nil
 }
 
+func raiseDueParentHeads(ctx context.Context, tx pgx.Tx, extra int64) (int64, string, error) {
+	tag, err := tx.Exec(ctx, `
+		update pull_request_heads h set checked_at = null
+		from (select repo, number from pull_request_heads where `+deliveryParentHeadsRead+` order by repo, number limit $1) pick
+		where h.repo = pick.repo and h.number = pick.number`, extra)
+	if err != nil {
+		return 0, "", err
+	}
+	return tag.RowsAffected(), fmt.Sprintf("left unread %d open or merged heads of a fork's parent's pull requests that a read had stamped and no read was due, "+
+		"as an issue write that changes a pull request's link leaves its head, which the reconcile's parent pull requests step reads again", tag.RowsAffected()), nil
+}
+
 func raiseOwedDeliveries(ctx context.Context, tx pgx.Tx, extra int64) (int64, string, error) {
 	var stored, raised int64
 	if err := tx.QueryRow(ctx, `

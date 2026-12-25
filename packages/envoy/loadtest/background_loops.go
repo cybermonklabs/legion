@@ -68,6 +68,11 @@ var deliveryHeadsRead = `read_via is null and state in ('open', 'merged') and no
 
 var deliveryInputsRead = `not partial and unfetchable_at is null and not (` + delivery.AttributionInputsOwed + `)`
 
+var deliveryParentHeadsDue = delivery.ParentHeadDue(`now() - make_interval(secs => ` +
+	strconv.FormatFloat(delivery.ParentPullRequestReadEvery.Seconds(), 'f', -1, 64) + `)`)
+
+var deliveryParentHeadsRead = `read_via is not null and state in ('open', 'merged') and not (` + deliveryParentHeadsDue + `)`
+
 var backgroundLoops = []backgroundLoopDef{
 	{
 		name: "embedding queue", unit: "embeddings", tables: []string{"embeddings"},
@@ -376,11 +381,13 @@ var backgroundLoops = []backgroundLoopDef{
 		name: "delivery reconcile", unit: "owed rows", tables: []string{"pull_request_heads", "delivery_owed_envelopes", "delivery_pull_requests"},
 		count: `select (select count(*) from pull_request_heads where ` + delivery.StaleHeadUnread + `),
 			(` + deliveryHeadsBelowTheRule + `),
+			(select count(*) from pull_request_heads where ` + deliveryParentHeadsDue + `),
 			(select count(*) from delivery_owed_envelopes),
 			(select count(*) from delivery_pull_requests where ` + delivery.AttributionInputsOwed + `)`,
 		parts: []backgroundCountDef{
 			{name: "unread heads", unit: "pull requests", raise: raiseUnreadHeads},
 			{name: "heads below the rule", unit: "pull requests", raise: raiseHeadsBelowTheRule},
+			{name: "due parent heads", unit: "pull requests", raise: raiseDueParentHeads},
 			{name: "owed deliveries", unit: "deliveries", raise: raiseOwedDeliveries},
 			{name: "stale attribution inputs", unit: "pull requests", raise: raiseStaleAttributionInputs},
 		},

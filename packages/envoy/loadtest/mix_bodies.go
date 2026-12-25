@@ -71,7 +71,11 @@ func genIssueCreate(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, 
 	} else {
 		spec = s.text(r, in.marker, min(max(sizeFrom(s.copy.Census.Sizes.Copy.IssueBytes, r.Float64()), 64), mixBodyMax))
 	}
-	return mixActor(map[string]any{"project": project, "title": s.text(r, in.marker, 40), "spec": spec}, in.session), project
+	body := map[string]any{"project": project, "title": s.text(r, in.marker, 40), "spec": spec}
+	if r.Float64() < s.pools.forcedCreates {
+		body["force"] = true
+	}
+	return mixActor(body, in.session), project
 }
 
 func genComment(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
@@ -160,11 +164,19 @@ func genClaim(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string
 }
 
 func genDesignGates(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
-	return mixActor(map[string]any{"gates": []any{}}, in.session), ""
+	body := targetBody(in.target)
+	if body == nil {
+		body = map[string]any{"gates": []any{}}
+	}
+	return mixActor(body, in.session), ""
 }
 
 func genRoleHolders(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
-	return mixActor(map[string]any{"holders": []any{}}, in.session), ""
+	body := targetBody(in.target)
+	if body == nil {
+		body = map[string]any{"holders": []any{}}
+	}
+	return mixActor(body, in.session), ""
 }
 
 func genHandoff(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
@@ -205,8 +217,14 @@ func genStepRating(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, s
 }
 
 func genCheckResult(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, string) {
-	body := map[string]any{"check": "check", "commit": mixHex(in.marker), "verdict": "pass",
-		"observed": s.text(r, in.marker, min(answerSize(e, r), 4096))}
+	body := targetBody(in.target)
+	if body == nil {
+		body = map[string]any{"check": "check", "commit": mixHex(in.marker), "verdict": "pass"}
+	}
+	body["observed"] = s.text(r, in.marker, min(answerSize(e, r), 4096))
+	if _, named := body["negative_control"]; !named && body["verdict"] == "pass" {
+		body["negative_control"] = s.text(r, in.marker, 120)
+	}
 	return mixActor(body, in.session), ""
 }
 
