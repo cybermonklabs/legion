@@ -43,12 +43,14 @@ func (r backfillRequest) String() string {
 }
 
 type fakeInstallation struct {
-	id      int64
-	limit   int
-	answers int
-	omit    map[int]string
-	low     map[int]time.Duration
-	mint    int
+	id          int64
+	limit       int
+	answers     int
+	omit        map[int]string
+	low         map[int]time.Duration
+	mint        int
+	limitStatus int
+	lost        map[string]bool
 }
 
 type fakeHead struct {
@@ -123,7 +125,7 @@ func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodGet && len(parts) == 4 && parts[0] == "repos" && parts[3] == "installation":
 		owned := g.installations[parts[1]]
-		if owned == nil {
+		if owned == nil || owned.lost[parts[2]] {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
@@ -143,6 +145,8 @@ func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 	case inst == nil:
 		githubtest.Unexpected(g.t, w, r)
+	case r.Method == http.MethodGet && r.URL.Path == "/rate_limit" && inst.limitStatus != 0:
+		writeBackfillFailure(w, inst.limitStatus)
 	case r.Method == http.MethodGet && r.URL.Path == "/rate_limit":
 		fmt.Fprintf(w, `{"resources":{"core":{"limit":%d,"used":1,"remaining":%d}}}`, inst.limit, inst.limit-1)
 	case r.Method == http.MethodGet && len(parts) == 6 && parts[0] == "repos" && parts[3] == "commits":

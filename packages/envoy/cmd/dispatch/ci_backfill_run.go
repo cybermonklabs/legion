@@ -76,7 +76,8 @@ type ciBackfillRun struct {
 	published     int
 	unreached     int
 	capped        int
-	unreadable    map[string]int
+	unread        []unreadHead
+	unreadHeld    map[string]int
 	lastSeq       uint64
 	lastEpoch     int64
 	failed        bool
@@ -87,6 +88,11 @@ type backfillRead struct {
 	answered int
 	failed   bool
 	covered  bool
+}
+
+type unreadHead struct {
+	head       backfillHead
+	step, kind string
 }
 
 func (r *ciBackfillRun) run(ctx context.Context) int {
@@ -105,7 +111,7 @@ func (r *ciBackfillRun) run(ctx context.Context) int {
 		return 1
 	}
 	r.installations = map[string]*backfillInstallation{}
-	r.unreadable = map[string]int{}
+	r.unreadHeld = map[string]int{}
 	var missing []string
 	for _, h := range heads {
 		owner := h.owner()
@@ -122,14 +128,16 @@ func (r *ciBackfillRun) run(ctx context.Context) int {
 			r.installations[owner] = inst
 		}
 		inst.heads++
+		if !slices.ContainsFunc(inst.repos, func(repo string) bool { return strings.EqualFold(repo, h.repo) }) {
+			inst.repos = append(inst.repos, h.repo)
+		}
 	}
 	if len(missing) > 0 {
 		fmt.Fprintf(r.err, "ci-backfill: no --steady-hour reading for %s, whose heads the run reads; give one for each installation\n", strings.Join(missing, ", "))
 		return 2
 	}
 	for _, owner := range r.owners() {
-		first := heads[slices.IndexFunc(heads, func(h backfillHead) bool { return h.owner() == owner })]
-		if err := r.allow(ctx, r.installations[owner], first); err != nil {
+		if err := r.allow(ctx, r.installations[owner]); err != nil {
 			fmt.Fprintf(r.err, "ci-backfill: %v\n", err)
 			return 1
 		}
@@ -139,11 +147,15 @@ func (r *ciBackfillRun) run(ctx context.Context) int {
 		inst := r.installations[h.owner()]
 		if inst.refused || inst.stopped() != nil {
 			inst.unread++
+			if cause := inst.stopped(); cause != nil && rateLimited(cause) {
+				r.failed = true
+				continue
+			}
 			step := "installation_stopped"
 			if inst.refused {
 				step = "installation_refused"
 			}
-			r.couldNotRead(ctx, h, step, contracts.GithubCheckRun)
+			r.unread = append(r.unread, unreadHead{head: h, step: step, kind: contracts.GithubCheckRun})
 			continue
 		}
 		owed, err := backfillOwed(ctx, r.pool, h, r.statusesOnly)
@@ -169,6 +181,7 @@ func (r *ciBackfillRun) run(ctx context.Context) int {
 			return 1
 		}
 	}
+	r.holdUnread(ctx)
 	var notWhole, running, noCI int
 	for _, read := range reads {
 		outcome, err := judgeBackfilled(ctx, r.pool, read.head, read.answered, read.failed)
@@ -194,15 +207,11 @@ func (r *ciBackfillRun) run(ctx context.Context) int {
 	r.stillHeld = held
 	code := 0
 	for _, inst := range r.installations {
-		cause := inst.stopped()
-		if cause != nil && rateLimited(cause) {
-			r.failed = true
-		}
-		if inst.refused || cause != nil {
+		if inst.refused || inst.stopped() != nil {
 			code = 1
 		}
 	}
-	if r.failed || len(r.unreadable) > 0 {
+	if r.failed || len(r.unread) > 0 {
 		code = 1
 	}
 	code, completion := r.recordCompletion(ctx, code)
@@ -222,25 +231,37 @@ func (r *ciBackfillRun) recordCompletion(ctx context.Context, code int) (int, st
 	if err := cievents.RecordFullBackfill(ctx, r.pool, r.generation, r.lane.durable, delivery.MergeWindowRefreshChannel, mergewindow.MergeWindowChannel); err != nil {
 		return 1, "not recorded: " + err.Error()
 	}
-	if len(r.unreadable) == 0 {
+	if len(r.unreadHeld) == 0 {
 		return code, "recorded"
 	}
 	heads := 0
-	for _, n := range r.unreadable {
+	for _, n := range r.unreadHeld {
 		heads += n
 	}
-	return code, fmt.Sprintf("recorded; %d heads of %d repositories it could not read held", heads, len(r.unreadable))
+	return code, fmt.Sprintf("recorded; %d heads of %d repositories it could not read held", heads, len(r.unreadHeld))
 }
 
-func (r *ciBackfillRun) couldNotRead(ctx context.Context, h backfillHead, step, kind string) {
-	r.unreadable[strings.ToLower(h.repo)]++
+func (r *ciBackfillRun) holdUnread(ctx context.Context) {
 	if r.statusesOnly {
 		return
 	}
-	cause := fmt.Sprintf("backfill:unread:%s:%s:%s:%d", step, h.repo, h.sha, r.started.UnixNano())
-	if err := cievents.HoldHead(ctx, r.pool, r.generation, h.repo, h.sha, kind, cause); err != nil {
-		fmt.Fprintf(r.err, "ci-backfill: %s %s: hold the head, which the run could not read: %v\n", h.repo, h.sha, err)
-		r.failed = true
+	for _, u := range r.unread {
+		outcome, err := judgeBackfilled(ctx, r.pool, u.head, 0, true)
+		if err != nil {
+			fmt.Fprintf(r.err, "ci-backfill: %s %s: read the head it could not read again: %v\n", u.head.repo, u.head.sha, err)
+			r.failed = true
+			continue
+		}
+		if outcome == backfillWhole || outcome == backfillRunning {
+			continue
+		}
+		cause := fmt.Sprintf("backfill:unread:%s:%s:%s:%d", u.step, u.head.repo, u.head.sha, r.started.UnixNano())
+		if err := cievents.HoldHead(ctx, r.pool, r.generation, u.head.repo, u.head.sha, u.kind, cause); err != nil {
+			fmt.Fprintf(r.err, "ci-backfill: %s %s: hold the head, which the run could not read: %v\n", u.head.repo, u.head.sha, err)
+			r.failed = true
+			continue
+		}
+		r.unreadHeld[strings.ToLower(u.head.repo)]++
 	}
 }
 
@@ -265,25 +286,33 @@ func (r *ciBackfillRun) owners() []string {
 	return owners
 }
 
-func (r *ciBackfillRun) allow(ctx context.Context, inst *backfillInstallation, h backfillHead) error {
+func (r *ciBackfillRun) allow(ctx context.Context, inst *backfillInstallation) error {
 	if err := r.pace.open(ctx); err != nil {
 		return err
 	}
-	owner, name, _ := strings.Cut(h.repo, "/")
-	token, err := r.github.RepositoryToken(ctx, owner, name)
-	if err != nil {
-		inst.halt(fmt.Errorf("ci-backfill: %s: mint the installation's token: %w", inst.owner, err))
-		fmt.Fprintf(r.err, "%v\n", inst.stopped())
-		return ctx.Err()
+	var token string
+	for i, repo := range inst.repos {
+		owner, name, _ := strings.Cut(repo, "/")
+		minted, err := r.github.RepositoryToken(ctx, owner, name)
+		if err == nil {
+			token = minted
+			break
+		}
+		if ctx.Err() != nil || rateLimited(err) || i == len(inst.repos)-1 {
+			inst.halt(fmt.Errorf("ci-backfill: %s: mint the installation's token through %s: %w", inst.owner, repo, err))
+			fmt.Fprintf(r.err, "%v\n", inst.stopped())
+			return ctx.Err()
+		}
+		fmt.Fprintf(r.err, "ci-backfill: %s: mint the installation's token through %s: %v; the run tries %s next\n", inst.owner, repo, err, inst.repos[i+1])
 	}
 	r.wire.register(token, inst)
-	_, status, header, err := r.github.Read(ctx, token, "/rate_limit")
+	body, status, header, err := r.github.Read(ctx, token, "/rate_limit")
 	switch {
 	case inst.stopped() != nil:
 	case err != nil:
 		inst.halt(fmt.Errorf("ci-backfill: %s: read GET /rate_limit: %w", inst.owner, err))
 	case status != 200:
-		inst.halt(fmt.Errorf("ci-backfill: %s: GET /rate_limit answered %d", inst.owner, status))
+		inst.halt(fmt.Errorf("ci-backfill: %s: GET /rate_limit: %w", inst.owner, githubapp.CheckResponse(status, header, body)))
 	default:
 		_, err := fmt.Sscan(header.Get("X-RateLimit-Limit"), &inst.limit)
 		if err != nil || inst.limit <= 0 {
@@ -324,7 +353,7 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 		}
 		fmt.Fprintf(r.err, "ci-backfill: %s %s: %s: %v\n", h.repo, h.sha, what, err)
 		read.failed = true
-		r.couldNotRead(ctx, h, step, kind)
+		r.unread = append(r.unread, unreadHead{head: h, step: step, kind: kind})
 		return read
 	}
 	owner, name, _ := strings.Cut(h.repo, "/")

@@ -88,6 +88,7 @@ type backfillInstallation struct {
 	allowance     int
 	refused       bool
 	heads, unread int
+	repos         []string
 
 	mu                       sync.Mutex
 	stop                     error
