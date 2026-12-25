@@ -2,16 +2,154 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+func TestARecoveryWithClosedHistoryFinishesWithoutAnotherListing(t *testing.T) {
+	t.Parallel()
+	w, client, _, _, _ := bootingRepositoryRig(t, &installations{})
+	var logs testlog.Buffer
+	w.log = slog.New(slog.NewTextHandler(&logs, nil))
+	w.recovering = map[string]bool{"acme/widgets": true, "zeta/tools": true}
+	for n := range 128 {
+		client.show(issue(fmt.Sprintf("LEGION-81%03d", n), "zeta/tools", "done", true, "", 1))
+	}
+	const first, second = "LEGION-82000", "LEGION-82001"
+	client.show(issue(first, "acme/widgets", "todo", true, "", 1),
+		issue("LEGION-82002", "zeta/tools", "triage", true, "", 1),
+		issue(second, "zeta/tools", "todo", true, "", 1))
+
+	original := w.pool
+	var recordedWhilePreparing bool
+	w.dispatch = &recoveryWithConcurrentRecord{repositoryDispatch: client, record: func(ctx context.Context) error {
+		recordedWhilePreparing = true
+		return store.Transact(pg.InClass(ctx, pg.ClassFacts), original, func(ctx context.Context, tx pgx.Tx) error {
+			row := anchorOn(first, "acme/widgets")
+			row.LastDispatchSeq = 2
+			if _, err := seedIssueAt(ctx, tx, w.records, row, row.Phase); err != nil {
+				return err
+			}
+			return openTreeTx(ctx, tx, "LEGION", first)
+		})
+	}}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cfg := w.pool.Config()
+	budget := &recoveryQueryBudget{cancel: cancel}
+	cfg.ConnConfig.Tracer = multitracer.New(cfg.ConnConfig.Tracer, budget)
+	raw, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(raw.Close)
+	project := w.pool.Project()
+	w.pool = store.NewPool(raw)
+	w.pool.UseProject(project)
+
+	w.recoverRepositories(ctx)
+	if !recordedWhilePreparing {
+		t.Fatal("the listing never reached the event-log read that records the concurrent issue before the gate")
+	}
+	if pending := w.recoveringReasons(); len(pending) != 0 {
+		t.Fatalf("the recovery left %v after %d statements addressed to individual historical issues:\n%s", pending, budget.used, logs.String())
+	}
+	if row := recordedIssue(t, w, first); row == nil || row.LastDispatchSeq != 2 {
+		t.Errorf("the recovery lost the freshly recorded issue at sequence 2: %+v", row)
+	}
+	if row := recordedIssue(t, w, second); row == nil {
+		t.Errorf("the recovery did not record %s", second)
+	}
+	if rows := rowCount(t, w, `select count(*) from dispatch_issues where key like 'LEGION-81%' and status = 'done'`); rows != 128 {
+		t.Errorf("the recovery mirrored %d closed issues, want 128", rows)
+	}
+	w.recoverRepositories(ctx)
+	if reads := client.listingCount(); reads != 1 {
+		t.Errorf("the recovery listed Dispatch %d times, want one listing", reads)
+	}
+}
+
+func TestARecoveryRetriesOnlyTheRepositoryOfAStaleClosedSummary(t *testing.T) {
+	t.Parallel()
+	w, client, _, _, _ := bootingRepositoryRig(t, &installations{})
+	const stale, eligible = "LEGION-81000", "LEGION-82000"
+	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return w.records.PutDispatchIssue(ctx, tx, record.DispatchReading{
+			Key: stale, Project: "LEGION", Seq: 2, Status: record.Carry("backlog"), Applied: true,
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w.recovering = map[string]bool{"acme/widgets": true, "zeta/tools": true}
+	client.show(issue(stale, "zeta/tools", "done", true, "", 1),
+		issue(eligible, "acme/widgets", "todo", true, "", 1))
+	w.recoverRepositories(t.Context())
+
+	if reasons := w.recoveringReasons(); len(reasons) != 1 || !strings.HasPrefix(reasons[0], "zeta/tools:") {
+		t.Fatalf("the first listing left %v to recover, want only zeta/tools", reasons)
+	}
+	if row := recordedIssue(t, w, eligible); row == nil {
+		t.Errorf("the fresh listing did not record %s", eligible)
+	}
+	var status string
+	if err := w.pool.QueryRow(t.Context(), `select status from dispatch_issues where key = $1`, stale).Scan(&status); err != nil || status != "backlog" {
+		t.Fatalf("the mirror after a stale listing has status %q (%v), want backlog from the later event", status, err)
+	}
+
+	client.show(issue(stale, "zeta/tools", "backlog", true, "", 2))
+	w.recoverRepositories(t.Context())
+	if reads, pending := client.listingCount(), w.recoveringReasons(); reads != 2 || len(pending) != 0 {
+		t.Errorf("after the fresh listing the recovery listed Dispatch %d times and left %v, want two listings and nothing left to recover", reads, pending)
+	}
+}
+
+type recoveryWithConcurrentRecord struct {
+	*repositoryDispatch
+	record func(context.Context) error
+}
+
+func (d *recoveryWithConcurrentRecord) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
+	if key == "LEGION-82002" {
+		if err := d.record(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return d.repositoryDispatch.EventsAfter(ctx, key, after)
+}
+
+type recoveryQueryBudget struct {
+	cancel context.CancelFunc
+	used   int
+}
+
+func (b *recoveryQueryBudget) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if len(data.Args) != 0 {
+		if key, ok := data.Args[0].(string); ok && strings.HasPrefix(key, "LEGION-81") {
+			b.used++
+			if b.used == 96 {
+				b.cancel()
+			}
+		}
+	}
+	return ctx
+}
+
+func (*recoveryQueryBudget) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func TestAnEditOfAnUnrecordedIssuesRepositoryDuringARecoveryIsApplied(t *testing.T) {
 	t.Parallel()

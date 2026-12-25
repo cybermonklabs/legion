@@ -925,13 +925,30 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 	}
 	live := record.LiveRoots(issues, facts)
 
+	var withoutAdmission map[string]int64
+	if !boot {
+		withoutAdmission, err = a.recoveryListingSequences(ctx, tx, summaries)
+		if err != nil {
+			return nil, err
+		}
+	}
 	caughtUp := position.Reached(target)
 	deferred := make(map[string]intake.DispatchIssue)
 	var refused []string
 	for _, summary := range parentsFirst(summaries) {
-		outcome, err := a.applySummary(ctx, tx, summary, live, !caughtUp)
-		if err != nil {
-			return nil, err
+		var outcome summaryOutcome
+		if applied, found := withoutAdmission[summary.Key]; found && !summaryCanAdmit(summary) {
+			switch {
+			case a.summaryOutdated(summary, applied):
+				outcome = summaryStale
+			case !caughtUp && summary.Seq > 0:
+				outcome = summaryHeld
+			}
+		} else {
+			outcome, err = a.applySummary(ctx, tx, summary, live, !caughtUp)
+			if err != nil {
+				return nil, err
+			}
 		}
 		switch outcome {
 		case summaryHeld:
@@ -958,6 +975,35 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 	}
 	op.endFact(ctx)
 	return refused, nil
+}
+
+func summaryCanAdmit(summary intake.DispatchIssue) bool {
+	return summary.Status == "todo" && (summary.HandedOver || summary.Parent != "") ||
+		summary.LabelledTriageRoot() && summary.LabelSetByPerson() || summary.LinksKnown
+}
+
+func (a *Admission) recoveryListingSequences(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue) (map[string]int64, error) {
+	var inactive []string
+	for _, summary := range summaries {
+		if !summaryCanAdmit(summary) {
+			inactive = append(inactive, summary.Key)
+		}
+	}
+	if len(inactive) == 0 {
+		return nil, nil
+	}
+	stored, err := a.store.IssuesOf(ctx, tx, a.project, inactive)
+	if err != nil {
+		return nil, fmt.Errorf("read recovery's recorded issues: %w", err)
+	}
+	applied, err := a.store.DispatchIssuesApplied(ctx, tx, inactive)
+	if err != nil {
+		return nil, fmt.Errorf("read recovery's applied Dispatch sequences: %w", err)
+	}
+	for _, issue := range stored {
+		delete(applied, issue.Key)
+	}
+	return applied, nil
 }
 
 func parentsFirst(summaries []intake.DispatchIssue) []intake.DispatchIssue {
@@ -1185,12 +1231,16 @@ func (a *Admission) unrecordedSummaryStale(ctx context.Context, tx pgx.Tx, summa
 	if err != nil {
 		return false, fmt.Errorf("read how far the daemon has applied the issue facts of %s: %w", summary.Key, err)
 	}
+	return a.summaryOutdated(summary, applied), nil
+}
+
+func (a *Admission) summaryOutdated(summary intake.DispatchIssue, applied int64) bool {
 	if !record.Outdated(record.ReadSeq, applied, summary.Seq) {
-		return false, nil
+		return false
 	}
 	a.log.Debug("admission: the listing is older than an issue fact of the issue the daemon applied; it records nothing",
 		"issue", summary.Key, "listed", summary.Seq, "applied", applied)
-	return true, nil
+	return true
 }
 
 func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored record.Issue, observation intake.DispatchIssue) error {

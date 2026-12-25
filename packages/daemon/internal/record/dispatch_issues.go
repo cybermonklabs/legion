@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type DispatchIssueRow struct {
@@ -46,12 +47,52 @@ type DispatchReading struct {
 }
 
 func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading DispatchReading) error {
+	args, err := dispatchIssueArgs(reading)
+	if err != nil || args == nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, putDispatchIssueSQL, args...)
+	if err != nil {
+		return fmt.Errorf("put the Dispatch copy of %s: %w", reading.Key, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return s.PutDispatchClaim(ctx, tx, reading.Key, reading.ClaimedBy, reading.ClaimSeq)
+}
+
+func (s *Postgres) PutDispatchIssues(ctx context.Context, tx pgx.Tx, readings []DispatchReading) error {
+	batch := &pgx.Batch{}
+	for _, reading := range readings {
+		args, err := dispatchIssueArgs(reading)
+		if err != nil {
+			return err
+		}
+		if args == nil {
+			continue
+		}
+		batch.Queue(putDispatchIssueSQL, args...).Exec(func(tag pgconn.CommandTag) error {
+			noteRowsWritten(ctx, tag)
+			return nil
+		})
+		if reading.ClaimSeq > 0 {
+			batch.Queue(putDispatchClaimSQL, reading.Key, reading.ClaimedBy, reading.ClaimSeq).Exec(func(tag pgconn.CommandTag) error {
+				noteRowsWritten(ctx, tag)
+				return nil
+			})
+		}
+	}
+	if batch.Len() == 0 {
+		return nil
+	}
+	return tx.SendBatch(ctx, batch).Close()
+}
+
+func dispatchIssueArgs(reading DispatchReading) ([]any, error) {
 	if !reading.Status.Carried && !reading.Parent.Carried && !reading.Blockers.Carried &&
 		!reading.Labels.Carried && !reading.Rank.Carried {
-		return fmt.Errorf("put the Dispatch copy of %s: the reading at %d carries no value", reading.Key, reading.Seq)
+		return nil, fmt.Errorf("put the Dispatch copy of %s: the reading at %d carries no value", reading.Key, reading.Seq)
 	}
 	if reading.Seq == 0 {
-		return nil
+		return nil, nil
 	}
 	status, rank := carriedOr(reading.Status, ""), carriedOr(reading.Rank, "")
 	blockers, labels := carriedOr(reading.Blockers, nil), carriedOr(reading.Labels, nil)
@@ -62,7 +103,16 @@ func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading Disp
 		labels = []string{}
 	}
 	parent := ParentOf(carriedOr(reading.Parent, ""))
-	tag, err := tx.Exec(ctx, `insert into dispatch_issues as held (key, project, dispatch_seq,
+	return []any{reading.Key, reading.Project, reading.Seq,
+		status, reading.Status.Carried,
+		parent, reading.Parent.Carried,
+		blockers, reading.Blockers.Carried,
+		labels, reading.Labels.Carried,
+		rank, reading.Rank.Carried,
+		reading.Applied}, nil
+}
+
+const putDispatchIssueSQL = `insert into dispatch_issues as held (key, project, dispatch_seq,
 			status, status_seq, parent, parent_seq, blockers, blockers_seq, labels, labels_seq, rank, rank_seq, applied_seq)
 		values ($1, $2, $3::bigint,
 			$4, case when $5 then $3 else 0 end,
@@ -89,20 +139,7 @@ func (s *Postgres) PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading Disp
 			or ($9 and (held.blockers_seq = 0 or held.blockers_seq < $3))
 			or ($11 and (held.labels_seq = 0 or held.labels_seq < $3))
 			or ($13 and (held.rank_seq = 0 or held.rank_seq < $3))
-			or ($14 and held.applied_seq < $3)`,
-		reading.Key, reading.Project, reading.Seq,
-		status, reading.Status.Carried,
-		parent, reading.Parent.Carried,
-		blockers, reading.Blockers.Carried,
-		labels, reading.Labels.Carried,
-		rank, reading.Rank.Carried,
-		reading.Applied)
-	if err != nil {
-		return fmt.Errorf("put the Dispatch copy of %s: %w", reading.Key, err)
-	}
-	noteRowsWritten(ctx, tag)
-	return s.PutDispatchClaim(ctx, tx, reading.Key, reading.ClaimedBy, reading.ClaimSeq)
-}
+			or ($14 and held.applied_seq < $3)`
 
 func carriedOr[T any](value Carried[T], none T) T {
 	if value.Carried {
@@ -139,16 +176,17 @@ func (s *Postgres) PutDispatchClaim(ctx context.Context, tx pgx.Tx, key, holder 
 	if seq <= 0 {
 		return nil
 	}
-	tag, err := tx.Exec(ctx, `insert into dispatch_claims (key, claimed_by, claim_seq) values ($1, $2, $3)
-		on conflict (key) do update set claimed_by = excluded.claimed_by, claim_seq = excluded.claim_seq
-		where dispatch_claims.claim_seq < excluded.claim_seq`,
-		key, holder, seq)
+	tag, err := tx.Exec(ctx, putDispatchClaimSQL, key, holder, seq)
 	if err != nil {
 		return fmt.Errorf("put the Dispatch claim of %s: %w", key, err)
 	}
 	noteRowsWritten(ctx, tag)
 	return nil
 }
+
+const putDispatchClaimSQL = `insert into dispatch_claims (key, claimed_by, claim_seq) values ($1, $2, $3)
+		on conflict (key) do update set claimed_by = excluded.claimed_by, claim_seq = excluded.claim_seq
+		where dispatch_claims.claim_seq < excluded.claim_seq`
 
 func (s *Postgres) DispatchIssueApplied(ctx context.Context, tx pgx.Tx, key string) (int64, error) {
 	var seq int64
@@ -160,6 +198,27 @@ func (s *Postgres) DispatchIssueApplied(ctx context.Context, tx pgx.Tx, key stri
 		return 0, fmt.Errorf("read the sequence of the newest issue fact of %s the daemon applied: %w", key, err)
 	}
 	return seq, nil
+}
+
+func (s *Postgres) DispatchIssuesApplied(ctx context.Context, tx pgx.Tx, keys []string) (map[string]int64, error) {
+	rows, err := tx.Query(ctx, `select key, applied_seq from dispatch_issues where key = any($1::text[])`, keys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	applied := make(map[string]int64, len(keys))
+	for _, key := range keys {
+		applied[key] = 0
+	}
+	for rows.Next() {
+		var key string
+		var seq int64
+		if err := rows.Scan(&key, &seq); err != nil {
+			return nil, err
+		}
+		applied[key] = seq
+	}
+	return applied, rows.Err()
 }
 
 func (s *Postgres) DispatchClaim(ctx context.Context, tx pgx.Tx, key string) (string, error) {
