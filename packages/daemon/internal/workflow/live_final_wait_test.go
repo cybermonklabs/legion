@@ -234,8 +234,16 @@ func (closingEnds) SettleFact(ctx context.Context, _ pgx.Tx) error {
 
 func TestAClosingFactReadsAWorkerWhoseRunAppearsAfterSampling(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"a cached read predates the run", "a new launch has no cached read"} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		newLaunch bool
+		relaunch  bool
+	}{
+		{name: "a cached read predates the run"},
+		{name: "a new launch has no cached read", newLaunch: true},
+		{name: "a relaunch answers before the next refresh expires", relaunch: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			raw := migratedPool(t)
 			pool := testpg.ForProject(raw)
@@ -274,11 +282,12 @@ func TestAClosingFactReadsAWorkerWhoseRunAppearsAfterSampling(t *testing.T) {
 			early := record.LaunchKey{Claim: h.workers["LEGION-209"], Generation: 2}
 			late := record.LaunchKey{Claim: h.workers["LEGION-210"], Generation: 2}
 			lateStart := late
-			if name == "a new launch has no cached read" {
+			if tc.newLaunch {
 				lateStart.Generation++
 			}
 			batches := 0
-			engine.cfg.OpenTotals = testTotals(func(agents []claim.Token) (FactReads, FactPendingFinals) {
+			expired := false
+			openTotals := testTotals(func(agents []claim.Token) (FactReads, FactPendingFinals) {
 				batches++
 				switch batches {
 				case 1:
@@ -288,8 +297,25 @@ func TestAClosingFactReadsAWorkerWhoseRunAppearsAfterSampling(t *testing.T) {
 						}
 					}
 					start("LEGION-209", early.Generation, read(2, 3))
+					if tc.relaunch {
+						seedRecord(t, raw, func(tx pgx.Tx) error {
+							return h.store.KeepFinal(ctx, tx, root, read(2, 1), "")
+						})
+						replacement := record.LaunchKey{Claim: root.Claim, Generation: root.Generation + 1}
+						if _, err := raw.Exec(ctx, `update claims set generation = $2 where token = $1`, string(root.Claim), int64(replacement.Generation)); err != nil {
+							t.Fatal(err)
+						}
+						return FactReads{replacement: read(1, 1)}, nil
+					}
 					return FactReads{root: read(2, 2), early: read(1, 3), late: read(2, 5)}, nil
 				case 2:
+					if tc.relaunch {
+						if !slices.Contains(agents, early.Claim) {
+							t.Fatalf("the refresh requested %v, missing the newly started worker %s", agents, early.Claim)
+						}
+						expired = true
+						return nil, nil
+					}
 					if !slices.Equal(agents, []claim.Token{early.Claim}) {
 						t.Fatalf("the first refresh requested %v, want only %s", agents, early.Claim)
 					}
@@ -310,12 +336,29 @@ func TestAClosingFactReadsAWorkerWhoseRunAppearsAfterSampling(t *testing.T) {
 					return nil, nil
 				}
 			})
+			engine.cfg.OpenTotals = func(ctx context.Context) TotalsWindow {
+				window := openTotals(ctx)
+				window.Err = func() error {
+					if expired {
+						return context.DeadlineExceeded
+					}
+					return nil
+				}
+				return window
+			}
 			fact := intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: root.Claim}
 			if _, err := intake.ApplyFact(ctx, pool, "test", "late-end", fact, h); err != nil {
 				t.Fatal(err)
 			}
-			if want := []record.ModelCalls{{Model: modelA, Calls: 1}}; !slices.Equal(h.counts[late.Claim], want) {
-				t.Fatalf("the late run counted %v after %d read batches, want %v", h.counts[late.Claim], batches, want)
+			counted := late.Claim
+			if tc.relaunch {
+				if !expired {
+					t.Fatal("the second batch never reached the read deadline")
+				}
+				counted = root.Claim
+			}
+			if want := []record.ModelCalls{{Model: modelA, Calls: 1}}; !slices.Equal(h.counts[counted], want) {
+				t.Fatalf("run of %s counted %v after %d read batches, want %v", counted, h.counts[counted], batches, want)
 			}
 		})
 	}

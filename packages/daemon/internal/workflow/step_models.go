@@ -238,10 +238,17 @@ func (applied appliedFact) bindEnds(requested map[endReadKey]uint64, reads FactR
 	if applied.ends == nil {
 		applied.ends = make(map[endReadKey]*record.LaunchRead, len(requested))
 	}
-	for key, baseline := range requested {
+	byWorker := make(map[claim.Token][]endReadKey, len(requested))
+	for key := range requested {
 		applied.ends[key] = nil
-		if read, ok := reads[key.launch]; ok && read.Totals.Read >= baseline {
-			applied.ends[key] = &read
+		byWorker[key.launch.Claim] = append(byWorker[key.launch.Claim], key)
+	}
+	for launch, read := range reads {
+		for _, key := range byWorker[launch.Claim] {
+			if launch.Generation < key.launch.Generation || launch == key.launch && read.Totals.Read < requested[key] {
+				continue
+			}
+			applied.ends[endReadKey{run: key.run, launch: launch}] = &read
 		}
 	}
 	return applied
