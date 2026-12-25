@@ -643,6 +643,61 @@ test("experiment rows come by their own stored effort, and a ranking of another 
   }
 });
 
+test("a later experiments page has only its rows and the selection's receipt", async () => {
+  const model = openModel(":memory:", migrations);
+  // 52 experiments with one session each, so the scope has two pages.
+  const ids = Array.from({ length: 52 }, (_, i) => `trial-${String(i).padStart(2, "0")}`);
+  const sources = rankedFixture();
+  sources.experiments = async function* () {
+    for (const [i, experimentId] of ids.entries())
+      yield {
+        experimentId,
+        host: "good",
+        sessionId: `many-${i}`,
+        title: null,
+        role: "worker",
+        startedAt: t + 50 * hour,
+        endedAt: t + 51 * hour,
+        evidence: "experiment_path",
+      };
+  };
+  sources.transcriptSpans = async function* () {
+    for (const [i] of ids.entries())
+      yield { host: "good", sessionId: `many-${i}`, from: t + 50 * hour, to: t + 51 * hour };
+  };
+  try {
+    await model.refresh(sources, threeDays, new AbortController().signal, refresh);
+    const handle = createHandler(routes({ model, sources }));
+    const query = `${ids.map((id) => `experiment=${id}`).join("&")}&hours=24`;
+    const read = async (cursor: string) => {
+      const response = await handle(
+        new Request(`http://localhost/api/timeline?${query}${cursor}`, { headers: header })
+      );
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    const first = timelineSchema.parse(await read(""));
+    expect([first.totals.experiments, first.experiments?.rows.length]).toEqual([52, 50]);
+    const body = await read(
+      `&generation=${first.receipt.generation}&cursor=${encodeURIComponent(first.experiments?.next ?? "")}`
+    );
+    // No totals, density or bucket size, and no hosts' coverage lines: those are the first
+    // page's alone.
+    expect(Object.keys(body).sort()).toEqual(["experiments", "issues", "receipt"]);
+    const second = timelineMoreSchema.parse(body);
+    expect(second.experiments?.rows.map(({ id }) => id)).toEqual(["trial-50", "trial-51"]);
+    expect(first.receipt.coverage.some(({ source }) => source === "transcripts")).toBe(true);
+    expect(second.receipt).toEqual({
+      ...first.receipt,
+      coverage: first.receipt.coverage.filter(
+        ({ source }) => source !== "intervals" && source !== "transcripts"
+      ),
+    });
+  } finally {
+    model.close();
+  }
+});
+
 test("reports missing model coverage, clips partial windows, and serves the last good result after a source fails", async () => {
   const model = openModel(":memory:", migrations);
   const sources = fixture();
