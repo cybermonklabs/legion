@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testwait"
+	"github.com/sjawhar/legion/tools/quality/internal/process"
 )
 
 func Env(home string) []string {
@@ -99,7 +100,10 @@ func gitAt(t testing.TB, repo string, extraEnv []string, args ...string) string 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	start := time.Now()
+	runErr := cmd.Run()
+	process.Row154Child(start, time.Now(), cmd, runErr, 2)
+	if err := runErr; err != nil {
 		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, stderr.String())
 	}
 	return strings.TrimRight(stdout.String(), "\n")
