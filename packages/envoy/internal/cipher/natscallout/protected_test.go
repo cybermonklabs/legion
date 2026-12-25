@@ -135,6 +135,8 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 				kept = []string{
 					"$JS.API.CONSUMER.CREATE.ENVOY_CI_COPIES.dispatch-ci",
 					"$JS.API.CONSUMER.CREATE.ENVOY_CI_RECEIPTS.dispatch-ci-receipts",
+					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications.>",
 				}
 			case config.NATSDaemon:
 				owner = natsgrant.DaemonOwner()
@@ -178,13 +180,15 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 			require.Equal(t, natsgrant.OperatorOwner(phase), decision.Owner)
 			var denied, kept []string
 			if phase != natsgrant.OperatorPhaseReleased {
-				denied = append(denied, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events")
+				denied = append(denied, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events",
+					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications")
 			}
 			if phase == natsgrant.OperatorPhaseHeld {
 				denied = append(denied, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-events",
 					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.dispatch-ci-notifications",
 					"$JS.API.CONSUMER.DELETE.ENVOY_CI_COPIES.dispatch-ci", "$JS.API.CONSUMER.DELETE.ENVOY_CI_RECEIPTS.dispatch-ci-receipts")
-				kept = append(kept, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.dispatch-ci")
+				kept = append(kept, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.dispatch-ci",
+					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.clickhouse-notifications")
 				current, err := strconv.Atoi(strings.TrimPrefix(bus.RetentionDurable, "keep-to-max-age-g"))
 				require.NoError(t, err)
 				for generation := 1; generation < current; generation++ {
@@ -211,6 +215,87 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 		require.Equal(t, natsgrant.ClickHouseOwner(), decision.Owner)
 		check(t, req, decision, nil, []string{"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.clickhouse-notifications"}, true)
 	})
+}
+
+// clickhouse-notifications across a hold, each call under the grant the auth service issues: the
+// topology service creates it at its row's configuration, the operator is refused its delete while
+// no hold is set or one is being prepared, the held operator deletes it and is refused its create,
+// and the topology service creates it again. The breaks it catches are either call left off the
+// owner list, the operator's create on it, and a delete kept outside the hold.
+func TestTheHeldOperatorDeletesClickHousesConsumerAndTheTopologyServiceMakesItAgain(t *testing.T) {
+	const (
+		create = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications"
+		remove = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.clickhouse-notifications"
+	)
+	keys := testnats.NewCalloutKeys(t)
+	adminSeed, adminKey := testnats.User(t)
+	url := testnats.StartWithCallout(t, keys, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
+	admin, err := testnats.ConnectSeed(t, url, adminSeed)
+	require.NoError(t, err)
+	t.Cleanup(admin.Close)
+	_, err = testnatsstream.Provision([]string{url}, testnatsstream.Settings{Environment: testnats.SeedOnly(adminSeed)})
+	require.NoError(t, err)
+	js, err := jetstream.New(admin)
+	require.NoError(t, err)
+
+	now := time.Now()
+	settings := serviceSettings(t, url, keys)
+	tokens := map[string]platformToken{}
+	settings.Services = nil
+	for _, kind := range []config.NATSServiceKind{config.NATSTopology, config.NATSOperator} {
+		account := "system:serviceaccount:example-ns:" + string(kind)
+		settings.Services = append(settings.Services, config.NATSService{Kind: kind, Account: inCluster(account), AllProjects: true})
+		tokens[string(kind)] = platformToken{account: account, issued: now, expiry: now.Add(time.Hour)}
+	}
+	signer := newHoldSigner(t)
+	stub := &holdStub{}
+	generation := uint64(0)
+	setPhase := func(phase natsgrant.OperatorPhase) {
+		generation++
+		stub.set(rowOf(signer.reading(t, generation, phase, "example-hold")))
+	}
+	setPhase(natsgrant.OperatorPhaseReleased)
+	startServiceWith(t, settings, Deps{ServiceToken: serviceTokens(tokens), Hold: NewHoldView(stub.read, signer.HoldKeys, nil, nil)}, Decide)
+
+	var declared *nats.ConsumerConfig
+	for _, store := range topology.Declared() {
+		for _, consumer := range store.Consumers {
+			if store.Name() == bus.Stream && consumer.Config.Durable == bus.ClickHouseDurable {
+				declared = &consumer.Config
+			}
+		}
+	}
+	require.NotNil(t, declared, "the topology table declares no clickhouse-notifications")
+	body := map[string]any{"stream_name": bus.Stream, "config": declared, "action": "create"}
+	requireHeld := func(want bool) {
+		t.Helper()
+		_, err := js.Consumer(t.Context(), bus.Stream, bus.ClickHouseDurable)
+		if want {
+			require.NoError(t, err)
+			return
+		}
+		require.ErrorIs(t, err, jetstream.ErrConsumerNotFound)
+	}
+	operator := func(phase natsgrant.OperatorPhase) *operatorConn {
+		t.Helper()
+		setPhase(phase)
+		return connectWith(t, url, nats.UserInfo(natscred.ServiceUser, string(config.NATSOperator)), natsgrant.OperatorInbox)
+	}
+
+	topologyClient := connectWith(t, url, nats.UserInfo(natscred.ServiceUser, string(config.NATSTopology)), natsgrant.TopologyInbox)
+	requireHeld(false)
+	succeeds(t, topologyClient.Conn, create, body)
+	for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare} {
+		operator(phase).refused(t, remove, nil)
+		requireHeld(true)
+	}
+	held := operator(natsgrant.OperatorPhaseHeld)
+	succeeds(t, held.Conn, remove, nil)
+	requireHeld(false)
+	held.refused(t, create, body)
+	requireHeld(false)
+	succeeds(t, topologyClient.Conn, create, body)
+	requireHeld(true)
 }
 
 func TestProtectedConsumerCalloutRefusesToStartWithout(t *testing.T) {

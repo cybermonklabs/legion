@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The protected-consumer inventory keeps two more calls on ClickHouse's `clickhouse-notifications`:
+  its create for the topology service, whose table declares the consumer, and its delete for the
+  operator while the writer hold is `held`. The operator keeps the create in no phase, and the delete
+  in no other. An auth service whose release has the inventory without these calls refuses
+  `envoy-infra topology apply` that create, so update the broker before a run that makes the consumer.
+time: 2026-12-25T16:23:19Z
+custom:
+  Issue: INFRA-7052

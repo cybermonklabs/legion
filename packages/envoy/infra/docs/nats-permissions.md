@@ -15,6 +15,7 @@ It adds the private-projects bucket grants described below.
 The auth service and the GCP hubs add the stack's protected-consumer denies where they issue or render each grant.
 The inventory uses the stack's project keys and listener machine ids and denies create, delete, pause, reset, pull and acknowledgement forms reached by an allow unless the owner list keeps the call.
 It protects both names of each alternating pair and retention generations `keep-to-max-age-g1` through `keep-to-max-age-g32`.
+Of ClickHouse's `clickhouse-notifications`, the topology service keeps the create and the held operator the delete, so that the topology Job can make again a consumer deleted under a hold; the operator keeps the create in no phase, and the delete in `held` alone.
 The builders' lists alone are not an issued grant.
 The auth service requires `BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS`; the hubs take the same lists in `protectedConsumers`.
 

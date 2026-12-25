@@ -125,7 +125,7 @@ func protectedTestKeeps(owner, key string, name protectedTestName, call string, 
 	case "daemon":
 		return name.family == "daemon" && (call == "create" || call == "pull" || call == "ack")
 	case "held":
-		return call == "delete" && (name.family == "dispatch-ci" || name.family == "retention" && name.generation < current)
+		return call == "delete" && (name.family == "dispatch-ci" || name.family == "clickhouse" || name.family == "retention" && name.generation < current)
 	case "clickhouse":
 		return name.family == "clickhouse" && (call == "pull" || call == "ack")
 	case "proof-frontier":
@@ -135,7 +135,7 @@ func protectedTestKeeps(owner, key string, name protectedTestName, call string, 
 	case "ossv-find-consumers":
 		return name.family == "ossv-find" && call == "create"
 	case "topology":
-		return name.family == "provisioned" && call == "create"
+		return (name.family == "provisioned" || name.family == "clickhouse") && call == "create"
 	}
 	return false
 }
