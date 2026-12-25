@@ -119,6 +119,24 @@ func (b *liveDispatch) takeStatusWrite(key string, marked bool, req *http.Reques
 	}
 	b.mu.Lock()
 	issue := b.issues[key]
+	if !marked && write.Status == "" {
+		if write.Actor.ID != dispatch.DaemonSession(key) || write.ExpectedSequence <= 0 {
+			b.mu.Unlock()
+			http.Error(w, "revision check requires the daemon actor and issue sequence", http.StatusBadRequest)
+			return
+		}
+		if write.ExpectedSequence != b.lastSeq(key) {
+			b.mu.Unlock()
+			answerRefusal(w, http.StatusConflict, "ISSUE_CHANGED", "the issue changed before the revision check")
+			return
+		}
+		answer := b.issueBody(key)
+		b.mu.Unlock()
+		if err := json.NewEncoder(w).Encode(answer); err != nil && !clientGone(req, err) {
+			b.t.Errorf("write the Dispatch revision of %s: %v", key, err)
+		}
+		return
+	}
 	retain := marked || b.retainedWrites[key]
 	if retain && write.ExpectedSequence != b.lastSeq(key) {
 		b.mu.Unlock()

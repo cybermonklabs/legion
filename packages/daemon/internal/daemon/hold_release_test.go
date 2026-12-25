@@ -1114,20 +1114,25 @@ func TestAHeldRootKeepsItsPlaceOnTheRuntimeWhileTheRootBehindItTakesAFreeSlot(t 
 
 func TestBootReadmitsTheCaughtUpRootWhileTheDispatchBacklogRemains(t *testing.T) {
 	t.Parallel()
-	bootReadmitsCaughtUpRoot(t, "")
+	bootReadmitsCaughtUpRoot(t, "", false)
 }
 
 func TestBootReadmitsARootWithACommentAfterItsLastIssueUpdate(t *testing.T) {
 	t.Parallel()
-	bootReadmitsCaughtUpRoot(t, "comment.created")
+	bootReadmitsCaughtUpRoot(t, "comment.created", false)
 }
 
 func TestBootReadmitsARootWithACheckAfterItsLastIssueUpdate(t *testing.T) {
 	t.Parallel()
-	bootReadmitsCaughtUpRoot(t, "check.state_changed")
+	bootReadmitsCaughtUpRoot(t, "check.state_changed", false)
 }
 
-func bootReadmitsCaughtUpRoot(t *testing.T, tail string) {
+func TestBootKeepsTheRootHeldWhenDispatchChangesBeforeTheGrant(t *testing.T) {
+	t.Parallel()
+	bootReadmitsCaughtUpRoot(t, "", true)
+}
+
+func bootReadmitsCaughtUpRoot(t *testing.T, tail string, changeBeforeGrant bool) {
 	t.Helper()
 	ctx := t.Context()
 	p := newLiveProofWith(t, workflowNATS(t), false, true)
@@ -1191,12 +1196,50 @@ func bootReadmitsCaughtUpRoot(t *testing.T, tail string) {
 			arrived, allow, sync.OnceFunc(func() { close(arrived) }), sync.OnceFunc(func() { close(allow) }),
 		}
 	}
+	var raceArmed, issueChanged, grantRefused atomic.Bool
+	changeIssue := sync.OnceFunc(func() {
+		p.board.place(returned, "todo", "", false)
+		p.board.retainIssueUpdate(returned, 3, "todo", "", false, "labels")
+		p.board.sequence(returned, "A", 3)
+		issueChanged.Store(true)
+	})
 	server := httptest.NewServer(sharedScratchBroker().answersWhoami(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if gate, ok := gates[req.URL.Path]; ok && req.URL.Query().Has("ids") {
 			gate.signal()
 			select {
 			case <-gate.allow:
 			case <-req.Context().Done():
+				return
+			}
+		}
+		if changeBeforeGrant && raceArmed.Load() {
+			switch {
+			case req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+returned && req.URL.RawQuery == "exclude=artifacts" && !issueChanged.Load():
+				snapshot := httptest.NewRecorder()
+				p.board.ServeHTTP(snapshot, req)
+				var row struct {
+					LastSeq int64 `json:"last_seq"`
+				}
+				if err := json.Unmarshal(snapshot.Body.Bytes(), &row); snapshot.Code != http.StatusOK || err != nil || row.LastSeq != 2 {
+					t.Errorf("issued row before the label removal = %s (status %d), error %v, want sequence 2", snapshot.Body, snapshot.Code, err)
+					http.Error(w, "invalid issue row fixture", http.StatusInternalServerError)
+					return
+				}
+				changeIssue()
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(snapshot.Body.Bytes())
+				return
+			case req.Method == http.MethodPatch && req.URL.Path == "/api/v1/issues/"+returned:
+				reply := httptest.NewRecorder()
+				p.board.ServeHTTP(reply, req)
+				if reply.Code == http.StatusConflict {
+					grantRefused.Store(true)
+				}
+				for name, values := range reply.Header() {
+					w.Header()[name] = values
+				}
+				w.WriteHeader(reply.Code)
+				_, _ = w.Write(reply.Body.Bytes())
 				return
 			}
 		}
@@ -1263,6 +1306,7 @@ func bootReadmitsCaughtUpRoot(t *testing.T, tail string) {
 	if slots := tickSlotted(t, p.st.Pool()); len(slots) != 0 {
 		t.Fatalf("the boot listing took slots before any returned event applied: %v", slots)
 	}
+	raceArmed.Store(true)
 	firstGate.release()
 	testwait.Receive(t, "both roots' returned events were delivered before the later gate", laterGate.arrived)
 	for _, key := range []string{returned, removing} {
@@ -1274,6 +1318,19 @@ func bootReadmitsCaughtUpRoot(t *testing.T, tail string) {
 		if last != 2 || applied != 2 {
 			t.Fatalf("%s has workflow sequence %d and applied event sequence %d, want both 2", key, last, applied)
 		}
+	}
+	if changeBeforeGrant {
+		testwait.WithinPolling(t, 12*time.Second, 20*time.Millisecond, "Dispatch to refuse the stale grant after its label removal", func() bool {
+			if slots := tickSlotted(t, p.st.Pool()); len(slots) != 0 {
+				t.Fatalf("admission granted %v after Dispatch removed the label and before the consumer applied the removal", slots)
+			}
+			return issueChanged.Load() && grantRefused.Load()
+		})
+		info := position()
+		if info.AckFloor.Stream >= target || info.NumPending+uint64(info.NumAckPending) == 0 {
+			t.Fatalf("the stale grant was refused without the pending backlog: floor %d, target %d", info.AckFloor.Stream, target)
+		}
+		return
 	}
 	testwait.WithinPolling(t, 12*time.Second, 20*time.Millisecond, "the caught-up returned root to take a slot with the removing event pending", func() bool {
 		slots := tickSlotted(t, p.st.Pool())

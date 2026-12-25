@@ -29,8 +29,7 @@ type DispatchHoldProof struct {
 
 type dispatchHistoryPage func(context.Context, string, int64) (dispatch.EventPage, error)
 
-func (c *Consumers) CheckDispatchHolds(ctx context.Context, ackFloor, target int64, candidates map[string]DispatchHold, page dispatchHistoryPage, issueRow func(context.Context, string) (dispatch.Issue, error)) (DispatchHoldProof, error) {
-
+func (c *Consumers) CheckDispatchHolds(ctx context.Context, ackFloor, target int64, candidates map[string]DispatchHold, page dispatchHistoryPage, issueRow func(context.Context, string) (dispatch.Issue, error), confirm func(context.Context, string, int64) (bool, error)) (DispatchHoldProof, error) {
 	read, cancel := c.spec.Clock.WithTimeout(ctx, consumerOldestBound)
 	defer cancel()
 	confirmed := DispatchHoldProof{Target: target, Keys: make(map[string]DispatchHold)}
@@ -74,12 +73,20 @@ func (c *Consumers) CheckDispatchHolds(ctx context.Context, ackFloor, target int
 			if err != nil {
 				return fmt.Errorf("read the current Dispatch revision of %s: %w", key, err)
 			}
-			if issue.Key == key && issue.LastSeq == through {
-				hold.CheckedSeq = through
-				mu.Lock()
-				confirmed.Keys[key] = hold
-				mu.Unlock()
+			if issue.Key != key || issue.LastSeq != through {
+				return nil
 			}
+			granted, err := confirm(worker, key, through)
+			if err != nil {
+				return fmt.Errorf("confirm admission of %s at Dispatch sequence %d: %w", key, through, err)
+			}
+			if !granted {
+				return nil
+			}
+			hold.CheckedSeq = through
+			mu.Lock()
+			confirmed.Keys[key] = hold
+			mu.Unlock()
 			return nil
 		})
 	}
