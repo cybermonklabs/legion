@@ -120,13 +120,13 @@ func TestCheckReadsEveryFileTheCrossingRulesDecide(t *testing.T) {
 		}
 	})
 
-	t.Run("a kit that no file of Dispatch's code imports", func(t *testing.T) {
+	t.Run("a kit with no importing product", func(t *testing.T) {
 		t.Parallel()
 		root := writeRepo(t, crossingRepo(nil, map[string]string{fixtureKits: "internal/bus\ninternal/clock\n"}))
 		mustWrite(t, root)
 		check, exact := checkBoth(t, root)
 		for _, result := range []checkResult{check, exact} {
-			requireFailure(t, result, kitsFile+": no file of Dispatch's code imports the kit internal/bus, and the kit list only shrinks: a change that removes the last import deletes the kit")
+			requireFailure(t, result, kitsFile+": the kit internal/bus has importers in fewer than two products")
 			if strings.Contains(result.stderr, "the kit internal/clock") {
 				t.Errorf("%s; want internal/clock, which asks/clock.go imports, named nowhere", result)
 			}
@@ -160,4 +160,169 @@ func TestCheckReadsEveryFileTheCrossingRulesDecide(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestCrossingClassifiesCipherOwnedRoots(t *testing.T) {
+	t.Parallel()
+	for _, target := range []string{
+		"internal/cipher", "internal/cipher/child",
+		"internal/cipherclient", "internal/cipherclient/child",
+		"internal/ciphertoken", "internal/ciphertoken/child",
+		"internal/holdrecord", "internal/holdrecord/child",
+		"internal/dpopproof", "internal/dpopproof/child",
+		"internal/oauthrefusal", "internal/oauthrefusal/child",
+		"internal/ratelimit", "internal/ratelimit/child",
+	} {
+		t.Run(target, func(t *testing.T) {
+			t.Parallel()
+			for _, importer := range []string{"cmd/dispatch/main.go", "loadtest/plant.go"} {
+				repo := crossingRepo(nil, map[string]string{fixtureCrossingList: importer + " " + target + " " + cipherRule + " rm-cut-rest\n"})
+				repo[tables.EnvoyTree+"/"+importer] = "package main\n\nimport _ \"" + fixtureMod + "/" + target + "\"\n"
+				root := writeRepo(t, repo)
+				status, stdout, stderr := runCommandOutput(t, root, "check", "--crossing")
+				requirePasses(t, checkResult{nil, status, stdout, stderr})
+				putFiles(t, root, map[string]string{fixtureCrossingList: importer + " " + target + " " + reachesRule + " rm-cut-rest\n"})
+				status, stdout, stderr = runCommandOutput(t, root, "check", "--crossing")
+				requireFailure(t, checkResult{nil, status, stdout, stderr}, "no line holds "+importer+" "+target+" "+cipherRule)
+			}
+		})
+	}
+	for _, target := range []string{
+		"internal/ciphertext", "internal/cipherclients", "internal/ciphertokens",
+		"internal/holdrecords", "internal/dpopproofs", "internal/oauthrefusals",
+		"internal/ratelimits",
+	} {
+		t.Run(target, func(t *testing.T) {
+			t.Parallel()
+			root := writeRepo(t, crossingRepo(map[string]string{
+				tables.EnvoyTree + "/cmd/dispatch/main.go": target,
+			}, map[string]string{
+				fixtureCrossingList: "cmd/dispatch/main.go " + target + " " + reachesRule + " rm-cut-rest\n",
+			}))
+			status, stdout, stderr := runCommandOutput(t, root, "check", "--crossing")
+			requirePasses(t, checkResult{nil, status, stdout, stderr})
+		})
+	}
+}
+
+func TestKitsNeedTwoIndependentProductsNotDispatch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		files []string
+		want  string
+	}{
+		{"Cipher and Envoy", []string{"internal/cipher/helper/plant.go", "internal/session/plant.go"}, ""},
+		{"Dispatch and Cipher", []string{"cmd/dispatch/main.go", "internal/cipher/helper/plant.go"}, ""},
+		{"Dispatch and Envoy", []string{"cmd/dispatch/main.go", "cmd/listener/main.go"}, ""},
+		{"Cipher alone", []string{"internal/cipher/helper/plant.go", "internal/cipherclient/plant.go"}, "fewer than two products"},
+		{"Envoy alone", []string{"cmd/listener/main.go", "infra/core/core.go"}, "fewer than two products"},
+		{"self test is not another product", []string{"internal/cipher/helper/plant.go", "internal/ctxlock/plant_test.go"}, "fewer than two products"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			repo := crossingRepo(nil, map[string]string{fixtureKits: "internal/clock\ninternal/ctxlock\n"})
+			repo[tables.EnvoyTree+"/internal/ctxlock/ctxlock.go"] = "package ctxlock\n"
+			for _, file := range tc.files {
+				repo[tables.EnvoyTree+"/"+file] = "package plant\n\nimport _ \"" + fixtureMod + "/internal/ctxlock\"\n"
+			}
+			root := writeRepo(t, repo)
+			status, stdout, stderr := runCommandOutput(t, root, "check", "--crossing")
+			result := checkResult{nil, status, stdout, stderr}
+			if tc.want == "" {
+				requirePasses(t, result)
+			} else {
+				requireFailure(t, result, "the kit internal/ctxlock has importers in "+tc.want)
+			}
+		})
+	}
+}
+
+func TestKitImportersIncludeAllCipherRoots(t *testing.T) {
+	t.Parallel()
+	for _, tree := range []string{
+		"internal/cipher", "internal/cipherclient", "internal/ciphertoken",
+		"internal/holdrecord", "internal/dpopproof", "internal/oauthrefusal",
+		"internal/ratelimit",
+		"cmd/cipher", "cmd/cipherd", "cmd/cipher-helper", "cmd/cipher-devrelay", "cmd/cipher-refgen",
+		"cipheraddr", "cipherappops", "cipherclient", "cipheroauth", "ciphertest", "cipherwire",
+	} {
+		t.Run(tree, func(t *testing.T) {
+			t.Parallel()
+			for _, suffix := range []string{"/plant.go", "/child/plant.go"} {
+				repo := crossingRepo(nil, map[string]string{fixtureKits: "internal/clock\ninternal/ctxlock\n"})
+				repo[tables.EnvoyTree+"/internal/ctxlock/ctxlock.go"] = "package ctxlock\n"
+				repo[tables.EnvoyTree+"/internal/session/plant.go"] = "package session\n\nimport _ \"" + fixtureMod + "/internal/ctxlock\"\n"
+				repo[tables.EnvoyTree+"/"+tree+suffix] = "package plant\n\nimport _ \"" + fixtureMod + "/internal/ctxlock\"\n"
+				root := writeRepo(t, repo)
+				status, stdout, stderr := runCommandOutput(t, root, "check", "--crossing")
+				requirePasses(t, checkResult{nil, status, stdout, stderr})
+			}
+		})
+	}
+}
+
+func TestCipherOwnedPackagesCannotBecomeKits(t *testing.T) {
+	t.Parallel()
+	for _, kit := range []string{"internal/holdrecord", "internal/dpopproof", "internal/oauthrefusal", "internal/ratelimit", "internal/ratelimit/child"} {
+		t.Run(kit, func(t *testing.T) {
+			t.Parallel()
+			repo := crossingRepo(nil, map[string]string{fixtureKits: "internal/clock\n" + kit + "\n"})
+			repo[tables.EnvoyTree+"/"+kit+"/plant.go"] = "package plant\n"
+			repo[tables.EnvoyTree+"/cmd/listener/main.go"] = "package main\n\nimport _ \"" + fixtureMod + "/" + kit + "\"\n"
+			repo[tables.EnvoyTree+"/internal/cipher/helper/plant.go"] = "package helper\n\nimport _ \"" + fixtureMod + "/" + kit + "\"\n"
+			root := writeRepo(t, repo)
+			status, stdout, stderr := runCommandOutput(t, root, "check", "--crossing")
+			requireFailure(t, checkResult{nil, status, stdout, stderr}, "the kit "+kit+" is product-owned")
+		})
+	}
+}
+
+func TestCrossingClassifiesSignedrecordAsEnvoy(t *testing.T) {
+	t.Parallel()
+	for _, target := range []string{"internal/bus/signedrecord", "internal/bus/signedrecord/child"} {
+		t.Run(target, func(t *testing.T) {
+			t.Parallel()
+			for _, importer := range []string{"cmd/dispatch/main.go", "loadtest/plant.go"} {
+				repo := crossingRepo(nil, map[string]string{fixtureCrossingList: importer + " " + target + " " + reachesRule + " rm-cut-rest\n"})
+				repo[tables.EnvoyTree+"/"+importer] = "package main\n\nimport _ \"" + fixtureMod + "/" + target + "\"\n"
+				root := writeRepo(t, repo)
+				status, stdout, stderr := runCommandOutput(t, root, "check", "--crossing")
+				requirePasses(t, checkResult{nil, status, stdout, stderr})
+				putFiles(t, root, map[string]string{fixtureCrossingList: importer + " " + target + " " + cipherRule + " rm-cut-rest\n"})
+				status, stdout, stderr = runCommandOutput(t, root, "check", "--crossing")
+				requireFailure(t, checkResult{nil, status, stdout, stderr}, "no line holds "+importer+" "+target+" "+reachesRule)
+			}
+		})
+	}
+}
+
+func TestSignedrecordImportersCountAsEnvoy(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		other string
+		want  string
+	}{
+		{"Cipher supplies a second product", "internal/cipher/helper/plant.go", ""},
+		{"Envoy remains one product", "internal/session/plant.go", "fewer than two products"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, tree := range []string{"internal/bus/signedrecord", "internal/bus/signedrecord/child"} {
+				repo := crossingRepo(nil, map[string]string{fixtureKits: "internal/clock\ninternal/ctxlock\n"})
+				repo[tables.EnvoyTree+"/internal/ctxlock/ctxlock.go"] = "package ctxlock\n"
+				repo[tables.EnvoyTree+"/"+tree+"/plant.go"] = "package plant\n\nimport _ \"" + fixtureMod + "/internal/ctxlock\"\n"
+				repo[tables.EnvoyTree+"/"+tc.other] = "package plant\n\nimport _ \"" + fixtureMod + "/internal/ctxlock\"\n"
+				root := writeRepo(t, repo)
+				status, stdout, stderr := runCommandOutput(t, root, "check", "--crossing")
+				result := checkResult{nil, status, stdout, stderr}
+				if tc.want == "" {
+					requirePasses(t, result)
+				} else {
+					requireFailure(t, result, "the kit internal/ctxlock has importers in "+tc.want)
+				}
+			}
+		})
+	}
 }

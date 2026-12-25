@@ -1,3 +1,5 @@
+//go:build bazel
+
 package main
 
 import (
@@ -11,10 +13,7 @@ import (
 )
 
 func TestCrossingCheckout(t *testing.T) {
-	root := os.Getenv("DISPATCH_CROSSING_ROOT")
-	if root == "" {
-		root = os.Getenv("LEGION_TEST_CHECKOUT")
-	}
+	root := os.Getenv("LEGION_TEST_CHECKOUT")
 	if root == "" {
 		root = testcheckout.RepositoryRoot(t)
 	}
@@ -30,12 +29,15 @@ func TestCrossingCheckout(t *testing.T) {
 	if !filepath.IsAbs(state) {
 		state = filepath.Join(os.Getenv("TEST_SRCDIR"), state)
 	}
-	args := []string{"check", "--crossing", "--exact", "--base-state", state}
-	var stdout, stderr bytes.Buffer
-	status := run(filepath.Join(root, tables.EnvoyTree), args, &stdout, &stderr)
+	repo, err := findRepository(filepath.Join(root, tables.EnvoyTree))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stdout bytes.Buffer
+	_, err = checkWithOptions(repo, checkOptions{crossingOnly: true, exact: true, baseState: state}, &stdout)
 	t.Log(stdout.String())
-	if status != 0 {
-		t.Fatalf("crossing checkout exits %d:\n%s", status, &stderr)
+	if err != nil {
+		t.Fatalf("crossing checkout: %v", err)
 	}
 	if err := checkCrossingPlatforms(t, root); err != nil {
 		t.Fatal(err)

@@ -135,10 +135,12 @@ tool_harness_test(
     src = ".github/scripts/ci-selection-inputs.test.sh",
     data = [
         ".github/scripts/ci-selection-inputs.py",
+        ".github/workflows/ci.yaml",
+        ".github/workflows/main-cache.yaml",
         "//bazel/sh:test-lib.sh",
     ],
     tags = ["block-network"],
-    tools = ["git"],
+    tools = ["git", "pyyaml"],
 )
 
 # keep

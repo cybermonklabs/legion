@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "provenance",
+    srcs = ["provenance.go"],
+    importpath = "github.com/sjawhar/legion/tools/moves/internal/provenance",
+    visibility = ["//tools/moves:__subpackages__"],
+    deps = [
+        "//tools/moves/internal/gitx",
+        "//tools/moves/internal/manifest",
+        "//tools/moves/internal/transform",
+    ],
+)
+
+go_test(
+    name = "provenance_test",
+    size = "small",  # keep
+    srcs = ["provenance_test.go"],
+    embed = [":provenance"],
+    tools = [
+        "git",
+        "go",
+    ],  # keep
+    deps = [
+        "//tools/moves/internal/testrepo",
+    ],
+)

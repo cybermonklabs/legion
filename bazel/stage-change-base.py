@@ -30,12 +30,35 @@ def declarations(module):
         name = config.get("name", "")
         if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]*", name) or name in repos:
             raise ValueError(f"{module}:{stmt.lineno}: invalid or duplicate change_base name {name!r}")
-        if config.keys() - {"name", "archive", "names", "paths"} or not config.get("paths"):
+        if config.keys() - {"name", "archive", "names", "paths", "move_origins"} or not config.get("paths"):
             raise ValueError(f"{module}:{stmt.lineno}: invalid change_base attributes for {name}")
         repos[name] = {"archive": False, "names": [], **config}
     if not repos:
         raise ValueError(f"{module}: no change_base declarations")
     return repos
+
+
+def move_origins(root, commit, payload, config, env, mode, head):
+    lists = {path: (payload / "files" / path).is_file() for path in config["paths"]}
+    if not any(lists.values()):
+        return lists
+    if not all(lists.values()):
+        raise ValueError("move_origins requires all selected base lists or none")
+    named = (payload / "named").read_bytes().split(b"\0")
+    base_maps = {os.fsdecode(path) for path in named}
+    added = [path for path in (root / "tools/moves/registry").glob("*/manifest.json")
+             if path.relative_to(root).as_posix() not in base_maps]
+    if not added and mode == "head":
+        return lists
+    program = os.environ.get("DISPATCH_CROSSING_PROVENANCE")
+    command = [program] if program else ["go", "-C", root / "tools", "run", "./moves/cmd/crossing-provenance"]
+    if env.get("GIT_NO_LAZY_FETCH") == "1":
+        command.append("--no-lazy-fetch")
+    command.extend(["--mode", mode, "--head", head])
+    data = subprocess.check_output([*command, root, commit, *config["paths"]], env=env)
+    json.loads(data)
+    (payload / "origins.json").write_bytes(data)
+    return lists
 
 
 def materialize(root, files, listing, env):
@@ -65,6 +88,9 @@ def materialize(root, files, listing, env):
 def stage(root, commit, destination, fetch_missing_blobs, repository):
     if destination.exists():
         raise ValueError(f"snapshot destination already exists: {destination}")
+    mode = os.environ.get("REGISTRY_MODE", "head")
+    if mode not in ("head", "merged-range"):
+        raise ValueError(f"REGISTRY_MODE is {mode!r}; expected head or merged-range")
     configs = declarations(root / "MODULE.bazel")
     if repository:
         if repository not in configs:
@@ -92,9 +118,20 @@ def stage(root, commit, destination, fetch_missing_blobs, repository):
                 args.extend(["--name", pattern])
             listing = subprocess.check_output([*args, root, commit, payload, *config["paths"]], env=env)
             materialize(root, payload / "files", listing, env)
+            if config.get("move_origins"):
+                head = subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], env=env).decode().strip()
+                lists = move_origins(root, commit, payload, config, env, mode, head)
             if config["archive"]:
                 subprocess.run(["bash", HERE / "change-base-archive.sh", payload], check=True)
-            (payload / "snapshot.json").write_text(json.dumps({"commit": commit, **config}) + "\n")
+            snapshot = {"commit": commit, **config}
+            if config.get("move_origins"):
+                current_head = subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], env=env).decode().strip()
+                if current_head != head:
+                    raise ValueError(f"HEAD changed from {head} to {current_head} during staging. Stage again with HEAD unchanged.")
+                snapshot["head"] = head
+                snapshot["mode"] = mode
+                snapshot["lists"] = lists
+            (payload / "snapshot.json").write_text(json.dumps(snapshot) + "\n")
             with tarfile.open(staged / f"{name}.tar", "w", format=tarfile.GNU_FORMAT) as output:
                 for path in sorted(payload.rglob("*"), key=lambda p: os.fsencode(p.relative_to(payload))):
                     if not path.is_file():

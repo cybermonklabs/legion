@@ -406,6 +406,7 @@ change_base(
 
 change_base(
     name = "dispatch_crossing_base",
+    move_origins = True,
     names = ["manifest.json"],
     paths = [
         "packages/envoy/cmd/dispatch-modules/crossing.txt",

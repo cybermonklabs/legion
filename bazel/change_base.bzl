@@ -8,9 +8,17 @@ For a local run from the repository root:
     base=$(git merge-base HEAD origin/main)
     snapshots=$(mktemp -d)
     python3 bazel/stage-change-base.py "$base" "$snapshots/base"
-    LEGION_BASE_SHA="$base" LEGION_BASE_SNAPSHOTS="$snapshots/base" bazel test <target>
+    bazel test --repo_env=LEGION_BASE_SHA="$base" --repo_env=LEGION_BASE_SNAPSHOTS="$snapshots/base" --repo_env=REGISTRY_HEAD_SHA="$(git rev-parse HEAD)" <target>
 
 Bazel reads the staged archive, not Git's object store or the network.
+A snapshot with origins.json requires REGISTRY_HEAD_SHA to match its recorded head.
+Select that head from the checkout, not the snapshot.
+A snapshot without origins.json needs no selected head.
+The recorded head is validated but is not a test input.
+A move_origins snapshot records REGISTRY_MODE, default head, and actual presence of each declared
+list path, and refuses another selected mode or missing/unexpected list files.
+The registry-mode, lists-present and selection-validated runfiles carry that checked selection
+into the sandbox without embedding commit IDs.
 
 A change_base repository holds:
   state      one line: `base`; `none`, the no-base fact; or `unset`, neither variable, as in a
@@ -26,6 +34,13 @@ A change_base repository holds:
   names      with names: the filename patterns, one per line;
   named      under `base`, with names: the byte-sorted, NUL-terminated paths of files anywhere
              in the base whose own names match one of the patterns (change-base.sh --name).
+  registry-mode under `base`, with move_origins: the validated REGISTRY_MODE.
+  lists-present under `base`, with move_origins: present list paths in declaration order, one per
+             line; empty only when all declared list paths are absent at the base.
+  selection-validated under `base`, with move_origins: `validated`, written after snapshot
+             identity, selection and extracted list presence pass validation.
+  origins.json with move_origins, pure-kind origins and merged-range retirement evidence,
+             produced during staging from the selected comparison history and registry inputs.
 The :base target holds state as its file and the other outputs as runfiles. None of the outputs
 holds the commit id, so changing to a base with the same contents preserves the test key.
 
@@ -66,12 +81,50 @@ def _extract_snapshot(rctx, commit):
         "names": rctx.attr.names,
         "paths": rctx.attr.paths,
     }
+    if rctx.attr.move_origins:
+        expected["move_origins"] = True
     actual = json.decode(rctx.read(manifest, watch = "no"))
+    if rctx.attr.move_origins:
+        mode = rctx.getenv("REGISTRY_MODE", "head")
+        if mode not in ("head", "merged-range"):
+            fail("change_base: REGISTRY_MODE is %r; expected head or merged-range" % mode)
+        recorded_mode = actual.pop("mode", "")
+        if recorded_mode != mode:
+            fail("change_base: snapshot registry mode %r does not match selected REGISTRY_MODE %r. Stage again with the selected mode." % (recorded_mode, mode))
+        head = actual.pop("head", "")
+        selected_head = rctx.getenv("REGISTRY_HEAD_SHA", "")
+        if rctx.path("origins.json").exists and not selected_head:
+            fail("change_base: a snapshot with origins.json requires REGISTRY_HEAD_SHA. Pass --repo_env=REGISTRY_HEAD_SHA=$(git rev-parse HEAD).")
+        if len(head) not in (40, 64) or head.strip("0123456789abcdef") or (selected_head and selected_head != head):
+            fail("change_base: snapshot head %r does not match REGISTRY_HEAD_SHA %r. Restage at HEAD and pass --repo_env=REGISTRY_HEAD_SHA=$(git rev-parse HEAD)." % (head, selected_head))
+        lists = actual.pop("lists", None)
+        if type(lists) != "dict" or len(lists) != len(rctx.attr.paths):
+            fail("change_base: snapshot in %s has invalid base list presence %r" % (archive, lists))
+        present = []
+        for path in rctx.attr.paths:
+            if path not in lists or type(lists[path]) != "bool":
+                fail("change_base: snapshot in %s has invalid base list presence for %r: %r" % (archive, path, lists))
+            member = rctx.path("files/" + path)
+            exists = member.exists and not member.is_dir
+            if exists != lists[path]:
+                fail("change_base: snapshot in %s recorded %s present=%s, but extracted file present=%s" % (archive, path, lists[path], exists))
+            if lists[path]:
+                present.append(path)
+        if present and len(present) != len(rctx.attr.paths):
+            fail("change_base: snapshot in %s has partial base lists %r" % (archive, lists))
+        if not present and rctx.path("origins.json").exists:
+            fail("change_base: snapshot in %s has origins.json without base lists" % archive)
     if actual != expected:
         fail("change_base: wrong snapshot in %s: expected %s, got %s" % (archive, expected, actual))
+    if rctx.attr.move_origins:
+        rctx.file("registry-mode", mode + "\n", executable = False)
+        rctx.file("lists-present", "".join([path + "\n" for path in present]), executable = False)
+        rctx.file("selection-validated", "validated\n", executable = False)
     rctx.delete(manifest)
 
 def _change_base_impl(rctx):
+    if rctx.attr.move_origins:
+        rctx.watch_tree(rctx.path(Label("//tools/moves/registry:BUILD.bazel")).dirname)
     for pattern in rctx.attr.names:
         if not pattern or "/" in pattern or "\n" in pattern:
             fail("change_base: names holds %r: a pattern of a file's own name holds no / and no newline" % pattern)
@@ -98,12 +151,19 @@ def _change_base_impl(rctx):
         data.append("names")
     if state == "base" and rctx.attr.names:
         data.append("named")
+    if state == "base" and rctx.attr.move_origins:
+        data.append("registry-mode")
+        data.append("lists-present")
+        data.append("selection-validated")
+    if state == "base" and rctx.attr.move_origins and rctx.path("origins.json").exists:
+        data.append("origins.json")
     rctx.file("BUILD.bazel", _BUILD.format(data = repr(data)), executable = False)
 
 change_base = repository_rule(
     implementation = _change_base_impl,
     attrs = {
         "archive": attr.bool(doc = "Hold the files as files.tar (bazel/change-base-archive.sh) in place of files/, for paths whose directories hold BUILD files."),
+        "move_origins": attr.bool(doc = "Stage ordered pure-kind origins and merged-range continuity from the tools/moves producer when the base holds all selected lists; head mode needs a newly added map."),
         "names": attr.string_list(doc = "Patterns of a file's own name, as bash's [[ == ]] matches them, each with no / and no newline: the repository holds them in names and, under a base, named, the path of every file the base holds whose own name matches one. Empty: neither file."),
         "paths": attr.string_list(mandatory = True, allow_empty = False, doc = "The paths below the repository's root whose bytes at the base a test compares: a file's, or a directory's, which ends in / and takes each file below it."),
     },
