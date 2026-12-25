@@ -50,7 +50,7 @@ func (w *workflowRuntime) awaitGitHubBacklog(ctx context.Context) bool {
 			return true
 		}
 		if !time.Now().Before(deadline) {
-			attrs := []any{"through", through, "pending", read.Waiting, "bound", bound.String()}
+			attrs := []any{"through", through, "pending", read.Waiting, "bound", bound.String(), "below_read_floor", read.BelowFloor}
 			if err != nil {
 				attrs = append(attrs, "error", err)
 			}
