@@ -118,8 +118,10 @@ for (const stops of [1, 3]) {
               { message: "the proxy selected the surviving process for the new draft stream" }
             )
             .toBe(true);
-          // Age the dead process's lease, not the next process's: it still holds this attempt
-          // until the server detects the lapse. Move both timestamps to keep their ordering.
+          // Age the dead process's pending attempt and keep its two timestamps ordered.
+          // Moving started_at also dates the recovered model record before the seeded spec,
+          // so model calls 2 and 3 send an empty spec.md. The one-loss case checks recovery
+          // with the original record on real time.
           expect(
             await sql(`with aged as (
               update definitions
