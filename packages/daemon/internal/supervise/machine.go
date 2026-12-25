@@ -1111,18 +1111,18 @@ type taskProcessPreparation struct{}
 
 var errTaskPreparation = errors.New("the task process was held before starting")
 
-func prepareTaskProcess(ctx context.Context, generation uint64) error {
-	prepare, _ := ctx.Value(taskProcessPreparation{}).(func(context.Context, uint64) error)
+func prepareTaskProcess(ctx context.Context, spec runtime.SpawnSpec) error {
+	prepare, _ := ctx.Value(taskProcessPreparation{}).(func(context.Context, uint64, string) error)
 	if prepare == nil {
 		return nil
 	}
-	if err := prepare(ctx, generation); err != nil {
+	if err := prepare(ctx, spec.Generation, spec.RoleType); err != nil {
 		return errors.Join(errTaskPreparation, err)
 	}
 	return nil
 }
 
-func (m *Machine) StartTaskProcess(ctx context.Context, place runtime.PlaceKind, prepare func(context.Context, uint64) error) error {
+func (m *Machine) StartTaskProcess(ctx context.Context, place runtime.PlaceKind, prepare func(context.Context, uint64, string) error) error {
 	m.mu.Lock()
 	defer m.unlock()
 	if err := m.rereadWait(); err != nil {
@@ -3039,18 +3039,26 @@ func forgetWords(cause SessionLoss, session, answer string) (why, detail string)
 }
 
 func (m *Machine) spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
-	if err := prepareTaskProcess(ctx, spec.Generation); err != nil {
+	if err := prepareTaskProcess(ctx, spec); err != nil {
 		return runtime.Locator{}, err
 	}
 	m.sessionFrom = m.claim.Generation
-	return m.deps.Runtime.Spawn(ctx, spec)
+	loc, err := m.deps.Runtime.Spawn(ctx, spec)
+	if err == nil {
+		m.claim.SessionRun.RoleType = spec.RoleType
+	}
+	return loc, err
 }
 
 func (m *Machine) resumeProcess(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
-	if err := prepareTaskProcess(ctx, spec.Generation); err != nil {
+	if err := prepareTaskProcess(ctx, spec); err != nil {
 		return runtime.Locator{}, err
 	}
-	return m.deps.Runtime.Resume(ctx, m.previous, spec)
+	loc, err := m.deps.Runtime.Resume(ctx, m.previous, spec)
+	if err == nil {
+		m.claim.SessionRun.RoleType = spec.RoleType
+	}
+	return loc, err
 }
 
 func (m *Machine) stopPrevious(ctx context.Context) error {

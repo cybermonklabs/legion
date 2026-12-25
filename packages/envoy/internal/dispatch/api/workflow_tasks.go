@@ -659,6 +659,9 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	if err := workflow.ConfirmTaskLaunch(ctx, write.tx, a, launch); err != nil {
 		return nil, taskWriteError(err)
 	}
+	if err := workflow.RecordTaskRoleType(ctx, write.tx, a, number, input.RoleType); err != nil {
+		return nil, taskWriteError(err)
+	}
 	return report.Confirmation{Placement: placement}, nil
 }
 

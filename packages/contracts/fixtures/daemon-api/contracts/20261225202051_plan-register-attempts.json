@@ -1,0 +1,18 @@
+{
+  "answers": [
+    {
+      "answer": "plan-register",
+      "addKeyPaths": [
+        "plan.attempts",
+        "plan.attempts.*",
+        "plan.attempts.*.attempt",
+        "plan.attempts.*.state",
+        "plan.attempts.*.task",
+        "plan.attempts.*.task_key"
+      ]
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": []
+}

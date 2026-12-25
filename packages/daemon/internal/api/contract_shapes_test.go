@@ -558,7 +558,9 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 			}, []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer}}, []string{"a"})},
 			PlanRegisterResponse{Plan: RegisteredPlan{Version: 4, Tasks: []RegisteredTask{
 				{ID: "a", Role: "implementer", Agent: "deep", Model: "opus", Steps: []string{}},
-			}}},
+			}, Attempts: []RegisteredAttempt{{
+				Task: "a", TaskKey: "a@1", Attempt: "86e7a510-52ae-4016-aef3-9779bbbf02b6", State: "running",
+			}}}},
 		}},
 		AnswerIntakeReplay:  {roots: typesOf(IntakeReplayResponse{}), bodies: []any{goldenIntakeReplay}},
 		AnswerIntakeDiscard: {roots: typesOf(IntakeDiscardResponse{}), bodies: []any{goldenIntakeDiscard}},
@@ -1167,6 +1169,22 @@ const deploysNeverFilled = "the daemon holds no deploy since contract 54, so `se
 func TestEveryDeclaredFieldOfAnAnswerIsRealisedByItsFixture(t *testing.T) {
 	t.Parallel()
 	fixtures := answerFixtures(t)
+	launch := claim.TaskLaunch{Issue: "LEGION-208", Task: "verify", Attempt: "209db86a-35ed-4f17-a283-25dc38cccd76", Launch: 2}
+	declaredAt := time.Date(2026, 12, 8, 23, 18, 48, 0, time.UTC)
+	waiting := &WaitView{ID: "waiting-for-check", Issue: launch.Issue, Kind: "task", Task: launch.Task,
+		TaskAttempt: launch.Attempt, TaskLaunch: launch.Launch, Claim: "legion-legion-legion-208-tester",
+		WaitingOn: "the external check", DeclaredAt: declaredAt, WakeAt: declaredAt.Add(time.Hour)}
+	issue := Issue{Key: launch.Issue, Waits: []*WaitView{waiting}}
+	for answer, body := range map[AnswerID]any{
+		AnswerWait:        WaitResponse{Wait: waiting},
+		AnswerOwed:        OwedResponse{Owes: true, Work: "task verify of LEGION-208", Wait: waiting},
+		AnswerIssueRecord: issue,
+		AnswerState:       State{Issues: map[string]Issue{launch.Issue: issue}},
+	} {
+		fixture := fixtures[answer]
+		fixture.bodies = append(fixture.bodies, body)
+		fixtures[answer] = fixture
+	}
 	paths := map[answerField]string{}
 	declared := map[answerField]bool{}
 	realised := map[answerField]bool{}

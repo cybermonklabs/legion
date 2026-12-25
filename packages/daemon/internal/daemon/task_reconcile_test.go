@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -589,7 +590,7 @@ func startTaskQueueReceiver(t *testing.T, ctx context.Context, r *busRig, client
 	return consumers
 }
 
-func TestTaskCustodyResumesOnlyForItsStoredStopSource(t *testing.T) {
+func TestTaskCustodyResumesOnlyTheIssueExplicitlyResumed(t *testing.T) {
 	t.Parallel()
 	const project, task = "LEGION", "check"
 	ctx := t.Context()
@@ -631,6 +632,8 @@ func TestTaskCustodyResumesOnlyForItsStoredStopSource(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ($1, $1, 'LEGION', 'Root', 'admitted', 1, 'in_progress', 'A', 1)`, root)
 	for i, child := range []struct{ issue, parent string }{{nested, ancestor}, {sibling, root}} {
 		issue := child.issue
 		exec(`insert into issues (key, tree, parent, project, title, phase, generation, status, rank, last_dispatch_seq)
@@ -688,6 +691,17 @@ func TestTaskCustodyResumesOnlyForItsStoredStopSource(t *testing.T) {
 				}
 				current = a
 			}
+		}
+		if slot.ClosedAt != nil {
+			if current.ID != "" {
+				t.Fatalf("%s closed slot still has current attempt %s", issue, current.ID)
+			}
+			if slot.Attempt != "" && !slices.ContainsFunc(snapshot.Attempts, func(a dispatch.WorkflowAttempt) bool {
+				return a.ID == slot.Attempt && a.TeamRun == slot.TeamRun && !a.Current
+			}) {
+				t.Fatalf("%s closed slot lost its retained attempt %s for team %s", issue, slot.Attempt, slot.TeamRun)
+			}
+			return "", ""
 		}
 		if slot.Attempt != current.ID || slot.TeamRun != current.TeamRun {
 			t.Fatalf("%s slot and current attempt disagree: slot %+v, attempt %+v", issue, slot, current)
@@ -748,10 +762,12 @@ func TestTaskCustodyResumesOnlyForItsStoredStopSource(t *testing.T) {
 	receive(rootStop)
 	source(nested, ancestor)
 	source(sibling, root)
+	source(root, root)
 	rootResume := write(root, map[string]any{"status": "todo", "labels": []string{"legion"}}, "issue.updated")
-	if err := queue.reconcile(ctx, rootResume); err == nil {
-		t.Error("root resume settled before the affected local attempt was released")
+	if err := queue.reconcile(ctx, rootResume); err != nil {
+		t.Errorf("the root resume waited for custody of a separately stopped descendant: %v", err)
 	}
+	source(root, "")
 	source(sibling, root)
 	w.releaseMark = new(projectRelease)
 	w.releaseMark.mark()
@@ -770,15 +786,36 @@ func TestTaskCustodyResumesOnlyForItsStoredStopSource(t *testing.T) {
 		t.Fatalf("redeliver the previously applied root stop: %v", err)
 	}
 	source(nested, ancestor)
-	source(sibling, "")
+	source(sibling, root)
 	reconcile(nested)
 	reconcile(sibling)
 	newNested, newNestedTeam := custody(nested)
 	newSibling, newSiblingTeam := custody(sibling)
-	if newNested != "" || newNestedTeam != "" || newSibling == "" || newSibling == oldSibling || newSiblingTeam != siblingTeam {
-		t.Fatalf("after root resume: nested %q/%q; root-stopped sibling %q/%q, want no nested custody and a new sibling attempt for team %q",
-			newNested, newNestedTeam, newSibling, newSiblingTeam, siblingTeam)
+	if newNested != "" || newNestedTeam != "" || newSibling != "" || newSiblingTeam != "" {
+		t.Fatalf("after root resume: nested %q/%q; root-stopped sibling %q/%q, want neither child to start a new attempt",
+			newNested, newNestedTeam, newSibling, newSiblingTeam)
 	}
+	receive(write(sibling, map[string]any{"status": "backlog"}, "issue.updated"))
+	source(sibling, root)
+	receive(write(sibling, map[string]any{"status": "todo"}, "issue.updated"))
+	source(sibling, "")
+	write(sibling, map[string]any{"status": "in_progress"}, "issue.updated")
+	reconcile(sibling)
+	_, closed := read(sibling)
+	if closed.ClosedAt == nil || closed.ReleaseID == "" || closed.Attempt != oldSibling || closed.TeamRun != siblingTeam {
+		t.Fatalf("the separately resumed child did not retain its closed task grant: %+v", closed)
+	}
+	if _, err := client.OpenTaskRelease(ctx, sibling, closed.Key, dispatch.TaskReleaseOpen{
+		ReleaseID: closed.ReleaseID, TeamRun: closed.TeamRun, Ended: []dispatch.TaskLaunchEnd{},
+	}); err != nil {
+		t.Fatalf("authorize Open of the separately resumed child's exact grant: %v", err)
+	}
+	reconcile(sibling)
+	newSibling, newSiblingTeam = custody(sibling)
+	if newSibling == "" || newSibling == oldSibling || newSiblingTeam != siblingTeam {
+		t.Fatalf("the sibling's own resume left %q/%q, want a new attempt under team %q", newSibling, newSiblingTeam, siblingTeam)
+	}
+	source(nested, ancestor)
 	receive(write(root, map[string]any{"status": "done"}, "issue.closed"))
 	source(nested, ancestor)
 	reconcile(nested)
@@ -795,6 +832,6 @@ func TestTaskCustodyResumesOnlyForItsStoredStopSource(t *testing.T) {
 	if !originalRetained {
 		t.Fatalf("root close lost the original attempt %s and its team %s", oldNested, nestedTeam)
 	}
-	t.Logf("root resume replaced sibling attempt %s with %s for team %s. Nested attempt %s stayed non-current through root close.",
+	t.Logf("the sibling’s own resume replaced attempt %s with %s for team %s. Nested attempt %s stayed non-current through root close.",
 		oldSibling, newSibling, siblingTeam, oldNested)
 }

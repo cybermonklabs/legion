@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"reflect"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -90,23 +92,218 @@ func legacyReader(t *testing.T) (planWorld, dispatch.DocumentBlock, dispatch.Doc
 }
 
 func TestALaterPlanKeepsACompletedLegacyPullRequestReader(t *testing.T) {
-	w, a, b := legacyReader(t)
-	w.firstStep(t)
-	var active string
-	if err := w.h.store.Pool().QueryRow(t.Context(), `select state from plan_tasks
-		where issue = 'LEGION-209' and generation = 1 and task = 'a'`).Scan(&active); err != nil || active != "running" {
-		t.Fatalf("the task to be reworded stands at %q, error %v; want running", active, err)
+	h, facts, d := authoredPlanHarness(t)
+	issue := typedPlanIssue
+	architect := newLiveClaim(t, h, issue, claim.RoleArchitect)
+	grant := architect.grant(t)
+	const (
+		planID     = "14e63de8-c579-4aba-8240-b741bafb856a"
+		buildKey   = "54471dd0-900d-47c9-8d1b-ce4b9233a9cc"
+		reviewKey  = "7fd36a4a-2b4e-4cb0-910e-70f4d0820fd6"
+		buildID    = "86e7a510-52ae-4016-aef3-9779bbbf02b6"
+		waitKey    = "37d324ed-f491-4ea4-9335-d4c0511b8c0c"
+		waitID     = "27d7193d-a7b0-43cb-8b4b-b3984a93ce20"
+		reviewID   = "f2348182-50e0-4fb8-810d-9b21301c3e75"
+		planningID = "03ca1101-5964-4b87-8973-9393106aea81"
+		teamRun    = "291ed4bc-059e-4722-9e7a-0f2d03429c0d"
+		oldText    = "Build the parser."
+		newText    = "Build the parser and explain the grammar."
+	)
+	a := taskBlock("a", "implementer")
+	a.BlockID, a.Text = buildKey, oldText
+	b := needing(taskBlock("b", "reviewer"), "dispatch://LEGION-208/artifact/plan-md#b-a")
+	b.BlockID = reviewKey
+	c := taskBlock("c", "tester")
+	c.BlockID = waitKey
+	d.givePlan(planDoc, 1, a, b, c)
+	a.Text = newText
+	d.givePlan(planDoc, 2, a, b, c)
+	changedRole := a
+	changedRole.Attributes = map[string]string{"steps": "tester"}
+	d.givePlan(planDoc, 3, changedRole, b, c)
+	d.givePlan(planDoc, 4, a)
+
+	build := dispatch.WorkflowTask{ID: "a", BlockID: buildKey, Role: "implementer", Type: "implementation",
+		Agent: "deep", Model: "provider/model", Needs: []string{}, Merges: new(false), Text: oldText}
+	reader := dispatch.WorkflowTask{ID: "b", BlockID: reviewKey, Role: "reviewer", Type: "review",
+		Needs: []string{"a"}, Attests: []string{"a"}, Merges: new(false), Text: b.Text}
+	check := dispatch.WorkflowTask{ID: "c", BlockID: waitKey, Role: "tester", Type: "testing", Text: c.Text, Needs: []string{}}
+	imported := &dispatch.WorkflowPlan{
+		ID: planID, Generation: 1, Source: "owner", Group: "owner",
+		ArtifactID: new(planDoc), Version: new(1), Tasks: []dispatch.WorkflowTask{build, reader, check},
 	}
-	a.Text = "Make one more change."
-	w.h.handoffs.givePlan(childDoc, 2, a, b)
-	if added := w.registeredAdded(t, w.root, 2); len(added) != 0 {
-		t.Fatalf("an edit to an existing task added %v", added)
+	running := dispatch.WorkflowAttempt{
+		ID: buildID, Task: "a", TaskKey: buildKey, TeamRun: teamRun, TeamProject: testDispatchProject, TeamIssue: issue,
+		PlanID: planID, PlanVersion: 1, Definition: build, Current: true,
+		Launches: []dispatch.WorkflowLaunch{{Number: 2, Session: "retained-implementer", Agent: "deep"}},
 	}
-	var state string
-	if err := w.h.store.Pool().QueryRow(t.Context(), `select state from plan_tasks
-		where issue = 'LEGION-209' and generation = 1 and task = 'b'`).Scan(&state); err != nil || state != "done" {
-		t.Fatalf("the completed reviewer task now stands at %q, error %v; want done", state, err)
+	completed := dispatch.WorkflowAttempt{
+		ID: reviewID, Task: "b", TaskKey: reviewKey, TeamRun: teamRun, TeamProject: testDispatchProject, TeamIssue: issue,
+		PlanID: planID, PlanVersion: 1, Definition: reader, Current: true, PassStands: true,
+		Decision: "pass", Inputs: []dispatch.WorkflowInput{{Attempt: buildID, Attests: true}},
 	}
+	waiting := dispatch.WorkflowAttempt{
+		ID: waitID, Task: "c", TaskKey: waitKey, TeamRun: teamRun, TeamProject: testDispatchProject, TeamIssue: issue,
+		PlanID: planID, PlanVersion: 1, Definition: check, Current: true,
+		Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: "retained-tester"}},
+	}
+	d.snapshots[issue] = imported
+	d.workflow = dispatch.WorkflowSnapshot{
+		Issue: issue, Project: testDispatchProject, Open: true,
+		PlanTask: &dispatch.WorkflowTaskSlot{ID: "@plan", Key: "@plan", Role: "architect", Attempt: planningID, TeamRun: teamRun},
+		Tasks: []dispatch.WorkflowTaskSlot{
+			{ID: "a", Key: buildKey, Role: "implementer", Attempt: buildID, TeamRun: teamRun},
+			{ID: "b", Key: reviewKey, Role: "reviewer", Attempt: reviewID, TeamRun: teamRun, ClosedAt: new(time.Now())},
+			{ID: "c", Key: waitKey, Role: "tester", Attempt: waitID, TeamRun: teamRun},
+		},
+		Attempts: []dispatch.WorkflowAttempt{running, completed, waiting, {
+			ID: planningID, Task: "@plan", TaskKey: "@plan", TeamRun: teamRun, TeamProject: testDispatchProject,
+			TeamIssue: issue, Current: true, Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: architect.session}},
+		}},
+		People: &dispatch.WorkflowPeople{Waits: []dispatch.WorkflowWait{
+			{Current: true, TaskKey: new(buildKey), Attempt: new(buildID), TaskWait: &report.TaskWait{
+				Task: buildKey, Attempt: buildID, Launch: 1, Session: "retained-implementer", Current: true,
+			}},
+			{Current: true, TaskKey: new(waitKey), Attempt: new(waitID), TaskWait: &report.TaskWait{
+				Task: waitKey, Attempt: waitID, Launch: 1, Session: "retained-tester", Current: true,
+			}},
+		}},
+	}
+	holderSession := architect.session
+	d.selectPlan = func(request planSelection, held *dispatch.WorkflowPlan) (*dispatch.WorkflowPlan, error) {
+		if request.write.PlanAttempt != d.workflow.PlanTask.Attempt || request.write.ArchitectSession != holderSession {
+			return nil, &dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_CONFLICT", Message: "only the current plan holder may select a version"}
+		}
+		if *held.Version == request.write.Version {
+			return held, nil
+		}
+		selected := selectedAuthoredPlan(request)
+		selected.TextEditBaseVersion = request.write.PreviousVersion
+		selected.Tasks = slices.Clone(held.Tasks)
+		for i := range selected.Tasks {
+			for _, block := range d.plans[planVersion(*selected.ArtifactID, *selected.Version)].Blocks {
+				if block.ID == selected.Tasks[i].ID {
+					selected.Tasks[i].Text = block.Text
+					break
+				}
+			}
+		}
+		return selected, nil
+	}
+
+	type attemptReply = dispatch.PlanAttemptSummary
+	wantAttempts := []attemptReply{{Task: "a", TaskKey: buildKey, Attempt: buildID, State: "running"},
+		{Task: "c", TaskKey: waitKey, Attempt: waitID, State: "waiting"}}
+	var afterAuthorizedReply func()
+	d.replyPlan = func(selected dispatch.WorkflowPlan) dispatch.WorkflowPlan {
+		selected.Attempts = wantAttempts
+		if afterAuthorizedReply != nil {
+			afterAuthorizedReply()
+		}
+		return selected
+	}
+	readAttempts := func(t *testing.T, body []byte) {
+		t.Helper()
+		var got struct {
+			Plan struct {
+				Attempts []attemptReply `json:"attempts"`
+			} `json:"plan"`
+		}
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got.Plan.Attempts, wantAttempts) {
+			t.Fatalf("selection reply attempts = %+v, want the original running and waiting attempts %+v", got.Plan.Attempts, wantAttempts)
+		}
+	}
+	requireRegisteredPlan(t, registerPlan(h, grant, issue, planDoc, 1), 1)
+	answer := registerPlan(h, grant, issue, planDoc, 2)
+	if answer.Code != http.StatusOK {
+		t.Fatalf("register the prose-only edit to the running imported task = %d %s, want 200", answer.Code, answer.Body)
+	}
+	t.Run("selection shows current attempts", func(t *testing.T) {
+		readAttempts(t, answer.Body.Bytes())
+	})
+	requireRegisteredPlan(t, answer, 2)
+	selected := requireSelectedVersion(t, d, issue, planDoc, 2)
+	if selected.ID != planID || selected.Generation != 1 || len(selected.Tasks) != 3 || selected.Tasks[0].Text != newText {
+		t.Fatalf("selected plan = %+v, want existing plan and tasks with the amended text", selected)
+	}
+	build.Text = newText
+	if !reflect.DeepEqual(selected.Tasks, []dispatch.WorkflowTask{build, reader, check}) {
+		t.Fatalf("the prose edit changed the selected task definitions: %+v", selected.Tasks)
+	}
+	for _, version := range []int{3, 4} {
+		requireTaskPlanRefusal(t, registerPlan(h, grant, issue, planDoc, version))
+	}
+	replay := registerPlan(h, grant, issue, planDoc, 2)
+	t.Run("replay shows current attempts", func(t *testing.T) {
+		readAttempts(t, replay.Body.Bytes())
+	})
+	requireRegisteredPlan(t, replay, 2)
+	if len(d.requests) != 2 || d.snapshots[issue] != selected {
+		t.Errorf("want the edit and its authorized replay to reach Dispatch while keeping one selection, got %+v", d.requests)
+	}
+	write := d.requests[0]
+	if write.id != planID || write.write.PlanAttempt != planningID || write.write.ArchitectSession != architect.session ||
+		write.write.PreviousVersion == nil || *write.write.PreviousVersion != 1 ||
+		len(write.write.Tasks) != 0 || len(write.write.Cancellations) != 0 {
+		t.Fatalf("the edit changed the plan holder or asked to cancel a task: %+v", write)
+	}
+	after, err := d.WorkflowSnapshot(t.Context(), issue)
+	if err != nil || len(after.Attempts) != 4 || len(after.Tasks) != 3 ||
+		!reflect.DeepEqual(after.Attempts[:3], []dispatch.WorkflowAttempt{running, completed, waiting}) ||
+		after.Tasks[0].Key != buildKey || after.Tasks[0].Attempt != buildID || after.Tasks[0].ClosedAt != nil || after.Tasks[0].Cancelled ||
+		after.Tasks[1].Key != reviewKey || after.Tasks[1].Attempt != reviewID || after.Tasks[1].ClosedAt == nil || after.Tasks[1].Cancelled {
+		t.Fatalf("the edit disturbed the running attempt or the completed reader: %+v (%v)", after, err)
+	}
+	t.Run("authorized reply survives later custody change", func(t *testing.T) {
+		const nextWork = "4c5aab70-1ec4-463e-9637-9555d293272f"
+		const nextHolder = "bb7a0d60-4451-42e6-b79b-dd288ec899a2"
+		originalHolder := d.workflow.PlanTask.Attempt
+		originalPlanning := d.workflow.Attempts[3]
+		originalAttempt := d.workflow.Attempts[0]
+		t.Cleanup(func() {
+			afterAuthorizedReply = nil
+			d.snapshots[issue] = selected
+			d.workflow.PlanTask.Attempt = originalHolder
+			d.workflow.Tasks[0].Attempt = originalAttempt.ID
+			d.workflow.Attempts[0] = originalAttempt
+			d.workflow.Attempts[3] = originalPlanning
+			holderSession = architect.session
+		})
+		afterAuthorizedReply = func() {
+			next := *selected
+			next.Version = new(3)
+			d.snapshots[issue] = &next
+			d.workflow.PlanTask.Attempt = nextHolder
+			d.workflow.Tasks[0].Attempt = nextWork
+			d.workflow.Attempts[3].ID = nextHolder
+			holderSession = "later-architect"
+			d.workflow.Attempts[3].Launches = []dispatch.WorkflowLaunch{{Number: 1, Session: holderSession}}
+			d.workflow.Attempts[0].ID = nextWork
+			d.workflow.Attempts[0].PlanVersion = 3
+		}
+		reply := registerPlan(h, grant, issue, planDoc, 2)
+		if *d.snapshots[issue].Version != 3 || d.workflow.PlanTask.Attempt == originalHolder || d.workflow.Tasks[0].Attempt == originalAttempt.ID {
+			t.Fatal("the fixture did not change both the holder and the attempt after the authorized replay")
+		}
+		if reply.Code != http.StatusOK {
+			t.Fatalf("replay under the original holder = %d %s, want 200", reply.Code, reply.Body)
+		}
+		readAttempts(t, reply.Body.Bytes())
+		requireRegisteredPlan(t, reply, 2)
+	})
+	t.Run("replay refuses a replaced architect", func(t *testing.T) {
+		holderSession = "replacement-architect"
+		const replacement = "cdf29d4a-5859-4321-84a5-157676255a69"
+		d.workflow.PlanTask.Attempt = replacement
+		d.workflow.Attempts[3].ID = replacement
+		d.workflow.Attempts[3].Launches[0].Session = holderSession
+		assertPlanRefused(t, registerPlan(h, grant, issue, planDoc, 2),
+			PlanReason{Reason: "only the current plan holder may select a version"})
+	})
+	assertNoPositionalRegistration(t, h, facts, issue)
 }
 
 func TestAFreshRunStopsAnUnpreparedTaskFromAnEarlierPlan(t *testing.T) {

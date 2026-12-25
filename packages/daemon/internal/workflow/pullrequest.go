@@ -358,6 +358,14 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 	if err != nil || pr == nil || pr.State == record.PullRequestMerged {
 		return intake.Result{}, err
 	}
+	taskObservation := e.taskSynchronize && askMergeState && fact.ReadHeadSHA == ""
+	if taskObservation {
+		runs, err := factRunsOf(ctx)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		runs.taskPullObservation = pr.Issue
+	}
 	if fact.ReadHeadSHA != "" && (pr.HeadSHA != fact.ReadHeadSHA || !pr.HeadUpdatedAt.Equal(fact.ReadHeadUpdatedAt)) {
 		e.logOnCommit(ctx, "workflow: the record changed after a head read looked it up; the synchronize is dropped",
 			"issue", pr.Issue, "pullRequest", pr.Number, "readHead", fact.ReadHeadSHA, "readClock", fact.ReadHeadUpdatedAt,
@@ -431,6 +439,9 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 		if err := e.reaskRound(ctx, tx, s, pr, prior, byDraft); err != nil {
 			return intake.Result{}, err
 		}
+	}
+	if taskObservation {
+		return intake.Result{}, nil
 	}
 	return intake.Result{}, e.raisePullRequest(ctx, tx, s, "synchronize", *pr, moved, fact.UpdatedAt)
 }
@@ -729,7 +740,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		if err != nil {
 			return intake.Result{}, err
 		}
-		runs.taskMergeObservation = issue.Key
+		runs.taskPullObservation = issue.Key
 		return intake.Result{}, nil
 	}
 	s, err := pullRequestScope(ctx, e.store, tx, *issue, *pr)

@@ -4,13 +4,18 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func TestTaskCutoverImportRollsBackOnALateMismatchedReport(t *testing.T) {
@@ -250,4 +255,239 @@ func TestTaskCutoverImportKeepsUnmarkedPlanInOneTask(t *testing.T) {
 		t.Fatalf("issue %s lost its selected prose or assigned group, split the original task, or created an attempt: %+v", rig.issue.Key, got)
 	}
 	t.Logf("issue %s kept both unmarked sections of version 1 under task default in group owner, with no task attempt", rig.issue.Key)
+}
+
+func TestTaskCutoverImportedPlanTextPreservesAttemptsAndCancelledSlots(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	issue := rig.issue.Key
+	const oldText, newText = "Build the parser.", "Build the parser and explain the grammar."
+	const retained = "\n\nKeep the existing compatibility notes."
+	const oldSteps, changedSteps = "implementer reviewer tester", "implementer critic tester"
+	markdown := func(steps, brief string) string {
+		return ":::plan_task{#build steps=\"" + steps + "\"}\n" + brief + "\n:::\n"
+	}
+	document := createIssueDocument(t, rig.handler, issue, "plan.md", markdown(oldSteps, oldText))
+	for i, body := range []string{markdown(changedSteps, oldText), markdown(oldSteps, newText),
+		markdown(oldSteps, "Build the parser and explain the input format.")} {
+		version := i + 2
+		uploaded := uploadIssueDocument(t, rig.handler, issue, "plan.md", body)
+		if uploaded.ID != document.ID {
+			t.Fatalf("upload version %d named a different document %s, want %s", version, uploaded.ID, document.ID)
+		}
+		saved := readVersionBlocks(t, rig.handler, "/api/v1/artifacts/"+document.ID+"/versions/"+strconv.Itoa(version)+"?blocks=true")
+		if block := onlyBlock(t, saved, "plan_task"); saved.Number != version || block.ID != "build" || strings.TrimSpace(saved.Markdown) != strings.TrimSpace(body) {
+			t.Fatalf("saved version %d = %+v, want the uploaded work block and markdown %q", version, saved, body)
+		}
+	}
+
+	planID, importID, attemptID, teamRun := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	worker := rig.worker(t, "session-retained-reviewer")
+	var reviewID, testID string
+	err := rig.database.Pool.QueryRow(t.Context(), `select
+		'converted-' || md5(jsonb_build_array($1::text, 1, 'build', 2)::text),
+		'converted-' || md5(jsonb_build_array($1::text, 1, 'build', 3)::text)`, issue).Scan(&reviewID, &testID)
+	if err != nil {
+		t.Fatalf("derive the converted positional task IDs: %v", err)
+	}
+	imported := map[string]any{
+		"import_id": importID,
+		"plan": map[string]any{"id": planID, "source": "owner", "plan_group": "owner", "generation": 1,
+			"artifact_id": document.ID, "version": 1, "tasks": []map[string]any{
+				{"id": "build", "role": "implementer", "type": "implementation", "text": oldText, "merges": false},
+				{"id": reviewID, "role": "reviewer", "type": "review", "needs": []string{"build"}, "text": oldText + retained, "merges": false},
+				{"id": testID, "role": "tester", "type": "testing", "needs": []string{reviewID}, "text": oldText, "merges": false},
+			}},
+		"attempts": []map[string]any{{
+			"id": attemptID, "task": reviewID, "legacy_task": "build", "legacy_place": 2,
+			"team_run": teamRun, "current": true, "model": "provider/retained-model",
+			"launches": []map[string]any{{
+				"number": 1, "session": worker.Token, "agent_key": "retained-agent", "binding_id": uuid.NewString(),
+				"placement": map[string]any{"workspace": "issue", "place_key": "default/" + reviewID},
+			}},
+		}},
+	}
+	checkImportReceipt(t, rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, imported), importID, planID, 1)
+	updated, err := rig.database.Pool.Exec(t.Context(), `update workflow_task_slots set cancelled = true, cancel_reason = 'already cancelled'
+		where issue_key = $1 and task_key = $2`, issue, "default/"+testID)
+	if err != nil || updated.RowsAffected() != 1 {
+		t.Fatalf("seed the converted cancelled slot: %v (%v)", updated, err)
+	}
+	type snapshot struct {
+		Plan     model.PlanRecord  `json:"plan"`
+		Attempts []json.RawMessage `json:"attempts"`
+		Slots    []json.RawMessage `json:"tasks"`
+		Revision int64             `json:"revision"`
+	}
+	read := func() snapshot {
+		t.Helper()
+		return decodeBody[snapshot](t, wantStatus(t, "read the imported plan and attempts", rig.call(t, http.MethodGet, "/workflow", tourPerson("alice"), nil), http.StatusOK))
+	}
+	put := func(from, to int, caller tourCaller) *httptest.ResponseRecorder {
+		return rig.call(t, http.MethodPut, "/plans/"+planID, caller, map[string]any{
+			"source": "owner", "plan_group": "owner", "generation": 1,
+			"artifact_id": document.ID, "previous_version": from, "version": to, "tasks": []any{},
+		})
+	}
+	before := read()
+	if len(before.Attempts) != 1 || before.Plan.Version == nil || *before.Plan.Version != 1 {
+		t.Fatalf("the fixture did not import version 1 with a live attempt: %+v", before)
+	}
+	wantStatus(t, "role edit refused", put(1, 2, rig.daemon), http.StatusBadRequest)
+	wantStatus(t, "unauthorized edit refused", put(1, 3, tourPerson("alice")), http.StatusForbidden)
+	if got := read(); !reflect.DeepEqual(got, before) {
+		t.Fatalf("a refusal changed the imported workflow: before %+v, after %+v", before, got)
+	}
+	type custody struct {
+		Task    string `json:"task"`
+		TaskKey string `json:"task_key"`
+		Attempt string `json:"attempt"`
+		State   string `json:"state"`
+	}
+	type receipt struct {
+		model.PlanRecord
+		Attempts []custody `json:"attempts"`
+	}
+	first := decodeBody[receipt](t, wantStatus(t, "prose edit selected", put(1, 3, rig.daemon), http.StatusOK))
+	running := custody{Task: reviewID, TaskKey: "default/" + reviewID, Attempt: attemptID, State: "running"}
+	if !reflect.DeepEqual(first.Attempts, []custody{running}) {
+		t.Errorf("authorized selection receipt attempts = %+v, want %+v", first.Attempts, running)
+	}
+	after := read()
+	want := before.Plan
+	want.Tasks = append([]model.PlanTask(nil), before.Plan.Tasks...)
+	want.Version = new(3)
+	want.TextEditBaseVersion = new(1)
+	for i := range want.Tasks {
+		want.Tasks[i].Text = newText
+		if want.Tasks[i].ID == reviewID {
+			want.Tasks[i].Text += retained
+		}
+	}
+	if !reflect.DeepEqual(after.Plan, want) || !reflect.DeepEqual(after.Attempts, before.Attempts) || !reflect.DeepEqual(after.Slots, before.Slots) {
+		t.Fatalf("prose edit should keep the original graph, live attempt and slots: selected %+v, attempts %s, slots %s",
+			after.Plan, after.Attempts, after.Slots)
+	}
+	var cancelled bool
+	var reason string
+	err = rig.database.Pool.QueryRow(t.Context(), `select cancelled, cancel_reason from workflow_task_slots
+		where issue_key = $1 and task_key = $2`, issue, "default/"+testID).Scan(&cancelled, &reason)
+	if err != nil || !cancelled || reason != "already cancelled" {
+		t.Fatalf("the prose edit reopened or changed the cancelled slot: cancelled %t, reason %q, error %v", cancelled, reason, err)
+	}
+	replayed := decodeBody[receipt](t, wantStatus(t, "same edit can be retried", put(1, 3, rig.daemon), http.StatusOK))
+	if !reflect.DeepEqual(replayed.PlanRecord, want) || !reflect.DeepEqual(replayed.Attempts, []custody{running}) {
+		t.Errorf("authorized replay returned %+v, want the exact selection and running attempt %+v", replayed, running)
+	}
+	wantStatus(t, "an unauthorized replay cannot read custody", put(1, 3, tourPerson("alice")), http.StatusForbidden)
+	wantStatus(t, "the unselected material version did not write this receipt", put(2, 3, rig.daemon), http.StatusConflict)
+	wantStatus(t, "older basis cannot replace the selected version", put(1, 4, rig.daemon), http.StatusConflict)
+	if got := read(); !reflect.DeepEqual(got, after) {
+		t.Fatalf("retry or stale edit changed the selected workflow: before %+v, after %+v", after, got)
+	}
+	retired, err := rig.database.Pool.Exec(t.Context(), `update workflow_run_launches set retired = true
+		where issue_key = $1 and run_id = $2::uuid and launch = 1 and not retired`, issue, attemptID)
+	if err != nil || retired.RowsAffected() != 1 {
+		t.Fatalf("retire the launch before replay: %v (%v)", retired, err)
+	}
+	waiting := running
+	waiting.State = "waiting"
+	reply := decodeBody[receipt](t, wantStatus(t, "replay after retiring the launch", put(1, 3, rig.daemon), http.StatusOK))
+	if !reflect.DeepEqual(reply.PlanRecord, want) || !reflect.DeepEqual(reply.Attempts, []custody{waiting}) {
+		t.Errorf("replay after retiring the launch = %+v, want the exact selection and waiting attempt %+v", reply, waiting)
+	}
+}
+
+func TestKeyedImportedPlanTextReplayChecksTheCurrentHolder(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	issue := rig.issue.Key
+	const oldText, newText = "Build the parser.", "Build the parser and explain the grammar."
+	document := createIssueDocument(t, rig.handler, issue, "plan.md", ":::plan_task{#build steps=\"implementer\"}\n"+oldText+"\n:::\n")
+	editToVersion(t, rig.handler, document.ID, 2, map[string]any{"op": "replace", "find": oldText, "with": newText})
+	team := activateTaskTeam(t, rig)
+	readCustody := func() *workflowstore.TaskSlot {
+		t.Helper()
+		return decodeBody[issueWorkflowSnapshot](t, wantStatus(t, "read the current plan holder",
+			rig.call(t, http.MethodGet, "/workflow", tourPerson("alice"), nil), http.StatusOK)).PlanCustody
+	}
+	custody := readCustody()
+	if custody == nil || custody.Attempt == "" {
+		t.Fatalf("fixture did not take a plan attempt: %+v", custody)
+	}
+	planID, importID, attemptID := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	worker := rig.worker(t, "session-retained-implementer")
+	checkImportReceipt(t, rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, map[string]any{
+		"import_id": importID,
+		"plan": map[string]any{"id": planID, "source": "owner", "plan_group": "owner", "generation": 1,
+			"artifact_id": document.ID, "version": 1,
+			"tasks": []map[string]any{{"id": "build", "role": "implementer", "text": oldText, "merges": false}}},
+		"attempts": []map[string]any{{"id": attemptID, "task": "build", "team_run": team, "current": true,
+			"launches": []map[string]any{{"number": 1, "session": worker.Token, "binding_id": uuid.NewString(),
+				"placement": map[string]any{"workspace": "issue", "place_key": "default/build"}}}}},
+	}), importID, planID, 1)
+	const oldSession, newSession = "session-architect", "session-architect-replacement"
+	key := uuid.NewString()
+	put := func(session, requestKey string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := rig.requestFor(t, http.MethodPut, "/plans/"+planID, rig.daemon, map[string]any{
+			"source": "owner", "plan_group": "owner", "generation": 1, "tasks": []any{},
+			"artifact_id": document.ID, "previous_version": 1, "version": 2,
+			"plan_attempt": custody.Attempt, "architect_session": session,
+		})
+		if requestKey != "" {
+			request.Header.Set(contracts.IdempotencyKeyHeader, requestKey)
+		}
+		return rig.serve(request)
+	}
+	first := decodeBody[model.PlanRecord](t, wantStatus(t, "select edited text with a key", put(oldSession, key), http.StatusOK))
+	if first.Version == nil || *first.Version != 2 || len(first.Attempts) != 1 || first.Attempts[0].Attempt != attemptID {
+		t.Fatalf("the first keyed write did not return the expected selected revision and running custody: %+v", first)
+	}
+	again := decodeBody[model.PlanRecord](t, wantStatus(t, "authorized holder can replay with the same key", put(oldSession, key), http.StatusOK))
+	if !reflect.DeepEqual(again, first) {
+		t.Fatalf("same holder got %+v from the keyed retry, want %+v", again, first)
+	}
+	before, err := currentTaskArchitect(t.Context(), rig.database.Pool, issue)
+	if err != nil || before != oldSession {
+		t.Fatalf("the original proven holder was %q (%v), want %q", before, err, oldSession)
+	}
+	wantStatus(t, "replace the architect without releasing plan custody",
+		rig.call(t, http.MethodPut, "/role-holder-session-set", rig.daemon, map[string]any{
+			"holders": []map[string]any{{"role": "architect", "session": newSession}},
+		}), http.StatusOK)
+	after, err := currentTaskArchitect(t.Context(), rig.database.Pool, issue)
+	if got := readCustody(); err != nil || after != newSession || after == before || got == nil || got.Attempt != custody.Attempt {
+		t.Fatalf("failed to replace the proven holder while keeping its attempt: before %q, after %q (%v), slot %+v", before, after, err, got)
+	}
+	wantStatus(t, "the old holder cannot replay without a key", put(oldSession, ""), http.StatusForbidden)
+	t.Run("a keyed receipt cannot bypass the replaced holder", func(t *testing.T) {
+		wantStatus(t, "the old holder cannot replay with its original key", put(oldSession, key), http.StatusForbidden)
+	})
+	wantStatus(t, "the replacement holder can obtain the exact selection", put(newSession, ""), http.StatusOK)
+}
+
+func TestOrdinaryPlanWritesStillUseKeyedReplay(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		task map[string]any
+	}{
+		{"native", map[string]any{"id": "work", "role": "implementer"}},
+		{"legacy", map[string]any{"id": "work", "steps": []string{"implementer"}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rig := newTaskWorkflowRig(t)
+			path, key := "/plans/"+uuid.NewString(), uuid.NewString()
+			put := func() *httptest.ResponseRecorder {
+				request := rig.requestFor(t, http.MethodPut, path, rig.daemon, map[string]any{
+					"source": "default", "generation": 1, "tasks": []any{tt.task},
+				})
+				request.Header.Set(contracts.IdempotencyKeyHeader, key)
+				return rig.serve(request)
+			}
+			first := decodeBody[model.PlanRecord](t, wantStatus(t, "first keyed plan write", put(), http.StatusOK))
+			replay := wantStatus(t, "same key replays the ordinary plan write", put(), http.StatusOK)
+			if !replayed(replay) || !reflect.DeepEqual(first, decodeBody[model.PlanRecord](t, replay)) {
+				t.Fatalf("ordinary plan retry did not return the keyed receipt: %v %s", replay.Header(), replay.Body)
+			}
+		})
+	}
 }

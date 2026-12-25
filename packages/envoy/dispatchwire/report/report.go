@@ -62,6 +62,7 @@ type Binding struct {
 	Revision          string `json:"revision,omitempty"`
 	PullRequest       int    `json:"pull_request,omitempty"`
 	ReadinessRevision int64  `json:"readiness_revision,omitempty" minimum:"1"`
+	RoleType          string `json:"role_type,omitempty"`
 }
 
 type Placement struct {

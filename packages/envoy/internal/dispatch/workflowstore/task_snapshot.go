@@ -69,35 +69,38 @@ type AttemptLaunch struct {
 	ReadinessRevision int64             `json:"readiness_revision,omitempty"`
 	ExecutionModel    *string           `json:"execution_model" required:"true"`
 	EndedAt           *time.Time        `json:"ended_at" required:"true"`
+	RoleType          string            `json:"role_type,omitempty"`
 }
 
 type TaskAttempt struct {
-	ID             string            `json:"id"`
-	Task           string            `json:"task"`
-	TaskKey        string            `json:"task_key"`
-	TeamRun        string            `json:"team_run,omitempty"`
-	TeamProject    string            `json:"team_project,omitempty"`
-	TeamIssue      string            `json:"team_issue,omitempty"`
-	Authority      TaskAuthority     `json:"-"`
-	PlanID         string            `json:"plan_id,omitempty"`
-	PlanVersion    int               `json:"plan_version,omitempty"`
-	Definition     PlanTask          `json:"definition"`
-	Previous       string            `json:"previous_attempt,omitempty"`
-	StartedAt      *time.Time        `json:"started_at,omitempty"`
-	FixCheck       string            `json:"fix_check,omitempty"`
-	Inputs         []AttemptInput    `json:"inputs" nullable:"false"`
-	Launches       []AttemptLaunch   `json:"launches" nullable:"false"`
-	Report         *report.Receipt   `json:"report,omitempty"`
-	Decision       string            `json:"decision,omitempty"`
-	CheckSerial    int64             `json:"check_serial,omitempty"`
-	Current        bool              `json:"current"`
-	PassStands     bool              `json:"pass_stands"`
-	Delivered      bool              `json:"delivered"`
-	Independent    []string          `json:"independent_for" nullable:"false"`
-	Findings       []string          `json:"findings" nullable:"false"`
-	Step           *model.StepRecord `json:"step,omitempty"`
-	storedDecision string
-	failureRound   string
+	ID              string            `json:"id"`
+	Task            string            `json:"task"`
+	TaskKey         string            `json:"task_key"`
+	TeamRun         string            `json:"team_run,omitempty"`
+	TeamProject     string            `json:"team_project,omitempty"`
+	TeamIssue       string            `json:"team_issue,omitempty"`
+	Authority       TaskAuthority     `json:"-"`
+	PlanID          string            `json:"plan_id,omitempty"`
+	PlanVersion     int               `json:"plan_version,omitempty"`
+	Definition      PlanTask          `json:"definition"`
+	RoleType        string            `json:"role_type,omitempty"`
+	Previous        string            `json:"previous_attempt,omitempty"`
+	StartedAt       *time.Time        `json:"started_at,omitempty"`
+	FixCheck        string            `json:"fix_check,omitempty"`
+	Inputs          []AttemptInput    `json:"inputs" nullable:"false"`
+	Launches        []AttemptLaunch   `json:"launches" nullable:"false"`
+	Report          *report.Receipt   `json:"report,omitempty"`
+	Decision        string            `json:"decision,omitempty"`
+	CheckSerial     int64             `json:"check_serial,omitempty"`
+	Current         bool              `json:"current"`
+	PassStands      bool              `json:"pass_stands"`
+	Delivered       bool              `json:"delivered"`
+	Independent     []string          `json:"independent_for" nullable:"false"`
+	Findings        []string          `json:"findings" nullable:"false"`
+	Step            *model.StepRecord `json:"step,omitempty"`
+	storedDecision  string
+	failureRound    string
+	launchRoleTypes map[int64]string
 }
 
 func (a *TaskAttempt) LatestLaunch() *AttemptLaunch {
@@ -387,6 +390,7 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 			return err
 		}
 		a.Definition, a.Authority, a.TeamIssue = stored.PlanTask, stored.TaskAuthority, stored.TeamIssue
+		a.launchRoleTypes = stored.LaunchRoleTypes
 		w.addAttempt(a)
 		return nil
 	}); err != nil {
@@ -454,6 +458,8 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 			return err
 		}
 		if a := w.Attempt(id); a != nil {
+			launch.RoleType = a.launchRoleTypes[launch.Number]
+			a.RoleType = launch.RoleType
 			a.Launches = append(a.Launches, launch)
 		}
 		return nil

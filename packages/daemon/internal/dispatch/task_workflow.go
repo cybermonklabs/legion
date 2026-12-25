@@ -44,6 +44,7 @@ type TaskPlanWrite struct {
 	Generation          uint64  `json:"generation"`
 	Source              string  `json:"source"`
 	Group               string  `json:"plan_group,omitempty"`
+	PreviousVersion     *int    `json:"previous_version,omitempty"`
 	ProductionCheckRole *string `json:"production_check_role,omitempty"`
 	PlanAttempt         string  `json:"plan_attempt,omitempty"`
 	ArchitectSession    string  `json:"architect_session,omitempty"`
@@ -136,14 +137,23 @@ type WorkflowAdmission struct {
 }
 
 type WorkflowPlan struct {
-	ID                  string         `json:"id"`
-	Generation          int64          `json:"generation"`
-	Source              string         `json:"source"`
-	Group               string         `json:"plan_group"`
-	ProductionCheckRole string         `json:"production_check_role,omitempty"`
-	ArtifactID          *string        `json:"artifact_id"`
-	Version             *int           `json:"version"`
-	Tasks               []WorkflowTask `json:"tasks"`
+	ID                  string               `json:"id"`
+	Generation          int64                `json:"generation"`
+	Source              string               `json:"source"`
+	Group               string               `json:"plan_group"`
+	ProductionCheckRole string               `json:"production_check_role,omitempty"`
+	ArtifactID          *string              `json:"artifact_id"`
+	Version             *int                 `json:"version"`
+	TextEditBaseVersion *int                 `json:"text_edit_base_version,omitempty"`
+	Tasks               []WorkflowTask       `json:"tasks"`
+	Attempts            []PlanAttemptSummary `json:"attempts,omitempty"`
+}
+
+type PlanAttemptSummary struct {
+	Task    string `json:"task"`
+	TaskKey string `json:"task_key"`
+	Attempt string `json:"attempt"`
+	State   string `json:"state"`
 }
 
 type WorkflowTask struct {
@@ -218,6 +228,7 @@ type WorkflowAttempt struct {
 	PlanID      string           `json:"plan_id"`
 	PlanVersion int              `json:"plan_version"`
 	Definition  WorkflowTask     `json:"definition"`
+	RoleType    string           `json:"role_type,omitempty"`
 	Previous    string           `json:"previous_attempt,omitempty"`
 	FixCheck    string           `json:"fix_check,omitempty"`
 	Inputs      []WorkflowInput  `json:"inputs"`
@@ -243,6 +254,7 @@ type WorkflowLaunch struct {
 	Retired   bool              `json:"retired"`
 	Agent     string            `json:"agent_key,omitempty"`
 	Placement *report.Placement `json:"placement,omitempty"`
+	EndedAt   *time.Time        `json:"ended_at,omitempty"`
 }
 
 type WorkflowFailureRound struct {

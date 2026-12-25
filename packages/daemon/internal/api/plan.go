@@ -32,9 +32,17 @@ type PlanRegisterResponse struct {
 }
 
 type RegisteredPlan struct {
-	Version int              `json:"version"`
-	Added   *[]string        `json:"added,omitempty"`
-	Tasks   []RegisteredTask `json:"tasks"`
+	Version  int                 `json:"version"`
+	Added    *[]string           `json:"added,omitempty"`
+	Tasks    []RegisteredTask    `json:"tasks"`
+	Attempts []RegisteredAttempt `json:"attempts,omitempty"`
+}
+
+type RegisteredAttempt struct {
+	Task    string `json:"task"`
+	TaskKey string `json:"task_key"`
+	Attempt string `json:"attempt"`
+	State   string `json:"state"`
 }
 
 type RegisteredTask struct {
@@ -137,7 +145,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reference := dispatch.DocumentRef(req.Issue, approval.Primary, approval.Slug)
-	given, ok := s.planAt(w, r, artifactID, reference, req.Version, req.Issue)
+	given, blocks, ok := s.planAt(w, r, artifactID, reference, req.Version, req.Issue)
 	if !ok {
 		return
 	}
@@ -153,7 +161,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		s.writeRefusal(w, r, intake.PlanRefused([]plan.Refusal{{Reason: "Task cancellations require a task-form plan."}}))
 		return
 	}
-	s.readImportedPlan(w, r, req.Issue, given)
+	s.readImportedPlan(w, r, req.Issue, generation, grant, given, blocks)
 }
 
 func filePinned(recorded, blocks []plan.PlanRole) map[string]plan.PlanRole {
@@ -321,25 +329,25 @@ func (s *server) stopSelectedTask(w http.ResponseWriter, r *http.Request, req Ta
 	return true
 }
 
-func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID, reference string, version int, issue string) (plan.Plan, bool) {
+func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID, reference string, version int, issue string) (plan.Plan, []dispatch.DocumentBlock, bool) {
 	document, err := s.dispatch.PlanDocument(r.Context(), artifactID, version)
 	switch {
 	case errors.Is(err, dispatch.ErrNoBlocks):
 		s.writeFailure(w, r, http.StatusBadGateway, "PLAN_UNREADABLE", fmt.Sprintf(
 			"Dispatch gave version %d of %s without its blocks, so Legion cannot read a plan from it: that Dispatch predates the plan's blocks. Nothing was recorded; give the plan again once Dispatch is upgraded",
 			version, artifactID))
-		return plan.Plan{}, false
+		return plan.Plan{}, nil, false
 	case dispatch.Missing(err), err == nil && document.IssueKey != issue:
 		s.writeFailure(w, r, http.StatusNotFound, "ARTIFACT_NOT_ON_ISSUE", fmt.Sprintf("%s is not a document of %s", artifactID, issue))
-		return plan.Plan{}, false
+		return plan.Plan{}, nil, false
 	case errors.Is(err, dispatch.ErrStoredFile):
 		s.writeFailure(w, r, http.StatusConflict, "PLAN_VERSION_STORED_FILE", fmt.Sprintf(
 			"Dispatch serves version %d of %s as a stored file's bytes, not as Markdown, so Legion cannot read a plan from it. Nothing was recorded; give register_plan a version of the plan written as Markdown",
 			version, artifactID))
-		return plan.Plan{}, false
+		return plan.Plan{}, nil, false
 	case err != nil:
 		s.refuseDispatchRead(w, r, fmt.Sprintf("%s at version %d", artifactID, version), registerPlanRoute)
-		return plan.Plan{}, false
+		return plan.Plan{}, nil, false
 	}
 	blocks := make([]plan.Block, len(document.Blocks))
 	for i, block := range document.Blocks {
@@ -348,9 +356,9 @@ func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID, refe
 	given, err := plan.FromBlocks(artifactID, reference, version, blocks)
 	if err != nil {
 		s.writeRefusal(w, r, intake.PlanRefused([]plan.Refusal{{Reason: err.Error() + "."}}))
-		return plan.Plan{}, false
+		return plan.Plan{}, nil, false
 	}
-	return given, true
+	return given, document.Blocks, true
 }
 
 func registeredPlan(given plan.Plan, running []record.RunningStep, added []string) RegisteredPlan {
