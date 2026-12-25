@@ -1,0 +1,46 @@
+name: Tiny disk-cache mutability probe
+
+on:
+  push:
+    branches:
+      - scratch/INFRA-8350-cache-mutability-*
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  cache-mutability-probe:
+    runs-on: ubuntu-24.04
+    cache-mode: none
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Allow installed linux-sandbox user namespaces
+        shell: bash
+        run: |
+          export PROBE_ARTIFACTS="$RUNNER_TEMP/cache-mutability-artifacts"
+          printf 'PROBE_ARTIFACTS=%s\n' "$PROBE_ARTIFACTS" >> "$GITHUB_ENV"
+          mkdir -p "$PROBE_ARTIFACTS/provenance"
+          sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          unshare --user --map-root-user true
+      - name: Run only the isolated cache probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash .scratch-cache-mutability/run.sh 2>&1 | tee "$PROBE_ARTIFACTS/route.log"
+      - name: Upload all probe evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: cache-mutability-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cache-mutability-artifacts
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
