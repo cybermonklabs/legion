@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -314,10 +313,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		}
 		view.PullRequest = pullRequestView(own, reviewerOn(reviewer, own, merge))
 		view.PullRequests = setPullRequestViews(set, reviewer, merge)
-		if len(tasks) == 0 {
-			waitPR := roundPullRequest(set, merge)
-			view.MergeWait = mergeWaitView(issue, reviewerOn(reviewer, waitPR, merge), waitPR)
-		} else {
+		if len(tasks) > 0 {
 			var merging string
 			var merges, mergingRead bool
 			view.Tasks = make([]api.TaskView, len(tasks))
@@ -328,17 +324,12 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 					shown := &view.Tasks[i]
 					shown.PhaseEntry, shown.GivenEntry, shown.PhaseEntryRole = taskEntry(&issue, task.Task, rows, issueRuns, claimsByToken, projectToken)
 				}
-				if view.Tasks[i].MergeWait != nil || view.Tasks[i].Wait == string(record.StepWaitVerifying) {
-					if !mergingRead {
-						merging, merges = (&record.StoredPlan{Tasks: tasks}).MergingTask()
-						mergingRead = true
-					}
+				if view.Tasks[i].Wait == string(record.StepWaitVerifying) && !mergingRead {
+					merging, merges = (&record.StoredPlan{Tasks: tasks}).MergingTask()
+					mergingRead = true
 				}
 				if view.Tasks[i].Wait == string(record.StepWaitVerifying) && merges {
 					view.Tasks[i].WaitsFor = &api.AgentStepView{Task: merging}
-				}
-				if view.Tasks[i].MergeWait != nil && merges && task.Task == merging {
-					view.MergeWait = view.Tasks[i].MergeWait
 				}
 			}
 		}
@@ -858,24 +849,6 @@ func checkView(check record.ProductionCheck) api.CheckView {
 	return view
 }
 
-func mergeWaitView(issue record.Issue, reviewer record.PhaseRow, pr *record.PullRequest) *api.MergeWaitView {
-	if !classify.RoundWaitsOnMergeState(issue.Phase, issue.ReviewRoundOpen(), reviewer, pr) {
-		return nil
-	}
-	view := &api.MergeWaitView{WaitsOn: pr.HeadSHA, MergeState: string(pr.MergeState)}
-	if read := pr.StateReadAt; !read.IsZero() {
-		view.StateReadAt = &read
-	}
-	if updated := pr.HeadUpdatedAt; !updated.IsZero() {
-		view.HeadUpdatedAt = &updated
-	}
-	view.CheckRuns = len(classify.HeadRuns(*pr))
-	if reviewer.Decision != nil {
-		view.ToldHead, view.ToldState = reviewer.Decision.ToldStuckHead, string(reviewer.Decision.ToldStuckState)
-	}
-	return view
-}
-
 func countedTask(key string, generation uint64, tasks []record.PlanTask, worker shownWorker) *record.PlanTask {
 	id := worker.row.StepTask
 	if id == "" {
@@ -1007,13 +980,6 @@ func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep
 	if pr != nil {
 		reviewer := reviewerOfTask(rows, runs, issue.Key, task.Task)
 		view.PullRequest = pullRequestView(pr, reviewer)
-		if task.State == record.TaskRunning && task.StepWait == record.StepWaitNone && (act.Phase == phase.Reviewing || joinedReview) {
-			round := record.Issue{Phase: act.Phase}
-			if joinedReview {
-				round.JoinedReviewTasks = []string{task.Task}
-			}
-			view.MergeWait = mergeWaitView(round, reviewer, pr)
-		}
 	}
 	return view
 }
@@ -1039,24 +1005,6 @@ func issuePullRequest(set []record.PullRequest, merge *record.PullRequest) *reco
 	var newest *record.PullRequest
 	for at := range set {
 		if pr := &set[at]; pr.State == record.PullRequestOpen && (newest == nil || pr.ChangedAfter(newest)) {
-			newest = pr
-		}
-	}
-	if newest != nil {
-		return newest
-	}
-	return merge
-}
-
-func roundPullRequest(set []record.PullRequest, merge *record.PullRequest) *record.PullRequest {
-	var newest *record.PullRequest
-	for at := range set {
-		pr := &set[at]
-		if pr.State != record.PullRequestOpen || pr.Draft && pr.Linked &&
-			(merge == nil || pr.Number != merge.Number || !strings.EqualFold(pr.Repo, merge.Repo)) {
-			continue
-		}
-		if newest == nil || pr.ChangedAfter(newest) {
 			newest = pr
 		}
 	}

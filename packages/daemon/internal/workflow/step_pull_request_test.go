@@ -155,6 +155,7 @@ func TestADeferredApprovalEndsOnThePullRequestItReviewed(t *testing.T) {
 	branch := claim.IssueBranch("LEGION-208")
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: repo, Number: 42,
 		Branch: branch, HeadSHA: headOne, Failing: []string{}, Cancelled: []string{}})
+	seedSettledChecks(t, pool, "LEGION-208", repo, headOne)
 	applyRefusingNothing(t, pool, engine, personApprovalAt(headOne, stepClock))
 	if got := reviewerDecision(t, pool); got == nil || got.State != "approved" || got.Head != headOne {
 		t.Fatalf("the saved decision = %+v, want the approval of #42 at %s", got, headOne)

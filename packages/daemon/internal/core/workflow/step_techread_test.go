@@ -38,10 +38,10 @@ func TestIsHeadIsReviewroundsSpelling(t *testing.T) {
 }
 
 func trPullRequest() PullRequest {
-	return PullRequest{State: PullRequestOpen, Head: "h2", Repo: trRepo, Number: 42, MergeState: "dirty", ConflictRead: "h2", ConflictingHead: "h2"}
+	return PullRequest{State: PullRequestOpen, Head: "h2", Repo: trRepo, Number: 42, ChecksSettled: true}
 }
 
-func trConflicting() State {
+func trUndecided() State {
 	return with(atReviewing("", ""), func(s *State) {
 		s.PullRequest = trPullRequest()
 		s.Owed = []Owed{{Effect: 1, Claim: cReviewer, Task: "a", Place: 4, Role: Reviewer, Entry: 1}}
@@ -104,7 +104,7 @@ func trTesterOwed(commit string, entry int64) []Effect {
 }
 
 func reviewReportSequences() []sequence {
-	implementerLeft := with(trConflicting(), func(s *State) {
+	implementerLeft := with(trUndecided(), func(s *State) {
 		s.Rows[1] = Row{Task: "a", Place: 2, Role: Implementer, Claim: cImplementer}
 		s.Owed = nil
 		s.LastEffect = 0
@@ -136,11 +136,11 @@ func reviewReportSequences() []sequence {
 
 	return []sequence{
 		{
-			name:    "a report at a confirmed conflict without a review decision records the report and tells the owner",
-			control: "a confirmed conflict suppresses the notice for an undecided round",
-			start:   trConflicting(),
+			name:    "a report with settled checks and no review decision records the report and tells the owner",
+			control: "settled checks suppress the notice for an undecided round",
+			start:   trUndecided(),
 			steps: []step{
-				{NewReport(200, reviewerReport()), trReviewed(trConflicting(), 4), []Effect{
+				{NewReport(200, reviewerReport()), trReviewed(trUndecided(), 4), []Effect{
 					closeStep(2, reviewerSubject, 1, core.Advanced),
 					stuckNotice(3, "the reviewer completed its round on pull request acme/widgets#42 with no review that decides it: only an APPROVE of head h2"+undecidedSuffix, reviewerTopic),
 					roundAsked(4, "a", 4),
@@ -148,7 +148,7 @@ func reviewReportSequences() []sequence {
 			},
 		},
 		{
-			name:    "a report at the conflicting head from a phase the task left is recorded without moving the task",
+			name:    "a report from a phase the task left is recorded without moving the task",
 			control: "a report from a previous phase is refused or moves the task",
 			start:   implementerLeft,
 			steps: []step{

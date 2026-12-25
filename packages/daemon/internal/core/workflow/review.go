@@ -42,20 +42,6 @@ type Message struct {
 }
 
 const (
-	MergeStateClean    = "clean"
-	MergeStateUnstable = "unstable"
-	MergeStateHasHooks = "has_hooks"
-	MergeStateBlocked  = "blocked"
-	MergeStateBehind   = "behind"
-	MergeStateUnknown  = "unknown"
-
-	MergeabilityUnknown   = "UNKNOWN"
-	MergeabilityMergeable = "MERGEABLE"
-
-	HeadChecksRunning = "running"
-)
-
-const (
 	TypePlanning       = "planning"
 	TypeImplementation = "implementation"
 	TypeTesting        = "testing"
@@ -63,11 +49,6 @@ const (
 )
 
 const noCommit = "0000000000000000000000000000000000000000"
-
-const (
-	nullMergeableFloor     = 90 * 1000
-	nullMergeableTellAfter = 30 * 60 * 1000
-)
 
 type roundOutcome int
 
@@ -83,15 +64,12 @@ type stuckCause int
 const (
 	stuckUndecided stuckCause = iota + 1
 	stuckApprovedOtherCode
-	stuckMergeState
 )
 
 type round struct {
 	outcome roundOutcome
 	cause   stuckCause
 	head    string
-	state   string
-	hold    string
 	reason  string
 	body    string
 	other   int
@@ -101,31 +79,7 @@ func (r round) stuckAs(o round) bool {
 	return r.outcome == roundStuck && o.outcome == roundStuck && r.cause == o.cause && r.head == o.head
 }
 
-type mergeOutcome int
-
-const (
-	mergeEndsRound mergeOutcome = iota + 1
-	mergeWaitsQuietly
-	mergeWaitsTold
-	mergeWaitsToldNullMergeable
-	mergeWaitsToldReviewRequested
-)
-
-func (o mergeOutcome) told() bool {
-	return o == mergeWaitsTold || o == mergeWaitsToldNullMergeable || o == mergeWaitsToldReviewRequested
-}
-
-func (o mergeOutcome) hold() string {
-	switch o {
-	case mergeWaitsToldNullMergeable:
-		return "mergeable-null"
-	case mergeWaitsToldReviewRequested:
-		return "review-requested"
-	}
-	return ""
-}
-
-func reviewRound(s State, t Task, row Row, at core.Time) round {
+func reviewRound(s State, t Task, row Row) round {
 	if standing(t) != Reviewing {
 		return round{}
 	}
@@ -134,7 +88,7 @@ func reviewRound(s State, t Task, row Row, at core.Time) round {
 		pr := s.PullRequest
 		own = &pr
 	}
-	r := pullRound(at, row, row.Decision, own, true)
+	r := pullRound(row, row.Decision, own, true)
 	if r.outcome == roundRejected || !worksLinks(t) {
 		return r
 	}
@@ -143,7 +97,7 @@ func reviewRound(s State, t Task, row Row, at core.Time) round {
 		if other.State != PullRequestOpen || !mergesInRound(other, false) {
 			continue
 		}
-		o := pullRound(at, row, other.Decision, &other, false)
+		o := pullRound(row, other.Decision, &other, false)
 		o.other = i + 1
 		switch {
 		case o.outcome == roundRejected:
@@ -164,7 +118,7 @@ func worksLinks(t Task) bool {
 	return t.ID == "" || slices.ContainsFunc(t.Line, func(step LineStep) bool { return step.Phase == Merging })
 }
 
-func pullRound(at core.Time, row Row, d ReviewDecision, pr *PullRequest, own bool) round {
+func pullRound(row Row, d ReviewDecision, pr *PullRequest, own bool) round {
 	completed := row.Commit != "" || row.Record != ""
 	if d.State == DecisionChangesRequested {
 		return round{outcome: roundRejected, body: d.Body}
@@ -182,21 +136,10 @@ func pullRound(at core.Time, row Row, d ReviewDecision, pr *PullRequest, own boo
 				return round{outcome: roundStuck, cause: stuckApprovedOtherCode, head: pr.Head, reason: personApprovalUnreadWords(row.Commit, d.Head, *pr)}
 			}
 		}
-		switch pr.State {
-		case PullRequestClosed:
-			return round{}
-		case PullRequestMerged:
+		if pr.State == PullRequestMerged || pr.State == PullRequestOpen && pr.ChecksSettled {
 			return round{outcome: roundApproved}
 		}
-		if !roundWaitsOnMergeState(d, *pr) {
-			return round{outcome: roundApproved}
-		}
-		outcome := mergeOutcomeOf(*pr, at)
-		if !outcome.told() {
-			return round{}
-		}
-		return round{outcome: roundStuck, cause: stuckMergeState, head: pr.Head, state: pr.MergeState, hold: outcome.hold(),
-			reason: stuckMergeStateWords(*pr, outcome)}
+		return round{}
 	case !completed:
 		return round{}
 	case d.State == "":
@@ -221,51 +164,9 @@ func codeOnItsWay(pr PullRequest) bool {
 	})
 }
 
-func conflictRound(pr PullRequest) bool {
-	return pr.ConflictingHead != "" && pr.ConflictingHead == pr.Head
-}
-
-func roundWaitsOnMergeState(d ReviewDecision, pr PullRequest) bool {
-	return pr.State == PullRequestOpen && d.State == DecisionApproved && approvalStands(pr, d.Head) &&
-		mergeOutcomeOf(pr, pr.StateReadAt) != mergeEndsRound && !conflictRound(pr)
-}
-
-func mergeOutcomeOf(pr PullRequest, at core.Time) mergeOutcome {
-	switch {
-	case pr.MergeState == MergeStateClean || pr.MergeState == MergeStateUnstable || pr.MergeState == MergeStateHasHooks || pr.MergeState == MergeStateBehind:
-		return mergeEndsRound
-	case pr.MergeState == "", pr.ConflictRead != "" && pr.ConflictRead == pr.Head, pr.Checks == "":
-		return mergeWaitsQuietly
-	case pr.MergeState != MergeStateBlocked && pr.MergeState != MergeStateUnknown:
-		return mergeWaitsTold
-	}
-	requests, read, checks, nulls, since := pr.ReviewRequests, pr.ReviewRequestsRead, pr.HeadChecks, pr.NullMergeableReads, pr.NullMergeableSince
-	if pr.EvidenceReadAt != pr.StateReadAt {
-		requests, read, checks, nulls, since = 0, false, "", 0, 0
-	}
-	switch {
-	case checks == HeadChecksRunning:
-		return mergeWaitsQuietly
-	case pr.Mergeability == MergeabilityUnknown && nullOutlived(nulls, since, pr.StateReadAt, at):
-		return mergeWaitsToldNullMergeable
-	case pr.MergeState == MergeStateUnknown, pr.Mergeability != MergeabilityMergeable, checks == "", !read:
-		return mergeWaitsQuietly
-	case requests > 0:
-		return mergeWaitsToldReviewRequested
-	}
-	return mergeEndsRound
-}
-
-func nullOutlived(nulls int64, since, last, at core.Time) bool {
-	if nulls < 1 || since == 0 {
-		return false
-	}
-	return nulls >= 2 && last-since >= nullMergeableFloor || at-since >= nullMergeableTellAfter
-}
-
-func (st *stepping) settleRound(ti int, row Row, before round, at core.Time, carried Handoff, ended Notice, worked StepRecord) {
+func (st *stepping) settleRound(ti int, row Row, before round, carried Handoff, ended Notice, worked StepRecord) {
 	t := st.s.Tasks[ti]
-	r := reviewRound(st.s, t, row, at)
+	r := reviewRound(st.s, t, row)
 	switch r.outcome {
 	case roundRejected:
 		if !st.rejectedAttestation(t, row) {
@@ -281,11 +182,6 @@ func (st *stepping) settleRound(ti int, row Row, before round, at core.Time, car
 		}
 		st.moveOn(ti, carried, ended, worked)
 	case roundStuck:
-		if r.cause == stuckMergeState {
-			st.tellStuckMergeState(t, row, r)
-			st.openRound(ti, worked)
-			return
-		}
 		if r.stuckAs(before) {
 			st.openRound(ti, worked)
 			return
@@ -447,46 +343,6 @@ func rejectedPull(s State, t Task, row Row, other int) (string, string) {
 		return prName(pr.Repo, pr.Number), head
 	}
 	return fmt.Sprintf("task %s's pull request", t.ID), row.Decision.Head
-}
-
-func (st *stepping) tellStuckMergeState(t Task, row Row, r round) {
-	d := row.Decision
-	if r.other > 0 {
-		d = st.s.Linked[r.other-1].Decision
-	}
-	finding := StuckTold{State: r.state}
-	if r.hold != "" {
-		finding = StuckTold{Hold: r.hold}
-	}
-	findings := toldFindings(d, r.head)
-	if slices.Contains(findings, finding) {
-		return
-	}
-	if reviewer := reviewerClaim(st.s, t); reviewer != "" && isIssueKey(st.s.Issue) {
-		st.emit(Effect{Kind: EffectRoleMessage, Message: Message{To: reviewer, Role: Reviewer, Body: stuckRoleMessageWords(r.reason)}})
-	}
-	d.ToldHead, d.ToldState = r.head, r.state
-	d.Told = append(slices.Clone(findings), finding)
-	if r.other > 0 {
-		linked := slices.Clone(st.s.Linked)
-		linked[r.other-1].Decision = d
-		st.s.Linked = linked
-	} else {
-		row.Decision = d
-		st.s.Rows = putRow(st.s.Rows, row)
-	}
-	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticeReviewStuck, Task: t.ID, Place: t.At,
-		Summary: byCompletion, Why: r.reason}})
-}
-
-func toldFindings(d ReviewDecision, head string) []StuckTold {
-	switch {
-	case d.ToldHead != head:
-		return nil
-	case len(d.Told) == 0 && d.ToldState != "":
-		return []StuckTold{{State: d.ToldState}}
-	}
-	return d.Told
 }
 
 func reviewerClaim(s State, t Task) string {

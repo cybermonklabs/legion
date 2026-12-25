@@ -142,8 +142,13 @@ The daemon is one pipeline, and each stage has one home:
 - A review-App review decides its round only where the daemon's record of its submission names it under the reviewer's claim and session (`submit_review`, table `submitted_reviews`), at the head the record held when it posted the review, since GitHub rewrites a review's `commit_id`; the review carries no footer.
   Under a project's `review_on_github: comment` none decides, since one App then writes and reviews and GitHub lets no author approve its own pull request.
 
-- A CI settlement relays conclusions to the workers and moves no issue.
-  A settlement's check runs are ordered by each name's greatest accepted check-run id, never by timestamps; commit statuses, which carry no id, by `created_at` within each context.
+- A review approval of an open pull request waits for Dispatch's check answer for the issue, repository and head.
+  A concluded failure still ends the wait and remains a failure for the merge.
+  Legion re-evaluates the round when Dispatch's answer changes and after it catches up on check states at boot.
+  The repository's merge rules apply when the merger handles conflicts and requests for a code owner's review.
+
+- Workers receive a CI settlement notice when the settled Dispatch answer for the head changes.
+  The separate GitHub record keeps each check name's greatest accepted run ID and each commit status context's latest `created_at`.
 
 - The daemon submits no pull request merge and changes no merge setting: the merger merges its issue's pull requests at the head it read, under the repository's own rules.
   The merging agent closes the issue's other open pull requests that its merge made obsolete and reports those closes.

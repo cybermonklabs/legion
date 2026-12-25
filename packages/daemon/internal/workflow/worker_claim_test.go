@@ -79,12 +79,11 @@ func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Reviewing)
 	keyed := wakeTokenOf(t, root.Key, claim.RoleTester)
-	reviewer := record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: keyed, StepTask: "a", StepPlace: 3,
-		Decision: &record.ReviewDecision{State: "approved", Head: "head-42"}}
+	reviewer := record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: keyed, StepTask: "a", StepPlace: 3}
 	seedPhase(t, pool, reviewer)
 	seedStepRun(t, pool, root.Key, root.Generation, []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, 3, keyed)
 	seedEntry(t, pool, root.Key, claim.RoleReviewer, record.RunEntry{Entry: 2}, seededRaisedAt)
-	stuck := round{outcome: roundStuck, cause: stuckMergeState, head: "head-42", state: "blocked", reason: "GitHub answers blocked for head head-42"}
+	stuck := round{outcome: roundStuck, cause: stuckUndecided, head: "head", reason: "the reviewer completed without a deciding review"}
 
 	onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, scope TaskScope) error {
 		addressed, err := engine.addressRoles(ctx, tx, root.Project, []roleRecipient{{issue: root.Key, role: claim.RoleReviewer, row: root.Key}}, nil, nil)
@@ -101,19 +100,12 @@ func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
 		if held != keyed {
 			t.Errorf("the reviewer's claim is read as %s, want %s", held, keyed)
 		}
-		if err := engine.tellStuckReview(ctx, tx, scope, stuck, "the reviewer"); err != nil {
-			return err
-		}
-		return engine.tellStuckMergeState(ctx, tx, scope, reviewer, stuck, "the reviewer")
+		return engine.tellStuckReview(ctx, tx, scope, stuck, "the reviewer")
 	})
 
-	var told string
-	if err := pool.QueryRow(ctx, `select payload->>'role' from outbox where issue = $1 and kind = 'role_message'`, root.Key).Scan(&told); err != nil {
-		t.Fatalf("read the stuck round's role message: %v", err)
-	}
-	if told != string(keyed) {
-		t.Fatalf("the stuck round's role message went to %s, want the reviewer's agent %s", told, keyed)
-	}
+	applyRefusingNothing(t, pool, engine, failedDispatchCheck(root.Key, statesRepo, "head", "unit"))
+	assertDispatchNoticeRecipients(t, roleMessagesOf(t, pool, root.Key), "sjawhar/legion#42", "head", "unit",
+		treeRoleToken(t, root.Key, claim.RoleArchitect), string(keyed), treeRoleToken(t, root.Key, claim.RoleImplementer))
 	var topic string
 	if err := pool.QueryRow(ctx, `select payload->>'topic' from outbox where issue = $1 and kind = 'notice' and payload->>'topic' <> ''`, root.Key).Scan(&topic); err != nil {
 		t.Fatalf("read the stuck round's notice: %v", err)
@@ -271,7 +263,7 @@ func TestASettlementTellsNoRecipientWhoseClaimItWoke(t *testing.T) {
 		one  bool
 		want []string
 	}{
-		{name: "the implementer's claim on the tester's step", one: true, want: []string{string(wakeToken(t, claim.RoleArchitect))}},
+		{name: "the implementer's claim on the tester's step", one: true, want: []string{string(wakeToken(t, claim.RoleArchitect)), string(implementer)}},
 		{name: "the tester's own claim", want: []string{string(wakeToken(t, claim.RoleArchitect)), string(wakeToken(t, claim.RoleTester)), string(implementer)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -287,8 +279,18 @@ func TestASettlementTellsNoRecipientWhoseClaimItWoke(t *testing.T) {
 				setWakeIssuePhase(t, rig.pool, phase.Testing)
 			}
 			rig.apply("settled", settlement("head1", "build"))
+			assertRoleMessages(t, rig.pool, "LEGION-208", nil)
+			if tc.one {
+				if starts := superviseRowsOf(t, rig.pool, "LEGION-208", "start"); len(starts) != 1 ||
+					starts[0].Role != claim.RoleImplementer || starts[0].WakeKind != pods.WakeChecks {
+					t.Fatalf("the GitHub settlement queued %+v, want one check wake of the implementer", starts)
+				}
+			} else if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
+				t.Fatalf("the GitHub settlement queued %+v, want no wake when the tester has no released claim", starts)
+			}
+			mustTake(t, "the Dispatch settlement", rig.apply("dispatch-settled", failedDispatchCheck("LEGION-208", statesRepo, "head1", "build")))
 			if got := roleMessageTokens(t, rig.pool); !slices.Equal(got, tc.want) {
-				t.Fatalf("the settlement told %v, want %v", got, tc.want)
+				t.Fatalf("the Dispatch settlement told %v, want %v with each claim once", got, tc.want)
 			}
 		})
 	}

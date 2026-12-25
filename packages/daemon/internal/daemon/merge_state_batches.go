@@ -425,7 +425,6 @@ func (w *workflowRuntime) readStopped(ctx context.Context, key string, queries [
 }
 
 func (w *workflowRuntime) sendBack(ctx context.Context, key string, r baseReading, after time.Duration, alone, unread bool) {
-	w.readFailed(ctx, r.pr)
 	w.missed(key, r.pull, &r.pr, r.owed, after, alone, unread)
 }
 

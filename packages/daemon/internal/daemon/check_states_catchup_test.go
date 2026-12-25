@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -87,7 +88,12 @@ func (d *stateLogs) readsOf(key string) []string {
 
 func passedAt(t *testing.T, issue string, seq int64, head, check string, checks ...string) json.RawMessage {
 	t.Helper()
-	encoded, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "dispatch-events", "check-state-changed.json"))
+	return passedAtFrom(t, filepath.Join("..", "..", "..", "contracts"), issue, seq, head, check, checks...)
+}
+
+func passedAtFrom(t *testing.T, contractsDir, issue string, seq int64, head, check string, checks ...string) json.RawMessage {
+	t.Helper()
+	encoded, err := os.ReadFile(filepath.Join(contractsDir, "fixtures", "dispatch-events", "check-state-changed.json"))
 	if err != nil {
 		t.Fatalf("read the shared fixture of check.state_changed: %v", err)
 	}
@@ -251,6 +257,83 @@ func TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed(t *testing.T) {
 	}
 	if got, want := board.allLogReads(), []string{"ACME-1>0", "ACME-2>0"}; !slices.Equal(slices.Sorted(slices.Values(got)), want) {
 		t.Fatalf("the boot read the logs %v, want %v: each issue in work whose log the listing shows past its cursor, once, from its cursor", got, want)
+	}
+}
+
+func TestBootCatchUpDoesNotSettleReviewOnAnIntermediatePass(t *testing.T) {
+	t.Parallel()
+	const key, repo, check = "ACME-1", "acme/widgets", "k1"
+	const head = statesHeadOne
+	ctx := t.Context()
+	var pending map[string]json.RawMessage
+	if err := json.Unmarshal(passedAt(t, key, 11, head, check, check), &pending); err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(pending["payload"], &payload); err != nil {
+		t.Fatal(err)
+	}
+	payload["state"], payload["reason"], payload["ci_case"] = json.RawMessage(`"no"`), json.RawMessage(`"no_result"`), json.RawMessage(`"not_completed"`)
+	pendingPayload, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending["payload"] = pendingPayload
+	pendingEvent, err := json.Marshal(pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, w := checkStatesRig(t, &stateLogs{logs: map[string][]json.RawMessage{key: {
+		passedAt(t, key, 10, head, check, check), pendingEvent,
+	}}})
+	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		if err := seedCheckStateIssue(ctx, tx, records, acmeIssue(key, phase.Reviewing, workflow.PhaseStatus(phase.Reviewing))); err != nil {
+			return err
+		}
+		if err := records.PutPullRequest(ctx, tx, record.PullRequest{
+			Issue: key, Repo: repo, Base: "main", Number: 86, Branch: claim.IssueBranch(key), State: record.PullRequestOpen, HeadSHA: head,
+		}); err != nil {
+			return err
+		}
+		return records.PutPhase(ctx, tx, record.PhaseRow{
+			Issue: key, Role: claim.RoleReviewer, Decision: &record.ReviewDecision{State: "approved", Head: head},
+		})
+	})
+
+	notices := func() []string {
+		return textRows(t, pool, `select payload->>'body' from outbox
+			where issue = $1 and kind = $2 and payload->>'body' like '%CI settled%'`,
+			key, record.OutboxKindRoleMessage)
+	}
+	assertWaiting := func(after string) {
+		t.Helper()
+		if got := readIssue(t, pool, key).Phase; got != phase.Reviewing {
+			t.Fatalf("after %s, phase = %s, want reviewing", after, got)
+		}
+		if got := notices(); len(got) != 0 {
+			t.Fatalf("after %s, settled notices = %v, want none", after, got)
+		}
+	}
+	if err := w.catchUpCheckStates(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := heldStates(t, pool, key, head); !slices.Equal(got, []string{"k1=no"}) {
+		t.Fatalf("catch-up held %v, want the latest pending answer", got)
+	}
+	assertWaiting("catch-up through the obsolete pass")
+	applyFact(t, pool, intake.DaemonSource, "boot-review", intake.DaemonBooted{Boot: 1}, w.handlers...)
+	assertWaiting("boot reevaluation of the pending answer")
+
+	live, _, err := intake.DecodeDispatchEvent("ACME", key, passedAt(t, key, 12, head, check, check))
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyFact(t, pool, "dispatch", "live-pass", live, w.handlers...)
+	if got := readIssue(t, pool, key).Phase; got != phase.Accepting {
+		t.Fatalf("after a live pass, phase = %s, want accepting", got)
+	}
+	if got := notices(); len(got) == 0 {
+		t.Fatal("the live pass advanced the review without a settled notice")
 	}
 }
 

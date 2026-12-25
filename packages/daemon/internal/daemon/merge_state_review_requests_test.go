@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -235,7 +236,7 @@ func TestAConflictReadNeedsOnlyThePullRequest(t *testing.T) {
 	}
 }
 
-func TestAFailedRollupBesideARunningCheckKeepsTheRoundUntilTheRunConcludes(t *testing.T) {
+func TestAGitHubRollupChangesWhileTheRoundWaitsForDispatch(t *testing.T) {
 	t.Parallel()
 	var running atomic.Bool
 	running.Store(true)
@@ -252,16 +253,14 @@ func TestAFailedRollupBesideARunningCheckKeepsTheRoundUntilTheRunConcludes(t *te
 		return batchAnswer(t, asked, node)
 	}, oneHeadContext("code", checkRunContext("pr-checks-result", "IN_PROGRESS")))
 	w := readRuntime(pool, api.URL, quietLogger())
-	w.mergeStateRetry = readRigWait
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go w.readMergeStates(ctx)
+	ctx := t.Context()
 	applyFact(t, pool, "github", "checks-on-code", settledChecksOnCode(), w.handlers...)
-	testwait.Eventually(t, "the read of the running head to be recorded", func() bool {
-		pr := recordedPull(t, pool, "CAPTURE-1")
-		running, waiting := ladders(w)
-		return pr.MergeState == record.MergeStateBlocked && pr.HeadChecks == record.HeadChecksRunning && running == 0 && waiting == 0
-	})
+	if state, _, _, err := w.readMergeState(ctx, ownWork("CAPTURE-1")); err != nil || state != record.MergeStateBlocked {
+		t.Fatalf("merge-state read = %s, %v; want blocked", state, err)
+	}
+	if pr := recordedPull(t, pool, "CAPTURE-1"); pr.HeadChecks != record.HeadChecksRunning {
+		t.Fatalf("the record holds checks %q, want the running rollup", pr.HeadChecks)
+	}
 	if got, _ := capturePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("with a check of the head IN_PROGRESS beside a FAILURE rollup the issue is in %s, want reviewing", got)
 	}
@@ -273,16 +272,25 @@ func TestAFailedRollupBesideARunningCheckKeepsTheRoundUntilTheRunConcludes(t *te
 	later.Generation, later.Snapshot = 2, "settled-later"
 	later.CheckRuns = []record.AttemptRun{{Name: "pr-checks-result", ID: 4}}
 	applyFact(t, pool, "github", "checks-on-code-concluded", later, w.handlers...)
-	testwait.Eventually(t, "the round to end once nothing of the head runs", func() bool {
-		got, _ := capturePhase(t, pool)
-		return got == phase.Accepting
-	})
+	if state, _, _, err := w.readMergeState(ctx, ownWork("CAPTURE-1")); err != nil || state != record.MergeStateBlocked {
+		t.Fatalf("merge-state read after the last run = %s, %v; want blocked", state, err)
+	}
+	if got, _ := capturePhase(t, pool); got != phase.Reviewing {
+		t.Fatalf("after the GitHub rollup concluded, the issue is in %s, want reviewing until Dispatch settles the approved head", got)
+	}
 	if pr := recordedPull(t, pool, "CAPTURE-1"); pr.HeadChecks != record.HeadChecksConcluded || pr.MergeState != record.MergeStateBlocked {
 		t.Fatalf("the record holds %s with checks %q, want the same blocked with nothing running", pr.MergeState, pr.HeadChecks)
 	}
+	applyFact(t, pool, "dispatch", "check-passed", intake.DispatchCheckState{
+		Key: "CAPTURE-1", Repo: "acme/widgets", Head: "code", Mark: record.EventMark{Seq: 1},
+		Checks: []string{"unit"}, Check: "unit", State: "yes",
+	}, w.handlers...)
+	if got, _ := capturePhase(t, pool); got != phase.Accepting {
+		t.Fatalf("after Dispatch's pass, the issue is in %s, want accepting", got)
+	}
 }
 
-func TestAQueuedDispatchCheckDoesNotHoldTheReviewRound(t *testing.T) {
+func TestAQueuedMergeCheckIsRecordedWithoutEndingReview(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"merge-window", "merge-bot", "Dispatch verification", "Legion verification", "legion-verdict", "Legion merge order"} {
 		t.Run(name, func(t *testing.T) {
@@ -307,8 +315,8 @@ func TestAQueuedDispatchCheckDoesNotHoldTheReviewRound(t *testing.T) {
 			if state, _, _, err := w.readMergeState(t.Context(), ownWork("CAPTURE-1")); err != nil || state != record.MergeStateBlocked {
 				t.Fatalf("merge-state read = %s, %v; want blocked", state, err)
 			}
-			if got, _ := capturePhase(t, pool); got != phase.Accepting {
-				t.Errorf("phase = %s; want accepting with only %s queued", got, name)
+			if got, _ := capturePhase(t, pool); got != phase.Reviewing {
+				t.Errorf("phase = %s; want reviewing until Dispatch settles the head with only %s queued on GitHub", got, name)
 			}
 			if got := recordedPull(t, pool, "CAPTURE-1").HeadChecks; got != record.HeadChecksConcluded {
 				t.Errorf("head checks = %q; want concluded", got)
@@ -448,7 +456,7 @@ func checkRunContext(name, status string) string {
 	return fmt.Sprintf(`{"__typename":"CheckRun","name":%q,"status":%q}`, name, status)
 }
 
-func TestAMergeabilityGitHubNeverComputesIsToldOnItsSecondRead(t *testing.T) {
+func TestANullMergeabilityReadIsRecordedWithoutTellingTheReview(t *testing.T) {
 	t.Parallel()
 	nullPull := pullAnswer{body: `{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":null,"mergeable_state":"blocked","requested_reviewers":[],"requested_teams":[]}`}
 	nullTwoMinutesAgo := func(t *testing.T, pool *store.Pool) {
@@ -462,19 +470,16 @@ func TestAMergeabilityGitHubNeverComputesIsToldOnItsSecondRead(t *testing.T) {
 	}
 	rig := newReadRig(t, nullTwoMinutesAgo, func(int32) pullAnswer { return nullPull })
 	rig.start(t)
-	testwait.Eventually(t, "the review-stuck notice of the null mergeability", func() bool {
-		return len(noticeReasons(t, rig.pool, "review-stuck")) > 0
+	rig.w.queueMergeState(ownWork("CAPTURE-1"))
+	testwait.Eventually(t, "the repeat null mergeability read to be recorded", func() bool {
+		return recordedPull(t, rig.pool, "CAPTURE-1").NullMergeableReads >= 2
 	})
-	told := noticeReasons(t, rig.pool, "review-stuck")
-	if len(told) != 1 || !strings.Contains(told[0], "GitHub has answered `mergeable` null for it on 2 read(s) in a row") {
-		t.Fatalf("review-stuck notices %q, want one naming two null reads in a row", told)
-	}
 	if got, _ := capturePhase(t, rig.pool); got != phase.Reviewing {
-		t.Fatalf("the issue is in %s, want reviewing: GitHub has not said the head merges", got)
+		t.Fatalf("the issue is in %s, want reviewing until Dispatch settles the head", got)
 	}
 	testwait.Eventually(t, "the ladder to read the head past its second read", func() bool { return rig.reads.Load() > 2 })
-	if again := noticeReasons(t, rig.pool, "review-stuck"); len(again) != 1 {
-		t.Fatalf("review-stuck notices %q after more null reads, want the one", again)
+	if told := noticeReasons(t, rig.pool, "review-stuck"); len(told) != 0 {
+		t.Fatalf("review-stuck notices %q after GitHub's null reads, want none", told)
 	}
 }
 
@@ -527,7 +532,7 @@ func TestAStartReadThatFailsHandsTheHeadToItsBase(t *testing.T) {
 	}
 }
 
-func TestABaseReadWhoseMintFailsStillTellsAPersistentNull(t *testing.T) {
+func TestABaseReadWhoseMintFailsSendsNoReviewNotice(t *testing.T) {
 	t.Parallel()
 	rig := newReadRig(t, approvedOnMain, func(int32) pullAnswer { return cleanPull })
 	concludedOnCode(t, rig.pool)
@@ -541,11 +546,11 @@ func TestABaseReadWhoseMintFailsStillTellsAPersistentNull(t *testing.T) {
 	t.Cleanup(cancel)
 	go rig.w.readMergeStates(ctx)
 	rig.w.queueBaseReads(ghrepo.MustParse("acme/widgets"), "main", []baseRequest{{pull: ownWork("CAPTURE-1"), head: "code"}}, false)
-	testwait.Eventually(t, "the review-stuck notice of the null mergeable", func() bool {
-		return len(noticeReasons(t, rig.pool, "review-stuck")) > 0
+	testwait.Eventually(t, "the base read to report the failed mint", func() bool {
+		return len(loggedLines(t, rig.logs.String(), "github: mint the implement App token to read the merge state of pull requests on a base; they are read again")) > 0
 	})
-	if told := noticeReasons(t, rig.pool, "review-stuck"); len(told) != 1 || !strings.Contains(told[0], "GitHub has answered `mergeable` null for it on 1 read(s) in a row") {
-		t.Fatalf("review-stuck notices %q, want one naming the null read the bound has outlived", told)
+	if told := noticeReasons(t, rig.pool, "review-stuck"); len(told) != 0 {
+		t.Fatalf("review-stuck notices %q after the mint failure, want none", told)
 	}
 	if got := rig.reads.Load(); got != 0 {
 		t.Fatalf("GitHub was read %d times, want none: no token could be minted", got)
@@ -640,7 +645,7 @@ func TestARateLimitedStartReadHandsEveryHeadLeftToItsBase(t *testing.T) {
 	}
 }
 
-func TestARateLimitedBaseQueryAsksEachRoundOnce(t *testing.T) {
+func TestARateLimitedBaseQueryRetriesWithoutReaskingTheReview(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	seedOnMain(t, pool, "CAPTURE-1", 86, phase.Testing, "testing", "U")
@@ -663,10 +668,10 @@ func TestARateLimitedBaseQueryAsksEachRoundOnce(t *testing.T) {
 	var asked int
 	if err := pool.QueryRow(context.Background(),
 		`select count(*) from processed_events where source = 'github' and event_id like 'merge-state-unread:%'`).Scan(&asked); err != nil {
-		t.Fatalf("count the rounds asked again: %v", err)
+		t.Fatalf("count the failed-read review facts: %v", err)
 	}
-	if asked != 1 {
-		t.Fatalf("the refused query asked the round again %d times, want once", asked)
+	if asked != 0 || rig.queries.Load() < 2 {
+		t.Fatalf("the refused query recorded %d failed-read review facts after %d queries, want none and a retry", asked, rig.queries.Load())
 	}
 }
 

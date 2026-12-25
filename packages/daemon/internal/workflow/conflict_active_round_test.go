@@ -83,6 +83,7 @@ func TestReviewReportOnAConflictingHeadStillNeedsAVerdict(t *testing.T) {
 		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
 	applyRefusingNothing(t, pool, readsAfter(5*time.Minute), settledRunsAt(forwardHead, 1,
 		[]record.AttemptRun{{Name: "ci", ID: 2, Conclusion: record.RunSucceeded}}))
+	seedSettledChecks(t, pool, key, pr.Repo, forwardHead)
 	assertPhase(t, pool, phase.Reviewing)
 	approvesAsTheReviewer(t, pool, readsAfter(6*time.Minute), 1, forwardHead, firstConflictRead.Add(6*time.Minute))
 	assertPhase(t, pool, phase.Accepting)

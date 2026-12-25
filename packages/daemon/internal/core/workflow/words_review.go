@@ -1,27 +1,11 @@
 package workflow
 
-import (
-	"fmt"
-	"time"
-)
+import "fmt"
 
 const byCompletion = "the reviewer's completion"
 
 func prName(repo string, number int64) string {
 	return fmt.Sprintf("%s#%d", repo, number)
-}
-
-func stuckMergeStateWords(pr PullRequest, outcome mergeOutcome) string {
-	held := ""
-	switch outcome {
-	case mergeWaitsToldNullMergeable:
-		held = fmt.Sprintf(" GitHub has answered `mergeable` null for it on %d read(s) in a row since %s, and has not computed whether it merges cleanly into its base; the daemon reads it again.",
-			pr.NullMergeableReads, time.UnixMilli(int64(pr.NullMergeableSince)).UTC().Format(time.RFC3339))
-	case mergeWaitsToldReviewRequested:
-		held = fmt.Sprintf(" GitHub holds %d review request(s) open on the pull request: a review it asked a person, a team or a code owner for and that is not given yet.", pr.ReviewRequests)
-	}
-	return fmt.Sprintf("the reviewer's approval stands on head %s of pull request %s, and GitHub reports that head %s.%s %s",
-		pr.Head, prName(pr.Repo, pr.Number), pr.MergeState, held, pr.Checks)
 }
 
 const commentReviewsDecideNothing = "under review_on_github comment no review of the review App decides a round"
@@ -58,12 +42,8 @@ func setAsideWords(approved string, pr PullRequest) string {
 		approved, prName(pr.Repo, pr.Number), pr.Head)
 }
 
-func stuckRoleMessageWords(reason string) string {
-	return "The round you approved is stuck: " + reason + "."
-}
-
 func roundWords(task string, place int64) string {
 	return fmt.Sprintf("task %s's review round at place %d has answered nothing: no task moved and none returned. "+
-		"Approve the task's own pull request or request changes there if you have not; if you have, the round waits on GitHub. "+
+		"Approve the task's own pull request or request changes there if you have not. After approval, the round waits for Dispatch to settle the checks of that head. "+
 		"The architect is told if the round stays open.", task, place)
 }

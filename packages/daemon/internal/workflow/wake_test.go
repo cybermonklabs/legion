@@ -315,12 +315,12 @@ func TestASecondSettlementBeforeTheWokenRoleIsBackIsToldToIt(t *testing.T) {
 	rig.apply("settled", settlement("head1", "build"))
 	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head1", "build")
 	implementer := string(wakeToken(t, claim.RoleImplementer))
-	if told := roleMessageTokens(t, rig.pool); slices.Contains(told, implementer) {
-		t.Fatalf("role messages after the first settlement = %v, want none to the implementer it woke", told)
-	}
+	assertRoleMessages(t, rig.pool, "LEGION-208", nil)
 	rig.apply("settled-again", laterSettlement("head1", 2))
+	assertRoleMessages(t, rig.pool, "LEGION-208", nil)
+	mustTake(t, "the Dispatch settlement", rig.apply("dispatch-settled", failedDispatchCheck("LEGION-208", statesRepo, "head1", "build")))
 	if told := roleMessageTokens(t, rig.pool); !slices.Contains(told, implementer) {
-		t.Fatalf("role messages after the second settlement = %v, want one to the woken implementer %s", told, implementer)
+		t.Fatalf("role messages after Dispatch settled = %v, want one to the woken implementer %s", told, implementer)
 	}
 	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head1")
 }
@@ -1097,9 +1097,9 @@ func TestASettlementTellsTheRoleItWokeNoMessageOfItself(t *testing.T) {
 		told  []claim.Role
 	}{
 		{"the implementer holds the phase", phase.Implementing, claim.RoleImplementer,
-			[]claim.Role{claim.RoleArchitect}},
-		{"the tester holds it, and the implementer is told", phase.Testing, claim.RoleTester,
 			[]claim.Role{claim.RoleArchitect, claim.RoleImplementer}},
+		{"the tester holds the phase", phase.Testing, claim.RoleTester,
+			[]claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newWakeRig(t)
@@ -1108,6 +1108,11 @@ func TestASettlementTellsTheRoleItWokeNoMessageOfItself(t *testing.T) {
 				seedReleasedClaim(t, rig.pool, tc.woken, "session-"+string(tc.woken))
 			}
 			rig.apply("settled", settlement("head1", "build"))
+			assertRoleMessages(t, rig.pool, "LEGION-208", nil)
+			rig.apply("role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole,
+				Role: string(wakeToken(t, tc.woken)), At: wakeAt, Report: "report-1"})
+			oneWake(t, rig.pool, tc.woken, pods.WakeChecks, "head1", "build")
+			mustTake(t, "the Dispatch settlement", rig.apply("dispatch-settled", failedDispatchCheck("LEGION-208", statesRepo, "head1", "build")))
 
 			told := roleMessageTokens(t, rig.pool)
 			want := make([]string, 0, len(tc.told))
@@ -1117,12 +1122,9 @@ func TestASettlementTellsTheRoleItWokeNoMessageOfItself(t *testing.T) {
 			slices.Sort(told)
 			slices.Sort(want)
 			if !slices.Equal(told, want) {
-				t.Errorf("the settlement's role messages = %v, want %v: the %s it woke is told by its wake task alone",
-					told, want, tc.woken)
+				t.Errorf("Dispatch's settlement told %v, want %v, including the %s GitHub woke", told, want, tc.woken)
 			}
 
-			rig.apply("role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole,
-				Role: string(wakeToken(t, tc.woken)), At: wakeAt, Report: "report-1"})
 			oneWake(t, rig.pool, tc.woken, pods.WakeChecks, "head1", "build")
 		})
 	}
@@ -1161,8 +1163,11 @@ func TestAWakeOfARoleWhoseStartIsQueuedTakesNothing(t *testing.T) {
 		wake func(t *testing.T, rig wakeRig)
 		told bool
 	}{
-		{name: "a CI settlement", told: true, wake: func(t *testing.T, rig wakeRig) {
+		{name: "a GitHub settlement", wake: func(t *testing.T, rig wakeRig) {
 			rig.apply("settled", settlement("head1", "build"))
+		}},
+		{name: "a Dispatch settlement", told: true, wake: func(t *testing.T, rig wakeRig) {
+			mustTake(t, "the Dispatch settlement", rig.apply("dispatch-settled", failedDispatchCheck("LEGION-208", statesRepo, "head1", "build")))
 		}},
 		{name: "a backstop", wake: func(t *testing.T, rig wakeRig) {
 			id := armBackstop(t, rig.pool, claim.RoleImplementer, wakeAt.Add(-time.Minute))
@@ -1193,6 +1198,9 @@ func TestAWakeOfARoleWhoseStartIsQueuedTakesNothing(t *testing.T) {
 				return strings.HasSuffix(token, implementer)
 			}); told != tc.told {
 				t.Fatalf("a role message to the implementer was queued = %t, want %t (role messages to %v)", told, tc.told, roleMessageTokens(t, rig.pool))
+			}
+			if !tc.told {
+				assertRoleMessages(t, rig.pool, "LEGION-208", nil)
 			}
 		})
 	}

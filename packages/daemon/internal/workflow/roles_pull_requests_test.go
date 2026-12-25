@@ -112,6 +112,8 @@ func TestEachRolesTaskNamesEachOpenPullRequest(t *testing.T) {
 		read.HeadSHA = linkedHeadSHA
 		mustSpend(t, "the read of "+linkedPR, apply("read", read))
 		cleanMergeState(t, pool, deployLink.Repo, deployLink.Number)
+		seedSettledChecks(t, pool, root.Key, "sjawhar/legion", headOne)
+		seedSettledChecks(t, pool, root.Key, deployLink.Repo, linkedHeadSHA)
 		mustSpend(t, "approve own", apply("approve-own", reviewerReview("sjawhar/legion", 42, headOne, "approved", 1)))
 		mustSpend(t, "approve linked", apply("approve-linked", reviewerReview(deployLink.Repo, deployLink.Number, linkedHeadSHA, "approved", 2)))
 		stillOpen(t, pool, root.Key, phase.Accepting, "both approvals")
@@ -197,6 +199,7 @@ func TestLinkedReviewApprovalCarriesIntoTheMergerTask(t *testing.T) {
 			t.Parallel()
 			pool, engine, apply, root := reviewingWithLink(t)
 			repo, number := deployLink.Repo, deployLink.Number
+			seedSettledChecks(t, pool, root.Key, "sjawhar/legion", headOne)
 			mustSpend(t, "approve linked", apply("approve-linked", reviewerReview(repo, number, reviewLinkedHead, "approved", 1)))
 			mustSpend(t, "push linked", apply("push-linked", intake.Push{
 				Repo: repo, Branch: "fix/deploy", Before: reviewLinkedHead, After: reviewLinkedHeadNext,
@@ -234,6 +237,7 @@ func TestLinkedReviewApprovalCarriesIntoTheMergerTask(t *testing.T) {
 			if pr.ForwardRead == nil || pr.ForwardRead.From != reviewLinkedHead || !forwardReadOwed(t, pool, pr.ForwardRead.ForwardMergeRead) {
 				t.Fatalf("linked forward read = %+v; want an owed observation from the linked approval", pr.ForwardRead)
 			}
+			seedSettledChecks(t, pool, root.Key, repo, reviewLinkedHeadNext)
 			mustSpend(t, "record the linked forward read", apply("forward-read", intake.ForwardMergeComputed{
 				Issue: root.Key, Read: pr.ForwardRead.ForwardMergeRead,
 				Answer: dispatch.ForwardMergeAnswer{Read: true, Base: headEarlier, From: reviewLinkedHead, To: reviewLinkedHeadNext,
@@ -267,6 +271,8 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 		t.Run("each head has its own decision, approved first "+prName(first.Repo, first.Number), func(t *testing.T) {
 			t.Parallel()
 			pool, _, apply, root := reviewingWithLink(t)
+			seedSettledChecks(t, pool, root.Key, first.Repo, first.CommitID)
+			seedSettledChecks(t, pool, root.Key, second.Repo, second.CommitID)
 			mustSpend(t, "the first approval", apply("first", first))
 			stillOpen(t, pool, root.Key, phase.Reviewing, "the first approval")
 			if first.Repo == deployLink.Repo {
@@ -317,6 +323,8 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 	t.Run("a head two pull requests share is one review of each", func(t *testing.T) {
 		t.Parallel()
 		pool, _, apply, root := reviewingWithLink(t)
+		seedSettledChecks(t, pool, root.Key, "sjawhar/legion", headOne)
+		seedSettledChecks(t, pool, root.Key, deployLink.Repo, reviewLinkedHead)
 		shared := intake.PullRequestLink{Repo: "sjawhar/legion", Number: 43}
 		mustSpend(t, "the link of #43", apply("link-43", linkEvent(t, pool, root.Key, "", 3, deployLink, shared)))
 		read := linkRead(root.Key, shared.Repo, shared.Number, record.PullRequestOpen, "legion/LEGION-208")
@@ -332,6 +340,8 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 	t.Run("the merger is asked to merge each pull request whose approval stands", func(t *testing.T) {
 		t.Parallel()
 		pool, engine, apply, root := reviewingWithLink(t)
+		seedSettledChecks(t, pool, root.Key, "sjawhar/legion", headOne)
+		seedSettledChecks(t, pool, root.Key, deployLink.Repo, reviewLinkedHead)
 		mustSpend(t, "the approval of "+ownPR, apply("approve-own", approveOwn))
 		mustSpend(t, "the approval of "+linkedPR, apply("approve-linked", approveLinked))
 		mustSpend(t, "sign-off", apply("sign-off", intake.SignOff{Issue: root.Key, Generation: 1,

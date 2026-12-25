@@ -90,28 +90,10 @@ func (w *workflowRuntime) readRecordedPullRequest(ctx context.Context, pr record
 	return pull.State == "open" && (pull.mergeability() == record.MergeabilityUnknown || answerIncomplete(fact)), nil
 }
 
-func (w *workflowRuntime) startReadOwed(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (bool, error) {
-	if pr.MergeState == record.MergeStateUnread ||
+func startReadOwed(pr record.PullRequest) bool {
+	return pr.MergeState == record.MergeStateUnread ||
 		pr.Mergeability != record.MergeabilityMergeable && pr.Mergeability != record.MergeabilityConflicting ||
-		classify.MergeAnswerIncomplete(pr) || pr.BaseMoved != "" {
-		return true, nil
-	}
-	savepoint, err := tx.Begin(ctx)
-	if err != nil {
-		return false, fmt.Errorf("open the savepoint the start's debt of pull request %s#%d is read under: %w", pr.Repo, pr.Number, err)
-	}
-	owed, err := w.engine.MergeStateReadOwed(ctx, savepoint, pr)
-	if err == nil {
-		return owed, savepoint.Commit(ctx)
-	}
-	if ended := savepoint.Rollback(ctx); ended != nil {
-		return false, errors.Join(err, fmt.Errorf("roll back the savepoint of the start's debt of pull request %s#%d: %w", pr.Repo, pr.Number, ended))
-	}
-	if ctx.Err() == nil {
-		w.log.Warn("cannot decide whether the start owes a pull request a read; reading it",
-			"repo", pr.Repo, "pullRequest", pr.Number, "issue", pr.Issue, "error", err)
-	}
-	return true, nil
+		classify.MergeAnswerIncomplete(pr) || pr.BaseMoved != ""
 }
 
 func (w *workflowRuntime) issuePullRequest(ctx context.Context, key, task string) (*record.PullRequest, error) {
@@ -462,7 +444,6 @@ func (w *workflowRuntime) startReadFailed(ctx context.Context, read startRead) {
 	} else {
 		w.followOnBase(*pr)
 	}
-	w.readFailed(ctx, *pr)
 }
 
 func (w *workflowRuntime) ladderAtStart(ctx context.Context, issue string, pull pullRead) {
@@ -516,11 +497,7 @@ func (w *workflowRuntime) issuesInWorkflow(ctx context.Context) ([]startRead, in
 				}
 				continue
 			}
-			owed, err := w.startReadOwed(ctx, tx, *pr)
-			if err != nil {
-				return err
-			}
-			if owed {
+			if startReadOwed(*pr) {
 				reads = append(reads, startRead{issue: pr.Issue, pull: pullReadOf(pr.Repo, pr.Number)})
 			} else {
 				skipped++

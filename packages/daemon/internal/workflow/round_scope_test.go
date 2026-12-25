@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
@@ -38,6 +37,7 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 		mustSpend(t, "P's clean merge state", apply("clean-own", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42,
 			HeadSHA: headOne, Base: "main", Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean,
 			ReviewsRequested: new(0), HeadChecks: record.HeadChecksConcluded, ReadAt: linkedAt.Add(time.Minute)}))
+		seedSettledChecks(t, pool, root.Key, statesRepo, headOne)
 		mustSpend(t, "L2's COMMENT", apply("comment-linked", reviewerReview(second.Repo, second.Number, secondHead, "commented", 2)))
 		return pool, engine, apply, root
 	}
@@ -155,12 +155,12 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 		}
 		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "ready_for_review", false)
 		draftOf(t, pool, deployLink.Number, false)
-		if read := testwait.Receive(t, "ready L1 to request its merge state", reads); read.Repo != deployLink.Repo || read.Number != deployLink.Number {
-			t.Fatalf("ready_for_review asked for %+v, want L1's merge state", read)
+		if len(reads) != 0 {
+			t.Fatalf("ready_for_review queued %d merge-state reads, want none", len(reads))
 		}
 		approveOwn(t, apply)
 		complete(t, apply)
-		stillOpen(t, pool, root.Key, phase.Reviewing, "L1 is ready again with its required review request open")
+		stillOpen(t, pool, root.Key, phase.Reviewing, "L1 is ready again and Dispatch holds no answer for its head")
 		linked := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number)
 		draft := storedPullRequest(t, pool, second.Repo, second.Number)
 		decisionOf(t, pool, deployLink.Repo, deployLink.Number, "approved", reviewLinkedHead, "ready_for_review")
@@ -169,20 +169,16 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 			linked.Mergeability != record.MergeabilityMergeable ||
 			linked.MergeState != record.MergeStateBlocked || linked.ReviewsRequested == nil ||
 			*linked.ReviewsRequested != 1 || linked.HeadChecks != record.HeadChecksConcluded {
-			t.Fatalf("after ready_for_review: ready linked %+v, draft %+v; want only L1's required-review gate holding at %s", linked, draft, reviewLinkedHead)
+			t.Fatalf("after ready_for_review: ready linked %+v, draft %+v; want L1's GitHub answer retained for merging at %s", linked, draft, reviewLinkedHead)
 		}
-		if d := linked.ReviewDecision; d == nil || d.ToldStuckHead != reviewLinkedHead || d.ToldStuckState != record.MergeStateBlocked ||
-			len(d.ToldStuck) != 1 || d.ToldStuck[0] != (record.StuckTold{Hold: record.StuckHoldReviewRequested}) {
-			t.Fatalf("after ready_for_review L1's stored decision = %+v, want it marked stuck at %s on its open review request", d, reviewLinkedHead)
+		if d := linked.ReviewDecision; d == nil || d.ToldStuckHead != "" || d.ToldStuckState != "" || len(d.ToldStuck) != 0 {
+			t.Fatalf("after ready_for_review L1's stored decision = %+v, want the approval without a GitHub review wait", d)
 		}
 		if d := draft.ReviewDecision; d != nil && (d.ToldStuckHead != "" || d.ToldStuckState != "" || len(d.ToldStuck) != 0) {
 			t.Fatalf("after ready_for_review L2's stored decision = %+v, want no stuck mark on the excluded draft", d)
 		}
-		mustSpend(t, "only L1's required review request is cleared", apply("clear-linked-gate", intake.PullRequestMergeability{
-			Repo: deployLink.Repo, Number: deployLink.Number, HeadSHA: reviewLinkedHead, Base: "main",
-			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean,
-			ReviewsRequested: new(0), HeadChecks: record.HeadChecksConcluded, ReadAt: linkedAt.Add(5 * time.Minute)}))
-		accepted(t, pool, "only L1's required review request is cleared")
+		mustSpend(t, "Dispatch settles L1", apply("settle-linked", heldAnswer(1001, deployLink.Repo, reviewLinkedHead, "k1", dispatchPassed, "k1")))
+		accepted(t, pool, "Dispatch settled L1 while GitHub still requires a review")
 	})
 
 	t.Run("case 4: changes requested on a draft stay stored without rejecting the round", func(t *testing.T) {

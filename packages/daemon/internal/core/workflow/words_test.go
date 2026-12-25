@@ -82,7 +82,7 @@ func TestARoundStuckUnderCommentReviewsNamesTheDecidingReview(t *testing.T) {
 	} {
 		for _, comment := range []bool{true, false} {
 			pr := PullRequest{State: PullRequestOpen, Repo: "o/r", Number: 9, Head: "h2", CommentReviews: comment}
-			r := pullRound(100, Row{Commit: "h1"}, tc.d, &pr, true)
+			r := pullRound(Row{Commit: "h1"}, tc.d, &pr, true)
 			if r.outcome != roundStuck || r.cause != tc.cause {
 				t.Fatalf("%s, comment reviews %t: the round is %+v, want it stuck with cause %d", tc.name, comment, r, tc.cause)
 			}

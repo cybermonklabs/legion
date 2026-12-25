@@ -152,6 +152,7 @@ go_library(
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/workerevent",
+        "//packages/envoy/cicase",
         "//packages/envoy/cievidence",
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/listenerwire",

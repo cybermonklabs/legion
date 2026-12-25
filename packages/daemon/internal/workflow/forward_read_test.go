@@ -99,6 +99,8 @@ func TestAReviewApprovalSurvivesOnlyACleanMergeOfItsBase(t *testing.T) {
 				}
 				return
 			}
+			assertPhase(t, pool, phase.Reviewing)
+			mustSpend(t, "Dispatch settles the current head", apply("settle-current", heldAnswer(1001, repo, head, "ci", dispatchPassed, "ci")))
 			assertPhase(t, pool, phase.Accepting)
 			decidedAtHeadOne(t, pool, engine, "approved")
 			reviewStarts := len(roleStartsOf(t, pool, issue, claim.RoleReviewer))
@@ -166,6 +168,7 @@ func TestARealConflictIsTheMergersWorkWithoutAMergeForwardAsk(t *testing.T) {
 	if pr := recordedPR(t, pool, issue); pr.ConflictingHead != headOne {
 		t.Fatalf("confirmed conflict = %q; want %q", pr.ConflictingHead, headOne)
 	}
+	seedSettledChecks(t, pool, issue, repo, headOne)
 	mustSpend(t, "approve the author changes", apply("approve", intake.PullRequestReview{
 		Repo: repo, Number: number, HeadSHA: headOne, State: "approved", CommitID: headOne,
 		Author: testReviewApp, Body: "ship it", Submitted: roundSubmitted(t, pool, reviewClaim, headOne),

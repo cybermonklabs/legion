@@ -130,19 +130,19 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	}
 	switch e.Kind {
 	case workflow.EventReport:
-		err = c.subjectOf(ctx, tx, *issue, stored, reportTask(s, e.Report), &s)
+		err = c.subjectOf(ctx, tx, *issue, stored, reportTask(s, e.Report), &s, e.Report.Role == workflow.Reviewer)
 		if err == nil {
 			s.Receipts, err = receipts(ctx, tx, *issue, e.Report)
 		}
 	case workflow.EventPullRequest:
-		err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, &s)
+		err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, &s, false)
 	case workflow.EventSettle:
 		if task, ok := settleSubject(s); ok {
-			err = c.subjectOf(ctx, tx, *issue, stored, task, &s)
+			err = c.subjectOf(ctx, tx, *issue, stored, task, &s, false)
 		}
 	case workflow.EventSignOff:
 		if refusal, accepted := workflow.SignOffJudgement(s, e.SignOffTask); refusal == nil {
-			err = c.subjectOf(ctx, tx, *issue, stored, accepted, &s)
+			err = c.subjectOf(ctx, tx, *issue, stored, accepted, &s, false)
 		}
 	case workflow.EventBackward:
 		if e.Backward.Role == workflow.Architect {
@@ -323,7 +323,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	return t, nil
 }
 
-func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string, s *workflow.State) error {
+func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string, s *workflow.State, review bool) error {
 	pr, err := c.pullRequestRow(ctx, tx, issue.Key, stored, task)
 	if err != nil {
 		return err
@@ -331,15 +331,33 @@ func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stor
 	if pr != nil && c.flow.LeftBehind(&issue, pr) {
 		pr = nil
 	}
+	read := func(pr record.PullRequest) (workflow.PullRequest, error) {
+		pull := c.pullRequestOf(issue, pr)
+		if review && pr.State == record.PullRequestOpen {
+			held, err := c.store.HeadStates(ctx, tx, issue.Key, pr.Repo, pr.HeadSHA)
+			if err != nil {
+				return workflow.PullRequest{}, err
+			}
+			pull.ChecksSettled = held.Settled()
+		}
+		return pull, nil
+	}
 	if pr != nil {
-		s.PullRequest = c.pullRequestOf(issue, *pr)
+		s.PullRequest, err = read(*pr)
+		if err != nil {
+			return err
+		}
 	}
 	linked, err := c.flow.LinkedPullRequests(ctx, tx, issue, pr)
 	if err != nil {
 		return err
 	}
 	for _, other := range linked {
-		s.Linked = append(s.Linked, c.pullRequestOf(issue, other))
+		pull, err := read(other)
+		if err != nil {
+			return err
+		}
+		s.Linked = append(s.Linked, pull)
 	}
 	if _, ok := stored.TaskOf(task); stored != nil && !ok {
 		return nil
@@ -657,19 +675,10 @@ func (c Core) pullRequestRow(ctx context.Context, tx pgx.Tx, issue string, store
 func (c Core) pullRequestOf(issue record.Issue, pr record.PullRequest) workflow.PullRequest {
 	read := workflow.PullRequest{State: string(pr.State), Head: pr.HeadSHA, Draft: pr.Draft, Repo: pr.Repo, Number: int64(pr.Number),
 		Task: pr.Task, Branch: pr.Branch, WorkingCopy: c.flow.WorkingCopyArg(issue, pr.Branch),
-		MergeState: string(pr.MergeState), Mergeability: string(pr.Mergeability),
-		HeadChecks: string(pr.HeadChecks), Checks: c.flow.HeadChecks(pr), NullMergeableReads: int64(pr.NullMergeableReads),
-		NullMergeableSince: TimeOf(pr.NullMergeableSince), StateReadAt: TimeOf(pr.StateReadAt), EvidenceReadAt: TimeOf(pr.EvidenceReadAt),
-		ConflictingHead: pr.ConflictingHead, Decision: decisionOf(pr.ReviewDecision), CommentReviews: c.flow.CommentReviews()}
+		Decision: decisionOf(pr.ReviewDecision), CommentReviews: c.flow.CommentReviews()}
 	read.CleanReviewFrom, read.PendingReviewFrom = pr.ReviewForward()
 	for _, push := range pr.Pushes {
 		read.Pushes = append(read.Pushes, workflow.Push{Before: push.Before, SHA: push.SHA})
-	}
-	if pr.ReviewsRequested != nil {
-		read.ReviewRequests, read.ReviewRequestsRead = int64(*pr.ReviewsRequested), true
-	}
-	if pr.ConflictRead != nil {
-		read.ConflictRead = pr.ConflictRead.Head
 	}
 	return read
 }

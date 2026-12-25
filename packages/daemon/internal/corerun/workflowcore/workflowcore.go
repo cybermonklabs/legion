@@ -47,7 +47,6 @@ type Engine interface {
 	LeftBehind(issue *record.Issue, pr *record.PullRequest) bool
 	PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, number int, decision *record.ReviewDecision) error
 	DropDismissedDecisions(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, recoveredJoin bool) error
-	HeadChecks(pr record.PullRequest) string
 	ProvenReview(run record.Run) string
 	TaskWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role) (claim.Token, error)
 	ChildrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.OpenChild, error)

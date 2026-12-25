@@ -33,6 +33,14 @@ func neutralRun(name string, id int64) record.AttemptRun {
 	return record.AttemptRun{Name: name, ID: id, Conclusion: record.RunSkipped, GitHubConclusion: "neutral"}
 }
 
+func assertStoredGitHubChecks(t *testing.T, pool *pgxpool.Pool, want string) {
+	t.Helper()
+	assertRoleMessages(t, pool, "LEGION-208", nil)
+	if got := settledChecks(recordedPR(t, pool, "LEGION-208")); got != want {
+		t.Fatalf("the stored GitHub check summary is %q, want %q", got, want)
+	}
+}
+
 func TestASettlementNamesAHeldBackSuiteSkipped(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -49,9 +57,9 @@ func TestASettlementNamesAHeldBackSuiteSkipped(t *testing.T) {
 		skippedRun("envoy-smoke", 9),
 		wordedRun("lint", 10, "success"),
 	}))
-	assertRoleMessages(t, pool, "LEGION-208", tell(t, nil, `CI settled at head: "advice" neutral, "build" success, `+
+	assertStoredGitHubChecks(t, pool, `CI settled at head: "advice" neutral, "build" success, `+
 		`"dispatch-memory" skipped, "envoy-go" skipped, "envoy-go-docs-finalizers" skipped, "envoy-go-race" skipped, `+
-		`"envoy-go-race-api" skipped, "envoy-go-race-docs" skipped, "envoy-smoke" skipped, "lint" success; `+skippedSaid))
+		`"envoy-go-race-api" skipped, "envoy-go-race-docs" skipped, "envoy-smoke" skipped, "lint" success; `+skippedSaid)
 }
 
 func TestASettlementShapedAs4180NamesFortySixChecksSkipped(t *testing.T) {
@@ -94,7 +102,7 @@ func TestASettlementShapedAs4180NamesFortySixChecksSkipped(t *testing.T) {
 		named[i] = strconv.Quote(name) + " " + words[name]
 	}
 	want := "CI settled at head: " + strings.Join(named, ", ") + "; " + skippedSaid
-	assertRoleMessages(t, pool, "LEGION-208", tell(t, nil, want))
+	assertStoredGitHubChecks(t, pool, want)
 	line := settledChecks(recordedPR(t, pool, "LEGION-208"))
 	for _, count := range []struct {
 		said string
@@ -112,7 +120,7 @@ func TestASettlementWithNoSkippedGroupOrConclusionWordTellsTodaysLine(t *testing
 	seedSettlingRound(t, pool)
 	applyRefusingNothing(t, pool, mergingEngine(),
 		settledRunsAt("head", 1, []record.AttemptRun{{Name: "build", ID: 1}, {Name: "unit", ID: 2}}, "unit"))
-	assertRoleMessages(t, pool, "LEGION-208", tell(t, nil, `CI settled at head: "build" succeeded, "unit" failed`))
+	assertStoredGitHubChecks(t, pool, `CI settled at head: "build" succeeded, "unit" failed`)
 }
 
 func TestASettlementWithASkippedGroupAndNoWordNamesThoseSkipped(t *testing.T) {
@@ -121,8 +129,7 @@ func TestASettlementWithASkippedGroupAndNoWordNamesThoseSkipped(t *testing.T) {
 	seedSettlingRound(t, pool)
 	applyRefusingNothing(t, pool, mergingEngine(), settledRunsAt("head", 1, []record.AttemptRun{
 		{Name: "build", ID: 1}, {Name: "envoy-go", ID: 2, Conclusion: record.RunSkipped}, {Name: "unit", ID: 3}}, "unit"))
-	assertRoleMessages(t, pool, "LEGION-208", tell(t, nil,
-		`CI settled at head: "build" succeeded, "envoy-go" skipped, "unit" failed; `+skippedSaid))
+	assertStoredGitHubChecks(t, pool, `CI settled at head: "build" succeeded, "envoy-go" skipped, "unit" failed; `+skippedSaid)
 }
 
 type settledOutcome struct {
@@ -160,15 +167,14 @@ func TestAHeadWhoseOnlyNonSuccessRunsAreSkippedMovesNoIssueSkipped(t *testing.T)
 	for _, tc := range []struct {
 		from   phase.Phase
 		status string
-		roles  []claim.Role
 	}{
-		{phase.Admitted, "in_progress", []claim.Role{claim.RoleArchitect, claim.RoleImplementer}},
-		{phase.Implementing, "in_progress", []claim.Role{claim.RoleArchitect, claim.RoleImplementer}},
-		{phase.Testing, "testing", []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer}},
-		{phase.Reviewing, "needs_review", []claim.Role{claim.RoleArchitect, claim.RoleReviewer, claim.RoleImplementer}},
-		{phase.Accepting, "needs_review", []claim.Role{claim.RoleArchitect, claim.RoleImplementer}},
-		{phase.Retro, "retro", []claim.Role{claim.RoleArchitect, claim.RoleImplementer}},
-		{phase.Merging, "retro", []claim.Role{claim.RoleArchitect, claim.RoleMerger}},
+		{phase.Admitted, "in_progress"},
+		{phase.Implementing, "in_progress"},
+		{phase.Testing, "testing"},
+		{phase.Reviewing, "needs_review"},
+		{phase.Accepting, "needs_review"},
+		{phase.Retro, "retro"},
+		{phase.Merging, "retro"},
 	} {
 		t.Run(string(tc.from), func(t *testing.T) {
 			settle := func(runs []record.AttemptRun) (*pgxpool.Pool, settledOutcome) {
@@ -196,12 +202,7 @@ func TestAHeadWhoseOnlyNonSuccessRunsAreSkippedMovesNoIssueSkipped(t *testing.T)
 			if got.phase != tc.from {
 				t.Fatalf("after the settlement the issue is in %s, want it left in %s", got.phase, tc.from)
 			}
-			told := make([]record.RoleMessage, 0, len(tc.roles))
-			for _, role := range tc.roles {
-				told = append(told, record.RoleMessage{Role: roleToken(t, role),
-					Body: toldBody(`CI settled at head: "build" success, "dispatch-memory" skipped, "envoy-go" skipped; ` + skippedSaid)})
-			}
-			assertRoleMessages(t, pool, "LEGION-208", told)
+			assertStoredGitHubChecks(t, pool, `CI settled at head: "build" success, "dispatch-memory" skipped, "envoy-go" skipped; `+skippedSaid)
 		})
 	}
 }
@@ -212,16 +213,15 @@ func TestASettlementThatOnlyNamesARunSkippedIsToldAndMovesNothing(t *testing.T) 
 	seedSettlingRound(t, pool)
 	engine := mergingEngine()
 	applyRefusingNothing(t, pool, engine, settledRunsAt("head", 1, []record.AttemptRun{{Name: "build", ID: 1}, {Name: "envoy-go", ID: 2}}))
-	messages := tell(t, nil, `CI settled at head: "build" succeeded, "envoy-go" succeeded`)
-	assertRoleMessages(t, pool, "LEGION-208", messages)
+	assertStoredGitHubChecks(t, pool, `CI settled at head: "build" succeeded, "envoy-go" succeeded`)
 
 	applyRefusingNothing(t, pool, engine, settledRunsAt("head", 2, []record.AttemptRun{{Name: "build", ID: 1}, skippedRun("envoy-go", 2)}))
-	assertRoleMessages(t, pool, "LEGION-208", tell(t, messages, `CI settled at head: "build" succeeded, "envoy-go" skipped; `+skippedSaid))
+	assertStoredGitHubChecks(t, pool, `CI settled at head: "build" succeeded, "envoy-go" skipped; `+skippedSaid)
 	if got := issuePhase(t, pool); got != phase.Testing {
 		t.Fatalf("after the settlement the issue is in %s, want it left in testing", got)
 	}
 	if got := noticeKinds(t, pool, "LEGION-208"); len(got) != 0 {
-		t.Fatalf("the architect was told %v, want nothing but the role messages", got)
+		t.Fatalf("the GitHub snapshot queued notices %v, want none", got)
 	}
 	assertOutboxCount(t, pool, "supervise", 0)
 	assertOutboxCount(t, pool, "dispatch_status", 0)
@@ -257,26 +257,25 @@ func TestASettlementThatOnlyAddsSkippedChecksTellsNobody(t *testing.T) {
 		return append(slices.Clone(first), wordedRun("pr-title", id, "success"))
 	}
 	const titledSaid = `CI settled at head: "build" success, "pr-title" success, "unit" success`
-	toldAs := func(t *testing.T, runs []record.AttemptRun, said string) (*pgxpool.Pool, *Engine, []record.RoleMessage) {
+	settledAs := func(t *testing.T, runs []record.AttemptRun, said string) (*pgxpool.Pool, *Engine) {
 		t.Helper()
 		pool := migratedPool(t)
 		seedSettlingRound(t, pool)
 		engine := mergingEngine()
 		applyRefusingNothing(t, pool, engine, settledRunsAt("head", 1, runs))
-		messages := tell(t, nil, said)
-		assertRoleMessages(t, pool, "LEGION-208", messages)
-		return pool, engine, messages
+		assertStoredGitHubChecks(t, pool, said)
+		return pool, engine
 	}
-	toldOnce := func(t *testing.T) (*pgxpool.Pool, *Engine, []record.RoleMessage) {
+	settledOnce := func(t *testing.T) (*pgxpool.Pool, *Engine) {
 		t.Helper()
-		return toldAs(t, first, firstSaid)
+		return settledAs(t, first, firstSaid)
 	}
-	skippedOnce := func(t *testing.T) (*pgxpool.Pool, *Engine, []record.RoleMessage) {
+	skippedOnce := func(t *testing.T) (*pgxpool.Pool, *Engine) {
 		t.Helper()
-		pool, engine, messages := toldOnce(t)
+		pool, engine := settledOnce(t)
 		applyRefusingNothing(t, pool, engine, settledRunsAt("head", 2, append(slices.Clone(first), lanesSkipped(3)...)))
-		assertRoleMessages(t, pool, "LEGION-208", messages)
-		return pool, engine, messages
+		assertRoleMessages(t, pool, "LEGION-208", nil)
+		return pool, engine
 	}
 	recordedRuns := func(id int64) []record.AttemptRun {
 		return []record.AttemptRun{
@@ -298,23 +297,23 @@ func TestASettlementThatOnlyAddsSkippedChecksTellsNobody(t *testing.T) {
 
 	t.Run("(a) new skipped runs alone tell nobody, and are recorded", func(t *testing.T) {
 		t.Parallel()
-		pool, _, _ := skippedOnce(t)
+		pool, _ := skippedOnce(t)
 		assertRecorded(t, pool, 2, recordedRuns(3))
 	})
 
 	t.Run("(g) after (a), the same skipped names under newer run ids tell nobody, and are recorded", func(t *testing.T) {
 		t.Parallel()
-		pool, engine, messages := skippedOnce(t)
+		pool, engine := skippedOnce(t)
 		applyRefusingNothing(t, pool, engine, settledRunsAt("head", 3, append(slices.Clone(first), lanesSkipped(6)...)))
-		assertRoleMessages(t, pool, "LEGION-208", messages)
+		assertRoleMessages(t, pool, "LEGION-208", nil)
 		assertRecorded(t, pool, 3, recordedRuns(6))
 	})
 
 	t.Run("(h) the label job's skipped run beside a newer pr-title run that stays success tells nobody, and is recorded", func(t *testing.T) {
 		t.Parallel()
-		pool, engine, messages := toldAs(t, titled(3), titledSaid)
+		pool, engine := settledAs(t, titled(3), titledSaid)
 		applyRefusingNothing(t, pool, engine, settledRunsAt("head", 2, append(titled(4), skippedRun(laneLabel, 5))))
-		assertRoleMessages(t, pool, "LEGION-208", messages)
+		assertRoleMessages(t, pool, "LEGION-208", nil)
 		assertRecorded(t, pool, 2, []record.AttemptRun{
 			{Name: laneLabel, ID: 5, Head: "head", Conclusion: record.RunSkipped, GitHubConclusion: "skipped"},
 			{Name: "build", ID: 1, Head: "head", Conclusion: record.RunSucceeded, GitHubConclusion: "success"},
@@ -323,20 +322,25 @@ func TestASettlementThatOnlyAddsSkippedChecksTellsNobody(t *testing.T) {
 		})
 	})
 
-	t.Run("(i) a newer run of a told check that keeps its word, with no skipped run, tells nobody", func(t *testing.T) {
+	t.Run("(i) a newer run of the same conclusion is recorded without a notice", func(t *testing.T) {
 		t.Parallel()
-		pool, engine, messages := toldAs(t, titled(3), titledSaid)
+		pool, engine := settledAs(t, titled(3), titledSaid)
 		applyRefusingNothing(t, pool, engine, settledRunsAt("head", 2, titled(4)))
-		assertRoleMessages(t, pool, "LEGION-208", messages)
+		assertStoredGitHubChecks(t, pool, titledSaid)
+		assertRecorded(t, pool, 2, []record.AttemptRun{
+			{Name: "build", ID: 1, Head: "head", Conclusion: record.RunSucceeded, GitHubConclusion: "success"},
+			{Name: "pr-title", ID: 4, Head: "head", Conclusion: record.RunSucceeded, GitHubConclusion: "success"},
+			{Name: "unit", ID: 2, Head: "head", Conclusion: record.RunSucceeded, GitHubConclusion: "success"},
+		})
 	})
 
-	t.Run("(d) after (a), a changed conclusion is told, naming every check", func(t *testing.T) {
+	t.Run("(d) after (a), a changed conclusion is recorded with every check", func(t *testing.T) {
 		t.Parallel()
-		pool, engine, messages := skippedOnce(t)
+		pool, engine := skippedOnce(t)
 		applyRefusingNothing(t, pool, engine, settledRunsAt("head", 3,
 			append([]record.AttemptRun{wordedRun("build", 1, "success"), wordedRun("unit", 9, "failure")}, lanesSkipped(3)...), "unit"))
-		assertRoleMessages(t, pool, "LEGION-208", tell(t, messages, `CI settled at head: "approval" skipped, "build" success, `+hold+
-			` skipped, `+lead+` skipped, "unit" failure; `+skippedSaid))
+		assertStoredGitHubChecks(t, pool, `CI settled at head: "approval" skipped, "build" success, `+hold+
+			` skipped, `+lead+` skipped, "unit" failure; `+skippedSaid)
 	})
 
 	for _, tc := range []struct {
@@ -345,60 +349,58 @@ func TestASettlementThatOnlyAddsSkippedChecksTellsNobody(t *testing.T) {
 		failing []string
 		said    string
 	}{
-		{"(b) a new skipped run beside a told run's new conclusion is told",
+		{"(b) a new skipped run beside a changed conclusion is recorded",
 			append([]record.AttemptRun{wordedRun("build", 1, "success"), wordedRun("unit", 6, "failure")}, skippedRun(laneLead, 3)), []string{"unit"},
 			`CI settled at head: "build" success, ` + lead + ` skipped, "unit" failure; ` + skippedSaid},
-		{"(c) a skipped run that replaces a told run of another conclusion is told",
+		{"(c) a skipped run that replaces another conclusion is recorded",
 			[]record.AttemptRun{skippedRun("build", 6), wordedRun("unit", 2, "success")}, nil,
 			`CI settled at head: "build" skipped, "unit" success; ` + skippedSaid},
-		{"(e) a new run concluded success is told",
+		{"(e) a new successful run is recorded",
 			append(slices.Clone(first), wordedRun("lint", 3, "success")), nil,
 			`CI settled at head: "build" success, "lint" success, "unit" success`},
-		{"(e) a new run concluded failure is told",
+		{"(e) a new failed run is recorded",
 			append(slices.Clone(first), wordedRun("lint", 3, "failure")), []string{"lint"},
 			`CI settled at head: "build" success, "lint" failure, "unit" success`},
-		{"(e) a new run concluded success beside new skipped runs is told",
+		{"(e) a new successful run beside skipped runs is recorded",
 			append(append(slices.Clone(first), wordedRun("lint", 3, "success")), lanesSkipped(4)...), nil,
 			`CI settled at head: "approval" skipped, "build" success, ` + hold + ` skipped, ` + lead + ` skipped, "lint" success, "unit" success; ` + skippedSaid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			pool, engine, messages := toldOnce(t)
+			pool, engine := settledOnce(t)
 			applyRefusingNothing(t, pool, engine, settledRunsAt("head", 2, tc.runs, tc.failing...))
-			assertRoleMessages(t, pool, "LEGION-208", tell(t, messages, tc.said))
+			assertStoredGitHubChecks(t, pool, tc.said)
 		})
 	}
 
-	t.Run("(f) a head's first settlement with skipped runs is told", func(t *testing.T) {
+	t.Run("(f) a head's first snapshot with skipped runs is recorded", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
 		seedSettlingRound(t, pool)
 		applyRefusingNothing(t, pool, mergingEngine(), settledRunsAt("head", 1, lanesSkipped(1)))
-		assertRoleMessages(t, pool, "LEGION-208", tell(t, nil,
-			`CI settled at head: "approval" skipped, `+hold+` skipped, `+lead+` skipped; `+skippedSaid))
+		assertStoredGitHubChecks(t, pool, `CI settled at head: "approval" skipped, `+hold+` skipped, `+lead+` skipped; `+skippedSaid)
 	})
 
-	t.Run("(f) the first settlement of the head a push left is told, whatever the head before said", func(t *testing.T) {
+	t.Run("(f) a new head's first snapshot is recorded with skipped runs", func(t *testing.T) {
 		t.Parallel()
-		pool, engine, messages := toldOnce(t)
+		pool, engine := settledOnce(t)
 		applyRefusingNothing(t, pool, engine, syncedTo("next"), settledRunsAt("next", 1,
 			append([]record.AttemptRun{wordedRun("build", 11, "success"), wordedRun("unit", 12, "success")}, lanesSkipped(13)...)))
-		assertRoleMessages(t, pool, "LEGION-208", tell(t, messages, `CI settled at next: "approval" skipped, "build" success, `+hold+
-			` skipped, `+lead+` skipped, "unit" success; `+skippedSaid))
+		assertStoredGitHubChecks(t, pool, `CI settled at next: "approval" skipped, "build" success, `+hold+
+			` skipped, `+lead+` skipped, "unit" success; `+skippedSaid)
 	})
 
-	t.Run("a changed commit status beside new skipped runs is told", func(t *testing.T) {
+	t.Run("a changed commit status beside new skipped runs is recorded", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
 		seedSettlingRound(t, pool)
 		engine := mergingEngine()
 		applyRefusingNothing(t, pool, engine, naming(settledRunsAt("head", 1, first), status("deploy", "success", 1)))
-		messages := tell(t, nil, firstSaid+`; commit statuses: "deploy" success`)
-		assertRoleMessages(t, pool, "LEGION-208", messages)
+		assertStoredGitHubChecks(t, pool, firstSaid+`; commit statuses: "deploy" success`)
 		applyRefusingNothing(t, pool, engine,
 			naming(settledRunsAt("head", 2, append(slices.Clone(first), lanesSkipped(3)...)), status("deploy", "failure", 2)))
-		assertRoleMessages(t, pool, "LEGION-208", tell(t, messages, `CI settled at head: "approval" skipped, "build" success, `+hold+
-			` skipped, `+lead+` skipped, "unit" success; commit statuses: "deploy" failure; `+skippedSaid))
+		assertStoredGitHubChecks(t, pool, `CI settled at head: "approval" skipped, "build" success, `+hold+
+			` skipped, `+lead+` skipped, "unit" success; commit statuses: "deploy" failure; `+skippedSaid)
 	})
 }
 
@@ -411,15 +413,16 @@ func TestTheStuckNoticeNamesASkippedCheckSkipped(t *testing.T) {
 		status("deploy", "success", 1)))
 	apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
 		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
-	told := reviewStuckNotices(t, pool)
-	want := "GitHub reported on head " + headOne + `: "envoy-go" skipped, "unit tests" success; commit statuses: "deploy" success; ` +
-		skippedSaid
-	if len(told) != 1 || !strings.HasSuffix(told[0].Reason, want) {
-		t.Fatalf("review-stuck notices %+v, want one ending %q", told, want)
+	standsUntold(t, pool, phase.Reviewing, "GitHub's skipped run leaves the approval waiting for Dispatch")
+	pr := recordedPR(t, pool, "LEGION-208")
+	listed, checksLeft, statuses, statusesLeft := readListed(t, checksListed(pr, false))
+	want := []listedCheck{{name: "envoy-go", word: "skipped"}, {name: "unit tests", word: "success"}}
+	if pr.CheckedHead != headOne || !slices.Equal(listed, want) || checksLeft != 0 ||
+		!slices.Equal(statuses, []listedStatus{{context: "deploy", state: "success"}}) || statusesLeft != 0 {
+		t.Fatalf("GitHub's list of %s has checks %+v, statuses %+v, %d and %d left out; want both runs and deploy's success of %s",
+			pr.CheckedHead, listed, statuses, checksLeft, statusesLeft, headOne)
 	}
-	if said := strings.Count(told[0].Reason, skippedSaid); said != 1 {
-		t.Fatalf("the notice says %q %d times, want once: %q", skippedSaid, said, told[0].Reason)
-	}
+	assertStoredGitHubChecks(t, pool, "CI settled at "+headOne+`: "envoy-go" skipped, "unit tests" success; commit statuses: "deploy" success; `+skippedSaid)
 }
 
 func TestTheWakeTaskNamesSkippedChecksSkipped(t *testing.T) {

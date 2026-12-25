@@ -179,11 +179,11 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.BasePush:
 		return e.basePush(ctx, tx, fact)
 	case intake.PullRequestChecks:
-		woken, err := e.wakeOnSettlement(ctx, tx, fact)
+		_, err := e.wakeOnSettlement(ctx, tx, fact)
 		if err != nil {
 			return intake.Result{}, err
 		}
-		return e.checks(ctx, tx, fact, woken)
+		return e.checks(ctx, tx, fact)
 	case intake.PullRequestMergeability:
 		return e.mergeability(ctx, tx, fact)
 	case intake.PullRequestReview:
@@ -203,7 +203,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.PullRequestDraft:
 		return e.pullRequestDraft(ctx, tx, fact)
 	case intake.PullRequestMergeStateUnread:
-		return e.mergeStateUnread(ctx, tx, fact)
+		return intake.Result{}, nil
 	case intake.MergeQueueReadDone:
 		return e.mergeQueueReadDone(ctx, tx, fact)
 	case intake.CloseChecksRead:

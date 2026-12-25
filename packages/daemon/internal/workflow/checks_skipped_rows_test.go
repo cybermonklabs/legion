@@ -37,62 +37,62 @@ func TestEachChangeOfACheckBesideSkippedRunsTellsAndWakesAsR6Says(t *testing.T) 
 		fact.CheckRuns = append(fact.CheckRuns, wordedRun(name, id, word))
 	}
 	for _, row := range []struct {
-		before      string
-		change      string
-		after       string
-		beside      string
-		told, woken bool
+		before string
+		change string
+		after  string
+		beside string
+		woken  bool
 	}{
-		{"success", sameRun, "success", alone, false, true},
-		{"success", newerRun, "success", alone, false, true},
-		{"success", newerRun, "failure", alone, true, true},
-		{"failure", sameRun, "failure", alone, false, true},
-		{"failure", newerRun, "failure", alone, false, true},
-		{"failure", newerRun, "cancelled", alone, true, true},
-		{"cancelled", sameRun, "cancelled", alone, false, true},
-		{"cancelled", newerRun, "cancelled", alone, false, true},
-		{"cancelled", newerRun, "skipped", alone, false, true},
-		{"skipped", sameRun, "skipped", alone, false, true},
-		{"skipped", newerRun, "skipped", alone, false, false},
-		{"skipped", newerRun, "success", alone, true, true},
-		{"", newRun, "success", alone, true, true},
-		{"", newRun, "failure", alone, true, true},
-		{"", newRun, "cancelled", alone, true, true},
-		{"", newRun, "skipped", alone, false, false},
+		{"success", sameRun, "success", alone, true},
+		{"success", newerRun, "success", alone, true},
+		{"success", newerRun, "failure", alone, true},
+		{"failure", sameRun, "failure", alone, true},
+		{"failure", newerRun, "failure", alone, true},
+		{"failure", newerRun, "cancelled", alone, true},
+		{"cancelled", sameRun, "cancelled", alone, true},
+		{"cancelled", newerRun, "cancelled", alone, true},
+		{"cancelled", newerRun, "skipped", alone, true},
+		{"skipped", sameRun, "skipped", alone, true},
+		{"skipped", newerRun, "skipped", alone, false},
+		{"skipped", newerRun, "success", alone, true},
+		{"", newRun, "success", alone, true},
+		{"", newRun, "failure", alone, true},
+		{"", newRun, "cancelled", alone, true},
+		{"", newRun, "skipped", alone, false},
 
-		{"success", sameRun, "success", besideNew, false, false},
-		{"success", newerRun, "success", besideNew, false, false},
-		{"success", newerRun, "failure", besideNew, true, true},
-		{"failure", sameRun, "failure", besideNew, false, false},
-		{"failure", newerRun, "failure", besideNew, true, true},
-		{"failure", newerRun, "cancelled", besideNew, true, true},
-		{"cancelled", sameRun, "cancelled", besideNew, false, false},
-		{"cancelled", newerRun, "cancelled", besideNew, true, true},
-		{"cancelled", newerRun, "skipped", besideNew, true, true},
-		{"skipped", sameRun, "skipped", besideNew, false, false},
-		{"skipped", newerRun, "skipped", besideNew, false, false},
-		{"skipped", newerRun, "success", besideNew, true, true},
-		{"", newRun, "success", besideNew, true, true},
-		{"", newRun, "failure", besideNew, true, true},
-		{"", newRun, "cancelled", besideNew, true, true},
-		{"", newRun, "skipped", besideNew, false, false},
+		{"success", sameRun, "success", besideNew, false},
+		{"success", newerRun, "success", besideNew, false},
+		{"success", newerRun, "failure", besideNew, true},
+		{"failure", sameRun, "failure", besideNew, false},
+		{"failure", newerRun, "failure", besideNew, true},
+		{"failure", newerRun, "cancelled", besideNew, true},
+		{"cancelled", sameRun, "cancelled", besideNew, false},
+		{"cancelled", newerRun, "cancelled", besideNew, true},
+		{"cancelled", newerRun, "skipped", besideNew, true},
+		{"skipped", sameRun, "skipped", besideNew, false},
+		{"skipped", newerRun, "skipped", besideNew, false},
+		{"skipped", newerRun, "success", besideNew, true},
+		{"", newRun, "success", besideNew, true},
+		{"", newRun, "failure", besideNew, true},
+		{"", newRun, "cancelled", besideNew, true},
+		{"", newRun, "skipped", besideNew, false},
 
-		{"success", sameRun, "success", besideNewer, false, false},
-		{"success", newerRun, "success", besideNewer, false, false},
-		{"success", newerRun, "failure", besideNewer, true, true},
-		{"failure", sameRun, "failure", besideNewer, false, false},
-		{"failure", newerRun, "failure", besideNewer, false, true},
-		{"failure", newerRun, "cancelled", besideNewer, true, true},
-		{"cancelled", sameRun, "cancelled", besideNewer, false, false},
-		{"cancelled", newerRun, "cancelled", besideNewer, false, true},
-		{"cancelled", newerRun, "skipped", besideNewer, false, true},
-		{"skipped", sameRun, "skipped", besideNewer, false, false},
-		{"skipped", newerRun, "skipped", besideNewer, false, false},
-		{"skipped", newerRun, "success", besideNewer, true, true},
-		{"", newRun, "success", besideNewer, true, true},
-		{"", newRun, "failure", besideNewer, true, true},
-		{"", newRun, "cancelled", besideNewer, true, true},
-		{"", newRun, "skipped", besideNewer, false, false},
+		{"success", sameRun, "success", besideNewer, false},
+		{"success", newerRun, "success", besideNewer, false},
+		{"success", newerRun, "failure", besideNewer, true},
+		{"failure", sameRun, "failure", besideNewer, false},
+		{"failure", newerRun, "failure", besideNewer, true},
+		{"failure", newerRun, "cancelled", besideNewer, true},
+		{"cancelled", sameRun, "cancelled", besideNewer, false},
+		{"cancelled", newerRun, "cancelled", besideNewer, true},
+		{"cancelled", newerRun, "skipped", besideNewer, true},
+		{"skipped", sameRun, "skipped", besideNewer, false},
+		{"skipped", newerRun, "skipped", besideNewer, false},
+		{"skipped", newerRun, "success", besideNewer, true},
+		{"", newRun, "success", besideNewer, true},
+		{"", newRun, "failure", besideNewer, true},
+		{"", newRun, "cancelled", besideNewer, true},
+		{"", newRun, "skipped", besideNewer, false},
 	} {
 		before := "told " + row.before
 		if row.before == "" {
@@ -125,15 +125,12 @@ func TestEachChangeOfACheckBesideSkippedRunsTellsAndWakesAsR6Says(t *testing.T) 
 			outboxRan(t, rig.pool)
 			seedRelease(t, rig.pool, "implementer", wakeAt.Add(time.Minute))
 			claimSuspendedBy(t, rig.pool, claim.RoleImplementer, "released")
-			queued := roleMessageCount(t, rig.pool)
 
 			rig.apply("next", next)
 			if pr := probePullRequest(t, rig.pool); pr.Generation != 2 {
 				t.Fatalf("the pull request keeps generation %d, want 2: the settlement is recorded", pr.Generation)
 			}
-			if told := roleMessageCount(t, rig.pool) - queued; (told > 0) != row.told {
-				t.Fatalf("the settlement queued %d role messages, want a role told %t", told, row.told)
-			}
+			assertRoleMessages(t, rig.pool, "LEGION-208", nil)
 			starts, resumes := wakeStarts(t, rig.pool), wakeResumes(t, rig.pool)
 			if !row.woken {
 				if len(starts) != 0 || len(resumes) != 1 {

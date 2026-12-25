@@ -9,7 +9,7 @@ import (
 func gatedOwedState() State {
 	return State{
 		Issue: "L-7", Tree: "L-1", Generation: 3, Owner: "L-1/architect", Attests: true,
-		PullRequest: PullRequest{State: PullRequestOpen, Head: "h2", MergeState: MergeStateClean},
+		PullRequest: PullRequest{State: PullRequestOpen, Head: "h2", ChecksSettled: true},
 		Tasks: []Task{
 			{ID: "a", At: 2, State: TaskRunning, Line: []LineStep{
 				{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true},

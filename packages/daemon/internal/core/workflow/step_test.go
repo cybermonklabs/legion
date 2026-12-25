@@ -446,7 +446,7 @@ func atReviewing(decision, head string) State {
 		s.Tasks[0].At = 4
 		s.Runs = append(s.Runs, run(4, Reviewer, cReviewer, 1))
 		s.Rows = append(s.Rows, testedRow(150), Row{Task: "a", Place: 4, Role: Reviewer, Decision: ReviewDecision{State: decision, Head: head}})
-		s.PullRequest.Repo, s.PullRequest.Number, s.PullRequest.MergeState = "o/r", 7, MergeStateClean
+		s.PullRequest.Repo, s.PullRequest.Number, s.PullRequest.ChecksSettled = "o/r", 7, true
 	})
 }
 

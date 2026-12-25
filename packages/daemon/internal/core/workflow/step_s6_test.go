@@ -28,7 +28,7 @@ func s6At(place int64) State {
 	runs := []Run{s6Run(1, Planner, "p", 1), s6Run(2, Implementer, "i", 1), s6Run(3, Tester, "t", 1), s6Run(4, Reviewer, "v", 1),
 		s6Run(5, Implementer, "i", 2), s6Run(6, Merger, "m", 1)}
 	return State{Issue: "L-7", Tree: "L-1", Generation: 3, Owner: "L-1/architect",
-		PullRequest: PullRequest{State: PullRequestOpen, Head: "h2", MergeState: "clean"},
+		PullRequest: PullRequest{State: PullRequestOpen, Head: "h2", ChecksSettled: true},
 		Tasks:       []Task{{ID: "a", Line: s6Line(), At: place, State: TaskRunning}},
 		Runs:        runs[:min(int(place), len(runs))]}
 }

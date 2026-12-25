@@ -180,6 +180,7 @@ def live_proofs():
             size = size,
             deadline = _DEADLINES[size],
             envoy = _DAEMON_PROOF_ENVOY.get(script, []),
+            data = ["//packages/contracts:fixtures/dispatch-events/check-state-changed.json"] if script == "merge-wait-readable.sh" else [],
             tools = ["gh", "git", "tmux"],
         )
     for part in PARENT_WAITS_PARTS:

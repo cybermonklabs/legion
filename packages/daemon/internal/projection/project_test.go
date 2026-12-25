@@ -1342,7 +1342,7 @@ func TestProjectShowsTheFailureRecordAndTheHeldPhase(t *testing.T) {
 	}
 }
 
-func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
+func TestProjectOmitsTheObsoleteGitHubReviewWait(t *testing.T) {
 	read := projectedAt.Add(-20 * time.Minute)
 	updated := projectedAt.Add(-3 * time.Hour)
 	issue := func(key string, at phase.Phase) record.Issue {
@@ -1410,34 +1410,9 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}
-	waiting := &api.MergeWaitView{WaitsOn: "h2", HeadUpdatedAt: &updated}
-	if wait := got.Issues["LEGION-208"].MergeWait; !reflect.DeepEqual(wait, waiting) {
-		t.Fatalf("LEGION-208's mergeWait = %+v, want %+v: the round waits for GitHub's first answer about the head, which no read has given and no CI settlement has brought a run for",
-			wait, waiting)
-	}
-	stuck := &api.MergeWaitView{WaitsOn: "h2", MergeState: "draft", StateReadAt: &read, HeadUpdatedAt: &updated,
-		CheckRuns: 2, ToldHead: "h2", ToldState: "draft"}
-	if wait := got.Issues["LEGION-209"].MergeWait; !reflect.DeepEqual(wait, stuck) {
-		t.Fatalf("LEGION-209's mergeWait = %+v, want %+v: the stuck round carries the state read, when it was read, the head's own two check runs and the marks it was told by",
-			wait, stuck)
-	}
-	unstamped := &api.MergeWaitView{WaitsOn: "h2", MergeState: "draft", HeadUpdatedAt: &updated, CheckRuns: 2}
-	if wait := got.Issues["LEGION-214"].MergeWait; !reflect.DeepEqual(wait, unstamped) {
-		t.Fatalf("LEGION-214's mergeWait = %+v, want %+v: a row written before the migration holds the state GitHub gave with no moment of the read, and the view carries that state without a stateReadAt",
-			wait, unstamped)
-	}
-	if wait := got.Issues["LEGION-216"].MergeWait; wait == nil || wait.MergeState != "" || wait.StateReadAt != nil {
-		t.Fatalf("LEGION-216's mergeWait = %+v, want a wait with no merge state or read time after invalidation", wait)
-	}
-	for _, tc := range []struct{ key, why string }{
-		{"LEGION-210", "the issue is not reviewing"},
-		{"LEGION-211", "no approval decided the round"},
-		{"LEGION-212", "GitHub reports the head one the issue may advance on"},
-		{"LEGION-213", "the record no longer holds the pull request open"},
-		{"LEGION-215", "GitHub answers blocked with both of the head's own check runs concluded, which ends the round"},
-	} {
-		if wait := got.Issues[tc.key].MergeWait; wait != nil {
-			t.Fatalf("%s's mergeWait = %+v, want none: %s", tc.key, wait, tc.why)
+	for _, issue := range store.issues {
+		if view, ok := got.Issues[issue.Key]; !ok || view.PullRequest == nil || view.MergeWait != nil {
+			t.Fatalf("projected issue %s = %+v, want the pull request present and the obsolete GitHub wait omitted", issue.Key, view)
 		}
 	}
 	for _, tc := range []struct {
@@ -1445,12 +1420,11 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 		own      bool
 		ownDraft bool
 		ready    bool
-		wantHead string
 	}{
 		{name: "only an approved linked draft"},
-		{name: "an older own head still waits", own: true, wantHead: "h2"},
-		{name: "an older ready linked head still waits", own: true, ready: true, wantHead: "ready-head"},
-		{name: "the task's own draft still waits even when linked", own: true, ownDraft: true, wantHead: "h2"},
+		{name: "an older own head with a linked draft", own: true},
+		{name: "an older ready linked head with a linked draft", own: true, ready: true},
+		{name: "the task's own linked draft", own: true, ownDraft: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1486,12 +1460,8 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 				t.Fatal(err)
 			}
 			view := state.Issues[key]
-			if tc.wantHead == "" {
-				if view.MergeWait != nil {
-					t.Fatalf("linked draft supplies mergeWait %+v, want none", view.MergeWait)
-				}
-			} else if view.MergeWait == nil || view.MergeWait.WaitsOn != tc.wantHead {
-				t.Fatalf("mergeWait = %+v, want the older round member at %s", view.MergeWait, tc.wantHead)
+			if view.MergeWait != nil {
+				t.Fatalf("mergeWait = %+v, want none for any of the approved heads", view.MergeWait)
 			}
 			wantOwn := draft.Number
 			if own != nil {
@@ -1521,9 +1491,9 @@ func TestAnIssueWithNoPlanRowsServesTheWaitOfThePhaseItStandsIn(t *testing.T) {
 	if len(view.Tasks) != 0 {
 		t.Fatalf("LEGION-230 serves tasks %+v, want none: it has no plan rows, the premise of the case", view.Tasks)
 	}
-	if want := (&api.MergeWaitView{WaitsOn: "h2", MergeState: "blocked"}); !reflect.DeepEqual(view.MergeWait, want) {
-		t.Errorf("LEGION-230's mergeWait = %+v, want %+v: the round of the phase it stands in waits on the blocked head its reviewer approved",
-			view.MergeWait, want)
+	if view.PullRequest == nil || view.PullRequest.Head != "h2" || view.PullRequest.ReviewDecision != "approved" || view.MergeWait != nil {
+		t.Errorf("LEGION-230 serves pull request %+v and merge wait %+v, want the approval of h2 and no GitHub wait",
+			view.PullRequest, view.MergeWait)
 	}
 }
 

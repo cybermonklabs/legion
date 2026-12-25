@@ -548,6 +548,7 @@ func (w rigWalk) pass(position int, step rigWorldStep) {
 		Commit: step.Commit, HandoffRecord: step.HandoffRecord, HandoffVersion: step.HandoffVersion})
 	if reviewed {
 		pr := w.req.PullRequest
+		seedSettledChecks(w.t, w.pool, subject.Key, w.req.Repository, pr.Head)
 		w.apply(fmt.Sprintf("rig-review-%d", position), intake.PullRequestReview{Repo: w.req.Repository, Number: pr.Number, ID: int64(position),
 			State: "approved", CommitID: pr.Head, HeadSHA: pr.Head, Author: w.engine.cfg.ReviewAppLogin,
 			Body: "Approved.", Submitted: submittedAt(w.token(subject.Key, role), pr.Head, entry),

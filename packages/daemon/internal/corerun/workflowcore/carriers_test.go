@@ -265,7 +265,7 @@ func TestEveryFieldTheStepWritesLoadsBackAsItLeftIt(t *testing.T) {
 	reviewed := workflow.Row{Task: "default", Place: 4, Role: "reviewer", Claim: "legion-legion-legion-208-reviewer", Commit: "h4", Summary: "approved",
 		Record: "rec-review", Version: 1, Report: `{"head":"h4"}`, Session: "ses-reviewer", Completed: ms(epoch),
 		Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h4", Body: "ship it", Person: true, Refused: "stale",
-			ToldHead: "h3", ToldState: workflow.MergeStateBlocked, Told: []workflow.StuckTold{{State: workflow.MergeStateBlocked, Hold: "review_request"}}},
+			ToldHead: "h3", ToldState: "blocked", Told: []workflow.StuckTold{{State: "blocked", Hold: "review_request"}}},
 		ReviewedHead: "h4", Reviews: []workflow.ReviewRead{{Claim: "legion-legion-legion-208-reviewer", Head: "h4", Entry: 1}}}
 	evidence := workflow.Attestation{Task: "default", Attester: "default", Position: 4, Entry: 1, SourceHead: "h1", ReadHead: "h4", Verdict: "pass", Report: "rec-review"}
 	told := workflow.Told{Kind: workflow.ToldInputHead, Key: "LEGION-208:7:default:b:h1:passed:h4"}
@@ -392,13 +392,16 @@ func TestEveryFieldTheStepReadsIsTheRecords(t *testing.T) {
 	r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "review", Given: "review"})
 	requested := 1
 	read := epoch.Add(-time.Hour)
-	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "h4", MergeState: workflow.MergeStateBlocked,
-		Mergeability: workflow.MergeabilityMergeable, HeadChecks: workflow.HeadChecksRunning, ReviewsRequested: &requested,
+	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "h4", MergeState: record.MergeStateBlocked,
+		Mergeability: record.MergeabilityMergeable, HeadChecks: record.HeadChecksRunning, ReviewsRequested: &requested,
 		NullMergeableReads: 2, NullMergeableSince: read, StateReadAt: read, EvidenceReadAt: read.Add(time.Minute), ConflictingHead: "h3",
 		ConflictRead:   &record.ConflictRead{Head: "h3", Base: "b1", At: read},
 		Pushes:         []record.ClassifiedPush{{Before: "h3", SHA: "h4"}},
 		ReviewDecision: &record.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "h4", Body: "fix it"}})
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := record.NewStore().PutCheckSet(ctx, tx, issueKey, "sjawhar/legion", "h4", []string{}, 1); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, `update issues set children_waited_at = $2 where key = $1`, issueKey, epoch)
 		return err
 	})
@@ -406,9 +409,7 @@ func TestEveryFieldTheStepReadsIsTheRecords(t *testing.T) {
 	pr := s.PullRequest
 	want := workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h4", Repo: "sjawhar/legion", Number: 42, Task: "default",
 		Branch: claim.IssueBranch(issueKey), WorkingCopy: "\"$LEGION_WORKSPACE\"",
-		Pushes: []workflow.Push{{Before: "h3", SHA: "h4"}}, MergeState: workflow.MergeStateBlocked, Mergeability: workflow.MergeabilityMergeable,
-		HeadChecks: workflow.HeadChecksRunning, Checks: pr.Checks, ReviewRequests: 1, ReviewRequestsRead: true, NullMergeableReads: 2,
-		NullMergeableSince: ms(read), StateReadAt: ms(read), EvidenceReadAt: ms(read.Add(time.Minute)), ConflictRead: "h3", ConflictingHead: "h3",
+		Pushes: []workflow.Push{{Before: "h3", SHA: "h4"}}, ChecksSettled: true,
 		Decision: workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "h4", Body: "fix it"}}
 	if !reflect.DeepEqual(pr, want) {
 		t.Errorf("the report's pull request = %+v, want %+v", pr, want)

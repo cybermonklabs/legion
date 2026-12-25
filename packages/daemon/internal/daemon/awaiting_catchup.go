@@ -383,7 +383,7 @@ func (w *workflowRuntime) finishCatchUp(ctx context.Context, root catchUpRoot, t
 	return nil
 }
 
-const catchUpSource = "daemon"
+const catchUpSource = intake.DaemonSource
 
 func catchUpEventID(eventID string) string { return "awaiting-catch-up:" + eventID }
 

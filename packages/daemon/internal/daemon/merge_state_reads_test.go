@@ -249,6 +249,7 @@ func TestTheMergeStateFollowsGitHubAfterTheLadderEndsOnUnknown(t *testing.T) {
 	t.Run("the waits double up to twenty of the ladder's, and the reads end when the pull request closes", func(t *testing.T) {
 		rig := newReadRig(t, approvedCapture, forever)
 		rig.start(t)
+		rig.w.queueMergeState(ownWork("CAPTURE-1"))
 		want := []time.Duration{2 * retry, 4 * retry, 8 * retry, 16 * retry, 20 * retry, 20 * retry}
 		testwait.Eventually(t, "six reads after the ladder", func() bool { return len(rig.follows(t)) >= len(want) })
 		for i, line := range rig.follows(t)[:len(want)] {
@@ -267,6 +268,7 @@ func TestTheMergeStateFollowsGitHubAfterTheLadderEndsOnUnknown(t *testing.T) {
 	t.Run("the reads end when the record's head moves", func(t *testing.T) {
 		rig := newReadRig(t, approvedCapture, forever)
 		rig.start(t)
+		rig.w.queueMergeState(ownWork("CAPTURE-1"))
 		testwait.Eventually(t, "three reads after the ladder", func() bool { return len(rig.follows(t)) >= 3 })
 		recordCapture(t, rig.pool, func(pr *record.PullRequest) { pr.HeadSHA = "moved" })
 		rig.endedWithNoRead(t)
@@ -279,6 +281,7 @@ func TestTheMergeStateFollowsGitHubAfterTheLadderEndsOnUnknown(t *testing.T) {
 		rig := newReadRig(t, approvedCapture, forever)
 		rig.w.mergeStateClock = ladder
 		rig.start(t)
+		rig.w.queueMergeState(ownWork("CAPTURE-1"))
 		for _, due := range []int{1, 2, 3, 4, 6, 10} {
 			moveLadderTo(t, ladder, fmt.Sprintf("the wait that ends %d of the ladder's waits after the climb's first read", due), after(due))
 		}
@@ -288,10 +291,7 @@ func TestTheMergeStateFollowsGitHubAfterTheLadderEndsOnUnknown(t *testing.T) {
 		}
 		ladder.Set(after(14))
 		mark := rig.reads.Load()
-		later := settledChecksOnCode()
-		later.Generation, later.Snapshot = 2, "settled-later"
-		later.CheckRuns = []record.AttemptRun{{Name: "pr-checks-result", ID: 4}}
-		applyFact(t, rig.pool, "github", "checks-on-code-again", later, rig.w.handlers...)
+		rig.w.queueMergeState(ownWork("CAPTURE-1"))
 		for _, due := range []int{15, 16, 17, 18, 20} {
 			moveLadderTo(t, ladder, fmt.Sprintf("the wait that ends %d of the ladder's waits after the first climb's first read", due), after(due))
 		}
@@ -459,7 +459,7 @@ func TestAnIncompleteStartReadQueuesALadderWhenTheIssueRecordReadFails(t *testin
 	})
 }
 
-func TestTheMergeStateReadMovesAnApprovedIssueToAccepting(t *testing.T) {
+func TestTheMergeStateReadLeavesAnApprovedIssueWaitingForDispatch(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	approvedCapture(t, pool)
@@ -468,17 +468,41 @@ func TestTheMergeStateReadMovesAnApprovedIssueToAccepting(t *testing.T) {
 	w.mergeStateRetry = 10 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go w.readMergeStates(ctx)
-
-	if _, err := intake.ApplyFact(ctx, pool, "github", "checks-on-code", settledChecksOnCode(), w.handlers...); err != nil {
-		t.Fatalf("apply the CI settlement: %v", err)
+	checks := settledChecksOnCode()
+	checks.Generation++
+	if _, err := intake.ApplyFact(ctx, pool, "github", "checks-on-code", checks, w.handlers...); err != nil {
+		t.Fatalf("apply the GitHub check snapshot: %v", err)
 	}
-	testwait.Eventually(t, "the approval reached accepting", func() bool {
-		got, _ := capturePhase(t, pool)
-		return got == phase.Accepting
+	if got, pr := capturePhase(t, pool); got != phase.Reviewing || pr == nil || pr.Snapshot != checks.Snapshot {
+		t.Fatalf("after the GitHub check snapshot the issue is in %s with pull request %+v, want reviewing with snapshot %q recorded", got, pr, checks.Snapshot)
+	}
+	if running, waiting := ladders(w); running != 0 || waiting != 0 {
+		t.Fatalf("the GitHub check snapshot left %d ladders running and %d requests queued, want none", running, waiting)
+	}
+
+	w.queueMergeState(ownWork("CAPTURE-1"))
+	go w.readMergeStates(ctx)
+	testwait.Eventually(t, "the lifecycle read to keep GitHub's answer and drain the queue", func() bool {
+		_, pr := capturePhase(t, pool)
+		running, waiting := ladders(w)
+		return pr != nil && pr.MergeState == record.MergeStateClean && pr.Mergeability == record.MergeabilityMergeable && running == 0 && waiting == 0
 	})
+	if got, _ := capturePhase(t, pool); got != phase.Reviewing {
+		t.Fatalf("after GitHub's clean merge-state answer the issue is in %s, want reviewing while Dispatch has no answer", got)
+	}
 	if got := reads.Load(); got != 1 {
-		t.Fatalf("GitHub was read %d times, want one: its first answer was a state the issue may advance on", got)
+		t.Fatalf("GitHub was read %d times, want one completed lifecycle read", got)
+	}
+
+	applyFact(t, pool, "dispatch", "check-passed-on-code", intake.DispatchCheckState{
+		Key: "CAPTURE-1", Repo: "acme/widgets", Head: "code", Checks: []string{"unit"}, Check: "unit",
+		Mark: record.EventMark{Seq: 1}, State: "yes",
+	}, w.handlers...)
+	if got := heldStates(t, pool, "CAPTURE-1", "code"); !slices.Equal(got, []string{"unit=yes"}) {
+		t.Fatalf("the record holds %v for code, want the passing Dispatch answer", got)
+	}
+	if got, _ := capturePhase(t, pool); got != phase.Accepting {
+		t.Fatalf("after Dispatch passed the approved head the issue is in %s, want accepting", got)
 	}
 }
 
@@ -534,17 +558,10 @@ func TestAMergeStateRequestArrivingWhileTheLadderReadsIsNotLost(t *testing.T) {
 	defer close(release)
 	go w.readMergeStates(ctx)
 
-	if _, err := intake.ApplyFact(ctx, pool, "github", "checks-on-code", settledChecksOnCode(), w.handlers...); err != nil {
-		t.Fatalf("apply the CI settlement: %v", err)
-	}
+	w.queueMergeState(ownWork("CAPTURE-1"))
 	testwait.Eventually(t, "the ladder is reading GitHub", func() bool { return reads.Load() == 1 })
 
-	later := settledChecksOnCode()
-	later.Generation, later.Snapshot = 2, "settled-later"
-	later.CheckRuns = []record.AttemptRun{{Name: "pr-checks-result", ID: 4}}
-	if _, err := intake.ApplyFact(ctx, pool, "github", "checks-on-code-again", later, w.handlers...); err != nil {
-		t.Fatalf("apply the second CI settlement: %v", err)
-	}
+	w.queueMergeState(ownWork("CAPTURE-1"))
 	testwait.Eventually(t, "the request reached the ladder that is running", func() bool {
 		w.mergeStateMu.Lock()
 		defer w.mergeStateMu.Unlock()
@@ -553,19 +570,16 @@ func TestAMergeStateRequestArrivingWhileTheLadderReadsIsNotLost(t *testing.T) {
 	})
 	release <- struct{}{}
 
-	testwait.Eventually(t, "the approval reached accepting", func() bool {
-		got, _ := capturePhase(t, pool)
-		return got == phase.Accepting
-	})
-	testwait.Eventually(t, "the ladder to take its mark off once the climbs are over", func() bool {
-		running, _ := ladders(w)
-		return running == 0
+	testwait.Eventually(t, "the ladder to record the second answer and drain the queue", func() bool {
+		_, pr := capturePhase(t, pool)
+		running, waiting := ladders(w)
+		return pr != nil && pr.MergeState == record.MergeStateClean && pr.Mergeability == record.MergeabilityMergeable && running == 0 && waiting == 0
 	})
 	if got := reads.Load(); got != 2 {
 		t.Fatalf("GitHub was read %d times, want two: the first answer ended one climb, and the request that arrived during it asked for another", got)
 	}
-	if running, _ := ladders(w); running != 0 {
-		t.Fatalf("%d ladders are still marked as running, want none once the climbs are over", running)
+	if got, _ := capturePhase(t, pool); got != phase.Reviewing {
+		t.Fatalf("after the two GitHub answers the issue is in %s, want reviewing while Dispatch has no answer", got)
 	}
 }
 

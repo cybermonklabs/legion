@@ -59,7 +59,6 @@ func TestTheCIMessageNamesEachStatus(t *testing.T) {
 	pool := migratedPool(t)
 	seedSettlingRound(t, pool)
 	engine := mergingEngine()
-	messages := []record.RoleMessage{}
 	for i, step := range []struct {
 		fact    intake.Fact
 		settled string
@@ -70,8 +69,10 @@ func TestTheCIMessageNamesEachStatus(t *testing.T) {
 			`CI settled at head: "build" succeeded, "unit" failed; commit statuses: "ci/untested-draft" failure, "deploy" failure, "sched-suite" error`},
 	} {
 		applyRefusingNothing(t, pool, engine, step.fact)
-		messages = tell(t, messages, step.settled)
-		assertRoleMessages(t, pool, "LEGION-208", messages)
+		assertRoleMessages(t, pool, "LEGION-208", nil)
+		if got := settledChecks(recordedPR(t, pool, "LEGION-208")); got != step.settled {
+			t.Fatalf("after settlement %d the check list is %q, want %q", i+1, got, step.settled)
+		}
 		if got := issuePhase(t, pool); got != phase.Testing {
 			t.Fatalf("after settlement %d the issue is in %s, want testing", i+1, got)
 		}
@@ -94,10 +95,12 @@ func TestTheStuckNoticeNamesStatusesOfTheCurrentHeadAlone(t *testing.T) {
 			status("deploy", "success", 1), status("ci", "failure", 1)))
 		apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
 			HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
-		told := reviewStuckNotices(t, pool)
-		want := "GitHub reported on head " + headOne + `: "unit tests" succeeded; commit statuses: "ci" failure, "deploy" success`
-		if len(told) != 1 || !strings.HasSuffix(told[0].Reason, want) {
-			t.Fatalf("review-stuck notices %+v, want one ending %q", told, want)
+		standsUntold(t, pool, phase.Reviewing, "GitHub's statuses leave the review waiting for Dispatch")
+		assertRoleMessages(t, pool, "LEGION-208", nil)
+		_, _, got, left := readListed(t, checksListed(recordedPR(t, pool, "LEGION-208"), false))
+		want := []listedStatus{{context: "ci", state: "failure"}, {context: "deploy", state: "success"}}
+		if !slices.Equal(got, want) || left != 0 {
+			t.Fatalf("the check list has statuses %+v, %d left out, want %+v", got, left, want)
 		}
 	})
 	t.Run("a new head whose settlement names none", func(t *testing.T) {
@@ -115,10 +118,10 @@ func TestTheStuckNoticeNamesStatusesOfTheCurrentHeadAlone(t *testing.T) {
 			HeadSHA: headTwo, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headTwo)})
 		apply("draft", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headTwo,
 			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateDraft})
-		told := reviewStuckNotices(t, pool)
-		want := "GitHub reported on head " + headTwo + `: "unit tests" succeeded`
-		if len(told) != 1 || !strings.HasSuffix(told[0].Reason, want) {
-			t.Fatalf("review-stuck notices %+v, want one ending %q and naming no status of %s", told, want, headOne)
+		standsUntold(t, pool, phase.Reviewing, "the new head has no settled Dispatch answer")
+		assertRoleMessages(t, pool, "LEGION-208", nil)
+		if _, _, got, left := readListed(t, checksListed(recordedPR(t, pool, "LEGION-208"), false)); len(got) != 0 || left != 0 {
+			t.Fatalf("the new head's check list has statuses %+v, %d left out, want none from %s", got, left, headOne)
 		}
 	})
 	t.Run("a list an earlier release left beside its checked head", func(t *testing.T) {
@@ -132,10 +135,9 @@ func TestTheStuckNoticeNamesStatusesOfTheCurrentHeadAlone(t *testing.T) {
 		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 		apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
 			HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
-		told := reviewStuckNotices(t, pool)
-		want := "GitHub reported on head " + headOne + `: "unit tests" succeeded`
-		if len(told) != 1 || !strings.HasSuffix(told[0].Reason, want) {
-			t.Fatalf("review-stuck notices %+v, want one ending %q and naming no status of %s", told, want, earlier)
+		standsUntold(t, pool, phase.Reviewing, "the stored GitHub answer leaves the review waiting for Dispatch")
+		if _, _, got, left := readListed(t, checksListed(recordedPR(t, pool, "LEGION-208"), false)); len(got) != 0 || left != 0 {
+			t.Fatalf("the head's check list has statuses %+v, %d left out, want none from %s", got, left, earlier)
 		}
 	})
 }
@@ -145,13 +147,12 @@ func TestAFailedStatusMovesNoIssue(t *testing.T) {
 	for _, tc := range []struct {
 		from   phase.Phase
 		status string
-		roles  []claim.Role
 	}{
-		{phase.Implementing, "in_progress", []claim.Role{claim.RoleArchitect, claim.RoleImplementer}},
-		{phase.Testing, "testing", []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer}},
-		{phase.Reviewing, "needs_review", []claim.Role{claim.RoleArchitect, claim.RoleReviewer, claim.RoleImplementer}},
-		{phase.Accepting, "needs_review", []claim.Role{claim.RoleArchitect, claim.RoleImplementer}},
-		{phase.Merging, "retro", []claim.Role{claim.RoleArchitect, claim.RoleMerger}},
+		{phase.Implementing, "in_progress"},
+		{phase.Testing, "testing"},
+		{phase.Reviewing, "needs_review"},
+		{phase.Accepting, "needs_review"},
+		{phase.Merging, "retro"},
 	} {
 		t.Run(string(tc.from), func(t *testing.T) {
 			pool := migratedPool(t)
@@ -169,19 +170,18 @@ func TestAFailedStatusMovesNoIssue(t *testing.T) {
 				t.Fatalf("after a settlement naming failed statuses the issue is in %s, want it left in %s", got, tc.from)
 			}
 			if got := noticeKinds(t, pool, "LEGION-208"); len(got) != 0 {
-				t.Fatalf("the architect was told %v, want nothing but the role message", got)
+				t.Fatalf("GitHub's settlement produced notices %v, want none", got)
 			}
 			assertOutboxCount(t, pool, "supervise", 0)
 			assertOutboxCount(t, pool, "dispatch_status", 0)
 			if pass := implementerPass(t, pool); pass != 0 {
 				t.Fatalf("pass = %d, want none counted: nothing went back", pass)
 			}
-			want := make([]record.RoleMessage, 0, len(tc.roles))
-			for _, role := range tc.roles {
-				want = append(want, record.RoleMessage{Role: roleToken(t, role),
-					Body: toldBody(`CI settled at head: "build" succeeded, "unit" succeeded; commit statuses: "ci" failure, "deploy" error`)})
+			assertRoleMessages(t, pool, "LEGION-208", nil)
+			want := []record.CommitStatus{keptStatus("ci", "failure", 1, "head"), keptStatus("deploy", "error", 1, "head")}
+			if got := recordedPR(t, pool, "LEGION-208").Statuses; !slices.Equal(got, want) {
+				t.Fatalf("the record holds statuses %+v, want %+v", got, want)
 			}
-			assertRoleMessages(t, pool, "LEGION-208", want)
 		})
 	}
 }
@@ -193,7 +193,6 @@ func TestAStatusThatTurnsGreenLeavesNoRedName(t *testing.T) {
 	engine := mergingEngine()
 	unread := naming(settledAt("head", 3))
 	unread.StatusesUnread = true
-	messages := []record.RoleMessage{}
 	for i, step := range []struct {
 		fact    intake.Fact
 		settled string
@@ -208,11 +207,11 @@ func TestAStatusThatTurnsGreenLeavesNoRedName(t *testing.T) {
 		{unread, "", []record.CommitStatus{keptStatus("ci", "success", 2, "head")}},
 	} {
 		applyRefusingNothing(t, pool, engine, step.fact)
-		if step.settled != "" {
-			messages = tell(t, messages, step.settled)
-		}
-		assertRoleMessages(t, pool, "LEGION-208", messages)
+		assertRoleMessages(t, pool, "LEGION-208", nil)
 		pr := recordedPR(t, pool, "LEGION-208")
+		if line := settledChecks(pr); step.settled != "" && line != step.settled {
+			t.Fatalf("after settlement %d the check list is %q, want %q", i+1, line, step.settled)
+		}
 		if !reflect.DeepEqual(pr.Statuses, step.kept) {
 			t.Fatalf("after settlement %d the pull request keeps %+v, want %+v", i+1, pr.Statuses, step.kept)
 		}
@@ -317,7 +316,6 @@ func TestAnOlderCheckRunSetChangesItsNewerStatusesAlone(t *testing.T) {
 			for _, run := range tc.newerRuns {
 				fence = append(fence, record.AttemptRun{Name: run.Name, ID: run.ID, Head: "head", Conclusion: record.RunSucceeded})
 			}
-			messages := []record.RoleMessage{}
 
 			applyRefusingNothing(t, pool, mergingEngineAt(base), newer)
 			settled := recordedPR(t, pool, "LEGION-208")
@@ -325,8 +323,10 @@ func TestAnOlderCheckRunSetChangesItsNewerStatusesAlone(t *testing.T) {
 				settled.Generation != 6 || settled.Snapshot != "head-6" {
 				t.Fatalf("the newer settlement left %+v; want the runs %+v, e2e cancelled at generation 6, head-6: this test proves nothing without it", settled, fence)
 			}
-			messages = tell(t, messages, tc.told)
-			assertRoleMessages(t, pool, "LEGION-208", messages)
+			assertRoleMessages(t, pool, "LEGION-208", nil)
+			if got := settledChecks(settled); got != tc.told {
+				t.Fatalf("the newer check list is %q, want %q", got, tc.told)
+			}
 
 			applyRefusingNothing(t, pool, mergingEngineAt(base.Add(time.Minute)), older)
 			want := settled
@@ -340,15 +340,17 @@ func TestAnOlderCheckRunSetChangesItsNewerStatusesAlone(t *testing.T) {
 			if got := recordedPR(t, pool, "LEGION-208"); !reflect.DeepEqual(got, want) {
 				t.Fatalf("after the older settlement the pull request is\n  %+v\nwant the newer settlement's record with ci's failure its one change:\n  %+v", got, want)
 			}
-			messages = tell(t, messages, tc.toldOlder)
-			assertRoleMessages(t, pool, "LEGION-208", messages)
+			assertRoleMessages(t, pool, "LEGION-208", nil)
+			if got := settledChecks(recordedPR(t, pool, "LEGION-208")); got != tc.toldOlder {
+				t.Fatalf("after the older settlement the check list is %q, want %q", got, tc.toldOlder)
+			}
 			moved := issueRecord(t, pool, "LEGION-208").MovedAt
 
 			applyRefusingNothing(t, pool, mergingEngineAt(base.Add(2*time.Minute)), newer)
 			if got := recordedPR(t, pool, "LEGION-208"); !reflect.DeepEqual(got, want) {
 				t.Fatalf("after the newer settlement delivered again the pull request is\n  %+v\nwant it as it was:\n  %+v", got, want)
 			}
-			assertRoleMessages(t, pool, "LEGION-208", messages)
+			assertRoleMessages(t, pool, "LEGION-208", nil)
 			if got := issueRecord(t, pool, "LEGION-208").MovedAt; !got.Equal(moved) {
 				t.Fatalf("the newer settlement delivered again marked the issue moved at %s, want it last moved at %s still", got, moved)
 			}
@@ -363,7 +365,6 @@ func TestARecreatedRecordStillNamesARedStatus(t *testing.T) {
 	engine := mergingEngine()
 	recreated := naming(settledAt("head", 4), status("ci", "failure", 2))
 	recreated.Generation, recreated.Snapshot = 0, "head-recreated"
-	messages := []record.RoleMessage{}
 	for _, step := range []struct {
 		fact    intake.Fact
 		settled string
@@ -373,8 +374,10 @@ func TestARecreatedRecordStillNamesARedStatus(t *testing.T) {
 		{recreated, `CI settled at head: "build" succeeded, "unit" succeeded; commit statuses: "ci" failure`},
 	} {
 		applyRefusingNothing(t, pool, engine, step.fact)
-		messages = tell(t, messages, step.settled)
-		assertRoleMessages(t, pool, "LEGION-208", messages)
+		assertRoleMessages(t, pool, "LEGION-208", nil)
+		if got := settledChecks(recordedPR(t, pool, "LEGION-208")); got != step.settled {
+			t.Fatalf("the check list is %q, want %q", got, step.settled)
+		}
 	}
 	pr := recordedPR(t, pool, "LEGION-208")
 	if want := []record.CommitStatus{keptStatus("ci", "failure", 2, "head")}; !reflect.DeepEqual(pr.Statuses, want) || pr.Generation != 4 || pr.Snapshot != "head-4" {

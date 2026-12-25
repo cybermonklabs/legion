@@ -18,7 +18,7 @@ var (
 	msMergeStep  = LineStep{Phase: Merging, Role: Merger, Claim: "merger"}
 	msRetroStep  = LineStep{Phase: Retro, Role: Implementer, Claim: "i"}
 
-	msLinkedRejected = PullRequest{State: PullRequestOpen, Head: "l1", Repo: "o/r", Number: 13, MergeState: MergeStateClean,
+	msLinkedRejected = PullRequest{State: PullRequestOpen, Head: "l1", Repo: "o/r", Number: 13, ChecksSettled: true,
 		Decision: ReviewDecision{State: DecisionChangesRequested, Head: "l1", Body: "L: fix this"}}
 )
 
@@ -33,7 +33,7 @@ func msCIntegration() Task {
 }
 
 func msOwnPull(state, task, head string) PullRequest {
-	return PullRequest{State: state, Head: head, Repo: "o/r", Number: 12, Task: task, MergeState: MergeStateClean}
+	return PullRequest{State: state, Head: head, Repo: "o/r", Number: 12, Task: task, ChecksSettled: true}
 }
 
 func msDecision(state, head string) ReviewDecision {

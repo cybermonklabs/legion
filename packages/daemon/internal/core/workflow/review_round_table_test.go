@@ -8,7 +8,7 @@ import (
 )
 
 const msRoundWordsC = "task c's review round at place 1 has answered nothing: no task moved and none returned. " +
-	"Approve the task's own pull request or request changes there if you have not; if you have, the round waits on GitHub. " +
+	"Approve the task's own pull request or request changes there if you have not. After approval, the round waits for Dispatch to settle the checks of that head. " +
 	"The architect is told if the round stays open."
 
 const (
@@ -94,7 +94,7 @@ func TestRoundHeadGap(t *testing.T) {
 	t.Parallel()
 	gap := func(d ReviewDecision) State {
 		return State{Issue: "L-7", Tree: "L-1", Generation: 3, Owner: "L-1/architect", Attests: true,
-			PullRequest: PullRequest{State: PullRequestOpen, Head: "h2", MergeState: MergeStateClean},
+			PullRequest: PullRequest{State: PullRequestOpen, Head: "h2", ChecksSettled: true},
 			Tasks: []Task{
 				{ID: "a", At: 1, State: TaskPassed, PassedHead: "h1", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true}}},
 				{ID: "d", At: 1, State: TaskRunning, Needs: []string{"a"}, Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: "v", Attests: true}}},

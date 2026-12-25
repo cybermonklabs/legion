@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 func clockReads(engine *Engine, at time.Time) {
@@ -40,21 +39,20 @@ func promotesTheReviewer(t *testing.T, pool *pgxpool.Pool, engine *Engine, at ti
 	})
 }
 
-func mergeStateUnknown(t *testing.T, apply func(string, intake.Fact) intake.Result) {
+func dispatchChecksPending(t *testing.T, apply func(string, intake.Fact) intake.Result) {
 	t.Helper()
-	apply("merge-state-unknown", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
-		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateUnknown})
+	mustTake(t, "pending Dispatch checks", apply("pending-checks", heldAnswer(2, statesRepo, headOne, "ci", dispatchPending, "ci")))
 }
 
 func TestAReviewFromBeforeAReadmissionAppliedBeforeThePromotionMovesNoCommit(t *testing.T) {
 	t.Parallel()
 	pool, engine, apply := reviewedChild(t)
-	mergeStateUnknown(t, apply)
+	dispatchChecksPending(t, apply)
 	entered := engine.now()
 	readmitsTheTree(t, pool, engine, entered.Add(2*time.Hour))
 	apply("late-approval", reviewAt(t, pool, 2, "approved", headOne, entered.Add(time.Hour)))
 	if got := issuePhase(t, pool); got != phase.Reviewing {
-		t.Fatalf("after the late approval the issue is in %s, want reviewing: the approval waits on GitHub's merge state", got)
+		t.Fatalf("after the late approval the issue is in %s, want reviewing while Dispatch's check is pending", got)
 	}
 	if row := reviewerRow(t, pool); row.Decision == nil || row.Decision.State != "approved" || row.Decision.Head != headOne {
 		t.Fatalf("after the late approval the reviewer's row holds the decision %+v, want the approval at %s: the review reached the write", row.Decision, headOne)
@@ -83,7 +81,7 @@ func TestAReviewFromBeforeAReadmissionAppliedAfterThePromotionMovesNoCommit(t *t
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool, engine, apply := reviewedChild(t)
-			mergeStateUnknown(t, apply)
+			dispatchChecksPending(t, apply)
 			entered := engine.now()
 			entry := reviewerEntry(t, pool).Entry.Entry
 			readmitsTheTree(t, pool, engine, entered.Add(2*time.Hour))
@@ -99,7 +97,7 @@ func TestAReviewFromBeforeAReadmissionAppliedAfterThePromotionMovesNoCommit(t *t
 			approval.Submitted = submittedAt(reviewClaim, headOne, entry)
 			apply("approval", approval)
 			if got := issuePhase(t, pool); got != phase.Reviewing {
-				t.Fatalf("after the approval the issue is in %s, want reviewing: the approval waits on GitHub's merge state", got)
+				t.Fatalf("after the approval the issue is in %s, want reviewing while Dispatch's check is pending", got)
 			}
 			if got := reviewerRow(t, pool).ReviewedHead; got != tc.want {
 				t.Fatalf("after the approval of entry %d the reviewer's row on entry %d reads the reviewed commit %q, want %q", entry, promoted.Entry.Entry, got, tc.want)

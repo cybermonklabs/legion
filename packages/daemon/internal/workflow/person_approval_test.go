@@ -100,6 +100,10 @@ func TestAPersonsApprovalOfAHeadTheReviewerDidNotReadStaysStuck(t *testing.T) {
 				CommitID: headTwo, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headTwo), SubmittedAt: submitted.Add(2 * time.Minute)})
 			apply("GitHub's clean read of the new head", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headTwo,
 				Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
+			if got := issuePhase(t, pool); got != phase.Reviewing {
+				t.Fatalf("after GitHub's clean read the issue is in %s, want reviewing until Dispatch settles the head", got)
+			}
+			apply("Dispatch's pass of the new head", heldAnswer(1001, statesRepo, headTwo, "k1", dispatchPassed, "k1"))
 			if got := issuePhase(t, pool); got != phase.Accepting {
 				t.Fatalf("after the reviewer's approval of %s the issue is in %s, want accepting", headTwo, got)
 			}
@@ -107,7 +111,7 @@ func TestAPersonsApprovalOfAHeadTheReviewerDidNotReadStaysStuck(t *testing.T) {
 	}
 }
 
-func TestAPersonsApprovalAfterTheCompletionEndsTheRoundAndADraftWaits(t *testing.T) {
+func TestAPersonsApprovalAfterTheCompletionEndsTheRoundRegardlessOfGitHubMergeState(t *testing.T) {
 	t.Parallel()
 	submitted := time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)
 	t.Run("the reviewer completed first", func(t *testing.T) {
@@ -133,11 +137,11 @@ func TestAPersonsApprovalAfterTheCompletionEndsTheRoundAndADraftWaits(t *testing
 			t.Fatalf("review-stuck notices %+v before the completion, want none: the approval waits for the reviewer", told)
 		}
 		complete(t, pool, engine, "the reviewer's completion", reviewerCompletesAt(headOne))
-		if got := issuePhase(t, pool); got != phase.Reviewing {
-			t.Fatalf("after the completion the issue is in %s, want reviewing: GitHub reports a draft", got)
+		if got := issuePhase(t, pool); got != phase.Accepting {
+			t.Fatalf("after the completed handoff and settled Dispatch checks the issue is in %s, want accepting", got)
 		}
 		if told := reviewStuckNotices(t, pool); len(told) != 0 {
-			t.Fatalf("review-stuck notices %+v after the completion, want none: the head's own checks have not concluded, so the round waits quietly", told)
+			t.Fatalf("review-stuck notices %+v after the completion, want none from GitHub's merge-state answer", told)
 		}
 	})
 }

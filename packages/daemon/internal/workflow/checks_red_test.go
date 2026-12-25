@@ -52,7 +52,7 @@ func TestASettlementMovesNothingAndTellsTheThreeRoles(t *testing.T) {
 			if role != "" && role != claim.RoleImplementer {
 				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: role, Claim: claim.Token(string(role) + "-claim")})
 			}
-			applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))
+			applyRefusingNothing(t, pool, mergingEngine(), failedDispatchCheck("LEGION-208", statesRepo, "head", "unit"))
 
 			if got := issuePhase(t, pool); got != tc.from {
 				t.Fatalf("after the settlement the issue is in %s, want it left in %s: a CI result moves nothing", got, tc.from)
@@ -65,16 +65,16 @@ func TestASettlementMovesNothingAndTellsTheThreeRoles(t *testing.T) {
 			if pass := implementerPass(t, pool); pass != 0 {
 				t.Fatalf("pass = %d, want none counted: nothing went back", pass)
 			}
-			want := make([]record.RoleMessage, 0, len(tc.roles))
+			var recipients []string
 			for _, role := range tc.roles {
-				want = append(want, record.RoleMessage{Role: roleToken(t, role), Body: toldBody("CI settled at head: \"build\" succeeded, \"unit\" failed")})
+				recipients = append(recipients, roleToken(t, role))
 			}
-			assertRoleMessages(t, pool, "LEGION-208", want)
+			assertDispatchNoticeRecipients(t, roleMessagesOf(t, pool, "LEGION-208"), "sjawhar/legion#42", "head", "unit", recipients...)
 		})
 	}
 }
 
-func TestTheCIMessageListsEachChecksAppAndFailedRun(t *testing.T) {
+func TestTheGitHubCheckListNamesEachAppAndFailedRun(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
@@ -86,21 +86,12 @@ func TestTheCIMessageListsEachChecksAppAndFailedRun(t *testing.T) {
 	engine := mergingEngine()
 	runs := []record.AttemptRun{{Name: "build", ID: 1, AppID: 15368}, {Name: "ci-ok", ID: 3, AppID: 15368}, {Name: "unit", ID: 2}}
 	applyRefusingNothing(t, pool, engine, settledRunsAt("head", 1, runs, "unit"))
-	messages := roleMessagesOf(t, pool, "LEGION-208")
-	if len(messages) != 3 {
-		t.Fatalf("role messages = %+v, want one to each of the architect, the tester and the implementer", messages)
-	}
 	want := []listedCheck{{name: "unit", word: "failed", run: 2}, {name: "build", word: "succeeded", app: 15368}, {name: "ci-ok", word: "succeeded", app: 15368}}
-	for _, message := range messages {
-		if checks, left, _, _ := readListed(t, message.Body); !slices.Equal(checks, want) || left != 0 {
-			t.Fatalf("the message to %s lists %+v, %d left out; want %+v", message.Role, checks, left, want)
-		}
+	pr := recordedPR(t, pool, "LEGION-208")
+	if checks, left, _, _ := readListed(t, checksListed(pr, false)); !slices.Equal(checks, want) || left != 0 {
+		t.Fatalf("the check list reports %+v, %d left out; want %+v", checks, left, want)
 	}
-	runs[2].AppID = 15368
-	applyRefusingNothing(t, pool, engine, settledRunsAt("head", 2, runs, "unit"))
-	if again := roleMessagesOf(t, pool, "LEGION-208"); len(again) != len(messages) {
-		t.Fatalf("role messages after a settlement that changes no word = %+v, want none new", again[len(messages):])
-	}
+	assertRoleMessages(t, pool, "LEGION-208", nil)
 }
 
 func TestASettlementTellsTheRoleOfTheStepAStopEnded(t *testing.T) {
@@ -126,13 +117,10 @@ func TestASettlementTellsTheRoleOfTheStepAStopEnded(t *testing.T) {
 		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
 	})
 	seedAt(t, pool, issue, phase.Held)
-	applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))
+	applyRefusingNothing(t, pool, mergingEngine(), failedDispatchCheck(key, statesRepo, "head", "unit"))
 
-	want := make([]record.RoleMessage, 0, 3)
-	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer} {
-		want = append(want, record.RoleMessage{Role: roleToken(t, role), Body: toldBody("CI settled at head: \"build\" succeeded, \"unit\" failed")})
-	}
-	assertRoleMessages(t, pool, key, want)
+	assertDispatchNoticeRecipients(t, roleMessagesOf(t, pool, key), "sjawhar/legion#42", "head", "unit",
+		roleToken(t, claim.RoleArchitect), roleToken(t, claim.RoleTester), roleToken(t, claim.RoleImplementer))
 }
 
 func TestASettlementTellsTheAgentOfTheTasksImplementationStep(t *testing.T) {
@@ -164,13 +152,13 @@ func TestASettlementTellsTheAgentOfTheTasksImplementationStep(t *testing.T) {
 					return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
 				})
 			}
-			applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))
+			applyRefusingNothing(t, pool, mergingEngine(), failedDispatchCheck("LEGION-208", statesRepo, "head", "unit"))
 
-			want := make([]record.RoleMessage, 0, len(tc.roles))
+			var recipients []string
 			for _, role := range tc.roles {
-				want = append(want, record.RoleMessage{Role: roleToken(t, role), Body: toldBody("CI settled at head: \"build\" succeeded, \"unit\" failed")})
+				recipients = append(recipients, roleToken(t, role))
 			}
-			assertRoleMessages(t, pool, "LEGION-208", want)
+			assertDispatchNoticeRecipients(t, roleMessagesOf(t, pool, "LEGION-208"), "sjawhar/legion#42", "head", "unit", recipients...)
 		})
 	}
 }
@@ -185,26 +173,31 @@ func TestASettlementThatSaysNothingNewTellsNobodyAgain(t *testing.T) {
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim"})
 	engine := mergingEngine()
-	messages := []record.RoleMessage{}
+	recipients := []string{roleToken(t, claim.RoleArchitect), roleToken(t, claim.RoleTester), roleToken(t, claim.RoleImplementer)}
+	seen := 0
 	for i, step := range []struct {
 		fact    intake.Fact
-		settled string
+		changed bool
+		failed  string
 	}{
-		{settledAt("head", 1, "unit"), "CI settled at head: \"build\" succeeded, \"unit\" failed"},
-		{settledAt("head", 2, "unit"), ""},
-		{settledAt("head", 3), "CI settled at head: \"build\" succeeded, \"unit\" succeeded"},
-		{settledAt("head", 4, "unit"), "CI settled at head: \"build\" succeeded, \"unit\" failed"},
+		{failedDispatchCheck("LEGION-208", statesRepo, "head", "unit"), true, "unit"},
+		{heldAnswer(2, statesRepo, "head", "unit", dispatchFailed, "unit"), false, ""},
+		{heldAnswer(3, statesRepo, "head", "unit", dispatchPassed, "unit"), true, ""},
+		{heldAnswer(4, statesRepo, "head", "unit", dispatchFailed, "unit"), true, "unit"},
 	} {
 		applyRefusingNothing(t, pool, engine, step.fact)
-		if step.settled != "" {
-			for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer} {
-				messages = append(messages, record.RoleMessage{Role: roleToken(t, role), Body: toldBody(step.settled)})
-			}
-		}
 		if got := issuePhase(t, pool); got != phase.Testing {
 			t.Fatalf("after settlement %d the issue is in %s, want testing", i+1, got)
 		}
-		assertRoleMessages(t, pool, "LEGION-208", messages)
+		messages := roleMessagesOf(t, pool, "LEGION-208")
+		if !step.changed {
+			if len(messages) != seen {
+				t.Fatalf("after the unchanged settlement the issue has %d messages, want %d", len(messages), seen)
+			}
+			continue
+		}
+		assertDispatchNoticeRecipients(t, messages[seen:], "sjawhar/legion#42", "head", step.failed, recipients...)
+		seen += len(recipients)
 	}
 }
 
@@ -251,7 +244,7 @@ func TestARedeliveredSettlementWhoseCheckNameHoldsNULAddsNoStepToTheHeadRun(t *t
 	}
 }
 
-func TestACheckGitHubNeverRanIsToldLikeAnyOtherConclusion(t *testing.T) {
+func TestACheckGitHubNeverRanIsRecordedLikeAnyOtherConclusion(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
@@ -268,14 +261,14 @@ func TestACheckGitHubNeverRanIsToldLikeAnyOtherConclusion(t *testing.T) {
 		t.Fatalf("after the settlement the issue is in %s, want testing: nothing classifies a conclusion", got)
 	}
 	if got := noticeKinds(t, pool, "LEGION-208"); len(got) != 0 {
-		t.Fatalf("the architect was told %v, want nothing but the role message", got)
+		t.Fatalf("GitHub's settlement sent notices %v, want none", got)
 	}
 	assertOutboxCount(t, pool, "supervise", 0)
-	want := []record.RoleMessage{}
-	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer} {
-		want = append(want, record.RoleMessage{Role: roleToken(t, role), Body: toldBody("CI settled at head: \"pr-checks-result\" failed, \"unit\" succeeded")})
+	pr := recordedPR(t, pool, "LEGION-208")
+	if !slices.Equal(pr.Failing, []string{"pr-checks-result"}) || pr.CheckedHead != "head" {
+		t.Fatalf("settled pull request = %+v, want pr-checks-result recorded as failing on head", pr)
 	}
-	assertRoleMessages(t, pool, "LEGION-208", want)
+	assertRoleMessages(t, pool, "LEGION-208", nil)
 }
 
 func TestASettlementOfALingeringTreeTellsNobody(t *testing.T) {
@@ -290,7 +283,8 @@ func TestASettlementOfALingeringTreeTellsNobody(t *testing.T) {
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: "sjawhar/legion",
 		Number: 42, Branch: "legion/LEGION-209", HeadSHA: "head"})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleImplementer, Claim: "implement-claim"})
-	applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))
+	applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"),
+		failedDispatchCheck("LEGION-209", statesRepo, "head", "unit"))
 
 	assertRoleMessages(t, pool, "LEGION-209", nil)
 	if checked := recordedPR(t, pool, "LEGION-209").CheckedHead; checked != "head" {
@@ -306,7 +300,8 @@ func TestASettlementThatStandsForNoHeadTellsNobody(t *testing.T) {
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 		Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
-	applyRefusingNothing(t, pool, mergingEngine(), settledAt("another-commit", 1, "unit"))
+	applyRefusingNothing(t, pool, mergingEngine(), settledAt("another-commit", 1, "unit"),
+		failedDispatchCheck("LEGION-208", statesRepo, "another-commit", "unit"))
 
 	assertRoleMessages(t, pool, "LEGION-208", nil)
 	if got := issuePhase(t, pool); got != phase.Testing {
@@ -356,7 +351,7 @@ func TestAPushThatCompletesItsMoveMovesNothingAndTellsNobody(t *testing.T) {
 	}
 }
 
-func TestAReopenStartsTheCheckSettlementAfreshAndTellsItAgain(t *testing.T) {
+func TestAReopenStartsTheGitHubSettlementAfreshWithoutRetellingDispatchsAnswer(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
@@ -366,20 +361,18 @@ func TestAReopenStartsTheCheckSettlementAfreshAndTellsItAgain(t *testing.T) {
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim"})
 	engine := mergingEngine()
-	applyRefusingNothing(t, pool, engine, settledAt("head", 1, "unit"))
+	applyRefusingNothing(t, pool, engine, settledAt("head", 1, "unit"), failedDispatchCheck("LEGION-208", statesRepo, "head", "unit"))
 	applyRefusingNothing(t, pool, engine,
 		intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 42, HeadSHA: "head", UpdatedAt: time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC)},
 		intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head",
 			UpdatedAt: time.Date(2026, 9, 26, 0, 0, 0, 0, time.UTC), Reopened: true},
-		settledAt("head", 2, "unit"))
+		settledAt("head", 2, "unit"), heldAnswer(2, statesRepo, "head", "unit", dispatchFailed, "unit"))
 
-	want := []record.RoleMessage{}
-	for range 2 {
-		for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer} {
-			want = append(want, record.RoleMessage{Role: roleToken(t, role), Body: toldBody("CI settled at head: \"build\" succeeded, \"unit\" failed")})
-		}
+	if pr := recordedPR(t, pool, "LEGION-208"); pr.Generation != 2 || pr.CheckedHead != "head" || !slices.Equal(pr.Failing, []string{"unit"}) {
+		t.Fatalf("reopened pull request = %+v, want the new GitHub settlement recorded", pr)
 	}
-	assertRoleMessages(t, pool, "LEGION-208", want)
+	assertDispatchNoticeRecipients(t, roleMessagesOf(t, pool, "LEGION-208"), "sjawhar/legion#42", "head", "unit",
+		roleToken(t, claim.RoleArchitect), roleToken(t, claim.RoleTester), roleToken(t, claim.RoleImplementer))
 }
 
 func TestACompletionHandsOnASettledHeadWithoutReadingIt(t *testing.T) {
@@ -483,6 +476,34 @@ func settledRunsAt(head string, generation int64, runs []record.AttemptRun, fail
 		Failing: append([]string{}, failing...)}
 }
 
+func failedDispatchCheck(issue, repo, head, check string) intake.DispatchCheckState {
+	fact := heldAnswer(1, repo, head, check, dispatchFailed, check)
+	fact.Key = issue
+	return fact
+}
+
+func assertDispatchNoticeRecipients(t *testing.T, messages []record.RoleMessage, pullRequest, head, failed string, recipients ...string) {
+	t.Helper()
+	if len(messages) != len(recipients) {
+		t.Fatalf("settlement messages = %+v, want one each for the recipients %v", messages, recipients)
+	}
+	for i, message := range messages {
+		if message.Role != recipients[i] || message.Conflict != nil {
+			t.Fatalf("settlement message %d = %+v, want a check notice to %s", i+1, message, recipients[i])
+		}
+		words := strings.FieldsFunc(message.Body, func(r rune) bool { return strings.ContainsRune(" .,\n\r\t", r) })
+		if !strings.Contains(message.Body, "CI settled") || !slices.Contains(words, pullRequest) || !slices.Contains(words, head) {
+			t.Fatalf("settlement message to %s = %q, want the pull request %s and head %s", message.Role, message.Body, pullRequest, head)
+		}
+		if failed == "" && !slices.Contains(words, "passed") {
+			t.Fatalf("settlement message to %s = %q, want it to report a pass", message.Role, message.Body)
+		}
+		if failed != "" && (!slices.Contains(words, "failed") || !slices.Contains(words, failed)) {
+			t.Fatalf("settlement message to %s = %q, want it to identify failed check %s", message.Role, message.Body, failed)
+		}
+	}
+}
+
 func syncedTo(head string) intake.Fact {
 	return intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: head}
 }
@@ -496,6 +517,8 @@ func toldBody(settled string) string {
 }
 
 const toldMarker = "\x00the CI message of: "
+
+const ciMessageEnd = ". Nothing moved on it: decide whether to re-run the checks, wait for them, or fix the code."
 
 func saysTheSettlement(t *testing.T, body, settled string) string {
 	t.Helper()
@@ -716,13 +739,13 @@ func TestASettlementOfAHeldIssueTellsTheWorkerOfItsHeldPhase(t *testing.T) {
 				Generation: 1, Status: PhaseStatus(tc.hold.From), Rank: "U"}, phase.Held)
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 				Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"})
-			applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))
+			applyRefusingNothing(t, pool, mergingEngine(), failedDispatchCheck("LEGION-208", statesRepo, "head", "unit"))
 
-			want := make([]record.RoleMessage, 0, len(tc.roles))
+			var recipients []string
 			for _, role := range tc.roles {
-				want = append(want, record.RoleMessage{Role: roleToken(t, role), Body: toldBody("CI settled at head: \"build\" succeeded, \"unit\" failed")})
+				recipients = append(recipients, roleToken(t, role))
 			}
-			assertRoleMessages(t, pool, "LEGION-208", want)
+			assertDispatchNoticeRecipients(t, roleMessagesOf(t, pool, "LEGION-208"), "sjawhar/legion#42", "head", "unit", recipients...)
 			if issue := storedIssue(t, pool, "LEGION-208"); issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != tc.hold {
 				t.Fatalf("the settlement changed the held issue to %+v", issue)
 			}
@@ -738,7 +761,7 @@ func TestASettlementTellsTheCompletedNumberedImplementerOfItsTask(t *testing.T) 
 	root, implemented, tester := numberedImplementerAtTesting(t, pool, engine)
 	before := len(roleMessageTokens(t, pool))
 
-	applyRefusingNothing(t, pool, engine, settledAt("head", 1, "unit"))
+	applyRefusingNothing(t, pool, engine, failedDispatchCheck(root.Key, statesRepo, "head", "unit"))
 
 	got := roleMessageTokens(t, pool)[before:]
 	want := []string{treeRoleToken(t, root.Key, claim.RoleArchitect), string(tester.Claim), string(implemented.Claim)}

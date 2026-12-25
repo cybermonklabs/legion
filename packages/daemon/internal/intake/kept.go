@@ -362,7 +362,16 @@ func withRecording(ctx context.Context, rec *recording) context.Context {
 	return context.WithValue(ctx, recordingKey{}, rec)
 }
 
+func FactSource(ctx context.Context) string {
+	rec, _ := ctx.Value(recordingKey{}).(*recording)
+	if rec == nil {
+		return ""
+	}
+	return rec.source
+}
+
 type recording struct {
+	source   string
 	held     map[int]bool
 	points   map[PullRequestLink]StreamPoint
 	resolved keptResolution

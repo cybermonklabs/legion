@@ -63,13 +63,12 @@ func TestASettlementOfAChildTellsTheArchitectThatOwnsIt(t *testing.T) {
 				architectIn(t, pool, child, tc.state)
 			}
 
-			applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))
-			body := toldBody("CI settled at head: \"build\" succeeded, \"unit\" failed")
-			want := []record.RoleMessage{{Role: token(tc.owner, claim.RoleArchitect), Body: body}}
+			applyRefusingNothing(t, pool, mergingEngine(), failedDispatchCheck(child, statesRepo, "head", "unit"))
+			recipients := []string{token(tc.owner, claim.RoleArchitect)}
 			for _, role := range tc.roles {
-				want = append(want, record.RoleMessage{Role: token(child, role), Body: body})
+				recipients = append(recipients, token(child, role))
 			}
-			assertRoleMessages(t, pool, child, want)
+			assertDispatchNoticeRecipients(t, roleMessagesOf(t, pool, child), "sjawhar/legion#42", "head", "unit", recipients...)
 			assertRoleMessages(t, pool, root, nil)
 		})
 	}

@@ -64,9 +64,8 @@ func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 		pool, engine, asked = rig(t)
 		mustSpend(t, "the push of the branch", applyFacts(t, pool, engine)("push", intake.Push{
 			Repo: "sjawhar/legion", Branch: sharedBranch, Before: headEarlier, After: headOne, Pusher: "a-writer", Sender: "a-writer"}))
-		if want := []string{"sjawhar/legion#42", "sjawhar/legion#43"}; !slices.Equal(*asked, want) {
-			t.Errorf("the push of %s asked the merge-state reads %v; want %v, one for each of its two open pull requests, #42 and #43: a push names a branch and no number",
-				sharedBranch, *asked, want)
+		if len(*asked) != 0 {
+			t.Errorf("the push of %s asked the merge-state reads %v, want none for the waiting review", sharedBranch, *asked)
 		}
 	})
 

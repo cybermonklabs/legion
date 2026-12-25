@@ -22,7 +22,7 @@ import (
 
 const NoRecordedPullRequestLine = "workflow: a checks settlement was dropped: no pull request is recorded for it"
 
-func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestChecks, woken []claim.Token) (intake.Result, error) {
+func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestChecks) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil {
 		return intake.Result{}, err
@@ -32,7 +32,6 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 		return intake.Result{}, nil
 	}
 	candidate := settlementCandidate(fact)
-	told := settledViewOf(*pr)
 	settled, applied := classify.ApplyCheckSettlement(*pr, candidate)
 	if !applied {
 		e.logUnappliedSettlement(ctx, fact, *pr, candidate)
@@ -45,10 +44,7 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 		return intake.Result{}, nil
 	}
 	*pr = settled
-	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
-		return intake.Result{}, err
-	}
-	return intake.Result{}, e.tellChecks(ctx, tx, pr, told, woken, fact.StatusesUnread)
+	return intake.Result{}, e.putPullRequest(ctx, tx, *pr)
 }
 
 func settlementCandidate(fact intake.PullRequestChecks) classify.SettlementCandidate {
@@ -119,7 +115,6 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	if readAt.IsZero() {
 		readAt = e.now()
 	}
-	prior := *pr
 	conflicting, first := pr.ConflictingHead, pr.ConflictRead
 	switch fact.Mergeable {
 	case record.MergeabilityConflicting:
@@ -174,28 +169,14 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 			return intake.Result{}, err
 		}
 	}
-	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
-	if err != nil || !ok {
-		return intake.Result{}, err
-	}
 	if fact.Mergeable == record.MergeabilityConflicting && conflicting != "" {
-		if err := e.tellConfirmedConflict(ctx, tx, s, pr); err != nil {
+		s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
+		if err != nil || !ok {
 			return intake.Result{}, err
 		}
+		return intake.Result{}, e.tellConfirmedConflict(ctx, tx, s, pr)
 	}
-	if !s.reviewRoundOpen() {
-		return intake.Result{}, nil
-	}
-	reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	pulls, err := e.roundPullsAt(ctx, tx, s, pr)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	_, err = e.settleRound(ctx, tx, s, reviewer, pulls, e.reviewRound(s.roundAt(), reviewer, e.withPull(pulls, prior)), byMergeState)
-	return intake.Result{}, err
+	return intake.Result{}, nil
 }
 
 func settledChecks(pr record.PullRequest) string {
@@ -347,32 +328,20 @@ func namedStatuses(statuses []record.CommitStatus) string {
 	return "; commit statuses: " + strings.Join(named, ", ")
 }
 
-const ciMessageEnd = ". Nothing moved on it: decide whether to re-run the checks, wait for them, or fix the code."
-
 const settlementUnnamedLine = "workflow: a CI settlement left out a recipient whose claim the daemon cannot name"
 
-func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledView, woken []claim.Token, statusesUnread bool) error {
-	now := settledViewOf(*pr)
-	settled := now.line()
-	if settled == "" || settled == told.line() || now.changesOnlySkippedRuns(told) {
+func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, message string, told map[claim.Token]bool) error {
+	if issue.Phase == phase.AwaitingChildren {
 		return nil
 	}
-	recorded, err := e.store.Issue(ctx, tx, pr.Issue)
-	if err != nil || recorded == nil {
-		return err
-	}
-	if recorded.Phase == phase.AwaitingChildren {
-		return nil
-	}
-	stored, err := e.store.Plan(ctx, tx, recorded.Key, recorded.Generation)
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return err
 	}
-	scope, steps, selected, err := e.settlementReachOn(ctx, tx, *recorded, *pr, stored)
+	scope, steps, selected, err := e.settlementReachOn(ctx, tx, issue, *pr, stored)
 	if err != nil {
 		return err
 	}
-	issue := *recorded
 	at, hold, task := issue.Phase, issue.Hold, ""
 	if selected {
 		at, hold = scope.standing()
@@ -386,7 +355,7 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	}
 	owner := issue.Key
 	if at != phase.Accepting {
-		owner, err = e.owningArchitect(ctx, tx, *recorded)
+		owner, err = e.owningArchitect(ctx, tx, issue)
 		if err != nil {
 			return err
 		}
@@ -448,20 +417,20 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 			}
 		}
 	}
-	unnamable := e.logUnnamable(ctx, settlementUnnamedLine, "repo", pr.Repo, "pullRequest", pr.Number, "head", now.head)
+	unnamable := e.logUnnamable(ctx, settlementUnnamedLine, "repo", pr.Repo, "pullRequest", pr.Number, "head", pr.HeadSHA)
 	addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients, unnamable, nil)
 	if err != nil {
 		return err
 	}
-	checks, statuses := ciListed(*pr, statusesUnread)
-	body := "Pull request " + prName(pr.Repo, pr.Number) + ": CI settled at " + now.head + checks + skippedClause(now.shown) + statuses + ciMessageEnd
+	body := "Pull request " + prName(pr.Repo, pr.Number) + ". " + message
 	for _, to := range addressed {
-		if slices.Contains(woken, to.token) {
+		if told[to.token] {
 			continue
 		}
 		if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: body}); err != nil {
 			return err
 		}
+		told[to.token] = true
 	}
 	return nil
 }
@@ -993,28 +962,14 @@ func (e *Engine) reviewHead(review intake.PullRequestReview) string {
 }
 
 const (
-	byCompletion       = "the reviewer's completion"
-	byAnswer           = "the reviewer's review"
-	byOtherReview      = "a review that is not the reviewer's answer"
-	byPush             = "a push"
-	byDraft            = "GitHub's draft flag of the pull request"
-	byMergeState       = "GitHub's merge state for the head"
-	byMerge            = "the pull request's merge"
-	byMergeStateUnread = "a read of GitHub's merge state for the head that failed"
-	byReopen           = "the pull request's reopen"
+	byCompletion  = "the reviewer's completion"
+	byAnswer      = "the reviewer's review"
+	byOtherReview = "a review that is not the reviewer's answer"
+	byPush        = "a push"
+	byDraft       = "GitHub's draft flag of the pull request"
+	byMerge       = "the pull request's merge"
+	byReopen      = "the pull request's reopen"
 )
-
-func (e *Engine) mergeStateUnread(ctx context.Context, tx pgx.Tx, fact intake.PullRequestMergeStateUnread) (intake.Result, error) {
-	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
-	if err != nil || pr == nil || pr.State != record.PullRequestOpen || pr.HeadSHA != fact.HeadSHA {
-		return intake.Result{}, err
-	}
-	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
-	if err != nil || !ok {
-		return intake.Result{}, err
-	}
-	return intake.Result{}, e.reaskRound(ctx, tx, s, pr, *pr, byMergeStateUnread)
-}
 
 type roundOutcome int
 
@@ -1030,46 +985,22 @@ type stuckCause int
 const (
 	stuckUndecided stuckCause = iota + 1
 	stuckApprovedOtherCode
-	stuckMergeState
 )
 
 type round struct {
-	outcome           roundOutcome
-	cause             stuckCause
-	head              string
-	state             record.MergeState
-	hold              record.StuckHold
-	reason            string
-	waitsOnMergeState bool
-	invalidated       bool
-	codeOnItsWay      bool
-	body              string
-	other             *record.PullRequest
-}
-
-func (r round) decisionOf(row record.PhaseRow) *record.ReviewDecision {
-	if r.other == nil {
-		return row.Decision
-	}
-	return r.other.ReviewDecision
+	outcome      roundOutcome
+	cause        stuckCause
+	head         string
+	reason       string
+	invalidated  bool
+	codeOnItsWay bool
+	body         string
+	other        *record.PullRequest
 }
 
 func (r round) stuckAs(other round) bool {
 	return r.outcome == roundStuck && other.outcome == roundStuck &&
 		r.cause == other.cause && r.head == other.head
-}
-
-func stuckMergeStateReason(pr record.PullRequest, outcome classify.MergeOutcome) string {
-	held := ""
-	switch outcome {
-	case classify.MergeWaitsToldNullMergeable:
-		held = fmt.Sprintf(" GitHub has answered `mergeable` null for it on %d read(s) in a row since %s, and has not computed whether it merges cleanly into its base; the daemon reads it again.",
-			pr.NullMergeableReads, pr.NullMergeableSince.UTC().Format(time.RFC3339))
-	case classify.MergeWaitsToldReviewRequested:
-		held = fmt.Sprintf(" GitHub holds %d review request(s) open on the pull request: a review it asked a person, a team or a code owner for and that is not given yet.", *pr.ReviewsRequested)
-	}
-	return fmt.Sprintf("the reviewer's approval stands on head %s of pull request %s, and GitHub reports that head %s.%s %s",
-		pr.HeadSHA, prName(pr.Repo, pr.Number), pr.MergeState, held, headChecks(pr))
 }
 
 func mergesInRound(pr record.PullRequest, own bool) bool {
@@ -1107,7 +1038,7 @@ func (e *Engine) reviewRound(at phase.Phase, row record.PhaseRow, pulls roundPul
 }
 
 func (r round) invalidatesReport() bool {
-	return r.outcome != roundApproved && r.outcome != roundRejected && !r.waitsOnMergeState && !r.codeOnItsWay
+	return r.outcome != roundApproved && r.outcome != roundRejected && !r.codeOnItsWay
 }
 
 func decisionRow(row record.PhaseRow, decision *record.ReviewDecision) record.PhaseRow {
@@ -1135,27 +1066,16 @@ func (e *Engine) pullRound(at phase.Phase, row record.PhaseRow, pr *record.PullR
 	case decided == "approved" && classify.ApprovalStands(*pr, row.Decision.Head):
 		if row.Decision.Person {
 			if !completed {
-				return round{waitsOnMergeState: classify.RoundWaitsOnMergeState(at, false, row, pr)}
+				return round{}
 			}
 			if own && row.HandoffCommit != row.Decision.Head {
 				return round{outcome: roundStuck, cause: stuckApprovedOtherCode, head: pr.HeadSHA, reason: e.personApprovalUnreadReason(row, *pr)}
 			}
 		}
-		switch pr.State {
-		case record.PullRequestClosed:
-			return round{}
-		case record.PullRequestMerged:
+		if pr.State == record.PullRequestOpen || pr.State == record.PullRequestMerged {
 			return round{outcome: roundApproved}
 		}
-		if !classify.RoundWaitsOnMergeState(at, false, row, pr) {
-			return round{outcome: roundApproved}
-		}
-		outcome := classify.MergeOutcomeOf(*pr, e.now())
-		if !outcome.Told() {
-			return round{waitsOnMergeState: true}
-		}
-		return round{outcome: roundStuck, cause: stuckMergeState, head: pr.HeadSHA, state: pr.MergeState, hold: outcome.Hold(),
-			waitsOnMergeState: true, reason: stuckMergeStateReason(*pr, outcome)}
+		return round{}
 	case decided == "approved" && (row.Decision.Head != "" && row.Decision.Head == pendingFrom || classify.CodeOnItsWay(*pr)):
 		return round{codeOnItsWay: true}
 	case !completed:
@@ -1297,6 +1217,10 @@ func (e *Engine) settleRound(ctx context.Context, tx pgx.Tx, s TaskScope, row re
 		}
 		return true, e.transition(ctx, tx, s, TriggerReviewRejected, record.TaskPlace{}, row, pulls.own, r.body)
 	case roundApproved:
+		settled, err := e.reviewChecksSettled(ctx, tx, issue.Key, pulls)
+		if err != nil || !settled {
+			return false, err
+		}
 		ready, err := e.approveAttestation(ctx, tx, s, row)
 		if err != nil || !ready {
 			return false, err
@@ -1306,9 +1230,6 @@ func (e *Engine) settleRound(ctx context.Context, tx pgx.Tx, s TaskScope, row re
 		}
 		return true, e.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pulls.own, "")
 	case roundStuck:
-		if r.cause == stuckMergeState {
-			return false, e.tellStuckMergeState(ctx, tx, s, row, r, by)
-		}
 		if r.stuckAs(before) {
 			return false, nil
 		}
@@ -1342,72 +1263,6 @@ func reviewDecisionCopy(decision *record.ReviewDecision) record.ReviewDecision {
 	return record.ReviewDecision{}
 }
 
-func (e *Engine) tellStuckMergeState(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, r round, by string) error {
-	issue := s.issue
-	d := r.decisionOf(row)
-	if told(r, d) {
-		return nil
-	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-		return err
-	}
-	var reviewer claim.Token
-	if recordsSteps(issue) {
-		var err error
-		reviewer, err = e.taskWorkerOf(ctx, tx, s, claim.RoleReviewer)
-		if err != nil {
-			return err
-		}
-	}
-	if reviewer != "" {
-		if err := e.enqueue(ctx, tx, issue.Key, record.RoleMessage{Role: string(reviewer),
-			Body: "The round you approved is stuck: " + r.reason + "."}); err != nil {
-			return err
-		}
-	}
-	findings := toldFindings(d, r.head)
-	d.ToldStuckHead, d.ToldStuckState = r.head, r.state
-	d.ToldStuck = append(findings, toldFinding(r))
-	if err := e.markStuckTold(ctx, tx, row, r); err != nil {
-		return err
-	}
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "review-stuck", Role: claim.RoleReviewer, Phase: phase.Reviewing,
-		Summary: by, Reason: r.reason})
-}
-
-func (e *Engine) markStuckTold(ctx context.Context, tx pgx.Tx, row record.PhaseRow, r round) error {
-	if r.other == nil {
-		return e.store.PutPhase(ctx, tx, row)
-	}
-	pr, err := e.pullRequest(ctx, tx, r.other.Repo, r.other.Number)
-	if err != nil || pr == nil {
-		return err
-	}
-	pr.ReviewDecision = r.decisionOf(row)
-	return e.putPullRequest(ctx, tx, *pr)
-}
-
-func told(r round, d *record.ReviewDecision) bool {
-	return slices.Contains(toldFindings(d, r.head), toldFinding(r))
-}
-
-func toldFindings(d *record.ReviewDecision, head string) []record.StuckTold {
-	switch {
-	case d == nil || d.ToldStuckHead != head:
-		return nil
-	case len(d.ToldStuck) == 0 && d.ToldStuckState != "":
-		return []record.StuckTold{{State: d.ToldStuckState}}
-	}
-	return d.ToldStuck
-}
-
-func toldFinding(r round) record.StuckTold {
-	if r.hold != "" {
-		return record.StuckTold{Hold: r.hold}
-	}
-	return record.StuckTold{State: r.state}
-}
-
 func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact) error {
 	if e.cfg.ReadMergeState == nil {
 		return nil
@@ -1438,24 +1293,9 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 		}
 		pr, err = e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
 		moved = true
-	case intake.Push:
-		prs, err = e.pullRequestRowsOnBranch(ctx, tx, fact.Repo, fact.Branch)
 	case intake.PullRequestChecks:
 		pr, err = e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
 		settled = fact.HeadSHA
-	case intake.PullRequestReview:
-		pr, err = e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
-	case intake.PullRequestReviewRequests:
-		pr, err = e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
-	case intake.PullRequestDraft:
-		pr, err = e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
-	case intake.HandoffComplete:
-		if fact.Role != claim.RoleReviewer {
-			return nil
-		}
-		pr, err = e.completedPullRequestRow(ctx, tx, fact)
-	case intake.BasePush:
-		return nil
 	default:
 		return nil
 	}
@@ -1481,18 +1321,6 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 	return nil
 }
 
-func (e *Engine) completedPullRequestRow(ctx context.Context, tx pgx.Tx, fact intake.HandoffComplete) (*record.PullRequest, error) {
-	issue, err := e.store.Issue(ctx, tx, fact.Issue)
-	if err != nil || issue == nil {
-		return nil, err
-	}
-	s, ok, err := e.completionScope(ctx, tx, *issue, fact)
-	if err != nil || !ok {
-		return nil, err
-	}
-	return e.scopePullRequestRow(ctx, tx, s)
-}
-
 func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, moved bool) (bool, *record.Issue, error) {
 	if pr.State != record.PullRequestOpen {
 		return false, nil, nil
@@ -1505,37 +1333,7 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	if !record.InWorkflow(*issue) {
 		return false, issue, nil
 	}
-	if moved {
-		return true, issue, nil
-	}
-	if !s.reviewRoundOpen() {
-		return false, issue, nil
-	}
-	reviewer, err := e.phaseRowOn(ctx, tx, *issue, s.walk, claim.RoleReviewer)
-	if err != nil {
-		return false, issue, err
-	}
-	own := true
-	if pr.Linked {
-		ownPR, err := e.scopePullRequestRow(ctx, tx, s)
-		if err != nil {
-			return false, issue, err
-		}
-		own = e.roundsOwn(ownPR, *pr)
-		if !mergesInRound(*pr, own) {
-			return false, issue, nil
-		}
-		if !own {
-			reviewer = decisionRow(reviewer, pr.ReviewDecision)
-		}
-	}
-	r := e.pullRound(s.roundAt(), reviewer, pr, own)
-	return r.waitsOnMergeState || r.outcome == roundApproved, issue, nil
-}
-
-func (e *Engine) MergeStateReadOwed(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (bool, error) {
-	owed, _, err := e.mergeStateOwed(ctx, tx, &pr, false)
-	return owed, err
+	return moved, issue, nil
 }
 
 func (e *Engine) recordPass(ctx context.Context, tx pgx.Tx, s TaskScope, from, to phase.Phase, pr *record.PullRequest,
