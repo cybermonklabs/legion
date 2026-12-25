@@ -194,6 +194,37 @@ const (
 	orderClientReplaced
 	orderClientReconnected
 	orderSwept
+	orderRefused
+	orderAckedOutOfBand
+	orderPendingFloor
+	orderReceiptResult
+)
+
+type orderReceiptOutcome int
+
+const (
+	orderReceiptStored orderReceiptOutcome = iota
+	orderReceiptRefused
+	orderReceiptUnstored
+)
+
+func (r orderReceiptOutcome) String() string {
+	switch r {
+	case orderReceiptStored:
+		return "stored"
+	case orderReceiptRefused:
+		return "refused"
+	}
+	return "not stored, a failure that can pass"
+}
+
+type orderRoleReceipt int
+
+const (
+	orderRoleNone orderRoleReceipt = iota
+	orderRoleOwed
+	orderRoleInFlight
+	orderRoleSent
 )
 
 type orderWithheld int
@@ -211,6 +242,8 @@ type orderEvent struct {
 	withheld       orderWithheld
 	reason         string
 	priorDelivered bool
+	acked          bool
+	result         orderReceiptOutcome
 }
 
 func (e orderEvent) String() string {
@@ -253,6 +286,14 @@ func (e orderEvent) String() string {
 		return "the client registers a new epoch with the same receiver"
 	case orderSwept:
 		return "a presence sweep whose first sequence passed the message"
+	case orderRefused:
+		return fmt.Sprintf("the listener withholds a copy itself for %q, its ack %s", e.reason, map[bool]string{true: "sent", false: "failed"}[e.acked])
+	case orderAckedOutOfBand:
+		return "the relay's ack outside a frame's answer (a takeover or an absent CI copy)"
+	case orderPendingFloor:
+		return "a registration's floor past the message, crossed by a later frame"
+	case orderReceiptResult:
+		return "the role receipt's publish result: " + e.result.String()
 	}
 	return fmt.Sprintf("an event of kind %d", e.kind)
 }
@@ -272,6 +313,7 @@ type orderMessage struct {
 	age            time.Duration
 	copies         []orderCopy
 	receiptFails   int
+	receiptSteps   bool
 }
 
 type orderCounts struct {
@@ -283,6 +325,8 @@ type orderCounts struct {
 	streamRemoved              int
 	openReceiptsTotal          int
 	roleReceipts               int
+	receiptsRefused            int
+	receiptsNotStored          int
 	acks, consumerNaks         int
 	inProgress                 int
 	openReceipts, awaiting     int
@@ -356,8 +400,10 @@ type orderOracle struct {
 	removed        bool
 	dropped        bool
 	belowFloor     bool
-	roleOwed       bool
+	role           orderRoleReceipt
+	claimFrame     int
 	receiptFails   int
+	made           bool
 	ended          bool
 }
 
@@ -386,7 +432,7 @@ func expectedOrderCounts(message orderMessage, events []orderEvent) ([]orderCoun
 }
 
 func (o *orderOracle) step(e orderEvent) error {
-	if o.ended {
+	if o.ended && e.kind != orderReceiptResult {
 		return nil
 	}
 	switch e.kind {
@@ -402,7 +448,7 @@ func (o *orderOracle) step(e orderEvent) error {
 		switch {
 		case len(o.inFlight()) > 0:
 			return errors.New("the relay forgets its frames only between publishes")
-		case e.kind == orderRestartPastFloor && !o.acked:
+		case e.kind == orderRestartPastFloor && o.counts.acks == 0:
 			return errors.New("an ack floor passes only an acknowledged message")
 		}
 		if e.kind == orderHandOver && !o.probing {
@@ -414,9 +460,7 @@ func (o *orderOracle) step(e orderEvent) error {
 		o.withinBoundary = o.withinBoundary || e.kind == orderRestartAtFloor || e.kind == orderRestartPastFloor
 		if e.kind == orderRestartPastFloor {
 			o.belowFloor = true
-			if o.settled && o.entry == 0 {
-				o.drop()
-			}
+			o.floorRead()
 		}
 	case orderProbeSettled:
 		return o.settleProbe(true)
@@ -427,16 +471,87 @@ func (o *orderOracle) step(e orderEvent) error {
 	case orderRelayEnd:
 		return o.end()
 	case orderClientReplaced:
-		o.entry = 0
+		o.clientReplaced()
 	case orderClientReconnected:
 	case orderSwept:
-		if !o.owing() && o.settled {
-			o.drop()
-		} else {
-			o.remove()
+		o.sweep()
+	case orderRefused:
+		return o.refuseCopy(e.reason, e.acked)
+	case orderAckedOutOfBand:
+		o.counts.acks++
+		if o.made {
+			o.ack()
 		}
+	case orderPendingFloor:
+		switch {
+		case len(o.inFlight()) > 0:
+			return errors.New("a frame crosses a registration's floor only between publishes of this message")
+		case o.counts.acks == 0:
+			return errors.New("an ack floor passes only an acknowledged message")
+		}
+		o.belowFloor = true
+		o.floorRead()
+	case orderReceiptResult:
+		if !o.message.receiptSteps || o.role != orderRoleInFlight {
+			return errors.New("no role receipt is in flight")
+		}
+		o.receiptResult(e.result)
 	default:
 		return errors.New("no event of the alphabet")
+	}
+	return nil
+}
+
+func (o *orderOracle) held() bool {
+	return !o.removed && !o.dropped && !o.ended
+}
+
+func (o *orderOracle) unsent() bool {
+	return !o.sentBefore && !o.settled
+}
+
+func (o *orderOracle) floorRead() {
+	if !o.held() || !o.completed && (!o.settled || o.entry != 0) {
+		return
+	}
+	if o.completed && o.role == orderRoleOwed {
+		o.claim(-1)
+	}
+	o.drop()
+}
+
+func (o *orderOracle) clientReplaced() {
+	closed := o.entry
+	o.entry = 0
+	if closed == 0 {
+		return
+	}
+	for _, record := range o.tokens {
+		if record.entry == closed {
+			record.answered, record.entry = false, 0
+		}
+	}
+}
+
+func (o *orderOracle) refuseCopy(reason string, acked bool) error {
+	switch {
+	case len(o.inFlight()) > 0:
+		return errors.New("the relay judges a delivery only between publishes")
+	case o.belowFloor:
+		return errors.New("no copy comes once the ack floor passed the message")
+	}
+	if acked {
+		o.counts.acks++
+	}
+	if !o.held() {
+		return nil
+	}
+	o.made = true
+	if !o.settled {
+		o.refuse(reason)
+	}
+	if acked {
+		o.ack()
 	}
 	return nil
 }
@@ -473,7 +588,7 @@ func (o *orderOracle) framed(i int, delivered uint64) error {
 		return errors.New("no copy goes out once the ack floor passed the message")
 	}
 	frame := o.frames[c.frame]
-	o.sendCount++
+	o.sendCount, o.made = o.sendCount+1, true
 	switch {
 	case frame == nil && delivered == 0:
 		return errors.New("a new frame's copy carries the delivery count the server gave it")
@@ -565,11 +680,11 @@ func (o *orderOracle) published(i int, ok bool) error {
 	send.resolved = true
 	record := o.tokens[c.token()]
 	if !ok {
-		if send.afterNak && !o.acked {
-			o.nakPending = true
-		}
 		if send.unproven && record.publish == orderTokenPublished {
 			return nil
+		}
+		if send.afterNak && !o.acked {
+			o.nakPending = true
 		}
 		if c.notice && !send.wasPending {
 			record.pending = false
@@ -614,12 +729,12 @@ func (o *orderOracle) proved(token orderToken, record *orderTokenRecord) {
 }
 
 func (o *orderOracle) counting() bool {
-	return !o.removed && !o.completed
+	return o.held() && !o.completed
 }
 
 func (o *orderOracle) owing() bool {
 	switch {
-	case o.removed || o.ended || o.completed:
+	case !o.held() || o.completed:
 		return false
 	case o.entry != 0:
 		return true
@@ -648,11 +763,22 @@ func (o *orderOracle) answered(e orderEvent) error {
 	if record.state == orderTokenDropped {
 		return nil
 	}
-	if record.publish == orderTokenInFlight {
+	switch record.publish {
+	case orderTokenInFlight:
 		for i := range o.sends {
 			if send := &o.sends[i]; send.framed && !send.resolved && o.message.copies[i].token() == token {
 				o.sent(send)
 			}
+		}
+	case orderTokenUnsent:
+		last := -1
+		for i := range o.sends {
+			if o.sends[i].framed && o.message.copies[i].token() == token {
+				last = i
+			}
+		}
+		if last >= 0 {
+			o.sent(&o.sends[last])
 		}
 	}
 	o.proved(token, record)
@@ -680,7 +806,7 @@ func (o *orderOracle) answered(e orderEvent) error {
 	} else {
 		o.clientAnswered(token, record, reply, live)
 	}
-	o.consumerAnswer(frame, live, reply)
+	o.consumerAnswer(token.frame, live, reply)
 	return nil
 }
 
@@ -729,11 +855,14 @@ func (o *orderOracle) clientAnswered(token orderToken, record *orderTokenRecord,
 		} else {
 			o.receive()
 			o.counts.done++
-			o.completed, o.roleOwed = true, o.message.role
+			o.completed = true
+			if o.message.role {
+				o.role = orderRoleOwed
+			}
 		}
 		o.settle()
-		if !live && o.acked {
-			o.receiptAfterAck()
+		if o.acked && o.role == orderRoleOwed {
+			o.claim(-1)
 		}
 	case bus.RelayReplyNak:
 		o.nak(record, live)
@@ -747,7 +876,7 @@ func (o *orderOracle) join(record *orderTokenRecord) {
 	if o.entry == 0 {
 		o.entries++
 		o.entry = o.entries
-		if o.settled && o.counting() {
+		if o.settled && o.counting() && !o.acked {
 			o.settled = false
 		}
 	}
@@ -777,48 +906,103 @@ func orderRefusalOf(e orderEvent) (string, bool) {
 	return "", false
 }
 
-func (o *orderOracle) consumerAnswer(frame *orderFrame, live bool, reply string) {
-	switch {
+func (o *orderOracle) consumerAnswer(n int, live bool, reply string) {
+	switch frame := o.frames[n]; {
 	case !live || reply == bus.RelayReplyReceived:
 	case frame.probed:
 		frame.probeReply = reply
 	case reply == bus.RelayReplyNak:
 		o.counts.consumerNaks++
 	default:
-		o.acknowledge()
+		o.inFrameAnswer(n)
 	}
 }
 
-func (o *orderOracle) acknowledge() {
-	if o.roleOwed && o.receiptFails > 0 {
-		o.receiptFails--
-		o.counts.consumerNaks++
+func (o *orderOracle) inFrameAnswer(frame int) {
+	if o.held() && o.completed && o.role == orderRoleOwed {
+		o.claim(frame)
 		return
 	}
 	o.counts.acks++
-	o.acked, o.nakPending = true, false
-	if o.roleOwed {
-		o.roleOwed = false
-		o.counts.roleReceipts++
+	o.ack()
+}
+
+func (o *orderOracle) ack() {
+	if !o.held() {
+		return
 	}
-	if o.completed {
+	o.acked, o.nakPending, o.open = true, false, false
+	if !o.settled {
+		o.settled = true
+		o.settlements++
+	}
+	if o.completed && o.role == orderRoleOwed {
+		o.claim(-1)
+	}
+	if o.finished() {
 		o.drop()
 	}
 }
 
-// receiptAfterAck sends the role receipt a completion through a forgotten token owes once the relay
-// acknowledged the message: no copy of it comes again, so a publish that fails is given up.
-func (o *orderOracle) receiptAfterAck() {
-	if !o.roleOwed {
+func (o *orderOracle) finished() bool {
+	return o.completed && o.acked && (o.role == orderRoleNone || o.role == orderRoleSent)
+}
+
+func (o *orderOracle) claim(frame int) {
+	o.role, o.claimFrame = orderRoleInFlight, frame
+	if o.message.receiptSteps {
 		return
 	}
-	o.roleOwed = false
+	result := orderReceiptStored
 	if o.receiptFails > 0 {
 		o.receiptFails--
-	} else {
-		o.counts.roleReceipts++
+		result = orderReceiptUnstored
 	}
-	o.drop()
+	o.receiptResult(result)
+}
+
+func (o *orderOracle) receiptResult(result orderReceiptOutcome) {
+	inFrame := o.claimFrame >= 0
+	retry := result == orderReceiptUnstored && inFrame && o.frames[o.claimFrame].delivered < relayReceiptDeliveries
+	counted := func() {
+		switch result {
+		case orderReceiptStored:
+			o.counts.roleReceipts++
+		case orderReceiptRefused:
+			o.counts.receiptsRefused++
+		default:
+			o.counts.receiptsNotStored++
+		}
+	}
+	switch {
+	case !o.held():
+		o.role = orderRoleSent
+		switch {
+		case !inFrame:
+			counted()
+		case retry:
+			o.counts.consumerNaks++
+		default:
+			counted()
+			o.counts.acks++
+		}
+	case o.completed && !o.acked && inFrame:
+		if retry {
+			o.role = orderRoleOwed
+			o.counts.consumerNaks++
+			return
+		}
+		o.role = orderRoleSent
+		counted()
+		o.counts.acks++
+		o.ack()
+	default:
+		o.role = orderRoleSent
+		counted()
+		if o.finished() {
+			o.drop()
+		}
+	}
 }
 
 func (o *orderOracle) settleProbe(settles bool) error {
@@ -830,13 +1014,13 @@ func (o *orderOracle) settleProbe(settles bool) error {
 	}
 	frame := o.frames[o.probe]
 	settles = settles && frame.probeReply == bus.RelayReplyDone
-	if settles && o.roleOwed && o.receiptFails > 0 {
-		return errors.New("a probe whose receipt fails settles only after the receipt's retry delay, which no order waits out")
+	if settles && o.held() && o.completed && o.role == orderRoleOwed && (o.message.receiptSteps || o.receiptFails > 0) {
+		return errors.New("a probe whose settlement claims the role receipt waits inside the settlement for its publish, which no order interleaves, and after a failure for its retry delay, which no order waits out")
 	}
 	o.probing = false
 	o.forgetFrames(-1)
 	if settles {
-		o.acknowledge()
+		o.inFrameAnswer(o.probe)
 	}
 	return nil
 }
@@ -911,7 +1095,7 @@ func (o *orderOracle) receive() {
 	if o.receipt {
 		return
 	}
-	o.receipt, o.open = true, true
+	o.receipt, o.open = true, !o.acked
 	if o.withinBoundary {
 		o.counts.handoverReceipts++
 	} else {
@@ -929,18 +1113,42 @@ func (o *orderOracle) settle() {
 	o.settled = true
 	o.settlements++
 	o.open = false
-	if o.completed && !o.roleOwed && o.acked {
+	if o.finished() {
 		o.drop()
 	}
 }
 
 func (o *orderOracle) remove() {
-	if !o.owing() || o.acked {
-		return
+	switch {
+	case !o.held():
+	case o.unsent():
+		o.removed = true
+		o.drop()
+	case o.owing() && !o.acked:
+		o.counts.streamRemoved++
+		o.removed = true
+		o.drop()
 	}
-	o.counts.streamRemoved++
-	o.removed = true
-	o.drop()
+}
+
+func (o *orderOracle) sweep() {
+	owing := o.owing()
+	switch {
+	case !o.held():
+	case o.unsent():
+		o.removed = true
+		o.drop()
+	case owing && !o.acked:
+		o.counts.streamRemoved++
+		o.removed = true
+		o.drop()
+	case owing:
+	default:
+		if o.completed && o.role == orderRoleOwed {
+			o.claim(-1)
+		}
+		o.drop()
+	}
 }
 
 func (o *orderOracle) noticePending() bool {
@@ -956,13 +1164,13 @@ func (o *orderOracle) end() error {
 	if len(o.inFlight()) > 0 {
 		return errors.New("the relay ends only between publishes")
 	}
-	if o.settlements == 0 && !o.removed && o.noticePending() {
+	if o.settlements == 0 && o.held() && o.noticePending() {
 		o.refuse(refusalTooLarge)
 	}
 	if o.open {
 		o.counts.openReceiptsTotal++
 	}
-	o.open, o.roleOwed, o.ended = false, false, true
+	o.open, o.ended = false, true
 	return nil
 }
 

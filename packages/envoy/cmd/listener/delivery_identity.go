@@ -62,7 +62,6 @@ type relayToken struct {
 	sessionID string
 	relay     *relayRecord
 	identity  *relayIdentity
-	receipt   *relayRoleReceipt
 	notice    bool
 	again     bool
 	state     relayTokenState
@@ -82,20 +81,54 @@ type relayIdentityKey struct {
 	seq      uint64
 }
 
+type relayPhase uint8
+
+const (
+	relayPhaseUnsent relayPhase = iota
+	relayPhaseSent
+	relayPhaseSettled
+	relayPhaseAcknowledged
+	relayPhaseCompleted
+	relayPhaseFinished
+)
+
+func (p relayPhase) settled() bool { return p >= relayPhaseSettled }
+
+func (p relayPhase) acknowledged() bool {
+	return p == relayPhaseAcknowledged || p == relayPhaseFinished
+}
+
+func (p relayPhase) completed() bool { return p >= relayPhaseCompleted }
+
+type relayReceiptMark uint8
+
+const (
+	relayReceiptNone relayReceiptMark = iota
+	relayReceiptOpen
+	relayReceiptClosed
+)
+
+type relayRoleState uint8
+
+const (
+	relayRoleNone relayRoleState = iota
+	relayRoleOwed
+	relayRoleInFlight
+	relayRoleSent
+)
+
 type relayIdentity struct {
 	key            relayIdentityKey
 	storedAt       time.Time
+	phase          relayPhase
 	sends          int
-	received, open bool
-	completed      bool
+	receipt        relayReceiptMark
+	role           relayRoleState
+	roleReceipt    *relayRoleReceipt
 	nakPending     bool
 	refused        bool
 	notices        []string
 	noticeEvicted  bool
-	settled        bool
-	acked          bool
-	wantsReceipt   bool
-	receiptSent    bool
 	entry, entries uint32
 	forgotten      []*relayToken
 }
@@ -216,8 +249,8 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 		done.dropThrough(start.AckFloor)
 	}
 	for key, identity := range record.identities {
-		if identity.settled && identity.entry == 0 && (start.StreamID != "" && key.streamID != start.StreamID || key.seq <= start.AckFloor) {
-			m.dropIdentityLocked(record, identity)
+		if start.StreamID != "" && key.streamID != start.StreamID || key.seq <= start.AckFloor {
+			m.floorReadLocked(record, identity)
 		}
 	}
 	captured := relayStartRecord{sessionID: record.sessionID, relayID: record.id, runID: run.id, cause: record.cause, lastSeq: start.LastSeq, move: record.move}
@@ -267,11 +300,23 @@ func (m *sessionRelays) floorPassedLocked(record *relayRecord, key relayIdentity
 		done.dropThrough(floor.ackFloor)
 	}
 	for settled, identity := range record.identities {
-		if identity.settled && identity.entry == 0 && settled.streamID == key.streamID && settled.seq <= floor.ackFloor {
-			m.dropIdentityLocked(record, identity)
+		if settled.streamID == key.streamID && settled.seq <= floor.ackFloor {
+			m.floorReadLocked(record, identity)
 		}
 	}
 	record.pending = relayConsumerFloor{}
+}
+
+func floorDrops(identity *relayIdentity) bool {
+	return identity.phase.completed() || identity.phase.settled() && identity.entry == 0
+}
+
+func (m *sessionRelays) floorReadLocked(record *relayRecord, identity *relayIdentity) {
+	if !floorDrops(identity) {
+		return
+	}
+	m.receiptAfterAckLocked(record, identity)
+	m.dropIdentityLocked(record, identity)
 }
 
 func (m *sessionRelays) identityLocked(record *relayRecord, key relayIdentityKey) *relayIdentity {
@@ -315,8 +360,8 @@ func (m *sessionRelays) frameRecordedLocked(frame *relayFrame, msg bus.SessionMe
 	if identity.storedAt.IsZero() {
 		identity.storedAt = msg.StoredAt
 	}
-	if frame.receipt != nil {
-		identity.wantsReceipt = true
+	if frame.receipt != nil && identity.roleReceipt == nil {
+		identity.roleReceipt = frame.receipt
 	}
 	switch {
 	case identity.nakPending:
@@ -351,6 +396,9 @@ func (m *sessionRelays) sentLocked(record *relayRecord, identity *relayIdentity,
 	}
 	if identity != nil {
 		identity.sends++
+		if identity.phase == relayPhaseUnsent {
+			identity.phase = relayPhaseSent
+		}
 	}
 	m.outcomes().sent(again)
 }
@@ -398,29 +446,44 @@ func (m *sessionRelays) unseenLocked() map[*relayIdentity]bool {
 }
 
 func owedNow(identity *relayIdentity, unseen map[*relayIdentity]bool) bool {
-	return !identity.completed && (identity.entry != 0 || identity.sends > 0 && (!identity.settled || unseen[identity]))
+	return !identity.phase.completed() && (identity.entry != 0 || identity.sends > 0 && (!identity.phase.settled() || unseen[identity]))
 }
 
-// removedLocked drops an owed message the stream removed and reports whether it counts a
-// stream_removed expiry. A message the relay acknowledged left the stream by that acknowledgement,
-// so it counts none and stays in the record, and in the owed readings, until the record drops it.
-func (m *sessionRelays) removedLocked(record *relayRecord, identity *relayIdentity) bool {
-	if identity.acked {
-		return false
-	}
-	if identity.settled {
+type relayRemoval uint8
+
+const (
+	relayRemovalNotFound relayRemoval = iota
+	relayRemovalBelowFirst
+	relayRemovalOtherStream
+)
+
+// removedLocked applies the stream's removal of a message (how) and reports whether it counts a
+// stream_removed expiry, which only an owed message the relay has not acknowledged does. A message
+// the relay acknowledged left the stream by that acknowledgement, so while it is owed it stays in
+// the record, and in the owed readings, until the record drops it.
+func (m *sessionRelays) removedLocked(record *relayRecord, identity *relayIdentity, how relayRemoval, owed bool) bool {
+	switch {
+	case how == relayRemovalOtherStream:
+	case identity.phase == relayPhaseUnsent:
+		m.settleLocked(record, identity)
+	case owed && !identity.phase.acknowledged():
+		m.settleLocked(record, identity)
 		m.dropIdentityLocked(record, identity)
 		return true
+	case how == relayRemovalNotFound, owed:
+		return false
 	}
-	m.settleLocked(record, identity, false)
-	return true
+	m.receiptAfterAckLocked(record, identity)
+	m.dropIdentityLocked(record, identity)
+	return false
 }
 
 func (m *sessionRelays) framePublishFailed(frame *relayFrame) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
+	proven := frame.whole.is(relayTokenPublished) || frame.notice != nil && frame.notice.is(relayTokenPublished)
 	m.unsentLocked(frame.whole)
-	if identity := frame.identity; frame.afterNak && identity != nil && !identity.acked {
+	if identity := frame.identity; frame.afterNak && !proven && identity != nil && !identity.phase.acknowledged() {
 		identity.nakPending = true
 	}
 }
@@ -431,21 +494,28 @@ func (m *sessionRelays) dropTokensLocked(token string, frame *relayFrame) {
 }
 
 func (m *sessionRelays) receiptLocked(record *relayRecord, identity *relayIdentity) {
-	if identity.received {
+	if identity.receipt != relayReceiptNone || identity.phase.completed() {
 		return
 	}
-	identity.received = true
-	identity.open = true
+	m.outcomes().received(identity.key.seq <= record.positions[identity.key.streamID].boundary)
+	if identity.phase == relayPhaseAcknowledged {
+		identity.receipt = relayReceiptClosed
+		return
+	}
+	identity.receipt = relayReceiptOpen
 	record.open++
 	m.openReceipts++
-	m.outcomes().received(identity.key.seq <= record.positions[identity.key.streamID].boundary)
 }
 
-func (m *sessionRelays) settleLocked(record *relayRecord, identity *relayIdentity, keep bool) {
-	if identity.settled {
-		return
+func (m *sessionRelays) closeReceiptLocked(record *relayRecord, identity *relayIdentity) {
+	if identity.receipt == relayReceiptOpen {
+		identity.receipt = relayReceiptClosed
+		record.open--
+		m.openReceipts--
 	}
-	identity.settled = true
+}
+
+func (m *sessionRelays) settleLocked(record *relayRecord, identity *relayIdentity) {
 	if record.done == nil {
 		record.done = map[string]*seqRanges{}
 	}
@@ -455,16 +525,13 @@ func (m *sessionRelays) settleLocked(record *relayRecord, identity *relayIdentit
 		record.done[identity.key.streamID] = done
 	}
 	done.add(identity.key.seq)
-	if !keep {
-		m.dropIdentityLocked(record, identity)
-	}
 	m.floorReadDueLocked(record, identity.key.streamID, len(*done)+keptOn(record, identity.key.streamID))
 }
 
 func keptOn(record *relayRecord, streamID string) int {
 	kept := 0
 	for key, identity := range record.identities {
-		if identity.settled && key.streamID == streamID {
+		if identity.phase.settled() && key.streamID == streamID {
 			kept++
 		}
 	}
@@ -511,69 +578,134 @@ func (m *sessionRelays) readFloor(ctx context.Context, run *relayRun, streamID s
 	}
 }
 
-func (m *sessionRelays) retireLocked(record *relayRecord, identity *relayIdentity) {
-	identity.settled = true
-	m.dropIdentityLocked(record, identity)
-}
-
 func (m *sessionRelays) heldLocked(record *relayRecord, identity *relayIdentity) bool {
 	return record != nil && identity != nil && record.identities[identity.key] == identity
 }
 
+func (m *sessionRelays) countingLocked(record *relayRecord, identity *relayIdentity) bool {
+	return identity != nil && !identity.phase.completed() && m.heldLocked(record, identity)
+}
+
+func (m *sessionRelays) proveLocked(token *relayToken, record *relayRecord, identity *relayIdentity) {
+	if !token.is(relayTokenPublished) {
+		if !token.is(relayTokenUnsent) {
+			token.state |= relayTokenProven
+		}
+		m.sentLocked(record, identity, token.again)
+	}
+	m.publishedLocked(token)
+}
+
+// replyCountedLocked routes an answer through token, live or through a forgotten token, to its
+// event's transition: a progress (E4), an edge relay socket's answer to a copy it withholds (edge;
+// refused for one that counts a refusal under reason), or the session's received (E3), done (E5)
+// or nak (E6).
 func (m *sessionRelays) replyCountedLocked(token *relayToken, record *relayRecord, identity *relayIdentity, reply string, live, edge, refused bool, reason string) {
 	if record == nil || record.ended {
 		return
 	}
-	if !token.is(relayTokenPublished | relayTokenUnsent) {
-		token.state |= relayTokenProven
-		m.sentLocked(record, identity, token.again)
+	switch {
+	case reply == bus.RelayReplyProgress:
+		m.progressLocked(token, record, identity)
+	case edge:
+		m.edgeAnsweredLocked(token, record, identity, reply, live, refused, reason)
+	case reply == bus.RelayReplyReceived:
+		m.receivedLocked(token, record, identity)
+	case reply == bus.RelayReplyDone && token.notice:
+		m.noticeDoneLocked(token, record, identity)
+	case reply == bus.RelayReplyDone:
+		m.wholeDoneLocked(token, record, identity)
+	case reply == bus.RelayReplyNak:
+		m.sessionNakLocked(token, record, identity, live)
 	}
-	m.publishedLocked(token)
-	if reply == bus.RelayReplyProgress {
-		return
+}
+
+// progressLocked is a progress (E4): it proves its copy and moves nothing else.
+func (m *sessionRelays) progressLocked(token *relayToken, record *relayRecord, identity *relayIdentity) {
+	m.proveLocked(token, record, identity)
+}
+
+// receivedLocked is the session's received (E3): First, and for a whole copy the receipt.
+func (m *sessionRelays) receivedLocked(token *relayToken, record *relayRecord, identity *relayIdentity) {
+	m.proveLocked(token, record, identity)
+	m.firstAnswerLocked(record, identity, token)
+	if !token.notice && m.countingLocked(record, identity) {
+		m.receiptLocked(record, identity)
 	}
-	if token.notice && identity != nil && (reply == bus.RelayReplyNak || reply == bus.RelayReplyDone) {
-		identity.notices = slices.DeleteFunc(identity.notices, func(pending string) bool { return pending == token.name })
+}
+
+// wholeDoneLocked is the session's done to a whole copy (E5w): the completion, when the done is
+// its entry's settling answer and the message is not completed.
+func (m *sessionRelays) wholeDoneLocked(token *relayToken, record *relayRecord, identity *relayIdentity) {
+	m.proveLocked(token, record, identity)
+	if m.settlingAnswerLocked(token, record, identity) && m.countingLocked(record, identity) {
+		m.completedLocked(record, identity)
 	}
-	counting := identity != nil && !identity.completed && m.heldLocked(record, identity)
+}
+
+// noticeDoneLocked is the session's done to a notice (E5n): it clears the notice's pending mark,
+// and settles the message with its too_large refusal when the done is its entry's settling answer
+// and the message is not completed.
+func (m *sessionRelays) noticeDoneLocked(token *relayToken, record *relayRecord, identity *relayIdentity) {
+	m.proveLocked(token, record, identity)
+	noticeAnsweredLocked(token, identity)
+	if m.settlingAnswerLocked(token, record, identity) && m.countingLocked(record, identity) {
+		m.noticeSettledLocked(record, identity)
+	}
+}
+
+// settlingAnswerLocked gives a done's token its first answer if it has none and reports whether
+// the done is its open entry's settling answer, which closes the entry.
+func (m *sessionRelays) settlingAnswerLocked(token *relayToken, record *relayRecord, identity *relayIdentity) bool {
+	if !token.is(relayTokenAnswered) {
+		m.firstAnswerLocked(record, identity, token)
+	}
+	if identity == nil || identity.entry == 0 || token.entry != identity.entry {
+		return false
+	}
+	identity.entry = 0
+	return true
+}
+
+// sessionNakLocked is the session's nak (E6): it counts the nak and closes the entry when its
+// token is of the open entry.
+func (m *sessionRelays) sessionNakLocked(token *relayToken, record *relayRecord, identity *relayIdentity, live bool) {
+	m.proveLocked(token, record, identity)
+	noticeAnsweredLocked(token, identity)
+	m.nakLocked(identity, token, live)
+	if identity != nil && identity.entry != 0 && token.entry == identity.entry {
+		identity.entry = 0
+	}
+}
+
+// edgeAnsweredLocked is an edge relay socket's answer to a copy it withholds (E7), which is no
+// first answer and moves no entry: a withheld done or nak to a whole copy, or a withheld received,
+// counts the refusal and the done settles the message; a done to a notice settles it under its
+// too_large refusal; a nak to a notice, or with the bare mark, is a session's nak.
+func (m *sessionRelays) edgeAnsweredLocked(token *relayToken, record *relayRecord, identity *relayIdentity, reply string, live, refused bool, reason string) {
+	m.proveLocked(token, record, identity)
+	if reply == bus.RelayReplyNak || reply == bus.RelayReplyDone {
+		noticeAnsweredLocked(token, identity)
+	}
 	switch {
 	case refused && !token.notice:
-		if counting {
+		switch {
+		case !m.countingLocked(record, identity):
+		case reply == bus.RelayReplyDone:
+			m.edgeSettledLocked(record, identity, reason)
+		default:
 			m.refusedLocked(identity, reason)
-			if reply == bus.RelayReplyDone {
-				m.closeReceiptLocked(record, identity)
-				m.settleLocked(record, identity, true)
-			}
 		}
 	case reply == bus.RelayReplyNak:
 		m.nakLocked(identity, token, live)
-		if !edge && identity != nil && identity.entry != 0 && token.entry == identity.entry {
-			identity.entry = 0
-		}
-	case edge:
-		if reply == bus.RelayReplyDone && counting {
-			m.noticeSettledLocked(record, identity)
-		}
-	case reply == bus.RelayReplyReceived:
-		m.firstAnswerLocked(record, identity, token)
-		if counting && !token.notice {
-			m.receiptLocked(record, identity)
-		}
-	case reply == bus.RelayReplyDone:
-		if !token.is(relayTokenAnswered) {
-			m.firstAnswerLocked(record, identity, token)
-		}
-		if identity == nil || identity.entry == 0 || token.entry != identity.entry {
-			return
-		}
-		identity.entry = 0
-		switch {
-		case !counting:
-		case token.notice:
-			m.noticeSettledLocked(record, identity)
-		default:
-			m.completedLocked(record, identity)
-		}
+	case reply == bus.RelayReplyDone && m.countingLocked(record, identity):
+		m.noticeSettledLocked(record, identity)
+	}
+}
+
+func noticeAnsweredLocked(token *relayToken, identity *relayIdentity) {
+	if token.notice && identity != nil {
+		identity.notices = slices.DeleteFunc(identity.notices, func(pending string) bool { return pending == token.name })
 	}
 }
 
@@ -585,8 +717,8 @@ func (m *sessionRelays) firstAnswerLocked(record *relayRecord, identity *relayId
 	if identity.entry == 0 {
 		identity.entries++
 		identity.entry = identity.entries
-		if identity.settled && !identity.completed && m.heldLocked(record, identity) {
-			identity.settled = false
+		if identity.phase == relayPhaseSettled && m.heldLocked(record, identity) {
+			identity.phase = relayPhaseSent
 		}
 	}
 	token.entry = identity.entry
@@ -600,29 +732,51 @@ func (m *sessionRelays) nakLocked(identity *relayIdentity, token *relayToken, li
 		token.state |= relayTokenSettled
 	}
 	m.outcomes().count(outcomeNak)
-	if identity != nil && !identity.acked {
+	if identity != nil && !identity.phase.acknowledged() {
 		identity.nakPending = true
 	}
+}
+
+func (m *sessionRelays) settledWithoutCompletionLocked(record *relayRecord, identity *relayIdentity) {
+	m.closeReceiptLocked(record, identity)
+	if !identity.phase.settled() {
+		identity.phase = relayPhaseSettled
+	}
+	m.settleLocked(record, identity)
 }
 
 func (m *sessionRelays) noticeSettledLocked(record *relayRecord, identity *relayIdentity) {
 	identity.notices = nil
 	m.refusedLocked(identity, refusalTooLarge)
-	m.closeReceiptLocked(record, identity)
-	m.settleLocked(record, identity, true)
+	m.settledWithoutCompletionLocked(record, identity)
+}
+
+func (m *sessionRelays) edgeSettledLocked(record *relayRecord, identity *relayIdentity, reason string) {
+	m.refusedLocked(identity, reason)
+	m.settledWithoutCompletionLocked(record, identity)
 }
 
 func (m *sessionRelays) completedLocked(record *relayRecord, identity *relayIdentity) {
 	m.receiptLocked(record, identity)
-	identity.completed = true
 	m.outcomes().count(outcomeDone)
+	acknowledged := identity.phase.acknowledged()
+	identity.phase = relayPhaseCompleted
+	if acknowledged {
+		identity.phase = relayPhaseFinished
+	}
 	m.closeReceiptLocked(record, identity)
-	m.settleLocked(record, identity, true)
+	m.settleLocked(record, identity)
+	if identity.roleReceipt != nil {
+		identity.role = relayRoleOwed
+	}
+	if acknowledged {
+		m.receiptAfterAckLocked(record, identity)
+	}
 	m.dropFinishedLocked(record, identity)
 }
 
 func finishedIdentity(identity *relayIdentity) bool {
-	return identity.completed && identity.acked && (!identity.wantsReceipt || identity.receiptSent)
+	return identity.phase == relayPhaseFinished && (identity.role == relayRoleNone || identity.role == relayRoleSent)
 }
 
 func (m *sessionRelays) dropFinishedLocked(record *relayRecord, identity *relayIdentity) {
@@ -631,65 +785,146 @@ func (m *sessionRelays) dropFinishedLocked(record *relayRecord, identity *relayI
 	}
 }
 
+// acknowledgedLocked is the one transition of an acknowledgement the relay sent for a message
+// the record holds, in a frame's answer, outside it, or for a copy the relay withholds itself.
 func (m *sessionRelays) acknowledgedLocked(record *relayRecord, identity *relayIdentity) {
-	if identity == nil {
+	if record == nil || record.ended || !m.heldLocked(record, identity) {
 		return
 	}
-	identity.acked, identity.nakPending = true, false
+	m.closeReceiptLocked(record, identity)
+	switch identity.phase {
+	case relayPhaseUnsent, relayPhaseSent, relayPhaseSettled:
+		identity.phase = relayPhaseAcknowledged
+	case relayPhaseCompleted:
+		identity.phase = relayPhaseFinished
+	}
+	m.settleLocked(record, identity)
+	identity.nakPending = false
+	m.receiptAfterAckLocked(record, identity)
 	m.dropFinishedLocked(record, identity)
 }
 
 func (m *sessionRelays) acknowledgedOf(run *relayRun, streamID string, seq uint64) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
-	record := run.relay
-	if record == nil || record.ended {
-		return
-	}
-	if identity := record.identities[relayIdentityKey{streamID: streamID, seq: seq}]; identity != nil {
-		m.closeReceiptLocked(record, identity)
-		m.settleLocked(record, identity, true)
-		m.acknowledgedLocked(record, identity)
+	if record := run.relay; record != nil {
+		m.acknowledgedLocked(record, record.identities[relayIdentityKey{streamID: streamID, seq: seq}])
 	}
 }
 
 // receiverSeenLocked closes the open client entries of a session whose delivery receiver changed:
-// a new client instance holds none of the old one's entries, so their answers never come.
+// a new client instance holds none of the old one's entries, so their answers never come, and an
+// answer through one of their tokens is a new client entry's first answer.
 func (m *sessionRelays) receiverSeenLocked(record *relayRecord, receiver string) {
 	if record == nil || record.ended || receiver == "" {
 		return
 	}
 	if record.receiver != "" && record.receiver != receiver {
 		for _, identity := range record.identities {
-			identity.entry = 0
+			if identity.entry != 0 {
+				m.entryClosedLocked(record, identity)
+			}
 		}
 	}
 	record.receiver = receiver
 }
 
-func (m *sessionRelays) roleReceiptDueLocked(identity *relayIdentity, folded, notice, withheld bool) bool {
-	if identity == nil {
-		return !notice && !withheld && !folded
+func (m *sessionRelays) entryClosedLocked(record *relayRecord, identity *relayIdentity) {
+	closed := identity.entry
+	identity.entry = 0
+	reopen := func(token *relayToken) {
+		if token != nil && token.entry == closed {
+			token.state &^= relayTokenAnswered
+			token.entry = 0
+		}
 	}
-	return identity.completed && !identity.receiptSent
+	for _, kept := range identity.forgotten {
+		reopen(kept)
+	}
+	for _, frame := range m.frames {
+		if frame.relay == record && frame.identity == identity {
+			reopen(frame.whole)
+			reopen(frame.notice)
+		}
+	}
 }
 
-func (m *sessionRelays) receiptSettled(record *relayRecord, identity *relayIdentity) {
-	m.framesMu.Lock()
-	defer m.framesMu.Unlock()
-	if identity == nil || identity.receiptSent {
+func (m *sessionRelays) receiptClaimLocked(record *relayRecord, identity *relayIdentity) *relayRoleReceipt {
+	if record == nil || record.ended || !m.heldLocked(record, identity) || !identity.phase.completed() || identity.role != relayRoleOwed {
+		return nil
+	}
+	identity.role = relayRoleInFlight
+	return identity.roleReceipt
+}
+
+func (m *sessionRelays) receiptAfterAckLocked(record *relayRecord, identity *relayIdentity) {
+	owed := m.receiptClaimLocked(record, identity)
+	if owed == nil {
 		return
 	}
-	identity.receiptSent = true
-	m.dropFinishedLocked(record, identity)
+	m.lines.Add()
+	go func() {
+		defer m.lines.Done()
+		m.settleOwedReceipt(context.Background(), record.sessionID, record, identity, owed, nil)
+	}()
 }
 
-func (m *sessionRelays) closeReceiptLocked(record *relayRecord, identity *relayIdentity) {
-	if identity.open {
-		identity.open = false
-		record.open--
-		m.openReceipts--
+// receiptInFrameLocked claims the role receipt that a live frame's answer publishes before its
+// acknowledgement. A frame whose message the record does not hold owes one unless it answered a
+// notice or a withheld copy or its message folded into the done ranges.
+func (m *sessionRelays) receiptInFrameLocked(frame *relayFrame, notice, withheld bool) *relayRoleReceipt {
+	if frame.identity == nil {
+		if frame.receipt != nil && !notice && !withheld && !frame.folded {
+			return frame.receipt
+		}
+		return nil
 	}
+	return m.receiptClaimLocked(frame.relay, frame.identity)
+}
+
+type relayReceiptResult uint8
+
+const (
+	relayReceiptStored relayReceiptResult = iota
+	relayReceiptRefused
+	relayReceiptUnstored
+)
+
+func (r relayReceiptResult) label() string {
+	switch r {
+	case relayReceiptStored:
+		return "stored"
+	case relayReceiptRefused:
+		return "refused"
+	}
+	return "not_stored"
+}
+
+// receiptResultLocked applies a role receipt's publish result to its message as the message
+// stands at the result, and returns the result to count (none for a failure the frame's next
+// copy retries) and the answer frame, the claiming frame or nil, gives the consumer.
+func (m *sessionRelays) receiptResultLocked(record *relayRecord, identity *relayIdentity, frame *relayFrame, result relayReceiptResult) (string, string) {
+	retry := result == relayReceiptUnstored && frame != nil && frame.delivered < relayReceiptDeliveries
+	switch {
+	case record == nil || record.ended || !m.heldLocked(record, identity):
+		switch {
+		case frame == nil:
+			return result.label(), ""
+		case retry:
+			return "", bus.RelayReplyNak
+		}
+		return result.label(), bus.RelayReplyDone
+	case identity.phase == relayPhaseCompleted && frame != nil:
+		if retry {
+			identity.role = relayRoleOwed
+			return "", bus.RelayReplyNak
+		}
+		identity.role = relayRoleSent
+		return result.label(), bus.RelayReplyDone
+	}
+	identity.role = relayRoleSent
+	m.dropFinishedLocked(record, identity)
+	return result.label(), ""
 }
 
 func (m *sessionRelays) refusedLocked(identity *relayIdentity, reason string) {
@@ -704,18 +939,14 @@ func (m *sessionRelays) refuse(run *relayRun, streamID string, msg bus.SessionMe
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
 	record, identity := m.messageIdentityLocked(run, streamID, msg)
-	switch {
-	case identity == nil:
-		return
-	case identity.settled:
-		if acked {
-			m.acknowledgedLocked(record, identity)
-		}
+	if identity == nil {
 		return
 	}
-	m.refusedLocked(identity, reason)
+	if !identity.phase.settled() {
+		m.refusedLocked(identity, reason)
+	}
 	if acked {
-		m.settleLocked(record, identity, false)
+		m.acknowledgedLocked(record, identity)
 	}
 }
 
@@ -768,7 +999,7 @@ func (m *sessionRelays) keepForgottenLocked(frame *relayFrame, token *relayToken
 	if m.forgotten == nil {
 		m.forgotten = map[string]*relayToken{}
 	}
-	token.sessionID, token.relay, token.identity, token.receipt = frame.run.sessionID, frame.relay, frame.identity, frame.receipt
+	token.sessionID, token.relay, token.identity = frame.run.sessionID, frame.relay, frame.identity
 	m.forgotten[token.name] = token
 	frame.identity.forgotten = append(frame.identity.forgotten, token)
 }
@@ -840,7 +1071,7 @@ func (m *sessionRelays) finishLocked(record *relayRecord) int {
 	open := record.open
 	m.openReceipts -= record.open
 	for _, identity := range record.identities {
-		if !identity.settled && (len(identity.notices) > 0 || identity.noticeEvicted) {
+		if !identity.phase.settled() && (len(identity.notices) > 0 || identity.noticeEvicted) {
 			m.refusedLocked(identity, refusalTooLarge)
 		}
 		for _, kept := range identity.forgotten {
@@ -871,7 +1102,7 @@ func (m *sessionRelays) awaitingReceiptsNow() int {
 	awaiting := 0
 	for record := range m.records {
 		for _, identity := range record.identities {
-			if !identity.received && owedNow(identity, unseen) {
+			if identity.receipt == relayReceiptNone && owedNow(identity, unseen) {
 				awaiting++
 			}
 		}

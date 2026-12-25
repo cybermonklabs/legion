@@ -12,9 +12,13 @@ body: |-
   closes the open receipt. A copy whose first answer comes while no entry is open is a new delivery
   to the host: it counts the receipt the relay had not counted for the message, the completion, and
   the role receipt it owes. A whole copy's `done` through a forgotten reply token leaves its role
-  receipt to the message's next live frame or to a pause probe's settlement, which reads what the
-  message owes when it settles, and sends it at once, with no acknowledgement, where the relay
-  already acknowledged the message. A `too_large` refusal now counts when the notice settles the
+  receipt to the message's next acknowledgement: its next live frame, a pause probe's settlement,
+  or an acknowledgement outside a frame's answer such as a role takeover's; it sends the receipt at
+  once, with no acknowledgement, where the relay already acknowledged the message. A message sends
+  one role receipt: the relay claims it once, and a `done` while its publish runs is acknowledged
+  at once and sends no second receipt; the publish's result reads the message as it stands then,
+  so a message another path acknowledged meanwhile is not naked for a failure that can pass. A
+  `too_large` refusal now counts when the notice settles the
   message, or at the relay's end for a notice still unanswered, not at the notice's publish; a nak
   of a notice, the edge's withheld nak included, counts a nak and no refusal. A copy sent after the
   session's nak counts in `nak` until the relay acknowledges the message with `Ack()`, at a frame's
@@ -47,6 +51,14 @@ body: |-
   count it in `envoy_session_delivery_presence_backlog`, so the read of an unacknowledged message
   behind it is not held back. A live answer that retires a frame holding both a whole copy's and
   its notice's token keeps the other token answerable as a forgotten one.
+  The relay's acknowledgement of a copy the listener withholds itself settles the message as every
+  other acknowledgement does, so the session's later `done` to the open entry counts the
+  completion. A `received` counted after the relay acknowledged the message counts its receipt and
+  leaves no receipt open. A floor past a completed message drops it whatever client entry of it is
+  open, and the stream's removal of a message no copy of which was sent drops it with no count. A
+  new client instance's registration also clears the first answers of the closed entries' reply
+  tokens, so pi-envoy's `done` to a copy it answered `received` before registering counts the
+  completion.
   A registration refused because it changes its principal without the recorded key or proof counts
   under `registration_continuity` in `envoy_registrations_refused_total`, and an answer of status
   400 or above that the registration route writes with no cause counted counts once under `other`,

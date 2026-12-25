@@ -206,7 +206,7 @@ func viewOf(record *relayRecord) relayView {
 		view.owner = record.owner.id
 	}
 	for key, identity := range record.identities {
-		if identity.settled {
+		if identity.phase.settled() {
 			view.kept = append(view.kept, key.seq)
 			continue
 		}

@@ -500,20 +500,21 @@ func TestAFinishedRecordGoesWhateverSettledTheMessageFirst(t *testing.T) {
 }
 
 // A registration of a new delivery epoch whose receiver differs is a new client instance, which
-// holds none of the old one's entries, so it closes the session's open entries. The session's
-// received opens an entry, the edge's withheld done to the probe's copy settles the message and
-// the probe's settlement acknowledges it; the client is then replaced, so nothing is owed and a
-// floor past the message drops its record. A new epoch of the same receiver, a reconnect, closes
-// nothing: the entry stays open, so the message stays owed and the floor keeps its record.
-// Control: a relay that closes no entry at a new receiver keeps the message owed and its record
-// past the floor after the replacement too.
+// holds none of the old one's entries, so it closes the session's open entries and their tokens lose
+// their first answers. The session's received opens an entry, the edge's withheld done to the
+// probe's copy settles the message and the probe's settlement acknowledges it; the client is then
+// replaced, so the whole copy has no first answer of the new instance and the message stays owed
+// until a floor past the message drops its record. A new epoch of the same receiver, a reconnect,
+// closes nothing: the entry stays open, so the message stays owed and the floor keeps its record.
+// Control: a relay that closes no entry at a new receiver keeps the message's record past the floor
+// after the replacement too.
 func TestAReplacedClientClosesTheSessionsOpenEntries(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		kind orderEventKind
-		owed time.Duration
-		held int
+		name      string
+		kind      orderEventKind
+		pastFloor time.Duration
+		held      int
 	}{
 		{"a new receiver", orderClientReplaced, 0, 0},
 		{"the same receiver", orderClientReconnected, time.Hour, 1},
@@ -529,8 +530,9 @@ func TestAReplacedClientClosesTheSessionsOpenEntries(t *testing.T) {
 				{kind: orderRestartPastFloor, priorDelivered: true},
 				{kind: orderRelayEnd},
 			}}
-			counts := orderCounts{sent: 2, redelivered: 1, received: 1, refused: 1, refusal: withheldProjectNotHeld, acks: 1, oldestOwed: row.owed}
+			counts := orderCounts{sent: 2, redelivered: 1, received: 1, refused: 1, refusal: withheldProjectNotHeld, acks: 1, oldestOwed: time.Hour}
 			requireOrderAt(t, s, 7, counts)
+			counts.oldestOwed = row.pastFloor
 			requireOrderAt(t, s, 8, counts)
 			if held, _ := recordAfter(t, s, 9); held != row.held {
 				t.Fatalf("after the floor past the message the record holds %d messages, want %d", held, row.held)

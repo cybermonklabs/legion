@@ -30,19 +30,20 @@ type relayRoleReceipt struct {
 }
 
 // settleOwedReceipt publishes the role receipt a message owes (owed) and answers the consumer
-// through frame: an acknowledgement once the receipt is stored or given up, a nak for a failure
-// that can pass. A message the relay already acknowledged has no frame to answer (nil): no copy of
-// it comes again, so it answers nothing and gives up a failure that could pass.
+// through frame, the frame whose answer claimed it: an acknowledgement once the receipt is stored or
+// given up, a nak for a failure that can pass. A receipt claimed after an acknowledgement, or at a
+// drop of its message, has no frame to answer (nil): no copy of it comes again, so it answers
+// nothing and gives up a failure that could pass.
 func (m *sessionRelays) settleOwedReceipt(parent context.Context, sessionID string, record *relayRecord, identity *relayIdentity, owed *relayRoleReceipt, frame *relayFrame) time.Time {
 	receipt, msgID, daemon := keptRoleReceipt(owed.owed, owed.item, sessionID, owed.storedAt, m.clk().Now())
+	delivered := owed.delivered
+	if frame != nil {
+		delivered = frame.delivered
+	}
 	attrs := []slog.Attr{slog.String("role", owed.owed.Role), slog.String("event_id", owed.item.EventID),
 		slog.String("source_session", owed.item.SourceSession), slog.String("holder", sessionID),
-		slog.String("receipt", owed.owed.ID), slog.Uint64("delivered", owed.delivered)}
-	answer := func() {
-		if frame != nil {
-			m.ackFrame(frame)
-		}
-	}
+		slog.String("receipt", owed.owed.ID), slog.Uint64("delivered", delivered)}
+	result := relayReceiptRefused
 	err := errors.New("the message's sender is no Legion daemon's session, so its receipt has no report subject")
 	if daemon {
 		err = deadLetterRefusal(owed.item.SourceSession, receipt)
@@ -53,28 +54,35 @@ func (m *sessionRelays) settleOwedReceipt(parent context.Context, sessionID stri
 		cancel()
 		switch {
 		case err == nil:
-			m.receiptSettled(record, identity)
-			m.cfg.roleReceipts.Inc([2]string{"result", "stored"})
-			m.logger.Info(roleReceiptStoredLine, attrs...)
-			answer()
-			return time.Time{}
-		case !forwardRefused(err) && owed.delivered < relayReceiptDeliveries && frame != nil:
-			m.logger.Warn(roleReceiptAgainLine, append(attrs, slog.String("error", err.Error()))...)
-			delay := relayNakDelayFor(m.nakDelay, owed.delivered)
-			m.answerConsumer(frame, bus.RelayReplyNak, frame.acker.NakWithDelay(delay))
-			return m.clk().Now().Add(delay)
+			result = relayReceiptStored
 		case !forwardRefused(err):
-			m.receiptSettled(record, identity)
-			m.cfg.roleReceipts.Inc([2]string{"result", "not_stored"})
-			m.logger.Warn(roleReceiptNotStoredLine, append(attrs, slog.String("error", err.Error()))...)
-			answer()
-			return time.Time{}
+			result = relayReceiptUnstored
 		}
 	}
-	m.receiptSettled(record, identity)
-	m.cfg.roleReceipts.Inc([2]string{"result", "refused"})
-	m.logger.Error(roleReceiptRefusedLine, append(attrs, slog.String("error", err.Error()))...)
-	answer()
+	m.framesMu.Lock()
+	counted, answer := m.receiptResultLocked(record, identity, frame, result)
+	m.framesMu.Unlock()
+	switch counted {
+	case "":
+		m.logger.Warn(roleReceiptAgainLine, append(attrs, slog.String("error", err.Error()))...)
+	case "stored":
+		m.logger.Info(roleReceiptStoredLine, attrs...)
+	case "refused":
+		m.logger.Error(roleReceiptRefusedLine, append(attrs, slog.String("error", err.Error()))...)
+	default:
+		m.logger.Warn(roleReceiptNotStoredLine, append(attrs, slog.String("error", err.Error()))...)
+	}
+	if counted != "" {
+		m.cfg.roleReceipts.Inc([2]string{"result", counted})
+	}
+	switch answer {
+	case bus.RelayReplyDone:
+		m.ackFrame(frame)
+	case bus.RelayReplyNak:
+		delay := relayNakDelayFor(m.nakDelay, frame.delivered)
+		m.answerConsumer(frame, bus.RelayReplyNak, frame.acker.NakWithDelay(delay))
+		return m.clk().Now().Add(delay)
+	}
 	return time.Time{}
 }
 

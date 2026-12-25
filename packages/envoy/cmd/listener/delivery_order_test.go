@@ -47,8 +47,12 @@ var errOrderReceiptUnstored = errors.New("the order's receipt store did not answ
 
 var orderSeries = []string{
 	deliveryOutcomesMetric, deliveryRefusalsMetric, deliveryExpiriesMetric, handoverReceiptsMetric,
-	openReceiptsTotalMetric, openReceiptsMetric, awaitingReceiptMetric, owedOldestMetric,
+	openReceiptsTotalMetric, openReceiptsMetric, awaitingReceiptMetric, owedOldestMetric, orderRoleReceiptsMetric,
 }
+
+const orderRoleReceiptsMetric = "envoy_role_receipts_total"
+
+var orderReceiptResults = []string{"stored", "refused", "not_stored"}
 
 var orderReasons = append(slices.Clone(deliveryRefusalReasons), metrics.Other)
 
@@ -61,6 +65,9 @@ var orderCounted = func() map[string]int {
 	for _, reason := range orderReasons {
 		series = append(series, refusalSeries(reason))
 	}
+	for _, result := range orderReceiptResults {
+		series = append(series, orderRoleReceiptsMetric+`{result="`+result+`"}`)
+	}
 	at := make(map[string]int, len(series))
 	for i, name := range series {
 		at[name] = i
@@ -70,6 +77,10 @@ var orderCounted = func() map[string]int {
 
 type orderPublishCall struct {
 	msg    *natsgo.Msg
+	result chan error
+}
+
+type orderReceiptCall struct {
 	result chan error
 }
 
@@ -96,6 +107,8 @@ type orderRelay struct {
 	flight                         orderFlight
 	receipts, acks, naks, progress atomic.Int32
 	receiptFails                   atomic.Int32
+	receiptCalls                   chan orderReceiptCall
+	held                           atomic.Int32
 	receivers                      int
 }
 
@@ -114,17 +127,18 @@ func newOrderRelay(message orderMessage) *orderRelay {
 	met := metrics.New()
 	outcomes := newDeliveryOutcomes(met)
 	r := &orderRelay{
-		met:       met,
-		clock:     clocktest.New(presenceStart),
-		created:   presenceStart.Add(-time.Hour),
-		stored:    presenceStart.Add(-message.age),
-		message:   message,
-		data:      orderData(),
-		frames:    map[int]*relayFrame{},
-		tokens:    map[orderToken]string{},
-		publishes: make(chan orderPublishCall),
-		abandoned: make(chan struct{}),
-		header:    natsgo.Header{},
+		met:          met,
+		clock:        clocktest.New(presenceStart),
+		created:      presenceStart.Add(-time.Hour),
+		stored:       presenceStart.Add(-message.age),
+		message:      message,
+		data:         orderData(),
+		frames:       map[int]*relayFrame{},
+		tokens:       map[orderToken]string{},
+		publishes:    make(chan orderPublishCall),
+		abandoned:    make(chan struct{}),
+		receiptCalls: make(chan orderReceiptCall, 1),
+		header:       natsgo.Header{},
 	}
 	if message.role {
 		r.header.Set(receiptsWire, "true")
@@ -142,13 +156,8 @@ func newOrderRelay(message orderMessage) *orderRelay {
 		frames:         map[string]*relayFrame{},
 		noticeFrames:   map[string]string{},
 		repositoryGaps: map[string]string{orderSessionID: ""},
-		cfg: listenerDeliveryHandlerConfig{publishDeadLetter: func(context.Context, string, contracts.Envelope, string) error {
-			if r.receiptFails.Add(-1) >= 0 {
-				return errOrderReceiptUnstored
-			}
-			r.receipts.Add(1)
-			return nil
-		}},
+		cfg: listenerDeliveryHandlerConfig{publishDeadLetter: r.publishReceipt,
+			roleReceipts: met.NewCounter(orderRoleReceiptsMetric, "The order test's role receipts, by result.")},
 		wantedRead: func(string) (bool, relayCancelReason, uint64) { return true, relayCancelUnknown, 0 },
 		probeIncarnationRead: func(context.Context, *relayRun, *relayFrame) (*jetstream.ConsumerInfo, *natsgo.RawStreamMsg, probeIncarnation) {
 			return nil, nil, probeMatches
@@ -169,6 +178,45 @@ func newOrderRelay(message orderMessage) *orderRelay {
 	r.relays.relayStarted(r.run, start)
 	r.registered()
 	return r
+}
+
+func (r *orderRelay) publishReceipt(context.Context, string, contracts.Envelope, string) error {
+	err := r.receiptResult()
+	if err == nil {
+		r.receipts.Add(1)
+	}
+	return err
+}
+
+func (r *orderRelay) receiptResult() error {
+	if !r.message.receiptSteps {
+		if r.receiptFails.Add(-1) >= 0 {
+			return errOrderReceiptUnstored
+		}
+		return nil
+	}
+	call := orderReceiptCall{result: make(chan error, 1)}
+	r.held.Add(1)
+	defer r.held.Add(-1)
+	r.receiptCalls <- call
+	select {
+	case err := <-call.result:
+		return err
+	case <-r.abandoned:
+		return errOrderUnsent
+	}
+}
+
+func (f *inflight) pending() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.n
+}
+
+func (r *orderRelay) quiet() {
+	for r.relays.lines.pending() > int(r.held.Load()) {
+		runtime.Gosched()
+	}
 }
 
 func (r *orderRelay) registered() {
@@ -276,8 +324,37 @@ func (r *orderRelay) step(e orderEvent) {
 		r.registered()
 	case orderClientReconnected:
 		r.registered()
+	case orderRefused:
+		if e.acked {
+			_ = orderAcker{relay: r}.Ack()
+		}
+		m.refuse(r.run, orderStream, r.storedMessage(2), e.reason, e.acked)
+	case orderAckedOutOfBand:
+		_ = orderAcker{relay: r}.Ack()
+		m.acknowledgedOf(r.run, orderStream, orderSeq)
+	case orderPendingFloor:
+		m.floorOffered(r.run, relayConsumerFloor{streamID: orderStream, created: r.created, ackFloor: orderSeq, delivered: orderSeq})
+		m.framesMu.Lock()
+		m.floorPassedLocked(r.run.relay, relayIdentityKey{streamID: orderStream, seq: orderSeq + 1})
+		m.framesMu.Unlock()
+	case orderReceiptResult:
+		held := r.held.Load()
+		if held == 0 {
+			break
+		}
+		call := <-r.receiptCalls
+		call.result <- orderReceiptErrors[e.result]
+		for r.held.Load() >= held {
+			runtime.Gosched()
+		}
 	}
-	m.lines.Wait()
+	r.quiet()
+}
+
+var orderReceiptErrors = map[orderReceiptOutcome]error{
+	orderReceiptStored:   nil,
+	orderReceiptRefused:  fmt.Errorf("the order's receipt store refused it: %w", bus.ErrRefused),
+	orderReceiptUnstored: errOrderReceiptUnstored,
 }
 
 func (r *orderRelay) framed(i int, delivered uint64) {
@@ -373,9 +450,11 @@ func (r *orderRelay) counts() orderCounts {
 		sent: int(values[0]), redelivered: int(values[1]), received: int(values[2]), handoverReceipts: int(values[3]),
 		done: int(values[4]), nak: int(values[5]), refused: int(values[6]), streamRemoved: int(values[7]),
 		openReceiptsTotal: int(values[8]), openReceipts: int(values[9]), awaiting: int(values[10]),
-		oldestOwed:   time.Duration(values[11] * float64(time.Second)),
-		roleReceipts: int(r.receipts.Load()),
-		acks:         int(r.acks.Load()), consumerNaks: int(r.naks.Load()), inProgress: int(r.progress.Load()),
+		oldestOwed:        time.Duration(values[11] * float64(time.Second)),
+		roleReceipts:      int(values[12+len(orderReasons)]),
+		receiptsRefused:   int(values[13+len(orderReasons)]),
+		receiptsNotStored: int(values[14+len(orderReasons)]),
+		acks:              int(r.acks.Load()), consumerNaks: int(r.naks.Load()), inProgress: int(r.progress.Load()),
 	}
 	var reasons []string
 	for i, reason := range orderReasons {
@@ -465,7 +544,7 @@ func (c *orderClient) clone() *orderClient {
 	return &copied
 }
 
-type orderFeature uint8
+type orderFeature uint16
 
 const (
 	orderFailing orderFeature = 1 << iota
@@ -474,7 +553,16 @@ const (
 	orderRestartingClient
 	orderFailingHost
 	orderProgressing
-	orderAll = orderFailing | orderRemoving | orderClosing | orderRestartingClient | orderFailingHost | orderProgressing
+	orderRefusing
+	orderAckingOutOfBand
+	orderFloorReading
+	orderSweeping
+	orderReplacing
+	orderReconnecting
+	orderFailingReached
+	orderAll           = orderFailing | orderRemoving | orderClosing | orderRestartingClient | orderFailingHost | orderProgressing
+	orderAcknowledging = orderRefusing | orderAckingOutOfBand | orderFloorReading
+	orderClientChanges = orderSweeping | orderRestartingClient | orderReplacing | orderReconnecting | orderFailingReached
 )
 
 type orderScope struct {
@@ -490,6 +578,8 @@ type orderScope struct {
 	withholdings   []orderEvent
 	roles          []bool
 	receiptFails   int
+	receiptSteps   bool
+	deliveredFrom  uint64
 }
 
 type orderWalk struct {
@@ -509,6 +599,7 @@ type orderWalk struct {
 	withheld   bool
 	framedAny  bool
 	sinceFloor uint64
+	restarted  bool
 	mustAct    bool
 	mustBreak  bool
 }
@@ -546,17 +637,31 @@ var orderWithheldAnswers = []orderEvent{
 	{kind: orderAnswered, answer: orderAnswer{reply: bus.RelayReplyNak}, withheld: orderWithheldMark},
 }
 
+var orderReceiptOutcomes = []orderReceiptOutcome{orderReceiptStored, orderReceiptRefused, orderReceiptUnstored}
+
 func (w *orderWalk) explore(visit func([]orderEvent)) {
 	w.act(visit)
 	if w.mustAct {
 		return
 	}
+	if w.message.receiptSteps && w.oracle.role == orderRoleInFlight {
+		for _, result := range orderReceiptOutcomes {
+			w.branch(visit, func(n *orderWalk) bool { return n.relay(orderEvent{kind: orderReceiptResult, result: result}) })
+		}
+	}
 	framed := w.next == len(w.message.copies)
-	if framed && !w.removed && w.spare(orderRemoving) {
-		w.branch(visit, func(n *orderWalk) bool {
-			n.removed, n.extras = true, n.extras+1
-			return n.relay(orderEvent{kind: orderRemoved})
-		})
+	if framed && !w.removed {
+		for _, removal := range []struct {
+			feature orderFeature
+			kind    orderEventKind
+		}{{orderRemoving, orderRemoved}, {orderSweeping, orderSwept}} {
+			if w.spare(removal.feature) {
+				w.branch(visit, func(n *orderWalk) bool {
+					n.removed, n.extras = true, n.extras+1
+					return n.relay(orderEvent{kind: removal.kind})
+				})
+			}
+		}
 	}
 	if w.flight >= 0 {
 		w.branch(visit, func(n *orderWalk) bool {
@@ -575,11 +680,15 @@ func (w *orderWalk) explore(visit func([]orderEvent)) {
 		return
 	}
 	if !framed && !w.mustBreak {
-		w.branch(visit, func(n *orderWalk) bool { return n.frameNext(false) })
+		w.branch(visit, func(n *orderWalk) bool { return n.frameNext(false, false) })
 		if w.spare(orderFailing) {
-			w.branch(visit, func(n *orderWalk) bool { return n.frameNext(true) })
+			w.branch(visit, func(n *orderWalk) bool { return n.frameNext(true, false) })
+		}
+		if w.spare(orderFailingReached) && !w.message.copies[w.next].notice {
+			w.branch(visit, func(n *orderWalk) bool { return n.frameNext(true, true) })
 		}
 	}
+	w.acknowledge(visit)
 	if w.oracle.probing {
 		w.branch(visit, func(n *orderWalk) bool {
 			n.mustBreak = true
@@ -611,19 +720,67 @@ func (w *orderWalk) explore(visit func([]orderEvent)) {
 		}
 	}
 	if framed {
-		if end := w.clone(); end.relay(orderEvent{kind: orderRelayEnd}) {
-			visit(end.events)
+		w.end(visit)
+	}
+}
+
+func (w *orderWalk) acknowledge(visit func([]orderEvent)) {
+	if w.removed || w.mustBreak {
+		return
+	}
+	if w.oracle.probing {
+		w.ackOutOfBand(visit)
+		return
+	}
+	if w.spare(orderRefusing) {
+		for _, acked := range []bool{true, false} {
+			w.branch(visit, func(n *orderWalk) bool {
+				n.extras++
+				return n.relay(orderEvent{kind: orderRefused, reason: withheldProjectNotHeld, acked: acked})
+			})
+		}
+	}
+	w.ackOutOfBand(visit)
+	if w.spare(orderFloorReading) && w.oracle.counts.acks > 0 && !w.oracle.belowFloor {
+		w.branch(visit, func(n *orderWalk) bool {
+			n.extras++
+			return n.relay(orderEvent{kind: orderPendingFloor})
+		})
+	}
+}
+
+func (w *orderWalk) ackOutOfBand(visit func([]orderEvent)) {
+	if w.oracle.made && w.spare(orderAckingOutOfBand) {
+		w.branch(visit, func(n *orderWalk) bool {
+			n.extras++
+			return n.relay(orderEvent{kind: orderAckedOutOfBand})
+		})
+	}
+}
+
+func (w *orderWalk) end(visit func([]orderEvent)) {
+	end := w.clone()
+	if !end.relay(orderEvent{kind: orderRelayEnd}) {
+		return
+	}
+	if !end.message.receiptSteps || end.oracle.role != orderRoleInFlight {
+		visit(end.events)
+		return
+	}
+	for _, result := range orderReceiptOutcomes {
+		if settled := end.clone(); settled.relay(orderEvent{kind: orderReceiptResult, result: result}) {
+			visit(settled.events)
 		}
 	}
 }
 
-func (w *orderWalk) frameNext(fails bool) bool {
+func (w *orderWalk) frameNext(fails, reaches bool) bool {
 	i := w.next
 	c := w.message.copies[i]
 	var delivered uint64
 	if i == 0 || w.message.copies[i-1].frame != c.frame {
 		w.sinceFloor++
-		delivered = w.sinceFloor
+		delivered = w.scope.deliveredFrom + w.sinceFloor
 	}
 	if !w.relay(orderEvent{kind: orderFramed, copy: i, delivered: delivered}) {
 		return false
@@ -632,7 +789,8 @@ func (w *orderWalk) frameNext(fails bool) bool {
 	w.next, w.flight, w.failing, w.attempting = i+1, i, fails, c.notice
 	if fails {
 		w.extras++
-	} else {
+	}
+	if !fails || reaches {
 		w.toClient = append(w.toClient, i)
 	}
 	return true
@@ -702,6 +860,18 @@ func (w *orderWalk) act(visit func([]orderEvent)) {
 			}
 		}
 	}
+	if w.restarted && w.spare(orderReplacing) {
+		w.branch(visit, func(n *orderWalk) bool {
+			n.restarted, n.extras = false, n.extras+1
+			return n.relay(orderEvent{kind: orderClientReplaced})
+		})
+	}
+	if w.spare(orderReconnecting) {
+		w.branch(visit, func(n *orderWalk) bool {
+			n.extras++
+			return n.relay(orderEvent{kind: orderClientReconnected})
+		})
+	}
 	if publishing {
 		return
 	}
@@ -710,7 +880,10 @@ func (w *orderWalk) act(visit func([]orderEvent)) {
 		w.branch(visit, extra(orderClientStep{kind: orderClose}))
 	}
 	if w.spare(orderRestartingClient) && later {
-		w.branch(visit, extra(orderClientStep{kind: orderClientRestart}))
+		w.branch(visit, func(n *orderWalk) bool {
+			n.restarted = true
+			return extra(orderClientStep{kind: orderClientRestart})(n)
+		})
 	}
 }
 
@@ -776,10 +949,10 @@ func (s orderSequence) key() uint64 {
 	for _, c := range s.message.copies {
 		b = append(b, byte(c.frame), orderBit(c.notice), orderBit(c.firstHandling))
 	}
-	b = append(b, orderBit(s.message.role), orderBit(s.message.withinBoundary), orderBit(s.message.priorDelivered))
+	b = append(b, orderBit(s.message.role), orderBit(s.message.withinBoundary), orderBit(s.message.priorDelivered), orderBit(s.message.receiptSteps))
 	for _, e := range s.events {
 		b = append(b, 0xff, byte(e.kind), byte(e.copy), byte(e.delivered), byte(e.answer.token.frame), orderBit(e.answer.token.notice),
-			byte(e.withheld), orderBit(e.priorDelivered))
+			byte(e.withheld), orderBit(e.priorDelivered), orderBit(e.acked), byte(e.result))
 		b = append(b, e.answer.reply...)
 		b = append(b, 0)
 		b = append(b, e.reason...)
@@ -850,7 +1023,8 @@ func orderDifferences(want, got orderCounts) string {
 		{"received", want.received, got.received}, {"handover_receipts", want.handoverReceipts, got.handoverReceipts},
 		{"done", want.done, got.done}, {"nak", want.nak, got.nak}, {"refused", want.refused, got.refused},
 		{"stream_removed", want.streamRemoved, got.streamRemoved}, {"open_receipts_total", want.openReceiptsTotal, got.openReceiptsTotal},
-		{"role_receipts", want.roleReceipts, got.roleReceipts}, {"acks", want.acks, got.acks},
+		{"role_receipts", want.roleReceipts, got.roleReceipts}, {"role_receipts_refused", want.receiptsRefused, got.receiptsRefused},
+		{"role_receipts_not_stored", want.receiptsNotStored, got.receiptsNotStored}, {"acks", want.acks, got.acks},
 		{"consumer_naks", want.consumerNaks, got.consumerNaks}, {"in_progress", want.inProgress, got.inProgress},
 		{"open_receipts", want.openReceipts, got.openReceipts}, {"awaiting_receipt", want.awaiting, got.awaiting},
 	}
@@ -980,7 +1154,7 @@ func checkOrderScope(t *testing.T, scope orderScope, floor int) {
 		for _, role := range roles {
 			message := orderMessage{role: role, age: time.Hour, copies: copies}
 			if role {
-				message.receiptFails = scope.receiptFails
+				message.receiptFails, message.receiptSteps = scope.receiptFails, scope.receiptSteps
 			}
 			var sequences []orderSequence
 			walkOrders(scope, message, func(events []orderEvent) {
@@ -1169,6 +1343,62 @@ func TestTheRelayCountsEveryOrderOfThreeFirstHandlingCopiesUnderTwoFramesAsTheOr
 	scope, floor := orderScope{copies: 3, frames: 2, firstHandling: true, extras: 1, breaks: 1, features: orderRemoving, roles: []bool{true}}, 750_700
 	if raceEnabled || testing.Short() {
 		scope.chosen, scope.features, scope.forgets, floor = [][]orderCopy{{{frame: 0, notice: true}, {frame: 0}, {frame: 1}}}, 0, []orderEventKind{orderRestartAtFloor}, 5_400
+	}
+	checkOrderScope(t, scope, floor)
+}
+
+// As TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes, with the relay's own acknowledgements
+// and the role receipt's publish as steps of their own: the listener withholds a copy itself and
+// acknowledges it or fails to, a takeover or an absent CI copy acknowledges the message outside a
+// frame's answer, a registration's floor passes the acknowledged message, the presence observer
+// finds it removed or swept, and a role receipt claimed in a frame's answer, after an
+// acknowledgement or at a drop stays in flight while other events land, until its publish is
+// stored, refused or not stored for a failure that can pass, before the relay's end or after it.
+// The second part frames each copy at its twentieth delivery, where a failure that can pass is
+// given up. The cut walks one copy with two extras and the role message's copy at its twentieth
+// delivery with one.
+func TestTheRelayCountsEveryOrderOfTheRelaysOwnAcknowledgementsAsTheOracleDoes(t *testing.T) {
+	t.Parallel()
+	scope := orderScope{copies: 1, plain: true, firstHandling: true, extras: 3, breaks: 1,
+		features:     orderAcknowledging | orderRemoving | orderSweeping | orderFailingHost,
+		withholdings: orderWithheldAnswers[:2], roles: []bool{true, false}, receiptSteps: true,
+		forgets: []orderEventKind{orderRestartAtFloor, orderRestartPastFloor, orderHandOver}}
+	late := scope
+	late.deliveredFrom, late.roles = relayReceiptDeliveries-1, []bool{true}
+	floor, lateFloor := 108_700, 75_500
+	if raceEnabled || testing.Short() {
+		scope.extras, late.extras, floor, lateFloor = 2, 1, 13_000, 770
+	}
+	checkOrderScope(t, scope, floor)
+	checkOrderScope(t, late, lateFloor)
+}
+
+// As TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes, for a role message sent as two copies
+// under two frames to a client that changes: the presence observer sweeps the message, the client
+// starts again as a new instance, which can receive a copy before its registration names its new
+// receiver, or registers again with the same receiver, a copy whose publish fails also reaches the
+// client, and the client closes; the role receipt's publish is a step of its own. This part sends
+// both copies whole; the cut walks one extra.
+func TestTheRelayCountsEveryOrderOfAClientThatChangesAfterTwoWholeCopiesAsTheOracleDoes(t *testing.T) {
+	t.Parallel()
+	checkClientChanges(t, [][]orderCopy{{{frame: 0}, {frame: 1}}}, 181_000, 15_500)
+}
+
+// As TestTheRelayCountsEveryOrderOfAClientThatChangesAfterTwoWholeCopiesAsTheOracleDoes, where
+// either copy or both go out as its notice.
+func TestTheRelayCountsEveryOrderOfAClientThatChangesAfterANoticeAsTheOracleDoes(t *testing.T) {
+	t.Parallel()
+	checkClientChanges(t, [][]orderCopy{
+		{{frame: 0}, {frame: 1, notice: true}}, {{frame: 0, notice: true}, {frame: 1}}, {{frame: 0, notice: true}, {frame: 1, notice: true}},
+	}, 268_100, 22_400)
+}
+
+func checkClientChanges(t *testing.T, layouts [][]orderCopy, floor, cutFloor int) {
+	t.Helper()
+	scope := orderScope{copies: 2, chosen: layouts, plain: true, extras: 2, breaks: 1, features: orderClientChanges | orderClosing,
+		roles: []bool{true}, receiptSteps: true, forgets: []orderEventKind{orderRestartAtFloor}}
+	if raceEnabled || testing.Short() {
+		scope.extras, floor = 1, cutFloor
 	}
 	checkOrderScope(t, scope, floor)
 }

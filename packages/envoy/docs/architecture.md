@@ -772,7 +772,9 @@ The relay keeps in memory, for its whole life, a record of the stored messages i
 So a copy it sends again after its own pause or consumer restart, which the server numbers as delivery 1, counts no second receipt.
 A `received` or `done` that arrives after a pause or a restart forgot the frame's reply token still counts once through the record, and acknowledges nothing.
 
-The record follows the session client's entries by the client's own answers (`replyCountedLocked`).
+The record follows the session client's entries by the client's own answers, one transition for each kind of answer: `receivedLocked`, `progressLocked`, `wholeDoneLocked`, `noticeDoneLocked` and `sessionNakLocked` for the session's, and `edgeAnsweredLocked` for an edge relay socket's, which `replyCountedLocked` routes to.
+Each message the record holds has one typed phase (`relayPhase`): unsent, sent, settled with no completion, acknowledged, completed, or finished (completed and acknowledged, kept only while its role receipt is in flight), beside its client entry, its receipt mark (none, open, closed) and its role receipt (none, owed, in flight, sent).
+Every acknowledgement the relay sends, in a frame's answer, outside it, or for a copy the listener withholds itself (`refuse`), goes through one transition (`acknowledgedLocked`), which settles the message, so an acknowledged message is settled, and no first answer unsettles it.
 An entry of a message is open from the first first-answer of any of its copies while none is open, until the client's own `done` or `nak` to a copy of that entry.
 A copy whose `received` comes while an entry is open joins it and counts at most the receipt, for a whole copy where none was counted; a copy whose first answer comes while none is open starts a new delivery, which holds the message owed again if something settled it.
 The client's first `done` or `nak` to an open entry, to whichever of its copies it goes, is the entry's settling answer, a `done` with no `received` before it included (the client answers a first-handling copy whose held `received` a later copy took over that way), and later answers of that entry count nothing.
@@ -816,7 +818,8 @@ While two relays of one session overlap, a new relay that kept the consumer can 
 
 ### Open receipts
 
-A receipt is open from the moment the relay counts it, as `received` or as a receipt after a hand-over, until something settles that message: its completion, a notice's `done` that settles a client entry, a withheld `done`, or an `Ack()` the relay sends outside a frame's answer.
+A receipt is open from the moment the relay counts it, as `received` or as a receipt after a hand-over, until something settles that message: its completion, a notice's `done` that settles a client entry, a withheld `done`, or any `Ack()` the relay sends.
+A receipt counted for a message the relay acknowledged and did not complete, the client's `received` through a token whose entry opened after the acknowledgement, counts once and opens no receipt, since nothing settles that message again.
 The relay keeps the count across its runs, and its end adds the count to `envoy_session_delivery_open_receipts_total` before it drops its record.
 A run end that leaves the relay adds nothing.
 `envoy_session_delivery_open_receipts` is the sum of the open receipts of the listener's relays now.
@@ -827,15 +830,16 @@ A first answer that opens a new entry, and a whole copy published after such a s
 An open client entry keeps a message owed even where no publish of it returned: an answer before a publish's result proves the copy reached the session.
 `envoy_session_delivery_awaiting_receipt` counts the owed messages with no receipt counted, and a removal from the stream counts `stream_removed` only for an owed message the relay has not acknowledged.
 A message that leaves the stream after the relay's `Ack()` left by that acknowledgement's effect, as under interest retention: it counts no `stream_removed`, and its owed gauges still read until its record drops (`removedLocked`).
+A removal of a message no copy of which counts as sent drops it from the record and counts nothing.
 
 ### What the record holds
 
 The record keeps each message it framed and has not settled, whatever its sequence: at most the consumer's `MaxAckPending` (1024, 16 at the edge), and the copies the presence observer has yet to settle.
 It keeps each message it settled as a done sequence of its stream identity, so a later copy of it counts no receipt again.
 A message settled without a completion keeps its one entry in the record as well, settled, until the floor passes it: what the relay counted for it, the role receipt it owes or sent, and its sends, so a later copy's first answer counts only what was not counted ("Outcomes", `refused`, above).
-It is settled so by its notice's `done`, a withheld `done`, or an `Ack()` the relay sends outside a frame's answer: for a role takeover's copy to the kept lane, in a pause probe or in the pass, or for an absent CI copy (`acknowledgedOf`), which closes the open receipt and records the done sequence, so the floor drops the message once no client entry of it is open and a client's later `done` to an open entry still counts its completion.
+It is settled so by its notice's `done`, a withheld `done`, or an `Ack()` the relay sends outside a frame's answer: for a role takeover's copy to the kept lane, in a pause probe or in the pass, for an absent CI copy (`acknowledgedOf`), or for a copy the listener withholds itself (`refuse`), which closes the open receipt and records the done sequence, so the floor drops the message once no client entry of it is open and a client's later `done` to an open entry still counts its completion.
 A completed message keeps no entry once the relay has acknowledged it with `Ack()` and sent the role receipt it owes, whichever of the three came last (`dropFinishedLocked`), since nothing is left to count.
-Until then it keeps its entry, settled, and its forgotten reply tokens, until the floor passes it: a completion through a forgotten token acknowledges nothing, and a live `done` whose role receipt's publish failed naks the message instead, so a copy sent after a later `nak` of it still counts in `nak`.
+Until then it keeps its entry, completed, and its forgotten reply tokens, until the floor passes it, whatever client entry of it is open, since nothing counts after the completion: a completion through a forgotten token acknowledges nothing, and a live `done` whose role receipt's publish failed naks the message instead, so a copy sent after a later `nak` of it still counts in `nak`.
 Done sequences are kept as sorted ranges, and two join one range only where they are adjacent in the stream, so a session whose messages fall between another session's holds one range for each completion, however orderly its answers.
 A done range goes once the consumer can no longer hand its messages back, which the record learns from the consumer's ack floor.
 Each consumer start of any of the relay's runs drops the ranges at or below the floor it read, and those of another stream.
@@ -849,8 +853,9 @@ A frame crosses it when the pass takes a message of the same stream above both t
 The record then drops the ranges of that stream at or below the ack floor, and a start drops a floor it has not applied.
 A completion above the ack floor stays, since the consumer can still deliver it again: a session that completes messages past one it leaves unanswered keeps their ranges until that message is completed and the floor passes them.
 A consumer replaced in the gap between two pull requests of a pass meets the same rule a start's prune does: the record promises no more than the floor the consumer it read reported.
-No message the record has not settled leaves it for any floor, nor a settled one while a client entry of it is open, since that entry's settling answer still counts ("Outcomes", above); no cap drops a message, and the relay's end drops the whole record.
+No message the record has not settled leaves it for any floor, nor one settled with no completion while a client entry of it is open, since that entry's settling answer still counts ("Outcomes", above); no cap drops a message, and the relay's end drops the whole record.
 A registration of a new delivery epoch whose receiver differs (a new client instance, `packages/envoy-client/src/consumer-delivery.ts`) closes the session's open client entries (`receiverSeenLocked`), since that client's entries are gone, so a client killed with an entry open does not keep its message past every floor; a new epoch of the same receiver, a reconnect, closes none.
+The tokens of the entries it closes lose their first answers, live or forgotten, so an answer through one of them is a new entry's first answer: pi-envoy's new instance can answer `received` to a copy before its registration names its receiver, and its `done` to that copy afterwards still counts the completion.
 
 ### Moves
 
@@ -1647,18 +1652,23 @@ answer reaches the relay while no entry of the message is open is one the client
 as a new delivery, since the notice carries nothing the client matches to the message, so its
 `done` sends the receipt; the edge's withheld answers close no entry, so the entry's settling
 `done` sends it after a withheld `done` too. The receipt
-goes out once for each message the relay records: a whole copy's `done` that settles the message
-through a forgotten reply token acknowledges nothing, and the message's next live frame sends it
-at its `done`, a withheld `done` included, or a pause probe's settlement does, which reads what
-the message owes when it settles, whatever the probe's own answer owed (`roleReceiptDueLocked`).
-Where the relay acknowledged the message before that `done`, no copy of it comes again, so the
-`done` sends the receipt itself, with no acknowledgement, and a publish of it that fails is given
-up for good.
-The record counts the receipt sent only when its publish is stored, or refused or given up for
-good (`receiptSettled`), and keeps the message's entry until then and until the relay acknowledges
-the message: a receipt whose publish failed for a reason that can pass,
-or that a pause probe's settlement never published, stays owed to the message's next `done`, and
-a copy answered `done` while the publish runs sends the receipt again under the same id. A copy
+goes out once for each message the relay records. Each transition that can make it due, the
+completion, every acknowledgement the relay sends, a frame's answer and a pause probe's
+settlement, runs one check (`receiptClaimLocked`): a completed message whose receipt is owed
+claims it under the relay's lock, which marks it in flight, and a receipt in flight is never
+claimed again, so a copy answered `done` while the publish runs is acknowledged at once and sends
+no second receipt. A whole copy's `done` that completes the message through a forgotten reply
+token acknowledges nothing, and the message's next acknowledgement claims the receipt: its next
+live frame's `done`, a withheld `done` included, a pause probe's settlement, or an
+acknowledgement outside a frame's answer, a role takeover's among them. Where the relay
+acknowledged the message before its completion, no copy of it comes again, so the completion
+claims the receipt itself and publishes it with no acknowledgement, and a publish of it that fails
+is given up for good. The publish's result reads the message as it stands at the result
+(`receiptResultLocked`): a receipt claimed in a frame's answer of a message still unacknowledged
+acknowledges that frame once it is stored, refused or given up, and a failure that can pass
+leaves it owed to the message's next `done` and naks the frame; a message another path
+acknowledged while the publish ran answers no frame and gives such a failure up. The record keeps
+the message's entry until the receipt is sent and the relay acknowledged the message. A copy
 framed after the receipt went out, whose message the record holds as a done sequence, sends none.
 The answer stays the word `done`, which a
 relay of an earlier release acknowledges as before; a relay socket older still sets neither
