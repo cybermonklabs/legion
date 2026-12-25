@@ -66,6 +66,7 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 	if err != nil {
 		return nil, err
 	}
+	var closeEdit *closeBasisEdit
 	if read.closes {
 		if err := probeEqualMove(ctx, q, call); err != nil {
 			return nil, err
@@ -78,6 +79,9 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 			if err := s.unauthorizedCloseRefusal(ctx, q, call, read); err != nil {
 				return nil, err
 			}
+		}
+		if closeEdit, err = newCloseBasisEdit(input.ExternalLinks, read.repo, read.repoProvided, read.parent, read.parentProvided); err != nil {
+			return nil, err
 		}
 		if moveAtCall != nil {
 			return moveAtCall, nil
@@ -136,6 +140,11 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 		}
 		if reopen == reopenUndoKept {
 			return nil, nil
+		}
+	}
+	if closing {
+		if checks, err := s.closeChecksAtCall(ctx, q, key, closeEdit); err != nil || checks != nil {
+			return checks, err
 		}
 	}
 	var needsChange issueNeedsChange
@@ -261,6 +270,22 @@ func closeMoveAtCall(call issueWriteCall) *ruleAtCall {
 		"so only the call decides whether the plan refuses the move")
 }
 
+func (s *server) closeChecksAtCall(ctx context.Context, q queryer, key string, edit *closeBasisEdit) (*ruleAtCall, error) {
+	if _, open, err := issueStatus(ctx, key, pooledOwnerRead(q)); err != nil || !open {
+		return nil, err
+	}
+	inputs, err := s.readCloseCheckInputs(ctx, q, key)
+	if err != nil {
+		return nil, err
+	}
+	moves, _, err := s.proposedCloseBasis(ctx, q, key, inputs, edit)
+	if err != nil || !moves && inputs.artifact == "" {
+		return nil, err
+	}
+	return ruleAtCallOf(apicode.IssueChecksNotPassing, "the close's check results read GitHub-derived state (deploys, default branches, "+
+		"commit attribution and CI discovery) on the call's own pool, which only the call reads"), nil
+}
+
 func issueAskStatesAtCall(ctx context.Context, q queryer, key string, closing bool) (*ruleAtCall, error) {
 	asks := `a.issue_key = $1 and a.state = 'open'`
 	if !closing {
@@ -309,6 +334,20 @@ func (s *server) judgeIssueStatusChange(ctx context.Context, q queryer, caller r
 	plan, _, err := s.planStatusChangeOn(ctx, q, key, change, writer, issueWriteLocks(read.steps(change)), nil)
 	if err != nil {
 		return nil, err
+	}
+	if change.status == "done" {
+		for _, step := range plan.steps {
+			if !step.changesStatus() || *step.statusAfter != "done" {
+				continue
+			}
+			var edit *closeBasisEdit
+			if step.key == key {
+				edit = change.closeEdit
+			}
+			if checks, err := s.closeChecksAtCall(ctx, q, step.key, edit); err != nil || checks != nil {
+				return checks, err
+			}
+		}
 	}
 	if plan.conflict != nil {
 		return nil, plan.conflict

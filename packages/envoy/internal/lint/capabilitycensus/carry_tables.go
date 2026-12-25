@@ -92,7 +92,7 @@ var carryTranslations = map[SiteKey]Translation{
 			"api.server.authorizeChildStatus":                         "c1d9493fe4a17ff5",
 			"api.server.judgeIssueWrite":                              "f62f6d5114ded0e8",
 			"api.server.patchStatusRights":                            "03779f6207fd3af4",
-			"api.server.writeIssueAttempt":                            "cf1bd66558a50afa",
+			"api.server.writeIssueAttempt":                            "5c8c3ec92052b947",
 			"api.stringPointersEqual":                                 "472c0f4284304a57",
 			"api.unreadTargetQueryer.Query":                           "a60c9b1019b3125d",
 			"api.unreadTargetQueryer.QueryRow":                        "86c9225a9389683b",
@@ -240,9 +240,10 @@ var carryTranslations = map[SiteKey]Translation{
 		"the rule reopens above it, read only where the step's own holds none, is returned right after it where held (if documents != nil), as the step's own is",
 		Code: "2a836848c68993ef"},
 	{Function: "api.server.planStatusChangeOn", Form: "api.parentStatusConflictOf", Ordinal: 1}: {Reason: "the conflict is returned as the plan's conflict " +
-		"(statusChangePlan.conflict), which judgeIssueStatusChange returns right after the plan's error and changeIssueStatusFrom answers before any step " +
-		"writes; its error is returned (if err != nil); where the named issue's reopen after it is refused (requireChildReopenAuthority) or a read fails, " +
-		"that refusal or error is returned in its place, for the write as for the judge, which both plan through this same function", Code: "a53a54fd7e408ea2"},
+		"(statusChangePlan.conflict), which judgeIssueStatusChange returns after the plan's error and the close checks' at-call, and " +
+		"changeIssueStatusFrom answers after the close checks and before any step writes; its error is returned (if err != nil); where the named " +
+		"issue's reopen after it is refused (requireChildReopenAuthority) or a read fails, that refusal or error is returned in its place, for the " +
+		"write as for the judge, which both plan through this same function", Code: "a53a54fd7e408ea2"},
 	{Function: "api.readCreateParent", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}:                                                            {Reason: "a missing parent is the write's own refusal (parentNotFound), which the write answers through this same function", Code: "8ae369bf7e6ebf41"},
 	{Function: "api.readRetractedResult", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}:                                                         {Reason: "a missing result is the write's own refusal (retractedResultMissing), which the write answers through this same function", Code: "11ee7a5668e14e4a"},
 	{Function: "api.requireIssueForAdvances", Form: "errors.Is(err, pgx.ErrNoRows)", Ordinal: 1}:                                                     {Reason: "a missing advances issue is the write's own ADVANCES_INPUT refusal, which the write answers through this same function", Code: "607372e03aa48e94"},
@@ -436,8 +437,8 @@ var carryResults = map[SiteKey]ResultCarry{
 	{Function: "refs.PlanItemIndex", Form: "refs.itemBodySource", Ordinal: 1}:    {Reason: "the block source is handed to planItemBlocks, whose error and plan the function returns as they stand", Code: "72ec592fc0abd56b"},
 	{Function: "refs.PlanNewItemIndex", Form: "refs.itemBodySource", Ordinal: 1}: {Reason: "the block source is handed to planItemBlocks, whose error and plan the function returns as they stand", Code: "0fcfe68eca794ff3"},
 	{Function: "api.server.judgeIssueStatusChange", Form: "api.server.planStatusChangeOn", Ordinal: 1}: {Reason: "statusChangePlan's conflict is the parent-status " +
-		"rule's refusal of the whole plan, which the judge returns (if plan.conflict != nil) right after the plan's error, as changeIssueStatusFrom answers it " +
-		"before any step writes", Code: "2a836848c68993ef"},
+		"rule's refusal of the whole plan, which the judge returns (if plan.conflict != nil) after the plan's error and the close checks' at-call " +
+		"(closeChecksAtCall), as changeIssueStatusFrom answers it after the close checks (readClosingChecks) and before any step writes", Code: "2a836848c68993ef"},
 	{Function: "api.server.judgeStep", Form: "layer.judge", Ordinal: 1}: {Reason: "judgeStep tests the layer's error first; then it answers layerJudgement's refusal through " +
 		"refused (a carry helper), its inputRefusal at-call INPUT_REFUSED through inputRefused, and its atCall through atCallStep, each in its own case", Code: "626fe5a1daec873f"},
 	{Function: "api.unaddressed", Form: "store.ReadSQLState", Ordinal: 1}:                                                     {Reason: "the state's Postgres error is err's own, which the function only tests for SQLSTATE 22P02 (InvalidTextRepresentation); it answers a bool", Code: "08074cc776a786a2"},

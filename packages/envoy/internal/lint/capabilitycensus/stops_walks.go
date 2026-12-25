@@ -686,6 +686,9 @@ var atCalls = map[SiteKey][]string{
 	{Function: "api.closeMoveAtCall", Form: atCallForm, Ordinal: 1}:      {"api.refuseBoardRank"},
 	{Function: "api.issueAskStatesAtCall", Form: atCallForm, Ordinal: 1}: {"docs.Service.WriteIssueAskStates", "docs.Ledger.Commit",
 		"api.specFormResult.refusal", "api.specFormRefusal.heldFrom"},
+	{Function: "api.server.closeChecksAtCall", Form: atCallForm, Ordinal: 1}: {"api.closeChecksRefusal", "api.server.readCloseChecks",
+		"api.server.confirmCloseCheckRead", "api.server.writeIssueAttempt", "api.storedCheckVersionTree", "cievents.Serving", "docs.Service.Text",
+		"docs.Service.TextWithBlocks", "docs.ReadStoredVersion", "pmdoc.ParseRendering", "pmdoc.RenderWithBlockOffsets"},
 	{Function: "api.server.judgeIssueStatusChange", Form: atCallForm, Ordinal: 1}: {"api.parentStatusConflictOf"},
 	{Function: "api.server.judgeIssueCreate", Form: atCallForm, Ordinal: 1}:       {"api.nearCopyRefusal"},
 	{Function: "api.server.judgeIssueCreateWrite", Form: atCallForm, Ordinal: 1}: append([]string{"docs.WriteDocumentText", "docs.Ledger.Commit",
@@ -734,6 +737,10 @@ var atCallReasons = map[string]string{
 	"api.blankUploadRefusal": "an upload with no content is refused where its name lands, and the check does not send the content",
 	"api.claimBlockedBy": "a session holds the claim, and only its liveness, which the Envoy listener answers at the call, decides whether " +
 		"it keeps it",
+	"api.closeChecksRefusal": "it refuses a close by its check results, 409 ISSUE_CHECKS_NOT_PASSING, or 503 ISSUE_CHECKS_UNREADABLE where " +
+		"every check that does not pass could not be read, and those results read GitHub-derived state (the issue's deploys, its repositories' " +
+		"default branches, its commits' attribution and its CI discovery) on the call's own pool (readCloseChecks, readIssueChecks), which a " +
+		"read-only check does not reach",
 	"api.commentAnchorDocument": "it reads the anchored document's name, project and slug as the write's transaction holds them when it " +
 		"projects the comment, which only the call reads",
 	"api.delegatedReplierRefusal": "the delivery names another session, and only the Envoy listener says at the call whether this subject " +
@@ -760,6 +767,16 @@ var atCallReasons = map[string]string{
 		"message's role or replaced that session",
 	"api.resultRetractionRefusal": "the caller retracted this result, and only the reason the call names says whether it repeats that " +
 		"retraction",
+	"api.server.readCloseChecks": "it refuses 409 ISSUE_CLOSE_BASIS_CHANGED where the pull requests a dry run proposes move the close's " +
+		"comparison basis, and otherwise reads the close's check results on the call's own pool, whose GitHub-derived state a read-only check " +
+		"does not reach; the judge reads the same basis and inputs (readCloseCheckInputs, proposedCloseBasis) and answers at call wherever " +
+		"either can refuse",
+	"api.server.confirmCloseCheckRead": "it reads the close's basis, inputs, deploys, default branches and commit answers again on the " +
+		"call's own pool after the issue's documents settle, and refuses 409 ISSUE_CLOSE_BASIS_CHANGED where the basis moved; a read that " +
+		"changed makes the call read the checks again, and the write answers 503 ISSUE_CHECKS_CHANGED (closeCheckInputsChanged) once its " +
+		"attempts are spent, which only the call reads",
+	"api.server.writeIssueAttempt": "it refuses 409 ISSUE_CLOSE_BASIS_CHANGED where the links, repository or parent its own transaction " +
+		"writes move the basis the close's check results were read at (its recheck after confirmCloseCheckRead), which only the call writes",
 	"api.server.recordDeploy": "GitHub answers whether the repository holds the commit, which only the call asks",
 	"api.server.recordResultUnderOwnerLocks": "it records the result under the owner locks of the recording issue and the check's issue and " +
 		"refuses by what it reads under them, which only the call takes",
@@ -773,13 +790,19 @@ var atCallReasons = map[string]string{
 	"api.specFormResult.refusal": "it refuses by the spec form's findings over the documents as the write leaves them, which only the call " +
 		"writes",
 	"api.suggestionMarkRefusal": "the anchor's mark is found in the live document, which only the call itself reads",
+	"api.storedCheckVersionTree": "it reads the stored Verification version a check result was recorded against, as the close's read of " +
+		"its check results reaches it on the call's own pool (readIssueChecks), which only the call reads",
+	"cievents.Serving": "it reads which CI lane serves the close's check results (ci_lane_serving), as the close's read of its checks' CI " +
+		"evidence reaches it on the call's own pool, which only the call reads",
 	"docs.CarryUploadedApproval": "it carries the newest approval onto the version the upload itself queues, read in the write's " +
 		"transaction, which only the call writes",
 	"docs.Ledger.Commit": "it runs the writes the write's own transaction queued and their after-write checks, which only the call queues",
 	"docs.Ledger.CommitReading": "it runs the writes the write's own transaction queued, their after-write checks and the read it is " +
 		"handed after them, which only the call queues",
-	"docs.MoveApprovalAsk":          "it moves the open approval ask onto the version the write itself makes, which only the call writes",
-	"docs.ScanArtifact":             "it decodes the document row the write's own statement answers, which only the call reads",
+	"docs.MoveApprovalAsk": "it moves the open approval ask onto the version the write itself makes, which only the call writes",
+	"docs.ScanArtifact":    "it decodes the document row the write's own statement answers, which only the call reads",
+	"docs.ReadStoredVersion": "it parses the stored Verification version a check result was recorded against, which only the call's read " +
+		"of the close's check results reads",
 	"docs.Service.AcceptSuggestion": "the suggestion's replacement is applied to the live document, which only the call itself writes",
 	"docs.Service.ApplyOps": "the document service holds the precondition to the live document's tokens and finds each op's anchor in " +
 		"it, which only the call itself reads",
@@ -816,6 +839,8 @@ var atCallReasons = map[string]string{
 	"graphstore.Write": "the node the lens stands on is reserved for its author, and the store's write refuses a lens wider than it, which " +
 		"only the call writes",
 	"pmdoc.ParseRendering": "it parses the check document's live text, which only the call reads through the document service",
+	"pmdoc.RenderWithBlockOffsets": "it renders the Verification tree the close's read of its check results compares, which only the call " +
+		"reads",
 	"refs.IssueDescendants": "it reads the issue tree under the root in the write's own transaction, after the write's own changes, which " +
 		"only the call reads",
 	"specform.ExtractStoredDocument": "it extracts the spec form from the version text the write itself stores, which only the call reads",
