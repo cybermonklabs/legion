@@ -15,8 +15,13 @@ while IFS= read -r file; do
         *) printf 'GoStdlibCache: SDK input is outside %s: %s\\n' "$goroot" "$file" >&2; exit 1 ;;
     esac
 done < "$files" | (cd "$goroot" && xargs -0 -r cp -L --reflink=auto --parents -t "$tmp/sdk")
+# Go's package index also keys on source modification times.
+find "$tmp/sdk/src" -type f -exec touch -m -d @0 {} +
 cd "$tmp"
-export HOME="$tmp" GOROOT="$tmp/sdk" GOCACHE="$out" GOPATH="$tmp/gopath" GOMODCACHE="$tmp/modules"
+# Give the compiler a stable path to this action's private SDK. Go and its
+# child tools inherit the directory descriptor regardless of their working directories.
+exec 9< "$tmp/sdk"
+export HOME="$tmp" GOROOT=/proc/self/fd/9 GOCACHE="$out" GOPATH="$tmp/gopath" GOMODCACHE="$tmp/modules"
 "$GOROOT/bin/go" build std
 # The source replay case runs Go with -trimpath from a materialized registry.
 cp -L "$source" .
