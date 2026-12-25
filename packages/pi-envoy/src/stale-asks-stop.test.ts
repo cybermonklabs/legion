@@ -1,18 +1,25 @@
-import { expect, test } from "bun:test";
+import { expect, mock, test } from "bun:test";
 import { getEventListeners } from "node:events";
 import type { OpenAsk, OpenAsksResponse } from "@legion/contracts";
-import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
+import type { PiApi, SessionContext, SessionReducer } from "@legion/pi-shared/pi-types";
+import { foldReducer } from "@legion/pi-shared/session-reducers";
+import {
+  hostAgentRegistryMock,
+  TestSessionHistoryNotLoadedError,
+} from "@legion/pi-shared/test/host-registry";
 import {
   clearUpdateAnswered,
   hasUpdateAnswered,
   markUpdateAnswered,
 } from "@legion/pi-shared/update-answered";
-import {
-  registerStaleAsksStop,
-  STALE_ASKS_PROMPTED_ENTRY,
-  type StaleAsksRead,
-  type StaleAsksStopDeps,
-} from "./stale-asks-stop";
+import { STALE_ASKS_PROMPTED_ENTRY } from "./stale-ask-ledgers";
+import type { StaleAsksRead, StaleAsksStopDeps } from "./stale-asks-stop";
+
+mock.module("@oh-my-pi/pi-coding-agent", () => ({
+  copyToClipboard: async () => undefined,
+  ...hostAgentRegistryMock,
+}));
+const { registerStaleAsksStop } = await import("./stale-asks-stop");
 
 const HOUR_SECONDS = 3_600;
 const T = "2026-12-01T12:00:00.000Z";
@@ -71,7 +78,7 @@ interface HostOptions {
   readonly respond?: (sessionID: string) => StaleAsksRead | null | Error | undefined;
   readonly hasUI?: boolean;
   readonly agent?: SessionContext["agent"];
-  readonly branchOnly?: boolean;
+  readonly resumed?: boolean;
 }
 
 function host(sessionID: string, options: HostOptions = {}) {
@@ -81,6 +88,10 @@ function host(sessionID: string, options: HostOptions = {}) {
   const reads: HeldRead[] = [];
   let appendFails = false;
   let live = sessionID;
+  let loaded = false;
+  let loads = 0;
+  const loadStarted = Promise.withResolvers<void>();
+  const loadFinished = Promise.withResolvers<void>();
   const deps: StaleAsksStopDeps = {
     readOpenAsks: (session, signal) => {
       const answer = Promise.withResolvers<StaleAsksRead | null>();
@@ -110,8 +121,37 @@ function host(sessionID: string, options: HostOptions = {}) {
     copies.push(handlers);
   }
   const sessionManager =
-    options.branchOnly === true
-      ? { getSessionId: () => live, getBranch: () => entries }
+    options.resumed === true
+      ? {
+          getSessionId: () => live,
+          getEntries: () => {
+            if (!loaded) throw new TestSessionHistoryNotLoadedError("list every entry");
+            return entries;
+          },
+          isHistoryLoaded: () => loaded,
+          loadHistory: async () => {
+            loads += 1;
+            loadStarted.resolve();
+            await loadFinished.promise;
+            loaded = true;
+          },
+          readReducer: <State, Answer, Query>(
+            reducer: SessionReducer<State, Answer, Query>,
+            query: Query
+          ): Answer => {
+            if (!loaded) {
+              throw new TestSessionHistoryNotLoadedError(
+                "read a resume record after its rules or clock changed"
+              );
+            }
+            const state = foldReducer(
+              reducer as SessionReducer<State, unknown, never>,
+              entries,
+              entries
+            );
+            return reducer.read(state, T_MS, query);
+          },
+        }
       : { getSessionId: () => live, getEntries: () => entries };
   const context = {
     hasUI: options.hasUI ?? true,
@@ -138,6 +178,9 @@ function host(sessionID: string, options: HostOptions = {}) {
     failAppends: () => {
       appendFails = true;
     },
+    loadStarted: loadStarted.promise,
+    finishLoad: () => loadFinished.resolve(),
+    loads: () => loads,
     stop: (fields: Record<string, unknown> = {}) =>
       emit("session_stop", {
         signal: new AbortController().signal,
@@ -422,17 +465,51 @@ test("a stamp on another branch of the session file still holds", async () => {
   expect(await session.stop()).toEqual([]);
 });
 
-test("a host with no getEntries is read on its branch", async () => {
-  const session = host("ses-branch-only", {
-    branchOnly: true,
+test("a resumed session whose record cannot answer loads its older entries once and keeps the stamp they hold", async () => {
+  const session = host("ses-resumed", {
+    resumed: true,
     respond: () => snapshot(at(HOUR_SECONDS), 26 * HOUR_SECONDS),
   });
   session.entries.push({
     type: "custom",
     customType: STALE_ASKS_PROMPTED_ENTRY,
-    data: { session_id: "ses-branch-only", prompted: { [ASK_ID]: T } },
+    data: { session_id: "ses-resumed", prompted: { [ASK_ID]: T } },
   });
-  expect(await session.stop()).toEqual([]);
+  const pass = session.stop();
+  await session.loadStarted;
+  session.finishLoad();
+  expect(await pass).toEqual([]);
+  expect(session.loads()).toBe(1);
+});
+
+test("a resumed session with no stamp whose record cannot answer loads its older entries and still continues the stop: an empty ledger is no move", async () => {
+  const session = host("ses-resumed-unstamped", {
+    resumed: true,
+    respond: () => snapshot(T, 25 * HOUR_SECONDS),
+  });
+  const pass = session.stop();
+  await session.loadStarted;
+  session.finishLoad();
+  expect(reminder(await pass)).toContain(`ask ${ASK_ID}`);
+  expect(session.loads()).toBe(1);
+});
+
+test("a session switch while the stop loads the older entries reaches neither session", async () => {
+  const session = host("ses-load-a", {
+    resumed: true,
+    respond: () => snapshot(T, 25 * HOUR_SECONDS),
+  });
+  const pass = session.stop();
+  await session.loadStarted;
+  session.moveTo("ses-load-b");
+  session.finishLoad();
+  expect(await pass).toEqual([]);
+  await session.end({ willContinue: true });
+  await session.start();
+  session.moveTo("ses-load-a");
+  await session.end({ willContinue: true });
+  await session.start();
+  expect(session.appended).toEqual([]);
 });
 
 test("a fork, under a new session id, inherits none of its parent's stamps", async () => {

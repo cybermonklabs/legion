@@ -145,6 +145,11 @@ interface AttachedHistory {
   announcedUnwatchedThrough: number | undefined;
 }
 
+interface PendingOrder {
+  readonly read: () => Iterable<unknown> | undefined;
+  readonly isCurrent: () => boolean;
+}
+
 interface TranscriptWalk {
   readonly order: ConversationOrder;
   readonly walked: Map<string, number>;
@@ -665,7 +670,7 @@ export class AgentStreamPublisher {
   #historySource: AttachedHistory | undefined;
   #historyEvicted = false;
   #order = new ConversationOrder();
-  #pendingOrder: (() => Iterable<unknown> | undefined) | undefined;
+  #pendingOrder: PendingOrder | undefined;
   #ordering: Generator<undefined, boolean> | undefined;
   #armWhenOrdered = false;
   #observedThrough = 0;
@@ -1118,10 +1123,16 @@ export class AgentStreamPublisher {
     );
   }
 
+  /**
+   * `whole`, the whole transcript, is read once a viewer arms the ring, in slices of the event loop.
+   * The walk checks `isCurrent` after each slice and gives up, publishing nothing, once it answers
+   * false: the transcript it reads belongs to a session the host has left.
+   */
   restore<M>(
     messages: Iterable<M>,
     dispatchMessageIdOf?: (message: M) => string | undefined,
-    whole?: () => Iterable<M> | undefined
+    whole?: () => Iterable<M> | undefined,
+    isCurrent: () => boolean = () => true
   ): boolean {
     const walk = transcriptWalk();
     const placed = this.#placed(messages, walk);
@@ -1141,7 +1152,9 @@ export class AgentStreamPublisher {
     }
     this.#order.adopt(walk.order);
     this.#restoreSlots(slots, dispatchMessageIdOf);
-    if (whole !== undefined && this.#attachedHistory() !== undefined) this.#pendingOrder = whole;
+    if (whole !== undefined && this.#attachedHistory() !== undefined) {
+      this.#pendingOrder = { read: whole, isCurrent };
+    }
     this.#ordering = undefined;
     if (!this.watched && !this.#armWhenOrdered) return false;
     if (this.#pendingOrder === undefined) {
@@ -1182,7 +1195,8 @@ export class AgentStreamPublisher {
   #continueOrdering(announce: boolean): boolean {
     const pending = this.#pendingOrder;
     if (pending === undefined) return false;
-    this.#ordering ??= this.#orderWalk(pending);
+    if (this.#ordering !== undefined && !pending.isCurrent()) return this.#ordered(false, announce);
+    this.#ordering ??= this.#orderWalk(pending.read);
     const walk = this.#ordering;
     const slice = new LoopSlice();
     try {

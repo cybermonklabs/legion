@@ -9,6 +9,7 @@ import {
   LedgerStateSchema,
 } from "@legion/envoy-client/delivery-ledger";
 import { SESSION_ANSWERS_MARKER } from "@legion/envoy-client/session-answers";
+import { customEntries } from "@legion/pi-shared/custom-entry";
 import { liveContext, transcriptPictures } from "@legion/pi-shared/delivery-pictures";
 import {
   HANDLED_ATTEMPT_ENTRY,
@@ -63,6 +64,7 @@ import {
   ROLE_RECORD,
   transcriptRoleRecord,
 } from "./session-records";
+import { STALE_ASK_LEDGERS, STALE_ASKS_PROMPTED_ENTRY, sessionLedgerOf } from "./stale-ask-ledgers";
 import {
   AGENT_STREAM_BRANCH_ENTRY,
   liveContextReducer,
@@ -291,6 +293,17 @@ const custom = (customType: string, data: unknown) => ({ type: "custom", customT
 
 const RETIRED_ANSWERS_ENTRY = "envoy-answers-sent";
 
+function rawStaleAskLedger(
+  entries: readonly unknown[],
+  sessionID: string
+): Readonly<Record<string, string>> | undefined {
+  let recorded: Readonly<Record<string, string>> | undefined;
+  for (const data of customEntries(entries, STALE_ASKS_PROMPTED_ENTRY)) {
+    recorded = sessionLedgerOf(data, sessionID)?.prompted ?? recorded;
+  }
+  return recorded;
+}
+
 const envoyCardEntry = (event: string, card: string) => ({
   type: "custom_message",
   customType: ENVOY_MESSAGE,
@@ -422,6 +435,95 @@ test("sparse follows and resume points restore independently for each addressed 
   expect(resumedAcross(CONSUMER_STATE, entries, entries, "s", ["m5"], RESUME)?.follows).toEqual({
     old: 1,
   });
+});
+
+test("stale-ask ledgers answer each session's newest valid ledger across cuts, past another session's, malformed newer ones and abandoned branches, where the raw read of the resumed entries loses them", () => {
+  const stamp = (hour: number) => new Date(START + hour * HOUR).toISOString();
+  const ledger = (data: unknown) => custom(STALE_ASKS_PROMPTED_ENTRY, data);
+  const parentAsks = Object.fromEntries([
+    ["__proto__", stamp(4)],
+    ["g", stamp(4)],
+  ]);
+  const entries = history([
+    ledger({ session_id: "s", prompted: { a: stamp(0) } }),
+    ledger({ session_id: "other", prompted: { b: stamp(1) } }),
+    { type: "message", message: { role: "user", timestamp: 2, content: "ask" } },
+    ledger({ session_id: "s", prompted: { a: stamp(3), c: stamp(3) } }),
+    ledger({ session_id: "parent", prompted: parentAsks }),
+    { type: "message", message: { role: "assistant", timestamp: 5, content: "answer" } },
+    ledger({ session_id: "s", prompted: { a: stamp(6), e: 42 } }),
+    ledger({ session_id: "s", prompted: { f: stamp(7) } }),
+    ledger({ session_id: "other", prompted: { b: stamp(8), constructor: stamp(8) } }),
+    { type: "message", message: { role: "user", timestamp: 9, content: "again" } },
+    ledger({ session_id: "__proto__", prompted: { d: stamp(10) } }),
+    {
+      type: "custom_message",
+      customType: STALE_ASKS_PROMPTED_ENTRY,
+      data: { session_id: "s", prompted: { z: stamp(11) } },
+    },
+    ledger({ session_id: "s", prompted: "malformed" }),
+    ledger({ session_id: "s" }),
+    ledger({ prompted: { a: stamp(14) } }),
+    ledger({ session_id: 7, prompted: { a: stamp(15) } }),
+    ledger(null),
+    ledger({ session_id: "s", prompted: ["a"] }),
+    { type: "message", message: { role: "user", timestamp: 18, content: "last" } },
+  ]);
+  const branch = entries.filter((entry) => entry.id !== "m7");
+  const newest = {
+    s: { f: stamp(7) },
+    other: { b: stamp(8), constructor: stamp(8) },
+  };
+  expect(rawStaleAskLedger(entries, "s")).toEqual(newest.s);
+  expect(rawStaleAskLedger(entries, "other")).toEqual(newest.other);
+  expect(rawStaleAskLedger(entries, "parent")).toEqual(parentAsks);
+  expect(rawStaleAskLedger(entries, "__proto__")).toEqual({ d: stamp(10) });
+  const cuts = ["m5", "m9", "m12"];
+  for (const query of ["s", "other", "parent", "__proto__", "constructor", "7", "absent"]) {
+    const expected = rawStaleAskLedger(entries, query);
+    expect(fullAnswer(STALE_ASK_LEDGERS, entries, branch, RESUME, query)).toEqual(expected);
+    for (let count = 1; count <= cuts.length; count++) {
+      expect(
+        resumedAcross(STALE_ASK_LEDGERS, entries, branch, query, cuts.slice(0, count), RESUME)
+      ).toEqual(expected);
+    }
+  }
+  const onPath = new Set(branch.map((entry) => entry.id));
+  expect(JSON.stringify(storedState(STALE_ASK_LEDGERS, entries, onPath, "m18", RESUME).state)).toBe(
+    JSON.stringify({
+      ledgers: Object.fromEntries([
+        ["s", newest.s],
+        ["other", newest.other],
+        ["parent", parentAsks],
+        ["__proto__", { d: stamp(10) }],
+      ]),
+    })
+  );
+  const resumed = entries.slice(entries.findIndex((entry) => entry.id === "m12"));
+  for (const query of ["s", "other", "parent", "__proto__"]) {
+    expect(rawStaleAskLedger(entries, query)).toBeDefined();
+    expect(rawStaleAskLedger(resumed, query)).toBeUndefined();
+  }
+});
+
+test("a stale-ask state is refused unless each session's map holds only string stamps", () => {
+  expect(STALE_ASK_LEDGERS.validate(STALE_ASK_LEDGERS.init())).toBe(true);
+  expect(STALE_ASK_LEDGERS.validate({ ledgers: { s: { a: "2026-12-01T00:00:00.000Z" } } })).toBe(
+    true
+  );
+  for (const state of [
+    null,
+    [],
+    {},
+    { ledgers: [] },
+    { ledgers: null },
+    { ledgers: { s: "2026-12-01T00:00:00.000Z" } },
+    { ledgers: { s: [] } },
+    { ledgers: { s: null } },
+    { ledgers: { s: { a: 1 } } },
+  ]) {
+    expect(STALE_ASK_LEDGERS.validate(state)).toBe(false);
+  }
 });
 
 test("notice handed-before-hold markers and duplicate holds never revive or reorder notices", () => {
@@ -711,6 +813,20 @@ test("generated mixed histories preserve every reader answer or fence before ret
             clock_offset: id,
           });
         case 14:
+          if (index % 2 === 0) {
+            return custom(
+              STALE_ASKS_PROMPTED_ENTRY,
+              id % 5 === 4
+                ? { session_id: "s", prompted: "malformed" }
+                : {
+                    session_id: ["s", "other", "parent"][id % 3],
+                    prompted: {
+                      [`ask-${id % 4}`]: new Date(at).toISOString(),
+                      [`ask-${index % 3}`]: new Date(at - HOUR).toISOString(),
+                    },
+                  }
+            );
+          }
           return custom(RETIRED_ANSWERS_ENTRY, {
             after: `user@${index - 1}`,
             blocks: [`${SESSION_ANSWERS_MARKER}\nanswer ${index}`],
@@ -807,6 +923,9 @@ test("generated mixed histories preserve every reader answer or fence before ret
       );
       compare(CONSUMER_STATE, session, consumerSnapshot(entries, session));
     }
+    for (const session of ["s", "other", "parent", "absent"]) {
+      compare(STALE_ASK_LEDGERS, session, rawStaleAskLedger(entries, session));
+    }
     compare(replayLedgerReducer(fence), "whole", replaySnapshot(entries, now), (answer) =>
       restored(answer, now)
     );
@@ -899,7 +1018,7 @@ test("generated mixed histories preserve every reader answer or fence before ret
       branch: transcriptBranchView(branch),
     });
   }
-  expect(checked.size).toBe(12);
+  expect(checked.size).toBe(13);
   expect(successes.size).toBeGreaterThanOrEqual(8);
   expect(fences.get("pi-envoy.handled-attempts")).toBeGreaterThan(0);
   expect(fences.get("pi-envoy.command-receipts")).toBeGreaterThan(0);
@@ -907,6 +1026,8 @@ test("generated mixed histories preserve every reader answer or fence before ret
   expect(fences.get("pi-envoy.card-reads")).toBeGreaterThan(0);
   expect(successes.get("pi-envoy.card-times")).toBeGreaterThan(0);
   expect(fences.get("pi-envoy.card-times")).toBeUndefined();
+  expect(successes.get("pi-envoy.stale-asks")).toBeGreaterThan(0);
+  expect(fences.get("pi-envoy.stale-asks")).toBeUndefined();
 });
 
 test("card reducers preserve prototype and numeric event ids, duplicate records and branch order", () => {
@@ -1330,6 +1451,48 @@ function envoyTraffic(seed: number, cards: number, minutes: number) {
   return { ...generated, cuts };
 }
 
+function askId(ask: number): string {
+  const hex = createHash("sha256").update(`ask-${ask}`).digest("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+const STALE_ASK_SESSIONS = ["s", "other", "parent"];
+
+const OPEN_ASKS_AT_MOST = 20;
+
+function staleAskTraffic(seed: number, ledgers: number) {
+  const generated = generatedHistory(seed, ledgers * 4, START, HOUR / 4, (index, random, at) => {
+    if (index % 4 !== 1) {
+      return {
+        type: "message",
+        message: { role: index % 4 === 0 ? "user" : "assistant", timestamp: at, content: "turn" },
+      };
+    }
+    const session = STALE_ASK_SESSIONS[random(STALE_ASK_SESSIONS.length)];
+    if (random(10) === 0) {
+      return custom(STALE_ASKS_PROMPTED_ENTRY, {
+        session_id: session,
+        prompted: random(2) === 0 ? "malformed" : null,
+      });
+    }
+    const first = Math.floor(index / 8);
+    const open = 1 + random(OPEN_ASKS_AT_MOST);
+    return custom(STALE_ASKS_PROMPTED_ENTRY, {
+      session_id: session,
+      prompted: Object.fromEntries(
+        Array.from({ length: open }, (_, place) => [
+          askId(first + place),
+          new Date(at - random(48) * HOUR).toISOString(),
+        ])
+      ),
+    });
+  });
+  const cuts = generated.branch
+    .filter((_, place) => place > 0 && place % 240 === 0)
+    .map((entry) => String(entry.id));
+  return { ...generated, cuts };
+}
+
 interface StoredRecord {
   readonly cut: string;
   readonly state: unknown;
@@ -1481,6 +1644,22 @@ describe("records built on the record before are those built from every entry un
       waited += actual.waited;
     }
     expect(waited).toBeGreaterThan(0);
+  });
+
+  test("stale-ask ledgers", () => {
+    for (const seed of [1, 2, 3]) {
+      const { entries, branch, cuts, now } = staleAskTraffic(seed, 600);
+      expect(cuts.length).toBeGreaterThan(2);
+      const { stored, refused } = recordsAcross(STALE_ASK_LEDGERS, entries, branch, cuts);
+      expect(refused).toBe(0);
+      for (const session of [...STALE_ASK_SESSIONS, "absent"]) {
+        const expected = rawStaleAskLedger(entries, session);
+        expect(fullAnswer(STALE_ASK_LEDGERS, entries, branch, now, session)).toEqual(expected);
+        expect(resumedRead(STALE_ASK_LEDGERS, entries, branch, stored, now, session)).toEqual(
+          expected
+        );
+      }
+    }
   });
 });
 
@@ -1741,6 +1920,45 @@ test("encoded states stay under fixed bounds as a session grows tenfold", () => 
       );
       expect(size).toBeLessThan(bound);
     }
+  }
+});
+
+test("the stale-ask state holds each session's newest valid ledger and no more as a session grows tenfold", () => {
+  const fullest = {
+    ledgers: Object.fromEntries(
+      STALE_ASK_SESSIONS.map((session) => [
+        session,
+        Object.fromEntries(
+          Array.from({ length: OPEN_ASKS_AT_MOST }, (_, place) => [
+            askId(place),
+            new Date(START).toISOString(),
+          ])
+        ),
+      ])
+    ),
+  };
+  const bound = Buffer.byteLength(JSON.stringify(fullest));
+  for (const ledgers of [300, 3_000]) {
+    const { entries, branch } = staleAskTraffic(8, ledgers);
+    const last = branch.at(-1);
+    expect(entries.at(-1)).toBe(last);
+    const { state } = storedState(
+      STALE_ASK_LEDGERS,
+      entries,
+      new Set(branch.map((entry) => entry.id)),
+      String(last?.id),
+      Date.parse(String(last?.timestamp))
+    );
+    const folded = entries.slice(0, -1);
+    expect(state).toEqual({
+      ledgers: Object.fromEntries(
+        STALE_ASK_SESSIONS.flatMap((session) => {
+          const prompted = rawStaleAskLedger(folded, session);
+          return prompted === undefined ? [] : [[session, prompted]];
+        })
+      ),
+    });
+    expect(Buffer.byteLength(JSON.stringify(state))).toBeLessThanOrEqual(bound);
   }
 });
 

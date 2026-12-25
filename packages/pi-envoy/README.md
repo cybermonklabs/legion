@@ -393,6 +393,7 @@ The host registers the object again for a later binding of its owner, and joins 
 An older host refuses a copy at another path with its ownership error; the copy catches only that refusal and declares nothing.
 The first owner's module hashes and the host's reducer digest rules stay in force.
 A copy that finds another interface version declares nothing, leaving the first publisher and the existing warn-once behavior intact.
+The copy that registered the reducers also declares that a compaction's resume record keeps no entry of any Envoy entry kind (carry rule `none`): on a host with session reducers every reader of those kinds reads a reducer, whose state the record keeps, and on a host with carry rules and no session reducers the plugin keeps full-history admission.
 Version-11 objects may lack the reducer contract; a version-11/version-12 pair is refused before a worker claims or exposes the `legion` tool.
 A copy at another path on an older host is not marked reducer-backed: the host still admits full history before hooks of an extension that registered no reducer, and unrelated extensions still cannot take a reducer id.
 Each reads its own derived state and the loaded tail through `readReducer`, not a transcript rebuilt from picked entries.
@@ -406,6 +407,7 @@ An event named again while a slice may hold it starts a fresh row whose reads lo
 Card-wake status keeps the newest 64 card ids within 8 KiB and every card id shown in such slices, so a card shown again never makes the next record rebuild from every entry; a slice 72 hours old, counted back from the record's time or from the newest message before its cut when that is earlier, goes into one slice that is never forgotten, so a check that asks about an older card no longer among the 64 loads full history rather than counting it unread.
 For card times, the stream keeps a message 72 hours, so it shows a card again only within them.
 Held notices keep the 16 ids handed last, a notice handed again moving to the end, and a 1 KiB filter of every id that window displaced; a notice held again after its id was displaced is read from the whole history.
+The stale-ask ledgers keep the newest valid ledger of each session id the file's ledgers name, with no bound: a ledger replaces its session's, and names only the asks that session had open when it was written.
 These are storage bounds, not reader limits: a query that might need dropped state throws the host's `SessionHistoryNotLoadedError`, loads full history and retries only that pure read before effects.
 Card folds use keyed indexes without changing duplicate ordering or persisted JSON keys.
 The stream and picture readers use the live context without reading pre-cut message bodies.
@@ -538,7 +540,11 @@ aborts first. So neither a mandatory stop that discards continuations, nor a con
 drops after announcing it (it then publishes the same `agent_end` again without `willContinue`),
 nor one cancelled before it runs silences asks the agent did not see. Reading across every branch
 of the session file preserves the cooldown across resume and branch navigation, while a `/fork`
-mints a new session id and inherits no cooldown. Multiple loaded copies of the plugin coordinate
+mints a new session id and inherits no cooldown. The check reads the cooldown through a session
+reducer (`pi-envoy.stale-asks`), so a session opened from its newest compaction reads the one a
+read of every entry gives; where the resume record cannot answer, the check first loads the
+session's older entries, and acts only if the host still has the same session open, not shutting
+down, with the pass not aborted. Multiple loaded copies of the plugin coordinate
 in-process so one stop makes at most one read and one continuation. The check runs in Legion
 sessions as well, stays quiet after a session answers `ready_for_update` until its next run
 starts, and skips `task` subagents, headless runs (`!hasUI`) and continuation stops
@@ -583,9 +589,13 @@ the tmux it runs and reads the layout of (tmux 3.8 writes its layout as JSON, an
 old form). It resolves a bare command name on the caller's PATH, or a relative path against the
 caller's working directory, before it links that absolute path into the session's PATH. On GitHub
 Actions they never skip. `bun run test:omp` runs them in one process, under the one
-`--timeout 50000` and the row-deadline preload, all but the long-session case
-(`extensions/live-stop-long-session-omp.test.ts`), which sends for 90 s and runs alone under
-`--timeout 266000` (`bun run test:omp-long`):
+`--timeout 50000` and the row-deadline preload.
+The short test resumes a 52,606-step transcript, sends through 2 s after the turn, and watches
+the event loop for 2 s after the stopped turn ends. It sends at least 20 messages.
+`bun run test:omp-long` keeps the full acceptance windows: 90 s after the turn and 10 s after Stop.
+It is a plain script (`test/live-stop-long-session-full.ts`), not a test file: it runs the same case
+and checks, and exits 0 on a pass, 1 on a failure, 124 past its internal deadline of 266 s and 2
+when either variable is unset.
 
 ```sh
 LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> LEGION_TEST_TMUX=<tmux> bun run test:omp
@@ -596,8 +606,7 @@ Bazel runs each real-binary file as a target of its own, `bun_test_<file>` (for 
 `//packages/pi-envoy:bun_test_session_answers_omp`), and needs none of the three variables: each
 target runs the pinned Oh My Pi as the declared `omp` tool, a file that starts a session on NATS
 starts a NATS server of its own (the `nats` service), and the tmux place target runs the pinned tmux
-(the `tmux` tool, which sets `LEGION_TEST_TMUX`). Every such target is `small` but the long-session
-case's, `bun_test_live_stop_long_session_omp`, which is `medium` with its own `--timeout 266000`.
+(the `tmux` tool, which sets `LEGION_TEST_TMUX`). The targets are `small` with `--timeout 50000`.
 Bazel declares the `omp` tool for linux x86_64 alone (the pinned release's only Linux archive is
 linux-x64), so Bazel skips these targets on another machine. `extensions/envoy.test.ts` runs in
 three targets, each a part of its rows by name:
@@ -619,9 +628,10 @@ pane that still loads the pre-split package beside the new ones.
 
 The tarball is self-contained: it ships `dist/envoy.js` — bundling every dependency except the OMP
 host packages (`@legion/pi-shared`, `@legion/contracts` and `@legion/envoy-client` are inlined) —
-`dist/THIRD_PARTY_NOTICES`, and eleven skills staged from the repository's `skills/` at `dist/skills`.
+`dist/THIRD_PARTY_NOTICES`, and twelve skills staged from the repository's `skills/` at `dist/skills`.
 `using-dispatch` explains the work record, `asking-well` covers questions for a person, and
 `dispatch-writing-specs` covers specs and plans.
+`dispatch-decision-support` finds linked earlier answers and repository principles for the caller's ask, without choosing for the person.
 The injected `dispatch-first` routes sessions to those skills.
 `envoy`, `agent-secrets`, `asd-ste100` and `plain-words` cover messaging, credentials and writing.
 `spec-statement-review` is read only by a reviewer of a change request of The Spec, before its

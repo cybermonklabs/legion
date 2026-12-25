@@ -27,6 +27,12 @@ claude-envoy is the same design for Claude Code.
 - The session receives only from its durable consumer's relay subject, and answers `done` only once the host wrote the frame or skipped it on purpose.
   So a frame a stop or crash cut off comes back, and the session file's delivery ledger drops a repeat.
 
+- Where Oh My Pi writes a resume record at each compaction, it copies into the record every entry before the cut of a `custom` or `custom_message` type no carry rule names, and once the plugin registers a session reducer, a resumed session's hooks read from the newest compaction on; no reader is handed those copies, which the host keeps only to build the next record.
+  So the extension declares, once per process from the copy that registered its reducers (`declareSessionReducers` in `packages/pi-shared/src/session-reducers.ts`), the carry rule `none` for each kind it writes or once wrote, and the record holds none of the thousands of entries a long session writes.
+  On a host with session reducers, every reader of those kinds reads a reducer, whose state the record stores, the turn-end stale-ask check included: its reducer keeps the newest valid ledger of each session (`pi-envoy.stale-asks` in `src/stale-ask-ledgers.ts`).
+  On a host with carry rules and no session reducers, the plugin keeps full-history admission, so no reader takes a copy either.
+  A new kind joins `ENVOY_UNCARRIED` (`src/session-reducers.ts`), and its readers read a session reducer: a raw read of a resumed session's entries stops at the host's history fence.
+
 - These steps are claude-envoy's too, so a fix lands in both: inbound renders only through `renderInbound`, a person's Send or Aside becomes the user's turn only through `acceptUserTurn`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
 
 - A card reaches the session as an aside that triggers a turn, never as a steer:

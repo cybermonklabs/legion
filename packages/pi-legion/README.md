@@ -100,7 +100,7 @@ A record whose key that filter may hold fences the read, so a false match in the
 These readers do not walk pre-cut entries on a partial resume.
 A missing-history fence loads full history and retries only the pure read, before a claim or other effect.
 Older hosts use the same reducers over full history.
-Every Legion custom type but `experiments` declares the carry rule `none` when the host supports reducers, including the retired `legion-watched-workflows` notice and `legion-controller-records-reread` re-read, so their old bodies are not copied into new records; `experiments` entries stay in records.
+Every Legion custom type but `experiments` declares the carry rule `none` on a host with reducers, and on a host with carry rules and no reducers, where the extension keeps full-history admission, including the retired `legion-watched-workflows` notice and `legion-controller-records-reread` re-read, so their old bodies are not copied into new records; `experiments` entries stay in records.
 `packages/pi-envoy/extensions/session-reducer-copies-omp.test.ts` runs both real plugins as independent and hard-linked bundles on the reducer host, checking that each later copy hands the host the first copy's objects and nonempty canonical reads from both copies.
 
 ## Development install

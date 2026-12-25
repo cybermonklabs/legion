@@ -68,7 +68,11 @@ export function cardWakeHarness(
       timers.push(callback);
       delays.push(delayMs);
     },
-    sessionManager: { getBranch: () => branch, getEntries: () => branch },
+    sessionManager: {
+      getBranch: () => branch,
+      getEntries: () => branch,
+      getSessionId: () => OWN_SESSION,
+    },
   };
   let step = 0;
   const card = (label: string, targeted = false): SentCard => {

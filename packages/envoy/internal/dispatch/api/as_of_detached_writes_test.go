@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestACountedAsOfReadReturnsAfterTheWorkItDetaches checks that the harness
-// collects the search record's insert with the counted read that caused it.
 func TestACountedAsOfReadReturnsAfterTheWorkItDetaches(t *testing.T) {
 	t.Parallel()
 	rig := newAsOfRig(t)

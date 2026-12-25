@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// Two independent engines take their database locks in the same key order. Every task finishes,
-// and each engine's commits for each key follow that engine's submission order.
 func TestTwoEnginesKeepMultiKeyOrderInOneProcess(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)

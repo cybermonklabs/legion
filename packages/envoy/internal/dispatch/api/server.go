@@ -24,9 +24,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/semaphore"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -128,6 +128,8 @@ type Deps struct {
 	// DISPATCH_ACCESS_ACCOUNTS; access_answer.go, servesServiceToken). Empty names none, and those
 	// routes admit no caller.
 	AccessAccounts []ServiceSubject
+	// PrivacyStores maps verified service-account pairs to the stores they represent.
+	PrivacyStores PrivacyStores
 	// NewIssueLabel and NewIssueSession configure the issue the dashboard's search bar files
 	// from the words a person typed when those words match nothing it found
 	// (GET /api/v1/settings/new-issue and GET /api/v2/settings/new-issue; cmd/dispatch:
@@ -463,7 +465,7 @@ type Deps struct {
 	// that fake. This clock also runs the keyed run bound (IdempotencyRunLimit), the claim,
 	// settlement and release bookkeeping bounds (claimRequestKey, settleRequestKey,
 	// releaseRequestKey), the ticker for lease renewals (keyedLeaseRenewal, renewRequestKeyLease),
-	// and the slow-write hook's delay (waitSlowWrite). It runs the related-item check's meaning
+	// and the slow-write hook's delay (slowedByTestHook). It runs the related-item check's meaning
 	// deadline (relatedMeaningAllowance) and cross-project grace (crossProjectGrace), its record
 	// and retry bounds (relatedRecordTimeout, relatedRecordRetryTimeout), the bound on embedQuery
 	// (searchEmbedTimeout), and the near-copy gate and record bounds (duplicateGate,
@@ -562,6 +564,8 @@ type DepsInput struct {
 	// Admins and AccessAccounts are DISPATCH_ADMINS and DISPATCH_ACCESS_ACCOUNTS; see Deps.
 	Admins         []string
 	AccessAccounts []ServiceSubject
+	// PrivacyStores is the configured service-account-to-store list. See Deps.
+	PrivacyStores PrivacyStores
 	// NewIssueLabel and NewIssueSession are the two new-issue settings; see Deps. A label longer
 	// than one an issue may carry, or a session id that is no session id, refuses startup.
 	NewIssueLabel   string
@@ -856,6 +860,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		CIStamps:                     input.CIStamps,
 		Admins:                       input.Admins,
 		AccessAccounts:               input.AccessAccounts,
+		PrivacyStores:                input.PrivacyStores,
 		NewIssueLabel:                newIssue.Label,
 		NewIssueSession:              newIssue.Session,
 		SpecForm:                     *specForm,
@@ -1402,13 +1407,13 @@ func registerAgentFrameRelayLatency(registry *metrics.Registry) *metrics.Histogr
 }
 
 // register is Register, answering the server it mounted, whose delivery hub and event stream
-// relay a test waits out before its database closes. It is also called with an empty Deps, as
-// TestTheDeploymentsRelatedCheckAllowanceIsTheDocumentedBound does, so it must stay cheap and must
-// not dial or read the nil Store: whatever reaches the database or the network starts later, from
-// a handler, the relay's first subscriber or the hub's, or on a goroutine of its own, as the event
-// log's boot mark does (takeBootMark), for a server that has a Store. The test hooks' listener is
-// one of those: it needs Deps.TestHooksEnabled and a Store and dials on a goroutine of its own,
-// since a process has to be listening before another process calls a hook.
+// relay a test waits out before its database closes. It is also called with an empty Deps, so it
+// must stay cheap and must not dial or read the nil Store: whatever reaches the database or the
+// network starts later, from a handler, the relay's first subscriber or the hub's, or on a
+// goroutine of its own, as the event log's boot mark does (takeBootMark), for a server that has a
+// Store. The test hooks' listener is one of those: it needs Deps.TestHooksEnabled and a Store and
+// dials on a goroutine of its own, since a process has to be listening before another process
+// calls a hook.
 func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")

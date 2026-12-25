@@ -30,10 +30,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// CheckStatesOwedChannel is the Postgres channel check_states_owe notifies each time it marks an
-// issue's check states owed, and the trigger check_states_owed_notify_later (migration
-// 20261216210824) each time a mark due later is inserted: the wake of the settler's loop
-// (runCheckStates).
 const CheckStatesOwedChannel = "dispatch_check_states_owed"
 
 const checkStatesLeasePrefix = "check-states:"
@@ -528,7 +524,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			return computed, err
 		}
 	}
-	heads, err := c.heads.HeadsAttributedTo(ctx, c.pool, issue, delivery.HeadAnswers{})
+	heads, err := c.heads.HeadsAttributedTo(ctx, c.pool, issue, delivery.HeadAnswers{}, nil)
 	if err != nil {
 		return computed, err
 	}

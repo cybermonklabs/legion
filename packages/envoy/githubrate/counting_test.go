@@ -56,11 +56,6 @@ func (r *recorder) wantCalls(t *testing.T, what string, want ...Call) {
 	}
 }
 
-// A call the App's JWT signs (WithApp) is counted under the App, app-<id>, though it carries no
-// registered token, and AppJWT counts each answered one by caller kind for the process's life. It
-// holds no window: no installation's own counts take it, and a GraphQL answer to it costs no
-// points. A 304 under the App is no call, as anywhere. The same request with no mark is counted
-// under installation none, and a registered token's call is its installation's, marked or not.
 func TestAnAppJWTAnswerIsCountedUnderTheApp(t *testing.T) {
 	reset := time.Now().Add(time.Hour).Truncate(time.Second)
 	_, server := newLimitServer(t, byPath(reset))
@@ -136,12 +131,6 @@ func graphQLAnswer(t *testing.T) http.Header {
 	return header
 }
 
-// A GraphQL answer to a registered token costs the points by which its X-RateLimit-Used rose over
-// the largest used count its window held, from the real answer GitHub gave (testdata): the first
-// answer of a window sets that count and costs none, an equal or a lower used count costs none,
-// and the window holds each caller kind's points until a new window starts, whose first answer
-// costs none again. An answer to the App's JWT or to a token nobody registered holds no window and
-// costs none.
 func TestGraphQLPointsAreTheChangeOfTheUsedCount(t *testing.T) {
 	captured := graphQLAnswer(t)
 	used, err := strconv.Atoi(captured.Get("X-RateLimit-Used"))
@@ -219,9 +208,6 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
 
-// A client that reads an answer's body between CountingTransport and ReceiptTransport, as
-// githubapp's classifier does, still records the call's Duration to the answer's headers, as Call
-// says, and not through that read.
 func TestACountedCallIsTimedToItsAnswersHeadersOverAReceiptLayer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		counter := NewCounter()
@@ -250,8 +236,6 @@ func TestACountedCallIsTimedToItsAnswersHeadersOverAReceiptLayer(t *testing.T) {
 	})
 }
 
-// A call a closed receipt stream refuses never reaches GitHub, so the counter counts nothing of it
-// and tells its recorder nothing, though the refusal reaches the counting layer as an error.
 func TestACallAClosedReceiptStreamRefusesIsNoCall(t *testing.T) {
 	counter := NewCounter()
 	calls := recording(counter)
@@ -273,12 +257,6 @@ func TestACallAClosedReceiptStreamRefusesIsNoCall(t *testing.T) {
 	calls.wantCalls(t, "a call the closed stream refused")
 }
 
-// Every call is counted under the budget GitHub's X-RateLimit-Resource names, search as much as
-// core, and under none where the answer names none; a call with no registered token under
-// installation none; and a call that got no answer under status class error and resource none.
-// The windows, and so the own counts, still hold the core and GraphQL answers of registered
-// tokens alone. GET /rate_limit, which costs nothing, and a 304, which GitHub charges nothing for,
-// are no call, and nothing records them.
 func TestAnAnswerNamingAnotherResourceIsCountedUnderIt(t *testing.T) {
 	reset := time.Now().Add(time.Hour).Truncate(time.Second)
 	_, server := newLimitServer(t, func(r *http.Request) (string, time.Time) {

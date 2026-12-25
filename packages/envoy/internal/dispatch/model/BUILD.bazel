@@ -48,6 +48,7 @@ go_test(
         "-test.skip",
         anchored(CHECK_STATES_TESTS),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/model/model_test.tsv",
     data = [
         "testdata/cases/ask-answer-lines.json",
         "//packages/contracts:fixtures/dispatch-event-body.json",  # keep
@@ -87,5 +88,6 @@ go_test_part(
         "-test.run",
         anchored(CHECK_STATES_TESTS),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/model/model_check_states_test.tsv",
     data = ["//packages/contracts:check_state_contract"],
 )

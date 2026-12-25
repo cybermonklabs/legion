@@ -13,9 +13,12 @@ body: |-
     cut rebuilds the stream without older entries. A viewer's first watch of a ring restored behind
     the cut, a rebuild of a watched ring, and a page of older turns load them before reading them,
     and a refresh or a viewer's answer that waited acts only while its session is still open.
-    Older hosts use the same reducers over full history. Plugin bundles keep the host's
-    history-fence constructor external, and no plugin custom entry is copied into a
-    reducer-enabled resume record, the AskGate verdicts and records older builds wrote included.
+    The turn-end stale-ask check reads its cooldown from a file reducer that keeps the newest
+    valid ledger of each session id, and acts on a load of older entries only while the same
+    session is still open. Older hosts use the same reducers over full history. Plugin bundles
+    keep the host's history-fence constructor external, and no plugin custom entry is copied
+    into a reducer-enabled resume record, the stale-ask ledgers and the AskGate verdicts and
+    records older builds wrote included.
 time: 2026-12-05T12:03:53Z
 custom:
     Issue: INFRA-7923

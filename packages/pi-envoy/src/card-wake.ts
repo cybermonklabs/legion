@@ -7,7 +7,7 @@ import type {
   SessionContext,
   SessionReducer,
 } from "@legion/pi-shared/pi-types";
-import type { HistoryManager } from "@legion/pi-shared/session-history";
+import type { HISTORY_MOVED, HistoryManager } from "@legion/pi-shared/session-history";
 import type { ReducerManager } from "@legion/pi-shared/session-reducers";
 import { shorterInterval } from "@legion/pi-shared/shorter-interval";
 import {
@@ -72,7 +72,7 @@ export interface CardWakeDeps {
     context: CardWakeContext,
     cards: ReadonlySet<string>,
     owed: ReadonlySet<string>
-  ) => number | Promise<number>;
+  ) => number | Promise<number | typeof HISTORY_MOVED>;
 }
 
 export type CardWakeStep =
@@ -424,8 +424,8 @@ export class CardWake {
     const unread = pending.size === 0 ? 0 : this.#deps.unreadCards(context, pending, this.#owed);
     if (unread instanceof Promise) {
       const generation = this.#checkGeneration;
-      await unread;
-      if (generation === this.#checkGeneration) this.#arm(context);
+      const answer = await unread;
+      if (typeof answer === "number" && generation === this.#checkGeneration) this.#arm(context);
       return;
     }
     this.#seen = [];

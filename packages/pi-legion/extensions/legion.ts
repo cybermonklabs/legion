@@ -56,7 +56,7 @@ import {
   sessionActivity,
   sessionActivityRequest,
 } from "@legion/pi-shared/session-activity";
-import { historyFence, readHistory } from "@legion/pi-shared/session-history";
+import { HISTORY_MOVED, historyFence, readHistory } from "@legion/pi-shared/session-history";
 import { declareSessionReducers, readReducer } from "@legion/pi-shared/session-reducers";
 import { stallLimits, stallSweepMs } from "@legion/pi-shared/stall-limits";
 import {
@@ -523,6 +523,7 @@ export default function legionExtension(pi: PiApi): void {
       "pi-legion trial journal"
     );
     const journaled = reading instanceof Promise ? await reading : reading;
+    if (journaled === HISTORY_MOVED) return;
     for (const [index, record] of records.entries()) {
       if (!journaled[index]) pi.appendEntry("experiments", record);
     }
@@ -539,7 +540,7 @@ export default function legionExtension(pi: PiApi): void {
     const restored = restoring instanceof Promise ? await restoring : restoring;
     await titleSession(context);
     paneContext = context;
-    phaseReminder.restore(restored);
+    if (restored !== HISTORY_MOVED) phaseReminder.restore(restored);
     const session = classifySession(process.env);
     if (session.kind === "not-legion") return;
     const refusal = envoyPluginRefusal();
@@ -646,6 +647,7 @@ export default function legionExtension(pi: PiApi): void {
     if (!roster) return ordinary();
     const lineage = trialLineageFor(roster);
     const answer = await lineage.resolveChild(sessionID);
+    if (context.sessionManager.getSessionId() !== sessionID) return undefined;
     if (!answer || answer.kind === "no-trial") return ordinary();
     if (answer.kind === "unverified") {
       const rootSessionId = answer.rootSessionID ?? lineage.soleRootSessionID();
@@ -689,7 +691,8 @@ export default function legionExtension(pi: PiApi): void {
       () => readReducer(context.sessionManager, reducers.notices, notice.id),
       "pi-legion workspace notice"
     );
-    if (checking instanceof Promise ? await checking : checking) return undefined;
+    const resent = checking instanceof Promise ? await checking : checking;
+    if (resent === HISTORY_MOVED || resent) return undefined;
     if (recreatedNotice !== notice) return undefined;
     resentNoticeId = notice.id;
     return { message: workspaceRecreatedMessage(notice) };

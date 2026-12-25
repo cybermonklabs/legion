@@ -510,6 +510,29 @@ func fifthSetBack(r *doneByChecksRig, third string) string {
 	}
 	before := toldOn(third)
 	architect := r.worker(claim.RoleArchitect)
+	r.awaitHolds(architect)
+	statusCode, body := r.agent(http.MethodPatch, "/api/v1/issues/"+fifth, map[string]any{
+		"status": record.DoneStatus, "actor": map[string]string{"kind": "session", "id": architect.session},
+	})
+	var refusal api.Failure
+	if statusCode != http.StatusConflict || json.Unmarshal(body, &refusal) != nil ||
+		refusal.Code != "ISSUE_CHECKS_NOT_PASSING" || !strings.Contains(refusal.Error, doneByChecksCheck+" (no, no_result)") {
+		t.Fatalf("%s's done on %s without a pass = %d %s, want 409 ISSUE_CHECKS_NOT_PASSING naming %s with no result",
+			architect.token, fifth, statusCode, body, doneByChecksCheck)
+	}
+	r.on(fifth)
+	pass := r.recordCheck("dispatch://"+fifth+"/artifact/verification-md#b-"+doneByChecksCheck, "pass", doneByChecksGearsMerge)
+	r.awaitCloseReadApplied(fifth, "the Verification pass", r.awaitResultFact(pass), eachPasses(doneByChecksCheck))
+	r.awaitIssue(fifth, "the Verification pass without a production report", func(issue api.Issue) error {
+		if err := inVerifying(issue); err != nil {
+			return err
+		}
+		if productionOf(issue) == nil {
+			return fmt.Errorf("the child has no open production check to hold its close")
+		}
+		return nil
+	})
+	r.on(third)
 	seq := r.sessionStatus(fifth, architect, record.DoneStatus)
 	r.awaitApplied("the owning architect's done on "+fifth, fifth, func(event doneByChecksEvent) bool { return event.Seq == seq })
 	r.awaitIssue(fifth, "the architect's done", inVerifying)
@@ -557,23 +580,16 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 	}
 	planner := r.worker(claim.RolePlanner)
 	prompt := r.taskOf(planner)
-	moves := r.standIn.refWritesOf(branch)
-	if len(moves) == 0 || moves[len(moves)-1].sha != later || moves[len(moves)-1].caller != "daemon" {
-		t.Fatalf("the writes of %s on GitHub at the change's first task are %+v, want the daemon's move to main's head %s", branch, moves, later)
-	}
-	if head := r.standIn.head(branch); head != later {
-		t.Fatalf("%s stands at %s on GitHub at the change's first task, want main's head %s", branch, head, later)
-	}
 	start := fmt.Sprintf("legion working-copy --branch %s --base main --merged-head %s", branch, stepRecordsHead)
-	if !strings.Contains(prompt.Message, start) {
-		t.Fatalf("the next change's first task of %s does not name `%s`, the start of its working copy at %s: %q", planner.token, start, branch, prompt.Message)
+	if strings.Contains(prompt.Message, "legion working-copy --branch ") {
+		t.Fatalf("the planner of the next change was offered branch preparation: %q", prompt.Message)
 	}
 	if !strings.Contains(prompt.Message, doneByChecksCheck) {
 		t.Fatalf("the next change's first task of %s names no check %s", planner.token, doneByChecksCheck)
 	}
-	t.Logf("generation 2 of %s started: the daemon's %s of %s to %s, then %s's first task, which names `%s` and %s",
-		first, moves[len(moves)-1].method, branch, later, planner.token, start, doneByChecksCheck)
+	t.Logf("generation 2 of %s started: %s's first task names %s without branch preparation", first, planner.token, doneByChecksCheck)
 	r.finish(planner, "plan", api.HandoffCompleteRequest{Summary: "planned the change"}, phase.Implementing)
+	r.standIn.prepareRepairBranch(branch)
 	r.standIn.open(doneByChecksSecondPull, branch, doneByChecksSecondHead)
 	opened := r.publishPull(doneByChecksSecondPull, "opened")
 	t.Logf("the pull request's opened fact applied: processed_events row (source github, event_id %s, processed_at %s) of #%d at %s",
@@ -719,7 +735,9 @@ func sixthHeldByItsOpenChange(r *doneByChecksRig, sixth string) {
 		return nil
 	})
 	r.walkPlanning()
-	r.standIn.open(doneByChecksSecondPull, claim.IssueBranch(sixth), doneByChecksSecondHead)
+	branch := claim.IssueBranch(sixth)
+	r.standIn.prepareRepairBranch(branch)
+	r.standIn.open(doneByChecksSecondPull, branch, doneByChecksSecondHead)
 	opened := r.publishPull(doneByChecksSecondPull, "opened")
 	r.awaitProcessed("github", opened)
 	r.awaitAnswerOf(doneByChecksBeforeCheck, fmt.Sprintf("#%d opened", doneByChecksSecondPull), subjectNamed(doneByChecksSecondHead))
@@ -791,6 +809,7 @@ func TestANextChangeNeedsAPassAtItsOwnHead(t *testing.T) {
 		return nil
 	})
 	r.walkPlanning()
+	r.standIn.prepareRepairBranch(branch)
 	r.standIn.open(doneByChecksSecondPull, branch, doneByChecksSecondHead)
 	opened := r.publishPull(doneByChecksSecondPull, "opened")
 	r.awaitProcessed("github", opened)
@@ -1124,7 +1143,9 @@ func TestARequestOnAMergedIssueEndsWithNoPullRequestOnAFreshAssessment(t *testin
 		{title: doneByChecksTitle, verification: doneByChecksBothChecks, number: doneByChecksPull, head: stepRecordsHead},
 	}})
 	key := r.key
-	first := closedByAPersonAfterItsMerge(r, key)
+	first, firstPass := closedByAPersonAfterItsMerge(r, key)
+	r.person(http.MethodPost, "/api/v1/results/"+firstPass+"/retract",
+		map[string]string{"reason": "The original observation does not stand for the fresh assessment."}, http.StatusCreated, nil)
 	gates := r.forgetMerge(key)
 	sent := r.controllerRequest(key)
 	requestTaken(r, key, gates, sent)
@@ -1133,7 +1154,16 @@ func TestARequestOnAMergedIssueEndsWithNoPullRequestOnAFreshAssessment(t *testin
 	closesOnTheNewAssessment(r, key, first)
 }
 
-func closedByAPersonAfterItsMerge(r *doneByChecksRig, issue string) record.ProductionCheck {
+func newPersonClosedMergeRig(t *testing.T) *doneByChecksRig {
+	t.Helper()
+	return newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester,
+		issues: []doneByChecksIssueSpec{
+			{title: doneByChecksTitle, verification: doneByChecksBothChecks, number: doneByChecksPull, head: stepRecordsHead},
+		},
+	})
+}
+
+func closedByAPersonAfterItsMerge(r *doneByChecksRig, issue string) (record.ProductionCheck, string) {
 	t := r.t
 	t.Helper()
 	r.walkToMergingPassingBefore(doneByChecksPull, stepRecordsHead)
@@ -1161,11 +1191,14 @@ func closedByAPersonAfterItsMerge(r *doneByChecksRig, issue string) record.Produ
 	if check.Open() || check.Outcome != record.CheckRecorded || check.Generation != 1 || check.Number != doneByChecksPull || check.MergeSHA != doneByChecksMergeCommit {
 		t.Fatalf("%s's production check after its pass is %+v, want generation 1's closed recorded at #%d and %s", issue, check, doneByChecksPull, doneByChecksMergeCommit)
 	}
+	r.heldOutbox.hold(issue, record.OutboxKindCloseRead)
+	pass := r.recordCheck(doneByChecksCheck, "pass", doneByChecksMergeCommit)
 	r.person(http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": record.DoneStatus}, http.StatusOK, nil)
 	r.awaitIssue(issue, "a person's done", inPhase(phase.Done))
+	r.heldOutbox.releaseKind(issue, record.OutboxKindCloseRead)
 	r.awaitCloseMessage(issue)
 	r.awaitNoRoleHolders(issue)
-	return check
+	return check, pass
 }
 
 func (r *doneByChecksRig) awaitCloseMessage(issue string) {
@@ -1414,24 +1447,18 @@ func requestTaken(r *doneByChecksRig, issue string, gates map[record.DesignStep]
 func changeStarted(r *doneByChecksRig, issue string, sent int) {
 	t := r.t
 	t.Helper()
-	branch := claim.IssueBranch(issue)
 	planner := r.worker(claim.RolePlanner)
-	if task := r.taskOf(planner); !strings.Contains(task.Message, fmt.Sprintf("legion working-copy --branch %s --base main --merged-head %s", branch, stepRecordsHead)) {
-		t.Fatalf("the first task of %s names no start of its working copy at %s with the merged head %s: %q", planner.token, branch, stepRecordsHead, task.Message)
-	}
-	moves := r.standIn.refWritesOf(branch)
-	if len(moves) == 0 || moves[len(moves)-1].sha != doneByChecksMergeCommit || moves[len(moves)-1].caller != "daemon" {
-		t.Fatalf("the writes of %s on GitHub at the change's first task are %+v, want the daemon's move to main's head %s", branch, moves, doneByChecksMergeCommit)
+	if task := r.taskOf(planner); strings.Contains(task.Message, "legion working-copy --branch ") {
+		t.Fatalf("the first task of %s offers branch preparation: %q", planner.token, task.Message)
 	}
 	after, _ := r.standIn.requestsSince(sent)
 	read := fmt.Sprintf("daemon GET /repos/%s/pulls/%d", liveRepo, doneByChecksPull)
-	if row := r.issueRow(issue); !slices.Contains(after, read) || row.Merge.Head != stepRecordsHead || row.Merge.Base != "main" {
-		t.Fatalf("%s's snapshot at the change's first task is %+v after the daemon's requests %v, want the base main and the final head %s that %s fills",
-			issue, row.Merge, after, stepRecordsHead, read)
+	if row := r.issueRow(issue); !slices.Contains(after, read) || row.NextChangeStart.Head != stepRecordsHead || row.NextChangeStart.Number != doneByChecksPull {
+		t.Fatalf("%s's next-change start at the planner's first task is %+v after %v, want #%d's head %s from %s",
+			issue, row.NextChangeStart, after, doneByChecksPull, stepRecordsHead, read)
 	}
 	planner.endTurn()
-	t.Logf("the change of %s started: the daemon's %s of %s to %s, %s, and the first task names the start of the working copy at %s",
-		issue, moves[len(moves)-1].method, branch, doneByChecksMergeCommit, read, branch)
+	t.Logf("the change of %s started: %s confirmed the previous head, and the planner got no branch preparation", issue, read)
 }
 
 func endedOnTheOwnersWithdrawal(r *doneByChecksRig, issue string) {
@@ -1501,52 +1528,32 @@ func closesOnTheNewAssessment(r *doneByChecksRig, issue string, first record.Pro
 	}
 }
 
-func TestANextChangesBranchWithLaterCommitsTellsTheOwnerToMergeItsBase(t *testing.T) {
+func TestANextChangesStartLeavesLaterBranchCommitsAlone(t *testing.T) {
 	t.Parallel()
-	r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester,
-		issues: []doneByChecksIssueSpec{
-			{title: doneByChecksTitle, verification: doneByChecksBothChecks, number: doneByChecksPull, head: stepRecordsHead},
-		}})
+	r := newPersonClosedMergeRig(t)
 	key := r.key
 	branch := claim.IssueBranch(key)
 	closedByAPersonAfterItsMerge(r, key)
-	pool := r.st.Pool()
-	recordOutboxWrites(t, pool)
 	writes := len(r.standIn.refWritesOf(branch))
 	later := r.standIn.commitOnBranch(branch, doneByChecksBranchLaterCommit)
 	r.person(http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "todo"}, http.StatusOK, nil)
 
 	planner := r.worker(claim.RolePlanner)
 	prompt := r.taskOf(planner)
-	if start := fmt.Sprintf("legion working-copy --branch %s --base main --merged-head %s", branch, stepRecordsHead); !strings.Contains(prompt.Message, start) {
-		t.Fatalf("the planner's first task of the next change does not name `%s`: %q", start, prompt.Message)
+	if strings.Contains(prompt.Message, "legion working-copy --branch ") {
+		t.Fatalf("the planner's first task of the next change offers branch preparation: %q", prompt.Message)
+	}
+	r.finish(planner, "plan", api.HandoffCompleteRequest{Summary: "planned the change"}, phase.Implementing)
+	implementer := r.worker(claim.RoleImplementer)
+	start := fmt.Sprintf("legion working-copy --branch %s --base main --merged-head %s", branch, stepRecordsHead)
+	if task := r.taskOf(implementer); !strings.Contains(task.Message, start) {
+		t.Fatalf("the implementer's first task of the next change does not name `%s`: %q", start, task.Message)
 	}
 	if head := r.standIn.head(branch); head != later {
 		t.Fatalf("%s on GitHub at the next change's first task stands at %s, want %s, the commit after its merged head", branch, head, later)
 	}
 	if moves := r.standIn.refWritesOf(branch); len(moves) > writes {
 		t.Fatalf("GitHub took the writes %+v of %s after the person's todo, want none: its tip %s is work the merge does not hold", moves[writes:], branch, later)
-	}
-
-	if written, standing := outboxWrites(t, pool, key, record.OutboxKindIssueBranch), outboxRowsOfKind(t, pool, key, record.OutboxKindIssueBranch); written < 2 || standing != 0 {
-		t.Fatalf("%s's next change wrote %d issue_branch rows, %d of them standing, at the planner's first task; want the admission's and the gate opening's, each run", key, written, standing)
-	}
-	testwait.WithinPolling(t, 30*time.Second, 100*time.Millisecond, "the delivery of every next-change-workspace notice of "+key, func() bool {
-		return len(noticesOfKind(t, pool, key, "next-change-workspace")) == 0
-	})
-	notices := r.architectNotices(key, "next-change-workspace")
-	if len(notices) != 1 {
-		t.Fatalf("the owning architect of %s was told %d next-change-workspace notices of its one next change, want one: %+v", key, len(notices), notices)
-	}
-	for _, name := range []string{branch, later, "main"} {
-		if !strings.Contains(notices[0].Payload, name) {
-			t.Fatalf("the owning architect of %s was told %q, want it to name %s", key, notices[0].Payload, name)
-		}
-	}
-	ownerSentences := noticeSentences(notices[0].Payload)
-	ownerLast := ownerSentences[len(ownerSentences)-1]
-	if !strings.Contains(ownerLast, "main") {
-		t.Fatalf("the last sentence of the owner's notice = %q, want it to name main", ownerLast)
 	}
 }
 
@@ -1721,11 +1728,9 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 			}
 			implementer := r.worker(claim.RoleImplementer)
 			r.taskOf(implementer)
-			base := r.standIn.head("main")
-			if head := r.standIn.head(claim.IssueBranch(r.key)); head != base {
-				t.Fatalf("the repair's branch starts at %s, want main's %s before its new commit", head, base)
-			}
-			r.standIn.open(doneByChecksSecondPull, claim.IssueBranch(r.key), doneByChecksSecondHead)
+			branch := claim.IssueBranch(r.key)
+			base := r.standIn.prepareRepairBranch(branch)
+			r.standIn.open(doneByChecksSecondPull, branch, doneByChecksSecondHead)
 			opened := r.publishPull(doneByChecksSecondPull, "opened")
 			r.awaitProcessed("github", opened)
 			r.awaitIssue(r.key, "the repair's own nonempty pull request", func(issue api.Issue) error {
@@ -1741,4 +1746,12 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 			}
 		})
 	}
+}
+
+func (g *doneByChecksGitHub) prepareRepairBranch(branch string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	base := g.refs["main"]
+	g.refs[branch] = base
+	return base
 }

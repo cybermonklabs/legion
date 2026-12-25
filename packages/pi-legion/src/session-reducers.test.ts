@@ -528,6 +528,7 @@ test("a record the saturated filter holds but the journal never did fences past 
     return entries;
   };
   const manager = {
+    getSessionId: () => "ses_trial_journal",
     getBranch: behindCut,
     getEntries: behindCut,
     isHistoryLoaded: () => loaded,

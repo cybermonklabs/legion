@@ -101,6 +101,7 @@ import type { ConnectionOptions, NatsConnection } from "nats";
 import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
 import type { resetNatsConnectForTests as ResetNatsConnectForTests } from "../../pi-envoy/extensions/envoy";
 import pkg from "../package.json";
+import { TrialPromptLineage } from "../src/arm-prompt-exposure";
 import {
   type CapabilityHost,
   ENVOY_TOOL_NAMES,
@@ -1402,6 +1403,59 @@ describe("live arm launch", () => {
     }
   );
 
+  test.each([
+    ["verified", true],
+    ["unverified", false],
+  ] as const)(
+    "a Task child with %s ancestry whose host moves to another session while its trial lineage resolves prepares, reads and journals nothing",
+    async (_case, verified) => {
+      const { worker, child, childContext } = await taskChildTrial({
+        arm: "rewrite",
+        passage: "Read the rewritten passage.",
+        verified,
+      });
+      let moved = false;
+      const resolveChild = TrialPromptLineage.prototype.resolveChild;
+      const resolving = spyOn(TrialPromptLineage.prototype, "resolveChild").mockImplementation(
+        async function (this: TrialPromptLineage, ...args) {
+          const answer = await resolveChild.apply(this, args);
+          moved = true;
+          return answer;
+        }
+      );
+      onTestFinished(() => {
+        resolving.mockRestore();
+      });
+      const readOnMoved: string[] = [];
+      const read =
+        (member: string): (() => unknown[]) =>
+        () => {
+          if (moved) readOnMoved.push(member);
+          return [];
+        };
+      const childID = childContext.sessionManager.getSessionId();
+      const context: SessionContext = {
+        ...childContext,
+        sessionManager: {
+          ...childContext.sessionManager,
+          getSessionId: () => (moved ? "ses_task_trial_moved_to" : childID),
+          getEntries: read("getEntries"),
+          getBranch: read("getBranch"),
+        },
+      };
+
+      const prepared = await hook(child.handlers, "before_agent_start")(
+        { prompt: "Read the repository.", systemPrompt: ["Task child instructions."] },
+        context
+      );
+      expect(prepared).toBeUndefined();
+      expect(readOnMoved).toEqual([]);
+      await hook(child.handlers, "before_provider_request")({}, childContext);
+      expect(experimentEntries(child)).toEqual([]);
+      expect(experimentEntries(worker)).toEqual([]);
+    }
+  );
+
   const journaled = (data: unknown): AppendedEntry => ({
     type: "custom",
     customType: "experiments",
@@ -1547,6 +1601,54 @@ describe("live arm launch", () => {
         if (read === "partial") expect(resumed.loads()).toBe(loads);
       }
     }
+  });
+
+  test("an authenticated root whose host moves to another session while its intent's older entries load journals nothing into the session it moved to", async () => {
+    const pane = await claimPane({
+      role: "implementer",
+      issue: "REPO-43",
+      sessionId: "ses_trial_compacted_moved",
+    });
+    const file = promptPath(pane);
+    await writeArmManifest(pane, file);
+    process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = `${file}.arms.json`;
+    await pane.start();
+    const beforeAgentStart = hook(pane.handlers, "before_agent_start");
+    const children = Array.from({ length: 16 }, (_, index) =>
+      journaled({
+        v: 1,
+        live: { issueKey: null, ancestry: "unverified", rootSessionId: `ses_child_${index}` },
+      })
+    );
+    const mark = pane.entries.length;
+    const appended = () => pane.entries.slice(mark);
+    const resumed = resumedFromCut(
+      pane.context.sessionManager,
+      [journaled(rootIntent), ...children],
+      appended
+    );
+    let moved = false;
+    const asked = resumed.sessionManager;
+    const readAsked = asked.readReducer;
+    if (readAsked === undefined) throw new Error("the resumed stand-in reads no reducer");
+    const context: SessionContext = {
+      ...pane.context,
+      sessionManager: {
+        ...asked,
+        getSessionId: () => (moved ? "ses_trial_moved_to" : asked.getSessionId()),
+        loadHistory: async (reason) => {
+          await asked.loadHistory?.(reason);
+          moved = true;
+        },
+        readReducer: (reducer, query) =>
+          moved
+            ? reducer.read(foldReducer(reducer, [], []), Date.now(), query)
+            : readAsked(reducer, query),
+      },
+    };
+    await beforeAgentStart(preparation(), context);
+    expect(resumed.loads()).toBe(1);
+    expect(appended()).toEqual([]);
   });
 
   test("a Task child resumed from its newest compaction journals its trial record as a full read does", async () => {

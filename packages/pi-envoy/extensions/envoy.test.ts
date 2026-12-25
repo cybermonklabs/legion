@@ -130,7 +130,6 @@ import envelopeWithoutRole from "../../contracts/fixtures/envelope-without-role.
   type: "json",
 };
 import { version as packageVersion } from "../package.json" with { type: "json" };
-import { CARD_DELIVERED_ENTRY } from "../src/card-age";
 import { COMMAND_RECEIPT_ENTRY, readLateCommandReceipt } from "../src/dispatch-command-receipts";
 import {
   newestReplayState,
@@ -961,7 +960,7 @@ describe("the live view's stop", () => {
   });
 
   test.each([false, true])(
-    "a synchronous abort exception releases withdrawn claims without a ledger or private entry (synchronous agent_end: %s)",
+    "a synchronous abort exception releases withdrawn claims without a ledger or private entry (synchronous agent_end: %j)",
     async (synchronousEnd) => {
       const hostAnswer = Promise.withResolvers<UserInputResult>();
       const host = createQueuedInputHost(() => hostAnswer.promise);
@@ -20856,14 +20855,11 @@ describe("envoy OMP extension", () => {
 
     test("the first model request after a resume reads a long branch in slices of the event loop", async () => {
       const session = "ses_delivery";
-      let slow = false;
+      let reading = false;
       const held = (entry: Record<string, unknown>) =>
         new Proxy(entry, {
           get(target, key, receiver) {
-            if (key === "type" && slow) {
-              const end = performance.now() + 0.1;
-              while (performance.now() < end);
-            }
+            if (key === "type" && reading) jest.advanceTimersByTime(0.1);
             return Reflect.get(target, key, receiver);
           },
         });
@@ -20881,22 +20877,29 @@ describe("envoy OMP extension", () => {
         timestamp: 1,
       };
       const ask = { role: "user", content: [{ type: "text", text: "Go on." }], timestamp: 2 };
-      let longest = 0;
-      let last = performance.now();
-      let handling = true;
-      const tick = () => {
-        const now = performance.now();
-        longest = Math.max(longest, now - last);
-        last = now;
-        if (handling) setImmediate(tick);
-      };
-      slow = true;
-      setImmediate(tick);
-      await fixture.handlers.get("context")?.({ messages: [card, ask] }, context);
-      longest = Math.max(longest, performance.now() - last);
-      handling = false;
-      slow = false;
-      expect(longest).toBeLessThan(4 * LOOP_SLICE_MS);
+      jest.useFakeTimers();
+      try {
+        const start = performance.now();
+        let longest = 0;
+        let last = start;
+        let handling = true;
+        const tick = () => {
+          const now = performance.now();
+          longest = Math.max(longest, now - last);
+          last = now;
+          if (handling) setImmediate(tick);
+        };
+        reading = true;
+        setImmediate(tick);
+        await fixture.handlers.get("context")?.({ messages: [card, ask] }, context);
+        reading = false;
+        handling = false;
+        longest = Math.max(longest, performance.now() - last);
+        expect(performance.now() - start).toBeGreaterThan(4 * LOOP_SLICE_MS);
+        expect(longest).toBeLessThan(4 * LOOP_SLICE_MS);
+      } finally {
+        jest.useRealTimers();
+      }
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });
 
@@ -20948,15 +20951,63 @@ describe("envoy OMP extension", () => {
       slow = true;
       setImmediate(() => {
         host = "ses_moved";
+        slow = false;
       });
       await request("moved-card");
-      slow = false;
       expect(host).toBe("ses_moved");
       expect(delivered()).toEqual([]);
 
       host = "ses_delivery";
       await request("kept-card");
       expect(delivered()).toEqual(["kept-card"]);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
+    test("a card whose message_end the host leaves for another session during its wait records its delivery in neither session", async () => {
+      let host = "ses_delivery";
+      const branch = storedSession(20, new Map(), "m", "ses_delivery");
+      const { context, fixture } = await bootDirectSession("moved-during-message-end", {
+        branch,
+        entries: [...branch],
+        hostSessionID: () => host,
+      });
+      const messageEnd = fixture.handlers.get("message_end");
+      if (messageEnd === undefined) throw new Error("no message_end handler was registered");
+      const card = (eventID: string) => ({
+        message: {
+          role: "custom",
+          customType: "envoy-message",
+          content: `envoy:\n  event_id: ${eventID}`,
+          details: { event_id: eventID },
+          display: false,
+          timestamp: Date.now(),
+        },
+      });
+      const delivered = () =>
+        fixture.entries.flatMap((entry) =>
+          entry.customType === "envoy-card-delivered"
+            ? [(entry.data as { readonly event_id?: unknown }).event_id]
+            : []
+        );
+      const manager = context.sessionManager;
+      const branchOf = manager.getBranch;
+      if (branchOf === undefined) throw new Error("the stand-in manager reads no branch");
+      const readOnMoved: string[] = [];
+      const reads = spyOn(manager, "getBranch").mockImplementation(() => {
+        if (host === "ses_moved") readOnMoved.push("getBranch");
+        return branchOf();
+      });
+
+      const ending = messageEnd(card("moved-card"), context);
+      host = "ses_moved";
+      await ending;
+      expect(readOnMoved).toEqual([]);
+      expect(delivered()).toEqual([]);
+
+      host = "ses_delivery";
+      await messageEnd(card("kept-card"), context);
+      expect(delivered()).toEqual(["kept-card"]);
+      reads.mockRestore();
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });
 
@@ -22476,6 +22527,85 @@ describe("envoy OMP extension", () => {
         compacting.release();
         movedTo.release();
         elsewhere.release();
+        await fixture.handlers.get("session_shutdown")?.({}, context);
+      }
+    });
+
+    test("with inbound messages off, a session start whose restore loads older entries while the host moves to another session restores neither session's state", async () => {
+      delete process.env.ENVOY_NATS_URL;
+      globalThis.fetch = standInFetch(async (input, init) =>
+        responseWithRegistration(input, init, {})
+      );
+      const { default: envoyExtension }: EnvoyModule = await import(
+        "./envoy.ts?pictures-restore-moved"
+      );
+      const address = (slug: string) => `dispatch://LEGION-1/artifact/restore-moved-${slug}@v1`;
+      const opened = (id: string, slug: string, partial: boolean) => {
+        const liveReads = { count: 0 };
+        const load = Promise.withResolvers<void>();
+        let loaded = !partial;
+        let loads = 0;
+        const entries = [
+          { id: `${slug}-turn`, type: "message", message: pictureTurn(address(slug)) },
+        ];
+        return {
+          id,
+          liveReads,
+          loads: () => loads,
+          release: () => load.resolve(),
+          manager: {
+            getBranch: () => entries,
+            getEntries: () => entries,
+            isHistoryLoaded: () => loaded,
+            loadHistory: async () => {
+              loads += 1;
+              await load.promise;
+              loaded = true;
+            },
+            readReducer<State, Answer, Query>(
+              reducer: SessionReducer<State, Answer, Query>,
+              query: Query
+            ): Answer {
+              if (!loaded) throw new TestSessionHistoryNotLoadedError("read before the loaded cut");
+              if (reducer.id === "pi-envoy.live-context") liveReads.count += 1;
+              return fullAnswer(reducer, entries, entries, Date.now(), query);
+            },
+          },
+        };
+      };
+      const resumed = opened("ses_restore_resumed", "resumed", true);
+      const movedTo = opened("ses_restore_moved_to", "moved-to", false);
+      let open = resumed;
+      const base = sessionContext(resumed.id);
+      const manager = {
+        ...base.sessionManager,
+        getSessionId: () => open.id,
+        getBranch: () => open.manager.getBranch(),
+        getEntries: () => open.manager.getEntries(),
+        isHistoryLoaded: () => open.manager.isHistoryLoaded(),
+        loadHistory: () => open.manager.loadHistory(),
+        readReducer: <State, Answer, Query>(
+          reducer: SessionReducer<State, Answer, Query>,
+          query: Query
+        ): Answer => open.manager.readReducer(reducer, query),
+      };
+      const context: SessionContext = { ...base, sessionManager: manager };
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const starting = fixture.handlers.get("session_start")?.({}, context);
+      try {
+        await until("the restore's load", () => resumed.loads() === 1);
+        open = movedTo;
+        resumed.release();
+        await settled("the start the host moved away from", Promise.resolve(starting));
+        expect(movedTo.liveReads.count).toBe(0);
+        expect(shownPictures(movedTo.id).size).toBe(0);
+        expect(shownPictures(resumed.id).size).toBe(0);
+
+        await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
+        expect([...shownPictures(movedTo.id)]).toEqual([address("moved-to")]);
+      } finally {
+        resumed.release();
         await fixture.handlers.get("session_shutdown")?.({}, context);
       }
     });
@@ -24067,7 +24197,7 @@ describe("envoy OMP extension", () => {
   });
 
   test.each([false, true])(
-    "a subagent that outlives its parent's shutdown reports no address (another root: %s)",
+    "a subagent that outlives its parent's shutdown reports no address (another root: %j)",
     async (anotherRoot) => {
       const fixture = transcriptFixture();
       try {
@@ -26116,8 +26246,8 @@ describe.skipIf(process.env.LEGION_E2E !== "1")(
       })
     );
 
-    beforeAll(() => server.start(natsHookDeadline(NATS_START_HOOK_MS)), NATS_START_HOOK_MS);
-    afterAll(() => server.stop(natsHookDeadline(NATS_STOP_HOOK_MS)), NATS_STOP_HOOK_MS);
+    beforeAll(() => server.start(natsHookDeadline(NATS_START_HOOK_MS)), 510_000);
+    afterAll(() => server.stop(natsHookDeadline(NATS_STOP_HOOK_MS)), 310_000);
 
     test("answers a replay asked on its own reply prefix, and nothing on nats.go's request inbox", async () => {
       const decoder = new TextDecoder();

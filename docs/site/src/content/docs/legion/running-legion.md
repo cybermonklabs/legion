@@ -638,27 +638,21 @@ Pass `--public` only when Legion works repositories under more than one owner: t
 account can install them.
 An install of the Envoy App sends that account's repository events to your listener and adds an
 installation that Dispatch searches.
-An install of a role App counts as every other installation of it does, because the daemon
-keeps no list of owners, but it gives a role a directory only where a repository of the role's
-claim is of the account.
-An account that installs the implement App gets a directory with that App's write token in the
-gh bundle of each role that acts as that App and whose claim names a repository of the account,
-from the next bundle the daemon builds: the implementer, the merger and each role of an issue's
-plan of type `implementation`.
-An install of the review App gives each other such role that App's token the same way, and the
-controller its read-only one where a live issue of the project is on a repository of the account.
-Once a live issue of the project is on a repository of the account, the account's name joins the
-owners that each later launch of that App's roles is told in the `Legion addressing` line of its
-prompt.
+Each role App installation can give a role's bundle a credential for that account. The issue
+does not have to name a repository of the account. The implementer, the merger and each plan
+role of type `implementation` use the implement App. Other roles use the review App. The
+controller uses a read-only credential.
 Under the tmux runtime a running pane holds the new directory within a minute, at the daemon's
 next refresh.
 Under `runtime: kubernetes` the bundle is each role's Secret, and each role of a pod projects the
 directories of its own bundle as they were at the pod's creation.
-So each live issue pod keeps running without that directory: an owner the pod lacks opens no
-update round, and the issue's next pod, made after the pod's idle release, projects the new
-directory.
-The controller's pod runs the review App alone and no round covers it: after the review App's
-install on an account a live issue's repository is of, it is replaced at its next launch.
+An issue launch names the owners for which its slot can use credentials in the pod it starts
+in. A new installation of the slot's App does not open an update round. The next pod mounts
+the new owner's files. If the slot changes Apps and lacks an owner of its new App, an update
+round replaces the pod. A pod made under narrowed credentials also opens a round if its slot
+lacks an owner of its current App.
+The controller has no update round. The daemon replaces its pod at the next launch when the
+review App gains an owner that the pod lacks.
 An uninstall opens no round and replaces no pod: the next bundle holds no directory for the
 account, a pane loses its directory at the next refresh, and a running pod keeps one that the
 daemon refreshes no more.
@@ -2311,7 +2305,6 @@ Closing the terminal leaves the project without one, and the daemon logs
   agents in a tool call: 1 — WIDGETS-12 tester "bash toolu_01F3 since 2026-10-03T10:41:07Z"
   pending Dispatch status writes: none
   held lifecycle rows: none
-  refused issue branches: none
   claims nothing will wake: none
   webhook App missing: none
   consumer legion-go-WIDGETS-dispatch: 0 waiting
@@ -2320,11 +2313,6 @@ Closing the terminal leaves the project without one, and the daemon logs
   intake give-ups legion-go-WIDGETS-dispatch: 1 open, newest seq 48213
   intake give-up 412 legion-go-WIDGETS-dispatch notifications.dispatch.issue.WIDGETS-14.issue.updated seq 48213 gave up 2026-10-03T08:55:02Z after 1 deliveries (undecodable): Envoy envelope payload is not JSON
   ```
-
-  The `refused issue branches` block names each issue whose branch row GitHub refused for good.
-  Each line gives the row, what it wrote, the refusal's kind, when, and the row's error.
-  Legion does not run that row again, starts the issue's roles without the write, and tells the
-  owning architect once for each generation. A later row whose write GitHub takes clears the line.
 
   The `admission` line counts every issue that holds a slot, a root or a child, beside the cap.
   An issue takes a slot when the daemon starts it and gives it back as the admission rule says
@@ -2551,10 +2539,6 @@ Closing the terminal leaves the project without one, and the daemon logs
   A shell command Oh My Pi backgrounded (a plain one still running after about a minute, or at
   once when a message is steered into the turn) is an ended call here while its process runs on:
   `none` says no agent is parked in a call, not that nothing runs on its machine.
-
-  The `refused issue branches` block names each issue whose branch row was refused for good.
-  Each line gives the row, what it wrote, the refusal's kind, when, and the row's error.
-  The block says none when none stands.
 
   The `webhook App missing` lines name each served repository Dispatch's GitHub App is not known
   to be installed on, one line each with why (`webhook App missing on <repo>: <reason>`), or say

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  On an Oh My Pi build that writes a resume record at each compaction (one that offers `registerCarryRule`), the extension now declares, once per process from the copy that registered it, that the record carries none of the entries it writes or once wrote: the cards and notices, the delivery ledger and replay state, the consumer position, the Dispatch attempts, command receipts and taken messages, the stale-ask records, the role claim and Legion mark, the live-view records, the Stop records, the ask reminders, and the answers lists and gate records an earlier release recorded. Before, the host copied every one of these entries the session ever wrote into each record, which took a long session's record past its size cap. A resumed session's readers answer as before: on a build with session reducers from their reducers' state, which the record keeps, the turn-end stale-ask check's newest valid ledger of each session included, and on a build without them from the whole session, which the host reads before the extension's hooks run. On a host without `registerCarryRule` nothing changes.
+time: 2026-12-24T13:37:50Z
+custom:
+  Issue: INFRA-3530

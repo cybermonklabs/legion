@@ -88,10 +88,6 @@ func atStep(id string, state record.TaskState) planTask {
 	return planTask{id: id, steps: []string{"implementer"}, agents: []claim.Agent{claim.Agent("implementer-" + id)}, state: state, place: stepPlace(1)}
 }
 
-// The merge of the one task at its merge moves its issue on, on a plan of two tasks that no task
-// needs: a done, and b at its merge with its merger's run open. GitHub's merge of b's own pull
-// request is the issue's merge (record.MergingTaskOf takes b, the one such task at its merge, a
-// being done), so the issue leaves merging for verifying or done, unheld.
 func TestTheMergeOfTheOneTaskAtItsMergeMovesItsIssueOn(t *testing.T) {
 	t.Parallel()
 	pool, engine := migratedPool(t), returnEngine()
@@ -112,14 +108,6 @@ func TestTheMergeOfTheOneTaskAtItsMergeMovesItsIssueOn(t *testing.T) {
 	}
 }
 
-// A task at its merge whose plan holds another task that no task needs, and that other task still
-// has work, is not held: the core keeps no stored hold of a plan's shape. The plan is stored
-// directly to its rows, a's steps passed on a run of task attestation and b at its merge with its
-// merger's run open, so a and b are two tasks that no task needs (record.MergingTaskOf names
-// neither). After the boot the issue stands unheld, and the operator's retry of b's merger is taken
-// and queues the merger's start of b. Before, the boot held the issue for its plan's two such tasks
-// and the retry was refused, so no merger started. The control is a plan of one such task, b
-// needing a, a done: the boot leaves it unheld and the same retry starts b's merger.
 func TestATaskAtItsMergeBesideATaskWithWorkStartsItsMerger(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -149,9 +137,6 @@ func TestATaskAtItsMergeBesideATaskWithWorkStartsItsMerger(t *testing.T) {
 	}
 }
 
-// A plan of one task that no task needs (plan.Supported), b needing a, a done and b at its merge:
-// b takes the issue's merge (record.MergingTaskOf), so the issue stands at merging unheld after the
-// boot, and the merge of b's pull request moves it on to verifying or done.
 func TestTheMergeOfTheOneTaskThatNoTaskNeedsMovesItsIssueOn(t *testing.T) {
 	t.Parallel()
 	pool, engine, root, _ := seedMergeShape(t, mergeShape{tasks: []planTask{atStep("a", record.TaskDone), atMerge("b", record.TaskRunning, "a")}})

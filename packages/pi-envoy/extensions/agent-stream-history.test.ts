@@ -8,6 +8,7 @@ import {
   agentStreamFramesSubject,
 } from "@legion/contracts";
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream";
+import { LOOP_SLICE_MS } from "@legion/pi-shared/loop-slice";
 import type { HostEntry, SessionReducer } from "@legion/pi-shared/pi-types";
 import { TestSessionHistoryNotLoadedError } from "@legion/pi-shared/test/host-registry";
 import { fullAnswer, resumedAcross } from "@legion/pi-shared/test/session-reducers";
@@ -932,4 +933,237 @@ describe("envoy OMP extension", () => {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     }
   });
+
+  test("a viewer's whole-transcript walk that the host leaves for another session between slices reads nothing of that session and publishes nothing for the one it left", async () => {
+    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?agent-stream-walk-left"
+    );
+    const hosts = await switchingHosts(envoyExtension, "ses_walk_left", "ses_walk_moved_to");
+    const { context, first, fixture, second } = hosts;
+    const realNow = performance.now.bind(performance);
+    let skipped = 0;
+    const clock = spyOn(performance, "now").mockImplementation(() => realNow() + skipped);
+    const realSetTimeout = globalThis.setTimeout;
+    let pausing = false;
+    const paused: (() => void)[] = [];
+    const timers = spyOn(globalThis, "setTimeout").mockImplementation(((
+      callback: () => void,
+      delay?: number
+    ) => {
+      if (pausing && !delay) {
+        pausing = false;
+        paused.push(callback);
+        return realSetTimeout(() => undefined, 0);
+      }
+      return realSetTimeout(callback, delay);
+    }) as typeof setTimeout);
+    hosts.onEarlyOrigins(() => {
+      skipped += LOOP_SLICE_MS;
+      pausing = true;
+    });
+    try {
+      hosts.control(first.id)?.push(JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }));
+      await until("the walk's first slice to end", () => paused.length > 0);
+      expect(first.counts.loads).toBe(1);
+
+      hosts.moveTo(second);
+      const moved = natsState.published.length;
+      for (let next = paused.shift(); next !== undefined; next = paused.shift()) next();
+      await settle();
+      expect(second.counts).toEqual({ entries: 0, loads: 0, reads: 0 });
+      const firstFrames = agentStreamFramesSubject(first.id);
+      expect(
+        natsState.published.slice(moved).filter(({ subject }) => subject === firstFrames)
+      ).toEqual([]);
+
+      await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
+      const replay = await replayAnswer(second.id, "inbox-walk-left-second");
+      expect(replay.conversation?.id).toBe(`session:${second.id}`);
+      expect(
+        replay.frames.filter(({ kind }) => kind === "message").map(({ message }) => message)
+      ).toMatchObject([{ id: "a100" }, { id: "a110" }]);
+    } finally {
+      timers.mockRestore();
+      clock.mockRestore();
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
+  test("a history page whose host moved to another session while the page was built reads nothing of that session", async () => {
+    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?agent-stream-page-left"
+    );
+    const hosts = await switchingHosts(envoyExtension, "ses_page_left", "ses_page_moved_to");
+    const { context, first, fixture, second } = hosts;
+    try {
+      const replay = await replayAnswer(first.id, "inbox-page-left-replay");
+      const before = replay.earlier;
+      if (typeof before !== "string") throw new Error("Expected a cursor before the cut");
+      expect(first.counts.loads).toBe(1);
+
+      hosts.moveAfterNextBranchRead(second);
+      hosts
+        .control(first.id)
+        ?.push(
+          JSON.stringify({ before, type: "history", v: AGENT_STREAM_PROTOCOL }),
+          "inbox-page-left"
+        );
+      await until("the host to move during the page", () => hosts.open() === second);
+      await settle();
+      expect(second.counts).toEqual({ entries: 0, loads: 0, reads: 0 });
+      expect(
+        natsState.published.find(({ subject }) => subject === "inbox-page-left")
+      ).toBeUndefined();
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
 });
+
+async function switchingHosts(
+  envoyExtension: EnvoyModule["default"],
+  firstSession: string,
+  secondSession: string
+) {
+  const base = sessionContext(firstSession);
+  const stamp = (at: number) => new Date(Date.now() - 60_000 + at).toISOString();
+  const opened = (
+    id: string,
+    written: (
+      turn: (name: string, parentId: string | null, at: number, role?: string) => HostEntry
+    ) => HostEntry[],
+    cut?: string
+  ) => {
+    const entries = written((name, parentId, at, role = "assistant") => ({
+      id: name,
+      message: { content: [{ text: `${name} turn`, type: "text" }], role, timestamp: at },
+      parentId,
+      timestamp: stamp(at),
+      type: "message",
+    }));
+    const leaf = String(entries.at(-1)?.id);
+    let loaded = cut === undefined;
+    const counts = { entries: 0, loads: 0, reads: 0 };
+    const entry = (at: unknown) => entries.find((each) => each.id === at);
+    const path = (): HostEntry[] => {
+      const found: HostEntry[] = [];
+      for (let at = entry(leaf); at !== undefined; at = entry(at.parentId)) found.unshift(at);
+      return found;
+    };
+    const behind = entries.findIndex((each) => each.id === cut);
+    const behindCut = <T>(read: () => T): T => {
+      if (loaded) return read();
+      throw new TestSessionHistoryNotLoadedError("read the entries before the cut");
+    };
+    return {
+      counts,
+      id,
+      manager: {
+        getBranch: () => behindCut(path),
+        getEntries: () => {
+          counts.entries += 1;
+          return behindCut(() => [...entries]);
+        },
+        getEntry: (at: string) => {
+          const index = entries.findIndex((each) => each.id === at);
+          return index < behind ? behindCut(() => entries[index]) : entries[index];
+        },
+        getLeafId: () => leaf,
+        isHistoryLoaded: () => loaded,
+        loadHistory: async () => {
+          counts.loads += 1;
+          loaded = true;
+        },
+        readReducer<State, Answer, Query>(
+          reducer: SessionReducer<State, Answer, Query>,
+          query: Query
+        ): Answer {
+          counts.reads += 1;
+          return loaded
+            ? fullAnswer(reducer, entries, path(), Date.now(), query)
+            : resumedAcross(reducer, entries, path(), query, [String(cut)], Date.now());
+        },
+      },
+    };
+  };
+  const first = opened(
+    firstSession,
+    (turn) => [
+      turn("asked-early", null, 10, "user"),
+      turn("earlier", "asked-early", 20),
+      turn("asked-later", "earlier", 25, "user"),
+      turn("kept", "asked-later", 30),
+      {
+        firstKeptEntryId: "kept",
+        id: "compaction",
+        parentId: "kept",
+        timestamp: stamp(35),
+        type: "compaction",
+      },
+      turn("tail", "compaction", 40),
+    ],
+    "kept"
+  );
+  const second = opened(secondSession, (turn) => [
+    turn("second-first", null, 100),
+    turn("second-last", "second-first", 110),
+  ]);
+  type Opened = typeof first;
+  let open: Opened = first;
+  let earlyOrigins: (() => void) | undefined;
+  let afterBranchRead: Opened | undefined;
+  const manager = {
+    ...base.sessionManager,
+    getSessionId: () => open.id,
+    getBranch: () => {
+      const branch = open.manager.getBranch();
+      const to = afterBranchRead;
+      if (to !== undefined) {
+        afterBranchRead = undefined;
+        queueMicrotask(() => {
+          open = to;
+        });
+      }
+      return branch;
+    },
+    getEntries: () => open.manager.getEntries(),
+    getEntry: (id: string) => open.manager.getEntry(id),
+    getLeafId: () => open.manager.getLeafId(),
+    isHistoryLoaded: () => open.manager.isHistoryLoaded(),
+    loadHistory: () => open.manager.loadHistory(),
+    readReducer: <State, Answer, Query>(
+      reducer: SessionReducer<State, Answer, Query>,
+      query: Query
+    ): Answer => {
+      if (Array.isArray(query) && query.includes("asked-early")) {
+        const spend = earlyOrigins;
+        earlyOrigins = undefined;
+        spend?.();
+      }
+      return open.manager.readReducer(reducer, query);
+    },
+  };
+  const context: SessionContext = { ...base, sessionManager: manager };
+  const fixture = createPi();
+  await envoyExtension(fixture.pi);
+  await fixture.handlers.get("session_start")?.({}, context);
+  return {
+    context,
+    first,
+    fixture,
+    second,
+    control: (id: string) => natsState.controls.get(agentStreamControlSubject(id)),
+    open: () => open,
+    moveTo: (to: Opened) => {
+      open = to;
+    },
+    moveAfterNextBranchRead: (to: Opened) => {
+      afterBranchRead = to;
+    },
+    onEarlyOrigins: (spend: () => void) => {
+      earlyOrigins = spend;
+    },
+  };
+}

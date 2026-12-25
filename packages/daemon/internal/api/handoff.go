@@ -287,19 +287,25 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			received += " at commit " + req.Commit
 		}
 	}
-	counted := fmt.Sprint(pass)
-	if position.task != "" {
-		counted = position.task + ":" + counted
+	completionKey := func(pass int) string {
+		counted := fmt.Sprint(pass)
+		if position.task != "" {
+			counted = position.task + ":" + counted
+		}
+		key := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%d:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, completionWho(grant), of, counted,
+			entry, req.Commit, req.Verdict)
+		if req.ReturnTo != nil {
+			key += fmt.Sprintf(":%d", *req.ReturnTo)
+		}
+		if len(req.FailedTasks) > 0 {
+			key += failedTasksKey(req.FailedTasks)
+		}
+		return key
 	}
-	eventID := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%d:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, completionWho(grant), of, counted,
-		entry, req.Commit, req.Verdict)
+	eventID := completionKey(pass)
 	returnTo := 0
 	if req.ReturnTo != nil {
 		returnTo = *req.ReturnTo
-		eventID += fmt.Sprintf(":%d", returnTo)
-	}
-	if len(req.FailedTasks) > 0 {
-		eventID += failedTasksKey(req.FailedTasks)
 	}
 	applied, err := intake.Applied(r.Context(), s.pool, "api", []string{eventID})
 	if err != nil {
@@ -328,7 +334,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	githubUnread := false
 	if works {
 		var goesOn bool
-		if proof, goesOn = s.readAttestation(w, r, position, req, role, entry); !goesOn {
+		if proof, goesOn = s.readAttestation(w, r, position, req, role, entry, completionKey); !goesOn {
 			return
 		}
 		if role == claim.RoleImplementer && stands == phase.Implementing && !position.lingers && req.Report != "" {
@@ -676,17 +682,7 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_PULL_REQUEST", message)
 		return false, false
 	}
-	base := issue.DefaultBranch
-	if position.base != "" {
-		base = position.base
-	}
-	pull := taskPullRequest(pulls, base)
-	if position.base != "" && pull.Base.Ref != position.base {
-		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_PULL_REQUEST_BASE", fmt.Sprintf(
-			"pull request #%d on %s is against %s, and the base of task %s is %s; nothing was recorded. Set it with gh pr edit %d --base %s, then complete again.",
-			pull.Number, branch, pull.Base.Ref, position.task, position.base, pull.Number, position.base))
-		return false, false
-	}
+	pull := taskPullRequest(pulls, issue.DefaultBranch)
 	if pull.Head.SHA != commit {
 		working := s.workingCopyArg(*issue, branch)
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_PULL_REQUEST", fmt.Sprintf(

@@ -51,6 +51,7 @@ go_test(
         "-test.skip",
         anchored(["TestTheClientHoldsUnderEveryLeftSetting"]),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/ompsessions/ompsessions_test.tsv",
     data = glob(["testdata/**"]) + [
         "//bazel/postgres",  # keep
         "//bazel/postgres:bin_pgbouncer",  # keep
@@ -88,6 +89,7 @@ go_test_part(
         anchored(["TestTheClientHoldsUnderEveryLeftSetting"]),
         "-test.v",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/ompsessions/ompsessions_left_settings_test.tsv",
     data = [
         "//bazel/postgres",
         "//bazel/postgres:bin_pgbouncer",

@@ -9,20 +9,23 @@ import type {
 } from "./pi-types";
 
 /**
- * Declares, at load, what a compaction's resume record keeps of a plugin's entries: each reducer
- * of `reducers`, whose state the record stores, and the carry rule `none` for each name of
- * `uncarried`, every `customType` the plugin writes, so the record copies none of their entries:
- * the plugin's readers read their reducers. A host with no session reducers is left as it is: a
- * build that has carry rules but no reducers reads these entries from the record's copies, which
- * `none` would leave out, and an older build has neither.
+ * Declares, at load, what a compaction's resume record keeps of a plugin's entries.
+ *
+ * On a host with session reducers: each reducer of `reducers`, whose state the record stores, and
+ * the carry rule `none` for each name of `uncarried`, every `customType` the plugin writes or once
+ * wrote, so the record copies none of their entries: the plugin's readers read their reducers, and a
+ * resumed session's raw entry reads stop at the host's history fence. On a host with carry rules and
+ * no session reducers, the plugin keeps the host's full-history admission, so no reader takes the
+ * record's copies: `none` for every name of `uncarried` too. A host with neither is left as it is.
  *
  * The first copy registers each id once per process and publishes that exact object through the
- * shared interface. Each later copy, a re-bound factory or an independently bundled copy, hands
- * the host that object, so the host admits the copy's hooks as reading it on a session read from
- * its newest compaction on: it rebinds a re-bound factory's own registration, and joins a copy at
- * another path to the first copy's, which neither takes the host's ownership nor replaces its
- * module hash in the reducer digest. A host that predates the join refuses a copy at another path
- * with its ownership error: that copy declares nothing, and its hooks keep the host's
+ * shared interface, and only that copy declares the carry rules, so a later copy never declares a
+ * rule again under its own module hash. Each later copy, a re-bound factory or an independently
+ * bundled copy, hands the host that object, so the host admits the copy's hooks as reading it on a
+ * session read from its newest compaction on: it rebinds a re-bound factory's own registration, and
+ * joins a copy at another path to the first copy's, which neither takes the host's ownership nor
+ * replaces its module hash in the reducer digest. A host that predates the join refuses a copy at
+ * another path with its ownership error: that copy declares nothing, and its hooks keep the host's
  * full-history admission for extensions with no registered reducers. Any other error
  * propagates. A foreign interface is left untouched, as at publish: this copy declares nothing
  * there, rather than failing its load on an id the other build already owns.
@@ -32,27 +35,28 @@ export function declareSessionReducers(
   uncarried: readonly string[],
   reducers: readonly AnySessionReducer[]
 ): void {
-  if (pi.registerSessionReducer === undefined) return;
+  const reducersOffered = pi.registerSessionReducer !== undefined;
+  if (!reducersOffered && pi.registerCarryRule === undefined) return;
   const iface = envoyPluginInterface();
   if (iface.version !== ENVOY_PLUGIN_INTERFACE_VERSION) return;
   let registered = false;
   for (const reducer of reducers) {
     const shared = iface.sessionReducers.get(reducer.id);
     if (shared !== undefined) {
+      if (!reducersOffered) continue;
       try {
-        pi.registerSessionReducer(shared);
+        pi.registerSessionReducer?.(shared);
       } catch (error) {
         if (!isOwnershipRefusal(error, shared.id)) throw error;
       }
       continue;
     }
-    pi.registerSessionReducer(reducer);
+    pi.registerSessionReducer?.(reducer);
     iface.sessionReducers.set(reducer.id, reducer);
     registered = true;
   }
-  if (registered) {
-    for (const name of uncarried) pi.registerCarryRule?.(name, "none");
-  }
+  if (!registered) return;
+  for (const name of uncarried) pi.registerCarryRule?.(name, "none");
 }
 
 const SESSION_REDUCER_OWNED = "SESSION_REDUCER_OWNED";
@@ -187,13 +191,15 @@ function grownState<State>(
  * Advances the fallback folds of `reducers` over what the session gained, in slices of the event
  * loop, on a host without session reducers. While a file-scope walk is part done it records the
  * branch it labels entries against: a read keeps the walk only when its branch extends that one,
- * and a read-ahead stops once a read or another read-ahead takes the walk over.
+ * and a read-ahead stops once a read or another read-ahead takes the walk over. Once the host has
+ * moved to another session during a slice, it reads and folds nothing more.
  */
 export async function readReducersAhead(
-  manager: ReducerManager,
+  manager: ReducerManager & Pick<SessionContext["sessionManager"], "getSessionId">,
   reducers: readonly AnySessionReducer[]
 ): Promise<void> {
   if (manager.readReducer !== undefined) return;
+  const session = manager.getSessionId();
   const slice = new LoopSlice();
   for (const reducer of reducers) {
     const branch = manager.getBranch?.() ?? [];
@@ -212,6 +218,7 @@ export async function readReducersAhead(
       if (slice.spent) {
         const at = read.walk.entries;
         await slice.next();
+        if (manager.getSessionId() !== session) return;
         if (
           fallbackWalks.get(reducer) !== read.walk ||
           read.walk.entries !== at ||

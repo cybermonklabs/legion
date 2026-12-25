@@ -45,10 +45,10 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/util/flowcontrol"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/clock"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -608,12 +608,13 @@ type rig struct {
 	now       atomic.Pointer[time.Time]
 	store     *fakeStore
 
-	mu      sync.Mutex
-	actions []action
-	feeds   *breakableFeeds
-	uids    atomic.Int64
-	watchMu sync.Mutex
-	watches map[string]int
+	mu          sync.Mutex
+	actions     []action
+	feeds       *breakableFeeds
+	uids        atomic.Int64
+	watchMu     sync.Mutex
+	watches     map[string]int
+	watchOpened chan struct{}
 
 	hold            atomic.Bool
 	autoStart       atomic.Bool
@@ -997,6 +998,8 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 var informerResources = []string{"sandboxes", "pods", "services"}
 
 func (g *rig) countWatches(fakes ...*k8stesting.Fake) {
+	g.watches = make(map[string]int)
+	g.watchOpened = make(chan struct{})
 	for _, fake := range fakes {
 		rest := slices.Clone(fake.WatchReactionChain)
 		fake.PrependWatchReactor("*", func(a k8stesting.Action) (bool, watch.Interface, error) {
@@ -1010,9 +1013,8 @@ func (g *rig) countWatches(fakes ...*k8stesting.Fake) {
 				}
 				if err == nil {
 					g.watchMu.Lock()
-					if g.watches == nil {
-						g.watches = map[string]int{}
-					}
+					close(g.watchOpened)
+					g.watchOpened = make(chan struct{})
 					g.watches[a.GetResource().Resource]++
 					g.watchMu.Unlock()
 				}
@@ -1031,10 +1033,18 @@ func (g *rig) openedWatches() map[string]int {
 
 func (g *rig) awaitWatches(before map[string]int) {
 	g.t.Helper()
-	testwait.Eventually(g.t, "the runtime's informers to open their watches", func() bool {
-		now := g.openedWatches()
-		return !slices.ContainsFunc(informerResources, func(resource string) bool { return now[resource] <= before[resource] })
-	})
+	for {
+		g.watchMu.Lock()
+		ready := !slices.ContainsFunc(informerResources, func(resource string) bool {
+			return g.watches[resource] <= before[resource]
+		})
+		opened := g.watchOpened
+		g.watchMu.Unlock()
+		if ready {
+			return
+		}
+		testwait.Receive(g.t, "the runtime's informers to open their watches", opened)
+	}
 }
 
 func (g *rig) startWatched(start func() error) {
@@ -1218,6 +1228,8 @@ func (g *rig) control(changed <-chan struct{}) {
 		select {
 		case <-g.ctx.Done():
 			return
+		case <-changed:
+			settled = false
 		case <-tick.C:
 		}
 		pass := g.started.Add(1)
@@ -1747,7 +1759,11 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 		CredentialWait: !g.legacyCredentialHello,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
-	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+	}()
 	go func() {
 		writer := shimwire.NewWriter(client)
 		_ = writer.WriteFrame(launcherFirstState(running))
@@ -1815,22 +1831,13 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 			}
 		}
 	}()
-	for deadline := time.Now().Add(10 * time.Second); ; {
-		select {
-		case <-session.ready:
-			return
-		case <-time.After(5 * time.Millisecond):
-		}
-		session.mu.Lock()
-		closed := session.closed
-		session.mu.Unlock()
-		if closed {
-			return
-		}
-		if time.Now().After(deadline) {
-			g.t.Errorf("the fake launcher of %s sent its first state, and the runtime had not read it 10s later", token)
-			return
-		}
+	timer := time.NewTimer(10 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-session.ready:
+	case <-served:
+	case <-timer.C:
+		g.t.Errorf("the fake launcher of %s sent its first state, and the runtime had not read it 10s later", token)
 	}
 }
 

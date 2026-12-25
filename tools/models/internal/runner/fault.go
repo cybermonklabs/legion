@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -100,6 +101,22 @@ func (s *session) faultTree(ctx context.Context, m manifest.Model, f manifest.Fa
 		opts.patched, err = manifest.PatchPaths(filepath.Join(s.Root, f.Patch))
 		if err != nil {
 			return "", err
+		}
+	}
+	if m.Kind == "lean" {
+		inputs := s.inputs(m, "lean-source")
+		active := append(inputs, m.LinkTargets(inputs)...)
+		for _, input := range m.Inputs {
+			if input.Use != "lean-source" || manifest.InputAt(input.Depth, s.options.Depth) {
+				continue
+			}
+			name := filepath.Clean(input.Path)
+			paths := []string{name}
+			for _, path := range append(paths, m.LinkTargets(paths)...) {
+				if _, patched := opts.patched[path]; patched && !slices.Contains(active, path) {
+					return "", fmt.Errorf("fault changes inactive Lean source %s at depth %s", path, s.options.Depth)
+				}
+			}
 		}
 	}
 	if refusal := manifest.AbsoluteLinkRefusal(s.Root, opts.patched); refusal != "" {
@@ -234,25 +251,29 @@ func (s *session) goFault(ctx context.Context, m manifest.Model, f manifest.Faul
 	}
 	rebuild := false
 	if exe != "" {
+		inputs := s.inputs(m, "lean-source")
+		inputs = append(inputs, m.LinkTargets(inputs)...)
 		for p := range patched {
-			if manifest.Within(m.Dir, p) {
+			if manifest.Within(m.Dir, p) || slices.Contains(inputs, p) {
 				rebuild = true
 				break
 			}
 		}
 	}
-	if !rebuild {
-		warm = ""
-	}
-	tree, err := s.faultTree(ctx, m, f, treeOptions{test: &test, warm: warm, patched: patched})
+	tree, err := s.faultTree(ctx, m, f, treeOptions{test: &test, patched: patched})
 	if err != nil {
 		return faultTreeError(ctx, row, err)
 	}
 	defer os.RemoveAll(tree)
 	var buildOut checker.Output
 	if rebuild {
+		leanTree, err := s.faultTree(ctx, m, f, treeOptions{lean: true, warm: warm, patched: patched})
+		if err != nil {
+			return faultTreeError(ctx, row, err)
+		}
+		defer os.RemoveAll(leanTree)
 		var build verdict.BuildResult
-		buildOut, build, exe, _, err = s.leanBuild(ctx, m, filepath.Join(tree, m.Dir))
+		buildOut, build, exe, _, err = s.leanBuild(ctx, m, filepath.Join(leanTree, m.Dir))
 		if interruptErr(ctx) != nil {
 			return nil
 		}

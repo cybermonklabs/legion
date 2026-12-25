@@ -11,20 +11,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// A session refused a consumer is asked again at every heartbeat (the listener's registration),
-// and here every Ensure of its key is refused, 200 times: at the stream's max_consumers, or by a
-// create the server answers with an API error. The record stays bounded, and so do each call's
-// reads. A candidate the server refused at the cap is not retired, since the server answered its
-// create; and each retirement drops the retired names the server does not hold whose time has
-// passed (DropRetired's rule), so the record keeps only the candidates retired less than the
-// create bound (and the settle age, the dropper's margin) ago, which may still land. The bound: at
-// calls 30 s apart, past both, one retired name, the candidate that call's Step 0 retired, and at
-// most 3 info reads a call (Step 0's candidate, the name its retirement drops, the cap's read of
-// the one it keeps); at calls 3 s apart, 4 names and 9 reads; under an API error, which reads
-// nothing at the cap, one name and 2 reads. The same holds when a call that creates nothing comes
-// between the refused creates, as a Resolve does: its Step 0 retires the candidate the refused
-// Ensure left open (abandon), and that retirement drops too, so 200 Ensures each followed by a
-// Resolve, 15 s apart, keep one name and read at most 2 infos a call.
 func TestAKeyRefusedAtEveryCallKeepsABoundedRecord(t *testing.T) {
 	const key, calls, maxBytes = "ses-refused", 200, 1024
 	full := func(h *harness) error {
@@ -99,14 +85,6 @@ func TestAKeyRefusedAtEveryCallKeepsABoundedRecord(t *testing.T) {
 	}
 }
 
-// A retirement keeps an abandoned candidate for the bound its create ran under (Op.CreateWithin),
-// never longer than the family's own (Config.CreateBound): every process of a family runs its
-// creates under the one bound its creator sets, so a longer one is a record a writer chose, and it
-// would keep the name, and the read of it at every retirement, for as long as that writer said.
-// Here a record's open create carries an hour, and both of Step 0's retirements, a Resolve's
-// (abandon) and an Ensure's (rereserve), keep its candidate until now plus the family's 10 s.
-// Controls: an operation that records no bound, or a shorter one, keeps its candidate for the
-// family's bound or its own.
 func TestARetirementKeepsACandidateNoLongerThanTheFamilysCreateBound(t *testing.T) {
 	const key = "ses-1"
 	ctx := context.Background()

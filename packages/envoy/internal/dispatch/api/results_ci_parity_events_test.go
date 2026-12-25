@@ -437,7 +437,8 @@ func newCIParityListener(t *testing.T) *ciParityListener {
 	}
 	listener := &ciParityListener{reader: reader}
 	listener.handler = webhook.GitHubHandler(ciParitySecret, "@legion", "", listener, ciStore,
-		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), webhook.WithCICopies(true))
+		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
+		webhook.WithCICopies(true, func() int64 { return 1 }, func(context.Context) {}))
 	return listener
 }
 
@@ -454,6 +455,16 @@ func (l *ciParityListener) PublishEachWithin(_ context.Context, item contracts.E
 		published(item.Topic, false, false)
 	}
 	return nil
+}
+
+func (l *ciParityListener) PublishStoredEachWithin(_ context.Context, item contracts.Envelope, _, _ string, published func(string, bool, bool, int)) (uint64, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.copies = append(l.copies, item)
+	if published != nil {
+		published(item.Topic, false, false, 0)
+	}
+	return uint64(len(l.copies)), nil
 }
 
 type ciParityDelivery struct {

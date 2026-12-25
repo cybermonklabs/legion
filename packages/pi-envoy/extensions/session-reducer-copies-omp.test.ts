@@ -42,6 +42,7 @@ const reducerIds = [
   "pi-envoy.live-context",
   "pi-envoy.replay-ledger",
   "pi-envoy.role-record",
+  "pi-envoy.stale-asks",
   "pi-envoy.user-turn-origins",
   "pi-legion.phase-stall",
   "pi-legion.trial-journal",
@@ -76,8 +77,6 @@ interface Report extends RegistrationAudit {
   readonly publishers: readonly string[];
   readonly sharedIds: readonly string[];
 }
-
-const envoyReducerIds = reducerIds.filter((id) => id.startsWith("pi-envoy."));
 
 type OtherOwner = "registered" | "refused";
 

@@ -13,46 +13,31 @@ import (
 )
 
 const (
-	// PumpBatch is how many due messages one pump round reads and delivers at most.
-	PumpBatch = 64
-	// MaxMessageHandlers bounds the handler registry independently of a pump batch.
+	PumpBatch          = 64
 	MaxMessageHandlers = 64
-	// PayloadMax is the largest message payload, in bytes of JSON.
-	PayloadMax = 64 << 10
-	// PumpPoll is the longest the pump waits for a wake before it reads again.
-	PumpPoll = 30 * time.Second
-	// PumpRetryFirst is the minimum delay after a failed pump round.
-	PumpRetryFirst = time.Second
-	// PumpRetryMax is the longest a failed delivery waits before its next attempt.
-	PumpRetryMax = 5 * time.Minute
+	PayloadMax         = 64 << 10
+	PumpPoll           = 30 * time.Second
+	PumpRetryFirst     = time.Second
+	PumpRetryMax       = 5 * time.Minute
 )
 
 var (
-	// ErrNoProject is Send's refusal on an engine with no project, and Pump's.
-	ErrNoProject = errors.New("engine: the engine has no project, so it sends and pumps no message")
-	// ErrPayloadTooLarge is Send's refusal of a payload longer than PayloadMax.
+	ErrNoProject       = errors.New("engine: the engine has no project, so it sends and pumps no message")
 	ErrPayloadTooLarge = errors.New("engine: a message payload is longer than PayloadMax")
 )
 
-// MessageKind names what a message asks of the key it is sent to.
 type MessageKind string
 
-// MessageHandler handles one kind of message, in a task on the key the message was sent to.
 type MessageHandler struct {
 	Kind   MessageKind
 	Owner  Owner
 	Handle func(ctx context.Context, tx pg.Tx, to Key, payload []byte) error
 }
 
-// Send queues, in the task's transaction tx, a message of kind to the key to: it is delivered once
-// that transaction commits, in a task on to, once, also when the daemon stops between the commit
-// and the delivery.
 func Send(ctx context.Context, tx pg.Tx, to Key, kind MessageKind, payload []byte) error {
 	return send(ctx, tx, to, kind, payload, time.Time{})
 }
 
-// SendAt is Send of a message delivered no earlier than due: a timer that survives the daemon's
-// stop.
 func SendAt(ctx context.Context, tx pg.Tx, to Key, kind MessageKind, payload []byte, due time.Time) error {
 	if due.IsZero() {
 		return fmt.Errorf("engine: a timer needs a due time")
@@ -111,13 +96,6 @@ type message struct {
 	payload []byte
 }
 
-// Pump delivers the project's due messages until ctx ends, then returns nil. Each round reads at
-// most PumpBatch due messages in due order and delivers each in a task on its key, one delivery
-// per key at a time and a key's messages in order; the task's opening statements consume the
-// message, so a message is delivered once whichever engine delivers it. A failed delivery waits
-// its backoff and is logged. The pump reads again at once after a full round, else at a wake, the
-// next due time, or PumpPoll, whichever comes first. At its start it logs each kind of the
-// project's messages that no handler takes; those it never reads.
 func (e *Engine) Pump(ctx context.Context) error {
 	if e.project == "" {
 		return ErrNoProject
@@ -133,8 +111,6 @@ func (e *Engine) Pump(ctx context.Context) error {
 		}
 		if err != nil {
 			e.log.Warn("engine: the pump round failed", "project", e.project, "error", err)
-			// Wakes cannot bypass this delay: the due row may still be present when its
-			// backoff write failed.
 			timer := time.NewTimer(PumpRetryFirst)
 			select {
 			case <-ctx.Done():
@@ -163,7 +139,6 @@ func (e *Engine) Pump(ctx context.Context) error {
 	}
 }
 
-// pumpRound reads the due messages once and delivers them, and returns how many it read.
 func (e *Engine) pumpRound(ctx context.Context) (int, error) {
 	if len(e.kinds) == 0 {
 		return 0, nil
@@ -232,8 +207,6 @@ func (e *Engine) pumpRound(ctx context.Context) (int, error) {
 	return len(due), nil
 }
 
-// deliver runs m's handler in a task on m's key that consumes m. A failed delivery waits its
-// backoff.
 func (e *Engine) deliver(ctx context.Context, m message) error {
 	key, err := ParseKey(m.key)
 	if err == nil {
@@ -253,7 +226,6 @@ func (e *Engine) deliver(ctx context.Context, m message) error {
 	return err
 }
 
-// nextDue is when the project's next message falls due.
 func (e *Engine) nextDue(ctx context.Context) (time.Time, bool) {
 	if len(e.kinds) == 0 {
 		return time.Time{}, false
@@ -268,7 +240,6 @@ func (e *Engine) nextDue(ctx context.Context) (time.Time, bool) {
 	return *next, true
 }
 
-// logUnknownKinds logs once each kind of the project's messages no handler takes.
 func (e *Engine) logUnknownKinds(ctx context.Context) {
 	err := e.pool.Read(pg.InClass(ctx, pg.ClassFacts), pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
 		rows, err := tx.Query(ctx, unknownKindsStatement(e.project, e.kinds))

@@ -530,6 +530,10 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"artifact_id": "(select id from artifacts order by id limit 1)"},
 		},
 	},
+	"component_depends": {
+		meets: "component_depends_kind_check: a build edge, and an edge with a null kind, as every edge stored before the kinds holds",
+		rows:  []map[string]string{{"kind": "'build'"}, {}},
+	},
 	"core_outage_effects.operation":        {meets: "core_outage_effects_operation_check", literal: "'join'"},
 	"dashboard_builds.owner_lock_protocol": {meets: "dashboard_builds_owner_lock_legacy_arrival, which refuses protocol 0 from 20261221082654_owner_lock_gate_retired", literal: "1"},
 	"definitions": {
@@ -603,8 +607,15 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"target_key": "(select min(key) from issues)"},
 		},
 	},
-	"issue_links.kind":                 {meets: "issue_links_kind_check", literal: "'blocked_by'"},
-	"issue_role_holders.role":          {meets: "issue_role_holders_role_check", literal: "'implementer'"},
+	"issue_links.kind":        {meets: "issue_links_kind_check", literal: "'blocked_by'"},
+	"issue_role_holders.role": {meets: "issue_role_holders_role_check", literal: "'implementer'"},
+	"item_person_mentions": {
+		meets: "item_person_mentions_check, a comment's mention and a message's",
+		rows: []map[string]string{
+			{"ask_id": "null", "message_id": "null"},
+			{"message_id": "(select id from messages order by id limit 1)"},
+		},
+	},
 	"kept_delivery_expiries.post_kind": {meets: "kept_delivery_expiries_post_kind_check", literal: "'comment'"},
 	"legion_reads": {
 		meets: "legion_reads_check, a read that succeeded with no error and one that failed with its error",
@@ -696,8 +707,11 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"own": "false", "inherited": "true"},
 		},
 	},
-	"project_access.principal_kind":  {meets: "project_access_principal_kind_check", literal: "'person'"},
-	"project_rank_orders.rank_order": {meets: "project_rank_orders_rank_order_check", literal: "'priority_first'"},
+	"project_access.principal_kind":         {meets: "project_access_principal_kind_check", literal: "'person'"},
+	"project_privacy_preparations.revision": {meets: "project_privacy_preparations_revision_check", literal: "1"},
+	"project_privacy_preparations.state":    {meets: "project_privacy_preparations_state_check", literal: "'preparing'"},
+	"project_privacy_acks.held":             {meets: "project_privacy_acks_held_check", literal: "'held'"},
+	"project_rank_orders.rank_order":        {meets: "project_rank_orders_rank_order_check", literal: "'priority_first'"},
 	"projects": {
 		meets: "projects_key_check, a key of capitals, unique as the key",
 		rows:  []map[string]string{{"key": "'SEEDA'"}, {"key": "'SEEDB'"}},

@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -342,6 +343,7 @@ func dueRows(ctx context.Context, tx pgx.Tx, kinds []string, now time.Time) ([]p
 
 func (r *Replayer) replayRow(ctx context.Context, tx pgx.Tx, row parkedRow, now time.Time, outcome *ReplayOutcome, applied *[]Applied) (waiting bool, err error) {
 	msg, err := Decode(Raw{
+		Stream:  parkedStream(row.subject),
 		Subject: row.subject, Data: []byte(row.payload), StreamEpoch: row.key.epoch, StreamSeq: row.key.seq,
 		PublishedAt: row.published,
 	})
@@ -416,12 +418,12 @@ func deleteParked(ctx context.Context, tx pgx.Tx, key parkedKey) error {
 // and no database. A row that is a repair answer, or whose envelope does not decode, is an error: a
 // replay message stands for a delivery alone.
 func ReplayEnvelope(subject string, envelope []byte, epoch int64, seq uint64, publishedAt time.Time) (contracts.Envelope, error) {
-	msg, err := Decode(Raw{Subject: subject, Data: envelope, StreamEpoch: epoch, StreamSeq: seq, PublishedAt: publishedAt})
+	msg, err := Decode(Raw{Stream: parkedStream(subject), Subject: subject, Data: envelope, StreamEpoch: epoch, StreamSeq: seq, PublishedAt: publishedAt})
 	if err != nil {
 		return contracts.Envelope{}, err
 	}
-	if msg.Repair != nil {
-		return contracts.Envelope{}, errors.New("cievents: a parked repair answer is no delivery a replay message stands for")
+	if msg.Repair != nil || msg.Receipt != nil {
+		return contracts.Envelope{}, errors.New("cievents: a parked repair answer or receipt cannot be replayed as a delivery")
 	}
 	return replayEnvelope(msg), nil
 }
@@ -447,6 +449,13 @@ func deliveryRepo(msg Message) string {
 	var marker contracts.GithubCIMarker
 	if json.Unmarshal([]byte(msg.Envelope.Payload), &marker) == nil && strings.Contains(marker.Repository, "/") {
 		return marker.Repository
+	}
+	if rest, ok := strings.CutPrefix(msg.Subject, cievidence.CopiesSubjectPrefix); ok {
+		owner, tail, _ := strings.Cut(rest, ".")
+		repo, _, _ := strings.Cut(tail, ".")
+		if owner != "" && repo != "" {
+			return owner + "/" + repo
+		}
 	}
 	tokens := strings.Split(msg.Subject, ".")
 	if len(tokens) >= 6 && tokens[0] == "notifications" && tokens[1] == "github" && tokens[4] == "ci" {

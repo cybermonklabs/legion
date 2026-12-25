@@ -22,6 +22,7 @@ import {
   ROLE_CLAIM_ENTRY,
   ROLE_RECORD,
 } from "./session-records";
+import { STALE_ASK_LEDGERS, STALE_ASKS_PROMPTED_ENTRY } from "./stale-ask-ledgers";
 import { STOP_WITHDRAWN_ENTRY } from "./stop-withdrawn";
 import { AGENT_STREAM_BRANCH_ENTRY, liveContextReducer } from "./transcript-branch";
 import {
@@ -31,7 +32,7 @@ import {
   userTurnOriginsReducer,
 } from "./transcript-messages";
 
-/** Custom types read by the delivery and conversation reducers, and types older builds wrote that no reader reads. */
+/** Custom types read by the delivery, conversation and stale-ask reducers, and types older builds wrote that no reader reads. */
 export const ENVOY_UNCARRIED = [
   ROLE_CLAIM_ENTRY,
   LEGION_MANAGED_ENTRY,
@@ -49,12 +50,13 @@ export const ENVOY_UNCARRIED = [
   DISPATCH_FIRST_ENTRY,
   RUNTIME_CONTEXT_ENTRY,
   USER_TURN_ORIGIN_ENTRY,
+  STALE_ASKS_PROMPTED_ENTRY,
   "envoy-answers-sent",
   "advisor-gate",
   "advisor-gate-record",
 ] as const;
 
-/** The delivery and conversation reducers, using the caller's canonical history-fence error. */
+/** The delivery, conversation and stale-ask reducers, using the caller's canonical history-fence error. */
 export function envoySessionReducers(fence: HistoryFence) {
   return {
     role: ROLE_RECORD,
@@ -69,5 +71,6 @@ export function envoySessionReducers(fence: HistoryFence) {
     live: liveContextReducer(fence),
     reads: cardReadsReducer(fence),
     origins: userTurnOriginsReducer(fence),
+    staleAsks: STALE_ASK_LEDGERS,
   };
 }

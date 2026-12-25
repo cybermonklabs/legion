@@ -434,7 +434,7 @@ test("with --writes, only successful document edits log the redacted reply evide
 });
 
 test.each([false, true])(
-  "with --writes, an accepted cookie write is other even with own bearer (%s)",
+  "with --writes, an accepted cookie write is other even with own bearer (%j)",
   async (withOwn) => {
     useRowGuard(ROW_GUARD_MS);
     const dir = freshDir();
@@ -496,7 +496,8 @@ test.each([false, true])(
     } finally {
       upstream.stop(true);
     }
-  }
+  },
+  5_000
 );
 
 test("with --writes, multipart evidence keeps ordered UTF-8 parts without replaying the request", async () => {

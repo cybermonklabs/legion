@@ -33,7 +33,7 @@ export function isHistoryNotLoaded(error: unknown): boolean {
 /** The members of a session's manager a read that may need older entries takes. */
 export type HistoryManager = Pick<
   SessionContext["sessionManager"],
-  "isHistoryLoaded" | "loadHistory"
+  "getSessionId" | "isHistoryLoaded" | "loadHistory"
 >;
 
 function liftable(manager: HistoryManager, error: unknown): boolean {
@@ -46,29 +46,42 @@ function liftable(manager: HistoryManager, error: unknown): boolean {
 }
 
 /**
+ * What `readHistory`'s load path answers when the host moved to another session while the older
+ * entries loaded: the session the read asked about is no longer the one the manager holds, so its
+ * caller acts on nothing. Distinct from any answer `read` gives, `undefined` included.
+ */
+export const HISTORY_MOVED: unique symbol = Symbol("pi-shared history moved");
+
+/**
  * `read()`: a read of the session's state (reducer reads, each through `readReducer` of
  * `./session-reducers`) that throws the fence, synchronously, before it does anything else, so
  * its caller acts on its answer only once it has one. Where it throws the fence, the session's
- * older entries are loaded (`reason` says why, for the host's log) and `read` runs again once. No
- * side effect runs twice and none runs on a shorter history's answer. The answer is handed back
- * at once when `read` needs no load, so a caller that awaits only a promise changes nothing in the
- * order of its steps then. A fence on a manager that holds every entry, or any other error, is
- * thrown on.
+ * older entries are loaded (`reason` says why, for the host's log) and `read` runs again once,
+ * unless the host moved to another session while they loaded: then `read` does not run, and the
+ * promise resolves `HISTORY_MOVED`. No side effect runs twice and none runs on a shorter
+ * history's answer. The answer is handed back at once when `read` needs no load, so a caller that
+ * awaits only a promise changes nothing in the order of its steps then. A fence on a manager that
+ * holds every entry, or any other error, is thrown on.
  */
 export function readHistory<T>(
   manager: HistoryManager,
   read: () => T,
   reason: string
-): T | Promise<T> {
+): T | Promise<T | typeof HISTORY_MOVED> {
   try {
     return read();
   } catch (error) {
     if (!liftable(manager, error)) throw error;
-    return loadThenRead(manager, read, reason);
+    return loadThenRead(manager, manager.getSessionId(), read, reason);
   }
 }
 
-async function loadThenRead<T>(manager: HistoryManager, read: () => T, reason: string): Promise<T> {
+async function loadThenRead<T>(
+  manager: HistoryManager,
+  session: string,
+  read: () => T,
+  reason: string
+): Promise<T | typeof HISTORY_MOVED> {
   await manager.loadHistory?.(reason);
-  return read();
+  return manager.getSessionId() === session ? read() : HISTORY_MOVED;
 }

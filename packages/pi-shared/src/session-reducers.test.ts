@@ -73,7 +73,11 @@ test("an older host's read-ahead folds the entries a read would fold, so the rea
     },
   };
   const entries = Array.from({ length: 5 }, (_, index) => ({ id: `e${index}`, value: index }));
-  const manager = { getEntries: () => entries, getBranch: () => entries };
+  const manager = {
+    getSessionId: () => "ses_example",
+    getEntries: () => entries,
+    getBranch: () => entries,
+  };
   await readReducersAhead(manager, [counting as AnySessionReducer]);
   expect(steps).toBe(5);
   expect(readReducer(manager, counting, 0)).toBe(10);
@@ -123,7 +127,11 @@ test("an older host's read after a part-done read-ahead whose leaf moved back fo
     const [r, a, b, c] = ["r", "a", "b", "c"].map((id) => ({ id }));
     const entries: Record<string, unknown>[] = [r, a];
     let branch: Record<string, unknown>[] = [r, a];
-    const manager = { getEntries: () => entries, getBranch: () => branch };
+    const manager = {
+      getSessionId: () => "ses_example",
+      getEntries: () => entries,
+      getBranch: () => branch,
+    };
     expect(readReducer(manager, reducer, undefined)).toEqual(["r", "a"]);
     entries.push(b, c);
     branch = [r, a, b, c];
@@ -139,7 +147,11 @@ test("an older host's read-ahead that a read finished while it yielded keeps tha
     const [r, a, b, c, d, e] = ["r", "a", "b", "c", "d", "e"].map((id) => ({ id }));
     const entries: Record<string, unknown>[] = [r, a];
     let branch: Record<string, unknown>[] = [r, a];
-    const manager = { getEntries: () => entries, getBranch: () => branch };
+    const manager = {
+      getSessionId: () => "ses_example",
+      getEntries: () => entries,
+      getBranch: () => branch,
+    };
     expect(readReducer(manager, reducer, undefined)).toEqual(["r", "a"]);
     entries.push(b, c);
     branch = [r, a, b, c];
@@ -160,6 +172,7 @@ test("an older host's read-ahead stops once another read-ahead takes its walk ov
     let branch: Record<string, unknown>[] = [r, a];
     let onEntries = () => {};
     const manager = {
+      getSessionId: () => "ses_example",
       getEntries: () => {
         onEntries();
         return entries;
@@ -179,6 +192,32 @@ test("an older host's read-ahead stops once another read-ahead takes its walk ov
     expect(readReducer(manager, reducer, undefined)).toEqual(["r", "a", "b", "c", "x", "y"]);
     await Promise.all([first, second]);
     expect(readReducer(manager, reducer, undefined)).toEqual(["r", "a", "b", "c", "x", "y"]);
+  }));
+
+test("an older host's read-ahead whose host moves to another session between its reducers reads nothing of the session it moved to", () =>
+  withSlowSteps(["b"], async (first) => {
+    const second: OnPathIds = { ...first, id: "example.second-on-path-ids" };
+    const entries = ["r", "a", "b", "c"].map((id) => ({ id }));
+    let session = "ses_ahead";
+    const readOn: string[] = [];
+    const manager = {
+      getSessionId: () => session,
+      getEntries: () => {
+        readOn.push(session);
+        return entries;
+      },
+      getBranch: () => {
+        readOn.push(session);
+        return entries;
+      },
+    };
+    const ahead = readReducersAhead(manager, [
+      first as AnySessionReducer,
+      second as AnySessionReducer,
+    ]);
+    session = "ses_moved_to";
+    await ahead;
+    expect(readOn).toEqual(["ses_ahead", "ses_ahead"]);
   }));
 
 test("re-bound factories and copies hand the host the first copy's object and add no carry rule", () => {
@@ -342,16 +381,19 @@ test("a host's unrelated ownership collision still throws and publishes no decla
   expect(envoyPluginInterface().sessionReducers.has(SUM.id)).toBe(false);
 });
 
-test("a host without reducers keeps carry rules and local full-history folds unchanged", () => {
-  const carried: string[] = [];
+test("a host with carry rules and no reducers hears none for every kind once, and folds locally", () => {
+  const carried: [string, unknown][] = [];
   const pi: Pick<PiApi, "registerCarryRule" | "registerSessionReducer"> = {
-    registerCarryRule: (name) => {
-      carried.push(name);
+    registerCarryRule: (name, rule) => {
+      carried.push([name, rule]);
     },
   };
-  declareSessionReducers(pi, ["example-entry"], [SUM]);
-  expect(carried).toEqual([]);
-  declareSessionReducers({ registerSessionReducer: () => undefined }, [], [SUM]);
+  declareSessionReducers(pi, ["example-entry", "example-other"], [SUM]);
+  declareSessionReducers(pi, ["example-entry", "example-other"], [{ ...SUM }]);
+  expect(carried).toEqual([
+    ["example-entry", "none"],
+    ["example-other", "none"],
+  ]);
   expect(
     readReducer(
       { getEntries: () => [{ id: "local", value: 11 }] },

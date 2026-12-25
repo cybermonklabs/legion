@@ -110,7 +110,7 @@ describe("the start-turn mark holds the startup wake until a fact clears it, or 
         timers.push(callback);
         delays.push(delayMs);
       },
-      sessionManager: { getBranch: () => [], getEntries: () => [] },
+      sessionManager: { getBranch: () => [], getEntries: () => [], getSessionId: () => "ses_own" },
     };
     const polls = async (ms: number): Promise<void> => {
       for (let held = 0; held < ms; held += STARTUP_TURN_POLL_MS) {

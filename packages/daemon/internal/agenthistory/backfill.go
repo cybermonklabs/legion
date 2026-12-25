@@ -232,11 +232,11 @@ func (b Backfill) recordOMP(ctx context.Context, path string, d ompsessions.Desc
 
 func (b Backfill) record(ctx context.Context, c store.AgentConversation) error {
 	c.StartedAt, c.RecordedAt = c.StartedAt.UTC(), b.Now().UTC()
-	recorded, err := b.Store.ScanConversation(ctx, c)
+	n, err := b.Store.ScanConversations(ctx, []store.AgentConversation{c})
 	if err != nil {
 		return err
 	}
-	if recorded {
+	if recorded := n == 1; recorded {
 		b.Log.Info("legion daemon recorded a conversation found by its title", "session", c.Session, "claim", c.Token, "path", c.Location)
 	}
 	return nil

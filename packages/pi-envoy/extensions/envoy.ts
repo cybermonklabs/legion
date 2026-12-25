@@ -266,7 +266,7 @@ import {
 } from "@legion/pi-shared/role-claim-bridge";
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping";
 import { everyRowSkills } from "@legion/pi-shared/role-skills";
-import { historyFence, readHistory } from "@legion/pi-shared/session-history";
+import { HISTORY_MOVED, historyFence, readHistory } from "@legion/pi-shared/session-history";
 import {
   declareSessionReducers,
   readReducer,
@@ -1056,7 +1056,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       "pi-envoy replay ledger"
     );
     const whole = reading instanceof Promise ? await reading : reading;
-    if (!sessionOpen(restoredID)) {
+    if (whole === HISTORY_MOVED || !sessionOpen(restoredID)) {
       throw new Error(`session ${restoredID} is no longer open to read its replay ledger`);
     }
     return whole;
@@ -1087,7 +1087,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       "pi-envoy session restore"
     );
     if (restored instanceof Promise) {
-      return restored.then(() => restoreLocalSessionState(context, starting));
+      return restored.then((answer) =>
+        answer === HISTORY_MOVED ? undefined : restoreLocalSessionState(context, starting)
+      );
     }
     const previousSessionID = sessionID;
     sessionDirectory = context.cwd;
@@ -1958,8 +1960,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }),
       "pi-envoy accept check"
     );
-    const { handled, receipt } = reading instanceof Promise ? await reading : reading;
-    if (manager.getSessionId() !== session || sessionID !== session) return;
+    const read = reading instanceof Promise ? await reading : reading;
+    if (read === HISTORY_MOVED || manager.getSessionId() !== session || sessionID !== session) {
+      return;
+    }
+    const { handled, receipt } = read;
     resolvedAttempts.add(key);
     if (handled.attempts.has(key)) handledDispatchAttempts.add(key);
     if (receipt !== undefined && !dispatchCommands.has(key)) dispatchCommands.set(key, receipt);
@@ -2419,6 +2424,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         try {
           written = await known;
         } catch (error) {
+          if (!relayOpen(owner)) {
+            relayed.nak(closedRelayRefusal());
+            return;
+          }
           logger.warn("envoy: could not read the replay ledger for a frame; it comes again", {
             error: messageFor(error),
           });
@@ -3583,7 +3592,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         "pi-envoy consumer restore"
       );
       const restored = state instanceof Promise ? await state : state;
-      if (context.sessionManager.getSessionId() !== id || shuttingDown) return;
+      if (
+        restored === HISTORY_MOVED ||
+        context.sessionManager.getSessionId() !== id ||
+        shuttingDown
+      ) {
+        return;
+      }
       closeRelay();
       relay = createRelay(id, restored, ledger);
     }
@@ -3863,6 +3878,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         return {
           messages,
           dispatchMessageIdOf: (message) => {
+            if (!sessionOpen(session) || activeSessionContext?.sessionManager !== current) {
+              return undefined;
+            }
             handledOnBranch ??= handledMessages(current.getEntries());
             return recordedDispatchTurn(handledOnBranch, message);
           },
@@ -3888,7 +3906,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               "pi-envoy agent stream history page"
             );
             return read instanceof Promise
-              ? read.then((messages) => historyRead(current, messages))
+              ? read.then((messages) =>
+                  messages === HISTORY_MOVED ? undefined : historyRead(current, messages)
+                )
               : historyRead(current, read);
           },
         },
@@ -3908,7 +3928,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         dispatchIdOf
       ),
       dispatchIdOf,
-      whole
+      whole,
+      () => sessionOpen(session)
     );
     if (replace && !announced) ring.publishReplacement(subject);
   };
@@ -3991,7 +4012,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       return;
     }
     return read.then((loaded) => {
-      if (shuttingDown || !sessionOpen(session) || manager.getSessionId() !== session) return;
+      if (
+        loaded === HISTORY_MOVED ||
+        shuttingDown ||
+        !sessionOpen(session) ||
+        manager.getSessionId() !== session
+      ) {
+        return;
+      }
       const current = restoredAgentStreams.get(session);
       if (current !== loaded?.previous || current?.leaf !== loaded?.leaf) {
         return refreshAgentStreamBranchNow(session, context, cause);
@@ -4059,7 +4087,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           "pi-envoy agent stream records"
         );
         if (reading instanceof Promise) {
-          void reading.then(() => recordStreamBranchEvents(session, context, settled)).catch(warn);
+          void reading
+            .then((answer) => {
+              if (answer !== HISTORY_MOVED) recordStreamBranchEvents(session, context, settled);
+            })
+            .catch(warn);
           return;
         }
         const { view, origins } = reading;
@@ -4385,11 +4417,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       return decision === undefined || decision.kind === "continued";
     };
     const checking = readHistory(manager, current, "pi-envoy agent stream history");
-    if (!(checking instanceof Promise ? (await checking) && current() : checking)) return;
+    if (!(checking instanceof Promise ? (await checking) === true && current() : checking)) return;
     const answer = await ring.history(session, before);
     if (answer === undefined) return;
     const checked = readHistory(manager, current, "pi-envoy agent stream history");
-    if (!(checked instanceof Promise ? (await checked) && current() : checked)) return;
+    if (!(checked instanceof Promise ? (await checked) === true && current() : checked)) return;
     transport.publish(reply, codec.encode(JSON.stringify(answer)));
   };
 
@@ -4958,12 +4990,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     refreshAgentStreamContext(host);
     const manager = context.sessionManager;
-    const deliveredTo = manager.getSessionId();
-    const events = cardAges.writtenEvents(message, deliveredTo);
+    if (manager.getSessionId() !== host) return;
+    const events = cardAges.writtenEvents(message, host);
     const reading = readCardTimes(manager, events, "pi-envoy card delivery");
     const times = reading instanceof Promise ? await reading : reading;
-    if (manager.getSessionId() !== deliveredTo) return;
-    cardAges.written(message, deliveredTo, times);
+    if (times === HISTORY_MOVED || manager.getSessionId() !== host) return;
+    cardAges.written(message, host, times);
     if (mayMatchDispatch) await unwritten.written(message);
   });
   pi.on("session_compact", async (_event, context) => {
@@ -4984,7 +5016,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       "pi-envoy pictures after compaction"
     );
     const pictures = reading instanceof Promise ? await reading : reading;
-    if (pictures === undefined || manager.getSessionId() !== session) return;
+    if (
+      pictures === undefined ||
+      pictures === HISTORY_MOVED ||
+      manager.getSessionId() !== session
+    ) {
+      return;
+    }
     const shown = shownPictures(session);
     shown.clear();
     markPicturesShown(shown, pictures);
@@ -6816,7 +6854,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const events = cardAges.requestEvents(event.messages, id);
       const reading = readCardTimes(context.sessionManager, events, "pi-envoy request card times");
       const times = reading instanceof Promise ? await reading : reading;
-      if (context.sessionManager.getSessionId() !== id) return undefined;
+      if (times === HISTORY_MOVED || context.sessionManager.getSessionId() !== id) return undefined;
       const aged = cardAges.annotate(event.messages, times, id, model);
       if (!atStart.dispatch.enabled) return aged === undefined ? undefined : { messages: aged };
       const withSkill = withDispatchFirst(aged ?? event.messages, DISPATCH_FIRST_CONTEXT);

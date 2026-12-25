@@ -109,7 +109,10 @@ with_tools_test(
             "--",
             "quint",
             "typecheck",
-            "tests/models/%s/%s_checks.qnt" % (model, model.replace("-", "_")),
+            "tests/models/%s/%s_checks.qnt" % (
+                model,
+                model.replace("-", "_"),
+            ),
         ],
         data = ["//:bazel_pins"] + glob([model + "/*.qnt"]),
         deadline = 60,
