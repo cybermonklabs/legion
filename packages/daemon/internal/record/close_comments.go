@@ -111,7 +111,7 @@ func (s *Postgres) ReattemptCloseComment(ctx context.Context, tx pgx.Tx, key str
 }
 
 func (s *Postgres) RecordCloseComment(ctx context.Context, tx pgx.Tx, key string, commentID int64, now time.Time) error {
-	tag, err := tx.Exec(ctx, `update close_comments set posted_at = $2, comment_id = nullif($3, 0) where key = $1`, key, now, commentID)
+	tag, err := tx.Exec(ctx, `update close_comments set posted_at = $2, comment_id = nullif($3::bigint, 0) where key = $1`, key, now, commentID)
 	if err != nil {
 		return fmt.Errorf("record the close comment %s: %w", key, err)
 	}
