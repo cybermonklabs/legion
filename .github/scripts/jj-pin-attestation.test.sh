@@ -548,12 +548,15 @@ rerun field-names 's|^    max_time: 7$|    max_time: "7\tx"|'
 refused "a tab in a value" "jj: the value of the field 'max_time' in .* $control field may hold"
 rerun field-names '$s|$|\n  - name: "evil\\u0001"|'
 refused "a row name, as an escape" "jj: line [0-9]* of .* starts a row where $bazel_reads the field 'name' as 'evil.*u0001' and YAML reads the field 'name' as 'evil.*x01'"
-printf 'merged-range\n' > "$work/field-names/runfiles/jj_pin_base/base_kind"
-rerun field-names 's|^registry: .*$|registry: "ghcr.io/example/ci\\u001b"|'
-refused "the registry, on a merged range, which moves it with the pin" "jj: the value of the field 'registry' in .* $control field may hold"
-rerun field-names 's|^registry: .*$|registry: "ghcr.io/example/ci\\u007f"|'
-refused "a DEL in the registry, on a merged range" "jj: the value of the field 'registry' in .* $control field may hold"
-printf 'pull-request\n' > "$work/field-names/runfiles/jj_pin_base/base_kind"
+edit='s|^registry: .*$|registry: "ghcr.io/example/ci\tx"|' base_kind=merged-range archives=absent \
+  run_case registry genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
+refused "a tab in the registry, on a merged range, which moves it with the pin" "jj: the value of the field 'registry' in .* $control field may hold"
+rerun registry 's|^registry: .*$|registry: "ghcr.io/example/ci\\u001b"|'
+refused "an escape in the registry, which the line reader reads as written" \
+  "jj: \.github/ci-tools\.yaml's registry: line reads as 'ghcr\.io/example/ci.*u001b' to Bazel's line reader (bazel/ci_tools\.bzl) and as 'ghcr\.io/example/ci.*x1b' to YAML"
+rerun registry 's|^registry: .*$|& # mirrored tools|'
+refused "a registry line with a comment, which YAML reads without it" \
+  "jj: \.github/ci-tools\.yaml's registry: line reads as 'ghcr\.io/example/ci # mirrored tools' to Bazel's line reader (bazel/ci_tools\.bzl) and as 'ghcr\.io/example/ci' to YAML"
 rerun field-names 's|^    max_time: 7$|    max_time: "7\\u007f"|'
 refused "a DEL in a value, as an escape" "jj: line [0-9]* of .* starts a row where $bazel_reads the field 'max_time' as '7.*u007f' and YAML reads the field 'max_time' as '7.*x7f'"
 
@@ -650,4 +653,4 @@ check "and asked gh twice, each time with the base's root" "$(is "$(grep -c -- '
 check "and refuses nothing" "$(is "$(contains "$out" '::error::\|^unexpected')" false)"
 check "and the stand-in gh was asked no call it refuses" "$(is "$(grep -c '^unexpected:' <<<"$gh_calls" || true)" 0)"
 
-summary "jj-pin-attestation.sh passes an attestation its release workflow made on its ref and verifies a replaced archive of the same release, and fails apart on a bundle that does not verify, on an archive its bundle does not attest and on another workflow or ref, quoting gh's words on its own line; it decides with the line reader alone, before any PyYAML is imported and stripping only what Bazel strips, whether any field the jj rows' fetch reads, the rows of the tools it runs or the registry moved, reads nothing for an unchanged jj pin, refuses a run with no change base staged, unset or the no-base fact, a base with no base_kind or one neither pull-request nor merged-range, and a base with no manifest, refuses a pull request that moves the jj pin with a tool's entry and verifies a merged range that does, holds every attestation to the base's trusted root and not a root the change commits, fails before any read on a row that names no signer workflow or source ref, on a field name that is no lower-case word, on a control character in the registry or a field's value, on a manifest whose lines PyYAML reads otherwise than a line reader and on one whose rows Bazel's line reader reads otherwise than YAML, and fails before gh is asked on an archive with no bundle committed and on a base with no trusted root"
+summary "jj-pin-attestation.sh passes an attestation its release workflow made on its ref and verifies a replaced archive of the same release, holds the row's binary to exactly one regular ./jj of the archive it verified and refuses a moved digest, a missing, linked or doubled ./jj, and fails apart on a bundle that does not verify, on an archive its bundle does not attest and on another workflow or ref, quoting gh's words on its own line; it decides with the line reader alone, before any PyYAML is imported and stripping only what Bazel strips, whether any field the jj rows' fetch reads, the rows of the tools it runs or the registry moved, reads nothing for an unchanged jj pin, refuses a run with no change base staged, unset or the no-base fact, a base with no base_kind or one neither pull-request nor merged-range, and a base with no manifest, refuses a pull request that moves the jj pin with a tool's entry and verifies a merged range that does, holds every attestation to the base's trusted root and not a root the change commits, fails before any read on a row that names no signer workflow or source ref, on a field name that is no lower-case word, on a control character in the registry or a field's value, on a manifest whose lines or registry PyYAML reads otherwise than a line reader and on one whose rows Bazel's line reader reads otherwise than YAML, and fails before gh is asked on an archive with no bundle committed and on a base with no trusted root"

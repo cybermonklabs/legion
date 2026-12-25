@@ -390,6 +390,9 @@ def read_manifest(path, who):
         refuse(who, f"{path} is not YAML ({error})")
     tools = document.get("tools") if isinstance(document, dict) else None
     rows = tools if isinstance(tools, list) else []
+    registry = as_bazel_reads(field_text(document.get("registry") if isinstance(document, dict) else None))
+    if (bazel_registry(text) or "") != registry:
+        refuse(who, f"{path}'s registry: line reads as {shown(bazel_registry(text) or '')} to Bazel's line reader (bazel/ci_tools.bzl) and as {shown(registry)} to YAML")
     bazel = bazel_rows(text)
     if len(rows) != len(bazel):
         refuse(who, f"{path} holds {len(rows)} rows under tools as YAML reads it and {len(bazel)} as Bazel's line reader (bazel/ci_tools.bzl) reads it")
