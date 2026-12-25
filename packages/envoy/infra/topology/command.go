@@ -274,12 +274,7 @@ func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
 		if g.held == nil {
 			held, err := g.admit(ctx)
 			if err != nil {
-				err = fmt.Errorf("connect: %w", err)
-				var ended *admissionWaitEnded
-				if g.lastRefusal != nil && errors.As(err, &ended) {
-					err = errors.Join(err, g.ended())
-				}
-				return made, err
+				return made, fmt.Errorf("connect: %w", err)
 			}
 			g.held = held
 		}
