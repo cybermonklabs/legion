@@ -653,9 +653,9 @@ func (c *Consumers) lagOf(ctx context.Context, progress *consumerProgress) Consu
 	return lag
 }
 
-// oldestWaiting is the store time of the first message after the consumer's ack floor. When that
-// start lies below the read floor no read may reach the message, which may lie below the floor or
-// above it, so the answer is an error naming the floor rather than a time no read found.
+// oldestWaiting names the read floor when the first message after the ack floor lies below it:
+// no read may reach that message, which may lie below the floor or above it, so no time is
+// given rather than one no read found.
 func (c *Consumers) oldestWaiting(ctx context.Context, info *jetstream.ConsumerInfo) (time.Time, error) {
 	floor, err := c.readFloor(ctx)
 	if err != nil {
@@ -673,8 +673,6 @@ func (c *Consumers) oldestWaiting(ctx context.Context, info *jetstream.ConsumerI
 	return oldest.Time, nil
 }
 
-// firstStoredFrom is the first message at or after start the stream holds under the consumer's
-// filters, nil when it holds none, each filter read through the floored reader (readAbove).
 func (c *Consumers) firstStoredFrom(ctx context.Context, info *jetstream.ConsumerInfo, floor streamfloor.Floor, start uint64) (*jetstream.RawStreamMsg, error) {
 	filters := slices.Clone(info.Config.FilterSubjects)
 	if info.Config.FilterSubject != "" {
