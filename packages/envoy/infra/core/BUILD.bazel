@@ -63,6 +63,7 @@ go_test(
         "nats_server_tags_test.go",
         "nkey_test.go",
         "permissions_live_test.go",
+        "permissions_protected_test.go",
         "permissions_test.go",
         "pyfmt_test.go",
         "seedinputs_test.go",

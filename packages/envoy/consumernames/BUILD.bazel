@@ -18,6 +18,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/consumernames",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/listenerwire",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
@@ -48,6 +49,7 @@ go_test(
         "names_reserved_budget_test.go",
         "names_skew_test.go",
         "names_test.go",
+        "protected_names_test.go",
         "record_dropretired_test.go",
         "record_test.go",
         "store_contract_test.go",
