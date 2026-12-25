@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/scan/marks_zero.go
++++ b/packages/envoy/internal/fanout/scan/marks_zero.go
+@@ -518,7 +518,7 @@
+ // createWakeKey creates wake-key at expectation 0 with fresh random bytes and first_wake_owed set,
+ // and answers the key that stands after it: its own, or the stored key a refused create read.
+ func (l *marksLoop) createWakeKey(ctx context.Context) (wakeKeyRead, error) {
+-	v := native.WakeKeyValue{FirstWakeOwed: true}
++	v := native.WakeKeyValue{}
+ 	if _, err := rand.Read(v.Key[:]); err != nil {
+ 		return wakeKeyRead{}, err
+ 	}
