@@ -182,7 +182,7 @@ function Roster({
 }
 
 const orderLabels: Record<(typeof rosterOrders)[number], string> = {
-  silence: "Oldest record first",
+  silence: "Furthest behind first",
   latest: "Newest record first",
 };
 
@@ -293,8 +293,9 @@ function FleetView({
             <summary>How to read this page</summary>
             <p>
               A session's last record is the newest one imported. An import can hold a file only up
-              to an earlier time, so a session can have newer records than this page shows. Oldest
-              record first counts from each host's newest imported record.
+              to an earlier time, so a session can have newer records than this page shows. Furthest
+              behind first orders by how far a session's last record is behind its host's newest
+              imported record.
             </p>
             <p>
               Tool repeats count earlier identical calls from{" "}

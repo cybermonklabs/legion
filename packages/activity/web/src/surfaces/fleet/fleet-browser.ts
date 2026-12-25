@@ -302,7 +302,7 @@ try {
   const roster = (title: string) => evaluate(`${row(title)}.textContent`);
   assert.match(
     String(await roster(stale.title)),
-    /Tool result.*Last imported record.*TEST-1.*pod-17.*archive-host.*get-job.*4 repeats.*Command text not shown.*Recorded parent: Fleet fixture ancestor.*First recorded event: Assistant output/s
+    /Tool result.*Last imported record.*TEST-1.*pod-17.*archive-host.*get-job.*4 repeats.*Command text not read; repeats compare by hash.*Recorded parent: Fleet fixture ancestor.*First recorded event: Assistant output/s
   );
   assert.equal(String(await roster(stale.title)).includes("Started by"), false);
   assert.match(
@@ -353,7 +353,7 @@ try {
   );
   assert.equal(await evaluate('new URLSearchParams(location.search).get("order")'), "latest");
   assert.equal(requests.at(-1)?.searchParams.get("order"), "latest");
-  await click("Oldest record first");
+  await click("Furthest behind first");
   await browser(
     "wait",
     "--timeout",

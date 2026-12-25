@@ -166,7 +166,7 @@ const argumentLabels: Record<string, string | null> = {
   none: null,
   empty: "No arguments",
   object: null,
-  text: "Command text not shown",
+  text: "Command text not read; repeats compare by hash",
 };
 
 export function ToolEvidence({ row }: { row: Pick<FleetRow, "call" | "reads"> }) {
