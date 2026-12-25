@@ -1370,6 +1370,9 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 			stored := map[uint64]string{}
 			for _, form := range sendForms() {
 				record := form.record
+				if strings.HasSuffix(form.name, "-after-first-reply") {
+					record.PublicationID = "pub-" + form.name
+				}
 				if form.name == "imported-read-unknown" {
 					record.Copy = &rolelease.StoredCopy{StreamID: recStream, Sequence: 89, StoredAt: record.Copy.StoredAt}
 				}

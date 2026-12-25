@@ -38,6 +38,9 @@ Each trace keeps one focus, chosen at its start, so that its steps reach that co
 A focus other than `legacy` and `migrate` starts from a lease state that activation reaches: an Active lease of holder `s1`, and for `retain`, `recover`, `generation`, `inputs` and `owner` some stored history (for `inputs` and `owner`, an attempt that holds `O`, or one that replaced a running attempt and joined).
 
 The state the Go replay compares after each step is the variable `lease` (holder, process, pair, each project's handled position, floor, `E`, `K`, `O`, pending slot and descriptor, the side, `SideSeq`, the hand-back mark, conservatism and `L`), and `outcome`, the last lease action's name and answer with the facts it decided on.
+Each admission record also keeps whether its first conditional decision to return the outcome to an authorized caller has committed, independently of completion and physical reply.
+The Go replay supplies concrete times that put a semantic admission purge at least 72 hours after that first answer and runs the core's settlement and purge decisions.
+The model has no numeric wall clock for this horizon; the core's fake-store regressions prove refusal before the boundary and eligibility at the boundary.
 
 ## Properties
 

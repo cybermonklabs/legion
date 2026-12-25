@@ -8,6 +8,9 @@ body: |-
   (`role_chain.go`) decodes and encodes the role chain declaration's new `sweep_watermark` kind:
   its request names a `role`, one subject token, and a `subject`, that role's mailbox subject, and
   its answer `watermark` holds the mailbox stream's `stream_id` and the watermark's `sequence`.
+  SEND admissions keep replay answers for 72 hours from the first committed conditional decision
+  to return the outcome to an authorized caller, and until settlement. Retries preserve that
+  horizon, and missing answer evidence prevents purge.
 time: 2026-12-24T19:00:00Z
 custom:
   Issue: INFRA-8535

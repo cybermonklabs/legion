@@ -21,7 +21,7 @@ module lease_receipts {
       commit({
         ...now,
         mailbox: { ...mailbox, tail: s, entries: mailbox.entries.put(s, storedCopy(p, pub)) },
-        bucket: { ...bucket, pubs: pub, records: bucket.records.put(pub, { ...openRecord(p, s, mailbox.history), generation: lease.pair.generation }) },
+        bucket: { ...bucket, pubs: pub, records: bucket.records.put(pub, { ...openRecord(p, s, mailbox.history), generation: lease.pair.generation, answered: true }) },
         ledger: { ...ledger, answers: ledger.answers.put(pub, { seq: s, history: mailbox.history, generation: lease.pair.generation, project: p }) },
         outcome: { ...outcomeOf("publish", "stored", lease), project: p, seq: s, pub: pub },
       }),

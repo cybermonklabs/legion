@@ -2,6 +2,7 @@ package roleepoch_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -35,6 +36,24 @@ func (w *lrWorld) compare() error {
 	}
 	if err := w.compareMailbox(w.state().Mailbox); err != nil {
 		return err
+	}
+	for pub, modeled := range w.state().Bucket.Records {
+		record, err := w.findRecord(pub)
+		if errors.Is(err, rolelease.ErrNotFound) && w.recovery != nil && !w.recovery.served && w.recovery.copy.Body.From != nil {
+			key, _, found, lookupErr := rolelease.FindAdmission(w.ctx, w.leases, *w.recovery.copy.Body.From, lrIDHash(pub))
+			if lookupErr != nil {
+				return lookupErr
+			}
+			if found {
+				record, _, err = w.admission(key)
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("the model's admission of %s is missing: %w", lrPub(pub), err)
+		}
+		if !record.AnsweredAt.IsZero() != modeled.Answered {
+			return fmt.Errorf("the admission of %s has first-answer evidence %t, the model's %t", lrPub(pub), !record.AnsweredAt.IsZero(), modeled.Answered)
+		}
 	}
 	if w.state().Focus != "generation" {
 		return nil

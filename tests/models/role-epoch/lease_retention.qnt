@@ -110,12 +110,11 @@ module lease_retention {
     }
   }
 
-  // The replay admission of a decided publication is purged; its recipient evidence stays. A
-  // record that recovery ended lost stays until its notice is stored.
   action purgeAdmission(pub: int): bool = {
     val r = bucket.records.get(pub)
     all {
       r.state != "open",
+      r.answered,
       r.state != "lost" or mailbox.notices.exists(n => n.pub == pub),
       PROJECTS.forall(p => lease.projects.get(p).slot.pub != pub),
       commit({

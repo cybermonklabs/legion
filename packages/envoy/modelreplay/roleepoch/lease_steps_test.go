@@ -150,7 +150,10 @@ func (w *lrWorld) publishStep(o outcome) (string, error) {
 	if copy.Sequence != uint64(o.Seq) {
 		return "", fmt.Errorf("the copy of %s is stored at %d, the model's at %d", lrPub(o.Pub), copy.Sequence, o.Seq)
 	}
-	return "stored", w.complete(key, copy, w.now())
+	if err := w.complete(key, copy, w.now()); err != nil {
+		return "", err
+	}
+	return w.answerSend(key, project)
 }
 
 func (w *lrWorld) writeIndexStep(o outcome) (string, error) {
@@ -608,7 +611,50 @@ func (w *lrWorld) sweepStep(o outcome) (string, error) {
 }
 
 func (w *lrWorld) purgeAdmissionStep(o outcome) (string, error) {
-	return "purged", w.purgeRecord(o.Pub)
+	key, read, found, err := rolelease.FindAdmission(w.ctx, w.leases, w.gen, lrIDHash(o.Pub))
+	if err != nil || !found {
+		return "missing", err
+	}
+	record, err := rolelease.DecodeAdmissionRecord(key, read.Value)
+	if err != nil {
+		return "", err
+	}
+	lease := w.read()
+	if record.Send.State == rolelease.SendStored {
+		held, _, err := w.current()
+		if err != nil {
+			return "", err
+		}
+		_, settled, err := rolelease.SettleSendRecord(key, read, held, nil)
+		if err != nil {
+			return "unsettled", err
+		}
+		if err := w.apply(&settled); err != nil {
+			return "", err
+		}
+		if read, err = w.leases.Get(w.ctx, key); err != nil {
+			return "", err
+		}
+	}
+	var index *rolelease.Entry
+	if record.Send.Copy != nil {
+		info, err := rolelease.ParseKey(key)
+		if err != nil {
+			return "", err
+		}
+		indexKey, err := rolelease.FormatKey(rolelease.KeyInfo{Kind: rolelease.KindIndex, Generation: info.Generation, Role: record.Send.Role, Project: record.Send.Project, Sequence: record.Send.Copy.Sequence})
+		if err != nil {
+			return "", err
+		}
+		if entry, ok := w.leases.Peek(indexKey); ok {
+			index = &entry
+		}
+	}
+	batch, err := rolelease.PurgeSendRecord(key, read, index, lease, w.now())
+	if err != nil {
+		return "kept", err
+	}
+	return "purged", w.apply(&batch)
 }
 
 func (w *lrWorld) deliverStep(o outcome) (string, error) {

@@ -490,6 +490,7 @@ type record struct {
 	Generation int64  `json:"generation"`
 	State      string `json:"state"`
 	Uncertain  bool   `json:"uncertain"`
+	Answered   bool   `json:"answered"`
 }
 
 type stamp struct {

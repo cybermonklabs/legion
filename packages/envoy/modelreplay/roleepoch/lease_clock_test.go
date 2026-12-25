@@ -2,6 +2,7 @@ package roleepoch_test
 
 import (
 	"errors"
+	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/rolelease"
@@ -99,7 +100,25 @@ func lrTimes(states []decodedState) (lrSchedule, error) {
 	c.atLeast(steps[0], claimed, 0)
 	holderClaim := claimed
 	prepared := map[int64]int{}
+	answered := map[int64]int{}
 	for k, s := range states {
+		if k > 0 && s.Outcome.Name == "purgeAdmission" {
+			first, ok := answered[s.Outcome.Pub]
+			if !ok {
+				return lrSchedule{}, errors.New("a model purge has no first-outcome answer evidence")
+			}
+			c.atLeast(steps[k], first, rolelease.AnswerWindow)
+		}
+		for pub := range answered {
+			if r, ok := s.Bucket.Records[pub]; !ok || !r.Answered {
+				delete(answered, pub)
+			}
+		}
+		for pub, r := range s.Bucket.Records {
+			if _, ok := answered[pub]; r.Answered && !ok {
+				answered[pub] = steps[k]
+			}
+		}
 		if l := s.Lease; l.State == "activating" {
 			p, ok := prepared[l.Activation.ID]
 			if !ok {
@@ -161,4 +180,25 @@ func lrTimes(states []decodedState) (lrSchedule, error) {
 		schedule.stored[key] = at(copies[key])
 	}
 	return schedule, nil
+}
+
+func TestAdmissionPurgeClockStartsAtFirstReply(t *testing.T) {
+	states := []decodedState{
+		{modelState: modelState{Bucket: bucket{Records: map[int64]record{1: {State: "open"}}}}},
+		{modelState: modelState{Bucket: bucket{Records: map[int64]record{1: {State: "open", Answered: true}}}, Outcome: outcome{Name: "publish", Pub: 1}}},
+		{modelState: modelState{Bucket: bucket{Records: map[int64]record{1: {State: "handled", Answered: true}}}, Outcome: outcome{Name: "retrySend", Pub: 1}}},
+		{modelState: modelState{Bucket: bucket{Records: map[int64]record{}}, Outcome: outcome{Name: "purgeAdmission", Pub: 1}}},
+	}
+	schedule, err := lrTimes(states)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := schedule.at[3].Sub(schedule.at[1]); got != 72*time.Hour {
+		t.Fatalf("purge is %s after the first reply, want exactly 72h despite the later retry", got)
+	}
+	states[1].Bucket.Records[1] = record{State: "open"}
+	states[2].Bucket.Records[1] = record{State: "handled"}
+	if _, err := lrTimes(states); err == nil {
+		t.Fatal("the clock accepted a purge without first-answer evidence")
+	}
 }

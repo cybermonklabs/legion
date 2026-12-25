@@ -38,7 +38,7 @@ type rcImpl struct {
 	decide    func(in rolelease.RecoveryInput) (rolelease.RecoveryStep, error)
 	notices   func(in rolelease.RecoveryInput) (rolelease.RecoveryStep, error)
 	lookup    func(ctx context.Context, bucket rolelease.Bucket, generation uint64, send rolelease.SendIdentity) (rolelease.SendLookup, error)
-	answer    func(record rolelease.AdmissionRecord, retry rolelease.SendRetry) (rolelease.RetryDecision, error)
+	answer    func(key string, read rolelease.Entry, retry rolelease.SendRetry, now time.Time) (rolelease.RetryDecision, error)
 	fresh     func(w *rcWorld, ctx context.Context, send rolelease.SendIdentity, key string) (rolelease.RoleSendAnswer, error)
 }
 
@@ -157,7 +157,11 @@ func (w *rcWorld) post(ctx context.Context, project string) (s2Msg, error) {
 func (w *rcWorld) postSend(ctx context.Context, send rolelease.CanonicalSend) (s2Msg, error) {
 	hash := rolelease.SendKeyHash(*send.Caller, send.PublicationID)
 	w.ids[send.PublicationID] = hash
-	return w.admit(ctx, rolelease.AdmissionKey(w.gen, hash), send, "")
+	m, err := w.admit(ctx, rolelease.AdmissionKey(w.gen, hash), send, "")
+	if err == nil {
+		_, err = w.answerRecord(ctx, m.key, []string{send.Project})
+	}
+	return m, err
 }
 
 func (w *rcWorld) postImported(ctx context.Context, project, origin, stated string) (s2Msg, rolelease.ImportAnchor, error) {
@@ -335,11 +339,35 @@ func (w *rcWorld) retryAs(ctx context.Context, pub string, caller rolelease.Veri
 	case rolelease.LookupRefused:
 		return rolelease.DecideRoleSendAnswer(rolelease.SendSituation{Condition: rolelease.ConditionRefused, Reason: rolelease.ReasonForbiddenCaller})
 	}
-	d, err := w.rc.answer(found.Record, rolelease.SendRetry{Projects: caller.Projects})
-	if err == nil && d.Step != rolelease.RetryAnswer {
-		err = fmt.Errorf("the retry of %s asks to %s", pub, d.Step)
+	return w.answerRecord(ctx, found.Key, caller.Projects)
+}
+
+func (w *rcWorld) answerRecord(ctx context.Context, key string, projects []string) (rolelease.RoleSendAnswer, error) {
+	for range 10 {
+		read, err := w.leases.Get(ctx, key)
+		if err != nil {
+			return rolelease.RoleSendAnswer{}, err
+		}
+		d, err := w.rc.answer(key, read, rolelease.SendRetry{Projects: projects}, time.Now())
+		if err != nil {
+			return rolelease.RoleSendAnswer{}, err
+		}
+		switch d.Step {
+		case rolelease.RetryAnswer:
+			return d.Answer, nil
+		case rolelease.RetryPersistAnswer:
+			switch err := w.apply(ctx, d.Write); {
+			case errors.Is(err, rolelease.ErrStoreFull):
+				return rolelease.DecideRoleSendAnswer(rolelease.SendSituation{Condition: rolelease.ConditionLeaseStoreFull})
+			case err == nil, errors.Is(err, rolelease.ErrAnswerLost), errors.Is(err, rolelease.ErrConditionFailed):
+			default:
+				return rolelease.RoleSendAnswer{}, err
+			}
+		default:
+			return rolelease.RoleSendAnswer{}, fmt.Errorf("the retry of %s asks to %s", key, d.Step)
+		}
 	}
-	return d.Answer, err
+	return rolelease.RoleSendAnswer{}, fmt.Errorf("the retry of %s reached no answer", key)
 }
 
 func rcFresh(w *rcWorld, ctx context.Context, id rolelease.SendIdentity, key string) (rolelease.RoleSendAnswer, error) {
@@ -371,19 +399,16 @@ func rcFresh(w *rcWorld, ctx context.Context, id rolelease.SendIdentity, key str
 		if _, err := w.admit(ctx, key, send, ""); err != nil {
 			return answer, err
 		}
-		answer, err = rolelease.DecideRoleSendAnswer(rolelease.SendSituation{Condition: rolelease.ConditionStored})
+		answer, err = w.answerRecord(ctx, key, caller.Projects)
 	case rolelease.ChooseRefusal:
-		_, batch, err := rolelease.AdmitRefusal(key, send, *admission.Answer)
-		if err != nil {
-			return answer, err
+		_, batch, refusalErr := rolelease.AdmitRefusal(key, send, *admission.Answer)
+		if refusalErr != nil {
+			return answer, refusalErr
 		}
 		if err := w.apply(ctx, &batch); err != nil {
 			return answer, err
 		}
-		answer, err = rolelease.DecideRoleSendAnswer(rolelease.SendSituation{Condition: rolelease.ConditionRefused, Reason: admission.Answer.Reason, Holder: admission.Answer.Holder})
-		if err != nil {
-			return answer, err
-		}
+		answer, err = w.answerRecord(ctx, key, caller.Projects)
 	default:
 		return answer, fmt.Errorf("the fresh decision of %s chose %q", id.PublicationID, admission.Choice)
 	}
@@ -447,6 +472,31 @@ func rcNoWrite(w *rcWorld, what string, run func() (rolelease.RoleSendAnswer, er
 		err = fmt.Errorf("%s wrote: the lease bucket moved from %d to %d and %d writes landed", what, leases, w.leases.LastSequence(), len(w.journal.Landed())-landed)
 	}
 	return answer, err
+}
+
+func rcFirstReply(w *rcWorld, key, what string, run func() (rolelease.RoleSendAnswer, error)) (rolelease.RoleSendAnswer, error) {
+	before, _, err := w.record(key)
+	if err != nil {
+		return rolelease.RoleSendAnswer{}, err
+	}
+	if !before.AnsweredAt.IsZero() {
+		return rcNoWrite(w, what, run)
+	}
+	sequence, landed := w.leases.LastSequence(), len(w.journal.Landed())
+	first, err := run()
+	if err != nil {
+		return first, err
+	}
+	after, _, err := w.record(key)
+	if err != nil {
+		return first, err
+	}
+	before.AnsweredAt = time.Now().UTC()
+	if !reflect.DeepEqual(before, after) || w.leases.LastSequence() != sequence+1 || len(w.journal.Landed()) != landed+1 {
+		return first, fmt.Errorf("%s changed more than its first-answer anchor: before %+v after %+v, %d revisions and %d writes", what, before, after, w.leases.LastSequence()-sequence, len(w.journal.Landed())-landed)
+	}
+	again, err := rcNoWrite(w, what+" after anchoring", run)
+	return first, errors.Join(err, s3Answer(again, first))
 }
 
 func rcMismatch() rolelease.RoleSendAnswer {
@@ -932,7 +982,7 @@ func rcG4(impl rcImpl) error {
 		if err != nil {
 			return err
 		}
-		answer, err := rcNoWrite(w, "the wrapper's caller's retry", func() (rolelease.RoleSendAnswer, error) { return w.retry(ctx, pub, rcSender()) })
+		answer, err := rcFirstReply(w, w.byPub[pub], "the wrapper's caller's retry", func() (rolelease.RoleSendAnswer, error) { return w.retry(ctx, pub, rcSender()) })
 		return errors.Join(err,
 			s2Expect(rebuilt.Path == rolelease.PathCanonical && rebuilt.Answer != nil && rebuilt.Answer.Holder != nil && *rebuilt.Answer.Holder == *selected.Holder && rebuilt.Answer.Outcome == selected.Outcome,
 				"the record rebuilt from a converted copy holds answer %+v, want the wrapper's %+v", rebuilt.Answer, selected),
@@ -963,12 +1013,14 @@ func rcRebuiltRun(impl rcImpl, name, origin string, route rolelease.SenderRoute)
 		key := rolelease.AdmissionKey(w.gen, rolelease.SendKeyHash(*s3Caller(), m.pub))
 		index, _ := w.leases.Peek(rolelease.IndexKey(w.gen, recRole, recProject, m.seq))
 		entry, ierr := rolelease.DecodeIndexEntry(index.Key, index.Value)
-		own, oerr := rcNoWrite(w, "the wrapper's caller's retry", func() (rolelease.RoleSendAnswer, error) { return w.retry(ctx, m.pub, rcSender()) })
+		own, oerr := rcFirstReply(w, key, "the wrapper's caller's retry", func() (rolelease.RoleSendAnswer, error) { return w.retry(ctx, m.pub, rcSender()) })
 		other, xerr := w.retry(ctx, m.pub, rcOther())
 		quiet, qerr := w.retryAs(ctx, m.pub, rcQuietSession(), "")
 		otherRecord, _, orerr := w.record(rolelease.AdmissionKey(w.gen, rolelease.SendKeyHash(rcSending(rcOther()), m.pub)))
 		quietRecord, _, qrerr := w.record(rolelease.AdmissionKey(w.gen, rolelease.SendKeyHash(rcSending(rcQuietSession()), m.pub)))
 		after, aerr := w.recordAt(m.pub)
+		unanchored := record.AnsweredAt.IsZero()
+		record.AnsweredAt = time.Now().UTC()
 		return errors.Join(ierr, oerr, xerr, qerr, orerr, qrerr, aerr,
 			s2Expect(record.State == rolelease.SendStored && record.Copy != nil && record.Copy.Sequence == m.seq && record.Copy.StoredAt.Equal(m.copy.StoredAt) && record.Copy.StreamID == s3MailboxStream,
 				"run %s: the rebuilt record of %s is %s with copy %+v, want stored at the copy's exact sequence and time", name, m.pub, record.State, record.Copy),
@@ -982,6 +1034,7 @@ func rcRebuiltRun(impl rcImpl, name, origin string, route rolelease.SenderRoute)
 			s3Answer(quiet, s3StoredAnswer()),
 			s2Expect(otherRecord.Caller != nil && *otherRecord.Caller == rcSending(rcOther()) && quietRecord.Caller != nil && *quietRecord.Caller == rcSending(rcQuietSession()),
 				"run %s: the other sessions' sends made records with callers %+v and %+v, want each a send of its own", name, otherRecord.Caller, quietRecord.Caller),
+			s2Expect(unanchored, "run %s: the rebuilt wrapper fabricated an earlier reply time", name),
 			s2Expect(reflect.DeepEqual(after, record), "run %s: the rebuilt record changed from %+v to %+v", name, record, after),
 		)
 	})
@@ -1046,7 +1099,14 @@ func rcG4Imported(impl rcImpl) error {
 			{"session S's same-id send after the record's project left its projects", m.pub, noProject, recSender},
 			{"Dispatch's same-id send over the wrapper that states no sender", quiet.pub, rcDispatch(), ""},
 		} {
-			answer, err := rcNoWrite(w, ask.what, func() (rolelease.RoleSendAnswer, error) { return w.retryAs(ctx, ask.pub, ask.caller, ask.stated) })
+			run := func() (rolelease.RoleSendAnswer, error) { return w.retryAs(ctx, ask.pub, ask.caller, ask.stated) }
+			var answer rolelease.RoleSendAnswer
+			var err error
+			if slices.Contains(ask.caller.Projects, recProject) {
+				answer, err = rcFirstReply(w, w.byPub[ask.pub], ask.what, run)
+			} else {
+				answer, err = rcNoWrite(w, ask.what, run)
+			}
 			answers, problems = append(answers, answer), append(problems, err)
 		}
 		stranger, terr := w.retry(ctx, m.pub, rcOther())
@@ -1057,10 +1117,12 @@ func rcG4Imported(impl rcImpl) error {
 			return err == nil && r.Caller != nil && *r.Caller == rcSending(caller)
 		}
 		problems = append(problems, terr, derr, serr, rcPlantOwn(ctx, w, w.gen, m.pub))
-		own, oerr := rcNoWrite(w, "session S's send once its own key holds a record", func() (rolelease.RoleSendAnswer, error) { return w.retry(ctx, m.pub, rcSender()) })
-		ownOlder, olerr := rcNoWrite(w, "session S's send whose own record lies in an older generation", func() (rolelease.RoleSendAnswer, error) { return w.retry(ctx, older.pub, rcSender()) })
+		own, oerr := rcFirstReply(w, rolelease.AdmissionKey(w.gen, rolelease.SendKeyHash(*s3Caller(), m.pub)), "session S's send once its own key holds a record", func() (rolelease.RoleSendAnswer, error) { return w.retry(ctx, m.pub, rcSender()) })
+		ownOlder, olerr := rcFirstReply(w, rolelease.AdmissionKey(rcFrom, rolelease.SendKeyHash(*s3Caller(), older.pub)), "session S's send whose own record lies in an older generation", func() (rolelease.RoleSendAnswer, error) { return w.retry(ctx, older.pub, rcSender()) })
 		after, aerr := w.recordAt(m.pub)
 		forbidden := rolelease.RoleSendAnswer{Outcome: rolelease.OutcomeRefused, Reason: string(rolelease.ReasonForbiddenCaller)}
+		unanchored := record.AnsweredAt.IsZero()
+		record.AnsweredAt = time.Now().UTC()
 		return errors.Join(append(problems, oerr, olerr, aerr,
 			s2Expect(record.State == rolelease.SendStored && record.Caller == nil && record.Anchor != nil && *record.Anchor == anchor && record.OriginSubject == s3Origin,
 				"the record rebuilt from the imported wrapper keeps caller %+v, anchor %+v and origin_subject %q", record.Caller, record.Anchor, record.OriginSubject),
@@ -1078,6 +1140,7 @@ func rcG4Imported(impl rcImpl) error {
 				"session T's send, session S's send with another digest and a session's send over the wrapper that states no sender did not each make a record of its own"),
 			s3Answer(own, rcMismatch()),
 			s3Answer(ownOlder, rcMismatch()),
+			s2Expect(unanchored, "the rebuilt imported wrapper fabricated an earlier reply time"),
 			s2Expect(reflect.DeepEqual(after, record), "the imported record changed from %+v to %+v", record, after),
 		)...)
 	})
@@ -2126,6 +2189,91 @@ func rcMovedBucket(impl rcImpl) error {
 	)...)
 }
 
+func rcAnswerRetention(impl rcImpl, answered bool) error {
+	return rcRun(impl, s2Lease(true), func(ctx context.Context, w *rcWorld) error {
+		first, err := w.post(ctx, recProject)
+		if err != nil {
+			return err
+		}
+		if err := w.receive(ctx, first); err != nil {
+			return err
+		}
+		cut := w.mailbox.Cut()
+		w.n++
+		send := rcSend(fmt.Sprintf("pub-%d", w.n), recProject)
+		hash := rolelease.SendKeyHash(*send.Caller, send.PublicationID)
+		w.ids[send.PublicationID] = hash
+		m, err := w.admit(ctx, rolelease.AdmissionKey(w.gen, hash), send, "")
+		if err != nil {
+			return err
+		}
+		synctest.Sleep(time.Hour)
+		var anchor time.Time
+		if answered {
+			a, err := w.answerRecord(ctx, m.key, []string{recProject})
+			if err != nil {
+				return err
+			}
+			if err := s3Answer(a, s3StoredAnswer()); err != nil {
+				return err
+			}
+			anchor = time.Now()
+		}
+		w.mailbox.Restore(cut, s3MailboxStream)
+		if err := w.recover(ctx, true); err != nil {
+			return err
+		}
+		key := w.byPub[m.pub]
+		lost, read, err := w.record(key)
+		if err != nil {
+			return err
+		}
+		if !lost.AnsweredAt.Equal(anchor) || !lost.CreatedAt.Equal(send.CreatedAt) {
+			return fmt.Errorf("recovery changed creation or first-answer time: %+v, want %s and %s", lost, send.CreatedAt, anchor)
+		}
+		if _, err := rolelease.PurgeSendRecord(key, read, nil, w.read(), time.Now().Add(2*rolelease.AnswerWindow)); !errors.Is(err, rolelease.ErrRecordState) {
+			return fmt.Errorf("the pending lost notice allowed purge: %v", err)
+		}
+		if _, err := w.drain(ctx, recProject); err != nil {
+			return err
+		}
+		if !answered {
+			synctest.Sleep(time.Until(send.CreatedAt.Add(100 * time.Hour)))
+			_, read, err = w.record(key)
+			if err != nil {
+				return err
+			}
+			if _, err := rolelease.PurgeSendRecord(key, read, nil, w.read(), time.Now()); !errors.Is(err, rolelease.ErrRecordState) {
+				return fmt.Errorf("the unanchored recovered loss allowed purge: %v", err)
+			}
+		}
+		a, err := w.answerRecord(ctx, key, []string{recProject})
+		if err != nil {
+			return err
+		}
+		if err := s3Answer(a, s3Lost()); err != nil {
+			return err
+		}
+		if !answered {
+			anchor = time.Now()
+		}
+		lost, read, err = w.record(key)
+		if err != nil || !lost.AnsweredAt.Equal(anchor) {
+			return fmt.Errorf("the lost reply moved its first-answer anchor: %+v, %v", lost, err)
+		}
+		synctest.Sleep(time.Until(anchor.Add(rolelease.AnswerWindow)) - time.Nanosecond)
+		if _, err := rolelease.PurgeSendRecord(key, read, nil, w.read(), time.Now()); !errors.Is(err, rolelease.ErrRecordState) {
+			return fmt.Errorf("the recovered loss purged before its exact boundary: %v", err)
+		}
+		synctest.Sleep(time.Nanosecond)
+		batch, err := rolelease.PurgeSendRecord(key, read, nil, w.read(), time.Now())
+		if err != nil {
+			return err
+		}
+		return w.apply(ctx, &batch)
+	})
+}
+
 func TestRoleRecoveryReconcilesRecordsAndCopies(t *testing.T) {
 	real := rcReal()
 	rows := []recRow[rcImpl]{
@@ -2147,6 +2295,8 @@ func TestRoleRecoveryReconcilesRecordsAndCopies(t *testing.T) {
 		{"moved-bucket", rcMovedBucket},
 		{"dropped-loss-marker", rcDroppedLossMarker},
 		{"move-before-the-loss-notice", rcMoveBeforeLossNotice},
+		{"answered-loss-retention", func(impl rcImpl) error { return rcAnswerRetention(impl, true) }},
+		{"unanswered-loss-retention", func(impl rcImpl) error { return rcAnswerRetention(impl, false) }},
 	}
 	omitRecordCheck := rcStepWith(func(_ rolelease.RecoveryInput, step rolelease.RecoveryStep) (rolelease.RecoveryStep, error) {
 		if step.Lost != nil {
@@ -2259,11 +2409,15 @@ func TestRoleRecoveryReconcilesRecordsAndCopies(t *testing.T) {
 		send.Sender.Caller.Projects = append(slices.Clone(send.Sender.Caller.Projects), recProject)
 		return rolelease.LookUpSend(ctx, bucket, generation, send)
 	}).with(func(i *rcImpl) {
-		i.answer = func(record rolelease.AdmissionRecord, retry rolelease.SendRetry) (rolelease.RetryDecision, error) {
+		i.answer = func(key string, read rolelease.Entry, retry rolelease.SendRetry, now time.Time) (rolelease.RetryDecision, error) {
+			record, err := rolelease.DecodeAdmissionRecord(key, read.Value)
+			if err != nil {
+				return rolelease.RetryDecision{}, err
+			}
 			if record.Send != nil && record.Send.Caller == nil {
 				retry.Projects = append(slices.Clone(retry.Projects), record.Send.Project)
 			}
-			return rolelease.AnswerSendRetry(record, retry)
+			return rolelease.AnswerSendRetry(key, read, retry, now)
 		}
 	})
 	importedBeforeOlder := lookupWith(func(ctx context.Context, bucket rolelease.Bucket, generation uint64, send rolelease.SendIdentity) (rolelease.SendLookup, error) {

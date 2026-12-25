@@ -27,7 +27,7 @@ module role_epoch_lease_steps {
   pure val HOLDER_LEASE: Lease = activeLease("s1", FIRST_PAIR)
   pure def copies(spec: List[(str, int)]): int -> Entry = spec.indices().map(i => i + 1).mapBy(s => copyEntry(spec[s - 1]._1, s, spec[s - 1]._2))
   pure def openRecords(m: Mailbox): int -> Record =
-    m.entries.keys().filter(s => isData(m, s)).map(s => m.entries.get(s).pub).mapBy(pub => openRecord(m.entries.get(seqOf(m, pub)).project, seqOf(m, pub), m.history))
+    m.entries.keys().filter(s => isData(m, s)).map(s => m.entries.get(s).pub).mapBy(pub => { ...openRecord(m.entries.get(seqOf(m, pub)).project, seqOf(m, pub), m.history), answered: true })
 
   // Activation and today's claims: the role has no lease and its listener gate is open.
   pure val MIGRATE_NOW: Now = {

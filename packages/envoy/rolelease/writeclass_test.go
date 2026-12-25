@@ -242,6 +242,25 @@ func classSend(ctx context.Context, rec *classRecorder) error {
 	if err := w.apply(ctx, new(rec.value(mark))); err != nil {
 		return err
 	}
+	_, answerRead, err := w.record(key)
+	if err != nil {
+		return err
+	}
+	reply, err := rolelease.AnswerSendRetry(key, answerRead, s3Retry(), time.Now())
+	if err != nil || reply.Step != rolelease.RetryPersistAnswer || reply.Write == nil {
+		return fmt.Errorf("the stored SEND's first answer has step %s: %v", reply.Step, err)
+	}
+	if err := w.apply(ctx, rec.batch(reply.Write)); err != nil {
+		return err
+	}
+	_, answerRead, err = w.record(key)
+	if err != nil {
+		return err
+	}
+	replied, err := rolelease.AnswerSendRetry(key, answerRead, s3Retry(), time.Now())
+	if err != nil || replied.Step != rolelease.RetryAnswer || replied.Answer.Outcome != rolelease.OutcomeStored {
+		return fmt.Errorf("the anchored SEND's reply is %+v: %v", replied, err)
+	}
 	marked, read, err := w.record(key)
 	if err != nil {
 		return err

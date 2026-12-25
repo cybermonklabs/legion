@@ -161,6 +161,12 @@ func sendForms() []struct {
 	answered.WakePending, answered.WakeID, answered.ReadUnknown = false, "", true
 	answered.Copy = &rolelease.StoredCopy{StreamID: recStream, Sequence: 90, StoredAt: recAt(2 * time.Second)}
 	answered.Answer = &rolelease.SelectedAnswer{Outcome: rolelease.OutcomeDelivered, Holder: recHolder()}
+	anchored := answered
+	anchored.AnsweredAt = recAt(2 * time.Hour)
+	anchored.Copy = &rolelease.StoredCopy{StreamID: recStream, Sequence: 91, StoredAt: recAt(2 * time.Second)}
+	anchoredSettled, anchoredRefused, anchoredEnded, anchoredRetired := settled, refused, ended, retired
+	anchoredSettled.AnsweredAt, anchoredRefused.AnsweredAt = recAt(2*time.Hour), recAt(time.Hour)
+	anchoredEnded.AnsweredAt, anchoredRetired.AnsweredAt = recAt(73*time.Hour), recAt(time.Hour)
 	forms := []struct {
 		name   string
 		record rolelease.SendRecord
@@ -181,10 +187,26 @@ func sendForms() []struct {
 		{"legacy-keep-retired", retired},
 		{"legacy-keep-bound-copy", bound},
 		{"canonical-stored-with-answer", answered},
+		{"stored-after-first-reply", anchored},
+		{"settled-after-first-reply", anchoredSettled},
+		{"refused-after-first-reply", anchoredRefused},
+		{"ended-after-first-reply", anchoredEnded},
+		{"retired-after-first-reply", anchoredRetired},
+	}
+	originals := map[string]string{
+		"stored-after-first-reply":  "canonical-stored-with-answer",
+		"settled-after-first-reply": "settled",
+		"refused-after-first-reply": "admitted-refusal",
+		"ended-after-first-reply":   "old-record-end",
+		"retired-after-first-reply": "legacy-keep-retired",
 	}
 	for i, form := range forms {
-		if form.name != "stored-wake-pending" && form.name != "legacy-forward-open" {
-			forms[i].record.PublicationID = "pub-" + form.name
+		name := form.name
+		if original, ok := originals[name]; ok {
+			name = original
+		}
+		if name != "stored-wake-pending" && name != "legacy-forward-open" {
+			forms[i].record.PublicationID = "pub-" + name
 		}
 	}
 	return forms
@@ -235,6 +257,29 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 			}
 			if n := len(rolelease.FormatFixedTime(recNow.Truncate(time.Second))); n != len(rolelease.FixedTimeLayout) {
 				return fmt.Errorf("the creation time takes %d bytes, want %d", n, len(rolelease.FixedTimeLayout))
+			}
+			return nil
+		}},
+		{"answer-time-fixed-size-and-kept", func(codec creationCodec) error {
+			r := storedSend()
+			without := encodeSend(t, storedKey, r)
+			sizes := map[int]time.Time{}
+			for _, at := range []time.Time{recNow, recNow.Truncate(time.Second), recAt(200 * time.Hour), time.Date(9999, 12, 31, 23, 59, 59, 999999999, time.UTC)} {
+				r.AnsweredAt = at
+				data := encodeSend(t, storedKey, r)
+				sizes[len(data)] = at
+				copiedKey, copied, carried, err := codec.copyRecord(storedKey, data, 4)
+				if err != nil || !carried {
+					return fmt.Errorf("the anchored record's generation copy: carried %t, %v", carried, err)
+				}
+				again, err := rolelease.DecodeAdmissionRecord(copiedKey, copied)
+				if err != nil || again.Send == nil || !again.Send.AnsweredAt.Equal(at) || !again.Send.CreatedAt.Equal(recNow) {
+					return fmt.Errorf("the copied record lost its answer or creation time: %+v, %v", again.Send, err)
+				}
+				t.Logf("SEND first-answer anchor: absent=%d bytes present=%d bytes added=%d bytes", len(without), len(data), len(data)-len(without))
+			}
+			if len(sizes) != 1 {
+				return fmt.Errorf("the record's encoded size varies with its answer time: %v", sizes)
 			}
 			return nil
 		}},
@@ -501,6 +546,11 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 		admissions.malformed("unknown-member", storedKey, string(recSet(t, storedValue, "send.credential", "secret")))
 		admissions.malformed("read-state-known", storedKey, string(recSet(t, storedValue, "send.read_state", "known")))
 		admissions.malformed("retired-canonical-record", storedKey, string(recSet(t, storedValue, "send.retired_to", map[string]any{"stream_id": recStream, "sequence": 41, "stored_at": rolelease.FormatFixedTime(recAt(time.Minute))})))
+		admissions.malformed("answer-time-empty", storedKey, string(recSet(t, storedValue, "send.answered_at", "")))
+		admissions.malformed("answer-time-zero", storedKey, string(recSet(t, storedValue, "send.answered_at", "0001-01-01T00:00:00.000000000Z")))
+		admissions.malformed("answer-time-in-seconds", storedKey, string(recSet(t, storedValue, "send.answered_at", "2026-12-24T17:33:01Z")))
+		admissions.malformed("answer-time-on-accepting", key, string(recSet(t, actionValue, "send.answered_at", rolelease.FormatFixedTime(recNow))))
+		admissions.malformed("answer-time-on-uncertain", formKeys["uncertain"], string(recSet(t, forms["uncertain"], "send.answered_at", rolelease.FormatFixedTime(recNow))))
 		admissions.malformed("keep-deadline-on-a-canonical-copy", storedKey, string(recSet(t, storedValue, "send.copy.keep_until", rolelease.FormatFixedTime(recAt(72*time.Hour)))))
 		admissions.malformed("refusal-answer-on-a-canonical-copy", storedKey, string(recSet(t, storedValue, "send.answer", map[string]any{"outcome": "refused", "reason": "unclaimed"})))
 		admissions.malformed("keep-deadline-on-a-retirement", formKeys["legacy-keep-retired"], string(recSet(t, forms["legacy-keep-retired"], "send.retired_to.keep_until", rolelease.FormatFixedTime(recAt(72*time.Hour)))))

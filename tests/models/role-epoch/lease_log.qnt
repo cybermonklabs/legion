@@ -55,7 +55,7 @@ module lease_log {
   // A send's admission record: project, mailbox sequence and history, the generation that
   // admitted it, "open" or the kind of its decision, and whether a lossy recovery left its read
   // state unknown.
-  type Record = { project: str, seq: int, history: int, generation: int, state: str, uncertain: bool }
+  type Record = { project: str, seq: int, history: int, generation: int, state: str, uncertain: bool, answered: bool }
   // A stamp value: kind "none", "moving" (with its generation) or "serving" (with its generation
   // and the nonce of the attempt that put it).
   type Stamp = { kind: str, gen: int, nonce: int }
@@ -220,5 +220,5 @@ module lease_log {
   pure def markerEntry(p: str, pub: int, kind: str, gapSeq: int): Entry =
     { kind: kind, project: p, pub: pub, age: 0, ttl: "never", present: true, indexed: true, gapSeq: gapSeq }
   pure def openRecord(p: str, s: int, history: int): Record =
-    { project: p, seq: s, history: history, generation: 1, state: "open", uncertain: false }
+    { project: p, seq: s, history: history, generation: 1, state: "open", uncertain: false, answered: false }
 }

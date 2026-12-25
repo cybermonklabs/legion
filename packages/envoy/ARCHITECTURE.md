@@ -27,6 +27,8 @@ The three share one module, which pins their dependency versions, and one image;
 - The role-lease core (`rolelease`, with its fakes `rolelease/leasetest`) holds the strict codec of every key kind of the role lease buckets and the pure decisions over them: claims, receipts and expiry, admissions, activation, the generation move, recovery and succession.
   It imports no NATS client and makes no NATS call: the role service runs its decisions on real storage, and Dispatch and the daemon read leases through `rolelease.Reader` over a transport each of them supplies.
   Every decision runs on the package's fakes, which serve stale reads, lose answers and refuse writes at a full store, and the one-holder model's traces (`tests/models/role-epoch/`) drive the same decisions in its Go replay.
+  A SEND admission's replay-retention horizon starts when its first conditional decision to return the stored outcome to an authorized caller commits, not at completion, settlement or physical reply.
+  Retries preserve that horizon, and purge waits for both the horizon and settlement; missing answer-time evidence prevents purge, including for never-answered background-completed records.
 
 ### The Dispatch server
 

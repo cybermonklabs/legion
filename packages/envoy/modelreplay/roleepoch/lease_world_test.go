@@ -332,7 +332,7 @@ func (w *lrWorld) materializeSnapshot(back snapshot) error {
 	}
 	for pub := range w.records {
 		if _, kept := back.Bucket.Records[pub]; !kept {
-			if err := w.purgeRecord(pub); err != nil {
+			if err := w.removeFixtureRecord(pub); err != nil {
 				return err
 			}
 		}
@@ -382,9 +382,12 @@ func (w *lrWorld) fixtureEntry(seq int64, e entry) error {
 			return fmt.Errorf("the copy of publication %d is stored at %d", e.Pub, c.Sequence)
 		}
 		if _, recorded := s.Bucket.Records[e.Pub]; !recorded {
-			return w.purgeRecord(e.Pub)
+			return w.removeFixtureRecord(e.Pub)
 		}
-		return nil
+		if s.Bucket.Records[e.Pub].Answered {
+			_, err = w.answerSend(lrAdmissionKey(w.gen, e.Pub), lrProject(e.Project))
+		}
+		return err
 	}
 	reason := rolelease.NoticeExpired
 	if e.Kind == "loss" {
@@ -730,7 +733,7 @@ func (w *lrWorld) findRecord(pub int64) (rolelease.SendRecord, error) {
 	return record, err
 }
 
-func (w *lrWorld) purgeRecord(pub int64) error {
+func (w *lrWorld) removeFixtureRecord(pub int64) error {
 	key, ok := w.records[pub]
 	if !ok {
 		return nil

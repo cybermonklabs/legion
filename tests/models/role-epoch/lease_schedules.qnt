@@ -100,6 +100,7 @@ module lease_schedules {
       .then(clearSlot("a"))
       .then(purgeAdmission(1))
       .expect(mailbox.entries.get(1).present and mailbox.entries.get(2).kind == "marker" and mailbox.entries.get(2).present)
+      .expect(not(bucket.records.keys().contains(1)))
       .then(publish("a"))
       .then(deliver("a"))
       .then(deliver("a"))
@@ -147,6 +148,7 @@ module lease_schedules {
       .then(reconcileOrphan(5))
       .then(recoveryDone)
       .expect(bucket.records.keys().forall(pub => bucket.records.get(pub).uncertain))
+      .expect(bucket.records.keys().forall(pub => not(bucket.records.get(pub).answered)))
       .expect(lease.holder == "" and lease.pair == { generation: 2, count: 0 } and stateA.handled == 0)
       .then(ageCopy(1))
       .then(expire("a"))
@@ -173,6 +175,7 @@ module lease_schedules {
       .expect(outcome.result == "stored" and outcome.seq == 2)
       .then(retrySend(3))
       .expect(outcome.result == "lost")
+      .expect(bucket.records.get(3).answered)
 
   // Schedule 5: the bucket's copy predates the last admission and the stream comes back below
   // its copy; a retry of that publication is decided fresh under the new generation.

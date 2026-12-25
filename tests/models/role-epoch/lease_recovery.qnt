@@ -328,11 +328,17 @@ module lease_recovery {
       seqOf(mailbox, pub) == 0 or previous.project != "",
       if (previous.project != "" and seqOf(mailbox, pub) > 0) commit({
         ...now,
+        bucket: { ...bucket, records: bucket.records.setBy(pub, r => { ...r, answered: true }) },
         outcome: { ...outcomeOf("retrySend", "stored", lease), project: p, seq: seqOf(mailbox, pub), pub: pub, generation: lease.pair.generation },
       })
-      else if (previous.state == "lost") commit({ ...now, outcome: { ...outcomeOf("retrySend", "lost", lease), project: p, pub: pub } })
+      else if (previous.state == "lost") commit({
+        ...now,
+        bucket: { ...bucket, records: bucket.records.setBy(pub, r => { ...r, answered: true }) },
+        outcome: { ...outcomeOf("retrySend", "lost", lease), project: p, pub: pub },
+      })
       else if (previous.project != "") commit({
         ...now,
+        bucket: { ...bucket, records: bucket.records.setBy(pub, r => { ...r, answered: true }) },
         outcome: { ...outcomeOf("retrySend", "stored", lease), project: p, seq: previous.seq, pub: pub, generation: lease.pair.generation },
       })
       else all {
@@ -340,7 +346,7 @@ module lease_recovery {
         commit({
           ...now,
           mailbox: { ...mailbox, tail: s, entries: mailbox.entries.put(s, { kind: "data", project: p, pub: pub, age: 0, ttl: "never", present: true, indexed: false, gapSeq: 0 }) },
-          bucket: { ...bucket, records: bucket.records.put(pub, { ...openRecord(p, s, mailbox.history), generation: lease.pair.generation }) },
+          bucket: { ...bucket, records: bucket.records.put(pub, { ...openRecord(p, s, mailbox.history), generation: lease.pair.generation, answered: true }) },
           ledger: { ...ledger, answers: ledger.answers.put(pub, { seq: s, history: mailbox.history, generation: lease.pair.generation, project: p }) },
           outcome: { ...outcomeOf("retrySend", "stored", lease), project: p, seq: s, pub: pub },
         }),

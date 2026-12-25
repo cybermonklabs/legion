@@ -1080,6 +1080,17 @@ func TestControlIdsFreezeAcrossActivationAndGeneration(t *testing.T) {
 				if err := w.apply(ctx, refusal); err != nil {
 					return err
 				}
+				admitted, err := w.leases.Get(ctx, s3Key(4))
+				if err != nil {
+					return err
+				}
+				reply, err := rolelease.AnswerSendRetry(s3Key(4), admitted, s3Retry(), time.Now())
+				if err != nil || reply.Step != rolelease.RetryPersistAnswer || reply.Write == nil {
+					return fmt.Errorf("the refused SEND's first answer has step %s: %v", reply.Step, err)
+				}
+				if err := w.apply(ctx, *reply.Write); err != nil {
+					return err
+				}
 				before := map[int][]byte{}
 				for _, n := range []int{1, 2} {
 					e, _ := w.leases.Peek(ctlKey(n))

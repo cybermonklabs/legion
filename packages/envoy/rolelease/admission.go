@@ -223,6 +223,8 @@ type LegacyAction struct {
 // exactly when Anchor is set, on an imported copy's record. Notice is a daemon send's. Retired is
 // the durable canonical copy that a stored or settled legacy action's old transport retired to,
 // after which its old transport and notice stop.
+// AnsweredAt is the timestamp of the first committed conditional decision to return this outcome
+// to an authorized caller, not completion or physical reply time. Missing evidence prevents purge.
 type SendRecord struct {
 	State         SendState
 	PublicationID string
@@ -238,6 +240,7 @@ type SendRecord struct {
 	Message       string
 	Copy          *StoredCopy
 	Answer        *SelectedAnswer
+	AnsweredAt    time.Time
 	Notice        *DaemonNotice
 	CreatedAt     time.Time
 	WakePending   bool
@@ -318,6 +321,7 @@ type sendWire struct {
 	Copy          *copyWire   `json:"copy,omitzero"`
 	Answer        *answerWire `json:"answer,omitzero"`
 	Notice        *noticeWire `json:"daemon_notice,omitzero"`
+	AnsweredAt    *string     `json:"answered_at,omitzero"`
 	CreatedAt     *string     `json:"created_at,omitzero"`
 	WakePending   *bool       `json:"wake_pending,omitzero"`
 	WakeID        *string     `json:"wake_id,omitzero"`
@@ -583,6 +587,9 @@ func sendToWire(r SendRecord) *sendWire {
 		Answer:        answerToWire(r.Answer),
 		CreatedAt:     new(formatFixedTime(r.CreatedAt)),
 	}
+	if !r.AnsweredAt.IsZero() {
+		wire.AnsweredAt = new(formatFixedTime(r.AnsweredAt))
+	}
 	if r.Message != "" {
 		wire.Message = new(r.Message)
 	}
@@ -644,6 +651,9 @@ func sendFromWire(c *recordCheck, w sendWire) SendRecord {
 	}
 	if w.Answer != nil {
 		r.Answer = answerFromWire(c, "answer", *w.Answer)
+	}
+	if w.AnsweredAt != nil {
+		r.AnsweredAt = c.time("answered_at", w.AnsweredAt)
 	}
 	if w.Notice != nil {
 		r.Notice = &DaemonNotice{
@@ -717,6 +727,9 @@ func checkSend(c *recordCheck, r SendRecord) {
 	checkSendState(c, r)
 	if r.Notice != nil && r.SenderKind != CallerDaemon {
 		c.fail("member \"daemon_notice\" is set on a send of kind %q", r.SenderKind)
+	}
+	if !r.AnsweredAt.IsZero() && (r.State == SendAccepting || r.State == SendUncertain) {
+		c.fail("member \"answered_at\" is set on an open record")
 	}
 	if r.Notice == nil && r.SenderKind == CallerDaemon && r.State != SendSettled && r.State != SendRefused {
 		c.fail("member \"daemon_notice\" is missing from an unsettled daemon send")

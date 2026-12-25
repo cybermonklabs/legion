@@ -327,29 +327,41 @@ func (w *lrWorld) recoveryDoneStep(outcome) (string, error) {
 }
 
 func (w *lrWorld) retrySendStep(o outcome) (string, error) {
-	key, read, found, err := rolelease.FindAdmission(w.ctx, w.leases, w.gen, lrIDHash(o.Pub))
+	key, _, found, err := rolelease.FindAdmission(w.ctx, w.leases, w.gen, lrIDHash(o.Pub))
 	if err != nil {
 		return "", err
 	}
 	if !found {
 		return w.publishStep(o)
 	}
-	record, err := rolelease.DecodeAdmissionRecord(key, read.Value)
-	if err != nil {
-		return "", err
+	return w.answerSend(key, lrProject(o.Project))
+}
+
+func (w *lrWorld) answerSend(key, project string) (string, error) {
+	for range 10 {
+		read, err := w.leases.Get(w.ctx, key)
+		if err != nil {
+			return "", err
+		}
+		d, err := rolelease.AnswerSendRetry(key, read, rolelease.SendRetry{Projects: []string{project}}, w.now())
+		switch {
+		case err != nil:
+			return "", err
+		case d.Step == rolelease.RetryPersistAnswer:
+			if err := w.apply(d.Write); err != nil {
+				return "", err
+			}
+		case d.Step != rolelease.RetryAnswer:
+			return string(d.Step), nil
+		case d.Answer.Outcome == rolelease.OutcomeStored:
+			return "stored", nil
+		case d.Answer.Outcome == rolelease.OutcomeRefused && d.Answer.Reason == string(rolelease.ReasonLost):
+			return "lost", nil
+		default:
+			return fmt.Sprintf("%s %s", d.Answer.Outcome, d.Answer.Reason), nil
+		}
 	}
-	d, err := rolelease.AnswerSendRetry(record, rolelease.SendRetry{Projects: []string{lrProject(o.Project)}})
-	switch {
-	case err != nil:
-		return "", err
-	case d.Step != rolelease.RetryAnswer:
-		return string(d.Step), nil
-	case d.Answer.Outcome == rolelease.OutcomeStored:
-		return "stored", nil
-	case d.Answer.Outcome == rolelease.OutcomeRefused && d.Answer.Reason == string(rolelease.ReasonLost):
-		return "lost", nil
-	}
-	return fmt.Sprintf("%s %s", d.Answer.Outcome, d.Answer.Reason), nil
+	return "", fmt.Errorf("the retry of %s reached no answer", key)
 }
 
 func (w *lrWorld) drain(project string) error {

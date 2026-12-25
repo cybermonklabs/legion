@@ -411,15 +411,14 @@ func EndRecord(key string, read Entry, now time.Time) (SendRecord, Batch, error)
 	return record, batch, err
 }
 
-// AnswerWindow is how long a SEND admission record keeps its first answer for a same-id retry, from
-// its creation time. No purge removes a record before it ends.
+// AnswerWindow is the retention horizon after the first committed authorized outcome-answer decision.
 const AnswerWindow = 72 * time.Hour
 
 // PurgeSendRecord is the purge of a SEND admission record at key, read at read: the delete of the
 // record at its revision with the delete of its index key as index reads it (nil where the key
 // holds no value), in one atomic batch. It purges only a settled, refused or ended record at or past
-// AnswerWindow of its creation time, with no wake pending and no pending decision of its project in
-// lease, the leader read of the record's role's lease in the record's generation, naming its
+// AnswerWindow of its committed first-answer decision, with no wake pending and no pending decision of its
+// project in lease, the leader read of the record's role's lease in the record's generation, naming its
 // publication. A CONTROL record, an open, stored or uncertain record and an index key that names
 // another record refuse, so the purge removes no CONTROL barrier, no CONTROL replay state and no
 // recipient evidence.
@@ -437,8 +436,10 @@ func PurgeSendRecord(key string, read Entry, index *Entry, lease LeaseRead, now 
 		return Batch{}, fmt.Errorf("%w: the record is %s, not settled, refused or ended", ErrRecordState, send.State)
 	case send.WakePending:
 		return Batch{}, fmt.Errorf("%w: the record's wake is pending", ErrRecordState)
-	case now.Before(send.CreatedAt.Add(AnswerWindow)):
-		return Batch{}, fmt.Errorf("%w: the record keeps its first answer until %s", ErrRecordState, send.CreatedAt.Add(AnswerWindow))
+	case send.AnsweredAt.IsZero():
+		return Batch{}, fmt.Errorf("%w: the record has no first-answer time", ErrRecordState)
+	case now.Before(send.AnsweredAt.Add(AnswerWindow)):
+		return Batch{}, fmt.Errorf("%w: the record keeps its first answer until %s", ErrRecordState, send.AnsweredAt.Add(AnswerWindow))
 	}
 	info, err := keyOf(KindAdmission, key)
 	if err != nil {
