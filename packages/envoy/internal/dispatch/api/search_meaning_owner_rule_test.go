@@ -21,10 +21,8 @@ const ownerRuleAsks = searchWindowCandidates + 100
 // ownerRuleReadableAsks is how many asks HOME holds, each readable to the reader.
 const ownerRuleReadableAsks = 30
 
-// ownerRuleBaseFilled is the template the owner-rule fixture and its twin copy: HOME's host issue
-// and ownerRuleReadableAsks asks on it, every window embedded by walkTwinEmbedder, a partition of
-// meaning_vectors with its graph for each project, and PRIV, private to alice, which makes the
-// owner rule of a row of no project admit no open reader.
+const ownerRuleReadableSession = "owner-rule-readable-session"
+
 func ownerRuleBaseFilled(t *testing.T) storetest.Filled {
 	t.Helper()
 	return storetest.Filled{
@@ -47,6 +45,31 @@ func ownerRuleBaseFilled(t *testing.T) storetest.Filled {
 			drainSearchItems(t, context.Background(), database)
 			recordEmbeddingProjectKeyFill(t, database, true)
 			buildWalkTwinGraphs(t, database, "HOME", "PRIV")
+			seedExec(t, database, "the session-project fill completed", `
+				insert into session_projects_filled (filled_at)
+				select now() where not exists (select 1 from session_projects_filled)`)
+			seedExec(t, database, "the readable conversation's project", `
+				insert into session_projects (session_id, project_key) values ($1, 'HOME')`, ownerRuleReadableSession)
+			seedExec(t, database, "the readable conversation's proved owner", `
+				insert into session_owners (session_id, login) values ($1, $2)`, ownerRuleReadableSession, walkTwinReader)
+			seedExec(t, database, "readable asks of no project before the twin copy", `
+				with file as (
+					insert into artifacts (session_id, slug, name, kind, created_by)
+					values ($1, 'readable-chart', 'readable-chart.png', 'image',
+						jsonb_build_object('kind', 'session', 'id', $1::text))
+					returning id
+				), written as (
+					insert into asks (artifact_id, author, question)
+					select file.id, '{"kind":"user","id":"alice"}', 'Readable meridian gauge ' || n || '?'
+					from file cross join generate_series(1, $2::int) n
+					returning id, question
+				)
+				insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
+				select 'ask_part', 'ask/' || k.id || '#b1', k.question, md5(k.id::text), md5(k.id::text), $3,
+					`+pairVectorSQL("1", "3 + (row_number() over (order by k.id))::int", "0.80 - 0.0001 * (row_number() over (order by k.id))")+`,
+					now(), array['b1'] from written k`,
+				ownerRuleReadableSession, ownerRuleReadableAsks, walkTwinEmbedder{}.Identity())
+			buildWalkTwinSharedGraph(t, database)
 			return nil
 		},
 	}
@@ -112,6 +135,19 @@ func TestAsksOfNoProjectItsReaderMayNotReadTakeNoPlaceInTheAskArm(t *testing.T) 
 	t.Parallel()
 	filled := ownerRuleBaseFilled(t)
 	fixture, twin := newWalkTwinWorld(t, "fixture", filled), newWalkTwinWorld(t, "twin", filled)
+	rows, err := twin.database.Pool.Query(t.Context(), `select 'ask ' || k.id
+		from asks k join artifacts a on a.id = k.artifact_id where a.session_id = $1`, ownerRuleReadableSession)
+	if err != nil {
+		t.Fatalf("read the readable asks of no project: %v", err)
+	}
+	readable, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(readable) != ownerRuleReadableAsks {
+		t.Fatalf("read %d readable asks of no project (%v), want %d", len(readable), err, ownerRuleReadableAsks)
+	}
+	baseline := twin.meaningList(t, ownerRuleForms()[0].target, false)
+	if !slices.ContainsFunc(baseline.named, func(item string) bool { return slices.Contains(readable, item) }) {
+		t.Fatalf("the reader answers %v without a readable ask of no project while PRIV is private", baseline.named)
+	}
 	fixture.hidden = addAsksOfNoProject(t, fixture.database)
 	for _, form := range ownerRuleForms() {
 		got := fixture.meaningList(t, form.target, false)

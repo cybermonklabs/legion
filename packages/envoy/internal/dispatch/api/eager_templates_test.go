@@ -26,11 +26,19 @@ var (
 		"TestAColdGraphsWalkEndsAtItsShare",
 		"TestATimedOutItemRunsOnTheFirstHelper",
 		"TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter",
+		"TestHiddenVectorsChangeNoFilteredCommentMeaningResult",
+		"TestHiddenVectorsChangeNoFilteredDocumentMeaningResult",
+		"TestHiddenVectorsChangeNoInlineRelatedMeaningResult",
 		"TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk",
 		"TestTheSwitchOffTakesTheBeforeFillPath",
 	}
 	walkTwinHiddenUsers = []string{
+		"TestHiddenVectorsChangeNoFilteredCommentMeaningResult",
+		"TestHiddenVectorsChangeNoFilteredDocumentMeaningResult",
 		"TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk",
+	}
+	walkTwinRelatedUsers = []string{
+		"TestHiddenVectorsChangeNoInlineRelatedMeaningResult",
 	}
 	filteredBaseUsers = []string{
 		"TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss",
@@ -62,6 +70,15 @@ func eagerTemplates() []storetest.Filled {
 	}{{base, walkTwinBaseUsers}, {hidden, walkTwinHiddenUsers}, {filtered, filteredBaseUsers}} {
 		if slices.ContainsFunc(template.users, selectedTopLevel) {
 			made = append(made, template.filled)
+		}
+	}
+	if slices.ContainsFunc(walkTwinRelatedUsers, selectedTopLevel) {
+		for _, labelled := range []bool{true, false} {
+			for _, hidden := range []bool{false, true} {
+				made = append(made, filledInMain(func(t testing.TB) storetest.Filled {
+					return walkTwinRelatedFilled(t, labelled, hidden)
+				}))
+			}
 		}
 	}
 	return made

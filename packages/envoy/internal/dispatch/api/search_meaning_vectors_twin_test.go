@@ -251,11 +251,11 @@ func TestAHiddenRowChangesNoReadersMeaningResults(t *testing.T) {
 			 select 'comment_block', 'comment/' || $1 || '#b1~' || g, 'Zebraquill wording here.', 'h', 'h', $2::vector, $3, now(), array['b1']
 			   from generate_series(1, $4::int) g`, hidden, embed.Literal(angledVector(0.99, 5)), w.embedder.Identity(), windows)
 		subjectAnswer, twinAnswer := twinRead(t, w.database, w, reader, "", nil), twinRead(t, twin, w, reader, "", nil)
-		if !slices.Contains(subjectAnswer.items, "comment/"+w.comment) {
-			t.Fatalf("the reader read %v, without the readable comment %s, so this compares nothing", subjectAnswer.items, w.comment)
-		}
 		if difference := twinDifference(subjectAnswer, twinAnswer, twinCopies(t, w.database, walked), twinCopies(t, twin, walked)); difference != "" {
 			t.Errorf("with %d windows of a comment of no project the reader may not read, the reader's reading differs from the twin's: %s", windows, difference)
+		}
+		if !slices.Contains(subjectAnswer.items, "comment/"+w.comment) {
+			t.Fatalf("the reader read %v, without the readable comment %s, so this compares nothing", subjectAnswer.items, w.comment)
 		}
 		// Control: the reader's tests after the limit. The read of the comments of no project drops
 		// every test of the reader's access - the owner rule, the comment's node and its blocks'
