@@ -181,6 +181,28 @@ func moduleMergeTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.
 		if err != nil {
 			return "", err
 		}
+		if name == "go.sum" {
+			seen := map[string]bool{}
+			var union []string
+			for _, source := range m.Sources {
+				e, present := byPath[path.Join(source, "go.sum")]
+				if !present {
+					continue
+				}
+				sum, err := r.Blob(ctx, e.OID)
+				if err != nil {
+					return "", err
+				}
+				for _, line := range strings.SplitAfter(string(sum), "\n") {
+					if line != "" && !seen[line] {
+						seen[line] = true
+						union = append(union, line)
+					}
+				}
+			}
+			slices.Sort(union)
+			data = []byte(strings.Join(union, ""))
+		}
 		oid, err := r.HashBlob(ctx, data)
 		if err != nil {
 			return "", err
