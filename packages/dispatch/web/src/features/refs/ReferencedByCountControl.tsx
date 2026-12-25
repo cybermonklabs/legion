@@ -1,12 +1,8 @@
+import { Button } from "@legion/design/ui";
 import type { ReactNode, Ref } from "react";
 
 import { surfaceMutedStrongBg, textSecondaryHoverToPrimary } from "../../theme/classes";
-import {
-  focusVisibleRing,
-  pageInkText,
-  pageQuietText,
-  textMutedOnSurfaceMuted,
-} from "../../theme/shell-classes";
+import { pageInkText, pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
 
 interface ReferencedByCountControlCommon {
   buttonRef?: Ref<HTMLButtonElement>;
@@ -24,65 +20,59 @@ interface ReferencedByCountControlCommon {
 export type ReferencedByCountControlProps = ReferencedByCountControlCommon &
   ({ readonly variant: "pill" } | { readonly variant: "margin"; readonly rowLink: string });
 
+/** The box that the button and the text at 0 both take, so nothing moves when a count reaches or
+ *  leaves 0. The page's touch floor grows a button to 44 px and no text, so the box asks for it. */
+const BOX = {
+  margin: "min-h-11 md:min-h-0 max-xl:any-pointer-coarse:min-h-11",
+  pill: "min-h-11 px-3 md:min-h-8 xl:px-2 max-xl:any-pointer-coarse:min-h-11",
+} as const;
+
 /**
- * Shared Referenced-by count control used by both today's issue header and the new issue page's
- * margin. Draws the same `<button>` element and padding for 0, null and any positive count, and
- * reserves a fixed-minimum-width tabular-nums box (5 digits, plus parentheses in the margin) so
- * the control keeps its box when the count arrives or changes without shifting layout.
+ * An issue's Referenced-by count on both issue pages: a button that opens the list, and plain text
+ * at 0, where there is no list to open. The number has a box of its own that holds 5 digits, so
+ * the control keeps its size when the count arrives or changes.
  */
 export function ReferencedByCountControl(props: ReferencedByCountControlProps): ReactNode {
-  const { buttonRef, controls, count, expanded, label, onToggle } = props;
-  const zero = count === 0;
-  const name = count === null ? label : `${label} (${count})`;
-
-  if (props.variant === "pill") {
-    const tone = zero
-      ? `cursor-default ${surfaceMutedStrongBg} ${textMutedOnSurfaceMuted}`
-      : `${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`;
-    return (
-      <button
-        aria-controls={zero ? undefined : controls}
-        aria-expanded={zero ? undefined : expanded}
-        aria-label={name}
-        className={`inline-flex min-h-11 items-center justify-center rounded-full px-3 py-2 text-sm leading-5 font-medium outline-none focus-visible:ring-2 md:min-h-8 md:py-1 xl:px-2 ${tone}`}
-        data-referenced-by-control="pill"
-        disabled={zero}
-        onClick={zero ? undefined : onToggle}
-        ref={buttonRef}
-        type="button"
-      >
-        <span
-          aria-hidden={count === null ? true : undefined}
-          className="inline-block min-w-[5ch] text-center tabular-nums"
-          data-referenced-by-count-box=""
-        >
-          {count === null ? "\u00A0" : count}
-        </span>
-      </button>
-    );
-  }
-
-  const tone = zero ? `cursor-default ${pageQuietText}` : `${props.rowLink} ${pageInkText}`;
-  return (
-    <button
-      aria-controls={zero ? undefined : controls}
-      aria-expanded={zero ? undefined : expanded}
-      aria-label={name}
-      className={`inline-flex min-h-11 items-center text-left text-sm leading-5 font-medium md:min-h-0 ${tone}`}
-      data-referenced-by-control="margin"
-      disabled={zero}
-      onClick={zero ? undefined : onToggle}
-      ref={buttonRef}
-      type="button"
-    >
-      <span className="whitespace-pre">{label} </span>
+  const { buttonRef, controls, count, expanded, label, onToggle, variant } = props;
+  const inMargin = variant === "margin";
+  const words = (
+    <>
+      {inMargin ? <span className="whitespace-pre">{label} </span> : null}
       <span
         aria-hidden={count === null ? true : undefined}
-        className="inline-block min-w-[7ch] tabular-nums"
+        className={`inline-block tabular-nums ${inMargin ? "min-w-[7ch]" : "min-w-[5ch] text-center"}`}
         data-referenced-by-count-box=""
       >
-        {count === null ? "\u00A0" : `(${count})`}
+        {count === null ? "\u00A0" : inMargin ? `(${count})` : count}
       </span>
-    </button>
+    </>
+  );
+  if (count === 0) {
+    return (
+      <span
+        className={`inline-flex items-center text-sm font-medium ${BOX[variant]} ${inMargin ? pageQuietText : textMutedOnSurface}`}
+        data-referenced-by-control={variant}
+      >
+        {words}
+      </span>
+    );
+  }
+  const look =
+    props.variant === "margin"
+      ? `${props.rowLink} ${pageInkText}`
+      : `rounded-full ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary}`;
+  return (
+    <Button
+      aria-controls={controls}
+      aria-expanded={expanded}
+      aria-label={count === null ? label : `${label} (${count})`}
+      className={`${BOX[variant]} ${look}`}
+      data-referenced-by-control={variant}
+      onClick={onToggle}
+      ref={buttonRef}
+      variant="text"
+    >
+      {words}
+    </Button>
   );
 }

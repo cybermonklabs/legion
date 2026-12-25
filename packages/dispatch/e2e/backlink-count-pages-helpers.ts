@@ -9,6 +9,7 @@ import {
   COUNT_WORK_SQL,
   corpusHostOf,
   expect,
+  type Locator,
   type Page,
   type TestInfo,
 } from "./corpus-test";
@@ -240,18 +241,87 @@ export async function releaseBacklinkHold(issues?: readonly string[]): Promise<v
   expect(response.status, "DELETE /api/v1/_test/backlink-hold must answer 204").toBe(204);
 }
 
-/** Measures the bounding box of the count box inside today's header pill or the new margin. */
-export async function countBoxRect(
-  page: Page,
-  variant: "margin" | "pill"
-): Promise<{ height: number; width: number }> {
-  const box = page.locator(
-    `[data-referenced-by-control="${variant}"] [data-referenced-by-count-box]`
+/** Reserves the issue document `id` for its author through `POST /api/v1/_test/node-visibility`, so
+ *  the count of every other reader leaves it out while the issue's read still lists it. An issue's
+ *  own spec is attached to it and today's page draws no issue without one, so this is how an issue
+ *  a page can draw comes to a count of 0. */
+export async function reserveDocumentForAuthor(id: string): Promise<void> {
+  const node = await sql(`select ref_key from artifacts where id = '${id}'`);
+  const response = await fetch(`${baseUrl}/api/v1/_test/node-visibility`, {
+    body: JSON.stringify({ id: node, kind: "artifact", visibility: "author" }),
+    headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(response.status, `POST /api/v1/_test/node-visibility of ${node} must answer 204`).toBe(
+    204
   );
-  await expect(box).toBeVisible();
-  const rect = await box.boundingBox();
-  expect(rect, `count box for ${variant} must have a bounding box`).not.toBeNull();
-  return { height: rect?.height ?? 0, width: rect?.width ?? 0 };
+}
+
+/** The count control each issue page draws, as `data-referenced-by-control` names it. */
+export const COUNT_CONTROL = { new: "margin", today: "pill" } as const;
+
+type CountControl = (typeof COUNT_CONTROL)[IssuePageKind];
+
+interface Rect {
+  readonly height: number;
+  readonly width: number;
+  readonly x: number;
+  readonly y: number;
+}
+
+/** The place in the window and the size, in CSS pixels, of the count's whole control and of the
+ *  count box inside it. */
+export interface CountRects {
+  readonly box: Rect;
+  readonly control: Rect;
+}
+
+/** One count an issue comes to, and what each issue page draws at it. `act` brings the issue there
+ *  from the state before it; the first state has none. `new` is `null` where no count of the issue
+ *  is stored, and the new page then draws no number. `today` is always a number: today's page asks
+ *  for `stored_or_live`, which answers the live count where none is stored. */
+export interface CountState {
+  readonly act?: () => Promise<unknown>;
+  readonly new: number | null;
+  readonly today: number;
+}
+
+async function rectOf(element: Locator, what: string): Promise<Rect> {
+  await expect(element).toBeVisible();
+  const rect = await element.boundingBox();
+  if (rect === null) throw new Error(`${what} must have a bounding box`);
+  return rect;
+}
+
+/** Measures the count box inside today's header pill or the new margin. */
+export function countBoxRect(page: Page, variant: CountControl): Promise<Rect> {
+  return rectOf(
+    page.locator(`[data-referenced-by-control="${variant}"] [data-referenced-by-count-box]`),
+    `count box for ${variant}`
+  );
+}
+
+/** Measures the whole control and its count box, once the page's fonts are loaded. */
+export async function countRects(page: Page, variant: CountControl): Promise<CountRects> {
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  return {
+    box: await countBoxRect(page, variant),
+    control: await rectOf(
+      page.locator(`[data-referenced-by-control="${variant}"]`),
+      `count control for ${variant}`
+    ),
+  };
+}
+
+/** Fails naming each side of the control or its count box that `change` moved by more than 1 px, and
+ *  lets the row go on, so one run names every change that moves them on either page. */
+export function expectRectsHeld(before: CountRects, after: CountRects, change: string): void {
+  const moved = (["control", "box"] as const).flatMap((part) =>
+    (["x", "y", "width", "height"] as const)
+      .filter((side) => Math.abs(after[part][side] - before[part][side]) > 1)
+      .map((side) => `${part} ${side}: ${before[part][side]} to ${after[part][side]}`)
+  );
+  expect.soft(moved, `${change} must keep the count control's place and size`).toEqual([]);
 }
 
 /**

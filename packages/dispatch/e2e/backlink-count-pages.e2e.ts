@@ -14,13 +14,19 @@
 
 import type { Response } from "@playwright/test";
 
-import { createComment, createIssue, createProject } from "./api";
+import { createComment, createIssue, createProject, deleteComment } from "./api";
 import type { IssuePageKind } from "./awaited-saves";
 import {
   type AccessLine,
   assertProjectViewport,
   awaitAccessLines,
+  COUNT_CONTROL,
+  type CountRects,
+  type CountState,
   countBoxRect,
+  countRects,
+  expectRectsHeld,
+  holdBacklinkIssues,
   issueListReads,
   type LayoutShiftWindow,
   ON_MAIN_SERVER,
@@ -28,6 +34,7 @@ import {
   PRIMARY_HOST,
   PRIMARY_ISSUE,
   releaseBacklinkHold,
+  reserveDocumentForAuthor,
   serverLogOffset,
   watchFirstShownCount,
 } from "./backlink-count-pages-helpers";
@@ -45,7 +52,12 @@ import { openIssueDetails } from "./issue-details";
 import { openDetails } from "./issue-page";
 import { SELECTORS as NODE_SELECTORS } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
-import { expectNothingLater, watchApiRequests, watchLoad } from "./traffic";
+import {
+  expectNothingLater,
+  expectQueriesSettled,
+  watchApiRequests,
+  watchLoad,
+} from "./traffic";
 
 test.describe("the issue read is within 200 ms at the server", () => {
   test.use({
@@ -356,8 +368,8 @@ test.describe("an unfilled issue", () => {
   });
 });
 
-test("count 5 and list 1 stay apart @corpus @phone", async ({ page }, testInfo) => {
-  await assertProjectViewport(page, testInfo);
+test("count 5 and list 1 stay apart @corpus @phone", async ({ browser, page }, testInfo) => {
+  const width = await assertProjectViewport(page, testInfo);
 
   const projectKey = `CNT${Math.floor(100 + Math.random() * 899)}`;
   await createProject({ key: projectKey, name: `Count 5 List 1 ${projectKey}` });
@@ -370,8 +382,12 @@ test("count 5 and list 1 stay apart @corpus @phone", async ({ page }, testInfo) 
     `${target.key} counts its own spec.md before any citation`
   ).toBe(1);
 
+  const citations: string[] = [];
   for (let i = 1; i <= 4; i++) {
-    await createComment(target.key, { body: `Self citation ${i} to dispatch://${target.key}.` });
+    const citation = await createComment(target.key, {
+      body: `Self citation ${i} to dispatch://${target.key}.`,
+    });
+    citations.push(citation.id);
   }
 
   await expect
@@ -392,6 +408,55 @@ test("count 5 and list 1 stay apart @corpus @phone", async ({ page }, testInfo) 
   const listCount = page.getByTestId("referenced-by-list-count");
   await expect(listCount).toHaveText("1 reference listed");
   await expect(control).toHaveAccessibleName("Referenced by (5)");
+
+  const todayCtx = await browser.newContext({
+    viewport: { height: width === 390 ? 844 : 900, width },
+  });
+  try {
+    const signInRes = await todayCtx.request.get("/auth/_dev/signin?login=alice", {
+      maxRedirects: 0,
+    });
+    expect(signInRes.status()).toBe(302);
+    const todayPage = await todayCtx.newPage();
+    await assertProjectViewport(todayPage, testInfo);
+    const todayControl = todayPage.locator('[data-referenced-by-control="pill"]');
+
+    try {
+      await holdBacklinkIssues([target.key]);
+      for (const id of citations) await deleteComment(id);
+      expect(
+        await queryQNull(target.key),
+        `${target.key} must have one live reference once its four citations are deleted`
+      ).toBe(1);
+      expect(
+        (await readStoredCounts([target.key]))[target.key]?.count,
+        `the worker counted ${target.key} again through its hold`
+      ).toBe(5);
+
+      await openIssueOnPage(todayPage, target.key, "today");
+      await openIssueDetails(todayPage);
+      await expect(todayControl).toHaveAccessibleName("Referenced by (5)");
+
+      await todayControl.click();
+      const todayList = todayPage
+        .getByTestId("issue-header")
+        .getByRole("region", { exact: true, name: "Referenced by" });
+      const todayRows = todayList.locator(":scope > ul > li > ul > li");
+      await expect(todayRows).toHaveCount(1);
+      await expect(todayRows).toContainText("spec.md");
+      await expect(todayList).toContainText(`Attached document · ${target.key}`);
+      await expect(todayControl).toHaveAccessibleName("Referenced by (5)");
+    } finally {
+      await releaseBacklinkHold([target.key]);
+    }
+
+    await expect(
+      todayControl,
+      "today's open page must take the new count with no reload"
+    ).toHaveAccessibleName("Referenced by (1)", { timeout: 30_000 });
+  } finally {
+    await todayCtx.close();
+  }
 });
 
 test("ThreeFormsOneSession @corpus @phone", async ({ corpus, page }, testInfo) => {
@@ -473,15 +538,8 @@ test("the count's control keeps its box when the number arrives or changes @corp
   corpus,
   page,
 }, testInfo) => {
+  test.setTimeout(120_000);
   const width = await assertProjectViewport(page, testInfo);
-  const beforeCount = await corpus.queryQNull(PRIMARY_ISSUE);
-
-  await openIssueOnPage(page, PRIMARY_ISSUE, "today");
-  await openIssueDetails(page);
-  const pill = page.locator('[data-referenced-by-control="pill"]');
-  await expect(pill).toHaveAccessibleName(`Referenced by (${beforeCount})`);
-  const pillBefore = await countBoxRect(page, "pill");
-
   const newCtx = await browser.newContext({
     viewport: { height: width === 390 ? 844 : 900, width },
   });
@@ -493,29 +551,95 @@ test("the count's control keeps its box when the number arrives or changes @corp
     await withIssuePage(newCtx, "alice");
     const newPage = await newCtx.newPage();
     await assertProjectViewport(newPage, testInfo);
-    await openIssueOnPage(newPage, PRIMARY_ISSUE, "new");
-    await openDetails(newPage);
-    const margin = newPage.locator('[data-referenced-by-control="margin"]');
-    await expect(margin).toHaveAccessibleName(`Referenced by (${beforeCount})`);
-    const marginBefore = await countBoxRect(newPage, "margin");
+    const tabs = [
+      { kind: "today", tab: page, traffic: watchApiRequests(page) },
+      { kind: "new", tab: newPage, traffic: watchApiRequests(newPage) },
+    ] as const;
 
-    await createComment(PRIMARY_HOST, {
-      body: `Box stability citation to dispatch://${PRIMARY_ISSUE}.`,
-    });
-    corpus.recordDelta(PRIMARY_ISSUE, { comment_block_links: 1, mentions: 1 });
-    const afterCount = await corpus.queryQNull(PRIMARY_ISSUE);
-    expect(afterCount).toBe(beforeCount + 1);
+    const expectBoxHeld = async (issue: string, states: readonly CountState[]) => {
+      await openIssueOnPage(page, issue, "today");
+      await openIssueDetails(page);
+      await openIssueOnPage(newPage, issue, "new");
+      await openDetails(newPage);
+      const last = new Map<IssuePageKind, { drawn: number | null; rects: CountRects }>();
+      for (const state of states) {
+        await state.act?.();
+        for (const { kind, tab, traffic } of tabs) {
+          const drawn = state[kind];
+          const control = tab.locator(`[data-referenced-by-control="${COUNT_CONTROL[kind]}"]`);
+          const words = kind === "new" && drawn !== null ? `(${drawn})` : String(drawn ?? "");
+          await expectQueriesSettled(tab, traffic, () =>
+            expect(control.locator("[data-referenced-by-count-box]")).toHaveText(words, {
+              timeout: 15_000,
+            })
+          );
+          if (drawn !== 0) {
+            await expect(control).toHaveAccessibleName(
+              drawn === null ? "Referenced by" : `Referenced by (${drawn})`
+            );
+          }
+          const rects = await countRects(tab, COUNT_CONTROL[kind]);
+          console.log(
+            JSON.stringify({ check: "c-page:box", drawn, issue, page: kind, ...rects, width })
+          );
+          const before = last.get(kind);
+          if (before !== undefined) {
+            const change = `${before.drawn ?? "no number"} to ${drawn ?? "no number"}`;
+            expectRectsHeld(before.rects, rects, `${kind} page at ${width} px, ${change}`);
+          }
+          last.set(kind, { drawn, rects });
+        }
+      }
+    };
 
-    await expect(pill).toHaveAccessibleName(`Referenced by (${afterCount})`, { timeout: 15_000 });
-    await expect(margin).toHaveAccessibleName(`Referenced by (${afterCount})`, { timeout: 15_000 });
+    const counted = await corpus.queryQNull(PRIMARY_ISSUE);
+    await expectBoxHeld(PRIMARY_ISSUE, [
+      { new: counted, today: counted },
+      {
+        act: async () => {
+          await createComment(PRIMARY_HOST, {
+            body: `Box stability citation to dispatch://${PRIMARY_ISSUE}.`,
+          });
+          corpus.recordDelta(PRIMARY_ISSUE, { comment_block_links: 1, mentions: 1 });
+          expect(await corpus.queryQNull(PRIMARY_ISSUE)).toBe(counted + 1);
+        },
+        new: counted + 1,
+        today: counted + 1,
+      },
+    ]);
 
-    const pillAfter = await countBoxRect(page, "pill");
-    const marginAfter = await countBoxRect(newPage, "margin");
+    const project = `BOX${Math.floor(100 + Math.random() * 899)}`;
+    await createProject({ key: project, name: `Count box ${project}` });
+    const host = await createIssue({ project, title: "Issue that cites the uncited one" });
+    const uncited = `${project}-2`;
+    try {
+      await holdBacklinkIssues([uncited]);
+      const issue = await createIssue({ project, title: "Uncited issue" }, { login: "bob" });
+      expect(issue.key).toBe(uncited);
+      await reserveDocumentForAuthor(issue.primary_artifact_id);
+      expect(await queryQNull(uncited), `${uncited} must have no reference alice may see`).toBe(0);
+      expect(
+        (await readStoredCounts([uncited]))[uncited]?.stored,
+        `the worker counted ${uncited} through its hold`
+      ).toBe(false);
 
-    expect(Math.abs(pillAfter.width - pillBefore.width)).toBeLessThanOrEqual(1);
-    expect(Math.abs(pillAfter.height - pillBefore.height)).toBeLessThanOrEqual(1);
-    expect(Math.abs(marginAfter.width - marginBefore.width)).toBeLessThanOrEqual(1);
-    expect(Math.abs(marginAfter.height - marginBefore.height)).toBeLessThanOrEqual(1);
+      let citation = "";
+      await expectBoxHeld(uncited, [
+        { new: null, today: 0 },
+        { act: () => releaseBacklinkHold([uncited]), new: 0, today: 0 },
+        {
+          act: async () => {
+            const body = `Box stability citation to dispatch://${uncited}.`;
+            citation = (await createComment(host.key, { body })).id;
+          },
+          new: 1,
+          today: 1,
+        },
+        { act: () => deleteComment(citation), new: 0, today: 0 },
+      ]);
+    } finally {
+      await releaseBacklinkHold([uncited]);
+    }
   } finally {
     await newCtx.close();
   }
