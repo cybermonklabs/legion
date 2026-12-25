@@ -80,7 +80,7 @@ func (r *legionAgentRegistry) open(ctx context.Context, next time.Duration) bool
 		r.state.Store(&legionAgentState{unavailable: reason})
 		repeat := false
 		if bus.BucketMissing(err) {
-			repeat = r.missing.Due(time.Now(), next)
+			_ = r.missing.Due(time.Now(), next)
 		} else {
 			r.missing.End()
 		}
