@@ -510,18 +510,17 @@ func assertCreatedEmpty(t testing.TB, stream jetstream.Stream, name string) {
 	}
 	var held []string
 	var named uint64
-	for seq := info.State.FirstSeq; named < info.State.Msgs && named < namedInFailure; {
-		message, err := stream.GetMsg(t.Context(), seq, jetstream.WithGetMsgSubject(">"))
+	for seq := info.State.FirstSeq; seq <= info.State.LastSeq && named < namedInFailure && seq-info.State.FirstSeq < namedInFailure*10; seq++ {
+		message, err := stream.GetMsg(t.Context(), seq)
 		if errors.Is(err, jetstream.ErrMsgNotFound) {
-			break
+			continue
 		}
 		if err != nil {
-			held = append(held, fmt.Sprintf("read the first message at sequence %d or after it: %v", seq, err))
+			held = append(held, fmt.Sprintf("read the message at sequence %d: %v", seq, err))
 			break
 		}
 		held = append(held, fmt.Sprintf("message %d %s stored %s", message.Sequence, message.Subject, message.Time.Format(time.RFC3339Nano)))
 		named++
-		seq = message.Sequence + 1
 	}
 	if left := info.State.Msgs - named; left > 0 {
 		held = append(held, fmt.Sprintf("and %d more", left))
