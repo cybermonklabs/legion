@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/githubrate"
@@ -74,6 +75,9 @@ func (l *landing) step(ctx context.Context) error {
 	}
 	if found.failed != "" {
 		return l.fail(ctx, found.failed)
+	}
+	if found.doubt {
+		return l.fail(ctx, "GitHub may still run a stack merge whose request the merge bot did not record; the landing ends in doubt, and the bot posts nothing on that unit's heads")
 	}
 	if found.waiting || !l.b.swept[l.s.Repo] {
 		return nil
@@ -335,6 +339,15 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	}
 	ctx, cancel := unitContext(ctx)
 	defer cancel()
+	held, err := heldInDoubt(ctx, l.store, l.s.Repo, l.s.ID)
+	if err != nil {
+		return false, "", err
+	}
+	for _, m := range unit {
+		if merge, found := held[m.Number]; found {
+			return false, "", l.fail(ctx, fmt.Sprintf("#%d is held by merge %d, a stack merge GitHub may still run; the landing posts nothing and merges nothing on its heads", m.Number, merge))
+		}
+	}
 	if ctx, err = l.writes.PrepareMerge(ctx, l.s.Repo, workflows); err != nil {
 		return false, "", err
 	}
@@ -416,6 +429,9 @@ func (l *landing) mergeStack(ctx context.Context, unit []Member, id int64, mainA
 	}
 	l.b.log().Info("dispatch: merge bot: a stack's layers are sent to merge-async with no Train-Run or Train-Member trailer, since merge-async takes one commit message for every layer",
 		"repo", l.s.Repo, "staging", l.s.ID, "layers", layers, "run", lastRun(l.s))
+	if err := l.store.MarkStackCall(ctx, id, true); err != nil {
+		return false, "", l.revokeAfter(ctx, id, "the merge bot could not journal its stack merge before the call", err)
+	}
 	request, err := l.writes.MergeStack(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, top.Number, top.Head, workflows)
 	if err == nil {
 		err = l.store.RecordStackMerge(ctx, id, request)
@@ -469,6 +485,9 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 	}
 	top := unit[len(unit)-1].Number
 	if notSent != nil {
+		if markErr := l.store.MarkStackCall(ctx, id, false); markErr != nil {
+			return false, "", markErr
+		}
 		if revokeErr := l.revokeAfter(ctx, id, "the stack merge call did not reach GitHub", nil); revokeErr != nil {
 			return false, "", revokeErr
 		}
@@ -514,6 +533,7 @@ func unitContext(ctx context.Context) (context.Context, context.CancelFunc) {
 
 type settlement struct {
 	waiting bool
+	doubt   bool
 	failed  string
 	merged  map[string]bool
 }
@@ -564,6 +584,23 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 		if err != nil {
 			return settlement{}, err
 		}
+		if inDoubt(a) && len(unmerged) > 0 {
+			moved, err := topMoved(ctx, reads, repo, a)
+			if err != nil {
+				return settlement{}, err
+			}
+			if !moved {
+				b.log().Info("dispatch: merge bot: GitHub may still run a stack merge whose request the merge bot did not record; it posts nothing on that unit's heads until each layer merges at its tested head or the top layer's head moves",
+					"repo", repo, "merge", a.ID, "top", a.top().Number)
+				found.doubt = true
+				continue
+			}
+			if layers, unmerged, err = layerMerges(ctx, reads, repo, a); err != nil {
+				return settlement{}, err
+			}
+			b.log().Info("dispatch: merge bot: the top layer's head moved, which ends a stack merge GitHub was given; the bot reads each layer again before it clears a success",
+				"repo", repo, "merge", a.ID, "top", a.top().Number, "unmerged", len(unmerged))
+		}
 		if len(unmerged) == 0 {
 			if judge {
 				continue
@@ -599,6 +636,31 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 		}
 	}
 	return found, nil
+}
+
+func heldInDoubt(ctx context.Context, store LandStore, repo string, except uuid.UUID) (map[int]int64, error) {
+	merges, err := store.UnsettledMerges(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	held := map[int]int64{}
+	for _, a := range merges {
+		if a.Staging == except || !inDoubt(a) {
+			continue
+		}
+		for _, layer := range a.Layers {
+			held[layer.Number] = a.ID
+		}
+	}
+	return held, nil
+}
+
+func topMoved(ctx context.Context, reads LandReads, repo string, a MergeAction) (bool, error) {
+	pull, err := reads.PullRequest(ctx, repo, a.top().Number)
+	if err != nil {
+		return false, err
+	}
+	return pull.Head != a.top().Head, nil
 }
 
 func layerMerges(ctx context.Context, reads LandReads, repo string, a MergeAction) ([]MergeLayer, []MergeLayer, error) {
@@ -750,7 +812,7 @@ func (b *Bot) sweepUnmergedChecks(ctx context.Context, repo string) {
 			return err
 		}
 		if !b.swept[repo] {
-			landing := slices.DeleteFunc(merges, func(a MergeAction) bool { return !own(a) })
+			landing := slices.DeleteFunc(merges, func(a MergeAction) bool { return !own(a) && !inDoubt(a) })
 			if done, err := b.sweepAtStart(ctx, reads, writes, repo, landing); err != nil || !done {
 				return err
 			}
@@ -796,8 +858,11 @@ func (b *Bot) sweepAtStart(ctx context.Context, reads LandReads, writes LandWrit
 }
 
 func (b *Bot) drain(ctx context.Context, store LandStore, reads LandReads, writes LandWrites, repo string) error {
-	if drained, err := store.Drained(ctx, repo); err != nil || drained {
-		return err
+	id := b.Modes.DrainID(repo)
+	if id != "" {
+		if drained, err := store.Drained(ctx, repo, id); err != nil || drained {
+			return err
+		}
 	}
 	unsettled, err := store.UnsettledMerges(ctx, repo)
 	if err != nil || len(unsettled) > 0 {
@@ -816,7 +881,10 @@ func (b *Bot) drain(ctx context.Context, store LandStore, reads LandReads, write
 	if done, err := b.sweepHeads(ctx, reads, writes, repo, heads, headClear); err != nil || !done {
 		return err
 	}
-	return store.JournalDrained(ctx, repo)
+	if id == "" {
+		return errors.New("the drain names no drain id, so it writes no drained row")
+	}
+	return store.JournalDrained(ctx, repo, id)
 }
 
 type headSweep int

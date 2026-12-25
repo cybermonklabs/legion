@@ -5,12 +5,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 func TestMergeBotDrainStartsNoGroupOrStaging(t *testing.T) {
 	t.Parallel()
-	for mode, want := range map[string]int{mergebot.ModePrint: 1, mergebot.ModeDrain: 0} {
+	for mode, want := range map[string]int{mergebot.ModePrint: 1, mergebot.Drain("rollback-1"): 0} {
 		w := newBotWindow(t, mode)
 		w.h.Pass()
 		w.bot.Step(t.Context())
@@ -18,7 +20,7 @@ func TestMergeBotDrainStartsNoGroupOrStaging(t *testing.T) {
 			t.Errorf("%s recorded %d groups, want %d: %+v", mode, len(groups), want, groups)
 		}
 	}
-	for mode, want := range map[string]int{mergebot.ModeLand: 1, mergebot.ModeDrain: 0} {
+	for mode, want := range map[string]int{mergebot.ModeLand: 1, mergebot.Drain("rollback-1"): 0} {
 		r := newStagingRig(t)
 		r.b.Modes[stagingRepo] = mode
 		r.step(t)
@@ -35,7 +37,7 @@ func TestMergeBotLandThenDrainThenOffLosesNoLanding(t *testing.T) {
 		t.Fatalf("control: land did not land the group: merges=%v staging=%+v", g.merges(), r.first(t))
 	}
 	finished := r.first(t)
-	for _, mode := range []string{mergebot.ModeDrain, mergebot.ModeOff} {
+	for _, mode := range []string{mergebot.Drain("rollback-1"), mergebot.ModeOff} {
 		r.b.Modes[stagingRepo] = mode
 		r.step(t)
 		if after := r.first(t); after.EndedAt != finished.EndedAt || after.Verdict != mergebot.StagingPassed {
@@ -54,7 +56,7 @@ func drainingStaging(t *testing.T, start string) (r *stagingRig, g *landingGitHu
 	if s := r.first(t); s.Verdict != "" || !s.EndedAt.IsZero() {
 		t.Fatalf("control: the staging started under %s ended before the move to drain: %+v", start, s)
 	}
-	r.b.Modes[stagingRepo] = mergebot.ModeDrain
+	r.b.Modes[stagingRepo] = mergebot.Drain("rollback-1")
 	return r, g, func() { delete(r.g.jobs, 100) }
 }
 
@@ -120,11 +122,11 @@ func TestMergeBotDrainClearsEveryStandingSuccess(t *testing.T) {
 		values ($1,$2,'failure_posted','base',now(),'[{"number":9,"head":"head-9","commit":""}]')`, stagingRepo, r.first(t).ID); err != nil {
 		t.Fatal(err)
 	}
-	r.b.Modes[stagingRepo] = mergebot.ModeDrain
+	r.b.Modes[stagingRepo] = mergebot.Drain("rollback-1")
 	drained := func() bool {
 		t.Helper()
 		var drained bool
-		if err := r.p.QueryRow(t.Context(), `select exists (select 1 from merge_bot_merges where repo=$1 and action='drained' and staging is null and layers='[]')`,
+		if err := r.p.QueryRow(t.Context(), `select exists (select 1 from merge_bot_merges where repo=$1 and action='drained' and drain_id='rollback-1' and staging is null and layers='[]')`,
 			stagingRepo).Scan(&drained); err != nil {
 			t.Fatal(err)
 		}
@@ -189,14 +191,14 @@ func TestMergeBotDrainReadsOnlyTheHeadsOfRowsAfterTheLatestDrainedRow(t *testing
 		}
 	}
 	failed(8, "head-8")
-	if err := r.s.JournalDrained(t.Context(), stagingRepo); err != nil {
+	if err := r.s.JournalDrained(t.Context(), stagingRepo, "earlier"); err != nil {
 		t.Fatal(err)
 	}
 	failed(9, "head-9")
-	r.b.Modes[stagingRepo] = mergebot.ModeDrain
+	r.b.Modes[stagingRepo] = mergebot.Drain("rollback-1")
 	for range 4 {
 		r.step(t)
-		if drained, err := r.s.Drained(t.Context(), stagingRepo); err != nil {
+		if drained, err := r.s.Drained(t.Context(), stagingRepo, "rollback-1"); err != nil {
 			t.Fatal(err)
 		} else if drained {
 			break
@@ -205,10 +207,416 @@ func TestMergeBotDrainReadsOnlyTheHeadsOfRowsAfterTheLatestDrainedRow(t *testing
 	g.mu.Lock()
 	reads := slices.Clone(g.checkReads)
 	g.mu.Unlock()
-	if drained, err := r.s.Drained(t.Context(), stagingRepo); err != nil || !drained || g.check("head-9") != "failure" || !slices.Contains(reads, "head-9 failure") {
+	if drained, err := r.s.Drained(t.Context(), stagingRepo, "rollback-1"); err != nil || !drained || g.check("head-9") != "failure" || !slices.Contains(reads, "head-9 failure") {
 		t.Fatalf("drain wrote no drained row (%v, %v), or left head-9 at %q, after the check reads %v; calls=%v", drained, err, g.check("head-9"), reads, g.calls)
 	}
 	if slices.ContainsFunc(reads, func(read string) bool { return strings.HasPrefix(read, "head-8 ") }) || g.check("head-8") != "success" {
 		t.Fatalf("drain read head-8, whose row the latest drained row follows: reads %v, head-8 at %q", reads, g.check("head-8"))
 	}
+}
+
+// c-drain (INFRA-7964's verification): in drain mode the bot merges nothing more. It reads each
+// pending merge call until the call settles, then posts merge-bot failure on each head whose
+// standing success did not merge, keeps the success of each head that merged, and writes the
+// drained row with the id of this drain only after the last call has settled. The rollback's
+// ruleset write waits for the drained row of its own drain id (Store.Drained), and the row of an
+// earlier drain does not count. Each drain here has a drain id of its own; drains run after a
+// cutover that stopped before its ruleset write, where the bot never left stage, and after one
+// that finished, where land merged.
+func TestMergeBotDrain(t *testing.T) {
+	t.Run("no_pending_clears_at_once", func(t *testing.T) {
+		t.Run("cutover_stopped_before_its_write", func(t *testing.T) {
+			r := newStagingRig(t)
+			g := wireLandingGitHub(r)
+			r.step(t)
+			if all := r.all(t); len(all) != 1 || all[0].StartedMode != mergebot.ModeStage {
+				t.Fatalf("control: stage mode started no staging: %+v", all)
+			}
+			r.b.Modes[stagingRepo] = mergebot.Drain("cutover-stopped")
+			r.step(t)
+			if !drainedBy(t, r, "cutover-stopped") || len(g.posts()) != 0 || len(g.merges()) != 0 {
+				t.Fatalf("a drain with no merge call and no success of the bot's wrote no drained row at its first step, or wrote to GitHub: drained ids %v, calls %v, logs %s",
+					drainedIDs(t, r), g.calls, r.logs.String())
+			}
+		})
+		t.Run("cutover_finished", func(t *testing.T) {
+			r, g := newLandingRig(t)
+			r.step(t)
+			if !landed(t, r) {
+				t.Fatalf("control: land did not land the group: merges=%v staging=%+v", g.merges(), r.first(t))
+			}
+			g.mu.Lock()
+			g.pulls[9] = &landingPull{head: "head-9", base: botBranch}
+			g.checks["head-9"] = "success"
+			g.mu.Unlock()
+			if _, err := r.p.Exec(t.Context(), `insert into merge_bot_merges(repo,staging,action,main_before,posted_at,layers)
+				values ($1,$2,'failure_posted','base',now(),'[{"number":9,"head":"head-9","commit":""}]')`, stagingRepo, r.first(t).ID); err != nil {
+				t.Fatal(err)
+			}
+			r.b.Modes[stagingRepo] = mergebot.Drain("cutover-finished")
+			r.step(t)
+			if g.check("head-9") != "failure" {
+				t.Fatalf("with no merge call pending, the drain's first step left the success standing on head-9, which did not merge: calls %v", g.calls)
+			}
+			stepUntilDrained(t, r, "cutover-finished")
+			if failed := failurePosts(g, "head-1", "head-2", "head-3", "head-4"); len(failed) != 0 {
+				t.Fatalf("the drain cleared the success of a head that merged: %v", failed)
+			}
+			if got := g.merges(); len(got) != 4 {
+				t.Fatalf("the drain merged: %v", got)
+			}
+		})
+	})
+	t.Run("pending_call_settles_merged", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		g.lose[1] = true
+		r.step(t)
+		if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) || g.check("head-1") != "success" || unsettledMerges(t, r) != 1 {
+			t.Fatalf("control: #1's merge call left no unsettled merge with its success standing: merges %v, head-1 at %q, unsettled %d", got, g.check("head-1"), unsettledMerges(t, r))
+		}
+		r.b.Modes[stagingRepo] = mergebot.Drain("rollback-merged")
+		stepUntilDrained(t, r, "rollback-merged")
+		if failed := failurePosts(g, "head-1"); len(failed) != 0 || g.check("head-1") != "success" {
+			t.Fatalf("the drain cleared the success of #1, whose merge call settled as merged: %v, head-1 at %q", failed, g.check("head-1"))
+		}
+		if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) {
+			t.Fatalf("the drain merged: %v", got)
+		}
+	})
+	t.Run("pending_call_settles_refused", func(t *testing.T) {
+		r, g := pendingStack(t)
+		r.b.Modes[stagingRepo] = mergebot.Drain("rollback-refused")
+		for range 3 {
+			r.step(t)
+			if failed := failurePosts(g, "head-2", "head-3"); len(failed) != 0 || drainedBy(t, r, "rollback-refused") {
+				t.Fatalf("while the stack's merge call was pending, the drain posted %v or wrote its drained row (%v)", failed, drainedIDs(t, r))
+			}
+		}
+		g.mu.Lock()
+		g.requests["request-1"].status, g.requests["request-1"].reason = mergebot.StackMergeFailed, "merge conflict between base and head"
+		g.mu.Unlock()
+		stepUntilDrained(t, r, "rollback-refused")
+		if g.check("head-2") != "failure" || g.check("head-3") != "failure" {
+			t.Fatalf("the drain left a success standing on a head whose merge call GitHub refused: head-2 at %q, head-3 at %q", g.check("head-2"), g.check("head-3"))
+		}
+		if failed := failurePosts(g, "head-1"); len(failed) != 0 || g.check("head-1") != "success" {
+			t.Fatalf("the drain cleared the success of #1, which merged: %v", failed)
+		}
+		if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge-async #3 head-3"}) {
+			t.Fatalf("the drain merged: %v", got)
+		}
+	})
+	t.Run("pending_stack_call_settles", func(t *testing.T) {
+		r, g := pendingStack(t)
+		g.mu.Lock()
+		g.pending = 3
+		g.mu.Unlock()
+		r.b.Modes[stagingRepo] = mergebot.Drain("rollback-stack")
+		for range 8 {
+			r.step(t)
+			if failed := failurePosts(g, "head-2", "head-3"); len(failed) != 0 {
+				t.Fatalf("the drain posted failure on a layer of the stack, whose merge call settled as merged: %v", failed)
+			}
+			if drainedBy(t, r, "rollback-stack") {
+				if unsettled := unsettledMerges(t, r); unsettled != 0 {
+					t.Fatalf("the drain wrote its drained row with %d merge calls unsettled", unsettled)
+				}
+				break
+			}
+		}
+		g.mu.Lock()
+		request := *g.requests["request-1"]
+		g.mu.Unlock()
+		if !drainedBy(t, r, "rollback-stack") || request.status != mergebot.StackMergeMerged || request.reads != 3 {
+			t.Fatalf("the drain did not read the stack's merge call until it settled: drained ids %v, request %+v", drainedIDs(t, r), request)
+		}
+		if g.check("head-2") != "success" || g.check("head-3") != "success" {
+			t.Fatalf("the drain cleared the success of a layer that merged: head-2 at %q, head-3 at %q", g.check("head-2"), g.check("head-3"))
+		}
+		if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge-async #3 head-3"}) {
+			t.Fatalf("the drain merged: %v", got)
+		}
+	})
+	t.Run("drained_after_last_settle", func(t *testing.T) {
+		r, g := pendingStack(t)
+		earlier := uuid.Must(uuid.NewV7())
+		if _, err := r.p.Exec(t.Context(), `insert into merge_bot_stagings(repo,id,group_id,base_sha,members,sha,tree,commits,verdict,ended_at)
+			values ($1,$2,$3,'base','[{"number":8,"head":"head-8"},{"number":9,"head":"head-9"}]','earlier-sha','earlier-tree','[]','passed',now())`,
+			stagingRepo, earlier, uuid.Must(uuid.NewV7())); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.p.Exec(t.Context(), `insert into merge_bot_merges(repo,staging,action,main_before,posted_at,stack_request,layers)
+			values ($1,$2,'success_posted','base',now(),'request-9','[{"number":8,"head":"head-8","commit":""},{"number":9,"head":"head-9","commit":""}]')`,
+			stagingRepo, earlier); err != nil {
+			t.Fatal(err)
+		}
+		g.mu.Lock()
+		g.pulls[8], g.pulls[9] = &landingPull{head: "head-8", base: botBranch}, &landingPull{head: "head-9", base: "branch-8"}
+		g.checks["head-8"], g.checks["head-9"] = "success", "success"
+		g.stacks[9] = []int{8, 9}
+		g.requests["request-9"] = &stackRequest{top: 9, status: mergebot.StackMergePending}
+		g.mu.Unlock()
+		r.b.Modes[stagingRepo] = mergebot.Drain("rollback-two")
+		for range 2 {
+			r.step(t)
+			if failed := failurePosts(g, "head-2", "head-3", "head-8", "head-9"); len(failed) != 0 || drainedBy(t, r, "rollback-two") {
+				t.Fatalf("with two merge calls pending, the drain posted %v or wrote its drained row (%v)", failed, drainedIDs(t, r))
+			}
+		}
+		g.mu.Lock()
+		g.requests["request-9"].status, g.requests["request-9"].reason = mergebot.StackMergeFailed, "merge conflict between base and head"
+		g.mu.Unlock()
+		for range 4 {
+			r.step(t)
+			if drainedBy(t, r, "rollback-two") {
+				t.Fatalf("the drain wrote its drained row once the first of two merge calls settled, while the stack call of #3 was pending: calls %v", g.calls)
+			}
+		}
+		if g.check("head-8") != "failure" || g.check("head-9") != "failure" {
+			t.Fatalf("control: the settled refused call left head-8 at %q and head-9 at %q", g.check("head-8"), g.check("head-9"))
+		}
+		g.mu.Lock()
+		g.pending = 0
+		g.mu.Unlock()
+		stepUntilDrained(t, r, "rollback-two")
+		if requestStatus(g, "request-1") != mergebot.StackMergeMerged || g.check("head-2") != "success" || g.check("head-3") != "success" {
+			t.Fatalf("the last merge call did not settle as merged before the drained row, or its layers lost their success: request-1 %s, head-2 at %q, head-3 at %q",
+				requestStatus(g, "request-1"), g.check("head-2"), g.check("head-3"))
+		}
+	})
+	t.Run("earlier_drained_row_not_used", func(t *testing.T) {
+		r := newStagingRig(t)
+		stopped := wireLandingGitHub(r)
+		r.b.Modes[stagingRepo] = mergebot.Drain("cutover-stopped")
+		r.step(t)
+		if !drainedBy(t, r, "cutover-stopped") || len(stopped.posts()) != 0 {
+			t.Fatalf("control: the drain after a cutover that stopped before its write wrote no drained row (%v), or posted %v", drainedIDs(t, r), stopped.posts())
+		}
+		r, g := landingRigOn(t, r, 2, 3)
+		g.pending = 1 << 20
+		r.step(t)
+		if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge-async #3 head-3"}) || requestStatus(g, "request-1") != mergebot.StackMergePending {
+			t.Fatalf("control: the finished cutover's landing left no stack merge call pending: merges %v", got)
+		}
+		r.b.Modes[stagingRepo] = mergebot.Drain("rollback")
+		for range 3 {
+			r.step(t)
+			if drainedBy(t, r, "rollback") {
+				t.Fatalf("the rollback's ruleset write would go ahead while this drain's stack merge call is pending: drained ids %v", drainedIDs(t, r))
+			}
+		}
+		g.mu.Lock()
+		g.pending = 0
+		g.mu.Unlock()
+		stepUntilDrained(t, r, "rollback")
+		if requestStatus(g, "request-1") != mergebot.StackMergeMerged {
+			t.Fatalf("the drained row of rollback came before its stack merge call settled: %s", requestStatus(g, "request-1"))
+		}
+		if got := drainedIDs(t, r); !slices.Equal(got, []string{"cutover-stopped", "rollback"}) {
+			t.Fatalf("the journal's drained rows carry the drain ids %v, want one row for each drain: [cutover-stopped rollback]", got)
+		}
+	})
+	t.Run("restart_while_github_holds_a_stack_merge", func(t *testing.T) {
+		r, g := lostStackRequest(t)
+		r.b.Modes[stagingRepo] = mergebot.Drain("rollback-restart")
+		for range 4 {
+			r.step(t)
+			if failed := failurePosts(g, "head-2", "head-3"); len(failed) != 0 || drainedBy(t, r, "rollback-restart") {
+				t.Fatalf("while GitHub still held the stack merge whose request the journal lost, the drain posted %v or wrote its drained row (%v)", failed, drainedIDs(t, r))
+			}
+		}
+		g.mu.Lock()
+		g.requests["request-1"].status = mergebot.StackMergeMerged
+		for _, layer := range g.stacks[3] {
+			g.apply(layer)
+		}
+		g.mu.Unlock()
+		stepUntilDrained(t, r, "rollback-restart")
+		if failed := failurePosts(g, "head-2", "head-3"); len(failed) != 0 || g.check("head-2") != "success" || g.check("head-3") != "success" {
+			t.Fatalf("the drain cleared the success of a layer that GitHub's stack merge merged: %v, head-2 at %q, head-3 at %q", failed, g.check("head-2"), g.check("head-3"))
+		}
+		if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge-async #3 head-3"}) {
+			t.Fatalf("the drain merged: %v", got)
+		}
+	})
+	t.Run("closed_layers_leave_a_stack_merge_in_doubt", func(t *testing.T) {
+		r, g := lostStackRequest(t)
+		g.mu.Lock()
+		g.pulls[2].closed, g.pulls[3].closed = true, true
+		g.mu.Unlock()
+		r.b.Modes[stagingRepo] = mergebot.Drain("rollback-closed")
+		for range 4 {
+			r.step(t)
+			if failed := failurePosts(g, "head-2", "head-3"); len(failed) != 0 || drainedBy(t, r, "rollback-closed") {
+				t.Fatalf("with both layers closed and GitHub's stack merge still pending, the drain posted %v or wrote its drained row (%v)", failed, drainedIDs(t, r))
+			}
+		}
+		if requestStatus(g, "request-1") != mergebot.StackMergePending {
+			t.Fatalf("control: GitHub's stack merge is no longer pending: %s", requestStatus(g, "request-1"))
+		}
+	})
+	t.Run("restart_after_github_failed_the_stack_merge", func(t *testing.T) {
+		r, g := lostStackRequest(t)
+		g.mu.Lock()
+		g.requests["request-1"].status, g.requests["request-1"].reason = mergebot.StackMergeFailed, "merge conflict between base and head"
+		g.mu.Unlock()
+		r.b.Modes[stagingRepo] = mergebot.Drain("rollback-failed")
+		for range 4 {
+			r.step(t)
+			if failed := failurePosts(g, "head-2", "head-3"); len(failed) != 0 || drainedBy(t, r, "rollback-failed") {
+				t.Fatalf("with the stack's heads open and its merge's outcome unknown to the bot, the drain posted %v or wrote its drained row (%v)", failed, drainedIDs(t, r))
+			}
+		}
+		g.mu.Lock()
+		g.pulls[3].head = "pushed-after-the-call"
+		g.mu.Unlock()
+		stepUntilDrained(t, r, "rollback-failed")
+		if g.check("head-2") != "failure" || g.check("head-3") != "failure" {
+			t.Fatalf("once the top layer's head moved, which ends GitHub's pending merge, the drain left a success standing: head-2 at %q, head-3 at %q", g.check("head-2"), g.check("head-3"))
+		}
+	})
+	t.Run("cancelled_merge_reads_the_layers_again", func(t *testing.T) {
+		r, g := lostStackRequest(t)
+		reads := 0
+		g.onPullRead = func(number int) {
+			if number != 3 {
+				return
+			}
+			reads++
+			if reads != 2 {
+				return
+			}
+			g.apply(2)
+			g.pulls[3].head = "pushed-after-the-call"
+			g.requests["request-1"].status, g.requests["request-1"].reason = mergebot.StackMergeFailed, "the pull request was updated"
+		}
+		r.b.Modes[stagingRepo] = mergebot.Drain("rollback-cancelled")
+		stepUntilDrained(t, r, "rollback-cancelled")
+		if g.check("head-2") != "success" {
+			t.Fatalf("the drain cleared the success of #2, which merged at its tested head before the read that showed the top layer's head moved: head-2 at %q, posts %v",
+				g.check("head-2"), g.posts())
+		}
+		if g.check("head-3") != "failure" {
+			t.Fatalf("the drain left a success standing on #3, which did not merge and whose head moved: head-3 at %q", g.check("head-3"))
+		}
+	})
+	t.Run("reused_drain_id", func(t *testing.T) {
+		r := newStagingRig(t)
+		wireLandingGitHub(r)
+		r.b.Modes[stagingRepo] = mergebot.Drain("reused")
+		r.step(t)
+		if !drainedBy(t, r, "reused") {
+			t.Fatalf("control: the first drain under the id reused wrote no drained row: %v", drainedIDs(t, r))
+		}
+		r, g := landingRigOn(t, r, 2, 3)
+		g.pending = 1 << 20
+		r.step(t)
+		if requestStatus(g, "request-1") != mergebot.StackMergePending {
+			t.Fatalf("control: the landing after the first drain left no stack merge call pending: merges %v", g.merges())
+		}
+		r.b.Modes[stagingRepo] = mergebot.Drain("reused")
+		for range 3 {
+			r.step(t)
+			if drainedBy(t, r, "reused") {
+				t.Fatalf("a second drain under the id reused counts as drained on the first drain's row while its own stack merge call is pending: drained ids %v", drainedIDs(t, r))
+			}
+		}
+		g.mu.Lock()
+		g.pending = 0
+		g.mu.Unlock()
+		stepUntilDrained(t, r, "reused")
+		if requestStatus(g, "request-1") != mergebot.StackMergeMerged {
+			t.Fatalf("the second drain under the id reused counted as drained before its stack merge call settled: %s", requestStatus(g, "request-1"))
+		}
+		if got := drainedIDs(t, r); !slices.Equal(got, []string{"reused", "reused"}) {
+			t.Fatalf("the journal's drained rows carry the drain ids %v, want a row of its own for the second drain: [reused reused]", got)
+		}
+	})
+}
+
+func pendingStack(t *testing.T) (*stagingRig, *landingGitHub) {
+	t.Helper()
+	r, g := newLandingRig(t, 2, 3)
+	g.pending = 1 << 20
+	r.step(t)
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge-async #3 head-3"}) || requestStatus(g, "request-1") != mergebot.StackMergePending ||
+		g.check("head-2") != "success" || g.check("head-3") != "success" {
+		t.Fatalf("control: no stack merge call is pending with its successes standing: merges %v, calls %v", got, g.calls)
+	}
+	return r, g
+}
+
+func lostStackRequest(t *testing.T) (*stagingRig, *landingGitHub) {
+	t.Helper()
+	r, g := pendingStack(t)
+	if tag, err := r.p.Exec(t.Context(), `update merge_bot_merges set stack_request='' where repo=$1 and stack_request='request-1'`, stagingRepo); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("control: clear the stack merge's request: %v, %d rows", err, tag.RowsAffected())
+	}
+	mergebot.RestartForTest(r.b)
+	return r, g
+}
+
+func stepUntilDrained(t *testing.T, r *stagingRig, drainID string) {
+	t.Helper()
+	for range 8 {
+		if drainedBy(t, r, drainID) {
+			return
+		}
+		r.step(t)
+	}
+	if !drainedBy(t, r, drainID) {
+		t.Fatalf("the drain %s wrote no drained row in 8 steps: drained ids %v, unsettled merges %d, logs %s", drainID, drainedIDs(t, r), unsettledMerges(t, r), r.logs.String())
+	}
+}
+
+func drainedBy(t *testing.T, r *stagingRig, drainID string) bool {
+	t.Helper()
+	drained, err := r.s.Drained(t.Context(), stagingRepo, drainID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return drained
+}
+
+func drainedIDs(t *testing.T, r *stagingRig) []string {
+	t.Helper()
+	rows, err := r.p.Query(t.Context(), `select drain_id from merge_bot_merges where repo=$1 and action='drained' order by id`, stagingRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ids
+}
+
+func unsettledMerges(t *testing.T, r *stagingRig) int {
+	t.Helper()
+	merges, err := r.s.UnsettledMerges(t.Context(), stagingRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(merges)
+}
+
+func failurePosts(g *landingGitHub, heads ...string) []string {
+	var failed []string
+	for _, post := range g.posts() {
+		for _, head := range heads {
+			if strings.HasSuffix(post, " "+head+" failure") {
+				failed = append(failed, post)
+			}
+		}
+	}
+	return failed
+}
+
+func requestStatus(g *landingGitHub, id string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if request, found := g.requests[id]; found {
+		return request.status
+	}
+	return ""
 }

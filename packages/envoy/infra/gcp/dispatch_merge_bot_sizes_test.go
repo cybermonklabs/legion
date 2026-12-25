@@ -31,7 +31,7 @@ func TestMergeBotGroupSizesRender(t *testing.T) {
 		{name: "land at worker maximum", sizes: map[string]int{"owner-a/repo-a": 43}, modes: map[string]string{"owner-a/repo-a": "land"}, want: "owner-a/repo-a=43"},
 		{name: "stage above worker maximum", sizes: map[string]int{"owner-a/repo-a": 44}, modes: map[string]string{"owner-a/repo-a": "stage"}, refusal: `mergeBotGroupSizes["owner-a/repo-a"] must be at most 43 in stage mode`, omitted: "44"},
 		{name: "land above worker maximum", sizes: map[string]int{"owner-a/repo-a": 44}, modes: map[string]string{"owner-a/repo-a": "land"}, refusal: `mergeBotGroupSizes["owner-a/repo-a"] must be at most 43 in land mode`, omitted: "44"},
-		{name: "drain above worker maximum", sizes: map[string]int{"owner-a/repo-a": 44}, modes: map[string]string{"owner-a/repo-a": "drain"}, refusal: `mergeBotGroupSizes["owner-a/repo-a"] must be at most 43 in drain mode`, omitted: "44"},
+		{name: "drain above worker maximum", sizes: map[string]int{"owner-a/repo-a": 44}, modes: map[string]string{"owner-a/repo-a": "drain:rollback-1"}, refusal: `mergeBotGroupSizes["owner-a/repo-a"] must be at most 43 in drain mode`, omitted: "44"},
 		{name: "stage bound ignores repository case", sizes: map[string]int{"Owner-A/Repo-A": 44}, modes: map[string]string{"owner-a/repo-a": "stage"}, refusal: `mergeBotGroupSizes["owner-a/repo-a"] must be at most 43 in stage mode`, omitted: "44"},
 		{name: "print keeps larger sizes", sizes: map[string]int{"owner-a/repo-a": 65}, modes: map[string]string{"owner-a/repo-a": "print"}, want: "owner-a/repo-a=65"},
 		{name: "off keeps larger sizes", sizes: map[string]int{"owner-a/repo-a": 65}, modes: map[string]string{"owner-a/repo-a": "off"}, want: "owner-a/repo-a=65"},

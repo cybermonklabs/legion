@@ -93,6 +93,8 @@ type MergeAction struct {
 	IntendedAt, PostedAt, ConfirmedAt time.Time
 	RefusedAt, FailurePostedAt        time.Time
 	RefusedKind, Refused, Request     string
+	DrainID                           string
+	StackCall                         bool
 	Layers                            []MergeLayer
 }
 
@@ -101,6 +103,10 @@ func (a MergeAction) settled() bool {
 }
 
 func (a MergeAction) top() MergeLayer { return a.Layers[len(a.Layers)-1] }
+
+func inDoubt(a MergeAction) bool {
+	return a.Request == "" && a.StackCall && a.Refused == "" && !a.settled()
+}
 
 func (a MergeAction) of(unit []Member) bool {
 	return slices.EqualFunc(a.Layers, unit, func(l MergeLayer, m Member) bool { return l.Number == m.Number && l.Head == m.Head })
@@ -112,12 +118,13 @@ type LandStore interface {
 	JournalHeads(ctx context.Context, repo string) ([]MergeLayer, error)
 	IntendMerge(ctx context.Context, repo string, staging uuid.UUID, unit []Member, main string) (int64, error)
 	PostedSuccess(ctx context.Context, id int64) error
+	MarkStackCall(ctx context.Context, id int64, call bool) error
 	RecordStackMerge(ctx context.Context, id int64, request string) error
 	ConfirmMerge(ctx context.Context, id int64, layers []MergeLayer, found bool) error
 	RefuseMerge(ctx context.Context, id int64, kind, reason string) error
 	PostedFailure(ctx context.Context, id int64, layers []MergeLayer) error
-	Drained(ctx context.Context, repo string) (bool, error)
-	JournalDrained(ctx context.Context, repo string) error
+	Drained(ctx context.Context, repo, drainID string) (bool, error)
+	JournalDrained(ctx context.Context, repo, drainID string) error
 	LandingFailure(context.Context, string, uuid.UUID) (string, error)
 	FailLanding(context.Context, string, uuid.UUID, string) error
 	FinishLanding(context.Context, string, uuid.UUID) (bool, error)

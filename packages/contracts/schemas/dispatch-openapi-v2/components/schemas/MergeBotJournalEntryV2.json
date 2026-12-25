@@ -11,6 +11,9 @@
         "string"
       ]
     },
+    "drain_id": {
+      "type": "string"
+    },
     "failure_posted_at": {
       "format": "date-time",
       "type": [

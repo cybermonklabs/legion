@@ -56,6 +56,15 @@ func (s *Store) PostedSuccess(ctx context.Context, id int64) error {
 	return oneRow(tag, err, fmt.Sprintf("merge %d is absent, confirmed, or failed", id))
 }
 
+// MarkStackCall marks merge id as a stack's merge-async call, right before the bot sends it, or,
+// with call false, as a call that never reached GitHub. A marked row with no recorded request is a
+// call that GitHub may have taken.
+func (s *Store) MarkStackCall(ctx context.Context, id int64, call bool) error {
+	tag, err := s.pool.Exec(ctx, `update merge_bot_merges set stack_call=$2
+		where id=$1 and action in ('merge','success_posted') and confirmed_at is null`, id, call)
+	return oneRow(tag, err, fmt.Sprintf("merge %d is absent, confirmed, or failed", id))
+}
+
 func (s *Store) RecordStackMerge(ctx context.Context, id int64, request string) error {
 	if request == "" {
 		return errors.New("a stack merge needs its request")
@@ -147,18 +156,27 @@ func commitsOf(layers []mergebot.MergeLayer) []string {
 	return out
 }
 
-func (s *Store) Drained(ctx context.Context, repo string) (bool, error) {
+// Drained answers whether repo's newest journal row is the drained row of drainID's drain. A
+// drained row of another drain does not count, and neither does an earlier row of a reused drain
+// id once a row of a unit follows it.
+func (s *Store) Drained(ctx context.Context, repo, drainID string) (bool, error) {
+	if drainID == "" {
+		return false, errors.New("a drained row is read by its drain id")
+	}
 	var drained bool
-	err := s.pool.QueryRow(ctx, `select coalesce((select action='drained' from merge_bot_merges where repo=$1 order by id desc limit 1),false)`, repo).Scan(&drained)
+	err := s.pool.QueryRow(ctx, `select coalesce((select action='drained' and drain_id=$2 from merge_bot_merges where repo=$1 order by id desc limit 1),false)`,
+		repo, drainID).Scan(&drained)
 	return drained, err
 }
 
-func (s *Store) JournalDrained(ctx context.Context, repo string) error {
-	if repo == "" {
-		return errors.New("a drained row needs its repository")
+// JournalDrained writes the drained row of drainID's drain in repo, unless repo's newest journal
+// row is already that row.
+func (s *Store) JournalDrained(ctx context.Context, repo, drainID string) error {
+	if repo == "" || drainID == "" {
+		return errors.New("a drained row needs its repository and its drain id")
 	}
-	_, err := s.pool.Exec(ctx, `insert into merge_bot_merges(repo,action) select $1,'drained'
-		where coalesce((select action<>'drained' from merge_bot_merges where repo=$1 order by id desc limit 1),true)`, repo)
+	_, err := s.pool.Exec(ctx, `insert into merge_bot_merges(repo,action,drain_id) select $1,'drained',$2
+		where coalesce((select not (action='drained' and drain_id=$2) from merge_bot_merges where repo=$1 order by id desc limit 1),true)`, repo, drainID)
 	return err
 }
 
@@ -172,7 +190,7 @@ func oneRow(tag pgconn.CommandTag, err error, absent string) error {
 	return nil
 }
 
-const mergeColumns = `id,staging,action,main_before,intended_at,posted_at,confirmed_at,refused_at,failure_posted_at,refused_kind,refused_reason,stack_request,layers`
+const mergeColumns = `id,staging,action,main_before,intended_at,posted_at,confirmed_at,refused_at,failure_posted_at,refused_kind,refused_reason,stack_request,drain_id,stack_call,layers`
 
 func scanMerges(rows pgx.Rows, err error) ([]mergebot.MergeAction, error) {
 	if err != nil {
@@ -182,7 +200,7 @@ func scanMerges(rows pgx.Rows, err error) ([]mergebot.MergeAction, error) {
 		var a mergebot.MergeAction
 		var staging *uuid.UUID
 		var posted, confirmed, refused, failed *time.Time
-		err := row.Scan(&a.ID, &staging, &a.Action, &a.Main, &a.IntendedAt, &posted, &confirmed, &refused, &failed, &a.RefusedKind, &a.Refused, &a.Request, &a.Layers)
+		err := row.Scan(&a.ID, &staging, &a.Action, &a.Main, &a.IntendedAt, &posted, &confirmed, &refused, &failed, &a.RefusedKind, &a.Refused, &a.Request, &a.DrainID, &a.StackCall, &a.Layers)
 		if staging != nil {
 			a.Staging = *staging
 		}

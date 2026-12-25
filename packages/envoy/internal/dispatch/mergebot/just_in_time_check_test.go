@@ -127,20 +127,86 @@ func TestMergeBotJustInTimeCheckResetsEachHeadItPostedAndDidNotMerge(t *testing.
 	})
 }
 
+// GitHub may have taken a stack merge whose answer the bot did not get, and may still run it, so
+// the bot posts nothing on the unit's heads: the landing ends in doubt, which frees the staging.
 func TestMergeBotJustInTimeCheckStopsWhenAStackOutcomeIsUnknown(t *testing.T) {
 	r, g := newLandingRig(t, 2, 3)
 	g.failStack = true
 	holdNewStagings(r)
 	r.step(t)
+	r.step(t)
 	for _, head := range []string{"head-2", "head-3"} {
-		if c := g.check(head); c != "failure" {
-			t.Fatalf("after a stack merge of unknown outcome: layer %s merge-bot = %q calls=%v", head, c, g.calls)
+		if c := g.check(head); c != "success" {
+			t.Fatalf("after a stack merge of unknown outcome: layer %s merge-bot = %q, want its success left while GitHub may run the merge; calls=%v", head, c, g.calls)
 		}
 	}
-	r.step(t)
 	if landed(t, r) || landingFailure(t, r) == "" || !discarded(t, r) ||
 		!slices.Equal(g.merges(), []string{"merge #1 head-1", "merge-async #3 head-3"}) {
 		t.Fatalf("unknown stack outcome: merges=%v staging=%+v failure=%q", g.merges(), r.first(t), landingFailure(t, r))
+	}
+}
+
+func TestMergeBotJustInTimeCheckEndsALandingInDoubtAfterARestart(t *testing.T) {
+	r, g := lostStackRequest(t)
+	holdNewStagings(r)
+	r.step(t)
+	r.step(t)
+	if failed := failurePosts(g, "head-2", "head-3"); len(failed) != 0 || landingFailure(t, r) == "" || !discarded(t, r) {
+		t.Fatalf("a landing whose stack merge GitHub may still run: posted %v, failure=%q, staging=%+v", failed, landingFailure(t, r), r.first(t))
+	}
+	if unsettled := unsettledMerges(t, r); unsettled != 1 {
+		t.Fatalf("the stack merge in doubt left %d rows unsettled, want 1", unsettled)
+	}
+	mergebot.RestartForTest(r.b)
+	r.step(t)
+	r.step(t)
+	if failed := failurePosts(g, "head-2", "head-3"); len(failed) != 0 {
+		t.Fatalf("the next start's sweep posted %v on the heads of a stack merge in doubt", failed)
+	}
+}
+
+// A stack merge in doubt holds its pull requests: GitHub may still run that merge, and the bot
+// cannot read its request. So the bot starts no staging for the repository while a row is in
+// doubt. Without that, a later group holds the same pull requests, posts merge-bot success on
+// their heads and calls merge-async again, which GitHub answers 409 for a pending request, and
+// each try posts failure on heads whose merge may be running.
+func TestMergeBotJustInTimeCheckStartsNoStagingWhileAStackMergeIsInDoubt(t *testing.T) {
+	r, g := lostStackRequest(t)
+	for range 6 {
+		r.step(t)
+	}
+	if failed := failurePosts(g, "head-2", "head-3"); len(failed) != 0 {
+		t.Errorf("a later group posted %v on heads that a stack merge in doubt holds", failed)
+	}
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge-async #3 head-3"}) {
+		t.Errorf("a later group called a merge on heads that a stack merge in doubt holds: %v", got)
+	}
+	if all := r.all(t); len(all) != 1 {
+		t.Fatalf("the bot started %d stagings while a stack merge was in doubt, want 1: %+v", len(all), all)
+	}
+	if requestStatus(g, "request-1") != mergebot.StackMergePending {
+		t.Fatalf("control: GitHub's stack merge is no longer pending: %s", requestStatus(g, "request-1"))
+	}
+}
+
+// The bot holds a repository's new stagings only where it lands there. Where the rules are not cut
+// over, the staging step reads no merge row and settles none, so a row in doubt would hold the
+// repository for as long as the rules stay that way, and nothing in the bot could end it.
+func TestMergeBotJustInTimeCheckStagesWhileInDoubtWhereItCannotLand(t *testing.T) {
+	r, g := lostStackRequest(t)
+	r.step(t)
+	if !discarded(t, r) {
+		t.Fatalf("control: the landing in doubt did not free its staging: %+v", r.first(t))
+	}
+	r.readiness.Snapshot.Rules.MergeQueue = true
+	for range 6 {
+		r.step(t)
+	}
+	if failed := failurePosts(g, "head-2", "head-3"); len(failed) != 0 {
+		t.Errorf("with the rules not cut over the bot posted %v", failed)
+	}
+	if all := r.all(t); len(all) < 2 {
+		t.Fatalf("the bot started %d stagings where it cannot land, want a later one: a row in doubt holds a repository whose rows it never reads: %+v", len(all), all)
 	}
 }
 
@@ -285,12 +351,12 @@ func TestMergeBotJustInTimeCheckCountsAStackPrefixWhenThe202IsLost(t *testing.T)
 	r.b.Writes = lostStackAnswer{landingGitHub: g}
 	r.step(t)
 	rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
-	if err != nil || len(rows) != 2 || rows[1].Request != "" || rows[1].Main != "squash-1-of-1" ||
-		len(rows[1].Layers) != 2 || rows[1].Layers[0].Commit != "squash-2-of-2" || rows[1].Layers[1].Commit != "" {
+	if err != nil || len(rows) != 2 || rows[1].Request != "" || rows[1].Main != "squash-1-of-1" || !rows[1].StackCall ||
+		len(rows[1].Layers) != 2 || !rows[1].ConfirmedAt.IsZero() || rows[1].Action != mergebot.MergeSuccessPosted {
 		t.Fatalf("setup journal = %+v, err=%v", rows, err)
 	}
-	if g.check("head-2") != "success" || g.check("head-3") != "failure" {
-		t.Fatalf("after lost 202: lower=%q upper=%q calls=%v", g.check("head-2"), g.check("head-3"), g.calls)
+	if g.check("head-2") != "success" || g.check("head-3") != "success" {
+		t.Fatalf("after lost 202, with the upper layer's merge in doubt: lower=%q upper=%q calls=%v", g.check("head-2"), g.check("head-3"), g.calls)
 	}
 	holdNewStagings(r)
 	r.step(t)
@@ -298,8 +364,8 @@ func TestMergeBotJustInTimeCheckCountsAStackPrefixWhenThe202IsLost(t *testing.T)
 	if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_left where repo=$1 and staging=$2 and number=2`, stagingRepo, r.first(t).ID).Scan(&lowerDepartures); err != nil {
 		t.Fatal(err)
 	}
-	if lowerDepartures != 0 || landingFailure(t, r) == "" || landed(t, r) ||
-		g.check("head-2") != "success" || g.check("head-3") != "failure" ||
+	if lowerDepartures != 0 || landingFailure(t, r) == "" || landed(t, r) || !discarded(t, r) ||
+		g.check("head-2") != "success" || g.check("head-3") != "success" ||
 		!slices.Equal(g.merges(), []string{"merge #1 head-1", "merge-async #3 head-3"}) {
 		t.Fatalf("lost 202: lower departures=%d failure=%q lower=%q upper=%q merges=%v journal=%v",
 			lowerDepartures, landingFailure(t, r), g.check("head-2"), g.check("head-3"), g.merges(), journal(t, r))
