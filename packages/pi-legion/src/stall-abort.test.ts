@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 import { setImmediate } from "node:timers/promises";
 import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
-import { DEFAULT_STALL_LIMITS, defaultCallBoundMs } from "@legion/pi-shared/stall-limits";
 import {
   createStallWatchdog,
   type StallCall,
   type StallStepRecord,
   type StallWatchdog,
 } from "@legion/pi-shared/stall-watchdog";
+import { DEFAULT_STALL_LIMITS, defaultCallBoundMs } from "@legion/pi-shared/stall-watchdog-limits";
 import { createStallAborter, STALL_RESTART_MESSAGE } from "./stall-abort";
 
 const SECOND = 1_000;

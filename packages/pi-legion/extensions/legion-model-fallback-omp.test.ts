@@ -2,8 +2,6 @@ import { afterEach, expect, test } from "bun:test";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import type { LegionOwed } from "@legion/contracts/legion-api";
-import { PHASE_STALL_ENTRY } from "@legion/pi-shared/phase-stall";
-import { DEFAULT_STALL_LIMITS } from "@legion/pi-shared/stall-limits";
 import {
   type Block,
   type Cleanup,
@@ -22,7 +20,7 @@ import {
 } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { settled, until } from "@legion/test-fixtures/wait";
-import { ACTIVITY_ROUTE, wakeReportsAfter } from "../test/activity-wakes";
+import { ACTIVITY_ROUTE, activitiesAfter } from "../test/activity-reports";
 import { TYPED_ANSWER_ROUTE, TYPED_LINE_ROUTE, type TypedLine } from "../test/typed-input";
 
 const { skip, setup } = ompNatsGuard();
@@ -596,14 +594,6 @@ const OWN_WORDS = "Done on the strong model.";
 
 const MESSAGES = "/anthropic/v1/messages";
 
-function reminderRecords(entries: readonly unknown[]): Record<string, unknown>[] {
-  return entries.map((entry) => {
-    const data: Record<string, unknown> =
-      typeof entry === "object" && entry !== null ? { ...entry } : {};
-    return { count: data.count, lastMessage: data.lastMessage };
-  });
-}
-
 async function released(release: Promise<Outcome<Barrier>> | undefined): Promise<Barrier> {
   if (release === undefined) {
     throw new Error("the weaker model served no first turn, so no barrier started");
@@ -652,22 +642,11 @@ test.skipIf(skip)(
       pane.requests.flatMap((request) =>
         request.path === OWED_ROUTE ? ["owed"] : request.path === MESSAGES ? ["turn"] : []
       )
-    ).toEqual(["turn", "turn", "turn", "owed", "turn"]);
-    expect(turns.map((turn) => userText(turn).includes(OWED_WORK))).toEqual([
-      false,
-      false,
-      false,
-      true,
-    ]);
-    expect(reminderRecords(await pane.transcriptEntries(PHASE_STALL_ENTRY))).toEqual([
-      { count: 0, lastMessage: OWN_WORDS },
-      { count: 1, lastMessage: OWN_WORDS },
-    ]);
-    expect(wakeReportsAfter(pane, 1, 3).filter((wake) => wake !== null)).toEqual([]);
-    const wakes = wakeReportsAfter(pane, 4).filter((wake) => wake !== null);
-    expect(wakes).toHaveLength(1);
-    expect(wakes[0]).toBeLessThanOrEqual(DEFAULT_STALL_LIMITS.reminderMs);
-    expect(wakes[0]).toBeGreaterThan(DEFAULT_STALL_LIMITS.reminderMs - 60_000);
+    ).toEqual(["turn", "turn", "turn", "owed", "turn", "owed"]);
+    expect(userText(turns[3] as Request)).not.toBe(userText(turns[2] as Request));
+    const settledActivity = activitiesAfter(pane, 4);
+    expect(settledActivity.length).toBeGreaterThan(0);
+    expect(settledActivity.every(({ phase }) => phase.nextReminderAt === null)).toBe(true);
     expect(pane.promptResults).toEqual([{ status: "completed", afterTurns: models.length }]);
     expect(
       pane.outcomes.map((report) => ({

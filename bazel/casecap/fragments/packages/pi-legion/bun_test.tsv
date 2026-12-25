@@ -1041,6 +1041,14 @@
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild withholds a page of events whose comment event holds a pasted run, and refuses a case whose turn read it"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild writes rebuilt-from.json before checkout"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild's walk of a catch-up case takes one read at the cut for each round, of every issue and log page the round before reached"]	185
+["packages/pi-legion/scripts/skill-scenarios/rig-rpc.test.ts","launch_rpc","a catch-up publisher that fails fails the run at once, naming its log"]	300
+["packages/pi-legion/scripts/skill-scenarios/rig-rpc.test.ts","launch_rpc","a turn settles only after it ends without a continuation or running background work"]	300
+["packages/pi-legion/scripts/skill-scenarios/rig-rpc.test.ts","launch_rpc","a turn's agent_end wakes the look at the run's end at once, and rpc_poll only bounds it"]	300
+["packages/pi-legion/scripts/skill-scenarios/rig-rpc.test.ts","launch_rpc","a write of the planning part's end that fails fails the run, naming the file, and sends no question"]	300
+["packages/pi-legion/scripts/skill-scenarios/rig-rpc.test.ts","launch_rpc","part-end.json holds what the look that ended the planning part printed: the look that saw the acts made while the turn ran, or the first look once the turn settled, which reads acts made within its last poll as made"]	300
+["packages/pi-legion/scripts/skill-scenarios/rig-rpc.test.ts","launch_rpc","the pane's variables reach Oh My Pi in its environment alone, never in an argument"]	300
+["packages/pi-legion/scripts/skill-scenarios/rig-rpc.test.ts","launch_rpc","the part's end is written at the look that saw the acts, before the abort's wait, so a run that then meets its bound keeps it"]	300
+["packages/pi-legion/scripts/skill-scenarios/rig-rpc.test.ts","launch_rpc","the question comes after the planning part: the abort and part-ended.txt before its prompt when the acts are made mid-turn, and the turn's end before it when they are not"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","a batch given its Postgres and NATS","services_up starts no container, and each run's database is made with psql on that server"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","a batch's own Postgres container","own_dispatch makes the run's database in the container, starts its Dispatch on the container's socket, and logs in to the container's postgres database"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","a setup that fails after install_model_route","cmd_profile removes the label's model-key and marks nothing ready"]	300
@@ -1076,14 +1084,6 @@
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch","without a delegated cgroup, a systemd user manager must answer"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch","without a delegated cgroup, systemd-run must be on PATH"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch_request","the batch's NATS URL reaches the launch request through jq's environment, never an argument"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch_rpc","a catch-up publisher that fails fails the run at once, naming its log"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch_rpc","a run held at its bound by an armed reminder counts the reminders where Oh My Pi kept its session: in rpc_sessions when it is set, and in the run's sessions/ when it is not"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch_rpc","a turn's agent_end wakes the look at the run's end at once, and rpc_poll only bounds it"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch_rpc","a write of the planning part's end that fails fails the run, naming the file, and sends no question"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch_rpc","part-end.json holds what the look that ended the planning part printed: the look that saw the acts made while the turn ran, or the first look once the turn settled, which reads acts made within its last poll as made"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch_rpc","the pane's variables reach Oh My Pi in its environment alone, never in an argument"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch_rpc","the part's end is written at the look that saw the acts, before the abort's wait, so a run that then meets its bound keeps it"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch_rpc","the question comes after the planning part: the abort and part-ended.txt before its prompt when the acts are made mid-turn, and the turn's end before it when they are not"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","nats_endpoint","nats_endpoint reads the host and port alone, from the URL's authority"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","nats_ready","nats_ready answers ready from the host and port it is given alone"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","owner_launch","the launch request, the launch answer and the pane are their owner's alone"]	300

@@ -50,20 +50,10 @@ const FAKE_OMP = String.raw`#!/usr/bin/env bash
 run=$SKILL_SCENARIO_RUN plan=$FAKE_OMP_PLAN evidence=$FAKE_OMP_EVIDENCE
 env >"$run/fake-omp.env"
 now() { date -u +%Y-%m-%dT%H:%M:%S.%3NZ; }
-sessions=''
-while [ $# -gt 0 ]; do
-  [ "$1" != --session-dir ] || sessions=$2
-  shift
-done
-if [ -n "$sessions" ] && jq -e .reminders "$plan" >/dev/null; then
-  for ((i = 0; i < $(jq -r .reminders "$plan"); i++)); do
-    jq -cn --argjson n "$i" '{type: "custom_message", customType: "legion-phase-reminder", content: "reminder \($n)", display: true}'
-  done >>"$sessions/fake-omp.jsonl"
-fi
 report() {
   jq -cn --arg at "$(now)" --argjson r "$(jq -c ".reports[$1] // {running: false}" "$plan")" \
     '{at: $at, path: "/legion/v1/claims/activity", status: 204,
-      body: {at: $at, backgroundWork: {running: $r.running, kinds: ($r.kinds // [])}, phase: {nextReminderAt: ($r.next // null)}}}' >>"$evidence/daemon.log"
+      body: {at: $at, backgroundWork: {running: $r.running, kinds: ($r.kinds // [])}}}' >>"$evidence/daemon.log"
 }
 turn() {
   : >"$run/fake-omp.streaming"
@@ -71,7 +61,7 @@ turn() {
   sleep "$(jq -r '.turnSeconds // 0.2' "$plan")"
   report 0
   rm -f "$run/fake-omp.streaming"
-  echo '{"type":"agent_end"}'
+  jq -c '{type: "agent_end", willContinue: (.continues // false)}' "$plan"
 }
 notice() {
   local acts ends i=0
@@ -122,10 +112,10 @@ done
 `;
 
 interface FakeOmpPlan {
-  reports?: { running: boolean; next?: string }[];
+  reports?: readonly { running: boolean; kinds?: readonly string[] }[];
   turnSeconds?: number;
   turnBeforePromptReply?: boolean;
-  reminders?: number;
+  continues?: boolean;
   notice?: { acts?: number; ends: number; held?: boolean };
 }
 
@@ -143,14 +133,12 @@ function rpcRun(
     check,
     bound = 30,
     poll = 0.3,
-    sessions,
     notice,
   }: {
     thens?: string[];
     check?: string;
     bound?: number;
     poll?: number;
-    sessions?: string;
     notice?: string;
   } = {}
 ) {
@@ -191,7 +179,6 @@ function rpcRun(
     `. ${JSON.stringify(path.join(scenarios, "rpc.sh"))}`,
     `rpc_poll=${poll} omp_pid='' rpc_fd='' pin=${fakeOmpRelease.pin} pin_sha256=${fakeOmpRelease.digest}`,
     ...(check === undefined ? [] : [`rpc_part_done=(${check})`]),
-    ...(sessions === undefined ? [] : [`rpc_sessions=${JSON.stringify(sessions)}`]),
     ...(notice === undefined ? [] : [`rpc_notice_publish=(bash -c ${JSON.stringify(notice)})`]),
     "bound=$3",
     "shift 3",
@@ -423,32 +410,31 @@ describe("launch_rpc", () => {
     }).toEqual({ why: "each act of the case was made", end: '{"writes":7}\n' });
   });
 
-  test("a run held at its bound by an armed reminder counts the reminders where Oh My Pi kept its session: in rpc_sessions when it is set, and in the run's sessions/ when it is not", () => {
-    const next = "2026-12-14T21:00:00.000Z";
-    for (const [name, sessions] of [
-      ["rpc-reminders-question", freshDir("rpc-reminders-owner-sessions")],
-      ["rpc-reminders-own", undefined],
+  test("a turn settles only after it ends without a continuation or running background work", () => {
+    for (const [name, plan, bounded] of [
+      ["idle", {}, false],
+      ["continuing", { continues: true }, true],
+      ["background", { reports: [{ running: true, kinds: ["async-job", "subagent"] }] }, true],
     ] as const) {
       const ran = rpcRun(
-        name,
-        { reports: [{ running: false, next }], reminders: 2, turnBeforePromptReply: true },
+        `rpc-${name}`,
+        { ...plan, turnBeforePromptReply: true },
         ["The question.\n"],
         {},
-        { bound: 2, sessions }
+        { bound: 3 }
       );
-      expect({
-        name,
-        code: ran.code,
-        stderr: ran.stderr,
-        out: ran.out,
-        held: readFileSync(path.join(ran.R, "held.txt"), "utf8"),
-      }).toEqual({
+      expect({ name, code: ran.code, stderr: ran.stderr, out: ran.out }).toEqual({
         name,
         code: 0,
         stderr: "",
-        out: "exit=bound\n",
-        held: `the run did not end within 2 seconds: a reminder armed for ${next}, after 2 reminders\n`,
+        out: bounded ? "exit=bound\n" : "exit=0\n",
       });
+      expect(firstEnd(ran.R)).toBeDefined();
+      const heldFile = path.join(ran.R, "held.txt");
+      expect(existsSync(heldFile)).toBe(bounded);
+      if (name === "background") {
+        expect(readFileSync(heldFile, "utf8")).toContain("async-job, subagent");
+      }
     }
   });
 

@@ -552,7 +552,7 @@
 # (an owner's or a phase worker's, as the label's daemon composes it), the daemon and pod stand-ins,
 # and then the label's Oh My Pi in RPC mode (launch_rpc, rpc.sh). The launch has no productionCheck,
 # so the architect's prompt reads "Production check: off", right for a rig. A turn ends when it has
-# ended, no turn runs, and no background work or reminder is pending; at its bound
+# ended, no turn runs, and no background work is pending; at its bound
 # (SKILL_SCENARIOS_TURN_TIMEOUT, else SKILL_SCENARIOS_TIMEOUT) out.txt ends exit=bound and
 # held.txt says what held the run. owner-walk's
 # `seed.ts capture-scored` then reads back what the run left on Dispatch. Runs are serial: agents of
@@ -3036,8 +3036,7 @@ forward_status() {
     state=$(jq -r 'if .paneAlive == false then
         if .completed == true then "ended" else "gone" end
       elif .turn == "idle" and (.activity | type) == "object"
-        and .activity.backgroundWork.running == false
-        and (.activity.phase | type) == "object" and .activity.phase.nextReminderAt == null then "idle"
+        and .activity.backgroundWork.running == false then "idle"
       else "running" end' "$snap" 2>/dev/null) || state=running
     if [ "$state" = idle ]; then
       if forward_turned && forward_current "$snap"; then
@@ -3059,7 +3058,6 @@ forward_held() {
     elif (.activity | type) != "object" then "no activity report of the session since its turn"
     elif .activity.backgroundWork.running != false
       then "background work running: \((.activity.backgroundWork.kinds // []) | join(", "))"
-    elif .activity.phase.nextReminderAt != null then "a reminder armed for \(.activity.phase.nextReminderAt)"
     else "idle" end' "$R/status.json" 2>/dev/null) ||
     reason="no status file"
   if [ "$reason" = idle ]; then

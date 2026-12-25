@@ -520,13 +520,6 @@ func TestClaimOwedIsNothingForARoleWhosePhaseAnotherRoleWorks(t *testing.T) {
 	}
 }
 
-// The owed answer names a wait an architect declared on its run while the wait stands, as it names
-// a phase worker's: the daemon ends a wait with a prompt of its own that no news report answers, so
-// the architect's plugin learns of that end from this answer alone (owedCheck in
-// packages/pi-shared/src/phase-reminder.ts). The architect of an issue in accepting runs the open
-// run of the owner's acceptance, on which it declares the wait. Its control: once the wait has
-// ended, the answer names none. Its plant (prs1-plant-arch-wait.patch, run off-box): the route
-// reading no wait for an architect, under which the first read names none.
 func TestClaimOwedNamesAnArchitectsStandingWait(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Accepting)

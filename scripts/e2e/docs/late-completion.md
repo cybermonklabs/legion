@@ -68,7 +68,8 @@ Claude Code offers it as `mcp__legion__legion`.
 Where Claude Code lists that tool as deferred instead, the stand-in first answers with a `ToolSearch` call whose input is `{"query":"select:mcp__legion__legion"}`, and it makes the `legion` call in its answer to the search's result, once that request offers the tool.
 The stand-in never calls a deferred tool directly: a search that leaves the tool unoffered fails the step, naming the tools the request offered.
 A later turn of the same pane calls the tool directly where its request offers it.
-The tool's answer comes back to the stand-in as the next request's tool result, which the step records, and the stand-in answers it with the call the step chained to it, or else with a line of prose; a completion the daemon took owes the claim nothing, so the phase-stall reminder adds no turn.
+The stand-in records the tool result in the next request and answers with the chained call or a line of prose.
+When the daemon accepts the completion, the turn ends with no unreported work for the plugin to prompt about.
 The daemon writes each handoff record from the completion's report to Dispatch under the pane's own session (Oh My Pi's or Claude Code's), the session its claim registered: a body naming the pull request's head under `head`.
 For each completion the daemon writes one line, `api: handoff completion answered`, naming the record it wrote (none for a refusal) and the commit the call carried, the status and code it was answered with, `took` (the time from arrival to answer, integer nanoseconds in the JSON log) and `started` (each role whose next-step start that completion queued, joined by `+` where a join started two (`tester+reviewer`), empty otherwise), and the proof reads every answer from that line and from the tool's result, and each record back from Dispatch.
 Every answer has both fields, refusals included.

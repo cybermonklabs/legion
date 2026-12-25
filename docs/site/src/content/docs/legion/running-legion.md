@@ -1712,17 +1712,8 @@ What each part is for:
   (5 minutes). `LEGION_STALL_STEP_MS` is the gap between the ladder's steps, 120000 (2 minutes).
   The worker checks its open calls every quarter of that gap, but never more often than once a
   second and never less often than every 5 seconds, so the default gap gives a check every 5 seconds.
-  Three more variables of the same family set the worker's phase reminder rather than its call
-  watch: `LEGION_STALL_REMINDER_MS` (300000, how long after a settle that earned a reminder the
-  reminder is delivered), `LEGION_STALL_RESUME_MS` (120000, after a resume, when the daemon
-  answers that the claim owes work) and
-  `LEGION_STALL_ARCHITECT_AFTER` (3: how many delivered reminders in a row change nothing before
-  the architect is told, and never fewer than 2). A reminder goes out only while the daemon's
-  record holds work open for the worker's role and no wait the worker declared stands, and none
-  goes out when the daemon's answer cannot be read: no variable changes that. Each of the five
-  millisecond values is a whole number of 0 or
-  more; a value that is not is ignored, the default stands, and the worker's log carries one
-  `warn` line naming the variable.
+  Each of the three settings takes a whole number of milliseconds, zero or more.
+  For an invalid value the worker uses the default and logs one warning naming the variable.
 
 The loader refuses any key it does not know, naming it, and refuses `omp_invocation` and
 `omp_launch_prefix` under Kubernetes, since every pod runs the image's Oh My Pi.

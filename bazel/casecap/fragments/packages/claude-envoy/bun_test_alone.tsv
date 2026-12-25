@@ -27,8 +27,8 @@
 ["packages/claude-envoy/tests/legion-phase-hook-claude.test.ts","PostToolUse fires for the model's own tool call and for no call the hook itself makes"]	180
 ["packages/claude-envoy/tests/legion-phase-hook-claude.test.ts","a background subagent that finished inside its turn is reported as background work until its result starts the next turn"]	180
 ["packages/claude-envoy/tests/legion-phase-hook-claude.test.ts","a backgrounded command that finished inside its turn is reported as background work until its result starts the next turn"]	180
+["packages/claude-envoy/tests/legion-phase-hook-claude.test.ts","a completed turn with a background task running prompts once and the task's result still starts a turn"]	180
 ["packages/claude-envoy/tests/legion-phase-hook-claude.test.ts","a role loads a community skill by its package's plugin name, and a skill's script runs its sibling skill's script by its path"]	180
-["packages/claude-envoy/tests/legion-phase-hook-claude.test.ts","a turn that ends with a background task running earns no reminder, and the task's result starts the next turn, which is reminded"]	180
 ["packages/claude-envoy/tests/legion-phase-hook-claude.test.ts","each role loads its own generated plugins: the skills of its row under each source's own plugin name, and no question tool"]	180
 ["packages/claude-envoy/tests/legion-phase-hook-claude.test.ts","the generated hook entries arm on the real binary: a Stop answered with a block carries the reminder into one more turn of the same session"]	180
 ["packages/claude-envoy/tests/legion-phase-hook-claude.test.ts","the tester's row loads ce-dogfood and the implementer's row refuses it"]	180

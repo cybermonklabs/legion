@@ -3,7 +3,6 @@ import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/pr
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
-import { owedReminder } from "@legion/pi-shared/phase-stall"
 import { type RoleSkillRow as Role, roleSkills, SKILL_SOURCES } from "@legion/pi-shared/role-skills"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
@@ -11,7 +10,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { until } from "@legion/test-fixtures/wait"
-import { phaseStallFile } from "../src/legion-phase-hook"
+import { legionSessionStateFile } from "../src/legion-turn-hook"
 import { MOD_POLL_HOLD_VARIABLE } from "../src/mod-link"
 import { shellQuote } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
@@ -126,7 +125,7 @@ const SESSION = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
 const ISSUE = "LEGION-208"
 const CLAIM_TOKEN = `legion-legion-${ISSUE.toLowerCase()}-implementer`
 const WORK = `the implementing phase of ${ISSUE}`
-const REMINDER = owedReminder(WORK)
+const continuation = { decision: "block", reason: expect.stringMatching(/\S/) }
 const REGISTRATION_SECRET = fixtureSecret("reg")
 const BOOT_TOKEN = fixtureSecret("boot")
 
@@ -163,12 +162,6 @@ afterAll(async () => {
     if (directory !== undefined) await rm(directory, { recursive: true, force: true })
   }
 }, 150_000)
-
-const QUIET_LIMITS: Record<string, string> = {
-  LEGION_STALL_REMINDER_MS: "600000",
-  LEGION_STALL_RESUME_MS: "600000",
-  LEGION_STALL_ARCHITECT_AFTER: "9",
-}
 
 const cleanup: (() => Promise<void>)[] = []
 afterEach(async () => {
@@ -446,7 +439,6 @@ async function runWorker(options: {
         ENVOY_URL: base,
         ENVOY_NATS_URL: broker.url,
         [MOD_POLL_HOLD_VARIABLE]: "250",
-        ...QUIET_LIMITS,
       },
       stdin: "pipe",
       stdout: "pipe",
@@ -505,7 +497,7 @@ async function runWorker(options: {
 
   const debug = await debugLog(configDir)
   const paneLog = (await readFile(paneLogFile, "utf8").catch(() => "")).split("\n").filter(Boolean)
-  const record = await readFile(phaseStallFile(configDir, SESSION), "utf8")
+  const record = await readFile(legionSessionStateFile(configDir, SESSION), "utf8")
     .then((text): unknown => JSON.parse(text))
     .catch(() => undefined)
   return {
@@ -567,6 +559,15 @@ function syntheticMessages(run: WorkerRun): string[] {
   })
 }
 
+function expectModelContinuation(stop: HookRun | undefined, request: Request | undefined): string {
+  const reason = stop?.answer["reason"]
+  if (typeof reason !== "string" || request === undefined) {
+    throw new Error("the Stop continuation did not supply a reason and a model request")
+  }
+  expect(userText(request)).toContain(JSON.stringify(reason).slice(1, -1))
+  return reason
+}
+
 test.skipIf(skipped)(
   "the generated hook entries arm on the real binary: a Stop answered with a block carries the reminder into one more turn of the same session",
   async () => {
@@ -601,20 +602,16 @@ test.skipIf(skipped)(
     ])
     expect(init?.["tools"]).toContain("mcp__legion__legion_phase_hook")
 
-    expect(run.hooks.at(-2)?.answer).toEqual({ decision: "block", reason: REMINDER })
-    expect(syntheticMessages(run)).toEqual([`Stop hook feedback:\n${REMINDER}`])
+    const stop = run.hooks.at(-2)
+    expect(stop?.answer).toEqual(continuation)
     expect(run.turns).toHaveLength(3)
-    expect(userText(run.turns[2] as Request)).toContain(REMINDER)
+    const reason = expectModelContinuation(stop, run.turns[2])
+    expect(syntheticMessages(run)).toEqual([expect.stringContaining(reason)])
     expect(run.stopHookActive.slice(-2)).toEqual(["false", "true"])
     expect(run.hooks.at(-1)?.answer).toEqual({})
 
     expect(run.hooks.filter(({ event }) => event === "PostToolUse")).toEqual([])
-    expect(run.record).toEqual({
-      state: "active",
-      count: 1,
-      reported: false,
-      lastMessage: "Still going.",
-    })
+    expect(run.record).toEqual({})
 
     expect(run.daemonPaths).toContain("/legion/v1/claims/owed")
     expect(run.daemonPaths).not.toContain("/legion/v1/state")
@@ -650,20 +647,16 @@ test.skipIf(skipped)(
     ).toEqual(["PostToolUse:Bash"])
     expect([...new Set(run.mcpHookCalls)]).toEqual(["legion/legion_phase_hook"])
     expect(run.mcpHookCalls).toHaveLength(6)
-    expect(run.record).toEqual({
-      state: "active",
-      count: 0,
-      reported: false,
-      lastMessage: "Done for now.",
-    })
+    expect(run.record).toEqual({})
     expect(run.stopHookActive.slice(-2)).toEqual(["false", "true"])
   },
   ROW_TIMEOUT_MS,
 )
 
 test.skipIf(skipped)(
-  "a turn that ends with a background task running earns no reminder, and the task's result starts the next turn, which is reminded",
+  "a completed turn with a background task running prompts once and the task's result still starts a turn",
   async () => {
+    useRowGuard(60_000)
     if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset on GitHub Actions")
     const background = backgroundCommand()
     const run = await runWorker({
@@ -677,8 +670,8 @@ test.skipIf(skipped)(
         [{ type: "text", text: "Seeded." }],
         [background.tool],
         [{ type: "text", text: "I started the build; I will be woken when it is done." }],
-        [{ type: "text", text: "The build is done." }],
-        [{ type: "text", text: "I will complete the step." }],
+        [{ type: "text", text: "The build is still running." }],
+        [{ type: "text", text: "The build completed." }],
       ],
     })
 
@@ -688,23 +681,22 @@ test.skipIf(skipped)(
       "UserPromptSubmit",
       "PostToolUse",
       "Stop",
+      "Stop",
       "UserPromptSubmit",
       "Stop",
-      "Stop",
     ])
-    expect(run.backgroundWork.slice(-3)).toEqual([true, false, false])
+    expect(run.backgroundWork.slice(-3)).toEqual([true, true, false])
     expect(run.hooks.map(({ answer }) => answer)).toEqual([
       {},
       {},
       {},
       {},
+      continuation,
       {},
       {},
-      { decision: "block", reason: REMINDER },
       {},
     ])
-    expect(syntheticMessages(run)).toEqual([`Stop hook feedback:\n${REMINDER}`])
-    expect(run.stopHookActive.slice(-3)).toEqual(["false", "false", "true"])
+    expect(run.stopHookActive.slice(-3)).toEqual(["false", "true", "false"])
     expect(run.turns).toHaveLength(5)
     const notification = run.events.find(
       (event) => event["type"] === "system" && event["subtype"] === "task_notification",
@@ -715,18 +707,14 @@ test.skipIf(skipped)(
       throw new Error("the background completion did not name its task and output file")
     }
     expect(notification?.["status"]).toBe("completed")
-    expect(userText(run.turns[3] as Request)).toContain(`<task-id>${taskId}</task-id>`)
+    expect(userText(run.turns[4] as Request)).toContain(`<task-id>${taskId}</task-id>`)
     expect((await readFile(output, "utf8")).split("\n")[0]).toBe("background-done")
-    expect(userText(run.turns[4] as Request)).toContain(REMINDER)
+    const reason = expectModelContinuation(run.hooks[4], run.turns[3])
+    expect(syntheticMessages(run)).toEqual([expect.stringContaining(reason)])
     expect(run.events.filter((event) => event["subtype"] === "init")).toHaveLength(3)
-    expect(run.record).toEqual({
-      state: "active",
-      count: 1,
-      reported: false,
-      lastMessage: "I will complete the step.",
-    })
+    expect(run.record).toEqual({})
   },
-  ROW_TIMEOUT_MS,
+  60_000,
 )
 
 const resultQueued = (events: readonly Record<string, unknown>[]): boolean =>
@@ -770,22 +758,18 @@ for (const kind of ["a background subagent", "a backgrounded command"]) {
         },
       })
 
-      expect(run.backgroundWork.slice(-3)).toEqual([true, false, false])
+      expect(run.backgroundWork.slice(-3)).toEqual([true, true, false])
       expect(run.activity.slice(-3)).toEqual([
         { running: true, kinds: ["claude-background-task"] },
-        { running: false, kinds: [] },
+        { running: true, kinds: ["claude-background-task"] },
         { running: false, kinds: [] },
       ])
       expect(run.turns).toHaveLength(5)
-      expect(userText(run.turns[3] as Request)).toContain("task-notification")
-      expect(userText(run.turns[4] as Request)).toContain(REMINDER)
+      expect(userText(run.turns[4] as Request)).toContain("task-notification")
       expect(run.events.filter((event) => event["subtype"] === "init")).toHaveLength(3)
-      expect(
-        run.hooks
-          .filter(({ event }) => event === "Stop")
-          .map(({ answer }) => answer)
-          .slice(-3),
-      ).toEqual([{}, { decision: "block", reason: REMINDER }, {}])
+      const stops = run.hooks.filter(({ event }) => event === "Stop").slice(-3)
+      expect(stops.map(({ answer }) => answer)).toEqual([continuation, {}, {}])
+      expectModelContinuation(stops[0], run.turns[3])
     },
     180_000,
   )

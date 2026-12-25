@@ -15,8 +15,6 @@ import {
 } from "@legion/envoy-client/transport";
 import { LegionDaemonApiError, type OwedInput } from "@legion/pi-shared/daemon-client";
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
-import type { EnvoyPublish } from "@legion/pi-shared/phase-reminder";
-import { DEFAULT_STALL_LIMITS, defaultCallBoundMs } from "@legion/pi-shared/stall-limits";
 import {
   createStallWatchdog,
   type StallCall,
@@ -24,6 +22,8 @@ import {
   type StallWatchdog,
   type StallWatchdogTeller,
 } from "@legion/pi-shared/stall-watchdog";
+import { DEFAULT_STALL_LIMITS, defaultCallBoundMs } from "@legion/pi-shared/stall-watchdog-limits";
+import type { EnvoyPublish } from "@legion/pi-shared/worker-turn-end";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled, until } from "@legion/test-fixtures/wait";

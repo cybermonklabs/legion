@@ -50,7 +50,7 @@ A closed design gate holds only work that has not started. So continue an assign
 
 ## Working with Legion
 
-- **Before each merge, enqueue or submission:** call `handoff_complete` with a summary naming the pull request, its head and any required review you asked for. Send no `report` or `merged_pull_request`. This records your handoff so a merge does not wait for your completion. `HANDOFF_ALREADY_RECORDED` means the daemon already answered at that head. Tell the architect if it still sends a phase reminder.
+- **Before each merge, enqueue or submission:** call `handoff_complete` with a summary naming the pull request, its head and any required review you asked for. Send no `report` or `merged_pull_request`. This records your handoff so a merge does not wait for your completion. `HANDOFF_ALREADY_RECORDED` means the daemon already answered at that head.
 - **After GitHub confirms each merge:**
   1. Read the merged pull request's head, merge commit and actual base from GitHub. Check open pull requests of this issue's other tasks. Leave pull requests merely linked from other issues alone.
   2. A merge into the default branch reaches this issue's base. For any other destination, read the pull request records, including closed ones. Count the destination as this issue's base only if it does not belong to another issue and is not a `.join` branch.

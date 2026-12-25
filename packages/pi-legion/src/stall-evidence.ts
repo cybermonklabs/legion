@@ -8,6 +8,7 @@ import {
   type KeyTakenResult,
   type PublishResult,
 } from "@legion/envoy-client/transport";
+import { OWED_READ_BOUND_MS, readOwedWithin } from "@legion/pi-shared/claim-owed";
 import {
   type OwedInput,
   retryWhileDaemonRestarts,
@@ -15,11 +16,6 @@ import {
   withinBudget,
 } from "@legion/pi-shared/daemon-client";
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
-import {
-  type EnvoyPublish,
-  OWED_READ_BOUND_MS,
-  readOwedWithin,
-} from "@legion/pi-shared/phase-reminder";
 import type {
   StallCall,
   StallEvidence,
@@ -32,6 +28,7 @@ import type {
   StallWatchdogLog,
   StallWatchdogTeller,
 } from "@legion/pi-shared/stall-watchdog";
+import type { EnvoyPublish } from "@legion/pi-shared/worker-turn-end";
 import type { z } from "zod";
 import type { LegionSessionKind } from "./classify";
 

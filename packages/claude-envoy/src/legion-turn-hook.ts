@@ -1,21 +1,11 @@
 import { randomUUID } from "node:crypto"
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import type { LegionClaimTask, LegionOwed, LegionWaitNews } from "@legion/contracts/legion-api"
+import type { LegionWaitNews } from "@legion/contracts/legion-api"
 import { messageFor } from "@legion/envoy-client/errors"
-import type {
-  ActivityInput,
-  OwedInput,
-  TaskInput,
-  WaitNewsInput,
-} from "@legion/pi-shared/daemon-client"
+import type { ReadOwed } from "@legion/pi-shared/claim-owed"
+import type { ActivityInput, WaitNewsInput } from "@legion/pi-shared/daemon-client"
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
-import {
-  createPhaseReminder,
-  type EnvoyPublish,
-  type PhaseReminderLog,
-} from "@legion/pi-shared/phase-reminder"
-import { type PhaseStallEntry, phaseStallEntryFrom } from "@legion/pi-shared/phase-stall"
 import {
   CLAUDE_BACKGROUND_TASK_KIND,
   reportActivityBetweenTurns,
@@ -23,7 +13,12 @@ import {
   sessionActivity,
   sessionActivityRequest,
 } from "@legion/pi-shared/session-activity"
-import { stallLimits } from "@legion/pi-shared/stall-limits"
+import { createWaitNews, type WaitNewsState, waitNewsStateFrom } from "@legion/pi-shared/wait-news"
+import {
+  createWorkerTurnEnd,
+  type EnvoyPublish,
+  type TurnEndLog,
+} from "@legion/pi-shared/worker-turn-end"
 import { workspaceRecreated, workspaceRecreatedNotice } from "@legion/pi-shared/workspace-recreated"
 import { z } from "zod"
 import {
@@ -35,14 +30,13 @@ import {
   UNREPORTED_TASK_BOUND_MS,
   workBounds,
 } from "./background-tasks"
-import { configuredValue } from "./claude-session"
-import { type BridgeStopOutcome, InboxDeliveryRefused } from "./legion-inbox"
+import type { BridgeStopOutcome } from "./legion-inbox"
 import { clearUpdateAnswered } from "./update-answered-marker"
 
 export const PHASE_HOOK_TOOL_NAME = "legion_phase_hook"
 
 export const PHASE_HOOK_REFUSAL =
-  "legion_phase_hook is Claude Code's hook endpoint for Legion's phase reminder: Claude Code's " +
+  "legion_phase_hook is Claude Code's hook endpoint for Legion's worker turn and activity reports: Claude Code's " +
   "own hooks call it with the event they fire for, and it does nothing for a call the model " +
   "makes. Do not call it."
 
@@ -87,6 +81,7 @@ export interface PhaseHookEndpoint {
   readonly bridgeStopSettled: (outcome: BridgeStopOutcome["outcome"]) => void
   readonly updateAnswered: () => void
   readonly news: (deliveryKey?: string) => Promise<void>
+  readonly taskTaken: (id: string) => void
   readonly waitDeclared: (id: string) => void
   readonly stop: () => void
 }
@@ -96,25 +91,24 @@ export interface PhaseHookDeps {
   readonly claim: () => ClaimCapability | undefined
   readonly booted: Promise<void>
   readonly sessionStateDirectory: () => string
-  readonly readOwed: (input: OwedInput, signal: AbortSignal) => Promise<LegionOwed>
-  readonly readTask: (input: TaskInput, signal: AbortSignal) => Promise<LegionClaimTask>
+  readonly readOwed: ReadOwed
   readonly reportNews: (input: WaitNewsInput, signal: AbortSignal) => Promise<LegionWaitNews>
   readonly reportActivity: (input: ActivityInput, signal: AbortSignal) => Promise<void>
-  readonly inbox: ((text: string, carried?: string) => Promise<void>) | undefined
+  readonly inbox: ((text: string) => Promise<void>) | undefined
   readonly now?: () => number
   readonly unreportedTaskBoundMs?: number
   readonly unlistedTaskSafetyBoundMs?: number
   readonly publish: EnvoyPublish | undefined
   readonly env: Readonly<Record<string, string | undefined>>
-  readonly log: PhaseReminderLog
-  readonly timerRan?: (run: Promise<void>) => void
+  readonly log: TurnEndLog
+  readonly backgroundBoundRan?: (run: Promise<void>) => void
 }
 
-export function phaseStallFile(configDir: string, sessionID: string): string {
+export function legionSessionStateFile(configDir: string, sessionID: string): string {
   return join(configDir, `legion-phase-stall-${sessionID}.json`)
 }
 
-export function paneReminderLog(write: (line: string) => void): PhaseReminderLog {
+export function paneTurnLog(write: (line: string) => void): TurnEndLog {
   const line = (level: string, message: string, context?: Record<string, unknown>): void => {
     write(
       context === undefined
@@ -128,8 +122,8 @@ export function paneReminderLog(write: (line: string) => void): PhaseReminderLog
   }
 }
 
-export interface PhaseStallRecord {
-  readonly entry: PhaseStallEntry | undefined
+interface LegionSessionState {
+  readonly waitNews: WaitNewsState | undefined
   readonly recreatedNoticeSent: boolean
   readonly backgroundReading: BackgroundReading | undefined
 }
@@ -154,13 +148,13 @@ const recordedBackgroundReading = z.object({
     .optional(),
 })
 
-const NO_RECORD: PhaseStallRecord = {
-  entry: undefined,
+const NO_RECORD: LegionSessionState = {
+  waitNews: undefined,
   recreatedNoticeSent: false,
   backgroundReading: undefined,
 }
 
-export function readPhaseStallRecord(file: string, log: PhaseReminderLog): PhaseStallRecord {
+function readLegionSessionState(file: string, log: TurnEndLog): LegionSessionState {
   let raw: string
   try {
     raw = readFileSync(file, "utf8")
@@ -168,7 +162,7 @@ export function readPhaseStallRecord(file: string, log: PhaseReminderLog): Phase
     const missing =
       typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT"
     if (!missing) {
-      log.warn("legion: the phase-stall state could not be read; this session starts afresh", {
+      log.warn("legion: the session state could not be read; this session starts afresh", {
         file,
         error: messageFor(error),
       })
@@ -179,28 +173,21 @@ export function readPhaseStallRecord(file: string, log: PhaseReminderLog): Phase
   try {
     data = JSON.parse(raw)
   } catch (error) {
-    log.warn("legion: the phase-stall state is not JSON; this session starts afresh", {
+    log.warn("legion: the session state is not JSON; this session starts afresh", {
       file,
       error: messageFor(error),
     })
     return NO_RECORD
   }
   if (typeof data !== "object" || data === null) {
-    log.warn("legion: the phase-stall state is not an object; this session starts afresh", { file })
-    return NO_RECORD
-  }
-  const entry = phaseStallEntryFrom(data)
-  if (entry === undefined) {
-    log.warn("legion: the phase-stall state holds no state this build knows; starting afresh", {
-      file,
-    })
+    log.warn("legion: the session state is not an object; this session starts afresh", { file })
     return NO_RECORD
   }
   const reading = recordedBackgroundReading.safeParse(
     "backgroundReading" in data ? data.backgroundReading : undefined,
   )
   return {
-    entry,
+    waitNews: waitNewsStateFrom(data),
     recreatedNoticeSent: "recreatedNoticeSent" in data && data.recreatedNoticeSent === true,
     backgroundReading: reading.success
       ? {
@@ -220,32 +207,23 @@ export function readPhaseStallRecord(file: string, log: PhaseReminderLog): Phase
   }
 }
 
-export function writePhaseStallRecord(
-  file: string,
-  entry: PhaseStallEntry,
-  keys: Omit<PhaseStallRecord, "entry">,
-  log: PhaseReminderLog,
-): void {
-  const temporary = join(dirname(file), `.legion-phase-stall-${randomUUID()}`)
+function writeLegionSessionState(file: string, state: LegionSessionState, log: TurnEndLog): void {
+  const temporary = join(dirname(file), `.legion-session-${randomUUID()}`)
   try {
     writeFileSync(
       temporary,
       JSON.stringify({
-        ...entry,
-        ...(keys.recreatedNoticeSent ? { recreatedNoticeSent: true } : {}),
-        ...(keys.backgroundReading === undefined
+        ...state.waitNews,
+        ...(state.recreatedNoticeSent ? { recreatedNoticeSent: true } : {}),
+        ...(state.backgroundReading === undefined
           ? {}
           : {
               backgroundReading: {
-                generation: keys.backgroundReading.generation,
-                backgroundWork: keys.backgroundReading.backgroundWork,
-                toolSince: keys.backgroundReading.toolSince,
-                ...(keys.backgroundReading.retainedSince === undefined
-                  ? {}
-                  : { retainedSince: keys.backgroundReading.retainedSince }),
-                ...(keys.backgroundReading.unreported.length > 0
-                  ? { unreported: keys.backgroundReading.unreported }
-                  : {}),
+                ...state.backgroundReading,
+                unreported:
+                  state.backgroundReading.unreported.length === 0
+                    ? undefined
+                    : state.backgroundReading.unreported,
               },
             }),
       }),
@@ -254,7 +232,7 @@ export function writePhaseStallRecord(
     renameSync(temporary, file)
   } catch (error) {
     rmSync(temporary, { force: true })
-    log.warn("legion: the phase-stall state is not recorded for a relaunch", {
+    log.warn("legion: the session state is not recorded for a relaunch", {
       file,
       error: messageFor(error),
     })
@@ -262,42 +240,22 @@ export function writePhaseStallRecord(
 }
 
 export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint {
-  const limits = stallLimits(deps.env, deps.log, configuredValue(deps.env["LEGION_ROLE"]))
-  const restored = readPhaseStallRecord(deps.stateFile, deps.log)
-  let entry: PhaseStallEntry = restored.entry ?? { state: "active", count: 0, reported: false }
+  const restored = readLegionSessionState(deps.stateFile, deps.log)
+  let savedWait = restored.waitNews
   let recreatedNoticeSent = restored.recreatedNoticeSent
   let reading = restored.backgroundReading
-  const saveRecord = (next: PhaseStallEntry): void => {
-    entry = next
-    writePhaseStallRecord(
+  const saveRecord = (): void =>
+    writeLegionSessionState(
       deps.stateFile,
-      next,
-      { recreatedNoticeSent, backgroundReading: reading },
+      { waitNews: savedWait, recreatedNoticeSent, backgroundReading: reading },
       deps.log,
     )
-  }
   if (recreatedNoticeSent && !workspaceRecreated(deps.env)) {
     recreatedNoticeSent = false
-    saveRecord(entry)
+    saveRecord()
   }
 
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const dropTimer = (): void => {
-    if (timer === undefined) return
-    clearTimeout(timer)
-    timer = undefined
-  }
-  const armTimer = (callback: () => void | Promise<void>, delayMs: number): void => {
-    dropTimer()
-    timer = setTimeout(() => {
-      timer = undefined
-      const run = callback()
-      deps.timerRan?.(Promise.resolve(run))
-    }, delayMs)
-  }
-
-  let lastReminder: string | undefined
-  const writeToSession = async (text: string, what: string, carried?: string): Promise<void> => {
+  const writeToSession = async (text: string, what: string): Promise<void> => {
     const { inbox } = deps
     if (inbox === undefined) {
       deps.log.warn(`legion: ${what} has no way to reach this worker: this session has no inbox`, {
@@ -305,24 +263,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       })
       return
     }
-    await inbox(text, carried)
-  }
-
-  const sendReminder = async (
-    text: string,
-    failed: (error: unknown) => void,
-    deliveryId: string | undefined,
-  ): Promise<void> => {
-    lastReminder = text
-    if (deliveryId !== undefined && deps.inbox === undefined) {
-      throw new InboxDeliveryRefused(deliveryId, "this session has no inbox")
-    }
-    try {
-      await writeToSession(text, "a phase reminder", deliveryId)
-    } catch (error) {
-      if (deliveryId === undefined || error instanceof InboxDeliveryRefused) throw error
-      failed(error)
-    }
+    await inbox(text)
   }
 
   const readingOf = (claim: ClaimCapability): Omit<BackgroundReading, "generation"> =>
@@ -337,7 +278,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       next.backgroundWork || next.toolSince || next.unreported.length > 0
         ? { generation: claim.generation, ...next }
         : undefined
-    saveRecord(entry)
+    saveRecord()
   }
   const now = deps.now ?? Date.now
   const bounds = workBounds({
@@ -371,30 +312,28 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
         if (closed || current === undefined) return
         const run = applyBounds(current)
         armOwedBound()
-        deps.timerRan?.(run)
+        deps.backgroundBoundRan?.(run)
       },
       Math.max(0, due - now()),
     )
   }
-  const reminder = createPhaseReminder({
-    sendReminder,
-    armTimer,
-    saveEntry: saveRecord,
+  const waitNews = createWaitNews({
     claim: deps.claim,
-    readOwed: deps.readOwed,
-    readTask: deps.readTask,
     reportNews: deps.reportNews,
-    wakeChanged: () => {
-      const claim = deps.claim()
-      if (claim === undefined) return
-      void sendActivity(claim, reportedWork(readingOf(claim)), reportActivityBetweenTurns)
+    save: (state) => {
+      savedWait = state
+      saveRecord()
     },
-    publisher: async () => deps.publish,
-    project: configuredValue(deps.env["LEGION_PROJECT"]),
-    limits,
     log: deps.log,
   })
-  reminder.restore(restored.entry)
+  waitNews.restore(savedWait)
+  const workerTurnEnd = createWorkerTurnEnd({
+    readOwed: deps.readOwed,
+    waitNews,
+    publisher: async () => deps.publish,
+    project: deps.env["LEGION_PROJECT"]?.trim() || undefined,
+    log: deps.log,
+  })
 
   const sendActivity = async (
     claim: ClaimCapability,
@@ -403,10 +342,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
   ): Promise<void> => {
     const request = sessionActivityRequest({
       claim,
-      report: sessionActivity(
-        backgroundWork ? [CLAUDE_BACKGROUND_TASK_KIND] : [],
-        reminder.phaseWake(),
-      ),
+      report: sessionActivity(backgroundWork ? [CLAUDE_BACKGROUND_TASK_KIND] : []),
     })
     try {
       await bounded(deps.reportActivity, request)
@@ -423,7 +359,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     const notice = workspaceRecreatedNotice(deps.env, issue)
     if (notice === undefined) return
     recreatedNoticeSent = true
-    saveRecord(entry)
+    saveRecord()
     void writeToSession(notice.content, "the recreated-workspace notice").catch(
       (error: unknown) => {
         deps.log.warn("legion: the recreated-workspace notice did not reach this worker", {
@@ -440,8 +376,8 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     void applyBounds(claim)
     armOwedBound()
     sendRecreatedNotice(claim.issue)
-    await reminder.armResumeReminder()
-    if (turnEvents === 0 && !closed && reminder.phaseWake().nextReminderAt === null) {
+    await waitNews.flush()
+    if (turnEvents === 0 && !closed) {
       await sendActivity(claim, reportedWork(readingOf(claim)), reportActivityBetweenTurns)
     }
   })
@@ -467,6 +403,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     return reportedWork(next)
   }
   let closed = false
+  let updateAnswered = false
   armOwedBound()
 
   return {
@@ -475,17 +412,23 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       const claim = deps.claim()
       if (claim === undefined) return
       const backgroundWork = retainBackgroundReading(claim)
-      void reminder.settle({ kind: "refused", message: "" }).then(() => {
-        if (!closed) return sendActivity(claim, backgroundWork, reportActivityBetweenTurns)
-        return undefined
-      })
+      void sendActivity(claim, backgroundWork, reportActivityBetweenTurns)
     },
-    updateAnswered: () => reminder.apply({ kind: "update-answered" }),
-    news: (deliveryKey) => reminder.news(deliveryKey),
-    waitDeclared: (id) => reminder.waitDeclared(id),
+    updateAnswered: () => {
+      updateAnswered = true
+    },
+    news: waitNews.news,
+    taskTaken: (id) => {
+      const claim = deps.claim()
+      if (claim !== undefined) workerTurnEnd.newWork(claim, id)
+    },
+    waitDeclared: (id) => {
+      waitNews.waitDeclared(id)
+      const claim = deps.claim()
+      if (claim !== undefined) workerTurnEnd.waitDeclared(claim)
+    },
     stop() {
       closed = true
-      dropTimer()
       dropOwedBound()
     },
     handle: async (input) => {
@@ -493,6 +436,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       if (!parsed.success) return { error: PHASE_HOOK_REFUSAL }
       const event = parsed.data
       if (event.event === "UserPromptSubmit") {
+        updateAnswered = false
         try {
           clearUpdateAnswered(deps.sessionStateDirectory())
         } catch (error) {
@@ -532,17 +476,16 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
             backgroundWork,
             unreported: unreported.map((task) => task.id),
           })
-          const reminded = await reminder.settle({
-            kind: "settle",
-            lastAssistantText: event.lastAssistantMessage ?? "",
-            backgroundWork,
+          const prompt = await workerTurnEnd.settle(claim, event.lastAssistantMessage ?? "", {
+            current: () => !closed,
+            completing: !updateAnswered,
           })
           await sendActivity(claim, backgroundWork, reportActivityWithin)
-          return reminded === undefined ? {} : { decision: "block", reason: reminded }
+          return prompt === undefined ? {} : { decision: "block", reason: prompt }
         }
         case "StopFailure": {
-          retainBackgroundReading(claim)
-          await reminder.settle({ kind: "refused", message: event.lastAssistantMessage ?? "" })
+          const backgroundWork = retainBackgroundReading(claim)
+          await sendActivity(claim, backgroundWork, reportActivityWithin)
           return {}
         }
         case "PostToolUse":
@@ -565,13 +508,9 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
             keepReading(claim, { ...before, toolSince: true, unreported })
             armOwedBound()
           }
-          if (!workers) return {}
-          reminder.apply({ kind: "tool-call" })
           return {}
         }
         case "UserPromptSubmit": {
-          reminder.turnStarted()
-          dropTimer()
           const prompt = event.prompt ?? ""
           const handedOver = notifiedTaskIds(prompt)
           const before = readingOf(claim)
@@ -580,11 +519,6 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
             keepReading(claim, { ...before, unreported })
             armOwedBound()
           }
-          if (prompt === lastReminder) {
-            void reminder.inputStarted(prompt)
-            return {}
-          }
-          reminder.apply({ kind: "inbound" })
           return {}
         }
       }

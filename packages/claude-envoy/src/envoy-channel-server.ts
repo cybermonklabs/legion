@@ -175,24 +175,24 @@ import {
 import {
   createInboxNotifier,
   INBOX_CAPABILITIES,
-  InboxDeliveryRefused,
   INBOX_STOP_VARIABLE,
   INBOX_VARIABLE,
+  InboxDeliveryRefused,
   trackPaneCards,
 } from "./legion-inbox"
-import {
-  createPhaseHookEndpoint,
-  PHASE_HOOK_TOOL_NAME,
-  paneReminderLog,
-  phaseHookToolDefinition,
-  phaseStallFile,
-} from "./legion-phase-hook"
 import {
   answerLegionTool,
   LEGION_TOOL_NAME,
   type LegionToolRuntime,
   legionToolDefinition,
 } from "./legion-tool"
+import {
+  createPhaseHookEndpoint,
+  legionSessionStateFile,
+  PHASE_HOOK_TOOL_NAME,
+  paneTurnLog,
+  phaseHookToolDefinition,
+} from "./legion-turn-hook"
 import { type ModLink, startModLink } from "./mod-link"
 import { type ModSession, modSession } from "./mod-session"
 import {
@@ -413,6 +413,7 @@ export interface ChannelSessionOptions {
     taken: UserTurnRouterOptions["taken"],
   ) => UserTurnRouter
   readonly deliveryWritten?: (deliveryKey: string | undefined) => void
+  readonly taskTaken?: (deliveryId: string) => void
   readonly client: Pick<
     EnvoyClient,
     "subscribe" | "unsubscribe" | "unregisterSession" | "setRole" | "getRole" | "getInterest"
@@ -566,6 +567,7 @@ export function createChannelDelivery(input: {
   readonly reply: ChannelReply
   readonly routing?: () => UserTurnRouting | undefined
   readonly deliveryWritten?: ((deliveryKey: string | undefined) => void) | undefined
+  readonly taskTaken?: ((deliveryId: string) => void) | undefined
   readonly taken?: (take: TakenMessage) => void
   readonly dispatch?: ((ms: number) => Promise<DispatchClient | undefined>) | undefined
   readonly bridgeQueue?: boolean
@@ -970,7 +972,9 @@ export function createChannelDelivery(input: {
                 const envelope = shown.envelope
                 const taskID = envelope === undefined ? undefined : taskCardDeliveryID(envelope)
                 const release =
-                  taskID === undefined ? undefined : takeTaskInput(recipient, taskID, "envoy", envelope)
+                  taskID === undefined
+                    ? undefined
+                    : takeTaskInput(recipient, taskID, "envoy", envelope)
                 if (taskID !== undefined && release === undefined) return "passed over" as const
                 const card = notification(shown, shown.content)
                 let offered = false
@@ -984,6 +988,7 @@ export function createChannelDelivery(input: {
                   offered = true
                   const result = await writing
                   if (typeof result === "object") release()
+                  if (result === "taken" && taskID !== undefined) input.taskTaken?.(taskID)
                   return result
                 } catch (error) {
                   if (release !== undefined) {
@@ -1235,6 +1240,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       ),
     routing: () => routing,
     deliveryWritten: options.deliveryWritten,
+    taskTaken: options.taskTaken,
     dispatch: options.dispatch,
     bridgeQueue: options.claudeStop !== undefined && bridgeSupportsStop(options.claudeStop),
     ...(terminalMod === undefined
@@ -2648,29 +2654,25 @@ export async function runEnvoyChannelServer(): Promise<void> {
   let starting = "it reads its settings"
   let claim: LegionClaim | undefined
   const daemon = pane === undefined ? undefined : paneDaemonClient(pane.daemonUrl)
-  const phaseLog = paneReminderLog(logLegionLine)
+  const phaseLog = paneTurnLog(logLegionLine)
   const claimBooted = Promise.withResolvers<void>()
   const sessionStateDirectory = (): string => dispatchSessionDirectory(process.env, identity.id)
   const phaseHook =
     pane === undefined || daemon === undefined
       ? undefined
       : createPhaseHookEndpoint({
-          stateFile: phaseStallFile(pane.configDir, identity.id),
+          stateFile: legionSessionStateFile(pane.configDir, identity.id),
           claim: () => claim?.capability(),
           booted: claimBooted.promise,
           sessionStateDirectory,
           readOwed: (input, signal) => daemon.owed(input, { signal }),
-          readTask: (input, signal) => daemon.task(input, { signal }),
           reportNews: (input, signal) => daemon.waitNews(input, { signal }),
           reportActivity: (input, signal) => daemon.activity(input, { signal }),
           inbox:
             inbox === undefined
               ? undefined
-              : async (text, carried) => {
-                  await inbox.notification({
-                    content: text,
-                    ...(carried === undefined ? {} : { carried }),
-                  })
+              : async (content) => {
+                  await inbox.notification({ content })
                 },
           publish: client.publish,
           env: process.env,
@@ -2905,6 +2907,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
           ? {}
           : {
               deliveryWritten: (key: string | undefined) => void phaseHook.news(key),
+              taskTaken: phaseHook.taskTaken,
             }),
         client,
         heartbeatMs: envoy.heartbeatMs,

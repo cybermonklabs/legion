@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Oh My Pi uses each Legion task's delivery ID to start a fresh turn-end sequence for new work.
+  A resent card leaves the current sequence in place. A worker's own pod-update notice leaves its
+  declared wait standing.
+time: 2026-12-25T06:05:33Z
+custom:
+  Issue: INFRA-3570

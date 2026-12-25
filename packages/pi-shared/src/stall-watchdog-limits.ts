@@ -1,9 +1,6 @@
 import type { LegionRole } from "@legion/contracts";
 
 export interface StallLimits {
-  readonly reminderMs: number;
-  readonly resumeMs: number;
-  readonly architectAfter: number;
   readonly callGraceMs: number;
   readonly callBoundMs: number;
   readonly stepMs: number;
@@ -14,9 +11,6 @@ export interface StallLimitsLog {
 }
 
 export const DEFAULT_STALL_LIMITS: StallLimits = {
-  reminderMs: 300_000,
-  resumeMs: 120_000,
-  architectAfter: 3,
   callGraceMs: 300_000,
   callBoundMs: 3_600_000,
   stepMs: 120_000,
@@ -60,21 +54,6 @@ export function stallLimits(
   role: string | undefined
 ): StallLimits {
   return {
-    reminderMs: integerSetting(
-      env,
-      log,
-      "LEGION_STALL_REMINDER_MS",
-      DEFAULT_STALL_LIMITS.reminderMs,
-      0
-    ),
-    resumeMs: integerSetting(env, log, "LEGION_STALL_RESUME_MS", DEFAULT_STALL_LIMITS.resumeMs, 0),
-    architectAfter: integerSetting(
-      env,
-      log,
-      "LEGION_STALL_ARCHITECT_AFTER",
-      DEFAULT_STALL_LIMITS.architectAfter,
-      2
-    ),
     callGraceMs: integerSetting(
       env,
       log,

@@ -88,17 +88,11 @@ func (layoutBundleTokens) InstalledOwners(context.Context, appauth.AppRole) ([]s
 	return []string{burstableLiveRepository.Owner()}, nil
 }
 
-//nolint:paralleltest // fixtureenv.Live restores the process environment, and t.Setenv fixes stall timers.
+//nolint:paralleltest // fixtureenv.Live restores the process environment.
 func TestClaudePluginLayoutOnAnOlderWorkerLive(t *testing.T) {
 	fixtureenv.Live(t)
 	if os.Getenv("LEGION_E2E_CAPTURE_DIR") == "" {
 		t.Skip("scripts/e2e/claude-plugin-layout-kind.sh supplies the private cluster and capture directory")
-	}
-	for _, name := range layoutStallTimers {
-		t.Setenv(name, layoutStallTimer)
-	}
-	if deadline, ok := t.Deadline(); !ok || time.Until(deadline) > 90*time.Minute {
-		t.Fatal("the capture driver needs -test.timeout=90m, below the two-hour stall timers")
 	}
 	r := newLayoutCaptureRun(t)
 	defer r.finish()
@@ -278,12 +272,8 @@ func (r *layoutCaptureRun) configuration(image string) config.Config {
 func (r *layoutCaptureRun) boot(name, image string) {
 	r.cfg = r.configuration(image)
 	cfg := r.cfg
-	timers := map[string]string{}
-	for _, variable := range layoutStallTimers {
-		timers[variable] = os.Getenv(variable)
-	}
 	r.writeJSON(filepath.Join(r.dir, "boot-"+name+".json"), map[string]any{
-		"at": time.Now().UTC(), "configuredImage": image, "daemonContract": api.DaemonAPIVersion(), "stallTimers": timers,
+		"at": time.Now().UTC(), "configuredImage": image, "daemonContract": api.DaemonAPIVersion(),
 		"defaultSteps": cfg.Projects[r.project].RunsByDefault(),
 	})
 	r.d = startDaemonLogging(r.t, cfg, overrides{
@@ -431,11 +421,6 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 		Env      map[string]string `json:"env"`
 	}
 	r.readJSON(filepath.Join(dir, "metadata.json"), &metadata)
-	for _, variable := range layoutStallTimers {
-		if metadata.Env[variable] != layoutStallTimer {
-			r.t.Fatalf("%s effective %s is %q, want %s", name, variable, metadata.Env[variable], layoutStallTimer)
-		}
-	}
 	if metadata.Env["LEGION_ROLE"] != string(capture.Role) || metadata.Env["LEGION_GENERATION"] != strconv.FormatUint(capture.Generation, 10) ||
 		metadata.Env["LEGION_CLAUDE_SESSION_ID"] != capture.Session || metadata.DebugLog != podDir+"/debug.log" {
 		r.t.Fatalf("%s wrapper metadata does not identify role %s, generation %d and session %s", name, capture.Role, capture.Generation, capture.Session)
