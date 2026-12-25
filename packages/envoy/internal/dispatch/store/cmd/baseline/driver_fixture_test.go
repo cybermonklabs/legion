@@ -29,8 +29,6 @@ func writeFixtureModuleNamed(repo string, firstText, exportEmbedded bool) error 
 
 const fixtureModule = "module github.com/sjawhar/envoy\n\ngo 1.27.3\n"
 
-// The fixture's metadata and migration modes share the same loader and recording rule, so an
-// archive built from an older commit reports and writes that commit's values.
 const fixtureStore = `package store
 
 import (
@@ -38,11 +36,8 @@ import (
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io/fs"
-	"net/url"
-	"os"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -96,25 +91,14 @@ func EmbeddedMigrations() ([]Migration, error) {
 
 type Store struct { databaseURL string }
 
-// psql is psql with args on the database databaseURL names: the URL without its password as
-// --dbname and the password in PGPASSWORD, so no argument holds it. It refuses a password in the
-// URL's query, which no test server's URL holds.
-func psql(ctx context.Context, databaseURL string, args ...string) (*exec.Cmd, error) {
-	parsed, err := url.Parse(databaseURL)
-	if err != nil { return nil, errors.New("the fixture's database URL does not parse") }
-	if parsed.Query().Has("password") { return nil, errors.New("the fixture takes no password in its database URL's query") }
+func psql(ctx context.Context, databaseURL string, args ...string) *exec.Cmd {
 	command := exec.CommandContext(ctx, "psql", args...)
-	if password, given := parsed.User.Password(); given {
-		command.Env = append(os.Environ(), "PGPASSWORD=" + password)
-		parsed.User = url.User(parsed.User.Username())
-	}
-	command.Args = append(command.Args, "--dbname=" + parsed.String())
-	return command, nil
+	command.Args = append(command.Args, "--dbname=" + databaseURL)
+	return command
 }
 
 func Open(ctx context.Context, databaseURL string) (*Store, error) {
-	command, err := psql(ctx, databaseURL, "--no-psqlrc", "--quiet", "-c", "select 1")
-	if err != nil { return nil, err }
+	command := psql(ctx, databaseURL, "--no-psqlrc", "--quiet", "-c", "select 1")
 	if output, err := command.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("reach the fixture database: %w: %s", err, output)
 	}
@@ -129,8 +113,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 		sql.WriteString("create table if not exists schema_migrations (version bigint primary key, applied_at timestamptz not null default now(), name text, checksum text, applied_checksum text);\n")
 		sql.WriteString(m.SQL)
 		fmt.Fprintf(&sql, "\ninsert into schema_migrations (version, name, checksum, applied_checksum) values (%d, '%s', '%s', '%s');\n", m.Version, m.RecordedName, m.RecordedChecksum, m.Applied)
-		command, err := psql(ctx, s.databaseURL, "--no-psqlrc", "--quiet", "--single-transaction", "-v", "ON_ERROR_STOP=1")
-		if err != nil { return err }
+		command := psql(ctx, s.databaseURL, "--no-psqlrc", "--quiet", "--single-transaction", "-v", "ON_ERROR_STOP=1")
 		command.Stdin = strings.NewReader(sql.String())
 		if output, err := command.CombinedOutput(); err != nil {
 			return fmt.Errorf("migrate fixture file %s: %w: %s", m.Name, err, output)

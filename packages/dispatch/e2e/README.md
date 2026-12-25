@@ -69,6 +69,11 @@ Before starting Dispatch with a caller-supplied bus, provision its notification 
 `e2e/run-server.sh` serves this tree's web dist: `DISPATCH_E2E_WEB_DIST`, an absolute path or one from `packages/envoy`, which each Bazel browser target sets to its `//packages/dispatch:web_dist`, or `web/dist`, which `bun run e2e` builds, where that variable is unset or empty.
 Each of those builds is the test build, `bun run build:web:test` (`DISPATCH_TEST_HOOKS=1`, `web/vite.config.ts`), as is the acceptance image `e2e:deployed` runs against (`dispatch.acceptance.compose.yml`): its page reads out its query activity, which `expectQueriesSettled` and `expectNothingLater` (`e2e/traffic.ts`) wait on, and `e2e/load-settled.e2e.ts` fails on a build that reads none out. Build a dist by hand for a run with the same script.
 Every spec and the stubbed layer's file server read the same dist through `webDistOf("a")` in `e2e/harness-processes.ts`, and a `DISPATCH_E2E_SERVER_WEB_DIST` the harness hands one server takes its place for that server alone.
+The psql launcher removes URL passwords from its arguments and supplies them through its child environment.
+It refuses an extraction that changes the URL's authority, an unsupported TLS password, or a URL password combined with a `service` query parameter or a nonempty `PGSERVICE`.
+A service-file path alone selects no profile.
+The local-instance handover checks `PGSERVICE` again in the shell that executes its printed command.
+
 
 `DATABASE_URL` is a one-stack run's input unless it names a Postgres of its own
 (stacks, below), and must name an isolated

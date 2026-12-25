@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"errors"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -269,7 +272,15 @@ func TestTheCutPreservesQuotedRoleOwnershipChecks(t *testing.T) {
 	database := testDatabase(t, server)
 	role := database.Name + ` Pro "be`
 	quotedRole := pgx.Identifier{role}.Sanitize()
-	execOn(t, server, "create role "+quotedRole+" superuser login password 'baseline-role-test'")
+	password := rand.Text()
+	conn, err := testdb.Connect(ctx, urlFlag, server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	if err := createCutRole(ctx, conn, role, password); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { execOn(t, server, "drop role "+quotedRole) })
 	parsed, err := testdb.ServerOf(urlFlag, server)
 	if err != nil {
@@ -279,7 +290,7 @@ func TestTheCutPreservesQuotedRoleOwnershipChecks(t *testing.T) {
 	query.Del("user")
 	query.Del("password")
 	parsed.RawQuery = query.Encode()
-	parsed.User = url.UserPassword(role, "baseline-role-test")
+	parsed.User = url.UserPassword(role, password)
 	asRole := parsed.String()
 	set := refusalSet(t)
 	repo := newScratchRepo(t)
@@ -306,6 +317,42 @@ func TestTheCutPreservesQuotedRoleOwnershipChecks(t *testing.T) {
 				t.Fatalf("cut as the quoted role with another %s owner answered %v; want %q", row.name, err, row.want)
 			}
 		})
+	}
+}
+
+func createCutRole(ctx context.Context, conn interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, role, password string) error {
+	statement := "create role " + pgx.Identifier{role}.Sanitize() + " superuser login password '" + password + "'"
+	if _, err := conn.Exec(ctx, statement); err != nil {
+		return errors.New("create the cut's SUPERUSER role: server error details are not printed")
+	}
+	return nil
+}
+
+func TestCutRoleCreationFailureDoesNotPrintTheCredentialOrStatement(t *testing.T) {
+	t.Parallel()
+	const password = "cut-role-secret-canary"
+	err := createCutRole(context.Background(), refusingCutRoleConnection{}, `cut role "canary`, password)
+	if err == nil {
+		t.Fatal("role creation succeeded after the connection refused its statement")
+	}
+	for _, private := range []string{password, "create role", `cut role "canary`} {
+		if strings.Contains(err.Error(), private) {
+			t.Fatal("role creation diagnostics contain the credential or its statement")
+		}
+	}
+}
+
+type refusingCutRoleConnection struct{}
+
+func (refusingCutRoleConnection) Exec(_ context.Context, statement string, _ ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, &pgconn.PgError{
+		Severity:      "ERROR",
+		Code:          "42501",
+		Message:       "server message: " + statement,
+		Detail:        "server detail: " + statement,
+		InternalQuery: statement,
 	}
 }
 

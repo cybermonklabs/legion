@@ -33,7 +33,8 @@ def split_dsn(dsn):
     head as the port, and prints that), a raw ? in the user name, or one before the @ with a = or &
     after it (a query password's raw @, which libpq reads as the end of the credentials, so the
     password's tail becomes the host), an `sslpassword=` in the query string (libpq reads it from no
-    environment variable), and any DSN but a postgres:// or postgresql:// URL,
+    environment variable), a supplied password with any decoded `service` query key, a removal
+    that changes the authority, and any DSN but a postgres:// or postgresql:// URL,
     since a key=value string can hold a password this does not take out. The same rules are the
     shell's packages/envoy/scripts/lib/pg-url.sh, the TypeScript packages/dispatch/e2e/pg-url.ts
     and the Go packages/envoy/pgdsn's WithoutPassword, which change with this one.
@@ -86,19 +87,27 @@ def split_dsn(dsn):
     head = location[: len(location) - len(tail)]
     kept = []
     removed = False
+    service = False
     for param in tail[1:].split("&") if tail else []:
         key, equals, value = param.partition("=")
         name = urllib.parse.unquote(key.strip(" ")) if equals and _valid(key) else ""
         if name == "sslpassword":
             _refuse("sslpassword cannot be passed separately from the URL")
+        if name == "service":
+            service = True
         if name == "password":
             password = _decode(value, "its query string's password")
             removed = True
         else:
             kept.append(param)
+    if password is not None and service:
+        _refuse("a URL password and a service cannot be used together")
     if removed:
         tail = "?" + "&".join(kept) if kept else ""
-    return f"{scheme}://{user}{head}{tail}", password
+    bare = f"{user}{head}{tail}"
+    if not user and "@" in bare.partition("/")[0]:
+        _refuse("removing its password changes its authority")
+    return f"{scheme}://{bare}", password
 
 
 def _valid(text):
@@ -122,10 +131,13 @@ def run(dsn, *arguments, label="psql", limit=2000, tolerate=False):
     A non-zero return raises `SystemExit` reading "<label>: <stderr>", unless tolerate. label is
     what that line calls this call and limit bounds the stderr it quotes (None quotes all of it):
     both are the caller's, because these lines are the harness's own failure messages. A DSN with
-    no password reaches psql whole, and psql keeps the caller's own `PGPASSWORD`.
+    no password reaches psql whole, and psql keeps the caller's own `PGPASSWORD`. A URL password
+    with a nonempty `PGSERVICE` is refused because the selected service can override `PGPASSWORD`.
     """
     url, password = split_dsn(dsn)
     env = None if password is None else {**os.environ, "PGPASSWORD": password}
+    if env is not None and env.get("PGSERVICE"):
+        _refuse("a URL password and PGSERVICE cannot be used together")
     result = subprocess.run(
         ["psql", url, "-v", "ON_ERROR_STOP=1", *arguments], capture_output=True, text=True, env=env
     )

@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -54,13 +55,6 @@ func Client(ctx context.Context, c Command) (string, error) {
 	return stdout.String(), nil
 }
 
-// command is the run Client starts for c: c.Program, found on PATH, with c.Args and, where
-// c.DatabaseURL is not "", --dbname= the URL without its password (pgdsn.WithoutPassword). Where
-// the URL gives a password, an empty one included, the run's environment is the caller's with
-// PGPASSWORD set to it, since libpq reads a password the URL gives over the caller's PGPASSWORD;
-// where it gives none, the caller's environment stands as it is. A process's arguments are its
-// /proc/<pid>/cmdline, which every user of the machine reads; its environment is
-// /proc/<pid>/environ, which only its own user and root read.
 func command(ctx context.Context, c Command) (*exec.Cmd, error) {
 	program, err := exec.LookPath(c.Program)
 	if err != nil {
@@ -71,6 +65,9 @@ func command(ctx context.Context, c Command) (*exec.Cmd, error) {
 		var bare string
 		if bare, password, given, err = pgdsn.WithoutPassword(c.DatabaseURL); err != nil {
 			return nil, fmt.Errorf("%s %s: %w", c.Program, c.Shown, err)
+		}
+		if given && os.Getenv("PGSERVICE") != "" {
+			return nil, fmt.Errorf("%s %s: refused a Postgres URL: a URL password and PGSERVICE cannot be used together (the URL is not printed)", c.Program, c.Shown)
 		}
 		args = append(slices.Clip(args), "--dbname="+bare)
 	}

@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/sjawhar/envoy/pgdsn"
 )
 
 const migrationsPath = "packages/envoy/internal/dispatch/store/migrations"
@@ -135,8 +137,21 @@ func buildDriverMain(ctx context.Context, repo, commit, dir, main, toolchain str
 }
 
 func runDriver(ctx context.Context, driver, databaseURL string) error {
+	bare, password, given, err := pgdsn.WithoutPassword(databaseURL)
+	if err != nil {
+		return err
+	}
 	cmd := exec.CommandContext(ctx, driver)
-	cmd.Stdin = strings.NewReader(databaseURL + "\n")
+	if given {
+		env := cmd.Environ()
+		for _, entry := range env {
+			if service, ok := strings.CutPrefix(entry, "PGSERVICE="); ok && service != "" {
+				return errors.New("the driver refused a URL password with PGSERVICE set (the URL is not printed)")
+			}
+		}
+		cmd.Env = append(env, "PGPASSWORD="+password)
+	}
+	cmd.Stdin = strings.NewReader(bare + "\n")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("the driver did not migrate the database: %w\n%s", err, out)
 	}

@@ -75,8 +75,6 @@ func dumpPostData(ctx context.Context, databaseURL string, recompute []string) (
 	return text.String(), nil
 }
 
-// restoreText is the text pg_restore writes of the entries of archive that list names, in list's
-// order, without its session lines (withoutSessionLines), list written to listFile first.
 func restoreText(ctx context.Context, archive, listFile, list string) (string, error) {
 	if err := os.WriteFile(listFile, []byte(list), 0o644); err != nil {
 		return "", err

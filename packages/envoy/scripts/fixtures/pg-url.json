@@ -137,6 +137,33 @@
       "url": "postgres://tester@127.0.0.1:5999/postgres?password=not-a-secret&",
       "password": "not-a-secret",
       "bare": "postgres://tester@127.0.0.1:5999/postgres?"
+    },
+    {
+      "url": "postgres://127.0.0.1:5999/postgres?password=not-a-secret/a&application_name=x@other.example",
+      "password": "not-a-secret/a",
+      "bare": "postgres://127.0.0.1:5999/postgres?application_name=x@other.example",
+      "validator_refuses": "it holds an \"@\" after its user name and password"
+    },
+    {
+      "url": "postgres://127.0.0.1:5999?password=not-a-secret/a&application_name=x/y@other.example",
+      "password": "not-a-secret/a",
+      "bare": "postgres://127.0.0.1:5999?application_name=x/y@other.example",
+      "validator_refuses": "it holds an \"@\" after its user name and password"
+    },
+    {
+      "url": "postgres://127.0.0.1:5999/postgres?service=fixture",
+      "password": null,
+      "bare": "postgres://127.0.0.1:5999/postgres?service=fixture"
+    },
+    {
+      "url": "postgres://tester:@127.0.0.1:5999/postgres?service=fixture",
+      "password": null,
+      "bare": "postgres://tester:@127.0.0.1:5999/postgres?service=fixture"
+    },
+    {
+      "url": "postgres://tester@127.0.0.1:5999/postgres?password=not-a-secret&servicefile=fixture.conf",
+      "password": "not-a-secret",
+      "bare": "postgres://tester@127.0.0.1:5999/postgres?servicefile=fixture.conf"
     }
   ],
   "refused": [
@@ -199,6 +226,46 @@
     {
       "url": "postgres://tester@127.0.0.1/postgres?sslpassword=&sslmode=verify-full",
       "fault": "sslpassword cannot be passed separately from the URL"
+    },
+    {
+      "url": "postgres://127.0.0.1?password=not-a-secret/a&application_name=x@other.example",
+      "fault": "removing its password changes its authority"
+    },
+    {
+      "url": "postgres://127.0.0.1? password=not-a-secret/a&application_name=x@other.example",
+      "fault": "removing its password changes its authority"
+    },
+    {
+      "url": "postgres://127.0.0.1?pass%77ord =not-a-secret/a&application_name=x@other.example",
+      "fault": "removing its password changes its authority"
+    },
+    {
+      "url": "postgres://tester:not-a-secret@127.0.0.1/postgres?service=fixture",
+      "fault": "a URL password and a service cannot be used together"
+    },
+    {
+      "url": "postgres://127.0.0.1/postgres?service=fixture&password=not-a-secret",
+      "fault": "a URL password and a service cannot be used together"
+    },
+    {
+      "url": "postgres://127.0.0.1/postgres?password=not-a-secret&service=",
+      "fault": "a URL password and a service cannot be used together"
+    },
+    {
+      "url": "postgres://127.0.0.1/postgres?service=&password=&service=fixture",
+      "fault": "a URL password and a service cannot be used together"
+    },
+    {
+      "url": "postgres://127.0.0.1/postgres?service=fixture&password=not-a-secret&service=",
+      "fault": "a URL password and a service cannot be used together"
+    },
+    {
+      "url": "postgres://127.0.0.1/postgres? %73ervice =fixture&password=not-a-secret",
+      "fault": "a URL password and a service cannot be used together"
+    },
+    {
+      "url": "postgres://tester:   @127.0.0.1/postgres?service=fixture",
+      "fault": "a URL password and a service cannot be used together"
     }
   ]
 }

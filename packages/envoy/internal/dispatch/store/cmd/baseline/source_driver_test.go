@@ -2,18 +2,33 @@ package main
 
 import (
 	"context"
+	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/pgdsn"
 )
 
 func TestTheCutReadsThePinnedSourcesAppliedTexts(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	server := testServer(t)
+	server, password, given, err := pgdsn.WithoutPassword(testServer(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !given {
+		password = os.Getenv("PGPASSWORD")
+	}
+	encodedPassword := strings.ReplaceAll(url.QueryEscape(password), "+", "%20")
+	separator := "?"
+	if strings.Contains(server, "?") {
+		separator = "&"
+	}
+	server += separator + "password=" + encodedPassword
 	const name = "0001_seed.up.sql"
 	original := "create table pinned_seed (id integer primary key);\n"
 	set := crafted{name: "-- replaces: " + name + " sha256:" + pgmigrate.Checksum([]byte(original)) + "\n" + original}
@@ -37,16 +52,26 @@ func TestTheCutReadsThePinnedSourcesAppliedTexts(t *testing.T) {
 		if len(texts) != 1 || texts[1] != want[i] {
 			t.Fatalf("source %s reports %v; want only version 1's applied text %s", commit, texts, want[i])
 		}
-		database := testDatabase(t, server)
-		if err := runDriver(ctx, driver, database.URL()); err != nil {
-			t.Fatal(err)
-		}
-		rows, err := readVersionRows(ctx, database.URL(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if applied, ok := rows.cell("1", "applied_checksum"); !ok || applied == nil || *applied != texts[1] {
-			t.Fatalf("the source runner's row differs from its metadata: %v", applied)
+		for _, key := range []string{"password", " pass%77ord "} {
+			database := testDatabase(t, server)
+			bare, _, _, err := pgdsn.WithoutPassword(database.URL())
+			if err != nil {
+				t.Fatal(err)
+			}
+			separator := "?"
+			if strings.Contains(bare, "?") {
+				separator = "&"
+			}
+			if err := runDriver(ctx, driver, bare+separator+key+"="+encodedPassword); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := readVersionRows(ctx, database.URL(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if applied, ok := rows.cell("1", "applied_checksum"); !ok || applied == nil || *applied != texts[1] {
+				t.Fatalf("the source runner's row differs from its metadata: %v", applied)
+			}
 		}
 	}
 

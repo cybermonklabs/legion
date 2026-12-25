@@ -103,8 +103,6 @@ func readCatalog(ctx context.Context, databaseURL string) (catalogFacts, error) 
 	return facts, nil
 }
 
-// compareCatalogs is the findings of the extensions, indexes and sequences checks over the catalog
-// facts of the databases a and b name, each read once.
 func compareCatalogs(ctx context.Context, aLabel, a, bLabel, b string, order indexOrder) ([]finding, error) {
 	fa, err := readCatalog(ctx, a)
 	if err != nil {

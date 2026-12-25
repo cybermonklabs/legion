@@ -29,8 +29,6 @@ func waitsForDeferredIndex(m pgmigrate.Migration, recorded map[int]bool) bool {
 	return false
 }
 
-// coversDeferredIndex is whether m is a baseline that covers an optional index migration: a
-// baseline whose record the serving start can hold back (waitsForDeferredIndex).
 func coversDeferredIndex(m pgmigrate.Migration) bool {
 	return waitsForDeferredIndex(m, nil)
 }

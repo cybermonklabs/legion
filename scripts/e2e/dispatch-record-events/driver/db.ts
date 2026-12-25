@@ -1,4 +1,4 @@
-import { splitDatabaseUrl, withDatabase } from "@legion/dispatch-e2e/pg-url";
+import { DatabaseUrlRefused, splitDatabaseUrl, withDatabase } from "@legion/dispatch-e2e/pg-url";
 import type { Json } from "./http";
 import { options } from "./options";
 
@@ -6,10 +6,16 @@ export async function sql(statement: string): Promise<string> {
   const { url, password } = splitDatabaseUrl(
     withDatabase(options.databaseUrl, options.databaseName)
   );
+  const env = password === undefined ? process.env : { ...process.env, PGPASSWORD: password };
+  if (password !== undefined && env.PGSERVICE) {
+    throw new DatabaseUrlRefused(
+      "refused a Postgres URL: a URL password and PGSERVICE cannot be used together (the URL is not printed)"
+    );
+  }
   const child = Bun.spawn(
     ["psql", url, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-tA", "-c", statement],
     {
-      env: password === undefined ? process.env : { ...process.env, PGPASSWORD: password },
+      env,
       stderr: "pipe",
       stdout: "pipe",
     }

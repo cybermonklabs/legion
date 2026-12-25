@@ -14,6 +14,9 @@ The measurement scripts harvest and measure the server through its read API, wit
 `dispatch_read.py` is the read-only client the others share: `DISPATCH_URL`, read through the `dispatch proxy` socket `DISPATCH_PROXY_SOCKET` names or with the token in the file `DISPATCH_TOKEN_FILE` names, a retry for a transport error or a 5xx, and a pool that runs several reads at once.
 
 `pg.py` is the psql the others read the fixture with: a statement's rows as JSON, one object per line.
+It removes a URL password from the client's arguments and supplies it through the child's `PGPASSWORD`.
+It refuses an authority-changing removal, an unsupported TLS password, or a supplied URL password beside a decoded `service` query parameter or a nonempty child `PGSERVICE`.
+A service-file path alone selects no profile; without a URL password, the caller's credential and service environment remain unchanged.
 
 `corpus.py` is the corpus files the others write and read back — `projects.json`, `issues.jsonl` and the rest — and the progress line they say on stderr.
 

@@ -205,7 +205,6 @@ func (s *Store) MigrateForServing(ctx context.Context) error {
 	return s.migrateForServing(ctx, embeddedMigrations)
 }
 
-// migrateForServing is MigrateForServing over the set load answers.
 func (s *Store) migrateForServing(ctx context.Context, load func() ([]pgmigrate.Migration, error)) error {
 	migrations, err := s.loadSet(load)
 	if err != nil {
@@ -220,7 +219,6 @@ func (s *Store) MigrateDeferredIndexes(ctx context.Context) error {
 	return s.migrateDeferredIndexes(ctx, embeddedMigrations)
 }
 
-// migrateDeferredIndexes is MigrateDeferredIndexes over the set load answers.
 func (s *Store) migrateDeferredIndexes(ctx context.Context, load func() ([]pgmigrate.Migration, error)) error {
 	migrations, err := s.loadSet(load)
 	if err != nil {
@@ -247,7 +245,33 @@ func (s *Store) migrateDeferredIndexes(ctx context.Context, load func() ([]pgmig
 	if err != nil {
 		return err
 	}
+	byVersion := make(map[int]pgmigrate.Migration, len(migrations))
+	coveredIndexes := map[int]bool{}
+	for _, m := range migrations {
+		byVersion[m.Version] = m
+		if coversDeferredIndex(m) {
+			for _, c := range m.Baseline.Covers {
+				if deferredIndexVersion(c.Version) {
+					coveredIndexes[c.Version] = true
+				}
+			}
+		}
+	}
 	var failures []error
+	recordBaselines := func() {
+		if err := s.applySelection(ctx, migrations, func(recorded map[int]bool) func(int) bool {
+			serving := servingSelection(migrations, recorded)
+			return func(version int) bool {
+				m, ok := byVersion[version]
+				return ok && coversDeferredIndex(m) && serving(version)
+			}
+		}); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	if len(recorded) != 0 {
+		recordBaselines()
+	}
 	for _, migration := range migrations {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(append(failures, err)...)
@@ -261,20 +285,11 @@ func (s *Store) migrateDeferredIndexes(ctx context.Context, load func() ([]pgmig
 				return errors.Join(failures...)
 			}
 			slog.ErrorContext(ctx, "dispatch: deferred index migration failed", "migration", migration.Name, "error", err)
+			continue
 		}
-	}
-	byVersion := make(map[int]pgmigrate.Migration, len(migrations))
-	for _, m := range migrations {
-		byVersion[m.Version] = m
-	}
-	if err := s.applySelection(ctx, migrations, func(recorded map[int]bool) func(int) bool {
-		serving := servingSelection(migrations, recorded)
-		return func(version int) bool {
-			m, ok := byVersion[version]
-			return ok && coversDeferredIndex(m) && serving(version)
+		if coveredIndexes[migration.Version] {
+			recordBaselines()
 		}
-	}); err != nil {
-		failures = append(failures, err)
 	}
 	return errors.Join(failures...)
 }

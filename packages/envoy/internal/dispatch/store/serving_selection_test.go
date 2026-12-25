@@ -323,6 +323,9 @@ func TestABootAndTheDeferredBuildRecordTheBaselineOnce(t *testing.T) {
 					t.Fatalf("%s returned %v before it reached its step for the baseline", e.run, e.err)
 				}
 			}
+			if recordedSet(t, stores[build])[servingASecondIndex] {
+				t.Error("the deferred build recorded the uncovered index before its initially satisfied baseline")
+			}
 			second := build
 			if first == build {
 				second = boot
@@ -334,7 +337,7 @@ func TestABootAndTheDeferredBuildRecordTheBaselineOnce(t *testing.T) {
 				}
 			}
 			store := stores[boot]
-			if got := baselineRows(t, store); got != 1 {
+			if got := baselineRows(t, store, servingBaseline); got != 1 {
 				t.Errorf("schema_migrations holds %d rows of the baseline, want 1", got)
 			}
 			if !recordedSet(t, store)[servingASecondIndex] {
@@ -360,35 +363,78 @@ func TestABootAndTheDeferredBuildRecordTheBaselineOnce(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), strconv.Itoa(servingBaseline)) || !strings.Contains(err.Error(), "the baseline's row is refused") {
 			t.Fatalf("the deferred build = %v, want its record of %d to fail naming it", err, servingBaseline)
 		}
-		if got := baselineRows(t, store); got != 0 {
+		if got := baselineRows(t, store, servingBaseline); got != 0 {
 			t.Errorf("after the failed record schema_migrations holds %d rows of the baseline, want 0", got)
 		}
+		if !recordedSet(t, store)[servingASecondIndex] {
+			t.Errorf("the failed baseline record skipped the uncovered index migration %d", servingASecondIndex)
+		}
+		requireIndex(t, store, "a_second_index", true)
 		if _, err := store.Pool.Exec(ctx, "drop trigger refuse_baseline on schema_migrations"); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.migrateForServing(ctx, servingLoad(files)); err != nil {
 			t.Fatalf("the serving run after the failed record: %v", err)
 		}
-		if got := baselineRows(t, store); got != 1 {
+		if got := baselineRows(t, store, servingBaseline); got != 1 {
 			t.Errorf("after the serving run schema_migrations holds %d rows of the baseline, want 1", got)
 		}
 	})
 }
 
-func baselineRows(t *testing.T, store *Store) int {
+func TestTheDeferredBuildLeavesABaselineItCannotSatisfyUnrecorded(t *testing.T) {
+	t.Parallel()
+	files, _ := servingSet(t)
+	for name, tc := range map[string]struct {
+		open  func(t *testing.T) *Store
+		setup string
+	}{
+		"a file it covers is not recorded": {
+			open:  openEmptyTestStore,
+			setup: servingTableA,
+		},
+		"the build of an index it covers fails": {
+			open: func(t *testing.T) *Store {
+				t.Helper()
+				return openStoreAt(t, databaseLacking(t, files, servingC))
+			},
+			setup: "delete from schema_migrations where version = " + strconv.Itoa(servingAIndex) + "; alter table a drop column replied_at",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			store := tc.open(t)
+			if _, err := store.Pool.Exec(ctx, tc.setup); err != nil {
+				t.Fatal(err)
+			}
+			err := store.migrateDeferredIndexes(ctx, servingLoad(files))
+			if err == nil {
+				t.Fatal("the deferred build returned no error for an unsatisfied baseline")
+			}
+			if got := baselineRows(t, store, servingBaseline); got != 0 {
+				t.Errorf("schema_migrations holds %d rows of the baseline, want 0", got)
+			}
+			if !recordedSet(t, store)[servingASecondIndex] {
+				t.Errorf("the deferred build did not record the uncovered index migration %d", servingASecondIndex)
+			}
+			requireIndex(t, store, "a_second_index", true)
+		})
+	}
+}
+
+func baselineRows(t *testing.T, store *Store, version int) int {
 	t.Helper()
 	var rows int
-	if err := store.Pool.QueryRow(context.Background(), "select count(*) from schema_migrations where version = $1", servingBaseline).Scan(&rows); err != nil {
+	if err := store.Pool.QueryRow(context.Background(), "select count(*) from schema_migrations where version = $1", version).Scan(&rows); err != nil {
 		t.Fatal(err)
 	}
 	return rows
 }
 
-// The shipped set's newest baseline covers an optional index migration. A database that records
-// versions but neither that index's migration nor the baseline serves before it builds the index:
-// the serving run leaves both unrecorded, the store census and the dry run need neither, /readyz
-// and envoy-dispatch versions name both, and the background build records both. The index stays
-// in place when its row is deleted, since its build is `if not exists`.
+// The shipped set's newest baseline covers an optional index migration. The baseline's record
+// must commit before an unrelated build waits for its table, since the census and dry run require
+// that record once the covered index's migration is recorded.
 func TestAServedDatabaseHoldsBackTheNewestBaselineUntilItsOptionalIndexIsBuilt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -412,18 +458,25 @@ func TestAServedDatabaseHoldsBackTheNewestBaselineUntilItsOptionalIndexIsBuilt(t
 	if optional < 0 {
 		t.Fatalf("the newest baseline %s covers no optional index migration: this test has no subject", newest.Name)
 	}
-	var optionalName string
+	const heldOptional = 20261222175310
+	var optionalName, heldName string
 	for _, m := range embedded {
-		if m.Version == optional {
+		switch m.Version {
+		case optional:
 			optionalName = m.Name
+		case heldOptional:
+			heldName = m.Name
 		}
+	}
+	if heldName == "" || heldOptional <= optional || slices.ContainsFunc(newest.Baseline.Covers, func(c pgmigrate.Covered) bool { return c.Version == heldOptional }) {
+		t.Fatalf("migration %d must be a later optional build outside baseline %s", heldOptional, newest.Name)
 	}
 	store := openEmptyTestStore(t)
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate an empty database: %v", err)
 	}
-	if _, err := store.Pool.Exec(ctx, `delete from schema_migrations where version = any($1)`, []int64{int64(optional), int64(newest.Version)}); err != nil {
-		t.Fatalf("delete the rows of %d and %d: %v", optional, newest.Version, err)
+	if _, err := store.Pool.Exec(ctx, `delete from schema_migrations where version = any($1)`, []int64{int64(optional), heldOptional, int64(newest.Version)}); err != nil {
+		t.Fatalf("delete the rows of %d, %d and %d: %v", optional, heldOptional, newest.Version, err)
 	}
 	url := store.Pool.Config().ConnString()
 	readers := func(when string, wantPending []string) {
@@ -455,15 +508,47 @@ func TestAServedDatabaseHoldsBackTheNewestBaselineUntilItsOptionalIndexIsBuilt(t
 	if err := store.MigrateForServing(ctx); err != nil {
 		t.Fatalf("the serving run: %v", err)
 	}
-	if recorded := recordedSet(t, store); recorded[optional] || recorded[newest.Version] {
-		t.Errorf("after the serving run schema_migrations records %d: %t, %d: %t; want neither", optional, recorded[optional], newest.Version, recorded[newest.Version])
+	if recorded := recordedSet(t, store); recorded[optional] || recorded[heldOptional] || recorded[newest.Version] {
+		t.Errorf("after the serving run schema_migrations records %d: %t, %d: %t, %d: %t; want none", optional, recorded[optional], heldOptional, recorded[heldOptional], newest.Version, recorded[newest.Version])
 	}
-	readers("after the serving run", []string{optionalName, newest.Name})
-	if err := store.MigrateDeferredIndexes(ctx); err != nil {
-		t.Fatalf("the deferred build: %v", err)
+	readers("after the serving run", []string{optionalName, heldName, newest.Name})
+	holder, err := connectForTest(t, ctx, store).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if recorded := recordedSet(t, store); !recorded[optional] || !recorded[newest.Version] {
-		t.Errorf("after the deferred build schema_migrations records %d: %t, %d: %t; want both", optional, recorded[optional], newest.Version, recorded[newest.Version])
+	if _, err := holder.Exec(ctx, `lock table server_processes in share update exclusive mode`); err != nil {
+		_ = holder.Rollback(ctx)
+		t.Fatal(err)
+	}
+	buildCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	var buildErr error
+	go func() {
+		defer close(done)
+		buildErr = store.MigrateDeferredIndexes(buildCtx)
+	}()
+	defer func() {
+		cancel()
+		_ = holder.Rollback(ctx)
+		testwait.Receive(t, "the deferred build to stop", done)
+	}()
+	waitForQueuedLock(t, store, "server_processes", "ShareUpdateExclusiveLock")
+	if recorded := recordedSet(t, store); !recorded[optional] || recorded[heldOptional] || !recorded[newest.Version] {
+		t.Errorf("while the later build is held schema_migrations records %d: %t, %d: %t, %d: %t; want the covered build and baseline only", optional, recorded[optional], heldOptional, recorded[heldOptional], newest.Version, recorded[newest.Version])
+	}
+	if got := baselineRows(t, store, newest.Version); got != 1 {
+		t.Errorf("while the later build is held schema_migrations holds %d rows of the baseline, want 1", got)
+	}
+	readers("while the later build is held", []string{heldName})
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("release the later build: %v", err)
+	}
+	testwait.Receive(t, "the deferred build to finish", done)
+	if buildErr != nil {
+		t.Fatalf("the deferred build: %v", buildErr)
+	}
+	if recorded := recordedSet(t, store); !recorded[optional] || !recorded[heldOptional] || !recorded[newest.Version] {
+		t.Errorf("after the deferred build schema_migrations records %d: %t, %d: %t, %d: %t; want all", optional, recorded[optional], heldOptional, recorded[heldOptional], newest.Version, recorded[newest.Version])
 	}
 	readers("after the deferred build", nil)
 }

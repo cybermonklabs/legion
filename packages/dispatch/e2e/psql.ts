@@ -4,7 +4,7 @@ import type { Readable } from "node:stream";
 import { promisify } from "node:util";
 
 import { stackValue } from "./harness-ports";
-import { splitDatabaseUrl } from "./pg-url";
+import { DatabaseUrlRefused, splitDatabaseUrl } from "./pg-url";
 
 const execFileAsync = promisify(execFile);
 
@@ -19,7 +19,14 @@ function psqlCommand(
   const env: NodeJS.ProcessEnv = Object.fromEntries(
     Object.entries(process.env).filter(([name]) => name !== "PGHOSTADDR")
   );
-  if (split.password !== undefined) env.PGPASSWORD = split.password;
+  if (split.password !== undefined) {
+    if (env.PGSERVICE) {
+      throw new DatabaseUrlRefused(
+        "refused a Postgres URL: a URL password and PGSERVICE cannot be used together (the URL is not printed)"
+      );
+    }
+    env.PGPASSWORD = split.password;
+  }
   env.PGAPPNAME = applicationName;
   return { args: [split.url, ...rest], env };
 }

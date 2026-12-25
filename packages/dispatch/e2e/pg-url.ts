@@ -37,9 +37,11 @@ export function splitDatabaseUrl(url: string): { url: string; password: string |
   const head = location.slice(0, location.length - tail.length);
   const kept: string[] = [];
   let removed = false;
+  let service = false;
   for (const param of tail === "" ? [] : tail.slice(1).split("&")) {
     const equals = param.indexOf("=");
     const key = equals === -1 ? "" : (percentDecoded(param.slice(0, equals)) ?? "");
+    if (key === "service") service = true;
     if (key === "sslpassword") refuse("sslpassword cannot be passed separately from the URL");
     if (key === "password") {
       password = decode(param.slice(equals + 1), "its query string's password");
@@ -48,8 +50,15 @@ export function splitDatabaseUrl(url: string): { url: string; password: string |
       kept.push(param);
     }
   }
+  if (password !== undefined && service) {
+    refuse("a URL password and a service cannot be used together");
+  }
   if (removed) tail = kept.length === 0 ? "" : `?${kept.join("&")}`;
-  return { url: `${scheme}${user}${head}${tail}`, password };
+  const bare = `${user}${head}${tail}`;
+  if (user === "" && bare.split("/", 1)[0].includes("@")) {
+    refuse("removing its password changes its authority");
+  }
+  return { url: `${scheme}${bare}`, password };
 }
 
 function pastHosts(location: string): string {

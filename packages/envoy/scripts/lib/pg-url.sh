@@ -6,7 +6,12 @@ pg_url_run() {
   if pg_url_split_into "$1"; then
     shift
     if [ "$pg_url_split_given" = true ]; then
-      PGPASSWORD="$pg_url_split_password" "$1" "$pg_url_split_url" "${@:2}" || pg_url_status=$?
+      if [ -n "${PGSERVICE:-}" ] && [[ "$(declare -p PGSERVICE)" == "declare -"*x*" PGSERVICE="* ]]; then
+        pg_url_refuse "a URL password and PGSERVICE cannot be used together"
+        pg_url_status=2
+      else
+        PGPASSWORD="$pg_url_split_password" "$1" "$pg_url_split_url" "${@:2}" || pg_url_status=$?
+      fi
     else
       "$1" "$pg_url_split_url" "${@:2}" || pg_url_status=$?
     fi
@@ -31,7 +36,7 @@ pg_url_without_password() {
 
 pg_url_split_into() {
   local LC_ALL=C
-  local url="$1" scheme rest credentials user="" location tail head query param key kept="" removed=false more=false kept_given=false
+  local url="$1" scheme rest credentials user="" location tail head query param key kept="" removed=false more=false kept_given=false service=false
   pg_url_split_password=""
   pg_url_split_given=false
   case "$url" in
@@ -112,6 +117,7 @@ pg_url_split_into() {
       pg_url_refuse "sslpassword cannot be passed separately from the URL"
       return 2
     fi
+    if [[ "$param" == *=* ]] && [ "$key" = service ]; then service=true; fi
     if [[ "$param" == *=* ]] && [ "$key" = password ]; then
       if ! pg_url_decode pg_url_split_password "${param#*=}"; then
         pg_url_refuse "its query string's password holds a % that starts no %XX escape, or %00"
@@ -125,9 +131,18 @@ pg_url_split_into() {
       kept_given=true
     fi
   done
+  if [ "$pg_url_split_given" = true ] && [ "$service" = true ]; then
+    pg_url_refuse "a URL password and a service cannot be used together"
+    return 2
+  fi
   if [ "$removed" = true ]; then
     tail=""
     if [ "$kept_given" = true ]; then tail="?$kept"; fi
+  fi
+  rest="$user$head$tail"
+  if [ -z "$user" ] && [[ "${rest%%/*}" == *@* ]]; then
+    pg_url_refuse "removing its password changes its authority"
+    return 2
   fi
   pg_url_split_url="$scheme$user$head$tail"
 }

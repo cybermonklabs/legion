@@ -139,8 +139,6 @@ func (p *proof) build(ctx context.Context, commit, dir string) (string, error) {
 	return driver, nil
 }
 
-// builds is the source builds p reads its source commits' sets with: a set of its own, in its
-// scratch directory, where it was given none.
 func (p *proof) builds() *sourceBuilds {
 	if p.sources == nil {
 		p.sources = &sourceBuilds{dir: p.scratch}
@@ -148,7 +146,6 @@ func (p *proof) builds() *sourceBuilds {
 	return p.sources
 }
 
-// readSourceSet is sourceSet of commit into dir, whose time it logs.
 func (p *proof) readSourceSet(ctx context.Context, commit, dir string) (fs.FS, []pgmigrate.Migration, sourceBuild, error) {
 	began := time.Now()
 	files, set, built, err := sourceSet(ctx, p.repo, commit, dir, p.builds(), p.toolchain, nil)

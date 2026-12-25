@@ -1685,29 +1685,23 @@ claim_rig_nats_host() {
 services_up() {
   local owner=()
   evidence=$S
-  local parallel=${1:-${SKILL_SCENARIOS_PARALLEL:-5}} per_run needs admits fits nats_port pg_host endpoint_host nats_at endpoint run_url tool rest param key postgres
-  local -a params=()
+  local parallel=${1:-${SKILL_SCENARIOS_PARALLEL:-5}} per_run needs admits fits nats_port pg_host endpoint_host nats_at endpoint run_url tool postgres pg_client_url
   if given_services; then
     case $SKILL_SCENARIOS_POSTGRES_URL in
     postgres://* | postgresql://*) ;;
     *) fail "SKILL_SCENARIOS_POSTGRES_URL is not a postgres:// or postgresql:// URL: the batch names the server in its notes and in each run's dispatch.json, and it can take a password out of a URL alone, never out of a key=value connection string" ;;
     esac
-    rest=${SKILL_SCENARIOS_POSTGRES_URL#*://}
-    [[ ${rest%%/*} != *@* ]] || rest=${rest#*@}
-    case $rest in *\?*) IFS='&' read -ra params <<<"${rest#*\?}" ;; esac
-    for param in "${params[@]}"; do
-      key=${param%%=*}
-      printf -v key '%b' "${key//%/\\x}"
-      [ "$key" != sslpassword ] ||
-        fail "SKILL_SCENARIOS_POSTGRES_URL holds an sslpassword parameter, a client key's passphrase, whose value this line does not print: pg_sql has no separate transport for that passphrase"
-    done
-    pg_url_without_password "$SKILL_SCENARIOS_POSTGRES_URL" >/dev/null ||
-      fail "SKILL_SCENARIOS_POSTGRES_URL is a URL pg-url.sh refuses, for the reason on the line above: pg_sql and safe_url take its password out with pg-url.sh, so the batch could neither reach that server nor name it"
+    pg_url_run "$SKILL_SCENARIOS_POSTGRES_URL" true ||
+      fail "SKILL_SCENARIOS_POSTGRES_URL cannot be used by pg_sql, for the reason on the line above"
+    pg_client_url=$(pg_url_without_password "$SKILL_SCENARIOS_POSTGRES_URL") ||
+      fail "SKILL_SCENARIOS_POSTGRES_URL is a URL pg-url.sh refuses, for the reason on the line above"
     for tool in psql python3; do
       command -v "$tool" >/dev/null ||
         fail "$tool is not on PATH: a batch given SKILL_SCENARIOS_POSTGRES_URL reads that URL with python3 and libpq, and reaches the server with psql"
     done
     require_loopback_env pg_host SKILL_SCENARIOS_POSTGRES_URL "each run creates a database there" || fail "$pg_host"
+    require_loopback_dsn pg_host SKILL_SCENARIOS_POSTGRES_URL "$pg_client_url" "psql opens this password-free URL" ||
+      fail "SKILL_SCENARIOS_POSTGRES_URL is refused after its password is removed (the URL is not printed)"
     run_database_url_env run_url SKILL_SCENARIOS_POSTGRES_URL run_placeholder "each run's Dispatch opens its database there" || fail "$run_url"
     [[ $SKILL_SCENARIOS_NATS_URL != *,* ]] ||
       fail "SKILL_SCENARIOS_NATS_URL names a list of servers (it holds a ','), and nats.go would dial any of them: the batch provisions one NATS of its own with every bucket a listener copies, so give it that server alone"

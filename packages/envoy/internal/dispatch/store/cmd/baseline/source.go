@@ -27,8 +27,6 @@ type sourceBuilds struct {
 	built map[string]sourceBuild
 }
 
-// build is the source build of commit, a commit of the checkout repo, built into b's directory
-// with toolchain (buildDriverMain) the first time it is asked for.
 func (b *sourceBuilds) build(ctx context.Context, repo, commit, toolchain string) (sourceBuild, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

@@ -223,8 +223,6 @@ func compareUpgradeVersions(ctx context.Context, log io.Writer, c string, c0 ver
 	return findings, nil
 }
 
-// checkNothingOwed finds each file of head that the database databaseURL names, labelled label,
-// owes, and each row of its version table the runner refuses (pgmigrate.CheckVersions).
 func checkNothingOwed(ctx context.Context, label, databaseURL string, head []pgmigrate.Migration) ([]finding, error) {
 	conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
 	if err != nil {

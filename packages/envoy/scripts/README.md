@@ -1,5 +1,13 @@
 # Envoy diagnostic scripts
 
+## PostgreSQL client URLs
+
+`lib/pg-url.sh` keeps a database password out of a client's arguments and supplies it through the child's `PGPASSWORD`.
+It refuses a removal that changes the URL's authority, an unsupported `sslpassword`, or a supplied password beside a decoded `service` query parameter or an exported nonempty `PGSERVICE`.
+A service profile can override `PGPASSWORD`, so extracting a URL password in that case would change authentication.
+`PGSERVICEFILE` alone selects no profile and remains supported, as does service selection without a URL password.
+The Go, Python and TypeScript splitters share `fixtures/pg-url.json`; their client launchers enforce the same ambient-service refusal.
+
 ## e2e-local.sh
 
 Runs the local listener against a throwaway NATS server it builds and runs

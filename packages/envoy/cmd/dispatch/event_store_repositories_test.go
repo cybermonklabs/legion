@@ -110,6 +110,7 @@ func freshRepositoryRows(t *testing.T, eventStore *telemetrytest.Store, stream, 
 
 func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing.T) {
 	eventStore := telemetrytest.Start(t, telemetrytest.EnvOptions())
+	eventStore.MigrateSchema(t)
 	eventStore.GrantReaders(t)
 	eventStore.StartReader(t)
 	ctx := t.Context()

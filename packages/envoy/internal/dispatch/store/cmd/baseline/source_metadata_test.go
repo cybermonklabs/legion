@@ -2,13 +2,16 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 func TestTheSourceDriverReadsAppliedTextsAtACommit(t *testing.T) {
@@ -56,4 +59,40 @@ func TestTheSourceDriverReadsAppliedTextsAtACommit(t *testing.T) {
 		}
 	}
 	t.Logf("source runner metadata and database agree on %d applied texts", len(applied))
+}
+
+// A service's profile can override PGPASSWORD, and libpq takes a TLS password from no environment
+// variable, so a URL holding either would reach the archived driver as another connection.
+func TestTheDriverRefusesCredentialsItCannotCarryBeforeItStarts(t *testing.T) {
+	// Not parallel: it sets the environment the driver inherits.
+	t.Setenv("PGPASSWORD", "inherited-password-canary")
+	t.Setenv("PGSERVICEFILE", filepath.Join(t.TempDir(), "services.conf"))
+	started := filepath.Join(t.TempDir(), "driver-started")
+	t.Setenv("BASELINE_DRIVER_STARTED", started)
+	driver := filepath.Join(t.TempDir(), "driver")
+	script := "#!/bin/sh\n: > \"$BASELINE_DRIVER_STARTED\"\n"
+	if err := testexec.WriteFile(driver, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const bare = "postgres://tester@127.0.0.1:5999/postgres?sslmode=disable"
+	for _, row := range []struct{ name, databaseURL, service string }{
+		{"a query password beside a selected service", bare + "&password=driver-password-canary", "selected-profile"},
+		{"an empty query password beside a selected service", bare + "&password=", "selected-profile"},
+		{"a TLS password, which no environment variable carries", bare + "&sslpassword=driver-password-canary", ""},
+		{"a padded TLS password key", bare + "& sslpass%77ord =driver-password-canary", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Setenv("PGSERVICE", row.service)
+			err := runDriver(t.Context(), driver, row.databaseURL)
+			if err == nil {
+				t.Fatal("the driver ran with credentials it cannot carry unchanged")
+			}
+			if strings.Contains(err.Error(), "driver-password-canary") || strings.Contains(err.Error(), "postgres://") {
+				t.Error("the refusal holds the credential or the URL")
+			}
+			if _, err := os.Stat(started); !errors.Is(err, os.ErrNotExist) {
+				t.Error("the driver started before the refusal")
+			}
+		})
+	}
 }

@@ -15,22 +15,16 @@ type finding struct {
 	check, text string
 }
 
-// outcome is what a half of the proof found: the name of each check that ran, in the order it
-// ran, and the findings of those checks.
 type outcome struct {
 	ran      []string
 	findings []finding
 }
 
-// step is a check of a half: its name, which its findings carry, and its comparison, which answers
-// an error where it could not read what it compares.
 type step struct {
 	name string
 	run  func() ([]finding, error)
 }
 
-// check runs name's comparison, run, and records the check as run, with its findings. Where run
-// answers an error, it records nothing and answers the error.
 func (o *outcome) check(name string, run func() ([]finding, error)) error {
 	found, err := run()
 	if err != nil {
@@ -57,8 +51,6 @@ func (o *outcome) checks(steps []step) error {
 	return nil
 }
 
-// migrationFailed is the migration check's finding of migrated, the error of the migration what
-// says, or none where migrated is nil.
 func migrationFailed(migrated error, what string) ([]finding, error) {
 	if migrated == nil {
 		return nil, nil

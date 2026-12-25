@@ -190,6 +190,15 @@ bun_test(
     script = "test:harness",
 )
 
+bun_test(
+    name = "pg_url_test",
+    size = "small",
+    srcs = ["e2e/pg-url.test.ts"],
+    bun_args = ["e2e/pg-url.test.ts"],
+    data = _LANE_DATA + ["//packages/envoy/scripts:fixtures/pg-url.json"],
+    script = "test:harness",
+)
+
 _TYPECHECK_DATA = _LANE_DATA + glob([
     "**/*.test.ts",
     "**/*.test.tsx",

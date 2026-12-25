@@ -171,8 +171,6 @@ func writeInventory(w io.Writer, label string, set []pgmigrate.Migration, record
 	return eligible
 }
 
-// writeNextRun writes what the runner's next run applies and records over versions, a table it
-// refuses no row of: pgmigrate.PlanRun's plan of the whole set, the runner's own.
 func writeNextRun(line func(string, ...any), set []pgmigrate.Migration, versions map[int]bool, baselines []pgmigrate.Migration) {
 	plan := pgmigrate.PlanRun(set, versions, pgmigrate.Through(math.MaxInt))
 	var applied []string

@@ -585,10 +585,12 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 		},
 		Drive: func(t *testing.T) {
 			t.Helper()
-			// The seed gets the password in PGPASSWORD, so no process's arguments hold it.
 			bare, password, given, err := pgdsn.WithoutPassword(database.Pool.Config().ConnString())
 			if err != nil {
 				t.Fatal(err)
+			}
+			if given && os.Getenv("PGSERVICE") != "" {
+				t.Fatal("a URL password and PGSERVICE cannot be used together")
 			}
 			seed := exec.Command(binary, "--database-url", bare, "--scale", seedScale, "--no-migrate")
 			if given {

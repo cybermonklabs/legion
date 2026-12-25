@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// tailFiles is how many of the newest files the replay applies in its second segment.
 const tailFiles = 300
 
 // calibration is one calibration's readings, each a migration's wall time and the shared-buffer
@@ -67,14 +66,22 @@ func calibrate(ctx context.Context, serverURL string, stdout, stderr io.Writer) 
 	return exitWithin
 }
 
-// measure takes one calibration on two empty databases of the server serverURL names and answers
-// its lines. It migrates the first with Store.Migrate. It replays the whole set without its
-// baselines on the second, as that set's own migration rather than Store.Migrate, in two segments:
-// through the version tailFiles files below the newest, then, once the first segment's store has
-// closed its pool so that its counts reach pg_stat_database and are read, the rest, by a new
-// store. Each time is the migrate call's alone; each also loads and checks the set and judges the
-// version table, a few percent of it, so c errs high and the figures low.
 func measure(ctx context.Context, serverURL string) ([]string, error) {
+	var m calibration
+	err := onScratch(ctx, serverURL, func(scratch testdb.Scratch) (err error) {
+		if m.T, err = migrate(ctx, scratch.URL(), func(s *store.Store) error { return s.Migrate(ctx) }); err != nil {
+			return err
+		}
+		m.B, err = blocksOf(ctx, serverURL, scratch.Name)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("the set as built: %w", err)
+	}
+	migrations, err := store.MigrationCount()
+	if err != nil {
+		return nil, err
+	}
 	replay := pgmigrate.WithoutBaselines(store.Migrations(), "migrations")
 	files, err := pgmigrate.LoadBuilt(replay, "migrations")
 	if err != nil {
@@ -85,21 +92,6 @@ func measure(ctx context.Context, serverURL string) ([]string, error) {
 	}
 	tail := files[len(files)-tailFiles:]
 	through := files[len(files)-tailFiles-1].Version
-	migrations, err := store.MigrationCount()
-	if err != nil {
-		return nil, err
-	}
-	var m calibration
-	err = onScratch(ctx, serverURL, func(scratch testdb.Scratch) (err error) {
-		if m.T, err = migrate(ctx, scratch.URL(), func(s *store.Store) error { return s.Migrate(ctx) }); err != nil {
-			return err
-		}
-		m.B, err = blocksOf(ctx, serverURL, scratch.Name)
-		return err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("the set as built: %w", err)
-	}
 	err = onScratch(ctx, serverURL, func(scratch testdb.Scratch) (err error) {
 		first, err := migrate(ctx, scratch.URL(), func(s *store.Store) error { return s.MigrateSetThrough(ctx, replay, through) })
 		if err != nil {
@@ -144,7 +136,6 @@ func onScratch(ctx context.Context, serverURL string, use func(testdb.Scratch) e
 	return use(scratch)
 }
 
-// seconds is d in seconds with its nanosecond digits.
 func seconds(d time.Duration) string {
 	return fmt.Sprintf("%d.%09d", d/time.Second, d%time.Second)
 }

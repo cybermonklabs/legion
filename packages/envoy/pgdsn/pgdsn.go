@@ -304,6 +304,14 @@ func URLHasPassword(dsn string) bool {
 	return false
 }
 
+// WithoutPassword is dsn, a postgres:// or postgresql:// URL, without its password, and the
+// password libpq would read from it, percent-decoded; given is false where it holds none. It
+// refuses a URL whose password PGPASSWORD cannot carry with the connection unchanged: one that also
+// names a service, whose profile's password wins over PGPASSWORD, and one where the password holds
+// the only "/" before a later raw "@", which libpq would then read as the end of the user name. An
+// error prints nothing of the URL. scripts/lib/pg-url.sh, the repository's
+// scripts/search-measure/pg.py and packages/dispatch/e2e/pg-url.ts hold the same rules, and
+// scripts/fixtures/pg-url.json is the corpus all four are tested on.
 func WithoutPassword(dsn string) (bare, password string, given bool, err error) {
 	userinfo, hasUserinfo, location, isURL := cutURL(dsn)
 	if !isURL {
@@ -373,12 +381,14 @@ func WithoutPassword(dsn string) (bare, password string, given bool, err error) 
 		}
 	}
 	head := location[:len(location)-len(tail)]
+	service := false
 	if query, asked := strings.CutPrefix(tail, "?"); asked {
 		var kept []string
 		removed := false
 		for _, param := range strings.Split(query, "&") {
 			key, value, valued := strings.Cut(param, "=")
 			name, ok := libpqDecoded(key)
+			service = service || valued && ok && name == "service"
 			if valued && ok && name == "sslpassword" {
 				return urlRefused("sslpassword cannot be passed separately from the URL")
 			}
@@ -399,7 +409,15 @@ func WithoutPassword(dsn string) (bare, password string, given bool, err error) 
 			}
 		}
 	}
-	return scheme + "://" + user + head + tail, password, given, nil
+	if given && service {
+		return urlRefused("a URL password and a service cannot be used together")
+	}
+	bare = scheme + "://" + user + head + tail
+	_, bareHasUserinfo, bareLocation, _ := cutURL(bare)
+	if bareHasUserinfo != hasUserinfo || bareLocation != head+tail {
+		return urlRefused("removing its password changes its authority")
+	}
+	return bare, password, given, nil
 }
 
 func libpqDecoded(text string) (string, bool) {

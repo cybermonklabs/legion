@@ -285,9 +285,6 @@ func replay(ctx context.Context, databaseURL string, files fs.FS) error {
 	return nil
 }
 
-// varyingUpdates is the UPDATE statement of each varying column of the database q reads, in
-// sortedColumns order: it sets each of the column's varying cells, each named by its key, to value
-// of the column's kind.
 func varyingUpdates(ctx context.Context, q pgmigrate.Querier, varying map[column][]key, found map[column]varyingKind, value func(varyingKind) string) ([]string, error) {
 	var updates []string
 	for _, c := range sortedColumns(varying) {
@@ -425,8 +422,6 @@ func madeObjects(class, object, schema string) string {
 	return object + " >= 16384 and " + dbcompare.UserSchema(schema) + " and " + noExtensionMember(class, object)
 }
 
-// noExtensionMember is the condition that object, an oid expression of the catalog class, is no
-// extension's member.
 func noExtensionMember(class, object string) string {
 	return "not exists (select from pg_depend e where e.classid = " + class + " and e.objid = " + object + " and e.deptype = 'e')"
 }

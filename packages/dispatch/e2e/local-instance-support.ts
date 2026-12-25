@@ -332,6 +332,13 @@ export function handOverMessage(handOver: HandOver): string {
     ...Object.entries(handOver.ports).map(([variable, port]) => `${variable}=${port}`),
     ...switches.map((variable) => `${variable}=${shellQuote(env[variable] ?? "")}`),
   ].join(" ");
+  const receivingShellGuard = passwordLeftOut
+    ? `sh -c ${shellQuote(
+        'if [ -n "${PGSERVICE-}" ]; then ' +
+          "printf '%s\\n' 'refused a Postgres URL: a URL password and PGSERVICE cannot be used together (the URL is not printed)' >&2; " +
+          'exit 2; fi; exec "$@"'
+      )} sh `
+    : "";
   return (
     "\nDispatch local instance is up.\n" +
     `  Open (signed in as alice): ${baseUrl}/auth/_dev/signin?login=alice&next=/\n` +
@@ -353,7 +360,7 @@ export function handOverMessage(handOver: HandOver): string {
         "where the run's psql reads it"
       : "") +
     ":\n" +
-    `    DISPATCH_E2E_REUSE_SERVERS=1 ${harnessEnvironment} bunx ` +
+    `    DISPATCH_E2E_REUSE_SERVERS=1 ${harnessEnvironment} ${receivingShellGuard}bunx ` +
     "playwright test --config e2e/playwright.config.ts --project=chromium e2e/broadcast.e2e.ts\n" +
     "Open exactly that origin: 'localhost' is another Host and the server refuses it (421).\n" +
     "Press Ctrl-C to stop."

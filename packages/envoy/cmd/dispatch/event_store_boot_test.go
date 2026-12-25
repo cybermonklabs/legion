@@ -54,6 +54,13 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 		return process
 	}
 
+	firstPending, err := strconv.Atoi(eventStoreFirstPendingVersion)
+	if err != nil {
+		t.Fatalf("step 1: read the first pending migration version: %v", err)
+	}
+	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), firstPending); err != nil {
+		t.Fatalf("step 1: apply the migrations before %s: %v", eventStoreFirstPendingVersion, err)
+	}
 	prepared := recordedVersions(t, store)
 	const versionsQuery = "SELECT version, checksum, applied_at FROM events.legion_schema_versions FINAL"
 	const prior = " WHERE version < " + eventStoreFirstPendingVersion + " ORDER BY version"
@@ -64,6 +71,10 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	if pending := store.Query(t, telemetrytest.Admin, "SELECT count() FROM events.legion_schema_versions FINAL WHERE version >= "+eventStoreFirstPendingVersion); pending != "0" {
 		t.Fatalf("step 1: the built store already records %s versions at or after %s", pending, eventStoreFirstPendingVersion)
 	}
+	testwait.Until(t, "ClickHouse's clock to read past the prepared versions' newest applied_at", func() (string, bool) {
+		answer := store.Query(t, telemetrytest.Admin, "SELECT toUInt8(now64(3, 'UTC') > (SELECT max(applied_at) FROM events.legion_schema_versions))")
+		return answer, answer == "1"
+	})
 	began := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC')")
 	first := boot(settings)
 	first.awaitLog(t, eventStoreAppliedLine)
