@@ -251,6 +251,37 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
+filegroup(
+    name = "reads_delivery_rank",
+    srcs = [
+        "loopback-dsn.py",
+        "loopback-dsn.sh",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
+    name = "reads_verification_results",
+    srcs = [
+        "held-port.py",
+        "loopback-dsn.py",
+        "loopback-dsn.sh",
+        "port-file.sh",
+        "port-range.sh",
+        "process-tree.sh",
+        "report-port.sh",
+        "rig.sh",
+        "run-verdict.sh",
+        "//packages/envoy/scripts:reads_scripts_e2e_lib",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+exports_files(
+    ["dispatch-results-rig.ts"],
+    visibility = ["//scripts:__pkg__"],
+)
+
 exports_files(
     [
         "go-tests-passed.sh",

@@ -19,14 +19,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-func TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried(t *testing.T) {
+func TestALateReviewWhoseStepStartsItsTaskAgainTellsTheReportTheStepCarried(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-211"
 	for _, tc := range []struct {
 		name        string
 		passedAgain bool
 	}{
-		{name: "a passed again: the step joins c again", passedAgain: true},
+		{name: "a passed again: c starts its step again", passedAgain: true},
 		{name: "control: a not passed again, c keeps waiting", passedAgain: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -99,8 +99,10 @@ func TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried(t *te
 			req.GrantID = reviewer.grant(t)
 			retry := h.complete(req)
 			if tc.passedAgain {
-				refusedSaying(t, retry, http.StatusConflict, "ATTESTATION_OLD_HEAD",
-					"read head "+attesterJoinedHead+" does not contain input a at source-a2; nothing was recorded")
+				says := refused(t, retry, http.StatusConflict, "ATTESTATION_WAITING")
+				if !strings.Contains(says, "stands") || !strings.Contains(says, "recorded nothing") || strings.Contains(says, "nothing was recorded") {
+					t.Fatalf("the retry after the restart is told %q, want the run's earlier completion standing and this call recording nothing", says)
+				}
 				after, reported := lateReviewedTask(t, h, key)
 				if !reported.CompletedAt.Equal(row.CompletedAt) || reported.HandoffRecord != "" ||
 					reported.HandoffCommit != "" || reported.Decision != nil || after.JoinAttempt != c.JoinAttempt ||
@@ -145,6 +147,27 @@ func TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried(t *te
 			t.Fatalf("a refused completion spent the completion keys %v", keys)
 		}
 	})
+}
+
+func TestANewReportFromTheEntryBeforeTheRestartIsNotToldTheEarlierOneStands(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-211"
+	const newHead = "fedcba9876543210fedcba9876543210fedcba98"
+	endpoint := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/repos/acme/widgets/compare/source-a2..."+newHead && r.URL.Path != "/repos/acme/widgets/compare/source-b..."+newHead {
+			githubtest.Unexpected(t, w, r)
+			return
+		}
+		_, _ = io.WriteString(w, `{"status":"ahead","ahead_by":1,"behind_by":0}`)
+	}})
+	h, _, reviewer, req := attestationHandoffFixture(t, claim.RoleReviewer, func(o *Options) { o.GitHubAPI = endpoint })
+	lateReviewOfReturnedInput(t, h, key, true)
+	req.FailedTasks, req.GrantID = []string{"a"}, reviewer.grant(t)
+	completion(t, h.complete(req))
+	req.Commit, req.GrantID = newHead, reviewer.grant(t)
+	if says := refused(t, h.complete(req), http.StatusConflict, "HANDOFF_STALE_ENTRY"); strings.Contains(says, "stands") {
+		t.Fatalf("a report at a new head from the entry before the restart is told %q: it is no retry of the report the daemon took", says)
+	}
 }
 
 func TestACompletionOfAStepWaitingForItsGateIsRefusedInTheWaitingWords(t *testing.T) {

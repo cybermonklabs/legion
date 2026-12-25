@@ -12,7 +12,8 @@ import (
 func TestLateMergedFailureRejoinsThroughEngine(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
-		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed,
+			place: stepPlace(1), doesNotMerge: true},
 		planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
 	pr := f.pulls["c"]
 	apply := applyFactsRaw(t, f.pool, f.engine)
@@ -34,19 +35,14 @@ func TestLateMergedFailureRejoinsThroughEngine(t *testing.T) {
 	mustTake(t, "the late review report", f.complete("c", claim.RoleReviewer, "rev-c", "", "late-review"))
 	wantDefects(t, f.pool, f.issue.Key)
 	c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
-	if c.StepWait != record.StepWaitNone || c.Counts.Pass != before["c"].Counts.Pass+1 ||
-		c.JoinAttempt != before["c"].JoinAttempt+1 || c.JoinedInputs["a"] != "head-a" {
-		t.Fatalf("C after its late report = %+v; want one direct rejoin on A's passed head after %+v", c, before["c"])
+	if c.State != record.TaskRunning || c.Place != stepPlace(1) || c.StepWait != record.StepWaitNone ||
+		c.Counts.Pass != before["c"].Counts.Pass+1 || c.JoinAttempt != before["c"].JoinAttempt+1 || c.JoinedInputs["a"] != "head-a" {
+		t.Fatalf("C after its late report = %+v; want it running at its step again on A's passed head, at the next pass and attempt after %+v", c, before["c"])
 	}
-	var rejoined []record.SuperviseRequest
-	for _, start := range taskStarts(t, f.pool, f.issue.Key, "c") {
-		if start.Entry > oldRun.Entry.Entry {
-			rejoined = append(rejoined, start)
-		}
-	}
+	starts := startsOfTask(t, f.pool, f.issue.Key, claim.RoleReviewer, "c")
 	run := taskRoleRun(t, f.pool, f.engine, f.issue.Key, "c", claim.RoleReviewer)
-	if len(rejoined) != 1 || rejoined[0].Entry != run.Entry.Entry {
-		t.Fatalf("C after its late report has new starts %+v and run %+v; want one new reviewer entry after %d",
-			rejoined, run, oldRun.Entry.Entry)
+	if len(starts) != 1 || starts[0].Entry <= oldRun.Entry.Entry || starts[0].Entry != run.Entry.Entry {
+		t.Fatalf("C after its late report has reviewer starts %+v and run %+v; want one new reviewer entry after %d",
+			starts, run, oldRun.Entry.Entry)
 	}
 }
